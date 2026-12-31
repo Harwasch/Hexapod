@@ -42,8 +42,10 @@ import live_payload
 import model_scan
 import paint_gaps
 import sfm
+import surface_areas
 import true_scale
 from contracts import StageContext, StageOutcome
+from errors import QualityGateError
 
 SCHEMA = "mesh-lods/1"
 DOCUMENT = "real.json"
@@ -289,12 +291,45 @@ def _true_size(ctx: StageContext) -> dict[str, Any] | None:
     return report
 
 
+#: Pairs of frames below which `surfaces` says too little to refuse a model.
+JUDGED_PAIRS = 30
+
+
+def _refuse_bent(ctx: StageContext, size: dict[str, Any] | None) -> None:
+    """A scan whose parts were solved apart shows its walls twice: stop before paying for it."""
+    least = float(ctx.param("min_surface_fit", 0.0))
+    fit = (size or {}).get("surfaces") or {}
+    if fit.get("pairs", 0) >= JUDGED_PAIRS and fit["within2cm"] < least:
+        raise QualityGateError(
+            "surface-fit",
+            fit["within2cm"],
+            least,
+            reason="the same surfaces do not lie on each other; scan again, more slowly",
+        )
+
+
+def _covered(ctx: StageContext, size: dict[str, Any] | None) -> float | None:
+    """The share of the phone's LiDAR this surface accounts for: the worker keeps the first
+    model when the final one has lost much of the room. It never stops a build."""
+    if not ctx.has_input(fill_depth.LIDAR):
+        return None
+    try:
+        with np.load(ctx.input(fill_depth.LIDAR)) as lidar:
+            planes = {key: lidar[key] for key in lidar.files}
+        surface = surface_areas.read_ply(ctx.work_dir / "high.ply")
+        return true_scale.covered(ctx.input("poses"), planes, *surface, size)
+    except Exception as error:
+        ctx.log(f"the surface could not be held against the LiDAR: {error}")
+        return None
+
+
 def build(ctx: StageContext, target: str = "real") -> StageOutcome:
     if ctx.param("backend", "openmvs") != "openmvs":
         raise ValueError("only OpenMVS is enabled")
     ctx = live_payload.observe(ctx)
     focus = arkit_ingest.focus_of(ctx.param("focus"))
     size = _true_size(ctx)
+    _refuse_bent(ctx, size)
     known = size is not None and size["reason"] is None
     source = model_scan.openmvs(
         ctx,
@@ -303,6 +338,7 @@ def build(ctx: StageContext, target: str = "real") -> StageOutcome:
     )
     out = ctx.output(target)
     work = ctx.work_dir
+    covered = None if focus is not None else _covered(ctx, size)
     if size is not None and size["factor"] != 1:
         true_scale.scale_obj(source, size["factor"], size["centre"])
     levels: list[dict[str, Any]] = []
@@ -382,6 +418,7 @@ def build(ctx: StageContext, target: str = "real") -> StageOutcome:
     return StageOutcome(
         metrics={
             "lods": len(levels),
+            **({} if covered is None else {"lidarCovered": covered}),
             **({} if size is None else {"trueScale": json.dumps(size, sort_keys=True)}),
             **{f"lod{level['lod']}Triangles": int(level["triangles"]) for level in levels},
             **{f"lod{level['lod']}Bytes": int(level["bytes"]) for level in levels},

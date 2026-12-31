@@ -2,9 +2,11 @@
 
 import asyncio
 import base64
+import contextlib
 import io
 from contextlib import suppress
 from datetime import datetime
+from typing import Any
 
 import aiohttp
 import numpy as np
@@ -16,7 +18,7 @@ from draw.contract import TARGET, Adapter, Camera, DrawBundle, DrawError, ErrorC
 from draw.depth import metric
 from draw.frames import TOLERANCE_MS, Evidence, Frame, Ring, Row, collect, millis
 from draw.room import Room
-from draw.scene import read_scene, scene_rows
+from draw.scene import SceneCache, original_jpeg, placed_rows, read_scene, scene_rows
 from draw.steps import Steps, step, tracking
 from draw.worldverse import WorldVerse
 from link import ms, scene_headers
@@ -57,6 +59,11 @@ def adapter(name: Model, job_id: str, deadline: datetime) -> Adapter:
     raise DrawError("unavailable", billed=False)
 
 
+#: Asking for work. Every place that is awake asks, and the API runs on a fraction of a core:
+#: once a second, with the roster each time, was two requests in five it answered (2026-12-30).
+CLAIM_EVERY_S = 4
+
+
 async def unknown(rgb: np.ndarray, camera: Camera) -> tuple[np.ndarray, float]:
     return np.zeros(rgb.shape[:2], np.float32), 1.0
 
@@ -64,6 +71,7 @@ async def unknown(rgb: np.ndarray, camera: Camera) -> tuple[np.ndarray, float]:
 class Client:
     def __init__(self, scene: str, http: aiohttp.ClientSession, room: Room):
         self.scene, self.http, self.room = scene, http, room
+        self.scan_cache = SceneCache()
         self.cleanups: set[asyncio.Future[None]] = set()
 
     async def post(self, path: str, body: Row) -> Row | None:
@@ -74,7 +82,7 @@ class Client:
     async def heartbeat(self, job_id: str, lease: str, **fields: object) -> None:
         await self.post(f"/jobs/{job_id}/heartbeat", dict(lease=lease, **fields))
 
-    async def get(self, path: str) -> list[Row]:
+    async def get(self, path: str) -> Any:
         async with self.http.get(self.scene + path) as r:
             r.raise_for_status()
             return await r.json()
@@ -83,6 +91,14 @@ class Client:
         async with self.http.get(f"{self.scene}/previews/{version}") as r:
             r.raise_for_status()
             return await r.read()
+
+    async def thumbnail(self, version: int) -> bytes:
+        async with self.http.get(f"{self.scene}/previews/{version}?max=320") as r:
+            r.raise_for_status()
+            return await r.read()
+
+    async def original(self, version: int) -> bytes:
+        return original_jpeg(await self.preview(version))
 
     async def refresh(self) -> list[Row]:
         roster = await self.get("/sensors")
@@ -197,9 +213,15 @@ class Job:
 
         async def read() -> tuple[list[Frame], Mesh | None, set[str]]:
             async with step("read_scan"):
-                rows = await self.client.get("/elements")
+                rows = placed_rows(await self.client.get("/snapshot"))
                 metadata.set_result(rows)
-                return await read_scene(rows, self.client.preview, hidden)
+                return await read_scene(
+                    rows,
+                    self.client.preview,
+                    hidden,
+                    cache=self.client.scan_cache,
+                    small=self.client.thumbnail,
+                )
 
         try:
             async with asyncio.TaskGroup() as group:
@@ -215,7 +237,7 @@ class Job:
                     return simulated
 
                 early = None
-                if views and len(views) <= (engine.max_photos + 1) // 2:
+                if views and len(views) <= min(8, (engine.max_photos + 1) // 2):
                     rows = await metadata
                     # Every live window will win. While previews are in flight,
                     # check a superset including even a possible TSDF fallback.
@@ -253,6 +275,7 @@ class Job:
                     self.estimate,
                     strict_scans=engine.name == "atlas",
                     early=early,
+                    original=self.client.original,
                     classify=selected,
                 )
         except ExceptionGroup as errors:
@@ -383,6 +406,10 @@ class Job:
 async def poll(client: Client, estimate: Estimate, simulate: bool) -> None:
     claim = await client.post("/claim", {})
     if claim:
+        # Who is in the room now. The capture starts right after this.
+        with contextlib.suppress(aiohttp.ClientError, TimeoutError):
+            # The last roster will do. A lost claim would leave the owner waiting.
+            await client.refresh()
         await Job(client, claim, estimate, simulate).run()
 
 
@@ -402,8 +429,7 @@ async def run(scene: str, simulate: bool = False) -> None:
                 if listener.done():
                     listener.result()
                     raise RuntimeError("Room disconnected")
-                await asyncio.sleep(1)
-                await client.refresh()
+                await asyncio.sleep(CLAIM_EVERY_S)
         finally:
             listener.cancel()
             for task in client.cleanups:

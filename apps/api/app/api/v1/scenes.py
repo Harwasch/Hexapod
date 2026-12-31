@@ -80,6 +80,8 @@ from app.services.phone_device import check_scan, device_id
 from app.services.scene_history import (
     MODEL_PREFIX,
     agent_layer,
+    deleted_scans,
+    deleted_sensors,
     element_history,
     hidden_publishers,
     publisher,
@@ -101,15 +103,6 @@ def snapshot_reader(db: DbSession) -> Iterator[Session]:
 
 
 SnapshotReader = Annotated[Session, Depends(snapshot_reader)]
-
-
-def deleted_sensors(scene_id: UUID) -> Any:
-    """Sensors of soft-deleted visits. Their evidence is hidden, not removed."""
-    return select(SceneScan.sensor_id).where(
-        SceneScan.scene_id == scene_id,
-        SceneScan.sensor_id.is_not(None),
-        SceneScan.deleted_at.is_not(None),
-    )
 
 
 def scene(db: DbSession, scene_id: UUID, *, lock: bool = False, deleted: bool = False) -> Scene:
@@ -375,8 +368,11 @@ def scenes(
                 func.split_part(Element.id, ":", 2).not_in(
                     select(cast(SceneScan.sensor_id, String)).where(
                         SceneScan.sensor_id.is_not(None),
-                        (SceneScan.deleted_at.is_not(None)) | (SceneScan.result == "unregistered"),
+                        SceneScan.result == "unregistered",
                     )
+                ),
+                func.split_part(Element.id, ":", 2).not_in(
+                    select(cast(deleted_sensors().subquery().c[0], String))
                 ),
             )
             .group_by(Element.scene_id)
@@ -1187,13 +1183,15 @@ def snapshot(
             )
             .order_by(SceneEvent.version.desc())
         )
-        for event in db.scalars(corrections):
+        changes = db.scalars(corrections).all()
+        gone = deleted_scans(db, changes)
+        for event in changes:
             prior = s.ScanRead.model_validate(event.payload["scan"])
             if event.kind == "arrived":
                 if prior.sensor_id:
                     moved_later.add(prior.sensor_id)
                 records.pop(prior.id, None)
-            elif prior.started_at <= cutoff:
+            elif prior.started_at <= cutoff and prior.id not in gone:
                 records[prior.id] = prior
     for record in records.values():
         if record.stopped_at and record.stopped_at > cutoff:

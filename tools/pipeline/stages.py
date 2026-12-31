@@ -817,21 +817,16 @@ def ffmpeg_frames(ctx: StageContext) -> StageOutcome:
 )
 def phone_frames(ctx: StageContext) -> StageOutcome:
     """A capture bundle's frames plus `lidar.npz`; empty when the phone had no LiDAR."""
-    import capture_bundle
     import fill_depth
 
     outcome = arkit_ingest.normalize(ctx)
     meta = json.loads(ctx.output(FRAMES_META.name).read_text())
     directory = ctx.work_dir / "capture-bundle"
+    names = [frame["name"] for frame in meta["frames"]]
     # Only a LiDAR surface uses the frames in between.
     every = bool(ctx.param("lidar_between", False))
-    saved = fill_depth.save_lidar(
-        directory,
-        meta["arkit"],
-        [frame["name"] for frame in meta["frames"]],
-        ctx.output(LIDAR.name),
-        capture_bundle.read_bundle(directory).frames if every else None,
-    )
+    log = arkit_ingest.true_log(directory) if every else None
+    saved = fill_depth.save_lidar(directory, meta["arkit"], names, ctx.output(LIDAR.name), log)
     return replace(outcome, metrics={**outcome.metrics, "lidarFrames": saved})
 
 
@@ -1233,7 +1228,7 @@ def _viewpoint_record(
 @stage_impl(
     "colmap",
     consumes=("frames",),
-    optional_consumes=("source_meta.json", "frames_meta.json"),
+    optional_consumes=("source_meta.json", "frames_meta.json", "lidar.npz"),
     produces=(POSES,),
     summary="COLMAP SfM poses",
 )

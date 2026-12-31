@@ -307,3 +307,470 @@ pinned SDK symbol locations are in [BUILD_B_REPORT.md](../BUILD_B_REPORT.md).
 All changed Apple Swift files received an iOS-target syntax parse and a source
 self-audit against the brief. Linux does not type-check Apple SDK code or compile
 Metal; no Mac build or device rendering result is claimed.
+
+## Shared appearance (2026-12-30)
+
+Reviewed the iOS 26 target under Swift 6 complete checking. The following are
+the additional calls or changed uses beyond the common View inventory above.
+
+- `HexStyle.swift`, `ScanStyle.swift` and consumers in Home, Camera, Settings,
+  Account, Pair, consent, training, build and viewer controls use
+  [Font.custom(_:size:relativeTo:)](<https://developer.apple.com/documentation/swiftui/font/custom(_:size:relativeto:)>) (iOS 14),
+  [Font.monospacedDigit()](<https://developer.apple.com/documentation/swiftui/font/monospaceddigit()>) (13)
+  and [View.tracking(_:)](<https://developer.apple.com/documentation/swiftui/view/tracking(_:)>) (16).
+  The old relative body call in ScanStyle now selects a text style per size.
+  Both static faces come from the prototype Latin variable font at weights
+  500 and 600. Checked their PostScript names and tabular figure feature.
+  XcodeGen includes App/Fonts through App. The two
+  [UIAppFonts](https://developer.apple.com/documentation/bundleresources/information-property-list/uiappfonts)
+  filenames (3.2) match, and the OFL travels with them. Check actual font
+  registration, fallback for other scripts and accessibility sizes on iPhone.
+- [Color.init(_:red:green:blue:opacity:)](<https://developer.apple.com/documentation/swiftui/color/init(_:red:green:blue:opacity:)>)
+  (13) takes Double components in sRGB. Immutable Color and CGFloat tokens
+  have no UI owner. Capsule, strokeBorder, [background in a shape](<https://developer.apple.com/documentation/swiftui/view/background(_:in:fillstyle:)>)
+  and [tint](<https://developer.apple.com/documentation/swiftui/view/tint(_:)>) reuse existing overloads (15 for material and tint).
+  The camera timer and stop mark own the recording colour.
+- `ScanMeshRenderer`, `SavedSplatRenderer` and `TrainingMetalView` share a
+  computed [MTLClearColor](https://developer.apple.com/documentation/metal/mtlclearcolor)
+  (iOS 8) using the same four Double arguments as before. The mesh pass with
+  a camera still uses dontCare. No capture or shader logic changes.
+  Linux cannot check the Apple declarations, SwiftUI layout or GPU output.
+
+## Places and the full-screen viewer (2026-12-30)
+
+Source review against Apple's declarations for the iOS 26 app. Minimum iOS
+versions below apply to the new or moved uses. The existing file index above
+covers the common View, Foundation, AVKit and Metal calls.
+
+- HomeScreen, PlacesGallery and PlaceScreen use one
+  [Namespace](https://developer.apple.com/documentation/swiftui/namespace)
+  and [matchedGeometryEffect](<https://developer.apple.com/documentation/swiftui/view/matchedgeometryeffect(id:in:properties:anchor:issource:)>) (14).
+  ScanPlace.ID is Hashable and only one branch is mounted at rest.
+  [withAnimation](<https://developer.apple.com/documentation/swiftui/withanimation(_:_:)>) and the
+  [timing curve](<https://developer.apple.com/documentation/swiftui/animation/timingcurve(_:_:_:_:duration:)>) (13)
+  use the prototype's smoothstep over 360 ms. The
+  [opacity transition](<https://developer.apple.com/documentation/swiftui/anytransition/animation(_:)>) (13)
+  uses the 320 ms fade on the controls. The
+  [Reduce Motion](https://developer.apple.com/documentation/swiftui/environmentvalues/accessibilityreducemotion)
+  environment value (13) and simulator fixtures suppress this animation as
+  in ScanStyle. Check the handoff to the first rendered frame on a phone.
+- The [lazy grid](https://developer.apple.com/documentation/swiftui/lazyvgrid)
+  (14) retains the original GridItem and ForEach pattern. The
+  [scroll proxy](<https://developer.apple.com/documentation/swiftui/scrollviewproxy/scrollto(_:anchor:)>) (14)
+  receives the place ID from onAppear inside ScrollViewReader.
+  [Scroll indicators](<https://developer.apple.com/documentation/swiftui/view/scrollindicators(_:axes:)>) (16)
+  and [refreshable](<https://developer.apple.com/documentation/swiftui/view/refreshable(action:)>) (15)
+  match the previous gallery. PlaceRefresh is a MainActor
+  [ViewModifier](https://developer.apple.com/documentation/swiftui/viewmodifier) (13)
+  with a [keyed task](<https://developer.apple.com/documentation/swiftui/view/task(id:name:priority:file:line:_:)>) (15).
+  Only a file URL crosses into the detached size check. The original
+  inventory and history reads still use Sendable values.
+- PlaceScanButton and the gallery use [Image by name](<https://developer.apple.com/documentation/swiftui/image/init(_:bundle:)>) and
+  [shadow](<https://developer.apple.com/documentation/swiftui/view/shadow(color:radius:x:y:)>) (13),
+  [overlay](<https://developer.apple.com/documentation/swiftui/view/overlay(alignment:content:)>) (15)
+  and [LinearGradient](<https://developer.apple.com/documentation/swiftui/lineargradient/init(colors:startpoint:endpoint:)>) (13).
+  XcodeGen's App source includes Assets.xcassets, both new views and both
+  Support files. PlaceMark, PlaceScan and EmptyRoom are universal SVG image
+  sets. Check actool output, the gradient, safe areas and largest type sizes on Mac.
+- PlaceRoute drives a [sheet](<https://developer.apple.com/documentation/swiftui/view/sheet(ispresented:ondismiss:content:)>) (13)
+  containing the same [NavigationStack](https://developer.apple.com/documentation/swiftui/navigationstack)
+  and [detents](<https://developer.apple.com/documentation/swiftui/view/presentationdetents(_:)>) as DebugMenu (16).
+  [Corner radius](<https://developer.apple.com/documentation/swiftui/view/presentationcornerradius(_:)>)
+  and [presentation background](<https://developer.apple.com/documentation/swiftui/view/presentationbackground(_:)>) (16.4)
+  accept CGFloat and a Color shape style. The actions use
+  [topBarLeading](https://developer.apple.com/documentation/swiftui/toolbaritemplacement/topbarleading) (14)
+  opposite the existing trailing item. ScanOperation supplies
+  [Binding get/set](<https://developer.apple.com/documentation/swiftui/binding/init(get:set:)>) (13)
+  for the existing confirmation sheets, [popover](<https://developer.apple.com/documentation/swiftui/view/popover(ispresented:attachmentanchor:arrowedge:content:)>) (13)
+  and [full screen covers](<https://developer.apple.com/documentation/swiftui/view/fullscreencover(ispresented:ondismiss:content:)>) (14).
+  [ShareLink](https://developer.apple.com/documentation/swiftui/sharelink) (16)
+  still takes one URL. Verify detent changes, dismissal and nested covers in the UI run.
+- PlaceViewer uses [Observable](<https://developer.apple.com/documentation/observation/observable()>) (17)
+  on MainActor like PhoneAccount. ScanViewer's two-argument
+  [onChange with initial delivery](<https://developer.apple.com/documentation/swiftui/view/onchange(of:initial:_:)>) (17)
+  observes Equatable layer arrays, an optional URL and a Bool. SceneKit
+  objects, Metal coordinators and their gesture callbacks stay in the viewer.
+  Both MainActor coordinators take weak references to the controls in
+  updateUIView. Only drag, zoom or a successful hit reveals Centre.
+  PlacePresentation's calendar math uses
+  [startOfDay](<https://developer.apple.com/documentation/foundation/calendar/startofday(for:)>) and
+  [dateComponents between dates](<https://developer.apple.com/documentation/foundation/calendar/datecomponents(_:from:to:)-2kcg>) (8).
+  Linux compiles and exercises the presentation logic and DEBUG boards.
+- Place rows use [selected traits](<https://developer.apple.com/documentation/swiftui/view/accessibilityaddtraits(_:)>) (14),
+  [accessibility values](<https://developer.apple.com/documentation/swiftui/view/accessibilityvalue(_:)>) (16)
+  and [identifiers](<https://developer.apple.com/documentation/swiftui/view/accessibilityidentifier(_:)>) (14).
+  HexUITests uses the existing XCTest UI automation API (iOS 9 family).
+  Apple documents [matching](<https://developer.apple.com/documentation/xcuiautomation/xcuielementquery/matching(_:)>),
+  [element at index](<https://developer.apple.com/documentation/xcuiautomation/xcuielementquery/element(boundby:)>)
+  and [isSelected](https://developer.apple.com/documentation/xcuiautomation/xcuielementattributes/isselected)
+  without individual introduction versions. Only Xcode can verify the actual
+  accessibility tree, hittability, Metal output and screenshots.
+
+## Place controls and last camera pictures (2026-12-30)
+
+- PlaceScreen and PlaceDock reuse the existing MainActor sheet binding,
+  ShareLink (iOS 16), horizontal ScrollView and button labels (13 and 14).
+  The single optional panel owns the grip, camera enlargement and sheets.
+  A late dismissal only clears a sheet. The 26 pt dock spacing is independent
+  of the controls' 44 pt minimum hit areas. The trace uses
+  [GeometryReader](https://developer.apple.com/documentation/swiftui/geometryreader)
+  and [offset](<https://developer.apple.com/documentation/swiftui/view/offset(x:y:)>) (13).
+- PlaceFeed is Sendable and uses the app's PhoneReads request and redirect
+  delegate. [ISO8601FormatStyle](https://developer.apple.com/documentation/foundation/date/iso8601formatstyle)
+  (15) accepts the timestamp variants exercised in the package tests.
+  [URL.appending(queryItems:)](<https://developer.apple.com/documentation/foundation/url/appending(queryitems:)>) (16)
+  scopes the preview size to the version owned by this scene.
+- CameraStill uses [URLSession.data(for:delegate:)](<https://developer.apple.com/documentation/foundation/urlsession/data(for:delegate:)>) (15)
+  like ViewerSource, then the same [Image IO thumbnail](<https://developer.apple.com/documentation/imageio/cgimagesourcecreatethumbnailatindex(_:_:_:)>) and
+  [UIImage orientation initializer](<https://developer.apple.com/documentation/uikit/uiimage/init(cgimage:scale:orientation:)-2ouhh>) (4)
+  as CapturePreview. Decode happens outside the view body. The main actor
+  replaces a still only after successful decoding. Verify rotation, timestamp
+  legibility, the single-scan sheet and grip dismissal on the simulator.
+  The existing LiveKit publisher has no camera playback surface.
+
+## Activity and dated visits (2026-12-30)
+
+- The project includes App recursively. ActivityData, ActivityHistory,
+  ActivityPlayback and ActivityScale are also compiled in AppSupport. The
+  clock is main-actor Observation state like PlaceViewer. The Sendable
+  values store absolute times. [Calendar.dateInterval](<https://developer.apple.com/documentation/foundation/calendar/dateinterval(of:for:)>) (10)
+  and day addition preserve local boundaries. The history request uses
+  [ISO8601FormatStyle.format](<https://developer.apple.com/documentation/foundation/date/iso8601formatstyle/format(_:)>) (15)
+  with fractions. Activity and alert requests reuse PhoneReads and the
+  existing transport. Changes are single writes with no automatic retry.
+- [Canvas](https://developer.apple.com/documentation/swiftui/canvas) (15)
+  takes immutable plot values. Its [GraphicsContext](https://developer.apple.com/documentation/swiftui/graphicscontext)
+  fills rectangular Paths and resolves, measures and draws Text (15).
+  [Text.font](<https://developer.apple.com/documentation/swiftui/text/font(_:)>) and
+  [foregroundColor](<https://developer.apple.com/documentation/swiftui/text/foregroundcolor(_:)>) (13)
+  both return Text, needed by resolve. [Two-digit hours](<https://developer.apple.com/documentation/foundation/date/formatstyle/symbol/hour/twodigits(ampm:)>) and
+  monospaced digits (15) use the app's existing Instrument Sans fonts.
+- [DragGesture](https://developer.apple.com/documentation/swiftui/draggesture),
+  TapGesture and simultaneousGesture (13) share the ruler with
+  [MagnifyGesture](https://developer.apple.com/documentation/swiftui/magnifygesture) (17).
+  Check the pinch anchor and gesture arbitration on device, including the
+  scrolling case. [Adjustable actions](<https://developer.apple.com/documentation/swiftui/view/accessibilityadjustableaction(_:)>) (13)
+  step the single ruler element between marks. Row buttons, TextField (13)
+  and the existing confirmation dialog pattern (available by 16) stay in
+  the one place sheet. Test large text and VoiceOver on the simulator.
+- Only the displayed frame accepts input ([allowsHitTesting](<https://developer.apple.com/documentation/swiftui/view/allowshittesting(_:)>) 13,
+  [accessibilityHidden](<https://developer.apple.com/documentation/swiftui/view/accessibilityhidden(_:)>) 14).
+  A local visit reuses ScanViewer. History previews use
+  [URLSession.download](<https://developer.apple.com/documentation/foundation/urlsession/download(for:delegate:)>) (15)
+  with the same redirect delegate as ViewerSource. NativeMesh loads the
+  temporary file before cleanup. SceneKit construction and state changes
+  stay on the main actor. Verify GLTFKit2 with a downloaded file, memory
+  pressure during handoff and the first visible Metal frame on the Mac.
+- The UI runner targets iOS 26. Apple lists the XCUITest
+  [coordinate drag](<https://developer.apple.com/documentation/xcuiautomation/xcuicoordinate/press(forduration:thendragto:)>) and
+  [double tap](<https://developer.apple.com/documentation/xcuiautomation/xcuielement/doubletap()>) for iOS
+  without an introduction number. The synthetic Workshop waits for the
+  selected frame and the existing viewer.canvas draw signal.
+
+## Recording and the saved place (2026-12-30)
+
+- FeaturePointPreview is a passive SwiftUI [Canvas](https://developer.apple.com/documentation/swiftui/canvas)
+  (15, as in BuildingScreen) using [Path ellipses](<https://developer.apple.com/documentation/swiftui/path/init(ellipsein:)>) (13).
+  A [UIViewRepresentable](https://developer.apple.com/documentation/swiftui/uiviewrepresentable)
+  (13, like ARCameraView) supplies the [window](https://developer.apple.com/documentation/uikit/uiview/window).
+  The main actor searches its [subviews](https://developer.apple.com/documentation/uikit/uiview/subviews)
+  for the existing [ARView.session](https://developer.apple.com/documentation/realitykit/arview/session)
+  (13) with this exact [delegate](https://developer.apple.com/documentation/arkit/arsession/delegate)
+  (11). UIKit lists the view properties without a separate iOS introduction,
+  available with UIView (2). Both references are weak. Verify discovery,
+  rotation and the view hierarchy on a LiDAR phone. A missing surface yields
+  no inset. This uses no second session, frame delegate or camera configuration.
+- Like CameraModel and MeshScan, the inset reads
+  [currentFrame](https://developer.apple.com/documentation/arkit/arsession/currentframe)
+  and [trackingState](https://developer.apple.com/documentation/arkit/arcamera/trackingstate-6i3pt)
+  (11). [rawFeaturePoints](https://developer.apple.com/documentation/arkit/arframe/rawfeaturepoints)
+  is optional and [points](https://developer.apple.com/documentation/arkit/arpointcloud/points-4vkif)
+  returns an array of SIMD3 floats (11). No frame crosses an await.
+  The projection samples at most 500 points twice a second, retains at most
+  1,500 occupied cells and skips updates while hot. Coverage uses the
+  camera model's surface credit, independently of these points.
+- The existing PhoneModel [thermal state](https://developer.apple.com/documentation/foundation/processinfo/thermalstate-swift.property)
+  (11), capture exposure shortfall and motion warning feed the readout.
+  [Available capacity for important usage](https://developer.apple.com/documentation/foundation/urlresourcevalues/volumeavailablecapacityforimportantusage)
+  (11, as in AppleReconstruction) is checked in a utility task using only
+  the directory URL. The 512 MiB warning has no effect on the writer.
+  Verify warnings, a call, background and Stop on device.
+- SavedPlace uses the place's ScanViewer and PlaceViewer. More presents
+  the detailed status and [navigationDestination](<https://developer.apple.com/documentation/swiftui/view/navigationdestination(ispresented:destination:)>)
+  (16, as in the app host) for Improve. The status line uses GeometryReader
+  (13) and an aligned overlay (15). [onChange with initial](<https://developer.apple.com/documentation/swiftui/view/onchange(of:initial:_:)>) (17)
+  handles an already seeded fixture. All files are under the App source
+  glob. Only ScanPresentation joins AppSupport. No new project resources.
+
+## After Stop (30 December 2026)
+
+Source and Apple documentation review for iOS 26, Swift 6. No Apple SDK
+build here. SavedPlace and the alternate upload view now use AfterStopPreview.
+The existing App source glob includes both new views and both Support files.
+No plist, entitlement, framework dependency or package change.
+
+- AfterStopPreview uses the same SwiftUI [keyed tasks](<https://developer.apple.com/documentation/swiftui/view/task(id:name:priority:file:line:_:)>) (15),
+  [opacity transition](https://developer.apple.com/documentation/swiftui/anytransition/opacity)
+  and [UIViewRepresentable](https://developer.apple.com/documentation/swiftui/uiviewrepresentable)
+  (13) as the place viewer. The unused pre-record slot accepts an
+  [AnyView](https://developer.apple.com/documentation/swiftui/anyview) (13).
+  The [tap gesture](<https://developer.apple.com/documentation/swiftui/view/ontapgesture(count:perform:)>) (13)
+  advancing simulated measurements exists only on the Debug build board.
+- Like ScanViewer, ScanTurntable keeps the [MTKView](https://developer.apple.com/documentation/metalkit/mtkview)
+  and [delegate](https://developer.apple.com/documentation/metalkit/mtkviewdelegate) (9)
+  on the main actor with a preconcurrency MetalKit import. The requested
+  [frame rate](https://developer.apple.com/documentation/metalkit/mtkview/preferredframespersecond)
+  is 30. [isPaused](https://developer.apple.com/documentation/metalkit/mtkview/ispaused)
+  and [enableSetNeedsDisplay](https://developer.apple.com/documentation/metalkit/mtkview/enablesetneedsdisplay)
+  (9) switch to explicit redraw. The [drawable](https://developer.apple.com/documentation/metalkit/mtkview/currentdrawable)
+  (9) and command buffer are optional. As in OrbitView, [completion](<https://developer.apple.com/documentation/metal/mtlcommandbuffer/addcompletedhandler(_:)>)
+  (8) returns to the main actor for the accessibility identifier.
+- [Touches](<https://developer.apple.com/documentation/uikit/uiresponder/touchesbegan(_:with:)>) (2),
+  [pan](https://developer.apple.com/documentation/uikit/uipangesturerecognizer)
+  and [pinch](https://developer.apple.com/documentation/uikit/uipinchgesturerecognizer)
+  (3.2) take over the existing SplatOrbit. UIKit's window, layout and redraw
+  hooks are on UIView (2), [contentScaleFactor](https://developer.apple.com/documentation/uikit/uiview/contentscalefactor)
+  is 4 and [UIColor from Color](<https://developer.apple.com/documentation/uikit/uicolor/init(_:)>) is 14.
+  [Media time](<https://developer.apple.com/documentation/quartzcore/cacurrentmediatime()>),
+  the [layer mask](https://developer.apple.com/documentation/quartzcore/calayer/mask)
+  and [disabled implicit actions](<https://developer.apple.com/documentation/quartzcore/catransaction/setdisableactions(_:)>) (2),
+  [shape](https://developer.apple.com/documentation/quartzcore/cashapelayer)
+  and [gradient locations](https://developer.apple.com/documentation/quartzcore/cagradientlayer/locations) (3),
+  and [path segments](<https://developer.apple.com/documentation/coregraphics/cgmutablepath/addline(to:transform:)>) (7)
+  keep the path and fill on the mesh clock.
+- The app already reads [Low Power Mode](https://developer.apple.com/documentation/foundation/processinfo/islowpowermodeenabled)
+  (9) and PhoneModel.tooHot. The [power](https://developer.apple.com/documentation/foundation/nsnotification/name-swift.struct/nsprocessinfopowerstatedidchange)
+  (9) and [thermal](https://developer.apple.com/documentation/foundation/processinfo/thermalstatedidchangenotification)
+  (11) notifications arrive through [Combine](<https://developer.apple.com/documentation/foundation/notificationcenter/publisher(for:object:)>) (13)
+  on the main queue. Also check app inactivity, covering sheets, manual control
+  and Reduce Motion on hardware.
+- The Sendable preview source builds the same LiveSplat renderer and buffers
+  as ViewerScene in a background task. [Mapped data](https://developer.apple.com/documentation/foundation/nsdata/readingoptions/alwaysmapped)
+  (5), [modification date](https://developer.apple.com/documentation/foundation/urlresourcevalues/contentmodificationdate)
+  (8) and [Caches](https://developer.apple.com/documentation/foundation/url/cachesdirectory) (16)
+  keep the PLY copy separate. Like CapturePreview, the sampler uses
+  [Image I/O](<https://developer.apple.com/documentation/imageio/cgimagesourcecreatethumbnailatindex(_:_:_:)>) (4)
+  or [AVAssetImageGenerator](<https://developer.apple.com/documentation/avfoundation/avassetimagegenerator/image(at:)>) (16)
+  with [CMTime](<https://developer.apple.com/documentation/coremedia/cmtime/init(seconds:preferredtimescale:)>) (4).
+  The generator stays local. Check CGImage sendability against the SDK.
+- HistoricalMesh and AfterStopPreview share the [download](<https://developer.apple.com/documentation/foundation/urlsession/download(for:delegate:)>) (15)
+  and GLTFKit2 conversion. The existing NativeMesh wrapper crosses the async
+  boundary. SceneKit conversion, [SCNView](https://developer.apple.com/documentation/scenekit/scnview)
+  (8, deprecated in 26) and orbit handoff stay on the main actor. Check both
+  published versions, their framing and memory use on a device.
+
+## Scan warnings and place recovery (30 December 2026)
+
+- FeaturePointPreview reads the current frame through CaptureCamera.exposure.
+  [ARCamera.exposureDuration](https://developer.apple.com/documentation/arkit/arcamera/exposureduration)
+  (13), [device ISO](https://developer.apple.com/documentation/avfoundation/avcapturedevice/iso)
+  (8) and the configured [frames per second](https://developer.apple.com/documentation/arkit/arconfiguration/videoformat-swift.class/framespersecond)
+  (11.3) already feed the recorder. The inset takes a value copy before any
+  suspension. The threshold is the noise ceiling and a full frame interval.
+  No exposure lock, format, device property or session delegate is changed.
+- HistoryIssue distinguishes [URL errors](https://developer.apple.com/documentation/foundation/urlerror/code)
+  (8) from the Networking module's HTTP status and invalid response.
+  HistorySignIn opens the existing expanded account via
+  [NavigationLink](https://developer.apple.com/documentation/swiftui/navigationlink)
+  and reloads on [disappearance](<https://developer.apple.com/documentation/swiftui/view/ondisappear(perform:)>)
+  (13). The place owns the sheet across scan changes. The per-scan viewer
+  and PlaceRefresh's keyed task (15) follow the selected capture.
+- ScanTurntableSource holds immutable Sendable fields. LiveSplat declares
+  ScanMeshRenderer and ScanMeshBuffers as unchecked Sendable and RoomCutaway
+  as Sendable, as required by the existing ViewerScene. The source is built
+  once in a background task. Only the main-actor surface calls render. The
+  compiler relies on those existing unchecked conformances for Metal state.
+
+## Expert sheet and measurement (iOS 26, Swift 6)
+
+- PlaceScreen uses [AppStorage](https://developer.apple.com/documentation/swiftui/appstorage)
+  (14) with a Bool default of false and a separate fixture key. The
+  [Toggle](https://developer.apple.com/documentation/swiftui/toggle),
+  [labelsHidden](<https://developer.apple.com/documentation/swiftui/view/labelshidden()>)
+  and [GeometryReader](https://developer.apple.com/documentation/swiftui/geometryreader)
+  start at 13. ExpertSheet uses one horizontal ScrollView (13), a
+  [LazyVStack](https://developer.apple.com/documentation/swiftui/lazyvstack)
+  (14) and the same [initial onChange](<https://developer.apple.com/documentation/swiftui/view/onchange(of:initial:_:)>)
+  (17) as PlaceScreen. Section selection and PlaceViewer are main-actor state.
+- File inspection uses Foundation URLResourceValues
+  [isRegularFile](https://developer.apple.com/documentation/foundation/urlresourcevalues/isregularfile),
+  [isSymbolicLink](https://developer.apple.com/documentation/foundation/urlresourcevalues/issymboliclink)
+  and [fileSize](https://developer.apple.com/documentation/foundation/urlresourcevalues/filesize)
+  (optional values, 8). The utility task takes a Sendable CaptureRow and
+  file key and returns values. The view checks cancellation before publishing.
+  [ShareLink](https://developer.apple.com/documentation/swiftui/sharelink)
+  (16) takes a file URL like the existing model share. Date
+  [standard time](https://developer.apple.com/documentation/foundation/date/formatstyle/timestyle/standard)
+  (15) includes seconds.
+- ScanViewer uses the existing orbit pose, [SCNNode.simdTransform](https://developer.apple.com/documentation/scenekit/scnnode/simdtransform)
+  (8) and Metal projection. A [tap recognizer](https://developer.apple.com/documentation/uikit/uitapgesturerecognizer)
+  [waits for double tap to fail](<https://developer.apple.com/documentation/uikit/uigesturerecognizer/require(tofail:)>)
+  (3.2). Only scene and ray values cross into the existing detached hit test.
+  The main-actor coordinator checks the revision, tool, points and wall cut,
+  then updates [CAShapeLayer](https://developer.apple.com/documentation/quartzcore/cashapelayer)
+  (3) paths with [CATransaction](https://developer.apple.com/documentation/quartzcore/catransaction)
+  (2) implicit actions disabled. CGMutablePath
+  [addEllipse](<https://developer.apple.com/documentation/coregraphics/cgmutablepath/addellipse(in:transform:)>)
+  (7) marks hits and [closeSubpath](<https://developer.apple.com/documentation/coregraphics/cgmutablepath/closesubpath()>)
+  (2) joins the area. UIColor from SwiftUI Color (14) uses the app palette.
+- The App source glob includes ExpertSheet and Support/ExpertTools. Package tests
+  use the latter directly. The UI flow reuses XCUIElement normalized coordinates
+  from the time ruler. Check projected dots against mesh touches, horizontal
+  tab scrolling, switch accessibility and ShareLink presentation on the Mac.
+
+## Preview cleanup and smoke tests (iOS 26, Swift 6)
+
+- HexApp starts a detached background task with URL values. Cleanup uses
+  [cachesDirectory](https://developer.apple.com/documentation/foundation/url/cachesdirectory)
+  (16), [contentsOfDirectory](<https://developer.apple.com/documentation/foundation/filemanager/contentsofdirectory(atpath:)>)
+  (2), URL resource flags (8) and [removeItem](<https://developer.apple.com/documentation/foundation/filemanager/removeitem(at:)>)
+  (4). HomeScreen calls cleanup only after successful deletion. The startup
+  sweep retains freed scans and skips unreadable inventories.
+- Fixture resets use [removeObject](<https://developer.apple.com/documentation/foundation/userdefaults/removeobject(forkey:)>)
+  (2) for the testing key. PlaceScreen uses the existing HStack (13) for
+  independent actions. The Expert test uses the existing XCUIElement swipe
+  on the Events button. No new target, resource or entitlement is required.
+
+## Saved scan and visible controls (iOS 26, Swift 6)
+
+- CameraScreen shares its existing CapturePreview read with both saved views
+  and checks the directory before sharing the image. The user-initiated
+  detached reduction receives only a URL. ScanTurntable schedules one
+  [draw](<https://developer.apple.com/documentation/metalkit/mtkview/draw()>) (9)
+  for a paused view after layout. The command handler reads
+  [status](https://developer.apple.com/documentation/metal/mtlcommandbuffer/status)
+  and [completed](https://developer.apple.com/documentation/metal/mtlcommandbufferstatus/completed)
+  (8) before sending the result to the main actor. The first frame removes
+  the poster. The record ring uses [ProgressView](https://developer.apple.com/documentation/swiftui/progressview)
+  (14) with [large](https://developer.apple.com/documentation/swiftui/controlsize/large)
+  [control size](<https://developer.apple.com/documentation/swiftui/view/controlsize(_:)>) (15).
+- ExpertSheet reads [visibleRect](https://developer.apple.com/documentation/swiftui/scrollgeometry/visiblerect)
+  and [contentSize](https://developer.apple.com/documentation/swiftui/scrollgeometry/contentsize)
+  in [onScrollGeometryChange](<https://developer.apple.com/documentation/swiftui/view/onscrollgeometrychange(for:of:action:)>)
+  (18). Only an [Edge.Set](https://developer.apple.com/documentation/swiftui/edge/set)
+  (13) crosses to the action. The button uses [ScrollViewReader](https://developer.apple.com/documentation/swiftui/scrollviewreader)
+  and [scrollTo](<https://developer.apple.com/documentation/swiftui/scrollviewproxy/scrollto(_:anchor:)>)
+  (14). PlacesGallery uses [onScrollVisibilityChange](<https://developer.apple.com/documentation/swiftui/view/onscrollvisibilitychange(threshold:_:)>)
+  (18). CameraPicture checks the local day with
+  [Calendar.isDate](<https://developer.apple.com/documentation/foundation/calendar/isdate(_:insamedayas:)>) (8).
+- HexUITests now compares [element frames](https://developer.apple.com/documentation/xcuiautomation/xcuielementattributes/frame)
+  with the [intersection](<https://developer.apple.com/documentation/corefoundation/cgrect/intersection(_:)>) (7)
+  of the strip and window before testing hittability. The test swipes the
+  strip itself. XCUIAutomation runs only in the Xcode test target.
+  Linux cannot check the simulator's first drawable or accessibility frames.
+
+## Bounded preview work and load timings (iOS 26, Swift 6)
+
+- The existing detached jobs send a ScanPath value and an optional main-actor
+  trace. Only UI tests create the trace. The calling executor records each
+  timestamp before the main actor publishes the text. The app never logs
+  file names or capture identifiers. The still path uses [Canvas](https://developer.apple.com/documentation/swiftui/canvas)
+  (15), [addLines](<https://developer.apple.com/documentation/swiftui/path/addlines(_:)>) (13)
+  and [CGRect.union](<https://developer.apple.com/documentation/corefoundation/cgrect/union(_:)>) (7).
+  ScanTurntable retains its paused Metal view while waiting for a new layout
+  or visibility interval. The gallery's three slots use existing SwiftUI state
+  and visibility callbacks.
+- HexUITests polls the frame with [RunLoop.run](<https://developer.apple.com/documentation/foundation/runloop/run(until:)>) (2)
+  before evaluating the existing readiness predicate. The Expert strip uses
+  [insetBy](<https://developer.apple.com/documentation/corefoundation/cgrect/insetby(dx:dy:)>) (7)
+  for the one-point edge allowance. [XCTAttachment](<https://developer.apple.com/documentation/xctest/xctattachment/init(string:)>)
+  stores timings in the Xcode test result, including on a canvas timeout.
+
+## Place layout, camera cover and Settings (iOS 26, Swift 6)
+
+- PlaceScreen gives the header, viewport, Centre control and dock separate
+  space in a VStack. It uses [layoutPriority](<https://developer.apple.com/documentation/swiftui/view/layoutpriority(_:)>)
+  and [fixedSize](<https://developer.apple.com/documentation/swiftui/view/fixedsize(horizontal:vertical:)>) (13).
+  PlacesGallery reserves the Scan button with a vertical
+  [safeAreaInset](<https://developer.apple.com/documentation/swiftui/view/safeareainset(edge:alignment:spacing:content:)-4s51l>)
+  (15). PlaceFit updates only the current Metal coordinator's orbit when the
+  viewport aspect changes.
+- The opening illustration reuses the main-actor CameraWindow lookup.
+  [ARSession.currentFrame](https://developer.apple.com/documentation/arkit/arsession/currentframe)
+  (11) is checked for presence on the attached session. The view retains no
+  frame, creates no session and leaves the existing readiness checks in place.
+- Expert uses [calendar comparison](<https://developer.apple.com/documentation/foundation/calendar/isdate(_:equalto:togranularity:)>) (8),
+  [year](<https://developer.apple.com/documentation/foundation/date/formatstyle/year(_:)>) and
+  [local time](<https://developer.apple.com/documentation/foundation/date/formatted(date:time:)>) (15).
+  Settings opens the existing PairSheet. CameraHost retains [onOpenURL](<https://developer.apple.com/documentation/swiftui/view/onopenurl(perform:)>)
+  and [onContinueUserActivity](<https://developer.apple.com/documentation/swiftui/view/oncontinueuseractivity(_:perform:)>) (14)
+  on the navigation stack.
+
+## Camera header and scroll corrections (iOS 26, Swift 6)
+
+- Both camera headers use [Layout](https://developer.apple.com/documentation/swiftui/layout)
+  (iOS 16). The two edge groups report their [sizes](<https://developer.apple.com/documentation/swiftui/layoutsubview/sizethatfits(_:)>)
+  under a [width proposal](<https://developer.apple.com/documentation/swiftui/proposedviewsize/init(width:height:)>).
+  The [centre anchor](<https://developer.apple.com/documentation/swiftui/layoutsubview/place(at:anchor:proposal:)>)
+  keeps the name on the screen axis even when only one edge has controls.
+- HexUITests uses the existing normalized coordinates with a [slow drag and hold](<https://developer.apple.com/documentation/xcuiautomation/xcuicoordinate/press(forduration:thendragto:withvelocity:thenholdforduration:)>)
+  after passing a target. This is an XCTest runner API with no app deployment requirement.
+  Trace polling uses the same bounded RunLoop approach as the readiness check.
+
+## Gallery stills and camera overlays (iOS 26, Swift 6)
+
+- GalleryPreviews is a serial actor. Its synchronous draw closure runs off the
+  main actor with no suspension between cache lookup and publication. Only
+  encoded Data crosses back to PlacesGallery. GalleryRenderer follows the
+  saved cutaway Metal test with a BGRA8 [texture](<https://developer.apple.com/documentation/metal/mtltexturedescriptor/texture2ddescriptor(pixelformat:width:height:mipmapped:)>) (8)
+  in [shared storage](https://developer.apple.com/documentation/metal/mtlstoragemode/shared) (9).
+  It [waits for completion](<https://developer.apple.com/documentation/metal/mtlcommandbuffer/waituntilcompleted()>) (8)
+  on that actor before [reading the pixels](<https://developer.apple.com/documentation/metal/mtltexture/getbytes(_:bytesperrow:from:mipmaplevel:)>) (8).
+  The interactive viewer keeps its existing asynchronous display path.
+- The [bitmap context](<https://developer.apple.com/documentation/coregraphics/cgcontext/init(data:width:height:bitspercomponent:bytesperrow:space:bitmapinfo:)-4fkaf>) (2)
+  owns the [pixel memory](https://developer.apple.com/documentation/coregraphics/cgcontext/data) (2).
+  Little-endian premultiplied-first matches Metal BGRA in [sRGB](https://developer.apple.com/documentation/coregraphics/cgcolorspace/srgb) (9).
+  [makeImage](<https://developer.apple.com/documentation/coregraphics/cgcontext/makeimage()>) (2)
+  and [pngData](<https://developer.apple.com/documentation/uikit/uiimage/pngdata()>) (12)
+  use the same image APIs as ReplayRGB and PhoneTrainingFactory. SwiftUI displays
+  the [decoded image](<https://developer.apple.com/documentation/uikit/uiimage/init(data:)>) (2).
+- The path, frames and marker share a bounds check before Core Animation
+  placement. The pre-recording badge is a second VStack child (13). Neither
+  change adds a timer or touches the camera session.
+
+## Place and Settings review (2026-12-30)
+
+- HexStyle uses [ToggleStyle](https://developer.apple.com/documentation/swiftui/togglestyle)
+  and the configuration's [isOn](https://developer.apple.com/documentation/swiftui/togglestyleconfiguration/ison)
+  (iOS 13). The visible button handles touch and VoiceOver. It uses
+  [accessibilityAddTraits](<https://developer.apple.com/documentation/swiftui/view/accessibilityaddtraits(_:)>) (14)
+  with [isToggle](https://developer.apple.com/documentation/swiftui/accessibilitytraits/istoggle) (17)
+  and the same [accessibilityValue](<https://developer.apple.com/documentation/swiftui/view/accessibilityvalue(_:)>) (16)
+  as ExpertSheet's wall control. The mark alone has an explicit Expert label.
+- IncompletePicture uses AfterStopPreview's still reader and
+  [image generator](<https://developer.apple.com/documentation/avfoundation/avassetimagegenerator/image(at:)>) (16).
+  It loads [duration](https://developer.apple.com/documentation/avfoundation/avpartialasyncproperty/duration) (15)
+  and checks [seconds](https://developer.apple.com/documentation/coremedia/cmtime/seconds) (4)
+  before requesting a frame near the end. The generator stays in the reader task.
+  Only the CGImage returns to SwiftUI's [decorative image](<https://developer.apple.com/documentation/swiftui/image/init(decorative:scale:orientation:)>) (13).
+- The gallery, wall selection and date labels reuse the existing SwiftUI and
+  Foundation calls. The globe menu uses a [localized date template](<https://developer.apple.com/documentation/foundation/dateformatter/setlocalizeddateformatfromtemplate(_:)>) (8).
+  Linux checks the date and visibility rules. The knob, VoiceOver switch
+  behaviour, decoded pictures and Metal output need Apple hardware or a simulator.
+
+## Textured place walls (2026-12-30)
+
+- ScanViewer reads each geometry node's [world transform](https://developer.apple.com/documentation/scenekit/scnnode/simdworldtransform)
+  and its [determinant](https://developer.apple.com/documentation/simd/simd_float4x4/determinant)
+  once at load. The SceneKit node APIs for [children](https://developer.apple.com/documentation/scenekit/scnnode/childnodes),
+  [geometry](https://developer.apple.com/documentation/scenekit/scnnode/geometry)
+  and [materials](https://developer.apple.com/documentation/scenekit/scngeometry/materials)
+  are available from iOS 8. The app already uses SIMD matrices in the scene camera.
+- TexturedView changes [isDoubleSided](https://developer.apple.com/documentation/scenekit/scnmaterial/isdoublesided)
+  and [cullMode](https://developer.apple.com/documentation/scenekit/scnmaterial/cullmode)
+  with [back](https://developer.apple.com/documentation/scenekit/scncullmode/back)
+  (iOS 8, SceneKit deprecated in iOS 26). Scene traversal and material edits stay
+  on the main actor. Only changing the scene sets up the orbit and camera.
+  After Stop and standalone views omit the override.
+- OpenMVS 2.3.0 [marks camera space](https://github.com/cdcseacave/openMVS/blob/v2.3.0/libs/MVS/SceneReconstruct.cpp#L897-L911)
+  and [orients the separating triangles](https://github.com/cdcseacave/openMVS/blob/v2.3.0/libs/MVS/SceneReconstruct.cpp#L1135-L1150)
+  toward it. Its [OBJ writer](https://github.com/cdcseacave/openMVS/blob/v2.3.0/libs/MVS/Mesh.cpp#L1561-L1589)
+  flips texture coordinates and retains vertex order. The LiDAR path in
+  `tools/pipeline/lidar_surface.py` lines 274–284 also winds toward free space.
+  Blender's [Y-up conversion](https://github.com/blender/blender/blob/v4.2.0/scripts/addons_core/io_scene_gltf2/blender/exp/gltf2_blender_gather_primitives_extract.py#L85-L88)
+  maps (x, y, z) to (x, z, −y), preserving handedness. GLTFKit2 0.5.9
+  [passes triangle indices through](https://github.com/warrenm/GLTFKit2/blob/0.5.9/GLTFKit2/GLTFKit2/GLTFSceneKit.m#L164-L228)
+  and [applies the node matrix](https://github.com/warrenm/GLTFKit2/blob/0.5.9/GLTFKit2/GLTFKit2/GLTFSceneKit.m#L920).
+- Phone USDZ output comes from [PhotogrammetrySession.modelFile](<https://developer.apple.com/documentation/realitykit/photogrammetrysession/request/modelfile(url:detail:geometry:)>) (iOS 17).
+  Its documented interface gives no guarantee about room-facing winding.
+  A phone result remains double-sided even when it replaces a failed cloud download.

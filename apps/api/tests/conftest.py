@@ -98,6 +98,7 @@ TABLES = (
     "assets",
     "layers",
     "sites",
+    "retention_passes",
 )
 
 

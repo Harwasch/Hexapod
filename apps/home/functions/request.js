@@ -27,7 +27,10 @@ export async function onRequestPost({ request }) {
       website: typeof asked.website === "string" ? asked.website.slice(0, 500) : "",
     }),
   }).catch(() => null);
-  if (sent?.ok) return answer(202, { status: "received" });
+  if (sent?.ok) {
+    const { video } = await sent.json().catch(() => ({}));
+    return answer(202, { status: "received", video });
+  }
   console.error("The API refused a scan request", sent?.status);
   // 422: its check of the address is stricter than a browser's.
   return sent?.status === 422 ? answer(400, { error: "email" }) : answer(502, { error: "busy" });

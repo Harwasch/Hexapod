@@ -53,7 +53,7 @@ from app.schemas import scene as s
 from app.services import blob_store, keyframes
 from app.services.errors import ConflictError, NotFoundError
 from app.services.place_transfer import append_rebased, belongs, rebase
-from app.services.relocalize import Array, Fit, View, agree, matrix, pose_of, solve
+from app.services.relocalize import Array, Fit, PhotoPair, View, agree, matrix, pose_of, solve
 from app.services.scene_history import publisher, visible_elements
 
 log = logging.getLogger(__name__)
@@ -250,7 +250,9 @@ def remember_location(scan: SceneScan, location: s.CoarseLocation | None) -> Non
 
 def vision_sigma(fit: Fit) -> tuple[float, float]:
     """A fit's 1-sigma, conservatively from its residual; the sim errors sit inside it."""
-    rms = fit.stats["rmsM"]
+    # A path of the wrong size leaves more: in the simulation the scan's middle ends up
+    # within 1.12 times that for 95 of 100 (`path_size`).
+    rms = max(fit.stats["rmsM"], fit.stats.get("offM", 0.0) / 2)
     return max(0.01, 2 * rms), max(0.25, math.degrees(2 * rms / max(fit.stats["spreadM"], 0.25)))
 
 
@@ -1283,8 +1285,11 @@ def compare(
             # An equal share of what is left, so one scan can't use up the others' time.
             now_s = time.monotonic()
             share = now_s + (deadline - now_s) / (len(shortlist) - turn)
-            agreed = agree(mine, others[other], share)
+            pairs: list[PhotoPair] = []
+            agreed = agree(mine, others[other], share, pairs)
             fit = agreed if agreed and agreed.automatic else fit
+            if not fit or not fit.automatic:
+                fit = _wrong_size(mine, others[other], pairs, deadline) or fit
         plan.tried.append(
             {
                 "scanId": str(other),
@@ -1310,6 +1315,28 @@ def compare(
     return plan
 
 
+def _wrong_size(
+    mine: list[View], refs: list[View], pairs: list[PhotoPair], deadline: float
+) -> Fit | None:
+    """A scan whose path is the wrong size, only when the pictures confirm the position."""
+    from app.services import path_size, place_check
+
+    found = path_size.fit(mine, refs, pairs) if get_settings().place_check else None
+    if not found or not found[0].automatic:
+        return None
+    fit, ours, theirs = found
+    # `replace` keeps each view's class, so estimated depth stays out here as well.
+    a, b = ([v for v in views if isinstance(v, ObservedView)] for views in (ours, theirs))
+    # It ends the search for this scan, so it may run a little past the deadline.
+    until = max(deadline, time.monotonic() + 0.5)
+    try:
+        ok = place_check.confirms(a, b, fit.transform, until)
+    except (TimeoutError, MemoryError, ValueError, OSError):
+        ok = False
+    log.info("Wrong path size: %s, pictures %s", fit.stats, "agree" if ok else "do not agree")
+    return fit if ok else None
+
+
 def _automatic(a: SceneScan, b: SceneScan) -> bool:
     return (a.scene_group or a.id) != (b.scene_group or b.id) and all(
         x.placement != "hand" and x.result not in ("confirmed", "moved") for x in (a, b)
@@ -1328,7 +1355,10 @@ def _check_pictures(
     until = min(deadline, time.monotonic() + place_check.BUDGET_S)
     scan = chosen[0]
     eligible = {x.id: x for x in chosen[1:] if _automatic(scan, x)}
-    if not any(c.other in eligible for c in plan.candidates):
+    # A scan of the wrong size was checked with its photos where they really were; as stored
+    # they are too far off to compare (`_wrong_size`).
+    unseen = [c for c in plan.candidates if "offM" not in c.stats]
+    if not any(c.other in eligible for c in unseen):
         return {}
     if time.monotonic() >= until:
         raise TimeoutError
@@ -1347,7 +1377,7 @@ def _check_pictures(
 
     mine = observed(scan)
     held = {}
-    for c in plan.candidates:
+    for c in unseen:
         other = eligible.get(c.other)
         if other is None or not mine:
             continue

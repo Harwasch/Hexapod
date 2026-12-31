@@ -11,7 +11,16 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, SmallInteger, String, Text
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    SmallInteger,
+    String,
+    Text,
+)
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -128,3 +137,14 @@ class DeletionReceipt(UUIDPrimaryKeyMixin, Base):
     counts: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
     #: When the last database backup holding this data expires.
     backups_clear_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class RetentionPass(Base):
+    """The one row that says when the retention purge last finished, and what it removed."""
+
+    __tablename__ = "retention_passes"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_retention_passes_one_row"),)
+
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, autoincrement=False)
+    finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    counts: Mapped[dict[str, Any]] = mapped_column(JSONB)

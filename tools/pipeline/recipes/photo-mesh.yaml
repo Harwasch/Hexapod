@@ -28,6 +28,8 @@ stages:
       min_turn_deg: 5.0
       # Every LiDAR frame, not only those of the kept photos, for the quick build.
       lidar_between: true
+      # The phone's path put right part by part from its LiDAR, before anything uses it.
+      true_path: true
       threads: 8
     gpu:
       # Decoding a 4K movie took the worker's own small machine two minutes. This one
@@ -84,6 +86,9 @@ stages:
       fill_lidar: true
       # Size the finished mesh by the phone's LiDAR when two comparisons agree on it.
       true_scale: true
+      # Share of LiDAR readings two frames must agree on within 2 cm, else no finished model.
+      # Measured on three scans: 0.53-0.55 with a doubled room, 0.64 or more on usable ones.
+      min_surface_fit: 0.60
       # The size the web gets, built directly and not refined: refining a bigger surface and
       # simplifying it afterwards left thousands of pinholes.
       surface_triangles: 1000000

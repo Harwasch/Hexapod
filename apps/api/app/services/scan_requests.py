@@ -26,7 +26,9 @@ from sqlalchemy.orm import Session
 from app.models.scan_request import ScanRequest
 from app.schemas.geojson import Footprint
 from app.schemas.scan_request import ScanRequestCreate, ScanRequestRead
+from app.services import request_videos
 from app.services.errors import InvalidInputError
+from app.storage import ObjectStorage
 
 FOOTPRINT: TypeAdapter[Footprint] = TypeAdapter(Footprint)
 
@@ -113,10 +115,12 @@ def stored_today(db: Session) -> int:
 
 def create_scan_request(
     db: Session, payload: ScanRequestCreate, *, daily_cap: int, clean_timeout_ms: int
-) -> None:
-    """Stores a request, or quietly drops one whose honeypot was filled in."""
+) -> str:
+    """Stores a request, or quietly drops one whose honeypot was filled in. Returns the token of
+    its private video link either way; a dropped one's opens nothing."""
+    token = request_videos.new_token()
     if payload.website.strip():
-        return
+        return token
     # A cheap look first, so a capped day cleans nothing; the count that decides is below.
     if stored_today(db) >= daily_cap:
         raise DailyCapReached
@@ -150,6 +154,7 @@ def create_scan_request(
                 parcel_ids=payload.parcel_ids,
                 outline_unvalidated=raw is not None,
                 raw_outline=raw,
+                video_token_hash=request_videos.digest(token),
             )
         )
         db.commit()
@@ -160,9 +165,10 @@ def create_scan_request(
         raise InvalidInputError(
             "Part of this request could not be stored. Check it and send it again."
         ) from error
+    return token
 
 
-def list_scan_requests(db: Session, limit: int) -> list[ScanRequestRead]:
+def list_scan_requests(db: Session, storage: ObjectStorage, limit: int) -> list[ScanRequestRead]:
     """The most recent requests first. A stored outline that cannot be read back is left out
     of its row (and flagged), never allowed to fail the whole list."""
     rows = db.execute(
@@ -195,6 +201,10 @@ def list_scan_requests(db: Session, limit: int) -> list[ScanRequestRead]:
                 outline_unvalidated=row.outline_unvalidated,
                 area_m2=float(area) if area is not None and boundary is not None else None,
                 parcel_ids=list(row.parcel_ids),
+                video_received_at=row.video_received_at,
+                video_url=storage.presign_get(row.video_key)
+                if row.video_received_at and row.video_key
+                else None,
             )
         )
     return result

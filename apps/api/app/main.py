@@ -104,6 +104,7 @@ PUBLIC_BODY_LIMITS: dict[str, int] = {
     "/api/v1/guest-scans": 1024,
     # 2,000 characters of reason, each up to 12 bytes as escaped JSON, and the short fields.
     "/api/v1/reports": 32_768,
+    "/api/v1/scan-requests/video": 32_768,
     "/api/v1/scan-requests": 262_144,
 }
 BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
@@ -120,6 +121,9 @@ PUBLIC_RATE_LIMITS: dict[str, str] = {
     "/api/v1/guest-scans": "guest_scans",
     "/api/v1/reports": "reports",
     "/api/v1/scan-requests": "scan_requests",
+    "/api/v1/scan-requests/video": "request_videos",
+    "/api/v1/scan-requests/video/finish": "request_videos",
+    "/api/v1/scan-requests/video/status": "request_videos",
 }
 
 

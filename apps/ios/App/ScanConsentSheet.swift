@@ -8,7 +8,7 @@ import SwiftUI
 
   var body: some View {
     VStack(alignment: .leading, spacing: 18) {
-      Text("Before you scan").placeTitle(24)
+      Text("Before you scan").placeTitle(.title)
       item("camera.viewfinder", "Video, depth and photos of what you scan")
       item("location", "Where you scanned")
       item("icloud.and.arrow.up", "Uploaded to build your 3D model")
@@ -16,19 +16,19 @@ import SwiftUI
       HStack(spacing: 18) {
         if let url = LegalLinks.privacy(web) { Link("Privacy", destination: url) }
         if let url = LegalLinks.terms(web) { Link("Terms", destination: url) }
-      }.font(.inter(15, .medium)).foregroundStyle(HexStyle.teal)
+      }.font(.instrument(.body)).foregroundStyle(HexStyle.ink)
       Spacer(minLength: 0)
       Button(action: agree) {
-        Text("Agree and scan").font(.inter(17, .semibold)).frame(maxWidth: .infinity, minHeight: 56)
-          .foregroundStyle(HexStyle.background)
-          .background(HexStyle.teal, in: RoundedRectangle(cornerRadius: 18))
+        Text("Agree and scan").font(.instrument(.label, strong: true)).frame(maxWidth: .infinity, minHeight: 56)
+          .foregroundStyle(HexStyle.bg)
+          .background(HexStyle.ink, in: RoundedRectangle(cornerRadius: HexStyle.large))
       }.accessibilityIdentifier("consent.agree")
       Button(action: decline) {
-        Text("Not now").font(.inter(16)).frame(maxWidth: .infinity, minHeight: 44)
+        Text("Not now").font(.instrument(.label, strong: true)).frame(maxWidth: .infinity, minHeight: 44)
       }.accessibilityIdentifier("consent.decline")
     }
-    .padding(24).foregroundStyle(.white).buttonStyle(.plain)
-    .background(HexStyle.background.ignoresSafeArea())
+    .padding(24).foregroundStyle(HexStyle.ink).buttonStyle(.plain)
+    .background(HexStyle.bg.ignoresSafeArea())
     .presentationDetents([.large]).interactiveDismissDisabled()
     .preferredColorScheme(.dark)
     .accessibilityElement(children: .contain).accessibilityIdentifier("consent.screen")
@@ -36,9 +36,9 @@ import SwiftUI
 
   private func item(_ symbol: String, _ text: String) -> some View {
     HStack(spacing: 14) {
-      Image(systemName: symbol).font(.system(size: 18, weight: .medium)).foregroundStyle(HexStyle.teal)
+      Image(systemName: symbol).font(.system(size: 18, weight: .medium)).foregroundStyle(HexStyle.ink)
         .frame(width: 28)
-      Text(text).font(.inter(16))
+      Text(text).font(.instrument(.label, strong: true))
     }
   }
 }

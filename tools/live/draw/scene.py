@@ -5,6 +5,7 @@ import io
 import json
 import struct
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
@@ -13,12 +14,19 @@ from scipy.spatial import cKDTree  # type: ignore[import-untyped]
 from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 
 from change.support import placed_chunk
-from draw.build import surface
-from draw.contract import Camera
+from draw.build import scan_grid, surface
+from draw.contract import Camera, render_depth
 from draw.frames import Frame, Row, millis
 from register.mesh import Mesh, checkpoint
 
 Read = Callable[[int], Awaitable[bytes]]
+
+
+def original_jpeg(data: bytes) -> bytes:
+    magic, w, h = struct.unpack_from("<4sHH", data)
+    if magic != b"T2KF":
+        raise ValueError("expected keyframe")
+    return data[24 + 2 * w * h :]
 
 
 def keyframe(row: Row, data: bytes) -> Frame:
@@ -182,9 +190,10 @@ async def previews(rows: list[Row], read: Read) -> list[tuple[Row, bytes]]:
 
     async def fetch() -> None:
         for i, row in items:
+            checkpoint()
             results[i] = await read(row["version"])
 
-    tasks = [asyncio.create_task(fetch()) for _ in range(min(len(rows), 12))]
+    tasks = [asyncio.create_task(fetch()) for _ in range(min(len(rows), 4))]
     try:
         await asyncio.gather(*tasks)
     finally:
@@ -192,6 +201,20 @@ async def previews(rows: list[Row], read: Read) -> list[tuple[Row, bytes]]:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
     return list(zip(rows, results, strict=True))
+
+
+def placed_rows(snapshot: Row) -> list[Row]:
+    """Drop evidence from scans placed only by GPS and compass, which can be metres off."""
+    loose = {
+        s["sensorId"]
+        for s in snapshot["scans"]
+        if s["sensorId"] and s.get("placement") == "approximate"
+    }
+    return [
+        e
+        for e in snapshot["elements"]
+        if loose.isdisjoint(p for ref in [e["id"], *e["evidenceRefs"]] for p in ref.split(":"))
+    ]
 
 
 def scene_rows(rows: list[Row], hidden: str | None) -> tuple[list[Row], list[Row], list[Row]]:
@@ -203,11 +226,9 @@ def scene_rows(rows: list[Row], hidden: str | None) -> tuple[list[Row], list[Row
             not hidden or all(hidden not in ref.split(":") for ref in [e["id"], *e["evidenceRefs"]])
         )
     ]
-    # Same bounded keyframe window as services.place_frames; order by revision, never HTTP arrival.
-    photos = sorted(
-        (e for e in visible if e["layer"] == "photo" and e["class"] == "keyframe"),
-        key=lambda e: e["version"],
-    )[-128:]
+    # Revision order also fixes the tie break across HTTP and element-list order.
+    visible.sort(key=lambda e: e["version"])
+    photos = [e for e in visible if e["layer"] == "photo" and e["class"] == "keyframe"]
     models = [
         e for e in visible if e["layer"] == "real" and e["class"] == "mesh-lod" and not e.get("lod")
     ]
@@ -215,18 +236,69 @@ def scene_rows(rows: list[Row], hidden: str | None) -> tuple[list[Row], list[Row
     return photos, models, chunks
 
 
+@dataclass
+class SceneCache:
+    """One immutable scan snapshot per place worker. Never cache live or target inputs."""
+
+    budget: int = 256 << 20
+    key: tuple = ()
+    value: tuple[list[Frame], Mesh | None, set[str]] | None = None
+
+
+def index_scans(scans: list[Frame], mesh: Mesh | None) -> tuple[list[Frame], int]:
+    frames = []
+    size = 0
+    if mesh:
+        size += mesh.triangles.nbytes + mesh.uv.nbytes + mesh.texture.nbytes
+    for raw in scans:
+        checkpoint()
+        frame = raw.upright()
+        if mesh:
+            z = render_depth(mesh, scan_grid(frame.camera))
+            frame = replace(frame, mesh_depth=z)
+            size += z.nbytes
+        size += len(frame.jpeg or b"") + (frame.depth.nbytes if frame.depth is not None else 0)
+        frames.append(frame)
+    return frames, size
+
+
 async def read_scene(
-    rows: list[Row], read: Read, hidden: str | None
+    rows: list[Row],
+    read: Read,
+    hidden: str | None,
+    *,
+    cache: SceneCache | None = None,
+    small: Read | None = None,
 ) -> tuple[list[Frame], Mesh | None, set[str]]:
     photos, models, chunks = scene_rows(rows, hidden)
+    key = tuple(
+        (e["id"], e["version"], tuple(e["evidenceRefs"]), tuple(e["pose"]))
+        for e in photos + models + chunks
+    )
+    if cache and cache.value is not None:
+        if key == cache.key:
+            frames, mesh, sources = cache.value
+            return frames, mesh, sources.copy()
+        cache.value = None
+
     sources = {e["evidenceRefs"][0] for e in photos + models}
     scans, parts = [], []
-    for e, data in await previews(photos + models, read):
-        if e["layer"] == "photo":
-            scans.append(await asyncio.to_thread(keyframe, e, data))
-        else:
-            parts.extend(await asyncio.to_thread(photo_mesh, e, data))
+    # The element pose alone lacks the normalized lens and depth. Request only
+    # reduced keyframes, in batches so we don't retain a second copy of the pool.
+    for start in range(0, len(photos), 32):
+        for e, data in await previews(photos[start : start + 32], small or read):
+            checkpoint()
+            frame = await asyncio.to_thread(keyframe, e, data)
+            scans.append(replace(frame, scan_revision=e["version"]) if small else frame)
+    for e, data in await previews(models, read):
+        parts.extend(await asyncio.to_thread(photo_mesh, e, data))
     if parts or not chunks:
-        return scans, await asyncio.to_thread(atlas, parts), sources
-    sources.update(e["evidenceRefs"][0] for e in chunks)
-    return scans, await asyncio.to_thread(fused, await previews(chunks, read), scans), sources
+        mesh = await asyncio.to_thread(atlas, parts)
+    else:
+        sources.update(e["evidenceRefs"][0] for e in chunks)
+        mesh = await asyncio.to_thread(fused, await previews(chunks, read), scans)
+    frames, size = await asyncio.to_thread(index_scans, scans, mesh)
+    if cache and size <= cache.budget:
+        cache.key = key
+        cache.value = frames, mesh, sources.copy()
+    return frames, mesh, sources

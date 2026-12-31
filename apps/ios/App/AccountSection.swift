@@ -26,7 +26,7 @@ import SwiftUI
       case .signedIn(_, let founder): signedIn(founder)
       }
       if let failure {
-        Text(failure).font(.inter(14)).foregroundStyle(HexStyle.red)
+        Text(failure).font(.instrument(.body, strong: true)).foregroundStyle(HexStyle.ink)
           .accessibilityIdentifier("account.error")
       }
     }
@@ -52,7 +52,7 @@ import SwiftUI
   }
 
   @ViewBuilder private func enter(_ sent: String) -> some View {
-    Text(sent).font(.inter(14)).foregroundStyle(HexStyle.muted)
+    Text(sent).font(.instrument(.body, strong: true)).foregroundStyle(HexStyle.mute)
     TextField("Code", text: $code)
       .keyboardType(.numberPad).textContentType(.oneTimeCode)
       .frame(minHeight: 44).focused($editing).accessibilityIdentifier("account.code")
@@ -69,7 +69,7 @@ import SwiftUI
   }
 
   @ViewBuilder private func age(_ minimum: Int) -> some View {
-    Text("Are you \(minimum) or older?").font(.inter(16, .medium))
+    Text("Are you \(minimum) or older?").font(.instrument(.label))
     action("Yes", "account.ageYes") { run { try await account.confirmAge() } }
     plain("No", "account.ageNo") { run { await account.signOut() } }
   }
@@ -78,7 +78,7 @@ import SwiftUI
     plain("Sign out", "account.signOut") { run { await account.signOut() } }
     if !founder {
       Button("Delete account") { deleting = true }
-        .foregroundStyle(HexStyle.red).frame(minHeight: 44)
+        .foregroundStyle(HexStyle.ink).frame(minHeight: 44)
         .accessibilityIdentifier("account.delete")
     }
   }
@@ -86,14 +86,14 @@ import SwiftUI
   private func action(_ title: String, _ id: String, enabled: Bool = true,
     _ perform: @escaping @MainActor () -> Void) -> some View {
     Button(action: perform) {
-      Text(title).font(.inter(16, .semibold)).frame(maxWidth: .infinity, minHeight: 48)
-        .foregroundStyle(HexStyle.background)
-        .background(HexStyle.teal.opacity(enabled ? 1 : 0.4), in: RoundedRectangle(cornerRadius: 14))
+      Text(title).font(.instrument(.label, strong: true)).frame(maxWidth: .infinity, minHeight: 48)
+        .foregroundStyle(HexStyle.bg)
+        .background(HexStyle.ink.opacity(enabled ? 1 : 0.4), in: RoundedRectangle(cornerRadius: HexStyle.small))
     }.disabled(!enabled).accessibilityIdentifier(id)
   }
 
   private func plain(_ title: String, _ id: String, _ perform: @escaping @MainActor () -> Void) -> some View {
-    Button(title, action: perform).foregroundStyle(HexStyle.muted).frame(minHeight: 44)
+    Button(title, action: perform).foregroundStyle(HexStyle.mute).frame(minHeight: 44)
       .accessibilityIdentifier(id)
   }
 

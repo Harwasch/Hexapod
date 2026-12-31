@@ -14,7 +14,7 @@
       view.colorPixelFormat = .bgra8Unorm
       view.framebufferOnly = false
       view.preferredFramesPerSecond = 30
-      view.clearColor = MTLClearColor(red: 0.018, green: 0.03, blue: 0.035, alpha: 1)
+      view.clearColor = .scanGround
       context.coordinator.configure(view)
       view.delegate = context.coordinator
       return view

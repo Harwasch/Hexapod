@@ -41,17 +41,17 @@ import Voice
       if !camera {
         CapturesScreen(registry: registry, initialScan: model?.requestedPlace,
           scan: { row in open(row, start: row != nil) }, home: true,
-          settings: { showSettings = true }, pair: { showPair = true })
+          settings: { showSettings = true })
       } else if let model {
         CameraScreen(model: model, registry: registry, onCaptures: { camera = false },
-          onSettings: { showSettings = true }).id(revision)
+          onSettings: { showSettings = true }, covered: showSettings || showPair || browser != nil).id(revision)
       } else {
         ZStack(alignment: .bottom) {
-          HexStyle.background.ignoresSafeArea()
+          HexStyle.bg.ignoresSafeArea()
           HStack {
             Button("Captures", systemImage: "square.grid.2x2") { camera = false }
               .instrument().accessibilityIdentifier("home.captures")
-            Button("Retry", systemImage: "camera") { apply() }.instrument().foregroundStyle(HexStyle.amber)
+            Button("Retry", systemImage: "camera") { apply() }.instrument().foregroundStyle(HexStyle.ink)
             Button("Settings", systemImage: "gearshape") { showSettings = true }
               .instrument().accessibilityIdentifier("home.settings")
           }.labelStyle(.iconOnly).padding(16).background(.regularMaterial, in: Capsule()).padding()
@@ -59,7 +59,7 @@ import Voice
       }
     }
     .navigationDestination(isPresented: $showSettings) {
-      SettingsScreen(registry: registry, scanFromStorage: model?.savedCapture == nil ? { row in
+      SettingsScreen(registry: registry, connect: { showPair = true }, scanFromStorage: model?.savedCapture == nil ? { row in
         showSettings = false
         open(row, start: true)
       } : nil)
@@ -200,10 +200,9 @@ import Voice
   var body: some View {
     NavigationStack {
       Form {
-        if Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt" {
-          Toggle("Enable testing", isOn: $testingEnabled)
-        }
-        Toggle("Scan tools", isOn: $scanTools).accessibilityIdentifier("testing.scanTools")
+        Toggle("Enable testing", isOn: $testingEnabled).toggleStyle(HexToggleStyle())
+        Toggle("Scan tools", isOn: $scanTools).toggleStyle(HexToggleStyle())
+          .accessibilityIdentifier("testing.scanTools")
         Section("Providers") {
           ForEach(PieceRegistry.options, id: \.key) { option in
             Picker(

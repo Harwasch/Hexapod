@@ -138,7 +138,10 @@ import Upload
 @Test func captureScreensUseTheSameIndicatorAndKeepDiagnosticsSeparateFromMedia() throws {
   let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
   let home = try String(contentsOf: app.appendingPathComponent("HomeScreen.swift"), encoding: .utf8)
-  #expect(home.components(separatedBy: "UploadIndicator(upload:").count == 3)
+  let place = try String(contentsOf: app.appendingPathComponent("PlaceScreen.swift"), encoding: .utf8)
+  for screen in [home, place] {
+    #expect(screen.components(separatedBy: "UploadIndicator(upload:").count == 2)
+  }
   #expect(home.contains("if upload.canRetry"))
   #expect(!home.contains("Button(\"Retry upload\""))
   #expect(!home.contains("capture.local.upload?.lastError"))
@@ -347,14 +350,15 @@ private struct WaitingUpload: FixtureCaptureServing {
   #expect(CaptureStatus.cloudRefineEstimatedCost == "$1–3")
   let confirm = try #require(home.range(of: "ScanConfirmation(action: .refine)"))
   let action = home[button.upperBound..<confirm.lowerBound]
-  #expect(action.contains("refineConfirmation = true"))
+  #expect(action.contains("operation.active = .refine"))
   #expect(action.contains("Image(systemName: \"cube\")"))
   #expect(!action.contains("refineInCloud("))
   #expect(home[confirm.upperBound...].contains("refineInCloud(capture.local)"))
   let display = try #require(home.range(of: "private struct ModelSteps: View"))
   let end = try #require(home.range(of: "private struct ReconstructionStatus: View"))
   let steps = home[display.upperBound..<end.lowerBound]
-  #expect(steps.contains("Phase.allCases") && steps.contains(".red"))
+  #expect(steps.contains("Phase.allCases") && !steps.contains(".red"))
+  #expect(steps.contains("progress.failure != nil") && steps.contains("exclamationmark.circle.fill"))
   #expect(steps.components(separatedBy: "Text(").count == 2)
   #expect(steps.contains(#"Text("\(progress.percent)%")"#))
   #expect(!home.contains("viewerSource != nil { viewing = true }"))
@@ -371,4 +375,50 @@ private struct WaitingUpload: FixtureCaptureServing {
   for phase in [UploadPresentation.Phase.uploading, .paused, .failed] {
     #expect(!PostScanExit.leaves(phase, replaying: false))
   }
+}
+
+@Test func placeRetryRequiresAnExistingSafeAction() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let directory = root.appendingPathComponent("Captures/test")
+  try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+  var upload = try UploadState(name: "Room", totalBytes: 100)
+  upload.lastError = "Upload failed"
+  let failed = UploadPresentation(upload, starting: false, waiting: false)
+  let busy = UploadPresentation(upload, starting: true, waiting: false)
+  var row = CaptureRow(LocalCapture(directory: directory, upload: upload))
+  func retry(_ transfer: UploadPresentation, job: ModelJob.Phase? = nil, enabled: Bool = true,
+    signedIn: Bool = true, issue: String? = nil) -> PlaceRetry? {
+    PlaceRetry.scan(row, upload: transfer, issue: issue, signedIn: signedIn,
+      model: job, canBuild: enabled)
+  }
+  #expect(retry(failed) == .upload)
+  #expect(retry(failed, job: .failed) == .upload)
+  #expect(retry(failed, job: .failed, signedIn: false) == .phone)
+  #expect(retry(failed, job: .failed, issue: "Sign in") == .phone)
+  #expect(retry(failed, job: .failed, issue: "Location needed") == .phone)
+  #expect(retry(busy) == nil)
+  #expect(retry(failed, signedIn: false) == nil)
+  #expect(retry(failed, issue: "Location needed") == nil)
+  #expect(retry(failed, issue: "Sign in") == nil)
+  upload.storedInCloud = true
+  let stored = UploadPresentation(upload, starting: false, waiting: false)
+  row = CaptureRow(LocalCapture(directory: directory, upload: upload))
+  row.remote = try JSONDecoder().decode(CatalogCaptureState.self, from: Data(#"{"status":"error","jobs":[]}"#.utf8))
+  #expect(PlaceStatus.scan(row, job: nil, upload: stored).word == "Failed")
+  #expect(retry(stored) == nil)
+  #expect(retry(stored, issue: "Retry cloud") == nil)
+  try CloudRefineIntent.confirm(for: row.local)
+  #expect(retry(stored, issue: "Retry cloud") == .upload)
+  try CloudRefineIntent.complete(for: row.local)
+  #expect(retry(stored, job: .failed) == .phone)
+  #expect(retry(stored, job: .failed, enabled: false) == nil)
+  #expect(retry(stored, job: .running) == nil)
+  try Data().write(to: directory.appendingPathComponent("frames.jsonl"))
+  #expect(row.local.interrupted)
+  #expect(retry(failed, job: .failed) == nil)
+  try FileManager.default.removeItem(at: directory.appendingPathComponent("frames.jsonl"))
+  try JSONEncoder().encode(StoredScan(captureID: UUID(), bytes: 100))
+    .write(to: directory.appendingPathComponent(StoredScan.file))
+  #expect(retry(failed, job: .failed) == nil)
 }

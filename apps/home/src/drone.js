@@ -48,8 +48,8 @@
     return { L, fog };
   };
   const show = (air, cam, b, k) => {
-    air.draw(cam, b.L, { k });
-    if (b.fog.length) air.draw(cam, b.fog, { k: k * 0.16 });
+    air.draw(cam, b.L, { k, studio: "drone" });
+    if (b.fog.length) air.draw(cam, b.fog, { k: k * 0.16, studio: "drone" });
   };
   const lens = (p, h, k) => [
     p[0] + Math.cos(h) * NECK * k,
@@ -451,7 +451,7 @@
           b = body(this.p, this.h, this.tilt, this.bank, this.down, m.k, this.t, this.spin),
           L = [["dock", chain(T(m.home[0], m.home[1], 0.012), SK(m.k))]];
         air.shade(cam, L.concat(b.L), 0.3 * k, W.sun, W.room);
-        air.draw(cam, L, { k });
+        air.draw(cam, L, { k, studio: "drone" });
         show(air, cam, b, k);
       } else {
         const A = this.A,

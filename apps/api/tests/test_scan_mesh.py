@@ -168,6 +168,11 @@ def test_progress_walks_the_step_bar(client: TestClient, db: Session) -> None:
     rows[2].metrics = {}
     db.commit()
     assert progress(client, place, scan)["error"] == "Mesh failed"
+    job.error = "stage 'mesh' failed: quality gate surface-fit: measured 0.4, limit 0.55 -- bent"
+    db.commit()
+    assert progress(client, place, scan)["error"] == "Scan again"
+    job.error = None
+    db.commit()
     rows[1].status, rows[2].status = RunStatus.ERROR, RunStatus.NOT_STARTED
     db.commit()
     assert progress(client, place, scan)["error"] == "Alignment failed"
@@ -488,10 +493,18 @@ def test_publish_refuses_a_deleted_scan_and_bad_documents(db: Session, tmp_path:
     assert not meshes(db, head)
 
 
+@pytest.mark.parametrize("kept", [None, "it covers 61% of the LiDAR, the model shown 100%"])
 def test_the_worker_publishes_a_finished_mesh_run(
-    db: Session, sessions: sessionmaker[Session], storage: S3Storage, tmp_path: Path
+    db: Session,
+    sessions: sessionmaker[Session],
+    storage: S3Storage,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kept: str | None,
 ) -> None:
+    monkeypatch.setattr(mesh_publish, "lost_too_much", lambda *_: kept)
     head, scan, capture = mesh_place(db)
+    capture.metadata_ = {"bundleFormat": "hex-capture-v1"}
     capture.files = [
         CaptureFile(
             filename="capture.hexcap",
@@ -512,8 +525,13 @@ def test_the_worker_publishes_a_finished_mesh_run(
     done = db.get(Job, job.id)
     assert done is not None and done.status is RunStatus.COMPLETE, done.error if done else None
     found = meshes(db, head)
-    assert sorted(e.lod or 0 for e in found.values()) == [0, 1]
+    assert sorted(e.lod or 0 for e in found.values()) == ([] if kept else [0, 1])
     assert scan_progress.job_progress(db, done).step == "ready"
+    # No photo arrived while it was recorded: the pass that adds them is next in line, also
+    # when the model shown before stayed.
+    follow = select(Job).where(Job.capture_id == capture.id, Job.id != job.id)
+    queued = db.scalars(follow).all()
+    assert [(j.recipe, j.status) for j in queued] == [("photo-fullres", RunStatus.NOT_STARTED)]
 
 
 def test_bounds_follow_the_scan_pose() -> None:
@@ -728,7 +746,7 @@ def test_one_scan_cannot_use_up_the_time_of_the_others(
     clock = [0.0]
     shares: list[float] = []
 
-    def agree(_mine: Any, _theirs: Any, deadline: float) -> None:
+    def agree(_mine: Any, _theirs: Any, deadline: float, _found: Any) -> None:
         shares.append(deadline - clock[0])
         clock[0] = deadline + 0.01  # a comparison stops just after its time is up
 

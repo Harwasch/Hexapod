@@ -208,7 +208,7 @@ export default function RoomView({
           />
         )}
         {session && <ScaleBar view={session.view} />}
-        {session && !history && <PlaceScenes session={session} place={model.scene.id} />}
+        {session && <PlaceScenes session={session} place={model.scene.id} at={cursor} />}
         {session && !history && model.scene.scanId && (
           <AfterStop
             key={model.scene.scanId}

@@ -11,7 +11,29 @@ import SwiftUI
 import UIKit
 import Upload
 
-private typealias CameraStyle = HexStyle
+/// Measure the controls at each edge, then give the centred place name
+/// all the room between the wider control and its mirror.
+private struct CameraHeaderLayout: Layout {
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    guard subviews.count == 3 else { return .zero }
+    let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+    let ideal = sizes[1].width + 2 * (max(sizes[0].width, sizes[2].width) + 6)
+    let width = proposal.width ?? ideal
+    return CGSize(width: width.isFinite ? width : ideal, height: max(sizes[0].height, sizes[1].height, sizes[2].height))
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    guard subviews.count == 3 else { return }
+    let side = ProposedViewSize(width: max(0, (bounds.width - 44) / 2 - 6), height: bounds.height)
+    let leading = subviews[0].sizeThatFits(side)
+    let trailing = subviews[2].sizeThatFits(side)
+    let inset = max(leading.width, trailing.width) + 6
+    let title = ProposedViewSize(width: max(0, bounds.width - 2 * inset), height: bounds.height)
+    subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading, proposal: side)
+    subviews[1].place(at: CGPoint(x: bounds.midX, y: bounds.midY), anchor: .center, proposal: title)
+    subviews[2].place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing, proposal: side)
+  }
+}
 
 /// Places opens the camera for a preview or an immediate scan.
 @MainActor struct CameraScreen: View {
@@ -90,31 +112,38 @@ private typealias CameraStyle = HexStyle
   @State private var showSites = false
   private let registry: PieceRegistry?
   @State private var latestThumbnail: UIImage?
+  @State private var thumbnailDirectory: URL?
+  @State private var scanWarnings: [String] = []
   @State private var fixtureBackground: UIImage?
   private let onCaptures: (() -> Void)?
   private let onSettings: (() -> Void)?
+  private let covered: Bool
+  private let preRecordAccessory: (() -> AnyView)?
 
   init(
     model: CameraModel, registry: PieceRegistry? = nil, onCaptures: (() -> Void)? = nil,
-    onSettings: (() -> Void)? = nil
+    onSettings: (() -> Void)? = nil, covered: Bool = false,
+    preRecordAccessory: (() -> AnyView)? = nil
   ) {
     _model = State(initialValue: model)
     self.registry = registry
     self.onCaptures = onCaptures
     self.onSettings = onSettings
+    self.covered = covered
+    self.preRecordAccessory = preRecordAccessory
   }
 
   var body: some View {
     ZStack {
-      CameraStyle.background.ignoresSafeArea()
+      HexStyle.bg.ignoresSafeArea()
       cameraSurface
       if model.savedCapture == nil {
         VStack(spacing: 0) {
-          LinearGradient(colors: [HexStyle.shade.opacity(0.8), .clear], startPoint: .top, endPoint: .bottom)
+          LinearGradient(colors: [HexStyle.bg.opacity(0.8), .clear], startPoint: .top, endPoint: .bottom)
             .frame(height: model.recording ? 150 : 160)
           Spacer()
           if !model.recording {
-            LinearGradient(colors: [.clear, HexStyle.shade.opacity(0.9)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [.clear, HexStyle.bg.opacity(0.9)], startPoint: .top, endPoint: .bottom)
               .frame(height: 240)
           }
         }.ignoresSafeArea().allowsHitTesting(false)
@@ -124,10 +153,10 @@ private typealias CameraStyle = HexStyle
           Button {
             model.openPin(pin.id)
           } label: {
-            Text("\(pin.id + 1)").font(.system(size: 13, weight: .bold, design: .rounded))
-              .foregroundStyle(.black).frame(width: 24, height: 24)
-              .background(CameraStyle.teal, in: Circle())
-              .overlay(Circle().stroke(.white.opacity(0.9), lineWidth: 1.5))
+            Text("\(pin.id + 1)").font(.counter(.caption))
+              .foregroundStyle(HexStyle.bg).frame(width: 24, height: 24)
+              .background(HexStyle.ink, in: Circle())
+              .overlay(Circle().stroke(HexStyle.ink.opacity(0.9), lineWidth: 1.5))
               .shadow(radius: 3)
               .frame(width: 44, height: 44).contentShape(Rectangle())
           }.accessibilityLabel("Subject \(pin.id + 1)")
@@ -141,13 +170,16 @@ private typealias CameraStyle = HexStyle
       if let area, let session = area.session {
         AreaSurface(owner: area, session: session)
       } else if area?.saving == true {
-        CameraStyle.background.ignoresSafeArea().overlay { ProgressView() }
+        HexStyle.bg.ignoresSafeArea().overlay { ProgressView() }
       }
       if let directory = model.savedCapture {
         let capture = LocalCapture(directory: directory, upload: nil)
+        // Never borrow a picture from a different scan while this one decodes.
+        let thumbnail = thumbnailDirectory == directory ? latestThumbnail : nil
+        let poster = ScanPoster(image: thumbnail ?? fixtureBackground, reading: thumbnailDirectory != directory)
         if capture.canTrainSplat || (capture.freed && !capture.isModel) {
-          ScanBuildSheet(capture: capture, siteName: model.siteName, siteID: model.siteID,
-            focus: model.viewCentre, onSettings: onSettings, onSite: { showSites = true },
+          SavedPlace(capture: capture, siteName: model.siteName, siteID: model.siteID,
+            covered: covered || showSites, poster: poster, focus: model.viewCentre, onSettings: onSettings, onSite: { showSites = true },
             resume: model.resumeScan, close: model.dismissCapture,
             open: {
               model.requestedPlace = capture.id
@@ -158,6 +190,7 @@ private typealias CameraStyle = HexStyle
           CaptureUploadScreen(
             capture: capture,
             siteName: model.siteName, siteID: model.siteID, duration: model.captureDuration,
+            covered: covered || showSites, poster: poster,
             onSettings: onSettings, onSite: { showSites = true }, done: model.dismissCapture,
             leave: {
               model.requestedPlace = capture.id
@@ -167,7 +200,7 @@ private typealias CameraStyle = HexStyle
         }
       }
     }
-    .foregroundStyle(CameraStyle.text)
+    .foregroundStyle(HexStyle.ink)
     // Give the screen its own AX container instead of overriding every control's ID.
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("camera.screen")
@@ -203,12 +236,15 @@ private typealias CameraStyle = HexStyle
     }) {
       ScanPlacePicker { id, name in model.pickPlace(id, name: name) }
     }
-    .task(id: model.latestCapture) {
+    .task(id: model.latestCapture, priority: .userInitiated) {
       if let directory = model.latestCapture {
         if !LaunchMode.current.isUITest {
           UserDefaults.standard.set(directory.lastPathComponent, forKey: "hex.latestScan")
         }
-        latestThumbnail = await CapturePreview.image(directory: directory)
+        let image = await CapturePreview.image(directory: directory)
+        guard !Task.isCancelled else { return }
+        latestThumbnail = image
+        thumbnailDirectory = directory
       }
     }
     .task(id: openedCamera) {
@@ -250,11 +286,12 @@ private typealias CameraStyle = HexStyle
       GeometryReader { geometry in
         // Keep a concrete task host before the asynchronously loaded image exists.
         ZStack {
-          CameraStyle.background
+          HexStyle.bg
           if let fixtureBackground {
             Image(uiImage: fixtureBackground).resizable().scaledToFill()
-              .saturation(model.recording ? 0 : 1)
-              .brightness(model.recording ? -0.1 : 0)
+              .saturation(model.recording ? 1 : 0)
+          } else {
+            Image("EmptyRoom").resizable().scaledToFit().frame(maxWidth: 210)
           }
         }
         .frame(width: geometry.size.width, height: geometry.size.height).clipped()
@@ -287,7 +324,7 @@ private typealias CameraStyle = HexStyle
             }
           } else { openSettings() }
         } label: {
-          HexStyle.background.contentShape(Rectangle())
+          HexStyle.bg.contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel("Open camera")
       }
       if allowed && !needsCameraEntry && !busyArea && !usesArea &&
@@ -299,9 +336,13 @@ private typealias CameraStyle = HexStyle
         ARCameraView(isActive: scenePhase == .active || (model.usesLiveCapture && model.capturePhase.preservesSession),
           model: model).id(cameraAttempt).ignoresSafeArea()
       }
-      if (!allowed || building || !model.cameraReady), let latestThumbnail {
-        Image(uiImage: latestThumbnail).resizable().scaledToFill().blur(radius: 28)
-          .opacity(0.4).ignoresSafeArea().allowsHitTesting(false)
+      if model.savedCapture == nil && !busyArea {
+        if model.usesLiveCapture && allowed && !needsCameraEntry && !building && !usesArea && !model.failed {
+          CameraOpening(feed: model.frameFeed).id(cameraAttempt)
+        } else if !allowed || building || !model.cameraReady || usesArea {
+          Image("EmptyRoom").resizable().scaledToFit().frame(maxWidth: 210)
+            .allowsHitTesting(false).accessibilityHidden(true)
+        }
       }
     }
   }
@@ -316,15 +357,17 @@ private typealias CameraStyle = HexStyle
     return RecordingChip(phase: model.capturePhase, streaming: streaming)
   }
 
-  private var coverage: Double {
-    if LaunchMode.current.usesFixtureProviders { return LaunchMode.current.reconnecting ? 0.78 : 0.64 }
-    return model.surfaceCredit
+  private var coverage: Int? {
+    ScanReadout.coverage(model.surfaceCredit, measured: model.recording && model.usesLiveCapture
+      && !LaunchMode.current.isUITest && model.frameFeed.camera.usesMesh && model.surfaceCredit > 0)
   }
+
+  private var placeLabel: String { model.placeName ?? model.siteName ?? "New place" }
 
   private func cameraControls(_ date: Date) -> some View {
     ZStack {
       VStack(spacing: 0) {
-        if model.recording { scanHeader(date) }
+        if model.recording { scanHeader }
         else { homeHeader.disabled(model.capturePhase.isBusy) }
         Spacer()
         if !model.answerEntities.isEmpty {
@@ -343,75 +386,99 @@ private typealias CameraStyle = HexStyle
               .accessibilityElement(children: .contain).accessibilityIdentifier("scan.mode")
               .padding(.bottom, 22)
           }
+          if !model.isTalking && model.question.isEmpty {
+            if model.recording {
+              ScanTimer(elapsed: model.capturePhase.elapsed(at: date)).padding(.bottom, 12)
+            } else if !model.capturePhase.isBusy {
+              Text(CapturePhase.time(0)).font(.counter(.label))
+                .padding(.horizontal, 14).frame(minHeight: 36).cameraGlass().padding(.bottom, 12)
+            }
+          }
           controls
         }
-      }.padding(.top, 58).padding(.bottom, 40)
-      if model.recording, recordingChip != .reconnecting, recordingChip != .paused,
-        let tip = ScanGuidance.hint(for: model.motionLevel) {
-        Text(tip).font(.inter(16)).foregroundStyle(.white)
-          .padding(.horizontal, 18).frame(minHeight: 44).cameraGlass(0.7)
-          .accessibilityIdentifier("scan.tip")
-          .frame(maxHeight: .infinity, alignment: .top).padding(.top, 128)
-      }
-    }
-    .overlay(alignment: .top) {
-      if model.simulated || LaunchMode.current.isUITest { SimulatedTag().padding(.top, 112) }
+      }.padding(.top, 12).padding(.bottom, 24)
+      VStack(spacing: 6) {
+        if model.recording {
+          if let tip = ScanGuidance.hint(for: model.motionLevel) {
+            Text(tip).font(.instrument(.label, strong: true))
+              .padding(.horizontal, 18).frame(minHeight: 44).cameraGlass()
+              .accessibilityIdentifier("scan.tip")
+          }
+          if !scanWarnings.isEmpty {
+            Text(scanWarnings.joined(separator: " · ")).font(.instrument(.body, strong: true))
+              .multilineTextAlignment(.center).padding(12).cameraGlass().padding(.horizontal, 16)
+              .accessibilityIdentifier("scan.warnings")
+          }
+        }
+      }.frame(maxHeight: .infinity, alignment: .top).padding(.top, 64).allowsHitTesting(false)
     }
     .overlay {
       if let finding = model.findingPlace { FindingPlaceBadge(window: finding, date: date) }
     }
-    .buttonStyle(.plain).ignoresSafeArea()
+    .buttonStyle(.plain)
+  }
+
+  @ViewBuilder private var simulation: some View {
+    if model.simulated || LaunchMode.current.isUITest {
+      SimulatedTag().lineLimit(1).minimumScaleFactor(0.7)
+    }
   }
 
   private var homeHeader: some View {
-    HStack(spacing: 12) {
-      Button { onSettings?() } label: {
-        Image(systemName: "gearshape").font(.system(size: 18, weight: .medium))
-          .frame(width: 44, height: 44).cameraGlass(0.5)
-      }.accessibilityLabel("Settings").accessibilityIdentifier("home.settings").disabled(onSettings == nil)
-      Spacer(minLength: 0)
-      Button {
-        choosingOnly = true
-        showPicker = true
-      } label: {
-        HStack(spacing: 8) {
-          ScanSymbol.pin.icon(16).foregroundStyle(HexStyle.teal)
-          Text(model.placeName ?? model.siteName ?? "New place").font(.inter(15)).lineLimit(1).minimumScaleFactor(0.75)
-          Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(HexStyle.muted)
-        }.padding(.horizontal, 16).frame(minHeight: 44).cameraGlass(0.5)
-      }.accessibilityIdentifier("home.place")
-      Spacer(minLength: 0)
-      // The globe moved to Settings. Keep the place chip centred.
-      Color.clear.frame(width: 44, height: 44)
-    }.padding(.horizontal, 20)
+    VStack(spacing: 4) {
+      CameraHeaderLayout() {
+        Button { onCaptures?() } label: {
+          RoundIcon(symbol: model.capturePhase.archiveFailed ? "exclamationmark.circle" :
+            model.failed && !model.cameraReady ? "camera.fill" : "xmark")
+        }.accessibilityLabel(model.capturePhase.archiveFailed ? "Scan failed, Places" : "Places")
+          .accessibilityIdentifier("home.captures")
+        Button {
+          choosingOnly = true
+          showPicker = true
+        } label: {
+          HStack(spacing: 9) {
+            Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold))
+            Text(placeLabel).font(.instrument(.body, strong: true)).lineLimit(1).minimumScaleFactor(0.8)
+          }.padding(.horizontal, 12).frame(minHeight: 44).cameraGlass()
+        }.accessibilityIdentifier("home.place")
+        HStack(spacing: 4) {
+          if let onSettings {
+            Button(action: onSettings) { RoundIcon(symbol: "gearshape") }
+              .accessibilityLabel("Settings").accessibilityIdentifier("home.settings")
+          }
+        }
+      }.padding(.horizontal, 16)
+      simulation
+    }
   }
 
-  private func timer(_ date: Date) -> some View {
-    ScanTimer(elapsed: model.capturePhase.elapsed(at: date))
-  }
-
-  private func scanHeader(_ date: Date) -> some View {
-    HStack(spacing: 6) {
-      switch recordingChip {
-      case .live: LiveBadge().accessibilityIdentifier("scan.live")
-      case .reconnecting, .paused:
-        let paused = recordingChip == .paused
-        Label(paused ? "Paused" : "Offline", systemImage: paused ? "pause.fill" : "wifi.slash")
-          .labelStyle(.titleAndIcon).font(.inter(14, .medium)).foregroundStyle(HexStyle.muted)
-          .padding(.horizontal, 12).frame(minHeight: 44).cameraGlass()
-          .accessibilityLabel(paused ? "Scan paused" : "Live paused, recording continues")
-          .accessibilityIdentifier(paused ? "scan.paused" : "scan.reconnecting")
-      case .hidden: Color.clear.frame(width: 44, height: 44)
+  private var scanHeader: some View {
+    CameraHeaderLayout() {
+      ZStack {
+        switch recordingChip {
+        case .live: LiveBadge().accessibilityIdentifier("scan.live")
+        case .reconnecting, .paused:
+          let paused = recordingChip == .paused
+          Label(paused ? "Paused" : "Offline", systemImage: paused ? "pause.fill" : "wifi.slash")
+            .labelStyle(.titleAndIcon).font(.instrument(.body)).foregroundStyle(HexStyle.mute)
+            .padding(.horizontal, 12).frame(minHeight: 44).cameraGlass()
+            .accessibilityLabel(paused ? "Scan paused" : "Live paused, recording continues")
+            .accessibilityIdentifier(paused ? "scan.paused" : "scan.reconnecting")
+        case .hidden: EmptyView()
+        }
       }
-      Spacer(minLength: 0)
-      timer(date)
-      Spacer(minLength: 0)
-      ScanArc(fraction: coverage, diameter: 38, stroke: 3, color: HexStyle.teal)
-        .overlay { Text("\(Int(coverage * 100))%").font(.counter(11)).monospacedDigit() }
-        .frame(width: 44, height: 44).cameraGlass(0.6)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Coverage \(Int(coverage * 100)) percent")
-    }.padding(.horizontal, 20)
+      Text(placeLabel).font(.instrument(.body, strong: true)).lineLimit(1)
+        .minimumScaleFactor(0.8).padding(.horizontal, 12).frame(minHeight: 44).cameraGlass()
+        .accessibilityIdentifier("scan.place")
+      HStack(spacing: 4) {
+        simulation
+        if let coverage {
+          Text("\(coverage)%").font(.counter(.caption))
+            .padding(.horizontal, 12).frame(minHeight: 44).cameraGlass()
+            .accessibilityLabel("Coverage \(coverage) percent").accessibilityIdentifier("scan.coverage")
+        }
+      }
+    }.padding(.horizontal, 16)
   }
 
   private var controls: some View {
@@ -422,25 +489,11 @@ private typealias CameraStyle = HexStyle
         answer.padding(.trailing, 68)
       }
       HStack {
-        if !model.capturePhase.isBusy && !model.isTalking && model.question.isEmpty {
-          Button { onCaptures?() } label: {
-            HexStyle.panel.frame(width: 56, height: 56)
-              .overlay {
-                if let image = latestThumbnail ?? fixtureBackground {
-                  Image(uiImage: image).resizable().scaledToFill()
-                } else { Image(systemName: "square.grid.2x2").font(.title3) }
-              }.clipShape(RoundedRectangle(cornerRadius: 16))
-              .overlay(RoundedRectangle(cornerRadius: 16).stroke(.white.opacity(0.9), lineWidth: 2))
-              .overlay(alignment: .topTrailing) {
-                if model.capturePhase.archiveFailed {
-                  Image(systemName: "exclamationmark.circle.fill").foregroundStyle(HexStyle.red)
-                    .background(HexStyle.background, in: Circle()).accessibilityLabel("Scan failed")
-                } else if model.failed && !model.cameraReady {
-                  Image(systemName: "camera.fill").foregroundStyle(HexStyle.amber)
-                }
-              }
-          }.accessibilityLabel(model.capturePhase.archiveFailed ? "Scan failed, Places" : "Places")
-            .accessibilityIdentifier("home.captures")
+        if model.recording {
+          FeaturePointPreview(model: model, warnings: $scanWarnings)
+        } else if !model.capturePhase.isBusy, model.question.isEmpty, !model.isTalking,
+          let preRecordAccessory {
+          preRecordAccessory().frame(width: 44, height: 44)
         }
         Spacer()
         if model.recording {
@@ -457,20 +510,20 @@ private typealias CameraStyle = HexStyle
           }
         }
       }
-    }.frame(height: 88).padding(.horizontal, 36)
+    }.frame(height: 88).padding(.horizontal, 16)
   }
 
   private var recordButton: some View {
     Button(action: record) {
       if model.capturePhase.isBusy && !model.recording {
-        CameraActivityIndicator(tint: HexStyle.teal).frame(width: 88, height: 88)
+        RecordMark(busy: true)
       } else {
         RecordMark(stopping: model.recording)
       }
     }
     .accessibilityLabel(building ? "Pause model and open camera" : !allowed ? "Allow camera" :
       model.recording ? "Stop scan" : "Start scan")
-    .accessibilityValue(model.recording ? "\(Int(coverage * 100)) percent" : "")
+    .accessibilityValue(coverage.map { "\($0) percent" } ?? "")
     .accessibilityIdentifier(model.recording ? "scan.stop" : "home.record")
     .disabled(!building && allowed && !needsCameraEntry && !model.recording &&
       (model.capturePhase.isBusy || !model.canRecord || (!usesArea && !model.cameraReady && !model.failed)
@@ -478,12 +531,12 @@ private typealias CameraStyle = HexStyle
   }
 
   @ViewBuilder private var stills: some View {
-    let count = LaunchMode.current.usesFixtureProviders ? 214 : model.stillCount
+    let count = model.stillCount
     let tile = FrameTile(count: count, shutter: model.modelMode)
     if model.modelMode {
       Button { model.shutter() } label: { tile }
         .accessibilityLabel("Shutter, \(count) stills").disabled(model.capturePhase.isPaused)
-    } else {
+    } else if count > 0 {
       tile.accessibilityElement(children: .ignore).accessibilityLabel("\(count) frames")
     }
   }
@@ -492,14 +545,14 @@ private typealias CameraStyle = HexStyle
     VStack(spacing: 24) {
       if model.preparingVoice { ProgressView() }
       Text(model.transcript)
-      .font(.system(size: 24, weight: .medium)).multilineTextAlignment(.center)
+      .font(.instrument(.title)).multilineTextAlignment(.center)
       .padding(.horizontal, 12)
       CameraTimeline(waveform: !reduced) { _ in
         let samples = model.waveform
         HStack(spacing: 5) {
           ForEach(samples.indices, id: \.self) { i in
             let height: CGFloat = reduced ? 8 : 6 + CGFloat(samples[i]) * 32
-            Capsule().fill(CameraStyle.amber).frame(
+            Capsule().fill(HexStyle.ink).frame(
               width: 5, height: height)
           }
         }.frame(height: 40)
@@ -511,9 +564,9 @@ private typealias CameraStyle = HexStyle
   private var answer: some View {
     HStack(spacing: 12) {
       if model.answering {
-        CameraActivityIndicator(tint: CameraStyle.amber)
+        CameraActivityIndicator(tint: HexStyle.ink)
         VStack(alignment: .leading, spacing: 4) {
-          Text(model.question).font(.system(size: 15, weight: .medium)).lineLimit(2)
+          Text(model.question).font(.instrument(.body)).lineLimit(2)
 
         }
       } else {
@@ -521,7 +574,7 @@ private typealias CameraStyle = HexStyle
           Label(
             model.answerText,
             systemImage: model.answerText.isEmpty ? "waveform.slash" : "speaker.wave.2.fill"
-          ).font(.system(size: 17, weight: .semibold)).lineLimit(3)
+          ).font(.instrument(.label, strong: true)).lineLimit(3)
         }.accessibilityLabel("Replay answer: \(model.answerText)")
       }
       Button {
@@ -531,14 +584,14 @@ private typealias CameraStyle = HexStyle
       }
       .accessibilityLabel("Dismiss answer")
     }
-    .padding(.leading, 18).padding(.vertical, 4).background(.black.opacity(0.8), in: Capsule())
+    .padding(.leading, 18).padding(.vertical, 4).background(HexStyle.bg.opacity(0.8), in: Capsule())
   }
 
   private func microphone(size: CGFloat) -> some View {
     let unavailable = model.failed && model.failureText == "Voice unavailable"
     return Image(systemName: unavailable ? "mic.slash" : "mic").font(.system(size: 21, weight: .medium))
-      .foregroundStyle(.white).frame(width: size, height: size).cameraGlass()
-      .overlay(Circle().strokeBorder(model.isTalking ? HexStyle.amber : .white.opacity(0.35), lineWidth: 1.5))
+      .foregroundStyle(HexStyle.ink).frame(width: size, height: size).cameraGlass()
+      .overlay(Circle().strokeBorder(model.isTalking ? HexStyle.ink : HexStyle.ink.opacity(0.35), lineWidth: 1.5))
       .contentShape(Circle())
       .gesture(
         DragGesture(minimumDistance: 0).onChanged { _ in setPressing(true) }
@@ -566,6 +619,9 @@ private typealias CameraStyle = HexStyle
   let siteName: String?
   let siteID: UUID?
   let duration: TimeInterval
+  let covered: Bool
+  let poster: ScanPoster
+  @State private var viewer = PlaceViewer()
   let onSettings: (() -> Void)?
   let onSite: () -> Void
   let done: () -> Void
@@ -579,28 +635,32 @@ private typealias CameraStyle = HexStyle
     queue.presentation(for: capture, backgrounded: scenePhase == .background)
   }
 
+  private var preview: AfterStop {
+    AfterStop(upload: transfer, started: state != nil || capture.upload != nil,
+      offline: queue.offline, issue: issue, server: nil)
+  }
+
   var body: some View {
     ZStack {
-      if capture.isModel {
-        CaptureThumbnail(video: capture.directory.appendingPathComponent("still_00000000.jpg"))
-          .ignoresSafeArea()
-      } else {
-        ScanViewer(capture: capture, source: nil, embedded: true)
-      }
+      AfterStopPreview(capture: capture, state: preview, viewer: viewer,
+        covered: covered || replay, feed: nil, poster: poster).id(capture.id).ignoresSafeArea()
       VStack {
         HStack {
-          Button(action: done) { Image(systemName: "xmark").instrument() }
+          Button(action: done) { RoundIcon(symbol: "arrow.left") }
             .accessibilityLabel("Close").accessibilityIdentifier("upload.done")
           Spacer()
-          if capture.isSimulated { Text("Simulated").font(.caption.bold()) }
-          if let siteName { Text(siteName).font(.headline).lineLimit(1) }
+          if capture.isSimulated { Text("Simulated").font(.instrument(.caption, strong: true)) }
+          Text(siteName ?? "New place").placeTitle()
           Spacer()
-          Button { replay = true } label: { Image(systemName: "play.rectangle").instrument() }
+          Button { replay = true } label: { RoundIcon(symbol: "play.rectangle") }
             .accessibilityLabel("Replay capture")
         }
         Spacer()
-        HStack(spacing: 22) {
-          Image(systemName: "checkmark.circle.fill").foregroundStyle(HexStyle.teal)
+        HStack(spacing: 12) {
+          if !capture.interrupted {
+            ProgressLine(status: preview.status)
+          }
+          Image(systemName: "checkmark.circle.fill").foregroundStyle(HexStyle.ink)
             .accessibilityLabel("Saved on phone")
           ModelRing(id: capture.id)
           if capture.interrupted {
@@ -624,7 +684,8 @@ private typealias CameraStyle = HexStyle
               Image(systemName: "square.and.arrow.up").instrument()
             }.accessibilityLabel("Share model")
           }
-        }.font(.title3).padding(14).background(.regularMaterial, in: Capsule())
+        }.font(.title3).padding(14)
+          .background(HexStyle.up, in: RoundedRectangle(cornerRadius: HexStyle.large))
       }.padding(20)
     }
     .buttonStyle(.plain)
@@ -670,7 +731,7 @@ private typealias CameraStyle = HexStyle
         Button {
           dismiss()
         } label: {
-          Image(systemName: "xmark").frame(width: 44, height: 44).background(.black, in: Circle())
+          Image(systemName: "xmark").frame(width: 44, height: 44).background(HexStyle.bg, in: Circle())
         }
         .accessibilityLabel("Close replay").padding()
       }
@@ -709,10 +770,10 @@ private typealias CameraStyle = HexStyle
       Map(position: $camera) {
         if let fix {
           MapCircle(center: fix.coordinate, radius: max(0, fix.horizontalAccuracy))
-            .foregroundStyle(HexStyle.teal.opacity(0.2))
-          Marker("", systemImage: "location.fill", coordinate: fix.coordinate).tint(HexStyle.teal)
+            .foregroundStyle(HexStyle.ink.opacity(0.2))
+          Marker("", systemImage: "location.fill", coordinate: fix.coordinate).tint(HexStyle.ink)
         }
-        if let selected, let coordinate { Marker(selected.name, coordinate: coordinate).tint(HexStyle.amber) }
+        if let selected, let coordinate { Marker(selected.name, coordinate: coordinate).tint(HexStyle.ink) }
       }.mapStyle(.hybrid).ignoresSafeArea()
       VStack {
         HStack {
@@ -740,7 +801,7 @@ private typealias CameraStyle = HexStyle
               Button(site.name) { selected = site }
                 .padding(.horizontal, 16).frame(height: 48)
                 .background(.regularMaterial, in: Capsule())
-                .foregroundStyle(site.id == selected?.id ? HexStyle.amber : .white)
+                .foregroundStyle(site.id == selected?.id ? HexStyle.ink : HexStyle.mute)
             }
           }
         }
@@ -748,7 +809,7 @@ private typealias CameraStyle = HexStyle
           choose(selected?.id, selected?.name)
           dismiss()
         } label: {
-          Image(systemName: "checkmark").instrument().foregroundStyle(HexStyle.amber)
+          Image(systemName: "checkmark").instrument().foregroundStyle(HexStyle.ink)
         }.disabled(requireSite && selected == nil).accessibilityLabel("Select site")
       }.padding(18)
     }.presentationDetents([.medium, .large])
@@ -836,12 +897,12 @@ private struct CameraTimeline<Content: View>: View {
   var body: some View {
     HStack(spacing: 10) {
       ZStack {
-        Circle().stroke(.white.opacity(0.2), lineWidth: 3)
-        Circle().trim(from: 0, to: fraction).stroke(HexStyle.teal, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+        Circle().stroke(HexStyle.ink.opacity(0.2), lineWidth: 3)
+        Circle().trim(from: 0, to: fraction).stroke(HexStyle.ink, style: StrokeStyle(lineWidth: 3, lineCap: .round))
           .rotationEffect(.degrees(-90))
       }.frame(width: 20, height: 20)
-      Text("Finding place").font(.inter(15))
-    }.padding(.horizontal, 16).frame(minHeight: 44).cameraGlass(0.5)
+      Text("Finding place").font(.instrument(.body, strong: true))
+    }.padding(.horizontal, 16).frame(minHeight: 44).cameraGlass()
       .accessibilityElement(children: .ignore).accessibilityLabel("Finding place")
       .accessibilityIdentifier("scan.finding")
   }

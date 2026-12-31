@@ -148,7 +148,7 @@ def test_a_request_is_stored_without_a_token_and_read_back_with_one(
 ) -> None:
     response = send(client, request())
     assert response.status_code == 202, response.text
-    assert response.json() == {"status": "received"}
+    assert response.json()["status"] == "received"
     (row,) = listed(client)
     assert row["name"] == "Ada Lovelace"
     assert row["email"] == "ada@example.com"
@@ -187,7 +187,9 @@ def test_a_filled_honeypot_gets_the_same_answer_and_is_dropped(
     real = send(client, request())
     bot = send(client, request(website="https://spam.example"), ip="198.51.100.4")
     assert bot.status_code == real.status_code == 202
-    assert bot.json() == real.json()
+    # The private link's token differs every time; the dropped one's opens nothing.
+    shape = [{k: len(v) if k == "video" else v for k, v in a.json().items()} for a in (bot, real)]
+    assert shape[0] == shape[1]
     assert stored(db) == 1
 
 

@@ -446,6 +446,16 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile --filter @twin/home
       - run: pnpm --filter @twin/home build
+      # A phone sends a video of the space straight to the private bucket (/video).
+      - name: The bucket answers the home page too
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          BUCKET: ${{ vars.R2_BUCKET || 'twin-assets' }}
+        run: |
+          python3 .github/scripts/bucket_cors.py https://twin-web-f57.pages.dev \
+            https://home.twin-web-f57.pages.dev "$BUCKET"
       - name: wrangler pages deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -480,6 +490,7 @@ jobs:
           curl -sfI "$site/" | grep -i '^x-robots-tag: noindex'
           mesh=$(cd "$RUNNER_TEMP/home" && ls assets/*.mesh | head -1)
           curl -sf "$site/$mesh" | cmp - "$RUNNER_TEMP/home/$mesh"
+          curl -sfL "$site/video" | grep -q 'id="film"'
       - name: The drone deposit answers
         env:
           WANT: ${{ vars.STRIPE_PUBLISHABLE_KEY }}
@@ -493,6 +504,14 @@ jobs:
           curl -sf https://home.twin-web-f57.pages.dev/request -H 'Origin: https://home.twin-web-f57.pages.dev' \
             --json '{"where":"Inside","kind":"Other","size":"check","place":"check","name":"check","email":"check@example.com","website":"check"}' |
             jq -e '.status == "received"'
+      - name: The video link reaches the API
+        run: |
+          # A link nobody has: the API must be the one to say so.
+          code=$(curl -s -o /dev/null -w '%{http_code}' https://home.twin-web-f57.pages.dev/video-link \
+            -H 'Origin: https://home.twin-web-f57.pages.dev' \
+            --json '{"step":"status","token":"nobody-has-this-link-000"}')
+          echo "$code"
+          [ "$code" = 404 ]
 
   # Two websites from apps/web (apps/web/src/sites.ts). `web` and `everything` ship the app to the
   # project's own address. `globe` ships the earlier globe app to the Pages branch `globe`

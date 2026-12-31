@@ -46,6 +46,7 @@ import numpy as np
 import numpy.typing as npt
 from PIL import Image
 
+import arkit_ingest
 import capture_bundle as bundle
 import phone_depth
 import video
@@ -94,6 +95,8 @@ class Settings:
     min_confidence: int = 1
     #: `auto` reads the stream's tag. `full` or `video` override it.
     colour_range: str = "auto"
+    #: Put the phone's path right from its LiDAR first, as the finished model does.
+    true_path: bool = False
     threads: int = 2
 
     @classmethod
@@ -545,10 +548,15 @@ def build(
         f"range={meta.color_range} matrix={meta.color_matrix} rotation={meta.rotation_deg} "
         f"-> full={colour.full} bt709={colour.bt709} ({colour.reason})"
     )
-    by_index = {int(f["index"]): f for f in frames}
     picks = windows(frames, settings)
     if not picks:
         raise ValueError("no tracked frames with usable depth")
+    # Keyframes and tiles stand where the finished model puts them; the trajectory stays the
+    # phone's own, because the live frames it is matched with by time carry that one.
+    placed, path = arkit_ingest.correct_path(capture) if settings.true_path else (frames, None)
+    by_index = {int(f["index"]): f for f in placed}
+    if path:
+        log("true path: " + json.dumps(path))
     wanted = sorted({i for window in picks for i in window})
     owner = {i: n for n, window in enumerate(picks) for i in window}
     best: dict[int, tuple[float, Planes]] = {}
@@ -705,6 +713,7 @@ def build(
         "decode": {"full": colour.full, "bt709": colour.bt709, "reason": colour.reason},
         "cellM": settings.cell_m,
         "trajectory": trajectory,
+        "truePath": path,
         "keyframes": kept,
         "tiles": tiles,
         "stats": stats,

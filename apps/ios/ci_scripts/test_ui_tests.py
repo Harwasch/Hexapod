@@ -88,7 +88,7 @@ class UITestWorkflowTests(unittest.TestCase):
     def test_smoke_filters_select_existing_flows_and_full_runs_everything(self):
         destination = 'platform=iOS Simulator,id=fixture'
         source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
-        methods = ['testRecordUploadAndOpenCapture', 'testSettingsLiveSplatToggle']
+        methods = ['testRecordUploadAndOpenCapture', 'testReviewBoards', 'testScanWarnings', 'testPlaceStates', 'testExpert', 'testSettingsLiveSplatToggle']
         for method in methods:
             start = source.index(f'func {method}()')
             flow = source[start:swift_group_end(source, source.index('{', start))]
@@ -196,12 +196,50 @@ class UITestWorkflowTests(unittest.TestCase):
         source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
         start = source.index('func testSettingsLiveSplatToggle()')
         flow = source[start:swift_group_end(source, source.index('{', start))]
-        self.assertIn('app.switches["settings.liveSplat"]', flow)
+        self.assertNotIn('.switches', source)
+        self.assertIn('app.descendants(matching: .any)["settings.liveSplat"]', flow)
+        self.assertEqual(flow.count('scrollUntilHittable(row)'), 2)
+        self.assertIn('XCTAssertEqual(row.label, "Live splat")', flow)
+        self.assertIn('let wasOn = ["On", "1"].contains(original)', flow)
         self.assertIn('tap("settings.back"', flow)
-        self.assertEqual(flow.count('toggle.tap()'), 2)
-        self.assertIn('waitFor(NSPredicate(format: "value == %@", original)', flow)
+        self.assertEqual(flow.count('row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()'), 1)
+        self.assertEqual(flow.count('waitFor(changed, on: row)'), 2)
+        self.assertEqual(flow.count('tapKnob(row, isOn: !wasOn'), 1)
+        self.assertIn('waitFor(switched(wasOn), on: row)', flow)
         self.assertGreaterEqual(flow.count('screenshot('), 2)
-        self.assertIn('launchFixture(settings: ["hex.settings.advanced"])', flow)
+        self.assertIn('launchFixture(settings: ["hex.testflight.debugEnabled"])', flow)
+
+    def test_expert_switch_is_tapped_at_its_centre(self):
+        source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
+        start = source.index('func turnOffExpert()')
+        flow = source[start:swift_group_end(source, source.index('{', start))]
+        self.assertIn('app.descendants(matching: .any)["expert.enabled"]', flow)
+        self.assertIn('XCTAssertEqual(enabled.label, "Expert")', flow)
+        self.assertIn('waitFor(switched(true), on: enabled)', flow)
+        self.assertIn('enabled.tap()', flow)
+        self.assertNotIn('tapKnob', flow)
+        self.assertIn('waitFor(switched(false), on: enabled)', flow)
+
+    def test_globe_flows_scroll_to_the_link_in_testing_settings(self):
+        source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
+        self.assertEqual(source.count('scrollTo("settings.globe")\n    tap("settings.globe"'), 2)
+
+    def test_training_checks_share_before_and_after_the_phone_file_exists(self):
+        source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
+        start = source.index('func testPhoneTraining')
+        flow = source[start:swift_group_end(source, source.index('{', start))]
+        self.assertIn('launchFixture(settings: ["hex.testing.scanTools"])', flow)
+        self.assertLess(flow.index('XCTAssertFalse(app.buttons["result.share"].exists)'), flow.index('tap("train.begin"'))
+        self.assertIn('visible("result.share")', flow)
+        self.assertLess(flow.index('visible("result.close"'), flow.index('visible("result.share")'))
+
+    def test_gallery_deletion_uses_file_manager_inside_sendable_closure(self):
+        # Linux permits a FileManager capture that the Apple SDK rejects.
+        source = (ROOT / 'apps/ios/App/Tests/AfterStopTests.swift').read_text()
+        start = source.index('let late = await queue.picture(')
+        draw = source[start:swift_group_end(source, source.index('{', start))]
+        self.assertNotIn('fm.', draw)
+        self.assertIn('FileManager.default.removeItem(at: room)', draw)
 
     def test_boot_waits_before_testing_and_propagates_boot_failure(self):
         for already_booted in (False, True):
@@ -271,7 +309,7 @@ esac
                     self.assertEqual(calls[-2], 'simctl bootstatus fixture -b')
                     self.assertIn('test-without-building -xctestrun', calls[-1])
                     self.assertIn('-destination platform=iOS Simulator,id=fixture', calls[-1])
-                    self.assertEqual(calls[-1].count('-only-testing:'), 2)
+                    self.assertEqual(calls[-1].count('-only-testing:'), 6)
 
     def test_wait_fails_if_the_background_process_dies_without_reporting(self):
         steps = self.workflow['jobs']['ui-tests']['steps']
@@ -466,10 +504,11 @@ esac
         app = ROOT / 'apps/ios/App'
         for filename in ('TrainingScreen.swift', 'HomeScreen.swift'):
             source = (app / filename).read_text()
-            self.assertRegex(source, r'\.sheet\(isPresented: \$refineConfirmation\) \{\s*ScanConfirmation\(action: \.refine\)')
+            binding = '$refineConfirmation' if filename == 'TrainingScreen.swift' else 'presenting(.refine)'
+            self.assertRegex(source, rf'\.sheet\(isPresented: {re.escape(binding)}\) \{{\s*ScanConfirmation\(action: \.refine\)')
             self.assertNotIn('Refine ≈', source)
         home = (app / 'HomeScreen.swift').read_text()
-        self.assertRegex(home, r'\.sheet\(isPresented: \$deleteConfirmation, onDismiss: [^\n]+\) \{\s*ScanConfirmation\(action: \.delete\)')
+        self.assertRegex(home, r'\.sheet\(isPresented: presenting\(\.delete\), onDismiss: [^\n]+\) \{\s*ScanConfirmation\(action: \.delete\)')
         self.assertNotIn('Delete local scan?', home)
         elements = (app / 'ModelElements.swift').read_text()
         start = elements.index('{', elements.index('struct ScanConfirmation:'))
@@ -492,7 +531,7 @@ esac
             self.assertNotIn(f'Label("{label}", systemImage:', home)
             self.assertRegex(home, rf'ShareLink\(item: [^\n]+\) \{{ Image\(systemName: "{icon}"\) \}}\s*\.accessibilityLabel\("{label}"\)')
         toggle, expanded = home.split('Button { account.toggle() } label: {', 1)[1].split('if account {', 1)
-        self.assertIn('row("Account", "person.crop.circle", HexStyle.lilac', toggle)
+        self.assertIn('row("Account", "person.crop.circle", HexStyle.ink', toggle)
         self.assertIn('credentials', expanded[:swift_group_end('{' + expanded, 0) - 1])
         start = home.index('{', home.index('private var credentials: some View'))
         controls = home[start:swift_group_end(home, start)]
@@ -506,13 +545,51 @@ esac
             start = source.index('{', source.index(f'func {name}()'))
             return source[start:swift_group_end(source, start)]
 
-        self.assertIn('reviewBoards()', body('testRecordUploadAndOpenCapture'))
-        shots = body('reviewBoards') + body('testSettingsLiveSplatToggle')
+        self.assertNotIn('reviewBoards()', body('testRecordUploadAndOpenCapture'))
+        shots = body('testReviewBoards') + body('testSettingsLiveSplatToggle')
         boards = (ROOT / 'apps/ios/design/redesign/reference').glob('*.png')
         expected = {board.stem for board in boards}
         self.assertEqual(len(expected), 9)
-        for name in expected:
+        # Both Stop checkpoints now show the place. Still require a separate
+        # attachment for the initial mesh and the confirmed transfer.
+        after_stop = {'Quality': 'Saved place', 'Building': 'Place with progress'}
+        current = {after_stop.get(name, name) for name in expected}
+        self.assertEqual(len(current), 9)
+        for name in current:
             self.assertIn(f'screenshot("{name}")', shots)
+        self.assertLess(shots.index('XCTAssertTrue(rendered, "Missing viewer.canvas")'), shots.index('screenshot("Saved place")'))
+        self.assertLess(shots.index('"Uploading 100%"'), shots.index('screenshot("Place with progress")'))
+
+    def test_place_boards_are_isolated_and_wait_for_the_native_viewer(self):
+        ios = ROOT / 'apps/ios'
+        source = (ios / 'UITests/HexUITests.swift').read_text()
+
+        def body(name):
+            start = source.index('{', source.index(f'func {name}('))
+            return source[start:swift_group_end(source, start)]
+
+        states, warnings = body('testPlaceStates'), body('testScanWarnings')
+        self.assertIn('checkPlaceBoards([', states)
+        self.assertIn('checkPlaceBoards([', warnings)
+        self.assertNotIn('"Several scans"', warnings)
+        self.assertNotIn('"Incomplete"', states)
+        flow = states + warnings + body('checkPlaceBoards')
+        for state in ('No places', 'Account signed out', 'No scans', 'Not uploaded', 'Uploading 50%',
+                      'Building', 'Failed', 'Ready', 'Offline', 'Incomplete', 'Several scans', 'Cloud'):
+            self.assertIn(f'"{state}"', flow)
+        self.assertIn('visible("viewer.canvas")', flow)
+        self.assertIn('rows.element(boundBy: 1).isSelected', flow)
+        self.assertIn('rows.element(boundBy: other).tap()', flow)
+        self.assertIn('rows.element(boundBy: other).isSelected', flow)
+        self.assertIn('rows.element(boundBy: selected).isSelected', flow)
+        for state in ('Bare activity line', 'Earlier scan in time', 'Playback', 'Year', 'Row choices'):
+            self.assertIn(f'"{state}"', flow)
+        self.assertLess(flow.index('visible("activity.past")'), flow.index('screenshot("Earlier scan in time")'))
+        fixtures = (ios / 'App/Support/PlaceBoards.swift').read_text()
+        self.assertTrue(fixtures.startswith('#if DEBUG'))
+        self.assertIn('LaunchMode.current.usesFixtureProviders &&', fixtures)
+        self.assertIn('PlaceBoards/Captures', fixtures)
+        self.assertNotIn('URLSession', fixtures)
 
     def test_ui_actions_wait_for_state_and_scroll_to_capture_actions(self):
         source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
@@ -541,16 +618,247 @@ esac
         self.assertRegex(training, r'await model.loadExisting\(\)\s*if LaunchMode.current.isUITest \{ return \}')
         self.assertIn('if LaunchMode.current.isUITest || cloudPollDecision == .stop { return }', training)
         home = (ios / 'App/HomeScreen.swift').read_text()
-        self.assertIn('if LaunchMode.current.isUITest || capture.cloudReady || capture.local.upload?.uploadComplete != true { return }', home)
+        gallery = (ios / 'App/PlacesGallery.swift').read_text()
+        self.assertIn('if LaunchMode.current.isUITest || capture.cloudReady || capture.local.upload?.uploadComplete != true { return }', gallery)
         self.assertIn('if LaunchMode.current.isUITest || capture.cloudReady { return }', home)
         self.assertIn('if LaunchMode.current.isUITest { return }', camera)
+
+    def test_expert_uses_mesh_hits_and_keeps_the_room_interactive(self):
+        ios = ROOT / 'apps/ios'
+        place = (ios / 'App/PlaceScreen.swift').read_text()
+        sheet = (ios / 'App/ExpertSheet.swift').read_text()
+        viewer = (ios / 'App/ScanViewer.swift').read_text()
+        tests = (ios / 'UITests/HexUITests.swift').read_text()
+        self.assertIn('@AppStorage(ExpertTab.preference) private var expert = false', place)
+        self.assertIn('route.restoreExpert(enabled: expert)', place)
+        self.assertNotIn('viewer.choices', place)
+        self.assertIn('ForEach(viewer.choices', sheet)
+        self.assertIn('ShareLink(item: url)', sheet)
+        self.assertIn('status.step == "ready"', sheet)
+        self.assertIn('!LaunchMode.current.isUITest', sheet)
+        self.assertIn('mesh.hit(eye: eye, ray: ray, cuts: cuts)', viewer)
+        self.assertIn('controls?.picked(hit)', viewer)
+        self.assertIn('pick.require(toFail: focus)', viewer)
+        self.assertIn('func testExpert()', tests)
+        self.assertIn('let strip = app.scrollViews["expert.tabs"].firstMatch', tests)
+        self.assertIn('strip.frame.insetBy(dx: -1, dy: -1)', tests)
+        self.assertIn('while !inWindow()', tests)
+        self.assertIn('strip.swipeLeft()', tests)
+        self.assertNotIn('.isHittable', tests)
+        self.assertIn('exists == true AND hittable == true AND enabled == true', tests)
+        self.assertIn('proxy.scrollTo(tab, anchor: .center)', sheet)
+        self.assertIn('onScrollGeometryChange', sheet)
+        self.assertIn('visible("expert.file.mesh.ply")', tests)
+        for shot in ('Measured distance', 'Measured height', 'Measured area', 'Expert improve quote',
+                     'Expert time', 'Expert events', 'Expert scan', 'Expert camera', 'Expert export', 'Remembered Expert'):
+            self.assertIn(f'"{shot}"', tests)
+
+    def test_phone_dock_centres_the_actions_available_without_robot_poses(self):
+        app = ROOT / 'apps/ios/App'
+        dock = (app / 'PlaceDock.swift').read_text().split('struct PlaceDock: View', 1)[1]
+        screen = (app / 'PlaceScreen.swift').read_text()
+        self.assertIn('hasPictures: !stills.isEmpty', screen)
+        self.assertIn('if hasPictures {', dock)
+        self.assertIn('ZStack {', dock)
+        self.assertIn('alignment: .leading', dock)
+        self.assertIn('if !expertOpen && !sideTime { dock', screen)
+        self.assertIn('alignment: .trailing', screen)
+        self.assertIn('SimulatedTag()', screen.split('private var header:', 1)[1])
+        self.assertIn('if canScan { PlaceScanButton', dock)
+        self.assertIn('.frame(maxWidth: .infinity)', dock)
+        self.assertNotIn('Spacer(', dock)
+        self.assertNotIn('Color.clear', dock)
+        self.assertNotIn('"Simulate"', dock + screen)
+        # A simulated room must still carry its Simulated tag.
+        self.assertIn('place.simulated', screen)
+        self.assertNotIn('"place.simulate"', dock + screen)
+
+    def test_reversing_scroll_shortens_both_tile_and_tab_gestures(self):
+        flow = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
+        self.assertIn('correction.move(scroll,', flow)
+        self.assertIn('correction.move(strip,', flow)
+        self.assertIn('fraction / 2', flow)
+        self.assertIn('withVelocity: .slow', flow)
+
+    def test_returning_tiles_reload_pictures_and_the_badge_leaves_space_for_the_name(self):
+        app = ROOT / 'apps/ios/App'
+        gallery = (app / 'PlacesGallery.swift').read_text()
+        self.assertIn('.task(id: requests', gallery)
+        self.assertIn('.onAppear { visibility(visible) }', gallery)
+        self.assertIn('.onDisappear { visibility(false) }', gallery)
+        home = (app / 'CameraScreen.swift').read_text().split('private var homeHeader:', 1)[1].split('private var scanHeader:', 1)[0]
+        self.assertIn('}.padding(.horizontal, 16)\n      simulation', home)
+        camera = (app / 'CameraScreen.swift').read_text()
+        self.assertEqual(camera.count('CameraHeaderLayout() {'), 2)
+        self.assertIn('max(leading.width, trailing.width)', camera)
+
+    def test_connect_moves_to_settings_and_system_links_stay_mounted(self):
+        app = ROOT / 'apps/ios/App'
+        host = (app / 'DebugMenu.swift').read_text()
+        home = (app / 'HomeScreen.swift').read_text()
+        gallery = (app / 'PlacesGallery.swift').read_text()
+        self.assertNotIn('places.pair', gallery)
+        self.assertIn('row("Connect"', home)
+        self.assertIn('accessibilityIdentifier("places.pair")', home)
+        self.assertIn('connect: { showPair = true }', host)
+        self.assertIn('.onOpenURL { receive(.openURL($0)) }', host)
+        self.assertIn('receive(.browsingWeb($0.webpageURL))', host)
+        self.assertIn('case .pair(let code): pair(code)', host)
+        self.assertIn('safeAreaInset(edge: .bottom', gallery)
+
+    def test_opening_picture_reads_the_existing_camera_without_changing_record(self):
+        app = ROOT / 'apps/ios/App'
+        camera = (app / 'CameraScreen.swift').read_text()
+        preview = (app / 'FeaturePointPreview.swift').read_text()
+        self.assertIn('CameraOpening(', camera)
+        self.assertIn('session?.currentFrame != nil', preview)
+        self.assertIn('Image("EmptyRoom")', preview)
+        self.assertIn('!model.canRecord || (!usesArea && !model.cameraReady && !model.failed)', camera)
+
+    def test_settings_require_testing_and_keep_accessible_switches(self):
+        app = ROOT / 'apps/ios/App'
+        home = (app / 'HomeScreen.swift').read_text()
+        style = (app / 'HexStyle.swift').read_text()
+        self.assertNotIn('CameraExtras.advancedSettings', home)
+        self.assertNotIn('testing = true', home)
+        self.assertIn('Toggle("Enable testing", isOn: $testingEnabled)', (app / 'DebugMenu.swift').read_text())
+        self.assertRegex(home, r'if testingAvailable && testing \{\s+preferences\s+location\s+extra')
+        self.assertIn('if testingAvailable || PhoneAccount.shared.auth == nil { credentials', home)
+        self.assertIn('toggleStyle(HexToggleStyle(settingsRow: true))', home)
+        self.assertIn('.accessibilityLabel("On-phone model").accessibilityIdentifier("model.onPhone")', home)
+        self.assertIn('.accessibilityIdentifier("settings.liveSplat")', home)
+        self.assertIn('.accessibilityIdentifier("testing.scanTools")', (app / 'DebugMenu.swift').read_text())
+        self.assertIn('.accessibilityLabel("Expert").accessibilityIdentifier("expert.enabled")',
+                      (app / 'PlaceScreen.swift').read_text())
+        self.assertIn('HexSwitchMark(isOn: !viewer.cutaway)', (app / 'ExpertSheet.swift').read_text())
+        self.assertIn('HexSwitchMark(isOn: configuration.isOn)', style)
+        self.assertNotIn('accessibilityRepresentation', style)
+        toggle = style[style.index('struct HexToggleStyle'):]
+        self.assertIn('configuration.label', toggle)
+        self.assertIn('.contentShape(Rectangle())', toggle)
+        self.assertIn('.accessibilityAddTraits(.isToggle)', toggle)
+        self.assertIn('.accessibilityValue(configuration.isOn ? "On" : "Off")', toggle)
+
+    def test_place_actions_only_use_existing_retries_and_display_read_only_pictures(self):
+        app = ROOT / 'apps/ios/App'
+        screen = (app / 'PlaceScreen.swift').read_text()
+        self.assertIn('ModelQueue.shared.retry(', screen)
+        self.assertIn('CaptureUploadQueue.shared.enqueue(', screen)
+        self.assertIn('manual: true', screen)
+        self.assertNotIn('refineInCloud(', screen)
+        self.assertNotIn('ScanRepair', screen)
+        self.assertIn('IncompletePicture(', screen)
+        picture = (app / 'IncompletePicture.swift').read_text()
+        self.assertIn('PlacePlaceholder(empty: true)', picture)
+        self.assertIn('IncompleteMedia.stills(names)', picture)
+        self.assertIn('await lastFrame(movie)', picture)
+        self.assertNotIn('CapturePreview.image', picture)
+        self.assertNotIn('.write(', picture)
+        self.assertNotIn('interruptedIcon.font(.largeTitle)', screen)
+        tests = (app.parent / 'UITests/HexUITests.swift').read_text()
+        flow = tests.split('func testRecordUploadAndOpenCapture()', 1)[1].split('func testPhoneTraining', 1)[0]
+        self.assertLess(flow.index('"Cutaway"'), flow.index('tap("viewer.cutaway"'))
+        self.assertLess(flow.index('tap("viewer.cutaway"'), flow.index('"Full"'))
+        self.assertIn('ScanPlace.galleryOrder(', (app / 'HomeScreen.swift').read_text())
+        for name in ('ActivityOptions', 'PlaceScreen', 'PlaceDock', 'HomeScreen'):
+            self.assertNotIn('.formatted(date: .abbreviated, time: .shortened)', (app / (name + '.swift')).read_text())
+
+    def test_phone_stills_have_time_and_no_live_treatment(self):
+        tray = (ROOT / 'apps/ios/App/PlaceDock.swift').read_text().split('struct CameraTray:')[1].split('struct PlaceDock:')[0]
+        self.assertIn('still.picture.date.placeTimestamp(', tray)
+        self.assertIn('still.picture.name', tray)
+        self.assertNotRegex(tray, r'(?i)\blive\b|teal|LiveDot|PlaceCaption')
+
+    def test_private_preview_cleanup_and_fixture_reset_are_wired(self):
+        app = ROOT / 'apps/ios/App'
+        home = (app / 'HomeScreen.swift').read_text()
+        self.assertRegex(home, r'try FileManager.default.removeItem\(at: capture.local.directory\)\s+'
+                               r'ScanPreviewGeometry.removePreviews\(for: capture.local.id,')
+        startup = (app / 'HexApp.swift').read_text()
+        self.assertIn('ExpertTab.resetForTesting(LaunchMode.current)', startup)
+        self.assertRegex(startup, r'Task.detached\(priority: .background\) \{\s+ScanPreviewGeometry.removeOrphans')
+
+    def test_readouts_use_held_exposure_and_classify_history_errors(self):
+        app = ROOT / 'apps/ios/App'
+        preview = (app / 'FeaturePointPreview.swift').read_text()
+        self.assertNotIn('shortfall', preview)
+        self.assertIn('feed.camera.exposure(frame)', preview)
+        home = (app / 'HomeScreen.swift').read_text()
+        self.assertIn('HistoryIssue(error)', home)
+        place = (app / 'PlaceScreen.swift').read_text()
+        self.assertIn('if viewer.needsRetry(', place)
+        self.assertNotIn('else if viewer.needsRetry(', place)
+        self.assertNotIn('.id(route.scanID)', home)
+        self.assertIn('SettingsScreen(registry: registry, showAccount: true)', (app / 'PlacesGallery.swift').read_text())
+
+    def test_stop_uses_the_native_place_and_keeps_the_recording_boundary(self):
+        ios = ROOT / 'apps/ios'
+        camera = (ios / 'App/CameraScreen.swift').read_text()
+        saved = (ios / 'App/SavedPlace.swift').read_text()
+        flow = (ios / 'UITests/HexUITests.swift').read_text()
+        preview = (ios / 'App/AfterStopPreview.swift').read_text()
+        turntable = (ios / 'App/ScanTurntable.swift').read_text()
+        for source in (saved, camera):
+            self.assertIn('AfterStopPreview(capture: capture, state: preview, viewer: viewer', source)
+        self.assertIn('ScanMeshRenderer(device: device, viewer: true)', preview)
+        self.assertIn('NativeMesh.download(feed: feed, version: next)', preview)
+        self.assertIn('state.publication', preview)
+        self.assertIn('AfterStop.cover(surface: local?.surface', preview)
+        self.assertIn('accessibilityIdentifier("build.poster")', preview)
+        self.assertIn('.task(id: capture.directory, priority: .userInitiated)', preview)
+        self.assertIn('Task.detached(priority: .userInitiated)', preview)
+        self.assertIn('command.status == .completed', turntable)
+        self.assertIn('retry.failed()', turntable)
+        self.assertIn('if waitingForFrame { redrawAfterFrame = true; return }', turntable)
+        self.assertIn('else if redrawAfterFrame { redraw() }', turntable)
+        self.assertIn('LaunchMode.current.isUITest ? PreviewTrace() : nil', saved)
+        for stage in ('task', 'geometry', 'shader library', 'buffers', 'mounted', 'first frame'):
+            for edge in ('start', 'end'):
+                self.assertIn(f'"{stage} {edge}"', preview + turntable)
+        self.assertIn('XCTAttachment(string:', flow)
+        self.assertLess(flow.index('while timing?.contains("first frame end")'), flow.index('add(trace)'))
+        self.assertLess(flow.index('add(trace)'), flow.index('XCTAssertTrue(timing?.contains'))
+        self.assertLess(flow.index('add(trace)'), flow.index('XCTAssertTrue(rendered'))
+        self.assertIn('RecordMark(busy: true)', camera)
+        self.assertIn('ProgressView()', (ios / 'App/ScanStyle.swift').read_text())
+        self.assertIn('metal.preferredFramesPerSecond = 30', turntable)
+        self.assertIn('metal.isPaused = !turn', turntable)
+        self.assertIn('covered: covered || details', saved)
+        self.assertIn('covered: covered || replay', camera)
+        self.assertIn('preRecordAccessory: (() -> AnyView)? = nil', camera)
+        self.assertIn('ScanReadout.canImprove(scene: sceneID, networked: feed != nil,', saved)
+        self.assertIn('ready: server?.step == "ready", failed: failed)', saved)
+        self.assertIn('Text("Improve an area")', saved)
+        self.assertIn('.accessibilityLabel("Scan more")', saved)
+        self.assertIn('if LaunchMode.current.showBuild {', saved)
+        for shot in ('After Stop by hand', 'Confirmed path', 'Aligning frames', 'Building surface', 'No stage fraction'):
+            self.assertIn(f'"{shot}"', flow)
+        self.assertIn('.accessibilityIdentifier("build.improve")', saved)
+        for shot in ('Scanning', 'Recording warnings', 'Saved place', 'Place with progress', 'Transfer details'):
+            self.assertIn(f'"{shot}"', flow)
+        self.assertIn('if choosingOnly { choosingOnly = false; return }', camera)
+        self.assertEqual(camera.count('model.toggleRecording()'), 1)
+        self.assertEqual(camera.count('model.suspend()'), 2)
+        self.assertIn('if !model.usesLiveCapture || !model.capturePhase.preservesSession', camera)
+        self.assertIn('await model.followFrameCount()', camera)
+        self.assertIn('resume: model.resumeScan, close: model.dismissCapture', camera)
+        self.assertIn('ScanReadout.coverage(model.surfaceCredit', camera)
+        self.assertIn('ScanGuidance.hint(for: model.motionLevel)', camera)
+        self.assertIn('let count = model.stillCount', camera)
+        self.assertIn('await RecoveredBuild.shared.submit(directory, configuration: configuration)', saved)
+        for source in (camera, saved):
+            self.assertEqual(source.count('await queue.refresh(capture, reconcile: true)'), 1)
+            self.assertEqual(source.count('await queue.enqueue(capture, siteName: siteName, siteID: siteID, manual: manual)'), 1)
+        inset = (ios / 'App/FeaturePointPreview.swift').read_text()
+        self.assertIn('ar.session.delegate === feed', inset)
+        self.assertNotRegex(inset, r'\.delegate\s*=(?!=)|\.run\(|\.pause\(|\.offer\(')
 
     def test_queried_controls_keep_their_accessibility_constructs(self):
         ios = ROOT / 'apps/ios'
         camera = (ios / 'App/CameraScreen.swift').read_text()
         home = (ios / 'App/HomeScreen.swift').read_text()
         training = (ios / 'App/TrainingScreen.swift').read_text()
-        build = (ios / 'App/ScanBuildSheet.swift').read_text()
+        build = (ios / 'App/SavedPlace.swift').read_text()
         self.assertNotIn('TrainingID.start', camera)
         # Source-level guards complement the identifier inventory: Text, Image and
         # Button are not interchangeable in XCUI queries (run 23 refine.progress).
@@ -562,11 +870,12 @@ esac
             (home, r'Image\(systemName: "server.rack"\)\.accessibilityLabel\("Server"\)[\s\S]*?\.accessibilityIdentifier\("settings.server"\)'),
             (home, r'Image\(systemName: "iphone"\)\.accessibilityLabel\("Phone splat"\)\s*\.accessibilityIdentifier\(TrainingID.phoneBadge\)'),
             (home, r'Image\(systemName: "cloud.fill"\)\.accessibilityLabel\("Cloud splat"\)\s*\.accessibilityIdentifier\(TrainingID.cloudBadge\)'),
-            (home, r'NavigationLink\s*\{[\s\S]*?\.accessibilityElement\(children: \.contain\)\s*\.accessibilityIdentifier\("capture.row.'),
+            ((ios / 'App/PlaceScreen.swift').read_text(),
+             r'Button \{\s*if route.scanID != capture.id \{\s*presentViewer = PlaceViewer\(\)\s*refreshed = nil\s*\}\s*clock.live\([^\n]+\s*route.open\(place, scan: capture.id\)\s*\}[\s\S]*?\.accessibilityIdentifier\("capture.row.'),
             (camera, r'Button\(action: record\)[\s\S]*?\.accessibilityIdentifier\(model.recording \? "scan.stop" : "home.record"\)'),
-            # Train on phone lives on place detail only; the post-scan screen has no sparkle button.
-            (home, r'Button \{ training = true \}[\s\S]*?\.accessibilityIdentifier\(TrainingID.start\)'),
-            (build, r'StepBar[\s\S]*?\.accessibilityValue\(status.label\)\s*\.accessibilityIdentifier\("build.step"\)'),
+            # Train on phone lives in scan options; the post-scan screen has no sparkle button.
+            (home, r'Button \{ operation.active = \.training \}[\s\S]*?\.accessibilityIdentifier\(TrainingID.start\)'),
+            (build, r'ProgressLine[\s\S]*?\.accessibilityValue\(status.label\)\s*\.accessibilityIdentifier\("build.step"\)'),
             (camera, r'Button\(action: done\)[\s\S]*?\.accessibilityIdentifier\("upload.done"\)'),
             (camera, r'\.accessibilityLabel\("Subject \\\(pin.id \+ 1\)"\)\s*\.accessibilityIdentifier\("answer.pin.'),
             (training, r'ShareLink\(item: url\)[^\n]*\n\s*\.accessibilityLabel\("Share splat"\)\.accessibilityIdentifier\(TrainingID.share\)'),
@@ -610,7 +919,7 @@ esac
         preview = preview.split('if model.recording,', 1)[0]
         # A task on Group { if let image { ... } } has no view to attach to
         # initially. It must run before the image or the first replay frame exists.
-        self.assertRegex(preview, r'ZStack\s*\{\s*CameraStyle\.background\s+if let fixtureBackground')
+        self.assertRegex(preview, r'ZStack\s*\{\s*HexStyle\.bg\s+if let fixtureBackground')
         self.assertIn('.task(id: scenePhase)', preview)
         self.assertIn('model.beginUITestPreview(size: geometry.size)', preview)
 
@@ -640,7 +949,7 @@ esac
                         pattern += '.*'
                     declared.append(pattern)
         used = set(re.findall(
-            r'"((?:home|place|places|pair|quality|scan|fixture|splat|upload|capture|captures|viewer|globe|ask|answer|entity|settings|train|result|inplace|refine)\.[^"\\]+)"',
+            r'"((?:home|activity|expert|place|places|pair|quality|scan|fixture|splat|upload|capture|captures|viewer|globe|ask|answer|entity|settings|train|result|inplace|refine)\.[^"\\]+)"',
             tests,
         ))
         self.assertGreater(len(used), 25)

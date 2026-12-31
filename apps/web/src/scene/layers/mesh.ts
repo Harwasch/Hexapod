@@ -6,6 +6,7 @@ import { depthPatch } from "./patch";
 import { occupancy, seesPast, trim, type Keys, type Occupancy } from "./occupancy";
 import { reaches, viewOf } from "./projector";
 import { LOD_FALLBACK_MS, meshBundle, type Chunk } from "../lod";
+import { NONE } from "../placeScenes/shown";
 
 function triangles(p: Chunk) {
   if (!p.values.every(Number.isFinite)) throw Error("Invalid mesh");
@@ -300,6 +301,7 @@ export function meshWith(
     };
     if (previous) anchor.reveal = stageReplacement(part.node);
     anchors.set(key, anchor);
+    if (key.startsWith("\0live:")) conceal(key, anchor);
     afterDraw(part.node, () => {
       if (anchors.get(key) !== anchor) return;
       anchor.drawn = true;
@@ -414,7 +416,8 @@ export function meshWith(
     const ordered = [...manifest.mesh].sort((a, b) => a.level - b.level);
     if (!ordered.length) return;
     covered = manifest.version;
-    for (const e of state.at(Infinity).elements)
+    // The bundle holds the hidden scenes too: with one hidden, its chunks draw one by one.
+    for (const e of state.at(Infinity).all)
       if (e.layer === "mesh" && e.class === "chunk" && e.version <= covered)
         coveredVersions.add(e.version);
     invalidate();
@@ -507,6 +510,12 @@ export function meshWith(
     if (incoming.size) invalidate();
   }
 
+  let hiding: ReadonlySet<string> = NONE;
+  function conceal(key: string, anchor: Anchor) {
+    const visible = !hiding.has(sensorOf(key));
+    anchor.part.node.visible = visible;
+    if (anchor.previous) anchor.previous.node.visible = visible;
+  }
   const where = new T.Vector3();
   return {
     group,
@@ -534,6 +543,13 @@ export function meshWith(
           )
             letGo(remain);
       flush();
+      // What a scan streamed here stays loaded while its scene is not the one shown.
+      const { hidden } = state.at(ms).shown;
+      if (hidden !== hiding) {
+        hiding = hidden;
+        for (const [key, anchor] of anchors) if (key.startsWith("\0live:")) conceal(key, anchor);
+        for (const { part, sensor } of remains) part.node.visible = !hidden.has(sensor);
+      }
       if (!ready) return group.children.length > 0 || incoming.size > 0;
       const rows = build?.live ?? state.at(ms).elements;
       // Bundles mix sensors. Keep the stale level behind the surviving

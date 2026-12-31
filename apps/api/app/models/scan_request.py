@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from geoalchemy2 import Geometry, WKBElement
-from sqlalchemy import Boolean, Index, String, Text, false
+from sqlalchemy import BigInteger, Boolean, DateTime, Index, String, Text, false
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -41,3 +42,14 @@ class ScanRequest(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Boolean, nullable=False, default=False, server_default=false()
     )
     raw_outline: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    #: SHA-256 of the private link's token (app/services/request_videos.py): whoever holds the
+    #: link may send one video of the space, and nothing else. The token itself is not stored.
+    video_token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
+    video_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    video_upload_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    video_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    #: Set once the whole video is in storage. Kept as long as the request is, unlike an unsaved
+    #: visitor scan, and deleted with it.
+    video_received_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )

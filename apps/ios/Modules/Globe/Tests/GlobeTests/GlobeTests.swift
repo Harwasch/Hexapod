@@ -144,8 +144,11 @@ struct GlobeTests {
 
 @Test func scanMenuUsesFriendlyDatesInsteadOfServerTimestamps() {
   let locale = Locale(identifier: "en_US")
-  #expect(globeScanDate("2026-10-03T12:00:00Z", locale: locale).contains("Oct"))
-  #expect(globeScanDate("2026-10-03T12:00:00.123Z", locale: locale).contains("2026"))
+  let now = Date(timeIntervalSince1970: 1_790_000_000)
+  let recent = globeScanDate("2026-10-03T12:00:00Z", locale: locale, now: now)
+  #expect(recent.contains("Oct"))
+  #expect(!recent.contains("2026"))
+  #expect(globeScanDate("2026-10-03T12:00:00.123Z", locale: locale, now: .distantPast).contains("2026"))
   #expect(globeScanDate("invalid", locale: locale) == "Scan")
 }
 
