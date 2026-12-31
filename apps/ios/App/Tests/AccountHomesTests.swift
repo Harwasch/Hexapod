@@ -195,3 +195,29 @@ extension AccountHomesTests {
       Data(contentsOf: fixture.appendingPathComponent("frames.jsonl")))
   }
 }
+
+extension AccountHomesTests {
+  @Test func keepRegisteredTransfersWithTheirOriginalIdentity() throws {
+    defer { try? fm.removeItem(at: support) }
+    let homes = RecordingHomes(support: support)
+    try seed(support, id: "local")
+    try seed(support, id: "registered")
+    try seed(support, id: "live")
+    let file = support.appendingPathComponent("Uploads/registered/upload.json")
+    var state = try UploadState(name: "Example", totalBytes: 20)
+    state.apiBase = "https://example.com/api/v1"
+    state.captureID = UUID().uuidString
+    try state.save(to: file)
+    try ScanVisit(sceneID: UUID(), name: "Example").save(support.appendingPathComponent("Captures/live"))
+    try homes.activate(previous: nil, current: current)
+    let shown = try homes.guestList()
+    #expect(shown.available == ["local"])
+    try homes.decide(shown, add: true, session: current)
+    let retained = try homes.guestList()
+    #expect(retained.ids == ["live", "registered"] && !retained.ask)
+    let guest = try homes.root(for: nil).deletingLastPathComponent()
+    #expect(try UploadState.load(from: guest.appendingPathComponent("Uploads/registered/upload.json")) == state)
+    let personal = try homes.root(for: current)
+    #expect(try CaptureInventory.list(at: personal, forPlaces: true).map(\.id) == ["local"])
+  }
+}

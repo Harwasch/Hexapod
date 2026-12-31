@@ -385,7 +385,12 @@ import SwiftUI
         Text("On this phone").font(.instrument(.title, strong: true)).accessibilityAddTraits(.isHeader)
         if let offer = account.guestOffer {
           ForEach(offer.recordings, id: \.directory) { recording in
-            Text(CaptureRow(recording).name).frame(minHeight: 44)
+            HStack {
+              Text(CaptureRow(recording).name)
+              if !offer.available.contains(recording.id) {
+                Image(systemName: "iphone").accessibilityLabel("On this phone")
+              }
+            }.frame(minHeight: 44)
           }
         }
         if failed { Text("Couldn’t finish") }
@@ -393,6 +398,7 @@ import SwiftUI
         Button("Add to this account") { decide(true) }
           .buttonStyle(.borderedProminent).tint(HexStyle.ink).foregroundStyle(HexStyle.bg)
           .controlSize(.large).accessibilityIdentifier("guest.add")
+          .disabled(account.guestOffer?.available.isEmpty != false)
         Button("Keep on this phone") { decide(false) }
           .frame(minHeight: 48).accessibilityIdentifier("guest.keep")
       }

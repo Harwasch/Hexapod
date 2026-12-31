@@ -19,6 +19,7 @@ struct RecordingHomes: Sendable {
     let sources: [String]
     let destination: String
     let layout: Layout?
+    var ids: [String]?
   }
 
   private func base(_ scope: String) throws -> URL {
@@ -89,7 +90,19 @@ struct RecordingHomes: Sendable {
       // Companions first. The recording is the last rename and never gets copied.
       for name in ["Uploads", "ScanData", "ScanRecovery", "PhoneResults", "PlaceMaps",
         "Quarantine", "DiscardedScans", "PhoneHistory.json", "Captures"] {
-        try relocate(source.appendingPathComponent(name), target.appendingPathComponent(name), checkpoint)
+        if let ids = move.ids {
+          guard name != "PhoneHistory.json" else { continue }
+          for id in ids {
+            guard !id.isEmpty, !id.contains("/"), id != ".", id != ".." else { throw AccountError.unavailable }
+            let paths = name == "Quarantine" ? ["Quarantine/Uploads", "Quarantine/ScanData", "Quarantine/Captures"] : [name]
+            for path in paths {
+              let child = path + "/" + id
+              try relocate(source.appendingPathComponent(child), target.appendingPathComponent(child), checkpoint)
+            }
+          }
+        } else {
+          try relocate(source.appendingPathComponent(name), target.appendingPathComponent(name), checkpoint)
+        }
       }
     }
     if let state = move.layout {
@@ -125,6 +138,7 @@ extension RecordingHomes {
   struct GuestList: Sendable {
     let recordings: [LocalCapture]
     let ask: Bool
+    let available: [String]
     var ids: [String] { recordings.map(\.id).sorted() }
   }
 
@@ -134,7 +148,12 @@ extension RecordingHomes {
     let root = try base("Guest").appendingPathComponent("Captures")
     let rows = try CaptureInventory.list(at: root, forPlaces: true)
     let retained = (try? JSONDecoder().decode([String].self, from: Data(contentsOf: kept))) ?? []
-    return GuestList(recordings: rows, ask: rows.contains { !retained.contains($0.id) })
+    // Once the server may have registered a scan, only its original identity may resume it.
+    let available = rows.filter { row in
+      !fm.fileExists(atPath: row.uploadDirectory.appendingPathComponent("upload.json").path) &&
+        ScanVisit.read(row.directory)?.sceneID == nil && row.details?.siteID == nil && !row.freed
+    }.map(\.id).sorted()
+    return GuestList(recordings: rows, ask: available.contains { !retained.contains($0) }, available: available)
   }
 
   func guestList() throws -> GuestList {
@@ -148,14 +167,16 @@ extension RecordingHomes {
     checkpoint: () throws -> Void = {}) throws {
     try Self.lock.withLock {
       try recover()
+      let live = try guests()
       guard let profile = session.profile, !session.usableToken.isEmpty,
-        !shown.ids.isEmpty, try guests().ids == shown.ids else { throw AccountError.unavailable }
+        !shown.ids.isEmpty, live.ids == shown.ids, live.available == shown.available else { throw AccountError.unavailable }
       guard add else {
         try JSONEncoder().encode(shown.ids).write(to: kept, options: .atomic)
         return
       }
       let home = profile.id.uuidString + "/" + profile.homeOrganizationId.uuidString
-      try begin(Move(sources: ["Guest"], destination: home, layout: nil), checkpoint)
+      guard !shown.available.isEmpty else { throw AccountError.unavailable }
+      try begin(Move(sources: ["Guest"], destination: home, layout: nil, ids: shown.available), checkpoint)
     }
   }
 }

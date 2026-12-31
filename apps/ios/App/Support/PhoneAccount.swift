@@ -837,7 +837,7 @@ extension PhoneAccount {
     guard keeper.session == current, !recording() else { throw CancellationError() }
     try LaunchMode.current.homes.decide(list, add: add, session: current)
     guestOffer = nil
-    hasGuestRecordings = !add
+    hasGuestRecordings = !add || list.available.count < list.ids.count
     if add, let profile = current.profile, profile.homeOrganizationId != profile.organization.id {
       try await reload(selecting: profile.homeOrganizationId)
     }
