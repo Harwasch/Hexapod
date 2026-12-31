@@ -522,7 +522,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   confidence *= quality;
   if (s->ephemeral)
     confidence = std::min(confidence, 0.35);
-  if (!s->mapped && s->drift == 0) {
+  if (!s->mapped && s->drift == 0 && confidence > .5) {
     s->chain.close(guess.valid ? guess.camera : fit.pose, fit.pose, s->chain.root, 0);
     Pose measurement = fit.pose;
     if (s->pivoted && pitchValid) {
@@ -569,6 +569,22 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
           flip(s->velocity),
           s->interval > 0 && norm(s->velocity) < 3,
           relative > 0 ? sites(s->last->image).size() / (24. * 14) : 0};
+}
+
+// A hover bridge is strictly an output. Even if a weak visual fit
+// survived, its pixels and points must not become a new baseline.
+void dt_drop_bridge(DTState *s, double time) {
+  auto &chain = s->chain;
+  if (!chain.recent.empty() && chain.recent.back().time == time)
+    chain.recent.pop_back();
+  if (!chain.map.empty() && chain.map.back().view.time == time)
+    chain.map.pop_back();
+  if (chain.lastVisual == time)
+    chain.lastVisual = chain.recent.empty() ? -1e10 : chain.recent.back().time;
+  s->pair.reset();
+  s->search.reset();
+  s->local = {};
+  loseTracks(s);
 }
 
 DTMapStats dt_stats(const DTState *s) {

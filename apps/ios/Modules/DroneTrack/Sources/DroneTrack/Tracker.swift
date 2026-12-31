@@ -3,7 +3,7 @@ import DroneKit
 import Foundation
 
 extension Lens {
-  fileprivate func checked(_ w: Int, _ h: Int, count: Int) -> DTLens? {
+  func checked(_ w: Int, _ h: Int, count: Int) -> DTLens? {
     guard (16...4096).contains(w), (16...4096).contains(h), count == w * h,
       (0.1...8).contains(fx), (0.1...8).contains(fy),
       (0...1).contains(cx), (0...1).contains(cy)
@@ -46,6 +46,7 @@ public actor DroneTracker: DroneTracking {
   public private(set) var startCheck = StartCheck.invalid
 
   private var engine: Engine?
+  private var bridge = HoverBridge()
   private var pending: DepthView?
   private var lastTime = -Double.infinity
   private var acquired = false
@@ -90,6 +91,7 @@ public actor DroneTracker: DroneTracking {
     startCheck = .invalid
     engine = nil
     pending = nil
+    bridge = HoverBridge()
     acquired = false
     lastAccepted = nil
     gps = GPSStream()
@@ -146,6 +148,7 @@ public actor DroneTracker: DroneTracking {
     else {
       pending = nil
       navigation = Navigation()
+      bridge = HoverBridge()
       dt_reset(engine.handle)
       return failure
     }
@@ -163,6 +166,15 @@ public actor DroneTracker: DroneTracking {
     }
     var estimate = visual(
       frame, telemetry: telemetry, engine: engine, lens: lens, gpsFix: gpsFix, failure: failure)
+    if let weak = bridge.update(
+      frame, telemetry, estimate,
+      allowed: calibratedNoise == nil && calibrated && frame.lens.calibrated
+        && gimbalRange.contains(telemetry?.gimbalPitch ?? .nan))
+    {
+      pending = nil
+      dt_drop_bridge(engine.handle, t)
+      return weak
+    }
     if let noise = calibratedNoise {
       let anchored = dt_stats(engine.handle).anchored != 0
       let seen =
@@ -252,6 +264,7 @@ public actor DroneTracker: DroneTracking {
       else {
         pending = nil
         navigation = Navigation()
+        bridge = HoverBridge()
         dt_reset(engine.handle)
         return failure
       }
@@ -265,6 +278,7 @@ public actor DroneTracker: DroneTracking {
       if (delta * delta).sum() > reachable * reachable {
         pending = nil
         navigation = Navigation()
+        bridge = HoverBridge()
         dt_reset(engine.handle)
         return failure
       }

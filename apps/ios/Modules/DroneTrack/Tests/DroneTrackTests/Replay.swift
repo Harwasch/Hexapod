@@ -6,7 +6,11 @@ import Testing
 @testable import DroneTrack
 
 private struct Exposure: Decodable {
-  struct Receipt: Decodable { let time: Double }
+  struct Receipt: Decodable {
+    let time: Double
+    let lock: Bool
+  }
+  let direct: Receipt
   let n: Int
   let time: Double
   let fix: Receipt?
@@ -40,6 +44,7 @@ private func trace(
   try #require(bytes.count == size * lines.count && lines.count == (name == "home" ? 1675 : 100))
   var csv = "n,t,lock,state,error,sigma,bound,ms,cpu,depth,anchored,confidence\n"
   let decoder = JSONDecoder()
+  var audit = BridgeAudit()
   var delivered = 0
   var locks = 0
   var fast = 0
@@ -62,6 +67,9 @@ private func trace(
     let map = tracker.takeDepth()
     let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
     let duration = cpuTime() - cpu
+    audit.observe(
+      i, frame, raw ? s.rawTelemetry : s.telemetry, p, s.body.position, map,
+      original: raw ? s.direct.lock : s.fix?.lock)
     delivered += 1
     let locked = p.usableLock
     let e = distance((p.body?.position ?? XYZ(repeating: .nan)) - s.body.position)
@@ -97,6 +105,7 @@ private func trace(
   print(
     name, variant, "start", tracker.startCheck, scan.keyframes.count, "locks", locks, delivered,
     "lost fast", fastLost, fast, "slow", slowLost, slow, "pivot", miss, pivots, "worst", worst)
+  try audit.write(output + "/" + name + "-" + variant)
 }
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["TRACE_OUT"] != nil))

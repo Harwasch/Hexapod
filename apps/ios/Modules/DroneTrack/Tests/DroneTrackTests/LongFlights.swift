@@ -104,6 +104,7 @@ func runHome(_ id: Int, _ path: String, _ limit: Int, seed: UInt64? = nil) async
   defer { try? handle.close() }
   try handle.seekToEnd()
   try await tracker.begin(scan: scan, profile: profile)
+  var audit = BridgeAudit()
   var offset = 0.0
   var sensor = Sensor()
   if let seed { sensor.rng = UInt32(truncatingIfNeeded: seed) }
@@ -146,6 +147,7 @@ func runHome(_ id: Int, _ path: String, _ limit: Int, seed: UInt64? = nil) async
       let p = s.video.body.position
       let q = result.body?.position ?? XYZ(repeating: .nan)
       let e = distance(p - q)
+      if seed != nil { audit.observe(i, picture, telemetry, result, p, depth) }
       if e.isFinite { errors.append(e) }
       if result.usableLock {
         #expect(
@@ -183,6 +185,7 @@ func runHome(_ id: Int, _ path: String, _ limit: Int, seed: UInt64? = nil) async
     }
     offset = frames.last!.time + 10
   }
+  try audit.write(base)
 }
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["LONG_OUT"] != nil))

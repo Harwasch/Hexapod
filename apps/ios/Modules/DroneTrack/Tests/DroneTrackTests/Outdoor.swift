@@ -112,6 +112,7 @@ private func score(
   try tracker.begin(scan: world.spinScan(rgb: false), profile: SimulatedWorld.profile)
   var csv =
     "flight,t,x,y,z,px,py,pz,confidence,error,ms,rss,returning,speed,state,delay,depth,usable,far,textured,glare,jump,sky,keys,points,loops,rays,metric,anchor,path,sigma,gain,bx,bz,cue,bound,clearance,limit,age,field,distant,velocityError,stamp,cpuMS,stereoPoints,stereoInliers\n"
+  var audit = BridgeAudit()
   var worst = 0.0
   var falseSky = 0
   var maps = 0
@@ -141,6 +142,7 @@ private func score(
     let p = s.body.position
     let q = pose.body?.position ?? XYZ(repeating: .nan)
     let e = distance(p - q)
+    if key.hasPrefix("seed-") { audit.observe(i, view.picture, s.telemetry, pose, p, depth) }
     let age = s.time - pose.time
     let bound = pose.positionBound(age: age)
     let (gap, limit) = clearance(world, pose, at: s.time)
@@ -197,6 +199,7 @@ private func score(
   #expect(log.percentile(depthErrors, 0.5) < log.percentile(depthClaims, 0.5))
   #expect(falseSky == 0)
   if world.home != SimulatedWorld.Site.factory.rawValue { #expect(glare > 0) }
+  try audit.write(out + "/" + key)
 }
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["OUTDOOR_OUT"] != nil))
