@@ -27,6 +27,7 @@ import { legalLinks } from "@/scene/legal";
 import { Carried } from "./bearing";
 import { ScanGuide } from "./ScanGuide";
 import { type Access, handheld, openPlace, takeAccess } from "./access";
+import { cameraless, linkOf } from "./inapp";
 import { connect, FPS, type Joined, joinPlace, type Session } from "./session";
 import { startXr, xrAvailable, type XrScan } from "./xr";
 import { Recorder } from "./record";
@@ -37,7 +38,7 @@ const loadAfter = () => import("./AfterScan");
 const AfterScan = lazy(loadAfter);
 const SignInFirst = lazy(() => import("./SignInFirst"));
 
-type Problem = "token" | "missing" | "offline" | "camera" | "idle";
+type Problem = "token" | "missing" | "offline" | "camera" | "browser" | "idle";
 
 /** Longest one scan: the recording is held in memory until it is stored. */
 const MAX_SCAN_S = 600;
@@ -152,6 +153,28 @@ function Sending({ fraction, retry }: { fraction: number; retry: () => void }) {
   );
 }
 
+/** The way out of an app's own browser, which may have no camera. */
+function CopyLink({ link }: { link: string }) {
+  const [state, setState] = useState<"ready" | "copied" | "by-hand">("ready");
+  if (state === "by-hand")
+    return <input className="cap-link" aria-label="Link" readOnly value={link} />;
+  return (
+    <button
+      onClick={() => {
+        // Some of these browsers have no clipboard either: then the link is there to select.
+        void Promise.resolve()
+          .then(() => navigator.clipboard.writeText(link))
+          .then(
+            () => setState("copied"),
+            () => setState("by-hand"),
+          );
+      }}
+    >
+      {state === "copied" ? "Link copied" : "Copy link"}
+    </button>
+  );
+}
+
 function clock(seconds: number) {
   const m = Math.floor(seconds / 60),
     s = seconds % 60;
@@ -242,7 +265,7 @@ export function Capture() {
       setCamera(true);
       return true;
     } catch {
-      setProblem("camera");
+      setProblem(cameraless() ? "browser" : "camera");
       return false;
     }
   }, []);
@@ -556,6 +579,14 @@ export function Capture() {
       <div className="cap-problem">
         <QrCode />
         <span>Scan a new code</span>
+      </div>
+    );
+  if (problem === "browser")
+    return (
+      <div className="cap-problem">
+        <CameraOff />
+        <span>Open this page in your browser to scan</span>
+        <CopyLink link={linkOf(access)} />
       </div>
     );
   if (problem && problem !== "camera" && !live)

@@ -17,6 +17,9 @@
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   X-Frame-Options: DENY
+  # Nothing here is for a search result: people's own places, and forms. The home page is
+  # another site with its own rule (infra/home/_headers).
+  X-Robots-Tag: noindex
 
 # The site finder, which the landing page shows in a frame inside its "Request a site scan"
 # section (src/landing/finder.ts). DENY above made the browser refuse that frame on the live
