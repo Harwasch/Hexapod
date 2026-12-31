@@ -111,6 +111,7 @@ export function SensorPanel({
   );
   const last = seen ? new Date(seen) : undefined;
   const phone = s.color === 0xffb400;
+  if (s.drone) return hidden || cursor !== null ? null : s.drone();
   return (
     <article
       ref={panel}

@@ -1,0 +1,161 @@
+import { Quaternion, Vector3 } from "three";
+import type { components } from "@twin/contracts";
+import type { Element } from "../store";
+
+type Observation = components["schemas"]["DroneObservation"];
+export type Frame = Element & { drone: Observation };
+export type Log = components["schemas"]["FlightLog"];
+export interface Pose {
+  position: Vector3;
+  rotation: Quaternion;
+}
+export interface Sample {
+  camera: Pose;
+  body: Pose;
+}
+export type Signal = "live" | "stale" | "lost" | "waiting" | "ended";
+
+const validPose = (p: number[] | null) =>
+  Array.isArray(p) &&
+  p.length === 7 &&
+  p.every(Number.isFinite) &&
+  Math.max(...p.slice(0, 3).map(Math.abs)) <= 10000 &&
+  Math.abs(Math.hypot(...p.slice(3)) - 1) <= 0.001;
+
+export function valid(e: Element, id: string): e is Frame {
+  const d = e?.drone;
+  if (
+    !d ||
+    e.id !== "kf:" + id + ":d" + String(d.sequence) ||
+    !Number.isSafeInteger(e.version) ||
+    e.version < 1 ||
+    !["grounded", "takingOff", "flying", "landing", "unknown"].includes(d.flight) ||
+    d.leg < 0 ||
+    d.leg > 255 ||
+    d.sequence < 0 ||
+    d.capturedMs < 0 ||
+    Number(e.deviceMs) < 0 ||
+    !Number.isSafeInteger(d.capturedMs) ||
+    !Number.isSafeInteger(e.deviceMs) ||
+    !Number.isSafeInteger(d.leg) ||
+    !Number.isSafeInteger(d.sequence) ||
+    !Number.isFinite(Date.parse(e.createdAt)) ||
+    (d.batteryPercent != null &&
+      !(Number.isFinite(d.batteryPercent) && d.batteryPercent >= 0 && d.batteryPercent <= 100))
+  )
+    return false;
+  if (d.tracking !== "locked")
+    return e.class === "telemetry" && ["weak", "lost", "searching"].includes(d.tracking);
+  const k = d.intrinsics;
+  return (
+    e.class === "keyframe" &&
+    validPose(e.pose) &&
+    validPose(d.bodyFromCamera) &&
+    Array.isArray(k) &&
+    k.length === 4 &&
+    k.every((v, i) => Number.isFinite(v) && (i < 2 ? v >= 0.1 && v <= 10 : v >= 0 && v <= 1))
+  );
+}
+
+function pose(values: number[]): Pose {
+  return {
+    position: new Vector3().fromArray(values),
+    rotation: new Quaternion().fromArray(values, 3).normalize(),
+  };
+}
+export function sample(e: Frame): Sample | undefined {
+  if (!e.drone.bodyFromCamera || e.drone.tracking !== "locked") return;
+  const camera = pose(e.pose);
+  const body = pose(e.drone.bodyFromCamera);
+  body.position.applyQuaternion(camera.rotation).add(camera.position);
+  body.rotation.premultiply(camera.rotation);
+  return { camera, body };
+}
+
+export function connected(a: Frame, b: Frame) {
+  const gap = b.drone.capturedMs - a.drone.capturedMs;
+  const delta = Number(b.deviceMs) - Number(a.deviceMs);
+  return (
+    a.drone.tracking === "locked" &&
+    b.drone.tracking === "locked" &&
+    a.drone.leg === b.drone.leg &&
+    b.drone.sequence === a.drone.sequence + 1 &&
+    gap > 0 &&
+    gap <= 2000 &&
+    delta > 0 &&
+    delta <= 2000
+  );
+}
+
+export function blend(a: Sample, b: Sample, fraction: number): Sample {
+  const t = Number.isFinite(fraction) ? Math.max(0, Math.min(1, fraction)) : 0;
+  function mix(x: Pose, y: Pose) {
+    return {
+      position: x.position.clone().lerp(y.position, t),
+      rotation: x.rotation.clone().slerp(y.rotation, t),
+    };
+  }
+  return { camera: mix(a.camera, b.camera), body: mix(a.body, b.body) };
+}
+
+/** Server age plus local elapsed time. A replay, retry, or slow response never renews a picture. */
+export class Flight {
+  frames: Frame[] = [];
+  stopped = false;
+  private ageAt = 0;
+  private ageMs = Infinity;
+  constructor(readonly id: string) {}
+  get latest() {
+    return this.frames.at(-1);
+  }
+  age(now: number) {
+    return this.ageMs + Math.max(0, now - this.ageAt);
+  }
+  signal(now: number): Signal {
+    const d = this.latest?.drone;
+    if (this.stopped) return "ended";
+    if (!d) return "waiting";
+    if (d.tracking === "lost" || this.age(now) >= 8000) return "lost";
+    if (this.age(now) >= 3000) return "stale";
+    return "live";
+  }
+  accept(log: Log, started: number, now: number, history: readonly Element[] = []) {
+    const server = Date.parse(log.now);
+    if (!Number.isFinite(server) || !Array.isArray(log.frames)) return [];
+    const added: Frame[] = [];
+    // Restore the trail before the incremental window on reload. Never let a
+    // cached snapshot outrank the authenticated response or reset its age.
+    const first = log.frames[0];
+    const older =
+      !this.latest && first && valid(first, this.id)
+        ? history
+            .filter(
+              (row) => !row.supersededAt && row.version < first.version && valid(row, this.id),
+            )
+            .sort((a, b) => a.version - b.version)
+            .slice(-4096)
+        : [];
+    for (const row of [...older, ...log.frames]) {
+      if (!valid(row, this.id) || row.drone.capturedMs > server + 1000) continue;
+      const prior = this.latest;
+      if (
+        prior &&
+        (row.version <= prior.version ||
+          row.drone.sequence <= prior.drone.sequence ||
+          row.drone.capturedMs <= prior.drone.capturedMs ||
+          row.drone.leg < prior.drone.leg ||
+          (row.drone.leg === prior.drone.leg && Number(row.deviceMs) <= Number(prior.deviceMs)))
+      )
+        continue;
+      added.push(row);
+      this.frames.push(row);
+      this.ageAt = now;
+      this.ageMs =
+        Math.max(0, server - row.drone.capturedMs, server - Date.parse(row.createdAt)) +
+        Math.max(0, now - started);
+    }
+    if (this.frames.length > 4096) this.frames.splice(0, this.frames.length - 4096);
+    if (log.stopped) this.stopped = true;
+    return added;
+  }
+}
