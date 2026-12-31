@@ -90,6 +90,12 @@ public struct FlightGuardCore: Sendable {
 
   public var mission: Mission? { boundary.mission }
 
+  // A press can arrive between a radio report and the next picture. Use the
+  // actor’s ordered motion immediately, without advancing visual lock evidence.
+  fileprivate mutating func observePreflight(_ sample: Telemetry) {
+    if start == nil && !airborne { lastMotion = sample }
+  }
+
   private func mayApproveOnGround(at now: Double) -> Bool {
     guard start == nil, !airborne else { return false }
     // A first outline can be shown before the phone connects. Renewal, however,
@@ -97,7 +103,8 @@ public struct FlightGuardCore: Sendable {
     if mission == nil && lastMotion == nil { return true }
     guard let t = lastMotion else { return false }
     return t.flight == .grounded && t.motorsOn == false && !t.landingDemanded
-      && (0...0.5).contains(now - t.receivedAt) && abs(t.height ?? .infinity) <= 0.1
+      && !t.batteryCritical && t.confirmationRequestedAt == nil && t.landingReason == nil
+      && t.receivedAt >= 0 && (0...0.5).contains(now - t.receivedAt) && abs(t.height ?? .infinity) <= 0.1
       && (t.velocity?.length ?? .infinity) <= 0.1
   }
 
@@ -820,7 +827,9 @@ public actor FlightGuard {
     }
     telemetry.batteryCritical = critical
     telemetry.landingDemanded = demanded
-    if !running && (sample.motorsOn == true || sample.flight == .flying || sample.flight == .landing
+    if !running { core.observePreflight(telemetry) }
+    if !running && (sample.motorsOn == true || sample.flight == .takingOff
+      || sample.flight == .flying || sample.flight == .landing
       || (sample.landingDemanded && decision?.landed != true)) {
       let result = decide(.none)
       supervise()
@@ -831,6 +840,7 @@ public actor FlightGuard {
   public func update(wish: FlightWish, pose: PoseEstimate, pictureAt: Double, space: any FreeSpace,
     returnSeconds: Double? = nil, returnBudget: ReturnBudget = .noKnownWayHome)
   {
+    guard !released else { return }
     permit?.revoke()
     // A queued mission update on resume must not erase a missed watchdog interval.
     if running && clock() - appAt >= 3 && decision?.landing != true {
@@ -852,7 +862,7 @@ public actor FlightGuard {
   /// For enabling the launch control. Inspect a copy so polling cannot build lock evidence,
   /// consume a press or arm the watchdog. The actual command always rechecks live inputs.
   public var readyForTakeOff: Bool {
-    guard !running else { return false }
+    guard !released, !running, recovery == nil else { return false }
     var probe = core
     return probe.step(now: clock(), wish: wish, pose: pose,
       telemetry: telemetry, pictureAt: pictureAt, space: space, appAt: appAt, command: .takeOff,
