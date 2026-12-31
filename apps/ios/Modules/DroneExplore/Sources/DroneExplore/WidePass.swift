@@ -39,6 +39,7 @@ struct WidePass {
   var length = 0.0
   var turnUntil = 0.0
   var remembered = -Double.infinity
+  var quote: ExplorerHomeRoute?
   var countdown = FlightBudget.touchdown
   var desiredHeight: Double
 
@@ -67,7 +68,7 @@ struct WidePass {
     searchingYaw = false
     blockedSide = nil
     dwellGoal = nil
-    countdown = FlightBudget.touchdown + FlightBudget.travel(from: p, path: [home])
+    quote = nil  // Retain the last price until the next accepted fix.
   }
 
   mutating func replace(with mission: Mission, ceiling: Double) {
@@ -184,8 +185,9 @@ struct WidePass {
 
   mutating func wish(
     map: Volume, profile: DroneProfile, body: Pose, pose: PoseEstimate, remaining: Double,
-    now: Double, field: LandmarkField? = nil
+    now: Double, field: LandmarkField? = nil, observationAge: Double? = nil
   ) -> FlightWish {
+    quote = nil
     samplingLaunch = false
     let p = body.position
     let age = now - pose.time
@@ -240,17 +242,19 @@ struct WidePass {
         breadcrumb = [home, p]
       }
     }
-    let distance = zip(breadcrumb, breadcrumb.dropFirst()).reduce((p - breadcrumb.last!).length) {
-      $0 + ($1.0 - $1.1).length
-    }
     let pace = min(1.2, max(0.25, length / max(1, now - start)))
     if !returning && lanes.isEmpty {
       choose(from: p, speed: pace, field: field, lens: profile.lens)
       advanced = now
     }
-    countdown =
-      distance / pace + FlightBudget.touchdown + abs(deltaHome.y) / 0.4 + Double(breadcrumb.count)
-      * 0.5
+    func cost(_ points: [Point]) -> ExplorerHomeRoute? {
+      FlightBudget.price(path: Array(points.reversed()), pose: pose,
+        age: max(age, observationAge ?? age), map: map, profile: profile,
+        landing: FlightBudget.touchdown + abs(deltaHome.y) / 0.4)
+    }
+    quote = cost(breadcrumb)
+    countdown = quote?.total ?? .infinity
+    guard quote != nil else { return hover }
     let searching = weakSince.map { now - $0 } ?? 0
     if !returning
       && (remaining < countdown + 32 || lanes.isEmpty || now - advanced > 7 || now - lastMotion > 13
@@ -275,6 +279,9 @@ struct WidePass {
           == r
         {
           breadcrumb.removeSubrange((i + 1)...)
+          quote = cost(breadcrumb)
+          countdown = quote?.total ?? .infinity
+          guard quote != nil else { return hover }
           closest = .infinity
           break
         }
