@@ -3,7 +3,7 @@ import { chromium } from "../../../web/node_modules/@playwright/test/index.mjs";
 
 const browser = await chromium.launch({ args: ["--disable-gpu"] });
 const errors = [];
-try {
+async function checkPrototype() {
   const p = await browser.newPage({ viewport: { width: 393, height: 852 }, deviceScaleFactor: 2 });
   p.on("pageerror", (e) => errors.push(e.message));
   p.setDefaultTimeout(4500);
@@ -23,6 +23,106 @@ try {
   const plan = async () => JSON.parse(await p.evaluate("guide.snapshot()"));
   const finish = () => p.evaluate("next()");
   const answer = () => p.evaluate("guide.answer");
+  const questionsOnly = process.argv.includes("--questions");
+  for (const site of ["room", "property", "factory"]) {
+    for (const large of [false, true]) {
+      await load(site + "&still" + (large ? "&large&reduce" : ""));
+      for (const [width, height] of [
+        [320, 568],
+        [393, 852],
+        [440, 956],
+      ]) {
+        const context = site + " " + width + (large ? " large" : "");
+        await p.setViewportSize({ width, height });
+        await go("question");
+        const answers = p.locator(".question .pair-actions button");
+        assert.deepEqual(await answers.allTextContents(), ["Not now", "Scan it too"]);
+        const styles = await answers.evaluateAll((nodes) =>
+          nodes.map((node) => {
+            const css = getComputedStyle(node);
+            const rect = node.getBoundingClientRect();
+            const label = document.createRange();
+            label.selectNodeContents(node);
+            return {
+              fill: css.backgroundColor,
+              ink: css.color,
+              border: css.boxShadow,
+              weight: css.fontWeight,
+              size: css.fontSize,
+              height: rect.height,
+              width: rect.width,
+              lines: label.getClientRects().length,
+              fits: node.scrollWidth <= node.clientWidth,
+            };
+          }),
+        );
+        const [left, right] = styles;
+        assert.deepEqual(left, right, context + " answers must have equal weight");
+        assert.equal(left.fill, "rgb(55, 59, 58)", context);
+        assert.match(left.border, /rgb\(134, 137, 135\)/, context);
+        assert.equal(left.ink, "rgb(245, 244, 240)", context);
+        assert.equal(left.lines, 1, context);
+        assert.ok(left.fits && left.height >= 44, context);
+        const stop = await button("Stop").boundingBox();
+        assert.equal(
+          await button("Stop").evaluate((el) => getComputedStyle(el).backgroundColor),
+          left.ink,
+          context,
+        );
+        const bottom = await p
+          .locator("article button")
+          .evaluateAll((nodes) => Math.max(...nodes.map((n) => n.getBoundingClientRect().bottom)));
+        const stats = await p.locator(".stats").boundingBox();
+        const gap = stop.y - bottom;
+        assert.ok(gap >= 24 && stop.y + stop.height <= height, context + " Stop gap " + gap);
+        assert.ok(
+          stats.y - bottom >= (height < 730 ? 28 : height < 900 ? 40 : 52),
+          context + " space above telemetry",
+        );
+        const q = await p.locator("article").boundingBox();
+        const drone = await p.locator("#overlay .airframe").boundingBox();
+        const clearance = q.y - drone.y - drone.height;
+        assert.ok(clearance > 0, context + " drone clearance " + clearance);
+        console.info(context, "Stop gap", gap, "drone clearance", clearance.toFixed(1));
+        assert.equal(await p.getByRole("img", { name: "Listening for yes or no" }).count(), 1);
+        assert.equal(await p.getByRole("img", { name: /highlighted/ }).count(), 1);
+        assert.equal(await p.evaluate("document.getAnimations().length"), 0);
+        assert.ok(await p.getByText("Simulated").isVisible());
+        await p.evaluate('guide.spoken("yes")');
+        assert.equal(await answer(), "yes");
+        assert.equal(await stage(), "explore");
+        const receipt = await p.locator(".receipt").boundingBox();
+        assert.ok(receipt.y > drone.y + drone.height, context + " answer covers drone");
+        assert.deepEqual(await button("Stop").boundingBox(), stop, context + " Stop moved");
+        assert.equal(await p.locator("article").count(), 0);
+        await go("question");
+        await click("Scan it too");
+        assert.equal(await answer(), "yes");
+        assert.equal(await stage(), "explore");
+        assert.deepEqual(
+          await button("Stop").boundingBox(),
+          stop,
+          context + " Stop moved after tap",
+        );
+        await go("unanswered");
+        assert.equal(await p.locator(".add").count(), 1);
+        assert.equal(await button("Stop").count(), 0);
+        if (!questionsOnly && large) {
+          await go("outline");
+          assert.equal(await p.locator("#edges button").count(), 4);
+          assert.ok(
+            await p.evaluate(
+              'document.querySelector("footer").scrollWidth<=document.querySelector("footer").clientWidth+1',
+            ),
+            site + " controls at " + width,
+          );
+        }
+      }
+    }
+  }
+  console.info("Question layout and voice answers passed");
+  if (questionsOnly) return;
+  await p.setViewportSize({ width: 393, height: 852 });
   await load("still");
   assert.equal(await stage(), "mission");
   await press("Scan the northwest corner of the factory");
@@ -129,36 +229,11 @@ try {
   assert.equal(await p.locator("article").count(), 0);
   assert.equal(await answer(), "unanswered");
   assert.equal(await stage(), "explore");
-  for (const site of ["room", "property", "factory"]) {
-    await load(site + "&still&large&reduce");
-    for (const [width, height] of [
-      [320, 568],
-      [393, 852],
-      [440, 956],
-    ]) {
-      await p.setViewportSize({ width, height });
-      await go("question");
-      const q = await p.locator("article").boundingBox();
-      const stop = await button("Stop").boundingBox();
-      assert.ok(stop.y > q.y + q.height && stop.y + stop.height <= height, site + " " + width);
-      assert.equal(await p.getByRole("img", { name: "Listening for yes or no" }).count(), 1);
-      assert.equal(await p.getByRole("img", { name: /highlighted/ }).count(), 1);
-      assert.equal(await p.evaluate("document.getAnimations().length"), 0);
-      assert.ok(await p.getByText("Simulated").isVisible());
-      await go("outline");
-      assert.equal(await p.locator("#edges button").count(), 4);
-      assert.ok(
-        await p.evaluate(
-          'document.querySelector("footer").scrollWidth<=document.querySelector("footer").clientWidth+1',
-        ),
-        site + " controls at " + width,
-      );
-    }
-  }
+  console.info("Mission planning and landing checks passed");
+}
+try {
+  await checkPrototype();
   assert.deepEqual(errors, []);
-  console.info(
-    "Mission request, plan, confirmation, timeout, answers, landing and large text passed",
-  );
 } finally {
   await browser.close();
 }
