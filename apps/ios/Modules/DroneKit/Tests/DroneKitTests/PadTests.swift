@@ -414,3 +414,12 @@ private func lateReturn() -> Fixture {
   let recovered = f.step(1.6)
   #expect(recovered.reason == .battery && Float(recovered.sticks.right) < 0)
 }
+
+@Test func joinedReturnMaySpendInspectionButNeverReserve() {
+  var f = lateReturn()
+  f.telemetry.batteryPercent = 25
+  let home = f.step(1.5)
+  #expect(home.reason == .battery && Float(home.sticks.right) < 0)
+  f.telemetry.batteryPercent = 22
+  #expect(f.step(1.6).sticks == .neutral)
+}

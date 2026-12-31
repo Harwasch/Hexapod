@@ -113,7 +113,7 @@ import Testing
 }
 
 @Test func confirmationOnlyWithinCommittedDescent() {
-  for scenario in 0...9 {
+  for scenario in 0...11 {
     var profile = testProfile
     if scenario == 7 { profile.lens.fx = 0.4; profile.lens.fy = 0.4 }
     var f = Fixture(core: testCore(profile))
@@ -140,6 +140,10 @@ import Testing
       if scenario == 5 && tick == 12 { f.pose.state = .lost } else { f.pose.state = .locked }
       if scenario == 6 { f.telemetry.velocity = [0.2,0,0] }
       if scenario == 9 && tick == 11 { f.space.shaft = .clear(surfaceHeight: -0.9, seenAt: t + 1) }
+      // A visitor can enter the old footprint while the camera sees only
+      // the centre. Unknown or stale support cannot refresh the perimeter.
+      if scenario == 10 && tick >= 20 { f.space.shaft = .unknown }
+      if scenario == 11 && tick >= 20 { f.space.shaft = .clear(surfaceHeight: -1, seenAt: t + 0.499) }
       if tick >= (scenario == 7 ? 41 : 21) { f.telemetry.confirmationRequestedAt = 1 + t }
       if f.step(t).action == .confirmLanding { confirmed = true }
     }
