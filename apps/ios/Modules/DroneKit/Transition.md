@@ -6,14 +6,14 @@ F’s original simulated home flight used the real DroneTracker and 836 pictures
 There were 553 locked refusals. In first-failure order the counts from
 `refusals/original/home/refusals.md` were as follows.
 
-| First check | Refusals |
-| --- | ---: |
-| No proved air | 3 |
-| Clearance against error | 14 |
-| Visual braking | 12 |
-| Visual direction | 396 |
-| Flight controller direction | 119 |
-| Waiting after loss | 9 |
+| First check                 | Refusals |
+| --------------------------- | -------: |
+| No proved air               |        3 |
+| Clearance against error     |       14 |
+| Visual braking              |       12 |
+| Visual direction            |      396 |
+| Flight controller direction |      119 |
+| Waiting after loss          |        9 |
 
 Among the direction refusals, 57 pictures had no heading satisfying both
 cones. That count measures incompatible **directions**. The velocity vectors
@@ -42,3 +42,26 @@ history. They say nothing about coverage after changing a command.
 - A stale picture cannot support the proof. The existing freshness, tracking,
   pose continuity, independent displacement and reacquisition checks come first.
   A common bias outside the assumed error bounds cannot be ruled out by geometry.
+
+## Decision
+
+The experimental change of direction admitted zero of the 553 refusals.
+Keep the angle check for both velocities, plus an independent conflict
+refusal for incompatible speeds. See revision `89d383b25` for the experiment.
+
+## Clearance while crossing
+
+Use the older receipt for age. Capture error covers the interval up to
+receipt. Radial growth charges age once, then 100 ms of delivery, 250 ms
+to neutral and speed divided by credited braking. Longitudinal stopping
+and transverse drift still include age. At a measured speed of 0.5 m/s
+the 0.9 m/s² stress brake reserves 139 ms more than the nominal 1.2 m/s².
+These rates and times are assumptions in simulation.
+
+The map may implement `AirflowSpace` to distinguish a continuous barrier
+from unknown air. If it cannot, only a fully observed free halo qualifies.
+A calm reading can apply to a passage only after a stationary hover in
+line with it. Both the original and current map must show the passage open.
+The guard exposes read-only `windAllowance` and `rotorWashAllowance`.
+All stops reserve the full draft plus wash, including a draft that begins
+only after entry. The estimate gives no authority to enlarge the mission.

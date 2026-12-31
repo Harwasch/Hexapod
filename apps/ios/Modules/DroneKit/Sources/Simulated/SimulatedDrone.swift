@@ -341,7 +341,7 @@ public actor SimulatedDrone: Drone {
     velocity += (target - velocity) * (dt / 0.16)
     let old = position
     position += velocity * dt
-    let h = profile.halfExtents
+    let h = profile.yawEnvelope(heading: yaw, uncertainty: abs(yawSpeed) * dt)
     if flight == .flying {
       let gap = position.y - ground - abs(world.slope) * h.x
       minimum = min(minimum, max(0, gap))
