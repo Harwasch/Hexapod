@@ -80,8 +80,8 @@ class Vision:
         model's unscaled output (`metric_raw`, metres x 300 / focal). Depth is every
         KEEP-th pixel in f16: the worker's grid is 80 x 60, and full maps made each reply
         about 24 MB. `seconds` is [decode, cameras and depth, metric]. No frames only starts
-        the GPU, and gets nothing back. With dense=True, return just metric_raw at the
-        native metric resolution for a placed camera."""
+        the GPU, and gets nothing back. With dense=True, return native metric_raw for
+        one placed camera or metric_raw_0, metric_raw_1, ... for independent views."""
         if not jpegs:
             return b""
         import time
@@ -94,10 +94,13 @@ class Vision:
         clock.append(time.monotonic())
         with self.torch.inference_mode():
             if dense:
-                # Draw has a placed lens. Keep native metric samples, skip pose inference.
-                raw = self.metric.inference(frames).depth
+                # Share transport only. Joint inference can change samples and resolution.
+                maps = {}
+                for i, frame in enumerate(frames):
+                    key = "metric_raw" if len(frames) == 1 else f"metric_raw_{i}"
+                    maps[key] = np.asarray(self.metric.inference([frame]).depth, np.float32)
                 data = io.BytesIO()
-                np.savez(data, metric_raw=np.asarray(raw, np.float32))
+                np.savez(data, **maps)
                 return data.getvalue()
             # Cameras from the camera decoder. The README calls the ray head (`ray`) more
             # accurate, but on a real 5.9 m office walk at live speed it was worse (12-14 cm

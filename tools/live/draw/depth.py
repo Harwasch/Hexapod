@@ -17,6 +17,7 @@ class Metric:
     def __init__(self, scene: str):
         self.scene = scene
         self.remote: Remote | None = None
+        self.single_only = False
         self.starting: asyncio.Task[None] | None = None
         self.next_start = 0.0
 
@@ -37,9 +38,8 @@ class Metric:
 
     async def start(self) -> None:
         try:
-            async with asyncio.timeout(15):
-                remote = await self.connect()
-                await remote([], True)
+            remote = await self.connect()
+            await remote([], True)
         except Exception:  # noqa: BLE001 - speculation must never fail a draw
             # Don't poll a closed budget on each renewal.
             self.next_start = float("inf")
@@ -55,19 +55,45 @@ class Metric:
             self.starting = None
 
     async def __call__(self, rgb: np.ndarray, camera: Camera) -> tuple[np.ndarray, float]:
+        return (await self.many([(rgb, camera)]))[0]
+
+    async def _raw(self, images: list[bytes]) -> list[np.ndarray]:
+        remote = await self.connect()
+        if len(images) > 1 and not self.single_only:
+            data = await remote(images, True)
+            with np.load(io.BytesIO(data), allow_pickle=False) as result:
+                if result.files != ["metric_raw"]:
+                    return [result[f"metric_raw_{i}"][0] for i in range(len(images))]
+                # Older deployments inferred all views jointly. Discard that reply
+                # and use single calls for the rest of this connection.
+                self.single_only = True
+        maps = []
+        for image in images:
+            data = await remote([image], True)
+            with np.load(io.BytesIO(data), allow_pickle=False) as result:
+                maps.append(result["metric_raw"][0])
+        return maps
+
+    async def many(
+        self, windows: list[tuple[np.ndarray, Camera]]
+    ) -> list[tuple[np.ndarray, float]]:
         try:
             # Prepare the real input during startup. A failed or cancelled
             # speculation has no authority over the draw's own reservation.
-            image = await asyncio.to_thread(jpeg, rgb, camera.width, 95)
-            remote = await self.connect()
-            data = await remote([image], True)
+            images = [
+                await asyncio.to_thread(jpeg, rgb, camera.width, 95) for rgb, camera in windows
+            ]
+            maps = await self._raw(images)
             self.next_start = monotonic() + 9
-            with np.load(io.BytesIO(data), allow_pickle=False) as result:
-                raw = result["metric_raw"][0].astype(np.float32)
-            h, w = raw.shape
-            scale = (camera.fx * w / camera.width + camera.fy * h / camera.height) / 600
-            depth = cv2.resize(raw, camera.size, interpolation=cv2.INTER_NEAREST_EXACT)
-            return depth * scale, scale
+            estimates = []
+            for (_, camera), raw in zip(windows, maps, strict=True):
+                h, w = raw.shape
+                scale = (camera.fx * w / camera.width + camera.fy * h / camera.height) / 600
+                depth = cv2.resize(
+                    raw.astype(np.float32), camera.size, interpolation=cv2.INTER_NEAREST_EXACT
+                )
+                estimates.append((depth * scale, scale))
+            return estimates
         except Exception as exc:
             raise DrawError("unavailable", billed=False) from exc
 

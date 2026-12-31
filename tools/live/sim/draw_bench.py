@@ -265,6 +265,23 @@ def auto_totals(
     }
 
 
+def depth_delay(args: argparse.Namespace, count: int) -> float:
+    # One warm call includes the first inference. Only GPU work repeats.
+    return args.modal + max(0, count - 1) * 0.08
+
+
+def dense_reply(count: int) -> bytes:
+    if not count:
+        return b""
+    raw = np.linspace(2, 4, 294 * 518, dtype="f").reshape(1, 294, 518)
+    data = io.BytesIO()
+    if count == 1:
+        np.savez(data, metric_raw=raw)
+    else:
+        np.savez(data, allow_pickle=False, **{f"metric_raw_{i}": raw for i in range(count)})
+    return data.getvalue()
+
+
 async def automatic(args: argparse.Namespace, rows: list, blobs: dict, small: dict) -> None:
     """Run the real poll and job against a local room and in-memory HTTP replies."""
     from draw.contract import DrawBundle, Picture
@@ -301,8 +318,9 @@ async def automatic(args: argparse.Namespace, rows: list, blobs: dict, small: di
     if args.profile:
         await profile(args, rows, blobs, small, roster, images, client, target, lens)
         return
-    depth_delay, model_delay = 0.25, 5.0
-    estimates = photos = 0
+    model_delay = 5.0
+    estimates = photos = depth_calls = 0
+    depth_seconds = 0.0
     times: dict[str, float] = {}
     requests: Counter[str] = Counter()
     start = 0.0
@@ -363,11 +381,14 @@ async def automatic(args: argparse.Namespace, rows: list, blobs: dict, small: di
             times["to_finish"] = elapsed()
         return None
 
-    async def estimate(rgb: np.ndarray, camera: Camera) -> tuple[np.ndarray, float]:
-        nonlocal estimates
-        estimates += 1
-        await asyncio.sleep(depth_delay)
-        return np.full(rgb.shape[:2], 3, np.float32), 1.0
+    async def remote(frames: list[bytes], metric: bool) -> bytes:
+        nonlocal estimates, depth_calls, depth_seconds
+        estimates += len(frames)
+        depth_calls += 1
+        delay = depth_delay(args, len(frames))
+        depth_seconds += delay
+        await asyncio.sleep(delay)
+        return dense_reply(len(frames))
 
     def elapsed() -> float:
         return round(time.perf_counter() - start, 3)
@@ -386,9 +407,11 @@ async def automatic(args: argparse.Namespace, rows: list, blobs: dict, small: di
             patch.object(client, "post", post),
             patch.object(client, "preview", preview),
             patch.object(client, "thumbnail", thumbnail),
+            patch.object(depth, "modal_remote", return_value=AsyncMock(return_value=remote)),
             patch.object(worker, "adapter", return_value=engine),
             patch.object(engine, "draw", send),
         ):
+            estimate = depth.metric("simulation")
             if args.early:
 
                 async def draw() -> dict:
@@ -402,7 +425,8 @@ async def automatic(args: argparse.Namespace, rows: list, blobs: dict, small: di
                 await early(args, client, draw, requests)
                 return
             for state in ("first", "repeat"):
-                estimates = photos = 0
+                estimates = photos = depth_calls = 0
+                depth_seconds = 0.0
                 times = {}
                 requests = Counter()
                 start = time.perf_counter()
@@ -441,8 +465,8 @@ async def automatic(args: argparse.Namespace, rows: list, blobs: dict, small: di
                             "seconds_from_claim": times,
                             "from_request": scenarios,
                             "photos": photos,
-                            "depth_calls": estimates,
-                            "depth_delay": depth_delay,
+                            "depth_calls": depth_calls,
+                            "depth_delay": depth_seconds,
                             "model_delay": model_delay,
                             "preview_delay": args.latency,
                             "live": f"{len(images)} x {width}x{height}",
@@ -482,8 +506,6 @@ async def profile(
     result = cv2.imencode(".jpg", cv2.resize(images["camera0"], TARGET))[1].tobytes()
     result = result.ljust(args.picture_kb * 1000, b"\0")
     inline = base64.b64encode(result).decode()
-    raw = io.BytesIO()
-    np.savez(raw, metric_raw=np.linspace(2, 4, 294 * 518, dtype="f").reshape(1, 294, 518))
     seconds: dict[str, float] = defaultdict(float)
     calls: Counter[str] = Counter()
     cold = True
@@ -504,9 +526,10 @@ async def profile(
     async def remote(frames: list[bytes], metric: bool) -> bytes:
         nonlocal cold
         async with turn:
-            await delay("modal" if frames else "startup", args.modal + (args.cold if cold else 0))
+            duration = depth_delay(args, len(frames)) + (args.cold if cold else 0)
+            await delay("modal" if frames else "startup", duration)
             cold = False
-        return raw.getvalue() if frames else b""
+        return dense_reply(len(frames))
 
     async def preview(version: int) -> bytes:
         await asyncio.sleep(args.latency)
@@ -922,8 +945,12 @@ if __name__ == "__main__":
     parser.add_argument("--manual", action="store_true", help="one manual draw in --profile")
     parser.add_argument("--camera", default="2304x1296", help="--profile live resolution")
     parser.add_argument("--api", type=float, default=0.125, help="control round trip (seconds)")
-    parser.add_argument("--modal", type=float, default=0.25, help="warm RPC seconds")
-    parser.add_argument("--cold", type=float, default=10.4, help="extra first RPC seconds")
+    parser.add_argument(
+        "--modal", type=float, default=0.5, help="warm call seconds, plus 0.08 per extra window"
+    )
+    parser.add_argument(
+        "--cold", type=float, default=19.5, help="--profile start seconds (disk 19.5, snapshot 6.5)"
+    )
     parser.add_argument(
         "--atlas", type=float, help="generation seconds (default 4.2 Auto, 11 manual)"
     )

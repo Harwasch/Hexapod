@@ -20,6 +20,7 @@ from draw.contract import (
     render,
     render_depth,
 )
+from draw.depth import Metric
 from draw.frames import Frame, ScanLens
 from draw.steps import step
 from register.mesh import Mesh, checkpoint
@@ -449,6 +450,8 @@ async def live_inputs(
     result: LiveInputs = {}
     keep: PreparedViews = {}
     fingerprints: dict[int, tuple[np.ndarray, bytes]] = {}
+    missing: dict[int, tuple[np.ndarray, Camera]] = {}
+    fixed_misses: dict[int, tuple[tuple, np.ndarray, bytes]] = {}
     async with step("live_depth"):
         for i, frame, camera in views:
             key = view_key(frame, camera)
@@ -473,12 +476,23 @@ async def live_inputs(
                     result[i] = prior.rgb, prior.depth, prior.scale
                     continue
             rgb, depth = await asyncio.to_thread(frame.rectify, camera)
-            scale = 1.0
-            if depth is None:
-                depth, scale = await estimate(rgb, camera)
+            if depth is not None:
+                result[i] = rgb, depth, 1.0
+            else:
+                missing[i] = rgb, camera
                 if fixed:
+                    fixed_misses[i] = key, thumb, digest
+        if missing:
+            if isinstance(estimate, Metric):
+                estimates = await estimate.many(list(missing.values()))
+            else:
+                estimates = [await estimate(rgb, camera) for rgb, camera in missing.values()]
+            for i, (depth, scale) in zip(missing, estimates, strict=True):
+                rgb, _ = missing[i]
+                result[i] = rgb, depth, scale
+                if i in fixed_misses:
+                    key, thumb, digest = fixed_misses[i]
                     keep[key] = Prepared(thumb, digest, rgb, depth, scale)
-            result[i] = rgb, depth, scale
     if cache is not None:
         cache.clear()
         cache.update(keep)

@@ -106,8 +106,9 @@ scan through cooldown.
 ### Depth readiness and cost
 
 Use the existing 20 s viewer notices to stay inside the 30 s scale-down
-window. One cold start in the simulation adds 10.4 s, whereas a warm
-touch takes 0.25 s and the GPU is already paid through the next notice.
+window. Two manual draws saw starts of 6.5 s from a memory snapshot
+and 19.5 s loading from disk and writing a new snapshot. The GPU is
+already paid through the next notice after a successful touch.
 Opening alone would leave the next change after 30 s cold. The notices
 do not distinguish movement from resting. Coalesce viewers within 18 s,
 skip during a draw or for 9 s after real depth, and stop on last close,
@@ -123,18 +124,21 @@ depth succeeds. The optional `background=true` query on `POST /live/gpu`
 makes admission yield to any outstanding reservation and protects the
 last 180 s of the daily allowance. Older APIs ignore it and still
 enforce the shared cap and slots. Deploy the API first for priority.
-A draw shares a running GPU start, with independent authorization and
-settlement. It never waits on the speculative budget round trips.
+A draw joins the running GPU start for up to the deployed call limit
+of 60 s. It authorizes and settles independently, so it skips the
+speculative budget round trips (each limited to 5 s).
 
 At [Modal list rates](https://modal.com/pricing) recorded in
 [providers.py](../tools/pipeline/providers.py) in September 2026,
 $0.000222/s L4 + 2 × $0.0000131/s CPU + 16 × $0.00000222/s memory
 is $0.00028372/s or **$0.0170 per open minute** at reserved resources.
-One simulated cold open and immediate close costs about $0.0115
-including 30 s idle. For a single unattended opening, 15 normal touches
-through 280 s cost about $0.088. Allowing a final 15 s attempt and
-30 s tail even at the five-minute boundary gives **$0.098** for 345 s
-of continuous occupancy. Activity extends the opening indefinitely.
+A simulated disk start with immediate close after completion costs about
+$0.0142 including the call and idle time (19.5 + 0.5 + 30 s). For a single
+unattended opening, 15 normal touches through 280 s cost about $0.088.
+In the worst case a final call starts at the five-minute boundary and
+runs the full 60 s before the 30 s tail. That gives 300 + 60 + 30 = 390 s
+of continuous occupancy, or 390 × $0.00028372 ≈ **$0.111**.
+Activity extends the opening indefinitely.
 There is no fixed maximum for an active viewer across days. The default
 shared daily allowance is 7,200 estimated seconds (about $2.04).
 A lost settlement can debit the whole 180 s reservation. Estimates
@@ -235,10 +239,17 @@ pixels replace the colour even when the depth still fits. Reuse an estimate
 only for the same calibration version, resolution and window when the
 whole-frame change from the original estimate stays below the threshold
 used by Auto. A different scan invalidates the scale fit. Moving cameras
-and measured depth bypass this cache. The deployed dense function passes a
-list to one DA3 inference. Equal 1280×720 inputs alone do not establish
-identical depth under batching. Keep single-window calls until equivalent
-output has been verified.
+and measured depth bypass this cache.
+
+Send all windows needing estimates in selection order in one dense call,
+with one lease and one meter entry. DA3METRIC runs separately for each
+JPEG because equal input sizes do not establish equality under joint
+inference. Each numbered array (`metric_raw_0`, `metric_raw_1`, …) keeps
+its own native resolution. A single JPEG still returns `metric_raw`.
+An older server returns that same key for a joint prediction across
+several JPEGs. Discard it, request each window separately and stay
+on single-window calls for that connection. Live 3D uses the separate
+`dense=False` path.
 
 Auto reads the target, roster and scan concurrently. With all fixed live
 windows guaranteed to fit, the same exact target, projections and scan
@@ -386,7 +397,7 @@ cost and leftovers.
    hand-over. Verify that Alembic reports a single head. Keep
    existing room, private storage and wake settings. Verify `LIVE_GPU_DAILY_SECONDS`
    allows dense depth.
-2. Deploy `infra/modal/live_vision.py` for its additive dense option. For
+2. Deploy `infra/modal/live_vision.py` for independent dense estimates in one call. For
    WorldVerse, follow the [weight checks and fill](WORLDVERSE.md) before
    deploying `infra/modal/worldverse.py`. Match `WORLDVERSE_APP` on both sides.
 3. Roll out the scene-room services image with the supervisor and workers.
@@ -443,8 +454,9 @@ PYTHONPATH="$before/tools/live" heavy uv run python -P sim/draw_bench.py --auto
 
 The simulation measures claim through finish with three fixed 1280×720
 cameras, 400 scan photos, 320,000 triangles and 150 ms per preview.
-The depth stand-in waits 250 ms per call and the picture stand-in waits
-5 s. HTTP controls and settlement stay in memory. Step durations overlap.
+The depth stand-in now waits 0.5 s for one call plus 0.08 s per extra
+window. The historical runs below used 250 ms per window. The picture
+stand-in waits 5 s. HTTP controls and settlement stay in memory. Step durations overlap.
 For request-to-claim time add either 50 ms for a simulated room notice
 or two seconds for arrival halfway between polls. Both totals use the
 same measured work. Neither includes browser rest, result polling or decode.
@@ -468,11 +480,34 @@ reading the scan. Repeat 9.03/14.07 s before and 1.36/6.38 s with Auto.
 Repeats reuse live depth because the simulated cameras do not change. When
 they do, live depth took about 0.8 s for three cameras.
 
-### Draw latency with inline pictures
+### First manual picture with six fixed-camera windows
 
-Run `heavy uv run python -m sim.draw_bench --profile --scans 200` with
-`--manual` or `--cold 2.6` for Auto. Seconds from enqueue through the
-settlement notice, excluding browser display and subsequent cleanup.
+Run `heavy uv run python -m sim.draw_bench --profile --manual --scans 200 --live 6`.
+The default models a 19.5 s disk start. Use `--cold 6.5` for snapshot restore
+and `--lead 0` to click immediately instead of waiting 12 s after opening.
+Both starts were observed in production. Their relative frequency is unknown.
+
+Simulated seconds on a shared host, one run per case, with the scan already
+indexed. Totals run from enqueue through the settlement notice. The empty
+start overlaps other work. With a disk start, the previous 15 s timeout
+forced the simulated first real call to start over.
+
+| Start    | Open before click | Depth before | Depth after | Total before | Total after |
+| -------- | ----------------: | -----------: | ----------: | -----------: | ----------: |
+| Snapshot |              12 s |         3.40 |        1.28 |        22.99 |       17.12 |
+| Disk     |              12 s |        24.70 |        8.02 |        40.53 |       23.63 |
+| Disk     |               0 s |        36.66 |       20.06 |        52.27 |       35.44 |
+
+The simulation uses 0.5 s per call (`--modal`) and 0.08 s for each extra
+inference, based on observed ranges of 0.4–0.6 s per single-window call and
+0.06–0.1 s of GPU work. Six calls become one, so simulated warm service
+time falls from 6 × 0.5 = 3 s to 0.5 + 5 × 0.08 = 0.9 s. The larger
+reply's transfer time has not been measured. Compare `live_depth` directly.
+In the snapshot runs, scan photo assembly alone varied from 5.20 to 1.52 s.
+The bench excludes budget requests, browser display and subsequent cleanup.
+
+### Draw latency with inline pictures (historical, before grouped depth calls)
+
 Three 2304×1296 simulated fixed cameras, 320k triangles, scan already
 indexed, 12 s open before requesting. The repeat changes low colour bits
 at the same target. Steps overlap, especially selection and depth.
@@ -492,9 +527,9 @@ reported 33 s with nine photos and 7–8 s for repeat Auto. The model
 column includes transport and local work. **Guesses** are 125 ms API
 round trip, 50 ms per notice, 250 ms per warm depth call, 10.4 s extra
 cold (2.6 s for partially warm Auto), 25 Mbit/s, a 1.2 MB padded JPEG
-response and 11 s manual or 4.2 s Auto generation. The production split
-between startup and inference, bandwidth, slot contention and time
-available before clicking are unknown. No calibration history was needed.
+response and 11 s manual or 4.2 s Auto generation. Production bandwidth,
+slot contention and time available before clicking are unknown.
+No calibration history was needed.
 The prior manual run had a longer scan read in production (1.3 s).
 The bench excludes the budget round trips, provider deletion and display.
 Use `--api`, `--modal`, `--cold`, `--mbps`, `--picture-kb`, `--atlas`,

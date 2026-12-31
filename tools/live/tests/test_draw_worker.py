@@ -192,7 +192,8 @@ async def test_sensor_depth_keeps_its_own_metres():
 
 async def test_eight_plus_sharp_scan_and_budgeted_metric(monkeypatch):
     data = io.BytesIO()
-    np.savez(data, metric_raw=np.full((1, 180, 320), 3, np.float32))
+    raw = np.full((1, 180, 320), 3, np.float32)
+    np.savez(data, **{f"metric_raw_{i}": raw for i in range(8)})
     remote = AsyncMock(return_value=data.getvalue())
     factory = MagicMock(return_value=AsyncMock(return_value=remote))
     monkeypatch.setattr(depth, "modal_remote", factory)
@@ -203,7 +204,8 @@ async def test_eight_plus_sharp_scan_and_budgeted_metric(monkeypatch):
         TARGET_CAMERA, 3000, live, [blurry, scan], [], None, 11, depth.metric("local")
     )
     factory.assert_called_once_with("local", dense=True)
-    assert remote.await_count == 8
+    remote.assert_awaited_once()
+    assert len(remote.await_args.args[0]) == 8
     p = result.photos[-1]
     # The estimator scales the two axes independently before averaging.
     assert p.depth_scale == (p.camera.fx * 320 / 1280 + p.camera.fy * 180 / 720) / 600
@@ -1231,6 +1233,36 @@ async def test_auto_photo_limit(model):
     bundle, _, _ = await task.prepare(worker.Simulated(model))
     assert len(bundle.photos) == 6
     assert task.estimate.await_count <= 6
+
+
+async def test_depth_call_only_sends_misses_in_view_order():
+    estimate = depth.metric("local")
+    data = io.BytesIO()
+    np.savez(data, metric_raw=np.ones((1, 3, 4)))
+    remote = estimate.remote = AsyncMock(return_value=data.getvalue())
+    cache = {}
+    fixed = placed()
+    camera = fixed.camera
+    first = await build.live_inputs([(3, fixed, camera)], estimate, cache)
+    new = replace(fixed, sensor="new", rgb=RGB // 2)
+    measured = replace(fixed, sensor="measured", depth=np.full((3, 4), 2, np.float32))
+    moving = replace(fixed, sensor="moving", moving=True, rgb=RGB * 0)
+    views = [(7, moving, camera), (3, fixed, camera), (2, measured, camera), (1, new, camera)]
+    data = io.BytesIO()
+    np.savez(data, metric_raw_0=np.ones((1, 4, 5)), metric_raw_1=np.full((1, 6, 7), 3))
+    remote.return_value = data.getvalue()
+    inputs = await build.live_inputs(views, estimate, cache)
+    assert remote.await_count == 2
+    remote.assert_awaited_with([depth.jpeg(inputs[i][0], camera.width, 95) for i in (7, 1)], True)
+    assert inputs[3][1] is first[3][1]
+    np.testing.assert_array_equal(inputs[2][1], 2)
+    for i, h, w, raw in [(7, 4, 5, 1), (1, 6, 7, 3)]:
+        scale = (camera.fx * w / camera.width + camera.fy * h / camera.height) / 600
+        assert inputs[i][2] == scale
+        np.testing.assert_array_equal(inputs[i][1], np.float32(raw * scale))
+    assert set(cache) == {build.view_key(f, camera) for f in (fixed, new)}
+    await build.live_inputs([views[1], views[3]], estimate, cache)
+    assert remote.await_count == 2
 
 
 async def test_fixed_depth_reuses_only_unchanged_views_with_same_calibration():

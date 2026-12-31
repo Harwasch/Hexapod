@@ -510,7 +510,8 @@ def modal_remote(scene: str, *, dense: bool = False) -> Callable[[], Awaitable[R
                 async with active:
                     if turn.locked() or meter.paid_until != paid:
                         return b""  # A draw got there first.
-                    async with turn:
+                    # Match Vision.window's timeout. Budget limits its own round trips.
+                    async with turn, asyncio.timeout(60):
                         return await invoke(active, jpegs, metric)
             async with turn, lease:
                 return await invoke(lease, jpegs, metric)

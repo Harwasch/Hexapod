@@ -11,10 +11,13 @@ import numpy as np
 import pytest
 
 from buildup.budget import Budget, Lease
+from draw import depth
+from draw.contract import Camera, DrawError
 from vision import worker
 
 
-def test_dense_output_keeps_native_samples_and_skips_the_camera_model(monkeypatch):
+@pytest.fixture
+def model(monkeypatch):
     modal = MagicMock()
     for decorator in (modal.App.return_value.cls, modal.enter, modal.method):
         decorator.return_value = lambda item: item
@@ -22,6 +25,10 @@ def test_dense_output_keeps_native_samples_and_skips_the_camera_model(monkeypatc
     module = runpy.run_path(str(Path(__file__).resolve().parents[3] / "infra/modal/live_vision.py"))
     model = module["Vision"]()
     model.torch, model.metric, model.multi = MagicMock(), MagicMock(), MagicMock()
+    return model
+
+
+def test_dense_output_keeps_native_samples_and_skips_the_camera_model(model):
     raw = np.arange(128, dtype=np.float32).reshape(1, 8, 16)
     model.metric.inference.return_value.depth = raw
     photos = [worker.jpeg(np.zeros((8, 16, 3), np.uint8), 16)]
@@ -39,7 +46,59 @@ def test_dense_output_keeps_native_samples_and_skips_the_camera_model(monkeypatc
         assert "intrinsics" in values and "metric" in values
 
 
-async def test_dense_call_requires_and_settles_live_gpu_lease(monkeypatch):
+async def test_many_dense_views_match_independent_calls_at_different_sizes(model):
+    def infer(frames):
+        (frame,) = frames
+        return MagicMock(depth=frame[None, ::2, ::2, 0])
+
+    model.metric.inference.side_effect = infer
+    estimate = depth.metric("local")
+    remote = estimate.remote = AsyncMock(side_effect=lambda *a: model.window(*a, dense=True))
+    windows = [
+        (np.full((h, w, 3), w, np.uint8), Camera(w, h, w, h, w / 2, h / 2, np.eye(4)))
+        for w, h in [(16, 8), (12, 10)]
+    ]
+    together = await estimate.many(windows)
+    remote.assert_awaited_once()
+    assert model.metric.inference.call_count == 2
+    model.multi.inference.assert_not_called()
+    for (rgb, camera), (actual, scale) in zip(windows, together, strict=True):
+        expected, single_scale = await estimate(rgb, camera)
+        assert scale == single_scale
+        np.testing.assert_array_equal(actual, expected)
+
+
+async def test_old_dense_reply_is_discarded_and_probed_only_once():
+    def reply(frames, metric):
+        data = io.BytesIO()
+        np.savez(data, metric_raw=np.full((len(frames), 2, 2), 99 if len(frames) > 1 else 3))
+        return data.getvalue()
+
+    estimate = depth.metric("local")
+    remote = estimate.remote = AsyncMock(side_effect=reply)
+    camera = Camera(4, 4, 300, 300, 2, 2, np.eye(4))
+    windows = [(np.full((4, 4, 3), i, np.uint8), camera) for i in (0, 255)]
+    for _ in range(2):
+        for result, scale in await estimate.many(windows):
+            np.testing.assert_array_equal(result, 3 * scale)
+    a, b = remote.await_args_list[0].args[0]
+    assert [call.args[0] for call in remote.await_args_list] == [[a, b], [a], [b], [a], [b]]
+
+
+async def test_incomplete_dense_reply_fails_without_retry():
+    data = io.BytesIO()
+    np.savez(data, metric_raw_0=np.ones((1, 2, 2)))
+    estimate = depth.metric("local")
+    remote = estimate.remote = AsyncMock(return_value=data.getvalue())
+    camera = Camera(4, 4, 3, 3, 2, 2, np.eye(4))
+    with pytest.raises(DrawError, match="unavailable") as error:
+        await estimate.many([(np.zeros((4, 4, 3), np.uint8), camera)] * 2)
+    assert not error.value.billed
+    remote.assert_awaited_once()
+
+
+@pytest.mark.parametrize("photos", [[b"one"], [b"one", b"two"]])
+async def test_dense_call_requires_and_settles_live_gpu_lease(monkeypatch, photos):
     modal = MagicMock()
     invoke = AsyncMock(return_value=b"reply")
     modal.Cls.from_name.return_value.return_value.window.remote.aio = invoke
@@ -48,13 +107,17 @@ async def test_dense_call_requires_and_settles_live_gpu_lease(monkeypatch):
     send = AsyncMock(return_value={"state": "capped"})
     monkeypatch.setattr(worker, "Budget", lambda scene: Budget(scene, send))
     monkeypatch.setattr(Lease, "IDLE_S", 0)
+    meter = worker.GpuMeter()
+    monkeypatch.setattr(meter, "finish", MagicMock(wraps=meter.finish))
+    monkeypatch.setattr(worker, "GpuMeter", lambda: meter)
     remote = await worker.modal_remote("local", dense=True)()
     with pytest.raises(RuntimeError, match="budget closed"):
-        await remote([b"pixels"], True)
+        await remote(photos, True)
     invoke.assert_not_awaited()
     send.return_value = {"state": "gpu"}
-    assert await remote([b"pixels"], True) == b"reply"
-    invoke.assert_awaited_once_with([b"pixels"], True, False, True)
+    assert await remote(photos, True) == b"reply"
+    invoke.assert_awaited_once_with(photos, True, False, True)
+    meter.finish.assert_called_once()
     await asyncio.sleep(0)
     await asyncio.sleep(0)
     _, reserve, settle = send.await_args_list
@@ -124,6 +187,60 @@ async def test_draw_joins_only_the_empty_gpu_call(monkeypatch, phase):
         assert await draw == b"pixels"
         release.set()
         await asyncio.gather(startup, return_exceptions=True)
+
+
+@pytest.mark.parametrize("duration", [19.5, 61])
+async def test_draw_joins_disk_start_until_deployed_timeout(monkeypatch, duration):
+    loop = asyncio.get_running_loop()
+    clock = loop.time
+    elapsed = 0.0
+    monkeypatch.setattr(loop, "time", lambda: clock() + elapsed)
+    started, joined, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    events = []
+
+    async def invoke(frames, *args):
+        if not frames:
+            events.append("start")
+            started.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                events.append("cancel")
+                raise
+            events.append("ready")
+            return b""
+        events.append("draw")
+        data = io.BytesIO()
+        np.savez(data, metric_raw=np.ones((1, 2, 2)))
+        return data.getvalue()
+
+    modal = MagicMock()
+    modal.Cls.from_name.return_value.return_value.window.remote.aio = invoke
+    monkeypatch.setitem(sys.modules, "modal", modal)
+    monkeypatch.setattr(worker, "os", MagicMock(getenv=lambda name, default: default))
+    send = AsyncMock(return_value={"state": "gpu"})
+    monkeypatch.setattr(worker, "Budget", lambda scene: Budget(scene, send))
+    remote = await worker.modal_remote("local", dense=True)()
+
+    async def observe(frames, metric):
+        if frames:
+            joined.set()
+        return await remote(frames, metric)
+
+    estimate = depth.metric("local")
+    estimate.remote = observe
+    estimate.warm()
+    start = estimate.starting
+    await started.wait()
+    elapsed = 12
+    camera = Camera(4, 4, 3, 3, 2, 2, np.eye(4))
+    draw = asyncio.create_task(estimate(np.zeros((4, 4, 3), np.uint8), camera))
+    await joined.wait()
+    elapsed = duration
+    await asyncio.sleep(0.001)  # Let any expired timeout fire before the GPU replies.
+    release.set()
+    await asyncio.gather(start, draw)
+    assert events == ["start", "ready" if duration < 60 else "cancel", "draw"]
 
 
 async def test_close_during_admission_returns_the_grant_without_starting_gpu():
