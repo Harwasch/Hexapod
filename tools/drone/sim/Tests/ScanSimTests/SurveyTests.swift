@@ -28,3 +28,10 @@ import Testing
   #expect(Footprint.gsd(ray: P(12, 10, 0), normal: up, focal: 2112) > 0.01)
   #expect(Footprint.gsd(ray: -up, normal: up, focal: 2112) == .infinity)
 }
+
+@Test func seedMappingDoesNotRestartAtShardBoundaries() {
+  #expect(Summary.world(outdoor:true,seed:1) == 8)
+  #expect(Summary.world(outdoor:true,seed:98) == 9)
+  #expect(Summary.world(outdoor:true,seed:100) == 11)
+  #expect(Summary.world(outdoor:false,seed:200) == 7)
+}
