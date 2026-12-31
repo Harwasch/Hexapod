@@ -1,10 +1,11 @@
 """Organization billing. Only explicit actions, signed deliveries and reconciliation use Stripe."""
 
-from collections.abc import Iterator
+import logging
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
@@ -16,6 +17,18 @@ from app.services import audit, usage
 from app.services import entitlements as rights
 from app.services.errors import NotFoundError
 from app.services.stripe import Client, Data, ProviderError
+
+log = logging.getLogger(__name__)
+PROVIDER_ERRORS = (
+    ProviderError,
+    ValueError,
+    KeyError,
+    TypeError,
+    IndexError,
+    AttributeError,
+    OverflowError,
+)
+PENDING = ("attempt", "pending_plan", "pending_until", "checkout")
 
 
 def metered(db: Session, org: Account, now: datetime) -> Usage:
@@ -56,10 +69,6 @@ def offers(s: Settings, value: Data) -> list[OfferRead]:
         OfferRead(id=key, name=plan.offer.name, price=plan.offer.price)
         for key, plan in s.billing_plans.items()
         if plan.offer
-        and (
-            value.get("pending_until", 0) <= utcnow().timestamp()
-            or value.get("pending_plan") == key
-        )
     ]
 
 
@@ -85,18 +94,26 @@ def describe(db: Session, s: Settings, org: Account) -> BillingRead:
             cancel_at=date("cancel_at"),
             usage=counts,
             warnings=warnings,
-            offers=offers(s, value),
+            offers=[] if org.deleted_at else offers(s, value),
             portal=bool(s.stripe_secret_key and value.get("customer")),
             invoices=value.get("invoices", []) if s.stripe_secret_key else [],
         )
     )
 
 
-def open_url(db: Session, s: Settings, org: Account, client: Client, request: OpenBilling) -> str:
-    value = rights.state(s, org)
+def open_url(
+    db: Session,
+    s: Settings,
+    org: Account,
+    client: Client,
+    request: OpenBilling,
+    recheck: Callable[[], Account],
+) -> str:
+    before = rights.state(s, org)
+    value = before.copy()
     customer = value.get("customer")
     missing = NotFoundError("billing destination", "")
-    if not s.stripe_secret_key:
+    if not s.stripe_secret_key or (org.deleted_at and request.type != "portal"):
         raise missing
     if request.type == "checkout":
         if not request.id or request.id not in {o.id for o in offers(s, value)}:
@@ -106,16 +123,24 @@ def open_url(db: Session, s: Settings, org: Account, client: Client, request: Op
         if not customer:
             customer = client.customer(org.id)
             value["customer"] = customer
+        if (
+            value.get("pending_until", 0) > utcnow().timestamp()
+            and value.get("pending_plan") != request.id
+        ):
+            if not value.get("checkout"):
+                raise missing
+            client.expire(customer, value["checkout"])
+            for key in PENDING:
+                value.pop(key, None)
         if value.get("pending_until", 0) <= utcnow().timestamp():
             # A completed checkout may still be waiting for its first delivery.
             if value.get("pending_until") and client.snapshot(customer).get("subscription"):
                 raise missing
             value.update(attempt=uuid4().hex, pending_plan=request.id)
-        url, expires = client.checkout(
+        url, expires, session = client.checkout(
             customer, offer, value["attempt"], not value.get("subscribed")
         )
-        value["pending_until"] = expires
-        rights.save_state(s, org, value)
+        value.update(pending_until=expires, checkout=session)
     elif customer and request.type == "portal" and request.id is None:
         url = client.portal(customer)
     elif (
@@ -127,6 +152,11 @@ def open_url(db: Session, s: Settings, org: Account, client: Client, request: Op
         url = client.invoice(customer, request.id)
     else:
         raise missing
+    checked = recheck()
+    if rights.state(s, checked) != before or (checked.deleted_at and request.type != "portal"):
+        raise ProviderError
+    if request.type == "checkout":
+        rights.save_state(s, checked, value)
     audit.record(db, org.id, "billing." + request.type, org.id)
     return url
 
@@ -135,19 +165,28 @@ def refreshed(client: Client, current: Data) -> Data:
     value = client.snapshot(current["customer"])
     if value["customer"] != current["customer"]:
         raise ProviderError
-    if current.get("status") == "Purchase order":
+    if value.get("unmapped"):
+        if "plan" in current:
+            value["plan"] = current["plan"]
+        log.error("Billing price needs staff review")
+    if current.get("status") == "Purchase order" and not value.get("subscription"):
         return {**current, "invoices": value["invoices"]}
     if "subscription" not in value:
         # Invoice deliveries can arrive between checkout creation and payment.
-        for key in ("attempt", "pending_plan", "pending_until", "subscribed"):
+        for key in (*PENDING, "subscribed"):
             if key in current:
                 value[key] = current[key]
-    elif (
-        value.get("subscription") == current.get("subscription")
-        and "grace_end" in value
-        and "grace_end" in current
-    ):
-        value["grace_end"] = min(value["grace_end"], current["grace_end"])
+        if value.get("subscribed"):
+            value.setdefault("status", "Cancelled")
+    if value.get("status") == "Past due":
+        if (
+            current.get("status") == "Past due"
+            and current.get("subscription") == value.get("subscription")
+            and current.get("grace_end")
+        ):
+            value["grace_end"] = current["grace_end"]
+        else:
+            value["grace_end"] = int(utcnow().timestamp()) + 7 * 86400
     return value
 
 
@@ -155,64 +194,107 @@ def receipt_id(s: Settings, event: str) -> UUID:
     return uuid5(NAMESPACE_URL, f"stripe/{s.billing}/{event}")
 
 
-def receive(db: Session, s: Settings, client: Client, event: str, customer: str) -> None:
-    # One current snapshot per new event, fetched *after* the lock. Rollback loses
-    # both the receipt and the update so a provider retry can finish the work.
-    org = db.scalar(
-        select(Account)
-        .where(Account.billing_state[s.billing]["customer"].astext == customer)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
+def _account(s: Settings, customer: str) -> Select[tuple[UUID]]:
+    return select(Account.id).where(Account.billing_state[s.billing]["customer"].astext == customer)
+
+
+def _snapshot(
+    db: Session, s: Settings, client: Client, key: UUID, customer: str | None = None
+) -> tuple[Account, Data, Data] | None:
+    # Hold the billing-only advisory lock from before the read through commit.
+    # A concurrent usage sample writes a different part of billing_state.
+    org = db.get(Account, key, populate_existing=True)
     if not org:
+        return None
+    before = rights.state(s, org)
+    if not before.get("customer") or (customer and before["customer"] != customer):
+        return None
+    expected = refreshed(client, before)
+    org = db.get_one(Account, key, with_for_update=True, populate_existing=True)
+    if rights.state(s, org) != before:
+        raise ProviderError
+    return org, before, expected
+
+
+def receipt_row(key: UUID, receipt: UUID) -> AuditEvent:
+    return AuditEvent(
+        account_id=key, actor_kind="system", action="billing.webhook", target_id=receipt
+    )
+
+
+def receive(db: Session, s: Settings, client: Client, event: str, customer: str) -> None:
+    key = db.scalar(_account(s, customer))
+    if not key:
         return
+    rights.serialize(db, key)
     receipt = receipt_id(s, event)
     if db.scalar(select(AuditEvent.id).filter_by(action="billing.webhook", target_id=receipt)):
         return
-    rights.save_state(s, org, refreshed(client, rights.state(s, org)))
-    db.add(
-        AuditEvent(
-            account_id=org.id, actor_kind="system", action="billing.webhook", target_id=receipt
-        )
-    )
+    result = _snapshot(db, s, client, key, customer)
+    if result is None:
+        return
+    org, _, expected = result
+    rights.save_state(s, org, expected)
+    db.add(receipt_row(key, receipt))
     db.commit()
 
 
 def reconcile(
     db: Session, s: Settings, client: Client, *, apply: bool = False, event: str | None = None
 ) -> Iterator[UUID]:
-    """Compare one locked account at a time. Report only local IDs, never payloads."""
+    """Compare each organization independently and report failures after the last one."""
     if s.billing == "off":
         return
     query = select(Account.id).where(
         Account.billing_state[s.billing]["customer"].astext.is_not(None)
     )
+    recovery = None
+    customer = None
     if event is not None:
-        query = query.where(
-            Account.id
-            == select(AuditEvent.account_id)
-            .filter_by(action="billing.webhook", target_id=receipt_id(s, event))
-            .scalar_subquery()
+        receipt = receipt_id(s, event)
+        recorded = db.scalar(
+            select(AuditEvent.account_id).filter_by(action="billing.webhook", target_id=receipt)
         )
-    keys = list(db.scalars(query))
-    for key in keys:
-        org = db.get(Account, key, with_for_update=True, populate_existing=True)
-        if org and (current := rights.state(s, org)).get("customer"):
-            expected = refreshed(client, current)
-            if expected != current:
-                if apply:
-                    rights.save_state(s, org, expected)
-                    db.add(
-                        AuditEvent(
-                            account_id=org.id,
-                            actor_kind="system",
-                            action="billing.reconciled",
-                            target_id=key,
+        if recorded:
+            query = query.where(Account.id == recorded)
+        else:
+            customer = client.event_customer(event)
+            if not customer:
+                return
+            query = _account(s, customer)
+            recovery = receipt
+    failed = False
+    for key in list(db.scalars(query)):
+        try:
+            rights.serialize(db, key)
+            result = _snapshot(db, s, client, key, customer)
+            if result:
+                org, current, expected = result
+                if expected != current or recovery:
+                    if apply:
+                        if recovery and not db.scalar(
+                            select(AuditEvent.id).filter_by(
+                                action="billing.webhook", target_id=recovery
+                            )
+                        ):
+                            db.add(receipt_row(key, recovery))
+                        rights.save_state(s, org, expected)
+                        db.add(
+                            AuditEvent(
+                                account_id=key,
+                                actor_kind="system",
+                                action="billing.reconciled",
+                                target_id=key,
+                            )
                         )
-                    )
-                    db.commit()
-                else:
-                    db.rollback()
-                yield key
-                continue
+                        db.commit()
+                    else:
+                        db.rollback()
+                    yield key
+                    continue
+        except PROVIDER_ERRORS:
+            failed = True
+            log.error("Billing comparison unavailable for organization %s", key)
         db.rollback()
+    if failed:
+        raise ProviderError

@@ -50,6 +50,7 @@ class Stripe:
         self.fail = False
         self.price = "price_sample"
         self.live = False
+        self.checkout_price = "price_sample"
 
     def respond(self, r: httpx.Request) -> httpx.Response:
         path = r.url.path
@@ -69,7 +70,8 @@ class Stripe:
             assert form["customer"] == [self.customer]
             assert form["mode"] == ["subscription"]
             assert form["automatic_tax[enabled]"] == ["true"]
-            assert form["line_items[0][price]"] == ["price_sample"]
+            assert form["line_items[0][price]"] == [self.checkout_price]
+            assert form["customer_update[address]"] == ["auto"]
             assert form["line_items[0][quantity]"] == ["1"]
             assert form["success_url"] == form["cancel_url"] == [RETURN]
             assert form["subscription_data[trial_period_days]"] == ["10"]
@@ -77,7 +79,17 @@ class Stripe:
             data.update(
                 url=self.bad_url or "https://checkout.stripe.com/c/pay",
                 expires_at=self.start + 3600,
+                id="cs_test_session",
             )
+        elif path == "/v1/checkout/sessions/cs_test_session/expire":
+            assert r.method == "POST"
+            data.update(status="expired", id="cs_test_session")
+        elif path == "/v1/events/evt_unused":
+            return httpx.Response(404, json={"error": {"code": "resource_missing"}})
+        elif path == "/v1/subscriptions/sub_sample":
+            assert r.method == "POST"
+            self.cancel = form["cancel_at_period_end"] == ["true"]
+            data.update(id="sub_sample", cancel_at_period_end=self.cancel)
         elif path == "/v1/billing_portal/configurations":
             assert r.url.params["is_default"] == "true"
             data = {
@@ -305,15 +317,19 @@ def test_reject(
         setattr(stripe, name, True)
         assert stripe.send(paid, event) == 503
         setattr(stripe, name, False)
-    stripe.price = "price_unknown"
-    assert stripe.send(paid, event) == 503
     db.refresh(org)
     assert org.billing_state == {"test": {"customer": stripe.customer}}
     assert not db.scalar(
         select(AuditEvent.id).filter_by(account_id=org.id, action="billing.webhook")
     )
-    stripe.price = "price_sample"
+    stripe.price = "price_unknown"
     assert stripe.send(paid, event) == 204
+    db.refresh(org)
+    assert org.billing_state["test"]["unmapped"]
+    stripe.price = "price_sample"
+    assert stripe.send(paid, stripe.event()) == 204
+    db.refresh(org)
+    assert "unmapped" not in org.billing_state["test"]
     assert (
         "private test message" not in caplog.text
         and stripe.secret not in caplog.text
@@ -400,6 +416,13 @@ def test_lifecycle(paid: TestClient, db: Session, stripe: Stripe) -> None:
     assert stripe.send(paid, stripe.event()) == 204
     assert read()["status"] == "Past due"
     assert paid.patch(V + "/organization", headers=h, json={"name": "New"}).is_success
+    db.refresh(org)
+    rights.save_state(
+        state.settings,
+        org,
+        {**rights.state(state.settings, org), "grace_end": int(time.time()) - 1},
+    )
+    db.commit()
     stripe.start -= 86400 * 2
     assert stripe.send(paid, stripe.event()) == 204
     assert read()["status"] == "Read only"
@@ -492,12 +515,15 @@ def test_boundaries(paid: TestClient, db: Session, stripe: Stripe) -> None:
     assert stripe.send(paid, stripe.event(data={"object": {"customer": "unbound"}})) == 400
     assert not stripe.calls
     stripe.status = "past_due"
-    before = stripe.start
+    before = int(time.time())
     assert stripe.send(paid, stripe.event()) == 204
+    db.refresh(org)
+    deadline = rights.state(s, org)["grace_end"]
+    assert before + 7 * 86400 <= deadline <= int(time.time()) + 7 * 86400
     stripe.start += 100
     assert stripe.send(paid, stripe.event()) == 204
     db.refresh(org)
-    assert rights.state(s, org)["grace_end"] == before + 7 * 86400
+    assert rights.state(s, org)["grace_end"] == deadline
     org.suspended_at = utcnow()
     db.commit()
     assert paid.get(PATH, headers=h).is_success
@@ -574,7 +600,7 @@ def test_adapter_checks(stripe: Stripe) -> None:
     mutations = {}
     client.erase(stripe.customer)
     stripe.status = "paused"
-    assert client.snapshot(stripe.customer)["status"] == "Read only"
+    assert client.snapshot(stripe.customer)["status"] == "Cancelled"
     stripe.status = "unpaid"
     assert client.snapshot(stripe.customer)["status"] == "Past due"
     s.billing = "off"
@@ -807,7 +833,10 @@ def test_action_policy(paid: TestClient, db: Session, stripe: Stripe) -> None:
     }
     rights.save_state(s, org, pending)
     db.commit()
-    assert [item["id"] for item in paid.get(PATH, headers=h).json()["offers"]] == ["team"]
+    assert [item["id"] for item in paid.get(PATH, headers=h).json()["offers"]] == [
+        "team",
+        "another",
+    ]
     assert (
         paid.post(PATH + "/open", headers=h, json={"type": "checkout", "id": "another"}).status_code
         == 404

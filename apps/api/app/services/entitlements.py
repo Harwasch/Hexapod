@@ -1,9 +1,10 @@
-"""Organization limits and local, mode-specific billing decisions. No provider reads."""
+"""Organization limits and mode-specific billing decisions. Reads use local state."""
 
 from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.config import Settings
@@ -11,6 +12,7 @@ from app.models.account import Account, AuditEvent
 from app.models.base import utcnow
 from app.schemas.organizations import Entitlements
 from app.services.errors import ConflictError
+from app.services.stripe import Client, StripeClient
 
 
 def state(settings: Settings, org: Account) -> dict[str, Any]:
@@ -47,13 +49,29 @@ def read_only(settings: Settings, org: Account, now: datetime | None = None) -> 
     return bool(org.suspended_at) or status_at(state(settings, org), now or utcnow()) == "Read only"
 
 
+def serialize(db: Session, account: UUID) -> None:
+    """Order provider operations without blocking membership, builds or uploads."""
+    db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:id, 5))"),
+        {"id": "billing/" + str(account)},
+    )
+
+
 def purchase_order(
-    db: Session, settings: Settings, account: UUID, plan: str | None, *, staff: UUID
+    db: Session,
+    settings: Settings,
+    account: UUID,
+    plan: str | None,
+    *,
+    staff: UUID,
+    client: Client | None = None,
 ) -> None:
     """Staff console authorizes the actor. None ends a PO and restores the base plan."""
     if settings.billing == "off" or (plan is not None and plan not in settings.billing_plans):
         raise ConflictError("Plan unavailable.")
-    org = db.get_one(Account, account, with_for_update=True, populate_existing=True)
+    serialize(db, account)
+    db.flush()
+    org = db.get_one(Account, account, populate_existing=True)
     value = state(settings, org)
     if (
         org.deleted_at
@@ -61,9 +79,22 @@ def purchase_order(
         or value.get("pending_until", 0) > utcnow().timestamp()
     ):
         raise ConflictError("Plan unavailable.")
+    if value.get("pending_until"):
+        customer = value.get("customer")
+        if not customer or (client or StripeClient(settings)).snapshot(customer).get(
+            "subscription"
+        ):
+            raise ConflictError("Plan unavailable.")
+    org = db.get_one(Account, account, with_for_update=True, populate_existing=True)
+    if org.deleted_at or state(settings, org) != value:
+        raise ConflictError("Plan changed.")
     if plan is None:
+        if value.get("status") != "Purchase order":
+            raise ConflictError("No purchase order.")
         value.pop("plan", None)
         value.pop("status", None)
+        if value.get("subscribed"):
+            value["status"] = "Cancelled"
     else:
         value.update(plan=plan, status="Purchase order")
     save_state(settings, org, value)

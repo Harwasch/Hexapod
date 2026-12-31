@@ -613,7 +613,13 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
                 selected[0] if selected else None,
                 lambda: _admit(request, settings, db),
                 allow_deleted=bool(selected)
-                and request.url.path == V1 + "/organization/cancel-deletion",
+                and (
+                    request.url.path == V1 + "/organization/cancel-deletion"
+                    or (
+                        settings.billing != "off"
+                        and request.url.path in (V1 + "/billing", V1 + "/billing/open")
+                    )
+                ),
             )
             return Caller(
                 "customer",
@@ -919,11 +925,22 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
         raise ForbiddenError("Organization suspended.")
 
 
-def lock_member(db: Session, caller: Caller, *, leaving: bool = False) -> Account:
+def lock_member(
+    db: Session,
+    caller: Caller,
+    *,
+    leaving: bool = False,
+    for_update: bool = True,
+    billing: bool = False,
+) -> Account:
     """Serialize changes per tenant and fail if authority changed after the gate."""
     assert caller.owner_id and caller.person_id
     org = organizations.locked(
-        db, caller.owner_id, allow_suspended=caller.allow_suspended or leaving
+        db,
+        caller.owner_id,
+        allow_suspended=caller.allow_suspended or leaving,
+        for_update=for_update,
+        allow_deleted=billing and caller.role == "owner",
     )
     member = db.scalar(
         select(Membership)

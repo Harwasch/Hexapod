@@ -1,0 +1,271 @@
+"""Subscription transitions, account isolation and read-only access."""
+
+import time
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import Engine
+from sqlalchemy.orm import Session
+
+from app.models.account import Account
+from app.services import billing
+from app.services import entitlements as rights
+from app.services import stripe as st
+from tests.test_billing import OFFER, PATH, Stripe, customer
+from tests.test_billing import paid as paid
+from tests.test_billing import stripe as stripe
+from tests.test_billing_limits import options
+from tests.test_organizations import api as api
+
+
+def test_reconcile_isolated(db: Session) -> None:
+    s = options()
+    orgs = [
+        Account(kind="team", billing_state={"test": {"customer": f"cus_{i}"}}) for i in range(3)
+    ]
+    db.add_all(orgs)
+    db.commit()
+    seen: list[str] = []
+
+    class C(st.StripeClient):
+        def snapshot(self, customer: str) -> st.Data:
+            c = customer
+            seen.append(c)
+            if len(seen) == 1:
+                raise st.ProviderError
+            return {"customer": c, "invoices": [], "status": "Cancelled", "subscribed": True}
+
+    with pytest.raises(st.ProviderError):
+        list(billing.reconcile(db, s, C(s), apply=True))
+    assert len(seen) == 3, seen
+
+
+def test_unmapped_price_past_due(paid: TestClient, db: Session, stripe: Stripe) -> None:
+    h, org = customer(paid, db, stripe)
+    stripe.status = "active"
+    assert stripe.send(paid, stripe.event()) == 204
+    stripe.price = "price_other"
+    stripe.status = "past_due"
+    stripe.start -= 30 * 86400
+    code = stripe.send(paid, stripe.event())
+    db.refresh(org)
+    assert code == 204 and paid.get(PATH, headers=h).json()["status"] == "Past due"
+    assert org.billing_state["test"]["plan"] == "team" and org.billing_state["test"]["unmapped"]
+
+
+def test_late_failure_grace(paid: TestClient, db: Session, stripe: Stripe) -> None:
+    "ACH/late failure or send_invoice: invoice created 8 days ago, failed now"
+    h, _org = customer(paid, db, stripe)
+    stripe.status = "active"
+    assert stripe.send(paid, stripe.event()) == 204
+    stripe.start = int(time.time()) - 8 * 86400
+    stripe.status = "past_due"
+    assert stripe.send(paid, stripe.event()) == 204
+    assert paid.get(PATH, headers=h).json()["status"] == "Past due"
+
+
+def test_po_hides_paid_subscription(paid: TestClient, db: Session, stripe: Stripe) -> None:
+    _h, org = customer(paid, db, stripe)
+    s = paid.app.state.settings  # type: ignore[attr-defined]
+    org.billing_state = {
+        "test": {
+            "customer": stripe.customer,
+            "pending_until": int(time.time()) - 1,
+            "attempt": "x",
+            "pending_plan": "team",
+        }
+    }
+    db.commit()
+    stripe.status = "active"  # paid at the end of its checkout, delivery delayed
+    from app.services.errors import ConflictError
+
+    with pytest.raises(ConflictError):
+        rights.purchase_order(
+            db,
+            s,
+            org.id,
+            "team",
+            staff=uuid4(),
+            client=paid.app.state.billing_client,  # type: ignore[attr-defined]
+        )
+    db.rollback()
+    assert "/v1/subscriptions" in stripe.calls
+    assert stripe.send(paid, stripe.event()) == 204
+    db.refresh(org)
+    assert org.billing_state["test"].get("subscription"), org.billing_state
+
+
+def test_po_end_after_cancel(paid: TestClient, db: Session, stripe: Stripe) -> None:
+    h, org = customer(paid, db, stripe)
+    s = paid.app.state.settings  # type: ignore[attr-defined]
+    stripe.status = "canceled"
+    assert stripe.send(paid, stripe.event()) == 204
+    rights.purchase_order(db, s, org.id, "team", staff=uuid4())
+    rights.purchase_order(db, s, org.id, None, staff=uuid4())
+    db.commit()
+    a = paid.get(PATH, headers=h).json()["status"]
+    assert a == "Cancelled"
+    stripe.send(paid, stripe.event())
+    assert a == paid.get(PATH, headers=h).json()["status"], a
+
+
+def test_choose_other_plan(paid: TestClient, db: Session, stripe: Stripe) -> None:
+    s = paid.app.state.settings  # type: ignore[attr-defined]
+    s.billing_plans["b"] = type(s.billing_plans["team"]).model_validate(
+        {"offer": dict(OFFER, priceId="price_b")}
+    )
+    h, org = customer(paid, db, stripe)
+    assert paid.post(PATH + "/open", headers=h, json={"type": "checkout", "id": "team"}).is_success
+    r = paid.get(PATH, headers=h).json()
+    assert {o["id"] for o in r["offers"]} == {"team", "b"}
+    stripe.checkout_price = "price_b"
+    assert paid.post(PATH + "/open", headers=h, json={"type": "checkout", "id": "b"}).is_success
+    assert stripe.calls[-2:] == [
+        "/v1/checkout/sessions/cs_test_session/expire",
+        "/v1/checkout/sessions",
+    ]
+    assert len(set(stripe.attempts)) == 2
+    db.refresh(org)
+    assert org.billing_state["test"]["pending_plan"] == "b"
+
+
+def test_provider_calls_hold_lock(
+    paid: TestClient, db: Session, stripe: Stripe, engine: Engine
+) -> None:
+    "How long is the organization row locked during a delivery?"
+    from sqlalchemy import text
+
+    h, org = customer(paid, db, stripe)
+    db.commit()
+    held: list[str] = []
+    orig = stripe.respond
+
+    def slow(r: httpx.Request) -> httpx.Response:
+        with engine.connect() as c:
+            try:
+                c.execute(
+                    text("select 1 from accounts where id=:i for update nowait"), {"i": org.id}
+                )
+            except Exception:
+                held.append(r.url.path)
+        return orig(r)
+
+    paid.app.state.billing_client.transport = httpx.MockTransport(slow)  # type: ignore[attr-defined]
+    assert stripe.send(paid, stripe.event()) == 204
+    assert not held, held
+    assert paid.post(PATH + "/open", headers=h, json={"type": "portal"}).is_success
+    list(billing.reconcile(db, paid.app.state.settings, paid.app.state.billing_client))  # type: ignore[attr-defined]
+    assert not held
+
+
+def test_lapse_boundaries(monkeypatch: pytest.MonkeyPatch, stripe: Stripe) -> None:
+    from datetime import timedelta
+
+    from app.models.base import utcnow
+
+    now = utcnow()
+
+    class Client(st.StripeClient):
+        sub = "sub_one"
+        status = "Past due"
+
+        def snapshot(self, customer: str) -> st.Data:
+            return dict(
+                customer=customer,
+                status=self.status,
+                subscription=self.sub,
+                invoices=[],
+                plan="team",
+                subscribed=True,
+            )
+
+    c = Client(options())
+    monkeypatch.setattr(billing, "utcnow", lambda: now)
+    value = billing.refreshed(c, {"customer": stripe.customer})
+    end = int(now.timestamp()) + 7 * 86400
+    assert value["grace_end"] == end
+    now += timedelta(days=8)
+    assert billing.refreshed(c, value)["grace_end"] == end
+    c.sub = "sub_two"
+    value = billing.refreshed(c, value)
+    assert value["grace_end"] == end + 8 * 86400
+    c.status = "Active"
+    value = billing.refreshed(c, value)
+    assert "grace_end" not in value
+    now += timedelta(days=1)
+    c.status = "Past due"
+    assert billing.refreshed(c, value)["grace_end"] == end + 9 * 86400
+
+
+def test_trial_once(paid: TestClient, db: Session, stripe: Stripe) -> None:
+    from urllib.parse import parse_qs
+
+    h, org = customer(paid, db, stripe)
+    for status in ("trialing", "canceled", ""):
+        stripe.status = status
+        assert stripe.send(paid, stripe.event()) == 204
+    db.refresh(org)
+    assert org.billing_state["test"]["subscribed"]
+
+    def check(request: httpx.Request) -> httpx.Response:
+        assert "subscription_data[trial_period_days]" not in parse_qs(request.content.decode())
+        return httpx.Response(
+            200,
+            json=dict(
+                livemode=False,
+                customer=stripe.customer,
+                id="cs_test_again",
+                url="https://checkout.stripe.com/c/new",
+                expires_at=stripe.start + 3600,
+            ),
+        )
+
+    paid.app.state.billing_client.transport = httpx.MockTransport(check)  # type: ignore[attr-defined]
+    assert paid.post(PATH + "/open", headers=h, json={"type": "checkout", "id": "team"}).is_success
+
+
+def test_transport_policy(
+    monkeypatch: pytest.MonkeyPatch, paid: TestClient, stripe: Stripe
+) -> None:
+    original = httpx.Client
+
+    def client(**kwargs: object) -> httpx.Client:
+        assert kwargs.get("trust_env") is False
+        return original(**kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(httpx, "Client", client)
+    adapter = paid.app.state.billing_client  # type: ignore[attr-defined]
+    adapter.transport = httpx.MockTransport(
+        lambda _: httpx.Response(404, json={"error": {"code": "wrong"}})
+    )
+    with pytest.raises(st.ProviderError):
+        adapter.erase(stripe.customer)
+
+    def check(r: httpx.Request) -> httpx.Response:
+        if r.url.path == "/v1/subscriptions":
+            assert r.url.params["expand[]"] == "data.latest_invoice"
+        return stripe.respond(r)
+
+    adapter.transport = httpx.MockTransport(check)
+    adapter.snapshot(stripe.customer)
+
+
+def test_unprocessed_event(paid: TestClient, db: Session, stripe: Stripe) -> None:
+    _, org = customer(paid, db, stripe)
+    state = paid.app.state  # type: ignore[attr-defined]
+    event = stripe.event()
+
+    def provider(r: httpx.Request) -> httpx.Response:
+        if r.url.path == "/v1/events/" + event["id"]:
+            return httpx.Response(200, json=event)
+        return stripe.respond(r)
+
+    state.billing_client.transport = httpx.MockTransport(provider)
+    assert list(
+        billing.reconcile(db, state.settings, state.billing_client, apply=True, event=event["id"])
+    ) == [org.id]
+    before = len(stripe.calls)
+    assert stripe.send(paid, event) == 204
+    assert len(stripe.calls) == before

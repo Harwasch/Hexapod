@@ -36,10 +36,13 @@ class Client(Protocol):
     def erase(self, customer: str) -> None: ...
     def checkout(
         self, customer: str, offer: Offer, attempt: str, trial: bool
-    ) -> tuple[str, int]: ...
+    ) -> tuple[str, int, str]: ...
     def portal(self, customer: str) -> str: ...
     def invoice(self, customer: str, invoice: str) -> str: ...
     def snapshot(self, customer: str) -> Data: ...
+    def expire(self, customer: str, session: str) -> None: ...
+    def event_customer(self, event: str) -> str | None: ...
+    def renewal(self, customer: str, subscription: str, stop: bool) -> None: ...
 
 
 def verify(settings: Settings, body: bytes, header: str) -> tuple[str, str] | None:
@@ -63,7 +66,10 @@ def verify(settings: Settings, body: bytes, header: str) -> tuple[str, str] | No
         if key == "v1"
     ):
         raise ValueError
-    event = json.loads(body)
+    return event_identity(settings, json.loads(body))
+
+
+def event_identity(settings: Settings, event: Data) -> tuple[str, str] | None:
     if (
         event["livemode"] is not (settings.billing == "live")
         or event["api_version"] != VERSION
@@ -98,6 +104,7 @@ class StripeClient:
         params: Data | None = None,
         key: str | None = None,
         delete: bool = False,
+        optional: bool = False,
     ) -> Data:
         secret = self.settings.stripe_secret_key
         if not secret or self.settings.billing == "off":
@@ -110,7 +117,7 @@ class StripeClient:
             headers["Idempotency-Key"] = key
         try:
             with httpx.Client(
-                transport=self.transport, trust_env=False, follow_redirects=False, timeout=8
+                transport=self.transport, trust_env=False, follow_redirects=False, timeout=3
             ) as client:
                 response = client.request(
                     "DELETE" if delete else "POST" if form is not None else "GET",
@@ -120,11 +127,11 @@ class StripeClient:
                     params=params,
                 )
                 if (
-                    delete
+                    (delete or optional)
                     and response.status_code == 404
                     and response.json().get("error", {}).get("code") == "resource_missing"
                 ):
-                    return {"deleted": True, "id": path.split("/")[-1]}
+                    return {"deleted": True, "id": path.split("/")[-1]} if delete else {}
                 if not response.is_success:
                     raise ProviderError
                 data = response.json()
@@ -154,7 +161,9 @@ class StripeClient:
         if data.get("id") != customer or data.get("deleted") is not True:
             raise ProviderError
 
-    def checkout(self, customer: str, offer: Offer, attempt: str, trial: bool) -> tuple[str, int]:
+    def checkout(
+        self, customer: str, offer: Offer, attempt: str, trial: bool
+    ) -> tuple[str, int, str]:
         form = {
             "mode": "subscription",
             "customer": customer,
@@ -169,7 +178,39 @@ class StripeClient:
             form["subscription_data[trial_period_days]"] = str(offer.trial_days)
         data = self._request("checkout/sessions", form=form, key=attempt)
         self._check(data, customer)
-        return destination("checkout", data["url"]), int(data["expires_at"])
+        if not re.fullmatch("cs_[A-Za-z0-9_]+", data["id"]):
+            raise ProviderError
+        return destination("checkout", data["url"]), int(data["expires_at"]), data["id"]
+
+    def expire(self, customer: str, session: str) -> None:
+        if not re.fullmatch("cs_[A-Za-z0-9_]+", session):
+            raise ProviderError
+        data = self._request(f"checkout/sessions/{session}/expire", form={})
+        self._check(data, customer)
+        if data["id"] != session or data["status"] != "expired":
+            raise ProviderError
+
+    def event_customer(self, event: str) -> str | None:
+        if not re.fullmatch("evt_[A-Za-z0-9]{1,120}", event):
+            return None
+        data = self._request("events/" + event, optional=True)
+        if not data:
+            return None
+        identity = event_identity(self.settings, data)
+        if not identity or identity[0] != event:
+            raise ProviderError
+        return identity[1]
+
+    def renewal(self, customer: str, subscription: str, stop: bool) -> None:
+        if not re.fullmatch("sub_[A-Za-z0-9]+", subscription):
+            raise ProviderError
+        data = self._request(
+            "subscriptions/" + subscription,
+            form={"cancel_at_period_end": "true" if stop else "false"},
+        )
+        self._check(data, customer)
+        if data["id"] != subscription or data["cancel_at_period_end"] is not stop:
+            raise ProviderError
 
     def portal(self, customer: str) -> str:
         config = self._request(
@@ -249,9 +290,11 @@ class StripeClient:
             None,
         )
         if plan is None:
-            raise ProviderError
+            result["unmapped"] = True
+        else:
+            result["plan"] = plan
         status = sub["status"]
-        result.update(subscription=sub["id"], plan=plan, subscribed=True, status="Read only")
+        result.update(subscription=sub["id"], subscribed=True, status="Cancelled")
         if status == "active":
             result["status"] = "Active"
         elif status == "trialing":
@@ -260,7 +303,7 @@ class StripeClient:
             invoice = sub["latest_invoice"]
             if invoice["customer"] != customer:
                 raise ProviderError
-            result.update(status="Past due", grace_end=int(invoice["created"]) + 7 * 86400)
+            result.update(status="Past due")
         if sub.get("cancel_at") or sub["cancel_at_period_end"]:
             result["cancel_at"] = int(sub.get("cancel_at") or item["current_period_end"])
         return result

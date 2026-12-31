@@ -7,23 +7,14 @@ from app.api.deps import DbSession, SettingsDep
 from app.api.gate import lock_member
 from app.api.v1.account import SignedIn
 from app.schemas.billing import BillingRead, Destination, OpenBilling
-from app.services import billing, stripe
+from app.services import billing, entitlements, stripe
 
 router = APIRouter(prefix="/billing", tags=["billing"])
-PROVIDER_ERRORS = (
-    stripe.ProviderError,
-    ValueError,
-    KeyError,
-    TypeError,
-    IndexError,
-    AttributeError,
-    OverflowError,
-)
 
 
 @router.get("", response_model_exclude_none=True)
 def plan(db: DbSession, settings: SettingsDep, caller: SignedIn) -> BillingRead:
-    result = billing.describe(db, settings, lock_member(db, caller))
+    result = billing.describe(db, settings, lock_member(db, caller, billing=True))
     db.commit()
     return result
 
@@ -32,10 +23,19 @@ def plan(db: DbSession, settings: SettingsDep, caller: SignedIn) -> BillingRead:
 def open_billing(
     value: OpenBilling, request: Request, db: DbSession, settings: SettingsDep, caller: SignedIn
 ) -> Destination:
-    org = lock_member(db, caller)
+    assert caller.owner_id
+    entitlements.serialize(db, caller.owner_id)
+    org = lock_member(db, caller, for_update=False, billing=True)
     try:
-        url = billing.open_url(db, settings, org, request.app.state.billing_client, value)
-    except PROVIDER_ERRORS:
+        url = billing.open_url(
+            db,
+            settings,
+            org,
+            request.app.state.billing_client,
+            value,
+            lambda: lock_member(db, caller, billing=True),
+        )
+    except billing.PROVIDER_ERRORS:
         raise HTTPException(503, "Billing unavailable.") from None
     db.commit()
     return Destination(url=url)
@@ -56,5 +56,5 @@ async def webhook(request: Request, db: DbSession, settings: SettingsDep) -> Non
             await run_in_threadpool(
                 billing.receive, db, settings, request.app.state.billing_client, *event
             )
-        except PROVIDER_ERRORS:
+        except billing.PROVIDER_ERRORS:
             raise HTTPException(503, "Billing unavailable.") from None
