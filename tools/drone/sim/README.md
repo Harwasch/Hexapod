@@ -1,8 +1,192 @@
 # Simulated survey
 
+## Tracker validation
+
+ScanSim runs a fitted tracker model. The recorded replay test below runs
+DroneTracker itself. The old stand-in is available only to unit tests. Each result, trace and replay carries its tracker
+and planner. Only camera fixes contribute to coverage or the depth map.
+Coasting and GPS estimates use the guard's coarse position rules.
+
+The checked-in `tracker.json` is provisional. **Do not use it for a coverage
+claim.** Diagnostic runs require an explicit opt-in. A normal shard refuses
+a provisional fit. A summary rejects mixed models, old stand-in data and
+baseline runs. Set `TRACK_MODEL` to select a different file.
+
+Run from the repository root. The first command needs C’s replay directory
+with `full/*.csv` and the paired `path/*.f64` files. The second adds F’s
+delayed decoded pictures. Both write the fitted tree even when the held-out
+audit fails with exit status 1. Invalid input exits with status 2.
+
+```bash
+tools/drone/sim/batch fit replay c.json
+tools/drone/sim/batch fit replay linked.json linked
+TRACK_MODEL=linked.json tools/drone/sim/batch compare indoor 1 2 comparison
+```
+
+Point the second command at F’s unmodified loss directory. It uses
+`linked/inputs.json` if supplied, otherwise the three seed-2 files in
+the checked-in `inputs.json`. For other recordings pass a manifest
+directly or put it next to the JSONL files. Use distinct training and held-out seeds. The first exposure
+determines the launch. For example, a manifest can contain
+
+```json
+[
+  { "file": "home.jsonl", "world": 1, "seed": 2, "heldOut": false },
+  { "file": "home-test.jsonl", "world": 1, "seed": 3, "heldOut": true }
+]
+```
+
+`compare` runs both planners with the same world, seed, model, pilot and
+guard. It writes separate `baseline` and `landmarks` directories. Match
+rows by seed and battery. Compare `visual / pictures`, contacts, landing
+reason and home error alongside the simulated scores. A refused launch
+remains a failed run. The planner selector is `DroneExplorer(trackerAware:)`
+and defaults to enabled.
+
+### Fit and audit
+
+C’s LongFlights and Outdoor replays record the position at exposure. Join
+them to the recorded camera quaternions and velocities, rejecting bad
+lengths, reordered times and position mismatches. Worlds 2, 7, 9 and 11
+are held out in full, including the high ranch route. All three flights
+in the home 6 endurance test stay together. The F reader treats lost
+packets as erasures and never credits the raw control for a decoded miss.
+
+The same feature extractor runs on training paths, held-out paths and
+live simulated exposures. It projects remembered depth samples into
+the image, checks occlusion against a 32 × 18 simulated depth buffer,
+and measures independent bearings and spatial spread. The other inputs
+include distance, angular speed relative to lateral flow, blur estimated
+from image motion and light, contrast, glare, delay, codec, elapsed time,
+time without a camera fix and crossing into another room. After training,
+only simulated visual fixes add landmarks or reset the gap clock.
+
+A regression tree estimates camera and total availability and log error.
+Leaves use one-sided Wilson lower estimates and joint empirical samples of
+actual radial error, stated sigma, confidence and velocity error. The error
+direction is synthetic. The simulator retains exact orientation and
+velocity. A binary packet erasure prevents a fix. Decoded codec distortion
+is represented by the linked training population. Measurement noise,
+depth, picture effects and temporal correlation remain approximations.
+
+For every held-out trace the predicted camera and total usable shares must
+be no higher than the measured shares. Both median and p95 camera position
+errors must be no lower. Each discrepancy must fit within the training
+range, and one seed cannot supply a range. A linked training and held-out
+trace are required. These checks can reject the model. The trace list,
+split, features and fitted parameters are stored with the model.
+
+### Provisional linked audit
+
+The fit uses 31,590 training pictures and has 157 nodes. Run the second
+fit command above to reproduce `tracker.json`. The two SHA-256 lists pin
+C’s replay inputs and F’s loss inputs respectively. Check them with
+`sha256sum -c` from each input directory. Only the replay test needs
+`home/decoded.gray`. The home and centre traces come from F’s
+`9c5bf4fb4`, the factory aisle from `13fe1aee7`.
+
+Each cell shows DroneTracker followed by the provisional model. Shares
+refer to frames with a usable camera fix or any usable position. Errors
+are in centimetres. These are tracking metrics, independent of survey coverage.
+
+| Held out   |      Camera % |    Position % |     Median cm |         p95 cm |
+| ---------- | ------------: | ------------: | ------------: | -------------: |
+| Route 2    | 96.19 / 89.43 | 96.19 / 89.43 | 2.934 / 2.925 | 8.889 / 12.695 |
+| Route 7    | 62.76 / 80.98 | 62.76 / 80.98 | 2.922 / 2.816 |  8.787 / 8.477 |
+| Ranch      | 62.37 / 58.88 | 98.62 / 98.56 | 3.587 / 3.666 |  7.572 / 7.174 |
+| High ranch | 24.50 / 59.74 | 99.15 / 98.89 | 6.894 / 3.855 | 11.721 / 7.174 |
+| Courtyard  | 95.22 / 68.66 | 99.25 / 97.61 | 1.383 / 2.458 |  6.007 / 7.174 |
+
+All five held-out C paths failed. Route 2 missed on median error. Route 7
+and high ranch were too optimistic on visual availability. The ranch p95
+was too low. Courtyard availability fell outside the training range.
+C’s site paths share seed 313. F has one seed and no independent holdout.
+F’s factory flights never launched. Linked simulation outside the measured
+home trajectory is extrapolation. Collect additional seeds and moving
+linked flights before interpreting closed-loop comparisons as forecasts.
+
+### Simulated home replay with DroneTracker
+
+```bash
+SCAN_REPLAY="$PWD/linked" swift test --package-path tools/drone/sim --jobs 2 --disable-sandbox --no-parallel --scratch-path "$PWD/.swift-scratch/sim" -c release --filter recordedHome
+```
+
+Use the matching DroneTracker revision. Reconstruct missing depth with
+the delayed HEVC-decoded pictures and their original telemetry. Reject
+pose, confidence or lock drift. Replay identical estimates and depth on
+both explorers at 20 Hz. Check the baseline against F’s logged wishes.
+
+Count decisions at F’s 10 Hz picture arrivals while airborne. Shards
+sample every 20 Hz control tick instead. A goal change is a new station
+or a switch between active survey and recovery. Holds retain the goal.
+Count reversals of commanded pitch after 1° of accumulated movement.
+A turn is a request above 0.001 rad/s. A continuous run of motion or
+turning counts as one action, including simultaneous translation and yaw.
+Flown metres sum successive 3D truth displacements during flight.
+Requested metres integrate wish speed before the guard. Fixed replay
+cannot change observed travel. Use the paired flights to measure that.
+
+The seed-2 replay contained 1,675 pictures, 31 erasures and only 8
+depth frames. DroneTracker supplied 1,030 usable locks. F’s guard
+accepted 534 pictures. The fixed path reached only 3.96 cm horizontally
+from launch. Repeated drift accumulates even with zero requested travel.
+
+| Tracker                  | Planner                     | Goal changes | Station changes | Pitch reversals | Turns | Moving turns | Actions | Flown m | Requested m |
+| ------------------------ | --------------------------- | -----------: | --------------: | --------------: | ----: | -----------: | ------: | ------: | ----------: |
+| DroneTracker HEVC replay | baseline                    |          294 |               1 |             292 |  1022 |            0 |     193 |   2.170 |           0 |
+| DroneTracker HEVC replay | landmarks (`4a9d7de22`)     |            1 |               1 |               0 |   364 |           48 |     119 |   2.170 |       0.793 |
+| DroneTracker HEVC replay | drift control (`763d2c9fc`) |            1 |               1 |               0 |   350 |           37 |     119 |   2.170 |       1.610 |
+
+A clear station survives replanning. The explorer tries a checked detour
+to the same station before abandoning a blocked route. A replacement
+bearing needs a 0.25 advantage in spread score after angular cost for
+0.6 s with at least 1.2 s on the current view. Pitch stays fixed for a
+pass and slews at most 0.035 rad per new picture. After loss, hold the
+view until 0.15 s of good pictures. Only after 0.5 s of unsuccessful
+recovery can a live camera fix request a retreat through proved air.
+Battery, return and landing rules retain priority.
+
+### Simulated drift comparison
+
+Use the same DroneTracker and FlightGuard in both arms. F’s phone harness
+evaluates the wish with the latest flight-controller reading. It can be
+newer than the reading paired with the picture for the explorer. Use the
+first cause in F’s locked-refusal audit to avoid counting a single picture
+twice. Check movement and coverage alongside refusals. A hover can pass
+without advancing the survey. A run cut short by the observation window
+does not establish coverage per battery.
+
+For a stationary start, both measured speeds must stay below 3 cm/s over
+two distinct pictures and telemetry updates spanning at least 90 ms of
+picture time. After 0.3 s a rolling start can follow drift toward the goal
+if the two measured directions permit it. After 0.5 s a correction toward
+the hold point can use up to 5 cm/s under the same direction checks.
+At the first decision after 2 s of unsuccessful settling the explorer
+drops the survey leg and rechecks the route home. FlightGuard still
+decides whether a move or landing can proceed.
+
+Crossings request up to 0.62 m/s. With 6 cm/s of cross drift that gives
+an angle of 0.0965 rad. The image motion budget, braking sweep, map, pose
+confidence and aircraft limits can all lower the speed. The explorer checks
+both measured velocities in the map frame and brakes before a sharp
+change of heading. It suppresses yaw on bends and caps moving corrections
+at 0.09 rad/s.
+
+To test the direction calculation on recorded vectors, set `DRIFT_TRACE`
+to F’s original home `trace.jsonl` when running DroneExploreTests. For
+a paired closed-loop run from F’s `b5ad0d072` harness checkout use
+
+```bash
+tools/drone/e2e/compare results b5ad0d072 "$G" --before b5ad0d072 --site home --seconds 90 --flight-only
+```
+
+Set `G` to the candidate explorer commit. Repeat with `factory`,
+`factory-centre` and `ranch`. This runs the real tracker on simulated
+video with all camera effects enabled. The flag skips extra ablations.
+
 ## Portable shards
 
-Run from the checkout root in a Linux Swift 6.2 container. The batch uses
+After the audit passes, run from the checkout root in a Linux Swift 6.2 container. The batch uses
 Bash, SwiftPM, Foundation and three packages in this checkout. It needs
 no network, device, renderer, Python packages or machine-specific wrapper.
 Give each container its own writable checkout or set `SWIFT_SCRATCH` to a
@@ -69,9 +253,8 @@ check. Use separate output directories per series.
 
 ```bash
 B=tools/drone/sim/.build/release/ScanSim
-"$B" pilot 2 0 --mixed --trace
-"$B" stress 2 0 --mixed --tracker-stress
-"$B" faults 0 0 --faults
+"$B" pilot 2 0 --mixed --trace --model linked.json --diagnostic
+"$B" faults 0 0 --faults --model linked.json --diagnostic
 python3 tools/drone/sim/replay.py pilot --binary "$B" --video 8 --video 9
 ```
 
@@ -99,7 +282,7 @@ and replayed at 24 Hz. Choose individual worlds with
   for link and telemetry. On the default virtual clock call
   `await drone.advance()` once per 50 ms tick. The harness uses truth only
   to synthesize observations, inject faults, render and score. For real
-  tracker evaluation replace `state.estimate()` and NoiseModel with
+  tracker evaluation replace `SimTracking` and the synthetic depth sources with
   `track` and `takeDepth` on each new delayed video frame. The simulated GPS
   observation is independent and cannot provide visual lock.
 - Keep MissionControls in the local human input handler. Call the guard's
@@ -156,11 +339,7 @@ The slope contributes its inclined surface area. The 80 m wire is scored
 separately by length and included in contact checks. Thin occluders and
 grazing angles remain sampling approximations.
 
-The synthetic tracker observes delayed frames with smooth bias. On long
-strips its error grows with range from launch, weak texture and glare.
-It assumes continued visual tracking. The optional stress case loses
-camera lock beyond 3 m horizontally, as seen on C’s early site routes.
-Neither is a replay of the production tracker. Stereo uses a 96 × 54
+Stereo uses a 96 × 54
 grid of simulated feature matches, a 0.75-pixel disparity uncertainty
 at 4K and 15 mm baseline error. It needs a previously observed surface
 and transverse travel. The extended handheld sweep adds paired baselines
@@ -168,7 +347,7 @@ before takeoff. The strip map requires two positions at least 38 cm apart
 and erodes every projected box by capture uncertainty. Sky alone supplies
 no range. The original short-range model for smaller sites and pad checks
 uses 2.5% noise, dropout and a 5 m direct range. Timing includes
-depth synthesis on mapping ticks, explorer and guard. Peak RSS covers the
+model inference, depth synthesis on mapping ticks, explorer and guard. Peak RSS covers the
 whole process, including truth geometry and the independent surface scorer.
 Minimum gap is sampled at 100 Hz, with continuous segment contact checks
 for the axis-aligned airframe. Ground support is excluded during lift and

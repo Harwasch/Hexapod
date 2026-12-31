@@ -17,6 +17,27 @@ struct Volume: FreeSpace {
   var firstRange: [Key: Point] = [:]
   var support: [Key: Support] = [:]
   var recent = Set<Key>()
+  // A ground reference carries the two errors from the SAME observation.
+  // It can guide a photographic station. It is never a landing permission.
+  struct Precision: Sendable {
+    var capture, relative, scatter: Double
+    func error(height: Double, bound: Double) -> Double {
+      max(bound, capture) + 5 * max(scatter, relative * abs(height))
+    }
+  }
+  var precision = [Key: Precision]()
+  func stationError(at p: Point, currentBound: Double) -> Double {
+    guard p.sane, currentBound.isFinite, currentBound >= 0 else { return .infinity }
+    let column = Key(p).column
+    guard let floor = terrain[column], let local = precision[column], p.y > floor else {
+      return .infinity
+    }
+    return local.error(height: p.y - floor, bound: currentBound)
+  }
+
+  // Short-window diagnostics for the flight recorder. These must not
+  // become a global admission criterion for future stations.
+  var captures = [(time: Double, error: Double)]()
   var rangeError = 0.0
   var captureBound = 0.0
   var observation = -Double.infinity
@@ -379,8 +400,11 @@ struct Survey: Sendable {
     }
     if !spin {
       volume.observation = view.time
-      volume.captureBound = max(volume.captureBound, bound)
-      volume.rangeError = max(volume.rangeError, view.relativeError)
+      volume.captures.removeAll { view.time - $0.time > 2 }
+      if volume.captures.count >= 64 { volume.captures.removeFirst() }
+      volume.captures.append((view.time, bound))
+      volume.captureBound = volume.captures.map(\.error).max() ?? bound
+      volume.rangeError = view.relativeError
       volume.recent.removeAll(keepingCapacity: true)
     }
     if view.poles.count > 32 {
@@ -497,7 +521,7 @@ struct Survey: Sendable {
       }
     }
     for (k, s) in supports {
-      volume.support[k] = s
+      volume.support[k] = spin ? s : s.paired(with: volume.support[k])
       // Only follow gently connected support out from the launch elevation.
       // A shelf or table must never raise the floor beneath an emergency descent.
       let distance = (k.centre.flat - volume.launch.flat)
@@ -508,9 +532,11 @@ struct Survey: Sendable {
         // drifts downwards as more noisy frames arrive. Never accept
         // a step up from a previously established lower surface.
         let error = max(s.error, (s.high - s.low) / 2)
+        let sample = Volume.Precision(capture: bound, relative: view.relativeError, scatter: error)
         if error < (volume.terrainError[k] ?? .infinity),
           s.height <= (volume.terrain[k] ?? .infinity) + 0.04
         {
+          volume.precision[k] = sample
           volume.terrain[k] = s.height
           volume.terrainError[k] = error
         }

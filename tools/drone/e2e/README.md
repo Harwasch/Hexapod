@@ -228,20 +228,26 @@ picture 149, the tracker was 28.51 cm off against a 15.41 cm bound. This
 passage measures registration on a prescribed path. It does not demonstrate
 that FlightGuard would have allowed that path.
 
-## Compare committed tracker and explorer changes
+## Compare committed tracker, explorer and guard changes
 
 ```sh
 tools/drone/e2e/compare "$out/pair" codex/feat-drone-c codex/feat-drone-g
 tools/drone/e2e/compare "$out/single" HEAD --before 874a2a405 --site home
+tools/drone/e2e/compare "$out/guards" HEAD --before-guard 6e6f82271 --guard cb98ff9ed --simulator 6e6f82271 --site home --seed 2 --flight-only
 tools/drone/e2e/compare "$out/conditions" codex/feat-drone-c HEAD --site passages
 ```
 
 A single ref supplies both modules. With two refs, the first supplies
 DroneTrack and CTracking and the second DroneExplore. The baseline is HEAD.
 Use `--before REF` and optionally `--before-explorer REF` to change it.
+The guard defaults to HEAD on both sides. Select the DroneKit target with
+`--guard REF` and `--before-guard REF`. Use `--simulator REF` to select one
+simulator for both sides. Its default is HEAD. Match the simulator to
+the aircraft API of both guards. Use
+`--seed N` to set the world and both camera and link random streams.
 Use local, trusted commits. The runner stages just the selected sources with
-`git archive` and builds them against the same checkout's harness, DroneKit,
-DroneMission, simulator and guard. It never switches branches. Use compatible
+`git archive` and builds them against the same checkout's harness, DroneMission
+and simulator. It never switches branches. Use compatible
 module revisions. Resolve compile failures in the owning track.
 
 The default gate compares the first 20 simulated seconds of home and factory
@@ -266,3 +272,257 @@ integration change already in this checkout. In particular, compare
 `e3b4e0bd8` with `69435384f` for the launch pad proof from `4edfa566a`.
 To isolate tracker changes, pass the same integrated explorer ref on both
 sides.
+
+## Diagnose refusals
+
+Use the comparison command for both the loss and refusal tables. Use the
+integrated explorer tree to include the pad sweep. To compare the original
+handoff and the corrected one while holding both modules fixed, run
+
+```sh
+tools/drone/e2e/compare "$out/handoff" 717fa3cb3 --before 717fa3cb3 \
+  --before-mode legacy --mode phone --site home --flight-only --seconds 90
+```
+
+The handoff defaults to `phone`. The `legacy` setting reproduces the original
+harness. The `depth` setting changes only registration of depth. Both
+historical modes still run the planner on every watchdog tick. Use
+`--before-mode` and `--mode` in comparisons or `SORTIE_MODE` for an individual
+loss run. The `--flight-only` flag skips the five additional camera replays to
+save slot time. All camera effects remain enabled in the flight.
+
+The comparison links to each arm's `SITE/refusals.md` with decoded pictures
+and geometry. A row describes the decision **at evaluation**. Its exposure
+can precede a change in aircraft state. For that reason `refusal.measured`
+is the guard's actual telemetry, separate from the tracker's earlier
+`telemetry`. Each `depth` record gives the original and submitted bounds,
+the number of positive finite ranges and whether the map accepted that
+time. The spin snapshot stays immutable. Four `air` arrays count voxel
+centres inside a 1.5 m radius and ±0.5 m height of each locked estimate,
+in front, right, back and left quadrants. `retained` is the intersection
+of air proved in the spin and air still proved now.
+
+### What a different wish could do
+
+Only the real guard drives the simulator. A separate copy replays the
+request against a forwarding map that records the exact body boxes,
+directions, requested distances and proved travel. Its decision must match
+the original. A second set of copies tests alternatives from the same
+pre-decision state. The trace retains simultaneous conditions. A heading
+mismatch is a yaw disagreement. A direction veto is a difference between
+the requested vector and the measured visual or controller velocity.
+
+The guard accepts velocities. To test 0.1, 0.25 and 0.5 m, invert the
+guard's reaction and braking distance at the observation's age. Test the
+26 neighbour directions in three dimensions, measured directions, their
+bisector and the requested direction. The signed lattice covers the faces,
+edges and corners. It is a finite sample. The 0.1 rad motion cone gives an
+additional exact veto for every incompatible ray. If two required cones
+do not overlap, there is no possible translation, even with mapped air.
+For each distance, `options.spatial`, `starts` and `full` index into
+`options.rays`.
+
+- Spatial counts rays with a map proof using a stationary uncertainty box.
+- Start counts rays where the guard actually returned nonzero translation.
+- Full counts rays where that translation retained the requested speed.
+  An accepted first tick does not predict completion of the move.
+
+The attribution is diagnostic. If another request could start, the planner
+had a choice. If the map lacks proved air, the observed physical sweep
+cannot be authorized. The timing category includes recovery after a loss.
+Guard vetoes can be correct even when the map is open.
+
+### What the original home run refused
+
+The seed 2 replay of `717fa3cb3` matched all 836 original picture records
+and both luma streams. The real tracker reached 0.20% coarse and 0.00%
+close coverage. The earlier ScanSim figures used a stand-in tracker.
+
+| First failure among 545 previously labelled other | Pictures |
+| ------------------------------------------------- | -------: |
+| Measured direction versus request                 |      515 |
+| Stable lock wait                                  |        9 |
+| Visual braking sweep                              |       12 |
+| Extra clearance for the expanded sweep            |        6 |
+| Nominal body lacked proved air                    |        3 |
+
+The previous clearance row held eight additional ascent pictures. All 29
+ground and ascent refusals failed a braking proof, sometimes in addition
+to the initial sweep. No flying move failed for lack of map clearance.
+
+Among the 515 direction vetoes, 159 failed the visual velocity check
+alone, 119 failed only the flight controller check, and 237 failed both.
+On 458, another wish could start. On 437, one could make positive progress
+along the requested vector. Only 14 offered a start among the 26 grid
+directions alone. On 57, the two measured directions were more than
+0.2 rad apart, leaving no common direction within 0.1 rad of both.
+Of the 515, 501 requested a move with a yaw adjustment of exactly 0.1
+rad/s. FlightGuard treats those as translations.
+
+All 76 depth views already carried a bound and reached the map. All
+locally open voxels in the measured sectors were also open in the initial
+spin. The original harness polled the planner twice per picture on average
+and refreshed the app heartbeat without a new picture. The corrected
+handoff takes the map and return budget before asking for a wish, checks
+registration, and keeps that order through the intervening guard ticks.
+
+## Measure the checked box
+
+From the repository root with the same Linux dependencies as the loss run,
+choose a fresh directory and run
+
+```sh
+tools/drone/e2e/metre/run "$HOME/.cache/drone-scan/out/f/measurement"
+```
+
+Read `metre.md` and `metre.png`. The runner takes separate slots for the
+release build, instrumented flights, geometry, fixtures and report. It
+sets `SORTIE_METRE=1` only for measurement runs. No observation changes a
+wish or a control decision. The read-only recorder replays each pre-tick
+guard against a forwarding map and checks decision equality. A Linux link
+observer calls the original `dt_track` once and inspects the returned fit.
+The build reads the private state definition from the same source used to
+compile the tracker. No tracker source is generated or changed. Normal
+builds and `compare` do not link the observer.
+
+Inside `metre/home`, join `trace.jsonl`, `metre.jsonl` and `boxes.jsonl` by
+`n`. Ticks without a picture have an absent or null `n`. Every query retains its unit vector,
+distance, map answer and X/Y/Z half-extents in metres. Radial parts are
+pairs of horizontal (X and Z) and vertical (Y) values. Axial entries are
+reaction and braking travel along the ray. `terms.csv` rows are indexed by
+the time supplied to the real tracker. The two streams have different
+timestamps. `anchored.jsonl` contains only in-room fits for which both
+native and Swift uncertainties reconstruct independently.
+
+The home and ranch runs use the real tracker, explorer and guard for up to
+90 s and 20 s respectively.
+The 15 s doorway and barn paths exercise the real tracker on prescribed
+views without issuing any flight requests. The added walls and narrower
+doorway use the simulator's actual intersection and rendering code.
+Width sensitivities and two-view geometry are offline tests. A geometric
+pass cannot authorize a flight. The proof obligations are in
+[metre/CONTRACT.md](metre/CONTRACT.md).
+
+## Direction comparison
+
+From the repository root use a fresh output directory with the same
+dependencies as `compare`.
+
+```sh
+tools/drone/e2e/compare --direction "$HOME/.cache/drone-scan/out/f/paired"
+```
+
+The command creates `direction.md`, `direction.png` and a `direction/`
+directory. The old guard, explorer and simulator come from `6e6f82271`.
+The transition proof comes from `cb98ff9ed`, before A reverted it in
+`de548bc9e` and changed aircraft dimensions. The settling revision includes
+crossing speed changes. Refs for all components, including the current C
+and G tips, are resolved once and saved in `direction/refs.json`. To
+reproduce with frozen inputs, set `SORTIE_OLD`, `SORTIE_A`, `SORTIE_C`
+and `SORTIE_G` to those commits. Run the launcher in this checkout.
+The recorded F ref identifies the flight source at build time.
+Only C's delayed decoded stream drives the explorer. Camera effects, link
+loss and guard timing are unchanged. Omit the independent raw tracker,
+luma dumps and alternative command probes during this measurement. The
+same measured command is still replayed on refusals to inspect map queries.
+
+Each 50 ms tick goes to `direction/<arm>/<site>-<seed>/ticks.jsonl`.
+The first odd tick after exposure freezes its motion sample, including
+when the queue drains after the last frame. The controller at evaluation
+can already have newer telemetry. The simulator samples the independent
+footprint and surface scorers every fifth tick at 4 Hz. Global coverage
+uses the real tracker throughout. Other results obtained with ScanSim's
+stand-in tracker remain separate.
+
+The scheduler uses at most four CPU cores in one shared slot. Each pilot
+and its serial codec share a core. At the end of a slice the supervisor
+requests a pause and waits for a tick acknowledgement before releasing
+the slot. The live process blocks on a private FIFO. Its actor state, RNG,
+pending pictures, flight controller, codec and map survive in memory.
+The next slot resumes only acknowledged workers. If scheduling stops
+between slots on the same machine, append `--resume` to the command.
+A dead process cannot be resumed from its JSON trace. Use a fresh output
+directory after a restart. No measured time comes from the host clock.
+
+The report distinguishes a missing finite return budget from the battery
+reserve. Both can trigger FlightGuard’s battery decision. It also checks
+the optimistic transition ceiling at angular vetoes under the frozen
+airframe and reports the first stick or action difference for each guard
+pair. The top-of-box diagnostic applies only to the historical proof.
+
+At the first local return the trace records the reachable station counts
+for both search speeds. During pad inspection each locked camera picture
+records the actual landing shaft query and a partition of its support
+columns. These read-only queries run after the decision. Earlier flights
+can supply the same observations by replaying the start of d with the same
+build inputs into `direction/probe/home-<seed>/`. The report compares each
+shared field on every tick before the replay drain and rejects divergence.
+
+## Tracker-only ranch survey
+
+From the repository root in the batch container, use a fresh output directory
+for each set of revisions. Supply full Git history, Swift 6.2, clang++, Python
+with NumPy, Pillow and PyAV (the comparison uses 16.0.1). For example, run
+
+```sh
+python3 tools/drone/e2e/batch.py "$out" survey:1-20 --tracker HEAD --jobs 4
+```
+
+The survey runs separately from guarded batteries. It uses the ranch spin,
+simulator renderer, camera effects, HEVC, packet model and real DroneTracker.
+A kinematic fixture flies for 720 seconds at 10 Hz regardless of tracking
+loss, battery warnings or what the explorer or guard would do. Neither is
+called. This tests the tracker only. The previous airframe can be held fixed
+with `--simulator b5ad0d072`. Seeds vary route shape, dimensions, wind and
+noise. Each of four circuits has four 36–59 m legs with six-second turns,
+a changing gimbal angle, and heights from 2 to 10 m over sloping ground.
+Residual wind and oscillations use the simulator’s velocities integrated
+on the prescribed path. Their offsets fade at touchdown. Synthetic motion
+telemetry uses body axes, relative launch height, a 50 ms velocity interval
+and 40 ms lag. No aircraft position or rendered depth goes to the tracker.
+
+Read `summary.md`, then each seed’s `survey.md` for 30 s and 50 m intervals.
+`ticks.jsonl` contains one sensor input and estimate record per exposure.
+`errors.jsonl` preserves every gap and signed component. The position test
+uses the full 3D error at exposure against `positionBound(age: 0)`. For
+horizontal motion above 0.10 m/s, positive components mean forward and
+right along the true path. Positive height means above truth. Heading is
+wrapped to ±180°. Scale is relative length error on a five-second 3D chord
+of at least 2 m with two locked endpoints on one leg. It can be missing.
+Per-window errors are RMS. Any bound miss fails, including during station
+keeping. Missing results, short runs (`--seconds 70`), a missing return or
+less than 20 m ending in moving locks cannot pass. Inspect lock counts even
+when the bound holds. The batch exits nonzero for a failure or incomplete run.
+
+To replay a historical F trace with a built survey pilot, set `SORTIE_REPLAY`
+to its `trace.jsonl`, `SORTIE_SEED` and `SORTIE_SECONDS` to match, and pass
+`survey ranch DIR PYTHON CODEC` to the pilot. It uses the recorded trajectory,
+telemetry and delivery times, regenerating all images and tracker outputs.
+The batch command clears this variable so a replay cannot replace a new route.
+
+## Pad acquisition
+
+Run `tools/drone/e2e/pads "$out"` in a clean checkout with Swift 6.2.
+Use a fresh directory for a different revision. The command saves the
+pilot and tracker source tree identifier, writes each completed camera
+trial atomically, and resumes from those files on the next invocation.
+`pads.md` links each seed’s JSON lines. Each file contains one uninterrupted
+climb and four independent replays to a height followed by a two-second
+hold. An arrival hold cannot improve a later measurement. The row with
+target 0 contains the first 20 stationary pictures and 100 climb pictures.
+
+This is a direct real DroneTracker test matching C’s handheld comparison,
+with no flight commands, link or codec. The model uses the same seeded
+phone frames and motion inputs for each paired treatment except for the
+support, the corresponding phone bend and the optional low turn. A box is
+80 cm square and 70 cm tall. A raised trial looks down at the support once
+while bending. The extra phone turn takes 14.4 s plus 1 s to crouch.
+Position reliability requires six consecutive locked frames inside their
+capture bounds at 10 Hz. Drift is the distance at 45 cm/s until the first
+or sixth exposure, with no delivery delay. No result authorizes launch.
+
+Whole batteries now use [batch.py](batch.py) in the coordinator’s container.
+The four-way direction run is historical. To score a stopped run use
+`python3 tools/drone/e2e/direction_report.py "$out/direction" --finished-only`
+with the comparison environment. Completed flights appear individually,
+and only complete groups of four enter the paired comparison.

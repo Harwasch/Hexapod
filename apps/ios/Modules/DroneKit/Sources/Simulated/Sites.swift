@@ -118,7 +118,7 @@ extension SimulatedWorld {
   public func groundHeight(x: Double) -> Double { slope * x }
 
   public func launching(at spot: SIMD2<Double>) throws -> Self {
-    let p = V(spot.x, groundHeight(x: spot.x) + 0.06, spot.y)
+    let p = V(spot.x, groundHeight(x: spot.x) + Self.profile.halfExtents.y, spot.y)
     guard abs(spot.x) < space.outline[2].x, spot.y > space.outline[0].y,
       spot.y < space.outline[2].y,
       !boxes.dropFirst().contains(where: {

@@ -26,6 +26,13 @@ private struct Recorded: Decodable {
 }
 
 private struct Tape: Sendable {
+  // F recorded the 2026-12-31 replay with the original simulated body.
+  // Its pad reference and fixed handset pictures precede the Neo 2 outline.
+  static var profile: DroneProfile {
+    var profile = SimulatedWorld.profile
+    profile.halfExtents = P(0.14, 0.06, 0.14)
+    return profile
+  }
   let scan: SpinScan
   var rows: [(Recorded, PoseEstimate, DepthView?)] = []
 
@@ -35,10 +42,10 @@ private struct Tape: Sendable {
       AreaProposal(
         id: "lot", name: "Home", source: .parcel, outline: world.space.outline, error: 0.1))
     let draft = Mission(
-      scan: [area], mayFly: [area], launches: [world.launch.position], detail: .standard,
+      scan: [area], mayFly: [area], launches: [scan.launch.position], detail: .standard,
       heightLimit: world.space.ceiling)
     let controls = MissionControls(aircraftCeiling: 15, legalCeiling: 12, tieError: 0)
-    var core = FlightGuardCore(profile: SimulatedWorld.profile, controls: controls)
+    var core = FlightGuardCore(profile: Tape.profile, controls: controls)
     guard let shown = core.previewMission(draft, at: 0),
       let mission = core.confirmByPersonPress(shown, current: draft, using: controls, at: 0.1)
     else {
@@ -56,10 +63,13 @@ private func load(_ tracker: isolated DroneTracker, folder: URL) throws -> Tape 
   let lines = try Data(contentsOf: folder.appendingPathComponent("home.jsonl")).split(separator: 10)
   let stride = 480 * 270
   guard pixels.count == lines.count * stride else { throw DroneFailure.refused("Replay length") }
-  var tape = Tape(scan: CameraControl.scan(SimulatedWorld(home: 1, seed: 2)))
+  let world = SimulatedWorld(home: 1, seed: 2)
+  var launch = world.launch
+  launch.position.y = Tape.profile.halfExtents.y
+  var tape = Tape(scan: CameraControl.scan(world, recordedPad: launch))
   var pad = tape.scan
   pad.keyframes.removeAll { $0.depth.positionBound != 0 }
-  try tracker.begin(scan: pad, profile: SimulatedWorld.profile)
+  try tracker.begin(scan: pad, profile: Tape.profile)
   var pose = PoseEstimate(time: 0, state: .searching)
   for (i, line) in lines.enumerated() {
     let row = try JSONDecoder().decode(Recorded.self, from: line)
@@ -88,7 +98,7 @@ private func measure(_ explorer: isolated DroneExplorer, tape: Tape, baseline: B
   -> MotionCounts
 {
   try explorer.begin(
-    scan: tape.scan, space: SimulatedWorld(home: 1, seed: 2).space, profile: SimulatedWorld.profile,
+    scan: tape.scan, space: SimulatedWorld(home: 1, seed: 2).space, profile: Tape.profile,
     resume: nil)
   var index = 0
   var pose = PoseEstimate(time: 0, state: .searching)
@@ -126,7 +136,7 @@ func recordedHome() async throws {
   let tape = try await load(DroneTracker(), folder: folder)
   let depths = tape.rows.filter { $0.2 != nil }.count
   print("DroneTracker replay", tape.rows.count, "pictures", depths, "depth frames")
-  #expect(tape.rows.count == 1675)
+  #expect(tape.rows.count == 1675 && depths == 8)
   var scores = [MotionCounts]()
   for baseline in [true, false] {
     let explorer = DroneExplorer(trackerAware: !baseline)
@@ -136,7 +146,10 @@ func recordedHome() async throws {
     scores.append(counts)
   }
   #expect(scores[0].flown == scores[1].flown)
-  #expect(scores[0].turns == 1022)
+  #expect(scores[0].turns == 1022 && scores[0].goalChanges == 294 && scores[0].reversals == 292)
+  #expect(scores[1].turns < scores[0].turns && scores[1].goalChanges < scores[0].goalChanges)
+  #expect(scores[1].reversals < scores[0].reversals)
+  #expect(scores[1].requested > 0)
 }
 
 @Test func translationWhileTurningIsOneActionEvenAcrossAChangeOfGoal() {
