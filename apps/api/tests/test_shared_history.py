@@ -282,3 +282,45 @@ def test_moved_sensor_visibility(client: TestClient, db: Session, read: str) -> 
     old.deleted_at = utcnow()
     db.commit()
     assert not shown()
+
+
+def test_model_visibility(api: TestClient, db: Session, sent: list[str]) -> None:
+    from app.models.scene_library import LibraryEntry
+    from app.schemas import modeling as m
+
+    a = team(api, login(api, "a"))
+    p = Scene(name="Room", owner_id=UUID(a["X-Organization"]))
+    db.add(p)
+    db.flush()
+    b = login(api, "b")
+    issue(api, a, "b")
+    assert accept(api, b, sent[-1]).is_success
+    sen = Sensor(scene_id=p.id, name="Camera", kind="phone", simulated=False)
+    db.add(sen)
+    db.flush()
+    scan = SceneScan(scene_id=p.id, sensor_id=sen.id, deleted_at=utcnow(), stopped_at=utcnow())
+    db.add(scan)
+    ref = f"kf:{sen.id}:123"
+    met = {k: 0.5 for k, f in m.Metrics.model_fields.items() if f.is_required()}
+    part = dict(pose=[0, 0, 0, 0, 0, 0, 1], size=[1, 1, 1], color=1)
+    data = dict(
+        parent=0,
+        author="opus",
+        reviewer=None,
+        approved=True,
+        evidence=[ref],
+        held=[ref + "1"],
+        samples=[dict(ref=ref, before=met, repeat=met, score=met)],
+        before=met,
+        score=met,
+        objects=[dict(key="a", stage="big", name="a", bounds=[0, 0, 0, 1, 1, 1], parts=[part])],
+        source="",
+    )
+    db.add(LibraryEntry(scene_id=p.id, kind="agent", key="model", version=1, data=data))
+    db.commit()
+    path = V + f"/scenes/{p.id}/agent/versions/1"
+    r = api.get(path, headers=b)
+    assert r.is_success and str(sen.id) not in r.text
+    scan.deleted_at = None
+    db.commit()
+    assert ref in api.get(path, headers=b).text
