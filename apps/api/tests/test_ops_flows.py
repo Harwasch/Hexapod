@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.models.scene import Scene
 from app.services import place_pairing
-from tests import test_organization_rules
+from tests import test_organization_rules, test_shared_history
 from tests.test_ops_rls import protected as protected
 from tests.test_organizations import V, login
 from tests.test_organizations import api as api
@@ -77,6 +77,11 @@ def test_redeem(scoped: TestClient, db: Session) -> None:
     assert not scoped.post(url, headers=b, json={"code": code}).is_success
 
 
+@pytest.mark.parametrize("surface", ["link", "share"])
+def test_history(scoped: TestClient, db: Session, sent: list[str], surface: str) -> None:
+    test_shared_history.test_shared_history(scoped, db, sent, surface)
+
+
 def test_scan_owner(scoped: TestClient, db: Session) -> None:
     from app.models.account import GUEST_ACCOUNT_ID
     from app.models.scene import SceneScan
@@ -88,3 +93,41 @@ def test_scan_owner(scoped: TestClient, db: Session) -> None:
     a = login(scoped, "one")
     r = scoped.post(V + "/places/phone", headers=a, json={"scanId": str(scan.id), "name": "Room"})
     assert r.status_code == 404
+
+
+def test_history_scope(engine: Engine, db: Session, protected: None) -> None:
+    from app.models.account import FOUNDER_ACCOUNT_ID, GUEST_ACCOUNT_ID
+    from app.models.base import utcnow
+    from app.models.scene import SceneEvent, SceneScan
+    from app.services.tenant_scope import bind
+
+    source = test_organization_rules.place(db, FOUNDER_ACCOUNT_ID)
+    target = test_organization_rules.place(db, FOUNDER_ACCOUNT_ID)
+    scan = SceneScan(scene_id=target.id, deleted_at=utcnow())
+    db.add(scan)
+    db.flush()
+    old = uuid4()
+    db.add(
+        SceneEvent(
+            scene_id=source.id,
+            version=1,
+            time=utcnow(),
+            kind="departed",
+            element_refs=[],
+            payload={"scan": {"id": str(scan.id), "sensorId": str(old)}},
+        )
+    )
+    db.commit()
+    for org, pin, expected in [
+        (source.owner_id, source.id, [(scan.id, old)]),
+        (source.owner_id, target.id, []),
+        (GUEST_ACCOUNT_ID, source.id, []),
+    ]:
+        with Session(engine) as scoped_session:
+            bind(scoped_session, org, pin)
+            assert (
+                scoped_session.execute(text("SELECT * FROM public.teloverse_hidden()"))
+                .tuples()
+                .all()
+                == expected
+            )

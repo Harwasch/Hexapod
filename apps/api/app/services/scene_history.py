@@ -48,7 +48,12 @@ def publisher(element_id: str) -> str | None:
     return None
 
 
-def deleted_sensors(scene_id: UUID | None = None) -> CompoundSelect[tuple[UUID]]:
+def pinned(db: Session) -> bool:
+    scope = db.info.get("tenant_scope")
+    return isinstance(scope, tuple) and scope[1] is not None
+
+
+def deleted_sensors(db: Session, scene_id: UUID | None = None) -> CompoundSelect[tuple[UUID]]:
     """Sensors of soft-deleted visits: where each visit is, and where it was moved from,
     whose history still holds its old versions under its old sensor. Their evidence is
     hidden, not removed. In every place without `scene_id`."""
@@ -68,6 +73,9 @@ def deleted_sensors(scene_id: UUID | None = None) -> CompoundSelect[tuple[UUID]]
     if scene_id is not None:
         here = here.where(SceneScan.scene_id == scene_id)
         before = before.where(SceneEvent.scene_id == scene_id)
+    if pinned(db):
+        moved = func.public.teloverse_hidden().table_valued("scan_id", "sensor_id")
+        return union(here, select(moved.c.sensor_id).where(moved.c.sensor_id.is_not(None)))
     return union(here, before)
 
 
@@ -77,7 +85,7 @@ def hidden_publishers(
     """Deleted scans. Approximate scenes are shown (app/services/place_graph.py): only a
     legacy unregistered scan that 0054 did not mark approximate stays hidden."""
     # One statement: every preview a page loads asks this.
-    hidden = deleted_sensors(scene_id)
+    hidden = deleted_sensors(db, scene_id)
     if not include_unregistered:
         hidden = union(
             hidden,
@@ -137,6 +145,11 @@ def deleted_scans(db: Session, events: Iterable[SceneEvent]) -> set[UUID]:
     if not named:
         return set()
     gone = select(SceneScan.id).where(SceneScan.id.in_(named), SceneScan.deleted_at.is_not(None))
+    if pinned(db):
+        moved = func.public.teloverse_hidden().table_valued("scan_id", "sensor_id")
+        return set(
+            db.scalars(union(gone, select(moved.c.scan_id).where(moved.c.scan_id.in_(named))))
+        )
     return set(db.scalars(gone))
 
 

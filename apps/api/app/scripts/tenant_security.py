@@ -142,6 +142,25 @@ def install(c: Connection) -> None:
         )
         c.exec_driver_sql(f"ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY")
     sequences(c, grant=True)
+    # Only the ids already present in a movement event of the pinned source.
+    c.execute(
+        text("""
+        CREATE FUNCTION public.teloverse_hidden()
+        RETURNS TABLE(scan_id uuid, sensor_id uuid)
+        LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+          SELECT v.id, CASE WHEN e.kind='departed' THEN
+              (e.payload->'scan'->>'sensorId')::uuid END
+          FROM public.scene_events e
+          JOIN public.scenes s ON e.scene_id=s.id
+          JOIN public.scene_scans v ON v.id=(e.payload->'scan'->>'id')::uuid
+          WHERE s.id=nullif(current_setting('teloverse.place',true),'')::uuid
+            AND s.owner_id=nullif(current_setting('teloverse.tenant',true),'')::uuid
+            AND e.kind IN ('departed','arrived') AND v.deleted_at IS NOT NULL
+        $$;
+        REVOKE ALL ON FUNCTION public.teloverse_hidden() FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION public.teloverse_hidden() TO teloverse_tenant;
+    """)
+    )
 
 
 def uninstall(c: Connection) -> None:
@@ -150,6 +169,7 @@ def uninstall(c: Connection) -> None:
         c.exec_driver_sql(f"DROP POLICY scoped ON public.{table}")
         c.exec_driver_sql(f"ALTER TABLE public.{table} DISABLE ROW LEVEL SECURITY")
     sequences(c, grant=False)
+    c.execute(text("DROP FUNCTION public.teloverse_hidden()"))
 
 
 def main() -> None:

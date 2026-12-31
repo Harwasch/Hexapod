@@ -124,7 +124,9 @@ def scene(db: DbSession, scene_id: UUID, *, lock: bool = False, deleted: bool = 
 
 def sensor(db: DbSession, scene_id: UUID, sensor_id: UUID, *, lock: bool = False) -> Sensor:
     scene(db, scene_id)
-    stmt = select(Sensor).where(Sensor.id == sensor_id, Sensor.id.not_in(deleted_sensors(scene_id)))
+    stmt = select(Sensor).where(
+        Sensor.id == sensor_id, Sensor.id.not_in(deleted_sensors(db, scene_id))
+    )
     row = db.scalar(stmt.with_for_update() if lock else stmt)
     if not row or row.retired or row.scene_id != scene_id:
         raise NotFoundError("sensor", sensor_id)
@@ -381,7 +383,7 @@ def scenes(
                     )
                 ),
                 func.split_part(Element.id, ":", 2).not_in(
-                    select(cast(deleted_sensors().subquery().c[0], String))
+                    select(cast(deleted_sensors(db).subquery().c[0], String))
                 ),
             )
             .group_by(Element.scene_id)
@@ -567,7 +569,7 @@ def active_scenes(
         .join(Scene, Scene.id == Sensor.scene_id)
         .where(
             Scene.deleted_at.is_(None),
-            Sensor.id.not_in(deleted_sensors()),
+            Sensor.id.not_in(deleted_sensors(db)),
             ~Sensor.retired,
             tuple_(Sensor.scene_id, Sensor.id).in_(present),
         )
@@ -674,7 +676,7 @@ def sensors(
         .where(
             Sensor.scene_id == scene_id,
             ~Sensor.retired,
-            Sensor.id.not_in(deleted_sensors(scene_id)),
+            Sensor.id.not_in(deleted_sensors(db, scene_id)),
         )
         .order_by(Sensor.name)
     )
@@ -1132,7 +1134,7 @@ def snapshot(
                 Sensor.scene_id == scene_id,
                 Sensor.registered_at <= cutoff,
                 Sensor.retired_at.is_(None) | (Sensor.retired_at > cutoff),
-                Sensor.id.not_in(deleted_sensors(scene_id)),
+                Sensor.id.not_in(deleted_sensors(db, scene_id)),
             )
             # Newest first so a device's row carries its current sensor id.
             .order_by(Sensor.registered_at.desc(), Sensor.id)
@@ -1238,7 +1240,7 @@ def history(scene_id: UUID, db: SnapshotReader, at: AwareDatetime) -> s.History:
     sensors = list(
         db.scalars(
             select(Sensor)
-            .where(Sensor.scene_id == scene_id, Sensor.id.not_in(deleted_sensors(scene_id)))
+            .where(Sensor.scene_id == scene_id, Sensor.id.not_in(deleted_sensors(db, scene_id)))
             .order_by(Sensor.registered_at.desc(), Sensor.id)
         )
     )

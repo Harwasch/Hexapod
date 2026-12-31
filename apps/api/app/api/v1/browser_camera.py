@@ -187,7 +187,7 @@ def join_browser_camera(
             Sensor.kind == KIND,
             Sensor.device_hash == digest,
             ~Sensor.retired,
-            Sensor.id.not_in(deleted_sensors(scene_id)),
+            Sensor.id.not_in(deleted_sensors(db, scene_id)),
         )
     )
     if row is None:
@@ -223,7 +223,9 @@ def add_browser_recording(
     response.headers["Cache-Control"] = "no-store"
     place = scene(db, scene_id)
     sensor = db.scalar(
-        select(Sensor).where(Sensor.id == sensor_id, Sensor.id.not_in(deleted_sensors(scene_id)))
+        select(Sensor).where(
+            Sensor.id == sensor_id, Sensor.id.not_in(deleted_sensors(db, scene_id))
+        )
     )
     if sensor is None or sensor.scene_id != scene_id or sensor.kind != KIND or sensor.retired:
         raise NotFoundError("browser camera", sensor_id)
