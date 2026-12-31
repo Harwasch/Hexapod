@@ -458,7 +458,10 @@ def main(root):
         with (root / (name + ".jsonl")).open("w") as f:
             for row in data:
                 print(json.dumps(row, allow_nan=False, separators=(",", ":")), file=f)
-        if any("air" in row for row in data):
+        detail.extend(
+            [f"{name.title()} handoff — {outcome.get('delivery', 'legacy')}", ""]
+        )
+        if "delivery" in outcome or any("air" in row for row in data):
             refusal_report(folder, data, loss_image)
             detail.extend(
                 [f"[{name.title()} refusal table and geometry]({name}/refusals.md)", ""]

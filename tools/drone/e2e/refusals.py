@@ -119,6 +119,17 @@ def breakdown(data):
     rejected = refusals(data)
     depths = [r["depth"] for r in data if "depth" in r]
     options = [r["refusal"]["options"] for r in rejected if "options" in r["refusal"]]
+
+    def toward(row):
+        o = row["refusal"].get("options")
+        if not o:
+            return False
+        return any(
+            sum(a * b for a, b in zip(o["rays"][j], row["velocity"], strict=True)) > 0
+            for starts in o["starts"]
+            for j in starts
+        )
+
     result = {
         "Locked refusals": fmt(len(rejected), len(data)),
         "Previous other / clearance": f"{sum(r['cause'] == 'guard' for r in rejected)} / {sum(r['cause'] == 'clearance' for r in rejected)}",
@@ -127,6 +138,10 @@ def breakdown(data):
         "Depth · positive ranges": str(sum(d["samples"] for d in depths)),
         "Move tests · flying refusals": str(len(options)),
         "At least one permitted start": str(sum(any(o["starts"]) for o in options)),
+        "Starts on lattice alone": str(
+            sum(any(i < 26 for starts in o["starts"] for i in starts) for o in options)
+        ),
+        "Starts toward requested motion": str(sum(map(toward, rejected))),
         "No start despite mapped air": str(
             sum(not any(o["starts"]) and any(o["spatial"]) for o in options)
         ),
@@ -207,7 +222,7 @@ def vec(v):
 
 
 def geometry(f):
-    values = []
+    values = ["takeoff"] if f.get("launchRequested") else []
     if f.get("angle"):
         values.append(
             "angles "
@@ -215,12 +230,12 @@ def geometry(f):
         )
     sweeps = f["sweeps"]
     if sweeps:
-        test = next(
-            (s for s in reversed(sweeps) if s["proved"] < s["limit"]), sweeps[0]
-        )
+        test = next((s for s in sweeps if s["proved"] < s["limit"]), sweeps[0])
         values.append(
             f"half {vec(test['half'])}, proved {test['proved']:.5f}/{test['limit']:.5f}"
         )
+    if f.get("altitudeError") is not None:
+        values.append(f"height Δ {f['altitudeError']:.3f}")
     if f.get("yawError") is not None:
         values.append(f"yaw {f['yawError']:.3f}")
     values.append(f"age {f['age'] * 1000:.0f} ms")
@@ -233,7 +248,13 @@ def report(folder: Path, data, image):
     groups = defaultdict(list)
     for r in selected:
         f = r["refusal"]
-        groups[tuple(f["conditions"]), f["owner"], f["request"]].append(r)
+        groups[
+            tuple(f["conditions"]),
+            f["owner"],
+            f["request"],
+            r["cause"],
+            f["measured"]["flight"],
+        ].append(r)
     lines = [
         "# Simulated · refusal audit",
         "",
@@ -243,29 +264,24 @@ def report(folder: Path, data, image):
         "|---|---:|",
         *(f"| {k} | {v} |" for k, v in totals.items()),
         "",
-        "The first condition counts once per locked refusal. The table above divides locked refusals by all pictures and each condition by locked refusals. The joint table below preserves simultaneous failures. A move with a yaw correction can be both move and turn. A tilt means a changed gimbal target. The phase and full request are in the trace.",
+        "The first condition counts once per locked refusal. The table above divides locked refusals by all pictures and each condition by locked refusals. The joint table below preserves simultaneous failures. A move with a yaw correction can be both move and turn. A tilt means a changed gimbal target. Turn adjustments up to 0.1 rad/s allow translation. Larger turns require settling. Clearance means the body with tilt and buffer fits the requested probe but the full box with uncertainty, height discrepancy and drift fails. No proved air means even the smaller box failed.",
         "",
-        "| Conditions | Cause | Requested | Count | Share | Seconds |",
-        "|---|---|---|---:|---:|---:|",
+        "| Prior row | Flight | Conditions | Cause | Requested | Count | Share | Seconds |",
+        "|---|---|---|---|---|---:|---:|---:|",
     ]
-    joint = Counter(
-        (
-            ", ".join(r["refusal"]["conditions"]),
-            r["refusal"]["owner"],
-            r["refusal"]["request"],
-        )
-        for r in selected
-    )
-    for (why, owner, request), n in joint.most_common():
+    for (why, owner, request, previous, state), group in sorted(
+        groups.items(), key=lambda x: -len(x[1])
+    ):
+        n = len(group)
         lines.append(
-            f"| {why} | {owner} | {request} | {n} | {n / len(selected):.1%} | {n / 10:.1f} |"
+            f"| {previous} | {state} | {', '.join(why)} | {owner} | {request} | {n} | {n / len(selected):.1%} | {n / 10:.1f} |"
         )
     lines.extend(
         [
             "",
             "## Interpreting the probes",
             "",
-            "The map test uses the stationary body, tilt, buffer and age-dependent sweep error. Every flying refusal tests the 26 directions through voxel faces, edges and corners plus measured motion, their bisector and the request when distinct. At 0.1, 0.25 and 0.5 m we invert reaction plus braking distance to choose a requested speed. A start needs actual nonzero translation from a fresh copy of the same guard. Full means the entire requested speed survived capping. These are single-tick permissions, not predictions that a destination will be reached.",
+            "The map test uses the stationary body, tilt, buffer and age-dependent sweep error. Every flying refusal tests the 26 directions through voxel faces, edges and corners plus measured motion, their bisector and the request when distinct. At 0.1, 0.25 and 0.5 m we invert reaction plus braking distance to choose a requested speed. Lattice counts starts among the first 26 directions alone. Toward means positive projection on the requested translation. A start needs actual nonzero translation from a fresh copy of the same guard. Full means the entire requested speed survived capping. These are single-tick permissions, not predictions that a destination will be reached.",
             "",
             "The guard rejects every direction outside 0.1 rad of either measured velocity over 0.03 m/s. Those definite vetoes are counted without issuing redundant queries. At a separation over 0.2 rad no direction can satisfy both. We still query the map alone on those rays. Request means another direction could start. Map means the physical sweep lacked proof. Guard includes measured-motion conflicts even in open space. Timing includes the 0.2 s stable-lock wait. A guard cause does not imply an unsafe rule.",
             "",
@@ -273,7 +289,7 @@ def report(folder: Path, data, image):
             "",
             "## Examples",
             "",
-            "First, middle and last pictures per condition combination, cause and request, or all if fewer. Each link opens the decoded image. The trace also records every spatial query, telemetry at evaluation, requested axes, measured velocities and indices into the tested rays. Sweep geometry shows the last short query or the first proved query if none were short.",
+            "First, middle and last pictures per condition combination, cause and request, or all if fewer. Each link opens the decoded image. The trace also records every spatial query, telemetry at evaluation, requested axes, measured velocities and indices into the tested rays. Sweep geometry shows the first short query or the first proved query if none were short.",
             "",
             "| Picture | Conditions | Cause | Request · phase | Position | Wish · yaw · pitch | Visual / FC rate | Geometry | Starts at each distance |",
             "|---|---|---|---|---|---|---|---|---:|",
@@ -290,6 +306,6 @@ def report(folder: Path, data, image):
             )
             name = image(folder, r, "fix")
             lines.append(
-                f"| [{r['n']}]({name}) | {', '.join(f['conditions'])} | {key[1]} | {key[2]} · {r['phase']} | {vec(f['position'])} | {vec(r['velocity'])} · {r['turn']:.3f} · {round(f['pitch'], 3) if 'pitch' in f else '—'} | {vec(f.get('visual'))} / {vec(f.get('controller'))} | {geometry(f)} | {proof} |"
+                f"| [{r['n']}]({name}) | {', '.join(f['conditions'])} | {key[1]} | {key[2]} · {r['phase']} · {key[4]} · {key[3]} | {vec(f['position'])} | {vec(r['velocity'])} · {r['turn']:.3f} · {round(f['pitch'], 3) if 'pitch' in f else '—'} | {vec(f.get('visual'))} / {vec(f.get('controller'))} | {geometry(f)} | {proof} |"
             )
     (folder / "refusals.md").write_text("\n".join(lines) + "\n")

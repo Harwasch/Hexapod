@@ -17,6 +17,7 @@ def frame():
         "turn": 0,
         "phase": "explore",
         "refusal": {
+            "measured": {"flight": "flying"},
             "conditions": ["visual direction", "FC direction"],
             "owner": "request",
             "request": "move",
@@ -58,6 +59,10 @@ def test_overlap_is_not_double_counted(tmp_path):
     tally = breakdown(data)
     assert tally["visual direction"] == "1 · 100.0% · 0.1 s"
     assert tally["FC direction"] == "0 · 0.0% · 0.0 s"
+    assert tally["Starts on lattice alone"] == "1"
+    assert tally["Starts toward requested motion"] == "0"
+    data[0]["velocity"] = [0, 0, -1]
+    assert breakdown(data)["Starts toward requested motion"] == "1"
     assert tally["0.25 m · map / start / full"] == "1 / 1 / 0"
     assert tally["Other · FC direction (including overlaps)"] == "1"
     assert tally["Depth · arrived / integrated"] == "1 / 1"
