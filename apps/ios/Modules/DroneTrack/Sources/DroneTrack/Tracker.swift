@@ -71,6 +71,7 @@ public actor DroneTracker: DroneTracking {
   private let motionNoise: MotionNoise?
   private var navigation = Navigation()
   private var speedCheck = SpeedCheck()
+  private var readings = VelocityGate()
   private var speedEnvelope = 3.5
   private var clock = ExposureClock()
   private var packetTime = -Double.infinity
@@ -124,6 +125,7 @@ public actor DroneTracker: DroneTracking {
     receiver = ReceiverRadius()
     clock = ExposureClock()
     speedCheck = SpeedCheck()
+    readings = VelocityGate()
     guard profile.speedCap.isFinite, profile.speedCap > 0, profile.wind.isFinite,
       profile.wind >= 0, (profile.speedCap + profile.wind).isFinite
     else { throw DroneFailure.refused("Invalid motion envelope") }
@@ -216,6 +218,15 @@ public actor DroneTracker: DroneTracking {
         telemetry?.gimbalPitch = nil
       }
     }
+    // A faulty velocity must not steer patch search, navigation, hover
+    // bridging or the packet clock. Grounded still requires raw evidence
+    // of rest. Losing the receiver never grants take-off.
+    let rawSpeed = telemetry?.velocity
+    if telemetry?.flight != .grounded, let v = rawSpeed,
+      !readings.permits(v, previous: lastAccepted, time: t)
+    {
+      telemetry?.velocity = nil
+    }
     let fixTime = gps.pending?.time
     let gpsFix = gps.take(at: t, tie: globeTie)
     lastTime = t
@@ -229,7 +240,7 @@ public actor DroneTracker: DroneTracking {
       navigation = Navigation()
     }
     var estimate = visual(
-      frame, telemetry: telemetry, engine: engine, lens: lens, failure: failure)
+      frame, telemetry: telemetry, engine: engine, lens: lens, failure: failure, rawSpeed: rawSpeed)
     if let weak = bridge.update(
       frame, telemetry, estimate,
       allowed: calibratedNoise == nil && calibrated && frame.lens.calibrated
@@ -274,7 +285,7 @@ public actor DroneTracker: DroneTracking {
 
   private func visual(
     _ frame: CameraFrame, telemetry: Telemetry?, engine: Engine, lens: DTLens,
-    failure: PoseEstimate
+    failure: PoseEstimate, rawSpeed: SIMD3<Double>?
   ) -> PoseEstimate {
     let t = frame.time
     var prior = DTPrior(
@@ -370,15 +381,10 @@ public actor DroneTracker: DroneTracking {
     // Rotate the raw speed independently of the visual velocity. Only
     // accepted, spin-anchored metric chords may teach the relative clock.
     var packet: SIMD3<Double>?
-    if !rejectedTilt, let info = telemetry, let v = info.velocity,
-      (0...0.15).contains(t - info.receivedAt), (v * v).sum() <= 9
-    {
-      let q = body.rotation
-      let u = SIMD3(q.x, q.y, q.z)
-      func cross(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> SIMD3<Double> {
-        SIMD3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
-      }
-      packet = v + cross(u, v * q.w + cross(u, v)) * 2
+    if !rejectedTilt, let v = rawSpeed, (v * v).sum() <= 9 {
+      let candidate = VelocityGate.world(v, body.rotation)
+      let valid = readings.observe(candidate, optical: velocity, fixed: result.usableLock)
+      if valid && telemetry?.velocity != nil { packet = candidate }
     }
     if let velocity, let measured = packet {
       let delta = measured - velocity
