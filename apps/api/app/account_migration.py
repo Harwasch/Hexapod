@@ -9,6 +9,9 @@ from sqlalchemy.exc import DBAPIError
 
 from alembic import op
 
+_PAUSED = "Account upgrade paused. A query or backup is using the database. Retry when it finishes."
+_CONTENTION = {"55P03", "40P01"}
+
 
 def boundary() -> None:
     # A caller supplying its own transaction owns its commit. Alembic deployments
@@ -34,13 +37,10 @@ def step(run: Callable[[], None], *locks: str) -> None:
                 run()
             return
         except DBAPIError as error:
-            if getattr(error.orig, "sqlstate", None) not in {"55P03", "40P01"}:
+            if getattr(error.orig, "sqlstate", None) not in _CONTENTION:
                 raise
             if time.monotonic() >= deadline:
-                raise CommandError(
-                    "Account upgrade paused. A query or backup is using the database. "
-                    "Retry when it finishes."
-                ) from None
+                raise CommandError(_PAUSED) from None
             time.sleep(0.1)
 
 
@@ -50,10 +50,17 @@ def index(sql: str) -> None:
         op.execute(sql)
         return
     name = sql.split("INDEX ", 1)[1].split()[0]
-    with op.get_context().autocommit_block():
-        if not op.get_context().as_sql and op.get_bind().scalar(
-            text("SELECT NOT indisvalid FROM pg_index WHERE indexrelid=to_regclass(:name)"),
-            {"name": name},
-        ):
-            op.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {name}")
-        op.execute(sql.replace("INDEX ", "INDEX CONCURRENTLY IF NOT EXISTS ", 1))
+    try:
+        with op.get_context().autocommit_block():
+            if not op.get_context().as_sql and op.get_bind().scalar(
+                text("SELECT NOT indisvalid FROM pg_index WHERE indexrelid=to_regclass(:name)"),
+                {"name": name},
+            ):
+                op.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {name}")
+            op.execute(sql.replace("INDEX ", "INDEX CONCURRENTLY IF NOT EXISTS ", 1))
+    except DBAPIError as error:
+        # Even a snapshot on a different table can delay the final index phase.
+        # The next invocation repairs any incomplete build in autocommit mode.
+        if getattr(error.orig, "sqlstate", None) in _CONTENTION:
+            raise CommandError(_PAUSED) from None
+        raise
