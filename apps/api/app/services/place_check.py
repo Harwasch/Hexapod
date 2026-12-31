@@ -3,7 +3,7 @@
 import struct
 import time
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 import cv2
@@ -122,10 +122,32 @@ def check(mine: list[View], refs: list[View], fit: Array, deadline: float) -> li
     return _review(mine, refs, fit, deadline, shifted=True)
 
 
+def confirms(mine: Sequence[View], refs: Sequence[View], fit: Array, deadline: float) -> bool:
+    """Whether every region shows the same picture. Unlike `check`, silence is a no.
+
+    Simulated: at least 77% of each region agrees at a true position, at most 52% in a room
+    with the same layout, floor, rug and pictures.
+    """
+    for shifted in (False, True):
+        counts = _regional(mine, refs, fit, deadline, shifted=shifted)
+        if counts and all(n >= 3 and 3 * yes >= 2 * n for yes, n in counts):
+            return True
+    return False
+
+
 def _review(
     mine: list[View], refs: list[View], fit: Array, deadline: float, *, shifted: bool
 ) -> list[list[int]]:
     """Return regional [agreement, compared] counts only for positive contradictions."""
+    counts = _regional(mine, refs, fit, deadline, shifted=shifted)
+    if counts and min(n for _, n in counts) >= 3 and any(2 * yes <= n for yes, n in counts):
+        return counts
+    return []
+
+
+def _regional(
+    mine: Sequence[View], refs: Sequence[View], fit: Array, deadline: float, *, shifted: bool
+) -> list[list[int]]:
     if not mine or not refs:
         return []
     _budget(deadline, 0)
@@ -158,9 +180,7 @@ def _review(
             votes[key].append(score)
     counts = _counts(votes)
     _budget(deadline, len(votes))
-    if counts and min(n for _, n in counts) >= 3 and any(2 * yes <= n for yes, n in counts):
-        return counts
-    return []
+    return counts
 
 
 def _counts(votes: dict[tuple[int, ...], list[float]]) -> list[list[int]]:

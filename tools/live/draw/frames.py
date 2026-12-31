@@ -79,12 +79,14 @@ class Frame:
     moving: bool = False
     jpeg: bytes | None = None  # encoded scan, full resolution only after selection
     turns: int = 0
+    scan_revision: int | None = None  # reduced preview, fetch original only if selected
+    mesh_depth: np.ndarray | None = None  # visibility on the whole scan camera, before cropping
 
     @property
     def live(self) -> bool:
         return self.moving or self.version is not None
 
-    @cached_property
+    @property
     def thumbnail(self) -> np.ndarray:
         if self.jpeg is None:
             return self.rgb
@@ -113,6 +115,7 @@ class Frame:
             camera=c,
             rgb=np.rot90(self.rgb, n),
             turns=n,
+            mesh_depth=None if self.mesh_depth is None else np.rot90(self.mesh_depth, n),
             depth=None if self.depth is None else np.rot90(self.depth, n),
         )
 
@@ -134,12 +137,15 @@ class Frame:
         f = float(max((w - 1) / width, (h - 1) / height))
         # Count by full pixel footprints, avoiding an extra sliver for a native 16:9 view.
         count = 1
-        if not single and self.live:
+        if not single:
             if any(self.radial):
                 count = math.ceil(max((f * width + 1) / w, (f * height + 1) / h))
             else:
                 x, y = c.width * h * c.fy, c.height * w * c.fx
                 count = math.ceil(max(x, y) / min(x, y))
+            if not self.live and count > 1:
+                # Include halfway positions between the minimum covering crops.
+                count = min(5, 2 * count - 1)
         return [
             Camera(
                 w,
@@ -152,6 +158,11 @@ class Frame:
             )
             for t in ([0.5] if count == 1 else np.linspace(0, 1, count))
         ]
+
+    def decoded(self, jpeg: bytes) -> "Frame":
+        with Image.open(io.BytesIO(jpeg), formats=["JPEG"]) as image:
+            rgb = np.rot90(np.asarray(image.convert("RGB")), self.turns)
+        return replace(self, rgb=rgb, jpeg=None)
 
     def rectify(self, out: Camera) -> tuple[np.ndarray, np.ndarray | None]:
         """Map output rays directly to each native grid. Depth is planar throughout."""
@@ -167,10 +178,7 @@ class Frame:
         a = (a + c.cx) / c.width
         b = (b + c.cy) / c.height
 
-        rgb = self.rgb
-        if self.jpeg is not None:
-            with Image.open(io.BytesIO(self.jpeg), formats=["JPEG"]) as image:
-                rgb = np.rot90(np.asarray(image.convert("RGB")), self.turns)
+        rgb = self.rgb if self.jpeg is None else self.decoded(self.jpeg).rgb
 
         def sample(data: np.ndarray, method: int) -> np.ndarray:
             h, w = data.shape[:2]

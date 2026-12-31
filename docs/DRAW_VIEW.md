@@ -26,29 +26,58 @@ geometry and depth inference.
 
 Rotate RGB, depth and camera together by quarter turns to put gravity closest
 to down. Every context photo has one focal length and square pixels. Use the
-largest 16:9 window between outer sample centres. Centre it for scans and the
-single held comparison. For live context, slide it evenly from end to end
-along the excess axis, using the fewest windows covering the rectified field.
-They share a pose, sensor and timestamp. For radial lenses invert the four
-axial edge rays, then take the largest common scale keeping every edge inside
-the sensor and all rays before the first radial fold. This loses the curved
-fringe. Remap once, bilinear RGB and nearest depth, without border extension.
+largest 16:9 window between outer sample centres. Centre the single held
+comparison. Slide live windows evenly from end to end along the excess axis,
+using the fewest windows covering the rectified field. A scan can offer up to
+five positions, including the centre and both ends. Two windows from one
+photo can win if they show different parts of the view. They share a pose,
+sensor and timestamp. For radial lenses invert the four axial edge rays,
+then take the largest common scale keeping every edge inside the sensor and
+all rays before the first radial fold. This loses the curved fringe. Remap
+once, bilinear RGB and nearest depth, without border extension.
 
-Rank live windows and up to 128 recent scans by new coverage on a 160×90
-target grid using scan geometry alone. Atlas selects up to eight live windows,
-then greedily adds up to four scans. Each must add at least 1% of all known
-target points and see at most 5% of the points covered by the selected live
-windows. Atlas sends scans first, live last. With live windows but no known
-surface it sends only live views. Without live windows it uses the full
-limit for scans. WorldVerse splits slots evenly, gives live views the odd slot
-and passes unused slots across.
-For both models, omit scans with no target coverage when a surface is known.
-Only a sensor with no selected live window is `over_limit`. Read up
-to 12 previews at once during capture. The native CPU rasterizer uses depth
-alone for visibility. Skip a window only when even its entire frustum cannot
-win. Decode selected JPEG originals one at a time. Smaller sources are
-upsampled. When all live windows fit their guaranteed half, depth can overlap
-reading after the privacy check covers all possible sources.
+## Choosing photos
+
+Exclude held evidence before reading previews, and every scan the place could
+only position by GPS and compass (`approximate`). Consider every remaining
+scan keyframe in revision order. Element rows give the pose, but the lens
+and scan depth are in the preview. Ask for the 320-pixel version in batches
+of 32 with at most four requests at once. Fetch and decode the original
+once for each winning photo, even when several windows win.
+
+Each place worker keeps one scan in memory. It renders the nearest mesh
+surface for each scan camera once, across the whole photo, at up to 240
+pixels on the long side. A new target can reuse these depth maps. Without
+a mesh, use the scan’s own depth. Changes to visible photo or mesh
+revisions, poses or evidence invalidate the cache. The worker skips caching
+if the mesh, depth maps and preview data exceed 256 MiB.
+
+Sample the target surface on a 160×90 grid. Count a point only if it falls
+inside the window and the mesh does not block it. Live depth never affects
+coverage or ranking. Prefer views with enough pixels per metre for the target.
+Extra detail above that earns no more credit. The angle between the two
+rays at the point reduces its score by a factor of `exp(-(degrees / 50)²)`.
+A blurry scan gets half credit so it can still supply a missing surface.
+
+Pick the scan window with the largest remaining gain. Successive views of
+a point earn 100%, 50%, 25%, 8%, 3%, then 1% each. Below 10 degrees from
+the nearest chosen scan ray at that point, reduce credit in proportion to
+the separation. Stop when the best gain falls below 1% of the first gain
+or the slots are full. Send the strongest scan last among scans, then the
+live windows.
+
+Atlas takes at most 16 photos and respects any smaller adapter limit. With
+live cameras it first chooses up to eight live windows. Each scan must add
+at least 1% of all known target points beyond what is already covered and
+see at most 5% of the points covered by the selected live windows. Without
+known surfaces it sends only live views in this case. Without live cameras
+all slots are available for scans. WorldVerse uses its own limit, splits
+slots evenly, gives live views the odd slot and passes unused slots across,
+with at most eight live windows. Only a sensor with no selected live window
+is `over_limit`. When all live windows fit their guaranteed share, depth
+can overlap reading after the privacy check covers all possible sources.
+
+## Preparing the inputs
 
 `DrawBundle.save` and `.load` replay private JSON and numeric NPZ data. Record
 one exposure gain (1) and depth scale per photo. Use measured depth, filling
@@ -170,10 +199,20 @@ drops it and requires a backup first.
 
 ## Offline proof
 
-Run `heavy uv run python -m sim.draw_bench --cpu-limit 4` in `tools/live`.
-Add `--no-mesh` for 1,400 TSDF chunks. The benchmark includes a simulated
-capture wait and preview latency. It stubs remote depth, times WorldVerse
-up to the remote call and checks its one-second CPU budget separately.
+From `tools/live`, time a cold draw and a second draw on the same worker.
+The default uses 320,000 triangles, 400 simulated scan photos, no live
+cameras, a five-second capture wait and 150 ms per preview request. It
+checks that both draws pick the same windows and the warm draw requests
+no thumbnails. Times overlap. The run stops before generation.
+
+```sh
+heavy uv run python -m sim.draw_bench
+heavy systemd-run --user --scope -p CPUQuota=30% uv run python -m sim.draw_bench
+```
+
+Add `--live 3` to exercise the gap rule, `--worldverse --live 3` to include
+offline WorldVerse packaging, or `--no-mesh` to use 1,400 TSDF chunks.
+Remote depth is simulated.
 
 From `tools/live`, run `heavy uv run python -m sim.draw OUTPUT_DIRECTORY`.
 Each of 0, 1, 3 and 8 simulated live sensors gets a case with a replay bundle,

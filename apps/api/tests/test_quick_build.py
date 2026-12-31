@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from pathlib import Path
 from typing import Any
@@ -9,7 +10,9 @@ from typing import Any
 import pytest
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.models import Job
+from app.models import Job, JobStep
+from app.models.enums import RunStatus
+from app.services import scan_build
 from app.storage import S3Storage
 from app.worker import mesh_publish
 from app.worker.runner import JobSupervisor
@@ -78,3 +81,75 @@ def test_it_never_replaces_a_model_and_the_full_build_replaces_it(
     assert again is None and meshes(db, head) == before
     # A quick build that came to nothing changes nothing.
     assert mesh_publish.publish_quick(db, capture.id, quick, levels(tmp_path / "d", [])) is None
+
+
+@pytest.mark.parametrize(
+    ("first", "final", "stays"),
+    [(0.98, 0.55, True), (0.98, 0.95, False), (0.98, None, False), (None, 0.4, False)],
+)
+def test_a_final_model_that_lost_the_room_leaves_the_first_one(
+    db: Session, tmp_path: Path, first: float | None, final: float | None, stays: bool
+) -> None:
+    head, _, capture = mesh_place(db)
+
+    def job(**covered: float | None) -> uuid.UUID:
+        row = Job(id=uuid.uuid4(), capture_id=capture.id, recipe="photo-mesh", recipe_version="1")
+        db.add(row)
+        db.flush()
+        for ordinal, (stage, share) in enumerate(covered.items()):
+            metrics = {} if share is None else {"lidarCovered": share}
+            db.add(
+                JobStep(job_id=row.id, stage_id=stage, ordinal=ordinal, impl="x", metrics=metrics)
+            )
+        row.status = RunStatus.COMPLETE
+        db.flush()
+        return row.id
+
+    build = job(quick=first, mesh=final)
+    mesh_publish.publish_quick(db, capture.id, build, levels(tmp_path / "a", [0, 1]))
+    assert (mesh_publish.lost_too_much(db, capture.id, build) is not None) is stays
+    if stays:
+        # A later build is held against the first model too, not the one that never showed.
+        worse, better = job(mesh=0.6), job(mesh=0.97)
+        assert mesh_publish.lost_too_much(db, capture.id, worse) is not None
+        assert mesh_publish.lost_too_much(db, capture.id, better) is None
+    assert len(meshes(db, head)) == 2
+
+
+@pytest.mark.parametrize(
+    ("held", "refused", "corrected"),
+    [(True, True, True), (False, True, False), (True, False, True), (False, False, True)],
+)
+def test_photos_follow_the_path_of_the_model_that_shows(
+    db: Session, tmp_path: Path, held: bool, refused: bool, corrected: bool
+) -> None:
+    """The first model stands on the corrected path even when the camera step refused it."""
+    _, _, capture = mesh_place(db)
+
+    def build(*words: bool) -> uuid.UUID:
+        row = Job(id=uuid.uuid4(), capture_id=capture.id, recipe="photo-mesh", recipe_version="1")
+        db.add(row)
+        db.flush()
+        told = [{"truePath": json.dumps({"corrected": word})} for word in words]
+        for ordinal, (stage, metrics) in enumerate(
+            zip(("normalize", "pose", "mesh"), [*told, {}], strict=True)
+        ):
+            db.add(
+                JobStep(job_id=row.id, stage_id=stage, ordinal=ordinal, impl="x", metrics=metrics)
+            )
+        row.status = RunStatus.COMPLETE
+        db.flush()
+        return row.id
+
+    first = build(True, not refused)
+    mesh_publish.publish_quick(db, capture.id, first, levels(tmp_path / "a", [0, 1]))
+    if held:
+        mesh_publish.hold_back(db, first, "it covers 61% of the LiDAR, the model shown 100%")
+    else:
+        mesh_publish.publish(db, capture.id, first, levels(tmp_path / "b", [0, 1]))
+    db.flush()
+    assert scan_build.path_corrected(db, capture.id) is corrected
+    # A later build that never shows changes nothing.
+    mesh_publish.hold_back(db, build(False, False), "worse")
+    db.flush()
+    assert scan_build.path_corrected(db, capture.id) is corrected

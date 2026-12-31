@@ -6,7 +6,8 @@ several times at once, each on its own box of the scan (`areas`), and the pieces
 together along the box sides (`join`). On two real scans, with `fill_depth.fill` on every
 core, the stage took 519 and 623 seconds where it had taken 841 and 961, with the same
 scores for shape and picture. A box reads past its sides, so both sides of a border come
-from the same points.
+from the same points. Each area is given only those points (`split`): on a 104 second scan
+of 42 million that took this step from 750 to 521 seconds, with more of the thin things.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ OFF_PLANE = 0.005
 #: How far each area also reads past its own box, in metres, so both sides of a border are
 #: built from the same points, and how far its surface reaches over the border: two sheets
 #: that differ by a millimetre then show no hairline between them.
-MARGIN_M, LAP_M = 0.3, 0.002
+MARGIN_M, LAP_M = 0.15, 0.002
 #: Where a box has no neighbour it ends this far from the scan, past anything a photo sees.
 BEYOND_M = 1000.0
 #: Side of the cells that measure how much surface an area has.
@@ -41,16 +42,109 @@ CELL_M = 0.05
 #: A corner this close to a cut is on it, so a cut leaves no slivers.
 SNAP_M = 1e-4
 
-#: What the areas may use together, and what one takes for each byte of the point cloud: it
-#: reads all of it before it looks at its box (measured: 0.82 GB for a file of 0.34 GB).
-MEMORY_BYTES, PER_BYTE = 24 * 2**30, 2.6
+#: What the areas may use together.
+MEMORY_BYTES = 40 * 2**30
+#: What one takes: this for a million points, growing slower than their number, because more
+#: of them fall on the same surface. Measured with points 4 px apart: 2.6 million points gave
+#: 0.78 million corners, 14.5 gave 2.6 and 17.6 gave 3.1, and a million corners take 3.5 GB.
+MILLION_BYTES, GROWTH = 1.32e9, 0.74
+#: Points of the cloud looked at in one go.
+CHUNK = 1 << 20
 
 
-def affordable(count: int, cloud: Path) -> int:
-    """As many areas as fit in memory for this point cloud, halving from `count`."""
-    while count > 1 and count * PER_BYTE * cloud.stat().st_size > MEMORY_BYTES:
-        count //= 2
-    return count
+def together(counts: Sequence[int], spacing: float = 4.0) -> int:
+    """How many areas of `counts` points, `spacing` px apart, may run at once: any that many
+    of them fit in memory. One always may: the whole scan in one piece needs more."""
+    finer = max(1.0, (4 / spacing) ** 2)
+    needs: list[float] = [finer * MILLION_BYTES * (n / 1e6) ** GROWTH for n in counts]
+    needs.sort(reverse=True)
+    return max(1, sum(sum(needs[: n + 1]) <= MEMORY_BYTES for n in range(len(needs))))
+
+
+def _record(header: str) -> tuple[int, int]:
+    """Bytes before a point's lists, and how many lists it has, in a cloud OpenMVS wrote."""
+    sizes = {"float32": 4, "float": 4, "uint32": 4, "uint8": 1, "uchar": 1}
+    fixed, lists, names = 0, 0, []
+    for line in header.splitlines():
+        words = line.split()
+        if words[0] != "property":
+            continue
+        names.append(words[-1])
+        if words[1] == "list":
+            if words[2] not in ("uint8", "uchar") or sizes[words[3]] != 4:
+                raise ValueError("a point cloud with lists of another kind")
+            lists += 1
+        elif lists:
+            raise ValueError("a point cloud with values after its lists")
+        else:
+            fixed += sizes[words[1]]
+    if names[:3] != ["x", "y", "z"] or "view_indices" not in names:
+        raise ValueError("a point cloud without the photos that see its points")
+    if "format binary_little_endian 1.0" not in header:
+        raise ValueError("a point cloud that is not binary")
+    return fixed, lists
+
+
+def split(cloud: Path, boxes: Sequence[F64], targets: Sequence[Path]) -> list[int]:
+    """Write each box's own points, margin included, to its own file; how many each got.
+
+    `ReconstructMesh` can leave out what is outside a box itself, but it reads the whole
+    cloud first, and for every point it leaves out it adds the cloud's first point once more
+    (its index list keeps a zero there), often from a place never filled in. So it never
+    gets to see them.
+    """
+    data = np.memmap(cloud, np.uint8, "r")
+    end = bytes(data[:4096]).index(b"end_header\n") + len(b"end_header\n")
+    header = bytes(data[:end]).decode()
+    fixed, lists = _record(header)
+    total = int(header.split("element vertex ")[1].split()[0])
+    # A point is as long as the number of photos that see it says: only a walk finds them.
+    size, base, each, walk = len(data), fixed + lists, 4 * lists, memoryview(data)
+    counts = [0] * len(boxes)
+    at, seen = end, 0
+    # The number of points in the header has a fixed width, filled in at the end.
+    head, tail = header.split(f"element vertex {total}\n")
+    files = [path.open("wb") for path in targets]
+    try:
+        for file in files:
+            file.write(f"{head}element vertex {0:>12}\n{tail}".encode())
+        while seen < total:
+            starts = []
+            for _ in range(min(CHUNK, total - seen)):
+                starts.append(at)
+                at += base + each * walk[at + fixed]
+            if at > size:
+                raise ValueError("a point cloud that ends early")
+            seen += len(starts)
+            where = np.array(starts)
+            photos = data[where + fixed]
+            if lists == 2 and (data[where + fixed + 1 + 4 * photos.astype(int)] != photos).any():
+                raise ValueError("a point cloud with lists of different lengths")
+            for number in np.unique(photos):
+                row = np.dtype((np.void, base + each * int(number)))
+                rows = np.ndarray(size - row.itemsize + 1, row, data, strides=(1,))
+                records = rows[where[photos == number]]
+                shape = np.dtype({"names": ["p"], "formats": ["3<f4"], "itemsize": row.itemsize})
+                points = np.ascontiguousarray(records.view(shape)["p"]).T
+                for n, box in enumerate(boxes):
+                    inside = np.ones(len(records), bool)
+                    for axis in range(3):
+                        for bound, side in ((0, 1), (1, -1)):
+                            if np.isfinite(box[bound, axis]):
+                                edge = np.float32(side * box[bound, axis] - MARGIN_M)
+                                inside &= side * points[axis] >= edge
+                    kept = records[inside]
+                    files[n].write(kept.tobytes())
+                    counts[n] += len(kept)
+        if at != size:
+            raise ValueError("a point cloud with more in it than its points")
+        for file, count in zip(files, counts, strict=True):
+            file.seek(len(head))
+            file.write(f"element vertex {count:>12}\n".encode())
+    finally:
+        for file in files:
+            file.close()
+    return counts
 
 
 def clean(depth: F32) -> F32:

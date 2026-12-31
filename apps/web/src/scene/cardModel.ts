@@ -1,5 +1,6 @@
 import { read, sceneBase, sceneHeaders } from "./api";
 import { isManifest } from "./lod";
+import { publisher, shownScenes } from "./placeScenes/shown";
 import { modelPrefix, type Element, type Snapshot } from "./store";
 
 export type SurfaceSource =
@@ -48,7 +49,10 @@ export async function cardModel(
   const snapshot = await read<Snapshot>(base + "/snapshot", signal);
   if (snapshot.scene.id !== id) return null;
   const { version } = snapshot.scene;
-  const active = snapshot.elements.filter((e) => !e.supersededAt);
+  const current = snapshot.elements.filter((e) => !e.supersededAt);
+  // One room on the card: a scan that has not been lined up is not drawn over the others.
+  const { hidden } = shownScenes(snapshot.scans ?? [], current, null);
+  const active = current.filter((e) => !hidden.has(publisher(e.id) ?? ""));
   const candidates = [
     { kind: "agent", rows: active.filter(committed) },
     { kind: "scan", rows: active.filter((e) => e.layer === "real" && e.class === "mesh-lod") },
@@ -60,6 +64,8 @@ export async function cardModel(
     if (picture?.blob.size) return { ...picture, version };
   }
   signal.throwIfAborted();
+  // The bundle is the whole place, hidden scenes included.
+  if (hidden.size) return null;
   const manifest = await read<unknown>(base + "/lod", signal);
   if (!isManifest(manifest) || manifest.version !== version) return null;
   const level = manifest.mesh.toSorted((a, b) => a.level - b.level)[0];

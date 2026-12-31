@@ -18,8 +18,9 @@ An explicit upgrade can follow Fast. While the photo pass owns the capture,
 upgrade_quality records the request and upgrade_job_id stays empty.
 """
 
+import json
 import logging
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID, uuid4, uuid5
 
 from fastapi import BackgroundTasks
@@ -27,7 +28,8 @@ from sqlalchemy import Select, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import Job
+from app.models import Job, JobStep
+from app.models.base import utcnow
 from app.models.enums import RunStatus, UploadStatus
 from app.models.scene import Scene, SceneScan
 from app.schemas.job import JobCreate
@@ -38,11 +40,18 @@ from app.services.errors import (
     NotFoundError,
     UnauthorizedError,
 )
+from app.services.place_transfer import MESH_CLASS, MESH_LAYER
+from app.services.scene_history import publisher, visible_elements
 
 logger = logging.getLogger(__name__)
 
 FULLRES_RECIPE = "photo-fullres"
 MESH_RECIPE = "photo-mesh"
+#: A walked scan streams a photo about every 1 to 3 s (52 s: 17, 87 s: 28, 104 s: 80). Two
+#: whose depth reached the live builder late kept one each in 43 and 86 s.
+PHOTO_EVERY_S = 8.0
+#: In a build's mesh step: why its final model was held back and the one shown stayed.
+KEPT_FIRST = "keptFirst"
 
 
 def authorize(head: Scene, *, phone: bool) -> None:
@@ -205,8 +214,13 @@ def dispatch_waiting_upgrade(db: Session) -> None:
         db.commit()
 
 
-def _queue_fullres(db: Session, cid: UUID) -> None:
-    jobs.create_job(db, cid, JobCreate(recipe=FULLRES_RECIPE), job_id=uuid5(cid, FULLRES_RECIPE))
+def _queue_fullres(db: Session, cid: UUID, params: dict[str, Any] | None = None) -> None:
+    jobs.create_job(
+        db,
+        cid,
+        JobCreate(recipe=FULLRES_RECIPE, params=params or {}),
+        job_id=uuid5(cid, FULLRES_RECIPE),
+    )
 
 
 def dispatch_fullres(db: Session, head: SceneScan, background: BackgroundTasks) -> None:
@@ -244,6 +258,113 @@ def dispatch_fullres(db: Session, head: SceneScan, background: BackgroundTasks) 
         logger.warning("Full-resolution photo not queued for %s (%s)", cid, exc)
         return
     worker_wake.schedule(background)
+
+
+def lacks_photos(db: Session, scan: SceneScan) -> bool:
+    """Whether most of a scan's photos never reached its place while it was recorded."""
+    if scan.stopped_at is None or scan.sensor_id is None:
+        return False
+    now = utcnow()
+    prefix = f"kf:{scan.sensor_id}:"
+    timed = sum(
+        row.id.startswith(prefix) and not row.id.startswith(prefix + "start")
+        for row in visible_elements(
+            db, scan.scene_id, now, now, layer="photo", class_name="keyframe"
+        )
+    )
+    return timed < (scan.stopped_at - scan.started_at).total_seconds() / PHOTO_EVERY_S
+
+
+def path_corrected(db: Session, capture_id: UUID) -> bool:
+    """Whether the model this scan shows stands on a corrected phone path (tools/pipeline
+    true_path.py), so that the live photos stand on another one. Nothing shown: the newest
+    build's.
+
+    A build's first step corrects the path, and its camera step may refuse that. The first
+    model is made from the first step's cameras, the final one from the camera step's.
+    """
+    shown = _shown_build(db, capture_id)
+    steps = db.scalars(
+        select(JobStep)
+        .join(Job, Job.id == JobStep.job_id)
+        .where(Job.capture_id == capture_id if shown is None else Job.id == shown)
+        .order_by(Job.created_at.desc(), Job.id, JobStep.ordinal)
+    ).all()
+    said = [step for step in steps if "truePath" in step.metrics]
+    if not said:
+        return False
+    build = [step for step in said if step.job_id == said[0].job_id]
+    first = any(KEPT_FIRST in step.metrics for step in steps if step.job_id == said[0].job_id)
+    try:
+        return json.loads(build[0 if first else -1].metrics["truePath"])["corrected"] is True
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _shown_build(db: Session, capture_id: UUID) -> UUID | None:
+    scan = live_build.scan_of(db, capture_id)
+    if scan is None or scan.sensor_id is None:
+        return None
+    now = utcnow()
+    for element in visible_elements(
+        db,
+        scan.scene_id,
+        now,
+        now,
+        include_unregistered=True,
+        layer=MESH_LAYER,
+        class_name=MESH_CLASS,
+    ):
+        if publisher(element.id) == str(scan.sensor_id) and ":focus:" not in element.id:
+            return UUID(element.evidence_refs[2])
+    return None
+
+
+def needs_photos(db: Session, scan: SceneScan) -> bool:
+    return scan.capture_id is not None and (
+        lacks_photos(db, scan) or path_corrected(db, scan.capture_id)
+    )
+
+
+def fill_photos(db: Session, capture_id: UUID) -> bool:
+    """After an automatic build: queue the CPU photo pass for a scan that lacks photos, or
+    whose path the build put right.
+
+    Its place's line-up reads them, and runs again once they are there. Best effort, at
+    most once: the job id is deterministic, and a run in flight is left alone.
+    """
+    from app.services import browser_scan
+
+    scan = db.scalar(select(SceneScan).where(SceneScan.capture_id == capture_id))
+    if (
+        scan is None
+        or scan.quality != "auto"
+        or scan.deleted_at is not None
+        or not needs_photos(db, scan)
+        or db.scalar(
+            select(Job.id).where(
+                Job.capture_id == capture_id,
+                (Job.recipe == FULLRES_RECIPE) | Job.status.in_(jobs.ACTIVE_STATUSES),
+            )
+        )
+    ):
+        return False
+    try:
+        capture = capture_bundles.completed_capture(db, capture_id)
+        meta = capture.metadata_ or {}
+        # The pass reads the phone's video and LiDAR: a photo scan has no video, a browser's
+        # recording no depth.
+        browser = meta.get("origin") == browser_scan.ORIGIN
+        if browser or meta.get("bundleFormat") != capture_bundles.FORMAT:
+            return False
+        # On the path the finished model stands on, whichever that is.
+        corrected = path_corrected(db, capture_id)
+        _queue_fullres(db, capture_id, {"photo": {"true_path": corrected}})
+    except (ConflictError, InvalidInputError, NotFoundError) as exc:
+        db.rollback()
+        logger.warning("Missing photos not queued for %s (%s)", capture_id, exc)
+        return False
+    return True
 
 
 def dispatch_mesh(db: Session, head: SceneScan, background: BackgroundTasks) -> None:

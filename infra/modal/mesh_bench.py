@@ -8,15 +8,18 @@
 Leave --poses out to run this checkout's pose stage on the frames first, as the recipe does;
 with --tracked it keeps the phone's own cameras instead of solving them, and with
 --pairs tracked it matches only the photos those cameras say see the same things.
+--true-path first puts the phone's path right from its LiDAR, as the recipe's first step does.
 With --numbers no model and no picture of the scan leaves Modal, only times and scores.
 
 Every tenth frame is held out of the pose model the build sees, so it reaches neither
 depth nor texture. Photo depth is estimated once and shared. Each variant runs the real
-stage (`mesh_lods.build`), and what is scored is the published lod 1 GLB:
+stage (`mesh_lods.build`), and what is scored is the published lod 1 GLB. Variants whose
+params up to the fused point cloud are the same also share that cloud:
 
 - picture: PSNR of the held-out photos over pixels every variant covers, and over all
   pixels (a hole is black), so a variant cannot win by leaving holes;
-- shape: the held-out frames' own confident LiDAR against the surface's depth.
+- shape: the held-out frames' own confident LiDAR against the surface's depth, also on thin
+  things and next to depth edges alone, which an average over walls hides.
 
 The scan lives only in an ephemeral volume that Modal deletes when the run ends. One L4
 container with 8 cores and 32 GiB is about $1.45/h at list price; the timeout caps it.
@@ -110,6 +113,10 @@ VARIANTS = {
     },
     # The surface in four parts side by side (surface_areas.py): today's recipe.
     "areas": {**CURRENT, "areas": 4},
+    "areas6": {**CURRENT, "areas": 4, "point_spacing": 6},
+    # As it was: every area reads the whole cloud, so a long scan got two.
+    "uncut": {**CURRENT, "areas": 4, "uncut": True},
+    "uncut2": {**CURRENT, "areas": 2, "uncut": True},
     # No photo depth: the phone's LiDAR surface, painted with the photos. CPU only.
     "quick": {"fill_lidar": True, "refine": False, "true_scale": True, "surface": "lidar"},
     # Focus area on the same photos and cameras: the whole room then cropped, or only the
@@ -204,6 +211,20 @@ def _parts(path):
     return out
 
 
+def _narrow(depth):
+    """Pixels of LiDAR depth on thin near things, and next to an edge between two depths."""
+    import cv2
+    import numpy as np
+
+    window = np.ones((9, 9), np.uint8)
+    # Beside pixels the LiDAR saw nothing in, neither can be told.
+    known = cv2.erode((depth > 0).astype(np.uint8), window) > 0
+    thin = cv2.morphologyEx(depth, cv2.MORPH_CLOSE, window) > 1.05 * depth
+    window = window[:5, :5]
+    edge = cv2.dilate(depth, window) > 1.1 * cv2.erode(depth, window)
+    return thin & known, edge & known
+
+
 def _agreement(model, lidar):
     """Per frame: matched points, and their depth over the phone's own depth there.
 
@@ -260,7 +281,7 @@ def _scale(poses, document, lidar):
     phone = {}
     for name, row in zip(document["frames"], document["arkit"], strict=True):
         phone[name["name"]] = capture_bundle.world_to_camera(
-            capture_bundle.matrix(row["transform"], 4)
+            capture_bundle.matrix(row.get("phoneTransform", row["transform"]), 4)
         )
 
     class Phone:
@@ -301,9 +322,8 @@ def _alignment(model, document, capture, directory):
 
     log = capture.frames
     kept = [round(f["timestamp"], 6) for f in document["arkit"]]
-    first = next(
-        i for i, f in enumerate(log) if f["transform"] == document["arkit"][0]["transform"]
-    )
+    phone = [f.get("phoneTransform", f["transform"]) for f in document["arkit"]]
+    first = next(i for i, f in enumerate(log) if f["transform"] == phone[0])
     start = log[first]["timestamp"]
     at = {round(f["timestamp"] - start, 6): i for i, f in enumerate(log)}
     index = {f["name"]: at[t] for f, t in zip(document["frames"], kept, strict=True)}
@@ -420,6 +440,55 @@ def _download(prefix, target):
 @app.function(
     image=pose_image, secrets=[SECRET], cpu=4, memory=8192, timeout=7200, ephemeral_disk=524288
 )
+def repath(volume_id, meta, upload, segments=""):
+    """The frame log with the phone's path put right (true_path.py), kept on the volume."""
+    sys.path[:0] = ["/opt/pipeline", "/opt/captures"]
+    import arkit_ingest
+    import capture_bundle
+    import fill_depth
+
+    work = Path("/tmp/path")
+    _download(meta, work / "meta")
+    _download(upload, work / "upload")
+    if segments:
+        _download(segments, work / "upload" / capture_bundle.LIVE_DIR)
+    archive, parts = capture_bundle.bundle_input(work / "upload")
+    capture_bundle.unpack(archive, work / "bundle", parts)
+    source = work / "meta/frames_meta.json"
+    document = json.loads(source.read_text())
+    names = [f["name"] for f in document["frames"]]
+    capture = capture_bundle.read_bundle(work / "bundle")
+    began = time.monotonic()
+    rows, report = arkit_ingest.correct_path(capture)
+    took = round(time.monotonic() - began, 1)
+    # The run's rows are the log's own, renumbered.
+    at = {json.dumps(row["transform"]): n for n, row in enumerate(capture.frames)}
+    for row in document["arkit"]:
+        new = rows[at[json.dumps(row["transform"])]]
+        row.update({key: new[key] for key in ("transform", "phoneTransform") if key in new})
+    source.write_text(json.dumps(document))
+    fill_depth.save_lidar(work / "bundle", document["arkit"], names, work / "lidar.npz")
+    with modal.Volume.from_id(volume_id).batch_upload(force=True) as batch:
+        batch.put_file(str(source), "/repath/frames_meta.json")
+        batch.put_file(str(work / "lidar.npz"), "/repath/lidar.npz")
+    return {"seconds": took, **report}
+
+
+def _meta(volume_id, meta, target):
+    """The run's own frame log, or what `repath` left (LiDAR too) when `meta` is empty."""
+    if meta:
+        return _download(meta, target)
+    target.mkdir(parents=True, exist_ok=True)
+    for name in ("frames_meta.json", "lidar.npz"):
+        with (target / name).open("wb") as handle:
+            for chunk in modal.Volume.from_id(volume_id).read_file(f"repath/{name}"):
+                handle.write(chunk)
+    return 2
+
+
+@app.function(
+    image=pose_image, secrets=[SECRET], cpu=4, memory=8192, timeout=7200, ephemeral_disk=524288
+)
 def repose(volume_id, frames, meta, scale_limit=0.0, solve=True, pairs=""):
     """The recipe's pose stage from this checkout, written to the volume as `poses`.
 
@@ -440,7 +509,7 @@ def repose(volume_id, frames, meta, scale_limit=0.0, solve=True, pairs=""):
         arkit_ingest.arkit_refine.MAX_SCALE_DELTA = scale_limit
     root = Path("/tmp/pose")
     _download(frames, root / "frames")
-    _download(meta, root / "meta")
+    _meta(volume_id, meta, root / "meta")
 
     class Context:
         work_dir = root / "work"
@@ -450,7 +519,10 @@ def repose(volume_id, frames, meta, scale_limit=0.0, solve=True, pairs=""):
             return given.get(key, default)
 
         def input(self, key):
-            return root / ("meta/frames_meta.json" if key == "frames_meta.json" else key)
+            return root / (f"meta/{key}" if key != "frames" else key)
+
+        def has_input(self, key):
+            return self.input(key).exists()
 
         def output(self, key):
             (root / "out" / key).mkdir(parents=True, exist_ok=True)
@@ -500,7 +572,7 @@ def prepare(volume_id, frames, poses, meta, upload, segments=""):
     work = Path("/tmp/scan")
     counts = {
         "frames": _download(frames, work / "frames"),
-        "meta": _download(meta, work / "meta"),
+        "meta": _meta(volume_id, meta, work / "meta"),
         "upload": _download(upload, work / "upload"),
     }
     if poses:
@@ -556,6 +628,8 @@ def prepare(volume_id, frames, poses, meta, upload, segments=""):
 def _build(volume_id, variants):
     sys.path[:0] = ["/opt/pipeline", "/opt/captures"]
     import io
+    import os
+    import re
     import shutil
     import subprocess
 
@@ -640,14 +714,30 @@ def _build(volume_id, variants):
                             return
                         label = "DensifyPointCloud"
                         argv += ["--geometric-iters", "0", "--postprocess-dmaps", "0"]
+                same = [bool(self.params.get(key)) for key in ("fill_lidar", "true_scale")]
+                fused = saved / f"fused{same}"
+                if label == "DensifyPointCloud" and fused.exists():
+                    for path in fused.iterdir():
+                        shutil.copyfile(path, work / path.name)
+                    return
+                if self.params.get("uncut") and "-p" in argv:
+                    at = argv.index("-p")
+                    argv[at : at + 2] = ["--integrate-only-roi", "1"]
                 began = time.monotonic()
                 with self.log_path.open("a") as log:
-                    done = subprocess.run(argv, cwd=work, stdout=log, stderr=log)
-                steps.append([label, round(time.monotonic() - began, 1)])
+                    process = subprocess.Popen(argv, cwd=work, stdout=log, stderr=log)
+                    _, status, used = os.wait4(process.pid, 0)
+                process.returncode = os.waitstatus_to_exitcode(status)
+                seconds = round(time.monotonic() - began, 1)
+                steps.append([label, seconds, f"{used.ru_maxrss / 2**20:.1f} GB"])
                 print(name, *steps[-1], flush=True)
-                if done.returncode:
+                if process.returncode:
                     print(self.log_path.read_text()[-4000:])
-                    raise RuntimeError(f"{argv[0]} exited {done.returncode}")
+                    raise RuntimeError(f"{argv[0]} exited {process.returncode}")
+                if label == "DensifyPointCloud":
+                    fused.mkdir()
+                    for path in work.glob("dense.*"):
+                        shutil.copyfile(path, fused / path.name)
                 if label in ("DensifyPointCloud", "ReconstructMesh"):
                     # Where the time goes inside the two slow CPU steps.
                     print("\n".join(self.log_path.read_text().splitlines()[-60:]), flush=True)
@@ -676,12 +766,21 @@ def _build(volume_id, variants):
             batch.put_file(str(plain), f"/meshes/{name}.glb")
             size = json.loads(outcome.metrics.get("trueScale", "{}"))
             batch.put_file(io.BytesIO(json.dumps(size).encode()), f"/meshes/{name}.json")
+        # Each surface program's own log: how long it read, inserted, weighed and cut.
+        told = re.compile(r"\] +((?:Point-cloud|Delaunay|Mesh reconstruction) .*)")
+        phases = [
+            told.findall(path.read_text(errors="replace"))
+            for path in sorted(work.glob("ReconstructMesh-*.log"))
+        ]
         results[name] = {
             "seconds": round(total, 1),
+            "phases": phases,
             "steps": steps,
             "surface": mesh_lods.ply_faces(work / "high.ply"),
             "metrics": dict(outcome.metrics),
-            "log": [line for line in ctx.seen if line.startswith(("lidar fill", "focus:"))],
+            "log": [
+                line for line in ctx.seen if line.startswith(("lidar fill", "focus:", "areas:"))
+            ],
         }
         shutil.rmtree(work)
         print(name, json.dumps(results[name]), flush=True)
@@ -696,6 +795,23 @@ build = app.function(
 build_cpu = app.function(
     image=build_cpu_image, cpu=8, memory=16384, ephemeral_disk=524288, name="build_cpu", **BUILD
 )(_build)
+
+
+def _plan(render, name, model):
+    """The mesh from straight above, cut a little over the cameras, 1 cm a pixel (JPEG)."""
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    centres = np.array([i.projection_center() for i in model.images.values() if i.has_pose])
+    low, high = centres.min(0) - 3.5, centres.max(0) + 3.5
+    x, z = np.meshgrid(np.arange(low[0], high[0], 0.01), np.arange(low[2], high[2], 0.01))
+    origins = np.stack([x, np.full_like(x, np.median(centres[:, 1]) + 0.25), z], -1)
+    colour, _ = render(name, origins, np.broadcast_to([0.0, -1.0, 0.0], origins.shape))
+    data = io.BytesIO()
+    Image.fromarray(colour.clip(0, 255).astype(np.uint8)).save(data, "JPEG", quality=88)
+    return data.getvalue()
 
 
 @app.function(image=score_image, cpu=8, memory=32768, timeout=2400)
@@ -772,7 +888,7 @@ def score(volume_id, variants, draw=True):
         return colour, depth
 
     rows = {
-        name: {"all": [], "both": [], "cover": [], "gap": [], "hit": [], "ratio": []}
+        name: {key: [] for key in ("all", "both", "cover", "gap", "hit", "ratio", "thin", "edge")}
         for name in variants
     }
     pictures = []
@@ -805,6 +921,10 @@ def score(volume_id, variants, draw=True):
             raw = lidar[f"{stem}.depth"].astype(np.float32)
             sure = (lidar[f"{stem}.confidence"] >= 2) & (raw > 0.15) & (raw < 4)
             truth = cv2.resize(np.where(sure, raw, 0), size, interpolation=cv2.INTER_NEAREST)
+            thin, edge = (
+                cv2.resize(part.astype(np.uint8), size, interpolation=cv2.INTER_NEAREST) > 0
+                for part in _narrow(raw)
+            )
         for variant, (colour, depth) in drawn.items():
             row = rows[variant]
             error = ((colour - photo) ** 2).mean(-1)
@@ -822,11 +942,15 @@ def score(volume_id, variants, draw=True):
                     row["gap"].append(np.median(gap[np.isfinite(gap)]))
                     row["ratio"].append(np.median((depth[known] / truth[known])[np.isfinite(gap)]))
                 row["hit"].append((gap < 0.02).mean())
+                for key, part in (("thin", thin), ("edge", edge)):
+                    row[key].append(gap[part[known]] < 0.02)
         if draw and number in {len(held) // 4, len(held) // 2, 3 * len(held) // 4}:
             strip = np.concatenate([photo, *(c for c, _ in drawn.values())], 1)
             data = io.BytesIO()
             Image.fromarray(strip.clip(0, 255).astype(np.uint8)).save(data, "JPEG", quality=85)
             pictures.append(data.getvalue())
+    if draw:
+        pictures += [_plan(render, name, model) for name in variants]
     table = {
         name: {
             "psnr": round(float(np.mean(r["all"])), 2),
@@ -838,6 +962,11 @@ def score(volume_id, variants, draw=True):
             "lidarMedianMm": round(1000 * float(np.mean(r["gap"])), 1) if r["gap"] else None,
             "lidarRatio": round(float(np.median(r["ratio"])), 4) if r["ratio"] else None,
             "within2cm": round(float(np.mean(r["hit"])), 4) if r["hit"] else None,
+            **{
+                f"{key}Within2cm": round(float(np.concatenate(r[key]).mean()), 4)
+                for key in ("thin", "edge")
+                if sum(map(len, r[key]))
+            },
         }
         for name, r in rows.items()
     }
@@ -859,8 +988,9 @@ def main(
     cpu: bool = False,
     numbers: bool = False,
     pairs: str = "",
+    true_path: bool = False,
 ):
-    names = variants.split(",")
+    names = [name for name in variants.split(",") if name]
     target = Path(out)
     target.mkdir(parents=True, exist_ok=True)
     if solves:
@@ -876,6 +1006,11 @@ def main(
         return
     with modal.Volume.ephemeral() as volume:
         volume_id = volume.object_id
+        if true_path:
+            found = repath.remote(volume_id, meta, upload, segments)
+            (target / "path.json").write_text(json.dumps(found, indent=1))
+            print("path", found)
+            meta = ""
         if not poses:
             posed = repose.remote(volume_id, frames, meta, scale_limit, not tracked, pairs)
             (target / "pose.json").write_text(json.dumps(posed, indent=1))
@@ -883,7 +1018,7 @@ def main(
         ready = prepare.remote(volume_id, frames, poses, meta, upload, segments)
         (target / "prepare.json").write_text(json.dumps(ready))
         print("prepared", ready)
-        if not variants:
+        if not names:
             return
         results = (build_cpu if cpu else build).remote(volume_id, names)
         (target / "build.json").write_text(json.dumps(results, indent=1))

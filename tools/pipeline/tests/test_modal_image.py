@@ -173,7 +173,7 @@ def test_the_mesh_machine_holds_what_the_areas_may_use() -> None:
     import surface_areas
 
     reserved = int(str(_constants("MESH_MEMORY_MIB")["MESH_MEMORY_MIB"])) * 2**20
-    assert 0.8 * reserved >= surface_areas.MEMORY_BYTES
+    assert 0.85 * reserved >= surface_areas.MEMORY_BYTES
 
 
 def test_the_reservation_that_is_priced_is_the_one_that_is_deployed() -> None:

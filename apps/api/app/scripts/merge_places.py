@@ -234,6 +234,8 @@ def undo(db: Session, key: UUID, *, write: bool = True) -> dict[str, Any]:
     if not record or record.kind != "departed" or "mergedInto" not in record.payload:
         raise ConflictError("Unknown merge")
     data = record.payload
+    if "scan" not in data:  # deleted for good since
+        raise ConflictError("Unknown merge")
     old = s.ScanRead.model_validate(data["scan"])
     dest = UUID(data["mergedInto"])
     if write:

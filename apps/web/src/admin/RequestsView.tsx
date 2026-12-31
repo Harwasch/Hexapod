@@ -50,6 +50,7 @@ export function RequestsView() {
               <th scope="col">Land</th>
               <th scope="col">Parcels</th>
               <th scope="col">Notes</th>
+              <th scope="col">Video</th>
             </tr>
           </thead>
           <tbody>
@@ -84,6 +85,15 @@ export function RequestsView() {
                   {row.parcelIds.length === 0 ? "—" : row.parcelIds.join(", ")}
                 </td>
                 <td className="admin-notes">{row.notes || "—"}</td>
+                <td>
+                  {row.videoUrl ? (
+                    <a href={row.videoUrl} target="_blank" rel="noreferrer">
+                      Watch
+                    </a>
+                  ) : (
+                    "—"
+                  )}
+                </td>
               </tr>
             ))}
           </tbody>

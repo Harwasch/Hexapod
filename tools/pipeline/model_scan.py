@@ -295,25 +295,31 @@ def texture(ctx: StageContext, command: list[str]) -> None:
 def _in_areas(ctx: StageContext, count: int, ceiling: int) -> bool:
     """`surface.ply` built in `count` areas at once; False when it has to be built whole."""
     dense = ctx.work_dir
+    clouds = [dense / f"cloud{number}.ply" for number in range(count)]
 
     def one(number: int, triangles: int, threads: int) -> None:
         command = _surface(ctx, f"area{number}.mvs", triangles)
-        region = ["--import-roi-file", f"area{number}.txt", "--integrate-only-roi", "1"]
-        ctx.run([*command, *region, "--max-threads", str(threads)])
+        own = ["-p", f"cloud{number}.ply", "--import-roi-file", f"area{number}.txt"]
+        ctx.run([*command, *own, "--max-threads", str(threads)])
 
     try:
-        count = surface_areas.affordable(count, dense / "dense.ply")
-        if count == 1:
-            ctx.log("areas: the point cloud is too big to read more than once")
-            return False
         points = surface_areas.sample(dense)
         boxes = surface_areas.areas(points, count)
         for number, box in enumerate(boxes):
             (dense / f"area{number}.txt").write_text(surface_areas.region(box, points))
         triangles = [int(ceiling * share) for share in surface_areas.shares(boxes, points)]
-        threads = max(1, int(ctx.param("threads", 4)) // len(boxes))
-        with ThreadPoolExecutor(len(boxes)) as pool:
-            list(pool.map(one, range(len(boxes)), triangles, [threads] * len(boxes)))
+        held = surface_areas.split(dense / "dense.ply", boxes, clouds)
+        at_once = surface_areas.together(held, float(ctx.param("point_spacing") or 2.5))
+        ctx.log(f"areas: {held} points, {at_once} at a time")
+        threads = max(1, int(ctx.param("threads", 4)) // at_once)
+        with ThreadPoolExecutor(at_once) as pool:
+            waiting = [pool.submit(one, n, triangles[n], threads) for n in range(len(boxes))]
+            try:
+                for area in waiting:
+                    area.result()
+            except Exception:
+                pool.shutdown(cancel_futures=True)
+                raise
         pieces = [(dense / f"area{number}.ply", box) for number, box in enumerate(boxes)]
         surface_areas.join(pieces, dense / "surface.ply")
         faces = surface_areas.tidy(dense / "surface.ply")
@@ -322,6 +328,9 @@ def _in_areas(ctx: StageContext, count: int, ceiling: int) -> bool:
         # the surface in one piece needs none of this.
         ctx.log(f"areas: not possible here, building in one piece: {error!r}"[:500])
         return False
+    finally:
+        for cloud in clouds:
+            cloud.unlink(missing_ok=True)
     (dense / JOINED).touch()
     ctx.log(f"areas: {faces} triangles from {len(boxes)}")
     return True

@@ -24,15 +24,22 @@
     <header>
       <nav>
         <a class="logo" href="#home"
-          ><svg width="24" height="24" viewBox="0 0 26 26" aria-hidden="true">
+          ><svg width="30" height="30" viewBox="0 0 64 64" aria-hidden="true">
+            <g transform="translate(41 20.5) rotate(17)">
+              <path fill="#1b63df" d="M-16 12A20 20 0 1 1 16 12A81 81 0 0 0 -16 12Z" />
+              <path
+                fill="#749347"
+                d="M-20 0A20 20 0 0 1 -6 -19.079Q-6 -15 -1 -11C5 -4 -4 -5 -5 0Q-9 8 -16 5Q-20 3 -20 0Z M12 -16A20 20 0 0 1 16 12Q14 6 8 4Q2 1 7 -5Q10 -8 12 -16Z"
+              />
+              <path
+                fill="#f6f4eb"
+                d="M-19.079 -6A20 20 0 0 1 -15 -13.229C-11 -11 -8 -14 -4 -14C-1 -13 0 -9 -6 -8Q-14 -7 -19.079 -6Z M1 -4Q7 -11 16 -12A20 20 0 0 1 19.9 -2C16 -5 13 -6 6 -2Q1 1 1 -4Z"
+              />
+            </g>
             <path
-              d="M13 2 23 7.5v11L13 24 3 18.5v-11z"
-              fill="none"
-              stroke="#fff"
-              stroke-width="2.4"
-              stroke-linejoin="round"
-            />
-            <path d="M13 13 23 7.5v11L13 24z" fill="#fff" /></svg
+              fill="#b5b5b0"
+              d="M0 34A190 190 0 0 1 64 57V59.5A4.5 4.5 0 0 1 59.5 64H4.5A4.5 4.5 0 0 1 0 59.5Z"
+            /></svg
           ><span data-name>Earthling</span></a
         >
         <button class="pill" data-scan>
@@ -419,50 +426,108 @@
       </div>
       <form id="order">
         <div id="checkout">
-          <span class="trial" id="trial" hidden>Test mode</span>
           <h1>Reserve a drone scan</h1>
-          <p id="cost"></p>
-          <p class="terms">Refundable deposit to hold your spot. No flight is booked yet.</p>
-          <div id="wallets">
-            <button type="button" class="wallet" id="apple" aria-label="Apple Pay" hidden></button>
-            <button type="button" class="wallet" id="google" aria-label="Google Pay" hidden>
-              <svg viewBox="0 0 48 48" aria-hidden="true">
-                <path
-                  fill="#EA4335"
-                  d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                />
-                <path
-                  fill="#4285F4"
-                  d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                />
-                <path
-                  fill="#34A853"
-                  d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                /></svg
-              >Pay
-            </button>
+          <p class="terms"><b id="cost"></b> refundable deposit. No flight is booked yet.</p>
+          <div id="ask">
+            <fieldset id="q-where">
+              <legend>Where</legend>
+            </fieldset>
+            <fieldset id="q-kind">
+              <legend>Space</legend>
+            </fieldset>
+            <fieldset id="q-size">
+              <legend>Size</legend>
+            </fieldset>
+            <div class="lines">
+              <label
+                >Address<input name="place" autocomplete="street-address" maxlength="200" required
+              /></label>
+              <label>Name<input name="name" autocomplete="name" maxlength="200" required /></label>
+              <label
+                >Email<input
+                  name="email"
+                  type="email"
+                  autocomplete="email"
+                  maxlength="254"
+                  required
+              /></label>
+              <input
+                name="website"
+                class="trap"
+                tabindex="-1"
+                autocomplete="off"
+                aria-hidden="true"
+              />
+            </div>
+            <button class="pill big" id="send" disabled>Continue</button>
           </div>
-          <button type="button" class="wallet" id="by-card" aria-controls="card" disabled>
-            Pay by card
-          </button>
-          <div id="card" hidden>
-            <label for="o-mail"
-              >Email<input id="o-mail" type="email" autocomplete="email" required
-            /></label>
-            <div id="stripe-card"></div>
-            <p id="o-card" hidden><span>Test card</span>4242 4242 4242 4242</p>
-            <button class="pill big" id="next">Pay</button>
+          <div id="pay" hidden>
+            <button type="button" id="edit"><span></span>Edit</button>
+            <div id="wallets">
+              <button
+                type="button"
+                class="wallet"
+                id="apple"
+                aria-label="Apple Pay"
+                hidden
+              ></button>
+              <button type="button" class="wallet" id="google" aria-label="Google Pay" hidden>
+                <svg viewBox="0 0 48 48" aria-hidden="true">
+                  <path
+                    fill="#EA4335"
+                    d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                  />
+                  <path
+                    fill="#4285F4"
+                    d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                  /></svg
+                >Pay
+              </button>
+            </div>
+            <button type="button" class="wallet" id="by-card" aria-controls="card">
+              Pay by card
+            </button>
+            <div id="card" hidden>
+              <div id="stripe-card"></div>
+              <button class="pill big" id="next">Pay</button>
+            </div>
           </div>
           <p id="trouble" role="alert"></p>
         </div>
         <div id="paid" hidden>
-          <h1 tabindex="-1">Your spot is reserved</h1>
-          <p class="terms" id="trial-paid" hidden>Test mode. Nothing was charged.</p>
-          <a class="pill big" href="#home">Done</a>
+          <h1 tabindex="-1" id="done">Your spot is reserved</h1>
+          <p class="terms" id="unpaid" hidden></p>
+          <div id="show-us" hidden>
+            <h2>Show us your space</h2>
+            <div id="to-phone">
+              <span
+                id="film-code"
+                role="img"
+                aria-label="QR code that opens the link on your phone"
+              ></span>
+              <div>
+                <p>Open this link on your phone and take a quick video.</p>
+                <button type="button" id="film-link" aria-label="Copy the link">
+                  <span></span><b>Copy</b>
+                </button>
+              </div>
+            </div>
+            <a class="pill big" id="film-here">Take a quick video</a>
+            <p class="kept">We keep the video with your request.</p>
+          </div>
+          <p id="got-film" role="status" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg>We
+            have your video
+          </p>
+          <a class="pill big" id="leave" href="#home">Done</a>
         </div>
       </form>
     </main>

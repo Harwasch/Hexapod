@@ -1,0 +1,111 @@
+import { expect, test } from "vitest";
+import { memory, type Element, type Snapshot } from "../store";
+import { publisher, shownScenes } from "./shown";
+
+type Scan = NonNullable<Snapshot["scans"]>[number];
+const time = (hour: number) => new Date(Date.UTC(2026, 11, 30, hour)).toISOString();
+const scan = (id: string, hour: number, more: Partial<Scan> = {}) =>
+  ({
+    id,
+    sensorId: "s-" + id,
+    startedAt: time(hour),
+    stoppedAt: time(hour + 1),
+    pose: [0, 0, 0, 0, 0, 0, 1],
+    result: "ok",
+    sceneGroup: "old",
+    placement: "locked",
+    ...more,
+  }) as Scan;
+const row = (id: string, version: number, hour = 1) =>
+  ({
+    id,
+    version,
+    class: "chunk",
+    layer: "mesh",
+    createdAt: time(hour),
+    supersededAt: null,
+    pose: [0, 0, 0, 0, 0, 0, 1],
+    bounds: [],
+    provenance: "observed",
+    evidenceRefs: [],
+  }) as unknown as Element;
+const apart = { sceneGroup: "new", placement: "approximate" as const };
+const scans = [scan("a", 1), scan("b", 2), scan("c", 5, apart)];
+const rows = [row("mesh:s-a:1", 1), row("kf:s-b:9", 2), row("real:s-c:lod0", 3, 5)];
+
+test("the sensor an element belongs to", () => {
+  expect(
+    ["mesh:x:1", "kf:x:2", "real:x:lod0", "tile:kf:x:2", "tile:place", "agent:model:x"].map(
+      publisher,
+    ),
+  ).toEqual(["x", "x", "x", "x", undefined, undefined]);
+});
+
+test("a scan that has not lined up is never drawn over the others", () => {
+  const { choices, current, hidden } = shownScenes(scans, rows, null);
+  expect(choices.map((c) => [c.key, c.aligned])).toEqual([
+    ["old", true],
+    ["new", false],
+  ]);
+  // The newest is what they just scanned.
+  expect(current).toBe("new");
+  expect([...hidden].sort()).toEqual(["s-a", "s-b"]);
+  const place = shownScenes(scans, rows, { key: "old", newest: 0 });
+  expect([...place.hidden]).toEqual(["s-c"]);
+  // Only to line it up by hand are both on screen.
+  expect(shownScenes(scans, rows, { key: "new", newest: 0, over: true }).hidden.size).toBe(0);
+});
+
+test("two loose scans never share the screen either", () => {
+  const more = [...scans, scan("d", 7, { sceneGroup: "newer", placement: "approximate" })];
+  const seen = [...rows, row("mesh:s-d:1", 4)];
+  expect([...shownScenes(more, seen, null).hidden].sort()).toEqual(["s-a", "s-b", "s-c"]);
+  const over = shownScenes(more, seen, { key: "newer", newest: 0, over: true });
+  expect([...over.hidden]).toEqual(["s-c"]);
+});
+
+test("scans that are lined up, by any means, are drawn together", () => {
+  for (const placement of ["locked", "hand", "relocalized"] as const) {
+    const joined = [scan("a", 1), scan("c", 5, { sceneGroup: "new", placement })];
+    expect(shownScenes(joined, rows, null)).toMatchObject({ choices: [], current: "old" });
+    expect(shownScenes(joined, rows, null).hidden.size).toBe(0);
+  }
+  expect(shownScenes([], rows, null).hidden.size).toBe(0);
+});
+
+test("an empty newest scan does not blank the place, a running one takes over", () => {
+  const nothing = rows.slice(0, 2);
+  expect(shownScenes(scans, nothing, null).current).toBe("old");
+  const running = [scan("a", 1), scan("c", 5, { ...apart, stoppedAt: null })];
+  expect(shownScenes(running, nothing, null).current).toBe("new");
+});
+
+test("the store draws one scene, keeps a choice until the next scan, and goes back in time", () => {
+  const state = memory();
+  const snapshot = {
+    scene: { id: "p", name: "P", createdAt: time(0), version: 3 },
+    sensors: [],
+    elements: rows,
+    events: [],
+    scans,
+  } as unknown as Snapshot;
+  state.load(snapshot);
+  const ids = (ms = Infinity) => state.at(ms).elements.map((e) => e.id);
+  expect(ids()).toEqual(["real:s-c:lod0"]);
+  const before = state.scenes(Infinity);
+  expect(state.scenes(Infinity)).toBe(before);
+  state.choose("old");
+  expect(ids()).toEqual(["mesh:s-a:1", "kf:s-b:9"]);
+  expect(state.at(Infinity).all).toHaveLength(3);
+  // Lined up since: everything is drawn.
+  state.load({ ...snapshot, scans: scans.map((s) => ({ ...s, placement: "locked" })) });
+  expect(ids()).toHaveLength(3);
+  // The next scan is shown even after a choice made before it.
+  const next = scan("d", 9, { ...apart, sceneGroup: "next", stoppedAt: null });
+  state.load({ ...snapshot, scans: [...scans, next] });
+  expect(state.scenes(Infinity).current).toBe("next");
+  // At an instant before the loose scan, the place as it was.
+  const past = { ...snapshot, scans: scans.slice(0, 2) };
+  state.store.setState({ review: past });
+  expect(ids(Date.parse(time(3)))).toEqual(["mesh:s-a:1", "kf:s-b:9"]);
+});
