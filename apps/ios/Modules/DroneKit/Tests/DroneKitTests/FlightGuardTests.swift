@@ -33,7 +33,8 @@ struct Fixture {
   init(core: FlightGuardCore = testCore()) { self.core = core }
   var telemetry = Telemetry(receivedAt: 0, flight: .flying, motorsOn: true, batteryPercent: 90, height: 1, velocity: .zero, attitude: .zero)
   var pose = PoseEstimate(time: 0, state: .locked,
-    body: Pose(position: .zero, rotation: SIMD4(0, 0, 0, 1)), error: 0.01, confidence: 1)
+    body: Pose(position: .zero, rotation: SIMD4(0, 0, 0, 1)),
+    velocity: .zero, error: 0.01, confidence: 1, velocityError: 0.01)
   var wish = FlightWish(phase: .explore, velocity: SIMD3(0, 0, -5))
   var space = Corridor()
   var budget: Double? = 0
@@ -241,7 +242,7 @@ struct Fixture {
 }
 
 @Test func steadyDescentDoesNotNeedMoreLandCommands() {
-  var f = Fixture()
+  var f = Fixture(core: synchronousCore())
   f.prime()
   #expect(f.step(0, .land).action == .land)
   f.telemetry.flight = .landing
@@ -279,6 +280,8 @@ struct Fixture {
     #expect(proof.observe(t) == false)
   }
   t.receivedAt = 1.5
+  #expect(proof.observe(t) == false) // The top of the 3 m interval may still be descending.
+  t.receivedAt = 1.53
   #expect(proof.observe(t) == true)
   t.motorsOn = true
   t.receivedAt = 1.6
@@ -329,7 +332,7 @@ struct Fixture {
 }
 
 @Test func relocalizationRequiresHeadingAgreementAndStableReacquisition() {
-  var f = Fixture()
+  var f = Fixture(core: synchronousCore())
   f.prime()
   _ = f.step(0)
   f.pose.state = .lost
@@ -362,7 +365,7 @@ struct Fixture {
 
 @Test func overrideRequiresAckContinuousStallAndCurrentSupport() {
   for scenario in 0...5 {
-    var f = Fixture()
+    var f = Fixture(core: synchronousCore())
     f.prime()
     #expect(f.step(0, .stop).action == .land)
     if scenario != 0 { f.core.landAccepted(at: 1.01) }

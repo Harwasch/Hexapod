@@ -30,6 +30,19 @@ func testCore(_ profile: DroneProfile = testProfile,
   return core
 }
 
+// Geometry and exact kinematics fixtures inject synchronous ground truth
+// directly. Packet tests and the review attacks use the public calibration.
+func synchronousCore(_ profile: DroneProfile = testProfile,
+  draft: Mission = testDraft(), controls: MissionControls = testControls) -> FlightGuardCore
+{
+  let exact = ReadingBounds(latency: 0, pressure: 0, speedBias: 0, scale: 0,
+    yawBias: 0, gauge: 0, halfStep: 0, halfAngle: 0, halfPercent: 0)
+  var core = FlightGuardCore(profile: profile, controls: controls, readings: exact)
+  let preview = core.previewMission(draft, at: 0)!
+  #expect(core.confirmByPersonPress(preview, current: draft, using: controls, at: 0) != nil)
+  return core
+}
+
 @Test func missionPressIsBoundToGuardGeometryClockAndSingleUse() throws {
   let draft = testDraft()
   var a = FlightGuardCore(profile: testProfile, controls: testControls)
@@ -78,10 +91,11 @@ func testCore(_ profile: DroneProfile = testProfile,
     #expect(f.step(0, .takeOff).action == .none)
   }
   let wall = rectangle("wire", z: -0.8 ... -0.7, error: 0.1)
-  var f = Fixture(core: testCore(draft: testDraft(avoid: [wall])))
+  var f = Fixture(core: synchronousCore(draft: testDraft(avoid: [wall])))
   f.prime()
   let slow = f.step(0).sticks.forward
   #expect(slow > 0 && slow < 0.5)
+  f.pose.velocity = nil // No independent velocity in this controller-only braking test.
   f.telemetry.velocity = [0, 0, -0.5]
   f.wish.phase = .turn
   f.wish.turn = 0.05
@@ -113,7 +127,7 @@ func testCore(_ profile: DroneProfile = testProfile,
 
 @Test func missionOnlyAnAdditivePressCanWidenTravel() throws {
   let initial = testDraft(rectangle(x: -2...0.55))
-  var f = Fixture(core: testCore(draft: initial))
+  var f = Fixture(core: synchronousCore(draft: initial))
   f.prime()
   f.wish.velocity = [1, 0, 0]
   let before = f.step(0).sticks.right
@@ -132,10 +146,11 @@ func testCore(_ profile: DroneProfile = testProfile,
 }
 
 @Test func missionRecoveryBrakesThenIgnoresHostileSteering() {
-  var f = Fixture(core: testCore(draft: testDraft(rectangle(x: -1...0.6))))
+  var f = Fixture(core: synchronousCore(draft: testDraft(rectangle(x: -1...0.6))))
   f.prime()
   _ = f.step(0)
   f.pose.body?.position.x = 0.5
+  f.pose.velocity = nil
   f.telemetry.velocity = [0.4, 0, 0]
   f.wish = .init(phase: .goHome, velocity: [1, 1, 1], turn: 1)
   #expect(f.step(0.4).sticks == .neutral)
@@ -151,7 +166,7 @@ func testCore(_ profile: DroneProfile = testProfile,
 }
 
 @Test func missionWithdrawalAndTieChangesNeverWidenTheFence() {
-  var f = Fixture(core: testCore(draft: testDraft(rectangle(x: -1...0.8))))
+  var f = Fixture(core: synchronousCore(draft: testDraft(rectangle(x: -1...0.8))))
   f.prime()
   f.wish.velocity = [1, 0, 0]
   let initial = f.step(0).sticks.right
@@ -216,7 +231,7 @@ func testCore(_ profile: DroneProfile = testProfile,
 @Test func missionPropertyLineAndIndependentCeilingsSurviveAdditions() throws {
   let controls = MissionControls(aircraftCeiling: 2, legalCeiling: 0.45, tieError: 0.02)
   let draft = testDraft(rectangle(x: -2...0.6, source: .parcel))
-  var f = Fixture(core: testCore(draft: draft, controls: controls))
+  var f = Fixture(core: synchronousCore(draft: draft, controls: controls))
   f.prime()
   f.wish.velocity = [1,0,0]
   let initial = f.step(0).sticks.right
@@ -254,7 +269,7 @@ private struct Generator {
     let strip = rectangle("wire", x: (x-10)...(x+10), z: (wire-0.01)...wire, error: error)
     let draft = testDraft(bounds, avoid: [strip], height: height)
     let controls = MissionControls(aircraftCeiling: 8, legalCeiling: 9, tieError: tie)
-    var f = Fixture(core: testCore(draft: draft, controls: controls))
+    var f = Fixture(core: synchronousCore(draft: draft, controls: controls))
     let yaw = rng.signed() * .pi
     f.pose.body = Pose(position: [x,0,z], rotation: [0,sin(yaw/2),0,cos(yaw/2)])
     f.prime()

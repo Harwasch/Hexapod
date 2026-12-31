@@ -63,7 +63,7 @@ private struct Hall: CoarseFlightSpace {
 }
 
 private struct Transit {
-  var f = Fixture()
+  var f = Fixture(core: synchronousCore())
   var hall = Hall()
   init(width: Double = 10) {
     hall.halfWidth = width
