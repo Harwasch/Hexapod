@@ -1,3 +1,4 @@
+import DroneKit
 import Foundation
 
 /// Prefer cells close to the goal. In a broad aisle a breadth-first
@@ -94,5 +95,16 @@ extension Volume {
       }
     }
     return []
+  }
+}
+
+extension Volume {
+  func alignPad(from p: Point, home: Point, box: Point) -> FlightWish? {
+    guard let above = padApproach(from: p, home: home, box: box),
+      (p - above).length >= 0.06, clear(above, p, box)
+    else { return nil }
+    let delta = above - p
+    return .init(
+      phase: .goHome, velocity: delta * min(0.8, 0.16 / delta.length), gimbalPitch: -0.12)
   }
 }
