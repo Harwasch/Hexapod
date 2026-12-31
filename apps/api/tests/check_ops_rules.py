@@ -146,7 +146,7 @@ def main() -> None:
         nodes = {
             "tests/test_" + r["test"].replace("::", ".py::")
             for r in cases
-            if r["test"].startswith("ops_")
+            if r["test"].startswith(("ops_", "join_rls::"))
         }
         if nodes:
             api = root / "apps/api"

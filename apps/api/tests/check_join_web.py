@@ -53,8 +53,11 @@ def run() -> None:
                 status, output = cases({row["file"]})
             finally:
                 path.write_text(original)
-            expected = re.escape(row["file"]) + " > " + re.escape(row["test"])
-            caught = status == 1 and re.search(r"FAIL\s+" + expected, output) is not None
+            # Vitest prints each enclosing describe block between the file and case.
+            expected = re.escape(row["file"]) + r" > (?:[^\n]+ > )*" + re.escape(row["test"]) + r"$"
+            caught = (
+                status == 1 and re.search(r"FAIL\s+" + expected, output, re.MULTILINE) is not None
+            )
             failed |= not caught
             verdict = "caught" if caught else "CHECK"
             sys.stdout.write(f"{row['id']} {verdict} {row['test']}\n")
