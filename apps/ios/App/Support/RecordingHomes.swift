@@ -122,6 +122,7 @@ struct RecordingHomes: Sendable {
                 try relocate(original, destination.appendingPathComponent("Previous"), checkpoint)
               } else {
                 if replacement != nil, name == "Captures", fm.fileExists(atPath: original.path) {
+                  try rebindModel(from: id, to: destination, checkpoint)
                   try detachGuestLinks(at: destination, checkpoint)
                 }
                 try relocate(original, destination, checkpoint)
@@ -138,6 +139,20 @@ struct RecordingHomes: Sendable {
       try checkpoint()
     }
     try fm.removeItem(at: journal)
+    try checkpoint()
+  }
+
+  /// Model jobs are local and identify their capture by directory name.
+  /// A replay after the atomic replacement sees the new id and leaves the job alone.
+  private func rebindModel(from id: String, to directory: URL, _ checkpoint: () throws -> Void) throws {
+    let file = ScanSidecars(capture: directory).job
+    guard fm.fileExists(atPath: file.path) else { return }
+    let data = try ScanMetadata.read(file, limit: 1 << 20)
+    guard var job = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+      job["id"] as? String == id else { return }
+    job["id"] = directory.lastPathComponent
+    if job["startedAt"] as? String == id { job["startedAt"] = directory.lastPathComponent }
+    try JSONSerialization.data(withJSONObject: job).write(to: file, options: .atomic)
     try checkpoint()
   }
 

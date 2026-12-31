@@ -1,3 +1,4 @@
+import Capture
 import Foundation
 import Testing
 import Upload
@@ -257,5 +258,38 @@ extension AccountTransitionTests {
     StoredScans.clear(added)
     #expect(!files.fm.fileExists(atPath: staged.path))
     #expect(files.fm.fileExists(atPath: added.directory.path))
+  }
+}
+
+extension AccountTransitionTests {
+  @Test func importedModelKeepsItsLocalJob() async throws {
+    defer { clean() }
+    let id = UUID().uuidString
+    let original = try homes.root(for: nil).appendingPathComponent(id)
+    let writer = try CaptureBundleWriter(directory: original, device: "Simulated")
+    let frame = CaptureFrame(index: 0, timestamp: 0,
+      transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+      intrinsics: [4, 0, 2, 0, 4, 1, 0, 0, 1], imageWidth: 4, imageHeight: 2,
+      trackingState: "normal", exposure: .init(durationS: 0.001))
+    try writer.append(frame)
+    try writer.appendStill(frame, blurPixels: 1, jpeg: Data([1]))
+    let manifest = try writer.finish(model: true, video: false)
+    let sidecars = ScanSidecars(capture: original)
+    try files.fm.createDirectory(at: sidecars.directory, withIntermediateDirectories: true)
+    var job = ModelJob(id: id, engine: .triangles, startedAt: manifest.startedAt, output: "model.usdz")
+    job.phase = .paused
+    job.progress = 0.5
+    job.requested = true
+    try JSONEncoder().encode(job).write(to: sidecars.job)
+    let a = app(login("first", issuer: next, hosted: true) + admitted(files.person))
+    try await verify(a)
+    let offer = try #require(a.guestOffer)
+    #expect(offer.recordings.first?.savedJob == job)
+    try await a.decideGuests(add: true, offer: offer)
+    let root = try homes.root(for: keeper.session)
+    let added = try #require(try CaptureInventory.list(at: root).first)
+    #expect(!added.quarantined && added.id != id)
+    #expect(added.savedJob?.id == added.id)
+    #expect(added.savedJob?.progress == 0.5 && added.savedJob?.phase == .paused)
   }
 }
