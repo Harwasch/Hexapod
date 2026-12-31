@@ -29,8 +29,10 @@ enum APICredentials {
   #endif
 
   static var token: String {
+    AccountKeeper.shared.session?.usableToken ?? deviceToken
+  }
+  static var deviceToken: String {
     TokenProvider.resolve(
-      account: AccountKeeper.shared.session?.jwt,
       pasted: writeToken,
       bundled: Bundle.main.object(forInfoDictionaryKey: "HEX_API_PHONE_TOKEN") as? String
     ) ?? ""

@@ -21,16 +21,42 @@ struct AccountSession: Codable, Equatable, Sendable {
   /// never fall back to the key every copy of the app shares.
   var lapsed = false
 
+  var hosted: Bool?
+  var profile: PhoneProfile?
+  var pending: PendingPrivacy?
+  var privacy: PhonePrivacy?
+
+  var usableToken: String { lapsed || pending?.blocked == true ? "" : jwt }
+  var allowsRecording: Bool {
+    !usableToken.isEmpty && profile?.organization.canScan != false &&
+      (pending == nil || privacy?.recording == true)
+  }
+  var allowsProvider: Bool {
+    !usableToken.isEmpty && (pending == nil || privacy?.provider?.enabled == true)
+  }
+
+  var scope: String {
+    if let profile { return profile.id.uuidString + "/" + profile.organization.id.uuidString }
+    struct Principal: Decodable { let sub: String; let iss: String? }
+    let claims = Self.payload(jwt).flatMap { try? JSONDecoder().decode(Principal.self, from: $0) }
+    let key = claims.map { ($0.iss ?? "") + "\n" + $0.sub } ?? email.lowercased()
+    return UploadDiff.digest(Data(key.utf8))
+  }
+
   var expires: Date { Self.expiry(jwt) ?? .distantPast }
 
   static func expiry(_ jwt: String) -> Date? {
     struct Claims: Decodable { let exp: Double }
+    return payload(jwt).flatMap { try? JSONDecoder().decode(Claims.self, from: $0) }
+      .map { Date(timeIntervalSince1970: $0.exp) }
+  }
+
+  private static func payload(_ jwt: String) -> Data? {
     let parts = jwt.split(separator: ".")
     guard parts.count == 3 else { return nil }
     var body = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
     body += String(repeating: "=", count: (4 - body.count % 4) % 4)
-    return Data(base64Encoded: body).flatMap { try? JSONDecoder().decode(Claims.self, from: $0) }
-      .map { Date(timeIntervalSince1970: $0.exp) }
+    return Data(base64Encoded: body)
   }
 }
 
@@ -49,6 +75,27 @@ struct NeonAuth: Sendable {
   /// Neon answers only origins it trusts: our website's.
   let origin: String
   var transport: any APITransport = CookielessTransport()
+  var hosted = false
+
+  func service(web: URL) async throws -> NeonAuth {
+    struct Challenge: Decodable { let required: Bool }
+    let site = NeonAuth(base: web.appendingPathComponent("auth"), origin: origin, transport: transport, hosted: true)
+    let (data, response, _) = try await site.send(site.request(site.base.appendingPathComponent("challenge"),
+      cookies: [:]), cookies: [:])
+    if response.statusCode == 404 { return self }
+    guard response.statusCode == 200 else { throw AccountError.refused(response.statusCode) }
+    // An older site can answer unknown paths with the HTML shell.
+    if response.mimeType == "text/html" { return self }
+    _ = try JSONDecoder().decode(Challenge.self, from: data)
+    return site
+  }
+
+  private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+      newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+      completionHandler(nil)
+    }
+  }
 
   /// Cookies are carried by hand, so the shared session never sends or stores them.
   struct CookielessTransport: APITransport {
@@ -57,7 +104,8 @@ struct NeonAuth: Sendable {
       config.httpShouldSetCookies = false
       config.httpCookieAcceptPolicy = .never
       config.timeoutIntervalForRequest = 30
-      return URLSession(configuration: config)
+      config.urlCache = nil
+      return URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
     }()
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
       let (data, response) = try await Self.session.data(for: request)
@@ -70,10 +118,49 @@ struct NeonAuth: Sendable {
     _ = try await post("email-otp/send-verification-otp", ["email": email, "type": "sign-in"])
   }
 
-  func verify(_ email: String, code: String) async throws -> AccountSession {
-    let (_, cookies) = try await post("sign-in/email-otp", ["email": email, "otp": code])
+  enum Admission { case challenge([String: String]), admitted(AccountSession) }
+
+  func verify(_ email: String, code: String) async throws -> Admission {
+    struct Answer: Decodable { let twoFactorRedirect: Bool? }
+    let (body, cookies) = try await post("sign-in/email-otp", ["email": email, "otp": code])
+    if hosted && (try? JSONDecoder().decode(Answer.self, from: body).twoFactorRedirect) == true {
+      return .challenge(cookies)
+    }
     guard let session = try await session(cookies) else { throw AccountError.unavailable }
-    return session
+    return .admitted(session)
+  }
+
+  func factor(_ code: String, backup: Bool, cookies: [String: String]) async throws -> AccountSession {
+    let path = backup ? "two-factor/verify-backup-code" : "two-factor/verify-totp"
+    let (_, kept) = try await post(path, ["code": code], cookies: cookies)
+    guard let result = try await session(kept) else { throw AccountError.unavailable }
+    return result
+  }
+
+  struct Security: Decodable {
+    struct Device: Decodable, Identifiable { let id, name: String; let current: Bool }
+    let person, org: UUID
+    let sessions: [Device]
+    let twoStep: Bool
+  }
+
+  func security(_ session: AccountSession, change: [String: String]? = nil) async throws -> Security? {
+    guard hosted, let profile = session.profile else { throw AccountError.unavailable }
+    var req = request(base.appendingPathComponent("security"), cookies: session.cookies)
+    req.setValue(profile.id.uuidString.lowercased(), forHTTPHeaderField: "X-Person")
+    req.setValue(profile.organization.id.uuidString.lowercased(), forHTTPHeaderField: "X-Organization")
+    if let change {
+      req.httpMethod = "POST"
+      req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+      req.httpBody = try JSONEncoder().encode(change)
+    }
+    let (data, response, _) = try await send(req, cookies: session.cookies)
+    if response.statusCode == 401 { throw AccountError.fresh }
+    if change != nil, response.statusCode == 204 { return nil }
+    guard response.statusCode == 200 else { throw AccountError.refused(response.statusCode) }
+    let result = try JSONDecoder().decode(Security.self, from: data)
+    guard result.person == profile.id, result.org == profile.organization.id else { throw AccountError.unavailable }
+    return result
   }
 
   /// The page to open for Google or Apple, and the cookies that finish it.
@@ -90,6 +177,8 @@ struct NeonAuth: Sendable {
   func session(_ cookies: [String: String], verifier: String? = nil) async throws -> AccountSession? {
     struct Answer: Decodable {
       struct User: Decodable { let email: String }
+      struct Session: Decodable { let token: String? }
+      let session: Session?
       let user: User
     }
     struct Token: Decodable { let token: String }
@@ -103,15 +192,15 @@ struct NeonAuth: Sendable {
     let (data, response, kept) = try await send(request(url, cookies: cookies), cookies: cookies)
     if response.statusCode == 401 { return nil }
     guard response.statusCode == 200 else { throw AccountError.refused(response.statusCode) }
-    guard let user = try JSONDecoder().decode(Answer?.self, from: data)?.user else { return nil }
-    var jwt = response.value(forHTTPHeaderField: "set-auth-jwt") ?? ""
-    if jwt.isEmpty {
+    guard let result = try JSONDecoder().decode(Answer?.self, from: data) else { return nil }
+    var jwt = response.value(forHTTPHeaderField: "set-auth-jwt") ?? (hosted ? result.session?.token : nil) ?? ""
+    if jwt.isEmpty && !hosted {
       let (body, _, _) = try await send(
         request(base.appendingPathComponent("token"), cookies: kept), cookies: kept)
       jwt = (try? JSONDecoder().decode(Token.self, from: body).token) ?? ""
     }
     guard AccountSession.expiry(jwt) != nil else { throw AccountError.unavailable }
-    return AccountSession(cookies: kept, jwt: jwt, email: user.email)
+    return AccountSession(cookies: kept, jwt: jwt, email: result.user.email, hosted: hosted ? true : nil)
   }
 
   func signOut(_ cookies: [String: String]) async throws {
@@ -127,7 +216,7 @@ struct NeonAuth: Sendable {
     request.httpBody = try JSONEncoder().encode(body)
     let (data, response, kept) = try await send(request, cookies: cookies)
     switch response.statusCode {
-    case 200: return (data, kept)
+    case 200, 204: return (data, kept)
     case 429: throw AccountError.tooMany
     case 400 where path == "sign-in/email-otp", 403 where path == "sign-in/email-otp":
       throw AccountError.code
@@ -237,6 +326,14 @@ final class AccountKeeper: @unchecked Sendable {
       return held
     }
   }
+  var scope: String { session?.scope ?? "Guest" }
+
+  func token(for scope: String) -> String {
+    let current = session
+    guard scope == (current?.scope ?? "Guest") else { return "" }
+    return current?.usableToken ?? APICredentials.deviceToken
+  }
+
   func set(_ session: AccountSession?) throws {
     try lock.withLock {
       if enabled { try store.write(session) }
@@ -249,7 +346,7 @@ final class AccountKeeper: @unchecked Sendable {
 /// Sign-in state for Settings, and the refresh that keeps uploads authorised.
 @MainActor @Observable final class PhoneAccount {
   static let shared = PhoneAccount(
-    keeper: .shared, configuration: ServiceConfiguration(defaults: .standard))
+    keeper: .shared, configuration: ServiceConfiguration(defaults: .standard), discover: !LaunchMode.current.isUITest)
 
   enum Step: Equatable {
     case signedOut
@@ -266,26 +363,49 @@ final class AccountKeeper: @unchecked Sendable {
   @ObservationIgnored private let transport: any APITransport
   @ObservationIgnored private let now: @Sendable () -> Date
   @ObservationIgnored private var refreshing: Task<Void, Never>?
-  @ObservationIgnored let auth: NeonAuth?
+  private(set) var challenged = false
+  private(set) var profile: PhoneProfile?
+  private(set) var pending: PendingPrivacy?
+  private(set) var privacy: PhonePrivacy?
+  private(set) var scope: String
+  @ObservationIgnored private var generation = UUID()
+  @ObservationIgnored private var challenge: [String: String]?
+  @ObservationIgnored private let discover: Bool
+  @ObservationIgnored private let legacy: NeonAuth?
+  private(set) var auth: NeonAuth?
+  let web: URL?
   @ObservationIgnored let callback: URL?
 
   init(keeper: AccountKeeper, configuration: ServiceConfiguration, auth: NeonAuth? = nil,
-    transport: any APITransport = URLSessionAPITransport(), now: @escaping @Sendable () -> Date = Date.init)
+    transport: any APITransport = URLSessionAPITransport(), now: @escaping @Sendable () -> Date = Date.init,
+    discover: Bool = false)
   {
     self.keeper = keeper
+    self.discover = discover
+    web = configuration.webBaseURL
+    let saved = keeper.session
+    profile = saved?.profile
+    pending = saved?.pending
+    privacy = saved?.privacy
+    scope = keeper.scope
     api = configuration.apiRoot?.appendingPathComponent("me")
     self.transport = transport
     self.now = now
     callback = configuration.webBaseURL?.appendingPathComponent("signed-in.html")
     if let auth {
-      self.auth = auth
+      legacy = auth
     } else if let base = configuration.authBaseURL, let web = configuration.webBaseURL,
       let scheme = web.scheme, let host = web.host {
-      self.auth = NeonAuth(base: base, origin: "\(scheme)://\(host)")
+      legacy = NeonAuth(base: base, origin: "\(scheme)://\(host)")
     } else {
-      self.auth = nil
+      legacy = nil
     }
-    step = Self.step(keeper.session)
+    self.auth = legacy
+    if saved?.hosted == true, let web, let legacy {
+      self.auth = NeonAuth(base: web.appendingPathComponent("auth"), origin: legacy.origin,
+        transport: legacy.transport, hosted: true)
+    }
+    step = Self.step(saved)
   }
 
   /// "google", "apple": named in the build only once Neon holds their keys.
@@ -301,54 +421,92 @@ final class AccountKeeper: @unchecked Sendable {
   }
 
   func sendCode(_ email: String) async throws {
-    guard let auth else { throw AccountError.unavailable }
+    let attempt = UUID()
+    generation = attempt
+    guard let legacy else { throw AccountError.unavailable }
+    let service: NeonAuth
+    if discover, let web { service = try await legacy.service(web: web) }
+    else { service = legacy }
     let email = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    try await auth.sendCode(email)
+    try await service.sendCode(email)
+    guard generation == attempt else { throw CancellationError() }
+    auth = service
+    challenge = nil
+    challenged = false
     step = .code(email: email)
   }
 
   func verify(_ code: String) async throws {
-    guard let auth, case .code(let email) = step else { throw AccountError.unavailable }
-    try await admit(auth.verify(email, code: code.filter(\.isNumber)))
+    guard let auth, !challenged, case .code(let email) = step else { throw AccountError.unavailable }
+    let attempt = generation
+    let result = try await auth.verify(email, code: code.filter(\.isNumber))
+    guard attempt == generation else { throw CancellationError() }
+    switch result {
+    case .challenge(let cookies):
+      challenge = cookies
+      challenged = true
+    case .admitted(let session): try await admit(session)
+    }
+  }
+
+  func factor(_ code: String, backup: Bool) async throws {
+    guard let challenge, let auth else { throw AccountError.unavailable }
+    let attempt = generation
+    let result = try await auth.factor(code, backup: backup, cookies: challenge)
+    guard attempt == generation else { throw CancellationError() }
+    self.challenge = nil
+    challenged = false
+    try await admit(result)
   }
 
   /// Ends a Google or Apple sign-in, from the address the website sent back.
   func finish(_ returned: URL, cookies: [String: String]) async throws {
+    let attempt = generation
     let items = URLComponents(url: returned, resolvingAgainstBaseURL: false)?.queryItems
     guard let auth, let verifier = items?.first(where: { $0.name == "neon_auth_session_verifier" })?.value,
       let session = try await auth.session(cookies, verifier: verifier)
     else { throw AccountError.unavailable }
+    guard attempt == generation else { throw CancellationError() }
     try await admit(session)
   }
 
   func confirmAge() async throws {
     guard case .age(var session, _) = step else { return }
+    let attempt = generation
     let me = try await me(session.jwt, method: "POST", path: "age", body: ["confirmed": true])
     guard me.ageConfirmed else { throw AccountError.unavailable }
     session.founder = me.founder ?? false
-    try keep(session)
+    try await publish(session, attempt: attempt)
   }
 
   /// Back to the start. Also the "No" to the age question.
   func signOut() async {
     var cookies = keeper.session?.cookies
     if case .age(let session, _) = step { cookies = session.cookies }
+    generation = UUID()
     refreshing?.cancel()
-    try? keeper.set(nil)
-    step = .signedOut
-    // The phone has forgotten the session either way; this ends it at Neon too.
-    if let auth, let cookies { try? await auth.signOut(cookies) }
+    let service = auth
+    do { try keep(nil) } catch { return }
+    challenged = false
+    challenge = nil
+    auth = legacy
+    if let service, let cookies { try? await service.signOut(cookies) }
   }
 
   func deleteAccount() async throws {
+    guard try await remove([]).isEmpty else { throw AccountError.refused(409) }
+  }
+
+  func remove(_ choices: [[String: String]]) async throws -> [ExitTeam] {
+    let attempt = generation
     await refresh()
-    guard let api, let session = keeper.session, !session.lapsed else { throw AccountError.unavailable }
-    let (_, response) = try await transport.data(
-      for: SceneHTTP.request(api, token: session.jwt, method: "DELETE"))
-    guard (200...299).contains(response.statusCode) else {
-      throw AccountError.refused(response.statusCode)
-    }
-    await signOut()
+    guard attempt == generation, let session = keeper.session, !session.founder,
+      !session.usableToken.isEmpty else { throw AccountError.unavailable }
+    let client = try portal(session, organization: session.profile?.homeOrganizationId)
+    let teams = try await client.delete(choices, rights: session.pending != nil)
+    guard attempt == generation else { throw CancellationError() }
+    if teams.isEmpty { await signOut() }
+    return teams
   }
 
   /// Renews the token when it has under five minutes left. Offline, the old one stays.
@@ -363,6 +521,10 @@ final class AccountKeeper: @unchecked Sendable {
       // A sign-out or another sign-in meanwhile wins.
       guard self.keeper.session == session else { return }
       var next = answer ?? session
+      if session.profile != nil, let answer, answer.email != session.email { return }
+      next.profile = session.profile
+      next.pending = session.pending
+      next.privacy = session.privacy
       next.founder = session.founder
       next.lapsed = answer == nil
       try? self.keep(next)
@@ -390,19 +552,87 @@ final class AccountKeeper: @unchecked Sendable {
     return try JSONDecoder().decode(Me.self, from: data)
   }
 
-  private func admit(_ session: AccountSession) async throws {
+  private func portal(_ session: AccountSession, organization: UUID? = nil) throws -> AccountPortal {
+    guard let api, !session.lapsed else { throw AccountError.unavailable }
+    return AccountPortal(api: api.deletingLastPathComponent(), jwt: session.jwt,
+      organization: organization, transport: transport)
+  }
+
+  func client() throws -> AccountPortal {
+    guard let session = keeper.session, !session.usableToken.isEmpty, let profile = session.profile
+    else { throw AccountError.unavailable }
+    return try portal(session, organization: profile.organization.id)
+  }
+
+  func security(change: [String: String]? = nil) async throws -> NeonAuth.Security? {
+    guard let session = keeper.session, !session.usableToken.isEmpty, let auth else {
+      throw AccountError.unavailable
+    }
+    let result = try await auth.security(session, change: change)
+    guard session == keeper.session else { throw CancellationError() }
+    return result
+  }
+
+  func resolvePending() async throws {
+    guard let pending, pending.blocked, let session = keeper.session else { throw AccountError.unavailable }
+    let api = try portal(session)
+    if pending.deletionAt != nil { try await api.cancel() }
+    else { try await api.agree(pending.terms) }
+    guard keeper.session == session else { throw CancellationError() }
+    try await admit(session)
+  }
+
+  func reload(selecting organization: UUID? = nil) async throws {
+    guard discover, let session = keeper.session, !session.lapsed else { return }
+    try await admit(session, selecting: organization ?? session.profile?.organization.id)
+  }
+
+  private func admit(_ incoming: AccountSession, selecting organization: UUID? = nil) async throws {
+    let attempt = UUID()
+    generation = attempt
+    var session = incoming
+    if discover {
+      session.pending = try await portal(session).pending()
+      if session.pending?.deletionAt != nil {
+        guard attempt == generation else { throw CancellationError() }
+        session.profile = nil
+        session.privacy = nil
+        try keep(session)
+        return
+      }
+    }
     let me = try await me(session.jwt)
+    guard attempt == generation else { throw CancellationError() }
     guard me.ageConfirmed else {
       step = .age(session, minimum: me.minAge)
       return
     }
-    var session = session
     session.founder = me.founder ?? false
+    try await publish(session, attempt: attempt, selecting: organization)
+  }
+
+  private func publish(_ incoming: AccountSession, attempt: UUID, selecting organization: UUID? = nil) async throws {
+    var session = incoming
+    if discover && session.pending?.blocked != true {
+      let result = try await portal(session, organization: organization).profile()
+      if let organization, result?.organization.id != organization { throw AccountError.unavailable }
+      if let previous = session.profile, result?.id != previous.id { throw AccountError.unavailable }
+      session.profile = result
+      if session.pending != nil {
+        guard let result else { throw AccountError.unavailable }
+        session.privacy = try await portal(session, organization: result.organization.id).privacy()
+      } else { session.privacy = nil }
+    }
+    guard attempt == generation else { throw CancellationError() }
     try keep(session)
   }
 
-  private func keep(_ session: AccountSession) throws {
+  private func keep(_ session: AccountSession?) throws {
     try keeper.set(session)
+    profile = session?.profile
+    pending = session?.pending
+    privacy = session?.privacy
+    scope = keeper.scope
     step = Self.step(session)
   }
 }
