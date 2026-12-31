@@ -22,7 +22,7 @@ struct Site {
   let lot: AreaProposal
   let avoid: [AreaProposal]
 
-  init(_ name: String, pad: SIMD2<Double> = [20, 32.5]) throws {
+  init(_ name: String, pad: SIMD2<Double> = [20, 32.5], fixture: SimulatedWorld? = nil) throws {
     passage = Passage(rawValue: name)
     switch name {
     case "glass": world = SimulatedWorld(home: 4, seed: 2)
@@ -34,7 +34,9 @@ struct Site {
     case "ranch":
       // Start beside the east barn, with a facade in LiDAR range.
       world = try SimulatedWorld(site: .property, seed: 2).launching(at: pad)
-    default: throw DroneFailure.refused("Unknown site")
+    default:
+      guard let fixture else { throw DroneFailure.refused("Unknown site") }
+      world = fixture
     }
     lot = AreaProposal(
       id: "lot", name: name.capitalized, source: .parcel,

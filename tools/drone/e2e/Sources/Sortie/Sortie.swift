@@ -16,8 +16,12 @@ import Foundation
 
   static func run() async throws {
     let args = CommandLine.arguments
-    let site = try Site(args[2])
+    let site = try Site(args[2], fixture: Fixtures.world(args[2]))
     switch args[1] {
+    case "metre-fit": try Fixtures.check(args[3])
+    case "metre-geometry": try MetreGeometry(site.world, step: Double(args[3]) ?? 0).run()
+    case "metre-path":
+      try await MetrePath(site).measure(site, directory: args[3], python: args[4], script: args[5])
     case "control":
       try await control(site, scenario: site.passage, input: args[3], without: args[4])
     case "wall": try await replayWall(site, directory: args[3])
