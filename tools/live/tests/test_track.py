@@ -6,11 +6,11 @@ import json
 
 import numpy as np
 from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
+from test_live_path import FRAMES, LENS, scan
+from test_shape import camera, depth, pose, shapes
 
 from buildup.shape import Shapes
 from buildup.track import FLIP, KEPT, Mark, Track
-from tests.test_live_path import FRAMES, LENS, scan
-from tests.test_shape import camera, depth, pose, shapes
 
 K = LENS / [128, 96, 128, 96]
 STEP = 200
