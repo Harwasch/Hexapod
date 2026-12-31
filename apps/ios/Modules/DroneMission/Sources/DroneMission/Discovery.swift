@@ -214,7 +214,7 @@ public struct MissionEvents: Sendable {
     var events: [MissionEvent] = [], cost = 0.0
     for a in areas {
       if !mission.scan.contains(where: { $0.id == a.id }) {
-        if !adjacent.contains(a.id), mission.scan.contains(where: { touches(a.area, $0) }) {
+        if !adjacent.contains(a.id), isAdjacent(a.area, to: mission.scan) {
           adjacent.insert(a.id)
           events.append(.adjacent(a.id))
         }
@@ -242,9 +242,43 @@ public struct MissionEvents: Sendable {
     return events
   }
 
-  private func touches(_ a: AreaProposal, _ b: Area) -> Bool {
+  private enum Relation { case covered, adjacent, separate }
+
+  private func isAdjacent(_ a: AreaProposal, to scan: [Area]) -> Bool {
+    var touches = false
+    for area in scan {
+      switch relation(a, area) {
+      case .covered: return false
+      case .adjacent: touches = true
+      case .separate: continue
+      }
+    }
+    return touches
+  }
+
+  private func relation(_ a: AreaProposal, _ b: Area) -> Relation {
     if let lo = a.floor, let hi = a.ceiling, let floor = b.floor, let ceiling = b.ceiling,
-      lo >= ceiling || hi <= floor { return false }
+      lo >= ceiling || hi <= floor { return .separate }
+    // Room IDs and plan IDs differ. Look for actual new ground, including a
+    // crossing where neither polygon has a vertex near the other boundary.
+    typealias Point = SIMD2<Double>
+    func side(_ p: Point, _ q: Point, _ r: Point) -> Double {
+      (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
+    }
+    var outside = false
+    for i in a.outline.indices {
+      let p = a.outline[i], q = a.outline[(i + 1) % a.outline.count]
+      var inside = false, boundary = false
+      for j in b.outline.indices {
+        let u = b.outline[j], v = b.outline[(j + 1) % b.outline.count]
+        let s = side(u, v, p)
+        if s * side(u, v, q) < 0 && side(p, q, u) * side(p, q, v) < 0 { return .adjacent }
+        if s == 0 && ((p - u) * (p - v)).sum() <= 0 { boundary = true }
+        if (u.y > p.y) != (v.y > p.y), (s > 0) == (v.y > u.y) { inside.toggle() }
+      }
+      if !inside && !boundary { outside = true }
+    }
+    if !outside { return .covered }
     let margin = 2 * a.error + b.error
     func near(_ p: SIMD2<Double>, _ ring: [SIMD2<Double>]) -> Bool {
       for i in ring.indices {
@@ -256,6 +290,7 @@ public struct MissionEvents: Sendable {
       }
       return false
     }
-    return a.outline.contains { near($0, b.outline) } || b.outline.contains { near($0, a.outline) }
+    let touches = a.outline.contains { near($0, b.outline) } || b.outline.contains { near($0, a.outline) }
+    return touches ? .adjacent : .separate
   }
 }
