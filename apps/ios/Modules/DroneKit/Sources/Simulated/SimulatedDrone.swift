@@ -278,10 +278,13 @@ public actor SimulatedDrone: Drone {
       // Simulated downward protection holds over a moving obstruction.
       target.y = world.vehicle == nil ? -0.42 : 0
     default:
-      yawSpeed += (lag.w - yawSpeed) * (dt / 0.12)
+      let rates = profile.fullStick
+      yawSpeed += (lag.w * (rates?.turn ?? 0) - yawSpeed) * (dt / 0.12)
       yaw += dt * yawSpeed
-      target = V(
-        lag.x * cos(yaw) + lag.z * sin(yaw), 0.8 * lag.y, lag.x * sin(yaw) - lag.z * cos(yaw))
+      let x = lag.x * (rates?.right ?? 0), z = lag.z * (rates?.forward ?? 0)
+      target = V(x * cos(yaw) + z * sin(yaw), lag.y * (rates?.up ?? 0), x * sin(yaw) - z * cos(yaw))
+      let speed = (target * target).sum().squareRoot()
+      if speed > profile.speedCap { target *= profile.speedCap / speed }
       // Residual after the simulated aircraft's position controller.
       target += world.wind * (0.012 * sin(now * 0.7))
       if now - gustAt < 0.65 { target += V(0.34, 0, -0.12) }
