@@ -133,3 +133,31 @@ struct PadImage {
   change.frame.lens.fx = 1.01
   #expect(!attempt(change))
 }
+
+@Test func mapAloneCannotCommitToLanding() {
+  var f = Fixture()
+  f.prime()
+  f.showPad = false
+  f.wish.phase = .land
+  let d = f.step(0)
+  #expect(!d.landing && d.action == .none)
+  f.wish.phase = .goHome
+  #expect(f.step(0.1).sticks.forward > 0)
+}
+
+@Test func inspectSlowlyAndSettleBeforeExplorerCommit() {
+  var f = Fixture()
+  f.prime()
+  f.wish.phase = .goHome
+  let crossing = f.step(0)
+  #expect(crossing.gimbalPitch == testProfile.gimbalRange.lowerBound)
+  #expect(crossing.sticks.forward > 0 && crossing.sticks.forward <= 0.23)
+  f.telemetry.velocity = [0, 0, -0.1]
+  f.wish.phase = .land
+  let braking = f.step(0.1)
+  #expect(!braking.landing && braking.sticks == .neutral && braking.action == .none)
+  f.telemetry.velocity = .zero
+  #expect(f.step(0.2).action == .land)
+  f.wish.phase = .explore
+  #expect(f.step(0.3).landing && f.step(0.4).sticks == .neutral)
+}

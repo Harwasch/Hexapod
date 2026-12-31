@@ -325,11 +325,15 @@ public struct FlightGuardCore: Sendable {
     let routeCost: Double?
     if case .seconds(let cost) = route, cost.isFinite, cost >= 0 { routeCost = cost }
     else { routeCost = nil }
-    if routeCost != nil && !launching && (wish.phase == .land || wish.phase == .done) {
-      seeking = seeking ?? .explorer
-    }
+    // A planner request has no authority on the next tick. Only a person
+    // can enter persistent seeking before there is a verified pad.
+    let wantsPad = flying && seeking == nil && (wish.phase == .land || wish.phase == .done)
+    let nearPad = hypot(position.x - home.x, position.z - home.z) <= 0.4
+    let inspecting = profile.simulated && flying && nearPad && wish.phase == .goHome
     let turning = seeking == nil && abs(wish.turn) > 0.1 && wish.phase != .hover
     var velocity = !turning && (wish.phase == .explore || wish.phase == .goHome) ? wish.velocity : .zero
+    // Assumed simulated inspection pace, consistent with the explorer pad pass.
+    if inspecting && velocity.length > 0.23 { velocity *= 0.23 / velocity.length }
     var diversion: Double?
     if seeking != nil {
       velocity = .zero
@@ -441,6 +445,14 @@ public struct FlightGuardCore: Sendable {
     if routeCost == nil && seeking == nil {
       return Decision(reason: .noWayHome, helpReason: .noWayHome)
     }
+    if wantsPad {
+      if clear && momentum <= 0.03 {
+        landing = .explorer
+        return descend(time, t, down: false, canPush: flying, clear: true)
+      }
+      return Decision(reason: .explorer, gimbalPitch: profile.gimbalRange.lowerBound,
+        helpReason: clear ? nil : .landingSiteUnverified)
+    }
     let currentBox = box + SIMD3(0, discrepancy, 0)
     if flying && (!boundary.allows(position, position, box: currentBox) || high >= ceiling) {
       // Ignore every planner axis and gimbal command until back inside. Stop before
@@ -483,7 +495,8 @@ public struct FlightGuardCore: Sendable {
     if let seeking {
       guard let diversion, !blocked, seconds > reserve + diversion / returnSpeed + 3,
         travel(direction, diversion) >= diversion else {
-        return Decision(reason: seeking, landing: true, helpReason: .noSafeDiversion)
+        return Decision(reason: seeking, gimbalPitch: profile.gimbalRange.lowerBound,
+          landing: true, helpReason: .noSafeDiversion)
       }
     }
     if blocked { return Decision(reason: .blocked) }
@@ -507,7 +520,7 @@ public struct FlightGuardCore: Sendable {
     let scaled = bodyMotion / SIMD3(full.right, full.up, full.forward)
     let axes = scaled / max(1, scaled.max(), -scaled.min())
     let turn = coarse || seeking != nil || wish.phase == .hover ? 0 : min(1, max(-1, wish.turn / full.turn)) * pose.confidence
-    let pitch = wish.gimbalPitch.map { min(profile.gimbalRange.upperBound, max(profile.gimbalRange.lowerBound, $0)) }
+    let pitch = inspecting ? profile.gimbalRange.lowerBound : wish.gimbalPitch.map { min(profile.gimbalRange.upperBound, max(profile.gimbalRange.lowerBound, $0)) }
     return Decision(reason: seeking ?? .explorer,
       sticks: Sticks(right: axes.x, up: axes.y, forward: -axes.z, turn: turn),
       gimbalPitch: seeking == nil ? pitch : nil, landing: seeking != nil)
