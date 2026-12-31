@@ -60,3 +60,8 @@ it("requires a separate press after bringing a hidden outline into view", () => 
   expect(refocus).toHaveBeenCalledOnce();
   expect(answer).not.toHaveBeenCalled();
 });
+
+it("rounds a fractional battery estimate up like the flight phone", () => {
+  render(<Question {...props} answer={vi.fn()} cost={3.141592653589793} />);
+  expect(screen.getByLabelText("Battery cost")).toHaveTextContent("−4%");
+});
