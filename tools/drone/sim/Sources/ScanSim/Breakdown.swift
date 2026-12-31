@@ -12,6 +12,9 @@ struct Breakdown: Codable {
   var forced: Bool { landingReason != "explorer" || shaftAge == nil }
   var planningMS = 0.0
   var spin = 0.0
+  var airHoverSeconds: Double?
+  var padTimeouts: Int?
+  var awaitingGuardLanding: Bool?
   var hover = 0.0
   var turn = 0.0
   var travel = 0.0

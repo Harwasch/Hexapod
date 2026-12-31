@@ -51,6 +51,11 @@ public actor DroneExplorer: DroneExploring {
   private var aligned = false
   private var returning = false, landing = false
   private var rescanUntil = 0.0
+  private var air = AirSurvey()
+  private var measuredAt = -Double.infinity
+  private var feedbackAt = -Double.infinity
+  private var positioning = false
+  public var airHoverSeconds: Double { air.seconds }
   private var padPass = PadPass()
   public private(set) var padTimeouts = 0
   public private(set) var awaitingGuardLanding = false
@@ -196,6 +201,10 @@ public actor DroneExplorer: DroneExploring {
     returning = false
     landing = false
     rescanUntil = 0
+    air = AirSurvey()
+    measuredAt = -.infinity
+    feedbackAt = -.infinity
+    positioning = false
     padPass = PadPass()
     padTimeouts = 0
     awaitingGuardLanding = false
@@ -365,7 +374,18 @@ public actor DroneExplorer: DroneExploring {
     return target?.position
   }
 
+  /// Optional feedback from the decision on this tick. The guard owns
+  /// the estimate. Its value can only shorten a measurement wait.
+  public func observeGuard(_ reason: FlightGuardCore.Reason, at time: Double, windAllowance: Double)
+  {
+    guard let profile, time.isFinite, time == lastTime, time > feedbackAt else { return }
+    feedbackAt = time
+    measuredAt =
+      reason == .explorer && (0..<profile.wind).contains(windAllowance) ? time : -.infinity
+  }
+
   public func wish(pose: PoseEstimate, telemetry t: Telemetry, now: Double) -> FlightWish {
+    positioning = false
     let previous = lastPose?.time
     var wish = navigate(pose: pose, telemetry: t, now: now)
     guard trackerAware, let survey, let profile, let body = pose.body, lastPose == pose,
@@ -380,7 +400,9 @@ public actor DroneExplorer: DroneExploring {
     // Score the same pitch we intend to fly. Neither a map refresh nor a
     // recovery request can substitute another pitch mid-pass.
     if let stage { wish.gimbalPitch = stage.pitch }
-    if !padPass.active && !inspectingPad && (pass?.returning != true || wish.phase == .goHome) {
+    if !positioning && !padPass.active && !inspectingPad
+      && (pass?.returning != true || wish.phase == .goHome)
+    {
       let bound = pose.sweepBound(
         age: now - min(pose.time, t.receivedAt), speed: 0.16,
         braking: profile.fullStick?.braking ?? 0, wind: profile.wind)
@@ -401,7 +423,9 @@ public actor DroneExplorer: DroneExploring {
           direction: direction, request: request, pose: pose, telemetry: t,
           profile: profile, map: survey.volume, now: now)
       }
-      if drift.expired && padPass.active {
+      if drift.expired && positioning {
+        air.stop()
+      } else if drift.expired && padPass.active {
         if !padPass.final { padPass.finish() }
       } else if drift.expired {
         // Do not spend a battery cycling through rejected starts. Recheck
@@ -534,6 +558,24 @@ public actor DroneExplorer: DroneExploring {
       } else {
         reacquireUntil = 0
       }
+    }
+    if !air.finished && trackerAware {
+      if !returning, !padPass.active, remaining > returnSeconds + 70,
+        profile.simulated, profile.wind == 0.45, pose.source == .camera,
+        pose.camera != nil, pose.velocity != nil, t.velocity != nil,
+        pose.confidence >= 0.75, pose.error <= 0.08,
+        (p - home).length <= 0.4, map.clear(p, home, box),
+        let request = air.request(
+          at: p, box: box, map: map, now: now,
+          measured: (0...0.15).contains(now - measuredAt))
+      {
+        positioning = true
+        routeHome = [home]
+        returnSeconds = FlightBudget.travel(from: p, path: routeHome) + 12
+        sinceProgress = now
+        return request
+      }
+      air.stop()
     }
     if var pass {
       let result = pass.wish(

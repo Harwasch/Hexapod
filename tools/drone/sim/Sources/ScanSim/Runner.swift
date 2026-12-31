@@ -149,7 +149,8 @@ private final class Pilot {
   func start(_ explorer: isolated DroneExplorer, checkpoint: Data?) throws {
     // In the direct arm both consumers must see the same handheld scan.
     // Synthetic stereo pairs belong only to the fitted simulation.
-    var scan = camera == nil ? world.spinScan(rgb: false, extended: true) : CameraControl.scan(world)
+    var scan =
+      camera == nil ? world.spinScan(rgb: false, extended: true) : CameraControl.scan(world)
     if camera == nil { stereo.sweep(world, scan: &scan) }
     breakdown.spin = Double(scan.keyframes.count) * 0.5
     try explorer.begin(scan: scan, space: world.space, profile: profile, resume: checkpoint)
@@ -218,6 +219,7 @@ private final class Pilot {
       pictureAt: video?.time ?? -.infinity, space: map, appAt: state.now,
       command: !launched && tick >= 20 && pose.usableLock ? .takeOff : .none,
       returnBudget: explorer.currentReturnBudget)
+    explorer.observeGuard(decision.reason, at: state.now, windAllowance: guardCore.windAllowance)
     if decision.action == .takeOff { launched = true }
     timings.append((ProcessInfo.processInfo.systemUptime - begin) * 1000)
     breakdown.land(state: state, pose: pose, decision: decision, profile: profile, map: map)
@@ -324,6 +326,9 @@ private final class Pilot {
       getrusage(RUSAGE_SELF, &usage)
       let memory = usage.ru_maxrss / 1024
     #endif
+    breakdown.airHoverSeconds = explorer.airHoverSeconds
+    breakdown.padTimeouts = explorer.padTimeouts
+    breakdown.awaitingGuardLanding = explorer.awaitingGuardLanding
     return Result(
       tracker: configuration.id, planner: configuration.planner, pictures: tracker.pictures,
       visual: tracker.visual, coarseFixes: tracker.coarse,

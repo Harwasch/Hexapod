@@ -27,12 +27,13 @@ final class CameraControl: SimTracking {
   }
   func estimate(_ state: SimulationState) -> PoseEstimate { latest }
 
-  static func scan(_ world: SimulatedWorld) -> SpinScan {
+  static func scan(_ world: SimulatedWorld, recordedPad: Pose? = nil) -> SpinScan {
     var scan = world.spinScan(rgb: false, extended: true)
+    if let recordedPad { scan.launch = recordedPad }
     // Lower the phone to the launch pad. Limit measured LiDAR range
     // even if there is a distant textured wall.
     for step in 0...5 {
-      let p = world.launch.position + P(0.008, 1.205 - 0.24 * Double(step), 0.008)
+      let p = scan.launch.position + P(0.008, 1.205 - 0.24 * Double(step), 0.008)
       let pose = SimulatedWorld.pose(at: p, yaw: 0)
       let t = Double(scan.keyframes.count) * 0.5
       var key = world.render(camera: pose, time: t, rgb: false)
