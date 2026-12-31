@@ -11,6 +11,9 @@ dependencies = [
   "torchvision==0.29.2+cpu",
   "rtree>=1.4.1",
   "xatlas>=0.0.11",
+  "mujoco>=4.2,<4.3",
+  "coacd>=1.0.5",
+  "fast-simplification>=0.2.0",
 ]
 
 [tool.uv]
@@ -42,7 +45,7 @@ line-length = 100
 strict = true
 
 [[tool.mypy.overrides]]
-module = ["agent.*", "worldops.*", "sim.*", "model_ratchet", "scipy.*"]
+module = ["agent.*", "worldops.*", "sim.*", "worldops_sim.*", "mujoco", "model_ratchet", "scipy.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

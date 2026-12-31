@@ -9,6 +9,7 @@ import io
 import conftest  # noqa: F401 - add the live simulator path when run as a script.
 import numpy as np
 from agent.geometry import Frame
+from noisy import noisy
 from numpy.typing import NDArray
 from PIL import Image
 from sim.room import BASE, Box, look, render
@@ -17,7 +18,7 @@ from test_fit import example
 from room_bench.fit import fit
 from room_bench.inputs import decode
 from room_bench.model import Row, load_glb
-from room_bench.paint import paint
+from room_bench.paint import paint, unseen
 
 F = NDArray[np.float64]
 TRAIN = [
@@ -118,10 +119,12 @@ def photo(case: str, eye: tuple[float, float, float], ref: str, exposure: float 
     return decode(row, encoded.getvalue(), depth.tobytes())
 
 
-def painted(case: str) -> tuple[bytes, bytes, Row]:
+def painted(case: str, *, clean: bool = False) -> tuple[bytes, bytes, Row]:
     data, depth_views, _ = example(case)
     draft = load_glb(data)
     draft.meshes["shell"].visual.face_colors = [199, 199, 199, 255]  # type: ignore[union-attr]
+    if not clean:
+        depth_views = noisy(depth_views, 6100)
     fitted, _ = fit(draft.encode(), depth_views, "target")
     cameras = [
         photo(case, eye, f"source-{i}", gain)
@@ -129,11 +132,13 @@ def painted(case: str) -> tuple[bytes, bytes, Row]:
             zip(TRAIN, (1.0, 0.8, 1.0, 1.25, 0.8, 1.0, 1.25, 1.0), strict=True)
         )
     ]
+    if not clean:
+        cameras = noisy(cameras, 6200)
     result, report = paint(fitted, cameras, "target")
     return fitted, result, report
 
 
-def figure(case: str, data: bytes) -> Image.Image:
+def figure(case: str, data: bytes, *, tint: bool = False) -> Image.Image:
     """A new camera on the actual baked triangles with a neutral studio floor."""
     import cv2
     from agent.rendering import render as draw
@@ -153,7 +158,13 @@ def figure(case: str, data: bytes) -> Image.Image:
         np.empty((800, 1024, 3), np.uint8),
         simulated=True,
     )
-    rgb, z = draw([surface(mesh)], f)
+    geom = surface(mesh)
+    if tint:
+        mask = np.asarray(Image.open(io.BytesIO(unseen(data, "target")))) > 0
+        texture = geom.texture.copy()
+        texture[mask] = 0.35 * texture[mask] + 0.65 * np.array([255, 0, 210])
+        geom.texture = texture
+    rgb, z = draw([geom], f)
     # A projected shadow plus contact darkening at the feet.
     v, u = np.indices(z.shape)
     background = np.array([246, 242, 233]) - ((u + v) / 180.0)[:, :, None]
@@ -177,6 +188,10 @@ if __name__ == "__main__":
     folder = Path(__file__).resolve().parents[1] / "figures"
     folder.mkdir(exist_ok=True)
     for subject in ("crate", "table"):
-        _, output, info = painted(subject)
+        _, output, info = painted(subject, clean=True)
         figure(subject, output).save(folder / f"simulated-{subject}.png", optimize=True)
+        if subject == "crate":
+            figure(subject, output, tint=True).save(
+                folder / "simulated-crate-unseen.png", optimize=True
+            )
         print(subject, info)

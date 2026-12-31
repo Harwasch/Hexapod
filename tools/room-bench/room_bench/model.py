@@ -12,6 +12,7 @@ from typing import Any
 import numpy as np
 import trimesh
 from agent.rendering import Geometry
+from numpy.typing import NDArray
 
 Row = dict[str, Any]
 
@@ -71,7 +72,7 @@ def surface(mesh: trimesh.Trimesh) -> Geometry:
     return Geometry(vertices, mesh.faces, texture)
 
 
-def objects(doc: Row, meshes: dict[str, trimesh.Trimesh]) -> list[Row]:
+def objects(doc: Row, meshes: dict[str, trimesh.Trimesh], *, draft: bool = False) -> list[Row]:
     nodes = doc["nodes"]
     names = [n.get("name") for n in nodes if "mesh" in n]
     if (
@@ -86,7 +87,10 @@ def objects(doc: Row, meshes: dict[str, trimesh.Trimesh]) -> list[Row]:
         if "mesh" not in node:
             continue
         extra = node.get("extras", {})
-        if "collision" not in extra:
+        pending = draft and "movable" in extra and "collision" not in extra
+        if pending:
+            extra = {**extra, "collision": [] if extra["movable"] else "static"}
+        elif "collision" not in extra:
             continue
         name = node["name"]
         mass, movable = extra.get("massKg"), extra.get("movable")
@@ -108,7 +112,7 @@ def objects(doc: Row, meshes: dict[str, trimesh.Trimesh]) -> list[Row]:
                 raise ValueError("movable object needs convex collision children")
         else:
             children = {nodes[i].get("name") for i in node.get("children", [])}
-            if not isinstance(collision, list) or not collision:
+            if not isinstance(collision, list) or (not collision and not pending):
                 raise ValueError("missing collision children")
             for key in collision:
                 if (
@@ -141,7 +145,7 @@ class Model:
     meshes: dict[str, trimesh.Trimesh]
     rows: list[Row]
 
-    def encode(self) -> bytes:
+    def encode(self, *, draft: bool = False) -> bytes:
         """Build named GLB nodes from world-space meshes and per-object metadata."""
         scene = trimesh.Scene()
         used: set[str] = set()
@@ -164,14 +168,14 @@ class Model:
         if used != self.meshes.keys():
             raise ValueError("unassigned mesh")
         data = bytes(scene.export(file_type="glb"))  # type: ignore[no-untyped-call]
-        objects(header(data), self.meshes)
+        objects(header(data), self.meshes, draft=draft)
         return data
 
     def geometry(self) -> list[Geometry]:
         return [surface(self.meshes[row["name"]]) for row in self.rows]
 
 
-def load_glb(data: bytes, *, final: bool = False) -> Model:
+def load_glb(data: bytes, *, final: bool = False, require_metadata: bool = False) -> Model:
     doc = header(data)
     scene = trimesh.load_scene(io.BytesIO(data), file_type="glb", process=False)
     meshes = {}
@@ -181,8 +185,10 @@ def load_glb(data: bytes, *, final: bool = False) -> Model:
         meshes[mesh.metadata["node"]] = mesh
     if not meshes:
         raise ValueError("empty GLB")
-    if final or any("collision" in n.get("extras", {}) for n in doc["nodes"]):
-        rows = objects(doc, meshes)
+    if require_metadata and not any("movable" in n.get("extras", {}) for n in doc["nodes"]):
+        raise ValueError("expected object metadata and static shell")
+    if final or require_metadata or any("collision" in n.get("extras", {}) for n in doc["nodes"]):
+        rows = objects(doc, meshes, draft=not final)
     else:
         rows = [{"name": key} for key in meshes]
     return Model(meshes, rows)
@@ -203,7 +209,10 @@ def write_room(
             "seconds": seconds,
             "tools": log,
             "versions": versions,
-            "packages": {key: version(key) for key in ("worldops", "trimesh", "lpips", "torch")},
+            "packages": {
+                key: version(key)
+                for key in ("worldops", "trimesh", "lpips", "torch", "coacd", "mujoco")
+            },
         },
         indent=2,
         allow_nan=False,
@@ -269,3 +278,41 @@ def _with_header(doc: Row, rest: bytes) -> bytes:
         + encoded
         + rest
     )
+
+
+class GlbEditor:
+    """Append primitives or images without re-encoding existing scene data."""
+
+    def __init__(self, data: bytes) -> None:
+        self.doc = header(data)
+        self.binary = bytearray(binary_chunk(data))
+
+    def encode(self) -> bytes:
+        self.doc["buffers"][0]["byteLength"] = len(self.binary)
+        return pack_glb(self.doc, bytes(self.binary))
+
+    def append(self, key: str, value: Row) -> int:
+        rows = self.doc.setdefault(key, [])
+        rows.append(value)
+        return len(rows) - 1
+
+    def view(self, payload: bytes) -> int:
+        self.binary.extend(b"\0" * (-len(self.binary) % 4))
+        offset = len(self.binary)
+        self.binary.extend(payload)
+        return self.append(
+            "bufferViews", {"buffer": 0, "byteOffset": offset, "byteLength": len(payload)}
+        )
+
+    def accessor(self, values: NDArray[np.generic], kind: str) -> int:
+        index = kind == "SCALAR"
+        array = values.astype("<u4" if index else "<f4")
+        row: Row = {
+            "bufferView": self.view(array.tobytes()),
+            "componentType": 5125 if index else 5126,
+            "count": len(values),
+            "type": kind,
+        }
+        if kind == "VEC3":
+            row.update(min=array.min(0).tolist(), max=array.max(0).tolist())
+        return self.append("accessors", row)

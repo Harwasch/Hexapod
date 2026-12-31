@@ -14,7 +14,7 @@ from PIL import Image
 from scipy.ndimage import distance_transform_edt
 from scipy.spatial import cKDTree
 
-from .model import Model, Row, binary_chunk, header, load_glb, pack_glb
+from .model import GlbEditor, Model, Row, binary_chunk, header, load_glb
 
 F = NDArray[np.float64]
 I = NDArray[np.int64]
@@ -226,43 +226,18 @@ def store_texture(
     data: bytes, name: str, atlas: Atlas, color: RGB, mask: RGB, share: float
 ) -> bytes:
     """Append a private primitive for the target, even if the input mesh is instanced."""
-    doc = header(data)
+    editor = GlbEditor(data)
+    doc = editor.doc
     node = next(n for n in doc["nodes"] if n.get("name") == name)
     source = doc["meshes"][node["mesh"]]
     primitives = source["primitives"]
     if len(primitives) != 1 or "skin" in node or "targets" in primitives[0]:
         raise ValueError("paint requires one rigid mesh primitive")
-    binary = bytearray(binary_chunk(data))
-
-    def append(key: str, value: Row) -> int:
-        rows = doc.setdefault(key, [])
-        rows.append(value)
-        return len(rows) - 1
-
-    def view(payload: bytes) -> int:
-        binary.extend(b"\0" * (-len(binary) % 4))
-        offset = len(binary)
-        binary.extend(payload)
-        return append(
-            "bufferViews", {"buffer": 0, "byteOffset": offset, "byteLength": len(payload)}
-        )
-
-    def accessor(values: NDArray[np.generic], kind: str) -> int:
-        index = kind == "SCALAR"
-        array = values.astype("<u4" if index else "<f4")
-        row: Row = {
-            "bufferView": view(array.tobytes()),
-            "componentType": 5125 if index else 5126,
-            "count": len(values),
-            "type": kind,
-        }
-        if kind == "VEC3":
-            row.update(min=array.min(0).tolist(), max=array.max(0).tolist())
-        return append("accessors", row)
 
     def image(label: str, pixels: RGB) -> int:
-        return append(
-            "images", {"name": label, "mimeType": "image/png", "bufferView": view(png(pixels))}
+        return editor.append(
+            "images",
+            {"name": label, "mimeType": "image/png", "bufferView": editor.view(png(pixels))},
         )
 
     # Preserve the original scene graph, including fitted transforms and
@@ -274,13 +249,13 @@ def store_texture(
     ):
         raise ValueError("unsupported triangle orientation")
     attributes = {
-        "POSITION": accessor(local.vertices[atlas.remap], "VEC3"),
-        "TEXCOORD_0": accessor(atlas.uv, "VEC2"),
+        "POSITION": editor.accessor(local.vertices[atlas.remap], "VEC3"),
+        "TEXCOORD_0": editor.accessor(atlas.uv, "VEC2"),
     }
     if "NORMAL" in primitives[0]["attributes"]:
-        attributes["NORMAL"] = accessor(local.vertex_normals[atlas.remap], "VEC3")
-    texture = append("textures", {"source": image(name, color)})
-    material = append(
+        attributes["NORMAL"] = editor.accessor(local.vertex_normals[atlas.remap], "VEC3")
+    texture = editor.append("textures", {"source": image(name, color)})
+    material = editor.append(
         "materials",
         {
             "pbrMetallicRoughness": {
@@ -292,17 +267,16 @@ def store_texture(
     )
     prim = {
         "attributes": attributes,
-        "indices": accessor(atlas.faces.ravel(), "SCALAR"),
+        "indices": editor.accessor(atlas.faces.ravel(), "SCALAR"),
         "material": material,
     }
-    node["mesh"] = append("meshes", {**source, "primitives": [prim]})
+    node["mesh"] = editor.append("meshes", {**source, "primitives": [prim]})
     node.setdefault("extras", {})["unseen"] = {
         "image": image("unseen", mask),
         "share": share,
         "surfaceTexels": len(atlas.x),
     }
-    doc["buffers"][0]["byteLength"] = len(binary)
-    return pack_glb(doc, bytes(binary))
+    return editor.encode()
 
 
 def unseen(data: bytes, name: str) -> bytes:

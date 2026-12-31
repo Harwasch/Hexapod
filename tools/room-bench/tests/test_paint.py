@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 from agent.rendering import render
 from conftest import scene_bytes
+from noisy import noisy, perturb_training
 from paint_scene import TEST, TRAIN, painted, photo
 from PIL import Image
 from test_fit import example
@@ -26,6 +27,7 @@ def test_new_views(case: str) -> None:
     # Only now generate reference JPEGs from two additional camera positions.
     assert set(TRAIN).isdisjoint(TEST)
     cameras = [photo(case, eye, f"evaluation-{i}") for i, eye in enumerate(TEST)]
+    cameras = noisy(cameras, 6300)
     metric = distance()
     before, after = [training_scores(data, cameras, metric) for data in (fitted, baked)]
     print(case, "paint", report, "new views", before, "->", after)
@@ -48,6 +50,7 @@ def test_new_views(case: str) -> None:
 
 def test_visibility_and_fill() -> None:
     data, cameras, _ = example("half", displaced=False)
+    cameras = noisy(cameras, 6400)
     # Remove the depth clue about the panel. The scene z-buffer must still hide it.
     camera = replace(cameras[0], depth=np.full_like(cameras[0].depth, 1650))
     model = load_glb(data)
@@ -74,6 +77,7 @@ def test_focus_angle_and_depth() -> None:
     atlas = unwrap(model.meshes["target"], 128)
     scene = visibility(model, "target")
     frame = photo("crate", (2.8, 0.65, 0.0), "side")
+    frame = noisy([frame], 6401)[0]
     obs = sample(atlas, scene, frame)
     assert len(obs.index) > 0
     # Top is in frame but too oblique, and the opposite face is hidden.
@@ -92,6 +96,7 @@ def test_focus_angle_and_depth() -> None:
 
 def test_refusals() -> None:
     data, cameras, _ = example("crate")
+    cameras = noisy(cameras, 6402)
     for name in ("unknown", "hull", "shell"):
         with pytest.raises(ValueError, match="named object"):
             paint(data, cameras, name, size=64)
@@ -107,6 +112,7 @@ def test_command(
     room: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     job = prepare(room, tmp_path / "job", "C")
+    perturb_training(job.training)
     monkeypatch.chdir(job.work)
     monkeypatch.setattr(cli, "TRAINING", job.training)
     monkeypatch.setattr(sys, "argv", ["room-bench", "paint", "box"])
@@ -135,6 +141,7 @@ def test_visibility_across_coplanar_triangles() -> None:
     model = load_glb(data)
     atlas = unwrap(model.meshes["target"], 128)
     camera = photo("crate", (0.0, 0.0, 2.7), "front")
+    camera = noisy([camera], 6403)[0]
     initial = sample(atlas, visibility(model, "target"), camera)
     assert len(initial.index) > 0
     for _ in range(4):

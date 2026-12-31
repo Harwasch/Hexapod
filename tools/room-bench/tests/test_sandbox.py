@@ -144,6 +144,10 @@ assert not Path("/judge").exists()
 assert not Path("/room/../judge").exists()
 assert Path("/tools/bin/paint").exists() == (os.environ["ROOM_ROUTE"] == "C")
 assert Path("/tools/bin/fit").exists() == (os.environ["ROOM_ROUTE"] == "C")
+for tool in ("overlaps","physics"):
+    assert Path("/tools/bin",tool).exists() == (os.environ["ROOM_ROUTE"] == "C")
+if os.environ["ROOM_ROUTE"] == "C":
+    from room_bench import physics, overlaps
 assert Path("/training/drafts").exists() == (os.environ["ROOM_ROUTE"] == "C")
 assert len(json.loads(Path("/training/room.json").read_bytes())["frames"]) == 4
 assert socket.if_nameindex() == [(1,"lo")]
@@ -235,7 +239,12 @@ def test_only_render_device_and_runtime(
     if route == "C":
         allowed["/tools/bin/fit"] = sandbox.TOOLS / "tool"
         allowed["/tools/bin/paint"] = sandbox.TOOLS / "tool"
-        for name in ("editing", "fit", "paint"):
+        allowed["/tools/bin/overlaps"] = sandbox.TOOLS / "tool"
+        allowed["/tools/bin/physics"] = sandbox.TOOLS / "tool"
+        allowed["/tools/worldops_sim/scene.py"] = (
+            sandbox.TOOLS.parents[1] / "sim/worldops_sim/scene.py"
+        )
+        for name in ("editing", "fit", "paint", "dynamics", "overlaps", "physics"):
             allowed[f"/tools/room_bench/{name}.py"] = sandbox.TOOLS / f"{name}.py"
     mounts = [(args[i + 2], Path(args[i + 1])) for i, opt in enumerate(args) if opt == "--ro-bind"]
     assert len(mounts) == len(allowed) and dict(mounts) == allowed

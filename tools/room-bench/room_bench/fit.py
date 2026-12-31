@@ -184,13 +184,18 @@ def coverage(mesh: trimesh.Trimesh, views: list[Observation]) -> dict[str, float
     return result
 
 
-def median_mm(mesh: trimesh.Trimesh, points: F) -> float:
+def distances_mm(mesh: trimesh.Trimesh, points: F) -> F:
     # Keep candidate triangle arrays bounded for dense depth maps.
     distances = np.empty(len(points))
     for start in range(0, len(points), 1024):
         batch = slice(start, start + 1024)
         distances[batch] = trimesh.proximity.closest_point(mesh, points[batch])[1]  # type: ignore[no-untyped-call]
-    return float(np.median(distances)) * 1000
+    return distances * 1000
+
+
+def scatter_mm(distances: F) -> float:
+    """Robust spread of individual residuals in mm (scaled MAD)."""
+    return 1.4826 * float(np.median(abs(distances - np.median(distances))))
 
 
 def fit(data: bytes, cameras: list[Frame], name: str, *, scale: bool = False) -> tuple[bytes, Row]:
@@ -219,13 +224,25 @@ def fit(data: bytes, cameras: list[Frame], name: str, *, scale: bool = False) ->
     candidate = move_node(data, name, pose.matrix())
     moved = load_glb(candidate).meshes[name]
     # Compare the actual serialized result on exactly the same reserved pixels.
-    before, after = median_mm(mesh, validation), median_mm(moved, validation)
-    kept = after < before
+    initial = distances_mm(mesh, validation)
+    before = float(np.median(initial))
+    residuals = distances_mm(moved, validation)
+    after = float(np.median(residuals))
+    # Neighbouring pixels share pose error. Treat a gain within the per-point
+    # scatter as ambiguous, even with thousands of validation pixels.
+    noise = scatter_mm(residuals)
+    # A broad face parallel to the shift can dominate the median (e.g. a
+    # tabletop). Also accept strong paired gains on at least a quarter of
+    # pixels, provided the overall median still improves.
+    strong = float(np.mean(initial - residuals > 2 * noise))
+    kept = before > after and (before - after > noise or strong >= 0.25)
     result, returned = (candidate, moved) if kept else (data, mesh)
     return result, {
         "kept": kept,
         "beforeMm": before,
         "candidateMm": after,
+        "noiseMm": noise,
+        "strongGainShare": strong,
         "afterMm": after if kept else before,
         "validationPixels": len(validation),
         "fitPixels": len(points),

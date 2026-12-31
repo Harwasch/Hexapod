@@ -31,9 +31,12 @@ def main() -> int:
     for tool in (check_parser, tools.add_parser("propose")):
         tool.add_argument("model", type=Path, nargs="?", default=Path("room.glb"))
     if os.environ.get("ROOM_ROUTE") == "C":
-        for name in ("fit", "paint"):
+        for name in ("fit", "paint", "overlaps", "physics"):
             editor = tools.add_parser(name)
-            editor.add_argument("name")
+            if name in ("fit", "paint"):
+                editor.add_argument("name")
+            if name == "overlaps":
+                editor.add_argument("--fix", action="store_true")
             editor.add_argument("--model", type=Path, default=Path("room.glb"))
             editor.add_argument("--out", type=Path, default=Path(name + ".glb"))
             if name == "fit":
@@ -68,6 +71,23 @@ def main() -> int:
                 {"name": args.name},
                 lambda data, cameras: paint(data, cameras, args.name),
             )
+        elif args.tool == "overlaps":
+            from .editing import edit
+            from .overlaps import overlaps
+
+            report = edit(
+                TRAINING,
+                args.model,
+                args.out,
+                "overlaps",
+                {"fix": args.fix},
+                lambda data, cameras: overlaps(data, cameras, fix=args.fix),
+            )
+        elif args.tool == "physics":
+            from .editing import edit
+            from .physics import physics
+
+            report = edit(TRAINING, args.model, args.out, "physics", {}, physics)
         else:
             report = propose(Path("/run/judge.sock"), args.model.read_bytes())
     except (OSError, ValueError, TypeError, KeyError) as exc:

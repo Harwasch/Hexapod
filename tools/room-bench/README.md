@@ -64,6 +64,10 @@ the parent.
 The solver masks depth explained by the surrounding model, then uses robust
 point-to-plane ICP. One in five depth pixels is reserved before normal estimation.
 The candidate must reduce median point-to-mesh distance on these same reserved pixels.
+It must also exceed the scatter of the candidate distances (1.4826 × median absolute
+deviation), or improve at least a quarter of the pixels by more than twice that scatter.
+This second check allows a shift parallel to a large face to improve smaller faces.
+Both checks are heuristics. Shared camera bias can still make a wrong pose score better.
 Otherwise the new file contains the original bytes. `frozen` identifies unobserved
 translations and rotations in scan axes. `observed` estimates the fraction of surface
 area seen in each of six directions, grouped by the dominant component of the outward
@@ -100,12 +104,64 @@ output GLB bytes and object name.
 
 ### Simulated examples
 
-The two figures show the baked GLBs from additional viewpoints on a neutral floor.
+The figures reproduce the original clean-depth examples with exact poses. They show
+the fitted and baked GLBs from additional viewpoints on a neutral floor. The magenta
+overlay comes from the crate GLB's embedded mask. The unseen shares, 38.6% for the
+crate and 51.6% for the table, include faces hidden in these pictures.
 The tests generate eight source JPEGs per object with varying exposure and score
 two different camera positions generated after baking. They use the live simulator's
-camera, geometry and depth with patterns defined in `tests/paint_scene.py`.
+camera and geometry with patterns defined in `tests/paint_scene.py`. Scored tests
+apply the noisy acquisition model below to fit, source and evaluation views.
 Regenerate the figures from this directory with
 `PYTHONPATH=tests:. heavy uv run python tests/paint_scene.py`.
 
 ![Simulated fitted and painted travel chest](figures/simulated-crate.png)
+![Magenta marks filled texels on the same simulated crate](figures/simulated-crate-unseen.png)
 ![Simulated fitted and painted table](figures/simulated-table.png)
+
+## Route C overlaps and physics
+
+Both commands take `--model room.glb` and write a new file with before and after
+training scores in `tools.jsonl`. Use named, closed solids for objects and one static
+shell. Include all object metadata listed above. Drafts may omit `collision` until
+physics generates it. For that case use `Model(...).encode(draft=True)`.
+
+- `overlaps [--fix] [--out overlaps.glb]` reports each named pair deeper than 5 mm
+  with its maximum convex penetration. The default copies the original file.
+  A repair minimizes summed squared translations along the current separating
+  planes, sharing motion between movable objects. It refuses fixed pairs,
+  penetrations or total shifts over 5 cm, conflicting constraints and corrections
+  that leave or create overlaps. It checks each moved object's visible depth rays
+  whose predicted depth changes by at least half the shift. Median absolute
+  error can increase by at most one scaled MAD of the signed per-frame residuals,
+  using the smaller spread before and after. Insufficient evidence vetoes the edit.
+- `physics [--out physics.glb]` builds collision children and tests gravity in
+  MuJoCo for 3 s at 2 ms per step. `movedMm` and `tippedDeg` are peak displacement
+  of the centre of mass and peak tilt of the initial vertical. Stability requires
+  both under 10 mm and 2°. Final upward contact forces identify supports. The
+  overlap report uses the same 5 mm threshold at the final simulation state.
+  The output GLB preserves the submitted visual poses, materials and unseen masks.
+
+Both commands use the visible meshes to rebuild solids with `tools/sim/worldops_sim/scene.py`.
+Already convex pieces stay separate. Concave objects use CoACD. Open shell surfaces
+use the simulator's planes and tiles. Penetration is measured on these approximate
+solids. The simulator divides each supplied mass equally among its parts and uses
+material friction. Cameras supply training scores and the repair veto. Gravity
+acts on the submitted geometry independently of camera observations.
+
+## Noisy simulated tests
+
+Run `heavy uv run pytest -q -s tests/test_fit_hard.py tests/test_paint.py tests/test_dynamics.py`.
+The earlier clean registration tests remain in `tests/test_fit.py`. The noisy fixtures
+render at the true camera pose, apply `sim.lidar.returns` including holes and mixed
+returns, and perturb each reported camera by 10 mm and 0.5° in independent random
+directions. Each hard fit case uses 20 starts, with pose seeds 4100–4119 and
+measurement seeds 5100–5119. Ten starts are close (1–20 mm and 0.1–2°) and ten
+are farther away (50–100 mm and 5–10°). The three cases share the same start poses.
+
+The second case widens the draft by 5%, rounds its edges and adds a thin handle.
+The third adds a touching cabinet and displaces the modelled floor and wall by
+15 and 20 mm. Each trial measures the serialized transform at the true object
+centre and the full 3D rotation error. The tests print both the original median-only
+decision and the guarded decision for the same candidate. Unchanged starts count
+in all statistics. Any increase in either true error counts as a regression.

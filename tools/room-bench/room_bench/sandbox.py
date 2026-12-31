@@ -106,8 +106,10 @@ def command(
     modules = ["__init__", "__main__", "model", "inputs", "scores"]
     tools = ["check", "propose"]
     if job.route == "C":
-        modules.extend(["editing", "fit", "paint"])
-        tools.extend(["fit", "paint"])
+        modules.extend(["editing", "fit", "paint", "dynamics", "overlaps", "physics"])
+        mount(TOOLS.parents[1] / "sim/worldops_sim/scene.py", "/tools/worldops_sim/scene.py")
+        env["MUJOCO_GL"] = "disable"
+        tools.extend(["fit", "paint", "overlaps", "physics"])
     for module in modules:
         mount(TOOLS / f"{module}.py", f"/tools/room_bench/{module}.py")
     for tool in tools:
