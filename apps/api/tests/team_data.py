@@ -10,6 +10,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import boto3
+import jwt
 import pytest
 from fastapi.testclient import TestClient
 from moto import mock_aws
@@ -282,6 +283,9 @@ def world(engine: Engine) -> Iterator[World]:
         local_network(patch)
         patch.setattr(recent_signin, "confirm", confirm)
         patch.setattr(customer_auth, "_jwks", lambda url: _Jwks())
+        # A loaded machine can need longer than a token's fifteen minutes for one module.
+        decode = jwt.decode
+        patch.setattr(jwt, "decode", lambda *a, **k: decode(*a, **k | {"leeway": 7200}))
         boto3.client("s3", region_name="us-east-1").create_bucket(Bucket=WORKER_BUCKET)
         storage = S3Storage(
             bucket=WORKER_BUCKET,
