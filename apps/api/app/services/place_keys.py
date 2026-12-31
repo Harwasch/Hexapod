@@ -12,10 +12,10 @@ import hashlib
 import secrets
 import uuid
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import CursorResult, select, update
+from sqlalchemy import CursorResult, select, text, update
 from sqlalchemy.orm import Session
 from starlette.routing import compile_path
 
@@ -108,6 +108,29 @@ class PlaceGrant:
 
 def digest(key: str) -> str:
     return hashlib.sha256(key.encode()).hexdigest()
+
+
+def pinned_camera(db: Session) -> tuple[uuid.UUID, datetime, str]:
+    child = uuid.uuid4()
+    key = PREFIX + secrets.token_urlsafe(32)
+    reason, expiry = db.execute(
+        text("SELECT * FROM public.teloverse_camera(:child,:digest)"),
+        dict(child=child, digest=digest(key)),
+    ).one()
+    if reason == "full":
+        raise InvalidInputError("This place has too many keys. Revoke one first.")
+    if reason:
+        raise ForbiddenError(reason)
+    audit.record(db, db.info["tenant_scope"][0], "key.issued", child)
+    return child, expiry, key
+
+
+def run_key(db: Session, key_id: uuid.UUID, *, retire: bool = False) -> bool:
+    return bool(
+        db.scalar(
+            text("SELECT public.teloverse_run_key(:key,:retire)"), dict(key=key_id, retire=retire)
+        )
+    )
 
 
 def issue(
@@ -280,6 +303,11 @@ def allow(grant: PlaceGrant, method: str, path: str, params: dict[str, object]) 
 
 
 def revoke(db: Session, *, scene_id: uuid.UUID, key_id: uuid.UUID | None = None) -> int:
+    if key_id and db.info.get("run_key") and db.info["tenant_scope"][1] == scene_id:
+        if not run_key(db, key_id, retire=True):
+            return 0
+        audit.record(db, db.info["tenant_scope"][0], "key.revoked", key_id)
+        return 1
     stmt = update(PlaceKey).where(PlaceKey.scene_id == scene_id, PlaceKey.revoked_at.is_(None))
     if key_id is not None:
         stmt = stmt.where(PlaceKey.id == key_id)

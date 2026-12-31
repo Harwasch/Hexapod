@@ -463,13 +463,12 @@ def for_key(db: Session, grant: PlaceGrant, *, optional: bool = False) -> AgentR
     if run_id is None and not optional:
         raise NotFoundError("run", "for key", code="no_run")
     run = locked(db, grant.scene_id, run_id) if run_id else None
-    key = db.get(PlaceKey, grant.key_id, populate_existing=True)
-    if (
-        not key
-        or key.revoked_at
-        or key.expires_at <= utcnow()
-        or (run and (run.key_id != grant.key_id or run.status not in LIVE_STATUSES))
-    ):
+    if db.info.get("run_key"):
+        active = place_keys.run_key(db, grant.key_id)
+    else:
+        key = db.get(PlaceKey, grant.key_id, populate_existing=True)
+        active = bool(key and not key.revoked_at and key.expires_at > utcnow())
+    if not active or (run and (run.key_id != grant.key_id or run.status not in LIVE_STATUSES)):
         raise UnauthorizedError("Run key expired")
     return run
 

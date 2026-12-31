@@ -139,15 +139,19 @@ def link_browser_camera(
         # Nothing there yet: the phone that scans it may see what it made. A place that
         # already holds something is not shown to whoever holds the code.
         scopes.append(guest_scans.VIEW)
-    row, key = place_keys.issue(
-        db,
-        owner_id=place.owner_id,
-        scene_id=scene_id,
-        label="Browser camera",
-        scopes=scopes,
-        ttl=LINK_TTL,
-    )
-    code, expires = None, row.expires_at
+    if db.info.get("camera_parent"):
+        _, expires, key = place_keys.pinned_camera(db)
+    else:
+        row, key = place_keys.issue(
+            db,
+            owner_id=place.owner_id,
+            scene_id=scene_id,
+            label="Browser camera",
+            scopes=scopes,
+            ttl=LINK_TTL,
+        )
+        expires = row.expires_at
+    code = None
     if place.phone_owned:
         code, expires = place_pairing.issue(db, place)
     db.commit()

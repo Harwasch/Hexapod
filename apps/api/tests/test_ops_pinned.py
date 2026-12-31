@@ -223,6 +223,8 @@ def test_installation(engine: Engine) -> None:
         install(c)
         signatures = (
             "public.teloverse_forecast(uuid)",
+            "public.teloverse_run_key(uuid,boolean)",
+            "public.teloverse_camera(uuid,text)",
         )
         for signature in signatures:
             assert c.scalar(
@@ -249,3 +251,22 @@ def test_installation(engine: Engine) -> None:
                 is None
             )
         assert not c.scalar(text("SELECT count(*) FROM pg_policies WHERE tablename='audit_events'"))
+
+
+def test_prior_policies(engine: Engine) -> None:
+    """Quarantine restores can precede the split activity policies and owner functions."""
+    from app.scripts.tenant_security import install, uninstall
+
+    with engine.connect() as c:
+        c.exec_driver_sql("CREATE ROLE teloverse_tenant NOLOGIN")
+        install(c)
+        c.exec_driver_sql("DROP POLICY append_event ON public.audit_events")
+        c.exec_driver_sql("DROP POLICY retain_events ON public.audit_events")
+        c.exec_driver_sql("DROP FUNCTION public.teloverse_forecast(uuid)")
+        c.exec_driver_sql("DROP FUNCTION public.teloverse_camera(uuid,text)")
+        c.exec_driver_sql("DROP FUNCTION public.teloverse_run_key(uuid,boolean)")
+        uninstall(c)
+        install(c)
+        assert (
+            c.scalar(text("SELECT count(*) FROM pg_policies WHERE tablename='audit_events'")) == 3
+        )

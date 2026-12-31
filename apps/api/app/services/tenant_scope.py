@@ -31,6 +31,9 @@ def bind(db: Session, tenant: UUID, place: UUID | None, *, snapshot: bool = Fals
 
     db.info["tenant_scope"] = (tenant, place)
 
+    run_key = str(db.info.get("run_key", ""))
+    camera = str(db.info.get("camera_parent", ""))
+
     @event.listens_for(db, "after_begin")
     def scope(_: Session, txn: SessionTransaction, c: Connection) -> None:
         if not txn.nested:
@@ -38,8 +41,10 @@ def bind(db: Session, tenant: UUID, place: UUID | None, *, snapshot: bool = Fals
                 # PostgreSQL requires this before the first SELECT, including the binder.
                 c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             c.execute(
-                text("SELECT public.teloverse_scope(:tenant,:place)"),
-                {"tenant": tenant, "place": place},
+                text("""SELECT public.teloverse_scope(:tenant,:place),
+                        set_config('teloverse.run_key',:run_key,true),
+                        set_config('teloverse.camera',:camera,true)"""),
+                {"tenant": tenant, "place": place, "run_key": run_key, "camera": camera},
             )
 
 
@@ -51,4 +56,9 @@ def protect(request: Request, db: Session) -> None:
     if (request.method, path) in IDENTITY:
         return
     place = caller.place_key.scene_id if caller.place_key else caller.shared_place
+    if caller.place_key:
+        if (request.method, path) == ("POST", "/places/{scene_id}/browser-camera/link"):
+            db.info["camera_parent"] = caller.place_key.key_id
+        elif path in ("/mcp", "/agent/run", "/agent/run/beat", "/agent/run/save"):
+            db.info["run_key"] = caller.place_key.key_id
     bind(db, caller.owner_id, place)
