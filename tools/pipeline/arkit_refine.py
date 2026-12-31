@@ -206,18 +206,22 @@ def bundle_adjust(
     original: Any,
     scale_checks: list[dict[str, Any]],
     phase: str,
+    held: bool = False,
 ) -> None:
     """Anchor the metric gauge to all original ARKit centres, in both BA passes.
 
     TWO_CAMS_FROM_WORLD fixes scale using one translation component of a second
     camera. Millimetre noise on a centimetre video baseline can therefore give a
     good reconstruction an arbitrary, multi-percent raw scale error.
+
+    `held` keeps every camera's heading as it came in and moves only its position.
     """
     options = pycolmap.BundleAdjustmentOptions()
     options.refine_focal_length = lens
     options.refine_principal_point = lens
     options.refine_extra_params = lens
     options.refine_sensor_from_rig = False
+    options.constant_rig_from_world_rotation = held
     options.ceres.use_gpu = False
     options.ceres.loss_function_type = pycolmap.LossFunctionType.SOFT_L1
     options.ceres.loss_function_scale = 1.0
@@ -314,6 +318,7 @@ def refine(
     output: Path,
     *,
     lens: bool,
+    held: bool = False,
     report: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     original = pycolmap.Reconstruction(source)
@@ -323,6 +328,7 @@ def refine(
         report = empty_report()
     report.update(
         lensEnabled=lens,
+        rotationsHeld=held,
         reprojectionBeforePx=original.compute_mean_reprojection_error(),
         loss="SOFT_L1",
         lossScalePx=1.0,
@@ -344,6 +350,7 @@ def refine(
         original=original,
         scale_checks=report["gauge"]["scaleChecks"],
         phase="initial",
+        held=held,
     )
     # Upgrade only a copy of the CLI database; the fixed fallback remains reusable.
     db_path = work / "refine.db"
@@ -393,7 +400,13 @@ def refine(
         original=original,
         scale_checks=report["gauge"]["scaleChecks"],
         phase="final",
+        held=held,
     )
+    # A match left behind its camera counts as an error near the largest float: ten of them in
+    # 23,534 once refused a good solve on its average.
+    report["behindCamera"] = pycolmap.ObservationManager(
+        model
+    ).filter_observations_with_negative_depth()
     ids = sorted(original.reg_image_ids())
     if model.num_points3D() == 0:
         raise ValueError("refinement lost every triangulated point")
@@ -481,6 +494,7 @@ def main() -> None:
     for name in ("source", "database", "frames", "output", "report"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--no-lens", action="store_true")
+    parser.add_argument("--hold-rotations", action="store_true")
     args = parser.parse_args()
     import pycolmap  # type: ignore[import-not-found,unused-ignore]
 
@@ -495,6 +509,7 @@ def main() -> None:
             args.frames,
             args.output,
             lens=not args.no_lens,
+            held=args.hold_rotations,
             report=report,
         )
     except (ValueError, RuntimeError) as error:
