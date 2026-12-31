@@ -235,3 +235,44 @@ def test_owner_promotion_needs_recovery(db: Session) -> None:
     )
     with pytest.raises(ConflictError):
         signin.check_recovery(db, org, target)
+
+
+def test_a_new_jwt_cannot_authorize_stale_owner_routes(api: TestClient, db: Session) -> None:
+    from app.services import place_keys
+
+    subject, sid = uuid4().hex, uuid4().hex
+    db.execute(
+        text("""INSERT INTO signin_sessions VALUES (:sid,:sub,now()-interval '6 minutes',
+        now()+interval '1 day','passkey')"""),
+        dict(sid=sid, sub=subject),
+    )
+    db.commit()
+    address = "member@example.com"
+    h = bearer(token(subject, email=address, iss=SITE, aud=SITE, sid=sid))
+    assert api.post(ME + "/age", headers=h, json={"confirmed": True}).is_success
+    profile = api.get("/api/v1/people/me", headers=h).json()
+    member = "/api/v1/memberships/" + profile["id"]
+    invite_id, code = uuid4(), uuid4().hex + uuid4().hex[:11]
+    db.execute(
+        text("""INSERT INTO organization_invites VALUES
+      (:id,:org,:email,'owner',:digest,now()+interval '7 days')"""),
+        dict(
+            id=invite_id,
+            org=profile["organization"]["id"],
+            email=address,
+            digest=place_keys.digest(code),
+        ),
+    )
+    db.commit()
+    cases = [
+        ("DELETE", ME, None),
+        ("PATCH", member, {"role": "viewer"}),
+        ("DELETE", member, None),
+        ("POST", "/api/v1/organization/leave", None),
+        ("POST", "/api/v1/invites", {"role": "owner", "email": "invite@example.com"}),
+        ("POST", f"/api/v1/invites/{invite_id}/resend", None),
+        ("POST", "/api/v1/invites/accept", {"token": code}),
+    ]
+    for method, path, payload in cases:
+        response = api.request(method, path, headers=h, json=payload)
+        assert response.status_code == 401, (method, path, response.status_code)

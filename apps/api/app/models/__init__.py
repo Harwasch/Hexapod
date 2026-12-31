@@ -82,6 +82,7 @@ from app.models.scan_request import ScanRequest
 from app.models.scenario import LandScenario, LandScenarioRevision
 from app.models.scene import Scene
 from app.models.scene_library import LibraryEntry
+from app.models.signin import SigninLink, SigninPolicy, SigninRecovery, SigninRemoved, SigninSession
 from app.models.sim_scene import SimScene
 from app.models.site import Site
 from app.models.workspace import Membership, Workspace, WorkspaceInvitation, WorkspaceProfile
@@ -173,6 +174,11 @@ __all__ = [
     "ScanEntity",
     "ScanRequest",
     "Scene",
+    "SigninLink",
+    "SigninPolicy",
+    "SigninRecovery",
+    "SigninRemoved",
+    "SigninSession",
     "SimScene",
     "Site",
     "SiteCheckTarget",
