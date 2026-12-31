@@ -107,6 +107,12 @@ inline bool surrounded(const Image &image, Pixel p) {
 // horizon also reject thin slivers by requiring signal inside the
 // match, away from the edge that drove correlation.
 inline bool interior(const Image &image, Pixel p, V direction) {
+  // With only coarse pose support, keep the horizon and silhouettes
+  // for bearings. A ray with less than a quarter of its length down
+  // amplifies height uncertainty by over four on a horizontal plane.
+  // Even a strong stereo peak may come from the foliage around a gap.
+  if (direction.y <= 0.25 * norm(direction))
+    return false;
   const bool grazing = direction.y < 0.30 * norm(direction);
   const int radius = grazing ? 12 : 4;
   if (!image.k.inside(p, radius + 3))
@@ -211,15 +217,17 @@ struct Window {
   }
 
   double measure(Observation &now, float *out, int width, int height, double spinSigma,
-                 double speedNoise = 0, double yawNoise = 0) {
+                 double speedNoise = 0, double yawNoise = 0, const Image *raw = nullptr) {
     // Pick two independent baselines with overlapping fields of view.
     if (now.time - lastDepth < 0.30 - 1e-9)
       return 0;
     // Alternate working distances. A long baseline is useful for
     // distant ground, but the same motion can double the apparent
     // scale of a nearby wall and destroy patch correspondence.
-    const bool field = speedNoise > 0;
-    double limit = field ? (++attempts % 3 == 0 ? 0.64 : 2.1) : 1.8;
+    const bool field = raw != nullptr;
+    const Image &texture = raw ? *raw : now.image;
+    constexpr double baselines[] = {2.1, 0.5, 1.15};
+    double limit = field ? baselines[attempts++ % 3] : 1.8;
     const Observation *far = nullptr, *near = nullptr;
     double baseline = 0, mid = 0;
     for (auto &ref : history) {
@@ -262,7 +270,7 @@ struct Window {
         for (int x = (y + phase + pass) % 2; x < width; x += 2) {
           Pixel p = {(x + 0.5) * k.w / width - 0.5, (y + 0.5) * k.h / height - 0.5};
           Patch patch(now.image, p);
-          if (patch.energy < 3200 || !surrounded(now.image, p))
+          if (patch.energy < 3200 || !surrounded(texture, p))
             continue;
           V r = k.ray(p);
           Epipolar a(*far, now.pose, r), b(*near, now.pose, r);
@@ -282,7 +290,7 @@ struct Window {
           double var = common * common + translation * translation +
                        (1 + anglePixels * anglePixels) * sa * sa +
                        0.25 * (v - u) * (v - u) / (u * u);
-          if (field && (var > 0.04 || !interior(now.image, p, now.pose.q * r)))
+          if (field && (var > 0.04 || !interior(texture, p, now.pose.q * r)))
             continue;
           variance += var;
           out[y * width + x] = float(z);
@@ -292,6 +300,10 @@ struct Window {
         }
     if (count < 16)
       return 0;
+    // Keep the working baseline while it still resolves this surface.
+    // A failed measurement advances to the next working distance.
+    if (field)
+      --attempts;
     lastDepth = now.time;
     return std::sqrt(variance / count);
   }

@@ -43,7 +43,7 @@ inline Fit returningView(const std::vector<Reference> &spin, const Image &frame,
       if (point.y - seed.p.y < 1 || point.y - ref.pose.p.y < .6)
         continue;
       V q = seed.local(point);
-      if (q.z < .4)
+      if (q.z < .4 || point.y - seed.p.y <= .35 * norm(q))
         continue;
       Pixel p = frame.k.project(q);
       if (!frame.k.inside(p, 20))
@@ -123,21 +123,34 @@ struct Field {
     // Three-view depth may provide evidence on a different timescale
     // than adjacent flow. Require coverage across the image before
     // using this as a fresh observation. Never count depth as a fix.
+    // At long range, leaves and blades of grass move between pixel
+    // centres. Band-limit both stereo images before sampling a patch
+    // on the two-pixel grid. Test sky and contrast on the original.
+    Observation filtered = current;
+    const int w = k.w;
+    for (int y = 1; y < k.h - 1; ++y)
+      for (int x = 1; x < w - 1; ++x) {
+        auto p = frame.pixels.data() + y * w + x;
+        filtered.image.pixels[y * w + x] =
+            uint8_t((16 * p[0] + 4 * (p[1] + p[-1] + p[w] + p[-w]) + p[-w - 1] + p[-w + 1] +
+                     p[w - 1] + p[w + 1] + 18) /
+                    36);
+      }
     if (result.matches >= 8) {
       // Window positions share a common anchor. Relative scale error
       // and common-frame heading uncertainty remain in the depth error.
       result.relative =
-          stereo.measure(current, depth, width, height, scaleNoise, speedNoise, yawNoise);
+          stereo.measure(filtered, depth, width, height, scaleNoise, speedNoise, yawNoise, &frame);
       if (result.relative > 0 && !result.valid) {
         unsigned regions = 0;
-        for (auto &point : current.points) {
+        for (auto &point : filtered.points) {
           auto p = point.pixel;
           regions |= 1u << (int(4 * p.x / k.w) + 4 * int(3 * p.y / k.h));
         }
         result.valid = __builtin_popcount(regions) >= 5;
       }
     }
-    stereo.append(current, 24);
+    stereo.append(filtered, 24);
     if (result.relative > 0 && !result.valid) {
       result.relative = 0;
     }

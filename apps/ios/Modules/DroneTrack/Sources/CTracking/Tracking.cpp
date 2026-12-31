@@ -224,7 +224,9 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
     // Keep all the regular PnP, spread and motion-consistency gates.
     if (s.guide.previous.hasHint && s.guide.age > 1 && !s.last) {
       Pose seed(s.guide.previous.hint);
-      if ((seed.q * V{0, 0, 1}).y > .35 && agrees(seed)) {
+      // A level camera can still see the floor in its lower rows.
+      // Test incidence on the actual landmark rays in returningView.
+      if (agrees(seed)) {
         auto fixed = lock(seed, 0);
         if (fixed.count())
           return fixed;

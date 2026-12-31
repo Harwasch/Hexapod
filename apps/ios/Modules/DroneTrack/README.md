@@ -117,7 +117,10 @@ range uncertainty. The coarse window keeps up to 24 views. A pair of
 baselines must resolve at least ten pixels on the longer one and seven
 on the shorter one. For a side step B and focal length f in pixels, the
 first condition gives an approximate limit of fB/10 metres. A forward
-step provides little parallax at image centre. No depth means unknown.
+step provides little parallax at image centre. In coarse transit, rays
+less than a quarter of their length below the camera contribute bearings
+only. This rejects ambiguous sky gaps and caps the amplification of
+height error on horizontal surfaces at four. No depth means unknown.
 
 ## Replays
 
