@@ -774,9 +774,82 @@ def test_signing_key_cache_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
     assert calls == [True]
     clock[0] += 301
     assert source.lookup("one") is first
+    assert len(calls) == 2
     with pytest.raises(jwt.PyJWKClientConnectionError):
         source.lookup("four")
     assert len(calls) == 2
     clock[0] += 300
     with pytest.raises(jwt.PyJWKClientConnectionError):
         source.lookup("one")
+
+
+def test_directory_departure_leaves_a_personal_home(api: TestClient, db: Session) -> None:
+    sid, sub, directory = uuid4().hex, uuid4().hex, uuid4().hex
+    db.execute(
+        text(
+            "INSERT INTO signin_sessions VALUES (:sid,:sub,now(),now()+interval '1 day','primary')"
+        ),
+        dict(sid=sid, sub=sub),
+    )
+    db.commit()
+    h = bearer(token(sub, email="leaving@example.com", iss=SITE, aud=SITE, sid=sid))
+    assert api.post(ME + "/age", headers=h, json={"confirmed": True}).is_success
+    profile = "/api/v1/people/me"
+    before = api.get(profile, headers=h).json()
+    org = before["organization"]["id"]
+    args = dict(sub=sub, org=org, who=before["id"], directory=directory)
+    db.execute(
+        text("INSERT INTO signin_policy(account_id,directory) VALUES(:org,:directory)"), args
+    )
+    db.execute(text("UPDATE accounts SET suspended_at=now() WHERE id=:org"), args)
+    db.execute(text("SELECT signin_remove(:directory,:sub)"), args)
+    db.commit()
+    assert db.scalar(
+        text("SELECT owner_required FROM accounts WHERE id=:org AND kind='team'"), args
+    )
+    assert (
+        db.scalar(
+            text(
+                "SELECT count(*) FROM memberships m JOIN people p ON m.person_id=p.id JOIN accounts a ON a.id=m.account_id WHERE p.id=:who AND a.id=p.legacy_account_id AND a.principal_id=p.principal_id AND a.kind='personal' AND m.role='owner'"
+            ),
+            args,
+        )
+        == 1
+    )
+    assert api.get(profile, headers=h | {"X-Organization": org}).status_code == 404
+    after = api.get(profile, headers=h).json()
+    assert after["id"] == before["id"] and after["organization"]["id"] != org
+
+
+def test_pending_person_hold(db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.config import get_settings
+    from app.services.full_delete import finish_accounts
+
+    monkeypatch.setattr(get_settings(), "auth_self_hosted", True)
+    db.execute(
+        text(
+            "INSERT INTO accounts(id,principal_id,created_at,deleted_at) VALUES(gen_random_uuid(),:key,now(),now())"
+        ),
+        dict(key=uuid4().hex),
+    )
+    assert finish_accounts(db) == 0
+
+
+def test_login_clock_never_sends_a_hosted_claim(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services.signin import fresh
+
+    calls = []
+
+    def record(_stmt: object, args: dict[str, object]) -> bool:
+        calls.append(args)
+        return True
+
+    monkeypatch.setattr(db, "scalar", record)
+    for sid in ["session", ""]:
+        fresh(db, sid, "delete", legacy_time=123)
+    assert calls == [
+        {"action": "delete", "sid": "session", "stamp": None},
+        {"action": "delete", "sid": None, "stamp": 123},
+    ]

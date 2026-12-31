@@ -106,7 +106,7 @@ def upgrade() -> None:
     REVOKE ALL ON FUNCTION signin_members(uuid) FROM PUBLIC;
     CREATE FUNCTION signin_remove(connection text, uid text) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
-    DECLARE org uuid; person uuid; address text; principal text;
+    DECLARE org uuid; person uuid; address text; principal text; replacement uuid;
     BEGIN
       SELECT a.id INTO STRICT org FROM public.signin_policy p JOIN public.accounts a ON a.id=p.account_id
         WHERE p.directory=connection FOR UPDATE OF a;
@@ -114,7 +114,8 @@ def upgrade() -> None:
         JOIN public.people p ON l.person_id=p.id WHERE l.hosted AND l.subject=uid FOR UPDATE OF p;
       IF person IS NULL THEN RETURN; END IF;
       IF EXISTS(SELECT FROM public.memberships WHERE account_id=org AND person_id=person AND role='owner')
-         AND NOT EXISTS(SELECT FROM public.memberships WHERE account_id=org AND person_id<>person AND role='owner')
+         AND NOT EXISTS(SELECT FROM public.memberships m JOIN public.people p ON m.person_id=p.id
+           WHERE m.account_id=org AND m.person_id<>person AND m.role='owner' AND p.deleted_at IS NULL)
       THEN
         UPDATE public.accounts SET owner_required=true WHERE id=org;
         INSERT INTO public.audit_events(account_id,actor_kind,action,target_id)
@@ -133,7 +134,19 @@ def upgrade() -> None:
       ) INSERT INTO public.audit_events(account_id,actor_kind,action,target_id)
         SELECT org,'system','invite.revoked',id FROM withdrawn;
       DELETE FROM public.place_shares WHERE account_id=org AND (person_id=person OR email=lower(address));
-      UPDATE public.accounts SET principal_id=NULL,email=NULL WHERE id=org AND principal_id=principal;
+      UPDATE public.accounts SET principal_id=NULL,email=NULL,kind='team'
+        WHERE id=org AND principal_id=principal AND deleted_at IS NULL;
+      IF FOUND AND EXISTS(SELECT FROM public.people WHERE id=person AND deleted_at IS NULL) THEN
+        replacement:=gen_random_uuid();
+        INSERT INTO public.accounts(id,created_at,principal_id,email,age_confirmed_at,age_minimum)
+          SELECT replacement,now(),principal_id,email,age_confirmed_at,age_minimum FROM public.people WHERE id=person;
+        INSERT INTO public.memberships(account_id,person_id,role,joined_at)
+          VALUES(replacement,person,'owner',now());
+        UPDATE public.people SET legacy_account_id=replacement,last_account_id=replacement WHERE id=person;
+        INSERT INTO public.audit_events(account_id,actor_kind,action,target_id)
+          VALUES(replacement,'system','organization.created',replacement),
+                (replacement,'system','membership.joined',person);
+      END IF;
       INSERT INTO public.audit_events(account_id,actor_kind,action,target_id)
         VALUES(org,'system','directory.removed',person);
     END $$;
