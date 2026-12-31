@@ -1,4 +1,5 @@
 import Foundation
+import Upload
 
 /// The release folder is authoritative until the first verified organization profile.
 /// A durable intent precedes every rename. Opening any inventory finishes that intent
@@ -21,6 +22,7 @@ struct RecordingHomes: Sendable {
     let destination: String
     let layout: Layout?
     var ids: [String]?
+    var replacements: [String: UUID]?
   }
 
   private func base(_ scope: String) throws -> URL {
@@ -112,8 +114,18 @@ struct RecordingHomes: Sendable {
             guard !id.isEmpty, !id.contains("/"), id != ".", id != ".." else { throw AccountError.unavailable }
             let paths = name == "Quarantine" ? ["Quarantine/Uploads", "Quarantine/ScanData", "Quarantine/Captures"] : [name]
             for path in paths {
-              let child = path + "/" + id
-              try relocate(source.appendingPathComponent(child), target.appendingPathComponent(child), checkpoint)
+              let original = source.appendingPathComponent(path + "/" + id)
+              let replacement = move.replacements?[id]?.uuidString
+              let destination = target.appendingPathComponent(path + "/" + (replacement ?? id))
+              if replacement != nil, name == "Uploads" {
+                // Retain staged bytes without inheriting multipart receipts, retries or processing choices.
+                try relocate(original, destination.appendingPathComponent("Previous"), checkpoint)
+              } else {
+                if replacement != nil, name == "Captures", fm.fileExists(atPath: original.path) {
+                  try detachGuestLinks(at: destination, checkpoint)
+                }
+                try relocate(original, destination, checkpoint)
+              }
             }
           }
         } else {
@@ -127,6 +139,18 @@ struct RecordingHomes: Sendable {
     }
     try fm.removeItem(at: journal)
     try checkpoint()
+  }
+
+  /// Keep the immutable capture intact. A later account visit can write its own place.
+  private func detachGuestLinks(at directory: URL, _ checkpoint: () throws -> Void) throws {
+    let row = LocalCapture(directory: directory, upload: nil)
+    let retired = ScanSidecars(capture: directory).guestLinks
+    try fm.createDirectory(at: retired, withIntermediateDirectories: true)
+    try checkpoint()
+    try relocate(retired.deletingLastPathComponent().appendingPathComponent("place.json"),
+      retired.appendingPathComponent("place.json"), checkpoint)
+    try relocate(PhoneSplatRecord.directory(for: row).appendingPathComponent("cloud.json"),
+      retired.appendingPathComponent("cloud.json"), checkpoint)
   }
 
   private func relocate(_ source: URL, _ target: URL, _ checkpoint: () throws -> Void) throws {
@@ -155,6 +179,7 @@ extension RecordingHomes {
     let recordings: [LocalCapture]
     let ask: Bool
     let available: [String]
+    let restart: Set<String>
     var ids: [String] { recordings.map(\.id).sorted() }
   }
 
@@ -164,27 +189,36 @@ extension RecordingHomes {
     let root = try base("Guest").appendingPathComponent("Captures")
     let rows = try CaptureInventory.list(at: root, forPlaces: true)
     let retained = (try? JSONDecoder().decode([String].self, from: Data(contentsOf: kept))) ?? []
-    // Once the server may have registered a scan, only its original identity may resume it.
     let grouped = Dictionary(grouping: rows, by: \.id)
+    var restart = Set<String>()
     let available = rows.filter { row in
-      guard grouped[row.id]?.count == 1, row.belongs(to: root), !row.freed,
-        !fm.fileExists(atPath: row.uploadDirectory.appendingPathComponent("upload.json").path),
-        ScanVisit.read(row.directory)?.sceneID == nil else { return false }
-      // Interrupted scans may have a site even when the gallery cannot read a manifest.
+      guard grouped[row.id]?.count == 1, row.belongs(to: root),
+        !fm.fileExists(atPath: row.directory.appendingPathComponent(StoredScan.file).path) else { return false }
+      let uploads = row.uploadDirectory
+      let state = uploads.appendingPathComponent("upload.json")
+      if fm.fileExists(atPath: state.path) {
+        guard let upload = try? UploadState.load(from: state), !upload.uploadComplete else { return false }
+        restart.insert(row.id)
+      }
+      if fm.fileExists(atPath: uploads.path) {
+        guard let names = try? fm.contentsOfDirectory(atPath: uploads.path) else { return false }
+        if names.contains(FullArchive.marker) || names.contains(where: { $0.hasPrefix("upload.rejected-") }) {
+          restart.insert(row.id)
+        }
+      }
       let info = row.directory.appendingPathComponent("capture-info.json")
       if fm.fileExists(atPath: info.path) {
         guard let data = try? ScanMetadata.read(info, limit: 64 << 10),
-          let details = CaptureDetails.read(data), details.siteID == nil else { return false }
+          let details = CaptureDetails.read(data) else { return false }
+        if details.siteID != nil { restart.insert(row.id) }
       }
-      let uploads = row.uploadDirectory
-      if fm.fileExists(atPath: uploads.path) {
-        guard let names = try? fm.contentsOfDirectory(atPath: uploads.path),
-          !names.contains(FullArchive.marker),
-          !names.contains(where: { $0.hasPrefix("upload.rejected-") }) else { return false }
+      // A live or lost registration can exist before the first upload.json write.
+      if UUID(uuidString: row.id) != nil || ScanVisit.read(row.directory)?.sceneID != nil {
+        restart.insert(row.id)
       }
       return true
     }.map(\.id).sorted()
-    return GuestList(recordings: rows, ask: available.contains { !retained.contains($0) }, available: available)
+    return GuestList(recordings: rows, ask: available.contains { !retained.contains($0) }, available: available, restart: restart)
   }
 
   func guestList() throws -> GuestList {
@@ -200,14 +234,17 @@ extension RecordingHomes {
       try recover()
       let live = try guests()
       guard let profile = session.profile, !session.usableToken.isEmpty,
-        !shown.ids.isEmpty, live.ids == shown.ids, live.available == shown.available else { throw AccountError.unavailable }
+        !shown.ids.isEmpty, live.ids == shown.ids, live.available == shown.available,
+        live.restart == shown.restart else { throw AccountError.unavailable }
       guard add else {
         try JSONEncoder().encode(shown.ids).write(to: kept, options: .atomic)
         return
       }
       let home = profile.id.uuidString + "/" + profile.homeOrganizationId.uuidString
       guard !shown.available.isEmpty else { throw AccountError.unavailable }
-      try begin(Move(sources: ["Guest"], destination: home, layout: nil, ids: shown.available), checkpoint)
+      let replacements = Dictionary(uniqueKeysWithValues: shown.restart.map { ($0, UUID()) })
+      try begin(Move(sources: ["Guest"], destination: home, layout: nil, ids: shown.available,
+        replacements: replacements), checkpoint)
     }
   }
 }

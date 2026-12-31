@@ -65,7 +65,7 @@ struct ScanVisit: Codable, Sendable {
     let path = url(directory)
     let data = try? ScanMetadata.read(path, limit: 64 << 10)
     let visit = data.flatMap { try? decoder.decode(Self.self, from: $0) }
-    if visit?.sceneID != nil { return visit }
+    if visit?.sceneID != nil || ScanSidecars(capture: directory).imported { return visit }
     for file in [path, directory.appendingPathComponent("place.json"),
       directory.appendingPathComponent("capture-info.json")] {
       guard let bytes = try? ScanMetadata.read(file, limit: 64 << 10),

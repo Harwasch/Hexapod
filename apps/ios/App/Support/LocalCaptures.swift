@@ -27,8 +27,10 @@ struct LocalCapture: Identifiable, Sendable {
   var details: CaptureDetails? {
     guard !quarantined, let data = try? ScanMetadata.read(directory.appendingPathComponent("capture-info.json"), limit: 1 << 20)
     else { return nil }
-    if summary?.recovered != nil { return CaptureDetails.read(data) }
-    return try? JSONDecoder().decode(CaptureDetails.self, from: data)
+    var details = summary?.recovered != nil ? CaptureDetails.read(data)
+      : try? JSONDecoder().decode(CaptureDetails.self, from: data)
+    if ScanSidecars(capture: directory).imported { details?.siteID = nil }
+    return details
   }
   var frozenArea: Bool {
     FileManager.default.fileExists(atPath: directory.appendingPathComponent("area.json").path)

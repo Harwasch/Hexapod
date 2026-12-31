@@ -18,6 +18,8 @@ struct ScanSidecars: Sendable {
     directory = capture.deletingLastPathComponent().deletingLastPathComponent()
       .appendingPathComponent("ScanData").appendingPathComponent(capture.lastPathComponent)
   }
+  var guestLinks: URL { directory.appendingPathComponent("GuestLinks") }
+  var imported: Bool { FileManager.default.fileExists(atPath: guestLinks.path) }
   var splatCache: URL { directory.appendingPathComponent("splat.lod") }
   var meshURL: URL { directory.appendingPathComponent("mesh.ply") }
   var logURL: URL { directory.appendingPathComponent("coverage.jsonl") }

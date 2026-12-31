@@ -197,7 +197,7 @@ extension AccountHomesTests {
 }
 
 extension AccountHomesTests {
-  @Test func keepRegisteredTransfersWithTheirOriginalIdentity() throws {
+  @Test func retainGuestStateOnlyAsEvidence() throws {
     defer { try? fm.removeItem(at: support) }
     let homes = RecordingHomes(support: support)
     try seed(support, id: "local")
@@ -211,14 +211,19 @@ extension AccountHomesTests {
     try ScanVisit(sceneID: UUID(), name: "Example").save(support.appendingPathComponent("Captures/live"))
     try homes.activate(previous: nil, current: current)
     let shown = try homes.guestList()
-    #expect(shown.available == ["local"])
-    try homes.decide(shown, add: true, session: current)
-    let retained = try homes.guestList()
-    #expect(retained.ids == ["live", "registered"] && !retained.ask)
+    #expect(shown.available == ["live", "local", "registered"])
+    #expect(shown.restart == ["live", "registered"])
     let guest = try homes.root(for: nil).deletingLastPathComponent()
     #expect(try UploadState.load(from: guest.appendingPathComponent("Uploads/registered/upload.json")) == state)
+    try homes.decide(shown, add: true, session: current)
+    let retained = try homes.guestList()
+    #expect(retained.ids.isEmpty && !retained.ask)
     let personal = try homes.root(for: current)
-    #expect(try CaptureInventory.list(at: personal, forPlaces: true).map(\.id) == ["local"])
+    let added = try CaptureInventory.list(at: personal, forPlaces: true)
+    #expect(added.count == 3 && added.contains { $0.id == "local" })
+    #expect(added.allSatisfy { $0.upload == nil && ScanVisit.read($0.directory)?.sceneID == nil })
+    let prior = added.compactMap { try? UploadState.load(from: $0.uploadDirectory.appendingPathComponent("Previous/upload.json")) }
+    #expect(prior == [state])
   }
 }
 
@@ -238,7 +243,8 @@ extension AccountHomesTests {
     try Data([1]).write(to: support.appendingPathComponent("Uploads/rejected/upload.rejected-1.json"))
     try homes.activate(previous: nil, current: current)
     let shown = try homes.guestList()
-    #expect(shown.available == ["interrupted"])
+    #expect(shown.available == ["interrupted", "rebuilding", "rejected", "site"])
+    #expect(shown.restart == ["rebuilding", "rejected", "site"])
     #expect(shown.recordings.count == 8)
   }
 }
