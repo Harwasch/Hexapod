@@ -45,7 +45,13 @@ def retry(
     assert reply.status_code == 503 and int(reply.headers["Retry-After"]) > 0
     attempt.assert_called_once()
     db.rollback()
-    attempt.side_effect = original
+    if after:
+        # Some providers no longer recognize the upload id after the write.
+        from botocore.exceptions import ClientError
+
+        attempt.side_effect = ClientError({"Error": {"Code": "NoSuchUpload"}}, "CompleteMultipartUpload")
+    else:
+        attempt.side_effect = original
     again = api.post(path, json=body, headers=headers)
     assert again.is_success
     assert attempt.call_args_list[0] == attempt.call_args_list[1]
@@ -124,5 +130,51 @@ def test_video(
         URL + "/video/finish",
         {},
         {"token": token, "parts": deliver(db, storage, [b"abc"])},
+        after,
+    )
+
+
+@pytest.mark.parametrize("after", [True, False])
+def test_browser(
+    api: TestClient, db: Session, storage: S3Storage, monkeypatch: pytest.MonkeyPatch, after: bool
+) -> None:
+    from collections.abc import Iterator
+
+    from app.api.deps import _db
+    from app.services import worker_wake
+    from tests.test_guest_scans import DEVICE, begin, camera_path
+    from tests.test_scan_lockdown import bearer
+
+    def sessions() -> Iterator[Session]:
+        with Session(db.get_bind(), expire_on_commit=False) as made:
+            yield made
+
+    api.app.dependency_overrides[_db] = sessions  # type: ignore[attr-defined]
+    settings = state(api).settings
+    monkeypatch.setattr(settings, "guest_scans", True)
+    monkeypatch.setattr(settings, "browser_camera", "on")
+    monkeypatch.setattr(worker_wake, "schedule", Mock())
+    place, visitor, _ = begin(api)
+    sensor = api.post(camera_path(place), headers=visitor, json=DEVICE).json()["sensorId"]
+    recording = api.post(
+        camera_path(place, f"/{sensor}/recordings"),
+        headers=visitor,
+        json={"startedAt": "2026-12-29T08:00:00Z", "durationS": 12},
+    ).json()
+    headers = bearer(recording["token"])
+    root = f"/api/v1/captures/{recording['captureId']}/files"
+    file = api.post(
+        root,
+        headers=headers,
+        json={"filename": "recording.mp4", "contentType": "video/mp4", "bytes": 3},
+    ).json()["file"]
+    retry(
+        api,
+        db,
+        storage,
+        monkeypatch,
+        f"{root}/{file['id']}/complete",
+        headers,
+        parts(file["storageKey"], file["uploadId"], b"abc"),
         after,
     )
