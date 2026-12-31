@@ -137,7 +137,7 @@ struct Routes {
       // support layer from a low obstacle. Budget three sigma of scatter
       // plus the two-sigma exclusion band that must stay closed.
       let floor = map.terrain[Key(p).column] ?? map.padHeight
-      guard (p.y - floor) * 5 * map.rangeError <= 2 * Key.size else { continue }
+      guard (p.y - floor) * 5 * map.rangeError + map.captureBound <= 2 * Key.size else { continue }
       guard shortlist.contains(Key(p).tile) else { continue }
       // Where a full station baseline does not fit, require explicit
       // parallax on a measured, unfinished surface in the view search.

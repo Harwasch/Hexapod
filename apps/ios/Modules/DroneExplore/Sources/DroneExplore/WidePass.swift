@@ -24,7 +24,8 @@ struct WidePass {
   var blockedSide: Flat?
   var closeHeight = 0.0
   var nextShortcut = 0.0
-  var lastAnchor: Point?
+  var horizonUntil = 0.0
+  var searchingYaw = false
   var weakSince: Double?
   var speedRule = "clearance"
   var start = 0.0
@@ -135,10 +136,15 @@ struct WidePass {
     if pose.source == .camera {
       remembered = pose.time
       if pose.confidence >= 0.65 {
-        lastAnchor = p
+        if searchingYaw && !returning, let goal = lanes.first {
+          // Keep the recovered bearing even when it means flying sideways.
+          cameraBias = wrapped(body.yaw - atan2(goal.x - p.x, p.z - goal.y))
+        }
+        searchingYaw = false
         weakSince = nil
       } else {
         weakSince = weakSince ?? now
+        horizonUntil = now + 16
       }
     }
     if (previous - p).length > 0.8 {
@@ -244,6 +250,12 @@ struct WidePass {
     let angle =
       hypot(delta.x, delta.z) > 1 && !(returning && abs(wrapped(bearing - body.yaw)) > 2.65)
       ? bearing : body.yaw
+    // Give re-lock priority over nominal lane yaw. Alternating the
+    // two commands leaves the camera oscillating above featureless turf.
+    if !returning && searching > 0.55 && pose.source == .camera {
+      searchingYaw = true
+      return .init(phase: .turn, turn: 0.84, gimbalPitch: -0.22)
+    }
     let turn = wrapped(angle - body.yaw)
     if abs(turn) > 0.12 || now < turnUntil {
       if abs(turn) < lastHeadingError - 0.08 {
@@ -369,17 +381,12 @@ struct WidePass {
     // swept stop is allowed when crossing a weakly textured patch.
     if searching > 0 {
       speedRule = "confidence"
-      if searching > 1.5 && !returning, let anchor = lastAnchor {
-        let toward = atan2(anchor.x - p.x, p.z - anchor.z)
-        return .init(
-          phase: .turn, turn: min(0.85, max(-0.85, wrapped(toward - body.yaw))), gimbalPitch: -0.18)
-      }
       return .init(
         phase: returning ? .goHome : .explore, velocity: direction * min(speed, 0.35),
         gimbalPitch: -0.14)
     }
     let cycle = (now - start).truncatingRemainder(dividingBy: 8)
-    let overview = min(1.24, 0.58 + (p.y - home.y) * 0.09)
+    let overview = now < horizonUntil ? 0.43 : min(1.24, 0.58 + (p.y - home.y) * 0.09)
     let homePitch = deltaHome.length < 4 ? profile.gimbalRange.lowerBound : -0.85
     let pitch =
       returning ? homePitch : speed < 0.2 || cycle < 1.8 ? -0.08 : near ? -1.30 : -overview

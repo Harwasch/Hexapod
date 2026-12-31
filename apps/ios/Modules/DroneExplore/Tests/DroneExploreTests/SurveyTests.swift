@@ -105,3 +105,41 @@ private func observation(_ x: Double, _ time: Double, _ error: Double?) -> Depth
   try map.volume.mesh(obstacle)
   #expect(map.volume.freeTravel(from: p, along: up, halfExtents: h, limit: 1.32) == 0)
 }
+
+@Test func reLockKeepsTheRecoveredBearingInsteadOfUndoingTheTurn() throws {
+  let w = SimulatedWorld(site: .property)
+  let p = AreaProposal(
+    id: "site", name: "Site", source: .plan, outline: w.space.outline, error: 0.1)
+  let area = try #require(p.confirmedByPersonPress(shown: p, at: 1))
+  let mission = Mission(scan: [area], mayFly: [area], detail: .overview, heightLimit: 12)
+  let start = Point(0, 2, 0)
+  let map = Volume(space: w.space, launch: w.launch.position)
+  var pass = WidePass(mission: mission, home: start, ceiling: 12)
+  pass.lanes = [Flat(0, -10)]
+  func step(_ t: Double, yaw: Double, quality: Double) -> FlightWish {
+    let pose = SimulatedWorld.pose(at: start, yaw: yaw)
+    let fix = PoseEstimate(
+      time: t, state: .locked, body: pose, camera: pose, velocity: .zero, error: 0.08,
+      confidence: quality)
+    return pass.wish(
+      map: map, profile: SimulatedWorld.profile, body: pose, pose: fix, remaining: 480, now: t)
+  }
+  _ = step(1, yaw: 0, quality: 0.58)
+  let searching = step(2, yaw: 0.35, quality: 0.58)
+  #expect(searching.turn > 0)
+  #expect(searching.velocity == .zero)
+  let found = step(2.2, yaw: 0.5, quality: 0.73)
+  #expect(found.turn == 0)
+  #expect(abs(pass.cameraBias - 0.5) < 1e-6)
+  #expect(found.velocity == .zero)  // a landmark alone supplies no depth
+}
+
+@Test func stationHeightIncludesTheCaptureUncertaintyOfAcceptedViews() {
+  let world = SimulatedWorld(home: 7)
+  var map = Survey(volume: Volume(space: world.space, launch: world.launch.position))
+  map.observe(observation(0, 2, 0.06))
+  map.observe(observation(0, 1, 1.0))
+  map.observe(observation(0, 3, .nan))
+  map.observe(observation(0, 4, 0.02))
+  #expect(map.volume.captureBound == 0.06)
+}

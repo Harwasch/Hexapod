@@ -319,7 +319,7 @@ public actor DroneExplorer: DroneExploring {
     }
     // Follow a checked polyline, including intermediate turns. Revalidate
     // after every map change. A path to the nearer side of a door is not home.
-    if routeHome.count > 1, (p - routeHome[0]).length < 0.11,
+    if returning, routeHome.count > 1, (p - routeHome[0]).length < 0.11,
       map.clear(p, routeHome[1], box)
     {
       routeHome.removeFirst()
@@ -447,6 +447,11 @@ public actor DroneExplorer: DroneExploring {
         {
           target = next
           path = routes.path(to: next.position)
+          // Retrace the swept corners. A direct line can be legal for
+          // a stationary body yet too tight for even slow braking.
+          if !path.isEmpty {
+            routeHome = [p] + routeHome
+          }
         }
         if path.isEmpty
           || !FlightBudget.canSurvey(
@@ -468,6 +473,7 @@ public actor DroneExplorer: DroneExploring {
     }
     if distance < (returning && path.count == 1 ? 0.06 : 0.105) {
       path.removeFirst()
+      if !returning && !path.isEmpty { routeHome.insert(p, at: 0) }
       closest = .infinity
       if returning && path.isEmpty {
         if (p - home).length < 0.06 {
