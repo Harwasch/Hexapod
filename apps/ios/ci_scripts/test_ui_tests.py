@@ -209,14 +209,15 @@ class UITestWorkflowTests(unittest.TestCase):
         self.assertGreaterEqual(flow.count('screenshot('), 2)
         self.assertIn('launchFixture(settings: ["hex.testflight.debugEnabled"])', flow)
 
-    def test_expert_switch_uses_the_visible_knob(self):
+    def test_expert_switch_is_tapped_at_its_centre(self):
         source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
         start = source.index('func turnOffExpert()')
         flow = source[start:swift_group_end(source, source.index('{', start))]
         self.assertIn('app.descendants(matching: .any)["expert.enabled"]', flow)
         self.assertIn('XCTAssertEqual(enabled.label, "Expert")', flow)
         self.assertIn('waitFor(switched(true), on: enabled)', flow)
-        self.assertIn('tapKnob(enabled, isOn: true', flow)
+        self.assertIn('enabled.tap()', flow)
+        self.assertNotIn('tapKnob', flow)
         self.assertIn('waitFor(switched(false), on: enabled)', flow)
 
     def test_globe_flows_scroll_to_the_link_in_testing_settings(self):

@@ -464,7 +464,7 @@ import XCTest
   /// The knob is centred 12 or 28 points from the trailing edge of the 40 × 24 mark.
   private func tapKnob(_ row: XCUIElement, isOn: Bool, inset: CGFloat) {
     let width = row.frame.width
-    guard width >= 44 else { return XCTFail("Switch has no usable frame: \(row)") }
+    guard width >= 44 else { return XCTFail("Switch has no usable frame: \(row.frame) \(row)") }
     let offset: CGFloat = isOn ? 12 : 28
     row.coordinate(withNormalizedOffset: CGVector(dx: 1 - (inset + offset) / width, dy: 0.5)).tap()
   }
@@ -475,7 +475,9 @@ import XCTest
     waitUntilReady(enabled)
     XCTAssertEqual(enabled.label, "Expert")
     waitFor(switched(true), on: enabled)
-    tapKnob(enabled, isOn: true, inset: 2)
+    // iOS reports a narrower frame than the button's 44-point touch area, so
+    // use its centre. The Settings test covers a tap on the knob itself.
+    enabled.tap()
     waitFor(switched(false), on: enabled)
     tap("place.close", shot: "Simple controls")
   }
