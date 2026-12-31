@@ -1,0 +1,163 @@
+"""Independent, append-only daily archive. See docs/OPERATIONS.md for the IAM boundary."""
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable
+from contextlib import closing
+from datetime import UTC, datetime
+from typing import Any, BinaryIO
+from uuid import uuid4
+
+import boto3
+
+from app.services.db_backup import PART_BYTES, direct_url, dump_command
+
+
+def write(writer: Any, bucket: str, key: str, body: BinaryIO, source: str, expected: int) -> None:
+    dest = dict(Bucket=bucket, Key=key)
+    upload = writer.create_multipart_upload(**dest)["UploadId"]
+    parts = []
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        while data := body.read(PART_BYTES):
+            number = len(parts) + 1
+            digest.update(data)
+            size += len(data)
+            result = writer.upload_part(**dest, UploadId=upload, PartNumber=number, Body=data)
+            parts.append(dict(ETag=result["ETag"], PartNumber=number))
+        if not size or size != expected:
+            raise ValueError("Incomplete archive")
+        writer.complete_multipart_upload(
+            **dest, UploadId=upload, MultipartUpload={"Parts": parts}, IfNoneMatch="*"
+        )
+    except BaseException:
+        writer.abort_multipart_upload(**dest, UploadId=upload)
+        raise
+    writer.put_object(
+        Bucket=bucket,
+        Key=key + ".json",
+        IfNoneMatch="*",
+        Body=json.dumps(dict(source=source, size=size, sha256=digest.hexdigest())).encode(),
+    )
+
+
+def recordings(reader: Any, source: str, writer: Any, bucket: str, prefix: str) -> int:
+    if source == bucket:
+        raise ValueError("Separate archive bucket required")
+    count = 0
+    for root in ("captures/", "scan-requests/"):
+        for page in reader.get_paginator("list_objects_v2").paginate(Bucket=source, Prefix=root):
+            for obj in page.get("Contents", []):
+                key = obj["Key"]
+                if not (
+                    "/source/" in key or key.startswith(("captures/bundles/", "scan-requests/"))
+                ):
+                    continue
+                name = prefix + hashlib.sha256(key.encode()).hexdigest()
+                with closing(
+                    reader.get_object(Bucket=source, Key=key, IfMatch=obj["ETag"])["Body"]
+                ) as body:
+                    write(writer, bucket, name, body, key, obj["Size"])
+                count += 1
+    return count
+
+
+def database(writer: Any, bucket: str, prefix: str, url: str) -> str:
+    args, env = dump_command(direct_url(url))
+    key = prefix + "database.dump"
+    with tempfile.TemporaryFile() as f:
+        subprocess.run(args, env=env, stdout=f, stderr=subprocess.DEVNULL, check=True)  # noqa: S603
+        size = f.tell()
+        f.seek(0)
+        write(writer, bucket, key, f, "pg_dump", size)
+    return key + ".json"
+
+
+def download(reader: Any, bucket: str, manifest: str, output: BinaryIO) -> str:
+    if not manifest.startswith("archive/") or not manifest.endswith(".json"):
+        raise ValueError("Expected archive manifest")
+    with closing(reader.get_object(Bucket=bucket, Key=manifest)["Body"]) as metadata:
+        info = json.load(metadata)
+    digest = hashlib.sha256()
+    with closing(reader.get_object(Bucket=bucket, Key=manifest[:-5])["Body"]) as body:
+        while data := body.read(PART_BYTES):
+            output.write(data)
+            digest.update(data)
+    if output.tell() != info["size"] or digest.hexdigest() != info["sha256"]:
+        raise ValueError("Archive checksum mismatch")
+    output.seek(0)
+    return str(info["source"])
+
+
+def restore(reader: Any, bucket: str, manifest: str, url: str) -> None:
+    args, env = dump_command(direct_url(url))
+    with tempfile.TemporaryFile() as f:
+        if download(reader, bucket, manifest, f) != "pg_dump":
+            raise ValueError("Expected a database archive")
+        subprocess.run(  # noqa: S603 - fixed argv, no shell
+            [  # noqa: S607 - operator-provided Postgres tools
+                "pg_restore",
+                "--single-transaction",
+                "--no-owner",
+                "--no-privileges",
+                "--dbname",
+                args[-1],
+            ],
+            env=env,
+            stdin=f,
+            stderr=subprocess.DEVNULL,
+            check=True,
+        )
+
+
+def archive_client() -> Any:
+    return boto3.client(
+        "s3",
+        region_name=os.environ["OPS_ARCHIVE_REGION"],
+        aws_access_key_id=os.environ["OPS_ARCHIVE_ACCESS"],
+        aws_secret_access_key=os.environ["OPS_ARCHIVE_SECRET"],
+    )
+
+
+def snapshot() -> None:
+    bucket = os.environ["OPS_ARCHIVE_BUCKET"]
+    source = os.environ["OBJECT_STORAGE_BUCKET"]
+    if (
+        bucket == source
+        or os.environ["OPS_ARCHIVE_ACCESS"] == os.environ["OBJECT_STORAGE_ACCESS_KEY"]
+    ):
+        raise ValueError("Separate archive key and bucket required")
+    reader = boto3.client(
+        "s3",
+        endpoint_url=os.environ["OBJECT_STORAGE_ENDPOINT_URL"],
+        aws_access_key_id=os.environ["OBJECT_STORAGE_ACCESS_KEY"],
+        aws_secret_access_key=os.environ["OBJECT_STORAGE_SECRET_KEY"],
+        region_name=os.getenv("OBJECT_STORAGE_REGION", "auto"),
+    )
+    writer = archive_client()
+    prefix = f"archive/{datetime.now(UTC):%Y%m%d}/{uuid4().hex}/"
+    database(writer, bucket, prefix, os.environ["DATABASE_URL"])
+    count = recordings(reader, source, writer, bucket, prefix)
+    writer.put_object(
+        Bucket=bucket, Key=prefix + "complete", Body=str(count).encode(), IfNoneMatch="*"
+    )
+
+
+def main(run: Callable[[], None] = snapshot) -> int:
+    if os.getenv("OPS_ARCHIVE") != "true":
+        return 0
+    try:
+        run()
+        return 0
+    except Exception:
+        sys.stderr.write("Archive failed\n")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

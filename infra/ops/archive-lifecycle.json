@@ -1,0 +1,12 @@
+{
+  "Rules": [
+    {
+      "ID": "expire-recovery-copies",
+      "Status": "Enabled",
+      "Filter": { "Prefix": "archive/" },
+      "Expiration": { "Days": 14 },
+      "NoncurrentVersionExpiration": { "NoncurrentDays": 1 },
+      "AbortIncompleteMultipartUpload": { "DaysAfterInitiation": 1 }
+    }
+  ]
+}

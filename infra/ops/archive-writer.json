@@ -1,0 +1,24 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["s3:PutObject", "s3:AbortMultipartUpload"],
+      "Resource": "arn:aws:s3:::REPLACE_BUCKET/archive/*"
+    },
+    {
+      "Effect": "Deny",
+      "Action": ["s3:Delete*", "s3:PutLifecycleConfiguration", "s3:BypassGovernanceRetention"],
+      "Resource": "*"
+    },
+    {
+      "Effect": "Deny",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::REPLACE_BUCKET/archive/*",
+      "Condition": {
+        "Null": { "s3:if-none-match": "true" },
+        "Bool": { "s3:ObjectCreationOperation": "true" }
+      }
+    }
+  ]
+}
