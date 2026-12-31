@@ -110,7 +110,9 @@ import Testing
   var g = f
   g.budget = 35
   #expect(g.step(0).action == .land)
-  #expect(f.step(0).action == .land)
+  let held = f.step(0)
+  #expect(held.reason == .noWayHome && held.sticks == .neutral && held.action == .none)
+  #expect(f.step(18).action == .land) // 40 s reserve + 2 s direct return
 }
 @Test func reviewUnexpectedAirborne() {
   var f = Fixture()

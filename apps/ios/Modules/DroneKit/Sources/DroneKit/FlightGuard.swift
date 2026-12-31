@@ -6,12 +6,12 @@ public struct FlightGuardCore: Sendable {
   public enum OperatorCommand: Sendable { case none, takeOff, stop, land, landHere }
   public enum Action: Sendable { case none, takeOff, land, confirmLanding, forceLand }
   public enum Reason: Sendable {
-    case stopped, operatorLand, aircraft, silent, stale, blocked, battery, locked
+    case stopped, operatorLand, aircraft, silent, stale, blocked, battery, locked, noWayHome
     case grounded, takingOff, takeOffTimeout, explorer, landed, recovering
   }
   /// Why the pilot needs help now, independent of what initiated the landing.
   public enum HelpReason: Sendable, Equatable {
-    case landingSiteUnverified, noSafeDiversion, reentryBlocked
+    case landingSiteUnverified, noSafeDiversion, reentryBlocked, noWayHome
     case landingUnacknowledged, descentStalled, confirmationRequested
   }
   public struct Decision: Sendable, Equatable {
@@ -292,7 +292,13 @@ public struct FlightGuardCore: Sendable {
     let box = SIMD3(radius + extents.y * tilt, extents.y + radius * tilt,
       radius + extents.y * tilt) + SIMD3(repeating: margin)
     let launching = down && command == .takeOff
-    if !launching && (wish.phase == .land || wish.phase == .done) { seeking = seeking ?? .explorer }
+    let route = returnSeconds.map(ReturnBudget.seconds) ?? returnBudget
+    let routeCost: Double?
+    if case .seconds(let cost) = route, cost.isFinite, cost >= 0 { routeCost = cost }
+    else { routeCost = nil }
+    if routeCost != nil && !launching && (wish.phase == .land || wish.phase == .done) {
+      seeking = seeking ?? .explorer
+    }
     let turning = seeking == nil && abs(wish.turn) > 0.1 && wish.phase != .hover
     var velocity = !turning && (wish.phase == .explore || wish.phase == .goHome) ? wish.velocity : .zero
     var diversion: Double?
@@ -391,12 +397,10 @@ public struct FlightGuardCore: Sendable {
     let available = profile.flightSeconds * (battery / 100)
     let seconds = min(available, exhaustion - time)
     let returnSpeed = min(cap > 0 ? cap : 0.5, full.right, full.up, full.forward) * pose.confidence
-    let route = returnSeconds.map(ReturnBudget.seconds) ?? returnBudget
-    var budget = Double.infinity
-    if case .seconds(let cost) = route, cost.isFinite, cost >= 0 {
-      budget = max(cost, (home - position).length / returnSpeed)
-    }
-    if seconds <= reserve || seconds <= reserve + budget {
+    // A missing path revokes motion. Keep counting down the direct return
+    // even while the explorer searches for a route.
+    let budget = max(routeCost ?? 0, (home - position).length / returnSpeed)
+    if seconds <= reserve + budget {
       if down { return Decision(reason: .battery) }
       landing = .battery
       return descend(time, t, down: false, canPush: false)
@@ -404,6 +408,9 @@ public struct FlightGuardCore: Sendable {
     if let seeking, clear {
       landing = seeking
       return descend(time, t, down: down, canPush: flying, clear: true)
+    }
+    if routeCost == nil && seeking == nil {
+      return Decision(reason: .noWayHome, helpReason: .noWayHome)
     }
     let currentBox = box + SIMD3(0, discrepancy, 0)
     if flying && (!boundary.allows(position, position, box: currentBox) || high >= ceiling) {

@@ -307,7 +307,9 @@ struct Fixture {
     var g = Fixture()
     g.prime()
     g.budget = value
-    #expect(g.step(0).reason == .battery)
+    let d = g.step(0)
+    if value == 145 { #expect(d.reason == .battery && d.action == .land) }
+    else { #expect(d.reason == .noWayHome && d.sticks == .neutral && !d.landing) }
   }
 }
 
