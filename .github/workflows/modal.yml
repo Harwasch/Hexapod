@@ -48,7 +48,7 @@ on:
       app:
         description: "pipeline, live-vision (depth for browser cameras and Draw; no smoke), or status (read-only)"
         type: choice
-        options: [pipeline, live-vision, status]
+        options: [pipeline, live-vision, status, build-cancel, build-retry]
         default: pipeline
       rollback:
         description: "live-vision only: go back to this version (e.g. v11) instead of deploying"
@@ -75,6 +75,45 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Temporary. The app's own cancel and Retry, for the one build whose Modal call is stuck.
+  build:
+    if: github.event_name == 'workflow_dispatch' && startsWith(inputs.app, 'build-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      API: ${{ vars.VITE_API_BASE_URL || 'https://twin-api.fly.dev' }}
+      TOKEN: ${{ secrets.API_WRITE_TOKEN }}
+      WHAT: ${{ inputs.app }}
+    steps:
+      - run: |
+          python3 - <<'PY'
+          import json, os, sys, urllib.request
+
+          def call(path, body=None):
+              data = None if body is None else json.dumps(body).encode()
+              req = urllib.request.Request(
+                  os.environ["API"].rstrip("/") + "/api/v1/jobs" + path, data,
+                  {"Authorization": "Bearer " + os.environ["TOKEN"], "Content-Type": "application/json"},
+                  method="GET" if body is None else "POST")
+              try:
+                  return json.load(urllib.request.urlopen(req, timeout=30))
+              except urllib.error.HTTPError as error:
+                  sys.exit(f"refused: {error.code}")
+
+          def mesh(job):
+              return next((s for s in job["steps"] if s["stageId"] == "mesh"), None)
+
+          cancel = os.environ["WHAT"] == "build-cancel"
+          want = "in-progress" if cancel else "cancelled"
+          jobs = [j for j in call("?limit=20") if j["recipe"] == "photo-mesh" and j["status"] == want
+                  and (j.get("createdAt") or "").startswith("2026-12-31T20:41") and mesh(j)
+                  and mesh(j)["status"] == want]
+          if len(jobs) != 1:
+              sys.exit(f"expected one build, found {len(jobs)}")
+          path = "/" + jobs[0]["id"]
+          after = call(path + "/cancel", {}) if cancel else call(path + "/retry", {"fromStage": "mesh"})
+          print("BUILD", after["status"], [(s["stageId"], s["status"]) for s in after["steps"]])
+          PY
   # Read-only, starts nothing. App names, counts and times only: this log is public.
   status:
     name: What runs on Modal now
