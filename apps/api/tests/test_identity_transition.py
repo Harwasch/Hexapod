@@ -199,3 +199,21 @@ def test_addressless_refresh(api: TestClient, db: Session, monkeypatch: pytest.M
 
     monkeypatch.setattr(organizations, "reconcile", unexpected)
     login(api, "a", subject=subject, verified=False)
+
+
+def test_fresh_sign_in_boundaries(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.api.gate import Caller
+    from app.api.v1 import account
+    from app.services.errors import ForbiddenError
+
+    now = utcnow().replace(microsecond=0)
+    monkeypatch.setattr(account, "utcnow", lambda: now)
+    for age in (-10, -2, 0, 300):
+        account.require_fresh_sign_in(
+            Caller("customer", None, auth_time=int(now.timestamp()) - age)
+        )
+    for age in (-11, 301):
+        with pytest.raises(ForbiddenError):
+            account.require_fresh_sign_in(
+                Caller("customer", None, auth_time=int(now.timestamp()) - age)
+            )

@@ -309,7 +309,7 @@
 {"id": "C30", "rule": "SSO default", "path": "app/services/entitlements.py", "old": "sso=False", "new": "sso=True", "test": "organization_boundaries::test_plan_fields", "nth": 1}
 {"id": "C31", "rule": "Off plan behavior", "path": "app/services/entitlements.py", "old": "if settings.organizations else {}", "new": "", "test": "organization_boundaries::test_plan_fields", "nth": 1}
 {"id": "C32", "rule": "Team creation proof", "path": "app/api/v1/organizations.py", "old": "    require_fresh_sign_in(caller)", "new": "    pass", "test": "team_exit::test_create_proof", "nth": 1}
-{"id": "C33", "rule": "Skew allowance", "path": "app/api/v1/account.py", "old": "not -10 <= utcnow()", "new": "not 0 <= utcnow()", "test": "team_exit::test_create_proof", "nth": 1}
+{"id": "C33", "rule": "Skew allowance", "path": "app/api/v1/account.py", "old": "not -10 <= utcnow()", "new": "not 0 <= utcnow()", "test": "identity_transition::test_fresh_sign_in_boundaries", "nth": 1}
 {"id": "C34", "rule": "Delete proof", "path": "app/api/v1/account.py", "old": "        require_fresh_sign_in(caller)", "new": "        pass", "test": "ownership_choices::test_delete_requires_proof", "nth": 1}
 {"id": "C35", "rule": "Principal exit converts the old home", "path": "app/api/v1/organizations.py", "old": "        org.kind = \"team\"", "new": "        pass", "test": "team_exit::test_departure_converts_personal[True]", "nth": 1}
 {"id": "C36", "rule": "Personal co-ownership counts", "path": "app/services/usage.py", "old": "Account.principal_id.is_distinct_from(", "new": "(Account.kind==\"team\") & Account.principal_id.is_distinct_from(", "test": "team_exit::test_personal_coownership_counts", "nth": 1}
@@ -517,3 +517,4 @@
 {"id": "E65", "rule": "Draw each invite from the random generator", "path": "app/api/v1/organizations.py", "old": "secrets.token_urlsafe(32)", "new": "\"x\"*43", "test": "successors::test_random_source", "nth": 1}
 {"id": "E66", "rule": "Draw each view link from the random generator", "path": "app/api/v1/organizations.py", "old": "secrets.token_urlsafe(32)", "new": "\"x\"*43", "test": "successors::test_random_source", "nth": 2}
 {"id": "E67", "rule": "Staff deletion retains suspension on the replacement home", "path": "app/services/account_deletion.py", "old": "            replacement_home(db, person, org)", "new": "            organizations.new_home(db, person)", "test": "departures::test_staff_suspended_home", "nth": 1}
+{"id": "E68", "rule": "Fresh sign-in ends at five minutes", "path": "app/api/v1/account.py", "old": "caller.auth_time <= 300", "new": "caller.auth_time <= 301", "test": "identity_transition::test_fresh_sign_in_boundaries", "nth": 1}

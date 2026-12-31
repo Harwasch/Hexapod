@@ -60,7 +60,7 @@ def check_clean(nodes: set[str], copy: Path, log: Path) -> None:
 
 
 class First:
-    """Fail fast on the named test, then check the rest of the account files."""
+    """Collect the account files and require a call failure in the named case."""
 
     def __init__(self, node: str) -> None:
         self.node = node
@@ -74,6 +74,11 @@ class First:
     def pytest_runtest_logreport(self, report: Any) -> None:
         if report.failed and report.when == "call":
             self.failed = report.nodeid
+
+    def pytest_runtest_teardown(self, item: Any) -> None:
+        # No other failure can substitute for a failure of this exact case.
+        if item.nodeid == self.node and not self.failed:
+            item.session.shouldstop = "Named test did not detect the change"
 
 
 def run() -> None:
