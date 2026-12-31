@@ -7,7 +7,7 @@ import SwiftUI
   let zoom: Namespace.ID
   let lastTile: ScanPlace.ID?
   let loaded, unavailable, offline, home, canScan, needsSignIn: Bool
-  let settings, pair: (() -> Void)?
+  let settings: (() -> Void)?
   let back: () -> Void
   let live: (ScanPlace) -> Bool
   let scan: () -> Void
@@ -45,23 +45,29 @@ import SwiftUI
             ScrollView {
               collection(size)
                 .frame(minHeight: places.count == 1 ? max(0, size.height - 168) : 0)
-                .padding(.horizontal, 16).padding(.top, 20).padding(.bottom, 110)
+                .padding(.horizontal, 16).padding(.top, 20).padding(.bottom, canScan ? 56 : 20)
             }.scrollIndicators(.hidden).refreshable { await reload() }
               .onAppear {
                 if let lastTile { reader.scrollTo(lastTile) }
               }
           }
-          .overlay(alignment: .bottom) {
+          .safeAreaInset(edge: .bottom, spacing: 0) {
             if canScan {
-              LinearGradient(colors: [.clear, HexStyle.bg, HexStyle.bg], startPoint: .top, endPoint: .bottom)
-                .frame(height: 122).allowsHitTesting(false)
-              PlaceScanButton(round: false, scan: scan).padding(.bottom, 22)
+              PlaceScanButton(round: false, scan: scan)
+                .padding(.top, 10).padding(.bottom, 22).frame(maxWidth: .infinity)
+                .background(HexStyle.bg)
+                .overlay(alignment: .top) {
+                  LinearGradient(colors: [.clear, HexStyle.bg], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 44).offset(y: -44).allowsHitTesting(false)
+                }
             }
           }
         }
       }.frame(maxWidth: .infinity).buttonStyle(.plain)
     }
   }
+
+  private var simulated: Bool { places.contains(where: \.simulated) || UIFixtureLaunch.active }
 
   private var header: some View {
     VStack(spacing: 4) {
@@ -71,8 +77,7 @@ import SwiftUI
           Text("Teloverse").font(.instrument(.title, strong: true)).tracking(-1.2)
             .lineLimit(1).minimumScaleFactor(0.65).accessibilityLabel("Teloverse, Places")
           Spacer(minLength: 0)
-          Button { pair?() } label: { RoundIcon(symbol: "qrcode.viewfinder") }
-            .accessibilityLabel("Pair device").accessibilityIdentifier("places.pair")
+          if simulated { SimulatedTag() }
           Button { settings?() } label: {
             if case .signedIn(let email, _) = PhoneAccount.shared.step, let initial = email.first {
               Text(String(initial).uppercased()).font(.instrument(.label, strong: true))
@@ -84,12 +89,12 @@ import SwiftUI
             .accessibilityLabel("Camera").accessibilityIdentifier("captures.back")
           Text("Places").placeTitle()
           Spacer()
+          if simulated { SimulatedTag() }
           NavigationLink { GlobeScreen(registry: registry) } label: {
             RoundIcon(symbol: "map")
           }.accessibilityLabel("Map").accessibilityIdentifier("places.map")
         }
       }
-      if places.contains(where: \.simulated) || UIFixtureLaunch.active { SimulatedTag() }
     }.padding(.horizontal, 16)
   }
 
@@ -141,6 +146,7 @@ import SwiftUI
 
   var body: some View {
     let latest = refreshed ?? place.latest
+    let date = latest?.date ?? place.server.first?.startedAt
     let state = place.caption(latest, status: { $0.placeStatus })
     Button(action: open) {
       VStack(spacing: 6) {
@@ -158,13 +164,13 @@ import SwiftUI
         }.frame(height: max(60, height - (hero ? 62 : 52))).clipped().matchedGeometryEffect(id: place.id, in: zoom)
         VStack(spacing: 4) {
           Text(place.displayName).placeTitle(hero ? .title : .label)
-          PlaceCaption(status: state, date: latest?.date, live: live, hero: hero)
+          PlaceCaption(status: state, date: date, live: live, hero: hero)
         }
       }.frame(minHeight: height)
         .contentShape(Rectangle())
     }
     .accessibilityLabel(place.displayName)
-    .accessibilityValue(place.summary(live ? "Live" : state.title(date: latest?.date)))
+    .accessibilityValue(place.summary(live ? "Live" : state.title(date: date)))
     .contextMenu { if let latest { ScanShares(row: latest, registry: registry) } }
     .onScrollVisibilityChange(threshold: 0.1) { visible = $0 }
     .onChange(of: preview, initial: true) { _, ready in previews.update(place.id, visible: ready) }
@@ -272,7 +278,7 @@ struct PlacePlaceholder: View {
       Image("EmptyRoom").resizable().scaledToFit().padding(.horizontal, 30)
         .accessibilityLabel("No scans")
     } else {
-      RoomThumbnail().accessibilityLabel("Cloud")
+      RoomThumbnail().accessibilityLabel("No picture")
     }
   }
 }

@@ -33,10 +33,9 @@ enum UIFixtureLaunch {
   var initialScan: String? = nil
   var canScan = true
   let scan: (ScanTarget?) -> Void
-  /// Places as the app's home: Settings and pairing take Back's and Map's places.
+  /// Settings replaces navigation controls on the home gallery.
   var home = false
   var settings: (() -> Void)? = nil
-  var pair: (() -> Void)? = nil
   @State private var places: [ScanPlace] = []
   @State private var history: [PhoneScan] = []
   @State private var reading = UUID()
@@ -78,7 +77,7 @@ enum UIFixtureLaunch {
         PlacesGallery(registry: registry, places: places, zoom: zoom, lastTile: lastTile,
           loaded: loaded, unavailable: unavailable || historyIssue == .retry,
           offline: disconnected, home: home,
-          canScan: canScan, needsSignIn: historyIssue == .signIn, settings: settings, pair: pair, back: { dismiss() },
+          canScan: canScan, needsSignIn: historyIssue == .signIn, settings: settings, back: { dismiss() },
           live: live, scan: { scan(nil) }, reload: { await reload() },
           open: { place in
             lastTile = place.id
@@ -833,6 +832,7 @@ private struct ReconstructionStatus: View {
     }
   }
 
+  private let connect: (() -> Void)?
   private let scanFromStorage: ((ScanTarget?) -> Void)?
   @ObservedObject private var splat: LiveSplatPreference
   @AppStorage(ScanPreferences.quality) private var qualityName = ScanQuality.fast.rawValue
@@ -847,8 +847,10 @@ private struct ReconstructionStatus: View {
   @State private var storage = ""
   @State private var showStorage = false
 
-  init(registry: PieceRegistry, scanFromStorage: ((ScanTarget?) -> Void)? = nil, showAccount: Bool = false) {
+  init(registry: PieceRegistry, connect: (() -> Void)? = nil,
+    scanFromStorage: ((ScanTarget?) -> Void)? = nil, showAccount: Bool = false) {
     _account = State(initialValue: showAccount)
+    self.connect = connect
     self.scanFromStorage = scanFromStorage
     self.registry = registry
     _splat = ObservedObject(wrappedValue: registry.liveSplatPreference)
@@ -954,6 +956,11 @@ private struct ReconstructionStatus: View {
         if testingAvailable || PhoneAccount.shared.auth == nil { credentials.padding(.horizontal, 14) }
       }
       divider
+      if let connect {
+        Button(action: connect) { row("Connect", "qrcode.viewfinder", HexStyle.ink) }
+          .accessibilityIdentifier("places.pair")
+        divider
+      }
       row("Storage", "internaldrive", HexStyle.mute, value: storage, chevron: false)
         .accessibilityElement(children: .combine).accessibilityIdentifier("settings.storage")
     }

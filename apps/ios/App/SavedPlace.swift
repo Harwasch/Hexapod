@@ -86,16 +86,17 @@
             Button(action: open) { Text(title).placeTitle().frame(minHeight: 44) }
               .accessibilityIdentifier("build.place")
             Spacer(minLength: 0)
+            if row?.manifest?.simulated == true || capture.isSimulated { SimulatedTag() }
             Button { details = true } label: { RoundIcon(symbol: "ellipsis") }
               .accessibilityLabel("More").accessibilityIdentifier("build.more")
               .accessibilityValue(trace?.text ?? "")
           }.padding(.horizontal, 16)
-          if row?.manifest?.simulated == true || capture.isSimulated { SimulatedTag() }
+          Spacer()
           if viewer.moved {
             Button { viewer.centre() } label: { RoundIcon(symbol: "scope") }
               .accessibilityLabel("Recenter").accessibilityIdentifier("build.center")
+              .frame(maxWidth: .infinity, alignment: .trailing).padding(.horizontal, 16)
           }
-          Spacer()
           retryActions
           progress
         }

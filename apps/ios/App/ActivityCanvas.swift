@@ -90,7 +90,9 @@ import SwiftUI
         } else if let feed, let version = visit.version {
           HistoricalMesh(feed: feed, version: version, controls: controls)
         } else {
-          Text(row?.placeStatus.text ?? "Cloud").font(.instrument(.body)).foregroundStyle(HexStyle.mute)
+          let status = row?.placeStatus ?? PlaceStatus("Cloud")
+          Text(status.title(date: Date(timeIntervalSince1970: visit.start)))
+            .font(.instrument(.body)).foregroundStyle(HexStyle.mute)
             .onAppear { controls.loading = false }
         }
       }

@@ -147,6 +147,7 @@ import Testing
   #expect(try read("PlaceDock").contains("still.picture.caption(now:"))
   #expect(try read("ExpertSheet").contains("if let kind = active.typeLabel"))
   #expect(place.contains("if lineData.hasActivity"))
+  #expect(try read("ActivityCanvas").contains("status.title(date: Date(timeIntervalSince1970: visit.start))"))
   #expect(gallery.contains(#".accessibilityLabel("On-phone model")"#))
   #expect(try read("Support/CapturePreview").contains("CGImageSourceCreateThumbnailAtIndex"))
 }

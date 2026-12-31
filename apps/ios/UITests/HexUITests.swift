@@ -31,7 +31,8 @@ import XCTest
   private func launchFixture(emptyGlobe: Bool = false, settings: [String] = []) {
     launch("yard-small", emptyGlobe: emptyGlobe, settings: settings)
     visible("places.new")
-    visible("places.pair")
+    visible("home.settings")
+    XCTAssertFalse(app.buttons["places.pair"].exists)
     screenshot("Places home")
     openCamera()
   }
@@ -110,15 +111,16 @@ import XCTest
   }
 
   /// Lazy rows may not exist yet. Scroll by geometry before testing hittability.
-  private func scrollUntilHittable(_ element: XCUIElement,
+  private func scrollUntilHittable(_ element: XCUIElement, gallery: Bool = false,
     file: StaticString = #filePath, line: UInt = #line) {
     let scroll = app.scrollViews.firstMatch
     XCTAssertTrue(scroll.waitForExistence(timeout: 30), file: file, line: line)
     for attempt in 0...5 {
       let viewport = scroll.frame.intersection(app.frame)
       let frame = element.exists ? element.frame : .null
+      let bottom = gallery ? min(viewport.maxY, app.buttons["places.new"].firstMatch.frame.minY) : viewport.maxY
       if !frame.isEmpty && viewport.contains(CGPoint(x: frame.midX, y: frame.midY)),
-        frame.maxY <= viewport.maxY { return }
+        frame.maxY <= bottom { return }
       guard attempt < 5 else { break }
       if !frame.isEmpty && frame.midY < viewport.minY { scroll.swipeDown() }
       else { scroll.swipeUp() }
@@ -194,6 +196,7 @@ import XCTest
     visible("scan.place")
     let chip = app.descendants(matching: .any)["scan.place"].firstMatch
     XCTAssertEqual(chip.frame.midX, app.frame.midX, accuracy: 1)
+    XCTAssertEqual(app.staticTexts["Simulated"].firstMatch.frame.midY, chip.frame.midY, accuracy: 1)
     XCTAssertFalse(app.descendants(matching: .any)["scan.coverage"].exists)
     screenshot("Scanning")
     tap("scan.stop", shot: "Stopping")
@@ -268,7 +271,7 @@ import XCTest
     launch("yard-small", boards: ["-uiTestScanWarnings", "-uiTestPlaceStates"])
     visible("places.hero")
     checkPlaceBoards([
-      ("Studio", "On phone"), ("Landing", "Uploading 50%"), ("Attic", "Building"),
+      ("Studio", "Not uploaded"), ("Landing", "Uploading 50%"), ("Attic", "Building"),
       ("Den", "Failed"), ("Hall", "Ready"), ("Loft", "Offline"),
       ("Alcove", "Incomplete"),
     ])
@@ -319,6 +322,14 @@ import XCTest
     canvas.doubleTap()
     screenshot("Focus")
     canvas.swipeLeft()
+    visible("viewer.center")
+    let centre = app.buttons["viewer.center"].firstMatch.frame
+    let activity = app.buttons["place.activity"].firstMatch.frame
+    XCTAssertGreaterThan(centre.midX, app.frame.midX)
+    XCTAssertLessThan(centre.maxY, activity.minY)
+    XCTAssertLessThanOrEqual(canvas.frame.maxY, centre.minY)
+    XCTAssertEqual(app.staticTexts["Simulated"].firstMatch.frame.midY,
+      app.buttons["place.back"].firstMatch.frame.midY, accuracy: 1)
     screenshot("Orbit")
     tap("viewer.center", shot: "Recenter")
     waitFor(NSPredicate(format: "exists == false"), on: app.buttons["viewer.center"])
@@ -405,7 +416,7 @@ import XCTest
     launch("yard-small", boards: ["-uiTestPlaceStates"])
     visible("places.hero")
     let room = app.buttons["Workshop"].firstMatch
-    scrollUntilHittable(room)
+    scrollUntilHittable(room, gallery: true)
     waitUntilReady(room)
     room.tap()
     visible("viewer.canvas")
@@ -451,7 +462,7 @@ import XCTest
     visible("expert.file.mesh.ply")
     tap("expert.close", shot: "Expert hidden")
     tap("place.back", shot: "Remember Expert")
-    scrollUntilHittable(room)
+    scrollUntilHittable(room, gallery: true)
     waitUntilReady(room)
     room.tap()
     visible("expert.close")
@@ -464,7 +475,13 @@ import XCTest
     launch("yard-small")
     visible("places.new")
     screenshot("No places")
+    XCTAssertFalse(app.buttons["places.pair"].exists)
     tap("home.settings", shot: "Settings from Places")
+    visible("places.pair")
+    XCTAssertEqual(app.buttons["places.pair"].firstMatch.label, "Connect")
+    tap("places.pair", shot: "Connect")
+    visible("pair.code")
+    tap("pair.close", shot: "Return to Settings")
     tap("settings.account", shot: "Signed out")
     visible("settings.token")
     screenshot("Account signed out")
@@ -486,7 +503,7 @@ import XCTest
   private func checkPlaceBoards(_ boards: [(String, String)]) {
     for (name, state) in boards {
       let button = app.buttons[name].firstMatch
-      scrollUntilHittable(button)
+      scrollUntilHittable(button, gallery: true)
       waitUntilReady(button)
       button.tap()
       visible("place.record")
@@ -494,20 +511,26 @@ import XCTest
       if state == "Incomplete" { visible("capture.interrupted") }
       else if state != "Cloud" { visible("viewer.canvas") }
       if state == "Offline" { visible("place.retry") }
-      if state == "Ready" {
+      if state == "Ready" || state == "Cloud" {
         XCTAssertTrue(app.staticTexts["Today"].firstMatch.waitForExistence(timeout: 10))
-      }
-      if state != "Several scans" && state != "Ready" {
+        XCTAssertFalse(app.staticTexts["Cloud"].exists)
+      } else if state != "Several scans" {
         XCTAssertTrue(app.staticTexts[state].firstMatch.waitForExistence(timeout: 10))
       }
       screenshot(state)
       if state == "Several scans" {
         visible("place.cameras")
         XCTAssertFalse(app.buttons["Simulate"].exists)
+        XCTAssertEqual(app.buttons["place.record"].firstMatch.frame.midX, app.frame.midX, accuracy: 1)
+        XCTAssertLessThanOrEqual(app.buttons["place.cameras"].firstMatch.frame.minX, 24)
         screenshot("Bare activity line")
         tap("place.activity", shot: "Activity")
         visible("activity.time")
         visible("activity.ruler")
+        let model = app.descendants(matching: .any)["viewer.canvas"].firstMatch
+        let grip = app.buttons["place.grip"].firstMatch
+        XCTAssertLessThanOrEqual(model.frame.maxY, grip.frame.minY + 1)
+        XCTAssertGreaterThan(model.frame.height, 0)
         for label in ["Scans", "Shelf", "People", "Changes", "Alerts"] {
           XCTAssertTrue(app.staticTexts[label].firstMatch.waitForExistence(timeout: 10))
         }
@@ -571,6 +594,7 @@ import XCTest
 
   func testPairSheetOpensFromPlaces() {
     launch("yard-small")
+    tap("home.settings", shot: "Settings for Connect")
     tap("places.pair", shot: "Pair")
     visible("pair.code")
     XCTAssertFalse(app.buttons["pair.join"].isEnabled)
@@ -580,6 +604,7 @@ import XCTest
     tap("pair.join", shot: "Pair offline")
     waitFor(NSPredicate(format: "label == %@", "Retry"), on: app.buttons["pair.join"])
     tap("pair.close", shot: "Pair closed")
+    tap("settings.back", shot: "Back to Places")
     openCamera()
     startRecording(shot: "Scan without pairing")
     visible("scan.stop")

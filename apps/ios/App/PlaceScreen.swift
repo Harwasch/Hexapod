@@ -85,11 +85,16 @@ import SwiftUI
       let side = size.width > size.height
       let width = side ? (full ? size.width / 2 : min(280, size.width / 2)) : size.width
       let height = side ? size.height : CGFloat(ExpertTab.height(Double(size.height), full: full))
+      let sideTime = side && route.panel == .activity
       ZStack(alignment: .bottomTrailing) {
-        stage
+        stage(sideTime: sideTime)
           .padding(.bottom, expertOpen && !side ? CGFloat(ExpertTab.height(Double(size.height), full: false)) : 0)
-          .padding(.trailing, expertOpen && side ? width : 0)
+          .padding(.trailing, sideTime ? size.width / 2 : (expertOpen && side ? width : 0))
           .frame(width: size.width, height: size.height, alignment: .top)
+        if sideTime {
+          strip(expanded: true, chartLimit: min(222, max(44, size.height - 188)))
+            .frame(width: size.width / 2, height: size.height, alignment: .bottom)
+        }
         if expertOpen {
           tools.frame(width: width, height: height)
             .transition(reduced ? AnyTransition.identity : AnyTransition.move(edge: side ? .trailing : .bottom))
@@ -147,8 +152,24 @@ import SwiftUI
       close: { show(nil) }, openTime: { show(.activity) }, full: $full)
   }
 
-  private var stage: some View {
-    ZStack {
+  private func stage(sideTime: Bool) -> some View {
+    VStack(spacing: 0) {
+      header
+      HStack(spacing: 8) {
+        if issue == .signIn {
+          HistorySignIn(registry: registry, reload: reload)
+        }
+        if viewer.needsRetry(issue: issue, offline: offline, unavailable: row?.serverUnavailable == true) {
+          Button {
+            connectionRetry += 1
+            if viewer.failed { viewer.retry += 1 }
+            Task { await reload() }
+          } label: {
+            Label("Retry", systemImage: "arrow.clockwise")
+              .padding(.horizontal, 16).frame(minHeight: 44).cameraGlass()
+          }.accessibilityIdentifier("place.retry")
+        }
+      }
       HexStyle.bg.overlay {
         ZStack {
           if datedViewer == nil || !past || ModelQueue.shared.active != nil {
@@ -160,35 +181,14 @@ import SwiftUI
           }
         }
       }.clipped()
-        .matchedGeometryEffect(id: place.id, in: zoom).ignoresSafeArea()
-      VStack(spacing: 8) {
-        header
-        if viewer.moved && ModelQueue.shared.active == nil {
-          Button { viewer.centre() } label: {
-            Label("Centre", systemImage: "scope").padding(.horizontal, 14).frame(minHeight: 44).cameraGlass()
-          }.accessibilityLabel("Recenter").accessibilityIdentifier("viewer.center")
-            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
-        }
-        if place.simulated || lineData.simulated || stills.contains(where: { $0.picture.simulated }) || UIFixtureLaunch.active { SimulatedTag() }
-        HStack(spacing: 8) {
-          if issue == .signIn {
-            HistorySignIn(registry: registry, reload: reload)
-          }
-          if viewer.needsRetry(issue: issue, offline: offline, unavailable: row?.serverUnavailable == true) {
-            Button {
-              connectionRetry += 1
-              if viewer.failed { viewer.retry += 1 }
-              Task { await reload() }
-            } label: {
-              Label("Retry", systemImage: "arrow.clockwise")
-                .padding(.horizontal, 16).frame(minHeight: 44).cameraGlass()
-            }.accessibilityIdentifier("place.retry")
-          }
-        }
-        Spacer()
-        if !expertOpen { dock }
-      }.transition(AnyTransition.opacity.animation(
-        reduced || LaunchMode.current.isUITest ? nil : .easeInOut(duration: 0.32)))
+        .matchedGeometryEffect(id: place.id, in: zoom)
+      if viewer.moved && !full && ModelQueue.shared.active == nil {
+        Button { viewer.centre() } label: {
+          Label("Centre", systemImage: "scope").padding(.horizontal, 14).frame(minHeight: 44).cameraGlass()
+        }.accessibilityLabel("Recenter").accessibilityIdentifier("viewer.center")
+          .frame(maxWidth: .infinity, alignment: .trailing).padding(.horizontal, 16).padding(.vertical, 10)
+      }
+      if !expertOpen && !sideTime { dock.layoutPriority(1) }
     }
   }
 
@@ -240,7 +240,7 @@ import SwiftUI
   @ViewBuilder private var dock: some View {
     switch route.panel {
     case .cameras, .picture:
-      CameraTray(stills: stills, route: $route)
+      CameraTray(stills: stills, route: $route).fixedSize(horizontal: false, vertical: true)
     case .activity:
       strip(expanded: true)
     default:
@@ -252,14 +252,15 @@ import SwiftUI
     }
   }
 
-  private func strip(expanded: Bool) -> some View {
+  private func strip(expanded: Bool, chartLimit: CGFloat = 222) -> some View {
     ActivityStrip(data: lineData, clock: clock, expanded: expanded, live: live, dated: datedViewer != nil,
-      open: { show(.activity) }, close: { show(nil) }, more: { show(.timeOptions) })
+      open: { show(.activity) }, close: { show(nil) }, more: { show(.timeOptions) }, chartLimit: chartLimit)
       .transition(reduced ? AnyTransition.identity : AnyTransition.move(edge: .bottom))
   }
 
   private var header: some View {
     let status = place.caption(row, status: { $0.placeStatus })
+    let date = row?.date ?? place.server.first?.startedAt
     return HStack(spacing: 10) {
       Button {
         if route.panel == nil { back() } else { route.closePanel() }
@@ -268,11 +269,14 @@ import SwiftUI
       VStack(alignment: .leading, spacing: 1) {
         HStack(spacing: 10) {
           Text(place.displayName).placeTitle()
-          if atPresent { PlaceCaption(status: status, date: row?.date, live: true, header: true) }
+          if atPresent { PlaceCaption(status: status, date: date, live: true, header: true) }
         }
-        if !live && !past { PlaceCaption(status: status, date: row?.date, live: false, header: true) }
+        if !live && !past { PlaceCaption(status: status, date: date, live: false, header: true) }
       }
       Spacer(minLength: 0)
+      if place.simulated || lineData.simulated || stills.contains(where: { $0.picture.simulated }) || UIFixtureLaunch.active {
+        SimulatedTag().lineLimit(1).fixedSize(horizontal: true, vertical: false)
+      }
       Button { route.panel = .more } label: { RoundIcon(symbol: "ellipsis") }
         .accessibilityLabel("More").accessibilityIdentifier("place.more")
     }.padding(.horizontal, 16)
@@ -393,7 +397,7 @@ import SwiftUI
       case .local(let item):
         scanRow(item.id == row?.id ? (row ?? item) : item)
       case .server(let visit):
-        line(visit.startedAt.formatted(date: .abbreviated, time: .shortened), "icloud", value: "Cloud")
+        line(visit.startedAt.formatted(date: .abbreviated, time: .shortened), "icloud")
           .foregroundStyle(HexStyle.mute)
       }
     }
@@ -428,7 +432,7 @@ import SwiftUI
           Spacer(minLength: 0)
           if ["Uploading", "Paused"].contains(status.word) {
             UploadIndicator(upload: capture.transfer(backgrounded: phase == .background))
-          } else {
+          } else if status.word != "Cloud" {
             Text(status.text).font(.counter(.caption)).foregroundStyle(HexStyle.mute)
           }
         }.padding(.vertical, 8).contentShape(Rectangle())

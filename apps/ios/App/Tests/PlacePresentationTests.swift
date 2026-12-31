@@ -14,7 +14,7 @@ import Testing
       PlaceStatus.scan(row, job: nil, upload: UploadPresentation(row.local.upload, starting: false, waiting: false))
     }
     #expect(statuses == [
-      PlaceStatus("On phone"), PlaceStatus("Uploading", 0.5), PlaceStatus("Building"),
+      PlaceStatus("Not uploaded"), PlaceStatus("Uploading", 0.5), PlaceStatus("Building"),
       PlaceStatus("Failed"), PlaceStatus("Ready"), PlaceStatus("Offline"),
       PlaceStatus("Incomplete"), PlaceStatus("Ready"),
     ])
@@ -45,7 +45,7 @@ import Testing
   var row = CaptureRow(LocalCapture(directory: directory, upload: nil))
   row.visit = ScanVisit(sceneID: nil, quality: .max)
   let paused = UploadPresentation(nil, starting: false, waiting: true)
-  #expect(PlaceStatus.scan(row, job: nil, upload: paused) == PlaceStatus("On phone"))
+  #expect(PlaceStatus.scan(row, job: nil, upload: paused) == PlaceStatus("Not uploaded"))
   #expect(PlaceStatus.scan(row, job: nil, upload: paused, issue: "Sign in").word == "Sign in")
   #expect(PlaceStatus.scan(row, job: nil, upload: paused, issue: "Location needed").word == "Select site")
   #expect(PlaceStatus("Building", .nan).fraction == nil)
@@ -143,4 +143,33 @@ import Testing
   #expect(!PlaceStatus.previewMesh(visible: false, bytes: 4096))
   #expect(!PlaceStatus.previewMesh(visible: true, bytes: 2_097_153))
   #expect(!PlaceStatus.previewMesh(visible: true, bytes: nil))
+}
+
+@Test func placeAndExpertDatesKeepLocalTimeAndOnlyNeededFields() throws {
+  let now = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 12)))
+  let earlier = now.addingTimeInterval(-3 * 86400)
+  let older = now.addingTimeInterval(-365 * 86400)
+  let cloud = PlaceStatus("Cloud")
+  #expect(cloud.title(date: now, now: now) == "Today")
+  #expect(cloud.title(date: earlier, now: now) == earlier.formatted(.dateTime.month(.abbreviated).day()))
+  #expect(cloud.title(date: older, now: now) == older.formatted(.dateTime.year().month(.abbreviated).day()))
+  #expect(cloud.title(date: nil, now: now).isEmpty)
+  let day = earlier.formatted(.dateTime.month(.abbreviated).day())
+  let short = earlier.formatted(date: .omitted, time: .shortened)
+  let precise = earlier.formatted(date: .omitted, time: .standard)
+  for section in [ExpertTab.camera, .scan, .events] {
+    #expect(section.timestamp(earlier, now: now) == day + ", " + short)
+  }
+  #expect(ExpertTab.time.timestamp(earlier, now: now) == day + ", " + precise)
+  #expect(ExpertTab.scan.timestamp(older, now: now).hasPrefix(cloud.title(date: older, now: now)))
+}
+
+@Test func placeViewportRefitsAndPreservesManualZoom() {
+  var fit = PlaceFit()
+  let tall = fit.update(distance: 0, aspect: 0.5, radius: 2, focal: 1.9)
+  let small = fit.update(distance: tall, aspect: 1, radius: 2, focal: 1.9)
+  #expect(small < tall)
+  #expect(fit.update(distance: small / 2, aspect: 1, radius: 2, focal: 1.9) == small / 2)
+  let back = fit.update(distance: small / 2, aspect: 0.5, radius: 2, focal: 1.9)
+  #expect(abs(back - tall / 2) <= tall.ulp)
 }

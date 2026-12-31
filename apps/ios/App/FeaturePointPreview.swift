@@ -21,10 +21,19 @@ import UIKit
     return nil
   }
 
-  func sample(_ feed: CameraFrameFeed) -> (points: [SIMD3<Float>], lost: Bool, exposure: CaptureExposure?) {
+  private func resolve(_ feed: CameraFrameFeed) {
     if session?.delegate !== feed, let window = marker?.window {
       session = find(window, feed: feed)
     }
+  }
+
+  func hasFrame(_ feed: CameraFrameFeed) -> Bool {
+    resolve(feed)
+    return session?.delegate === feed && session?.currentFrame != nil
+  }
+
+  func sample(_ feed: CameraFrameFeed) -> (points: [SIMD3<Float>], lost: Bool, exposure: CaptureExposure?) {
+    resolve(feed)
     guard let frame = session?.currentFrame else { return ([], false, nil) }
     let exposure = feed.camera.exposure(frame)
     guard case .normal = frame.camera.trackingState else { return ([], true, exposure) }
@@ -40,6 +49,32 @@ import UIKit
     return view
   }
   func updateUIView(_ view: UIView, context: Context) {}
+}
+
+/// Camera readiness is set at attachment. Only the first AR frame removes
+/// the visual cover. No camera delegate or recording condition changes.
+@MainActor struct CameraOpening: View {
+  let feed: CameraFrameFeed
+  @State private var camera = CameraWindow()
+  @State private var ready = false
+  @Environment(\.scenePhase) private var phase
+
+  var body: some View {
+    if !ready {
+      ZStack {
+        HexStyle.bg
+        Image("EmptyRoom").resizable().scaledToFit().frame(maxWidth: 210)
+        WindowMarker(owner: camera).frame(width: 1, height: 1)
+      }.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+        .task(id: phase) {
+          guard phase == .active else { return }
+          while !Task.isCancelled {
+            if camera.hasFrame(feed) { ready = true; return }
+            do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
+          }
+        }
+    }
+  }
 }
 
 @MainActor struct FeaturePointPreview: View {

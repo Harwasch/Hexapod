@@ -675,3 +675,23 @@ No plist, entitlement, framework dependency or package change.
   [insetBy](<https://developer.apple.com/documentation/corefoundation/cgrect/insetby(dx:dy:)>) (7)
   for the one-point edge allowance. [XCTAttachment](<https://developer.apple.com/documentation/xctest/xctattachment/init(string:)>)
   stores timings in the Xcode test result, including on a canvas timeout.
+
+## Place layout, camera cover and Settings (iOS 26, Swift 6)
+
+- PlaceScreen gives the header, viewport, Centre control and dock separate
+  space in a VStack. It uses [layoutPriority](<https://developer.apple.com/documentation/swiftui/view/layoutpriority(_:)>)
+  and [fixedSize](<https://developer.apple.com/documentation/swiftui/view/fixedsize(horizontal:vertical:)>) (13).
+  PlacesGallery reserves the Scan button with a vertical
+  [safeAreaInset](<https://developer.apple.com/documentation/swiftui/view/safeareainset(edge:alignment:spacing:content:)-4s51l>)
+  (15). PlaceFit updates only the current Metal coordinator's orbit when the
+  viewport aspect changes.
+- The opening illustration reuses the main-actor CameraWindow lookup.
+  [ARSession.currentFrame](https://developer.apple.com/documentation/arkit/arsession/currentframe)
+  (11) is checked for presence on the attached session. The view retains no
+  frame, creates no session and leaves the existing readiness checks in place.
+- Expert uses [calendar comparison](<https://developer.apple.com/documentation/foundation/calendar/isdate(_:equalto:togranularity:)>) (8),
+  [year](<https://developer.apple.com/documentation/foundation/date/formatstyle/year(_:)>) and
+  [local time](<https://developer.apple.com/documentation/foundation/date/formatted(date:time:)>) (15).
+  Settings opens the existing PairSheet. CameraHost retains [onOpenURL](<https://developer.apple.com/documentation/swiftui/view/onopenurl(perform:)>)
+  and [onContinueUserActivity](<https://developer.apple.com/documentation/swiftui/view/oncontinueuseractivity(_:perform:)>) (14)
+  on the navigation stack.

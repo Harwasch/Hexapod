@@ -103,7 +103,7 @@ struct PlaceStatus: Equatable {
     if build == .ready { return Self("Ready") }
     if upload.phase == .stored { return Self("Cloud") }
     if row.local.upload?.paused == true { return Self("Paused", upload.progress) }
-    return Self("On phone")
+    return Self("Not uploaded")
   }
 }
 
@@ -204,7 +204,7 @@ extension ScanPlace {
   func caption(_ row: CaptureRow?, status: (CaptureRow) -> PlaceStatus) -> PlaceStatus {
     guard let row else { return PlaceStatus(server.isEmpty ? "" : "Cloud") }
     let current = status(row)
-    if row.id == latest?.id && ["On phone", "Ready", "Cloud"].contains(current.word) {
+    if row.id == latest?.id && ["Not uploaded", "Ready", "Cloud"].contains(current.word) {
       for older in scans.dropFirst() {
         let other = status(older)
         if other.word == "Building" { return other }
@@ -241,6 +241,12 @@ extension PlaceStatus {
   }
 
   func title(date: Date?, now: Date = Date(), calendar: Calendar = .current) -> String {
+    if word == "Cloud" {
+      guard let date, date != .distantPast else { return "" }
+      let current = LaunchMode.current.date(at: now)
+      if calendar.isDate(date, inSameDayAs: current) { return "Today" }
+      return date.placeDay(now: current, calendar: calendar)
+    }
     guard word == "Ready", let date, date != .distantPast,
       let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date),
         to: calendar.startOfDay(for: now)).day, days >= 0 else { return text }
@@ -261,4 +267,33 @@ struct GalleryPreviews {
   }
 
   func includes(_ id: ScanPlace.ID) -> Bool { visible.prefix(3).contains(id) }
+}
+
+extension Date {
+  func placeDay(now: Date, calendar: Calendar = .current) -> String {
+    if calendar.isDate(self, equalTo: now, toGranularity: .year) {
+      return formatted(.dateTime.month(.abbreviated).day())
+    }
+    return formatted(.dateTime.year().month(.abbreviated).day())
+  }
+}
+
+extension ExpertTab {
+  func timestamp(_ date: Date, now: Date = LaunchMode.current.date()) -> String {
+    let time = date.formatted(date: .omitted, time: self == .time ? .standard : .shortened)
+    return date.placeDay(now: now) + ", " + time
+  }
+}
+
+/// Refit the same orbit when a sheet changes the viewport. Keep the user's zoom.
+struct PlaceFit {
+  private var previous: Float?
+
+  mutating func update(distance: Float, aspect: Float, radius: Float, focal: Float) -> Float {
+    let scale = focal / min(1, aspect)
+    let fitted = radius * sqrt(1 + scale * scale)
+    defer { self.previous = fitted }
+    guard let previous, previous > 0 else { return fitted }
+    return previous == fitted ? distance : distance * (fitted / previous)
+  }
 }

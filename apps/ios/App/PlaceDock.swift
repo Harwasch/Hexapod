@@ -84,7 +84,7 @@ struct PlaceDock: View {
   let cameras, scan: () -> Void
 
   var body: some View {
-    HStack(spacing: 28) {
+    ZStack {
       if hasPictures {
         Button(action: cameras) {
           VStack(spacing: 5) {
@@ -92,6 +92,7 @@ struct PlaceDock: View {
             Text("Cameras").font(.instrument(.caption))
           }.frame(minWidth: 68, minHeight: 58).contentShape(Rectangle())
         }.accessibilityIdentifier("place.cameras")
+          .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 16)
       }
       if canScan { PlaceScanButton(scan: scan) }
     }.frame(maxWidth: .infinity).padding(.bottom, 16)

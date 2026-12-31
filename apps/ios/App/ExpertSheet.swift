@@ -221,7 +221,7 @@ import SwiftUI
     }.accessibilityIdentifier("expert.activity")
     ForEach(data.visits.reversed()) { visit in
       Button { clock.seek(visit.start) } label: {
-        fact("Scan", Date(timeIntervalSince1970: visit.start).formatted(date: .abbreviated, time: .standard))
+        fact("Scan", ExpertTab.time.timestamp(Date(timeIntervalSince1970: visit.start)))
       }
     }
   }
@@ -231,7 +231,7 @@ import SwiftUI
       let event = data.events[index]
       Button { clock.seek(event.time) } label: {
         fact(event.text.isEmpty ? "Alert" : event.text,
-          Date(timeIntervalSince1970: event.time).formatted(date: .abbreviated, time: .standard))
+          ExpertTab.events.timestamp(Date(timeIntervalSince1970: event.time)))
       }
     }
   }
@@ -256,17 +256,18 @@ import SwiftUI
       fact("Camera", active.name)
       if let kind = active.typeLabel { fact("Type", kind) }
       if let picture = pictures.first(where: { $0.id == active.id }) {
-        fact("Last picture", picture.picture.date.formatted(date: .abbreviated, time: .standard))
+        fact("Last picture", ExpertTab.camera.timestamp(picture.picture.date))
       }
     }
   }
 
   @ViewBuilder private func scan(_ row: CaptureRow) -> some View {
-    if row.date != .distantPast { fact("Scan", row.date.formatted(date: .abbreviated, time: .standard)) }
+    if row.date != .distantPast { fact("Scan", ExpertTab.scan.timestamp(row.date)) }
     if let count = details?.photos { fact("Photos", String(count)) }
     if let duration = row.details?.duration { fact("Length", CapturePhase.time(duration)) }
     if let size = details?.bytes { fact("Size", size.formatted() + " B") }
-    fact("State", row.placeStatus.text)
+    let status = row.placeStatus
+    if status.word != "Cloud" { fact("State", status.text) }
   }
 
   @ViewBuilder private func improve(_ offer: ExpertOffer) -> some View {

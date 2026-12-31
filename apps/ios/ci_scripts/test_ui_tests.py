@@ -536,7 +536,7 @@ esac
         self.assertNotIn('"Several scans"', warnings)
         self.assertNotIn('"Incomplete"', states)
         flow = states + warnings + body('checkPlaceBoards')
-        for state in ('No places', 'Account signed out', 'No scans', 'On phone', 'Uploading 50%',
+        for state in ('No places', 'Account signed out', 'No scans', 'Not uploaded', 'Uploading 50%',
                       'Building', 'Failed', 'Ready', 'Offline', 'Incomplete', 'Several scans', 'Cloud'):
             self.assertIn(f'"{state}"', flow)
         self.assertIn('visible("viewer.canvas")', flow)
@@ -621,6 +621,11 @@ esac
         screen = (app / 'PlaceScreen.swift').read_text()
         self.assertIn('hasPictures: !stills.isEmpty', screen)
         self.assertIn('if hasPictures {', dock)
+        self.assertIn('ZStack {', dock)
+        self.assertIn('alignment: .leading', dock)
+        self.assertIn('if !expertOpen && !sideTime { dock', screen)
+        self.assertIn('alignment: .trailing', screen)
+        self.assertIn('SimulatedTag()', screen.split('private var header:', 1)[1])
         self.assertIn('if canScan { PlaceScanButton', dock)
         self.assertIn('.frame(maxWidth: .infinity)', dock)
         self.assertNotIn('Spacer(', dock)
@@ -629,6 +634,29 @@ esac
         # A simulated room must still carry its Simulated tag.
         self.assertIn('place.simulated', screen)
         self.assertNotIn('"place.simulate"', dock + screen)
+
+    def test_connect_moves_to_settings_and_system_links_stay_mounted(self):
+        app = ROOT / 'apps/ios/App'
+        host = (app / 'DebugMenu.swift').read_text()
+        home = (app / 'HomeScreen.swift').read_text()
+        gallery = (app / 'PlacesGallery.swift').read_text()
+        self.assertNotIn('places.pair', gallery)
+        self.assertIn('row("Connect"', home)
+        self.assertIn('accessibilityIdentifier("places.pair")', home)
+        self.assertIn('connect: { showPair = true }', host)
+        self.assertIn('.onOpenURL { receive(.openURL($0)) }', host)
+        self.assertIn('receive(.browsingWeb($0.webpageURL))', host)
+        self.assertIn('case .pair(let code): pair(code)', host)
+        self.assertIn('safeAreaInset(edge: .bottom', gallery)
+
+    def test_opening_picture_reads_the_existing_camera_without_changing_record(self):
+        app = ROOT / 'apps/ios/App'
+        camera = (app / 'CameraScreen.swift').read_text()
+        preview = (app / 'FeaturePointPreview.swift').read_text()
+        self.assertIn('CameraOpening(', camera)
+        self.assertIn('session?.currentFrame != nil', preview)
+        self.assertIn('Image("EmptyRoom")', preview)
+        self.assertIn('!model.canRecord || (!usesArea && !model.cameraReady && !model.failed)', camera)
 
     def test_phone_stills_have_time_and_no_live_treatment(self):
         tray = (ROOT / 'apps/ios/App/PlaceDock.swift').read_text().split('struct CameraTray:')[1].split('struct PlaceDock:')[0]

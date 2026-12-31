@@ -6,6 +6,7 @@ import SwiftUI
   let clock: ActivityPlayback
   let expanded, live, dated: Bool
   let open, close, more: () -> Void
+  var chartLimit: CGFloat = 222
 
   private var rows: [ActivityData.Lane] { clock.visibleRows(data) }
   private var marks: [ActivityData.Mark] { data.events.filter { !clock.hidden.contains($0.row) } }
@@ -25,8 +26,8 @@ import SwiftUI
         VStack(spacing: 0) {
           PanelGrip(close: close)
           readout
-          if chartHeight > 222 {
-            ScrollView { chart }.frame(height: 222)
+          if chartHeight > chartLimit {
+            ScrollView { chart }.frame(height: chartLimit)
           } else { chart }
           overview
           transport

@@ -41,7 +41,7 @@ import Voice
       if !camera {
         CapturesScreen(registry: registry, initialScan: model?.requestedPlace,
           scan: { row in open(row, start: row != nil) }, home: true,
-          settings: { showSettings = true }, pair: { showPair = true })
+          settings: { showSettings = true })
       } else if let model {
         CameraScreen(model: model, registry: registry, onCaptures: { camera = false },
           onSettings: { showSettings = true }, covered: showSettings || showPair || browser != nil).id(revision)
@@ -59,7 +59,7 @@ import Voice
       }
     }
     .navigationDestination(isPresented: $showSettings) {
-      SettingsScreen(registry: registry, scanFromStorage: model?.savedCapture == nil ? { row in
+      SettingsScreen(registry: registry, connect: { showPair = true }, scanFromStorage: model?.savedCapture == nil ? { row in
         showSettings = false
         open(row, start: true)
       } : nil)

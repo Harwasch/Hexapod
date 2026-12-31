@@ -266,6 +266,8 @@ import Upload
           if let fixtureBackground {
             Image(uiImage: fixtureBackground).resizable().scaledToFill()
               .saturation(model.recording ? 1 : 0)
+          } else {
+            Image("EmptyRoom").resizable().scaledToFit().frame(maxWidth: 210)
           }
         }
         .frame(width: geometry.size.width, height: geometry.size.height).clipped()
@@ -310,9 +312,13 @@ import Upload
         ARCameraView(isActive: scenePhase == .active || (model.usesLiveCapture && model.capturePhase.preservesSession),
           model: model).id(cameraAttempt).ignoresSafeArea()
       }
-      if (!allowed || building || !model.cameraReady), let latestThumbnail {
-        Image(uiImage: latestThumbnail).resizable().scaledToFill().blur(radius: 28)
-          .opacity(0.4).ignoresSafeArea().allowsHitTesting(false)
+      if model.savedCapture == nil && !busyArea {
+        if model.usesLiveCapture && allowed && !needsCameraEntry && !building && !usesArea && !model.failed {
+          CameraOpening(feed: model.frameFeed).id(cameraAttempt)
+        } else if !allowed || building || !model.cameraReady || usesArea {
+          Image("EmptyRoom").resizable().scaledToFit().frame(maxWidth: 210)
+            .allowsHitTesting(false).accessibilityHidden(true)
+        }
       }
     }
   }
@@ -368,7 +374,6 @@ import Upload
         }
       }.padding(.top, 12).padding(.bottom, 24)
       VStack(spacing: 6) {
-        if model.simulated || LaunchMode.current.isUITest { SimulatedTag() }
         if model.recording {
           if let tip = ScanGuidance.hint(for: model.motionLevel) {
             Text(tip).font(.instrument(.label, strong: true))
@@ -389,28 +394,36 @@ import Upload
     .buttonStyle(.plain)
   }
 
+  @ViewBuilder private var simulation: some View {
+    if model.simulated || LaunchMode.current.isUITest {
+      SimulatedTag().lineLimit(1).minimumScaleFactor(0.7)
+    }
+  }
+
   private var homeHeader: some View {
-    HStack(spacing: 10) {
+    HStack(spacing: 6) {
       Button { onCaptures?() } label: {
         RoundIcon(symbol: model.capturePhase.archiveFailed ? "exclamationmark.circle" :
           model.failed && !model.cameraReady ? "camera.fill" : "xmark")
       }.accessibilityLabel(model.capturePhase.archiveFailed ? "Scan failed, Places" : "Places")
         .accessibilityIdentifier("home.captures")
-      Spacer(minLength: 0)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
       Button {
         choosingOnly = true
         showPicker = true
       } label: {
         HStack(spacing: 9) {
           Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold))
-          Text(placeLabel).font(.instrument(.body, strong: true)).lineLimit(1)
-        }.padding(.horizontal, 16).frame(minHeight: 44).cameraGlass()
+          Text(placeLabel).font(.instrument(.body, strong: true)).lineLimit(1).minimumScaleFactor(0.8)
+        }.padding(.horizontal, 12).frame(minHeight: 44).cameraGlass()
       }.accessibilityIdentifier("home.place")
-      Spacer(minLength: 0)
-      if let onSettings {
-        Button(action: onSettings) { RoundIcon(symbol: "gearshape") }
-          .accessibilityLabel("Settings").accessibilityIdentifier("home.settings")
-      }
+      HStack(spacing: 4) {
+        simulation
+        if let onSettings {
+          Button(action: onSettings) { RoundIcon(symbol: "gearshape") }
+            .accessibilityLabel("Settings").accessibilityIdentifier("home.settings")
+        }
+      }.frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
     }.padding(.horizontal, 16)
   }
 
@@ -433,7 +446,8 @@ import Upload
         .minimumScaleFactor(0.8).padding(.horizontal, 12).frame(minHeight: 44).cameraGlass()
         .accessibilityIdentifier("scan.place")
         .frame(minWidth: 0, maxWidth: .infinity)
-      ZStack {
+      HStack(spacing: 4) {
+        simulation
         if let coverage {
           Text("\(coverage)%").font(.counter(.caption))
             .padding(.horizontal, 12).frame(minHeight: 44).cameraGlass()

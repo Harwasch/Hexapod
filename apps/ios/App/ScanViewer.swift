@@ -508,7 +508,7 @@
       var queue: (any MTLCommandQueue)?
       var cutaway = false
       private var orbit = SplatOrbit()
-      private var fitted = false
+      private var fit = PlaceFit()
       private let onFailure: @MainActor () -> Void
       private let focal: Float = 1.9
       private var revision = 0
@@ -645,11 +645,7 @@
         let size = view.drawableSize
         guard size.width > 0, size.height > 0 else { return }
         let aspect = Float(size.width / size.height)
-        if !fitted {
-          let scale = focal / min(1, aspect)
-          orbit.distance = scene.radius * sqrt(1 + scale * scale)
-          fitted = true
-        }
+        orbit.distance = fit.update(distance: orbit.distance, aspect: aspect, radius: scene.radius, focal: focal)
         let camera = pose()
         let matrix = camera.inverse
         let eye = SIMD3<Float>(camera.columns.3.x, camera.columns.3.y, camera.columns.3.z)
