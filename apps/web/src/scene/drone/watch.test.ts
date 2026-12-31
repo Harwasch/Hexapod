@@ -146,3 +146,30 @@ it("does not renew an earlier map or accept a stale click on a replacement batte
     current.leg = 0;
   }
 });
+
+it("closes a withdrawn phone question without inferring how the owner answered", async () => {
+  await vi.advanceTimersByTimeAsync(1);
+  const staleTap = board?.question?.answer;
+  read.mockResolvedValue({ ...state, now: 1001, sequence: 2, offer: undefined });
+  await vi.advanceTimersByTimeAsync(1100);
+  expect(board?.status).toBe("Closed");
+  expect(board?.receipt).toBeUndefined();
+  expect(board?.question).toBeUndefined();
+  staleTap?.("scan");
+  expect(send).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(board?.status).toBeUndefined();
+});
+it("keeps a recorded phone decision when the next map no longer asks", async () => {
+  await vi.advanceTimersByTimeAsync(1);
+  read.mockResolvedValueOnce({
+    ...state,
+    now: 1001,
+    sequence: 2,
+    offer: undefined,
+    answer: { questionId: offer.id, choice: "notNow" as const, shown: offer.shown, leg: 0 },
+  });
+  await vi.advanceTimersByTimeAsync(1100);
+  expect(board?.receipt).toMatchObject({ choice: "notNow", other: true });
+  expect(board?.question).toBeUndefined();
+});
