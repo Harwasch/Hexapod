@@ -294,8 +294,8 @@ class Vision:
                 if not b.estimating():
                     continue
                 stamp, _ = pairing.resolve(b.camera, event)
-                # Never a guessed moment: the builder pairs its own picture by this stamp.
-                if not stamp or pairing.guessed or stamp - b.last_key < KEY_MS:
+                # Guessed moments too: the estimate is of this picture, whatever its name.
+                if not stamp or stamp - b.last_key < KEY_MS:
                     continue
                 b.last_key = stamp
                 pixels = decoded_rgb(yuv_planes(event.frame), b.color)

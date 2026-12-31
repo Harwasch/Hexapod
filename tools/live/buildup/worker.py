@@ -118,6 +118,9 @@ WAITING_FRAMES = 48
 # the notices, poses and depths stays, so a late video frame still finds its own.
 HISTORY_S = 15
 NOTICES, POSES, DEPTHS = 15 * HISTORY_S, 30 * HISTORY_S, 15 * HISTORY_S
+# A browser's stamps must only go forward, so it is compared with its latest notices alone: a pan
+# back over a view would otherwise find the first pass.
+BROWSER_NOTICES = 24
 # When the data is the later one, a phone's frame waits for the notice with its print: one frame
 # in UNNAMED_MS, at most UNNAMED of them (40 s, about 0.35 MB each).
 UNNAMED, UNNAMED_MS = 160, 250
@@ -262,7 +265,8 @@ class Camera:
         """
         prints = {} if prints is None else prints
         scores = []
-        for stamp, k, rotation, expected in list(self.notices)[-1:] if newest else self.notices:
+        last = 1 if newest else NOTICES if self.color is None else BROWSER_NOTICES
+        for stamp, k, rotation, expected in list(self.notices)[-last:]:
             if expected is None:
                 continue
             turn = 0 if pending else rotation
@@ -642,8 +646,9 @@ class VideoPairing:
             self.fallbacks += 1
             if near is not None:
                 stamp = min((n[0] for n in camera.notices), key=lambda t: abs(t - near))
-                # The clock may choose among notices that fit, never one that doesn't.
-                if abs(stamp - near) > TIE_MS or dict(scores).get(stamp, math.inf) > MATCH:
+                # For a phone the clock may choose among notices that fit, never one that doesn't.
+                fits = not phone or dict(scores).get(stamp, math.inf) <= MATCH
+                if abs(stamp - near) > TIE_MS or not fits:
                     stamp = None
                     self.anchor = None
             if stamp is None:
@@ -1072,8 +1077,9 @@ async def run(
                     continue
                 stamp, planes = pairing.resolve(camera, event)
                 if camera.awaits_estimates:
-                    # A guess would put this picture on another moment's estimated pose.
-                    if stamp and not pairing.guessed:
+                    # A guess is good enough: pose and depth are made from the picture itself.
+                    # A slow pan ties every frame, so without guesses it would get neither.
+                    if stamp:
                         k, turned = camera.calibration(stamp, pending=bool(event.rotation))
                         planes = planes or yuv_planes(event.frame)
                         # Every frame, so off the loop that also carries the phones.

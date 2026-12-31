@@ -1,6 +1,8 @@
 """Video that outruns its data. On a real scan (2026-12-31) the data fell up to 28 s behind and
 photos were stored with the pose and depth of a moment up to 12 s away."""
 
+import json
+
 import cv2
 import numpy as np
 import pytest
@@ -10,6 +12,7 @@ from buildup import worker
 from buildup.worker import SETTLED_MS, UNNAMED, Camera, VideoPairing
 from protocol import Packet
 from sim.room import BASE, path, render
+from vision.worker import KEY_MS, Browser, Vision
 
 
 def views(n: int) -> list[tuple[int, tuple[float, ...], np.ndarray]]:
@@ -166,3 +169,40 @@ def test_a_still_phone_does_not_search_the_poses_for_every_notice(monkeypatch) -
     monkeypatch.setattr(camera, "pose_at", lambda stamp: searched.append(stamp))
     assert camera.pair(np.rot90(y, -1).copy(), pending=False) is not None
     assert not searched
+
+
+@pytest.mark.parametrize("behind", [60, 300, 1_000])
+async def test_a_slow_browser_scan_is_estimated_all_along(behind: int, monkeypatch) -> None:
+    """A slow pan ties each frame with its neighbours, and nobody measures a browser's pose.
+    Dropping ties left a visitor's whole scan without 3D (2026-12-31, the release check)."""
+    grain = np.random.default_rng(3).integers(40, 215, (18, 32), np.uint8)
+    wall = cv2.resize(grain, (1600, 900), interpolation=cv2.INTER_CUBIC)
+    browser = Browser()
+
+    def view(ms: int) -> np.ndarray:
+        x, y = 400 + 120 * np.sin(ms / 5_000), 200 + 80 * np.sin(ms / 9_000)
+        spot = np.array([[1, 0, x], [0, 1, y]], np.float32)
+        flags = cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP
+        return cv2.warpAffine(wall, spot, (640, 360), flags=flags)
+
+    class Stream:
+        def __init__(self, *_: object, **__: object) -> None: ...
+
+        async def __aiter__(self):
+            for at in range(0, 35_000, PERIOD):
+                if (sent := (at - behind) // PERIOD * PERIOD) >= 0:
+                    data = json.loads(notice(10_000 + sent, view(sent), 0))
+                    browser.camera.update(
+                        "frame", json.dumps(data | {"color": "bt709-full"}).encode()
+                    )
+                yield video_event(view(at), 1 + at * 1000)
+
+        async def aclose(self) -> None: ...
+
+    monkeypatch.setattr("vision.worker.rtc.VideoStream", Stream)
+    browser.camera.update("budget", b'{"level": "Scan"}')
+    vision, stamps = Vision(None, None), []  # type: ignore[arg-type]
+    monkeypatch.setattr(vision, "work", lambda _, b: stamps.append(b.pending[-1].ms))
+    await vision.video(None, "browser", browser)  # type: ignore[arg-type]
+    assert np.diff([10_000, *stamps, 45_000 - behind]).max() < 3 * KEY_MS
+    assert (np.diff(stamps) > 0).all()
