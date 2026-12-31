@@ -337,4 +337,70 @@ export async function independentTests(kit) {
       ensure((await byCode((name === "address" ? "moved-" : "") + address)) && true, "new way in");
     }
   });
+  const entry = (address, externalId) => ({ ...directory.entry, userName: address, externalId });
+  const post = (address, externalId) =>
+    client().hit(directory.path, entry(address, externalId), directory.cred);
+  const drop = (id) => client().ok(directory.path + "/" + id, null, directory.cred, "DELETE");
+  const activate = (id, on) =>
+    client().ok(directory.path + "/" + id, patch(on), directory.cred, "PATCH");
+  await test("a directory entry nobody used can be made again", async () => {
+    const address = "unused@example.com",
+      first = randomUUID();
+    let made = await post(address, first);
+    for (const externalId of [first, randomUUID()]) {
+      ensure(made.status === 201, made.why);
+      await drop(made.data.id);
+      made = await post(address, externalId);
+      ensure(made.status === 201, "again " + made.why);
+    }
+    const { c, reply } = await company(address);
+    ensure(await c.session(), "first company login " + reply.why);
+    const other = "paused@example.com",
+      paused = await create(other);
+    await activate(paused.id, false);
+    ensure(!(await (await company(other)).c.session()), "inactive login");
+    await activate(paused.id, true);
+    ensure(await (await company(other)).c.session(), "login after reactivation");
+    // Someone who came in another way is not the directory's to attach.
+    const own = "came-alone@example.com",
+      alone = await create(own);
+    await drop(alone.id);
+    await byCode(own);
+    ensure((await post(own, randomUUID())).status === 409, "attached a stranger");
+  });
+  await test("a removed person returns with a new directory entry, and only as far as invited", async () => {
+    const person = await employee("rehired");
+    const marks = async () =>
+      (await db.query("SELECT FROM signin_removed WHERE person_id=$1", [person.who])).rowCount;
+    await activate(person.entry.id, false);
+    ensure((await marks()) === 1, "mark");
+    await activate(person.entry.id, true);
+    ensure((await marks()) === 1, "reactivation cleared the mark");
+    await drop(person.entry.id);
+    const again = await post(person.address, randomUUID());
+    ensure(again.status === 201, again.why);
+    ensure((await marks()) === 0, "mark stayed");
+    ensure(!(await (await company(person.address)).c.session()), "company login before joining");
+    const members = await db.query("SELECT FROM memberships WHERE account_id=$1 AND person_id=$2", [
+      org,
+      person.who,
+    ]);
+    ensure(!members.rowCount, "directory restored membership");
+  });
+  await test("a kept external id does not lead to someone who moved on", async () => {
+    const person = await employee("moved-on"),
+      externalId = person.entry.externalId;
+    await drop(person.entry.id);
+    await db.query('UPDATE auth."user" SET email=$2 WHERE email=$1', [
+      person.address,
+      "private@example.com",
+    ]);
+    const next = await post(person.address, externalId);
+    ensure(next.status === 201, next.why);
+    const { rows } = await db.query(
+      `SELECT u.email FROM auth."scimUser" d JOIN auth."user" u ON u.id=d."userId" WHERE d.id=$1`,
+      [next.data.id],
+    );
+    ensure(rows[0].email === person.address, "attached to the former person");
+  });
 }

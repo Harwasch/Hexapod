@@ -94,6 +94,14 @@ export async function directory(db, env, req, input, path, refuse) {
     address(input.userName, true);
     login ??= input.userName.toLowerCase();
     profile(input);
+    // The library follows a deleted entry's external id to its old person. Once that
+    // person has another address, the id belongs to whoever the directory names now.
+    if (req.method === "POST" && typeof input.externalId === "string")
+      await db.query(
+        `DELETE FROM "scimIdentityTombstone" t USING "user" u WHERE t."connectionId"=$1
+          AND t."externalId"=$2 AND u.id=t."userId" AND u.email<>$3`,
+        [source.id, input.externalId, login],
+      );
   }
   return replacement;
 }
@@ -102,8 +110,9 @@ export async function directoryIdentity(db, { connectionId, resource }) {
   const {
     rows: [user],
   } = await db.query(
-    `SELECT id FROM "user" WHERE email=lower($1) AND "emailVerified"
-        AND (directory_scope($2,id)->>'member')::boolean`,
+    `SELECT u.id FROM "user" u,LATERAL directory_scope($2,u.id) AS scope WHERE u.email=lower($1)
+        AND ((u."emailVerified" AND ((scope->>'member')::boolean OR (scope->>'returning')::boolean))
+          OR directory_unused($2,u.id))`,
     [resource.primaryEmail, connectionId],
   );
   return user ? { action: "link", userId: user.id, profile: "preserve" } : { action: "create" };

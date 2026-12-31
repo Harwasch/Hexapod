@@ -33,6 +33,7 @@ def upgrade() -> None:
     );
     CREATE TABLE signin_removed(
         account_id uuid REFERENCES accounts ON DELETE CASCADE, person_id uuid,
+        removed_at timestamptz DEFAULT now() NOT NULL,
         PRIMARY KEY(account_id,person_id)
     )
     """)
@@ -93,6 +94,9 @@ def upgrade() -> None:
       SELECT jsonb_build_object('domain',policy.verified_domain,'provider',policy.provider,
         'member',EXISTS(SELECT FROM public.signin_links l JOIN public.people p ON l.person_id=p.id
            JOIN public.memberships m ON m.person_id=p.id WHERE m.account_id=policy.account_id
+             AND l.hosted AND l.subject=uid AND NOT l.revoked AND p.deleted_at IS NULL),
+        'returning',EXISTS(SELECT FROM public.signin_links l JOIN public.people p ON l.person_id=p.id
+           JOIN public.signin_removed r ON r.person_id=p.id WHERE r.account_id=policy.account_id
              AND l.hosted AND l.subject=uid AND NOT l.revoked AND p.deleted_at IS NULL))
       FROM public.signin_policy policy WHERE directory=connection
     $$;
@@ -121,7 +125,8 @@ def upgrade() -> None:
         INSERT INTO public.audit_events(account_id,actor_kind,action,target_id)
           VALUES(org,'system','organization.owner_required',org);
       END IF;
-      INSERT INTO public.signin_removed VALUES(org,person) ON CONFLICT DO NOTHING;
+      INSERT INTO public.signin_removed VALUES(org,person)
+        ON CONFLICT(account_id,person_id) DO UPDATE SET removed_at=now();
       DELETE FROM public.memberships WHERE account_id=org AND person_id=person;
       WITH ended AS (
         UPDATE public.place_keys SET revoked_at=now()
@@ -150,7 +155,16 @@ def upgrade() -> None:
       INSERT INTO public.audit_events(account_id,actor_kind,action,target_id)
         VALUES(org,'system','directory.removed',person);
     END $$;
-    REVOKE ALL ON FUNCTION signin_remove(text,text) FROM PUBLIC
+    REVOKE ALL ON FUNCTION signin_remove(text,text) FROM PUBLIC;
+    -- Only something the organization makes after a removal ends it: a new
+    -- invitation or a new directory entry. Neither gives access by itself.
+    CREATE FUNCTION signin_return(connection text, uid text) RETURNS void
+    LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
+      DELETE FROM public.signin_removed r USING public.signin_policy policy,public.signin_links l
+        WHERE policy.directory=connection AND r.account_id=policy.account_id
+          AND l.hosted AND l.subject=uid AND r.person_id=l.person_id
+    $$;
+    REVOKE ALL ON FUNCTION signin_return(text,text) FROM PUBLIC
     """)
     op.execute("""
     CREATE FUNCTION signin_context(session_id text, org uuid, change text DEFAULT NULL, enabled boolean DEFAULT NULL)
@@ -284,6 +298,7 @@ def downgrade() -> None:
         "signin_departed",
         "signin_company",
         "signin_retire",
+        "signin_return",
         "signin_subject",
         "signin_owners",
         "signin_context",

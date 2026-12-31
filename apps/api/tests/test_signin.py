@@ -628,6 +628,55 @@ def test_team_recovery_and_directory_boundaries(api: TestClient, db: Session) ->
     assert api.delete("/api/v1/organization", headers=b).status_code == 202
 
 
+def test_a_new_invitation_after_removal_lets_the_person_return(
+    api: TestClient, db: Session
+) -> None:
+    from app.services import place_keys
+
+    def login(name: str) -> tuple[dict[str, str], str]:
+        sid, sub = uuid4().hex, uuid4().hex
+        db.execute(
+            text("""INSERT INTO signin_sessions(sid,subject,login_at,expires_at,method)
+            VALUES(:sid,:sub,now(),now()+interval '1 day','primary')"""),
+            {"sid": sid, "sub": sub},
+        )
+        db.commit()
+        h = bearer(token(sub, email=name + "@example.com", iss=SITE, aud=SITE, sid=sid))
+        assert api.post(ME + "/age", headers=h, json={"confirmed": True}).is_success
+        return h, api.get("/api/v1/people/me", headers=h).json()["id"]
+
+    owner, who = login("owner")
+    back, person = login("back")
+    org = api.post("/api/v1/organizations", headers=owner, json={"name": "Sample"}).json()["id"]
+    args = {"org": org, "person": person, "who": who}
+
+    def invited(secret: str, sent: str) -> None:
+        db.execute(
+            text("""INSERT INTO organization_invites VALUES(gen_random_uuid(),:org,
+          'back@example.com','viewer',:who,:digest,now()+interval '7 days'+cast(:sent AS interval))"""),
+            {**args, "digest": place_keys.digest(secret), "sent": sent},
+        )
+        db.commit()
+
+    def accept(secret: str) -> int:
+        return api.post("/api/v1/invites/accept", headers=back, json={"token": secret}).status_code
+
+    def marked() -> bool:
+        return bool(
+            db.scalar(text("SELECT count(*) FROM signin_removed WHERE account_id=:org"), args)
+        )
+
+    db.execute(
+        text("INSERT INTO signin_removed VALUES(:org,:person,now()-interval '1 hour')"), args
+    )
+    before, after = uuid4().hex + uuid4().hex[:11], uuid4().hex + uuid4().hex[:11]
+    invited(before, "-2 hours")
+    assert accept(before) == 404 and marked()
+    db.execute(text("DELETE FROM organization_invites"))
+    invited(after, "-30 minutes")
+    assert accept(after) == 200 and not marked()
+
+
 def test_shared_place_applies_source_policy(api: TestClient, db: Session, engine: Engine) -> None:
     from tests.test_organization_rules import place
     from tests.test_query_counts import counting

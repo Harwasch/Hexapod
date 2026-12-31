@@ -1,11 +1,12 @@
 """Checks shared by the API gate, lifecycle handlers and the same-origin sign-in service."""
 
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.services.errors import ConflictError, ForbiddenError, UnauthorizedError
+from app.services.errors import ConflictError, ForbiddenError, NotFoundError, UnauthorizedError
 
 
 def fresh(
@@ -61,3 +62,15 @@ def check_recovery(db: Session, org: UUID, person: UUID) -> None:
         dict(org=org, person=person),
     ):
         raise ConflictError("Register a passkey first.")
+
+
+def welcome_back(db: Session, org: UUID, person: UUID, invited: datetime) -> None:
+    """A directory removal holds until the organization invites the person again."""
+    args = {"org": org, "person": person, "invited": invited}
+    if db.scalar(
+        text("""SELECT true FROM signin_removed
+            WHERE account_id=:org AND person_id=:person AND removed_at>=:invited"""),
+        args,
+    ):
+        raise NotFoundError("invitation", "")
+    db.execute(text("DELETE FROM signin_removed WHERE account_id=:org AND person_id=:person"), args)

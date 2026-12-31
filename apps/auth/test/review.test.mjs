@@ -222,9 +222,10 @@ test("directory validation covers every address and only exempts actual removals
   let active = true;
   const db = {
     query: async (q, args) => {
-      if (q.includes('SELECT id FROM "user"')) {
+      if (q.includes('SELECT u.id FROM "user"')) {
         assert.match(q, /"emailVerified"/);
-        assert.match(q, /directory_scope\(\$2,id\)->>'member'/);
+        assert.match(q, /directory_scope\(\$2,u.id\)/);
+        assert.match(q, /"emailVerified" AND \(\(scope->>'member'\)/);
         assert.deepEqual(args, [address, "d"]);
         return { rows: [{ id: "u" }] };
       }

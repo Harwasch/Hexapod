@@ -11,7 +11,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import AwareDatetime
-from sqlalchemy import Select, delete, or_, select, text
+from sqlalchemy import Select, delete, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, SettingsDep
@@ -45,6 +45,8 @@ from app.services import organizations as teams
 from app.services.entitlements import limits
 from app.services.errors import ConflictError, ForbiddenError, InvalidInputError, NotFoundError
 from app.services.ratelimit import client_key, limits_of
+
+INVITE_LIFE = timedelta(days=7)
 
 router = APIRouter(tags=["organizations"])
 
@@ -366,7 +368,7 @@ def send(request: Request, db: Session, row: OrganizationInvite) -> schema.Organ
     sender = invite_mail.delivery(request)
     secret = secrets.token_urlsafe(32)
     row.token_hash = place_keys.digest(secret)
-    row.expires_at = utcnow() + timedelta(days=7)
+    row.expires_at = utcnow() + INVITE_LIFE
     db.flush()
     audit.record(db, row.account_id, "invite.sent", row.id, role=row.role)
     db.commit()
@@ -458,11 +460,7 @@ def accept_invite(
         if row.role == "owner":
             signin.fresh(db, caller.signin_session, "transfer", legacy_time=caller.auth_time)
             signin.check_recovery(db, org.id, person.id)
-        if db.scalar(
-            text("SELECT 1 FROM signin_removed WHERE account_id=:org AND person_id=:person"),
-            {"org": org.id, "person": person.id},
-        ):
-            raise NotFoundError("invitation", "")
+        signin.welcome_back(db, org.id, person.id, row.expires_at - INVITE_LIFE)
     if person.deleted_at or person.email != caller.email:
         raise NotFoundError("invitation", "")
     if db.get(Membership, (org.id, person.id)):

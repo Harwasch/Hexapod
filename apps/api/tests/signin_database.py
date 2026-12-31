@@ -232,6 +232,65 @@ def exercises(db: psycopg.Connection[Any], rows: list[dict[str, Any]]) -> None:
                 with db.transaction(force_rollback=True):
                     q(ending)
                     assert left() == remains, ending
+        # A directory may bring back whom it removed, or an entry nobody ever used.
+        entry = """INSERT INTO auth."scimUser" VALUES('{0}','{1}','company','{2}','{0}',
+            '{3}@example.com','{0}','{3}@example.com','w','e','display','format',NULL,NULL,
+            '[]',NULL,NULL,NULL,true,'{0}',now(),now())"""
+        with db.transaction(force_rollback=True):
+            # Rewritten in a savepoint, people count as made before this transaction.
+            aged = """UPDATE auth."user" SET name=name"""
+            q(aged)
+            returning = "(auth.directory_scope('company','b')->>'returning')::boolean"
+            fails(entry.format("again", "company", "b", "second"))
+            check(returning, False)
+            q(f"INSERT INTO signin_removed VALUES('{alt}','{friend}'),('{org}','{who}')")
+            check(returning, False)
+            q(f"INSERT INTO signin_removed VALUES('{org}','{friend}',now()-interval '1 day')")
+            check(returning)
+            for update in [
+                "UPDATE people SET deleted_at=now()",
+                "UPDATE signin_links SET revoked=true WHERE hosted",
+            ]:
+                with db.transaction(force_rollback=True):
+                    q(update)
+                    check(returning, False)
+            with db.transaction(force_rollback=True):
+                q("SELECT signin_remove('company','b')")
+                check(
+                    f"removed_at=now() FROM signin_removed WHERE account_id='{org}' AND person_id='{friend}'"
+                )
+            try:
+                q(entry.format("again", "company", "b", "second"))
+            except psycopg.Error as error:
+                raise AssertionError("a removed person cannot return") from error
+            check(
+                f"""(SELECT array_agg(account_id||':'||person_id ORDER BY person_id<>'{who}') FROM signin_removed)
+                =ARRAY['{org}:{who}','{alt}:{friend}']"""
+            )
+            check(f"exists(SELECT FROM memberships WHERE person_id='{friend}')", False)
+        q("""INSERT INTO auth."user"(id,name,email,"emailVerified")
+            VALUES('unused','Sample','unused@example.com',false)""")
+        q(entry.format("first", "company", "unused", "unused"))
+        with db.transaction(force_rollback=True):
+            q(aged)
+            unused = "auth.directory_unused('company','unused')"
+            pending = "exists(SELECT FROM auth.pending_company WHERE uid='unused')"
+            check(unused)
+            check("auth.directory_unused('elsewhere','unused')", False)
+            q("""UPDATE auth."scimUser" SET active=false""")
+            check(pending, False)
+            q("""UPDATE auth."scimUser" SET active=true""")
+            check(pending)
+            q("""DELETE FROM auth."scimUser" WHERE id='first'""")
+            with db.transaction(force_rollback=True):
+                q("""UPDATE auth."user" SET "emailVerified"=true WHERE id='unused'""")
+                check(unused, False)
+            with db.transaction(force_rollback=True):
+                q("""INSERT INTO auth."session"(id,"userId",token,"loginAt",method,"expiresAt","updatedAt")
+                    VALUES('used','unused','used',now(),'primary',now()+interval '1 hour',now())""")
+                check(unused, False)
+                fails(entry.format("again", "company", "unused", "unused"))
+        q("""DELETE FROM auth."user" WHERE id='unused'""")
         # A security change ends the old service's link, and only that person's.
         with db.transaction(force_rollback=True):
             q(f"INSERT INTO signin_links VALUES('second-old','{friend}','other-alias',false,false)")
