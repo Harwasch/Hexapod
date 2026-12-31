@@ -107,6 +107,9 @@ public struct PoseEstimate: Sendable, Equatable {
     guard state == .locked, confidence > 0.5, confidence <= 1, error.isFinite, error >= 0,
       velocityError.isFinite, velocityError >= 0, time >= 0,
       time.isFinite, let body else { return false }
+    if let v = velocity {
+      guard v.x.isFinite, v.y.isFinite, v.z.isFinite else { return false }
+    } else if source == .gps { return false }
     let p = body.position, q = body.rotation
     return p.x.isFinite && p.y.isFinite && p.z.isFinite && abs((q * q).sum() - 1) <= 1e-5
   }
@@ -127,9 +130,12 @@ public extension PoseEstimate {
     guard usableLock, (0...0.5).contains(age) else { return .infinity }
     // A GPS fix alone cannot certify sub-metre precision near a surface. Keep
     // at least 1.5 m of radial allowance even for an overconfident receiver.
-    let sigma = source == .gps ? max(0.5, error) : error
-    return 3 * (sigma + velocityError * age)
+    let sigma = max(source == .gps ? 0.5 : 0.01, error)
+    return 3 * sigma + driftBound * age
   }
+
+  // Even a reported zero variance cannot eliminate growth between observations.
+  private var driftBound: Double { 3 * max(0.01, velocityError) }
 
   /// Radius to prove in addition to the body, safety and directional margins.
   /// Reserve velocity uncertainty and residual wind throughout reaction and braking.
@@ -138,7 +144,7 @@ public extension PoseEstimate {
       wind.isFinite, wind >= 0 else { return .infinity }
     let bound = positionBound(age: age)
     guard bound.isFinite else { return .infinity }
-    return bound + wind * age + (3 * velocityError + wind) * (0.35 + age + speed / braking)
+    return bound + wind * age + (driftBound + wind) * (0.35 + age + speed / braking)
   }
 
   /// Maximum m/s for a proved sweep. Clearance is the least extra radius beyond
@@ -152,17 +158,27 @@ public extension PoseEstimate {
     guard bound.isFinite, clearance.isFinite, clearance >= bound, travel.isFinite, travel > 0,
       braking.isFinite, braking > 0, cap.isFinite, cap > 0, wind.isFinite, wind >= 0 else { return 0 }
     let reaction = 0.35 + age
-    let drift = 3 * velocityError + wind
-    let radial = drift > 0 ? braking * ((clearance - bound - wind * age) / drift - reaction) : cap
+    let drift = driftBound + wind
+    let radial = braking * ((clearance - bound - wind * age) / drift - reaction)
     let a = braking * reaction
     let stop = sqrt(a * a + 2 * braking * travel) - a
     guard radial.isFinite, stop.isFinite else { return 0 }
-    let candidate = cap * confidence
-    if candidate * reaction + candidate * candidate / (2 * braking) <= travel,
-      sweepBound(age: age, speed: candidate, braking: braking, wind: wind) <= clearance {
-      return candidate
+    func fits(_ v: Double) -> Bool {
+      reaction * v + v * v / (2 * braking) <= travel
+        && sweepBound(age: age, speed: v, braking: braking, wind: wind) <= clearance
     }
-    return max(0, min(candidate, stop, radial))
+    let candidate = cap * confidence
+    if fits(candidate) { return candidate }
+    // Inversion can round outward. Re-evaluate both inequalities in the forward
+    // direction. If cancellation is severe, keep the last proved lower speed.
+    var hi = max(0, min(candidate, stop, radial))
+    if fits(hi) { return hi }
+    var lo = 0.0
+    for _ in 0..<24 {
+      let mid = lo + (hi - lo) / 2
+      if fits(mid) { lo = mid } else { hi = mid }
+    }
+    return lo
   }
 }
 
