@@ -201,7 +201,7 @@ class UITestWorkflowTests(unittest.TestCase):
         self.assertEqual(flow.count('toggle.tap()'), 2)
         self.assertIn('waitFor(NSPredicate(format: "value == %@", original)', flow)
         self.assertGreaterEqual(flow.count('screenshot('), 2)
-        self.assertIn('launchFixture(settings: ["hex.settings.advanced"])', flow)
+        self.assertIn('launchFixture(settings: ["hex.testflight.debugEnabled"])', flow)
 
     def test_boot_waits_before_testing_and_propagates_boot_failure(self):
         for already_booted in (False, True):
@@ -677,9 +677,47 @@ esac
         self.assertIn('Image("EmptyRoom")', preview)
         self.assertIn('!model.canRecord || (!usesArea && !model.cameraReady && !model.failed)', camera)
 
+    def test_settings_require_testing_and_keep_accessible_switches(self):
+        app = ROOT / 'apps/ios/App'
+        home = (app / 'HomeScreen.swift').read_text()
+        style = (app / 'HexStyle.swift').read_text()
+        self.assertNotIn('CameraExtras.advancedSettings', home)
+        self.assertNotIn('testing = true', home)
+        self.assertIn('Toggle("Enable testing", isOn: $testingEnabled)', (app / 'DebugMenu.swift').read_text())
+        self.assertRegex(home, r'if testingAvailable && testing \{\s+preferences\s+location\s+extra')
+        self.assertIn('if testingAvailable || PhoneAccount.shared.auth == nil { credentials', home)
+        self.assertIn('toggleStyle(HexToggleStyle()', home)
+        self.assertIn('HexSwitchMark(isOn: !viewer.cutaway)', (app / 'ExpertSheet.swift').read_text())
+        self.assertIn('HexSwitchMark(isOn: configuration.isOn)', style)
+        self.assertIn('accessibilityRepresentation', style)
+
+    def test_place_actions_only_use_existing_retries_and_display_read_only_pictures(self):
+        app = ROOT / 'apps/ios/App'
+        screen = (app / 'PlaceScreen.swift').read_text()
+        self.assertIn('ModelQueue.shared.retry(', screen)
+        self.assertIn('CaptureUploadQueue.shared.enqueue(', screen)
+        self.assertIn('manual: true', screen)
+        self.assertNotIn('refineInCloud(', screen)
+        self.assertNotIn('ScanRepair', screen)
+        self.assertIn('IncompletePicture(', screen)
+        picture = (app / 'IncompletePicture.swift').read_text()
+        self.assertIn('PlacePlaceholder(empty: true)', picture)
+        self.assertIn('IncompleteMedia.stills(names)', picture)
+        self.assertIn('await lastFrame(movie)', picture)
+        self.assertNotIn('CapturePreview.image', picture)
+        self.assertNotIn('.write(', picture)
+        self.assertNotIn('interruptedIcon.font(.largeTitle)', screen)
+        tests = (app.parent / 'UITests/HexUITests.swift').read_text()
+        flow = tests.split('func testRecordUploadAndOpenCapture()', 1)[1].split('func testPhoneTraining', 1)[0]
+        self.assertLess(flow.index('"Cutaway"'), flow.index('tap("viewer.cutaway"'))
+        self.assertLess(flow.index('tap("viewer.cutaway"'), flow.index('"Full"'))
+        self.assertIn('ScanPlace.galleryOrder(', (app / 'HomeScreen.swift').read_text())
+        for name in ('ActivityOptions', 'PlaceScreen', 'PlaceDock', 'HomeScreen'):
+            self.assertNotIn('.formatted(date: .abbreviated, time: .shortened)', (app / (name + '.swift')).read_text())
+
     def test_phone_stills_have_time_and_no_live_treatment(self):
         tray = (ROOT / 'apps/ios/App/PlaceDock.swift').read_text().split('struct CameraTray:')[1].split('struct PlaceDock:')[0]
-        self.assertIn('still.picture.date.formatted', tray)
+        self.assertIn('still.picture.date.placeTimestamp(', tray)
         self.assertIn('still.picture.name', tray)
         self.assertNotRegex(tray, r'(?i)\blive\b|teal|LiveDot|PlaceCaption')
 

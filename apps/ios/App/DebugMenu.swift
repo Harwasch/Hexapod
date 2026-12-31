@@ -200,10 +200,9 @@ import Voice
   var body: some View {
     NavigationStack {
       Form {
-        if Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt" {
-          Toggle("Enable testing", isOn: $testingEnabled)
-        }
-        Toggle("Scan tools", isOn: $scanTools).accessibilityIdentifier("testing.scanTools")
+        Toggle("Enable testing", isOn: $testingEnabled).toggleStyle(HexToggleStyle())
+        Toggle("Scan tools", isOn: $scanTools).toggleStyle(HexToggleStyle())
+          .accessibilityIdentifier("testing.scanTools")
         Section("Providers") {
           ForEach(PieceRegistry.options, id: \.key) { option in
             Picker(

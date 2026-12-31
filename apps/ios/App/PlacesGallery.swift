@@ -137,7 +137,7 @@ import UIKit
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: gap), count: columns),
           spacing: spacing) {
           ForEach(places.dropFirst()) { place in
-            tile(place, height: other, hero: false)
+            tile(place, height: place.empty ? min(150, other) : other, hero: false)
           }
         }
       }
@@ -181,8 +181,9 @@ import UIKit
             if let picture {
               Image(uiImage: picture).resizable().scaledToFit().accessibilityHidden(true)
                 .overlay(alignment: .topTrailing) { if interrupted { interruptedIcon } }
-            } else if interrupted { interruptedIcon }
-            else if visible {
+            } else if interrupted && visible {
+              IncompletePicture(directory: latest.local.directory)
+            } else if visible {
               CaptureThumbnail(video: latest.video, cache: !latest.saving)
                 .clipShape(RoundedRectangle(cornerRadius: HexStyle.large))
             }

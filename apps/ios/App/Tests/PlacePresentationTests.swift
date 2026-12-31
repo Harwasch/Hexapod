@@ -69,7 +69,7 @@ import Testing
   #expect(controls.moved)
   controls.centre()
   #expect(!controls.moved && controls.focus == 1)
-  controls.cutaway = true
+  controls.cutaway = false
   controls.retry = 2
   controls.select(.phone)
   #expect(controls.layer(available: [.mesh, .phone, .cloud]) == .phone)
@@ -130,9 +130,10 @@ import Testing
   let now = Date(timeIntervalSince1970: 1_767_225_600)
   let picture = CameraPicture(id: UUID(), name: "Shelf", date: now, version: 1, turns: 0, simulated: true)
   #expect(picture.caption(now: now, large: false) == now.formatted(date: .omitted, time: .shortened))
-  #expect(picture.caption(now: now, large: true) == now.formatted(date: .abbreviated, time: .shortened))
+  let short = now.formatted(date: .omitted, time: .shortened)
+  #expect(picture.caption(now: now, large: true) == now.placeDay(now: now) + ", " + short)
   #expect(picture.caption(now: now.addingTimeInterval(86400), large: false) ==
-    now.formatted(date: .numeric, time: .shortened))
+    now.placeDay(now: now.addingTimeInterval(86400)) + ", " + short)
   #expect(PlaceSnapshot.Sensor(id: UUID(), name: "Shelf", kind: "Camera").typeLabel == nil)
   #expect(PlaceSnapshot.Sensor(id: UUID(), name: "Shelf", kind: "rtsp").typeLabel == "rtsp")
   #expect(PlaceStatus.storage(0) == "0 KB")
@@ -158,6 +159,9 @@ import Testing
   let day = earlier.formatted(.dateTime.month(.abbreviated).day())
   let short = earlier.formatted(date: .omitted, time: .shortened)
   let precise = earlier.formatted(date: .omitted, time: .standard)
+  #expect(earlier.placeTimestamp(now: now) == day + ", " + short)
+  #expect(older.placeTimestamp(now: now) == older.formatted(.dateTime.year().month(.abbreviated).day()) + ", "
+    + older.formatted(date: .omitted, time: .shortened))
   for section in [ExpertTab.camera, .scan, .events] {
     #expect(section.timestamp(earlier, now: now) == day + ", " + short)
   }
@@ -173,4 +177,52 @@ import Testing
   #expect(fit.update(distance: small / 2, aspect: 1, radius: 2, focal: 1.9) == small / 2)
   let back = fit.update(distance: small / 2, aspect: 0.5, radius: 2, focal: 1.9)
   #expect(abs(back - tall / 2) <= tall.ulp)
+}
+
+@Test func galleryPromotesLiveThenRecentScansAndLeavesEmptyPlacesLast() throws {
+  let now = Date()
+  func room(_ age: Double) throws -> ScanPlace {
+    let visit = PhoneScan(scanId: UUID(), placeId: UUID(), name: "Room", startedAt: now.addingTimeInterval(-age))
+    return try #require(ScanPlace.grouped([], history: [visit]).first)
+  }
+  let empty = ScanPlace(id: .single("empty"), scans: [])
+  let recent = try room(10), older = try room(20)
+  let tiles = [empty, older, recent]
+  #expect(empty.displayName == "New place")
+  #expect(recent.displayName == "Room")
+  let visit = PhoneScan(scanId: UUID(), placeId: UUID(), name: "iPhone scan", startedAt: now)
+  let unnamed = try #require(ScanPlace.grouped([], history: [visit]).first)
+  #expect(unnamed.displayName == now.placeDay(now: LaunchMode.current.date()))
+  #expect(ScanPlace.galleryOrder(tiles, live: { _ in false }).map(\.id) == [recent.id, older.id, empty.id])
+  #expect(ScanPlace.galleryOrder(tiles, live: { $0.id == older.id }).map(\.id) == [older.id, recent.id, empty.id])
+  #expect(ScanPlace.galleryOrder([empty], live: { _ in false }).first?.id == empty.id)
+  #expect(ScanPlace.galleryOrder([], live: { _ in true }).isEmpty)
+}
+
+@Test func incompleteScanOnlyReadsNumberedStillsNewestFirst() {
+  let files = ["still_00000011.jpg", "still_100.jpg", "still_00000002.jpg", "still_abcdefgh.jpg",
+    "../still_99999999.jpg", "still_00000001.jpg.tmp", "still_00000000.jpg"]
+  #expect(IncompleteMedia.stills(files) == ["still_00000011.jpg", "still_00000002.jpg", "still_00000000.jpg"])
+  #expect(IncompleteMedia.stills(["frames.jsonl"]).isEmpty)
+}
+
+@Test @MainActor func roomOpensCutAwayAndKeepsTheWallChoiceAcrossLayers() {
+  let viewer = PlaceViewer()
+  #expect(viewer.cutaway)
+  #expect(viewer.prefersMesh(hasCuts: true, aligned: false))
+  #expect(!viewer.prefersMesh(hasCuts: true, aligned: true))
+  #expect(!viewer.prefersMesh(hasCuts: false, aligned: false))
+  viewer.select(.cloud)
+  #expect(!viewer.prefersMesh(hasCuts: true, aligned: false))
+  viewer.cutaway = false
+  viewer.select(.mesh)
+  #expect(!viewer.cutaway)
+  let mesh = ScanMesh(vertices: [SIMD3(-1, 0, 1), SIMD3(1, 0, 1), SIMD3(1, 2, 1)],
+    faces: [.init(SIMD3(0, 1, 2), classification: 1)])
+  let room = RoomCutaway(mesh: mesh)
+  let eye = SIMD3<Float>(0, 1, 3)
+  #expect(room.active(eye: eye, enabled: viewer.cutaway).isEmpty)
+  viewer.cutaway.toggle()
+  #expect(room.active(eye: eye, enabled: viewer.cutaway).count == 1)
+  #expect(room.active(eye: .zero, enabled: viewer.cutaway).isEmpty)
 }

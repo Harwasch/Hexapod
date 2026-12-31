@@ -74,7 +74,8 @@ enum UIFixtureLaunch {
           scan: { scan(place.target) }, reload: { await reload() })
           .id(place.id)
       } else {
-        PlacesGallery(registry: registry, places: places, zoom: zoom, lastTile: lastTile,
+        PlacesGallery(registry: registry, places: ScanPlace.galleryOrder(places, live: live),
+          zoom: zoom, lastTile: lastTile,
           loaded: loaded, unavailable: unavailable || historyIssue == .retry,
           offline: disconnected, home: home,
           canScan: canScan, needsSignIn: historyIssue == .signIn, settings: settings, back: { dismiss() },
@@ -268,8 +269,8 @@ private struct CaptureQualityBadge: View {
       VStack(spacing: 20) {
         if capture.saving {
           CaptureThumbnail(video: capture.video, cache: false).frame(height: 300).clipped()
-        } else if capture.local.quarantined {
-          interruptedIcon.font(.largeTitle).frame(height: 180)
+        } else if capture.local.quarantined || (capture.local.interrupted && capture.isModel) {
+          IncompletePicture(directory: capture.local.directory).frame(height: 180)
         } else if capture.isModel {
           CaptureThumbnail(video: capture.video)
             .frame(height: 330).clipShape(RoundedRectangle(cornerRadius: HexStyle.large))
@@ -361,7 +362,7 @@ private struct CaptureQualityBadge: View {
     }
     .background(HexStyle.bg).foregroundStyle(HexStyle.ink)
     .labelStyle(.iconOnly)
-    .navigationTitle(capture.name).navigationBarTitleDisplayMode(.inline)
+    .navigationTitle(capture.displayName).navigationBarTitleDisplayMode(.inline)
     .toolbar(.visible, for: .navigationBar)
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("capture.detail")
@@ -565,7 +566,7 @@ private struct CaptureQualityBadge: View {
           .overlay(alignment: .topLeading) {
             HStack {
               Image(systemName: ModelQueue.shared.jobs[item.id]?.engine.symbol ?? "cube")
-              Text(CaptureRow(item).date.formatted(date: .abbreviated, time: .shortened))
+              Text(CaptureRow(item).date.placeTimestamp())
             }.font(.counter(.caption)).padding(12).background(.regularMaterial, in: Capsule()).padding()
           }.clipped()
       }
@@ -578,7 +579,7 @@ private struct CaptureQualityBadge: View {
                   .frame(width: 72, height: 56).clipShape(RoundedRectangle(cornerRadius: HexStyle.small))
                   .overlay(RoundedRectangle(cornerRadius: HexStyle.small).stroke(
                     selection == index ? HexStyle.ink : .clear, lineWidth: 2))
-              }.accessibilityLabel(candidates[index].date.formatted())
+              }.accessibilityLabel(candidates[index].date.placeTimestamp())
                 .accessibilityAddTraits(selection == index ? .isSelected : [])
             }
           }.padding(12)
@@ -843,7 +844,6 @@ private struct ReconstructionStatus: View {
   @AppStorage(ScanPreferences.voice) private var voice = false
   @AppStorage(CameraExtras.mode) private var modeSwitch = false
   @State private var diagnostics = false
-  @AppStorage(CameraExtras.advancedSettings) private var advanced = false
   @State private var storage = ""
   @State private var showStorage = false
 
@@ -892,7 +892,7 @@ private struct ReconstructionStatus: View {
           .background(color, in: RoundedRectangle(cornerRadius: HexStyle.small)).accessibilityHidden(true)
         Text(name).font(.instrument(.label)).foregroundStyle(HexStyle.ink)
       }
-    }.tint(HexStyle.ink).padding(.horizontal, 14).frame(minHeight: 54)
+    }.toggleStyle(HexToggleStyle()).padding(.horizontal, 14).frame(minHeight: 54)
   }
 
   private var preferences: some View {
@@ -1036,7 +1036,6 @@ private struct ReconstructionStatus: View {
             PieceRegistry.options.map { "\($0.key):\(registry.choice($0.key))" }.joined(separator: ","))
       #endif
       Button("Testing", systemImage: "wrench.and.screwdriver") {
-        testing = true
         showTesting = true
       }.frame(minHeight: 44).accessibilityIdentifier("settings.testing")
     }
@@ -1053,7 +1052,6 @@ private struct ReconstructionStatus: View {
           .onLongPressGesture {
             if testingAvailable {
               diagnostics.toggle()
-              advanced = diagnostics
             }
           }
           .accessibilityIdentifier("settings.title")
@@ -1065,7 +1063,7 @@ private struct ReconstructionStatus: View {
           if diagnostics && testingAvailable { debugControls }
           personal
           legal
-          if advanced {
+          if testingAvailable && testing {
             preferences
             location
             extra

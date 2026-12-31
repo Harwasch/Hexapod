@@ -68,7 +68,7 @@ import SwiftUI
   private func alerts(_ state: PlaceAlerts) -> some View {
     VStack(alignment: .leading, spacing: 4) {
       if let until = state.pausedUntil, until > Date() {
-        Text("Paused · " + until.formatted(date: .abbreviated, time: .shortened))
+        Text("Paused · " + until.placeTimestamp())
       }
       if state.available || editing != nil {
         HStack {

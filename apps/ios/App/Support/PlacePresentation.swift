@@ -151,7 +151,16 @@ struct PlaceStatus: Equatable {
   }
 
   var retry = 0
-  var cutaway = false
+  var cutaway: Bool
+
+  init(cutaway: Bool = true) { self.cutaway = cutaway }
+
+  /// Keep an open LiDAR view when an automatic layer cannot use its walls.
+  /// An explicit layer selection always wins.
+  func prefersMesh(hasCuts: Bool, aligned: Bool) -> Bool {
+    choice == nil && cutaway && hasCuts && !aligned
+  }
+
   var canCut = false
   var shareURL: URL?
   var failed = false
@@ -172,7 +181,6 @@ struct PlaceStatus: Equatable {
     picking = nil
     moved = false
     retry = 0
-    cutaway = false
   }
 }
 
@@ -198,8 +206,33 @@ struct ScanOperation {
   }
 }
 
+extension CaptureRow {
+  /// Localize only generated titles. A person may have named a place after a date.
+  var displayName: String {
+    if let site = details?.siteName, !site.isEmpty { return site }
+    if let title = local.upload?.name, title != "Capture", !title.isEmpty { return title }
+    return date.placeDay(now: LaunchMode.current.date())
+  }
+}
+
 extension ScanPlace {
-  var displayName: String { scans.isEmpty && server.isEmpty ? "New place" : name }
+  var empty: Bool { scans.isEmpty && server.isEmpty }
+  var displayName: String {
+    if empty { return "New place" }
+    for title in scans.compactMap({ $0.visit?.name }) + server.compactMap(\.name)
+      where !title.isEmpty && title != "iPhone scan" { return title }
+    return latest?.displayName ?? date.placeDay(now: LaunchMode.current.date())
+  }
+
+  /// Preserve the incoming order on ties, including the first-time screen.
+  static func galleryOrder(_ places: [Self], live: (Self) -> Bool) -> [Self] {
+    let active = Set(places.filter(live).map(\.id))
+    return places.sorted { a, b in
+      if a.empty != b.empty { return !a.empty }
+      if active.contains(a.id) != active.contains(b.id) { return active.contains(a.id) }
+      return a.date > b.date
+    }
+  }
 
   func caption(_ row: CaptureRow?, status: (CaptureRow) -> PlaceStatus) -> PlaceStatus {
     guard let row else { return PlaceStatus(server.isEmpty ? "" : "Cloud") }
@@ -216,9 +249,10 @@ extension ScanPlace {
 
 extension CameraPicture {
   func caption(now: Date, large: Bool) -> String {
-    if large { return date.formatted(date: .abbreviated, time: .shortened) }
-    let today = Calendar.current.isDate(date, inSameDayAs: now)
-    return date.formatted(date: today ? .omitted : .numeric, time: .shortened)
+    if !large && Calendar.current.isDate(date, inSameDayAs: now) {
+      return date.formatted(date: .omitted, time: .shortened)
+    }
+    return date.placeTimestamp(now: now)
   }
 }
 
@@ -253,6 +287,10 @@ extension PlaceStatus {
 }
 
 extension Date {
+  func placeTimestamp(now: Date = LaunchMode.current.date(), seconds: Bool = false) -> String {
+    placeDay(now: now) + ", " + formatted(date: .omitted, time: seconds ? .standard : .shortened)
+  }
+
   func placeDay(now: Date, calendar: Calendar = .current) -> String {
     if calendar.isDate(self, equalTo: now, toGranularity: .year) {
       return formatted(.dateTime.month(.abbreviated).day())
@@ -263,8 +301,7 @@ extension Date {
 
 extension ExpertTab {
   func timestamp(_ date: Date, now: Date = LaunchMode.current.date()) -> String {
-    let time = date.formatted(date: .omitted, time: self == .time ? .standard : .shortened)
-    return date.placeDay(now: now) + ", " + time
+    date.placeTimestamp(now: now, seconds: self == .time)
   }
 }
 
@@ -278,5 +315,32 @@ struct PlaceFit {
     defer { self.previous = fitted }
     guard let previous, previous > 0 else { return fitted }
     return previous == fitted ? distance : distance * (fitted / previous)
+  }
+}
+
+enum PlaceRetry: Equatable {
+  case refresh, upload, phone
+
+  static func scan(_ row: CaptureRow, upload: UploadPresentation, issue: String?,
+    signedIn: Bool, model: ModelJob.Phase?, canBuild: Bool) -> Self? {
+    guard !row.saving, !row.local.interrupted, !row.local.freed else { return nil }
+    if model == .failed && canBuild { return .phone }
+    guard signedIn, issue != "Sign in", issue != "Location needed" else { return nil }
+    if upload.phase == .failed { return .upload }
+    // Manual enqueue also resumes a previously confirmed, pending request.
+    // A catalog failure alone never authorizes another paid cloud job.
+    if issue == "Retry cloud", upload.phase == .stored, CloudRefineIntent.pending(for: row.local) {
+      return .upload
+    }
+    return nil
+  }
+}
+
+enum IncompleteMedia {
+  static func stills(_ names: [String]) -> [String] {
+    names.filter { name in
+      name.utf8.count == 18 && name.hasPrefix("still_") && name.hasSuffix(".jpg")
+        && name.utf8.dropFirst(6).prefix(8).allSatisfy { (48...57).contains($0) }
+    }.sorted(by: >)
   }
 }

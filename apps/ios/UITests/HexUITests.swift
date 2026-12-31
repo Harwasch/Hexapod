@@ -134,6 +134,14 @@ import XCTest
     file: StaticString = #filePath, line: UInt = #line) {
     let scroll = app.scrollViews.firstMatch
     XCTAssertTrue(scroll.waitForExistence(timeout: 30), file: file, line: line)
+    if gallery && !element.exists {
+      // A lazy row may also be above us after returning from another place.
+      let hero = app.buttons["places.hero"].firstMatch
+      for _ in 0..<3 {
+        guard hero.exists, hero.frame.midY < scroll.frame.minY else { break }
+        scroll.swipeDown()
+      }
+    }
     var correction = ScrollCorrection()
     for attempt in 0...8 {
       let viewport = scroll.frame.intersection(app.frame)
@@ -349,15 +357,15 @@ import XCTest
     visible("viewer.screen")
     visible("viewer.canvas")
     let canvas = app.descendants(matching: .any)["viewer.canvas"].firstMatch
-    waitFor(NSPredicate(format: "value == %@", "Full"), on: canvas)
+    waitFor(NSPredicate(format: "value == %@", "Cutaway"), on: canvas)
     XCTAssertTrue(app.staticTexts["Simulated"].exists)
     XCTAssertFalse(app.descendants(matching: .any)["viewer.center"].exists)
-    screenshot("LiDAR mesh")
+    screenshot("Dollhouse")
     tap("place.more", shot: "Place menu")
     tap("expert.open", shot: "Expert view")
     tap("viewer.cutaway", shot: "Toggle cutaway")
-    waitFor(NSPredicate(format: "value == %@", "Cutaway"), on: canvas)
-    screenshot("Dollhouse")
+    waitFor(NSPredicate(format: "value == %@", "Full"), on: canvas)
+    screenshot("LiDAR mesh")
     tap("expert.close", shot: "Close Expert")
     turnOffExpert()
     canvas.doubleTap()
@@ -456,7 +464,7 @@ import XCTest
   func testExpert() {
     launch("yard-small", boards: ["-uiTestPlaceStates"])
     visible("places.hero")
-    let room = app.buttons["Workshop"].firstMatch
+    let room = galleryButton("Workshop")
     scrollUntilHittable(room, gallery: true)
     waitUntilReady(room)
     room.tap()
@@ -513,11 +521,12 @@ import XCTest
   }
 
   func testPlaceStates() {
-    launch("yard-small")
+    launch("yard-small", settings: ["hex.settings.advanced"])
     visible("places.new")
     screenshot("No places")
     XCTAssertFalse(app.buttons["places.pair"].exists)
     tap("home.settings", shot: "Settings from Places")
+    XCTAssertFalse(app.descendants(matching: .any)["settings.quality"].exists)
     visible("places.pair")
     XCTAssertEqual(app.buttons["places.pair"].firstMatch.label, "Connect")
     tap("places.pair", shot: "Connect")
@@ -530,7 +539,12 @@ import XCTest
 
     launch("yard-small", boards: ["-uiTestPlaceStates"])
     visible("places.hero")
-    tap("places.hero", shot: "Opening empty place")
+    XCTAssertNotEqual(app.buttons["places.hero"].firstMatch.label, "New place")
+    let empty = galleryButton("New place")
+    scrollUntilHittable(empty, gallery: true)
+    waitUntilReady(empty)
+    empty.tap()
+    screenshot("Opening empty place")
     visible("place.record")
     XCTAssertFalse(app.descendants(matching: .any)["viewer.canvas"].exists)
     XCTAssertFalse(app.buttons["place.cameras"].exists)
@@ -541,9 +555,13 @@ import XCTest
     checkPlaceBoards([("Workshop", "Several scans"), ("Library", "Cloud")])
   }
 
+  private func galleryButton(_ name: String) -> XCUIElement {
+    app.buttons.matching(NSPredicate(format: "label == %@", name)).firstMatch
+  }
+
   private func checkPlaceBoards(_ boards: [(String, String)]) {
     for (name, state) in boards {
-      let button = app.buttons[name].firstMatch
+      let button = galleryButton(name)
       scrollUntilHittable(button, gallery: true)
       waitUntilReady(button)
       button.tap()
@@ -557,6 +575,9 @@ import XCTest
         XCTAssertFalse(app.staticTexts["Cloud"].exists)
       } else if state != "Several scans" {
         XCTAssertTrue(app.staticTexts[state].firstMatch.waitForExistence(timeout: 10))
+      }
+      if state == "Failed" || state == "Incomplete" {
+        XCTAssertFalse(app.buttons["place.retry"].exists)
       }
       screenshot(state)
       if state == "Several scans" {
@@ -652,7 +673,7 @@ import XCTest
   }
 
   func testGlobeSelectsAnotherScan() {
-    launchFixture(settings: ["hex.settings.advanced"])
+    launchFixture(settings: ["hex.testflight.debugEnabled"])
     tap("home.settings", shot: "Settings")
     tap("settings.globe", shot: "Globe")
     visible("globe.scanPicker")
@@ -675,7 +696,7 @@ import XCTest
   }
 
   func testGlobeWithoutScansKeepsTheMapAndOneBackControl() {
-    launchFixture(emptyGlobe: true, settings: ["hex.settings.advanced"])
+    launchFixture(emptyGlobe: true, settings: ["hex.testflight.debugEnabled"])
     tap("home.settings", shot: "Settings")
     tap("settings.globe", shot: "Empty globe")
     visible("globe.empty")
@@ -705,8 +726,9 @@ import XCTest
   }
 
   func testSettingsLiveSplatToggle() throws {
-    launchFixture(settings: ["hex.settings.advanced"])
+    launchFixture(settings: ["hex.testflight.debugEnabled"])
     tap("home.settings", shot: "Settings before toggle")
+    visible("settings.quality")
     visible("settings.account")
     screenshot("Settings")
     let row = app.switches["settings.liveSplat"].firstMatch

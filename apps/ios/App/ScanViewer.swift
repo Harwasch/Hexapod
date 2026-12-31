@@ -68,7 +68,7 @@
     let source: ViewerSource?
     var embedded = false
     var placeViewer: PlaceViewer? = nil
-    @State private var localViewer = PlaceViewer()
+    @State private var localViewer = PlaceViewer(cutaway: false)
     private var controls: PlaceViewer { placeViewer ?? localViewer }
     @State private var fallback: UIImage?
     private typealias Layer = PlaceViewer.Layer
@@ -99,7 +99,7 @@
           TexturedView(scene: textured, controls: placeViewer)
             .id(controls.focus).ignoresSafeArea()
         } else if let scene {
-          OrbitView(scene: scene, controls: placeViewer, cutaway: controls.cutaway,
+          OrbitView(scene: scene, controls: placeViewer, cutaway: controls.cutaway && !scene.room.slabs.isEmpty,
             markers: controls.markers, polygon: controls.picking == .measure && controls.measurement.mode == .area) {
             guard self.scene?.id == scene.id else { return }
             controls.failed = true
@@ -185,7 +185,9 @@
         controls.failed = false
         defer { if !Task.isCancelled { controls.loading = false } }
         textured = nil
-        let needsMesh = layer == .mesh || (layer == .cloud && source?.format == .splat)
+        let cloudSplat = layer == .cloud && source?.format == .splat
+        let opening = placeViewer != nil && controls.choice == nil && available.contains(.mesh)
+        let needsMesh = layer == .mesh || cloudSplat || opening
         if !needsMesh || scene?.isCloud == true { scene = nil }
         let files = ScanSidecars(capture: capture.directory)
         let url = files.meshURL
@@ -195,6 +197,11 @@
           }.value
           guard !Task.isCancelled else { return }
           scene = local
+        }
+        if opening, layer != .mesh,
+          controls.prefersMesh(hasCuts: scene?.room.slabs.isEmpty == false, aligned: cloudSplat) {
+          controls.select(.mesh)
+          return
         }
         if scene == nil && !capture.quarantined {
           fallback = await CapturePreview.image(directory: capture.directory)
@@ -233,8 +240,10 @@
           }
           let cloud = try await ViewerScene.cloud(source, room: scene?.room, files: files, refresh: controls.retry > 0)
           try Task.checkCancellation()
-          scene = cloud
-          if cloud.room.slabs.isEmpty { controls.cutaway = false }
+          if opening, controls.prefersMesh(hasCuts: scene?.room.slabs.isEmpty == false,
+            aligned: !cloud.room.slabs.isEmpty) {
+            controls.select(.mesh)
+          } else { scene = cloud }
         } catch {
           guard !Task.isCancelled else { return }
           controls.failed = true
@@ -451,6 +460,7 @@
       view.accessibilityLabel = "3D scan"
       let controller = context.coordinator
       controller.view = view
+      controller.cutaway = cutaway
       controller.queue = view.device?.makeCommandQueue()
       view.delegate = controller
       let orbit = UIPanGestureRecognizer(
@@ -665,11 +675,12 @@
         annotate(view, matrix: projection * matrix)
         draws += 1
         let serial = draws
+        let cut = cutaway
         command.addCompletedHandler { [weak self] _ in
           Task { @MainActor [weak self] in
             guard let self, draws == serial else { return }
             self.view?.accessibilityIdentifier = "viewer.canvas"
-            self.view?.accessibilityValue = self.cutaway ? "Cutaway" : "Full"
+            self.view?.accessibilityValue = cut ? "Cutaway" : "Full"
           }
         }
         command.present(drawable)

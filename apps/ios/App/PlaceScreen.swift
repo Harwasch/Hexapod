@@ -152,6 +152,36 @@ import SwiftUI
       close: { show(nil) }, openTime: { show(.activity) }, full: $full)
   }
 
+  private var retryAction: PlaceRetry? {
+    if viewer.needsRetry(issue: issue, offline: offline, unavailable: row?.serverUnavailable == true) {
+      return .refresh
+    }
+    guard !past, let row else { return nil }
+    let queue = CaptureUploadQueue.shared
+    let models = ModelQueue.shared
+    let job = models.jobs[row.id]?.phase
+    let transfer = row.transfer(backgrounded: phase == .background)
+    let reason = queue.issues[row.id]
+    guard job == .failed || transfer.phase == .failed || reason == "Retry cloud" else { return nil }
+    return PlaceRetry.scan(row, upload: transfer, issue: reason,
+      signedIn: issue != .signIn && !APICredentials.token.isEmpty,
+      model: job, canBuild: models.enabled && models.active != row.id)
+  }
+
+  private func retry(_ action: PlaceRetry) {
+    guard retryAction == action else { return }
+    switch action {
+    case .refresh:
+      connectionRetry += 1
+      if viewer.failed { viewer.retry += 1 }
+      Task { await reload() }
+    case .phone:
+      if let row { ModelQueue.shared.retry(row.id) }
+    case .upload:
+      if let row { Task { await CaptureUploadQueue.shared.enqueue(row.local, manual: true) } }
+    }
+  }
+
   private func stage(sideTime: Bool) -> some View {
     VStack(spacing: 0) {
       header
@@ -159,12 +189,8 @@ import SwiftUI
         if issue == .signIn {
           HistorySignIn(registry: registry, reload: reload)
         }
-        if viewer.needsRetry(issue: issue, offline: offline, unavailable: row?.serverUnavailable == true) {
-          Button {
-            connectionRetry += 1
-            if viewer.failed { viewer.retry += 1 }
-            Task { await reload() }
-          } label: {
+        if let retryAction {
+          Button { retry(retryAction) } label: {
             Label("Retry", systemImage: "arrow.clockwise")
               .padding(.horizontal, 16).frame(minHeight: 44).cameraGlass()
           }.accessibilityIdentifier("place.retry")
@@ -289,7 +315,7 @@ import SwiftUI
     if let item = canvas {
       let capture = item.id == row?.id ? (row ?? item) : item
       if capture.saving { CaptureThumbnail(video: capture.video, cache: false) }
-      else if capture.local.interrupted { interruptedIcon.font(.largeTitle) }
+      else if capture.local.interrupted { IncompletePicture(directory: capture.local.directory) }
       else if ModelQueue.shared.active != nil { CaptureThumbnail(video: capture.video) }
       else {
         ScanViewer(capture: capture.local, source: source(capture), placeViewer: viewer)
@@ -358,7 +384,7 @@ import SwiftUI
         Toggle("Expert", isOn: Binding(get: { expert }, set: { value in
           expert = value
           if value { show(.expert) }
-        })).labelsHidden().tint(HexStyle.mute).frame(minHeight: 44)
+        })).toggleStyle(HexToggleStyle(markOnly: true)).frame(minHeight: 44)
           .accessibilityIdentifier("expert.enabled")
       }.padding(.horizontal, 8)
     }
@@ -397,7 +423,7 @@ import SwiftUI
       case .local(let item):
         scanRow(item.id == row?.id ? (row ?? item) : item)
       case .server(let visit):
-        line(visit.startedAt.formatted(date: .abbreviated, time: .shortened), "icloud")
+        line(visit.startedAt.placeTimestamp(), "icloud")
           .foregroundStyle(HexStyle.mute)
       }
     }
@@ -422,7 +448,7 @@ import SwiftUI
           }
           VStack(alignment: .leading, spacing: 3) {
             if capture.date != .distantPast {
-              Text(capture.date.formatted(date: .abbreviated, time: .shortened))
+              Text(capture.date.placeTimestamp())
                 .font(.instrument(.body, strong: true))
             }
             if let duration = capture.details?.duration {

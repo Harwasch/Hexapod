@@ -376,3 +376,45 @@ private struct WaitingUpload: FixtureCaptureServing {
     #expect(!PostScanExit.leaves(phase, replaying: false))
   }
 }
+
+@Test func placeRetryRequiresAnExistingSafeAction() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let directory = root.appendingPathComponent("Captures/test")
+  try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+  var upload = try UploadState(name: "Room", totalBytes: 100)
+  upload.lastError = "Upload failed"
+  let failed = UploadPresentation(upload, starting: false, waiting: false)
+  let busy = UploadPresentation(upload, starting: true, waiting: false)
+  var row = CaptureRow(LocalCapture(directory: directory, upload: upload))
+  func retry(_ transfer: UploadPresentation, job: ModelJob.Phase? = nil, enabled: Bool = true,
+    signedIn: Bool = true, issue: String? = nil) -> PlaceRetry? {
+    PlaceRetry.scan(row, upload: transfer, issue: issue, signedIn: signedIn,
+      model: job, canBuild: enabled)
+  }
+  #expect(retry(failed) == .upload)
+  #expect(retry(busy) == nil)
+  #expect(retry(failed, signedIn: false) == nil)
+  #expect(retry(failed, issue: "Location needed") == nil)
+  #expect(retry(failed, issue: "Sign in") == nil)
+  upload.storedInCloud = true
+  let stored = UploadPresentation(upload, starting: false, waiting: false)
+  row = CaptureRow(LocalCapture(directory: directory, upload: upload))
+  row.remote = try JSONDecoder().decode(CatalogCaptureState.self, from: Data(#"{"status":"error","jobs":[]}"#.utf8))
+  #expect(PlaceStatus.scan(row, job: nil, upload: stored).word == "Failed")
+  #expect(retry(stored) == nil)
+  #expect(retry(stored, issue: "Retry cloud") == nil)
+  try CloudRefineIntent.confirm(for: row.local)
+  #expect(retry(stored, issue: "Retry cloud") == .upload)
+  try CloudRefineIntent.complete(for: row.local)
+  #expect(retry(stored, job: .failed) == .phone)
+  #expect(retry(stored, job: .failed, enabled: false) == nil)
+  #expect(retry(stored, job: .running) == nil)
+  try Data().write(to: directory.appendingPathComponent("frames.jsonl"))
+  #expect(row.local.interrupted)
+  #expect(retry(failed, job: .failed) == nil)
+  try FileManager.default.removeItem(at: directory.appendingPathComponent("frames.jsonl"))
+  try JSONEncoder().encode(StoredScan(captureID: UUID(), bytes: 100))
+    .write(to: directory.appendingPathComponent(StoredScan.file))
+  #expect(retry(failed, job: .failed) == nil)
+}

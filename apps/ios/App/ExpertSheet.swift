@@ -176,12 +176,7 @@ import SwiftUI
     }
     if viewer.canCut {
       Button { viewer.cutaway.toggle() } label: {
-        line("Walls") {
-          Capsule().fill(viewer.cutaway ? HexStyle.line : HexStyle.ink).frame(width: 40, height: 24)
-            .overlay(alignment: viewer.cutaway ? .leading : .trailing) {
-              Circle().fill(viewer.cutaway ? HexStyle.ink : HexStyle.bg).padding(4)
-            }
-        }
+        line("Walls") { HexSwitchMark(isOn: !viewer.cutaway) }
       }.accessibilityLabel("Cutaway").accessibilityValue(viewer.cutaway ? "On" : "Off")
         .accessibilityIdentifier("viewer.cutaway")
     }

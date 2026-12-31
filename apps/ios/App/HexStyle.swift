@@ -52,3 +52,33 @@ extension View {
       .lineLimit(1)
   }
 }
+
+struct HexSwitchMark: View {
+  let isOn: Bool
+
+  var body: some View {
+    Capsule().fill(isOn ? HexStyle.ink : HexStyle.line).frame(width: 40, height: 24)
+      .overlay(alignment: isOn ? .trailing : .leading) {
+        Circle().fill(isOn ? HexStyle.bg : HexStyle.ink).padding(4)
+      }
+  }
+}
+
+struct HexToggleStyle: ToggleStyle {
+  var markOnly = false
+
+  func makeBody(configuration: Configuration) -> some View {
+    Button { configuration.isOn.toggle() } label: {
+      HStack {
+        if !markOnly {
+          configuration.label
+          Spacer(minLength: 0)
+        }
+        HexSwitchMark(isOn: configuration.isOn)
+      }.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+    }.buttonStyle(.plain)
+      .accessibilityRepresentation {
+        Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.switch)
+      }
+  }
+}

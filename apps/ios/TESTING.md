@@ -93,8 +93,9 @@ by this fast-answer job.
 
 ## Phone debug menu
 
-In a DEBUG app, open Settings → Testing. TestFlight builds expose the same explicit
-entry and store whether testing is enabled; the menu can disable it again. Ordinary
+In DEBUG and TestFlight, hold the Settings title, open Testing and turn on
+**Enable testing**. This also reveals Default quality through Model video in Settings.
+Turning the switch off hides those rows again. Ordinary
 App Store builds do not expose the menu. Leaving testing restores real providers,
 with an explicit unavailable state where capabilities or credentials are missing.
 Saved developer choices are ignored in App Store builds.
@@ -721,7 +722,8 @@ cue still adds their magnitudes and uses 1 px for steady and 3 px for too fast.
 ### Viewer acceptance
 
 In Places → a place, orbit with one finger, pan with two, pinch to
-zoom and double-tap a visible surface. Toggle More → Walls. Check wall cuts
+zoom and double-tap a visible surface. Check that the room opens cut away.
+Turn on More → Expert → View → Walls, then turn it off. Check wall cuts
 from every side, inside and above, including a room offset from world zero.
 The floor stays visible. The viewer groups classified triangles and takes up
 to 16 outward-facing finite slabs with a 12 cm half-thickness. The floor
@@ -731,8 +733,9 @@ fallback. Complex multi-room geometry can need more precise segmentation.
 The local mesh appears while a ready capture's `captures/{id}/splat.ply`
 downloads to a temporary file. The viewer maps the canonical ENU PLY and
 transforms centres and axes by the inverse of verified
-`metadata.entityPlacement.placement`. Missing or unverified placement shows
-the splat upright with cutaway disabled. Test offline fallback, retry and the
+`metadata.entityPlacement.placement`. Missing or unverified placement keeps the
+cutaway mesh where available. Selecting the unaligned splat explicitly shows it
+upright with cutaway disabled. Test offline fallback, retry and the
 real signed redirect. The download still happens on a cache hit.
 
 ### Large saved scans

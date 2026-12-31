@@ -52,7 +52,7 @@ struct CameraTray: View {
             ForEach(stills) { still in
               Button { route.panel = .picture(still.id) } label: { card(still, large: false) }
                 .accessibilityLabel(still.picture.name)
-                .accessibilityValue(still.picture.date.formatted(date: .abbreviated, time: .shortened))
+                .accessibilityValue(still.picture.date.placeTimestamp())
                 .accessibilityIdentifier("place.picture.\(still.id)")
             }
           }

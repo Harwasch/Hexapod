@@ -727,3 +727,21 @@ No plist, entitlement, framework dependency or package change.
 - The path, frames and marker share a bounds check before Core Animation
   placement. The pre-recording badge is a second VStack child (13). Neither
   change adds a timer or touches the camera session.
+
+## Place and Settings review (2026-12-30)
+
+- HexStyle uses [ToggleStyle](https://developer.apple.com/documentation/swiftui/togglestyle)
+  and the configuration's [binding](https://developer.apple.com/documentation/swiftui/togglestyleconfiguration/$ison)
+  (iOS 13). The [accessibility representation](<https://developer.apple.com/documentation/swiftui/view/accessibilityrepresentation(representation:)>) (15)
+  is a native [switch](https://developer.apple.com/documentation/swiftui/togglestyle/switch) (13)
+  with the same binding. The visible mark comes from ExpertSheet.
+- IncompletePicture uses AfterStopPreview's still reader and
+  [image generator](<https://developer.apple.com/documentation/avfoundation/avassetimagegenerator/image(at:)>) (16).
+  It loads [duration](https://developer.apple.com/documentation/avfoundation/avpartialasyncproperty/duration) (15)
+  and checks [seconds](https://developer.apple.com/documentation/coremedia/cmtime/seconds) (4)
+  before requesting a frame near the end. The generator stays in the reader task.
+  Only the CGImage returns to SwiftUI's [decorative image](<https://developer.apple.com/documentation/swiftui/image/init(decorative:scale:orientation:)>) (13).
+- The gallery, wall selection and date labels reuse the existing SwiftUI and
+  Foundation calls. The globe menu uses a [localized date template](<https://developer.apple.com/documentation/foundation/dateformatter/setlocalizeddateformatfromtemplate(_:)>) (8).
+  Linux checks the date and visibility rules. The knob, VoiceOver switch
+  behaviour, decoded pictures and Metal output need Apple hardware or a simulator.
