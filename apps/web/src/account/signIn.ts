@@ -135,7 +135,12 @@ function transport(binding: Binding) {
     const result = record(await request("get-session"));
     const jwt = str(record(result.session).token);
     check(jwt.split(".").length === 3);
-    const person = await b.restore(jwt);
+    const person = await b.restore(jwt).catch(async (error: unknown) => {
+      if (!(error && typeof error === "object" && "status" in error && error.status === 503))
+        throw error;
+      await new Promise((resolve) => setTimeout(resolve, 15_000));
+      return b.restore(jwt);
+    });
     check(person && (!b.person || person === b.person));
   }
   async function password() {
@@ -260,7 +265,15 @@ function transport(binding: Binding) {
       async enroll() {
         const data = record(await request("security/two-step/enroll", await password(), true));
         check(Array.isArray(data.backupCodes) && data.backupCodes.length);
-        return { secret: str(data.secret), backupCodes: (data.backupCodes as unknown[]).map(str) };
+        const secret = str(data.secret);
+        const uri = new URL(str(data.uri));
+        check(
+          uri.protocol === "otpauth:" &&
+            uri.hostname === "totp" &&
+            uri.searchParams.getAll("secret").length === 1 &&
+            uri.searchParams.get("secret") === secret,
+        );
+        return { secret, uri: uri.href, backupCodes: (data.backupCodes as unknown[]).map(str) };
       },
       async change(change: Change) {
         if (change.type === "requireCompany") check(import.meta.env.VITE_SSO === "true");

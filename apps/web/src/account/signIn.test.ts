@@ -330,8 +330,11 @@ it("limits connection hints to enabled providers and exact trusted origins", asy
   vi.stubGlobal("location", { origin, search: "?connect=work", assign });
   vi.stubEnv("VITE_SSO", "false");
   expect(adapter().connection()).toBeUndefined();
+  const closed = vi.fn();
+  vi.stubGlobal("fetch", closed);
   await expect(adapter().security.link("work", "https://work.example.com")).rejects.toThrow();
   await expect(adapter().security.unlink("work")).rejects.toThrow();
+  expect(closed).not.toHaveBeenCalled();
   vi.stubEnv("VITE_SSO", "true");
   for (const search of ["?connect=a&connect=b", "?connect=bad%2Fname", "?connect=", ""]) {
     vi.stubGlobal("location", { origin, search, assign });
@@ -341,10 +344,15 @@ it("limits connection hints to enabled providers and exact trusted origins", asy
     "https://other.example.com",
     "http://work.example.com",
     "https://a@work.example.com",
-    "https://a:b@work.example.com",
+    "https://:example@work.example.com",
   ]) {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ url })));
-    await expect(adapter().security.link("work", "https://work.example.com")).rejects.toThrow();
+    await expect(
+      adapter().security.link(
+        "work",
+        url.startsWith("http:") ? "http://work.example.com" : "https://work.example.com",
+      ),
+    ).rejects.toThrow();
   }
   expect(assign).not.toHaveBeenCalled();
 });
@@ -379,4 +387,52 @@ it("surfaces the required step and counts members before company policy changes"
   const hidden = await adapter().security.read();
   expect(hidden.provider).toBeUndefined();
   expect(hidden.policy?.unlinkedMembers).toBeUndefined();
+});
+
+it("enrolment shares only a matching local TOTP URI with the account screen", async () => {
+  const secret = "sample";
+  for (const uri of [
+    "",
+    "https://totp/sample?secret=sample",
+    "otpauth://totp/sample?secret=other",
+    "otpauth://hotp/sample?secret=sample",
+    "otpauth://totp/sample?secret=sample&secret=other",
+  ]) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(Response.json({ secret, uri, backupCodes: ["one"] })),
+    );
+    await expect(adapter().security.enroll()).rejects.toThrow();
+  }
+  const uri = "otpauth://totp/sample?secret=sample";
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue(Response.json({ secret, uri, backupCodes: ["one"] })),
+  );
+  expect(await adapter().security.enroll()).toMatchObject({ secret, uri });
+});
+it("a temporary key outage retries the same identity check once", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(() => Response.json({ session: { token: "x.y.z" } })),
+    );
+    for (const status of [401, 503]) {
+      const restore = vi.fn().mockRejectedValueOnce({ status }).mockResolvedValue(person);
+      const client = hostedSignIn({ restore, person, org, reauthenticate: vi.fn() }, true);
+      const call = client.restore().then(
+        () => "ready",
+        (error: { status: number }) => error.status,
+      );
+      await vi.advanceTimersByTimeAsync(14999);
+      expect(restore).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(restore).toHaveBeenCalledTimes(status === 401 ? 1 : 2);
+      expect(await call).toBe(status === 401 ? 401 : "ready");
+      if (status === 503) expect(restore.mock.calls[0]).toEqual(restore.mock.calls[1]);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
 });
