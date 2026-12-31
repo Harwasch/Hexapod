@@ -64,7 +64,7 @@ public struct FlightGuardCore: Sendable {
   private var air = HoverAir()
   private var push = PushMonitor()
   private var lastNeutral = false
-  /// Local planning allowance only. Every emergency stop uses profile.wind.
+  /// Diagnostic only. The guard never spends a lower hover reading on motion.
   public var windAllowance: Double { air.bound ?? profile.wind }
 
   public private(set) var rotorWashAllowance = 0.12
@@ -573,10 +573,8 @@ public struct FlightGuardCore: Sendable {
           direction: speed > 0 ? direction : .zero, map: space, footprint: footprint)
       }
     }
-    let emergency = proofPose.motionLimit(age: age, clearance: proofRadius(free), travel: free,
+    let allowed = proofPose.motionLimit(age: age, clearance: proofRadius(free), travel: free,
       braking: brake, cap: cap, wind: emergencyWind)
-    let allowed = air.bound == nil ? emergency : min(emergency, proofPose.motionLimit(age: age, clearance: proofRadius(free),
-      travel: free, braking: brake, cap: cap, wind: windAllowance + rotorWashAllowance))
     let bodyMotion = body.rotation.boundedVelocity(direction, speed: min(speed, allowed))
     let scaled = bodyMotion / SIMD3(full.right, full.up, full.forward)
     let axes = scaled / max(1, scaled.max(), -scaled.min())

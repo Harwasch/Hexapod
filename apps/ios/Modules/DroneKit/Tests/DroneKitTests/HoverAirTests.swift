@@ -183,3 +183,18 @@ private struct Partition: AirflowSpace {
     #expect((air.bound != nil) == open)
   }
 }
+
+@Test func stuckZeroAtBothSensorsNeverBuysMotion() {
+  let ready = measure()
+  for cap in [0.1, 0.3, 0.5, 1.0] {
+    var a = ready, b = hovering()
+    a.space.speed = cap
+    b.space.speed = cap
+    a.wish = .init(phase: .explore, velocity: [0,0,-cap])
+    b.wish = a.wish
+    let measured = a.step(16.125)
+    let cold = b.step(16.125)
+    #expect(measured.sticks == cold.sticks)
+    #expect(measured.sticks.forward > 0)
+  }
+}
