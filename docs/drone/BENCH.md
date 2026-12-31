@@ -90,3 +90,20 @@ lag after neutral. Verify heading against independent truth through biased and l
 Simulation assumes 0.15 rad heading error, 0.20 rad extra tilt and a 120 ms yaw-rate filter
 in addition to the stick response. Hardware reserves the entire three-dimensional corner
 radius regardless of heading. Keep this key absent until the installed outline is verified.
+
+## Required evidence for `airflow`
+
+Hardware always keeps at least 0.45 m/s residual allowance. Validate it with independent
+motion capture and calibrated airflow measurements in a protected range. Start in still air
+and introduce abrupt jets up to the operating limit before, within and after a passage.
+Repeat from both sides of a doorway, an open window and a map frontier, at different wall,
+floor and ceiling offsets, and with a late or frozen sensor. Include rotor wash, asymmetric
+obstacle response and sudden video loss. Check the entire body and remaining stop against
+the surveyed surfaces and mission. Fail for any excursion, underestimated sensor error,
+residual above the allowance or missed reset.
+
+Simulation assumes a 1 m clear halo beyond the whole stop, a 0.5 m locality radius, 4 s
+expiry and a 0.20 m/s planning floor. Compare with held-out measurements before crediting
+any of these. The 16 one-second hover maxima estimate average local disturbance. They cannot
+predict a draft confined to the doorway. Passing this test alone gives no permission to
+reduce the emergency allowance or the hardware floor.

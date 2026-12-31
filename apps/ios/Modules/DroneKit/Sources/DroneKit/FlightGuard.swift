@@ -26,7 +26,7 @@ public struct FlightGuardCore: Sendable {
   }
 
   public static let requiredProof: Set<String> = [
-    "outline", "transition", "open-air", "gps", "slope", "wires", "sections",
+    "airflow", "outline", "transition", "open-air", "gps", "slope", "wires", "sections",
     "link", "land", "link-loss", "lens", "sticks", "ring", "files", "track", "room",
   ]
 
@@ -58,6 +58,10 @@ public struct FlightGuardCore: Sendable {
   private var witness = MotionWitness()
   private var needsVisualLock = false
   private var visualSince: Double?
+  private var air = HoverAir()
+  /// Local planning allowance only. Every emergency stop uses profile.wind.
+  public var windAllowance: Double { air.bound ?? profile.wind }
+
   private var peakYawRate = 0.0
   private var headingOffset: Double?
   private var reacquiring: Double?
@@ -139,6 +143,8 @@ public struct FlightGuardCore: Sendable {
     telemetry t: Telemetry, pictureAt: Double, space: any FreeSpace, appAt: Double,
     command: OperatorCommand = .none, returnSeconds: Double? = nil, returnBudget: ReturnBudget = .noKnownWayHome) -> Decision
   {
+    let previousAir = air
+    air.reset() // every early return invalidates the estimate
     let clockOK = now.isFinite && now >= 0 && now >= lastTime
     let time = clockOK ? now : max(0, lastTime)
     lastTime = time
@@ -471,8 +477,27 @@ public struct FlightGuardCore: Sendable {
 
     // Invert reaction*v + v²/(2*a) <= free. A common scale preserves the checked direction
     // when a single body axis saturates.
-    let allowed = pose.motionLimit(age: age, clearance: proofRadius(free), travel: free,
+    // Every sweep above, including both measured stops, used the full gust.
+    // Prove an additional metre of observed air on ALL sides of the whole
+    // path before giving any weight to the local hover measurement. A jamb,
+    // aperture to unknown air, floor, wall or ceiling revokes it immediately.
+    if profile.simulated, profile.wind == 0.45, pose.velocity != nil,
+      !coarse, seeking == nil, !turning, age <= 0.15 {
+      let reach = max(free, stop(momentum))
+      let side = 1 + sweptBody.max() + 0.08 + proofRadius(reach) + drift
+        + discrepancy + reach * (1 + sin(0.15 + 0.1 * reaction))
+      let halo = SIMD3<Double>(repeating: side)
+      if side.isFinite, position.y + side < ceiling,
+        space.freeTravel(from: position, along: [1,0,0], halfExtents: halo, limit: 0.001) == 0.001 {
+        air = previousAir
+        air.observe(position: position, poseAt: pose.time, motionAt: t.receivedAt,
+          now: time, hovering: wish.phase == .hover, speed: momentum, error: 3 * pose.velocityError)
+      }
+    }
+    let emergency = pose.motionLimit(age: age, clearance: proofRadius(free), travel: free,
       braking: brake, cap: cap, wind: profile.wind)
+    let allowed = air.bound == nil ? emergency : min(emergency, pose.motionLimit(age: age, clearance: proofRadius(free),
+      travel: free, braking: brake, cap: cap, wind: windAllowance))
     let bodyMotion = body.rotation.boundedVelocity(direction, speed: min(speed, allowed))
     let scaled = bodyMotion / SIMD3(full.right, full.up, full.forward)
     let axes = scaled / max(1, scaled.max(), -scaled.min())
@@ -797,6 +822,7 @@ public actor FlightGuard {
   }
 
   public var mission: Mission? { core.mission }
+  public var windAllowance: Double { core.windAllowance }
 
   public func previewMission(_ draft: Mission) -> MissionPreview? {
     core.previewMission(draft, at: clock())
