@@ -913,3 +913,131 @@ def test_job_read_only_expires_overdue_work(
         assert settled == overdue and writes == 0
     finally:
         event.remove(engine, "before_cursor_execute", record)
+
+
+def test_durable_deletion_before_and_after_id(ready: str, locked: TestClient, db: Session) -> None:
+    body = payload(automatic=True)
+    job = locked.post(ready, headers=OPERATOR, json=body).json()
+    url = ready + "/jobs/" + job["id"]
+    lease = locked.post(ready + "/claim", headers=WORKER).json()["lease"]
+
+    def update(stage: str, **extra: object) -> object:
+        result = locked.post(
+            url + "/progress", json=dict(lease=lease, stage=stage) | extra, headers=WORKER
+        )
+        assert result.status_code == 200
+        return result.json()
+
+    update("preparing")
+    update("drawing", estimateUsd=0.04, sourceSensorIds=[str(uuid4())], atlasFrames=3)
+    cleanup = ready + "/cleanup"
+    assert locked.get(cleanup, headers=OPERATOR).status_code == 403
+    (pending,) = locked.get(cleanup, headers=WORKER).json()
+    assert pending["jobId"] == job["id"] and pending["lease"] == lease
+    assert pending["frames"] == 3 and pending["camera"] == CAMERA
+    assert pending["operationId"] is None and pending["start"] <= utcnow().timestamp()
+    update("operation", operationId="op_1", terminal=True)
+    assert locked.post(ready, headers=OPERATOR, json=body).status_code == 202
+    assert (
+        locked.post(
+            url + "/progress",
+            json=dict(lease=lease, stage="operation", operationId="op_2", terminal=True),
+            headers=WORKER,
+        ).status_code
+        == 409
+    )
+    row = db.get(DrawView, UUID(job["id"]))
+    assert row
+    row.deadline = utcnow() - timedelta(seconds=1)
+    db.commit()
+    expired = locked.get(url, headers=OPERATOR)
+    assert expired.json()["status"] == "failed" and expired.json()["cleanupPending"]
+    assert "op_1" not in expired.text
+    update("cleanup", unconfirmedAssets=1, terminal=True)
+    assert locked.get(cleanup, headers=WORKER).json()[0]["operationId"] == "op_1"
+    assert locked.get(url, headers=OPERATOR).json()["unconfirmedAssets"] == 1
+    update("cleanup", unconfirmedAssets=0, terminal=True)
+    assert locked.get(cleanup, headers=WORKER).json() == []
+    assert not locked.get(url, headers=OPERATOR).json()["cleanupPending"]
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_atlas_one_running_across_places(
+    ready: str, locked: TestClient, db: Session, stale: bool
+) -> None:
+    other = Scene(name="Second room")
+    db.add(other)
+    db.commit()
+
+    def start(base: str) -> tuple[str, dict[str, object]]:
+        job = locked.post(base, headers=OPERATOR, json=payload()).json()
+        url = base + "/jobs/" + job["id"] + "/progress"
+        lease = locked.post(base + "/claim", headers=WORKER).json()["lease"]
+        assert (
+            locked.post(url, json=dict(lease=lease, stage="preparing"), headers=WORKER).status_code
+            == 200
+        )
+        return url, dict(
+            lease=lease,
+            stage="drawing",
+            estimateUsd=0.04,
+            sourceSensorIds=[str(uuid4())],
+            atlasFrames=2,
+        )
+
+    first, a = start(ready)
+    second, b = start(f"/api/v1/scenes/{other.id}/draw")
+    assert locked.post(first, json=a, headers=WORKER).status_code == 200
+    assert locked.post(second, json=b, headers=WORKER).status_code == 409
+    # Expiry is a billing decision. A lost reply may still be running.
+    row = db.get(DrawView, UUID(first.split("/")[-2]))
+    assert row
+    row.deadline = utcnow() - timedelta(seconds=1)
+    db.commit()
+    assert locked.post(second, json=b, headers=WORKER).status_code == 409
+    operation = dict(lease=a["lease"], stage="operation", operationId="op", terminal=False)
+    assert locked.post(first, json=operation, headers=WORKER).status_code == 200
+    assert locked.post(second, json=b, headers=WORKER).status_code == 409
+    if stale:
+        # Its place never came back. Release the slot but keep its open deletion.
+        db.refresh(row)
+        row.deadline = utcnow() - timedelta(minutes=11)
+        db.commit()
+    else:
+        done = operation | {"terminal": True}
+        assert locked.post(first, json=done, headers=WORKER).status_code == 200
+    db.refresh(row)
+    assert "atlas_cleanup" in row.request
+    assert locked.post(second, json=b, headers=WORKER).status_code == 200
+
+
+def test_rate_limit_at_deadline_releases_reservation(
+    ready: str, locked: TestClient, db: Session
+) -> None:
+    job = locked.post(ready, headers=OPERATOR, json=payload()).json()
+    url = ready + "/jobs/" + job["id"]
+    lease = locked.post(ready + "/claim", headers=WORKER).json()["lease"]
+    steps: list[dict[str, object]] = [
+        dict(stage="preparing"),
+        dict(stage="drawing", estimateUsd=0.04, sourceSensorIds=[str(uuid4())], atlasFrames=3),
+    ]
+    for fields in steps:
+        response = locked.post(url + "/progress", json=dict(lease=lease) | fields, headers=WORKER)
+        assert response.status_code == 200
+    row = db.get(DrawView, UUID(job["id"]))
+    assert row
+    row.deadline = utcnow() - timedelta(seconds=1)
+    db.commit()
+    # A lost response still counts. A definitive refusal can cross the expiry update.
+    assert locked.get(url, headers=OPERATOR).json()["costUsd"] == 0.5
+    failure = dict(lease=lease, billed=False, errorCode="timeout")
+    assert (
+        locked.post(
+            url + "/fail", headers=WORKER, json=failure | {"lease": str(uuid4())}
+        ).status_code
+        == 409
+    )
+    assert locked.post(url + "/fail", headers=WORKER, json=failure).json()["costUsd"] == 0
+    assert (
+        locked.get(ready + "/status", headers=OPERATOR).json()["remainingByModelUsd"]["atlas"] == 1
+    )

@@ -71,11 +71,30 @@ def find_shown(db: DbSession, scene_id: UUID, draw_id: UUID, *, lock: bool = Fal
 
 
 def leased(
-    db: DbSession, scene_id: UUID, draw_id: UUID, lease: UUID, *, settling: bool = False
+    db: DbSession,
+    scene_id: UUID,
+    draw_id: UUID,
+    lease: UUID,
+    *,
+    settling: bool = False,
+    refused: bool = False,
 ) -> DrawView:
     row = find(db, scene_id, draw_id, lock=True)
-    if settling and row.lease == lease and row.status == "done":
-        return row
+    if settling and row.lease == lease:
+        if row.status == "done":
+            return row
+        # A definitive 429 can cross expiry. Only the original worker may
+        # release a timed-out reservation with no known operation.
+        record = row.request.get("atlas_cleanup")
+        if (
+            refused
+            and record
+            and not record.get("operation_id")
+            and (
+                row.status == "drawing" or (row.status == "failed" and row.error_code == "timeout")
+            )
+        ):
+            return row
     if (
         row.status not in ("collecting", "drawing")
         or row.lease != lease
@@ -281,16 +300,42 @@ def draw_heartbeat(scene_id: UUID, draw_id: UUID, value: s.DrawLease, db: DbSess
     db.commit()
 
 
+@router.get("/cleanup", dependencies=worker)
+def open_deletions(scene_id: UUID, db: DbSession) -> list[s.DrawRecovery]:
+    rows = db.scalars(
+        select(DrawView).where(
+            DrawView.scene_id == scene_id,
+            DrawView.request["atlas_cleanup"].is_not(None),
+        )
+    )
+    result = []
+    for row in rows:
+        record = row.request["atlas_cleanup"]
+        assert row.lease is not None
+        result.append(
+            s.DrawRecovery(
+                job_id=row.id,
+                lease=row.lease,
+                camera=s.DrawCamera.model_validate(row.camera),
+                operation_id=record.get("operation_id"),
+                frames=record["frames"],
+                start=record["start"],
+                end=min(row.finished_at or row.deadline, row.deadline).timestamp(),
+            )
+        )
+    return result
+
+
 @router.post(one + "/progress", dependencies=worker)
 def draw_progress(
     scene_id: UUID,
     draw_id: UUID,
-    value: s.DrawProgress | s.DrawCleanup,
+    value: s.DrawProgress | s.DrawCleanup | s.DrawOperation,
     db: DbSession,
     settings: SettingsDep,
     storage: Storage,
 ) -> s.DrawJob:
-    if isinstance(value, s.DrawCleanup):
+    if isinstance(value, (s.DrawCleanup, s.DrawOperation)):
         # Only the original Atlas lease may report deletion after cancellation or settlement.
         row = find(db, scene_id, draw_id, lock=True)
         if (
@@ -299,7 +344,23 @@ def draw_progress(
             or row.status not in ("drawing", "done", "failed")
         ):
             raise ConflictError("Inactive draw lease", code="lease_lost")
-        row.request = {**row.request, "unconfirmed_assets": value.unconfirmed_assets}
+        data = row.request.copy()
+        record = data.get("atlas_cleanup")
+        if isinstance(value, s.DrawOperation):
+            if not record or record.get("operation_id", value.operation_id) != value.operation_id:
+                raise ConflictError("Unexpected operation")
+            data["atlas_cleanup"] = dict(
+                record,
+                operation_id=value.operation_id,
+                running=record["running"] and not value.terminal,
+            )
+        else:
+            data["unconfirmed_assets"] = value.unconfirmed_assets
+            if not value.unconfirmed_assets:
+                data.pop("atlas_cleanup", None)
+            elif record and value.terminal:
+                data["atlas_cleanup"] = dict(record, running=False)
+        row.request = data
         db.commit()
         return draw.job(row)
     row = leased(db, scene_id, draw_id, value.lease)
@@ -326,7 +387,7 @@ def finish_draw(
 
 @router.post(one + "/fail", dependencies=worker)
 def fail_draw(scene_id: UUID, draw_id: UUID, value: s.DrawFail, db: DbSession) -> s.DrawJob:
-    row = leased(db, scene_id, draw_id, value.lease, settling=True)
+    row = leased(db, scene_id, draw_id, value.lease, settling=True, refused=not value.billed)
     if row.status != "done":
         draw.fail(row, value)
     db.commit()

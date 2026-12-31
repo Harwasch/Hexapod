@@ -119,33 +119,20 @@ export function useDraw(place: string, wake?: () => void, poll?: DrawPoll) {
   }, [place, finished]);
 
   // A picture can arrive before Atlas finishes deleting its assets.
-  const cleanupId = selected?.unconfirmedAssets ? selected.id : undefined;
-  useEffect(() => {
-    if (!cleanupId) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    const api = draws(place, signal);
-    let attempts = 0;
-    let timer: ReturnType<typeof setTimeout>;
-    const refresh = async () => {
-      const latest = await api.get(cleanupId).catch(() => undefined);
-      if (signal.aborted) return;
-      if (latest) {
-        const update = (row: Job) =>
-          row.id === latest.id ? { ...row, unconfirmedAssets: latest.unconfirmedAssets } : row;
-        setJobs((rows) => rows.map(update));
-        select((row) => row && update(row));
-      }
-      if ((!latest || latest.unconfirmedAssets) && ++attempts < 15)
-        timer = setTimeout(() => void refresh(), 5000);
-    };
-    timer = setTimeout(() => void refresh(), 5000);
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [place, cleanupId]);
-
+  const updateDeletion = useCallback((latest: Job) => {
+    const update = (row: Job) =>
+      row.id === latest.id
+        ? {
+            ...row,
+            unconfirmedAssets: latest.unconfirmedAssets,
+            cleanupPending: latest.cleanupPending,
+          }
+        : row;
+    setJobs((rows) => rows.map(update));
+    select((row) => row && update(row));
+  }, []);
+  const cleanupId =
+    selected && (selected.cleanupPending || selected.unconfirmedAssets) ? selected.id : undefined;
   const limited =
     status &&
     (!status.requestLimitUsd ||
@@ -193,6 +180,9 @@ export function useDraw(place: string, wake?: () => void, poll?: DrawPoll) {
     setStatus,
     setJobs,
     select,
+    updateDeletion,
+    cleanupId,
+    unconfirmed: selected?.unconfirmedAssets,
     limited,
     model,
     sensor,
@@ -222,4 +212,33 @@ export function useDraw(place: string, wake?: () => void, poll?: DrawPoll) {
         setTask({ type: "score", job: result, score: value === result.score ? null : value });
     },
   };
+}
+
+// Auto checks its current job even when it has moved out of view.
+// Manual draws and history only need to refresh the selected picture.
+export function useSelectedDeletion(
+  place: string,
+  cleanupId: string | undefined,
+  updateDeletion: (job: Job) => void,
+) {
+  useEffect(() => {
+    if (!cleanupId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const api = draws(place, signal);
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      const latest = await api.get(cleanupId).catch(() => undefined);
+      if (signal.aborted) return;
+      if (latest) updateDeletion(latest);
+      if ((!latest || latest.cleanupPending || latest.unconfirmedAssets) && ++attempts < 15)
+        timer = setTimeout(() => void refresh(), 5000);
+    };
+    timer = setTimeout(() => void refresh(), 5000);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [place, cleanupId, updateDeletion]);
 }

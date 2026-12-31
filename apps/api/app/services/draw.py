@@ -156,6 +156,7 @@ def reserve(db: Session, settings: Settings, scene_id: UUID, value: s.DrawReques
     if existing:
         # Worker metadata shares the JSON column but isn't part of the owner's request.
         original = existing.request.copy()
+        original.pop("atlas_cleanup", None)
         original.pop("unconfirmed_assets", None)
         original.pop("diagnostics", None)
         original.pop("lead_ms", None)
@@ -257,6 +258,8 @@ def job(row: DrawView) -> s.DrawJob:
             model_version=row.model_version,
             error_code=row.error_code,
             skipped=row.skipped,
+            cleanup_pending="atlas_cleanup" in row.request
+            and not row.request.get("unconfirmed_assets"),
             unconfirmed_assets=row.request.get("unconfirmed_assets", 0),
             score=row.score,
             picture_url=url + "/picture" if done else None,
@@ -326,6 +329,31 @@ def progress(
         sources = set(value.source_sensor_ids)
         if hidden:
             sources.add(hidden.id)
+        if value.atlas_frames is not None:
+            if row.request["model"] != "atlas":
+                raise InvalidInputError("Expected an Atlas draw")
+            # A worker can die between submission and recording the ID.
+            # Serialize admission across places, including restarted processes.
+            db.execute(text("SELECT pg_advisory_xact_lock(5810337224)"))
+            pending = DrawView.request["atlas_cleanup"]
+            # A place that never restarts its worker must not hold every place forever.
+            if db.scalar(
+                select(DrawView.id)
+                .where(
+                    pending["running"].astext == "true",
+                    DrawView.deadline > now - timedelta(minutes=10),
+                )
+                .limit(1)
+            ):
+                raise ConflictError("Picture already running", code="unavailable")
+            row.request = {
+                **row.request,
+                "atlas_cleanup": {
+                    "start": int(now.timestamp()),
+                    "frames": value.atlas_frames,
+                    "running": True,
+                },
+            }
         row.source_sensor_ids = sorted(sources)
         row.skipped = skipped
         row.status = "drawing"
@@ -384,6 +412,9 @@ def finish(row: DrawView, value: s.DrawFinish, storage: ObjectStorage) -> None:
         storage.put_object(
             key(row, "real-photo"), real, media(real), cache_control="private, no-store"
         )
+    # A picture proves that even an initially pending operation finished.
+    if record := row.request.get("atlas_cleanup"):
+        row.request = {**row.request, "atlas_cleanup": dict(record, running=False)}
     # A cleanup report can beat a retried finish to the database.
     if value.unconfirmed_assets and "unconfirmed_assets" not in row.request:
         row.request = {**row.request, "unconfirmed_assets": value.unconfirmed_assets}

@@ -654,3 +654,56 @@ test("a settlement can finish Auto once and leaves no idle reads", async () => {
   await advance(5000);
   expect(fetcher).toHaveBeenCalledTimes(count);
 });
+
+test.each(["done", "failed"])("Auto stops on unconfirmed deletion after %s", async (state) => {
+  await mount([], priced);
+  const pending = { ...autoJob, status: state, cleanupPending: true };
+  fetcher
+    .mockResolvedValueOnce(Response.json(pending))
+    .mockResolvedValueOnce(Response.json(priced));
+  if (state === "done") fetcher.mockResolvedValueOnce(new Response("picture"));
+  await click("Auto");
+  await advance(500);
+  if (state === "done") expect(screen.getByAltText("Atlas")).toBeVisible();
+  expect(screen.queryByText(/unconfirmed/)).toBeNull();
+  fetcher.mockResolvedValueOnce(
+    Response.json({ ...pending, cleanupPending: false, unconfirmedAssets: 2 }),
+  );
+  await advance(1500);
+  expect(button("Auto")).toHaveAttribute("aria-pressed", "false");
+  expect(screen.getByText("Auto off · Deletion unconfirmed")).toBeVisible();
+  if (state === "done") {
+    expect(screen.getByText("2 deletions unconfirmed")).toBeVisible();
+    expect(button("Good")).toBeEnabled();
+    move();
+  }
+  await advance(5000);
+  expect(submissions()).toHaveLength(1);
+});
+
+test("Auto waits for confirmed deletion before drawing the next resting view", async () => {
+  await mount([], priced);
+  fetcher
+    .mockResolvedValueOnce(Response.json({ ...autoJob, cleanupPending: true }))
+    .mockResolvedValueOnce(Response.json(priced))
+    .mockResolvedValueOnce(new Response("picture"));
+  await click("Auto");
+  await advance(500);
+  move();
+  await advance(500);
+  expect(submissions()).toHaveLength(1);
+  fetcher.mockResolvedValueOnce(Response.json(autoJob));
+  complete();
+  await advance(1000);
+  expect(submissions()).toHaveLength(2);
+  expect(screen.getByAltText("Atlas")).toBeVisible();
+});
+
+test("history refreshes pending deletions from earlier Auto sessions", async () => {
+  await mount([{ ...autoJob, cleanupPending: true }]);
+  fetcher.mockResolvedValueOnce(new Response("image"));
+  await click("Atlas 1");
+  fetcher.mockResolvedValueOnce(Response.json({ ...autoJob, unconfirmedAssets: 1 }));
+  await advance(5000);
+  expect(screen.getByText("1 deletion unconfirmed")).toBeVisible();
+});

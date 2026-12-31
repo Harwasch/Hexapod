@@ -4145,6 +4145,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scenes/{scene_id}/draw/cleanup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Open Deletions */
+        get: operations["open_deletions_api_v1_scenes__scene_id__draw_cleanup_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scenes/{scene_id}/draw/jobs": {
         parameters: {
             query?: never;
@@ -9353,6 +9370,11 @@ export interface components {
              * @constant
              */
             stage: "cleanup";
+            /**
+             * Terminal
+             * @default false
+             */
+            terminal?: boolean;
             /** Unconfirmedassets */
             unconfirmedAssets: number;
         };
@@ -9407,6 +9429,11 @@ export interface components {
              */
             automatic?: boolean;
             camera: components["schemas"]["DrawCamera"];
+            /**
+             * Cleanuppending
+             * @default false
+             */
+            cleanupPending?: boolean;
             /** Costusd */
             costUsd: number | null;
             /**
@@ -9496,8 +9523,27 @@ export interface components {
                 [key: string]: number;
             } | null;
         };
+        /** DrawOperation */
+        DrawOperation: {
+            /**
+             * Lease
+             * Format: uuid
+             */
+            lease: string;
+            /** Operationid */
+            operationId: string;
+            /**
+             * Stage
+             * @constant
+             */
+            stage: "operation";
+            /** Terminal */
+            terminal: boolean;
+        };
         /** DrawProgress */
         DrawProgress: {
+            /** Atlasframes */
+            atlasFrames?: number | null;
             /** Calibrationversion */
             calibrationVersion?: number | null;
             /** Estimateusd */
@@ -9517,6 +9563,28 @@ export interface components {
              * @enum {string}
              */
             stage: "preparing" | "drawing" | "saving";
+        };
+        /** DrawRecovery */
+        DrawRecovery: {
+            camera: components["schemas"]["DrawCamera"];
+            /** End */
+            end: number;
+            /** Frames */
+            frames: number;
+            /**
+             * Jobid
+             * Format: uuid
+             */
+            jobId: string;
+            /**
+             * Lease
+             * Format: uuid
+             */
+            lease: string;
+            /** Operationid */
+            operationId: string | null;
+            /** Start */
+            start: number;
         };
         /** DrawRequest */
         DrawRequest: {
@@ -19149,7 +19217,9 @@ export type SchemaDrawFail = components['schemas']['DrawFail'];
 export type SchemaDrawFinish = components['schemas']['DrawFinish'];
 export type SchemaDrawJob = components['schemas']['DrawJob'];
 export type SchemaDrawLease = components['schemas']['DrawLease'];
+export type SchemaDrawOperation = components['schemas']['DrawOperation'];
 export type SchemaDrawProgress = components['schemas']['DrawProgress'];
+export type SchemaDrawRecovery = components['schemas']['DrawRecovery'];
 export type SchemaDrawRequest = components['schemas']['DrawRequest'];
 export type SchemaDrawScore = components['schemas']['DrawScore'];
 export type SchemaDrawSensor = components['schemas']['DrawSensor'];
@@ -36664,6 +36734,64 @@ export interface operations {
             };
         };
     };
+    open_deletions_api_v1_scenes__scene_id__draw_cleanup_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DrawRecovery"][];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     list_draws_api_v1_scenes__scene_id__draw_jobs_get: {
         parameters: {
             query?: never;
@@ -37101,7 +37229,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["DrawProgress"] | components["schemas"]["DrawCleanup"];
+                "application/json": components["schemas"]["DrawProgress"] | components["schemas"]["DrawCleanup"] | components["schemas"]["DrawOperation"];
             };
         };
         responses: {

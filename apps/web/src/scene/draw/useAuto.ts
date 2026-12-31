@@ -7,6 +7,7 @@ import type { useDraw } from "./useDraw";
 
 const IDLE_MS = 5 * 60_000;
 const REST_MS = 500;
+const DELETION = "Auto off · Deletion unconfirmed";
 const LIMIT = "Daily limit reached";
 
 export function left(status: Status, model: Job["model"]) {
@@ -23,7 +24,7 @@ export function useAuto(
   wake?: () => void,
   poll?: DrawPoll,
 ) {
-  const { model, select, setJobs, setStatus } = draw;
+  const { model, select, setJobs, setStatus, updateDeletion } = draw;
   const enabled = !!draw.status && !draw.sensor;
   const [session, setSession] = useState(false);
   const [reason, setReason] = useState("");
@@ -52,7 +53,7 @@ export function useAuto(
     let cancelled: string | undefined;
     let running = false;
     let waiting = false;
-    let stopped = false;
+    let stopped = "";
     let failures = 0;
     let rest: ReturnType<typeof setTimeout>;
     let idle: ReturnType<typeof setTimeout>;
@@ -65,9 +66,10 @@ export function useAuto(
     }
 
     function stop(message: string) {
-      stopped = true;
+      stopped = message;
+      clearTimeout(idle);
       // Keep the last paid picture available for scoring until the next move.
-      if (message === LIMIT && pictures.length) setReason(message);
+      if ((message === LIMIT || message === DELETION) && pictures.length) setReason(message);
       else leave(message);
     }
     function cancel() {
@@ -86,7 +88,7 @@ export function useAuto(
       idle = setTimeout(() => stop("Auto off · Inactive"), IDLE_MS);
     }
     function moved() {
-      if (stopped) return leave(LIMIT);
+      if (stopped) return leave(stopped);
       revision++;
       cancel();
       if (pictures.length) clearPictures();
@@ -179,6 +181,18 @@ export function useAuto(
         return stop("Auto off · Unavailable");
       }
       setStatus(info);
+      // Show the picture immediately. Hold the next submission until the worker
+      // confirms deletion, even if the user moved or this draw failed.
+      if (job.cleanupPending) {
+        setBusy(false);
+        const deadline = Date.now() + 75_000;
+        do {
+          job = await api.poll(job.id);
+          if (signal.aborted) return;
+        } while (job.cleanupPending && !job.unconfirmedAssets && Date.now() < deadline);
+        updateDeletion(job);
+      }
+      if (job.unconfirmedAssets || job.cleanupPending) return stop(DELETION);
       if (
         (info.remainingByModelUsd?.[model] ?? info.remainingUsd) < info.requestLimitUsd ||
         job.errorCode === "over_limit"
@@ -207,7 +221,6 @@ export function useAuto(
       if (!stopped && pictures.length && !running && video.check()) request();
     }, 1000);
     return () => {
-      stopped = true;
       controller.abort();
       cancel();
       unwatch();
@@ -218,7 +231,19 @@ export function useAuto(
       clearInterval(interval);
       for (const url of pictures) URL.revokeObjectURL(url);
     };
-  }, [enabled, session, model, view, place, select, setStatus, setJobs, wake, poll]);
+  }, [
+    enabled,
+    session,
+    model,
+    view,
+    place,
+    select,
+    setStatus,
+    setJobs,
+    updateDeletion,
+    wake,
+    poll,
+  ]);
 
   return {
     on: session && !reason,

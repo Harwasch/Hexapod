@@ -135,6 +135,7 @@ class DrawJob(DrawScore):
     picture_url: str | None
     real_photo_url: str | None
     real_photo_offset_ms: int | None
+    cleanup_pending: bool = False
     unconfirmed_assets: Annotated[StrictInt, Field(ge=0)] = 0
 
 
@@ -154,6 +155,7 @@ class DrawLease(CamelModel):
 
 
 class DrawProgress(CamelModel):
+    atlas_frames: Annotated[StrictInt, Field(ge=1, le=16)] | None = None
     lease: UUID
     stage: Literal["preparing", "drawing", "saving"]
     real_photo_offset_ms: StrictInt | None = None
@@ -168,6 +170,8 @@ class DrawProgress(CamelModel):
 
     @model_validator(mode="after")
     def stage_fields(self) -> Self:
+        if self.atlas_frames is not None and self.stage != "drawing":
+            raise ValueError("Expected frame count only at authorization")
         if (self.stage == "drawing") != (self.estimate_usd is not None):
             raise ValueError("Supply an estimate only when entering drawing")
         if self.stage != "preparing" and self.real_photo_offset_ms is not None:
@@ -186,7 +190,28 @@ class DrawProgress(CamelModel):
         return self
 
 
+OperationId = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]+$", max_length=256)]
+
+
+class DrawOperation(CamelModel):
+    lease: UUID
+    stage: Literal["operation"]
+    operation_id: OperationId
+    terminal: StrictBool
+
+
+class DrawRecovery(CamelModel):
+    job_id: UUID
+    lease: UUID
+    operation_id: OperationId | None
+    camera: DrawCamera
+    frames: int
+    start: int
+    end: float
+
+
 class DrawCleanup(CamelModel):
+    terminal: StrictBool = False
     lease: UUID
     stage: Literal["cleanup"]
     unconfirmed_assets: Annotated[StrictInt, Field(ge=0)]

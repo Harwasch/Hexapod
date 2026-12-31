@@ -6,7 +6,7 @@ import { names } from "./api";
 import type { DrawCamera } from "./camera";
 import { History, Picture } from "./Picture";
 import { left, useAuto } from "./useAuto";
-import { useDraw } from "./useDraw";
+import { useDraw, useSelectedDeletion } from "./useDraw";
 import "./draw.css";
 
 export function DrawView({
@@ -22,6 +22,7 @@ export function DrawView({
 }) {
   const draw = useDraw(place, wake, poll);
   const auto = useAuto(place, view, draw, wake, poll);
+  useSelectedDeletion(place, auto.session ? undefined : draw.cleanupId, draw.updateDeletion);
   const { status, camera, result, progress, problem, model, back } = draw;
   const [painted, setPainted] = useState<string>();
   const [attempt, setAttempt] = useState(0);
@@ -76,10 +77,9 @@ export function DrawView({
               ))}
             </div>
           )}
-        {!!result?.unconfirmedAssets && (
+        {!!draw.unconfirmed && (
           <span role="alert">
-            {result.unconfirmedAssets} {result.unconfirmedAssets === 1 ? "deletion" : "deletions"}{" "}
-            unconfirmed
+            {draw.unconfirmed} {draw.unconfirmed === 1 ? "deletion" : "deletions"} unconfirmed
           </span>
         )}
         {problem ? (

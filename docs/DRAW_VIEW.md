@@ -146,7 +146,7 @@ Auto starts off on every visit. Choosing a hidden camera hides it. After
 half a second at rest, request the current view. Orbit stays live. Show
 the decoded picture over the matching 3D view without a flight or wipe.
 Movement clears it, cancels pending preparation and discards a late result.
-Wait for settlement before requesting the latest resting view. A score
+Wait for settlement and confirmed deletion before the next request. A score
 belongs to the displayed picture. Opening history leaves Auto.
 
 While resting, sample the existing video elements at most once per second.
@@ -157,7 +157,7 @@ A new stream establishes a baseline. Keep the current picture until its
 replacement decodes, then fade over 300 ms unless motion is reduced.
 
 Auto stops at the limit, on Back, on hiding the tab, after two consecutive
-draw failures or after five minutes without view input. A lost response
+draw failures, on unconfirmed deletion or after five minutes without view input. A lost response
 stops requests. The browser never buys a replacement for an unknown outcome.
 
 ## First pictures
@@ -233,15 +233,27 @@ and stage.
 By default, every sensor supplying a photo, depth geometry or the target
 camera must be marked simulated. Unknown sources and older bundles count as
 real. Only exact `ATLAS_REAL_PHOTOS=on` on services allows real inputs.
-Both types accept non-transient uploads. Request purge only when every
-upload is transient. Reject mixed uploads. Free signup credits lack the
-training opt-out, even when assets are deleted.
+Free signup credits lack the training opt-out, even with deletion.
 
-After success, failure or cancellation, delete every input and output and
-confirm each with GET 404. After five seconds, retry outstanding assets in
-the background for up to another minute. The picture shows the unconfirmed
-count until cleared. Shutdown cancels retries. Final errors log the count
-only. Asset IDs stay in memory and retries do not resume after restart.
+Send one request with inline JPEGs (quality 90, 4:4:4), log depth and
+base64 output. Measure the first encode and adjust the common scale once,
+targeting 1 MB before base64. Never enlarge. Scale intrinsics and sample
+depth by nearest neighbour. Reject above 1.3 MB. Always request purge.
+A 412 ends the job. A 429 costs nothing. Respect Retry-After or back off
+with jitter until the deadline. Never replay a lost answer.
+
+Authorization records the start time and frame count in the job JSON.
+Only one generation runs across places. Save its operation ID on receipt.
+After handing over the picture or settling a failure, cancel unfinished
+work and wait for it to end. Read inputs from the trace and outputs from
+the operation. Delete each file and check for 404. Retry with backoff for
+up to a minute. An unreadable trace counts as an unconfirmed deletion.
+
+At startup each place resumes open deletions once, including expired jobs.
+For a missing ID require a unique match on time window, exact target camera
+and frame count. Retain unresolved records for the next restart. Operations
+remain at the provider.
+
 From `tools/live`, `python -m draw.atlas BUNDLE OUTPUT.png` reports time,
 cost and leftovers.
 
@@ -258,8 +270,8 @@ cost and leftovers.
 3. Roll out the scene-room services image with the supervisor and workers.
    Keep `API_BASE_URL`, the live service `API_WRITE_TOKEN`, `VISION_MODAL_TOKEN_ID`,
    `VISION_MODAL_TOKEN_SECRET` and matching `VISION_MODAL_APP`. The scene-room
-   workflow stages optional `WORLDLABS_API_KEY` (include asset read and delete
-   scopes) and `ATLAS_USD_PER_PICTURE=0.04` only on services. Staging uses
+   workflow stages optional `WORLDLABS_API_KEY` (include operation list, read, trace and cancel
+   plus asset read and delete scopes) and `ATLAS_USD_PER_PICTURE=0.04` only on services. Staging uses
    `STAGING_WORLDLABS_API_KEY`. Omitting the key removes both settings on
    the next services deploy. Omit Atlas from `DRAW_MODELS` in that case.
    For production services, set `atlas_real_photos=true` in scene-room or
@@ -328,33 +340,29 @@ The pre-Auto comparison comes from an earlier run on this host.
 | Auto      | Repeat | Poll     |    2.00 |         3.24 |   8.26 |      3 |           0 |
 | Auto      | Repeat | Notice   |    0.05 |         1.29 |   6.31 |      3 |           0 |
 
-Draw traffic per minute. Estimates use the repeat times above and measured
-Postgres query counts per API call. The next request arrives two seconds
-after finish. Assume one visible new thumbnail and no scrolling. Exclude
-opening the view, unrelated scene traffic, cancellations, retries and scores.
+Estimated Atlas traffic per minute using measured Postgres queries per
+API call. Assume one warm draw every 12 seconds with notices, one visible
+thumbnail, one deletion check and one idle poll between draws. The timing
+bench uses a stand-in and excludes provider cleanup.
 
-| State                  | Draws | Browser requests | Worker requests | Browser queries | Worker queries | Total queries |
-| ---------------------- | ----: | ---------------: | --------------: | --------------: | -------------: | ------------: |
-| Idle, Auto off         |     0 |                0 |              15 |               0 |             45 |            45 |
-| Idle, Auto on          |     0 |                0 |              15 |               0 |             45 |            45 |
-| Repeating without room |  5.85 |             58.5 |            40.9 |           263.2 |          187.1 |         450.3 |
-| Repeating with notices |  7.22 |             43.3 |            50.5 |           209.4 |          231.0 |         440.4 |
+| State            | Draws | Browser requests | Worker requests | Browser queries | Worker queries | Total queries |
+| ---------------- | ----: | ---------------: | --------------: | --------------: | -------------: | ------------: |
+| Idle, Auto off   |     0 |                0 |              15 |               0 |             45 |            45 |
+| Idle, Auto on    |     0 |                0 |              15 |               0 |             45 |            45 |
+| Drawing, notices |     5 |               35 |              50 |             165 |            215 |           380 |
 
-Idle Auto adds zero requests and zero queries. The worker already makes
-15 empty claims per minute at three queries each. Room notices, video
-checks and Watch boosts make no HTTP requests.
+The 6.31 s repeat costs **16 API requests and 73 queries** before idle
+polls. Browser 7/33 covers submit, the four-second read, settlement,
+status, picture, thumbnail and deletion check. Worker 9/40 covers claim,
+sensors, snapshot, preparation, authorization, operation ID, finish,
+cleanup and the immediate empty claim. Each extra job read adds 1/4.
+Without the room, six reads through finish instead of two give 20/89.
+A heartbeat adds 1/3. Startup recovery costs 1/2 per place before retries.
+Idle Auto adds zero requests and zero queries.
 
-One 6.31 s warm repeat with notices costs **13 requests and 61 queries**.
-The browser makes six requests and 29 queries. Submit takes eight queries,
-the four-second read and settlement read take four each, status takes five
-and the picture and thumbnail take four each. Without the room, six job
-reads cover the 8.26 s repeat.
-
-The worker makes seven requests and 32 queries. Claim takes four queries,
-sensors five, snapshot ten, two progress writes three each, finish four
-and the empty follow-up claim three. These repeats finish before the first
-heartbeat. Each heartbeat adds one request and three queries. The cold
-draw also fetched 400 scan thumbnails and seven previews.
+Separately, three photos with depth and one output take 17 provider
+requests when complete inline. Submit once, read the operation and trace,
+then delete and check seven files.
 
 Add `--live 3` to exercise the gap rule, `--worldverse --live 3` to include
 offline WorldVerse packaging, or `--no-mesh` to use 1,400 TSDF chunks.

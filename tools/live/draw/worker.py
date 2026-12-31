@@ -4,8 +4,10 @@ import asyncio
 import base64
 import contextlib
 import io
+import os
 from contextlib import suppress
-from datetime import datetime
+from datetime import UTC, datetime
+from pathlib import Path
 from time import monotonic
 from typing import Any
 
@@ -184,6 +186,49 @@ class Client:
         return collect(ring, roster, instant, hidden)
 
 
+class Deletion:
+    """Report on the original lease even after the job has settled."""
+
+    def __init__(self, client: Client, job: str, lease: str, engine: Atlas):
+        self.client, self.job, self.lease, self.engine = client, job, lease, engine
+        engine.on_operation = self.operation
+
+    async def report(self, **fields: object) -> None:
+        for attempt in range(3):
+            try:
+                async with asyncio.timeout(2):
+                    await self.client.post(
+                        f"/jobs/{self.job}/progress", dict(lease=self.lease, **fields)
+                    )
+                return
+            except (aiohttp.ClientError, OSError, ValueError):
+                if attempt < 2:
+                    await asyncio.sleep(0.25 * 2**attempt)
+        # The intent remains open. Recovery can also find a lost ID by trace.
+
+    async def operation(self, operation: str, terminal: bool) -> None:
+        await self.report(stage="operation", operationId=operation, terminal=terminal)
+
+    @scene_job
+    async def run(self) -> None:
+        await self.engine.retry_cleanup()
+        await self.report(
+            stage="cleanup", unconfirmedAssets=self.engine.leftover, terminal=self.engine.terminal
+        )
+
+
+@scene_job
+async def recover(client: Client) -> None:
+    for record in await client.get("/draw/cleanup"):
+        target = dict(record["camera"])
+        camera = Camera.from_pose7(target.pop("pose"), **target)
+        engine = Atlas(record["jobId"], datetime.fromtimestamp(record["end"], UTC))
+        engine.restore(
+            record["operationId"], record["start"], record["end"], camera, record["frames"]
+        )
+        await Deletion(client, record["jobId"], record["lease"], engine).run()
+
+
 class Job:
     def __init__(self, client: Client, claim: Row, estimate: Estimate, simulate: bool = False):
         self.client, self.lease, self.job = client, claim["lease"], claim["job"]
@@ -193,17 +238,27 @@ class Job:
         self.report_lock = asyncio.Lock()
         self.billed = False
         self.cost: float | None = None
+        self.deletion: Deletion | None = None
+        self.resources = contextlib.ExitStack()
 
     async def send(self, path: str, **body: object) -> Row | None:
         return await self.client.post(
             f"/jobs/{self.job['id']}/" + path, dict(lease=self.lease, **body)
         )
 
-    @scene_job
-    async def cleanup(self, engine: Atlas) -> None:
-        await engine.retry_cleanup()
-        with suppress(aiohttp.ClientError, OSError, ValueError):
-            await self.send("progress", stage="cleanup", unconfirmedAssets=engine.leftover)
+    async def wait_for_slot(self) -> None:
+        # Each place has a separate process on the same supervisor. Wait before
+        # authorizing so the job stays cancellable and the lease keeps renewing.
+        if folder := os.getenv("LIVE_STATE"):
+            import fcntl
+
+            slot = self.resources.enter_context((Path(folder) / "draw-atlas.lock").open("a"))
+            while True:
+                try:
+                    fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return
+                except BlockingIOError:
+                    await asyncio.sleep(0.1)
 
     async def report(self, name: str | None, seconds: dict[str, float]) -> None:
         if name and self.job.get("automatic"):
@@ -348,15 +403,24 @@ class Job:
             estimate = engine.estimate_usd(bundle)
             if not 0 <= estimate <= self.job["reservedUsd"]:
                 raise DrawError("over_limit", billed=False)
+            extra = {}
+            if isinstance(engine, Atlas):
+                await self.wait_for_slot()
+                extra["atlasFrames"] = len(bundle.photos)
             allowed = await self.send(
                 "progress",
                 stage="drawing",
                 estimateUsd=estimate,
                 sourceSensorIds=sorted(sources),
                 skipped=[{"sensorId": s.sensor_id, "reason": s.reason} for s in bundle.skipped],
+                **extra,
             )
             if not allowed or allowed["stage"] != "drawing" or allowed["reservedUsd"] < estimate:
                 raise DrawError("rejected", billed=False)
+            if isinstance(engine, Atlas):
+                if not allowed.get("cleanupPending"):
+                    raise DrawError("unavailable", billed=False)
+                self.deletion = Deletion(self.client, self.job["id"], self.lease, engine)
             if ms() >= millis(allowed["deadline"]):
                 raise DrawError("timeout", billed=False)
             return bundle, real, allowed
@@ -374,11 +438,10 @@ class Job:
             self.billed = True
             try:
                 picture = await engine.draw(bundle)
-            finally:
-                if isinstance(engine, Atlas) and engine.leftover:
-                    task = asyncio.ensure_future(self.cleanup(engine))
-                    self.client.cleanups.add(task)
-                    task.add_done_callback(self.client.cleanups.discard)
+            except asyncio.CancelledError:
+                if isinstance(engine, Atlas):
+                    self.billed = engine.may_be_billed
+                raise
             if picture.cost_usd > allowed["reservedUsd"]:
                 raise DrawError("over_limit", billed=True)
             self.cost = picture.cost_usd
@@ -391,9 +454,6 @@ class Job:
             }
 
         async with step("finish"):
-            if isinstance(engine, Atlas) and engine.leftover:
-                result["unconfirmedAssets"] = engine.leftover
-
             # The job timeout bounds both the requests and the backoff. Only replay settlement.
             delay = 1
             while True:
@@ -415,6 +475,16 @@ class Job:
             await self.report(None if automatic else self.steps.current, self.steps.seconds)
 
     async def run(self) -> None:
+        try:
+            with self.resources:
+                await self.settle()
+        finally:
+            if self.deletion:
+                task = asyncio.ensure_future(self.deletion.run())
+                self.client.cleanups.add(task)
+                task.add_done_callback(self.client.cleanups.discard)
+
+    async def settle(self) -> None:
         remaining = (millis(self.job["deadline"]) - ms()) / 1000
         token = tracking.set(self.steps)
         code: ErrorCode | None = None
@@ -524,6 +594,8 @@ async def run(scene: str, simulate: bool = False) -> None:
         listener = asyncio.create_task(room.listen(scene))
         estimate = unknown if simulate else metric(scene)
         try:
+            if not simulate and os.getenv("WORLDLABS_API_KEY"):
+                await recover(client)
             await claims(client, estimate, simulate, listener)
             listener.result()
             raise RuntimeError("Room disconnected")

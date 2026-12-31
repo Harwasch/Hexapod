@@ -319,6 +319,7 @@ async def test_glb_before_fused_texture_and_pose():
 
 def job(simulated=()):
     client = MagicMock(spec=worker.Client)
+    client.cleanups = set()
     deadline = (datetime.now(UTC) + timedelta(seconds=30)).isoformat()
     claim = {
         "lease": "lease",
@@ -338,7 +339,7 @@ def job(simulated=()):
     held = placed().windows(single=True)[0]
     client.post.side_effect = [
         {"camera": WIRE | {"cx": held.cx, "cy": held.cy, "fx": held.fx, "fy": held.fy}},
-        {"stage": "drawing", "reservedUsd": 1, "deadline": deadline},
+        {"stage": "drawing", "reservedUsd": 1, "deadline": deadline, "cleanupPending": True},
         {},
     ]
     ring = Ring()
@@ -369,7 +370,9 @@ async def test_atlas_checks_live_scan_and_geometry_before_remote_depth(monkeypat
         task.client.preview.side_effect = lambda v: packet.encode() if v == 3 else patch_data()
     draw = AsyncMock(side_effect=DrawError("provider_error", billed=False))
     monkeypatch.setattr(worker.Atlas, "draw", draw)
+    task.client.post.side_effect = [*task.client.post.side_effect, {}]
     await task.run()
+    await asyncio.gather(*task.client.cleanups)
     if real is None:
         assert draw.await_args.args[0].simulated is True
         task.estimate.assert_awaited()
@@ -384,16 +387,21 @@ async def test_atlas_checks_live_scan_and_geometry_before_remote_depth(monkeypat
 @pytest.mark.parametrize("outcome", ["success", "failure", "cancel"])
 async def test_atlas_cleanup_outlives_draw_and_reports_on_same_lease(monkeypatch, outcome):
     task = job({"held", "other", "s"})
-    task.client.cleanups = set()
     prepare, authorize, success = task.client.post.side_effect
-    task.client.post.side_effect = [prepare, authorize, success, {}]
+    task.client.post.side_effect = [prepare, authorize, {}, success, {}]
     engine = worker.Atlas("job", datetime.fromisoformat(task.job["deadline"]))
     monkeypatch.setattr(worker, "adapter", lambda *_: engine)
     monkeypatch.setattr(engine, "estimate_usd", lambda bundle: 0.04)
     release = asyncio.Event()
 
     async def draw(bundle):
-        engine._assets.extend(["a", "b"])
+        assert task.client.post.await_args.args[1]["atlasFrames"] == len(bundle.photos)
+        await engine._remember("op_a", True)
+        task.client.post.assert_awaited_with(
+            "/jobs/job/progress",
+            {"lease": "lease", "stage": "operation", "operationId": "op_a", "terminal": True},
+        )
+        engine._assets.update(["a", "b"])
         if outcome == "failure":
             raise DrawError("provider_error", billed=False)
         if outcome == "cancel":
@@ -401,6 +409,7 @@ async def test_atlas_cleanup_outlives_draw_and_reports_on_same_lease(monkeypatch
         return await worker.Simulated("atlas").draw(bundle)
 
     async def retry():
+        assert task.client.post.await_args.args[0].endswith(("/finish", "/fail"))
         await release.wait()
         engine._assets.clear()
 
@@ -414,14 +423,15 @@ async def test_atlas_cleanup_outlives_draw_and_reports_on_same_lease(monkeypatch
             await task.run()
         path, body = task.client.post.await_args.args
         if outcome == "success":
-            assert path.endswith("/finish") and body["unconfirmedAssets"] == 2
+            assert path.endswith("/finish") and "unconfirmedAssets" not in body
         else:
             assert path.endswith("/fail")
         assert len(task.client.cleanups) == 1
         release.set()
         await asyncio.gather(*task.client.cleanups)
     task.client.post.assert_awaited_with(
-        "/jobs/job/progress", {"lease": "lease", "stage": "cleanup", "unconfirmedAssets": 0}
+        "/jobs/job/progress",
+        {"lease": "lease", "stage": "cleanup", "unconfirmedAssets": 0, "terminal": True},
     )
     assert not task.client.cleanups
 
@@ -560,7 +570,8 @@ def test_scan_prefers_missing_surface_over_duplicate():
     assert [f.frame.sensor for f in chosen] == ["new", "a"]
 
 
-def test_atlas_only_adds_unseen_scan_surfaces():
+@pytest.mark.parametrize("gap", [False, True], ids=["live-only", "unseen-corner"])
+def test_atlas_only_adds_unseen_scan_surfaces(gap):
     left = replace(TARGET_CAMERA, fy=800, cx=1280)
     right = replace(left, cx=0)
     live = replace(placed(), camera=left)
@@ -569,12 +580,14 @@ def test_atlas_only_adds_unseen_scan_surfaces():
     # This scan adds the unseen corner too, but also sees the old position.
     wide = replace(stale, sensor="wide", camera=replace(left, cx=640))
     points = np.array([[-0.5, 0.0, -2], [0.5, 0.0, -2]])
-    scans = [wide, stale, corner]
+    scans = [wide, stale, corner] if gap else [wide, stale]
     args = TARGET_CAMERA, [live], scans, wall()
     with patch("draw.frames.sharpness", wraps=frames.sharpness) as sharp:
         chosen, skipped = build.choose(*args, points, 16, strict_scans=True)
-    assert [id(c.args[0]) for c in sharp.call_args_list] == [id(live.rgb), id(corner.rgb)]
-    assert [c.frame.sensor for c in chosen] == ["corner", "a"]
+    assert [id(c.args[0]) for c in sharp.call_args_list] == (
+        [id(live.rgb), id(corner.rgb)] if gap else [id(live.rgb)]
+    )
+    assert [c.frame.sensor for c in chosen] == (["corner", "a"] if gap else ["a"])
     assert not skipped
     unknown, _ = build.choose(*args, points[:0], 16, strict_scans=True)
     assert [c.frame.sensor for c in unknown] == ["a"]
@@ -797,6 +810,7 @@ async def test_registry_ambiguous_billing_through_fail(monkeypatch, name, code):
     monkeypatch.setenv("ATLAS_REAL_PHOTOS", "on")
     task = job()
     task.job["model"] = name
+    task.client.post.side_effect = [*task.client.post.side_effect, {}]
     monkeypatch.setattr(worker, "read_scene", AsyncMock(return_value=([], wall(), set())))
     if name == "atlas":
         transport = AsyncMock(side_effect=AtlasError(code, None, "transport"))
@@ -814,6 +828,7 @@ async def test_registry_ambiguous_billing_through_fail(monkeypatch, name, code):
         "billed": True,
         "costUsd": None if name == "atlas" else 1,
     }
+    await asyncio.gather(*task.client.cleanups)
 
 
 async def test_boost_and_resolution_change_in_one_job():
@@ -1045,11 +1060,13 @@ async def test_parallel_read_capture_and_approved_depth(monkeypatch):
         return task.estimate.return_value
 
     task.client.thumbnail.side_effect = read
+    task.client.post.side_effect = [*task.client.post.side_effect, {}]
     task.client.evidence.side_effect = capture
     task.estimate.side_effect = estimate
     async with asyncio.timeout(5):
         await task.run()
     assert task.client.post.await_args.args[0].endswith("/finish")
+    await asyncio.gather(*task.client.cleanups)
     assert task.estimate.await_count == 2
     assert set(task.steps.seconds) == {
         "capture",
@@ -1439,3 +1456,81 @@ async def test_settled_notice_after_job_only(monkeypatch, automatic, outcome):
     publish.assert_awaited_once_with(
         b"{}", topic="draw-settled", reliable=True, destination_identities=["viewer:a", "viewer:c"]
     )
+
+
+async def test_restart_only_cleans_pending_operations(monkeypatch):
+    client = MagicMock(spec=worker.Client)
+    client.get.return_value = [
+        {
+            "jobId": "old",
+            "lease": "original",
+            "operationId": None,
+            "camera": WIRE,
+            "start": 100,
+            "end": 200,
+            "frames": 3,
+        },
+        {
+            "jobId": "known",
+            "lease": "second",
+            "operationId": "op_b",
+            "camera": WIRE,
+            "start": 200,
+            "end": 300,
+            "frames": 1,
+        },
+    ]
+
+    async def cleanup(engine):
+        assert engine.leftover == 1
+        if not engine.operation:
+            assert engine._search[:2] == (100, 200) and engine._search[3] == 3
+            await engine._remember("op_a", False)
+        engine.terminal = True
+        engine._unresolved = engine.operation == "op_b"
+
+    monkeypatch.setattr(worker.Atlas, "retry_cleanup", cleanup)
+    await worker.recover(client)
+    client.get.assert_awaited_once_with("/draw/cleanup")
+    assert [call.args for call in client.post.await_args_list] == [
+        (
+            "/jobs/old/progress",
+            {"lease": "original", "stage": "operation", "operationId": "op_a", "terminal": False},
+        ),
+        (
+            "/jobs/old/progress",
+            {"lease": "original", "stage": "cleanup", "unconfirmedAssets": 0, "terminal": True},
+        ),
+        (
+            "/jobs/known/progress",
+            {"lease": "second", "stage": "cleanup", "unconfirmedAssets": 1, "terminal": True},
+        ),
+    ]
+
+
+async def test_two_places_wait_for_one_submission_slot(tmp_path, monkeypatch):
+    monkeypatch.setenv("LIVE_STATE", str(tmp_path))
+    first, second = job(), job()
+    with second.resources:
+        with first.resources:
+            await first.wait_for_slot()
+            waiting = asyncio.create_task(second.wait_for_slot())
+            await asyncio.sleep(0)
+            assert not waiting.done()
+        await asyncio.wait_for(waiting, 2)
+
+
+async def test_missing_durable_ack_never_sends(monkeypatch):
+    task = job({"held", "other", "s"})
+    engine = worker.Atlas("job", datetime.fromisoformat(task.job["deadline"]))
+    monkeypatch.setattr(worker, "adapter", lambda *_: engine)
+    monkeypatch.setattr(engine, "estimate_usd", lambda _: 0.04)
+    draw = AsyncMock()
+    monkeypatch.setattr(engine, "draw", draw)
+    prepare, authorize, failure = task.client.post.side_effect
+    authorize.pop("cleanupPending")
+    task.client.post.side_effect = [prepare, authorize, failure]
+    await task.run()
+    draw.assert_not_awaited()
+    path, body = task.client.post.await_args.args
+    assert path.endswith("/fail") and not body["billed"]
