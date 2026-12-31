@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { onRequest as legacy } from "../../../functions/neon-auth/[[path]].js";
-import { onRequest } from "../../../functions/auth/[[path]].js";
+import { onRequest } from "../pages.mjs";
 import { options } from "../options.mjs";
 import { makeSender } from "../mail.mjs";
 import { dispatch, limits } from "../service.mjs";

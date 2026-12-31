@@ -75,3 +75,16 @@ Chromium. Run `pnpm --filter @twin/auth integration node`, then repeat with
 `pages` in a second clean database. The entry points under `test/` use a local
 mailbox and substitute local identity and password range responses. Keep them
 out of production bundles.
+
+## Opt-in Pages build
+
+The standard Pages build is unchanged. It includes neither this service nor a Node
+compatibility flag. For an approved hosted build, build the web app with its public
+switches, then run `AUTH_SELF_HOSTED=true node apps/auth/stage.mjs <new-directory>`
+from the repository root. Use an empty destination path outside the checkout on
+the same machine. The staged project links to the built web files and service,
+copies the existing Functions and adds the same-origin auth route. Its local
+Wrangler configuration enables `nodejs_compat` for pg and SAML. The regular
+workflow does not select this project. Coordinate the staged configuration,
+bindings and release procedure before switching. Return to the normal project
+for the off build.
