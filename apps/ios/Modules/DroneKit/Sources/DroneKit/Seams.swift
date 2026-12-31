@@ -36,6 +36,9 @@ public struct DepthView: Sendable, Equatable {
   public var camera: Pose
   /// One standard deviation as a fraction of depth, by the maker's own honest estimate.
   public var relativeError: Double
+  /// Metres of pose uncertainty at capture. Erode clear evidence by this bound in
+  /// addition to depth uncertainty. Nil is unstamped, never precise flight evidence.
+  public var positionBound: Double?
   public var clearRanges: ClearRanges?
   /// Detected utility pole positions in spin x,z. Close corridors between pairs.
   public var poles: [SIMD2<Double>] = []
@@ -82,7 +85,10 @@ public struct ScanSpace: Sendable, Equatable, Codable {
 
 public struct PoseEstimate: Sendable, Equatable {
   public enum State: String, Sendable, Codable { case searching, locked, weak, lost }
-  /// When the picture behind it arrived, not when the answer was ready.
+  public enum Source: String, Sendable, Codable { case camera, gps }
+  /// GPS means speed and height aided navigation without a visual lock.
+  public var source: Source
+  /// When the underlying fix or picture arrived, never a prediction or delivery time.
   public var time: Double
   public var state: State
   /// The airframe, body to world. Nil unless locked or weak.
@@ -90,23 +96,65 @@ public struct PoseEstimate: Sendable, Equatable {
   public var camera: Pose?
   /// World axes, metres per second.
   public var velocity: SIMD3<Double>?
+  /// One standard deviation of speed, m/s. GPS requires an explicit estimate.
+  public var velocityError: Double
   /// One standard deviation of position, metres.
   public var error: Double
   /// 0...1. Speed scales with it; it must fall before the pose goes wrong, not after.
   public var confidence: Double
-  /// Shared lock gate. Callers also check receipt age against their own clock.
+  /// Structural quality only. Never grants movement without motionLimit and a swept proof.
   public var usableLock: Bool {
-    guard state == .locked, confidence > 0.5, confidence <= 1, (0...0.3).contains(error),
+    guard state == .locked, confidence > 0.5, confidence <= 1, error.isFinite, error >= 0,
+      velocityError.isFinite, velocityError >= 0, time >= 0,
       time.isFinite, let body else { return false }
     let p = body.position, q = body.rotation
     return p.x.isFinite && p.y.isFinite && p.z.isFinite && abs((q * q).sum() - 1) <= 1e-5
   }
   public init(time: Double, state: State, body: Pose? = nil, camera: Pose? = nil,
-    velocity: SIMD3<Double>? = nil, error: Double = .infinity, confidence: Double = 0)
+    velocity: SIMD3<Double>? = nil, error: Double = .infinity, confidence: Double = 0,
+    source: Source = .camera, velocityError: Double? = nil)
   {
+    self.source = source
+    self.velocityError = velocityError ?? (source == .camera ? 0.05 : .infinity)
     (self.time, self.state, self.body, self.camera) = (time, state, body, camera)
     (self.velocity, self.error, self.confidence) = (velocity, error, confidence)
   }
+}
+
+public extension PoseEstimate {
+  /// Three-sigma radial bound in metres, including drift over the age of the fix.
+  func positionBound(age: Double) -> Double {
+    guard usableLock, (0...0.5).contains(age) else { return .infinity }
+    return 3 * (error + velocityError * age)
+  }
+
+  /// Maximum m/s for a proved sweep. Clearance is the least extra radius beyond
+  /// the nominal body and safety margin along the WHOLE path. Travel is its length.
+  /// Reserve 250 ms to neutral + 100 ms delivery, then brake. Drift in any direction
+  /// consumes radius through the end of braking. Zero means no translation.
+  func motionLimit(age: Double, clearance: Double, travel: Double,
+    braking: Double, cap: Double, wind: Double) -> Double
+  {
+    let bound = positionBound(age: age)
+    guard bound.isFinite, clearance.isFinite, clearance >= bound, travel.isFinite, travel > 0,
+      braking.isFinite, braking > 0, cap.isFinite, cap > 0, wind.isFinite, wind >= 0 else { return 0 }
+    let reaction = 0.35 + age
+    let drift = 3 * velocityError + wind
+    let radial = drift > 0 ? braking * ((clearance - bound) / drift - reaction) : cap
+    let a = braking * reaction
+    let stop = sqrt(a * a + 2 * braking * travel) - a
+    guard radial.isFinite, stop.isFinite else { return 0 }
+    return max(0, min(cap * confidence, stop, radial))
+  }
+}
+
+/// GPS transit requires a continuous proof over previously mapped air. Unknown or
+/// occupied cells count alike. Clearance of the grown body must never decrease
+/// anywhere on the segment. Evidence must predate visual loss and include its
+/// capture positionBound. A map without this proof cannot support GPS movement.
+public protocol CoarseFlightSpace: FreeSpace {
+  func preservesClearance(from start: SIMD3<Double>, to end: SIMD3<Double>,
+    halfExtents: SIMD3<Double>, provedBy time: Double) -> Bool
 }
 
 public protocol DroneTracking: Sendable {
