@@ -46,25 +46,36 @@ struct RecordingHomes: Sendable {
     }
   }
 
+  /// A pending session can outlive a restart. File the release tree before its
+  /// owner's saved session can be replaced, even before a new profile is available.
+  func fileReleased(previous: AccountSession?, checkpoint: () throws -> Void = {}) throws {
+    try Self.lock.withLock {
+      try recover()
+      guard !fm.fileExists(atPath: layout.path) else { return }
+      let previous = previous?.guestAtSignIn == true ? nil : previous
+      let destination = previous?.profile.map { $0.id.uuidString + "/" + $0.homeOrganizationId.uuidString }
+        ?? previous?.legacyScope ?? "Guest"
+      let installed = Layout(principal: previous?.legacyScope, home: destination)
+      try begin(Move(sources: [""], destination: destination, layout: installed), checkpoint)
+    }
+  }
+
   func activate(previous: AccountSession?, current: AccountSession,
     checkpoint: () throws -> Void = {}) throws {
     guard let profile = current.profile else { return }
+    let same = previous?.principal != nil && previous?.principal == current.principal &&
+      previous?.guestAtSignIn != true
+    if !same { try fileReleased(previous: previous, checkpoint: checkpoint) }
     try Self.lock.withLock {
       try recover()
       let home = profile.id.uuidString + "/" + profile.homeOrganizationId.uuidString
-      let previous = previous?.guestAtSignIn == true ? nil : previous
-      let same = previous?.principal != nil && previous?.principal == current.principal
       let former = current.legacyScope
       let initial = !fm.fileExists(atPath: layout.path)
-      if initial {
-        // A saved session on upgrade owns the old tree. A signed-out tree needs a choice.
-        let destination = same ? home : previous?.legacyScope ?? "Guest"
-        let installed = Layout(principal: previous?.legacyScope, home: destination)
-        try begin(Move(sources: same ? ["", former] : [""], destination: destination,
-          layout: installed), checkpoint)
-      }
-      if fm.fileExists(atPath: try base(former).path), !(initial && same) {
-        try begin(Move(sources: [former], destination: home, layout: nil), checkpoint)
+      let sources = initial ? ["", former] : [former]
+      let installed = Layout(principal: former, home: home)
+      let formerRoot = try base(former)
+      if initial || fm.fileExists(atPath: formerRoot.path) {
+        try begin(Move(sources: sources, destination: home, layout: installed), checkpoint)
       }
     }
   }

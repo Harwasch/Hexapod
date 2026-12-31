@@ -412,6 +412,7 @@ final class AccountKeeper: @unchecked Sendable {
   @ObservationIgnored private var generation = UUID()
   @ObservationIgnored private var checkAfterAge = false
   @ObservationIgnored private var challenge: [String: String]?
+  @ObservationIgnored private let homes: RecordingHomes?
   @ObservationIgnored private let discover: Bool
   @ObservationIgnored private let outbox: KeychainAccountStore?
   @ObservationIgnored private var waiting: [Revocation]
@@ -423,7 +424,7 @@ final class AccountKeeper: @unchecked Sendable {
 
   init(keeper: AccountKeeper, configuration: ServiceConfiguration, auth: NeonAuth? = nil,
     transport: any APITransport = NeonAuth.CookielessTransport(), now: @escaping @Sendable () -> Date = Date.init,
-    discover: Bool = false)
+    discover: Bool = false, homes: RecordingHomes? = nil)
   {
     let outbox = keeper === AccountKeeper.shared && !LaunchMode.current.isUITest
       ? KeychainAccountStore(name: "revocations") : nil
@@ -431,6 +432,7 @@ final class AccountKeeper: @unchecked Sendable {
     waiting = outbox?.load([Revocation].self) ?? []
     self.keeper = keeper
     self.discover = discover
+    self.homes = homes ?? (keeper === AccountKeeper.shared || LaunchMode.current.isUITest ? LaunchMode.current.homes : nil)
     web = configuration.webBaseURL
     let saved = keeper.session
     profile = saved?.profile
@@ -534,6 +536,14 @@ final class AccountKeeper: @unchecked Sendable {
 
   /// Back to the start. Also the "No" to the age question.
   func signOut() async {
+    // Cancelling a replacement code form leaves the saved, expired identity intact.
+    if case .code = step, let saved = keeper.session, saved.lapsed {
+      generation = UUID()
+      challenge = nil
+      challenged = false
+      step = Self.step(saved)
+      return
+    }
     var cookies = keeper.session?.cookies
     if case .age(let session, _) = step { cookies = session.cookies }
     generation = UUID()
@@ -720,19 +730,22 @@ final class AccountKeeper: @unchecked Sendable {
     if discover {
       do { session.pending = try await portal(session).pending() }
       catch AccountError.refused(403) { needsAge = true }
-      if session.pending?.blocked == true, keeper.session == nil { session.guestAtSignIn = true }
       if session.pending?.deletionAt != nil {
         try checkAdmission(attempt)
         session.profile = nil
         session.privacy = nil
-        try keep(session)
+        try await install(session, attempt: attempt)
         return
       }
     }
     let me = try await me(session.jwt)
     try checkAdmission(attempt)
     guard me.ageConfirmed else {
-      if keeper.session != nil { try keep(nil) }
+      if keeper.session != nil {
+        if needsAge || session.pending != nil {
+          try await install(nil, attempt: attempt)
+        } else if keeper.session?.lapsed != true { try keep(nil) }
+      }
       checkAfterAge = needsAge
       step = .age(session, minimum: me.minAge)
       return
@@ -755,13 +768,24 @@ final class AccountKeeper: @unchecked Sendable {
         session.privacy = try await portal(session, organization: result.organization.id).privacy()
       } else { session.privacy = nil }
     }
+    try await install(session, attempt: attempt)
+  }
+
+  private func install(_ session: AccountSession?, attempt: UUID) async throws {
     try checkAdmission(attempt)
-    if keeper === AccountKeeper.shared, session.profile != nil, keeper.session?.profile == nil {
-      let homes = LaunchMode.current.homes
-      await CaptureUploadQueue.shared.prepareMove()
-      defer { CaptureUploadQueue.shared.finishMove() }
+    let replacing = session?.principal != keeper.session?.principal
+    let pending = session == nil || session?.pending?.blocked == true
+    if let homes, pending || (session?.profile != nil && (replacing || keeper.session?.profile == nil)) {
+      if keeper === AccountKeeper.shared { await CaptureUploadQueue.shared.prepareMove() }
+      defer { if keeper === AccountKeeper.shared { CaptureUploadQueue.shared.finishMove() } }
       try checkAdmission(attempt)
-      try homes.activate(previous: keeper.session, current: session)
+      if pending {
+        try homes.fileReleased(previous: keeper.session)
+      } else if let session {
+        try homes.activate(previous: keeper.session, current: session)
+      }
+      try keep(session)
+      return
     }
     try keep(session)
   }
@@ -769,9 +793,11 @@ final class AccountKeeper: @unchecked Sendable {
   private func keep(_ session: AccountSession?) throws {
     let previous = scope
     try keeper.set(session)
-    if keeper === AccountKeeper.shared && previous != keeper.scope {
+    if previous != keeper.scope {
       guestOffer = nil
       hasGuestRecordings = false
+    }
+    if keeper === AccountKeeper.shared && previous != keeper.scope {
       AccountCache.clearPlaces()
       RoomActivity.shared.begin(nil)
       CaptureUploadQueue.shared.leaveAccount()
@@ -824,20 +850,19 @@ extension PhoneAccount {
 
 extension PhoneAccount {
   func showGuestRecordings(automatic: Bool) {
-    guard keeper === AccountKeeper.shared || LaunchMode.current.isUITest,
-      profile != nil, pending?.blocked != true, !recording(),
-      let list = try? LaunchMode.current.homes.guestList(), !list.ids.isEmpty else { return }
+    guard let homes, profile != nil, pending?.blocked != true, !recording(),
+      let list = try? homes.guestList(), !list.ids.isEmpty else { return }
     hasGuestRecordings = true
     if !automatic || list.ask { guestOffer = list }
   }
 
   func decideGuests(add: Bool) async throws {
-    guard let current = keeper.session, let list = guestOffer, !recording() else { throw AccountError.unavailable }
+    guard let homes, let current = keeper.session, let list = guestOffer, !recording() else { throw AccountError.unavailable }
     let queue = CaptureUploadQueue.shared
-    if add { await queue.prepareMove() }
-    defer { if add { queue.finishMove() } }
+    if add, keeper === AccountKeeper.shared { await queue.prepareMove() }
+    defer { if add, keeper === AccountKeeper.shared { queue.finishMove() } }
     guard keeper.session == current, !recording() else { throw CancellationError() }
-    try LaunchMode.current.homes.decide(list, add: add, session: current)
+    try homes.decide(list, add: add, session: current)
     guestOffer = nil
     hasGuestRecordings = !add || list.available.count < list.ids.count
     if add, let profile = current.profile, profile.homeOrganizationId != profile.organization.id {
