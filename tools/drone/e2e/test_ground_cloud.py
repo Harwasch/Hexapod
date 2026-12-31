@@ -44,3 +44,17 @@ def test_reduced_error_diagnostic_does_not_become_a_pass(capsys):
     output = capsys.readouterr().out
     assert "wood similar | 0/1" in output
     assert "1 of 1 approaches passed" in output
+
+
+def test_missing_coverage_or_a_single_miss_blocks_full_acceptance():
+    from ground_cloud import acceptance
+
+    rows = [dict(s, seconds=-1) for s in scenes(False)]
+    assert any("plain" in x for x in acceptance(rows))
+    for r in rows:
+        if r["object"] == "clean":
+            r["seconds"] = 1
+    assert not acceptance(rows)
+    rows[0]["seconds"] = 1
+    assert "core changes" in acceptance(rows)
+    assert acceptance(rows[1:])

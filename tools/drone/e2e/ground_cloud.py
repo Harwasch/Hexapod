@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import redirect_stdout
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -117,6 +118,27 @@ def score(rows):
     return any(passed(r) for r in changed)
 
 
+def acceptance(rows):
+    """Never turn universal refusal, incomplete scoring or a missed hazard into success."""
+    failures = []
+    if len(rows) != 12240 or len({r["seed"] for r in rows}) != len(rows):
+        failures.append("incomplete or repeated trial seeds")
+    changes = [r for r in rows if r["object"] in CORE]
+    if len(changes) != 6000 or any(float(r["seconds"]) >= 0 for r in changes):
+        failures.append("core changes")
+    for floor in ("wood", "carpet", "tiles", "plain"):
+        minimum = 70 if floor == "plain" else 90
+        group = [r for r in rows if r["floor"] == floor and r["object"] == "clean"
+                 and int(r["pitch"]) != -85]
+        passed = sum(0 <= float(r["seconds"]) <= 3 for r in group)
+        if not group or 100 * passed < minimum * len(group):
+            failures.append(f"{floor} {passed}/{len(group)} below {minimum}%")
+    for kind in LIMITS:
+        if any(float(r["seconds"]) >= 0 for r in rows if r["object"] == kind):
+            failures.append(f"visible-contrast limit for {kind}")
+    return failures
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
@@ -159,10 +181,12 @@ def main():
         writer = csv.DictWriter(stream, fieldnames=rows[0])
         writer.writeheader()
         writer.writerows(rows)
-    from contextlib import redirect_stdout
-
     with (out / f"{mode}.md").open("w") as stream, redirect_stdout(stream):
         failed = score(rows)
+        if not args.sample:
+            issues = acceptance(rows)
+            print("\nStudy gate", ", ".join(issues) if issues else "passed")
+            failed = failed or bool(issues)
     print((out / f"{mode}.md").read_text())
     return failed
 
