@@ -462,10 +462,11 @@ struct Configuration: Sendable {
   static func execute() async throws {
     let args = CommandLine.arguments
     if args.dropFirst().first == "--fit" {
-      guard [4, 5].contains(args.count) else { exit(64) }
+      guard (4...6).contains(args.count) else { exit(64) }
       if try !Fit.run(
         root: URL(fileURLWithPath: args[2]), output: URL(fileURLWithPath: args[3]),
-        manifest: args.count == 5 ? URL(fileURLWithPath: args[4]) : nil)
+        manifest: args.count >= 5 ? URL(fileURLWithPath: args[4]) : nil,
+        linkedRoot: args.count == 6 ? URL(fileURLWithPath: args[5]) : nil)
       {
         exit(1)
       }

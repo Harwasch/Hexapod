@@ -169,7 +169,9 @@ struct Metrics {
 }
 
 enum Fit {
-  static func run(root: URL, output: URL, manifest: URL? = nil) throws -> Bool {
+  static func run(root: URL, output: URL, manifest: URL? = nil, linkedRoot: URL? = nil) throws
+    -> Bool
+  {
     var traces = [Trace]()
     for id in 0...11 {
       let names =
@@ -190,7 +192,8 @@ enum Fit {
             $0.world == entry.world && $0.seed == entry.seed && $0.heldOut != entry.heldOut
           })
         else { throw DroneFailure.refused("Seed leakage") }
-        traces.append(try Trace(linked: entry, root: manifest.deletingLastPathComponent()))
+        traces.append(
+          try Trace(linked: entry, root: linkedRoot ?? manifest.deletingLastPathComponent()))
       }
     }
     var training = [Example]()

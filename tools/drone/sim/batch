@@ -3,7 +3,7 @@
 set -euo pipefail
 usage() {
     echo 'Usage: batch [summary|compare] indoor|outdoor FIRST_SEED LAST_SEED OUTPUT [BATTERIES]' >&2
-    echo '       batch fit REPLAY OUTPUT [MANIFEST]' >&2
+    echo '       batch fit REPLAY OUTPUT [DIRECTORY|MANIFEST]' >&2
     exit 64
 }
 pkg=$(cd -- "$(dirname -- "$0")" && pwd)
@@ -19,6 +19,11 @@ case ${1:-} in
         shift
         (( $# == 2 || $# == 3 )) || usage
         build_simulator
+        if [[ -d ${3:-} ]]; then
+            manifest=$3/inputs.json
+            if [[ ! -f $manifest ]]; then manifest="$pkg/inputs.json"; fi
+            exec "$bin" --fit "$1" "$2" "$manifest" "$3"
+        fi
         exec "$bin" --fit "$@"
         ;;
     summary|compare) mode=$1; shift ;;
