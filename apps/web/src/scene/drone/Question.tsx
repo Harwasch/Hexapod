@@ -1,9 +1,7 @@
 import { BatteryMedium, Check, Timer } from "lucide-react";
 import { uncertainty, type Zone } from "./areas";
 
-export const labels = { scan: "Scan it too", notNow: "Not now", dontAsk: "Don't ask" };
-export type Choice = keyof typeof labels;
-
+import { labels, type Choice } from "./decision";
 function Footprint({ area }: { area: Zone }) {
   const xs = area.outline.map((p) => Number(p[0])),
     zs = area.outline.map((p) => Number(p[1]));

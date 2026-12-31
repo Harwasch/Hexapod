@@ -1,5 +1,6 @@
 import type { Flight } from "./flight";
-import type { Choice } from "./Question";
+export const labels = { scan: "Scan it too", notNow: "Not now", dontAsk: "Don't ask" };
+export type Choice = keyof typeof labels;
 
 /** Local latch for one immutable question. The server alone arbitrates
  * simultaneous answers. A response lost in transit is never auto-resubmitted. */
