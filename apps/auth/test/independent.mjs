@@ -542,5 +542,59 @@ export async function independentTests(kit) {
     });
     ensure(own.status === 409, "entry followed the person " + own.status);
   });
+  for (const provider of ["google", "apple"])
+    await test("an existing person connects " + provider + " after signing in", async () => {
+      const address = provider + "-later@example.com",
+        c = await byCode(address);
+      await link(c);
+      const finish = async (browser, url) => {
+        const params = new URLSearchParams({
+          state: new URL(url).searchParams.get("state"),
+          code: randomUUID(),
+        });
+        if (provider === "google") return browser.hit("/callback/google?" + params);
+        const r = await browser.hit("/callback/apple", params, {
+          origin: "https://appleid.apple.com",
+        });
+        ensure(r.loc.pathname === "/auth/callback/apple", r.why);
+        return browser.hit("/callback/apple" + r.loc.search);
+      };
+      const signIn = async () => {
+        const browser = client();
+        const { url } = await browser.ok("/sign-in/social", {
+          provider,
+          callbackURL: base.replace(/\/auth$/, "") + "/success",
+          disableRedirect: true,
+        });
+        return { browser, reply: await finish(browser, url) };
+      };
+      const connect = () => c.hit("/security", { type: "link", provider }, c.scope);
+      try {
+        mail.social = address;
+        const refused = await signIn();
+        ensure(
+          refused.reply.loc.searchParams.get("connect") === provider &&
+            !(await refused.browser.session()),
+          "no connect step " + refused.reply.loc,
+        );
+        // Neither another browser nor another address can finish it.
+        let begun = await connect();
+        ensure(begun.status === 200, begun.why);
+        await finish(client(), begun.data.url);
+        ensure(!(await connections(address)).length, "another browser");
+        begun = await connect();
+        mail.social = "not-" + address;
+        await finish(c, begun.data.url);
+        ensure(!(await connections(address)).length, "another address");
+        mail.social = address;
+        begun = await connect();
+        await finish(c, begun.data.url);
+        ensure((await connections(address)).join() === provider, "not connected");
+        const { browser, reply } = await signIn();
+        ensure((await browser.ok("/get-session")).user.email === address, reply.why);
+      } finally {
+        delete mail.social;
+      }
+    });
 }
 const pick = ({ userName, externalId }) => ({ userName, externalId });

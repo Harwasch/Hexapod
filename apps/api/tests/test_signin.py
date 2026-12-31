@@ -435,6 +435,46 @@ def test_hosted_erasure_waits_then_calls_narrow_function(
     assert db.scalar(text("SELECT revoked FROM signin_links WHERE person_id=:who"), args)
 
 
+def test_erasure_clears_sign_in_after_going_back(db: Session) -> None:
+    from app.config import get_settings
+    from app.services.full_delete import finish_accounts
+
+    assert not get_settings().auth_self_hosted
+    people = [{"org": uuid4(), "who": uuid4(), "key": uuid4().hex} for _ in range(2)]
+    for args, hosted in zip(people, [True, False], strict=True):
+        for stmt in [
+            "INSERT INTO accounts(id,principal_id,created_at,deleted_at) VALUES(:org,:key,now(),now())",
+            "INSERT INTO people(id,principal_id,created_at) VALUES(:who,:key,now())",
+            "INSERT INTO signin_links VALUES(:key,:who,'local',:hosted,false)",
+        ]:
+            db.execute(text(stmt), args | {"hosted": hosted})
+    left = "SELECT count(*) FROM people WHERE id=ANY(:ids)"
+    ids = {"ids": [args["who"] for args in people]}
+    # Without the sign-in tables nothing changes: accounts end as they do today.
+    with db.begin_nested() as undo:
+        assert finish_accounts(db) == 2
+        undo.rollback()
+    db.execute(text("CREATE SCHEMA auth"))
+    db.execute(text("CREATE TABLE auth.erased(person uuid,deleted_at timestamptz)"))
+    db.execute(
+        text("""CREATE FUNCTION auth.erase_user(person uuid) RETURNS int LANGUAGE sql AS $$
+      INSERT INTO auth.erased SELECT id,deleted_at FROM public.people WHERE id=person RETURNING 1 $$""")
+    )
+    # Whoever never moved goes at once, the other is held for the seven days.
+    assert finish_accounts(db) == 1
+    assert db.scalar(text(left), ids) == 1
+    assert not db.scalar(text("SELECT count(*) FROM auth.erased"))
+    db.execute(
+        text("UPDATE accounts SET deleted_at=now()-interval '8 days' WHERE id=:org"), people[0]
+    )
+    assert finish_accounts(db) == 1
+    assert db.scalar(text(left), ids) == 0
+    assert db.scalar(
+        text("SELECT deleted_at<=now()-interval '7 days' FROM auth.erased WHERE person=:who"),
+        people[0],
+    )
+
+
 def test_trust_configuration_and_claim_types(monkeypatch: pytest.MonkeyPatch) -> None:
     from pydantic import ValidationError
 

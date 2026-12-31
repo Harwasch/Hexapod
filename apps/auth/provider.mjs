@@ -71,7 +71,7 @@ export async function consume(db, req, url, raw, provider, acs, refuse) {
   if (
     !live?.info?.person ||
     live.info.suspended ||
-    (provider !== "google" && live.info.provider !== provider) ||
+    (!["google", "apple"].includes(provider) && live.info.provider !== provider) ||
     (live.info.missing &&
       (live.info.missing !== "company_login_required" || provider !== live.info.provider))
   )

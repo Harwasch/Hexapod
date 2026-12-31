@@ -74,3 +74,16 @@ def welcome_back(db: Session, org: UUID, person: UUID, invited: datetime) -> Non
     ):
         raise NotFoundError("invitation", "")
     db.execute(text("DELETE FROM signin_removed WHERE account_id=:org AND person_id=:person"), args)
+
+
+def kept(db: Session, principal: str | None) -> bool:
+    """Whether the sign-in tables, switched on or not, hold this person's login."""
+    return bool(
+        principal
+        and db.scalar(text("SELECT to_regprocedure('auth.erase_user(uuid)') IS NOT NULL"))
+        and db.scalar(
+            text("""SELECT EXISTS(SELECT FROM signin_links l JOIN people p ON p.id=l.person_id
+                WHERE p.principal_id=:principal AND l.hosted)"""),
+            {"principal": principal},
+        )
+    )

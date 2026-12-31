@@ -90,7 +90,10 @@ test("link callback checks the live user, original clock, provider and team agai
     await assert.rejects(finish(), { status: 403 });
   }
   context = { ...info, missing: "company_login_required" };
-  await assert.rejects(finish("google"), { status: 403 });
+  for (const social of ["google", "apple"]) await assert.rejects(finish(social), { status: 403 });
+  context = info;
+  for (const social of ["google", "apple"]) assert.equal((await finish(social)).user, "subject");
+  context = { ...info, missing: "company_login_required" };
   assert.equal((await finish()).user, "subject");
 });
 test("unlink serializes alternatives, filters both user and provider and preserves the last method", async () => {
@@ -167,6 +170,13 @@ test("link and unlink require a fresh verified person and enabled provider in th
     );
   assert.equal(await run(), "/sign-in/sso");
   assert.equal(await run({ body: { ...input, provider: "google" } }), "/link-social");
+  assert.equal(
+    await run({
+      body: { ...input, provider: "apple" },
+      config: { ...env, AUTH_SOCIAL: JSON.stringify({ apple: {} }) },
+    }),
+    "/link-social",
+  );
   for (const type of ["link", "unlink"])
     await assert.rejects(run({ body: { ...input, type }, fresh: false }), { status: 401 });
   for (const changes of [
@@ -175,6 +185,7 @@ test("link and unlink require a fresh verified person and enabled provider in th
     { config: { ...env, SSO: "false" } },
     { body: { ...input, provider: "other" } },
     { body: { ...input, provider: "google" }, config: {} },
+    { body: { ...input, provider: "apple" } },
     { body: { ...input, provider: "google" }, missing: "company_login_required" },
     { missing: "two_step_required" },
     { passkey: true, missing: "company_login_required" },
@@ -572,6 +583,7 @@ test("only an explicit Google intent enables linking and directory requests pres
   const auth = config("/callback/google", { google: true });
   assert.equal(auth.account.accountLinking.enabled, true);
   assert.equal(auth.account.accountLinking.disableImplicitLinking, true);
+  assert.equal(config("/callback/apple", { apple: true }).account.accountLinking.enabled, true);
   assert.equal(config("/sign-in/social").account.accountLinking.enabled, false);
   assert.equal(await config("/scim/v2/Users/id").databaseHooks.session.delete.before(), false);
 });

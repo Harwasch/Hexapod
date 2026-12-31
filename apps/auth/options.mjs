@@ -205,7 +205,10 @@ export function options(env, database, send, providers, path, previous) {
     emailVerification: { sendOnSignUp: false, sendVerificationEmail: mail("verify") },
     user: { changeEmail: { enabled: true, sendChangeEmailConfirmation: mail("confirm") } },
     account: {
-      accountLinking: { enabled: previous.google === true, disableImplicitLinking: true },
+      accountLinking: {
+        enabled: previous.google === true || previous.apple === true,
+        disableImplicitLinking: true,
+      },
       encryptOAuthTokens: true,
     },
     socialProviders,

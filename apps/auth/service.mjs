@@ -232,9 +232,9 @@ export async function security(db, req, env, path, input, session, call) {
     case "link": {
       const provider = input.provider;
       if (!provider || typeof provider !== "string") refuse(400);
-      const google = provider === "google";
-      if (google) {
-        if (!JSON.parse(env.AUTH_SOCIAL ?? "{}").google) refuse(403);
+      const social = ["google", "apple"].includes(provider);
+      if (social) {
+        if (!JSON.parse(env.AUTH_SOCIAL ?? "{}")[provider]) refuse(403);
       } else {
         const entry =
           env.SSO === "true" &&
@@ -251,8 +251,8 @@ export async function security(db, req, env, path, input, session, call) {
       if (!user.emailVerified) refuse(403);
       const callbackURL = env.AUTH_ORIGIN + "/scene.html";
       return call(
-        google ? "/link-social" : "/sign-in/sso",
-        google
+        social ? "/link-social" : "/sign-in/sso",
+        social
           ? { provider, callbackURL, disableRedirect: true }
           : { providerId: provider, callbackURL },
         undefined,
@@ -393,11 +393,13 @@ export async function handle(req, env, db, path, transport, createAuth = betterA
   }
   let deactivate = false;
   if (scim) ({ input, deactivate } = await directory(db, env, req, input, path, refuse));
-  const callback = path.startsWith("/sso/") || path === "/callback/google";
+  // Apple posts its answer. The library turns that into the GET that finishes it.
+  const callback = path.startsWith("/sso/") || (path.startsWith("/callback/") && !apple);
   const providerId = path.split("/").pop();
   const intent = callback ? await consume(db, req, url, raw, providerId, acs, refuse) : null;
   const previous = {
     google: !!intent?.user && providerId === "google",
+    apple: !!intent?.user && providerId === "apple",
     async resolve(provider, address) {
       if (intent?.user)
         return intent.email === address

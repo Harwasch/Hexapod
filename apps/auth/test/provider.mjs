@@ -68,14 +68,14 @@ export function mock(mail) {
         issuer =
           provider === "google" ? "https://accounts.google.com" : "https://appleid.apple.com";
       const id_token = await new SignJWT({
-        email: mail.unverified ?? provider + "@example.com",
+        email: mail.social ?? mail.unverified ?? provider + "@example.com",
         email_verified: !mail.unverified,
         name: "Test",
       })
         .setProtectedHeader({ alg: "RS256", kid: "test" })
         .setIssuedAt()
         .setAudience("proof")
-        .setSubject(mail.unverified ? "unverified" : provider)
+        .setSubject(mail.social ?? (mail.unverified ? "unverified" : provider))
         .setExpirationTime("5m")
         .setIssuer(issuer)
         .sign(keys.privateKey);
