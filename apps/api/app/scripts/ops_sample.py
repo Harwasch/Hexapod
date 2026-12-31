@@ -41,14 +41,16 @@ def erase(db: Session, now: datetime) -> int:
 
 
 def daily(counters: Path, now: datetime) -> int:
-    """Reserve one observation per 24 hours, including failed attempts."""
+    """Reuse a successful observation for a day. Back off after failed attempts."""
     cache = counters.with_name(counters.name + ".daily")
     with cache.open("a+") as state:
         fcntl.flock(state, fcntl.LOCK_EX)
         state.seek(0)
         if raw := state.read():
             stamp, count = json.loads(raw)
-            if now - datetime.fromisoformat(stamp) < timedelta(days=1):
+            age = now - datetime.fromisoformat(stamp)
+            retry = count is None and age > timedelta(hours=1)
+            if age < timedelta(days=1) and not retry:
                 if now < datetime.fromisoformat(stamp) or type(count) is not int or count < 0:
                     raise ValueError("Daily observation unavailable")
                 return count
@@ -71,12 +73,17 @@ def main() -> int:
     if os.getenv("OPS_WATCH") != "true":
         return 0
     try:
-        # Refuse partial samples and preserve the counters' original observation time.
+        # Keep the counters' observation time even when a separate check fails.
         path = Path(os.environ["OPS_COUNTERS"])
-        raw = path.read_text()
-        overdue = daily(path, datetime.now(UTC))
-        last = backup(archive_client(), os.environ["OPS_ARCHIVE_BUCKET"])
-        counters = Counters.model_validate_json(raw)
+        counters = Counters.model_validate_json(path.read_text())
+        try:
+            overdue = daily(path, datetime.now(UTC))
+        except Exception:
+            overdue = None
+        try:
+            last = backup(archive_client(), os.environ["OPS_ARCHIVE_BUCKET"])
+        except Exception:
+            last = None
         sample = Sample(**counters.model_dump(), erase_overdue=overdue, backup_at=last)
         sys.stdout.write(sample.model_dump_json() + "\n")
         return 0

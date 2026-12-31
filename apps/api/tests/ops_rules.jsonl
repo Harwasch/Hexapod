@@ -304,7 +304,7 @@
 {"id": "O303", "rule": "Reject unknown projection", "path": "apps/api/app/services/tenant_totals.py", "old": "RAISE EXCEPTION 'Unknown total'", "new": "RETURN NULL", "test": "ops_totals::test_helpers", "nth": 1}
 {"id": "O304", "rule": "Frequent probe is liveness only", "path": "apps/api/app/scripts/ops_watch.py", "old": "/api/v1/health/live", "new": "/api/v1/health", "test": "ops_monitor::test_live", "nth": 1}
 {"id": "O305", "rule": "Bound erasure reads", "path": "apps/api/app/scripts/ops_sample.py", "old": "< timedelta(days=1)", "new": "< timedelta(days=0)", "test": "ops_monitor::test_daily", "nth": 1}
-{"id": "O306", "rule": "Failed reads also consume the daily attempt", "path": "apps/api/app/scripts/ops_sample.py", "old": "save(None)", "new": "pass", "test": "ops_monitor::test_daily", "nth": 1}
+{"id": "O306", "rule": "Failed reads reserve the retry interval", "path": "apps/api/app/scripts/ops_sample.py", "old": "save(None)", "new": "pass", "test": "ops_monitor::test_daily", "nth": 1}
 {"id": "O307", "rule": "Serialize concurrent reads", "path": "apps/api/app/scripts/ops_sample.py", "old": "fcntl.flock(state, fcntl.LOCK_EX)", "new": "pass", "test": "ops_monitor::test_concurrent_samples", "nth": 1}
 {"id": "O308", "rule": "Reject future observations", "path": "apps/api/app/scripts/ops_sample.py", "old": "now < datetime.fromisoformat(stamp) or ", "new": "", "test": "ops_monitor::test_daily", "nth": 1}
 {"id": "O309", "rule": "Class-only connection warning", "path": "apps/api/app/main.py", "old": "logger.warning(\"Database unavailable: %s\", reason)", "new": "pass", "test": "ops_monitor::test_connection", "nth": 1}
@@ -351,3 +351,7 @@
 {"id": "O350", "rule": "Anonymous reporting cap", "path": "apps/api/app/services/reports.py", "old": "if (today or 0) >= daily_cap:", "new": "if False:", "test": "ops_totals::test_public_cap[reports]", "nth": 1}
 {"id": "O351", "rule": "Guest place cap", "path": "apps/api/app/services/guest_scans.py", "old": "or (made or 0) >= MAX_PLACES_PER_DAY", "new": "or False", "test": "ops_totals::test_public_cap[guest-scans]", "nth": 1}
 {"id": "O352", "rule": "Redact the moved scan in retained events", "path": "apps/api/app/services/scene_history.py", "old": "if pinned(db):", "new": "if False:", "test": "ops_flows::test_history_scope", "nth": 2}
+{"id": "O353", "rule": "Retry an unavailable erasure observation after an hour", "path": "apps/api/app/scripts/ops_sample.py", "old": "age > timedelta(hours=1)", "new": "False", "test": "ops_monitor::test_partial_sample", "nth": 1}
+{"id": "O354", "rule": "Publish the remaining checks when the database read fails", "path": "apps/api/app/scripts/ops_sample.py", "old": "overdue = None", "new": "raise", "test": "ops_monitor::test_partial_sample", "nth": 1}
+{"id": "O355", "rule": "Keep the counters on archive failure", "path": "apps/api/app/scripts/ops_sample.py", "old": "last = None", "new": "raise", "test": "ops_monitor::test_partial_sample", "nth": 1}
+{"id": "O356", "rule": "Unknown erasure state has a distinct alert", "path": "apps/api/app/scripts/ops_watch.py", "old": "alerts.append(\"erase-unknown\")", "new": "pass", "test": "ops_monitor::test_partial_sample", "nth": 1}

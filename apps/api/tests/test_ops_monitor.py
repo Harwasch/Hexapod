@@ -121,3 +121,37 @@ def test_concurrent_samples(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
             release.set()
         assert first.result() == second.result() == 3
         query.assert_called_once()
+
+
+def test_partial_sample(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "counters"
+    path.write_text(
+        ops_watch.Counters(
+            sampled_at=NOW, webhook_failures=1, signins=7, previous=1
+        ).model_dump_json()
+    )
+    monkeypatch.setenv("OPS_WATCH", "true")
+    monkeypatch.setenv("OPS_COUNTERS", str(path))
+    monkeypatch.setenv("OPS_ARCHIVE_BUCKET", "sample")
+    monkeypatch.setattr(ops_sample, "get_session_factory", MagicMock())
+    monkeypatch.setattr(ops_sample, "archive_client", Mock())
+    monkeypatch.setattr(ops_sample, "backup", Mock(side_effect=ValueError("private")))
+    query = Mock(side_effect=[ValueError("private"), 1])
+    monkeypatch.setattr(ops_sample, "erase", query)
+    clock = Mock(wraps=ops_sample.datetime)
+    monkeypatch.setattr(ops_sample, "datetime", clock)
+    for minutes in (0, 59, 61, 65):
+        clock.now.return_value = NOW + timedelta(minutes=minutes)
+        assert ops_sample.main() == 0
+        out, err = capsys.readouterr()
+        assert "private" not in out + err
+        sample = ops_watch.Sample.model_validate_json(out)
+        assert ops_watch.signals(sample, NOW) == [
+            "erase-unknown" if minutes < 60 else "erase-overdue",
+            "backup-overdue",
+            "webhook-failures",
+            "sign-in-rise",
+        ]
+        assert query.call_count == (1 if minutes < 60 else 2)

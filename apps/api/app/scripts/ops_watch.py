@@ -37,7 +37,7 @@ class Counters(BaseModel):
 
 class Sample(Counters):
     backup_at: AwareDatetime | None
-    erase_overdue: NonNegativeInt
+    erase_overdue: NonNegativeInt | None
 
 
 def usage(read: Callable[[str], dict[str, Any]]) -> Plan:
@@ -69,7 +69,9 @@ def signals(sample: Sample, now: datetime) -> list[str]:
     alerts = []
     if not timedelta() <= now - sample.sampled_at <= timedelta(minutes=15):
         alerts.append("sample-stale")
-    if sample.erase_overdue:
+    if sample.erase_overdue is None:
+        alerts.append("erase-unknown")
+    elif sample.erase_overdue:
         alerts.append("erase-overdue")
     if sample.backup_at is None or not timedelta() <= now - sample.backup_at <= timedelta(hours=26):
         alerts.append("backup-overdue")
