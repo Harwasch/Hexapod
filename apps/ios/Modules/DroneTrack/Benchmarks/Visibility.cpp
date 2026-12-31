@@ -62,14 +62,14 @@ int main(int argc, char **argv) {
   puts("i,features,paired,visible,spinMatches,spinInliers,spinCells,spinRMS,halfMatches,"
        "halfInliers,halfCells,halfRMS,planeMatches,planeInliers,planeCells,planeRMS,longMatches,"
        "longInliers,longCells,longRMS,climbMatches,climbInliers,climbCells,climbRMS,"
-       "combinedMatches,combinedInliers,combinedCells,combinedRMS,distant");
+       "combinedMatches,combinedInliers,combinedCells,combinedRMS,distant,offAxis,outScale,baseGround,lower");
   while (std::cin >> index >> p.p.x >> p.p.y >> p.p.z >> p.x >> p.y >> p.z >> p.w) {
     if (!live.read((char *)pixels.data(), pixels.size()))
       return 2;
     Image frame(k, pixels.data()), reducedFrame = half(frame);
     Pose pose(p);
     Audit direct, coarse, ground, far, ascend;
-    int visible = 0, bearings = 0, paired = 0;
+    int visible = 0, bearings = 0, paired = 0, offAxis = 0, outScale = 0, baseGround = 0, lower = 0;
     if (last) {
       auto grid = sites(frame);
       for (auto u : grid) {
@@ -82,8 +82,7 @@ int main(int argc, char **argv) {
     }
     for (auto set : {&spin, &small})
       for (auto &r : *set) {
-        if (norm((pose.q.inverse() * r.pose.q).v) > .6)
-          continue;
+        bool outside = norm((pose.q.inverse() * r.pose.q).v) > .6;
         bool full = set == &spin;
         const Image &picture = full ? frame : reducedFrame;
         Matches points;
@@ -94,10 +93,18 @@ int main(int argc, char **argv) {
           auto u = picture.k.project(q);
           if (!picture.k.inside(u, 12))
             continue;
+          if (outside) {
+            offAxis += full;
+            continue;
+          }
           points.push_back({m.point, m.pixel});
           if (!full)
             continue;
           ++visible;
+          double scale = r.image.k.fx * q.z / (frame.k.fx * r.pose.local(m.point).z);
+          outScale += !(scale > .4 && scale < 2.5);
+          baseGround += m.point.y - pose.p.y > .5;
+          lower += u.y >= .75 * frame.k.h;
           if (m.point.y - pose.p.y > .5) {
             auto patch = planePatch(r, m.point, pose, frame.k, u);
             if (patch.find(frame, u, 4, .80))
@@ -152,7 +159,7 @@ int main(int argc, char **argv) {
       combined.add(m, frame.k);
     }
     combined.report(frame.k, pose);
-    printf(",%d\n", bearings);
+    printf(",%d,%d,%d,%d,%d\n", bearings,offAxis,outScale,baseGround,lower);
     last = Observation{frame, pose, {}, double(index)};
   }
 }

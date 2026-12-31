@@ -99,24 +99,7 @@ extension Doorways {
       try pixels.write(to: luma)
       try JSONEncoder().encode(samples).write(to: meta)
     }
-    if !fm.fileExists(atPath: cache + "/spin.bin") {
-      var binary = Data()
-      func put(_ values: [Double]) { values.withUnsafeBytes { binary.append(contentsOf: $0) } }
-      func pose(_ p: Pose) {
-        put([
-          p.position.x, p.position.y, p.position.z, p.rotation.x, p.rotation.y, p.rotation.z,
-          p.rotation.w,
-        ])
-      }
-      put([k.fx, k.fy, k.cx, k.cy, Double(scan.keyframes.count)])
-      for key in scan.keyframes {
-        pose(key.depth.camera)
-        put([key.picture.time, key.depth.positionBound ?? 1])
-        binary.append(contentsOf: key.picture.luma)
-        key.depth.metres.withUnsafeBytes { binary.append(contentsOf: $0) }
-      }
-      try binary.write(to: URL(fileURLWithPath: cache + "/spin.bin"))
-    }
+    try exportSpin(scan, cache + "/spin.bin", k)
     let size = 480 * 270
     guard pixels.count == size * samples.count else {
       throw DroneFailure.refused("Truncated recording")
@@ -148,5 +131,26 @@ extension Doorways {
     try csv.write(toFile: dir + "/" + mode + ".csv", atomically: true, encoding: .utf8)
     print("Simulated", mode, locks, samples.count, "miss", misses)
     if misses > 0 { throw DroneFailure.refused("Position beyond radius") }
+  }
+
+  static func exportSpin(_ scan: SpinScan, _ path: String, _ k: Lens) throws {
+    if !FileManager.default.fileExists(atPath: path) {
+      var binary = Data()
+      func put(_ values: [Double]) { values.withUnsafeBytes { binary.append(contentsOf: $0) } }
+      func pose(_ p: Pose) {
+        put([
+          p.position.x, p.position.y, p.position.z, p.rotation.x, p.rotation.y, p.rotation.z,
+          p.rotation.w,
+        ])
+      }
+      put([k.fx, k.fy, k.cx, k.cy, Double(scan.keyframes.count)])
+      for key in scan.keyframes {
+        pose(key.depth.camera)
+        put([key.picture.time, key.depth.positionBound ?? 1])
+        binary.append(contentsOf: key.picture.luma)
+        key.depth.metres.withUnsafeBytes { binary.append(contentsOf: $0) }
+      }
+      try binary.write(to: URL(fileURLWithPath: path))
+    }
   }
 }

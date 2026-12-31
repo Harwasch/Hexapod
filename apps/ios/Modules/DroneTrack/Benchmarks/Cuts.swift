@@ -21,8 +21,8 @@ extension Doorways {
   static func cuts(_ tracker: isolated DroneTracker, _ cache: String, _ out: String, _ mode: String)
     throws
   {
-    let ranch = mode == "survey"
-    let seed: UInt64 = ranch ? 1 : 105
+    let ranch = !mode.hasPrefix("door")
+    let seed: UInt64 = ranch ? (mode == "climb" ? 4 : 1) : (UInt64(mode.dropFirst(4)) ?? 105)
     let world =
       try ranch
       ? SimulatedWorld(site: .property, seed: seed).launching(at: [20, 32.5])
@@ -49,10 +49,20 @@ extension Doorways {
       var sensor = try VirtualCamera(seed: seed)
       let codec = try ranch ? Codec() : nil
       var rng = seed
-      let windows = ranch ? [0..<200, 1700..<1900, 7000..<7200] : [0..<200]
+      let windows: [Range<Int>]
+      switch mode {
+      case "survey": windows = [0..<200, 1700..<1900, 7000..<7200]
+      case "returns":
+        windows = [0..<200, 1700..<1900, 3420..<3620, 5140..<5340, 6860..<7060, 7060..<7200]
+      case "hold", "tilt": windows = [0..<80, 80..<280]
+      case "pad": windows = [0..<150]
+      case "climb": windows = [0..<110]
+      default: windows = [0..<(seed % 5 == 0 ? 200 : 145)]
+      }
       for segment in windows {
         for n in segment {
-          let r = ranch ? route.sample(n, readings: &clock) : sample(world, n, 4, &hand)
+          let r =
+            ranch ? route.diagnostic(mode, n, &clock) : sample(world, n, Int((seed - 1) % 5), &hand)
           let v = world.render(camera: r.camera, time: r.time)
           var image = try sensor.expose(v, outdoor: world.wind != .zero).0
           var delivered = true
@@ -73,10 +83,11 @@ extension Doorways {
       try pixels.write(to: y)
       try JSONEncoder().encode(samples).write(to: json)
     }
+    if ranch { try exportSpin(spin, cache + "/phone-\(seed).bin", SimulatedWorld.lens) }
     let size = 480 * 270
     guard size * samples.count == pixels.count else { throw DroneFailure.refused("Truncated clip") }
     var csv =
-      "i,ok,error,bound,anchor,confidence,path,common,metric,baseline,tried,paired,failed,parallax,disagree,made,kept,surviving,recent,keys,key,evicted,controls,control,local,search,compared,candidates,support,fresh,visible,fixed,light,dy,angle,ms,revised,place,verified,frontier,chord,drift\n"
+      "i,ok,error,bound,anchor,confidence,path,common,metric,baseline,tried,paired,failed,parallax,disagree,made,kept,surviving,recent,keys,key,evicted,controls,control,local,search,compared,candidates,support,fresh,visible,fixed,light,dy,angle,ms,revised,place,verified,frontier,chord,drift,pitch,height,west,bearings,cells,rms\n"
     var violations = 0
     var control: (at: P, residual: P)?
     var index = -1
@@ -130,9 +141,53 @@ extension Doorways {
       csv +=
         "\(a.attempted),\(a.compared),\(a.candidates),\(a.support),\(a.fresh),\(view.landmarks.count),\(view.landmarks.filter{$0.fixed}.count),"
       csv +=
-        "\(r.light),\(dy),\(angle),\(ms),\(a.revised),\(a.place),\(a.verified),\(a.frontier),\(chord),\(drift)\n"
+        "\(r.light),\(dy),\(angle),\(ms),\(a.revised),\(a.place),\(a.verified),\(a.frontier),\(chord),\(drift),"
+      let pitch = asin(r.truth.rotate([0, 0, -1]).y) * 180 / Double.pi
+      let delta = r.truth.position - world.launch.position
+      csv += "\(pitch),\(delta.y),\(-delta.x),\(b.bearings),\(b.cells),\(b.rms)\n"
     }
     try csv.write(toFile: out + "/" + mode + ".csv", atomically: true, encoding: .utf8)
     if violations > 0 { throw DroneFailure.refused("Overruns \(violations)") }
+  }
+}
+
+extension SurveyRoute {
+  // Preserve F's profile, sensor clock and exact launch. Separate
+  // the pitch ramp from translation without hinting either to tracking.
+  func diagnostic(_ mode: String, _ n: Int, _ readings: inout ScriptClock) -> PathSample {
+    if mode == "survey" || mode == "climb" || mode == "returns" {
+      return sample(n, readings: &readings)
+    }
+    func view(_ t: Double) -> Point {
+      let m = point(t)
+      if mode == "hold" {
+        return Point(
+          position: m.position, yaw: m.yaw, pitch: t < 8 ? m.pitch : -7 * .pi / 180, leg: m.leg)
+      }
+      if mode == "tilt" {
+        let hover = point(min(14, t))
+        return Point(position: hover.position, yaw: hover.yaw, pitch: m.pitch, leg: m.leg)
+      }
+      // 0 to -85 and back over four seconds. Smooth acceleration
+      // at both endpoints. Keep the optical centre stationary.
+      let u = min(1, max(0, (t - 9) / 4))
+      let pitch = -85 * Double.pi / 180 * pow(sin(.pi * u), 2)
+      return Point(position: point(min(8, t)).position, yaw: 0, pitch: pitch, leg: 0)
+    }
+    let t = Double(n) / 10
+    let p = view(t)
+    let info = readings.at(2 * n) { t in
+      let m = view(t)
+      let v = (m.position - view(t - 0.05).position) / 0.05
+      let local = P(v.x * cos(m.yaw) + v.z * sin(m.yaw), v.y, -v.x * sin(m.yaw) + v.z * cos(m.yaw))
+      return Telemetry(
+        receivedAt: t + 0.25, flight: t < 1 ? .grounded : t < 8 ? .takingOff : .flying,
+        motorsOn: t >= 1, batteryPercent: 100 - max(0, t) / 7.2, batteryCritical: false,
+        height: m.position.y - world.launch.position.y, velocity: local,
+        attitude: [0, atan2(sin(m.yaw), cos(m.yaw)), 0], gimbalPitch: m.pitch,
+        landingDemanded: false)
+    }
+    return PathSample(
+      n: n, time: t + 0.25, body: p.body, camera: p.camera, rawTelemetry: info, telemetry: info)
   }
 }
