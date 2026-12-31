@@ -225,6 +225,15 @@ class Release:
         for path, want in (("/reports", 401), ("/me", 401), ("/health", 200)):
             status, _ = self.get(path, "none")
             self.say(status == want, f"none key {path}: {status}")
+        for path, want in (
+            ("/no-such-page", 404),
+            ("/scene/no/such/page", 404),
+            ("/licences.txt", 200),
+            # iOS asks for this before a /scan link may open the app.
+            ("/.well-known/apple-app-site-association", 200),
+        ):
+            status, _ = self.page(base + path)
+            self.say(status == want, f"address {path}: {status}")
         # Customer sign-in is forwarded by the website itself (functions/neon-auth/).
         status, text = self.page(base + "/neon-auth/get-session")
         self.say(status == 200 and text.strip() == "null", f"signed-out session: {status}")
