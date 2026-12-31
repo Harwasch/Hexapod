@@ -7,7 +7,7 @@ try {
     viewport: { width: 393, height: 852 },
     deviceScaleFactor: 2,
   });
-  await page.goto(new URL("index.html?still", import.meta.url).href);
+  await page.goto(new URL("index.html?classic&still", import.meta.url).href);
   const show = (id) => page.evaluate((name) => globalThis.show(name), id);
   for (const id of ["spin", "scanning", "space", "ready", "launch"]) {
     await show(id);

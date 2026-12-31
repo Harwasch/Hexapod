@@ -1,4 +1,4 @@
-/* global renderRoom, aircraft, rehearsal */
+/* global renderRoom, aircraft, rehearsal, missionGuide */
 const $ = (s) => document.querySelector(s),
   main = $("main"),
   world = $("#world"),
@@ -35,7 +35,11 @@ const screens = {
 const params = new URLSearchParams(location.search);
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches || params.has("reduce");
 const fixed = params.has("still");
-if (params.has("large")) document.documentElement.style.setProperty("--type", 1.45);
+if (reduced || fixed) main.dataset.reduced = "";
+if (params.has("large")) {
+  main.dataset.large = "";
+  document.documentElement.style.setProperty("--type", 1.45);
+}
 if (reduced) document.getAnimations().forEach((a) => a.cancel());
 const icon = (path) =>
   `<svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="${path}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>`;
@@ -63,6 +67,7 @@ function buzz(ms = 10) {
   navigator.vibrate?.(ms);
 }
 function next() {
+  if (guide.advance()) return;
   if (state === "joining" && params.has("miss")) {
     params.delete("miss");
     show("missing");
@@ -305,6 +310,12 @@ function show(id) {
       requestStop();
     };
   }
+  guide.mount(id);
+  if (id === "mission") {
+    coverage = covered = 0;
+    pose = null;
+  }
+  if (guide.active && (id === "ready" || fixed)) home = guide.home;
   draw(start);
 }
 function adjust(i, val) {
@@ -375,7 +386,8 @@ function draw(now) {
   const w = main.clientWidth,
     h = main.clientHeight,
     x = w * 0.5;
-  const [step, , , , duration] = screens[state];
+  const [step, , , , base] = screens[state];
+  const duration = guide.active && state === "explore" ? 13500 : base;
   const t = fixed ? 0.55 : Math.min(1, (now - start) / (duration || 5000));
   const phase = reduced || fixed ? 0 : now / 1200;
   const pair = step === 2 && state !== "place",
@@ -384,6 +396,10 @@ function draw(now) {
   if (world.width !== w * 2 || world.height !== h * 2) {
     world.width = w * 2;
     world.height = h * 2;
+  }
+  if (guide.paint(phase, t)) {
+    if (t === 1 && duration && !fixed) next();
+    return;
   }
   let art = "";
   if (!fingers.size && released) {
@@ -413,10 +429,16 @@ function draw(now) {
   } else {
     const flying = step === 3;
     if (state === "explore") {
-      coverage = covered + ((resume ? 1 : 0.63) - covered) * t;
-      battery = Math.round(84 - (resume ? 44 : 68) * t);
+      coverage = covered + ((resume || guide.again ? 1 : 0.63) - covered) * t;
+      battery = Math.round(84 - (resume || guide.again ? 44 : 68) * t);
     }
     if (flying) pose = rehearsal(state, t, home, previous);
+    const relative = flying ? pose.y / 1.32 : 0;
+    const floor = flying ? guide.ground(pose.z) : 0;
+    const altitude = guide.active
+      ? relative * Math.min(1.32, Math.max(0, guide.limit / guide.unit - floor) * 0.76)
+      : pose?.y;
+    const model = flying ? { ...pose, y: floor + altitude } : null;
     const saved = state === "done";
     const follow = flying ? Math.min(1, pose.y / 1.32) : 0;
     const returning = ["low", "home"].includes(state);
@@ -442,13 +464,20 @@ function draw(now) {
         (flying
           ? h * (0.31 - 0.108 * follow - Math.min(0.06, distance * 0.03))
           : Math.min((w - 24) / width, (h * 0.38) / 6));
-    const centre = flying ? [pose.x, pose.y, pose.z] : [0, 1.15, 0];
+    const centre = flying ? [pose.x, model.y, pose.z] : [0, 1.15, 0];
+    const focus = guide.focus();
     const middle = map
       ? h < 730
         ? h * 0.465
         : h * 0.475
       : flying
-        ? h * (blocked ? 0.39 : 0.51 - 0.052 * follow - Math.min(0.065, distance * 0.06))
+        ? h *
+          (blocked
+            ? 0.39
+            : 0.51 -
+              0.052 * follow -
+              focus * (h < 730 ? 0.145 : 0.104) -
+              Math.min(0.065, distance * 0.06))
         : h * (state === "swap" ? 0.445 : 0.485);
     const cx = flying
       ? w * (blocked ? 0.34 : 0.5 - 0.065 * follow) +
@@ -463,7 +492,8 @@ function draw(now) {
     const project = renderRoom(world, {
       yaw,
       tilt,
-      centre,
+      centre: !flying && guide.cloud ? [0, 0.24, 0] : centre,
+      cloud: guide.cloud,
       scale: scale * 2,
       cx: cx * 2,
       cy: 2 * middle,
@@ -502,9 +532,21 @@ function draw(now) {
     } else if (flying) {
       art +=
         '<defs><linearGradient id="fade" x2="0" y2="1"><stop stop-color="#0e0f0f" stop-opacity=".94"/><stop offset=".24" stop-color="#0e0f0f" stop-opacity=".58"/><stop offset=".42" stop-color="#0e0f0f" stop-opacity=".08"/><stop offset=".6" stop-color="#0e0f0f" stop-opacity=".13"/><stop offset=".83" stop-color="#0e0f0f" stop-opacity=".84"/><stop offset="1" stop-color="#0e0f0f" stop-opacity=".98"/></linearGradient></defs><rect width="100%" height="100%" fill="url(#fade)"/>';
-      art += aircraft({ project, pose, yaw, tilt, scale, phase, state, home, boxOffset });
+      art += aircraft({
+        project,
+        pose: model,
+        yaw,
+        tilt,
+        scale,
+        phase,
+        state,
+        home,
+        boxOffset,
+        ground: floor,
+        homeY: guide.ground(home[1]),
+      });
       if (state === "blocked") {
-        const [bx, by] = project(pose.x, 0, pose.z);
+        const [bx, by] = project(pose.x, floor, pose.z);
         const box = $(".obstacle");
         box.style.left = bx - 32 + boxOffset + "px";
         box.style.top = by - 44 + "px";
@@ -521,7 +563,8 @@ function draw(now) {
         art += `<g transform="translate(${cx} ${middle - 68})"><circle r="21" fill="#171b1bea" stroke="#fff4"/><path d="${glyph}" fill="${state === "stop" ? "#f5f4f0" : "none"}" stroke="${["low", "lost", "unknown"].includes(state) ? "#ffcf87" : "#f5f4f0"}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></g>`;
       if ($("aside").style.display === "block")
         renderRoom($("#feed"), {
-          eye: [pose.x, pose.y, pose.z],
+          cloud: guide.cloud,
+          eye: [pose.x, model.y, pose.z],
           yaw: pose.bearing,
           tilt: 0.26,
           cx: 144,
@@ -546,7 +589,14 @@ function draw(now) {
             ? "On iPhone"
             : state === "swap"
               ? "Scanned"
-              : pose.y.toFixed(1) + " m";
+              : (guide.active
+                  ? (pose.y / 1.32) *
+                    Math.min(
+                      1.32 * guide.unit,
+                      Math.max(0, guide.limit - guide.ground(pose.z) * guide.unit) * 0.76,
+                    )
+                  : pose.y
+                ).toFixed(1) + " m";
     const percent = state === "copy" || state === "swap" || (flight && p > 0);
     $(".stats").innerHTML =
       `<span class="${state === "scanning" || state === "explore" ? "rec" : ""}">${text}</span>` +
@@ -565,9 +615,31 @@ function tick(time) {
   if (!fixed && time - last > 60 && (!reduced || screens[state][4] || drag)) draw(time);
   requestAnimationFrame(tick);
 }
+const guide = missionGuide({ params, show, next, icon });
+Object.assign(screens, guide.stages);
+if (fixed) globalThis.inspectStage = guide.preview;
 window.addEventListener("resize", () => draw(performance.now()));
 window.onhashchange = () => show(location.hash.slice(1));
-show(location.hash.slice(1) || (params.has("unknown") ? "unknown" : "spin"));
+const first = location.hash.slice(1);
+if (
+  first &&
+  (guide.stages[first] ||
+    [
+      "question",
+      "offline",
+      "accepted",
+      "declined",
+      "silent",
+      "unanswered",
+      "typed",
+      "second",
+      "complete",
+      "grounds",
+    ].includes(first))
+)
+  guide.preview(first);
+else
+  show(first || (params.has("unknown") ? "unknown" : params.has("classic") ? "spin" : "mission"));
 requestAnimationFrame(tick);
 document.addEventListener("visibilitychange", () => {
   if (

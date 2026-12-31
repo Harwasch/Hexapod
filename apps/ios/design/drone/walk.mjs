@@ -32,7 +32,7 @@ async function launch() {
   await wait("explore");
 }
 try {
-  await page.goto(new URL("index.html", import.meta.url).href);
+  await page.goto(new URL("index.html?classic", import.meta.url).href);
   await page.evaluate("globalThis.currentScreen=()=>state");
   await page.waitForTimeout(900);
   await click("Start scan");
