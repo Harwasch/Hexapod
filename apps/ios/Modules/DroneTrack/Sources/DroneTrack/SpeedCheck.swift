@@ -83,7 +83,7 @@ struct SpeedCheck {
     let speed = norm(fused)
     let floor = consecutive == 4 ? 0.03 : 0.08
     let sensor = max(noise?.speed ?? 0, floor) + (noise?.bias ?? 0.005)
-    let gain = speed * (noise?.scale ?? 0.026)
+    let gain = max(norm(packet), speed) * max(noise?.scale ?? 0, 0.09)
     let disagreement = max(norm(fused - optical), norm(fused - packet))
     let dynamics = peak * (abs(lead) + clock.sigma)
     // A step at the end of a steady window may have no preceding
@@ -93,7 +93,11 @@ struct SpeedCheck {
     // (0.34, 0, -0.12) m/s target step.
     let hidden = abs(lead) + 3 * clock.sigma
     let edge = hypot(0.34, 0.12) * (1 - exp(-hidden / 0.12))
-    let radial = edge + norm(fused - packet) + 3 * (noise?.bias ?? 0.005) + gain
+    // A zero code may be a persistent drift. Three axes each
+    // contribute half a bin, slow bias and read noise. A chord can
+    // locate the mean within a bin but cannot prove the final sample.
+    let packetRadius = sqrt(3) * (0.05 + 0.025 + 0.015)
+    let radial = edge + norm(fused - packet) + max(packetRadius, 3 * sensor) + gain
     let observed = hypot(sensor + gain, hypot(disagreement, dynamics))
     return max(hypot(observed, edge / 3), radial / 3, spread / 3)
   }

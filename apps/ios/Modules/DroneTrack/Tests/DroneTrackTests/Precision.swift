@@ -62,6 +62,8 @@ private func checkAgreement(_ tracker: isolated DroneTracker, stamped: Bool) thr
     for i in 1...10 { _ = radius(i, speed) }
     let steady = radius(11, speed)
     #expect(steady < initial)
+    let hidden = hypot(0.34, 0.12) * (1 - exp(-3 * ExposureClock().sigma / 0.12))
+    #expect(steady >= hidden + sqrt(3) * 0.09 + 0.09 * v - 1e-12)
     #expect(radius(12, speed + XYZ(0.34, 0, -0.12)) >= 0.36)
     #expect(radius(13, nil) > steady)
     #expect(radius(17, speed) > steady)

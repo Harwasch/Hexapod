@@ -371,8 +371,8 @@ public actor DroneTracker: DroneTracking {
     }
     if let velocity, let measured = packet {
       let delta = measured - velocity
-      if (delta * delta).sum() < 0.25 {
-        let sigma = motionNoise?.speed ?? 0.08
+      if (delta * delta).sum() < 0.04 {
+        let sigma = max(0.08, motionNoise?.speed ?? 0)
         result.velocity = velocity + delta * (0.01 / (0.01 + sigma * sigma))
       }
     }
