@@ -48,6 +48,12 @@ def revision(ref):
     ).strip()
 
 
+def sensor_file(source, destination):
+    # Keep SwiftPM's incremental build valid across explorer trials.
+    if not destination.exists() or destination.read_bytes() != source.read_bytes():
+        shutil.copyfile(source, destination)
+
+
 def sources(root, module, commit):
     # No checkout, no branch-supplied package manifest or build script.
     project = "DroneKit" if module == "DroneSimulated" else module
@@ -90,7 +96,7 @@ def sources(root, module, commit):
         dst = root / bridge
         if dst not in names:
             dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(MODULES / "DroneKit/Sources" / bridge, dst)
+            sensor_file(MODULES / "DroneKit/Sources" / bridge, dst)
             names.add(dst)
     for target in [module, "CTracking"] if module == "DroneTrack" else [module]:
         if not any(p.is_relative_to(root / target) for p in names):
@@ -163,9 +169,9 @@ def aircraft(root):
             raise ValueError("Review changes to the joined aircraft delivery bridge")
         drone.write_bytes(joined)
     for name in ("Readings.swift", "Spin.swift", "Pasture.swift"):
-        shutil.copyfile(source / name, sim / name)
+        sensor_file(source / name, sim / name)
     bridge = Path("DroneKit/Neo2/SimulatedReceiver.swift")
-    shutil.copyfile(source.parent / bridge, root / bridge)
+    sensor_file(source.parent / bridge, root / bridge)
 
 
 def simulator_ref(guard, simulator):

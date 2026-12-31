@@ -157,3 +157,19 @@ def test_joined_aircraft_keeps_physics_and_uses_current_sensors(tmp_path):
     path.write_bytes(old + b"// unexpected")
     with pytest.raises(ValueError, match="Unknown"):
         aircraft(tmp_path)
+
+
+def test_staging_preserves_unchanged_sensor_files_but_replaces_obsolete_bytes(tmp_path):
+    import os
+
+    from compare import sensor_file
+
+    src, dst = tmp_path / "new", tmp_path / "cached"
+    src.write_bytes(b"sensor")
+    sensor_file(src, dst)
+    os.utime(dst, (1000, 1000))
+    sensor_file(src, dst)
+    assert dst.stat().st_mtime == 1000
+    src.write_bytes(b"change")
+    sensor_file(src, dst)
+    assert dst.read_bytes() == b"change"
