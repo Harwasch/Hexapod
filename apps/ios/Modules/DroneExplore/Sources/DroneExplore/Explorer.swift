@@ -840,12 +840,6 @@ public actor DroneExplorer: DroneExploring {
         sinceProgress = now
       }
     }
-    if returning, remaining > returnSeconds + 70, crossed.isEmpty,
-      (Point(home.x,p.y,home.z) - p).length < 0.10 {
-      drift = DriftControl()
-      padPass.finish()
-      return anotherView(from:body, now:now)
-    }
     if returning,
       (p - home).length < 0.06 || inspectingPad
         || (routeHome.count == 1 && (p - routeHome[0]).length < 0.06)
