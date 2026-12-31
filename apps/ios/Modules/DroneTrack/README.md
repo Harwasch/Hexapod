@@ -73,10 +73,12 @@ depth and a position bound per view. These are the limits used for start.
   a geometric fit distributes the end-point correction over the chain of
   keyframes since the last anchor. A large inconsistent correction discards
   the local map. Beyond half a second without visual support, extending the
-  chain requires recognition of an earlier mapped view or the spin.
+  chain normally requires recognition of an earlier mapped view or the
+  spin. A verified stationary launch also supports a continuous packet
+  integral with fresh image-pair confirmation. This keeps its full drift.
 - With fresh body speed and attitude, a motion prior predicts where to
-  search. It uses heading changes, a nominal 80 ms video lag relative to
-  telemetry, and the rotating mount. Anchored observations constrain
+  search. It uses heading changes, estimates the relative clock offset
+  and accounts for the rotating mount. Anchored observations constrain
   altitude offset, speed bias and speed gain. In a new area, position
   depends heavily on the speed integral. Distance increases uncertainty,
   especially with little travel between metric anchors. A speed sample
@@ -509,8 +511,8 @@ had failed. These numbers cannot establish safe takeoff.
 Each entry gives usable pictures on the pad (of 100) and during the
 scripted climb and hover (of 500). In the factory centre, steps raised
 the median number of projected triangulations beyond 15 m from 10 to 143. A 1 m height transfer at 8% radial error alone costs 8 cm RMS
-before reprojection, timing and pose error. At quality 0.8 this already
-limits confidence to 0.50. The geometry precheck is insufficient in
+before reprojection, timing and pose error. Under the old quality rule at 0.8 this
+limited confidence to 0.50. The geometry precheck is insufficient in
 that hall. Prefer a pad facing a textured object in LiDAR range. Wide
 steps are a request for more evidence when the scan lacks depth.
 They do not reliably solve a factory start. Sparse triangulation is
@@ -663,7 +665,7 @@ between two independent resections, angular error, image quality, tracking
 innovation and timing. Three consecutive well-spread, agreeing fits are
 required. Neither a local loop nor unstamped phone poses qualify. At the
 middle of the short simulated two-view test the old geometry term was
-17.1 mm at one sigma. The bound fell from 9.32 to 5.51 cm while position
+17.1 mm at one sigma. The bound fell from 9.46 to 5.73 cm while position
 error remained 0.45 cm. This is a controlled comparison, not a door-width
 approval.
 
@@ -706,9 +708,71 @@ wrapper with `--smoke` after the output directory.
   bound, missing evidence, or incomplete batch fails the command. Report
   lock counts alongside error and speed statistics.
 
-**Validation in progress.** The first short simulated replay passed at 86
-usable pictures out of 108 with zero position or velocity misses. The
-revised timing and speed harness, longer stress run and full cloud batch
-remain open. The initial approach tests returned no stereo at 0.5 and
-1 m on the simulated floor. The motion envelope changed after a smear
-confidence regression. Recheck both before treating these as flight evidence.
+## Simulated ranch position audit
+
+[Position consumers and precision gates](LOCKS.md) lists the decisions
+that need a separate precision check. A good image match can now have a
+large radial bound. A regular match outside the capture limit has no
+camera transform or depth. It cannot clear launch or landing. Track A
+still owns the guard and G owns the route and doorway limits.
+
+Starting from a stationary visual registration, the packet integral
+uses the surveyed body heading to remove the arbitrary compass zero.
+It integrates on motion stamps, interpolates to the exposure, checks
+height and acceleration and preserves common bias and scale uncertainty.
+Fresh correspondences in several image regions must support the relative
+rotation and translation direction. A ray pair alone has no metric depth.
+Packet loss, darkness, repetitions and frozen images can still cause gaps.
+A pair of agreeing fixed registrations is required to reset a broad loop
+in flight. A local loop cannot remove the inherited error.
+
+For the optional receiver run use a surveyed `GlobeTie`, including heading
+error, and send each `GPSMeasurement` with `observeGPS` before its picture.
+Record horizontal and vertical **one-sigma** errors in metres, ellipsoidal
+height and a monotonic sample time. A qualified fix can cap a wide radius
+at the distance from the camera-derived body centre to the fix plus
+three times the full receiver and tie uncertainty and the maximum travel
+since that fix. This output is `.gps`. It cannot seed a new landmark.
+A jump or expiry removes that constraint. Repeated biases never divide
+down. Without the cue, the optical solution and its common uncertainty
+remain available. The attached DroneKit version has no GPS measurement
+on `Telemetry`.
+
+In a cloud checkout with the simulator history and Python dependencies
+above plus Pillow, run one batch per new directory.
+
+```bash
+bash apps/ios/Modules/DroneTrack/Benchmarks/survey.sh "$PWD/ranch-four" 4
+bash apps/ios/Modules/DroneTrack/Benchmarks/survey.sh "$PWD/ranch-twenty" 20
+```
+
+These use F’s fixed paths and simulator b5ad0d072. Every 720-second
+flight needs at least 6,480 locks in 7,200 pictures, zero positions outside
+their radius, and a measured return within 1 m in the last second. Losses
+remain in the denominator. The scripted pilot never reads these estimates.
+There is no surface coverage measurement or flight authorization here.
+
+## Current speed and landing depth
+
+The 390–650 ms window estimates bias from the difference between the
+fixed-view chord and the packet integral. The latest packet carries the
+change in speed since the window mean. A gap or disagreement invalidates
+the correction. The delay budget includes an unseen step in target speed.
+The simulator injects (0.34, 0, −0.12) m/s with a 160 ms response. We
+also stress 120 and 220 ms as assumptions. At a 120 ms response and
+120 ms hidden delay, a new draught can change speed by 22.8 cm/s, even
+with a perfect speed reading before the step. A longer past window cannot
+prove 5 cm/s under this assumption. The timing offset and dynamics need
+independent bench measurement. Keep the guard's wind reserve.
+
+In the simulated near-nadir approach at 0.3 m/s, a printed two-scale
+surface at 0.5, 1 and 1.3 m gave four maps per height. At 24 cm lateral
+travel the stated single-view relative errors were 5.79%, 6.23% and
+6.64%, or 2.90, 6.23 and 8.63 cm at nadir. Even the first had a separate
+11.5 cm capture bound. At 42 cm the three depth errors were 5.69%,
+5.84% and 5.98%. These are optimistic simulated direct returns with
+surveyed phone poses. The common term is 4.5% plus √2 times the spin
+depth error. More rays sharing the same scale cannot reduce it. An
+independent measured baseline or synchronized range sensor and a
+calibrated motion model would be needed to estimate scale error per
+flight. No 5 cm landing proof follows.
