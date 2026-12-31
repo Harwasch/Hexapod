@@ -214,6 +214,15 @@ def upgrade() -> None:
     END $$;
     REVOKE ALL ON FUNCTION signin_subject(uuid,boolean) FROM PUBLIC
     """)
+    # A security change on the new service ends the way in through the old one.
+    op.execute("""
+    CREATE FUNCTION signin_retire(uid text) RETURNS void
+    LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
+      UPDATE public.signin_links SET revoked=true WHERE NOT hosted AND NOT revoked
+        AND person_id=(SELECT person_id FROM public.signin_links WHERE hosted AND subject=uid)
+    $$;
+    REVOKE ALL ON FUNCTION signin_retire(text) FROM PUBLIC
+    """)
     op.execute("""
     CREATE FUNCTION signin_owners(org uuid) RETURNS SETOF text
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$
@@ -274,6 +283,7 @@ def downgrade() -> None:
         "signin_closed",
         "signin_departed",
         "signin_company",
+        "signin_retire",
         "signin_subject",
         "signin_owners",
         "signin_context",

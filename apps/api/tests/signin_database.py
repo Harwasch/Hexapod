@@ -232,6 +232,42 @@ def exercises(db: psycopg.Connection[Any], rows: list[dict[str, Any]]) -> None:
                 with db.transaction(force_rollback=True):
                     q(ending)
                     assert left() == remains, ending
+        # A security change ends the old service's link, and only that person's.
+        with db.transaction(force_rollback=True):
+            q(f"INSERT INTO signin_links VALUES('second-old','{friend}','other-alias',false,false)")
+            q("""INSERT INTO auth.known_browser VALUES('live','a','one',now()+interval '1 day'),
+                ('kept','a',NULL,now()+interval '1 day'),('other','b',NULL,now()+interval '1 day')""")
+            q("""INSERT INTO auth.account(id,"userId","providerId","accountId","updatedAt")
+                VALUES('a','a','credential','a',now())""")
+
+            def ended() -> Any:
+                return val("""SELECT coalesce(string_agg(subject,' ' ORDER BY subject),'') FROM
+                    public.signin_links WHERE revoked""") + val(
+                    "SELECT '/'||string_agg(digest,' ' ORDER BY digest) FROM auth.known_browser"
+                )
+
+            assert ended() == "/kept live other"
+            for change, closes in [
+                ("""UPDATE auth.account SET password='x' WHERE id='a'""", True),
+                (
+                    """UPDATE auth.account SET "updatedAt"=now(),password=password WHERE id='a'""",
+                    False,
+                ),
+                (
+                    """INSERT INTO auth.account(id,"userId","providerId","accountId",password,"updatedAt")
+                    VALUES('n','a','other','n','x',now())""",
+                    True,
+                ),
+                ("""UPDATE auth."user" SET "twoFactorEnabled"=true WHERE id='a'""", True),
+                ("""UPDATE auth."user" SET "twoFactorEnabled"=false WHERE id='a'""", False),
+                ("""UPDATE auth."user" SET email='changed@example.com' WHERE id='a'""", True),
+                ("""UPDATE auth."user" SET email=upper(email),name='New' WHERE id='a'""", False),
+            ]:
+                with db.transaction(force_rollback=True):
+                    if "'other','n'" in change:
+                        q("ALTER TABLE auth.account DISABLE TRIGGER company_member")
+                    q(change)
+                    assert ended() == ("alias/live other" if closes else "/kept live other"), change
         # A known browser is revoked with its login, and stays known after one ran out.
         with db.transaction(force_rollback=True):
             q("""INSERT INTO auth.known_browser VALUES('live','a','one',now()+interval '1 day'),

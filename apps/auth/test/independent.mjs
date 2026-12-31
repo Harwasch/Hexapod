@@ -291,4 +291,50 @@ export async function independentTests(kit) {
     await db.query("SELECT auth.end_sessions($1)", [own.scope["x-person"]]);
     ensure((await sign(client({ [name]: own.cookies[name] }))) === 429, "revoked browser");
   });
+  await test("a security change ends the old service's way in", async () => {
+    const setup = async (address) => {
+      const c = await byCode(address);
+      await link(c);
+      await db.query("INSERT INTO signin_links VALUES($1,$2,$3,false,false)", [
+        "old-" + address,
+        c.scope["x-person"],
+        "old-" + address,
+      ]);
+      return c;
+    };
+    const open = async (address) =>
+      (
+        await db.query("SELECT NOT revoked AS open FROM signin_links WHERE subject=$1", [
+          "old-" + address,
+        ])
+      ).rows[0].open;
+    const changes = {
+      password: async (c, email) => {
+        await c.ok("/email-otp/request-password-reset", { email });
+        await c.ok("/email-otp/reset-password", {
+          email,
+          otp: await delivered(email),
+          password: randomUUID(),
+        });
+      },
+      "two-step": async (c) => {
+        const { secret } = await c.ok("/security/two-step/enroll", {});
+        const totp = URI.parse("otpauth://totp/Test?secret=" + secret);
+        await c.ok("/security", { type: "enable", code: totp.generate() });
+      },
+      address: async (c, email) => {
+        await c.ok("/security", { type: "email", email: "moved-" + email });
+        for (const box of [email, "moved-" + email])
+          await c.hit((await delivered(box)).slice(base.length), new URLSearchParams());
+      },
+    };
+    for (const [name, change] of Object.entries(changes)) {
+      const address = "secure-" + name + "@example.com",
+        c = await setup(address);
+      ensure(await open(address), "old link before");
+      await change(c, address);
+      ensure(!(await open(address)), name + " left the old way in");
+      ensure((await byCode((name === "address" ? "moved-" : "") + address)) && true, "new way in");
+    }
+  });
 }

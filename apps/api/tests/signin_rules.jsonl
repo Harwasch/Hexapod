@@ -729,3 +729,11 @@
 {"id": "P86", "path": "app/services/customer_auth.py", "rule": "one key refresh at a time", "old": "not self.busy and now - self.attempt", "new": "now - self.attempt", "nth": 1, "test": "signin::test_one_slow_refresh_holds_up_nobody_with_a_known_key"}
 {"id": "P87", "path": "app/services/customer_auth.py", "rule": "a cold start waits for the fetch in flight", "old": "elif not self.good:", "new": "elif False:", "nth": 1, "test": "signin::test_one_slow_refresh_holds_up_nobody_with_a_known_key"}
 {"id": "P88", "path": "app/services/customer_auth.py", "rule": "nobody with a known key waits for a refresh", "old": "elif not self.good:", "new": "else:", "nth": 1, "test": "signin::test_one_slow_refresh_holds_up_nobody_with_a_known_key"}
+{"id": "D164", "path": "database", "rule": "setting a password ends the old way in", "old": "", "new": "DROP TRIGGER password_set ON auth.account", "nth": 1, "test": "database_authority"}
+{"id": "D165", "path": "database", "rule": "changing the password ends the old way in", "old": "", "new": "DROP TRIGGER password_changed ON auth.account", "nth": 1, "test": "database_authority"}
+{"id": "D166", "path": "database", "rule": "turning two-step on ends the old way in", "old": "", "new": "DROP TRIGGER two_step_on ON auth.\"user\"", "nth": 1, "test": "database_authority"}
+{"id": "D167", "path": "database", "rule": "changing address ends the old way in", "old": "", "new": "DROP TRIGGER address_changed ON auth.\"user\"", "nth": 1, "test": "database_authority"}
+{"id": "D168", "path": "signin_retire", "rule": "only the old service's link ends", "old": "WHERE NOT hosted AND NOT revoked", "new": "WHERE true", "nth": 1, "test": "database_authority"}
+{"id": "D169", "path": "signin_retire", "rule": "only that person's link ends", "old": "AND person_id=(SELECT person_id FROM public.signin_links WHERE hosted AND subject=uid)", "new": "", "nth": 1, "test": "database_authority"}
+{"id": "D170", "path": "auth.security_changed", "rule": "remembered browsers end with a security change", "old": "DELETE FROM auth.known_browser WHERE uid=who AND sid IS NULL;", "new": "", "nth": 1, "test": "database_authority"}
+{"id": "D171", "path": "auth.security_changed", "rule": "the browser in use stays known", "old": " AND sid IS NULL", "new": "", "nth": 1, "test": "database_authority"}
