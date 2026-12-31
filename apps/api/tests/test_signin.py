@@ -14,7 +14,7 @@ from app.config import AuthIssuer, Settings
 from app.main import create_app
 from app.services import customer_auth
 from app.services.errors import UnauthorizedError
-from tests.test_scan_lockdown import ORIGIN, _Jwks, bearer, token
+from tests.test_scan_lockdown import KEY, ORIGIN, _Jwks, bearer, token
 
 SITE = "https://app.example.com"
 ME = "/api/v1/me"
@@ -793,6 +793,128 @@ def test_signing_key_cache_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
     clock[0] += 300
     with pytest.raises(jwt.PyJWKClientConnectionError):
         source.lookup("one")
+
+
+def test_an_unusable_key_answer_is_an_outage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Against a real server: whatever goes wrong with a refresh, people with a known key stay
+    signed in and everyone else is told to try again, never that their sign-in expired."""
+    import json
+    import socket
+    import struct
+    from functools import lru_cache
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    import jwt
+    from jwt.algorithms import OKPAlgorithm
+
+    from app.services.errors import KeysUnavailableError
+
+    body = jwt.decode(token("sample"), options={"verify_signature": False})
+    signed = jwt.encode(body, KEY, algorithm="EdDSA", headers={"kid": "one"})
+    public = json.loads(OKPAlgorithm.to_jwk(KEY.public_key()))
+    good = json.dumps({"keys": [{**public, "kid": "one", "alg": "EdDSA"}]}).encode()
+    answer: list[tuple[int, bytes] | None] = [(200, good)]
+
+    class Keys(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            reply = answer[0]
+            if reply is None:
+                # Close with a reset instead of an answer.
+                self.connection.setsockopt(
+                    socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
+                )
+                self.connection.close()
+                return
+            self.send_response(reply[0])
+            self.end_headers()
+            self.wfile.write(reply[1])
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Keys)
+    Thread(target=server.serve_forever, daemon=True).start()
+    settings = config()
+    settings.auth_issuers[1].jwks = f"http://127.0.0.1:{server.server_port}/keys"
+    clock = [1000.0]
+    monkeypatch.setattr(customer_auth, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(customer_auth, "_jwks", lru_cache(customer_auth.SigningKeys))
+    try:
+        for broken in [
+            (200, b"<html>down</html>"),
+            (200, b"{}"),
+            (200, b"[]"),
+            (200, b'{"keys":[]}'),
+            (200, b'{"keys":[{"kid":"x","kty":"unknown"}]}'),
+            (503, b""),
+            None,
+        ]:
+            customer_auth._jwks.cache_clear()
+            answer[0] = (200, good)
+            assert customer_auth.claims_of(signed, settings)["sub"] == "sample"
+            answer[0] = broken
+            clock[0] += 301
+            for _ in range(2):
+                assert customer_auth.claims_of(signed, settings)["sub"] == "sample", broken
+            clock[0] += 300
+            with pytest.raises(KeysUnavailableError):
+                customer_auth.claims_of(signed, settings)
+            customer_auth._jwks.cache_clear()
+            with pytest.raises(KeysUnavailableError):
+                customer_auth.claims_of(signed, settings)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_one_slow_refresh_holds_up_nobody_with_a_known_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from unittest.mock import Mock
+
+    import jwt
+
+    clock = [1.0]
+    started, finish, calls = Event(), Event(), []
+    first, second = (Mock(spec=jwt.PyJWK, key_id=kid) for kid in ("one", "two"))
+
+    def fetch(refresh: bool = False) -> list[jwt.PyJWK]:
+        calls.append(refresh)
+        started.set()
+        assert finish.wait(10)
+        return [first] if len(calls) == 1 else [first, second]
+
+    source = customer_auth.SigningKeys(SITE)
+    monkeypatch.setattr(customer_auth, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(source, "get_signing_keys", fetch)
+    with ThreadPoolExecutor(4) as pool:
+        # Nothing is known yet: everyone waits for the one fetch.
+        cold = [pool.submit(source.lookup, "one") for _ in range(3)]
+        assert started.wait(5)
+        assert not any(future.done() for future in cold)
+        finish.set()
+        assert all(future.result(5) is first for future in cold)
+        assert calls == [True]
+        # A stranger's unknown key id starts a slow refresh.
+        started.clear()
+        finish.clear()
+        clock[0] += 16
+        stranger = pool.submit(source.lookup, "two")
+        assert started.wait(5)
+        clock[0] += 16
+        known = pool.submit(source.lookup, "one")
+        try:
+            assert known.result(2) is first
+            # A new key may be on its way, so this is not yet a refusal.
+            with pytest.raises(jwt.PyJWKClientConnectionError):
+                pool.submit(source.lookup, "three").result(2)
+        finally:
+            finish.set()
+        assert stranger.result(5) is second
+        assert calls == [True, True]
+        with pytest.raises(jwt.PyJWKClientError, match="Unknown"):
+            source.lookup("three")
 
 
 def test_directory_departure_leaves_a_personal_home(api: TestClient, db: Session) -> None:

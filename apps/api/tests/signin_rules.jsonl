@@ -68,7 +68,7 @@
 {"id": "P67", "rule": "key retry cooldown", "path": "app/services/customer_auth.py", "old": "now - self.attempt >= 15", "new": "True", "test": "signin::test_signing_key_cache_bounds", "nth": 1}
 {"id": "P68", "rule": "key soft expiry", "path": "app/services/customer_auth.py", "old": "now - self.fetched >= 300", "new": "False", "test": "signin::test_signing_key_cache_bounds", "nth": 1}
 {"id": "P69", "rule": "key hard expiry", "path": "app/services/customer_auth.py", "old": "monotonic() - self.fetched < 600", "new": "True", "test": "signin::test_signing_key_cache_bounds", "nth": 1}
-{"id": "P70", "rule": "key outage", "path": "app/services/customer_auth.py", "old": "if self.offline:", "new": "if False:", "test": "signin::test_signing_key_cache_bounds", "nth": 1}
+{"id": "P70", "rule": "key outage", "path": "app/services/customer_auth.py", "old": "if self.offline or self.busy:", "new": "if self.busy:", "test": "signin::test_signing_key_cache_bounds", "nth": 1}
 {"id": "P71", "rule": "key error", "path": "app/services/customer_auth.py", "old": "if settings.auth_self_hosted:", "new": "if False:", "test": "signin::test_key_outage_is_retryable", "nth": 2}
 {"id": "P72", "rule": "signed old time", "path": "app/services/signin.py", "old": "sid or None", "new": "sid", "test": "signin::test_phone_overlap", "nth": 1}
 {"id": "P73", "rule": "old app delete", "path": "app/services/signin.py", "old": "sid == \"\" and action == \"delete\"", "new": "False", "test": "signin::test_phone_overlap", "nth": 1}
@@ -723,3 +723,9 @@
 {"id": "D161", "path": "database", "rule": "ending a login revokes its browser", "old": "", "new": "DROP TRIGGER browser_revoked ON auth.\"session\"", "nth": 1, "test": "database_authority"}
 {"id": "D162", "path": "auth.revoke_browser", "rule": "a login that ran out keeps the browser known", "old": "OLD.\"expiresAt\">now()", "new": "true", "nth": 1, "test": "database_authority"}
 {"id": "D163", "path": "auth.end_sessions", "rule": "ending all logins revokes signed out browsers", "old": "DELETE FROM auth.known_browser WHERE uid=who;", "new": "", "nth": 1, "test": "database_authority"}
+{"id": "P83", "path": "app/services/customer_auth.py", "rule": "any failed refresh is an outage", "old": "except Exception as error:", "new": "except jwt.PyJWKClientConnectionError as error:", "nth": 1, "test": "signin::test_an_unusable_key_answer_is_an_outage"}
+{"id": "P84", "path": "app/services/customer_auth.py", "rule": "an unusable refresh keeps the known keys", "old": "                if keys:\n", "new": "                if True:\n", "nth": 1, "test": "signin::test_an_unusable_key_answer_is_an_outage"}
+{"id": "P85", "path": "app/services/customer_auth.py", "rule": "a running refresh is not a refusal", "old": "if self.offline or self.busy:", "new": "if self.offline:", "nth": 1, "test": "signin::test_one_slow_refresh_holds_up_nobody_with_a_known_key"}
+{"id": "P86", "path": "app/services/customer_auth.py", "rule": "one key refresh at a time", "old": "not self.busy and now - self.attempt", "new": "now - self.attempt", "nth": 1, "test": "signin::test_one_slow_refresh_holds_up_nobody_with_a_known_key"}
+{"id": "P87", "path": "app/services/customer_auth.py", "rule": "a cold start waits for the fetch in flight", "old": "elif not self.good:", "new": "elif False:", "nth": 1, "test": "signin::test_one_slow_refresh_holds_up_nobody_with_a_known_key"}
+{"id": "P88", "path": "app/services/customer_auth.py", "rule": "nobody with a known key waits for a refresh", "old": "elif not self.good:", "new": "else:", "nth": 1, "test": "signin::test_one_slow_refresh_holds_up_nobody_with_a_known_key"}
