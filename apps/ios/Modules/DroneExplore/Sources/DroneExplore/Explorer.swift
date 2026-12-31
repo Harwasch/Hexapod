@@ -51,8 +51,9 @@ public actor DroneExplorer: DroneExploring {
   private var aligned = false
   private var returning = false, landing = false
   private var rescanUntil = 0.0
-  private var padHeading: Double?
-  private var padUntil = 0.0
+  private var padPass = PadPass()
+  public private(set) var padTimeouts = 0
+  public private(set) var awaitingGuardLanding = false
   private var inspectingPad = false
   private var regroup = false
   private var slowLeg = false
@@ -195,7 +196,9 @@ public actor DroneExplorer: DroneExploring {
     returning = false
     landing = false
     rescanUntil = 0
-    padHeading = nil
+    padPass = PadPass()
+    padTimeouts = 0
+    awaitingGuardLanding = false
     inspectingPad = false
     slowLeg = false
     regroup = false
@@ -281,45 +284,55 @@ public actor DroneExplorer: DroneExploring {
     let down = profile.gimbalRange.lowerBound
     let hold = FlightWish(phase: .hover, gimbalPitch: down)
     let age = now - min(pose.time, telemetry.receivedAt)
-    let margin =
-      0.08
-      + pose.sweepBound(
-        age: age, speed: 0, braking: profile.fullStick?.braking ?? 0, wind: profile.wind)
-    let half = profile.halfExtents.length + margin
+    var proof = pose
+    if let visual = pose.velocity, let fc = telemetry.velocity,
+      (visual - DriftControl.worldVelocity(fc, body: body)).length > 0.03
+    {
+      proof.velocityError = max(proof.velocityError, 0.08)
+    }
+    let half =
+      profile.halfExtents.length + 0.08
+      + proof.sweepBound(
+        age: age, speed: 0, braking: profile.fullStick?.braking ?? 0, wind: profile.wind + 0.12)
     guard pose.source == .camera, half.isFinite else { return hold }
     let footprint = Point(repeating: half)
-    if case .clear(_, let seen) = map.landingShaft(at: p, halfExtents: footprint),
+    let lateral = (Point(home.x, p.y, home.z) - p).length
+    if lateral < 0.10, case .clear(_, let seen) = map.landingShaft(at: p, halfExtents: footprint),
       (0...0.5).contains(now - seen)
     {
+      padPass.finish()
       return land()
     }
-
-    // Align the short edge of the photo with the grid. The gimbal may
-    // stop before nadir, so the near edge determines the required height.
-    if padHeading == nil {
-      padHeading = (body.yaw / (.pi / 2)).rounded() * (.pi / 2)
-      padUntil = now + 8
-    } else if now >= padUntil {
-      // Clear persistent shadow cells along the near edge from another
-      // azimuth. Every support observation still expires independently.
-      padHeading = wrapped((padHeading ?? body.yaw) + .pi / 2)
-      padUntil = now + 5
+    guard padPass.start(at: now, position: p, home: home, yaw: body.yaw, final: true) else {
+      return hold
     }
-    let yaw = wrapped((padHeading ?? body.yaw) - body.yaw)
-    let target = min(
-      2, (half + Key.size / 2) / max(0.1, tan(atan(0.5 / profile.lens.fy) - (.pi / 2 + down))))
-    let above = p.y - map.padHeight
-    if abs(yaw) > 0.012 {
-      return .init(phase: .turn, turn: max(-0.7, min(0.7, yaw * 1.6)), gimbalPitch: down)
-    }
-    if above < target - 0.02 {
-      let up = Point(0, 1, 0)
-      let rise = min(0.08, target - above)
-      if map.freeTravel(from: p, along: up, halfExtents: footprint, limit: rise) == rise {
-        return .init(phase: .goHome, velocity: up * min(0.25, target - above), gimbalPitch: down)
+    if padPass.expired(at: now) {
+      padPass.finish()
+      padTimeouts += 1
+      // Never manufacture a clear shaft. While there is time, spend
+      // another pass collecting different views, then come back.
+      if (budget ?? 0) > returnSeconds + 70, pose.confidence >= 0.75,
+        pose.error <= 0.08, !routeHome.isEmpty
+      {
+        inspectingPad = false
+        returning = false
+        regroup = false
+        sinceProgress = now
+        path = []
+        pitches = []
+        target = Viewpoint(position: p, yaw: body.yaw, pitch: 0, score: 0)
+        guidance.arcStart = nil
+        sweep = 0
+        return .init(phase: .hover)
       }
+      // LAND is a request to FlightGuard to seek a verified site. Only
+      // the guard can order an unverified descent on its existing rules.
+      awaitingGuardLanding = true
+      return land()
     }
-    return hold
+    return padPass.look(
+      from: p, home: home, map: map, box: footprint, now: now,
+      measuredPitch: telemetry.gimbalPitch ?? 0)
   }
 
   private func headHome() {
@@ -367,7 +380,7 @@ public actor DroneExplorer: DroneExploring {
     // Score the same pitch we intend to fly. Neither a map refresh nor a
     // recovery request can substitute another pitch mid-pass.
     if let stage { wish.gimbalPitch = stage.pitch }
-    if !inspectingPad && (pass?.returning != true || wish.phase == .goHome) {
+    if !padPass.active && !inspectingPad && (pass?.returning != true || wish.phase == .goHome) {
       let bound = pose.sweepBound(
         age: now - min(pose.time, t.receivedAt), speed: 0.16,
         braking: profile.fullStick?.braking ?? 0, wind: profile.wind)
@@ -388,7 +401,9 @@ public actor DroneExplorer: DroneExploring {
           direction: direction, request: request, pose: pose, telemetry: t,
           profile: profile, map: survey.volume, now: now)
       }
-      if drift.expired {
+      if drift.expired && padPass.active {
+        if !padPass.final { padPass.finish() }
+      } else if drift.expired {
         // Do not spend a battery cycling through rejected starts. Recheck
         // the route home. The landing proof is still independent.
         if pass != nil { pass?.returning = true } else { headHome() }
@@ -413,6 +428,7 @@ public actor DroneExplorer: DroneExploring {
     -> (pass: CameraPass, pitch: Double)?
   {
     guard let goal = goalPosition else { return nil }
+    if padPass.active && !padPass.final { return (.sampling, padPass.pitch) }
     if inspectingPad
       || (pass?.returning == true
         && (camera.pass == .pad
@@ -543,7 +559,12 @@ public actor DroneExplorer: DroneExploring {
     if let first = routeHome.first, map.clear(p, first, box),
       zip(routeHome, routeHome.dropFirst()).allSatisfy({ map.clear($0, $1, box) })
     {
-      returnSeconds = FlightBudget.travel(from: p, path: routeHome) + 12
+      returnSeconds =
+        FlightBudget.travel(from: p, path: routeHome) + 12 + abs(
+          (routeHome.last ?? home).y - home.y) / 0.18
+    } else if let above = map.padApproach(from: p, home: home, box: box) {
+      routeHome = [above]
+      returnSeconds = FlightBudget.travel(from: p, path: routeHome) + 12 + abs(p.y - home.y) / 0.18
     } else if map.clear(p, home, box) {
       routeHome = [home]
       returnSeconds = FlightBudget.travel(from: p, path: routeHome) + 12
@@ -585,9 +606,29 @@ public actor DroneExplorer: DroneExploring {
         sinceProgress = now
       }
     }
-    if returning, (p - home).length < 0.06 || inspectingPad {
+    if returning,
+      (p - home).length < 0.06 || inspectingPad
+        || (routeHome.count == 1 && (p - routeHome[0]).length < 0.06)
+    {
       inspectingPad = true
       return inspectPad(map, pose: pose, body: body, profile: profile, telemetry: t, now: now)
+    }
+    if trackerAware && !returning && pose.source == .camera && pose.camera != nil
+      && pose.velocity != nil && t.velocity != nil && t.gimbalPitch != nil
+      && remaining > returnSeconds + 70
+    {
+      padPass.rearm(away: (p - home).length, station: visited.count)
+      if padPass.start(at: now, position: p, home: home, yaw: body.yaw, final: false) {
+        sinceProgress = now
+        if !padPass.expired(at: now) {
+          return padPass.look(
+            from: p, home: home, map: map, box: box, now: now, measuredPitch: t.gimbalPitch ?? 0)
+        }
+        padPass.finish()
+        guidance.arcStart = nil
+      }
+    } else if padPass.active && !padPass.final {
+      padPass.finish()
     }
     if !returning && !path.isEmpty && now - sinceProgress > 6,
       visited.allSatisfy({ ($0 - p).length > 0.5 }), remaining > returnSeconds + 65
@@ -710,7 +751,7 @@ public actor DroneExplorer: DroneExploring {
           if let next = routes.best(
             survey: survey, visited: visited, returnPath: routeHome,
             seconds: remaining - returnSeconds, infill: slow,
-            lens: trackerAware ? profile.lens : nil)
+            lens: trackerAware ? profile.lens : nil, currentBound: pose.positionBound(age: age))
           {
             path = routes.path(to: next.position)
             if !path.isEmpty {

@@ -97,3 +97,18 @@ extension Volume {
     return best
   }
 }
+
+extension Volume {
+  /// Home is an airborne staging point. A change of altitude to inspect
+  /// the pad does not require a trip back through the old cruise height.
+  /// This only prices a proved route to the launch column. A descent
+  /// always requires its own fresh shaft check.
+  func padApproach(from p: Point, home: Point, box: Point) -> Point? {
+    let above = Point(home.x, p.y, home.z)
+    guard p.sane, home.sane, (p - above).length <= 0.8,
+      (0.65...2.2).contains(p.y - padHeight),
+      pad.contains(Key(launch).column), clear(p, above, box)
+    else { return nil }
+    return above
+  }
+}
