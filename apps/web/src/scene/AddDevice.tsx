@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState } from "react";
-import { Check, CircleAlert, Plus, Smartphone, Upload, Video, X } from "lucide-react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { Check, CircleAlert, Drone, Plus, Smartphone, Upload, Video, X } from "lucide-react";
 import { apiBase, browserCamera, sceneHeaders } from "./api";
 import { EmptyRoom } from "./EmptyRoom";
 import { Tapo } from "./Tapo";
 import { PairCode, ScanIcon } from "./Pairing";
 import { PhoneCode } from "./PhoneCode";
+
+import type { Sensor } from "./room";
+const Setup = lazy(() => import("./drone/Setup"));
 
 function Observations({ id }: { id: string }) {
   const [status, setStatus] = useState<"" | "busy" | "done" | "failed">("");
@@ -88,6 +91,7 @@ export function FirstDevice({ id }: { id: string }) {
 export function AddDevice({
   id,
   paired,
+  drones,
   arriving = false,
   coded = false,
   camera = false,
@@ -97,6 +101,7 @@ export function AddDevice({
 }: {
   id: string;
   paired: boolean;
+  drones?: Sensor[];
   /** A sensor is sending now. */
   arriving?: boolean;
   /** The panel already shows the phone's code, so only cameras are added here. */
@@ -107,8 +112,8 @@ export function AddDevice({
   again?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const [picked, setKind] = useState<"Phone" | "Camera">("Phone");
-  const kind = coded || camera ? "Camera" : picked;
+  const [picked, setKind] = useState<"Phone" | "Camera" | "Drone">("Phone");
+  const kind = picked === "Phone" && (coded || camera) ? "Camera" : picked;
   const offer = useOffer(id, open && kind === "Phone");
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -167,6 +172,12 @@ export function AddDevice({
                 <Video />
                 Camera
               </button>
+              {drones && (
+                <button aria-pressed={kind === "Drone"} onClick={() => setKind("Drone")}>
+                  <Drone />
+                  Drone
+                </button>
+              )}
             </div>
             <button aria-label="Close" title="Close" onClick={close}>
               <X />
@@ -174,6 +185,11 @@ export function AddDevice({
           </div>
           {kind === "Phone" && <Code id={id} offer={offer} fallback="Unavailable" />}
           {kind === "Camera" && <Tapo id={id} paired={paired} />}
+          {kind === "Drone" && drones && (
+            <Suspense fallback={null}>
+              <Setup scene={id} drones={drones} close={close} />
+            </Suspense>
+          )}
           {new URLSearchParams(location.search).get("dev") === "1" && <Observations id={id} />}
         </dialog>
       )}
