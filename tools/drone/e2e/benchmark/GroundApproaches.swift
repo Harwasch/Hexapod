@@ -86,6 +86,9 @@ enum GroundApproaches {
     object: String, codec: Codec) throws -> (Double, Double, String, Int, Int)
   {
     var detector = LandingCheck(scan: scan, hardRangeLimit: 0.012)
+    var reduced = detector
+    var diagnostic = -1.0
+    var first = -1.0, age = -1.0
     var counts: [String: Int] = [:]
     var maxCPU = 0, maxElapsed = 0
     let start = scene.seed % (errors.count - 29)
@@ -112,12 +115,33 @@ enum GroundApproaches {
       maxElapsed = max(maxElapsed, Int((DispatchTime.now().uptimeNanoseconds - wall) / 1000))
       maxCPU = max(maxCPU, GroundStudy.cpuMicroseconds() - cpu)
       counts[result.status.rawValue, default: 0] += 1
-      if let proof = result.proofSince, result.view != nil, t + e.age <= 5 {
-        return (t + e.age - 2, t + e.age - proof, "matched", maxCPU, maxElapsed)
+      if first < 0, let proof = result.proofSince, result.view != nil, t + e.age <= 5 {
+        first = t + e.age - 2
+        age = t + e.age - proof
       }
+      if scene.object == "clean", diagnostic < 0 {
+        // Counterfactual sensor improvement on the same decoded pictures.
+        // Preserve lock outages and the recorded age. This track never
+        // enters the scored decision or the pilot.
+        var better = fix
+        if let offset = e.offset, let q = e.rotation {
+          var camera = key.depth.camera
+          camera.position += offset * 0.25
+          let v = q * (q.w < 0 ? -0.25 : 0.25) + SIMD4<Double>(0, 0, 0, 0.75)
+          camera.rotation = product(camera.rotation, v / sqrt((v * v).sum()))
+          better.camera = camera
+          better.body?.position = camera.position
+          better.error = max(0.01, e.sigma * 0.25)
+        }
+        let alternate = reduced.observe(key.picture, pose: better, now: t + e.age,
+          telemetry: Telemetry(receivedAt: t, flight: .flying), profile: SimulatedWorld.profile,
+          map: Shaft(time: t), since: 1)
+        if alternate.view != nil && t + e.age <= 5 { diagnostic = t + e.age - 2 }
+      }
+      if first >= 0 && (scene.object != "clean" || diagnostic >= 0) { break }
     }
     let status = counts.keys.sorted().max { counts[$0]! < counts[$1]! }!
-    return (-1, -1, status, maxCPU, maxElapsed)
+    return (first, age, first >= 0 ? "matched" : status, maxCPU, maxElapsed, diagnostic)
   }
 
   static func run(_ mode: String, _ python: String, _ script: String) throws {
@@ -128,7 +152,7 @@ enum GroundApproaches {
     let scenes = try JSONDecoder().decode([Scene].self, from: Data(contentsOf: URL(fileURLWithPath: tasks)))
     guard errors.count >= 30 else { throw DroneFailure.unsupported }
     let codec = try Codec("-", python, script, colour: true)
-    print("seed,floor,height,pitch,reference,speed,object,seconds,age,status,cpu,us,paired")
+    print("seed,floor,height,pitch,reference,speed,object,seconds,age,status,cpu,us,paired,reduced")
     for scene in scenes {
       var keys = try (0..<2).map { try reference(scene, index: $0, similar: false, codec: codec) }
       if scene.reference == "similar" {
@@ -143,7 +167,7 @@ enum GroundApproaches {
           codec: codec).0
       }
       print("\(scene.seed),\(scene.floor),\(scene.height),\(scene.pitch),\(scene.reference),\(scene.speed),"
-        + "\(scene.object),\(result.0),\(result.1),\(result.2),\(result.3),\(result.4),\(paired)")
+        + "\(scene.object),\(result.0),\(result.1),\(result.2),\(result.3),\(result.4),\(paired),\(result.5)")
     }
     try codec.finish()
   }

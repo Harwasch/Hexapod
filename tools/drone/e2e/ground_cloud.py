@@ -24,9 +24,9 @@ def scenes(sample):
     seed = 300000 if sample else 600000
     for floor in FLOORS:
         if sample:
-            for n, obj in enumerate(("clean",) * 3 + CORE + LIMITS):
+            for n, obj in enumerate(("clean",) * 6 + CORE + LIMITS + ("rotors", "lamp", "blur")):
                 yield dict(seed=seed, floor=floor, pitch=-45 - 5 * (n % 3), height=1.5,
-                           object=obj, reference="similar", speed=0.0)
+                           object=obj, reference="down" if 3 <= n < 6 else "similar", speed=0.0)
                 seed += 1
             continue
         for pitch, height in [(p, h) for p in (-45, -50, -55) for h in (1.2, 1.5, 2.0)] + [(-85, 2.0)]:
@@ -97,6 +97,11 @@ def score(rows):
                      and int(r["pitch"]) != -85]
             target = {"wood": 90, "carpet": 90, "tiles": 90, "plain": 70}.get(floor)
             print(f"| {floor} {ref} | {rate(group)} | {str(target)+'%' if target else '—'} |")
+    clean_approach = [r for r in clean if int(r["pitch"]) != -85]
+    print("\nThese counts include outages and all failed registrations.")
+    print("For the same clean frames with one quarter of the recorded pose error,",
+          sum(float(r["reduced"]) >= 0 for r in clean_approach), "of", len(clean_approach),
+          "approaches passed. This diagnostic retains lost locks.")
     print("\nDominant refusal per failed clean sequence\n")
     print(dict(Counter(r["status"] for r in clean if not passed(r))))
     print("\nMaximum CPU and elapsed µs across frames", max(int(r["cpu"]) for r in rows),

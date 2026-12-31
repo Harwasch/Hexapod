@@ -34,3 +34,13 @@ def test_changed_pass_fails_the_study_even_without_a_passing_empty_pair():
                     object="wire5", paired="-1", seconds="0.5", cpu="3", us="6")
     assert score([template])
     assert not score([dict(template, seconds="-1")])
+
+
+def test_reduced_error_diagnostic_does_not_become_a_pass(capsys):
+    row = dict(floor="wood", pitch="-50", height="1.5", reference="similar", speed="0",
+               object="clean", paired="-1", seconds="-1", status="unmatched", reduced="0.5",
+               cpu="3", us="6")
+    score([row])
+    output = capsys.readouterr().out
+    assert "wood similar | 0/1" in output
+    assert "1 of 1 approaches passed" in output
