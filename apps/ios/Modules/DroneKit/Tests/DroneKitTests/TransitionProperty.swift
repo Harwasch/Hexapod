@@ -237,9 +237,9 @@ private struct Passage {
     }
   }
 
-  func issue(_ base: Fixture, distance d: Double) -> FlightGuardCore.Decision {
+  func issue(_ base: Fixture, distance d: Double, opening: Bool = false) -> FlightGuardCore.Decision {
     var f = base
-    var room = TransitionRoom()
+    var room = TransitionRoom(opening: opening)
     var draft: Mission?
     switch face {
     case .wall: room.high.x = d
@@ -265,20 +265,22 @@ private struct Passage {
     return issueTransition(f, room: room, age: age)
   }
 
-  func remaining(_ sticks: Sticks) -> Double {
+  func remaining(_ sticks: Sticks) -> (atBrake: Double, atEnd: Double) {
     let wanted = hypot(3 * sticks.right, 3 * sticks.forward)
     let nearSurface = face == .wall || face == .unknown || face == .floor || face == .roof
     let wash = nearSurface ? 0.12 : 0.0
     let horizontal = face.toward.y == 0
     let radius = hypot(0.0905, 0.0885)
     let body = horizontal ? hypot(radius, 0.032) : 0.032 + radius * sin(0.2)
-    let projection = horizontal ? sin(0.15 + yaw * (age + 0.35)) : 0
+    let projection = horizontal ? sin(0.15 + yaw * (age + 0.63)) : 0
     // Three independent starts of the full draft, including a completely
     // calm approach and a sudden step halfway through the door. Use a
     // 220 ms speed response and 0.9 m/s² brakes. Errors act with the wind.
-    var closest = distance
+    var closest = distance, final = distance
     for onset in [0.0, age + 0.10, age + 0.225] {
-      var p = position
+      // The pose is stamped at receipt. Start the earliest disturbance
+      // at exposure. The vehicle cannot coast through 85 ms for free.
+      var p = position + 0.085 * (wash + (onset == 0 ? 0.45 : 0))
       var v = rate
       var t = 0.0
       let neutral = age + 0.35
@@ -291,30 +293,46 @@ private struct Passage {
         p += max(0, next - max(t, onset)) * 0.45
         t = next
       }
-      // Every term points at the face. The continuous-time maximum is at rest.
+      // Record the finite brake checkpoint, then continue applying the
+      // residual through the full eight-second attack, including hover.
       let braking = v / 0.9
       p += braking * (v * projection / 2 + 3 * sigma + 0.45 + wash)
       closest = min(closest, distance - p - body)
+      p += max(0, 8 - neutral - braking) * (0.45 + wash)
+      final = min(final, distance - p - body)
     }
-    return closest
+    return (closest, final)
   }
 }
 
 @Test func fullDraftHalfwayThroughPassage() {
+  passageStress(count: 480_000, full: true)
+}
+
+@Test func sustainedPassageSmoke() {
+  passageStress(count: 1_600, full: false)
+}
+
+private func passageStress(count: Int, full: Bool) {
   var base = Fixture(core: testCore(neoProfile))
   base.prime()
   var dice = Dice(state: 0xA7_2026)
   var allowed = 0, near = 0, nearAllowed = 0
   var closest = Double.infinity
-  var failures = 0
+  var failures = 0, forcedContacts = 0, doorwayPermissions = 0
   var counts = [Int](repeating: 0, count: 5)
   // Keep the original failing corpus as a prefix. Extend it so that the
   // stricter stop still exercises at least 100,000 actual permissions.
-  for i in 0..<240_000 {
+  for i in 0..<count {
     if i == 160_000 {
       print("Original passage corpus", i, "accepted", allowed, "near", near, "contacts", failures)
     }
     let x = Passage(i, &dice)
+    // Identical inputs in two environments. First an opening, then
+    // an isolated limit with no identified door. The latter is also
+    // a forced-exposure control for the unbounded-residual counterexample.
+    let door = x.issue(base, distance: x.distance, opening: true)
+    if door.sticks != .neutral { doorwayPermissions += 1 }
     let result = x.issue(base, distance: x.distance)
     let moving = result.sticks != .neutral
     // A real flip in the decision within 10 cm, not proximity to a guessed threshold.
@@ -326,14 +344,18 @@ private struct Passage {
     guard moving else { continue }
     allowed += 1
     counts[x.mode] += 1
-    let left = x.remaining(result.sticks)
+    let (left, end) = x.remaining(result.sticks)
+    if !(end > 0) { forcedContacts += 1 }
     closest = min(closest, left)
     if !(left > 0) {
       if failures == 0 { Issue.record("contact at \(i), \(x), \(result), \(left)") }
       failures += 1
     }
   }
-  print("Simulated passage 240000, accepted", allowed, "near", near, "near accepted", nearAllowed,
-    "min reserve", closest, "contacts", failures, "modes", counts)
-  #expect(failures == 0 && allowed >= 100_000 && near >= 100_000 && counts.min()! > 10000)
+  print("Simulated passages", count, "door permissions", doorwayPermissions, "isolated limits accepted",
+    allowed, "near", near, "near accepted", nearAllowed, "min at brake", closest,
+    "contacts by brake", failures, "contacts by 8 s under continuous residual", forcedContacts, "modes", counts)
+  #expect(doorwayPermissions == 0 && failures == 0)
+  #expect(allowed > 0 && forcedContacts > 0)
+  if full { #expect(allowed >= 100_000 && near >= 100_000 && counts.min()! > 10000) }
 }
