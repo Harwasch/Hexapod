@@ -394,3 +394,26 @@ private func flying() async throws -> Stage {
   try await s.pump { await s.aircraft.lands > 0 }
   try await s.land()
 }
+
+/// The one test on FlightGuard itself. It reads the system clock, so a stalled machine gets another try.
+@Test(arguments: [ReturnBudget.seconds(0), .noKnownWayHome])
+func flightGuardAsksForAWayHome(home: ReturnBudget) async throws {
+  let aircraft = Aircraft(TestClock())
+  let safety: any MissionGuard = FlightGuard(drone: aircraft)
+  var reason = ""
+  for _ in 0..<400 where !["battery", "started"].contains(reason) {
+    try await Task.sleep(for: .milliseconds(40))
+    let now = ProcessInfo.processInfo.systemUptime
+    var report = sample(now)
+    report.attitude = .zero
+    await safety.observe(report)
+    await safety.steer(
+      FlightWish(phase: .hover), pose: estimate(now), at: now,
+      space: Room(below: .clear(surfaceHeight: 0, seenAt: now)), home: home)
+    do {
+      try await safety.launch()
+      reason = "started"
+    } catch DroneFailure.refused(let why) { reason = why }
+  }
+  #expect(reason == (home == .noKnownWayHome ? "battery" : "started"))
+}

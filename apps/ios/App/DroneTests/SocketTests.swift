@@ -72,9 +72,12 @@ private func until(_ check: () async -> Bool) async throws {
 @Test func socketNeverKeepsOldPackets() async throws {
   let time = Mutex(1.0)
   let link = DatagramLink(clock: { time.withLock { $0 } })
+  let early = FakeSocket()
+  _ = link.attach(early)
+  await #expect(throws: DroneFailure.notConnected) { try await link.send(Data([1])) }
+  #expect(early.sent.withLock { $0.isEmpty })
   let socket = FakeSocket(stuck: true)
   let id = link.attach(socket)
-  await #expect(throws: DroneFailure.notConnected) { try await link.send(Data([1])) }
   link.ready(id, true)
   let first = Task { try await link.send(Data([2])) }
   try await until { socket.sent.withLock { $0.count } == 1 }

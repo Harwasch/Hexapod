@@ -58,8 +58,7 @@ struct MissionDisplay: Sendable {
   var canLaunch = false
 }
 
-/// Buffer one immutable snapshot by reference. Never carry the entire set of
-/// SIMD values in AsyncStream's internal queue or across iterator suspension.
+/// The newest display, handed to the screens as one reference instead of a copy of every field.
 final class MissionSnapshot: Sendable {
   let display: MissionDisplay
   init(_ display: MissionDisplay) { self.display = display }
@@ -353,7 +352,10 @@ actor DroneMission {
     }
   }
 
-  /// One picture with everything measured from it.
+  /// One picture with everything measured from it, passed between async functions by reference.
+  /// Swift 6.2 asks for 16 bytes too few when an async function keeps a four-wide Double vector
+  /// (World, a pose's rotation) alive across an await. The last values in its frame then overwrite
+  /// the next allocation. Keep such values in here or in synchronous helpers.
   private final class Observation: Sendable {
     let frame: CameraFrame
     let telemetry: Telemetry
@@ -402,6 +404,9 @@ actor DroneMission {
 
   private func guide(_ observation: Observation) async {
     guard prepared else { return }
+    let space = await explorer.freeSpace()
+    let home = await explorer.returnBudget()
+    // Last, so that its velocity crosses no other await (see Observation).
     let wish: FlightWish
     let stopped = cancelled.withLock { $0 }
     if !stopped && observation.pose.state == .locked && observation.telemetry.flight == .flying {
@@ -410,8 +415,6 @@ actor DroneMission {
     } else {
       wish = FlightWish(phase: .hover)
     }
-    let space = await explorer.freeSpace()
-    let home = await explorer.returnBudget()
     let now = clock()
     guard prepared, DroneFlow.fresh(observation.frame.time, at: now),
       DroneFlow.fresh(observation.telemetry.receivedAt, at: now)
