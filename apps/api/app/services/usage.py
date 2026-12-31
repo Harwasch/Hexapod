@@ -212,8 +212,16 @@ def stored_bytes(db: Session, owner: uuid.UUID) -> int:
     )
 
 
+def billing_settings(db: Session) -> Settings | None:
+    """Only a request with an active billing configuration opts into storage metering."""
+    value = db.info.get("billing")
+    if isinstance(value, Settings) and value.billing != "off":
+        return value
+    return None
+
+
 def check_writable(db: Session, owner: uuid.UUID) -> int | None:
-    settings: Settings | None = db.info.get("billing")
+    settings = billing_settings(db)
     if settings is None:
         return None
     org = db.get_one(Account, owner, with_for_update=True, populate_existing=True)

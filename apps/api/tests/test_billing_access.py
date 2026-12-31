@@ -362,3 +362,12 @@ def test_delete_and_leave(api: TestClient, db: Session) -> None:
     account.suspended_at = utcnow()
     db.commit()
     assert api.delete(V + "/me", headers=other).status_code == 202
+
+
+def test_inactive_upload_context(db: Session, engine: Engine) -> None:
+    s = options()
+    s.billing = "off"
+    db.info["billing"] = s
+    with counting(engine) as sql:
+        usage.admit_storage(db, uuid4(), None)
+    assert not sql

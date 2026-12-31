@@ -232,7 +232,7 @@ def register(
     )
     if (count or 0) >= MAX_SEGMENTS:
         raise ConflictError("this scan has reached its live segment limit")
-    if "billing" in db.info:
+    if usage.billing_settings(db) is not None:
         owner = db.scalar(
             select(Scene.owner_id)
             .join(SceneScan, SceneScan.scene_id == Scene.id)
