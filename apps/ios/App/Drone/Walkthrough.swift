@@ -1,5 +1,6 @@
 #if DEBUG
   import DroneKit
+  import DroneSimulated
   import Foundation
 
   /// DEBUG-only UI rehearsal. All flight transitions still go through the telemetry reducer.
@@ -13,6 +14,7 @@
       guard flow.stage.needsStop, flow.stage != .launch, flow.stage != .land else { return launch }
       return World(sin(coverage * 2 * Double.pi) * 1.1, 1.32, cos(coverage * 2 * Double.pi) * 1.4)
     }
+    private var readings = AircraftReadings(seed: 2)
     private var time = 0.0
     private var elapsed = 0.0
     var miss = false
@@ -22,10 +24,16 @@
       _ flight: Telemetry.Flight, phase: FlightWish.Phase = .hover,
       state: PoseEstimate.State = .locked, battery: Double = 84
     ) {
-      let t = Telemetry(
-        receivedAt: time, flight: flight, motorsOn: flight != .grounded,
-        batteryPercent: battery, height: flight == .grounded ? 0 : body.y, velocity: .zero,
-        recording: phase == .explore)
+      // UI transitions are sparse. Sample a short burst in the interval
+      // leading up to each scripted transition.
+      for i in (1...4).reversed() {
+        readings.enqueue(
+          Telemetry(
+            receivedAt: time - Double(i) * 0.05, flight: flight, motorsOn: flight != .grounded,
+            batteryPercent: battery, height: flight == .grounded ? 0 : body.y, velocity: .zero,
+            attitude: .zero, gimbalPitch: 0, recording: phase == .explore))
+      }
+      let t = readings.receive(at: time)
       flow.receive(t, now: time)
       let pose = Pose(position: body, rotation: SIMD4(0, 0, 0, 1))
       flow.tracked(
@@ -53,6 +61,7 @@
     }
 
     mutating func swap() {
+      readings = AircraftReadings(seed: 3)
       flow.swap(Data([1]))
       elapsed = 0
     }

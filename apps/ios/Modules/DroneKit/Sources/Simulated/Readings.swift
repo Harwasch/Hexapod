@@ -132,6 +132,19 @@ public struct AircraftReadings: Sendable {
     power[0] = truth.batteryCritical ? 8 : 0
     let charge = (truth.batteryPercent ?? 0) + gaugeBias + 0.35 * rng.sample()
     power[8] = truth.batteryPercent == nil ? 255 : UInt8(max(0, min(100, charge.rounded())))
+    // Standalone protocol comparisons can remove noise and latency but
+    // cannot remove wire quantization. In-process comparisons return truth.
+    if mode == .perfect {
+      put(h, 16, &motion)
+      put(forward, 18, &motion)
+      put(right, 20, &motion)
+      put(-v.y, 22, &motion)
+      put(angles.x / deg, 24, &motion)
+      put(angles.z / deg, 26, &motion)
+      put(atan2(sin(yaw),cos(yaw)) / deg, 28, &motion)
+      put(gimbal / deg, 0, &pitch)
+      power[8] = truth.batteryPercent.map { UInt8($0.rounded()) } ?? 255
+    }
     guard !drop || mode == .perfect else { return }
     let raw = Packet(
       sequence: UInt16(truncatingIfNeeded: next), motion: motion, power: power, gimbal: pitch,

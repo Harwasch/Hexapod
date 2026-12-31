@@ -94,6 +94,8 @@ targets:
       - package: Capture
       - package: LiveSplat
       - package: DroneKit
+      - package: DroneKit
+        product: DroneSimulated
       - package: DroneMission
       - package: Networking
       - package: LiveLink
