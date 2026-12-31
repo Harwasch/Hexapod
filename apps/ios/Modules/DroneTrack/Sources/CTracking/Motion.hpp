@@ -188,13 +188,12 @@ struct Guide {
     double dt = now - time;
     time = now;
     DTPrior p = packet;
-    // Pictures normally lag the telemetry stream. Interpolate between
-    // recent samples, with a bounded nominal 80 ms timing offset.
+    // Interpolate the measured relative time offset. Never extrapolate
+    // the gimbal or the heading. Velocity is integrated separately.
     if (dt > 0 && dt < 0.25 && std::isfinite(raw.yaw) && std::isfinite(packet.yaw) &&
         std::isfinite(raw.gimbal) && std::isfinite(packet.gimbal) &&
         norm(raw.velocity - packet.velocity) < 0.6 && std::abs(raw.gimbal - packet.gimbal) < 0.45) {
-      double w = std::min(1., 0.08 / dt);
-      p.velocity = p.velocity * (1 - w) + raw.velocity * w;
+      double w = std::clamp(packet.lag / dt, 0., 1.);
       p.yaw += w * std::remainder(raw.yaw - p.yaw, 2 * std::acos(-1.));
       p.gimbal += w * (raw.gimbal - p.gimbal);
       if (std::abs(raw.altitude - p.altitude) < 0.3)
@@ -222,11 +221,11 @@ struct Guide {
       calibration.active = false;
     }
     if (valid && step.valid && !speedRejected) {
-      // Integrate timing only along the horizontal motion channels.
-      // Pressure and the independent climb model own the vertical axis.
+      // Endpoint correction for integrating packet velocities on the
+      // exposure timeline. The chord regression's lag column remains
+      // a nuisance parameter so gain cannot absorb a clock error.
       Rotation a = centre.q * tilt(-previous.gimbal), b = step.camera.q * tilt(-packet.gimbal);
-      V delta = (b * flip(packet.velocity) - a * flip(previous.velocity)) * calibration.lead;
-      delta.y = 0;
+      V delta = (b * flip(packet.velocity) - a * flip(previous.velocity)) * (-packet.lag);
       if (norm(delta) < .06)
         step.camera.p = step.camera.p + delta;
       calibration.add(centre.q * tilt(-previous.gimbal), step.camera.q * tilt(-packet.gimbal),

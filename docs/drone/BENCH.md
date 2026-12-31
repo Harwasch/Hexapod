@@ -216,3 +216,58 @@ most 85 ms. Validate combined surface response at a bookcase, corners and
 intersecting surfaces. The simulated resultant is capped at 0.25 × max(0,
 0.47 − d) m/s using the nearest centre separation. Overlapping surfaces cannot
 each claim the entire wash budget. The real bound still needs measurement.
+
+## Picture and speed timing for the link and track checks
+
+Record per unit, firmware, stream mode and cold start. Use a flashing time
+code in the camera view and an external timestamped pose reference sharing
+that clock. Map both clocks to the phone monotonic clock with sync pulses at
+the start and end. Save clock fit residuals, exposure midpoint, image arrival
+before decoding, tracker delivery, speed packet order, arrival and values.
+Measure exposure-to-arrival separately from the relative speed offset.
+
+Use the supervised marked loop above with distinct starts, stops, climbs
+and changes of direction. Fit the time shift of the body speed against
+reference velocity, accounting for any averaging interval. Fit gain and
+bias separately. Positive offset means speed samples later than the image
+for equal arrival stamps. Report repeatability, drift, jitter, dropouts and
+tails by unit and flight, including poor links. Hover alone cannot identify it.
+
+Compare the online estimate and three-sigma interval against independent
+runs, including the uncalibrated start. Check the exposure-time position
+and velocity bounds on every usable picture. Retain the raw logs and
+worst misses. Leave autonomy locked if reference uncertainty prevents
+verification, a timing assumption fails or a bound is exceeded.
+
+## Controller readings against surveyed truth
+
+Do this in the protected instrumented range before using the simulated reading
+model as evidence. Keep hardware autonomy locked. Capture unmodified DUML
+bodies and sequence numbers, sensor sample times if available, phone receipts,
+video exposure times and an independent synchronized six-axis optical track.
+Survey the tracked origin, battery gauge reference and physical gimbal angle
+independently. Keep reference uncertainty and clock residuals in each trace.
+
+1. Compare FC03/43 signed height and each world speed axis before rotation
+   against metrology. Use stillness, slow drift across each rounding boundary,
+   reversals and calibrated traversals on textured surfaces, blank floors and
+   grass. Estimate per-flight gain, bias, correlation time and residuals on
+   each axis, including missing and stuck-zero runs. Check axes after rotation
+   during a turn, pressure drift at fixed heights and return to launch zero.
+2. Sweep pitch, yaw, roll and the gimbal separately against the optical track
+   and surveyed angle targets. Include wrap, motor vibration, indoor magnetic
+   disturbances, long holds and changes of direction. Measure stationary bias,
+   drift over each battery, lag, hysteresis and quantization of FC03/43 and 04/05.
+3. Compare FC03/55 percentages to a calibrated charge and energy integrator
+   across packs, loads, temperature and discharge. Measure gauge error, stale
+   updates, critical flag onset and energy still available then.
+4. For every channel measure delay, jitter, missing bursts and reordering with
+   both clean and congested links. Verify receipt age after replay and gap
+   repair. Repeat across aircraft and cold starts. Compare held-out maxima,
+   tails, serial correlations and joint errors with the assumed envelope in
+   DroneSimulated/Readings.swift. Any exceedance, missing reference or unknown
+   clock relation requires revisiting the model and clearance proof.
+5. Independently track the phone through high and low sweeps. Check camera
+   origin, heading drift and common scale error against surveyed planes at
+   varied ranges, grazing angles and reflective surfaces. Include invalid
+   ranges, depth registration, moving foreground and the measured launch pose.

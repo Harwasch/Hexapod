@@ -8,6 +8,9 @@ struct Observation {
   Pose pose;
   Matches points;
   double time;
+  // Differential pose error at this endpoint. The spin frame itself
+  // is common and cancels when forming a baseline.
+  double endpoint = 0, angular = 0;
 };
 
 // A point at optical depth z along ray r projects as R*r + t/z.
@@ -295,13 +298,11 @@ struct Window {
 
     const Camera &k = now.image.k;
     int count = 0, tracked = 0, peaks = 0, consistent = 0;
+    std::vector<int> returns;
     double variance = 0;
     // Two poses carry spin-scale error. Shared calibration bias cannot
     // be divided by the number of successful patch matches.
     const double common = 0.045 + std::sqrt(2.) * spinSigma;
-    const double duration = now.time - far->time;
-    const double translation = speedNoise * std::sqrt(0.1 * duration) / baseline;
-    const double anglePixels = yawNoise * std::sqrt(duration) * k.fx;
     // A silhouette can support optical flow even when no voxel can
     // be cleared. Retry sparse maps on complementary pixels and fresh
     // exposures, without feeding extra points into pose refinement.
@@ -327,6 +328,15 @@ struct Window {
         if (!near)
           break;
       }
+      // Use the actual pair, including when retrying on a shorter
+      // baseline. Scale error is shared by every patch on this pair.
+      const double duration = now.time - far->time;
+      const double separation = norm(now.pose.p - far->pose.p);
+      const double endpoint = std::hypot(now.endpoint, far->endpoint);
+      const double translation =
+          std::hypot(endpoint, speedNoise * std::sqrt(0.1 * duration)) / separation;
+      const double anglePixels =
+          std::hypot(std::hypot(now.angular, far->angular), yawNoise * std::sqrt(duration) * k.fx);
       const bool addTracks = !extra && augment && tracked < 16;
       if (!field && !addTracks && (!publish || count >= 16))
         break;
@@ -355,7 +365,11 @@ struct Window {
           double z = (sa * sa + sb * sb) / (u * sb * sb + v * sa * sa);
           // A common pose component remains even on agreement. Pixel error
           // projects into range in inverse proportion to parallax.
-          double var = common * common + translation * translation +
+          // Motion almost along the ray gives a much smaller effective
+          // baseline. Use the transverse separation for pose noise.
+          const double transverse = norm(cross(a.direction, a.offset)) / norm(a.direction);
+          double relativeMotion = translation * separation / std::max(.001, transverse);
+          double var = common * common + relativeMotion * relativeMotion +
                        (1 + anglePixels * anglePixels) * sa * sa +
                        0.25 * (v - u) * (v - u) / (u * u);
           if (field) {
@@ -370,11 +384,16 @@ struct Window {
             // independently of whether they can clear a voxel.
             now.points.push_back({now.pose.world(r * z), p});
           }
+          // An unresolved ray cannot borrow certainty from the other
+          // pixels in this view. Use the same limit as broad-view stereo.
+          if (!(var < .04))
+            continue;
           ++consistent;
           if (!publish || (!extra && !interior(texture, p, now.pose.q * r, field)))
             continue;
           variance += var;
           out[y * width + x] = float(z);
+          returns.push_back(y * width + x);
           count++;
         }
     }
@@ -384,6 +403,33 @@ struct Window {
       reason = peaks < 16 ? noMatch : consistent < 16 ? uncertain : flatPatch;
     if (count < 16)
       return 0;
+    // Reject an isolated range layer. A spurious correspondence on
+    // the same edge in both references can agree in inverse depth
+    // while looking through the foreground. Require another ray at
+    // a compatible range. Keep the rejected variance in the budget.
+    std::sort(returns.begin(), returns.end(), [&](int i, int j) { return out[i] < out[j]; });
+    int kept = count;
+    bool edge = false;
+    for (int i = 0; i < count; ++i) {
+      double z = out[returns[i]];
+      bool previous = i && z <= out[returns[i - 1]] * 1.25;
+      bool next = i + 1 < count && out[returns[i + 1]] <= z * 1.25;
+      if (!previous && !next) {
+        out[returns[i]] = 0;
+        --kept;
+      }
+      if (i && !previous)
+        edge = true;
+    }
+    if (kept < 16) {
+      reason = uncertain;
+      return 0;
+    }
+    // A split range distribution is evidence for a depth boundary.
+    // Reserve one mixed pixel at a 2:1 foreground/background edge.
+    if (edge)
+      variance += .25;
+    count = kept;
     reason = measured;
     // Keep the working baseline while it still resolves this surface.
     // A failed measurement advances to the next working distance.

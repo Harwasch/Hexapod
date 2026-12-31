@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# After metre/build in the same checkout. Run inside compile.
+set -euo pipefail
+out=${1:?Output directory}
+export SORTIE_METRE=1 SWIFT_DETERMINISTIC_HASHING=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 SORTIE_MODE=phone
+bin=.swift-scratch/Sortie/release/Sortie
+for site in "${@:2}"; do
+  seconds=15
+  kind=loss
+  name=$site
+  case "$site" in
+    home) seconds=90 ;;
+    ranch) seconds=20 ;;
+    *-path) name=${site%-path}; kind=metre-path ;;
+    room-*|door-*) seconds=${ROOM_SECONDS:-9} ;;
+    *) exit 2 ;;
+  esac
+  d="$out/$site"
+  mkdir "$d"
+  export SORTIE_TERMS="$d/terms.csv" SORTIE_SECONDS=$seconds
+  "$bin" "$kind" "$name" "$d" "$PWD/apps/api/.venv/bin/python" "$PWD/tools/drone/e2e/codec.py" >"$d/trace.jsonl"
+  test -s "$d/terms.csv" || echo "No confident registrations for $name"
+  wc -l "$d/trace.jsonl"
+  if [[ $kind == loss ]]; then cat "$d/outcome.json"; echo; fi
+done

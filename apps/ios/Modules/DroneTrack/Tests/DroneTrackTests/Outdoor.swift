@@ -113,6 +113,7 @@ private func score(
   var csv =
     "flight,t,x,y,z,px,py,pz,confidence,error,ms,rss,returning,speed,state,delay,depth,usable,far,textured,glare,jump,sky,keys,points,loops,rays,metric,anchor,path,sigma,gain,bx,bz,cue,bound,clearance,limit,age,field,distant,velocityError,stamp,cpuMS,stereoPoints,stereoInliers\n"
   var audit = BridgeAudit()
+  var speeds = SpeedAudit()
   var worst = 0.0
   var falseSky = 0
   var maps = 0
@@ -145,6 +146,9 @@ private func score(
     if key.hasPrefix("seed-") { audit.observe(i, view.picture, s.telemetry, pose, p, depth) }
     let age = s.time - pose.time
     let bound = pose.positionBound(age: age)
+    if key.hasPrefix("seed-") {
+      speeds.record(i, pose, tracker.mapStats?.anchored != 0, s.speed, e, age)
+    }
     let (gap, limit) = clearance(world, pose, at: s.time)
     if pose.usableLock {
       #expect((pose.source == .camera) == (tracker.evidence == .camera))
@@ -200,6 +204,7 @@ private func score(
   #expect(falseSky == 0)
   if world.home != SimulatedWorld.Site.factory.rawValue { #expect(glare > 0) }
   try audit.write(out + "/" + key)
+  if key.hasPrefix("seed-") { try speeds.write(out + "/" + key) }
 }
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["OUTDOOR_OUT"] != nil))

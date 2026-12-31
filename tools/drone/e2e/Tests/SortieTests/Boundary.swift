@@ -192,8 +192,9 @@ func editedTargetStaysInTheDisplayedParcel(name: String) throws {
 @Test func factoryUsesTheSimulatedSite() throws {
   let factory = try Site("factory")
   let centre = try Site("factory-centre")
-  #expect(centre.world.launch.position == [0, 0.06, 0])
-  #expect(factory.world.launch.position == [2, 0.06, -5])
+  let height = SimulatedWorld.profile.halfExtents.y
+  #expect(centre.world.launch.position == [0, height, 0])
+  #expect(factory.world.launch.position == [2, height, -5])
   #expect(factory.world.home == 8)
   #expect(factory.world.seed == 2)
   #expect(factory.lot.outline == factory.world.space.outline)

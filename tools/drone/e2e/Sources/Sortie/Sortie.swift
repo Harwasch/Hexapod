@@ -16,8 +16,18 @@ import Foundation
 
   static func run() async throws {
     let args = CommandLine.arguments
-    let site = try Site(args[2])
+    if args.count == 5, args[1] == "pads", let seed = UInt64(args[3]),
+      let setup = PadStudy.Setup(rawValue: args[4])
+    {
+      try await PadStudy(site: args[2], seed: seed, setup: setup).measure(DroneTracker())
+      return
+    }
+    let site = try Site(args[2], fixture: Fixtures.world(args[2]))
     switch args[1] {
+    case "metre-fit": try Fixtures.check(args[3])
+    case "metre-geometry": try MetreGeometry(site.world, step: Double(args[3]) ?? 0).run()
+    case "metre-path":
+      try await MetrePath(site).measure(site, directory: args[3], python: args[4], script: args[5])
     case "control":
       try await control(site, scenario: site.passage, input: args[3], without: args[4])
     case "wall": try await replayWall(site, directory: args[3])
@@ -275,7 +285,7 @@ func fly(_ site: Site, directory dir: URL, duration: Double) async throws {
     }
     let (id, frame) = try decoder.read(unit)
     let pose = await tracker.track(frame, telemetry: telemetry)
-    let depth = await tracker.takeDepth()
+    let depth = FlightSample.registeredDepth(await tracker.takeDepth(), pose: pose, frame: frame)
     if let depth { await explorer.observe(depth) }
     let route = await explorer.wish(pose: pose, telemetry: telemetry, now: now())
     let wish = framing(

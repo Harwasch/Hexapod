@@ -113,6 +113,10 @@ enum Doorways {
 
   static func main() async throws {
     let path = CommandLine.arguments[1]
+    if path == "--timing" {
+      try await timingReplay()
+      return
+    }
     try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
     var failures = 0
     let count = Int(CommandLine.arguments[2])!
