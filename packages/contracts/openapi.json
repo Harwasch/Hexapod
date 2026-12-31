@@ -9298,6 +9298,93 @@
         "title": "DrawStatus",
         "type": "object"
       },
+      "DroneAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "choice": {
+            "enum": [
+              "scan",
+              "notNow",
+              "dontAsk"
+            ],
+            "title": "Choice",
+            "type": "string"
+          },
+          "leg": {
+            "maximum": 255.0,
+            "minimum": 0.0,
+            "title": "Leg",
+            "type": "integer"
+          },
+          "questionId": {
+            "pattern": "^[a-zA-Z0-9_./:-]{1,96}$",
+            "title": "Questionid",
+            "type": "string"
+          },
+          "shown": {
+            "$ref": "#/components/schemas/MissionOutline"
+          }
+        },
+        "required": [
+          "leg",
+          "questionId",
+          "choice",
+          "shown"
+        ],
+        "title": "DroneAnswer",
+        "type": "object"
+      },
+      "DroneBoard": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DroneAnswer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "areas": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DroneMap"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "muted": {
+            "default": false,
+            "title": "Muted",
+            "type": "boolean"
+          },
+          "now": {
+            "format": "date-time",
+            "title": "Now",
+            "type": "string"
+          },
+          "pictureVersion": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pictureversion"
+          }
+        },
+        "required": [
+          "now"
+        ],
+        "title": "DroneBoard",
+        "type": "object"
+      },
       "DroneFiles": {
         "additionalProperties": false,
         "properties": {
@@ -9453,6 +9540,87 @@
         "title": "DroneFrame",
         "type": "object"
       },
+      "DroneMap": {
+        "additionalProperties": false,
+        "properties": {
+          "avoid": {
+            "items": {
+              "$ref": "#/components/schemas/MissionOutline"
+            },
+            "maxItems": 64,
+            "title": "Avoid",
+            "type": "array"
+          },
+          "done": {
+            "items": {
+              "pattern": "^[a-zA-Z0-9_./:-]{1,96}$",
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Done",
+            "type": "array"
+          },
+          "found": {
+            "items": {
+              "$ref": "#/components/schemas/MissionOutline"
+            },
+            "maxItems": 64,
+            "title": "Found",
+            "type": "array"
+          },
+          "leg": {
+            "maximum": 255.0,
+            "minimum": 0.0,
+            "title": "Leg",
+            "type": "integer"
+          },
+          "mayFly": {
+            "items": {
+              "$ref": "#/components/schemas/MissionOutline"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Mayfly",
+            "type": "array"
+          },
+          "question": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DroneQuestion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scan": {
+            "items": {
+              "$ref": "#/components/schemas/MissionOutline"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Scan",
+            "type": "array"
+          },
+          "sequence": {
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Sequence",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "leg",
+          "sequence",
+          "scan",
+          "mayFly",
+          "avoid",
+          "done",
+          "found"
+        ],
+        "title": "DroneMap",
+        "type": "object"
+      },
       "DroneObservation": {
         "additionalProperties": false,
         "properties": {
@@ -9554,6 +9722,58 @@
           "digest"
         ],
         "title": "DroneObservation",
+        "type": "object"
+      },
+      "DroneQuestion": {
+        "additionalProperties": false,
+        "properties": {
+          "batteryPercent": {
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Batterypercent",
+            "type": "number"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "title": "Expiresat",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[a-zA-Z0-9_./:-]{1,96}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "target": {
+            "pattern": "^[a-zA-Z0-9_./:-]{1,96}$",
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "target",
+          "batteryPercent",
+          "expiresAt"
+        ],
+        "title": "DroneQuestion",
+        "type": "object"
+      },
+      "DroneReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "$ref": "#/components/schemas/DroneAnswer"
+          },
+          "won": {
+            "title": "Won",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "answer",
+          "won"
+        ],
+        "title": "DroneReceipt",
         "type": "object"
       },
       "DroneStart": {
@@ -66167,6 +66387,288 @@
           }
         ],
         "summary": "Mission",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/mission/{scan_id}": {
+      "get": {
+        "operationId": "latest_api_v1_scenes__scene_id__mission__scan_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scan_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scan Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DroneBoard"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Latest",
+        "tags": [
+          "scenes"
+        ]
+      },
+      "put": {
+        "operationId": "publish_api_v1_scenes__scene_id__mission__scan_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scan_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scan Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DroneMap"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DroneBoard"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Publish",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/mission/{scan_id}/answer": {
+      "post": {
+        "operationId": "answer_api_v1_scenes__scene_id__mission__scan_id__answer_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scan_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scan Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DroneAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DroneReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Answer",
         "tags": [
           "scenes"
         ]

@@ -4530,6 +4530,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scenes/{scene_id}/mission/{scan_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Latest */
+        get: operations["latest_api_v1_scenes__scene_id__mission__scan_id__get"];
+        /** Publish */
+        put: operations["publish_api_v1_scenes__scene_id__mission__scan_id__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/scenes/{scene_id}/mission/{scan_id}/answer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Answer */
+        post: operations["answer_api_v1_scenes__scene_id__mission__scan_id__answer_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scenes/{scene_id}/previews/{version}": {
         parameters: {
             query?: never;
@@ -9672,6 +9707,36 @@ export interface components {
             /** Sensors */
             sensors: components["schemas"]["DrawSensor"][];
         };
+        /** DroneAnswer */
+        DroneAnswer: {
+            /**
+             * Choice
+             * @enum {string}
+             */
+            choice: "scan" | "notNow" | "dontAsk";
+            /** Leg */
+            leg: number;
+            /** Questionid */
+            questionId: string;
+            shown: components["schemas"]["MissionOutline"];
+        };
+        /** DroneBoard */
+        DroneBoard: {
+            answer?: components["schemas"]["DroneAnswer"] | null;
+            areas?: components["schemas"]["DroneMap"] | null;
+            /**
+             * Muted
+             * @default false
+             */
+            muted?: boolean;
+            /**
+             * Now
+             * Format: date-time
+             */
+            now: string;
+            /** Pictureversion */
+            pictureVersion?: number | null;
+        };
         /** DroneFiles */
         DroneFiles: {
             /** Clips */
@@ -9721,6 +9786,24 @@ export interface components {
              */
             tracking: "searching" | "locked" | "weak" | "lost";
         };
+        /** DroneMap */
+        DroneMap: {
+            /** Avoid */
+            avoid: components["schemas"]["MissionOutline"][];
+            /** Done */
+            done: string[];
+            /** Found */
+            found: components["schemas"]["MissionOutline"][];
+            /** Leg */
+            leg: number;
+            /** Mayfly */
+            mayFly: components["schemas"]["MissionOutline"][];
+            question?: components["schemas"]["DroneQuestion"] | null;
+            /** Scan */
+            scan: components["schemas"]["MissionOutline"][];
+            /** Sequence */
+            sequence: number;
+        };
         /** DroneObservation */
         DroneObservation: {
             /** Batterypercent */
@@ -9747,6 +9830,26 @@ export interface components {
              * @enum {string}
              */
             tracking: "searching" | "locked" | "weak" | "lost";
+        };
+        /** DroneQuestion */
+        DroneQuestion: {
+            /** Batterypercent */
+            batteryPercent: number;
+            /**
+             * Expiresat
+             * Format: date-time
+             */
+            expiresAt: string;
+            /** Id */
+            id: string;
+            /** Target */
+            target: string;
+        };
+        /** DroneReceipt */
+        DroneReceipt: {
+            answer: components["schemas"]["DroneAnswer"];
+            /** Won */
+            won: boolean;
         };
         /** DroneStart */
         DroneStart: {
@@ -19395,9 +19498,14 @@ export type SchemaDrawScore = components['schemas']['DrawScore'];
 export type SchemaDrawSensor = components['schemas']['DrawSensor'];
 export type SchemaDrawSkipped = components['schemas']['DrawSkipped'];
 export type SchemaDrawStatus = components['schemas']['DrawStatus'];
+export type SchemaDroneAnswer = components['schemas']['DroneAnswer'];
+export type SchemaDroneBoard = components['schemas']['DroneBoard'];
 export type SchemaDroneFiles = components['schemas']['DroneFiles'];
 export type SchemaDroneFrame = components['schemas']['DroneFrame'];
+export type SchemaDroneMap = components['schemas']['DroneMap'];
 export type SchemaDroneObservation = components['schemas']['DroneObservation'];
+export type SchemaDroneQuestion = components['schemas']['DroneQuestion'];
+export type SchemaDroneReceipt = components['schemas']['DroneReceipt'];
 export type SchemaDroneStart = components['schemas']['DroneStart'];
 export type SchemaDroneUpload = components['schemas']['DroneUpload'];
 export type SchemaEcologyRequest = components['schemas']['EcologyRequest'];
@@ -38206,6 +38314,191 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Proposal"] | components["schemas"]["Advice"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    latest_api_v1_scenes__scene_id__mission__scan_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scan_id: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DroneBoard"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    publish_api_v1_scenes__scene_id__mission__scan_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scan_id: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DroneMap"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DroneBoard"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    answer_api_v1_scenes__scene_id__mission__scan_id__answer_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scan_id: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DroneAnswer"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DroneReceipt"];
                 };
             };
             /** @description Missing or wrong write token */

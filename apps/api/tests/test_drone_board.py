@@ -1,0 +1,220 @@
+import json
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
+from threading import Barrier
+from typing import Any, cast
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.api.deps import _db
+from app.api.v1 import drone, drone_board
+from app.config import get_settings
+from app.models.base import utcnow
+from tests.test_drone import create, frame
+from tests.test_drone import live as live
+from tests.test_places import ROOT
+from tests.test_scan_lockdown import World
+from tests.test_scan_lockdown import locked as locked
+from tests.test_scan_lockdown import rooms as rooms
+from tests.test_scan_lockdown import world as world
+
+FOUND = dict(
+    id="barn",
+    name="Barn",
+    source="found",
+    error=0.15,
+    floor=1,
+    ceiling=3,
+    outline=[[1, 0], [2, 0], [2, 1], [1, 1]],
+)
+YES = dict(leg=0, questionId="question-1", shown=FOUND, choice="scan")
+
+
+@pytest.fixture
+def board(
+    client: TestClient, live: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> tuple[str, dict[str, Any]]:
+    path, sid = live
+    now = utcnow()
+    monkeypatch.setattr(drone, "utcnow", lambda: now)
+    monkeypatch.setattr(drone_board, "utcnow", lambda: now)
+    made = client.post(path + "/versions", json=frame(sid, capturedMs=int(now.timestamp() * 1000)))
+    assert made.is_success, made.text
+    location = path.removesuffix("/drone")
+    scan = client.get(location + "/snapshot").json()["scans"][0]["id"]
+    url = f"{location}/mission/{scan}"
+    assert client.get(url).json()["areas"] is None
+    area = FOUND | dict(
+        id="plot", source="parcel", floor=0, ceiling=8, outline=[[-4, -4], [4, -4], [4, 4], [-4, 4]]
+    )
+    info = dict(
+        leg=0,
+        sequence=1,
+        scan=[area | dict(id="shed", outline=[[-1, 0], [0, 1], [-1, 1]])],
+        mayFly=[area],
+        avoid=[],
+        done=[],
+        found=[FOUND],
+        question=dict(
+            id="question-1",
+            target="barn",
+            batteryPercent=4,
+            expiresAt=(now + timedelta(seconds=30)).isoformat(),
+        ),
+    )
+    result = client.put(url, json=info)
+    assert result.is_success, result.text
+    return url, info
+
+
+def test_atomic_first_answer(
+    board: tuple[str, dict[str, Any]], client: TestClient, sessions: sessionmaker[Session]
+) -> None:
+    url, info = board
+    barrier = Barrier(2)
+
+    def separate() -> Iterator[Session]:
+        with sessions() as db:
+            yield db
+
+    cast(FastAPI, client.app).dependency_overrides[_db] = separate
+
+    def press(choice: str) -> dict[str, Any]:
+        barrier.wait(timeout=10)
+        response = client.post(url + "/answer", json=YES | dict(choice=choice))
+        assert response.is_success, response.text
+        return cast(dict[str, Any], response.json())
+
+    with ThreadPoolExecutor(2) as pool:
+        a, b = pool.map(press, ["scan", "notNow"])
+    assert a["won"] != b["won"]
+    assert a["answer"] == b["answer"]
+    assert a["answer"]["choice"] == ("scan" if a["won"] else "notNow")
+    assert client.post(url + "/answer", json=YES).json() == dict(won=False, answer=a["answer"])
+    assert client.put(url, json=info).json()["answer"] == a["answer"]
+    result = client.get(url)
+    assert result.headers["cache-control"] == "no-store"
+    assert result.json()["answer"] == a["answer"]
+    assert result.json()["pictureVersion"] == 1
+    assert len(result.json()["areas"]["scan"]) == 1
+    assert "question-1" not in client.get(url.split("/mission/")[0] + "/snapshot").text
+
+
+def test_exact_outline_only(client: TestClient, board: tuple[str, dict[str, Any]]) -> None:
+    url, info = board
+    edits: list[dict[str, Any]] = [
+        dict(id="wrong"),
+        dict(error=0.12),
+        dict(name="Different"),
+        dict(source="plan"),
+        dict(outline=[[1, 0], [2, 0], [1, 1]]),
+        dict(floor=0, ceiling=5),
+    ]
+    for change in edits:
+        assert (
+            client.post(url + "/answer", json=YES | dict(shown=FOUND | change)).status_code == 409
+        )
+    edits = [dict(leg=1), dict(questionId="old")]
+    for change in edits:
+        assert client.post(url + "/answer", json=YES | change).status_code == 409
+    assert client.post(url + "/answer", json=YES | dict(confirmedAt=99)).status_code == 422
+    raw = json.dumps(YES | dict(shown=FOUND | dict(error=float("nan"))))
+    assert (
+        client.post(
+            url + "/answer", content=raw, headers={"content-type": "application/json"}
+        ).status_code
+        == 422
+    )
+    assert client.put(url, content=b" " * 1_000_001).status_code == 413
+    assert client.put(url, json=info | dict(sequence=0)).status_code == 409
+    edits = [
+        dict(avoid=[FOUND | dict(id="wire")]),
+        dict(done=["barn"]),
+        dict(found=[FOUND, FOUND]),
+        dict(found=[]),
+        dict(found=[FOUND | dict(ceiling=8)]),
+        dict(found=[FOUND | dict(ceiling=None, floor=None)]),
+        dict(found=[FOUND | dict(outline=[[1, 0], [4, 0], [3, 1]])]),
+    ]
+    for change in edits:
+        assert client.put(url, json=info | change).status_code == 422
+    # A wider flight envelope cannot waive the parcel supplied in scan.
+    candidates = info["mayFly"]
+    outside = info["scan"][0] | dict(source="parcel")
+    value = info | dict(scan=[outside], mayFly=[candidates[0] | dict(source="spin")])
+    assert client.put(url, json=value).status_code == 422
+    assert client.get(url).json()["answer"] is None
+    assert client.post(url + "/answer", json=YES).json()["won"]
+    assert len(client.get(url).json()["areas"]["scan"]) == 1
+
+
+def test_time_and_battery(
+    client: TestClient,
+    board: tuple[str, dict[str, Any]],
+    live: tuple[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    url, info = board
+    path, sid = live
+    now = datetime.fromisoformat(info["question"]["expiresAt"]) - timedelta(seconds=30)
+    monkeypatch.setattr(drone_board, "utcnow", lambda: now)
+    monkeypatch.setattr(drone, "utcnow", lambda: now)
+    now += timedelta(seconds=1)
+    assert client.post(
+        path + "/versions",
+        json=frame(sid, sequence=2, deviceMs=6000, capturedMs=int(now.timestamp() * 1000)),
+    ).is_success
+    assert (
+        client.put(url, json=info | dict(sequence=2, found=[FOUND | dict(error=0.001)])).status_code
+        == 409
+    )
+    assert client.get(url).json()["areas"]["found"][0]["error"] == 0.15
+    now += timedelta(seconds=3)
+    assert client.post(url + "/answer", json=YES).status_code == 409
+    now += timedelta(seconds=26)
+
+    def post(n: int, leg: int) -> None:
+        row = frame(
+            sid, sequence=n, deviceMs=n * 5000, leg=leg, capturedMs=int(now.timestamp() * 1000)
+        )
+        assert client.post(path + "/versions", json=row).is_success
+
+    post(3, 0)
+    assert client.post(url + "/answer", json=YES).status_code == 409
+    new = info["question"] | dict(id="second", expiresAt=(now + timedelta(seconds=30)).isoformat())
+    assert client.put(url, json=info | dict(sequence=3, question=new)).status_code == 409
+    now += timedelta(seconds=31)
+    post(4, 0)
+    new.update(expiresAt=(now + timedelta(seconds=30)).isoformat())
+    assert client.put(url, json=info | dict(sequence=4, question=new)).is_success
+    muted = YES | dict(questionId="second", choice="dontAsk")
+    assert client.post(url + "/answer", json=muted).json()["won"]
+    assert client.get(url).json()["muted"]
+    now += timedelta(seconds=62)
+    post(5, 0)
+    new.update(id="third", expiresAt=(now + timedelta(seconds=30)).isoformat())
+    assert client.put(url, json=info | dict(sequence=5, question=new)).status_code == 409
+    now += timedelta(seconds=2)
+    post(6, 1)
+    assert client.post(url + "/answer", json=muted).status_code == 409
+    result = client.put(url, json=info | dict(sequence=6, leg=1, question=new))
+    assert result.is_success and not result.json()["muted"]
+
+
+def test_not_a_guest_path(
+    locked: TestClient, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "drone_scans", "on")
+    start = create() | dict(simulated=False, spinScanId=world.scan)
+    assert locked.post(f"{ROOT}/{world.place}/drone", json=start, headers=world.alice).is_success
+    url = f"{ROOT}/{world.place}/mission/{start['scanId']}"
+    assert locked.get(url, headers=world.alice).is_success
+    assert locked.get(url, headers=world.bob).status_code == 404
+    assert locked.post(url + "/answer", headers=world.bob, json=YES).status_code == 404
+    assert locked.get(url).status_code == 401
+    monkeypatch.setattr(get_settings(), "drone_scans", "off")
+    assert locked.post(url + "/answer", headers=world.alice, json={}).status_code == 404

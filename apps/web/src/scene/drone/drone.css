@@ -185,3 +185,218 @@ body:has(.flight-panel) .scan-status[data-step="waiting"] {
     box-shadow: 0 0 0 7px #3fd0c900;
   }
 }
+
+.mission-areas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  visibility: hidden;
+  font-size: 12px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.mission-areas polygon {
+  filter: drop-shadow(0 1px 1px #0e0f0fad);
+}
+.mission-areas [data-lit] {
+  filter: drop-shadow(0 0 6px #ffb44385);
+}
+.mission-areas tspan {
+  font-weight: 450;
+}
+.stage[data-context-lost] .mission-areas {
+  display: none;
+}
+.mission-areas[data-active="true"] {
+  visibility: visible;
+}
+
+.mission-question,
+.mission-receipt {
+  position: absolute;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 1px solid #ffffff26;
+  box-shadow:
+    0 12px 42px #06090d66,
+    inset 0 1px #ffffff08;
+  border-radius: 20px;
+  background: linear-gradient(120deg, #232a31f7, #15191ef7 55%);
+  color: #f5f4f0;
+  padding: 13px;
+  width: min(430px, calc(100% - 26px));
+  font-size: 13px;
+  font-weight: 550;
+  z-index: 3;
+}
+.mission-receipt {
+  width: max-content;
+  max-width: calc(100% - 30px);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+}
+.mission-receipt svg {
+  color: #98e6ad;
+}
+.mission-summary {
+  display: grid;
+  grid-template-columns: 104px 1fr auto;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 12px;
+}
+.mission-summary:not(:has(img)) {
+  grid-template-columns: 1fr auto;
+}
+.mission-photo {
+  position: relative;
+  height: 76px;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #0e0f0f;
+}
+.mission-photo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.mission-photo small {
+  position: absolute;
+  bottom: 3px;
+  left: 3px;
+  border-radius: 6px;
+  font-size: 11px;
+  color: white;
+  background: #0e0f0fbd;
+  padding: 2px 5px;
+}
+.mission-summary > div {
+  min-width: 0;
+}
+.mission-title {
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.35px;
+  line-height: 1.2;
+}
+.mission-name {
+  display: flex;
+  align-items: center;
+  color: #ffd183;
+  gap: 8px;
+  margin: 4px 0 6px;
+}
+.mission-name bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mission-side,
+.mission-numbers,
+.mission-summary span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+  color: #cbd0d6;
+  font-weight: 500;
+}
+.mission-summary span {
+  gap: 4px;
+}
+.mission-side {
+  flex-direction: column;
+  min-width: 42px;
+}
+.mission-summary .mission-shape {
+  color: #ffd183;
+  width: 42px;
+  height: 38px;
+  overflow: visible;
+}
+.mission-side [role="timer"] svg {
+  width: 14px;
+  height: 14px;
+}
+.mission-actions {
+  display: grid;
+  grid-template-columns: 1.32fr 1fr 1fr;
+  gap: 7px;
+}
+#root .mission-actions button {
+  min-height: 44px;
+  border-radius: 12px;
+  font-size: 15px;
+  font-weight: 650;
+  color: #f5f4f0;
+  background: #ffffff14;
+  padding: 0 4px;
+  justify-content: center;
+}
+#root .mission-actions button:first-child {
+  background: #ffd183;
+  color: #211a10;
+}
+#root .mission-actions button:last-child {
+  color: #cbd0d6;
+  background: transparent;
+  font-weight: 550;
+}
+#root .mission-actions button:enabled:hover {
+  filter: brightness(1.12);
+  box-shadow: inset 0 0 0 1px #ffffff35;
+}
+#root .mission-actions button:disabled {
+  opacity: 0.34;
+  cursor: default;
+}
+.mission-note {
+  text-align: center;
+  color: #ffd183;
+  padding-top: 7px;
+}
+.stage[data-context-lost] :is(.mission-question, .mission-receipt),
+.stage:has(.mission-areas:not([data-active="true"])) :is(.mission-question, .mission-receipt) {
+  display: none;
+}
+@media (max-width: 1000px) {
+  .mission-question,
+  .mission-receipt {
+    bottom: calc(var(--tools) + 58px);
+  }
+}
+@media (max-width: 480px) {
+  .mission-summary {
+    grid-template-columns: 24% 1fr auto;
+    gap: 10px;
+  }
+  .mission-numbers {
+    font-size: 12px;
+    gap: 5px;
+  }
+  .mission-question {
+    padding: 11px;
+  }
+  .mission-side .mission-shape {
+    width: 34px;
+    height: 32px;
+  }
+  #root .mission-actions button {
+    font-size: 14px;
+  }
+}
+@media (max-height: 520px) {
+  .mission-question,
+  .mission-receipt {
+    bottom: 8px;
+    left: 8px;
+    transform: none;
+    width: min(350px, 54%);
+  }
+}

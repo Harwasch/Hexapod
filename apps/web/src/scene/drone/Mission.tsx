@@ -1,0 +1,77 @@
+import { useEffect, useMemo, useState } from "react";
+import type { Vector3 } from "three";
+import { createPortal } from "react-dom";
+import type { join } from "../room";
+import type { Flight } from "./flight";
+import type { framing } from "./framing";
+import { Areas } from "./MissionAreas";
+import { place } from "./areas";
+import { usePhoto } from "./usePhoto";
+import { Question, Receipt } from "./Question";
+import { watch, type Board } from "./watch";
+
+/** Only a sensor with an authenticated flight log reaches here. A guest
+ * room and the timeline use neither the owner transport nor its overlays. */
+export function Mission({
+  scene,
+  host,
+  session,
+  fit,
+  position,
+  flight,
+  simulated,
+}: {
+  scene: string;
+  host: HTMLElement;
+  session: ReturnType<typeof join>;
+  fit: ReturnType<typeof framing>;
+  position: Vector3;
+  flight: Flight;
+  simulated: boolean;
+}) {
+  const [shown, setShown] = useState<string>();
+  const [board, setBoard] = useState<Board>();
+  const scan = session.state.store.getState().scans.find((s) => s.sensorId === flight.id);
+  const id = scan?.id;
+  useEffect(() => {
+    if (id) return watch(scene, id, flight, setBoard);
+  }, [scene, id, flight]);
+  const zones = board?.zones;
+  const pose = scan?.pose.join(",");
+  const rows = useMemo(
+    () => (pose && zones ? place(zones, pose.split(",").map(Number)) : []),
+    [zones, pose],
+  );
+  const q = board?.question;
+  const picture = usePhoto(session, q?.version, flight.latest?.drone.leg);
+  if (!board || board.scan !== id || !rows.length) return null;
+  return createPortal(
+    <>
+      <Areas
+        position={position}
+        rows={rows}
+        session={session}
+        fit={fit}
+        lit={q?.area.id}
+        onView={setShown}
+      />
+      {q ? (
+        <Question
+          key={q.id}
+          {...q}
+          status={q.status ?? (picture?.version === q.version ? undefined : "Picture unavailable")}
+          picture={picture?.version === q.version ? picture.src : undefined}
+          simulated={simulated}
+          refocus={shown === q.area.id ? undefined : () => fit.reset()}
+        />
+      ) : board.receipt ? (
+        <Receipt {...board.receipt} />
+      ) : board.status ? (
+        <div className="mission-receipt" role="status">
+          {board.status}
+        </div>
+      ) : null}
+    </>,
+    host,
+  );
+}

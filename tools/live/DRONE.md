@@ -59,12 +59,41 @@ record button timestamp, clip duration, or file modification time is insufficien
    bundle-upload, parts and complete routes, then `POST /scenes/{placeId}/build`
    with `{scanId}` for the textured mesh. Never run a paid build in local tests.
 
+## Live mission
+
+The guide's `POST /scenes/{placeId}/mission` only proposes. The owner screens share
+`/scenes/{placeId}/mission/{scanId}` for one registered drone. All coordinates are
+in the spin frame. Only the phone publishes its measured map.
+
+1. `PUT` a DroneMap just after a locked flying frame. Include its `sequence`
+   and `leg`, arrays of MissionOutline named `scan`, `mayFly`, `avoid` and
+   `found`, and `done` as IDs from `scan`. Include `question` for an active
+   discovery. Its `id` is unique per leg, `target` names one found outline,
+   `batteryPercent` is the cost and `expiresAt` is a UTC timestamp up to
+   30 seconds from the phone’s question. Include floor and ceiling on that
+   discovery. The opening frame fixes the picture. Keep the question
+   and its target identical across updates. Omit the question to withdraw it.
+2. `GET` returns DroneBoard, including `now`, `areas`, `pictureVersion`,
+   `answer` and `muted`. Poll while flying. Bind everything to the current
+   leg. Use the flight log for liveness. Never wait on this read to fly.
+3. Both screens `POST` to the same URL plus `/answer` with `leg`, `questionId`,
+   `choice` (`scan`, `notNow`, `dontAsk`) and `shown`, the exact MissionOutline
+   displayed, including source, error and vertical bounds. Render the returned
+   `answer`. Only the winning write returns `won: true`. A conflict means refresh.
+   Do not queue or replay a tap on reconnect.
+4. On the phone consume the winning choice once for its live question. Match
+   leg, ID, deadline and the entire frozen proposal against current evidence.
+   Recheck all local guard limits. A yes confirms only this scan target and
+   grants no flight permission. Discard a mismatch. Only the phone publishes
+   any resulting change. Respect `muted` until the next leg.
+
 ## Local simulated sender
 
 From tools/live, run `uv run python -m sim.drone --port 8000 --frames 24 --pause-at 14`
 through the compile wrapper. Only loopback is accepted. The optional
 `DRONE_LOCAL_TOKEN` is for a local server with authentication. Open the printed
-scene.html fragment. The sender stops transmitting after the requested frames.
+scene.html fragment. Add `--question` to open a discovery after six seconds and
+choose `--site studio`, `--site factory` or `--site property`. The sender stops transmitting after the requested frames.
 
 The focused browser test starts that sender. With a local tokenless API on
 `DRONE_API_PORT` allowing `http://127.0.0.1:$E2E_PORT`, run

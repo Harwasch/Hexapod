@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef } from "react";
 import { Drone, Maximize2, SignalZero, X } from "lucide-react";
-import { keyframe } from "../layers/patch";
+import { usePhoto } from "./usePhoto";
 import type { join, Sensor } from "../room";
 import type { Frame, Signal } from "./flight";
 import "./drone.css";
@@ -27,42 +27,10 @@ export function Panel({
   signal: Signal;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [picture, setPicture] = useState<{ src: string; version: number; leg: number }>();
   const version = frame?.class === "keyframe" ? frame.version : undefined;
   const state = frame?.drone;
   const leg = state?.leg;
-  useEffect(() => {
-    if (version === undefined || leg === undefined) return;
-    const controller = new AbortController();
-
-    void session
-      .photo(version, controller.signal, 0)
-      .then(async (data) => {
-        if (controller.signal.aborted) return;
-        const { jpeg } = keyframe(data);
-        const src = URL.createObjectURL(new Blob([jpeg], { type: "image/jpeg" }));
-        const next = new Image();
-        next.src = src;
-        try {
-          await next.decode();
-          if (!controller.signal.aborted) {
-            setPicture({ src, version, leg });
-            return;
-          }
-        } catch {
-          // Drop a corrupt or superseded picture.
-        }
-        URL.revokeObjectURL(src);
-      })
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, [session, version, leg]);
-  useEffect(
-    () => () => {
-      if (picture) URL.revokeObjectURL(picture.src);
-    },
-    [picture],
-  );
+  const picture = usePhoto(session, version, leg, state?.capturedMs);
   const fresh = signal === "live";
   const label = !fresh
     ? states[signal]
@@ -75,12 +43,15 @@ export function Panel({
           : "Searching";
   const percent = state?.batteryPercent;
   const image =
-    picture &&
-    version !== undefined &&
-    picture.leg === leg &&
-    (picture.version === version || (fresh && picture.version === version - 1))
+    picture && version !== undefined && picture.leg === leg && picture.version <= version
       ? picture.src
       : undefined;
+  const delayed =
+    image &&
+    picture &&
+    state &&
+    picture.capturedMs !== undefined &&
+    state.capturedMs - picture.capturedMs >= 3000;
   const tag = sensor.simulated && <small>Simulated</small>;
   const battery = (
     <span className="drone-battery">
@@ -93,7 +64,7 @@ export function Panel({
       data-sensor={sensor.name}
       className="flight-panel"
       data-picture={compact || undefined}
-      data-signal={signal}
+      data-signal={delayed && fresh ? "stale" : signal}
     >
       <h3>
         <Drone />
@@ -115,13 +86,13 @@ export function Panel({
         </button>
       </div>
       <div className="drone-readout">
-        <strong role="status">{label}</strong>
+        <strong role="status">{delayed && fresh ? "Stale" : label}</strong>
         {battery}
       </div>
       <dialog ref={dialog} aria-label={sensor.name}>
         {image ? <img src={image} alt={sensor.name} /> : <SignalZero />}
         <div className="drone-readout">
-          <strong>{label}</strong>
+          <strong>{delayed && fresh ? "Stale" : label}</strong>
           {tag}
           {battery}
           <button aria-label="Close" onClick={() => dialog.current?.close()}>
