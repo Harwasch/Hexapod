@@ -2,6 +2,7 @@
 
 import hmac
 import json
+import sys
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -220,6 +221,8 @@ def test_roles(paid: TestClient, db: Session, role: str, stripe: Stripe) -> None
     assert requests(bearer(paid.app.state.settings.api_write_token)) == [403, 403]  # type: ignore[attr-defined]
     assert requests({}) == [403, 403]
     assert paid.post(PATH + "/webhook", headers=owner).status_code == 403
+    operator = bearer(paid.app.state.settings.api_write_token)  # type: ignore[attr-defined]
+    assert paid.post(PATH + "/webhook", headers=operator).status_code == 403
 
 
 def test_plan(paid: TestClient, db: Session, stripe: Stripe, engine: Engine) -> None:
@@ -385,6 +388,9 @@ def test_lifecycle(paid: TestClient, db: Session, stripe: Stripe) -> None:
         ).status_code
 
     assert invoice() == 200
+    stripe.bad_url = "https://billing.stripe.com/p/abc"
+    assert invoice() == 503
+    stripe.bad_url = ""
     stripe.bad_customer = True
     assert invoice() == 503
     stripe.bad_customer = False
@@ -524,7 +530,7 @@ def test_adapter_checks(stripe: Stripe) -> None:
         if request.url.path == "/v1/invoices":
             return httpx.Response(200, json=data)
         for path, value in mutations.items():
-            target = data
+            target: Any = data
             parts = path.split("/")
             if parts[0] not in data:
                 continue
@@ -542,14 +548,14 @@ def test_adapter_checks(stripe: Stripe) -> None:
         mutations = {path: value}
         with pytest.raises(ProviderError):
             client.portal(stripe.customer)
-    for path, value in [
+    for path, change in [
         ("has_more", True),
         ("data/0/items/data", []),
         ("data/0/items/has_more", True),
         ("data/0/latest_invoice/customer", "cus_other"),
     ]:
         stripe.status = "past_due"
-        mutations = {path: value}
+        mutations = {path: change}
         with pytest.raises(ProviderError):
             client.snapshot(stripe.customer)
     mutations = {"id": "invalid"}
@@ -624,7 +630,7 @@ def test_allowlist_and_replay(paid: TestClient, db: Session, stripe: Stripe) -> 
     )
     assert not any(path.startswith("/v1/invoices/") for path in stripe.calls)
     stripe.status = "trialing"
-    for unknown in ("evt_unused",):
+    for unknown in ("evt_unused", ""):
         assert (
             list(reconcile(db, state.settings, state.billing_client, apply=True, event=unknown))
             == []
@@ -683,6 +689,7 @@ def test_provider_refusals(stripe: Stripe) -> None:
         StripeClient(s, transport=httpx.MockTransport(many)).snapshot(stripe.customer)
 
     def removed(r: httpx.Request) -> httpx.Response:
+        assert r.url.path == "/v1/customers/" + stripe.customer
         assert r.method == "DELETE"
         return httpx.Response(404, json={"error": {"code": "resource_missing"}})
 
@@ -690,3 +697,173 @@ def test_provider_refusals(stripe: Stripe) -> None:
     adapter.erase(stripe.customer)
     with pytest.raises(ProviderError):
         adapter.erase("../untrusted")
+
+
+def test_usage_scope(paid: TestClient, db: Session, stripe: Stripe, engine: Engine) -> None:
+    from datetime import timedelta
+
+    from app.models import Capture, CaptureFile
+    from app.models.enums import CaptureKind, UploadStatus
+    from app.models.scene import Scene
+    from app.services.billing import reconcile
+
+    h, org = customer(paid, db, stripe)
+    person = UUID(profile(paid, login(paid, "guest"))["id"])
+    db.add(Membership(account_id=org.id, person_id=person, role="viewer"))
+    other = Account()
+    db.add(other)
+    db.flush()
+    for owner, n in [(org.id, 79), (other.id, 200)]:
+        cap = Capture(
+            id=uuid4(), owner_id=owner, slug=uuid4().hex, kind=CaptureKind.VIDEO, name="sample"
+        )
+        db.add_all(
+            [
+                cap,
+                CaptureFile(
+                    capture_id=cap.id,
+                    filename="original",
+                    storage_key=uuid4().hex,
+                    bytes=n,
+                    status=UploadStatus.COMPLETE,
+                ),
+                Scene(owner_id=owner, name="live"),
+                Scene(owner_id=owner, name="gone", deleted_at=utcnow()),
+                UsageEvent(owner_id=owner, kind="scan"),
+                UsageEvent(owner_id=owner, kind="build"),
+                UsageEvent(owner_id=owner, kind="build", at=utcnow() - timedelta(days=2)),
+            ]
+        )
+    db.commit()
+    state = paid.app.state  # type: ignore[attr-defined]
+    with counting(engine) as queries:
+        assert not list(
+            reconcile(
+                db, state.settings.model_copy(update={"billing": "off"}), state.billing_client
+            )
+        )
+    assert not queries
+    with counting(engine) as queries:
+        assert list(reconcile(db, state.settings, state.billing_client, apply=True)) == [org.id]
+    assert any("FOR UPDATE" in q for q in queries)
+    state.settings.billing_plans["team"].storage_bytes = 100
+    result = paid.get(PATH, headers=h).json()
+    assert result["usage"] == dict(storageBytes=79, seats=2, places=1, dailyScans=1, dailyBuilds=1)
+    assert result["warnings"] == ["dailyBuilds", "seats"]
+    db.refresh(org)
+    org.billing_state = {**org.billing_state, "usage": {"until": 0}}
+    db.add(UsageEvent(owner_id=org.id, kind="scan"))
+    db.commit()
+    assert paid.get(PATH, headers=h).json()["usage"]["dailyScans"] == 2
+
+
+def test_cli(
+    monkeypatch: pytest.MonkeyPatch,
+    paid: TestClient,
+    stripe: Stripe,
+    db: Session,
+    capsys: pytest.CaptureFixture[str],
+    engine: Engine,
+) -> None:
+    from sqlalchemy.orm import sessionmaker
+
+    from app.scripts import reconcile_billing as cli
+
+    _, org = customer(paid, db, stripe)
+    state = paid.app.state  # type: ignore[attr-defined]
+    monkeypatch.setattr(cli, "get_settings", lambda: state.settings)
+    monkeypatch.setattr(cli, "get_session_factory", lambda: sessionmaker(engine))
+    monkeypatch.setattr(cli, "StripeClient", lambda settings: state.billing_client)
+    monkeypatch.setattr(sys, "argv", ["reconcile"])
+    assert cli.main() == 1
+    assert capsys.readouterr().out.strip() == "Difference " + str(org.id)
+    monkeypatch.setattr(sys, "argv", ["reconcile", "--apply"])
+    assert cli.main() == 0
+    assert capsys.readouterr().out.strip() == "Updated " + str(org.id)
+    stripe.fail = True
+    assert cli.main() == 2
+    assert "private test message" not in capsys.readouterr().err
+    state.settings.billing = "off"
+    with pytest.raises(SystemExit):
+        cli.main()
+
+
+def test_action_policy(paid: TestClient, db: Session, stripe: Stripe) -> None:
+    from app.config import BillingPlan
+    from app.services import billing
+    from app.services.stripe import ProviderError, verify
+
+    h, org = customer(paid, db, stripe)
+    s = paid.app.state.settings  # type: ignore[attr-defined]
+    s.billing_plans["another"] = BillingPlan.model_validate(
+        {"offer": dict(OFFER, priceId="price_next")}
+    )
+    pending = {
+        "customer": stripe.customer,
+        "pending_until": int(time.time()) + 100,
+        "pending_plan": "team",
+        "attempt": uuid4().hex,
+    }
+    rights.save_state(s, org, pending)
+    db.commit()
+    assert [item["id"] for item in paid.get(PATH, headers=h).json()["offers"]] == ["team"]
+    assert (
+        paid.post(PATH + "/open", headers=h, json={"type": "checkout", "id": "another"}).status_code
+        == 404
+    )
+    stripe.status = ""
+    assert stripe.send(paid, stripe.event(type="invoice.created")) == 204
+    db.refresh(org)
+    assert all(rights.state(s, org).get(k) == v for k, v in pending.items())
+    stripe.invoices = [
+        dict(
+            id="in_other",
+            customer="cus_other",
+            livemode=False,
+            hosted_invoice_url="https://invoice.stripe.com/other",
+        )
+    ]
+    assert stripe.send(paid, stripe.event()) == 503
+    s.stripe_secret_key = None
+    assert not billing.offers(s, {})
+    s.stripe_webhook_secret = None
+    assert stripe.send(paid, stripe.event()) == 503
+    with pytest.raises(ProviderError):
+        verify(s, b"", "")
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_recheck(
+    paid: TestClient, db: Session, stripe: Stripe, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    from app.api import gate
+
+    h, org = customer(paid, db, stripe)
+    identify = gate.identify
+
+    def change(*args: Any) -> gate.Caller:
+        caller = identify(*args)
+        row = db.get_one(Membership, (org.id, caller.person_id))
+        row.role = "editor"
+        db.commit()
+        return caller
+
+    monkeypatch.setattr(gate, "identify", change)
+    path = PATH if method == "GET" else PATH + "/open"
+    assert paid.request(method, path, headers=h, json={"type": "portal"}).status_code == 404
+    assert not stripe.calls
+
+
+def test_signature_fields(paid: TestClient, stripe: Stripe) -> None:
+    from app.services.stripe import verify
+
+    s = paid.app.state.settings  # type: ignore[attr-defined]
+    body = json.dumps(stripe.event()).encode()
+    ts = str(int(time.time()))
+    digest = hmac.digest(stripe.secret.encode(), ts.encode() + b"." + body, "sha256").hex()
+    for header in (f"t={ts},v0={digest}", f"t={ts},t={ts},v1={digest}"):
+        with pytest.raises(ValueError):
+            verify(s, body, header)
+    from app.main import PUBLIC_RATE_LIMITS
+
+    assert PUBLIC_RATE_LIMITS[PATH + "/webhook"] == "billing_webhooks"

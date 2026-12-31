@@ -187,7 +187,7 @@ def reconcile(
     query = select(Account.id).where(
         Account.billing_state[s.billing]["customer"].astext.is_not(None)
     )
-    if event:
+    if event is not None:
         query = query.where(
             Account.id
             == select(AuditEvent.account_id)
@@ -210,7 +210,9 @@ def reconcile(
                             target_id=key,
                         )
                     )
-                db.commit()
+                    db.commit()
+                else:
+                    db.rollback()
                 yield key
                 continue
         db.rollback()

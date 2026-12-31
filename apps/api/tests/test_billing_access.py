@@ -91,7 +91,7 @@ def test_gate(api: TestClient, db: Session, engine: Engine, sent: list[str]) -> 
     assert api.post(path + "/restore", headers=a).is_success
 
 
-def test_seats(api: TestClient, db: Session, sent: list[str]) -> None:
+def test_seats(api: TestClient, db: Session, sent: list[str], engine: Engine) -> None:
     s = enable(api)
     a = team(api, login(api, "a"))
     org = UUID(a["X-Organization"])
@@ -106,8 +106,9 @@ def test_seats(api: TestClient, db: Session, sent: list[str]) -> None:
         barrier.wait()
         return accept(api, users[i], sent[i]).status_code
 
-    with ThreadPoolExecutor(2) as pool:
+    with counting(engine) as sql, ThreadPoolExecutor(2) as pool:
         assert sorted(pool.map(join, range(2))) == [200, 429]
+    assert sum("FROM accounts" in q and "FOR UPDATE" in q for q in sql) == 2
     assert db.scalar(select(func.count()).where(Membership.account_id == org)) == 2
     s.billing = "off"
     assert 200 in [accept(api, users[i], sent[i]).status_code for i in range(2)]
@@ -221,8 +222,9 @@ def test_other_uploads(api: TestClient, db: Session) -> None:
     from app.schemas.scene import SegmentCreate, SegmentMember
     from app.services import bundle_segments, capture_bundles
     from app.storage import get_storage
-    from tests.test_request_organizations import URL, VIDEO
+    from tests.test_request_organizations import VIDEO
     from tests.test_request_videos import FORM
+    from tests.test_scan_requests import URL
 
     store = storage()
     api.app.dependency_overrides[get_storage] = lambda: store  # type: ignore[attr-defined]

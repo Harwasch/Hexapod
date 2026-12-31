@@ -232,7 +232,7 @@ class Settings(BaseSettings):
     land_oidc_audience: str | None = None
     land_oidc_jwks_url: str | None = None
 
-    # Independent rollouts. Only the organization routes are installed by this API.
+    # Independent rollouts. Billing uses organization membership and audit.
     organizations: bool = False
     organization_plans: Annotated[dict[str, dict[str, int]], ForceDecode] = Field(
         default_factory=dict

@@ -913,11 +913,9 @@ def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
         if not template.startswith(V1 + "/"):
             template = "/api" + template if template.startswith("/v1/") else V1 + template
         operation = (method, template.replace("{place_id}", "{scene_id}"))
-        if (
-            settings.billing != "off"
-            and operation == ("POST", V1 + "/billing/webhook")
-            and caller.kind == "anonymous"
-        ):
+        if settings.billing != "off" and operation == ("POST", V1 + "/billing/webhook"):
+            if caller.kind != "anonymous":
+                raise ForbiddenError("Provider delivery only.")
             return
         if operation == ("POST", V1 + "/shares/open") and caller.kind == "anonymous":
             return

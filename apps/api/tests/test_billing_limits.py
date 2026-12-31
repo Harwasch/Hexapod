@@ -64,6 +64,7 @@ def test_mixed_modes(mode: str, live: bool, key: str) -> None:
             )
         )
     assert value not in str(err.value)
+    assert "input_value=" not in str(err.value)
 
 
 def test_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -87,10 +88,18 @@ def test_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
         Settings.model_validate(dict(billing_plans={"bad": {"seats": -1}}))
 
 
-def test_off_and_purchase_order(api: TestClient, db: Session) -> None:
+def test_off_and_purchase_order(api: TestClient, db: Session, engine: Engine) -> None:
     h = login(api, "solo")
     org = db.get_one(Account, UUID(profile(api, h)["organization"]["id"]))
     before = api.get(V + "/entitlements", headers=h).json()
+    from tests.test_query_counts import counting
+
+    disabled = options()
+    disabled.billing = "off"
+    assert rights.state(disabled, Account(billing_state={"off": {"plan": "team"}})) == {}
+    with counting(engine) as checked, pytest.raises(ConflictError):
+        rights.purchase_order(db, disabled, org.id, "team", staff=uuid4())
+    assert not checked
     s = options(sso=True)
     staff = uuid4()
     rights.purchase_order(db, s, org.id, "team", staff=staff)
@@ -160,7 +169,7 @@ def test_off_caps_and_guards() -> None:
     assert rights.limits(s, "team").storage_bytes is None
     with pytest.raises(ConflictError):
         rights.save_state(s, Account(billing_state={}), {})
-    for fields in [
+    invalid: list[dict[str, object]] = [
         dict(stripe_secret_key="sk_test_" + uuid4().hex),
         dict(billing_return_url="http://example.com"),
         dict(
@@ -169,7 +178,8 @@ def test_off_caps_and_guards() -> None:
                 for n in ("a", "b")
             }
         ),
-    ]:
+    ]
+    for fields in invalid:
         with pytest.raises(ValidationError):
             Settings.model_validate({"billing": "test", "organizations": True, **fields})
     now = utcnow()
@@ -281,6 +291,9 @@ def test_erase_guard(db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ProviderError):
         rights.erase(db, org)
     assert org.billing_state
+    org.billing_state["test"] = {"customer": "cus_example"}
+    with pytest.raises(ProviderError):
+        rights.erase(db, org)
 
 
 def test_unique_customer(engine: Engine) -> None:
@@ -301,3 +314,14 @@ def test_unique_customer(engine: Engine) -> None:
         )
         with pytest.raises(IntegrityError):
             db.flush()
+
+
+def test_off_preserves_live_binding(db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app import config
+    from app.services.stripe import ProviderError
+
+    monkeypatch.setattr(config, "get_settings", lambda: Settings(_env_file=None))
+    org = Account(deleted_at=utcnow(), billing_state={"live": {"customer": "cus_live"}})
+    with pytest.raises(ProviderError):
+        rights.erase(db, org)
+    assert org.billing_state
