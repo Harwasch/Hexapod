@@ -113,3 +113,16 @@ directory. From `apps/web`, run `node e2e/account.journey.mjs all` with Chromium
 and WebKit installed. The test starts both services locally and uses the
 console mail sender with an in-memory inbox. It simulates storage and the
 completion of a camera recording and checks the queued build in Postgres.
+
+## Scheduled deletion
+
+Run `node erase.mjs` on a private schedule before account retention. Use
+the sign-in runtime connection in `AUTH_DATABASE_URL` and the service's
+`AUTH_SECRET`. Match `ORGANIZATIONS`, `AUTH_SELF_HOSTED`, `DATA_EXPORT`
+and `BILLING` across services. Keep `APPLE_CLIENT_ID` and
+`APPLE_CLIENT_SECRET` current when accepting Apple logins. Verify that the
+worker can reach the revocation service before enabling deletion. A failed
+run leaves the grant queued. Alert the operator on a nonzero exit and retry.
+Verify the deletion receipt and completion notice after the next retention
+pass. Disabling new registrations must leave this schedule running until
+outstanding requests are complete.

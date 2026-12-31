@@ -24,6 +24,9 @@ export async function database(url) {
   );
   await migrate(role("signin_migrator"));
   await migrate(role("signin_migrator"));
+  await admin.query("GRANT SELECT ON public.staff,public.account_erasures,public.expired_principals TO app_runtime");
+  await admin.query("GRANT INSERT, SELECT ON public.audit_events TO app_runtime");
+  await admin.query("GRANT USAGE ON SEQUENCE public.audit_events_id_seq TO app_runtime");
   // Exercise the HTTP gate as an application login with its ordinary table grants.
   await admin.query(
     "GRANT SELECT ON public.people,public.memberships,public.accounts TO app_runtime",
@@ -106,7 +109,23 @@ export async function database(url) {
   const app = new pg.Client({ connectionString: role("app_runtime") });
   await app.connect();
   await assert.rejects(app.query("SELECT auth.erase_user($1)", [person]));
+  const apple = id();
+  await admin.query(
+    `INSERT INTO auth.account(id,"accountId","providerId","userId","refreshToken","createdAt","updatedAt")
+    SELECT $1,$1,'apple',subject,$2,now(),now() FROM public.signin_links WHERE person_id=$3 AND hosted`,
+    [apple, id(), person],
+  );
+  assert.equal(
+    (await admin.query("SELECT id FROM auth.pending_apple() WHERE id=$1", [apple])).rowCount,
+    0,
+  );
   await admin.query("UPDATE people SET deleted_at=now()-interval '8 days' WHERE id=$1", [person]);
+  assert.equal(
+    (await admin.query("SELECT id FROM auth.pending_apple() WHERE id=$1", [apple])).rowCount,
+    1,
+  );
+  await assert.rejects(app.query("SELECT auth.erase_user($1)", [person]));
+  await admin.query('UPDATE auth.account SET "refreshToken"=NULL WHERE id=$1', [apple]);
   assert.equal((await app.query("SELECT auth.erase_user($1) AS n", [person])).rows[0].n, 1);
   assert.equal((await app.query("SELECT auth.erase_user($1) AS n", [person])).rows[0].n, 0);
   assert.equal(

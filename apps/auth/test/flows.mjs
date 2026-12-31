@@ -192,11 +192,16 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached, ch
     c.scope["x-person"] = person;
     return org;
   }
-  async function api(jwt, org, status) {
+  async function api(jwt, org, status, route = "profile") {
     const child = promisify(execFile)(
       "../api/.venv/bin/python",
-      ["test/verify.py", origin, org, String(status)],
-      { env: { ...process.env, PYTHONPATH: process.cwd() + "/../api" } },
+      ["test/verify.py", origin, org, String(status), route],
+      {
+        env: {
+          ...process.env,
+          PYTHONPATH: process.cwd() + "/../api:" + process.cwd() + "/../../scripts/test_loopback",
+        },
+      },
     );
     child.child.stdin.end(jwt);
     try {
@@ -205,6 +210,8 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached, ch
       // Only the kind of failure: the output may hold more.
       const got =
         /AssertionError: (\d+)/.exec(e.stderr)?.[1] ??
+        /permission denied for (?:table|sequence) ([a-z_]+)/.exec(e.stderr)?.[1] ??
+        /^(?:[a-zA-Z_.]+\.)?([a-zA-Z]+Error):/m.exec(e.stderr)?.[1] ??
         /^(\w+(?:\.\w+)*)(?::|$)/m.exec(e.stderr?.trim().split("\n").at(-1) ?? "")?.[1];
       ensure(false, "API answered " + got + " instead of " + status);
     }
@@ -1036,7 +1043,13 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached, ch
         )
       ).rows[0].original;
     const before = await clock();
+    await db.query("INSERT INTO public.staff(person_id,role) VALUES($1,'support')", [
+      a.scope["x-person"],
+    ]);
+    await api((await a.hit("/get-session")).jwt, a.scope["x-organization"], 200, "staff");
     await a.ok("/security", { type: "disable", password: pw });
+    await api((await a.hit("/get-session")).jwt, a.scope["x-organization"], 403, "staff");
+    await db.query("DELETE FROM public.staff WHERE person_id=$1", [a.scope["x-person"]]);
     await sign(sibling);
     ensure(await sibling.session(), "second session");
     await a.ok("/security", {

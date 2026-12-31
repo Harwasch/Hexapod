@@ -84,6 +84,16 @@ def exercises(db: psycopg.Connection[Any], rows: list[dict[str, Any]]) -> None:
      VALUES('one','a','fixture',now(),'primary',now()+interval '1 hour',now());
      """)
 
+        with db.transaction(force_rollback=True):
+            check("NOT EXISTS (SELECT FROM signin_due() WHERE signin_due='a')")
+            q(f"UPDATE people SET deleted_at=now()-interval '8 days' WHERE id='{who}'")
+            check("EXISTS (SELECT FROM signin_due() WHERE signin_due='a')")
+        with db.transaction(force_rollback=True):
+            q("SET LOCAL teloverse.billing='test'")
+            q("""UPDATE accounts SET billing_state='{"test":{"plan":"other"}}'""")
+            check("signin_directory_scope('company','a') IS NULL")
+            check("signin_company('a','office')", False)
+            check("signin_company('unopened','office')", False)
         check("(signin_directory_scope('company','alias')->>'member')::boolean", False)
 
         def context(

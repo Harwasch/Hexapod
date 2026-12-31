@@ -9,7 +9,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON public.signin_sessions TO signin_migrato
 GRANT EXECUTE ON FUNCTION public.signin_context(text,uuid,text,boolean),
   public.signin_directory_scope(text,text),public.signin_members(uuid),
   public.signin_directory(text), public.signin_remove(text,text),
-  public.signin_provider(text,text),public.signin_owners(uuid),public.signin_subject(uuid,boolean),
+  public.signin_provider(text,text),public.signin_owners(uuid),public.signin_subject(uuid,boolean),public.signin_due(),
   public.signin_company(text,text),public.signin_retire(text),
   public.signin_return(text,text) TO signin_migrator;
 GRANT SELECT, INSERT ON public.signin_links TO app_runtime;

@@ -100,7 +100,7 @@ def upgrade() -> None:
         'returning',EXISTS(SELECT FROM public.signin_links l JOIN public.people p ON l.person_id=p.id
            JOIN public.signin_removed r ON r.person_id=p.id WHERE r.account_id=policy.account_id
              AND l.hosted AND l.subject=uid AND NOT l.revoked AND p.deleted_at IS NULL))
-      FROM public.signin_policy policy WHERE directory=connection
+      FROM public.signin_policy policy WHERE directory=connection AND public.signin_directory(connection)
     $$;
     REVOKE ALL ON FUNCTION signin_directory_scope(text,text) FROM PUBLIC;
     CREATE FUNCTION signin_members(org uuid) RETURNS SETOF text
@@ -221,6 +221,12 @@ def upgrade() -> None:
     REVOKE ALL ON FUNCTION signin_context(text,uuid,text,boolean) FROM PUBLIC
     """)
     op.execute("""
+    CREATE FUNCTION signin_due() RETURNS SETOF text
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$
+      SELECT l.subject FROM public.signin_links l JOIN public.people p ON l.person_id=p.id
+        WHERE l.hosted AND p.deleted_at<=now()-interval '7 days'
+    $$;
+    REVOKE ALL ON FUNCTION signin_due() FROM PUBLIC;
     CREATE FUNCTION signin_subject(person uuid, erase boolean) RETURNS text
     LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
     DECLARE uid text;
@@ -258,12 +264,15 @@ def upgrade() -> None:
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$
       -- Before the app is first opened there is no person and nothing private yet.
       SELECT (NOT EXISTS(SELECT FROM public.signin_links WHERE hosted AND subject=uid)
-          AND EXISTS(SELECT FROM public.signin_policy WHERE provider=pid))
+          AND EXISTS(SELECT FROM public.signin_policy policy JOIN public.accounts a ON a.id=policy.account_id
+                     WHERE policy.provider=pid AND public.signin_plan(a)=policy.entitled_plan
+                     AND a.deleted_at IS NULL AND a.suspended_at IS NULL))
         OR EXISTS(SELECT FROM public.signin_links l JOIN public.people p ON p.id=l.person_id
            JOIN public.memberships m ON m.person_id=p.id JOIN public.accounts a ON a.id=m.account_id
            JOIN public.signin_policy policy ON policy.account_id=a.id
            WHERE l.hosted AND l.subject=uid AND NOT l.revoked AND p.deleted_at IS NULL
-             AND a.deleted_at IS NULL AND policy.provider=pid)
+             AND a.deleted_at IS NULL AND policy.provider=pid
+             AND a.suspended_at IS NULL AND public.signin_plan(a)=policy.entitled_plan)
     $$;
     REVOKE ALL ON FUNCTION signin_company(text,text) FROM PUBLIC;
     -- Any way out of a team ends its login in the same transaction. The sign-in
@@ -311,6 +320,7 @@ def downgrade() -> None:
         "signin_retire",
         "signin_return",
         "signin_subject",
+        "signin_due",
         "signin_owners",
         "signin_context",
         "signin_members",

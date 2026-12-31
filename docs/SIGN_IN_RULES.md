@@ -113,3 +113,14 @@ For F use a separate idle template with 0078 and the roles, a local administrato
 who can clone it, and a private `E2E_PORT`. Each check starts a clean Node
 service and requires the named flow to fail. Run the unchanged flows under
 both runtimes. A startup failure does not count as evidence.
+
+| Rule | ID | Test |
+| --- | --- | --- |
+| Use effective billing for a new company login. | D191 | `database_authority` |
+| Use effective billing for an existing company login. | D192 | `database_authority` |
+| Check the directory entitlement before returning membership scope. | D193 | `database_authority` |
+| Wait through the cancellation period before revoking Apple access. | D194 | `database_authority` |
+| Require the hosted service for Apple revocation. | J407 | `revoke only a due Apple grant and keep the grant on failure` |
+| Require organizations for Apple revocation. | J408 | `revoke only a due Apple grant and keep the grant on failure` |
+| Require data rights for Apple revocation. | J409 | `revoke only a due Apple grant and keep the grant on failure` |
+| Retain a grant until Apple acknowledges revocation. | J410 | `revoke only a due Apple grant and keep the grant on failure` |
