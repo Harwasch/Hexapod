@@ -603,11 +603,22 @@ async def run(scene: str, simulate: bool = False) -> None:
         headers=scene_headers(), timeout=aiohttp.ClientTimeout(total=20)
     ) as http:
         client = Client(scene, http, room)
-        await client.refresh()
+        atlas = not simulate and bool(os.getenv("WORLDLABS_API_KEY"))
+        early = os.getenv("ORGANIZATIONS") == "true" and os.getenv("DATA_EXPORT") == "true"
+        if atlas and early:
+            await recover(client)
+        try:
+            await client.refresh()
+        except aiohttp.ClientResponseError as error:
+            if early and error.status == 404:
+                room.view = None
+                await client.preload.close()
+                return
+            raise
         listener = asyncio.create_task(room.listen(scene))
         estimate = unknown if simulate else metric(scene)
         try:
-            if not simulate and os.getenv("WORLDLABS_API_KEY"):
+            if atlas and not early:
                 await recover(client)
             await claims(client, estimate, simulate, listener)
             listener.result()

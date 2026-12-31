@@ -197,7 +197,9 @@ def test_retry_mail(
     def send(address: str, body: str) -> None:
         calls.append(address)
         if address.startswith("bounce"):
-            raise RuntimeError("relay")
+            from app.services.invite_mail import AddressRefusedError
+
+            raise AddressRefusedError("refused")
 
     for attempt in range(8):
         assert account_deletion.deliver(db, settings, send)
@@ -588,12 +590,19 @@ def test_provider_settlement(
     root = f"{V}/scenes/{place.id}/draw"
     assert rights.get(root + "/snapshot", headers=worker).status_code == 404
     assert not rights.get(root + "/cleanup", headers=fresh(rights)).is_success
+    from app.api.v1.scenes import room_sensors
+
+    rights.app.dependency_overrides[room_sensors] = lambda: []  # type: ignore[attr-defined]
+    active = rights.get(V + "/scenes/active", headers=worker)
+    assert active.json() == [str(place.id)]
+    assert active.headers["X-Live-Draw"] == active.headers["X-Live-Draw-Only"] == str(place.id)
     assert rights.get(root + "/cleanup", headers=worker).json()[0]["operationId"] == "sample"
     path = root + f"/jobs/{view.id}/progress"
     data = {"stage": "cleanup", "lease": str(view.lease), "unconfirmedAssets": 0, "terminal": True}
     assert rights.post(path, json=data | {"lease": str(uuid4())}, headers=worker).status_code == 409
     assert rights.post(path, json=data, headers=worker).is_success
     assert rights.get(root + "/cleanup", headers=worker).json() == []
+    assert rights.get(V + "/scenes/active", headers=worker).json() == []
     assert (
         place_retention.purge(db, now, write=True, stores=[storage], settings=settings)["places"]
         == 1

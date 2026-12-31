@@ -132,6 +132,23 @@ def for_person(db: Session, settings: Settings, person: UUID) -> Eraser:
         select(SigninLink.hosted).where(SigninLink.person_id == person, SigninLink.hosted)
     )
     if not hosted:
+        if settings.auth_self_hosted:
+            # A ticket may predate the move. Never guess an old directory user
+            # from an email or from a subject in the new issuer's namespace.
+            from app.models.account import Person
+            from app.models.privacy import AccountErasure
+            from app.services import customer_auth, identity
+
+            ticket = db.scalar(select(AccountErasure).where(AccountErasure.person_id == person))
+            issuers = {entry.issuer for entry in settings.auth_issuers if not entry.hosted}
+            if settings.customer_auth_issuer or settings.customer_auth_base_url:
+                issuers.add(settings.customer_auth_issuer or customer_auth.origin(settings))
+            key = db.get_one(Person, person).principal_id
+            if not ticket or not any(
+                identity.principal_id(issuer, ticket.subject) == key for issuer in issuers
+            ):
+                raise RuntimeError("No verified sign-in binding for this deletion.")
+            settings = settings.model_copy(update={"auth_self_hosted": False})
         return configured(settings)
     previous = db.scalar(
         select(SigninLink.subject).where(SigninLink.person_id == person, ~SigninLink.hosted)

@@ -276,7 +276,9 @@ def test_notices(db: Session, settings: Settings) -> None:
     calls: list[str] = []
 
     def fail(address: str, notice: str) -> None:
-        raise RuntimeError("offline")
+        from app.services.invite_mail import AddressRefusedError
+
+        raise AddressRefusedError("refused")
 
     settings.data_export = False
     assert not account_deletion.deliver(db, settings, fail)

@@ -597,6 +597,20 @@ def active_scenes(
             .order_by(DrawView.scene_id)
         )
     )
+    if settings.rights:
+        # Cleanup runs independently of presence, lease age and job status.
+        pending.extend(
+            db.scalars(
+                select(DrawView.scene_id)
+                .join(Scene)
+                .where(
+                    Scene.owner_id == FOUNDER_ACCOUNT_ID,
+                    DrawView.request["atlas_cleanup"].is_not(None),
+                )
+                .distinct()
+                .order_by(DrawView.scene_id)
+            )
+        )
     mine = assigned(builder, list(dict.fromkeys([*rooms, *pending])), response, settings)
     enabled = set(pending)
     if draw.models(settings):

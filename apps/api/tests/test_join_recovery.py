@@ -1,6 +1,7 @@
 from datetime import timedelta
 from uuid import UUID, uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -83,3 +84,73 @@ def test_restore_team(rights: TestClient, db: Session, settings: Settings) -> No
     assert rights.delete(V + "/organization", headers=h).is_success
     db.expire_all()
     assert not db.get_one(Account, org).sweep_requested
+
+
+def test_wait_for_relay(db: Session, settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    import smtplib
+    from unittest.mock import MagicMock
+
+    from sqlalchemy import select
+
+    from app.models.privacy import Notice
+    from app.services import account_deletion
+
+    address = "notice@example.com"
+    row = Notice(email=address, event="done")
+    db.add(row)
+    db.commit()
+    clock = utcnow()
+    monkeypatch.setattr(account_deletion, "utcnow", lambda: clock)
+    relay = MagicMock()
+    monkeypatch.setattr(smtplib, "SMTP_SSL", relay)
+    send = relay.return_value.__enter__.return_value.send_message
+    for fault in (
+        None,
+        ConnectionError(),
+        smtplib.SMTPRecipientsRefused({address: (450, b"wait")}),
+    ):
+        if fault:
+            settings.invite_smtp_host = "example.com"
+            settings.invite_from = "sender@example.com"
+            settings.public_web_base = "https://example.com"
+        send.side_effect = fault
+        for _ in range(9):
+            assert account_deletion.deliver(db, settings)
+            assert not account_deletion.deliver(db, settings)
+            assert row.attempts == 0
+            clock += timedelta(hours=1)
+    send.side_effect = smtplib.SMTPRecipientsRefused({address: (550, b"refused")})
+    assert account_deletion.deliver(db, settings)
+    assert row.attempts == 1
+    clock += timedelta(hours=1)
+    send.side_effect = None
+    assert account_deletion.deliver(db, settings)
+    assert db.scalar(select(Notice)) is None
+
+
+def test_activity_role_documentation() -> None:
+    from pathlib import Path
+
+    grants = Path("scripts/audit_roles.sql").read_text()
+    assert "UPDATE (ip, user_agent) ON audit_events TO teloverse_retention" in grants
+    guide = Path("scripts/audit_roles.md").read_text()
+    assert "`ip`" in guide and "`user_agent`" in guide
+
+
+def test_legacy_before_move(rights: TestClient, settings: Settings, db: Session) -> None:
+    from app.models.privacy import AccountErasure
+    from app.services import sign_in_erasure
+    from tests.test_privacy import P, home
+
+    h = fresh(rights)
+    org = home(rights, h)
+    assert rights.post(P, headers=h, json={"type": "delete"}).is_success
+    ticket = db.get_one(AccountErasure, org)
+    settings.auth_self_hosted = True
+    assert isinstance(
+        sign_in_erasure.for_person(db, settings, ticket.person_id), sign_in_erasure.Neon
+    )
+    ticket.subject = uuid4().hex
+    db.flush()
+    with pytest.raises(RuntimeError):
+        sign_in_erasure.for_person(db, settings, ticket.person_id)

@@ -29,6 +29,10 @@ class ConsoleSender:
         logging.getLogger(__name__).info("Organization invite prepared (development)")
 
 
+class AddressRefusedError(ConflictError):
+    """The relay permanently rejected this specific recipient."""
+
+
 class SMTP:
     """Local relay over verified TLS. Delivery failures never include message contents."""
 
@@ -64,6 +68,11 @@ class SMTP:
                 self.host, self.port, context=ssl.create_default_context(), timeout=10
             ) as relay:
                 relay.send_message(msg)
+        except smtplib.SMTPRecipientsRefused as error:
+            code, _ = error.recipients.get(email, (0, b""))
+            if 500 <= code < 600:
+                raise AddressRefusedError("Invite delivery unavailable.") from None
+            raise ConflictError("Invite delivery unavailable.") from None
         except OSError:
             raise ConflictError("Invite delivery unavailable.") from None
 

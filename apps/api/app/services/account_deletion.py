@@ -540,14 +540,18 @@ def deliver(
         else:
             raise ConflictError("Configure the mail relay.")
         db.delete(row)
-    except Exception:
+    except invite_mail.AddressRefusedError:
         row.attempts += 1
         if row.attempts >= 8:
             logging.getLogger("twin.retention").error(
-                "Deletion notice %s set aside after eight attempts", row.id
+                "Deletion notice %s set aside after eight refusals", row.id
             )
             db.delete(row)
         else:
             row.next_try = utcnow() + timedelta(minutes=5 * 2 ** (row.attempts - 1))
+    except Exception:
+        # A configuration error or a temporary relay outage says nothing
+        # about the recipient. Keep the head of this recipient's queue.
+        row.next_try = utcnow() + timedelta(minutes=5)
     db.commit()
     return True
