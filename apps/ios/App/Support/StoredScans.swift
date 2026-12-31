@@ -53,7 +53,7 @@ enum StoredScans {
       remove(capture.directory.appendingPathComponent(file.path))
     }
     for name in (try? fm.contentsOfDirectory(atPath: capture.uploadDirectory.path)) ?? []
-    where name == "archive.plist" || name.hasPrefix("capture.hexcap")
+    where name == "Previous" || name == "archive.plist" || name.hasPrefix("capture.hexcap")
       || (name.hasPrefix("part") && name.hasSuffix(".body")) {
       remove(capture.uploadDirectory.appendingPathComponent(name))
     }

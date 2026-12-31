@@ -234,3 +234,28 @@ extension AccountTransitionTests {
     #expect(try ids(keeper.session).isEmpty)
   }
 }
+
+extension AccountTransitionTests {
+  @Test func retireStagingOnlyAfterReceipt() async throws {
+    defer { clean() }
+    _ = try partiallyUploaded(UUID())
+    let a = app(login("first", issuer: next, hosted: true) + admitted(files.person))
+    try await verify(a)
+    let shown = try #require(a.guestOffer)
+    try await a.decideGuests(add: true, offer: shown)
+    let root = try homes.root(for: keeper.session)
+    let added = try #require(try CaptureInventory.list(at: root, forPlaces: true).first)
+    let staged = added.uploadDirectory.appendingPathComponent("Previous/capture.hexcap")
+    StoredScans.clear(added)
+    #expect(try Data(contentsOf: staged) == Data([1, 2, 3]))
+    let receipt = UUID()
+    var fresh = try UploadState(name: "Example", totalBytes: 20)
+    fresh.storedInCloud = true
+    fresh.captureID = receipt.uuidString
+    try fresh.save(to: added.uploadDirectory.appendingPathComponent("upload.json"))
+    try CaptureInventory.markStored(added, as: StoredScan(captureID: receipt, bytes: 20))
+    StoredScans.clear(added)
+    #expect(!files.fm.fileExists(atPath: staged.path))
+    #expect(files.fm.fileExists(atPath: added.directory.path))
+  }
+}
