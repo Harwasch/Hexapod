@@ -25,6 +25,8 @@ from app.main import create_app
 from app.models.account import FOUNDER_ACCOUNT_ID, GUEST_ACCOUNT_ID
 from app.storage import S3Storage
 
+pytest_plugins = ["tests.rlson"]
+
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL") or get_settings().test_database_url
 # Every connection this process opens names it (libpq reads `PGAPPNAME`), and so does
 # every worker process it starts, so a test can count this run's sessions and not some
