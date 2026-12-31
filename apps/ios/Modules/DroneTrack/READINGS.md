@@ -70,3 +70,39 @@ route requires observed metric references before it expires. Candidate
 references are surveyed tags or additional georeferenced phone scans on
 the route. A receiver whose own radius exceeds 1 m cannot certify this
 limit alone.
+
+## Simulated fault baseline before the visual rebuild
+
+Run `bash apps/ios/Modules/DroneTrack/Benchmarks/readings.sh "$PWD/before"`
+on ca38c6edd. The estimator is unchanged from 69b179876. Inputs are 15 s of
+Home 1 optics, the 15 s straight passage on seed 101 and 36 s of the crossed
+ranch survey on seed 1. Decode each picture once, retaining the original
+loss mask where recorded. Use F's receiver with the physical motion samples
+at 10 Hz. This is a prefix comparison, not a whole flight.
+
+Each entry gives usable positions, median error and median radius in cm,
+then the number outside. All attempts including radio drops count. No
+doorway fix reached the new room.
+
+| Receiver                    |          Home /150 |         Door /150 |           Ranch /360 |
+| --------------------------- | -----------------: | ----------------: | -------------------: |
+| F realistic                 | 138, 1.60/21.86, 0 | 66, 1.71/13.34, 0 |  330, 13.56/46.68, 0 |
+| Speed missing               |  117, 1.44/9.54, 0 | 47, 1.31/11.42, 0 |    64, 1.98/12.12, 0 |
+| Speed zero                  |  71, 1.45/10.11, 2 | 41, 1.80/11.17, 0 |    30, 2.62/15.20, 0 |
+| 5% gain plus F bias         | 135, 7.87/38.92, 0 | 65, 1.71/13.22, 0 |   326, 8.89/47.66, 0 |
+| Same plus 5° drift          | 134, 1.85/27.31, 0 | 65, 1.71/13.22, 0 | 315, 23.37/53.41, 26 |
+| Reversed, scaled and biased |   2, 2.22/21.19, 0 | 27, 1.68/21.40, 0 |     1, 2.83/18.09, 0 |
+| Gimbal only                 |  121, 1.44/9.57, 0 | 60, 1.69/12.10, 0 |    84, 2.17/12.11, 0 |
+
+The two home misses were frames 29 and 30 with a worst ratio of 2.495.
+The ranch drift run reached 1.033. Reversed speed exceeded the speed
+bound on doorway pictures 38 and 39. On the ranch 21 depth views exceeded
+the claimed RMS. The runner writes every miss to `misses.csv`.
+
+For F realistic in the scanned home the 53 anchored hover fixes had
+velocity errors 1.52/5.29/19.83 cm/s and radii 45.87/97.65/345 cm/s,
+with ratios 0.030/0.110/0.203. The 29 anchored creep fixes through
+0.30 m/s had errors 3.82/11.18/17.11 cm/s and radii
+54.08/82.45/121.84 cm/s, ratios 0.066/0.160/0.394. Triples are
+median/p95/maximum. Trace velocity is a centred finite difference. These
+are observations on available fixes, not proof of instantaneous speed.

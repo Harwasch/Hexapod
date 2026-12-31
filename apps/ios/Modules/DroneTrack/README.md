@@ -70,7 +70,8 @@ depth and a position bound per view. These are the limits used for start.
   most sixteen references per call, including the mirror pass. A fresh
   fit to the newest image is mandatory before returning a pose.
 - The local map retains eight recent images and up to 96 keyframes.
-  Each holds at most 180 landmarks. New points require matching patches
+  Each key holds at most 180 landmarks. A recent frame can carry 260.
+  Up to 32 additional surveyed views survive local key eviction. New points require matching patches
   over two baselines, consistent parallax and small reprojection residuals.
   Tracking first projects older points into the new image and solves for
   pose. A three-view sliding window refines poses and depths. Bearing-only
@@ -80,15 +81,18 @@ depth and a position bound per view. These are the limits used for start.
   keyframes since the last anchor. A large inconsistent correction discards
   the local map. Beyond half a second without visual support, extending the
   chain normally requires recognition of an earlier mapped view or the
-  spin. A verified stationary launch also supports a continuous packet
-  integral with fresh image-pair confirmation. This keeps its full drift.
+  spin. A match against a saved surveyed view must repeat on a second
+  exposure within 350 ms with translation corrections agreeing to 35 mm
+  and angular corrections agreeing to about 1.15°. Its original error
+  remains a floor. A flight-only loop never retires the shared error.
 - With fresh body speed and attitude, a motion prior predicts where to
   search. It uses heading changes, estimates the relative clock offset
   and accounts for the rotating mount. Anchored observations constrain
-  altitude offset, speed bias and speed gain. In a new area, position
-  depends heavily on the speed integral. Distance increases uncertainty,
-  especially with little travel between metric anchors. A speed sample
-  alone cannot establish lock.
+  altitude offset, speed bias and speed gain. Fit against up to three
+  older views before adding new stereo points. Deduplicate live image
+  cells and use half-resolution search followed by a full-resolution fit
+  if the first pass is sparse. The packet can predict a patch centre.
+  Bearing agreement alone cannot supply the position.
 - Velocity, altitude and gimbal are optional. Arrival age, physical bounds
   and visual consistency gate their use. The drone's yaw is never world yaw.
 - Depth is sparse. A patch must have texture, a unique peak along its
@@ -112,60 +116,20 @@ a map boundary. This tangent frame is limited to 10 km from the origin.
 
 After tracking starts, send each new fix to `await tracker.observeGPS(fix)`
 before its corresponding picture, in phone monotonic time. The stream checks
-order, age and displacement. A correction to a camera pose requires visual
-`usableLock` and agreement within the combined errors. It uses separate
-inverse-variance weights for horizontal and vertical position, capped at
-2 cm and 1 cm of influence respectively. It never starts or preserves a
-visual lock or changes the scale of the local map.
+order, age and displacement. The receiver can constrain the uncertainty
+of an already measured optical position. It cannot move the camera centre,
+start a track, supply map points or keep the output locked after visual
+loss. Optional calibrated motion predictions are restricted to search.
+The GPS source has a 1.5 m minimum radius under the current contract,
+so it cannot qualify for a 1 m budget. Older GPS and coasting experiments
+below describe earlier implementations.
 
-### Position without an absolute camera lock
-
-Call `DroneTracker(cameraOffset:globeTie:motionNoise:)` with a surveyed
-tie and **independently measured** `MotionNoise` for the aircraft. Omit
-the calibration to disable coarse navigation. All errors are RMS. Supply
-speed noise and residual bias in m/s, fractional gain error, pressure
-height noise in metres, residual heading error in radians and yaw random
-walk in radians per square root second. The simulated values are test
-inputs. No real aircraft calibration has been established.
-
-A spin registration aligns the heading and pressure datum. A pair of
-consistent fixes and fresh velocity, height, gimbal and heading samples
-are required for transit. The filter integrates body velocity in spin
-coordinates. Uncertainty includes integrated noise, correlated errors
-over elapsed time and displacement, yaw drift over the travelled path
-and the accumulated influence of GPS corrections. After a jump, only
-consistent changes in GPS position can contribute until absolute fixes
-agree again. The filter keeps the original datum. Distant patch motion
-constrains rotation. It cannot establish a new absolute position.
-
-Outside spin coverage, a separate local camera fit projects landmarks
-triangulated from earlier images into the new exposure. It requires at
-least 24 unique matches across five image regions, at least half of
-matches in consensus, reprojection RMS at most 1.48 px and agreement with
-motion within 7 cm. A fresh six-axis PnP solution can produce `.camera`.
-The output carries the inherited GPS allowance plus the observed
-disagreement. It cannot reset the navigation filter. The CSV records
-`stereoInliers` separately. A depth map or rotation estimate alone can
-only corroborate motion.
-
-Pass the resulting `PoseEstimate` to FlightGuard. Both
-coasting and GPS-only fixes use `.gps` with a nil camera. The timestamp
-is the last contributing fix or picture. Prediction cannot renew it.
-Only the guard can authorize motion, using `positionBound(age:)`,
-`motionLimit` and a continuous `CoarseFlightSpace` proof from before
-visual loss. Clearance must never decrease along a GPS segment. Do
-not use a guard that only checks `usableLock`.
-
-Depth carries the capture position bound separately from relative
-range uncertainty. The coarse window keeps up to 24 views. A pair of
-baselines must resolve at least ten pixels on the longer one and seven
-on the shorter one. For a side step B and focal length f in pixels, the
-first condition gives an approximate limit of fB/10 metres. A forward
-step provides little parallax at image centre. In coarse transit the
-downward component must exceed one third of ray length plus a 12-pixel
-vertical margin in normalized coordinates before a patch can contribute
-to the voxel grid. Near a skyline the whole neighbourhood must also show
-texture. No depth means unknown.
+Use `await tracker.setPositionBudget(metres)` before the next picture for
+a tighter operational limit, e.g. 0.30 indoors. The default is 1 m at
+exposure. Lacking a clearance input the tracker cannot infer the guard's
+remaining budget. It reports lost when a matched fix reaches the supplied
+limit and continues searching internally. Capture still needs a separate
+strict 30 cm check. Only FlightGuard can authorize motion.
 
 ## Replays
 
@@ -722,15 +686,12 @@ large radial bound. A regular match outside the capture limit has no
 camera transform or depth. It cannot clear launch or landing. Track A
 still owns the guard and G owns the route and doorway limits.
 
-Starting from a stationary visual registration, the packet integral
-uses the surveyed body heading to remove the arbitrary compass zero.
-It integrates on motion stamps, interpolates to the exposure, checks
-height and acceleration and preserves common bias and scale uncertainty.
-Fresh correspondences in several image regions must support the relative
-rotation and translation direction. A ray pair alone has no metric depth.
-Packet loss, darkness, repetitions and frozen images can still cause gaps.
-A pair of agreeing fixed registrations is required to reset a broad loop
-in flight. A local loop cannot remove the inherited error.
+The old packet integral charged 5 mm/s times elapsed time as a
+common one-sigma bias. Even at rest, 366 s contributed 5.49 m of
+three-sigma radius. A local key match always retained the maximum.
+`Benchmarks/known.sh` checks the 5.518 m reproduction, including a
+one-frame glimpse and a flight-only key. The current visual estimator
+has no flight-long packet integral. See [the sensor audit](READINGS.md).
 
 For the optional receiver run use a surveyed `GlobeTie`, including heading
 error, and send each `GPSMeasurement` with `observeGPS` before its picture.
@@ -741,8 +702,7 @@ three times the full receiver and tie uncertainty and the maximum travel
 since that fix. This output is `.gps`. It cannot seed a new landmark.
 A jump or expiry removes that constraint. Repeated biases never divide
 down. Without the cue, the optical solution and its common uncertainty
-remain available. The attached DroneKit version has no GPS measurement
-on `Telemetry`.
+remain available. F supplies simulated satellites through the existing telemetry adapter.
 
 In a cloud checkout with the simulator history and Python dependencies
 above plus Pillow, run one batch per new directory.
@@ -752,7 +712,7 @@ bash apps/ios/Modules/DroneTrack/Benchmarks/survey.sh "$PWD/ranch-four" 4
 bash apps/ios/Modules/DroneTrack/Benchmarks/survey.sh "$PWD/ranch-twenty" 20
 ```
 
-These use F’s fixed paths and simulator b5ad0d072. Every 720-second
+These use F’s fixed paths, realistic receiver and noisy phone poses. Every 720-second
 flight needs at least 6,480 locks in 7,200 pictures, zero positions outside
 their radius, and a measured return within 1 m in the last second. Losses
 remain in the denominator. The scripted pilot never reads these estimates.
