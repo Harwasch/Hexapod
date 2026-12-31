@@ -310,7 +310,7 @@ def drawings(db: Session, store: ObjectStorage, writer: Parts, org: UUID, sid: U
             Sensor.scene_id == sid,
             Sensor.id.in_(sources),
             ~Sensor.retired,
-            Sensor.id.not_in(scene_history.deleted_sensors(sid)),
+            Sensor.id.not_in(scene_history.deleted_sensors(db, sid)),
         )
         if sources != set(db.scalars(visible)) or hidden.intersection(map(str, sources)):
             continue
@@ -383,7 +383,7 @@ def evidence(db: Session, store: ObjectStorage, writer: Parts, place: Scene) -> 
     sid = place.id
     hidden = scene_history.hidden_publishers(db, sid)
     sensors = select(Sensor).where(
-        Sensor.scene_id == sid, Sensor.id.not_in(scene_history.deleted_sensors(sid))
+        Sensor.scene_id == sid, Sensor.id.not_in(scene_history.deleted_sensors(db, sid))
     )
     writer.write(
         f"places/{sid}/sensors.json",
