@@ -208,15 +208,19 @@ function Boundary({ children, changed }: { children: React.ReactNode; changed: (
 
 function Entry(props: Props) {
   const session = useSyncExternalStore(onAccountChange, customerToken);
-  // A different session must never inherit a previous modal, including an outstanding confirmation.
-  const [owner, setOwner] = useState({ session, version: 0 });
-  if (owner.session !== session && !(hosted && session && owner.session)) {
-    setOwner({ session, version: owner.version + 1 });
-    return null;
+  // Hosted refresh already checked the person. Preserve an active two-step setup only.
+  const [owner, setOwner] = useState({ session, version: 0, renewal: 0 });
+  if (owner.session !== session) {
+    const same = hosted && session && owner.session;
+    setOwner({
+      session,
+      version: same ? owner.version : owner.version + 1,
+      renewal: owner.renewal + 1,
+    });
   }
   return (
     <Gate key={owner.version} signedIn={!!session} {...props}>
-      <Session {...props} session={session} />
+      <Session {...props} session={session} renewal={owner.renewal} />
     </Gate>
   );
 }
@@ -229,7 +233,11 @@ function Logout({ changed }: Pick<Props, "changed">) {
     </button>
   );
 }
-function Session({ session, ...props }: Props & { session: string }) {
+function Session({
+  session,
+  renewal = 0,
+  ...props
+}: Props & { session: string; renewal?: number }) {
   const receipt = useSyncExternalStore(subscribe, current);
   const flags = enabled();
   const [screen, go] = useState<Screen>();
@@ -276,7 +284,7 @@ function Session({ session, ...props }: Props & { session: string }) {
       </button>
       {screen && (
         <Page
-          key={screen}
+          key={screen === "Security" ? screen : screen + String(renewal)}
           settings
           heading={screen}
           close={() => go(undefined)}
