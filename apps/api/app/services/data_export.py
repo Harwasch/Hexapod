@@ -19,12 +19,15 @@ from app.config import Settings
 from app.models import Capture, Job, ScanRequest, Site
 from app.models.account import FOUNDER_ACCOUNT_ID, Account, AuditEvent, Membership, Person
 from app.models.base import utcnow
+from app.models.draw import DrawView
 from app.models.privacy import Consent, DataExport
-from app.models.scene import Element, Revision, Scene, ScenePreview, SceneScan, Sensor
+from app.models.scene import Element, PhotoPose, Revision, Scene, ScenePreview, SceneScan, Sensor
 from app.services import (
     audit,
     browser_scan,
+    draw,
     full_delete,
+    photo_poses,
     place_retention,
     privacy_records,
     scene_history,
@@ -250,6 +253,94 @@ def inline(db: Session, place: UUID, version: int, size: int) -> Iterator[bytes]
         ).scalar_one()
 
 
+def drawings(db: Session, store: ObjectStorage, writer: Parts, org: UUID, sid: UUID) -> None:
+    rows = (
+        select(DrawView)
+        .join(Scene)
+        .where(Scene.id == sid, Scene.owner_id == org, Scene.deleted_at.is_(None))
+        .execution_options(yield_per=16, populate_existing=True)
+    )
+    hidden = scene_history.hidden_publishers(db, sid)
+    for row in db.scalars(rows):
+        sources = set(row.source_sensor_ids)
+        if row.status == "done" and not sources:
+            continue
+        if camera := row.request.get("hidden_sensor_id"):
+            sources.add(UUID(camera))
+        sources.update(UUID(item["sensor_id"]) for item in row.skipped)
+        visible = select(Sensor.id).where(
+            Sensor.scene_id == sid,
+            Sensor.id.in_(sources),
+            ~Sensor.retired,
+            Sensor.id.not_in(scene_history.deleted_sensors(sid)),
+        )
+        if sources != set(db.scalars(visible)) or hidden.intersection(map(str, sources)):
+            continue
+        writer.write(
+            f"places/{sid}/draw/{row.id}/view.json",
+            [
+                encode(
+                    {
+                        "camera": row.camera,
+                        "model": row.request.get("model"),
+                        "status": row.status,
+                        "createdAt": row.created_at,
+                        "score": row.score,
+                        "sources": row.source_sensor_ids,
+                        "skipped": row.skipped,
+                        "hiddenSensorId": row.request.get("hidden_sensor_id"),
+                        "realPhotoOffsetMs": row.real_photo_offset_ms,
+                    }
+                )
+            ],
+        )
+        if row.status == "done":
+            writer.object(store, draw.key(row, "picture"))
+            if row.real_photo_offset_ms is not None:
+                writer.object(store, draw.key(row, "real-photo"))
+
+
+def cameras(db: Session, writer: Parts, org: UUID, capture: UUID) -> None:
+    # A build and a frame both reference a capture. Do not infer one link from the other.
+    if not db.scalar(select(PhotoPose.job_id).where(PhotoPose.capture_id == capture).limit(1)):
+        return
+    try:
+        scan, owner = photo_poses.source(db, capture)
+    except ValueError:
+        return
+    if owner != org or not scan.sensor_id:
+        return
+    sensor = str(scan.sensor_id)
+    if sensor in scene_history.hidden_publishers(db, scan.scene_id):
+        return
+    rows = (
+        select(PhotoPose)
+        .join(Job, Job.id == PhotoPose.job_id)
+        .where(Job.capture_id == capture, PhotoPose.capture_id == capture)
+        .order_by(PhotoPose.job_id, PhotoPose.frame_us)
+        .execution_options(yield_per=64)
+    )
+    writer.write(
+        f"captures/{capture}/photo-poses.json",
+        array(
+            {
+                "jobId": p.job_id,
+                "frameUs": p.frame_us,
+                "frameIndex": p.frame_index,
+                "deviceMs": p.device_ms,
+                "elementId": p.element_id,
+                "first": p.first,
+                "status": p.status,
+                "pose": p.pose,
+                "lens": p.lens,
+                "delta": p.delta,
+            }
+            for p in db.scalars(rows)
+            if p.element_id is None or scene_history.publisher(p.element_id) == sensor
+        ),
+    )
+
+
 def evidence(db: Session, store: ObjectStorage, writer: Parts, place: Scene) -> set[str]:
     sid = place.id
     hidden = scene_history.hidden_publishers(db, sid)
@@ -390,6 +481,7 @@ def build(
                 [encode({"name": place.name, "createdAt": place.created_at, "id": place.id})],
             )
             hidden = evidence(db, private, writer, place)
+            drawings(db, private, writer, org.id, place.id)
             if hidden:
                 blocked.update(
                     c.id
@@ -456,6 +548,7 @@ def build(
                 )
             ],
         )
+        cameras(db, writer, org.id, capture.id)
         copy_tree(writer, private, f"captures/{capture.id}/")
         for job in db.scalars(select(Job.id).where(Job.capture_id == capture.id)):
             for i, store in enumerate(stores):

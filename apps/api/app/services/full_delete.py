@@ -60,7 +60,7 @@ from app.models.draw import DrawView
 from app.models.enums import CaptureKind, CaptureStatus, RunStatus, UploadStatus
 from app.models.privacy import AccountErasure, DataExport, ExpiredPrincipal, Notice
 from app.models.scan_request import ScanRequest
-from app.models.scene import Scene, SceneEvent, ScenePreview, SceneScan
+from app.models.scene import PhotoPose, Scene, SceneEvent, ScenePreview, SceneScan
 from app.models.scene_library import LibraryEntry
 from app.services import audit, browser_scan, draw, jobs, live_build, sign_in_erasure
 from app.services.bundle_segments import bundle_of
@@ -116,6 +116,35 @@ def place_captures(db: Session, scene_id: uuid.UUID, scans: Sequence[SceneScan])
 
 def builds(db: Session, captures: Sequence[Capture]) -> list[Job]:
     return list(db.scalars(select(Job).where(Job.capture_id.in_([c.id for c in captures]))))
+
+
+def check_sources(db: Session, owner: uuid.UUID, captures: Sequence[Capture]) -> None:
+    """Lock both parents before their cascading deletes can remove any camera positions."""
+    ids = [c.id for c in captures]
+    if not ids:
+        return
+    locked = db.scalars(
+        select(Capture.id)
+        .where(Capture.id.in_(ids), Capture.owner_id == owner)
+        .order_by(Capture.id)
+        .with_for_update()
+    )
+    if set(locked) != set(ids):
+        raise ConflictError("Recording ownership changed.")
+    owned_jobs = list(
+        db.scalars(select(Job.id).where(Job.capture_id.in_(ids)).order_by(Job.id).with_for_update())
+    )
+    conflict = (
+        select(PhotoPose.job_id)
+        .join(Job, Job.id == PhotoPose.job_id)
+        .where(
+            or_(PhotoPose.capture_id.in_(ids), PhotoPose.job_id.in_(owned_jobs)),
+            Job.capture_id != PhotoPose.capture_id,
+        )
+        .limit(1)
+    )
+    if db.scalar(conflict):
+        raise ConflictError("Photo position source changed.")
 
 
 def quiet(db: Session, captures: Sequence[Capture], now: datetime) -> bool:
@@ -667,6 +696,7 @@ def erase_home(
 ) -> dict[str, int] | None:
     """What remains after place purge, including uploads with no associated visit."""
     captures = list(db.scalars(select(Capture).where(Capture.owner_id == account.id)))
+    check_sources(db, account.id, captures)
     if not quiet(db, captures, now):
         return None
     sites = list(db.scalars(select(Site.id).where(Site.owner_id == account.id).with_for_update()))

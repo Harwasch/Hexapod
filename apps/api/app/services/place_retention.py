@@ -166,7 +166,11 @@ def purge(
         heads = heads.where(Scene.owner_id.not_in(select(AccountErasure.account_id)))
     if keep_owner is not None:
         heads = heads.where(Scene.owner_id != keep_owner)
-    places = list(db.scalars(heads.with_for_update() if write else heads))
+    places = list(
+        db.scalars(
+            heads.with_for_update().execution_options(populate_existing=True) if write else heads
+        )
+    )
     visits = select(SceneScan).where(
         SceneScan.deleted_at < cutoff,
         SceneScan.scene_id.not_in([p.id for p in places]),
@@ -185,16 +189,23 @@ def purge(
     if write and stores:
         at = now or utcnow()
 
-        def ready(gone: Sequence[SceneScan]) -> bool:
+        def ready(gone: Sequence[SceneScan], place: Scene | None = None) -> bool:
             nonlocal waiting, builds
             captures = full_delete.scan_captures(db, gone)
+            if settings.rights:
+                head = place or db.get_one(
+                    Scene, gone[0].scene_id, with_for_update=True, populate_existing=True
+                )
+                if place:
+                    captures = full_delete.place_captures(db, place.id, gone)
+                full_delete.check_sources(db, head.owner_id, captures)
             if not full_delete.quiet(db, captures, at):
                 waiting += 1
                 return False
             builds += len(full_delete.builds(db, captures))
             return True
 
-        places = [p for p in places if ready(full_delete.place_scans(db, p.id))]
+        places = [p for p in places if ready(full_delete.place_scans(db, p.id), p)]
         scans = [scan for scan in scans if ready([scan])]
     counts = {"places": len(places), "scans": len(scans), "elements": 0}
     if waiting:
