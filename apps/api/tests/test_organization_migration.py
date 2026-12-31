@@ -14,6 +14,8 @@ from tests.test_place_migration import load
 def test_upgrade_keeps_owners_and_backfills_people(engine: Engine) -> None:
     migration = load("alembic/versions/0077_organizations.py")
     with engine.connect() as db, Operations.context(MigrationContext.configure(db)):
+        rights = load("alembic/versions/0079_data_rights.py")
+        rights.downgrade()
         migration.downgrade()
         db.execute(
             text("""UPDATE accounts SET principal_id=repeat('a',64), email='owner@example.com',
@@ -31,6 +33,7 @@ def test_upgrade_keeps_owners_and_backfills_people(engine: Engine) -> None:
             {"place": place},
         )
         migration.upgrade()
+        rights.upgrade()
         assert (
             db.scalar(text("SELECT owner_id FROM scenes WHERE id=:place"), {"place": place})
             == FOUNDER_ACCOUNT_ID
@@ -73,7 +76,9 @@ def test_single_organization_head() -> None:
     from alembic.script import ScriptDirectory
 
     graph = ScriptDirectory.from_config(Config("alembic.ini"))
-    assert graph.get_heads() == ["0077_organizations"]
+    assert graph.get_heads() == ["0079_data_rights"]
+    rights = graph.get_revision("0079_data_rights")
+    assert rights and rights.down_revision == "0077_organizations"
     head = graph.get_revision("0077_organizations")
     assert head and head.down_revision == "0090_scan_request_videos"
 
@@ -106,7 +111,7 @@ def test_upgrade_from_video_release(alembic_config: Config, engine: Engine) -> N
     finally:
         command.upgrade(alembic_config, "head")
     with engine.begin() as db:
-        assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0077_organizations"
+        assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0079_data_rights"
         assert (
             db.scalar(
                 text("""SELECT m.role FROM memberships m JOIN people p ON p.id=m.person_id
