@@ -554,6 +554,9 @@ def finish_accounts(
                     audit.record(db, tenant, "membership.removed", person.id)
                 db.delete(person)
             audit.record(db, account.id, "account.purged", account.id)
+        from app.services.entitlements import erase
+
+        erase(db, account)
         account.settings = {}
         account.name = "Deleted"
         account.suspension_reason = None

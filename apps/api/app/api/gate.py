@@ -53,6 +53,7 @@ from app.models.scene import Scene, SceneScan
 from app.services import (
     audit,
     customer_auth,
+    entitlements,
     handoff,
     identity,
     organizations,
@@ -86,6 +87,7 @@ class Caller:
     email: str | None = None
     role: str = ""
     suspended: bool = False
+    activity_log: bool = True
     shared_place: uuid.UUID | None = None
     auth_time: int | None = None
 
@@ -618,6 +620,9 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
                 email=email,
                 role=role,
                 suspended=org.suspended_at is not None,
+                activity_log=entitlements.limits(
+                    settings, entitlements.plan_for(settings, org)
+                ).activity_log,
                 auth_time=stamp if type(stamp := claims.get("auth_time")) is int else None,
             )
         customer = customer_auth.account_for(
@@ -831,6 +836,8 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
             return
     if RANK.get(caller.role, 0) < RANK[required]:
         raise ForbiddenError("Insufficient role.")
+    if operation[1] in (V1 + "/activity", V1 + "/activity.csv") and not caller.activity_log:
+        raise ForbiddenError("Activity unavailable.")
     if caller.suspended and operation[0] != "GET" and operation[1] not in _VIEW_POSTS:
         raise ForbiddenError("Organization suspended.")
 

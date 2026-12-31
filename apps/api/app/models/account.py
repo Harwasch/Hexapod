@@ -42,6 +42,7 @@ class Account(UUIDPrimaryKeyMixin, Base):
     settings: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default="{}")
     suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     suspension_reason: Mapped[str | None] = mapped_column(Text)
+    billing_state: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default="{}")
     plan: Mapped[str] = mapped_column(String(64), server_default="default")
 
     #: sha256(issuer NUL subject), as app.services.identity.principal_id. Null for the

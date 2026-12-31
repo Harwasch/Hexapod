@@ -32,7 +32,7 @@ from app.models.scene import Scene
 from app.schemas import organizations as schema
 from app.services import account_deletion, audit, invite_mail, place_keys, place_retention, usage
 from app.services import organizations as teams
-from app.services.entitlements import limits
+from app.services.entitlements import limits, plan_for
 from app.services.errors import ConflictError, ForbiddenError, InvalidInputError, NotFoundError
 from app.services.ratelimit import client_key, limits_of
 
@@ -667,4 +667,4 @@ def activity_csv(
 
 @router.get("/entitlements")
 def entitlements(caller: SignedIn, db: DbSession, settings: SettingsDep) -> schema.Entitlements:
-    return limits(settings, db.get_one(Account, caller.owner_id).plan)
+    return limits(settings, plan_for(settings, db.get_one(Account, caller.owner_id)))
