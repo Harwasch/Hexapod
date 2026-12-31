@@ -40,7 +40,7 @@ private func looked(_ home: Int) throws -> Survey {
 func aRoomCostsAboutWhatItsFlightTakes(home: Int, seconds: Double) throws {
   func total(_ survey: Survey) -> Double {
     var cutter = AreaDiscovery()
-    return cutter.discover(survey.topView(profile: profile)).map(\.batteryPercent).reduce(0, +)
+    return cutter.discover(survey.topView(profile: profile)).flightPercent
   }
   var survey = try looked(home)
   let left = total(survey)

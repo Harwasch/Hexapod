@@ -69,12 +69,12 @@ public struct MissionGuide: Sendable {
 
   public var plan: Plan {
     let missing = order.filter { !finished.contains($0) }
-    var left = 100.0
+    var planned: [FoundArea] = []
     let next = missing.filter { id in
       guard !skipped.contains(id) else { return false }
       guard let target = current[id] else { return true }
-      guard target.batteryPercent <= left else { return false }
-      left -= target.batteryPercent
+      guard (planned + [target]).flightPercent <= 100 else { return false }
+      planned.append(target)
       return true
     }
     return Plan(missing: missing, next: next)

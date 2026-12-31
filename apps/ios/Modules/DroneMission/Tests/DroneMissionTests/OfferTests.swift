@@ -104,16 +104,6 @@ private func add(_ m: Mission, _ area: AreaProposal) -> Mission {
   #expect(!mission().allows([5, 1.2, z], halfExtents: box))
 }
 
-@Test func piecesOfOneRoomPayTheWayOnce() {
-  var map = House(door: false)
-  // One room around something the drone can't fly over, so that it comes in pieces.
-  map.cells.removeAll { $0.x > 8 || $0.x == 4 && $0.z == 4 }
-  var cutter = AreaDiscovery()
-  let pieces = cutter.discover(map)
-  #expect(pieces.count > 1)
-  #expect(abs(pieces.map(\.batteryPercent).reduce(0, +) - (71 * 0.2 + 3)) < 1e-9)
-}
-
 @Test func onlyGroundTheDroneCanReachIsOffered() {
   // Seen through a window: there is no way into it.
   let apart = ask(House(door: false), mission())

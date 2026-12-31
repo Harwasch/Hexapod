@@ -100,7 +100,6 @@ public struct AreaDiscovery: Sendable {
     })
     var remaining = Set(grid.keys).subtracting(portals.keys)
     var parts: [[Grid]] = []
-    var share: [Grid: Double] = [:]
     for start in remaining.sorted(by: before) where remaining.remove(start) != nil {
       var queue = [start], index = 0
       while index < queue.count {
@@ -118,11 +117,7 @@ public struct AreaDiscovery: Sendable {
       if lower < upper || beyond.contains(start), let ring = contour(Set(queue), step: step), ring.count <= 512 {
         parts.append(queue)
       } else {
-        // Pieces of one room are flown on one trip, so each pays its share of the way.
-        for piece in rectangles(queue, grid) {
-          share[piece[0]] = Double(piece.count) / Double(queue.count)
-          parts.append(piece)
-        }
+        parts.append(contentsOf: rectangles(queue, grid))
       }
     }
     var next: [Grid: String] = [:], used = Set<String>(), result: [FoundArea] = []
@@ -182,7 +177,7 @@ public struct AreaDiscovery: Sendable {
       area = way ?? area
       guard area.isValid else { continue }
       let found = FoundArea(area: area, kind: kind, coverage: coverage / Double(part.count),
-        batteryPercent: min(100, cost + travel * (share[start] ?? 1)))
+        batteryPercent: min(100, cost + travel), travelPercent: min(100, travel))
       if !outside || way != nil { result.append(found) } else if large { closed.append(found) }
     }
     previous = next
@@ -328,7 +323,7 @@ public struct MissionEvents: Sendable {
       areas.allSatisfy({ $0.area.isValid && (0...1).contains($0.coverage)
         && (0...100).contains($0.batteryPercent) }) else { return [] }
     last = now
-    var events: [MissionEvent] = [], cost = 0.0
+    var events: [MissionEvent] = [], left: [FoundArea] = []
     for a in areas {
       if !mission.scan.contains(where: { $0.id == a.id }) {
         if !adjacent.contains(a.id), isAdjacent(a.area, to: mission) {
@@ -341,7 +336,7 @@ public struct MissionEvents: Sendable {
         if complete.insert(a.id).inserted { events.append(.finished(a.id)) }
         continue
       }
-      cost += a.batteryPercent
+      left.append(a)
       if let obstacle = blocked[a.id], obstacles[a.id] != obstacle {
         events.append(.blocked(a.id, obstacle))
       }
@@ -353,19 +348,18 @@ public struct MissionEvents: Sendable {
       }
     }
     obstacles = blocked
+    let cost = left.flightPercent
     if cost > batteryPercent, !short { events.append(.batteryShort) }
     short = cost > batteryPercent
     if let spoken, !spoken.isEmpty { events.append(.spoken(spoken)) }
     return events
   }
 
-  private enum Relation { case covered, adjacent, separate }
-
   private func isAdjacent(_ a: AreaProposal, to mission: Mission) -> Bool {
     // Reaching past where the drone may fly is new ground, wherever the scan itself is.
-    var touches = mission.mayFly.contains { relation(a, $0) == .adjacent }
+    var touches = mission.mayFly.contains { relation(a, $0.proposal) == .adjacent }
     for area in mission.scan {
-      switch relation(a, area) {
+      switch relation(a, area.proposal) {
       case .covered: return false
       case .adjacent: touches = true
       case .separate: continue
@@ -373,42 +367,70 @@ public struct MissionEvents: Sendable {
     }
     return touches
   }
+}
 
-  private func relation(_ a: AreaProposal, _ b: Area) -> Relation {
-    if let lo = a.floor, let hi = a.ceiling, let floor = b.floor, let ceiling = b.ceiling,
-      lo >= ceiling || hi <= floor { return .separate }
-    // Room IDs and plan IDs differ. Look for actual new ground, including a
-    // crossing where neither polygon has a vertex near the other boundary.
-    typealias Point = SIMD2<Double>
-    func side(_ p: Point, _ q: Point, _ r: Point) -> Double {
-      (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
+private enum Relation { case covered, adjacent, separate }
+
+private func relation(_ a: AreaProposal, _ b: AreaProposal) -> Relation {
+  if let lo = a.floor, let hi = a.ceiling, let floor = b.floor, let ceiling = b.ceiling,
+    lo >= ceiling || hi <= floor { return .separate }
+  // Room IDs and plan IDs differ. Look for actual new ground, including a
+  // crossing where neither polygon has a vertex near the other boundary.
+  typealias Point = SIMD2<Double>
+  func side(_ p: Point, _ q: Point, _ r: Point) -> Double {
+    (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
+  }
+  var outside = false
+  for i in a.outline.indices {
+    let p = a.outline[i], q = a.outline[(i + 1) % a.outline.count]
+    var inside = false, boundary = false
+    for j in b.outline.indices {
+      let u = b.outline[j], v = b.outline[(j + 1) % b.outline.count]
+      let s = side(u, v, p)
+      if s * side(u, v, q) < 0 && side(p, q, u) * side(p, q, v) < 0 { return .adjacent }
+      if s == 0 && ((p - u) * (p - v)).sum() <= 0 { boundary = true }
+      if (u.y > p.y) != (v.y > p.y), (s > 0) == (v.y > u.y) { inside.toggle() }
     }
-    var outside = false
-    for i in a.outline.indices {
-      let p = a.outline[i], q = a.outline[(i + 1) % a.outline.count]
-      var inside = false, boundary = false
-      for j in b.outline.indices {
-        let u = b.outline[j], v = b.outline[(j + 1) % b.outline.count]
-        let s = side(u, v, p)
-        if s * side(u, v, q) < 0 && side(p, q, u) * side(p, q, v) < 0 { return .adjacent }
-        if s == 0 && ((p - u) * (p - v)).sum() <= 0 { boundary = true }
-        if (u.y > p.y) != (v.y > p.y), (s > 0) == (v.y > u.y) { inside.toggle() }
+    if !inside && !boundary { outside = true }
+  }
+  if !outside { return .covered }
+  let margin = 2 * a.error + b.error
+  func near(_ p: SIMD2<Double>, _ ring: [SIMD2<Double>]) -> Bool {
+    for i in ring.indices {
+      let u = ring[i], v = ring[(i + 1) % ring.count] - u
+      let n = (v * v).sum()
+      if n == 0 { continue }
+      let d = p - u - v * min(1, max(0, ((p - u) * v).sum() / n))
+      if (d * d).sum() <= margin * margin { return true }
+    }
+    return false
+  }
+  let touches = a.outline.contains { near($0, b.outline) } || b.outline.contains { near($0, a.outline) }
+  return touches ? .adjacent : .separate
+}
+
+extension Collection where Element == FoundArea {
+  /// What one flight over all of these takes. The drone flies on from an area into the one next to
+  /// it, so areas that touch share one way there and back, the longest. Areas apart each pay theirs.
+  public var flightPercent: Double {
+    let areas = Array(self)
+    var rest = Set(areas.indices)
+    var total = 0.0
+    for start in areas.indices where rest.remove(start) != nil {
+      var travel = 0.0
+      var queue = [start]
+      while let i = queue.popLast() {
+        travel = Swift.max(travel, areas[i].travelPercent)
+        total += areas[i].batteryPercent - areas[i].travelPercent
+        for j in areas.indices where rest.contains(j)
+          && relation(areas[i].area, areas[j].area) != .separate
+        {
+          rest.remove(j)
+          queue.append(j)
+        }
       }
-      if !inside && !boundary { outside = true }
+      total += travel
     }
-    if !outside { return .covered }
-    let margin = 2 * a.error + b.error
-    func near(_ p: SIMD2<Double>, _ ring: [SIMD2<Double>]) -> Bool {
-      for i in ring.indices {
-        let u = ring[i], v = ring[(i + 1) % ring.count] - u
-        let n = (v * v).sum()
-        if n == 0 { continue }
-        let d = p - u - v * min(1, max(0, ((p - u) * v).sum() / n))
-        if (d * d).sum() <= margin * margin { return true }
-      }
-      return false
-    }
-    let touches = a.outline.contains { near($0, b.outline) } || b.outline.contains { near($0, a.outline) }
-    return touches ? .adjacent : .separate
+    return total
   }
 }
