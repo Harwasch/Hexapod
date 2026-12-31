@@ -121,3 +121,41 @@ def test_staff_payments(api: TestClient, db: Session) -> None:
     retry(db, s, client)
     assert [row[0] for row in effects] == ["refund", "credit", "credit"]
     assert effects[-1] == effects[-2]
+
+
+def test_retry_requires_original_authority(api: TestClient, db: Session) -> None:
+    from unittest.mock import Mock
+
+    from app.models.base import utcnow
+    from app.services.adjustments import retry
+
+    _, _, key = person(api, db)
+    settings = state(api).settings
+    settings.billing = "test"
+    provider = Mock()
+    now = utcnow().timestamp()
+    job = dict(mode="test", customer="cus_a", at=now, action="refund", reference=str(uuid4()))
+
+    def stage(**changes: object) -> None:
+        db.get_one(Account, key).billing_state = {
+            "test": {"customer": "cus_a"},
+            "live": {"customer": "cus_a"},
+            "adjustment": {**job, **changes},
+        }
+        db.commit()
+
+    stage()
+    settings.staff_login = False
+    retry(db, settings, provider, key)
+    settings.staff_login = True
+    settings.billing = "live"
+    retry(db, settings, provider, key)
+    settings.billing = "test"
+    stage(customer="cus_b")
+    retry(db, settings, provider, key)
+    stage(at=now - 23 * 3600)
+    retry(db, settings, provider, key)
+    provider.credit_note.assert_not_called()
+    stage()
+    retry(db, settings, provider, key)
+    provider.credit_note.assert_called_once_with(job)

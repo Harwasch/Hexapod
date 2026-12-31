@@ -50,12 +50,12 @@ A signed hosted session ID must still match its person and a two-step method
 
 When available, billing supplies `usage.stored_bytes` and the organization's
 `billing_state.generated_bytes`. An absent measurement displays as a dash.
-For adjustments register an implementation of
-[`Billing`](../apps/api/app/services/staff_billing.py) at `app.state.staff_billing`.
-With billing off or no adapter the console withholds both adjustments. The
-adapter validates ownership of the billing reference and stages an idempotent
-command in the same database transaction. Delivery to Stripe belongs to billing.
-The console tests use a fake adapter.
+With staff sign-in and billing configured, an Admin selects a paid invoice and
+enters the amount in the displayed currency. The billing adapter rechecks the
+customer and remaining amount and commits the request with its audit event.
+The retention pass retries the same request after an interruption. A request
+still pending after 23 hours needs manual review. See the
+[billing rules](BILLING_RULES.md) and the provider tests with simulated invoices.
 
 The [inventory](../apps/api/tests/staff_rules.jsonl) pairs every check with its
 source change and exact test. From `apps/api`, run
