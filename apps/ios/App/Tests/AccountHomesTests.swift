@@ -182,11 +182,11 @@ extension AccountHomesTests {
     state.partSize = 5 << 20
     try state.acknowledge(part: 1, etag: "part")
     try state.save(to: directory.appendingPathComponent("upload.json"))
-    let before = try #require(CaptureInventory.backgroundCapture(at: root, identifier: state.sessionIdentifier))
+    let before = try #require(try CaptureInventory.backgroundCapture(at: root, identifier: state.sessionIdentifier))
     #expect(before.upload == state)
     try homes.activate(previous: legacy, current: current)
     let home = try homes.root(for: current)
-    let row = try #require(CaptureInventory.backgroundCapture(at: home, identifier: state.sessionIdentifier))
+    let row = try #require(try CaptureInventory.backgroundCapture(at: home, identifier: state.sessionIdentifier))
     #expect(row.upload == state)
     #expect(try CaptureInventory.backgroundCapture(at: root, identifier: state.sessionIdentifier) == nil)
     StoredScans.clear(row)

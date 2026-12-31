@@ -2,11 +2,11 @@
 
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 IOS = Path(__file__).resolve().parents[1]
 INVENTORY = IOS / "ci_scripts/account_rules.jsonl"
@@ -26,23 +26,42 @@ def main():
     root.mkdir(parents=True, exist_ok=True)
     if copy.exists():
         shutil.rmtree(copy)
-    shutil.copytree(IOS, copy, ignore=shutil.ignore_patterns(".build", "__pycache__", ".swiftpm"))
+    shutil.copytree(
+        IOS, copy, ignore=shutil.ignore_patterns(".build", "__pycache__", ".swiftpm")
+    )
     rules = [json.loads(line) for line in INVENTORY.read_text().splitlines()]
     if sys.argv[1:]:
         wanted = set(sys.argv[1:])
         rules = [rule for rule in rules if rule["id"] in wanted]
         if len(rules) != len(wanted):
             raise SystemExit("Unknown rule")
-    swift = ["swift", "test", "-Xswiftc", "-use-ld=lld", "--package-path", "App", "--jobs", "2", "--disable-sandbox",
-             "--no-parallel", "--scratch-path", str(root / "build"), "--filter"]
+    swift = [
+        "swift",
+        "test",
+        "-Xswiftc",
+        "-use-ld=lld",
+        "--package-path",
+        "App",
+        "--jobs",
+        "2",
+        "--disable-sandbox",
+        "--no-parallel",
+        "--scratch-path",
+        str(root / "build"),
+        "--filter",
+    ]
     python = [sys.executable, "-m", "unittest"]
-    suites = (("swift", swift + ["Account(Access|Portal|Upload|Review|Homes)Tests"]),
-              ("python", python + ["ci_scripts.test_privacy_manifest", "-v"]))
+    suites = (
+        ("swift", swift + ["Account(Access|Portal|Upload|Review|Homes)Tests"]),
+        ("python", python + ["ci_scripts.test_privacy_manifest", "-v"]),
+    )
 
     def run(label, command):
         log = root / (label + ".log")
         with log.open("w") as out:
-            result = subprocess.run(command, cwd=copy, stdout=out, stderr=subprocess.STDOUT, timeout=900)
+            result = subprocess.run(
+                command, check=False, cwd=copy, stdout=out, stderr=subprocess.STDOUT, timeout=900
+            )
         return result.returncode, log.read_text()
 
     for kind, command in suites:
@@ -63,11 +82,17 @@ def main():
             is_python = name.startswith("test_")
             try:
                 path.write_text(mutate(rule, original))
-                command = (python + ["ci_scripts.test_privacy_manifest.ManifestTests." + name]
-                           if is_python else swift + [name])
+                command = (
+                    python + ["ci_scripts.test_privacy_manifest.ManifestTests." + name]
+                    if is_python
+                    else swift + [name]
+                )
                 status, output = run(rule["id"], command)
-                expected = ("FAIL: " + name if is_python
-                            else r"Test " + name + r"\(\) (?:recorded an issue|failed)")
+                expected = (
+                    "FAIL: " + name
+                    if is_python
+                    else r"Test " + name + r"\(\) (?:recorded an issue|failed)"
+                )
                 caught = status == 1 and re.search(expected, output)
                 outcome = "caught" if caught else "survived" if status == 0 else "error"
                 if not caught:

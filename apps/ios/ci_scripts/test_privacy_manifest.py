@@ -11,8 +11,14 @@ RESOURCE = APP / "PrivacyInfo.xcprivacy"
 
 REASONS = {
     "UserDefaults": ("CA92.1", r"UserDefaults|@AppStorage"),
-    "FileTimestamp": ("C617.1", r"creationDate|modificationDate|contentModificationDate|attributesOfItem"),
-    "DiskSpace": ("E174.1", r"volumeAvailableCapacity|systemFreeSize|attributesOfFileSystem|statfs"),
+    "FileTimestamp": (
+        "C617.1",
+        r"creationDate|modificationDate|contentModificationDate|attributesOfItem",
+    ),
+    "DiskSpace": (
+        "E174.1",
+        r"volumeAvailableCapacity|systemFreeSize|attributesOfFileSystem|statfs",
+    ),
     "SystemBootTime": ("35F9.1", r"systemUptime|mach_absolute_time|kern\.boottime"),
     "ActiveKeyboards": ("3EC4.1", r"activeInputModes"),
 }
@@ -72,14 +78,19 @@ class ManifestTests(unittest.TestCase):
         for row in rows:
             self.assertTrue(row["NSPrivacyCollectedDataTypeLinked"])
             self.assertFalse(row["NSPrivacyCollectedDataTypeTracking"])
-            self.assertEqual(row["NSPrivacyCollectedDataTypePurposes"], ["NSPrivacyCollectedDataTypePurposeAppFunctionality"])
+            self.assertEqual(
+                row["NSPrivacyCollectedDataTypePurposes"],
+                ["NSPrivacyCollectedDataTypePurposeAppFunctionality"],
+            )
 
     def test_credentials_and_provider_entry_points(self):
         home = (APP / "HomeScreen.swift").read_text()
         self.assertIn("if testingAvailable && testing { credentials", home)
         providers = (APP / "Support/PieceProviders.swift").read_text()
         self.assertIn("transport: ProviderAccess(", providers)
-        self.assertIn("AccountKeeper.shared.session?.allowsProvider != false", providers)
+        self.assertIn(
+            "AccountKeeper.shared.session?.allowsProvider != false", providers
+        )
         account = (APP / "Support/PhoneAccount.swift").read_text()
         self.assertIn("kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly", account)
         self.assertNotRegex(account, r"NSLog|print\(|UserDefaults|@AppStorage")
@@ -97,7 +108,9 @@ class ManifestTests(unittest.TestCase):
         self.assertIn("ExitTeam.decisions", settings)
         self.assertEqual(settings.count("account.resolvePending()"), 2)
         self.assertIn("account.webDeletion", settings)
-        self.assertNotRegex(settings.lower(), r"checkout|purchase|upgrade|\bprice\b|billing/open")
+        self.assertNotRegex(
+            settings.lower(), r"checkout|purchase|upgrade|\bprice\b|billing/open"
+        )
         legacy = (APP / "AccountSection.swift").read_text()
         self.assertIn("account.webDeletion", legacy)
         self.assertIn("account.factor(", legacy)
@@ -109,24 +122,48 @@ class ManifestTests(unittest.TestCase):
         def source(name):
             return (APP / (name + ".swift")).read_text()
 
-        self.assertEqual(source("HomeScreen").count("canScan && PhoneAccount.shared.canScan"), 2)
-        self.assertIn("!model.recording && !ScanConsent.accepted()", source("CameraScreen"))
-        self.assertIn("!model.recording && !PhoneAccount.shared.canScan", source("CameraScreen"))
-        self.assertIn('homes.root(for: AccountKeeper.shared.session)', source("Support/LaunchMode"))
-        self.assertIn("CaptureUploadQueue(scoped: true)", source("Support/CaptureUploadQueue"))
-        self.assertIn("AccountKeeper.shared.token(for: scope)", source("Support/PieceProviders"))
+        self.assertEqual(
+            source("HomeScreen").count("canScan && PhoneAccount.shared.canScan"), 2
+        )
+        self.assertIn(
+            "!model.recording && !ScanConsent.accepted()", source("CameraScreen")
+        )
+        self.assertIn(
+            "!model.recording && !PhoneAccount.shared.canScan", source("CameraScreen")
+        )
+        self.assertIn(
+            "homes.root(for: AccountKeeper.shared.session)",
+            source("Support/LaunchMode"),
+        )
+        self.assertIn(
+            "CaptureUploadQueue(scoped: true)", source("Support/CaptureUploadQueue")
+        )
+        self.assertIn(
+            "AccountKeeper.shared.token(for: scope)", source("Support/PieceProviders")
+        )
         self.assertIn("token: { config.writeToken }", source("SharedSessionRecorder"))
-        self.assertIn('clean.setValue(nil, forHTTPHeaderField: "X-Organization")', source("Support/PhoneReads"))
+        self.assertIn(
+            'clean.setValue(nil, forHTTPHeaderField: "X-Organization")',
+            source("Support/PhoneReads"),
+        )
         self.assertIn("AccountCache.clear(base:", source("Support/PhoneAccount"))
         self.assertIn(".id(PhoneAccount.shared.scope)", source("HexApp"))
-        self.assertIn("control: AccountUploadTransport(inner: PhoneHistory.UploadTransport()", source("SharedSessionRecorder"))
+        self.assertIn(
+            "control: AccountUploadTransport(inner: PhoneHistory.UploadTransport()",
+            source("SharedSessionRecorder"),
+        )
         self.assertIn("binding: config.scope", source("SharedSessionRecorder"))
 
     def test_account_transitions(self):
         screen = (APP / "AccountScreen.swift").read_text()
-        self.assertIn(".disabled(busy)", screen.split("account.back")[1].split("Text(destination")[0])
+        self.assertIn(
+            ".disabled(busy)",
+            screen.split("account.back")[1].split("Text(destination")[0],
+        )
         self.assertIn("account.signOutFailed", screen)
-        self.assertIn("account.signOutFailed", (APP / "AccountSection.swift").read_text())
+        self.assertIn(
+            "account.signOutFailed", (APP / "AccountSection.swift").read_text()
+        )
         account = (APP / "Support/PhoneAccount.swift").read_text()
         self.assertIn("AccountCache.clearPlaces()", account)
 
@@ -134,8 +171,14 @@ class ManifestTests(unittest.TestCase):
         queue = (APP / "Support/CaptureUploadQueue.swift").read_text()
         self.assertIn("wake.schedule(deadline)", queue)
         self.assertGreaterEqual(queue.count("schedule(book)"), 3)
-        self.assertIn("if let outage = error as? UploadOutage", (APP / "Support/LiveSegments.swift").read_text())
-        self.assertIn("await CaptureUploadQueue.shared.resumeQueued(models: .shared)", (APP / "HexApp.swift").read_text())
+        self.assertIn(
+            "if let outage = error as? UploadOutage",
+            (APP / "Support/LiveSegments.swift").read_text(),
+        )
+        self.assertIn(
+            "await CaptureUploadQueue.shared.resumeQueued(models: .shared)",
+            (APP / "HexApp.swift").read_text(),
+        )
         self.assertIn("let root = passRoot(requested)", queue)
         self.assertIn("guard owns(capture), !capture.interrupted", queue)
         self.assertIn("guard owns(capture), !capture.quarantined", queue)
@@ -144,7 +187,10 @@ class ManifestTests(unittest.TestCase):
         app = (APP / "HexApp.swift").read_text()
         self.assertIn("scenePhase == .active && !RoomActivity.shared.recording", app)
         account = (APP / "Support/PhoneAccount.swift").read_text()
-        self.assertIn("RoomActivity.shared.recording || RecordingDirectories.shared.hasActive", account)
+        self.assertIn(
+            "RoomActivity.shared.recording || RecordingDirectories.shared.hasActive",
+            account,
+        )
         self.assertGreaterEqual(account.count("try checkAdmission(attempt)"), 3)
 
     def test_migration_precedes_publication(self):
@@ -159,11 +205,24 @@ class ManifestTests(unittest.TestCase):
 
     def test_consent_wiring(self):
         support = APP / "Support"
-        self.assertIn("try GuestConsent.shared.apply(to:", (support / "AccountUpload.swift").read_text())
-        self.assertIn("GuestConsent.shared.apply(to:", (support / "SceneHTTP.swift").read_text())
-        self.assertIn("version: current.privacy?.versions?", (support / "PhoneAccount.swift").read_text())
-        self.assertIn("GuestConsent.shared.accept(", (APP / "CameraScreen.swift").read_text())
-        self.assertIn("await PhoneAccount.shared.discoverServices()", (APP / "HexApp.swift").read_text())
+        self.assertIn(
+            "try GuestConsent.shared.apply(to:",
+            (support / "AccountUpload.swift").read_text(),
+        )
+        self.assertIn(
+            "GuestConsent.shared.apply(to:", (support / "SceneHTTP.swift").read_text()
+        )
+        self.assertIn(
+            "version: current.privacy?.versions?",
+            (support / "PhoneAccount.swift").read_text(),
+        )
+        self.assertIn(
+            "GuestConsent.shared.accept(", (APP / "CameraScreen.swift").read_text()
+        )
+        self.assertIn(
+            "await PhoneAccount.shared.discoverServices()",
+            (APP / "HexApp.swift").read_text(),
+        )
 
     def test_inventory_exclusion(self):
         homes = (APP / "Support/RecordingHomes.swift").read_text()
