@@ -30,6 +30,7 @@ struct WidePass {
   var horizonUntil = 0.0
   var searchingYaw = false
   private var baselineAxis: Point?
+  private var retries = 0
   private(set) var samplingLaunch = false
   var weakSince: Double?
   var speedRule = "clearance"
@@ -57,6 +58,7 @@ struct WidePass {
   // connector should not send the next pass to the same endpoint.
   mutating func resume(at p: Point, now: Double) {
     returning = false
+    retries = 0
     lanes = []
     breadcrumb = [home]
     closest = .infinity
@@ -68,6 +70,23 @@ struct WidePass {
     blockedSide = nil
     dwellGoal = nil
     countdown = FlightBudget.touchdown + FlightBudget.travel(from: p, path: [home])
+  }
+
+  /// A refused start is not an exhausted strip. Preserve the observed
+  /// bearing and the entire route back. On the launch baseline, sample
+  /// the opposite direction, still subject to both swept proofs.
+  mutating func retryConnector(body: Pose, now: Double, spare: Double) -> Bool {
+    guard !returning, spare.isFinite, spare > 70, retries < 2,
+      now.isFinite, body.sane, let lane = lanes.first
+    else { return false }
+    retries += 1
+    if let axis = baselineAxis { baselineAxis = -axis }
+    let p = body.position
+    cameraBias = wrapped(body.yaw - atan2(lane.x - p.x, p.z - lane.y))
+    broadside = false
+    advanced = now
+    lastHeadingError = .infinity
+    return true
   }
 
   mutating func replace(with mission: Mission, ceiling: Double) {
@@ -219,6 +238,7 @@ struct WidePass {
       }
     }
     if (previous - p).length > 0.8 {
+      retries = 0
       length += (previous - p).length
       lastMotion = now
       previous = p
