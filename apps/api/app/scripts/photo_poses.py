@@ -22,7 +22,7 @@ import tarfile
 import tempfile
 from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import UUID
 
 from sqlalchemy import delete, func, select
@@ -32,7 +32,8 @@ from app.db import get_session_factory
 from app.models import Job
 from app.models.scene import PhotoPose, SceneScan
 from app.scripts.repaint_models import die_first
-from app.services import capture_bundles
+from app.services import audit, capture_bundles
+from app.services.photo_poses import source
 from app.services.scan_build import FULLRES_RECIPE, MESH_RECIPE, surface_of
 from app.storage import ObjectStorage, get_storage
 from app.worker import photo_poses
@@ -93,8 +94,32 @@ def read_archive(storage: ObjectStorage, key: str, target: Path) -> None:
     (target / "frames.jsonl").write_bytes(frames)
 
 
+class Target(NamedTuple):
+    owner: UUID
+    scene: UUID
+    scan: UUID
+    phone: UUID | None
+    capture: UUID
+
+
+def target(db: Session, job_id: UUID, *, lock: bool = False) -> Target | None:
+    if not audit.enabled(db):
+        return None
+    job = db.get(Job, job_id, with_for_update=lock, populate_existing=True)
+    if not job or job.recipe != MESH_RECIPE or job.params.get("mesh", {}).get("focus"):
+        raise ValueError("Photo source unavailable")
+    scan, owner = source(db, job.capture_id, lock=lock)
+    return Target(owner, scan.scene_id, scan.id, scan.sensor_id, job.capture_id)
+
+
+def record(db: Session, current: Target, action: str) -> None:
+    db.info["audit"] = {"actor_kind": "staff"}
+    audit.record(db, current.owner, action, current.scan)
+
+
 def fetch(db: Session, storage: ObjectStorage, job_id: UUID, root: Path) -> Path | None:
     """Mirror what `saved` reads. Returns the archive's directory when it is needed."""
+    target(db, job_id)
     job = db.get(Job, job_id)
     if job is None:
         raise ValueError("no such build")
@@ -166,9 +191,18 @@ def saved(db: Session, job: Job, root: Path, archive: Path | None) -> dict[str, 
 
 
 def backfill(
-    db: Session, job_id: UUID, root: Path, archive: Path | None = None, *, apply: bool = False
+    db: Session,
+    job_id: UUID,
+    root: Path,
+    archive: Path | None = None,
+    *,
+    apply: bool = False,
+    expected: Target | None = None,
 ) -> Counter[str]:
     """How many positions of each status; none when the build already has its rows."""
+    current = target(db, job_id, lock=apply)
+    if expected and current != expected:
+        raise ValueError("Photo source unavailable")
     job = db.get(Job, job_id, with_for_update=apply)
     if not job or job.recipe != MESH_RECIPE or job.params.get("mesh", {}).get("focus"):
         raise ValueError("expected a whole scan photo-mesh job")
@@ -180,28 +214,33 @@ def backfill(
     if not scan:
         raise ValueError("no scan for this capture")
     first = surface_of(job).first
-    if (
-        db.scalar(
-            select(PhotoPose.frame_us)
-            .where(PhotoPose.job_id == job_id, PhotoPose.first == first)
-            .limit(1)
-        )
-        is not None
-    ):
+    existing = select(PhotoPose.frame_us).where(
+        PhotoPose.job_id == job_id, PhotoPose.first == first
+    )
+    if current:
+        existing = existing.where(PhotoPose.capture_id == current.capture)
+    if db.scalar(existing.limit(1)) is not None:
         return Counter()
     rows = photo_poses.cameras(db, scan, job_id, first, saved(db, job, root, archive))
     if apply:
-        photo_poses.replace(db, job_id, rows)
+        photo_poses.replace(db, job_id, job.capture_id, rows)
+        if current:
+            record(db, current, "scan.poses.corrected")
         db.commit()
     return Counter(row.status for row in rows)
 
 
 def undo(db: Session, job_id: UUID, *, apply: bool = False) -> int:
     """Remove one build's rows. Its photos go back to the phone's own positions."""
+    current = target(db, job_id, lock=apply)
     mine = PhotoPose.job_id == job_id
+    if current:
+        mine = mine & (PhotoPose.capture_id == current.capture)
     found = db.scalar(select(func.count()).select_from(PhotoPose).where(mine)) or 0
     if apply:
         db.execute(delete(PhotoPose).where(mine))
+        if current and found:
+            record(db, current, "scan.poses.removed")
         db.commit()
     return found
 
@@ -209,9 +248,10 @@ def undo(db: Session, job_id: UUID, *, apply: bool = False) -> int:
 def recover(db: Session, storage: ObjectStorage, job_id: UUID, *, apply: bool) -> Counter[str]:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
+        expected = target(db, job_id)
         archive = fetch(db, storage, job_id, root)
         db.rollback()  # the archive read above locks its capture
-        return backfill(db, job_id, root, archive, apply=apply)
+        return backfill(db, job_id, root, archive, apply=apply, expected=expected)
 
 
 def main(argv: list[str] | None = None) -> None:

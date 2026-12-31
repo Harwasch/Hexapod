@@ -1,15 +1,40 @@
 """Overlay the shown build's cameras on a Draw snapshot only."""
 
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models.scene import PhotoPose
+from app.models.scene import PhotoPose, SceneScan, Sensor
 from app.schemas.scene import Snapshot
+from app.services import audit
+from app.services.errors import NotFoundError
 from app.services.relocalize import matrix, pose_of
-from app.services.scan_build import shown_build
-from app.services.scene_history import publisher
+from app.services.scan_build import active_scan_owner, shown_build
+from app.services.scene_history import hidden_publishers, publisher
+
+
+def source(db: Session, capture_id: UUID, *, lock: bool = False) -> tuple[SceneScan, UUID]:
+    """The current scan, its phone and its organization must still agree."""
+    stmt = (
+        select(SceneScan)
+        .join(Sensor, Sensor.id == SceneScan.sensor_id)
+        .where(
+            SceneScan.capture_id == capture_id,
+            Sensor.scene_id == SceneScan.scene_id,
+            ~Sensor.retired,
+        )
+        .execution_options(populate_existing=True)
+    )
+    scan = db.scalar(stmt.with_for_update() if lock else stmt)
+    if scan:
+        owner = active_scan_owner(db, scan, capture_id, lock=lock)
+        if owner and str(scan.sensor_id) not in hidden_publishers(
+            db, scan.scene_id, include_unregistered=True
+        ):
+            return scan, owner
+    raise ValueError("Photo source unavailable")
 
 
 def draw_snapshot(db: Session, snapshot: Snapshot) -> dict[str, Any]:
@@ -17,6 +42,17 @@ def draw_snapshot(db: Session, snapshot: Snapshot) -> dict[str, Any]:
     for scan in snapshot.scans:
         if scan.capture_id is None or scan.sensor_id is None:
             continue
+        if audit.enabled(db):
+            try:
+                current, _ = source(db, scan.capture_id)
+            except ValueError:
+                raise NotFoundError("scan", scan.id) from None
+            if (
+                current.id != scan.id
+                or current.scene_id != snapshot.scene.id
+                or current.sensor_id != scan.sensor_id
+            ):
+                raise NotFoundError("scan", scan.id)
         shown = shown_build(db, scan.capture_id, snapshot.elements)
         if not shown:
             continue

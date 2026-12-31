@@ -379,7 +379,7 @@ def active_scan_owner(
         )
     )
     if lock:
-        stmt = stmt.with_for_update(of=(Scene, SceneScan))
+        stmt = stmt.with_for_update(of=(Account, Scene, SceneScan, Capture))
     return db.scalar(stmt)
 
 

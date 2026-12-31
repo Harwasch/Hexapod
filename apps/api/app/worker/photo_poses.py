@@ -16,8 +16,11 @@ import numpy as np
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from app.models import Job
 from app.models.base import utcnow
 from app.models.scene import PhotoPose, SceneScan
+from app.services import audit
+from app.services.photo_poses import source
 from app.services.relocalize import matrix
 from app.services.scene_history import publisher, visible_elements
 from app.worker import photo
@@ -189,8 +192,11 @@ def cameras(
     return list(rows.values())
 
 
-def replace(db: Session, job_id: UUID, rows: list[PhotoPose]) -> None:
-    db.execute(delete(PhotoPose).where(PhotoPose.job_id == job_id))
+def replace(db: Session, job_id: UUID, capture_id: UUID, rows: list[PhotoPose]) -> None:
+    clear = delete(PhotoPose).where(PhotoPose.job_id == job_id)
+    if audit.enabled(db):
+        clear = clear.where(PhotoPose.capture_id == capture_id)
+    db.execute(clear)
     db.add_all(rows)
     db.flush()
 
@@ -198,6 +204,13 @@ def replace(db: Session, job_id: UUID, rows: list[PhotoPose]) -> None:
 def publish(db: Session, scan: SceneScan, job_id: UUID, first: bool, directory: Path) -> None:
     try:
         with db.begin_nested():
+            if audit.enabled(db):
+                job = db.get(Job, job_id)
+                if not job or job.capture_id != scan.capture_id:
+                    return
+                current, _ = source(db, job.capture_id, lock=True)
+                if current.id != scan.id:
+                    return
             # Even a retry of this same job must fall back to raw on a bad file.
             try:
                 data = json.loads(gzip.decompress((directory / FILE).read_bytes()))
@@ -205,7 +218,8 @@ def publish(db: Session, scan: SceneScan, job_id: UUID, first: bool, directory: 
             except Exception as error:
                 log.warning("Build %s has no usable photo poses: %s", job_id, error)
                 rows = []
-            replace(db, job_id, rows)
+            assert scan.capture_id
+            replace(db, job_id, scan.capture_id, rows)
     except Exception:
         log.warning("Build %s could not store photo poses", job_id, exc_info=True)
 
@@ -215,7 +229,15 @@ def fullres(db: Session, capture_id: UUID, sensor: str, document: dict[str, Any]
     try:
         with db.begin_nested():
             builds: dict[UUID, dict[int, PhotoPose]] = {}
-            for row in db.scalars(select(PhotoPose).where(PhotoPose.capture_id == capture_id)):
+            poses = select(PhotoPose).where(PhotoPose.capture_id == capture_id)
+            if audit.enabled(db):
+                current, _ = source(db, capture_id, lock=True)
+                if str(current.sensor_id) != sensor:
+                    return
+                poses = poses.join(Job, Job.id == PhotoPose.job_id).where(
+                    Job.capture_id == capture_id
+                )
+            for row in db.scalars(poses):
                 builds.setdefault(row.job_id, {})[row.frame_us] = row
             for rows in builds.values():
                 photos = {
