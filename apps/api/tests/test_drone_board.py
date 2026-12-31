@@ -238,7 +238,8 @@ def test_exact_outline_only(client: TestClient, board: tuple[str, dict[str, Any]
     )
     assert client.put(url, content=b" " * 1_000_001).status_code == 413
     assert client.put(url, json=info | dict(sequence=0)).status_code == 409
-    for change in [dict(done=["barn"]), dict(found=[FOUND, FOUND])]:
+    edits = [dict(done=["barn"]), dict(found=[FOUND, FOUND])]
+    for change in edits:
         assert client.put(url, json=info | change).status_code == 422
     assert client.get(url).json()["answer"] is None
     assert client.post(url + "/answer", json=YES).json()["won"]

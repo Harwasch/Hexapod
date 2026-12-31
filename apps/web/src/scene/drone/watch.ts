@@ -139,7 +139,7 @@ export function watch(
       if (!q && state.answer) {
         // The final POST may arrive several maps after withdrawal.
         const a = state.answer;
-        if (!decision) decision = new Decision(a.questionId, JSON.stringify(a.shown));
+        decision ??= new Decision(a.questionId, JSON.stringify(a.shown));
         if (a.questionId !== decision.id || (offer && !same(a.shown, offer.shown)))
           throw Error("Different proposal");
         if (phone || sending !== decision) decision.settle(a.choice, phone, performance.now());
