@@ -67,6 +67,7 @@ public struct FlightGuardCore: Sendable {
   private var start: Double?
   private var airborne = false
   private var unsafeSince: Double?
+  private var holdingTurn = false
   private var exhaustion = Double.infinity
   private var seeking: Reason?
   private var landing: Reason?
@@ -144,6 +145,7 @@ public struct FlightGuardCore: Sendable {
     func fresh(_ value: Double, _ age: Double = 0.5) -> Bool {
       clockOK && value >= 0 && value <= time && time - value <= age
     }
+    let priorMotion = lastMotion, priorPose = lastPose
     let motion = fresh(t.receivedAt)
       && (lastMotion == nil || t.newer(than: lastMotion!) || t == lastMotion)
     if motion {
@@ -374,7 +376,13 @@ public struct FlightGuardCore: Sendable {
       return lo
     }
     let free = travel(requested, limit)
-    var blocked = !agrees || !mapCeiling.isFinite || cap <= 0 || free <= 0
+    // A refused upward probe can mean either a tight fit or no proof at all.
+    // Only the simulator has a centred yaw model and a known shutter range.
+    // Keep a restricted turn slow even if the next frame opens up more room.
+    holdingTurn = flying && profile.simulated && !coarse && seeking == nil
+      && wish.phase == .turn && wish.turn != 0
+      && (holdingTurn || free == 0)
+    var blocked = !agrees || !mapCeiling.isFinite || cap <= 0 || (free <= 0 && !holdingTurn)
     if coarse && (velocity.y < 0 || turning) { blocked = true }
     if launching, let pads = mission?.launches, !pads.isEmpty,
       !pads.contains(where: { ($0 - position).length < 0.05 }) { blocked = true }
@@ -463,6 +471,29 @@ public struct FlightGuardCore: Sendable {
     guard flying else { return Decision(reason: .takingOff) }
     launch = home
 
+    if holdingTurn {
+      // Each nonzero measured velocity already proved a complete stop starting
+      // here. At rest, prove the current yaw-invariant box itself. FreeSpace
+      // requires positive length, so query one floating-point step without
+      // inventing a climb speed or crediting the answer to travel.
+      let probe = max(1, abs(position.y)).ulp
+      guard wish.velocity == .zero, pose.velocity != nil, momentum <= 0.03,
+        let previous = priorMotion, let oldYaw = previous.attitude?.y,
+        let old = priorPose, let origin = old.body,
+        Self.slowYaw(yaw - oldYaw, t.receivedAt - previous.receivedAt),
+        Self.slowYaw(body.rotation.heading - origin.rotation.heading, pose.time - old.time),
+        (position - origin.position).length <= 0.03 * (pose.time - old.time),
+        momentum > 0 || space.freeTravel(from: position, along: direction,
+          halfExtents: currentBox, limit: probe) == probe
+      else { return Decision(reason: .blocked) }
+      // 480×270, f=264 px. Worst angular magnification f(1+r²) < 552 px/rad.
+      // At 1/30 s even 0.05 rad/s adds <1 px (half a tracker patch sample).
+      let rate = min(0.04, max(-0.04, wish.turn))
+      var sticks = Sticks.neutral
+      sticks.turn = min(1, max(-1, rate / full.turn)) * pose.confidence
+      return Decision(reason: .explorer, sticks: sticks)
+    }
+
     // Invert reaction*v + v²/(2*a) <= free. A common scale preserves the checked direction
     // when a single body axis saturates.
     let allowed = pose.motionLimit(age: age, clearance: proofRadius(free), travel: free,
@@ -475,6 +506,10 @@ public struct FlightGuardCore: Sendable {
     return Decision(reason: seeking ?? .explorer,
       sticks: Sticks(right: axes.x, up: axes.y, forward: -axes.z, turn: turn),
       gimbalPitch: seeking == nil ? pitch : nil, landing: seeking != nil)
+  }
+
+  private static func slowYaw(_ delta: Double, _ dt: Double) -> Bool {
+    dt > 0 && dt <= 0.5 && abs(atan2(sin(delta), cos(delta))) <= 0.05 * dt
   }
 
   private func headingConsistent(_ body: Pose, _ yaw: Double) -> Bool {
