@@ -4,10 +4,11 @@ import argparse
 import json
 import math
 import subprocess
+import tempfile
 from functools import lru_cache
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageStat
 
 INK = "#f5f4f0"
 MUTE = "#a7aca8"
@@ -15,7 +16,7 @@ TEAL = "#3fd0c9"
 W, H = 1280, 720
 TITLES = [
     "Studio", "Hall", "Apartment", "Closed door", "Glass room", "Gallery",
-    "Split level", "Garden", "Factory", "Orchard", "Barn", "Courtyard",
+    "Split level", "Garden", "Factory", "Ranch", "Barn", "Courtyard",
 ]
 
 
@@ -28,6 +29,7 @@ class Replay:
     def __init__(self, scene, index):
         self.poses = scene["cameras"]
         self.score = scene["coverage"]
+        self.period = scene.get("period", 0.7)
         boxes = scene["boxes"]
         (left, _, top), (right, _, bottom) = boxes[0]
         self.scale = min(590 / (right - left), 536 / (bottom - top))
@@ -79,6 +81,18 @@ class Replay:
         pen.text((795, 94), "Simulated", font=font(18), fill=INK, anchor="mm")
         pen.text((730, 163), TITLES[index], font=font(44), fill=INK, anchor="lm")
         pen.line((733, 591, 1213, 591), "#2d3030", 1)
+        self.detail = []
+        if self.scale < 10:
+            # Show sub-metre changes even on the hundred-metre plan.
+            left, right = min(x for x, _ in self.path), max(x for x, _ in self.path)
+            top, bottom = min(y for _, y in self.path), max(y for _, y in self.path)
+            factor = min(6, 174 / max(1, right-left), 58 / max(1, bottom-top))
+            self.detail = [(1110 + factor*(x-(left+right)/2), 161 + factor*(y-(top+bottom)/2))
+                           for x, y in self.path]
+            pen.rounded_rectangle((1005, 121, 1213, 201), 15, fill="#161a1a")
+            for v in range(1018, 1210, 12):
+                for u in range(132, 195, 12):
+                    pen.point((v, u), "#454f4b")
         self.base = base
         self.mask = Image.new("L", (480, 270))
         ImageDraw.Draw(self.mask).rounded_rectangle((0, 0, 479, 269), 18, fill=255)
@@ -98,7 +112,13 @@ class Replay:
         x, y = self.path[i]
         a, b, c, d = self.poses[i]["rotation"]
         angle = math.atan2(-2 * (a*c + b*d), 1 - 2*(a*a + b*b))
-        for r in range(94, 0, -5):
+        if self.detail:
+            if i:
+                pen.line(self.detail[:i+1], fill=TEAL, width=2, joint="curve")
+            self.ring(pen, self.detail[0], 4, "#121616", INK)
+            self.ring(pen, self.detail[i], 4, TEAL, INK)
+        radius = min(94, int(5*self.scale))
+        for r in range(radius, 0, -max(1, radius//18)):
             pen.pieslice((x-r, y-r, x+r, y+r), math.degrees(angle)-132,
                          math.degrees(angle)-48, fill=(63, 208, 201, 6))
         small = self.scale < 10
@@ -108,7 +128,7 @@ class Replay:
         self.ring(pen, self.path[0], 4 if small else 10, "#121616", INK)
         self.ring(pen, (x, y), 3 if small else 6, TEAL, INK)
         frame.paste(picture, (733, 211), self.mask)
-        elapsed = int(0.25 + i * 0.7)
+        elapsed = int(0.25 + i * self.period)
         pen.text((1213, 94), f"{elapsed//60:02}:{elapsed%60:02}",
                  font=font(25, "UbuntuMono-R"), fill=MUTE, anchor="rm")
         pen.text((731, 539), f"{100*self.score[i]:.2f}%", font=font(38), fill=INK, anchor="lm")
@@ -120,19 +140,50 @@ class Replay:
         return frame
 
 
+def smooth(scene):
+    # Interpolate the measured camera transform, then render the geometry
+    # afresh at each intermediate pose. Hold the last known coverage score.
+    cameras, scores = [], []
+    for i, pose in enumerate(scene["cameras"]):
+        if i:
+            prev = scene["cameras"][i-1]
+            a, b = prev["rotation"], pose["rotation"]
+            sign = 1 if sum(u*v for u, v in zip(a, b)) >= 0 else -1
+            q = [u + sign*v for u, v in zip(a, b)]
+            norm = math.sqrt(sum(u*u for u in q))
+            p = [(u+v)/2 for u, v in zip(prev["position"], pose["position"])]
+            cameras.append(dict(position=p, rotation=[u/norm for u in q]))
+            scores.append(scene["coverage"][i-1])
+        cameras.append(pose)
+        scores.append(scene["coverage"][i])
+    return dict(scene, cameras=cameras, coverage=scores, period=0.35)
+
+
 def render(out, binary, index, video):
-    view = Replay(json.loads((out / f"run-{index}.json").read_text()), index)
-    camera = subprocess.Popen([binary, out, "--replay", str(index)], stdout=subprocess.PIPE)
+    scene = json.loads((out / f"run-{index}.json").read_text())
+    if video:
+        scene = smooth(scene)
+    view = Replay(scene)
+    indices = range(0, len(view.poses), 1 if video else max(1, len(view.poses)//80))
+    with tempfile.TemporaryDirectory(dir=out) as folder:
+        Path(folder, f"run-{index}.json").write_text(json.dumps(
+            dict(scene, cameras=[view.poses[i] for i in indices])))
+        render_frames(out, binary, folder, index, view, indices, video)
+
+
+def render_frames(out, binary, folder, index, view, indices, video):
+    camera = subprocess.Popen([binary, folder, "--replay", str(index)], stdout=subprocess.PIPE)
     if video:
         ffmpeg = next((Path.home() / ".cache/ms-playwright").glob("ffmpeg-*/ffmpeg-linux"))
         writer = subprocess.Popen([
             ffmpeg, "-loglevel", "error", "-y", "-f", "image2pipe", "-framerate", "24",
-            "-vcodec", "mjpeg", "-i", "pipe:0", "-an", "-threads", "2",
+            "-vcodec", "mjpeg", "-threads", "1", "-i", "pipe:0", "-an", "-threads", "2",
             "-c:v", "libvpx", "-deadline", "realtime", "-b:v", "3M",
             "-pix_fmt", "yuv420p", out / f"flight-{index}.webm",
         ], stdin=subprocess.PIPE)
     best = -1
-    for i, pose in enumerate(view.poses):
+    for i in indices:
+        pose = view.poses[i]
         rgb = camera.stdout.read(480 * 270 * 3)
         picture = Image.frombytes("RGB", (480, 270), rgb)
         a, b, c, d = pose["rotation"]
@@ -143,7 +194,9 @@ def render(out, binary, index, video):
             if i in (len(view.poses)//4, len(view.poses)//2):
                 frame.save(out / f"sample-{index}-{i}.png")
         if pitch < 0.5 and pose["position"][1] > 0.8:
-            detail = sum(picture.convert("L").resize((80, 45)).histogram()[40:185])
+            preview = picture.resize((80, 45))
+            colour = ImageStat.Stat(preview)
+            detail = sum(colour.stddev) - abs(135 - sum(colour.mean)/3) / 2
             if detail > best:
                 best, still = detail, picture
     if camera.wait():
@@ -162,6 +215,6 @@ if __name__ == "__main__":
     parser.add_argument("--video", type=int, action="append")
     parser.add_argument("--only", type=int, action="append")
     options = parser.parse_args()
-    for home in options.only or range(12):
+    for home in sorted(options.only or range(12), key=lambda i: i in (options.video or [8, 10])):
         if (options.out / f"run-{home}.json").exists():
             render(options.out, options.binary, home, home in (options.video or [8, 10]))

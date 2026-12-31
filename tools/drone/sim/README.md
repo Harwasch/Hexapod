@@ -34,7 +34,8 @@ launch fails the normal homecoming target.
 The first cycle records `run-<world>.json` for replay. Replay uses Pillow,
 Ubuntu fonts and Playwright's FFmpeg. The still combines the final path
 with a camera highlight. The silent video uses recorded camera poses
-sampled every 0.7 s and replayed at 24 Hz. Choose individual worlds with
+sampled every 0.7 s with intermediate poses rendered at 0.35 s intervals
+and replayed at 24 Hz. Choose individual worlds with
 `--only 8 --only 10` and video with `--video 8 --video 10`.
 
 ## Integration
