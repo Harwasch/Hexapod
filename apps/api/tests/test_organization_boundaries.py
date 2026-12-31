@@ -35,7 +35,7 @@ from tests.test_scan_lockdown import bearer
 from tests.test_team_exit import join, state
 
 
-def authorize(api: TestClient, h: Headers, path: str, **params: UUID) -> None:
+def authorize(api: TestClient, h: Headers, path: str, **params: UUID) -> gate.Caller:
     from types import SimpleNamespace
 
     template = path
@@ -53,6 +53,7 @@ def authorize(api: TestClient, h: Headers, path: str, **params: UUID) -> None:
         }
     )
     gate.gate(req, state(api).settings, gate.LazyDb(req))
+    return gate.caller_of(req)
 
 
 def test_nested_place(api: TestClient, db: Session) -> None:
@@ -418,4 +419,15 @@ def test_member_lock(api: TestClient, db: Session, engine: Any) -> None:
     organizations.locked(db, org)
     with Session(engine) as tx, pytest.raises(OperationalError) as exc:
         tx.scalar(select(Account.id).where(Account.id == org).with_for_update(nowait=True))
-    assert exc.value.orig.sqlstate == "55P03"
+    assert getattr(exc.value.orig, "sqlstate", None) == "55P03"
+
+
+def test_shared_tenant(api: TestClient, db: Session) -> None:
+    a, b = login(api, "a"), login(api, "b")
+    p = place(db, profile(api, a)["organization"]["id"])
+    assert api.post(
+        V + f"/places/{p.id}/shares", headers=a, json={"email": "b@example.com", "role": "editor"}
+    ).is_success
+    caller = authorize(api, b, f"/scenes/{p.id}", scene_id=p.id)
+    assert caller.shared_place == p.id and caller.owner_id == p.owner_id
+    assert caller.person_id == UUID(profile(api, b)["id"])

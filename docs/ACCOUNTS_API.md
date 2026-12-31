@@ -11,6 +11,7 @@ insufficient role, 404 for unavailable resources, 409 for conflicts and 429 for 
 ## People and teams
 
 - `GET /people/me` returns MyProfile with the current organization.
+  Use its `homeOrganizationId` as `X-Organization` for personal deletion.
   `PATCH /people/me` takes `{name}`. `GET /organizations` lists memberships.
   `POST /organizations` takes `{name}` and selects the new team.
   Owners can `PATCH /organization` with `{name?, linksAllowed?, maxLinkDays?}`.
