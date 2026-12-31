@@ -83,3 +83,25 @@ test("two room illustrations refer only to their own definitions", () => {
     }
   }
 });
+
+test("a phone goes straight to its camera, and to the code where browsers can't scan", async () => {
+  const touch = Object.getOwnPropertyDescriptor(navigator, "maxTouchPoints");
+  Object.defineProperty(navigator, "maxTouchPoints", { configurable: true, value: 5 });
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  const request = vi.spyOn(api, "browserCamera").mockResolvedValue({ test: false });
+  try {
+    const view = render(<AddDevice id="a room" paired={false} />);
+    await act(() => Promise.resolve());
+    const scan = screen.getByRole("link", { name: "Scan" });
+    expect(scan).toHaveAttribute("href", "camera.html#a%20room");
+    view.unmount();
+    request.mockResolvedValue(null);
+    render(<AddDevice id="room" paired={false} />);
+    expect(await screen.findByRole("button", { name: "Scan" })).toBeInTheDocument();
+  } finally {
+    request.mockRestore();
+    vi.unstubAllGlobals();
+    if (touch) Object.defineProperty(navigator, "maxTouchPoints", touch);
+    else Reflect.deleteProperty(navigator, "maxTouchPoints");
+  }
+});

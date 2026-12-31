@@ -50,6 +50,14 @@ async function open(
     `,
     }),
   );
+  // The place's owner, as the camera page finds them: without a key it asks who is signed in.
+  if (mode !== "expired")
+    await page.addInitScript(() =>
+      localStorage.setItem(
+        "twin.settings.v1",
+        JSON.stringify({ state: { writeToken: "owner" }, version: 3 }),
+      ),
+    );
   await page.addInitScript((mode) => {
     Object.defineProperty(navigator, "mediaDevices", {
       value:
@@ -157,8 +165,7 @@ for (const [problem, title, action] of [
   ["expired", "Scan a new code", "Places"],
   ["denied", "Camera access needed", "Try again"],
   ["unsupported", "Camera unsupported", "Places"],
-  ["offline", "Offline", "Back"],
-  ["token", "Signed out", "Sign in"],
+  ["offline", "Offline", "Try again"],
 ] as const) {
   test("camera access · " + problem, async ({ page }) => {
     await open(page, problem);
@@ -169,6 +176,13 @@ for (const [problem, title, action] of [
     expect((await primary.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   });
 }
+
+test("camera access · someone the place does not open for can sign in here", async ({ page }) => {
+  await open(page, "token");
+  await expect(page.getByRole("heading", { name: "Sign in to scan" })).toBeVisible();
+  await expect(page.locator(".cap-record")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Close" })).toHaveAttribute("href", /^scene\.html#/);
+});
 
 test("an unsupported camera can pass the scan to a phone when a code is available", async ({
   page,

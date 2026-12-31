@@ -202,4 +202,14 @@ export function App() {
 
 const root = document.getElementById("root");
 // A session from an earlier visit first, so a signed-in customer never sees Sign in.
-if (root) void restoreSession().then(() => createRoot(root).render(<App />));
+if (root)
+  void restoreSession().then(() => {
+    const app = createRoot(root);
+    app.render(<App />);
+    // The browser may keep this page for Back, with its 3D model, while the camera page opens:
+    // together more than a phone has. Let go of it, and build it anew on return.
+    window.addEventListener("pagehide", () => app.unmount());
+    window.addEventListener("pageshow", (event) => {
+      if (event.persisted) location.reload();
+    });
+  });

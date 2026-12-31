@@ -1344,7 +1344,8 @@ canvas[data-pressed]:focus-visible {
   display: flex;
   gap: 8px;
 }
-.room-controls > button {
+.room-controls > button,
+.room-controls > .scan {
   justify-content: center;
   white-space: nowrap;
 }
@@ -1597,7 +1598,8 @@ canvas[data-pressed]:focus-visible {
     gap: 0;
     pointer-events: none;
   }
-  .room-controls > button {
+  .room-controls > button,
+  .room-controls > .scan {
     pointer-events: auto;
     font-size: var(--type-small);
     color: var(--ink);
@@ -1608,6 +1610,7 @@ canvas[data-pressed]:focus-visible {
     padding: 6px;
   }
   .room-controls > button svg,
+  .room-controls > .scan svg,
   .room-controls button[data-layer="Agent model"] svg {
     display: block;
     height: 24px;

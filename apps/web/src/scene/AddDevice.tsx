@@ -5,6 +5,7 @@ import { EmptyRoom } from "./EmptyRoom";
 import { Tapo } from "./Tapo";
 import { PairCode, ScanIcon } from "./Pairing";
 import { PhoneCode } from "./PhoneCode";
+import { handheld } from "@/capture/access";
 
 function Observations({ id }: { id: string }) {
   const [status, setStatus] = useState<"" | "busy" | "done" | "failed">("");
@@ -109,7 +110,10 @@ export function AddDevice({
   const [open, setOpen] = useState(false);
   const [picked, setKind] = useState<"Phone" | "Camera">("Phone");
   const kind = coded || camera ? "Camera" : picked;
-  const offer = useOffer(id, open && kind === "Phone");
+  // A phone is the camera already. It needs no code to point another phone at.
+  const [phone] = useState(() => handheld());
+  const scans = kind === "Phone" && !coded && !camera;
+  const offer = useOffer(id, scans && (open || phone));
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (open) dialog.current?.showModal?.();
@@ -124,6 +128,18 @@ export function AddDevice({
     setSent(arriving);
     if (arriving && kind === "Phone") setOpen(false);
   }
+  const label = more ? "Scan more" : again ? "Scan again" : "Scan";
+  if (phone && scans && offer !== null)
+    return (
+      <a
+        className="scan primary"
+        data-more={more || again || undefined}
+        href={"camera.html#" + encodeURIComponent(id)}
+      >
+        <ScanIcon />
+        {label}
+      </a>
+    );
   return (
     <>
       <button
@@ -143,7 +159,7 @@ export function AddDevice({
         ) : (
           <>
             <ScanIcon />
-            {more ? "Scan more" : again ? "Scan again" : "Scan"}
+            {label}
           </>
         )}
       </button>

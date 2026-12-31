@@ -327,15 +327,8 @@ const SAVE = "Save and get the detailed scan";
 const kept = (page: Page) =>
   page.evaluate(() => JSON.parse(localStorage.getItem("worldops.guest") ?? "null") as unknown);
 
-/** Record a real canvas stream. Only the camera, live transport, storage and servers stand in. */
-async function visit(page: Page, refusals: number[] = []) {
-  const world = await account(page, { age: true });
-  const placeId = crypto.randomUUID();
-  const key = "wo_pk_" + crypto.randomUUID();
-  const scene = { ...OFFICE, id: placeId, scanId: "visit", stoppedAt: OFFICE.createdAt };
-  const claims: unknown[] = [];
-  const snapshots: (string | null)[] = [];
-  let uploaded = false;
+/** A camera that shows a canvas, and a live room that takes anything. */
+async function fakeCamera(page: Page, guest: boolean) {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "mediaDevices", {
       value: {
@@ -352,8 +345,14 @@ async function visit(page: Page, refusals: number[] = []) {
     route.fulfill({
       contentType: "text/javascript",
       body: `
+        import { accessHeaders } from "/src/capture/access.ts";
         export const FPS=10;
-        export async function joinPlace(){return {guest:true, test:false, sensorId:"phone"}}
+        export async function joinPlace(place){
+          const seat = await fetch("/api/v1/places/"+place.placeId+"/browser-camera",
+            {method:"POST", headers:accessHeaders(place)});
+          if(!seat.ok) throw Error("token");
+          return {guest:${String(guest)}, test:false, sensorId:"phone"};
+        }
         export async function connect(){
           return {push(){},wantEstimates(){},setLevel(){},close(){},hide(){},walk:{placed:0},motion(){},orient(){}};
         }`,
@@ -367,6 +366,18 @@ async function visit(page: Page, refusals: number[] = []) {
         export class Room { remoteParticipants=new Map(); on(){} async connect(){} async disconnect(){} }`,
     }),
   );
+}
+
+/** Record a real canvas stream. Only the camera, live transport, storage and servers stand in. */
+async function visit(page: Page, refusals: number[] = []) {
+  const world = await account(page, { age: true });
+  const placeId = crypto.randomUUID();
+  const key = "wo_pk_" + crypto.randomUUID();
+  const scene = { ...OFFICE, id: placeId, scanId: "visit", stoppedAt: OFFICE.createdAt };
+  const claims: unknown[] = [];
+  const snapshots: (string | null)[] = [];
+  let uploaded = false;
+  await fakeCamera(page, true);
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname.slice("/api/v1".length);
@@ -379,6 +390,8 @@ async function visit(page: Page, refusals: number[] = []) {
       claims.push({ body: request.postDataJSON() as unknown, authorization, uploaded });
       return route.fulfill({ status: refusals.shift() ?? 200, json: {} });
     }
+    if (path === "/places/" + placeId + "/browser-camera")
+      return route.fulfill({ status: authorization === "Bearer " + key ? 201 : 401, json: {} });
     if (
       path === "/places/" + placeId + "/browser-camera/phone/recordings" &&
       authorization === "Bearer " + key
@@ -475,4 +488,121 @@ test("a visitor keeps the phone scan through a failed save and a refused account
   expect(await kept(page)).toEqual(original);
   await byCode(page);
   await scan.saved(3);
+});
+
+test.describe("someone signed in scans their own place again", () => {
+  /** The server opens the place to this account's bearer alone. */
+  async function own(page: Page, signedIn = true) {
+    const world = await account(page, { session: signedIn, age: true });
+    const place = {
+      ...OFFICE,
+      id: crypto.randomUUID(),
+      scanId: "first",
+      stoppedAt: OFFICE.createdAt,
+    };
+    const errors: string[] = [];
+    const recordings: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await fakeCamera(page, false);
+    // Safari's engine off a phone says it has no touch points.
+    await page.addInitScript(() =>
+      Object.defineProperty(Navigator.prototype, "maxTouchPoints", { get: () => 5 }),
+    );
+    await page.route("**/api/v1/**", async (route) => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname.slice("/api/v1".length);
+      if (path.startsWith("/part/")) return route.fulfill({ headers: { etag: "x" }, body: "" });
+      if (path.startsWith("/captures/again/files")) {
+        const id = "video";
+        const { bytes = 0 } = (request.postDataJSON() ?? {}) as { bytes?: number };
+        const parts = [{ partNumber: 1, url: base + "/api/v1/part/" + id }];
+        return route.fulfill({
+          json: { file: { id }, upload: { parts, partSize: bytes, nextPartNumber: null } },
+        });
+      }
+      const inside = [`/places/${place.id}`, `/scenes/${place.id}`].find((p) => path.startsWith(p));
+      if (!inside) return route.fallback();
+      if ((await request.headerValue("authorization")) !== "Bearer " + world.token)
+        return route.fulfill({ status: 401, json: {} });
+      if (path.endsWith("/recordings")) {
+        recordings.push(path);
+        return route.fulfill({ json: { captureId: "again", token: "upload" } });
+      }
+      if (path.endsWith("/browser-camera")) return route.fulfill({ json: { test: false } });
+      if (path.endsWith("/snapshot"))
+        return route.fulfill({
+          json: { scene: place, sensors: [], elements: [], events: [], scans: [] },
+        });
+      if (path === "/scenes/" + place.id) return route.fulfill({ json: place });
+      return route.fulfill({ json: [] });
+    });
+    return { world, place, errors, recordings, url: base + "/scene.html#" + place.id };
+  }
+
+  async function record(page: Page) {
+    await expect(button(page, "Record")).toBeEnabled();
+    const engine = page.context().browser()?.browserType().name();
+    test.skip(engine === "webkit", "Its canvas stream never plays, so nothing is recorded.");
+    await button(page, "Record").tap();
+    await expect(page.getByText(/^00:[0-5][1-9]$/)).toBeVisible();
+    await button(page, "Stop").tap();
+    await expect(page.getByText("Uploaded", { exact: true })).toBeVisible();
+  }
+
+  test("Scan opens the camera, Back returns, and the finished scan opens the place", async ({
+    page,
+  }) => {
+    const mine = await own(page);
+    const scan = page.getByRole("link", { name: "Scan", exact: true });
+    await page.goto(mine.url);
+    await expect(page.locator(".room h1")).toHaveText(mine.place.name);
+    // Straight to the camera: no code to show to itself, and no question who this is.
+    await scan.tap();
+    await expect(page).toHaveURL(base + "/camera.html#" + mine.place.id);
+    await expect(button(page, "Record")).toBeEnabled();
+    await expect(page.getByText(/signed out|sign in/i)).toHaveCount(0);
+    // Changed their mind, then tries again.
+    await page.goBack();
+    await expect(page.locator(".room h1")).toHaveText(mine.place.name);
+    await scan.tap();
+    await record(page);
+    await button(page, "Open scan").tap();
+    await expect(page).toHaveURL(mine.url);
+    await expect(page.locator(".room h1")).toHaveText(mine.place.name);
+    await scan.tap();
+    await record(page);
+    expect(mine.recordings).toHaveLength(2);
+    expect(mine.errors).toEqual([]);
+  });
+
+  test("a session that ended signs in on the camera page and keeps the place", async ({ page }) => {
+    const mine = await own(page, false);
+    await page.goto(base + "/camera.html#" + mine.place.id);
+    await expect(page.getByRole("heading", { name: "Sign in to scan" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Close" })).toHaveAttribute(
+      "href",
+      "scene.html#" + mine.place.id,
+    );
+    await byCode(page);
+    await expect(page).toHaveURL(base + "/camera.html#" + mine.place.id);
+    await record(page);
+    expect(mine.recordings).toHaveLength(1);
+  });
+
+  test("a code that ran out gives way to the account signed in here", async ({ page }) => {
+    const mine = await own(page);
+    await page.goto(base + "/scan#" + mine.place.id + "/wo_pk_old");
+    await record(page);
+    expect(mine.recordings).toHaveLength(1);
+  });
+
+  test("no answer about who is here says offline, and tries again", async ({ page }) => {
+    const mine = await own(page);
+    mine.world.broken.set("/get-session", 503);
+    await page.goto(base + "/camera.html#" + mine.place.id);
+    await expect(page.getByText("Offline")).toBeVisible({ timeout: 30_000 });
+    mine.world.broken.clear();
+    await button(page, "Try again").tap();
+    await expect(button(page, "Record")).toBeEnabled();
+  });
 });

@@ -652,7 +652,11 @@ export function stage(
       void baseline.dispose?.();
       wake.dispose();
       if (fence) gl.deleteSync(fence);
-      void Promise.all(layers.map(async (l) => l.dispose?.())).then(() => renderer.dispose());
+      void Promise.all(layers.map(async (l) => l.dispose?.())).then(() => {
+        renderer.dispose();
+        // Its memory goes now, not when the browser gets round to it.
+        renderer.forceContextLoss();
+      });
       grid.dispose();
       renderer.domElement.remove();
     },

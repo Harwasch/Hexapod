@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import {
   Camera,
   CameraOff,
@@ -15,7 +16,6 @@ import {
   Crosshair,
   Image,
   Layers,
-  Lock,
   QrCode,
   Rotate3d,
   WifiOff,
@@ -27,7 +27,7 @@ import { HOME } from "@/scene/home";
 import { legalLinks } from "@/scene/legal";
 import { Carried } from "./bearing";
 import { ScanGuide } from "./ScanGuide";
-import { type Access, handheld, openPlace, takeAccess } from "./access";
+import { type Access, handheld, knownPlace, openPlace, takeAccess, withoutKey } from "./access";
 import { cameraless, linkOf } from "./inapp";
 import { connect, FPS, type Joined, joinPlace, type Session } from "./session";
 import { startXr, xrAvailable, type XrScan } from "./xr";
@@ -286,7 +286,7 @@ export function Capture() {
   /** The place, made if there is none yet. Asked again only after a failure. */
   const open = useCallback(
     (signal: AbortSignal) =>
-      (opening.current ??= (given.placeId ? Promise.resolve(given) : openPlace(signal)).then(
+      (opening.current ??= (given.placeId ? knownPlace(given, signal) : openPlace(signal)).then(
         (place) => {
           setAccess(place);
           return place;
@@ -302,7 +302,17 @@ export function Capture() {
   const join = useCallback(
     (signal: AbortSignal) =>
       (joining.current ??= open(signal)
-        .then((place) => joinPlace(place, signal))
+        .then((place) =>
+          joinPlace(place, signal).catch(async (reason: unknown) => {
+            if (!place.key || (reason as Error).message !== "token") throw reason;
+            const own = await withoutKey(place, signal).catch(() => {
+              throw reason;
+            });
+            opening.current = Promise.resolve(own);
+            setAccess(own);
+            return joinPlace(own, signal);
+          }),
+        )
         .then(
           (seat) => {
             setGuest(seat.guest);
@@ -548,6 +558,26 @@ export function Capture() {
     if (recording && seconds >= (guest ? MAX_GUEST_S : MAX_SCAN_S)) autoStop();
   }, [recording, seconds, guest]);
 
+  // Back or forward to a page the browser kept: its camera and its seat are gone. A recording
+  // that isn't stored yet lives only here, so that page stays.
+  const returned = useEffectEvent((event: PageTransitionEvent) => {
+    if (event.persisted && !recording && !unsent.current) location.reload();
+  });
+  // Left with nothing to finish: its 3D goes at once, as the place that opens next needs the
+  // memory (scene/main.tsx does the same on its way here).
+  const [left, setLeft] = useState(false);
+  const leave = useEffectEvent(() => {
+    if (!recording && !unsent.current) flushSync(() => setLeft(true));
+  });
+  useEffect(() => {
+    window.addEventListener("pageshow", returned);
+    window.addEventListener("pagehide", leave);
+    return () => {
+      window.removeEventListener("pageshow", returned);
+      window.removeEventListener("pagehide", leave);
+    };
+  }, []);
+
   // Not while there is anything still to finish.
   const busy = recording || waiting !== null || sent !== null;
   useEffect(() => {
@@ -569,11 +599,13 @@ export function Capture() {
 
   const places = <a href="scene.html">Places</a>;
   const back = guest ? HOME : "scene.html" + (id ? "#" + encodeURIComponent(id) : "");
+  if (left) return null;
   if (wide && !problem) return <div className="cap-problem" role="status" aria-label="Opening" />;
-  if (fresh && problem === "token")
+  // Signing in happens here, so this place is still the one being scanned afterwards.
+  if (problem === "token" && (fresh || !access.key) && !recording && after === null)
     return (
       <Suspense>
-        <SignInFirst />
+        <SignInFirst back={fresh ? undefined : back} />
       </Suspense>
     );
   if (after !== null)
@@ -617,20 +649,25 @@ export function Capture() {
         <CopyLink link={linkOf(access)} />
       </div>
     );
+  if (problem === "offline" && !live)
+    return (
+      <>
+        <div className="cap-problem">
+          <WifiOff />
+          <span>Offline</span>
+          <button onClick={() => location.reload()}>Try again</button>
+        </div>
+        <a className="cap-close" href={back} aria-label="Close">
+          <X />
+        </a>
+      </>
+    );
   if (problem && problem !== "camera" && !live)
     return (
       <div className="cap-problem">
-        {problem === "token" ? <Lock /> : problem === "offline" ? <WifiOff /> : <CameraOff />}
-        <span>
-          {problem === "token"
-            ? "Signed out"
-            : problem === "offline"
-              ? "Offline"
-              : "Place not found"}
-        </span>
-        <a href={problem === "token" ? "scene.html" : back}>
-          {problem === "token" ? "Sign in" : problem === "offline" ? "Back" : "Places"}
-        </a>
+        <CameraOff />
+        <span>Place not found</span>
+        <a href="scene.html">Places</a>
       </div>
     );
 
