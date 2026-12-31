@@ -91,10 +91,12 @@ struct TransitionRoom: FreeSpace {
 
 func issueTransition(_ input: Fixture, room: TransitionRoom = TransitionRoom(), age: Double = 0) -> FlightGuardCore.Decision {
   var f = input
-  f.pose.time = 1 - age
-  f.telemetry.receivedAt = 1
-  return f.core.step(now: 1, wish: f.wish, pose: f.pose, telemetry: f.telemetry,
-    pictureAt: f.pose.time, space: room, appAt: 1, returnSeconds: 1)
+  // Allow the automatic climb to finish before even the oldest test image.
+  let now = 2.5
+  f.pose.time = now - age
+  f.telemetry.receivedAt = now
+  return f.core.step(now: now, wish: f.wish, pose: f.pose, telemetry: f.telemetry,
+    pictureAt: f.pose.time, space: room, appAt: now, returnSeconds: 1)
 }
 
 // The independent witnesses below sit inside the additional stop volume but
