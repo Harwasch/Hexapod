@@ -338,11 +338,13 @@ def drop_upload(storage: ObjectStorage, file: CaptureFile) -> None:
     file.parts_completed = 0
 
 
-def expire_if_stale(storage: ObjectStorage, file: CaptureFile, now: datetime | None = None) -> bool:
+def expire_if_stale(
+    storage: ObjectStorage, file: CaptureFile, now: datetime | None = None, *, plain: bool = False
+) -> bool:
     now = now or datetime.now(tz=UTC)
     if file.status is not UploadStatus.IN_PROGRESS or now - file.updated_at < STALE_UPLOAD:
         return False
-    if not file.capture.metadata_.get("bundleFormat"):
+    if not plain and not file.capture.metadata_.get("bundleFormat"):
         return False
     drop_upload(storage, file)
     file.status = UploadStatus.ABORTED
@@ -355,11 +357,12 @@ def expire_stale_uploads(
 ) -> int:
     """Abandon silent uploads, oldest first. Bounded, so any request may call it."""
     now = now or datetime.now(tz=UTC)
+    metered = usage.billing_settings(db) is not None
     stale = db.scalars(
         select(CaptureFile)
         .join(Capture)
         .where(
-            Capture.metadata_["bundleFormat"].as_string().is_not(None),
+            True if metered else Capture.metadata_["bundleFormat"].as_string().is_not(None),
             CaptureFile.status == UploadStatus.IN_PROGRESS,
             CaptureFile.updated_at < now - STALE_UPLOAD,
         )
@@ -369,9 +372,13 @@ def expire_stale_uploads(
         .limit(limit)
     ).all()
     # Keep every lock until all selected handles have been checked.
-    count = sum(expire_if_stale(storage, file, now) for file in stale)
+    count = sum(expire_if_stale(storage, file, now, plain=metered) for file in stale)
     if stale:
         db.commit()
+    if metered:
+        from app.services import request_videos
+
+        count += request_videos.expire_stale(db, storage, now, limit)
     return count
 
 
@@ -402,6 +409,8 @@ def presign_parts(
             f"capture file {file.id} is {file.status.value}; only an upload in progress "
             "can be presigned"
         )
+    if usage.billing_settings(db) is not None:
+        usage.admit_storage(db, file.capture.owner_id, file.bytes, file_id=file.id)
     window = _presign_window(
         storage, file, first_part_number=payload.first_part_number, count=payload.count
     )
@@ -434,11 +443,18 @@ def complete_file(
     parts: Sequence[MultipartPart] = [
         MultipartPart(part_number=part.part_number, etag=part.etag) for part in payload.parts
     ]
-    limited = (
-        file.capture.owner_id == GUEST_ACCOUNT_ID
-        or usage.check_writable(db, file.capture.owner_id) is not None
+    limited = file.capture.owner_id == GUEST_ACCOUNT_ID or usage.admit_storage(
+        db, file.capture.owner_id, file.bytes, file_id=file.id
     )
-    stored = storage.complete_multipart(file.storage_key, file.upload_id, parts)
+    try:
+        stored = storage.complete_multipart(file.storage_key, file.upload_id, parts)
+    except Exception:
+        if usage.billing_settings(db) is None:
+            raise
+        # Release immediately. A plain multipart can still be retried before the sweep.
+        file.updated_at = datetime.now(UTC) - STALE_UPLOAD
+        db.commit()
+        raise InvalidInputError("Upload incomplete. Retry the upload.") from None
     if limited and stored.size > (file.bytes or 0):
         # Storage was counted from the promised size.
         storage.delete_object(file.storage_key)

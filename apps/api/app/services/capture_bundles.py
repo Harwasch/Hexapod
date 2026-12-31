@@ -182,7 +182,7 @@ def restart(
         db,
         capture.owner_id,
         payload.bytes,
-        replacing=file.bytes if file.status != UploadStatus.ABORTED else 0,
+        file_id=file.id,
     )
     captures.drop_upload(storage, file)
     assert payload.bytes is not None

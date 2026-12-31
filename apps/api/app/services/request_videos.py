@@ -88,22 +88,29 @@ def start(
     if row.video_received_at is not None:
         raise ConflictError("This request already has its video.")
     if row.owner_id:
-        usage.admit_storage(db, row.owner_id, payload.size, replacing=row.video_bytes)
+        usage.admit_storage(db, row.owner_id, payload.size, video_id=row.id)
     _abandon(storage, row)
     extension = EXTENSIONS.get(payload.type, "mp4")
     kind = payload.type if payload.type in EXTENSIONS else "video/mp4"
     key = f"scan-requests/{row.id}/video.{extension}"
-    upload_id = storage.create_multipart(key, kind)
-    row.video_key, row.video_upload_id, row.video_bytes = key, upload_id, payload.size
-    urls = []
-    for number, at in enumerate(range(0, payload.size, PART_BYTES), 1):
-        length = min(PART_BYTES, payload.size - at)
-        # The length is signed, so a link can't be used to store more than it said.
-        urls.append(
-            storage.presign_part(
-                key, upload_id, number, content_length=length, expires_in=URL_LIFE_S
+    try:
+        upload_id = storage.create_multipart(key, kind)
+        row.video_key, row.video_upload_id, row.video_bytes = key, upload_id, payload.size
+        urls = []
+        for number, at in enumerate(range(0, payload.size, PART_BYTES), 1):
+            length = min(PART_BYTES, payload.size - at)
+            # The length is signed, so a link can't be used to store more than it said.
+            urls.append(
+                storage.presign_part(
+                    key, upload_id, number, content_length=length, expires_in=URL_LIFE_S
+                )
             )
-        )
+    except Exception:
+        if usage.billing_settings(db) is None:
+            raise
+        _release(storage, row)
+        db.commit()
+        raise InvalidInputError("Upload incomplete. Please send it again.") from None
     audit.record(db, row.owner_id or GUEST_ACCOUNT_ID, "request.video.started", row.id)
     db.commit()
     return VideoUpload(size=PART_BYTES, urls=urls)
@@ -118,23 +125,60 @@ def finish(
     selected: UUID | None = None,
 ) -> None:
     row = _request(db, token, selected=selected, lock=True)
-    if row.owner_id:
-        usage.check_writable(db, row.owner_id)
     if row.video_received_at is not None:
         return  # the answer to the first try was lost on the way
     if not row.video_key or not row.video_upload_id:
         raise ConflictError("No video is on its way for this request.")
+    if row.owner_id:
+        usage.admit_storage(db, row.owner_id, row.video_bytes, video_id=row.id)
     parts = [MultipartPart(number, etag) for number, etag in enumerate(etags, 1)]
     try:
         stored = storage.complete_multipart(row.video_key, row.video_upload_id, parts)
     except Exception as error:
+        if usage.billing_settings(db) is not None:
+            _release(storage, row)
+            db.commit()
         logger.warning("a request video could not be completed (%s)", type(error).__name__)
         raise InvalidInputError("The video did not arrive whole. Please send it again.") from error
     row.video_upload_id = None
     if stored.size != row.video_bytes:
-        storage.delete_object(row.video_key)
-        db.commit()
+        try:
+            storage.delete_object(row.video_key)
+        finally:
+            if usage.billing_settings(db) is not None:
+                row.video_bytes = None
+                db.commit()
+        if usage.billing_settings(db) is None:
+            db.commit()
         raise InvalidInputError("The video did not arrive whole. Please send it again.")
     row.video_received_at = datetime.now(tz=UTC)
     audit.record(db, row.owner_id or GUEST_ACCOUNT_ID, "request.video.received", row.id)
     db.commit()
+
+
+def _release(storage: ObjectStorage, row: ScanRequest) -> None:
+    _abandon(storage, row)
+    row.video_bytes = None
+
+
+def expire_stale(db: Session, storage: ObjectStorage, now: datetime, limit: int) -> int:
+    from app.services.captures import STALE_UPLOAD
+
+    rows = db.scalars(
+        select(ScanRequest)
+        .where(
+            ScanRequest.video_received_at.is_(None),
+            ScanRequest.video_upload_id.is_not(None),
+            (ScanRequest.updated_at < now - STALE_UPLOAD)
+            | (ScanRequest.created_at < now - LINK_LIFE),
+        )
+        .order_by(ScanRequest.updated_at)
+        .limit(limit)
+        .with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True)
+    ).all()
+    for row in rows:
+        _release(storage, row)
+    if rows:
+        db.commit()
+    return len(rows)

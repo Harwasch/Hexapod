@@ -200,12 +200,27 @@ def admit_seat(db: Session, settings: Settings, org: Account) -> None:
         raise RateLimited(86400)
 
 
-def stored_bytes(db: Session, owner: uuid.UUID) -> int:
+def stored_bytes(
+    db: Session,
+    owner: uuid.UUID,
+    *,
+    file_id: uuid.UUID | None = None,
+    video_id: uuid.UUID | None = None,
+) -> int:
     """Billable originals include active multipart reservations, excluding aborted uploads."""
+    from app.services.captures import STALE_UPLOAD
+    from app.services.request_videos import LINK_LIFE
+
+    now = utcnow()
     files = (
         select(func.coalesce(func.sum(CaptureFile.bytes), 0))
         .join(Capture)
-        .where(Capture.owner_id == owner, CaptureFile.status != UploadStatus.ABORTED)
+        .where(
+            Capture.owner_id == owner,
+            CaptureFile.status != UploadStatus.ABORTED,
+            (CaptureFile.status == UploadStatus.COMPLETE)
+            | (CaptureFile.updated_at >= now - STALE_UPLOAD),
+        )
     )
     segments = (
         select(func.coalesce(func.sum(BundleSegment.bytes), 0))
@@ -214,8 +229,19 @@ def stored_bytes(db: Session, owner: uuid.UUID) -> int:
         .where(Scene.owner_id == owner, BundleSegment.status != UploadStatus.ABORTED)
     )
     videos = select(func.coalesce(func.sum(ScanRequest.video_bytes), 0)).where(
-        ScanRequest.owner_id == owner
+        ScanRequest.owner_id == owner,
+        ScanRequest.video_received_at.is_not(None)
+        | (
+            ScanRequest.video_upload_id.is_not(None)
+            & (ScanRequest.updated_at >= now - STALE_UPLOAD)
+            & (ScanRequest.created_at >= now - LINK_LIFE)
+        ),
     )
+    # A restart replaces one row. Its old reservation might already have expired.
+    if file_id is not None:
+        files = files.where(CaptureFile.id != file_id)
+    if video_id is not None:
+        videos = videos.where(ScanRequest.id != video_id)
     return int(
         db.scalar(
             select(files.scalar_subquery() + segments.scalar_subquery() + videos.scalar_subquery())
@@ -243,16 +269,22 @@ def check_writable(db: Session, owner: uuid.UUID) -> int | None:
 
 
 def admit_storage(
-    db: Session, owner: uuid.UUID, size: int | None, *, replacing: int | None = 0
-) -> None:
+    db: Session,
+    owner: uuid.UUID,
+    size: int | None,
+    *,
+    file_id: uuid.UUID | None = None,
+    video_id: uuid.UUID | None = None,
+) -> bool:
     """Lock before counting. The reservation and upload row are the same row."""
     cap = check_writable(db, owner)
     if cap is None:
-        return
+        return False
     if size is None:
         raise InvalidInputError("File size required.")
-    if stored_bytes(db, owner) + size - (replacing or 0) > cap:
+    if stored_bytes(db, owner, file_id=file_id, video_id=video_id) + size > cap:
         raise RateLimited(86400)
+    return True
 
 
 def check_free_capacity(db: Session, owner: uuid.UUID, settings: Settings) -> None:
