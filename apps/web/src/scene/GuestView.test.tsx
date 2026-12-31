@@ -16,7 +16,14 @@ vi.mock("./room", () => ({
   },
 }));
 const claim = vi.hoisted(() => vi.fn<(guest: object) => Promise<void>>());
-vi.mock("./guest", () => ({ claimGuest: claim, keepGuest: vi.fn(), forgetGuest: vi.fn() }));
+const forget = vi.hoisted(() => vi.fn());
+const usable = vi.hoisted(() => vi.fn<(guest: object) => Promise<boolean>>());
+vi.mock("./guest", () => ({
+  claimGuest: claim,
+  guestUsable: usable,
+  keepGuest: vi.fn(),
+  forgetGuest: forget,
+}));
 vi.mock("./PhoneCode", () => ({ PhoneCode: () => <img alt="code" /> }));
 
 import { useSettings } from "@/state/settings";
@@ -36,6 +43,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   claim.mockReset();
+  usable.mockReset();
+  forget.mockReset();
   vi.unstubAllGlobals();
   useSettings.getState().set({ writeToken: "" });
 });
@@ -79,4 +88,30 @@ test("saving asks who it is for, and waits for the upload", async () => {
   // A full account keeps the scan on screen and says why.
   expect(await screen.findByRole("alert")).toHaveTextContent("Your account is full");
   expect(screen.getByText(SAVE)).toBeEnabled();
+});
+
+test.each([401, 403])(
+  "a refused account (%i) keeps the scan's only key and asks to sign in again",
+  async (status) => {
+    useSettings.getState().set({ writeToken: "expired" });
+    claim.mockRejectedValue(new SceneError(status));
+    usable.mockResolvedValue(true);
+    render(<GuestView initial={initial} guest={guest} still="" onFailure={vi.fn()} />);
+    fireEvent.click(screen.getByText(SAVE));
+    expect(await screen.findByRole("dialog", { name: "Save your scan" })).toBeInTheDocument();
+    expect(usable).toHaveBeenCalledWith(guest);
+    expect(forget).not.toHaveBeenCalled();
+  },
+);
+
+test("a scan already saved from the other screen lets go of its key", async () => {
+  const replace = vi.fn();
+  vi.stubGlobal("location", { pathname: "/scan", search: "", hash: "", href: "", replace });
+  useSettings.getState().set({ writeToken: "mine" });
+  claim.mockRejectedValue(new SceneError(401));
+  usable.mockResolvedValue(false);
+  render(<GuestView initial={initial} guest={guest} still="" onFailure={vi.fn()} />);
+  fireEvent.click(screen.getByText(SAVE));
+  await waitFor(() => expect(replace).toHaveBeenCalledWith("/scene.html#p1"));
+  expect(forget).toHaveBeenCalledOnce();
 });
