@@ -80,11 +80,14 @@ from app.services.phone_device import check_scan, device_id
 from app.services.scene_history import (
     MODEL_PREFIX,
     agent_layer,
+    deleted_scans,
+    deleted_sensors,
     element_history,
     hidden_publishers,
     publisher,
     visible_elements,
     visible_events,
+    visible_revision,
 )
 
 logger = logging.getLogger(__name__)
@@ -101,15 +104,6 @@ def snapshot_reader(db: DbSession) -> Iterator[Session]:
 
 
 SnapshotReader = Annotated[Session, Depends(snapshot_reader)]
-
-
-def deleted_sensors(scene_id: UUID) -> Any:
-    """Sensors of soft-deleted visits. Their evidence is hidden, not removed."""
-    return select(SceneScan.sensor_id).where(
-        SceneScan.scene_id == scene_id,
-        SceneScan.sensor_id.is_not(None),
-        SceneScan.deleted_at.is_not(None),
-    )
 
 
 def scene(db: DbSession, scene_id: UUID, *, lock: bool = False, deleted: bool = False) -> Scene:
@@ -296,6 +290,8 @@ def scenes(
     capture_id: Annotated[UUID | None, Query(alias="captureId")] = None,
     deleted: bool = False,
 ) -> list[s.SceneRead]:
+    if deleted and gate.caller_of(request).role == "viewer":
+        raise ForbiddenError("Insufficient role.")
     if deleted and device:
         return []
     if deleted:
@@ -375,8 +371,11 @@ def scenes(
                 func.split_part(Element.id, ":", 2).not_in(
                     select(cast(SceneScan.sensor_id, String)).where(
                         SceneScan.sensor_id.is_not(None),
-                        (SceneScan.deleted_at.is_not(None)) | (SceneScan.result == "unregistered"),
+                        SceneScan.result == "unregistered",
                     )
+                ),
+                func.split_part(Element.id, ":", 2).not_in(
+                    select(cast(deleted_sensors().subquery().c[0], String))
                 ),
             )
             .group_by(Element.scene_id)
@@ -560,10 +559,9 @@ def active_scenes(
     stmt = (
         select(Sensor.scene_id)
         .join(Scene, Scene.id == Sensor.scene_id)
-        .outerjoin(SceneScan, SceneScan.sensor_id == Sensor.id)
         .where(
             Scene.deleted_at.is_(None),
-            SceneScan.deleted_at.is_(None),
+            Sensor.id.not_in(deleted_sensors()),
             ~Sensor.retired,
             tuple_(Sensor.scene_id, Sensor.id).in_(present),
         )
@@ -789,10 +787,14 @@ def events(
 
 @router.get("/{scene_id}/versions", dependencies=viewer)
 def versions(
-    scene_id: UUID, db: DbSession, as_believed_at: AwareDatetime | None = None
+    scene_id: UUID, db: SnapshotReader, as_believed_at: AwareDatetime | None = None
 ) -> list[s.RevisionRead]:
     scene(db, scene_id)
-    stmt = select(Revision).where(Revision.scene_id == scene_id).order_by(Revision.version)
+    stmt = (
+        select(Revision)
+        .where(Revision.scene_id == scene_id, visible_revision(db, scene_id))
+        .order_by(Revision.version)
+    )
     if as_believed_at:
         stmt = stmt.where(Revision.created_at <= as_believed_at)
     return [s.RevisionRead.model_validate(row) for row in db.scalars(stmt)]
@@ -1163,13 +1165,15 @@ def snapshot(
             )
             .order_by(SceneEvent.version.desc())
         )
-        for event in db.scalars(corrections):
+        changes = db.scalars(corrections).all()
+        gone = deleted_scans(db, changes)
+        for event in changes:
             prior = s.ScanRead.model_validate(event.payload["scan"])
             if event.kind == "arrived":
                 if prior.sensor_id:
                     moved_later.add(prior.sensor_id)
                 records.pop(prior.id, None)
-            elif prior.started_at <= cutoff:
+            elif prior.started_at <= cutoff and prior.id not in gone:
                 records[prior.id] = prior
     for record in records.values():
         if record.stopped_at and record.stopped_at > cutoff:
@@ -1613,7 +1617,7 @@ def improve_scan(
 @router.get("/{scene_id}/activity", dependencies=viewer)
 def scene_activity(
     scene_id: UUID,
-    db: DbSession,
+    db: SnapshotReader,
     start: Annotated[AwareDatetime | None, Query(alias="from")] = None,
     end: Annotated[AwareDatetime | None, Query(alias="to")] = None,
 ) -> s.Activity:

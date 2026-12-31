@@ -238,7 +238,10 @@ deny POST /api/v1/research/evidence/{evidence_id}/image/registrations
 deny POST /api/v1/research/evidence/{evidence_id}/image/registrations/preview
 deny POST /api/v1/research/investigations/{investigation_id}/runs
 deny POST /api/v1/research/runs/{run_id}/cancel
-deny POST /api/v1/scan-requests
+editor POST /api/v1/scan-requests
+editor POST /api/v1/scan-requests/video
+editor POST /api/v1/scan-requests/video/finish
+viewer POST /api/v1/scan-requests/video/status
 deny POST /api/v1/scenes
 deny POST /api/v1/scenes/{scene_id}/agent/claim
 deny POST /api/v1/scenes/{scene_id}/agent/runs/{run_id}/charges
@@ -408,8 +411,11 @@ editor PUT /api/v1/scenes/{scene_id}/draw/jobs/{draw_id}/score
 editor PUT /api/v1/scenes/{scene_id}/sensors/{sensor_id}/calibration
 editor PUT /v1/scenes/{scene_id}/sensors/{sensor_id}/calibration
 owner DELETE /api/v1/me
+owner DELETE /api/v1/organization
 owner PATCH /api/v1/organization
 owner POST /api/v1/me/founder
+owner POST /api/v1/organization/cancel-deletion
+owner POST /api/v1/organization/transfer
 public POST /api/v1/shares/open
 viewer GET /api/v1/captures/{capture_id}
 viewer GET /api/v1/captures/{capture_id}/model.glb

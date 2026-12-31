@@ -40,9 +40,10 @@ on:
           - requeue-jobs
           - repaint-models
           - realign-scan
+          - fill-photos
           - offload-previews
       ids:
-        description: Epoch ids (redate-epochs), site ids (fit-site-boundaries), capture ids (requeue-jobs), scan ids (realign-scan) or place ids (repaint-models, offload-previews), space-separated
+        description: Epoch ids (redate-epochs), site ids (fit-site-boundaries), capture ids (requeue-jobs), scan ids (realign-scan, fill-photos) or place ids (repaint-models, offload-previews), space-separated
         type: string
         required: true
       apply:
@@ -92,6 +93,8 @@ jobs:
             repaint-models) module=app.scripts.repaint_models; flag=--place ;;
             # A scan its build could not line up in time: compares again, then moves it.
             realign-scan) module=app.scripts.realign_scan; flag=--scan ;;
+            # A scan whose photos never arrived live: queues the CPU pass that adds them.
+            fill-photos) module=app.scripts.fill_photos; flag=--scan ;;
             # Finished models out of the database and into object storage, each read back and
             # compared first. Needs PREVIEW_OFFLOAD on. Not undone by a second run.
             offload-previews) module=app.scripts.offload_previews; flag=--place ;;

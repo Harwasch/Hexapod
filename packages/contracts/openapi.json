@@ -9809,6 +9809,10 @@
             "title": "Dailyscans",
             "type": "integer"
           },
+          "ownedTeams": {
+            "title": "Ownedteams",
+            "type": "integer"
+          },
           "places": {
             "title": "Places",
             "type": "integer"
@@ -9846,6 +9850,7 @@
         },
         "required": [
           "plan",
+          "ownedTeams",
           "seats",
           "storageBytes",
           "dailyBuilds",
@@ -18674,15 +18679,18 @@
       "LinkInput": {
         "additionalProperties": false,
         "properties": {
-          "expiresAt": {
-            "format": "date-time",
-            "title": "Expiresat",
-            "type": "string"
+          "days": {
+            "default": 7,
+            "enum": [
+              7,
+              30,
+              90,
+              365
+            ],
+            "title": "Days",
+            "type": "integer"
           }
         },
-        "required": [
-          "expiresAt"
-        ],
         "title": "LinkInput",
         "type": "object"
       },
@@ -22478,6 +22486,21 @@
         "title": "Offer",
         "type": "object"
       },
+      "OrganizationDeletion": {
+        "additionalProperties": false,
+        "properties": {
+          "purgeAfter": {
+            "format": "date-time",
+            "title": "Purgeafter",
+            "type": "string"
+          }
+        },
+        "required": [
+          "purgeAfter"
+        ],
+        "title": "OrganizationDeletion",
+        "type": "object"
+      },
       "OrganizationInviteRead": {
         "additionalProperties": false,
         "properties": {
@@ -22602,6 +22625,16 @@
             "title": "Linksallowed",
             "type": "boolean"
           },
+          "maxLinkDays": {
+            "enum": [
+              7,
+              30,
+              90,
+              365
+            ],
+            "title": "Maxlinkdays",
+            "type": "integer"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -22609,6 +22642,18 @@
           "plan": {
             "title": "Plan",
             "type": "string"
+          },
+          "purgeAfter": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purgeafter"
           },
           "role": {
             "enum": [
@@ -22631,6 +22676,8 @@
           "kind",
           "role",
           "linksAllowed",
+          "maxLinkDays",
+          "purgeAfter",
           "suspended",
           "plan"
         ],
@@ -22650,6 +22697,23 @@
               }
             ],
             "title": "Linksallowed"
+          },
+          "maxLinkDays": {
+            "anyOf": [
+              {
+                "enum": [
+                  7,
+                  30,
+                  90,
+                  365
+                ],
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maxlinkdays"
           },
           "name": {
             "anyOf": [
@@ -29546,6 +29610,29 @@
             },
             "title": "Parcelids",
             "type": "array"
+          },
+          "videoReceivedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Videoreceivedat"
+          },
+          "videoUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Videourl"
           }
         },
         "required": [
@@ -29570,8 +29657,15 @@
             "default": "received",
             "title": "Status",
             "type": "string"
+          },
+          "video": {
+            "title": "Video",
+            "type": "string"
           }
         },
+        "required": [
+          "video"
+        ],
         "title": "ScanRequestReceived",
         "type": "object"
       },
@@ -34415,144 +34509,6 @@
         "title": "StoredCaptures",
         "type": "object"
       },
-      "StoredModel": {
-        "additionalProperties": false,
-        "properties": {
-          "approved": {
-            "title": "Approved",
-            "type": "boolean"
-          },
-          "author": {
-            "enum": [
-              "opus",
-              "astra",
-              "customer",
-              "owner"
-            ],
-            "title": "Author",
-            "type": "string"
-          },
-          "before": {
-            "$ref": "#/components/schemas/Metrics"
-          },
-          "comparison": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Comparison"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "evidence": {
-            "items": {
-              "maxLength": 160,
-              "minLength": 1,
-              "type": "string"
-            },
-            "maxItems": 256,
-            "minItems": 1,
-            "title": "Evidence",
-            "type": "array"
-          },
-          "held": {
-            "items": {
-              "maxLength": 160,
-              "minLength": 1,
-              "type": "string"
-            },
-            "maxItems": 256,
-            "minItems": 1,
-            "title": "Held",
-            "type": "array"
-          },
-          "judgeRun": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Judgerun"
-          },
-          "lease": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Lease"
-          },
-          "objects": {
-            "items": {
-              "$ref": "#/components/schemas/ObjectModel"
-            },
-            "maxItems": 64,
-            "minItems": 1,
-            "title": "Objects",
-            "type": "array"
-          },
-          "parent": {
-            "minimum": 0.0,
-            "title": "Parent",
-            "type": "integer"
-          },
-          "reviewer": {
-            "anyOf": [
-              {
-                "enum": [
-                  "opus",
-                  "astra",
-                  "judge"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reviewer"
-          },
-          "samples": {
-            "items": {
-              "$ref": "#/components/schemas/CameraSample"
-            },
-            "maxItems": 256,
-            "title": "Samples",
-            "type": "array"
-          },
-          "score": {
-            "$ref": "#/components/schemas/Metrics"
-          },
-          "source": {
-            "maxLength": 1400000,
-            "title": "Source",
-            "type": "string"
-          }
-        },
-        "required": [
-          "parent",
-          "author",
-          "reviewer",
-          "approved",
-          "evidence",
-          "held",
-          "before",
-          "score",
-          "objects",
-          "source"
-        ],
-        "title": "StoredModel",
-        "type": "object"
-      },
       "StoredQuery": {
         "additionalProperties": false,
         "description": "POST /places/phone/stored. Uploaded scans whose raw files the phone wants to free.",
@@ -35659,6 +35615,21 @@
         "title": "TimelineOutput",
         "type": "object"
       },
+      "Transfer": {
+        "additionalProperties": false,
+        "properties": {
+          "personId": {
+            "format": "uuid",
+            "title": "Personid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "personId"
+        ],
+        "title": "Transfer",
+        "type": "object"
+      },
       "UploadProgress": {
         "additionalProperties": false,
         "properties": {
@@ -36118,6 +36089,250 @@
           "revision"
         ],
         "title": "VersionReference",
+        "type": "object"
+      },
+      "VideoFinish": {
+        "additionalProperties": false,
+        "properties": {
+          "parts": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Parts",
+            "type": "array"
+          },
+          "token": {
+            "pattern": "^[A-Za-z0-9_-]{20,64}$",
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "parts"
+        ],
+        "title": "VideoFinish",
+        "type": "object"
+      },
+      "VideoLink": {
+        "additionalProperties": false,
+        "properties": {
+          "token": {
+            "pattern": "^[A-Za-z0-9_-]{20,64}$",
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "VideoLink",
+        "type": "object"
+      },
+      "VideoStart": {
+        "additionalProperties": false,
+        "properties": {
+          "size": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 1000000000.0,
+            "title": "Size",
+            "type": "integer"
+          },
+          "token": {
+            "pattern": "^[A-Za-z0-9_-]{20,64}$",
+            "title": "Token",
+            "type": "string"
+          },
+          "type": {
+            "default": "video/mp4",
+            "maxLength": 100,
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "size"
+        ],
+        "title": "VideoStart",
+        "type": "object"
+      },
+      "VideoStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "received": {
+            "title": "Received",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "received"
+        ],
+        "title": "VideoStatus",
+        "type": "object"
+      },
+      "VideoUpload": {
+        "additionalProperties": false,
+        "description": "Where each part of the video goes: `size` bytes each, the last one what is left.",
+        "properties": {
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "urls": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Urls",
+            "type": "array"
+          }
+        },
+        "required": [
+          "size",
+          "urls"
+        ],
+        "title": "VideoUpload",
+        "type": "object"
+      },
+      "VisibleModel": {
+        "additionalProperties": false,
+        "description": "Every reference in a stored model may be hidden from the reader.",
+        "properties": {
+          "approved": {
+            "title": "Approved",
+            "type": "boolean"
+          },
+          "author": {
+            "enum": [
+              "opus",
+              "astra",
+              "customer",
+              "owner"
+            ],
+            "title": "Author",
+            "type": "string"
+          },
+          "before": {
+            "$ref": "#/components/schemas/Metrics"
+          },
+          "comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Comparison"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidence": {
+            "items": {
+              "maxLength": 160,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 256,
+            "title": "Evidence",
+            "type": "array"
+          },
+          "held": {
+            "items": {
+              "maxLength": 160,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 256,
+            "title": "Held",
+            "type": "array"
+          },
+          "judgeRun": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judgerun"
+          },
+          "lease": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lease"
+          },
+          "objects": {
+            "items": {
+              "$ref": "#/components/schemas/ObjectModel"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Objects",
+            "type": "array"
+          },
+          "parent": {
+            "minimum": 0.0,
+            "title": "Parent",
+            "type": "integer"
+          },
+          "reviewer": {
+            "anyOf": [
+              {
+                "enum": [
+                  "opus",
+                  "astra",
+                  "judge"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewer"
+          },
+          "samples": {
+            "items": {
+              "$ref": "#/components/schemas/CameraSample"
+            },
+            "maxItems": 256,
+            "title": "Samples",
+            "type": "array"
+          },
+          "score": {
+            "$ref": "#/components/schemas/Metrics"
+          },
+          "source": {
+            "maxLength": 1400000,
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "parent",
+          "author",
+          "reviewer",
+          "approved",
+          "evidence",
+          "held",
+          "before",
+          "score",
+          "objects",
+          "source"
+        ],
+        "title": "VisibleModel",
         "type": "object"
       },
       "Waiting": {
@@ -53248,6 +53463,30 @@
       }
     },
     "/api/v1/organization": {
+      "delete": {
+        "operationId": "delete_organization_api_v1_organization_delete",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationDeletion"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "customerSession": []
+          }
+        ],
+        "summary": "Delete Organization",
+        "tags": [
+          "organizations"
+        ]
+      },
       "patch": {
         "operationId": "edit_organization_api_v1_organization_patch",
         "requestBody": {
@@ -53293,6 +53532,32 @@
         ]
       }
     },
+    "/api/v1/organization/cancel-deletion": {
+      "post": {
+        "operationId": "cancel_deletion_api_v1_organization_cancel_deletion_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "customerSession": []
+          }
+        ],
+        "summary": "Cancel Deletion",
+        "tags": [
+          "organizations"
+        ]
+      }
+    },
     "/api/v1/organization/leave": {
       "post": {
         "operationId": "leave_api_v1_organization_leave_post",
@@ -53307,6 +53572,52 @@
           }
         ],
         "summary": "Leave",
+        "tags": [
+          "organizations"
+        ]
+      }
+    },
+    "/api/v1/organization/transfer": {
+      "post": {
+        "operationId": "transfer_api_v1_organization_transfer_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Transfer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "customerSession": []
+          }
+        ],
+        "summary": "Transfer",
         "tags": [
           "organizations"
         ]
@@ -60709,6 +61020,222 @@
         ]
       }
     },
+    "/api/v1/scan-requests/video": {
+      "post": {
+        "description": "Where to send a video of the space. The private link's token is the only credential.",
+        "operationId": "start_video_api_v1_scan_requests_video_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VideoStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoUpload"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "summary": "Start Video",
+        "tags": [
+          "scan-requests"
+        ]
+      }
+    },
+    "/api/v1/scan-requests/video/finish": {
+      "post": {
+        "description": "The parts are in: keep the video with its request.",
+        "operationId": "finish_video_api_v1_scan_requests_video_finish_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VideoFinish"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "summary": "Finish Video",
+        "tags": [
+          "scan-requests"
+        ]
+      }
+    },
+    "/api/v1/scan-requests/video/status": {
+      "post": {
+        "description": "Whether the video is in: what the computer waits for while the phone sends it.",
+        "operationId": "video_status_api_v1_scan_requests_video_status_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VideoLink"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "summary": "Video Status",
+        "tags": [
+          "scan-requests"
+        ]
+      }
+    },
     "/api/v1/scenes": {
       "get": {
         "operationId": "scenes_api_v1_scenes_get",
@@ -63469,7 +63996,7 @@
     },
     "/api/v1/scenes/{scene_id}/agent/versions/{version}": {
       "get": {
-        "operationId": "model_api_v1_scenes__scene_id__agent_versions__version__get",
+        "operationId": "visible_model_api_v1_scenes__scene_id__agent_versions__version__get",
         "parameters": [
           {
             "in": "path",
@@ -63496,7 +64023,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/StoredModel"
+                  "$ref": "#/components/schemas/VisibleModel"
                 }
               }
             },
@@ -63548,7 +64075,7 @@
             "writeToken": []
           }
         ],
-        "summary": "Model",
+        "summary": "Visible Model",
         "tags": [
           "scenes"
         ]

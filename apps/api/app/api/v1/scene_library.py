@@ -14,7 +14,7 @@ from app.models.scene_library import LibraryEntry
 from app.schemas.scene import ElementCreate, RevisionCreate, RevisionRead
 from app.schemas.scene_library import ObjectClass, ObjectInstance, ObjectLibrary
 from app.services.errors import ConflictError, NotFoundError
-from app.services.scene_history import visible_elements
+from app.services.scene_history import hidden_publishers, hidden_reference, visible_elements
 
 router = APIRouter(prefix="/scenes/{scene_id}/library", tags=["scenes"])
 
@@ -29,6 +29,14 @@ def entries(db: DbSession, scene_id: UUID, kind: str) -> list[LibraryEntry]:
     return list(db.scalars(stmt))
 
 
+def visible_instance(entry: LibraryEntry, hidden: set[str]) -> ObjectInstance | None:
+    instance = ObjectInstance.model_validate(entry.data)
+    instance.evidence = [
+        item for item in instance.evidence if not hidden_reference(item.frame, hidden)
+    ]
+    return instance if instance.evidence else None
+
+
 @router.get("", dependencies=viewer)
 def library(scene_id: UUID, db: SnapshotReader) -> ObjectLibrary:
     scene(db, scene_id)
@@ -36,12 +44,13 @@ def library(scene_id: UUID, db: SnapshotReader) -> ObjectLibrary:
     active = {
         r.id for r in visible_elements(db, scene_id, now, now) if r.layer.startswith("library/")
     }
+    hidden = hidden_publishers(db, scene_id)
     return ObjectLibrary(
         classes=[ObjectClass.model_validate(e.data) for e in entries(db, scene_id, "classes")],
         instances=[
-            ObjectInstance.model_validate(e.data)
+            instance
             for e in entries(db, scene_id, "instances")
-            if "library:" + e.key in active
+            if "library:" + e.key in active and (instance := visible_instance(e, hidden))
         ],
     )
 
@@ -53,8 +62,12 @@ def historical(
     entry = db.get(LibraryEntry, (scene_id, kind, key, version))
     if entry is None:
         raise NotFoundError(kind, key)
-    schema = ObjectClass if kind == "classes" else ObjectInstance
-    return schema.model_validate(entry.data)
+    if kind == "classes":
+        return ObjectClass.model_validate(entry.data)
+    instance = visible_instance(entry, hidden_publishers(db, scene_id))
+    if instance is None:
+        raise NotFoundError(kind, key)
+    return instance
 
 
 def append(

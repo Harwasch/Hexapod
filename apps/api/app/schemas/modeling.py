@@ -232,6 +232,13 @@ class StoredModel(ModelDraft):
     judge_run: UUID | None = None
 
 
+class VisibleModel(StoredModel):
+    """Every reference in a stored model may be hidden from the reader."""
+
+    evidence: list[Name] = Field(max_length=256)
+    held: list[Name] = Field(max_length=256)
+
+
 class ObjectEdit(CamelModel):
     id: Key
     # A rigid delta [x, y, z, qx, qy, qz, qw] applied after the object's current offset.

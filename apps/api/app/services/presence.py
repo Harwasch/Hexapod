@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from app.models.base import utcnow
 from app.models.scene import Sensor, SensorPresence
 from app.schemas import scene as s
+from app.services.scene_history import deleted_sensors
 
 log = logging.getLogger(__name__)
 
@@ -84,7 +85,7 @@ def sensors(
     stmt = (
         select(SensorPresence)
         .join(Sensor, Sensor.id == SensorPresence.sensor_id)
-        .where(Sensor.scene_id == scene_id)
+        .where(Sensor.scene_id == scene_id, Sensor.id.not_in(deleted_sensors(scene_id)))
         .order_by(SensorPresence.started_at.desc())
         .limit(MAX_SPANS)
     )

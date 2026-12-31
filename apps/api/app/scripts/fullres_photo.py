@@ -29,9 +29,9 @@ from app.models.enums import RunStatus
 from app.models.scene import Revision, ScenePreview, SceneScan
 from app.schemas import scene as s
 from app.schemas.job import JobCreate
-from app.services import capture_bundles, jobs, worker_wake
+from app.services import audit, capture_bundles, jobs, worker_wake
 from app.services.errors import ConflictError, NotFoundError
-from app.services.scan_build import FULLRES_RECIPE
+from app.services.scan_build import FULLRES_RECIPE, active_scan_owner
 from app.services.scene_history import publisher, visible_elements
 
 
@@ -39,7 +39,7 @@ def scans(db: Session, scene_id: uuid.UUID, scan_id: uuid.UUID | None) -> list[S
     stmt = select(SceneScan).where(
         SceneScan.scene_id == scene_id,
         SceneScan.deleted_at.is_(None),
-        SceneScan.quality == "fast",
+        SceneScan.quality.in_(("fast", "auto")),
         SceneScan.stopped_at.is_not(None),
         SceneScan.capture_id.is_not(None),
         SceneScan.sensor_id.is_not(None),
@@ -47,14 +47,34 @@ def scans(db: Session, scene_id: uuid.UUID, scan_id: uuid.UUID | None) -> list[S
     if scan_id is not None:
         stmt = stmt.where(SceneScan.id == scan_id)
     found = list(db.scalars(stmt.order_by(SceneScan.started_at)))
+    if audit.enabled(db):
+        found = [
+            scan
+            for scan in found
+            if scan.capture_id and active_scan_owner(db, scan, scan.capture_id)
+        ]
     if not found:
-        raise NotFoundError("stopped Fast scan with an uploaded capture", scan_id or scene_id)
+        raise NotFoundError("stopped scan with an uploaded capture", scan_id or scene_id)
     return found
+
+
+def check_target(db: Session, scan: SceneScan, action: str | None = None) -> None:
+    if not audit.enabled(db):
+        return
+    owner = scan.capture_id and active_scan_owner(
+        db, scan, scan.capture_id, lock=action is not None
+    )
+    if not owner:
+        raise NotFoundError("scan", scan.id)
+    if action is not None:
+        db.info["audit"] = {"actor_kind": "staff"}
+        audit.record(db, owner, action, scan.id)
 
 
 def queue(db: Session, scan: SceneScan, *, apply: bool = False) -> tuple[uuid.UUID, str]:
     """The pass's job id and its state, or "would queue". A failed run is retried in place."""
     assert scan.capture_id is not None
+    check_target(db, scan)
     cid = scan.capture_id
     capture_bundles.completed_capture(db, cid)
     job_id = uuid.uuid5(cid, FULLRES_RECIPE)
@@ -68,6 +88,7 @@ def queue(db: Session, scan: SceneScan, *, apply: bool = False) -> tuple[uuid.UU
         raise ConflictError(f"capture {cid} already has job {running} queued or running")
     if not apply:
         return job_id, "would queue" if existing is None else "would retry"
+    check_target(db, scan, "scan.photos.queued")
     job = jobs.create_on_demand(db, cid, JobCreate(recipe=FULLRES_RECIPE), retry_failed=True)
     return job.id, job.status.value
 
@@ -76,6 +97,7 @@ def undo(db: Session, scan: SceneScan, *, apply: bool = False) -> int:
     """Reverse one unmodified swap by appending revisions, never erasing history."""
     from app.api.v1.scenes import append, scene
 
+    check_target(db, scan)
     head = scene(db, scan.scene_id, lock=True)
     db.refresh(scan, with_for_update=True)
     if scan.scene_id != head.id or scan.deleted_at or not scan.sensor_id:
@@ -155,6 +177,7 @@ def undo(db: Session, scan: SceneScan, *, apply: bool = False) -> int:
                     now,
                 )
     if apply:
+        check_target(db, scan, "scan.photos.restored")
         db.commit()
     return len(previous)
 

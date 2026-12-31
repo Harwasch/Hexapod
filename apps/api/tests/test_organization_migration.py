@@ -1,6 +1,7 @@
 from uuid import uuid4
 
 import pytest
+from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import Engine, text
@@ -66,3 +67,62 @@ def test_audit_is_append_only(engine: Engine, sql: str) -> None:
         )
         with pytest.raises(DBAPIError, match="append-only"):
             db.execute(text(sql))
+
+
+def test_single_organization_head() -> None:
+    from alembic.script import ScriptDirectory
+
+    graph = ScriptDirectory.from_config(Config("alembic.ini"))
+    assert graph.get_heads() == ["0077_organizations"]
+    head = graph.get_revision("0077_organizations")
+    assert head and head.down_revision == "0090_scan_request_videos"
+
+
+def test_upgrade_from_video_release(alembic_config: Config, engine: Engine) -> None:
+    from alembic import command
+
+    request_id, account_id = uuid4(), uuid4()
+    principal = uuid4().hex * 2
+    command.downgrade(alembic_config, "0090_scan_request_videos")
+    try:
+        with engine.begin() as db:
+            assert (
+                db.scalar(text("SELECT version_num FROM alembic_version"))
+                == "0090_scan_request_videos"
+            )
+            db.execute(
+                text("""INSERT INTO accounts (id, principal_id, email, created_at)
+                VALUES (:id, :principal, 'member@example.com', now())"""),
+                {"id": account_id, "principal": principal},
+            )
+            db.execute(
+                text("""INSERT INTO scan_requests
+                (id, created_at, updated_at, name, email, notes, video_token_hash,
+                 video_key, video_bytes, video_received_at)
+                VALUES (:id, now(), now(), 'Visitor', 'member@example.com', 'Garden',
+                        repeat('a', 64), 'sample/video.mp4', 17, now())"""),
+                {"id": request_id},
+            )
+    finally:
+        command.upgrade(alembic_config, "head")
+    with engine.begin() as db:
+        assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0077_organizations"
+        assert (
+            db.scalar(
+                text("""SELECT m.role FROM memberships m JOIN people p ON p.id=m.person_id
+                WHERE m.account_id=:id AND p.principal_id=:principal"""),
+                {"id": account_id, "principal": principal},
+            )
+            == "owner"
+        )
+        assert db.execute(
+            text("""SELECT email,notes,video_key,video_bytes,
+                   video_token_hash,video_received_at IS NOT NULL
+                   FROM scan_requests WHERE id=:id"""),
+            {"id": request_id},
+        ).one() == ("member@example.com", "Garden", "sample/video.mp4", 17, "a" * 64, True)
+        db.execute(text("DELETE FROM scan_requests WHERE id=:id"), {"id": request_id})
+        db.execute(text("DELETE FROM accounts WHERE id=:id"), {"id": account_id})
+        db.execute(
+            text("DELETE FROM people WHERE principal_id=:principal"), {"principal": principal}
+        )

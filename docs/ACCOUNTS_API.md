@@ -1,31 +1,97 @@
 # Teloverse organizations API
 
-With `ORGANIZATIONS=true`, use `/api/v1`, the existing customer bearer and JSON.
-Keep the existing `GET /me` and `POST /me/age` sign-in flow. Use the generated
-`@twin/contracts` types for response fields. Roles are lowercase. A successful
-selection with `X-Organization: <uuid>` persists for subsequent requests.
-Send it explicitly on organization requests to keep tabs independent. A missing
-membership returns 404, insufficient role 403, conflicting changes 409.
+Use the customer bearer and JSON under `/api/v1` with `ORGANIZATIONS=true`.
+The switch defaults to off. Keep the existing `GET /me` and `POST /me/age`
+flow, including for people entering through a shared place. Use the generated
+`@twin/contracts` types and lowercase role values. An explicit
+`X-Organization: <uuid>` selects a membership and saves the last selection.
+Send it on organization requests to keep tabs independent. Expect 403 for
+insufficient role, 404 for unavailable resources, 409 for conflicts and 429 for limits.
 
-- `GET /people/me` returns MyProfile including the current organization.
+## People and teams
+
+- `GET /people/me` returns MyProfile with the current organization.
   `PATCH /people/me` takes `{name}`. `GET /organizations` lists memberships.
   `POST /organizations` takes `{name}` and selects the new team.
-  Owners can `PATCH /organization` with `{name?, linksAllowed?}`.
+  Owners can `PATCH /organization` with `{name?, linksAllowed?, maxLinkDays?}`.
 - Owners and Admins use `GET /memberships`, `PATCH /memberships/{person_id}`
-  with `{role}`, or DELETE that path. `POST /organization/leave` leaves a team.
-  Use `GET /invites`, `POST /invites` with `{email, role}`,
+  with `{role}`, or DELETE that path. Only Owners can change or grant ownership.
+  `POST /organization/leave` leaves a team. At least one Owner must remain.
+- Owners and Admins use `GET /invites`, `POST /invites` with `{email, role}`,
   `POST /invites/{invite_id}/resend` or `DELETE /invites/{invite_id}`.
-  After sign-in, `POST /invites/accept` with `{token}` selects the team.
-- Editors and above use `GET /places/{scene_id}/shares`, POST there with
-  `{email, role}` (viewer or editor), or POST to `/places/{scene_id}/links`
-  with `{expiresAt}` (ISO timestamp with offset). DELETE
-  `/places/{scene_id}/shares/{share_id}` revokes either. Email recipients use the
-  place URL while signed in, without an organization header. For links, send the
-  one-time token to `POST /shares/open` as `{token}` without credentials.
-  Use the returned bearer only for reads of the returned scene. Keep tokens out of
-  query strings, logs and sign-in redirects. Use URL fragments and clear on receipt.
-- Owners and Admins use `GET /activity` (newest 100, pass last id as `before`)
-  or `GET /activity.csv`. Both take optional `action`, `actor_id`, `target_id`,
-  `since` inclusive and `until` exclusive (timestamps with offsets).
-- `GET /entitlements` returns the current plan and limits. Null means uncapped.
-  No prices or payment actions are implied.
+  A resend replaces the seven-day invitation. Read `#invite=<token>` once,
+  clear the fragment, then sign in with a matching verified address.
+  `POST /invites/accept` with `{token}` selects the team.
+  Removal and demotion also revoke the member's pending invitations and place keys.
+- A team Owner can `POST /organization/transfer` with `{personId}` to promote
+  another member and become Admin atomically. A team Owner can also
+  `DELETE /organization`. Both require a sign-in within five minutes.
+  The dependency `require_fresh_sign_in` in `app/api/v1/organizations.py` checks
+  the verified integer `auth_time` in Unix seconds. Missing or stale proof gives 403.
+- Deletion returns 202 with `{purgeAfter}`. Use `GET /organizations` from an active
+  membership to find pending teams as Owner. Send the pending team's header to
+  `POST /organization/cancel-deletion` within seven days. This restores the places
+  deleted with the team. Keys and support grants stay revoked. Personal account
+  deletion still uses `DELETE /me`.
+
+## Places
+
+- Editors and above use `GET /places/{scene_id}/shares` or POST there with
+  `{email, role}` (viewer or editor). Recipients open that place while signed
+  in with their verified address, without the organization header. A direct
+  share alone never allows deleting or restoring the whole place. Hide the
+  deleted-places list for Viewers.
+- `POST /places/{scene_id}/links` takes `{days?}`. Offer 7 (default), 30, 90 or
+  365 up to the organization's `maxLinkDays` (default 90). Lowering the maximum
+  shortens remaining lifetimes. Keep tokens in fragments and clear on receipt.
+  Never include them in logs, query strings or sign-in redirects.
+- Send `{token}` without credentials to `POST /shares/open` on each opening.
+  Each device receives a separate read-only bearer for the returned scene.
+  Links are reusable until expiry or revocation. The endpoint accepts up to
+  1024 bytes and limits requests per client.
+- `DELETE /places/{scene_id}/shares/{share_id}` revokes an email grant or
+  a link and all its sessions. Turning off links also revokes view keys,
+  including camera codes with view access. A suspended organization is
+  read-only and its links and place keys stop working.
+- Scene history and agent model reads omit deleted scan references.
+  `VisibleModel` can have empty evidence, held and samples arrays.
+
+## Scan requests
+
+Editors and above can submit `POST /scan-requests` and use
+`POST /scan-requests/video` and `POST /scan-requests/video/finish`.
+Viewers can also call `POST /scan-requests/video/status`. Send the original
+video token in the body for all three video operations. Signed-in requests
+must use the submitting organization. The visitor form and the private
+phone upload link still work without sign-in. Only the operator can list
+requests. Suspended or deleted organizations' requests are unavailable.
+
+At final erasure, requests follow the submitting organization or person.
+Unbound visitor requests match the person's email. The purge ends unfinished
+uploads and deletes the stored video before issuing the receipt.
+
+## Activity and limits
+
+Owners and Admins use `GET /activity` (newest 100, pass last id as `before`)
+or `GET /activity.csv`. Both take optional `action`, `actor_id`, `target_id`,
+`since` inclusive and `until` exclusive (timestamps with offsets).
+Link opens count once per link and UTC day for the same actor, IP and browser
+family. Visitors sharing those attributes can count as one.
+
+`GET /entitlements` returns the selected organization's plan and limits.
+Null means uncapped. Team ownership uses the person's home plan (`ownedTeams`,
+default 3). Builds count against both personal and organization budgets.
+
+## Activation
+
+From `apps/api`, migrate from 0090 to 0077 and follow the
+[activity role setup](../apps/api/scripts/audit_roles.md). Stop legacy identity
+writes before the last sync. Run `uv run python -m app.scripts.sync_organizations --dry-run`,
+then `--apply`, and repeat the dry run. Startup with organizations enabled
+requires zero pending bindings.
+
+Configure `INVITE_SMTP_HOST`, `INVITE_SMTP_PORT`, `INVITE_FROM` and an HTTPS
+`PUBLIC_WEB_BASE` for a trusted SMTP relay with implicit TLS. Development uses
+a console sender when unconfigured. Delivery budgets per rolling day are
+`INVITE_ORGANIZATION_PER_DAY` (100), `INVITE_SENDER_PER_DAY` (30) and
+`INVITE_ADDRESS_PER_DAY` (10), including resends.

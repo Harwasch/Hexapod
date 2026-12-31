@@ -6,6 +6,8 @@
   display: flex;
   gap: 8px;
   align-items: center;
+  justify-content: flex-end;
+  max-width: calc(100% - 44px);
 }
 .place-scenes button {
   display: grid;
@@ -15,6 +17,20 @@
   border-radius: 9px;
   padding: 9px;
   color: #bbc4d1;
+}
+.place-choices {
+  display: flex;
+  background: #1a2029;
+  border: 1px solid #353c46;
+  border-radius: 9px;
+  overflow-x: auto;
+}
+.place-scenes .place-choices button {
+  border: 0;
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-size: 13px;
+  white-space: nowrap;
 }
 .place-scenes button[data-placement="approximate"] {
   color: #ffb400;

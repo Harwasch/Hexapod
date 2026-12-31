@@ -56,6 +56,12 @@ def api(engine: Engine, db: Session, monkeypatch: pytest.MonkeyPatch) -> Iterato
         with Session(engine, expire_on_commit=False) as made:
             yield made
 
+    # The common fixture preserves founder and guest accounts. Isolate identities
+    # as well so that each startup checks just this test's legacy bindings.
+    from sqlalchemy import delete
+
+    db.execute(delete(Person))
+    db.commit()
     app.dependency_overrides[_db] = session
     with TestClient(app) as client:
         yield client
@@ -282,6 +288,7 @@ def test_entitlements_and_suspension(api: TestClient, db: Session) -> None:
     settings = api.app.state.settings  # type: ignore[attr-defined]
     assert api.get(V + "/entitlements", headers=t).json() == dict(
         plan="default",
+        ownedTeams=3,
         seats=None,
         storageBytes=None,
         dailyBuilds=settings.customer_daily_builds,
@@ -339,7 +346,7 @@ def test_shares_and_links(api: TestClient, db: Session) -> None:
         return api.post(
             path + "/links",
             headers=a,
-            json={"expiresAt": (utcnow() + timedelta(hours=1)).isoformat()},
+            json={"days": 7},
         )
 
     def redeem(secret: str) -> Response:
@@ -351,7 +358,7 @@ def test_shares_and_links(api: TestClient, db: Session) -> None:
     opened = redeem(secret)
     assert opened.status_code == 200, opened.text
     h = bearer(opened.json()["bearer"])
-    assert redeem(secret).status_code == 404
+    assert redeem(secret).json()["bearer"] != h["Authorization"].split()[1]
     assert api.get(read, headers=h).is_success
     assert api.get(V + "/scenes", headers=h).status_code in (403, 404)
     assert api.get(V + f"/scenes/{other.id}", headers=h).status_code in (403, 404)
@@ -388,6 +395,7 @@ def test_activity_is_scoped_and_content_free(api: TestClient, db: Session, sent:
     assert api.delete(path, headers=t).is_success
     log = api.get(V + "/activity", headers=t)
     assert log.status_code == 200
+    assert "X-Organization" in log.headers["vary"] and "no-store" in log.headers["cache-control"]
     for sensitive in (sent[-1], key["key"], "Private", "z@example.com"):
         assert sensitive not in log.text
     actions = {e["action"] for e in log.json()}
@@ -408,32 +416,40 @@ def test_activity_is_scoped_and_content_free(api: TestClient, db: Session, sent:
     assert db.scalar(select(AuditEvent).where(AuditEvent.target_id == UUID(key["id"])))
 
 
-def test_every_operation_by_role_and_place(
-    api: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def checked_operations(operations: dict[tuple[str, str], Any]) -> dict[tuple[str, str], str]:
     from pathlib import Path
-
-    from fastapi import Request
-    from starlette.routing import compile_path
-
-    from app.api import gate
-    from app.models.scene import SceneScan
-    from app.services.errors import ForbiddenError, NotFoundError
-    from tests.test_scan_lockdown import fill, routes
 
     policy = {}
     for line in Path("tests/organization_routes.txt").read_text().splitlines():
         rank, m, p = line.split()
         policy[m, p] = rank
-    operations = {(m, p): route for m, p, route in routes(api)}
     assert operations.keys() == policy.keys()
-    assert len(operations) == 489
+    assert len(operations) == 495
+    return policy
+
+
+def test_every_operation_by_role_and_place(
+    api: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+
+    from fastapi import Request
+    from starlette.routing import compile_path
+
+    from app.api import gate
+    from app.models import Capture, Site
+    from app.models.enums import CaptureKind
+    from app.models.scene import SceneScan
+    from app.services.errors import ForbiddenError, NotFoundError
+    from tests.test_scan_lockdown import fill, routes
+
+    operations = {(m, p): route for m, p, route in routes(api)}
+    policy = checked_operations(operations)
     settings = api.app.state.settings  # type: ignore[attr-defined]
     settings.customer_daily_builds = 1000
-    tenants = [Account() for _ in range(3)]
+    tenants = [Account() for _ in range(4)]
     db.add_all(tenants)
     db.flush()
-    own, _other, shared = [org.id for org in tenants]
+    own, _other, shared, editable = [org.id for org in tenants]
     locations = []
     for org in tenants:
         scene = Scene(owner_id=org.id, name="Test")
@@ -442,10 +458,25 @@ def test_every_operation_by_role_and_place(
         scan = SceneScan(scene_id=scene.id)
         db.add(scan)
         db.flush()
-        locations.append((org.id, scene.id, scan.id))
+        site = Site(
+            owner_id=org.id,
+            slug=uuid4().hex,
+            name="Site",
+            boundary="SRID=4326;MULTIPOLYGON(((0 0,0 1,1 1,1 0,0 0)))",
+            centroid="SRID=4326;POINT(0.5 0.5)",
+        )
+        capture = Capture(owner_id=org.id, slug=uuid4().hex, name="Capture", kind=CaptureKind.VIDEO)
+        db.add_all([site, capture])
+        db.flush()
+        locations.append((org.id, scene.id, scan.id, site.id, capture.id))
     db.add(
         PlaceShare(
-            scene_id=locations[-1][1], account_id=shared, email="share@example.com", role="viewer"
+            scene_id=locations[-2][1], account_id=shared, email="share@example.com", role="viewer"
+        )
+    )
+    db.add(
+        PlaceShare(
+            scene_id=locations[-1][1], account_id=editable, email="share@example.com", role="editor"
         )
     )
     who = Person(principal_id=uuid4().hex, email="share@example.com")
@@ -453,20 +484,38 @@ def test_every_operation_by_role_and_place(
     db.commit()
     ranks = ["viewer", "editor", "admin", "owner"]
     walked = 0
-    for role in ranks:
+    edits = {
+        "PATCH /places/{scene_id}",
+        "PATCH /scenes/{scene_id}",
+        "POST /scenes/{scene_id}/build",
+        "GET /scenes/{scene_id}/scans/{scan_id}/improve-options",
+        "POST /scenes/{scene_id}/scans/{scan_id}/improve",
+        "POST /places/{scene_id}/scenes/{group}/pose",
+        "POST /places/{scene_id}/placements/{batch}/undo",
+        "PUT /scenes/{scene_id}/sensors/{sensor_id}/calibration",
+        "DELETE /places/{scene_id}/scans/{scan_id}",
+        "DELETE /scenes/{scene_id}/scans/{scan_id}",
+        "POST /places/{scene_id}/scans/{scan_id}/restore",
+        "POST /scenes/{scene_id}/scans/{scan_id}/restore",
+    }
+    for role in [*ranks, "link"]:
 
         def identify(*args: object, role: str = role) -> gate.Caller:
+            if role == "link":
+                return gate.Caller("customer", shared, role="viewer", shared_place=locations[-2][1])
             return gate.Caller("customer", own, person_id=who.id, role=role, email=who.email)
 
         monkeypatch.setattr(gate, "identify", identify)
         for (method, path), route in operations.items():
             minimum = policy[method, path]
-            for tenant_id, place, visit in locations:
+            for tenant_id, place, visit, site_id, capture_id in locations:
                 walked += 1
                 if minimum == "docs":
                     assert api.get(path, follow_redirects=False).status_code in (200, 307)
                     continue
                 ids = {
+                    "site_id": str(site_id),
+                    "capture_id": str(capture_id),
                     "scene_id": str(place),
                     "place_id": str(place),
                     "scan_id": str(visit),
@@ -488,11 +537,11 @@ def test_every_operation_by_role_and_place(
                     }
                 )
                 allowed = minimum == "public" or (
-                    minimum in ranks and ranks.index(role) >= ranks.index(minimum)
+                    role in ranks and minimum in ranks and ranks.index(role) >= ranks.index(minimum)
                 )
-                if tenant_id != own and params.keys() & ids.keys():
+                if role == "link" or (tenant_id != own and params.keys() & ids.keys()):
                     allowed = (
-                        tenant_id == shared
+                        (tenant_id == shared or (tenant_id == editable and role != "link"))
                         and minimum == "viewer"
                         and "scene_id" in params
                         and not any(
@@ -507,13 +556,16 @@ def test_every_operation_by_role_and_place(
                             )
                         )
                     )
+                    if tenant_id == editable and role != "link":
+                        template = path.split("/v1", 1)[1].replace("{place_id}", "{scene_id}")
+                        allowed |= f"{method} {template}" in edits
                 try:
                     gate._judge(req, settings, lambda: db)  # type: ignore[arg-type]
                     actual = True
                 except (ForbiddenError, NotFoundError):
                     actual = False
                 assert actual == allowed, (method, path, role, tenant_id)
-    assert walked == 489 * 4 * 3
+    assert walked == 495 * 5 * 4
 
 
 def test_switch_defaults_and_console(caplog: pytest.LogCaptureFixture) -> None:
@@ -547,9 +599,7 @@ def test_link_race_and_suspension(api: TestClient, db: Session, engine: Engine) 
     path = V + f"/places/{scene.id}/links"
 
     def create() -> str:
-        r = api.post(
-            path, headers=h, json={"expiresAt": (utcnow() + timedelta(days=1)).isoformat()}
-        )
+        r = api.post(path, headers=h, json={"days": 7})
         return str(r.json()["token"])
 
     secret = create()
@@ -557,13 +607,13 @@ def test_link_race_and_suspension(api: TestClient, db: Session, engine: Engine) 
     def open_once() -> Response:
         return api.post(V + "/shares/open", json={"token": secret})
 
-    assert parallel(engine, open_once, open_once) == [200, 404]
+    assert parallel(engine, open_once, open_once) == [200, 200]
     secret = create()
     view = bearer(open_once().json()["bearer"])
     org.suspended_at = utcnow()
     db.commit()
     assert api.get(V + f"/scenes/{scene.id}", headers=view).status_code == 401
-    assert api.post(path, headers=h, json={"expiresAt": utcnow().isoformat()}).status_code == 403
+    assert api.post(path, headers=h, json={"days": 7}).status_code == 403
 
 
 def test_support_visits_and_bulk_revocations(api: TestClient, db: Session) -> None:
@@ -622,3 +672,176 @@ def test_founder_link_and_replacement(api: TestClient, db: Session) -> None:
 
     db.execute(delete(Membership).where(Membership.account_id == FOUNDER_ACCOUNT_ID))
     db.commit()
+
+
+def test_off_uses_existing_sign_in_without_a_person(api: TestClient, db: Session) -> None:
+    from app.services.identity import principal_id
+
+    settings = api.app.state.settings  # type: ignore[attr-defined]
+    settings.organizations = False
+    subject = uuid4().hex
+    caller = login(api, "one", subject=subject)
+    identity = principal_id("https://example.com", subject)
+    home = db.scalar(select(Account).where(Account.principal_id == identity))
+    assert home and home.age_confirmed_at
+    assert api.get(V + "/me", headers=caller | {"X-Organization": str(uuid4())}).json()[
+        "accountId"
+    ] == str(home.id)
+    assert not db.scalar(select(Person).where(Person.principal_id == identity))
+    assert not db.scalar(select(AuditEvent).where(AuditEvent.account_id == home.id))
+    settings.organizations = True
+    assert profile(api, caller)["organization"]["id"] == str(home.id)
+
+
+def test_signup_and_audit_are_atomic(api: TestClient, db: Session) -> None:
+    from app.services.identity import principal_id
+
+    subject = uuid4().hex
+
+    def fail(*args: Any) -> None:
+        raise RuntimeError("audit unavailable")
+
+    event.listen(AuditEvent, "before_insert", fail)
+    try:
+        with pytest.raises(RuntimeError, match="audit unavailable"):
+            login(api, "atomic", subject=subject)
+    finally:
+        event.remove(AuditEvent, "before_insert", fail)
+    identity = principal_id("https://example.com", subject)
+    assert not db.scalar(select(Account).where(Account.principal_id == identity))
+    assert not db.scalar(select(Person).where(Person.principal_id == identity))
+
+
+def test_system_key_lifecycle(db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.config import get_settings
+    from app.services import place_keys
+
+    monkeypatch.setattr(get_settings(), "organizations", True)
+    place = Scene(name="System")
+    db.add(place)
+    db.flush()
+    row, _ = place_keys.issue(
+        db, owner_id=place.owner_id, scene_id=place.id, label="Automation", scopes=["place:read"]
+    )
+    assert place_keys.revoke(db, scene_id=place.id) == 1
+    db.flush()
+    assert set(
+        db.scalars(
+            select(AuditEvent.action).where(
+                AuditEvent.target_id == row.id, AuditEvent.actor_kind == "system"
+            )
+        )
+    ) == {"key.issued", "key.revoked"}
+
+
+def test_each_organization_route_admits_a_signed_in_owner(api: TestClient, db: Session) -> None:
+    from fastapi import Request
+    from starlette.routing import compile_path
+
+    from app.api import gate
+    from app.api.v1.organizations import router
+    from tests.test_scan_lockdown import fill
+
+    h = login(api, "member")
+    org = UUID(profile(api, h)["organization"]["id"])
+    scene = Scene(owner_id=org, name="Room")
+    db.add(scene)
+    db.commit()
+    walked = 0
+    for route in router.routes:
+        (method,) = route.methods  # type: ignore[attr-defined]
+        path = V + route.path  # type: ignore[attr-defined]
+        concrete = fill(path, {"scene_id": str(scene.id)})
+        match = compile_path(path)[0].fullmatch(concrete)
+        assert match
+        req = Request(
+            {
+                "type": "http",
+                "app": api.app,
+                "method": method,
+                "route": route,
+                "path": concrete,
+                "path_params": match.groupdict(),
+                "headers": [(b"authorization", h["Authorization"].encode())],
+            }
+        )
+        gate.gate(req, req.app.state.settings, gate.LazyDb(req))
+        assert gate.caller_of(req).customer_route and gate.caller_of(req).owner_id == org
+        assert (method, path) in gate.CUSTOMER_ROUTES
+        walked += 1
+    assert walked == 25
+
+
+def test_new_route_needs_a_role_entry(api: TestClient) -> None:
+    from app.api import gate
+    from tests.test_scan_lockdown import routes
+
+    h = login(api, "signed")
+    path = V + "/unlisted-customer-action"
+    api.app.add_api_route(path, lambda: {"unexpected": True}, methods=["GET"])  # type: ignore[attr-defined]
+    assert ("GET", path) not in gate.ROLE_TABLE
+    assert api.get(path, headers=h).status_code == 403
+    with pytest.raises(AssertionError):
+        checked_operations({(m, p): r for m, p, r in routes(api)})
+
+
+def test_live_token_loses_authority_at_commit(
+    api: TestClient, db: Session, sent: list[str]
+) -> None:
+    a = team(api, login(api, "owner"))
+    b = login(api, "second")
+    issue(api, a, "second", "admin")
+    assert accept(api, b, sent[-1]).is_success
+    h = b | {"X-Organization": a["X-Organization"]}
+    person = db.get_one(Person, UUID(profile(api, h)["id"]))
+    org = db.get_one(Account, UUID(a["X-Organization"]))
+    row = db.get_one(Membership, (org.id, person.id))
+    assert api.get(V + "/memberships", headers=h).is_success
+    row.role = "editor"
+    db.commit()
+    assert api.get(V + "/memberships", headers=h).status_code == 403
+    place = Scene(owner_id=org.id, name="Room")
+    db.add(place)
+    db.commit()
+    path = V + f"/scenes/{place.id}"
+    change = {"keepImproving": True}
+    assert api.patch(path, headers=h, json=change).is_success
+    org.suspended_at = utcnow()
+    db.commit()
+    assert api.patch(path, headers=h, json=change).status_code == 403
+    assert api.get(path, headers=h).is_success
+    org.suspended_at = None
+    db.delete(row)
+    db.commit()
+    assert api.get(path, headers=h).status_code == 404
+    assert api.get(V + "/people/me", headers=b).is_success
+    person.deleted_at = utcnow()
+    db.commit()
+    assert api.get(V + "/people/me", headers=b).status_code == 401
+    assert api.get(path, headers=h).status_code == 401
+
+
+def test_configured_founder_cannot_revive_removed_membership(api: TestClient, db: Session) -> None:
+    from app.models.account import FOUNDER_ACCOUNT_ID
+
+    api.app.state.settings.founder_emails = "founder@example.com"  # type: ignore[attr-defined]
+    h = login(api, "founder")
+    person_id = UUID(profile(api, h)["id"])
+    owner = Membership(
+        account_id=FOUNDER_ACCOUNT_ID,
+        person_id=UUID(profile(api, login(api, "other"))["id"]),
+        role="owner",
+    )
+    db.add(owner)
+    db.delete(db.get_one(Membership, (FOUNDER_ACCOUNT_ID, person_id)))
+    db.commit()
+    try:
+        assert (
+            api.get(
+                V + "/scenes", headers=h | {"X-Organization": str(FOUNDER_ACCOUNT_ID)}
+            ).status_code
+            == 404
+        )
+    finally:
+        db.delete(owner)
+        db.commit()

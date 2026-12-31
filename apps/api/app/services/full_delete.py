@@ -21,24 +21,37 @@ import logging
 import re
 import uuid
 from collections import Counter
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
+from typing import NamedTuple
 
 from botocore.exceptions import ClientError
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.models import Artifact, BundleSegment, Capture, CaptureFile, Job, JobStep
-from app.models.account import Account, DeletionReceipt, PlaceKey, SupportGrant
+from app.models.account import (
+    Account,
+    DeletionReceipt,
+    InviteDelivery,
+    Membership,
+    OrganizationInvite,
+    Person,
+    PlaceKey,
+    PlaceShare,
+    SupportGrant,
+)
 from app.models.agent_run import AgentRun
 from app.models.base import utcnow
 from app.models.draw import DrawView
 from app.models.enums import RunStatus
+from app.models.scan_request import ScanRequest
 from app.models.scene import Scene, SceneEvent, ScenePreview, SceneScan
 from app.models.scene_library import LibraryEntry
-from app.services import browser_scan, draw, jobs, live_build
+from app.services import audit, browser_scan, draw, jobs, live_build
 from app.services.bundle_segments import bundle_of
 from app.services.db_backup import KEEP_DAILY, KEEP_WEEKLY
+from app.services.scene_history import MOVES, without_scan
 from app.storage import ObjectStorage
 
 log = logging.getLogger(__name__)
@@ -186,15 +199,51 @@ def _drop_uploads(
     db.execute(delete(BundleSegment).where(BundleSegment.bundle_id.in_(bundles)))
 
 
+class Trace(NamedTuple):
+    """A place that holds a scan's evidence, and the sensor its elements are named after."""
+
+    scene_id: uuid.UUID
+    sensor_id: uuid.UUID
+
+
+def _moves(scan: SceneScan) -> ColumnElement[bool]:
+    """The events that say this scan left a place or came to one."""
+    return and_(
+        SceneEvent.kind.in_(MOVES),
+        SceneEvent.payload["scan"]["id"].astext == str(scan.id),
+    )
+
+
+def traces(db: Session, scan: SceneScan) -> list[Trace]:
+    """Where a scan is, then everywhere it was moved from. A move gives it a new sensor and
+    leaves its old versions in the first place's history (api/v1/places.py `transfer`)."""
+    found = [Trace(scan.scene_id, scan.sensor_id)] if scan.sensor_id else []
+    departed = select(SceneEvent.scene_id, SceneEvent.payload["scan"]["sensorId"].astext).where(
+        _moves(scan), SceneEvent.kind == "departed"
+    )
+    for place, sensor in db.execute(departed.order_by(SceneEvent.time)).tuples():
+        if sensor and (trace := Trace(place, uuid.UUID(sensor))) not in found:
+            found.append(trace)
+    return found
+
+
+def forget_moves(db: Session, scan: SceneScan) -> None:
+    """The places' timelines keep that something came and went, not which scan it was."""
+    for event in db.scalars(select(SceneEvent).where(_moves(scan))):
+        event.payload = without_scan(event.payload)
+
+
 def scan_copies(
     db: Session,
     scan: SceneScan,
     versions: Collection[int],
     stores: Sequence[ObjectStorage],
+    at: Trace | None = None,
 ) -> set[str]:
     """Keys holding a scan's photos and models in a place that stays: its previews, and what
-    was copied out for the modeling agent. Judge runs lose their pairs of this scan."""
-    place = scan.scene_id
+    was copied out for the modeling agent. Judge runs lose their pairs of this scan. `at`:
+    a place it was moved from, instead of the one it is in."""
+    place, sensor = at or (scan.scene_id, scan.sensor_id)
     keys = {
         key
         for key in db.scalars(
@@ -204,14 +253,8 @@ def scan_copies(
         )
         if key
     }
-    # A move creates a new sensor. Its old place can still hold pictures
-    # from the same scan under the previous, globally unique sensor ID.
-    departed = select(SceneEvent.payload["scan"]["sensorId"].astext).where(
-        SceneEvent.kind == "departed", SceneEvent.payload["scan"]["id"].astext == str(scan.id)
-    )
-    sensors = {uuid.UUID(sid) for sid in db.scalars(departed) if sid}
-    if scan.sensor_id:
-        sensors.add(scan.sensor_id)
+    # Its old place can still hold pictures drawn from it under its previous sensor.
+    sensors = {trace.sensor_id for trace in traces(db, scan)}
     if sensors:
         affected = select(DrawView).where(DrawView.source_sensor_ids.overlap(sorted(sensors)))
         for row in db.scalars(affected.with_for_update()):
@@ -232,7 +275,7 @@ def scan_copies(
         )
     ):
         pairs = entry.data.get("renders", [])
-        ours = [row for row in pairs if row["ref"].startswith(f"kf:{scan.sensor_id}:")]
+        ours = [row for row in pairs if row["ref"].startswith(f"kf:{sensor}:")]
         if ours:
             keys.update(row[side] for row in ours for side in ("photo", "render"))
             # An error map is drawn over all of a run's photos.
@@ -280,9 +323,11 @@ def purge_places(
     places: Sequence[Scene],
     stores: Sequence[ObjectStorage],
     now: datetime | None = None,
+    copies: Mapping[uuid.UUID, Collection[str]] | None = None,
 ) -> list[DeletionReceipt]:
     """Delete every file of these places and their uploads, delete the upload rows, and
-    write one receipt per place. The caller deletes the place rows and commits."""
+    write one receipt per place. `copies`: by place, the files its scans left under places
+    they were moved from. The caller deletes the place rows and commits."""
     now = now or utcnow()
     receipts = []
     for place in places:
@@ -290,6 +335,7 @@ def purge_places(
         scan_ids = [scan.id for scan in scans]
         captures = place_captures(db, place.id, scans)
         keys, prefixes = object_keys(db, captures, scan_ids)
+        keys.update((copies or {}).get(place.id, ()))
         prefixes.update((f"places/{place.id}/", f"scenes/{place.id}/"))
         counts: Counter[str] = Counter(uploads=len(captures))
         for store in stores:
@@ -384,17 +430,133 @@ def purge_rounds(db: Session, stores: Sequence[ObjectStorage], now: datetime | N
     return len(rows)
 
 
-def finish_accounts(db: Session, now: datetime | None = None) -> int:
+def purge_requests(
+    db: Session,
+    account: Account,
+    person: Person | None,
+    addresses: set[str],
+    stores: Sequence[ObjectStorage],
+) -> dict[str, int] | None:
+    """Keep the rows for a retry until the private upload is gone, including its parts."""
+    owned = ScanRequest.owner_id == account.id
+    if person:
+        owned = owned | (ScanRequest.requested_by == person.id)
+    if addresses:
+        # Visitor forms were never an authenticated assertion of organization membership.
+        owned = owned | (
+            ScanRequest.owner_id.is_(None) & func.lower(ScanRequest.email).in_(addresses)
+        )
+    rows = list(
+        db.scalars(
+            select(ScanRequest)
+            .where(owned)
+            .order_by(ScanRequest.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    )
+    if not rows:
+        return {}
+    counts = {"scanRequests": len(rows), "objects": 0, "objectsRemaining": 0}
+    for row in rows:
+        if not row.video_key:
+            continue
+        if not stores:
+            return None
+        for store in stores:
+            if row.video_upload_id:
+                try:
+                    store.abort_multipart(row.video_key, row.video_upload_id)
+                except ClientError as exc:
+                    if exc.response["Error"]["Code"] != "NoSuchUpload":
+                        raise
+            removed, left = _sweep(store, {row.video_key}, {f"scan-requests/{row.id}/"})
+            if left:
+                return None
+            counts["objects"] += removed
+    for row in rows:
+        audit.record(db, row.owner_id or account.id, "request.purged", row.id)
+        db.delete(row)
+    return counts
+
+
+def finish_accounts(
+    db: Session, now: datetime | None = None, *, stores: Sequence[ObjectStorage] = ()
+) -> int:
     """Accounts deleted by their owner whose places are all purged: forget who they were
     and write the account's receipt. The row stays as a tombstone for the receipts."""
     now = now or utcnow()
     done = 0
-    pending = select(Account).where(
-        Account.deleted_at.is_not(None), Account.principal_id.is_not(None)
+    from app.services import place_keys, place_retention
+
+    pending = (
+        select(Account)
+        .where(
+            Account.deleted_at.is_not(None),
+            or_(
+                Account.principal_id.is_not(None),
+                (Account.kind == "team")
+                & (Account.deleted_at <= now - place_retention.RETENTION)
+                & select(Membership.person_id).where(Membership.account_id == Account.id).exists(),
+            ),
+        )
+        .with_for_update()
     )
     for account in db.scalars(pending):
         if db.scalar(select(Scene.id).where(Scene.owner_id == account.id).limit(1)):
             continue
+        person = None
+        addresses: set[str] = set()
+        if account.kind != "team":
+            person = db.scalar(
+                select(Person).where(Person.principal_id == account.principal_id).with_for_update()
+            )
+            addresses = {
+                email.lower()
+                for email in (account.email, person.email if person else None)
+                if email
+            }
+        counts = purge_requests(db, account, person, addresses, stores)
+        if counts is None:
+            continue
+        if account.kind == "team":
+            db.execute(delete(Membership).where(Membership.account_id == account.id))
+            db.execute(
+                delete(OrganizationInvite).where(OrganizationInvite.account_id == account.id)
+            )
+            db.execute(delete(InviteDelivery).where(InviteDelivery.account_id == account.id))
+            audit.record(db, account.id, "organization.purged", account.id)
+        else:
+            for model, action in (
+                (OrganizationInvite, "invite.revoked"),
+                (PlaceShare, "share.revoked"),
+            ):
+                for tenant, key in db.execute(
+                    delete(model)
+                    .where(func.lower(model.email).in_(addresses))
+                    .returning(model.account_id, model.id)
+                ):
+                    audit.record(db, tenant, action, key)
+            db.execute(
+                delete(InviteDelivery).where(
+                    InviteDelivery.address_hash.in_(
+                        [place_keys.digest(email) for email in addresses]
+                    )
+                )
+            )
+            if person:
+                from app.services.organizations import revoke_issued
+
+                for tenant in db.scalars(
+                    select(Membership.account_id).where(Membership.person_id == person.id)
+                ):
+                    revoke_issued(db, tenant, person.id)
+                    audit.record(db, tenant, "membership.removed", person.id)
+                db.delete(person)
+            audit.record(db, account.id, "account.purged", account.id)
+        account.settings = {}
+        account.name = "Deleted"
+        account.suspension_reason = None
         account.principal_id = None
         account.email = None
         db.add(
@@ -404,7 +566,7 @@ def finish_accounts(db: Session, now: datetime | None = None) -> int:
                 subject_id=account.id,
                 requested_at=account.deleted_at,
                 purged_at=now,
-                counts={},
+                counts=counts,
                 backups_clear_at=now + BACKUPS_KEEP,
             )
         )

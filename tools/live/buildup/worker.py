@@ -110,6 +110,10 @@ POSE_MS = 60
 # long, as 640 px JPEGs. No other sensor keeps any.
 PAST_MS = 20_000
 PAST_FRAMES = 600  # 20 s at 30 fps, about 25 MB; bounds memory whatever the stamps say
+# A phone's video and poses are lossy and on time; its depth is reliable and falls seconds
+# behind on a clogged link. Frames worth keeping wait this many deep for theirs: about 40 s
+# of a walk at the selector's spacing, 0.9 MB each.
+WAITING_FRAMES = 48
 # Browser frames arrive upright (rotation 0), so no pose is needed to turn them.
 LEVEL = np.array([0, 0, 0, 0, 0, 0, 1], dtype=float)
 
@@ -141,6 +145,9 @@ class Camera:
     # A browser camera left standing: tools/live/register places it, nothing is estimated.
     fixed: bool = False
     geometry_received: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
+    # Phone frames, in the selector's spacing, whose depth has not come yet.
+    waiting: deque[Frame] = field(default_factory=lambda: deque(maxlen=WAITING_FRAMES))
+    spacing: Selector = field(default_factory=Selector)
 
     def geometry(self, p: Packet) -> None:
         if p.kind == "pose" and valid_pose(np.array(p.values)):
@@ -176,6 +183,9 @@ class Camera:
         elif topic == "budget":
             budget = json.loads(data)
             was, self.scanning = self.scanning, budget["level"] == "Scan"
+            if self.scanning and not was:
+                self.waiting.clear()
+                self.spacing = Selector()
             self.fixed = budget.get("fixed") is True
             # Kept past Stop: a short scan's estimates come after it (tools/live/vision).
             if not self.awaits_estimates or (self.scanning and not was):
@@ -315,6 +325,45 @@ class Camera:
             return None
         mm = valid_depth(depth)
         return (stamp, values, mm, estimated or depth.estimated) if mm is not None else None
+
+    def early(self, stamp: int) -> tuple[np.ndarray, bool] | None:
+        """The pose of a frame that came before its depth, if it is worth waiting for.
+
+        `stamp` is the frame's own, from its print or metadata: one guessed from arrival
+        would put another moment's picture on this pose.
+        """
+        if not self.scanning or self.k is None or not self.poses:
+            return None
+        if any(d.ms >= stamp - DEPTH_MS for d in self.depths):
+            return None  # Its depth came, or was lost: later depth is here already.
+        pose = min(self.poses, key=lambda p: abs(p.ms - stamp))
+        if abs(pose.ms - stamp) > POSE_MS:
+            return None
+        values, estimated = np.array(pose.values), pose.estimated
+        if pose.ms != stamp:
+            values, estimated = self.between(stamp, pose)
+        values[3:] /= np.linalg.norm(values[3:])
+        if not self.selector.candidate(stamp, values) or not self.spacing.candidate(stamp, values):
+            return None
+        return values, estimated
+
+    def wait(self, frame: Frame) -> None:
+        if self.spacing.accept(frame):
+            self.waiting.append(frame)
+
+    def complete(self, depth: Packet) -> Frame | None:
+        """The waiting frame this late depth belongs to. The lane keeps its order, so
+        frames from before it will get none."""
+        while self.waiting and self.waiting[0].ms < depth.ms - DEPTH_MS:
+            self.waiting.popleft()
+        if not self.waiting or self.waiting[0].ms > depth.ms + DEPTH_MS:
+            return None
+        frame = self.waiting.popleft()
+        mm = valid_depth(depth)
+        if mm is None or not self.selector.candidate(frame.ms, frame.pose):
+            return None
+        frame.depth, frame.estimated = mm, frame.estimated or depth.estimated
+        return frame
 
     @property
     def awaits_estimates(self) -> bool:
@@ -479,6 +528,11 @@ class VideoPairing:
         if self.attempts % 60 == 0:
             self.report()
         return stamp, planes
+
+    def exact(self, event: rtc.VideoFrameEvent, stamp: int) -> bool:
+        """Whether `stamp` is this frame's own, not a guess from when it arrived."""
+        named = bool(event.metadata and event.metadata.user_timestamp)
+        return bool(stamp) and (named or self.anchor == (event.timestamp_us, stamp))
 
     def report(self) -> None:
         if self.attempts != self.reported:
@@ -819,6 +873,9 @@ async def run(
                 camera.update(p.topic, p.data)
                 if p.topic == "depth" and camera.depths:
                     shapes.depth(sid, camera, camera.depths[-1])
+                    late = camera.complete(camera.depths[-1])
+                    if late and camera.selector.accept(late):
+                        schedule(add(late))
                 # Fixed RGB-only feeds cannot contribute to RGB-D fusion.
                 if p.topic in ("frame", "budget"):
                     for pub in p.participant.track_publications.values():
@@ -858,6 +915,15 @@ async def run(
                     continue
                 match = await camera.match_video(stamp)
                 if not match:
+                    held = camera.early(stamp) if pairing.exact(event, stamp) else None
+                    if held:
+                        pose, estimated = held
+                        k, turned = camera.calibration(stamp, pending=bool(event.rotation))
+                        rgb = sensor_rgb(
+                            planes or yuv_planes(event.frame), k, pose, turned, camera.color
+                        )
+                        none = np.zeros((0, 0), np.uint16)
+                        camera.wait(Frame(sid, stamp, pose, k, none, rgb, ms(), estimated))
                     continue
                 stamp, pose, depth, estimated = match
                 k, turned = camera.calibration(stamp, pending=bool(event.rotation))

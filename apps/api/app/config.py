@@ -201,6 +201,15 @@ class Settings(BaseSettings):
 
     # Independent rollouts. Only the organization routes are installed by this API.
     organizations: bool = False
+    organization_plans: dict[str, dict[str, int]] = Field(default_factory=dict)
+    customer_owned_teams: int = Field(default=3, ge=0)
+    new_teams_per_day: int = Field(default=200, ge=0)
+    invite_organization_per_day: int = Field(default=100, ge=0)
+    invite_sender_per_day: int = Field(default=30, ge=0)
+    invite_address_per_day: int = Field(default=10, ge=0)
+    invite_smtp_host: str | None = None
+    invite_smtp_port: int = Field(default=465, ge=1, le=65535)
+    invite_from: str | None = None
     auth_self_hosted: bool = False
     data_export: bool = False
     billing: Literal["off", "test", "live"] = "off"
@@ -288,7 +297,7 @@ class Settings(BaseSettings):
     # a 1 GB app machine has, so it is off unless a deployment turns it on (docs/DEPLOYMENT.md,
     # "Search by meaning runs on the app machine": that needs a 2 GB app machine). Off, or with
     # no directory, `GET /api/v1/text-embeddings` answers 503 and the viewer searches by tags
-    # alone. Threads: onnxruntime's intra-op count; the app machine is shared-cpu-1x.
+    # alone. Threads: onnxruntime's intra-op count; the app machine is shared-cpu-2x.
     text_encoder_enabled: bool = False
     text_encoder_dir: Path | None = None
     text_encoder_threads: int = 1

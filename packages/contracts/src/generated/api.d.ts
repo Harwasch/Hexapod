@@ -2372,11 +2372,29 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        delete?: never;
+        /** Delete Organization */
+        delete: operations["delete_organization_api_v1_organization_delete"];
         options?: never;
         head?: never;
         /** Edit Organization */
         patch: operations["edit_organization_api_v1_organization_patch"];
+        trace?: never;
+    };
+    "/api/v1/organization/cancel-deletion": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Deletion */
+        post: operations["cancel_deletion_api_v1_organization_cancel_deletion_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/organization/leave": {
@@ -2390,6 +2408,23 @@ export interface paths {
         put?: never;
         /** Leave */
         post: operations["leave_api_v1_organization_leave_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organization/transfer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Transfer */
+        post: operations["transfer_api_v1_organization_transfer_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3746,6 +3781,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scan-requests/video": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Video
+         * @description Where to send a video of the space. The private link's token is the only credential.
+         */
+        post: operations["start_video_api_v1_scan_requests_video_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/scan-requests/video/finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Finish Video
+         * @description The parts are in: keep the video with its request.
+         */
+        post: operations["finish_video_api_v1_scan_requests_video_finish_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/scan-requests/video/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Video Status
+         * @description Whether the video is in: what the computer waits for while the phone sends it.
+         */
+        post: operations["video_status_api_v1_scan_requests_video_status_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scenes": {
         parameters: {
             query?: never;
@@ -4132,8 +4227,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Model */
-        get: operations["model_api_v1_scenes__scene_id__agent_versions__version__get"];
+        /** Visible Model */
+        get: operations["visible_model_api_v1_scenes__scene_id__agent_versions__version__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -9989,6 +10084,8 @@ export interface components {
             dailyBuilds: number;
             /** Dailyscans */
             dailyScans: number;
+            /** Ownedteams */
+            ownedTeams: number;
             /** Places */
             places: number;
             /** Plan */
@@ -13117,10 +13214,11 @@ export interface components {
         /** LinkInput */
         LinkInput: {
             /**
-             * Expiresat
-             * Format: date-time
+             * Days
+             * @default 7
+             * @enum {integer}
              */
-            expiresAt: string;
+            days?: 7 | 30 | 90 | 365;
         };
         /**
          * LiveCameras
@@ -14270,6 +14368,14 @@ export interface components {
              */
             type: "offer";
         };
+        /** OrganizationDeletion */
+        OrganizationDeletion: {
+            /**
+             * Purgeafter
+             * Format: date-time
+             */
+            purgeAfter: string;
+        };
         /** OrganizationInviteRead */
         OrganizationInviteRead: {
             /** Email */
@@ -14333,10 +14439,17 @@ export interface components {
             kind: "personal" | "team";
             /** Linksallowed */
             linksAllowed: boolean;
+            /**
+             * Maxlinkdays
+             * @enum {integer}
+             */
+            maxLinkDays: 7 | 30 | 90 | 365;
             /** Name */
             name: string;
             /** Plan */
             plan: string;
+            /** Purgeafter */
+            purgeAfter: string | null;
             /**
              * Role
              * @enum {string}
@@ -14349,6 +14462,8 @@ export interface components {
         OrganizationUpdate: {
             /** Linksallowed */
             linksAllowed?: boolean | null;
+            /** Maxlinkdays */
+            maxLinkDays?: (7 | 30 | 90 | 365) | null;
             /** Name */
             name?: string | null;
         };
@@ -16712,6 +16827,10 @@ export interface components {
             outlineUnvalidated?: boolean;
             /** Parcelids */
             parcelIds: string[];
+            /** Videoreceivedat */
+            videoReceivedAt?: string | null;
+            /** Videourl */
+            videoUrl?: string | null;
         };
         /**
          * ScanRequestReceived
@@ -16724,6 +16843,8 @@ export interface components {
              * @constant
              */
             status?: "received";
+            /** Video */
+            video: string;
         };
         /** ScanStop */
         ScanStop: {
@@ -18396,37 +18517,6 @@ export interface components {
             /** Captures */
             captures: components["schemas"]["StoredCapture"][];
         };
-        /** StoredModel */
-        StoredModel: {
-            /** Approved */
-            approved: boolean;
-            /**
-             * Author
-             * @enum {string}
-             */
-            author: "opus" | "astra" | "customer" | "owner";
-            before: components["schemas"]["Metrics"];
-            comparison?: components["schemas"]["Comparison"] | null;
-            /** Evidence */
-            evidence: string[];
-            /** Held */
-            held: string[];
-            /** Judgerun */
-            judgeRun?: string | null;
-            /** Lease */
-            lease?: string | null;
-            /** Objects */
-            objects: components["schemas"]["ObjectModel"][];
-            /** Parent */
-            parent: number;
-            /** Reviewer */
-            reviewer: ("opus" | "astra" | "judge") | null;
-            /** Samples */
-            samples?: components["schemas"]["CameraSample"][];
-            score: components["schemas"]["Metrics"];
-            /** Source */
-            source: string;
-        };
         /**
          * StoredQuery
          * @description POST /places/phone/stored. Uploaded scans whose raw files the phone wants to free.
@@ -18843,6 +18933,14 @@ export interface components {
              */
             kind: "timeline";
         };
+        /** Transfer */
+        Transfer: {
+            /**
+             * Personid
+             * Format: uuid
+             */
+            personId: string;
+        };
         /** UploadProgress */
         UploadProgress: {
             /** Bytespersecond */
@@ -18993,6 +19091,79 @@ export interface components {
             id: string;
             /** Revision */
             revision: number;
+        };
+        /** VideoFinish */
+        VideoFinish: {
+            /** Parts */
+            parts: string[];
+            /** Token */
+            token: string;
+        };
+        /** VideoLink */
+        VideoLink: {
+            /** Token */
+            token: string;
+        };
+        /** VideoStart */
+        VideoStart: {
+            /** Size */
+            size: number;
+            /** Token */
+            token: string;
+            /**
+             * Type
+             * @default video/mp4
+             */
+            type?: string;
+        };
+        /** VideoStatus */
+        VideoStatus: {
+            /** Received */
+            received: boolean;
+        };
+        /**
+         * VideoUpload
+         * @description Where each part of the video goes: `size` bytes each, the last one what is left.
+         */
+        VideoUpload: {
+            /** Size */
+            size: number;
+            /** Urls */
+            urls: string[];
+        };
+        /**
+         * VisibleModel
+         * @description Every reference in a stored model may be hidden from the reader.
+         */
+        VisibleModel: {
+            /** Approved */
+            approved: boolean;
+            /**
+             * Author
+             * @enum {string}
+             */
+            author: "opus" | "astra" | "customer" | "owner";
+            before: components["schemas"]["Metrics"];
+            comparison?: components["schemas"]["Comparison"] | null;
+            /** Evidence */
+            evidence: string[];
+            /** Held */
+            held: string[];
+            /** Judgerun */
+            judgeRun?: string | null;
+            /** Lease */
+            lease?: string | null;
+            /** Objects */
+            objects: components["schemas"]["ObjectModel"][];
+            /** Parent */
+            parent: number;
+            /** Reviewer */
+            reviewer: ("opus" | "astra" | "judge") | null;
+            /** Samples */
+            samples?: components["schemas"]["CameraSample"][];
+            score: components["schemas"]["Metrics"];
+            /** Source */
+            source: string;
         };
         /** Waiting */
         Waiting: {
@@ -19837,6 +20008,7 @@ export type SchemaObjectPart = components['schemas']['ObjectPart'];
 export type SchemaObservation = components['schemas']['Observation'];
 export type SchemaObservedAtSource = components['schemas']['ObservedAtSource'];
 export type SchemaOffer = components['schemas']['Offer'];
+export type SchemaOrganizationDeletion = components['schemas']['OrganizationDeletion'];
 export type SchemaOrganizationInviteRead = components['schemas']['OrganizationInviteRead'];
 export type SchemaOrganizationMember = components['schemas']['OrganizationMember'];
 export type SchemaOrganizationRead = components['schemas']['OrganizationRead'];
@@ -20044,7 +20216,6 @@ export type SchemaStepRecord = components['schemas']['StepRecord'];
 export type SchemaStorageReconciliation = components['schemas']['StorageReconciliation'];
 export type SchemaStoredCapture = components['schemas']['StoredCapture'];
 export type SchemaStoredCaptures = components['schemas']['StoredCaptures'];
-export type SchemaStoredModel = components['schemas']['StoredModel'];
 export type SchemaStoredQuery = components['schemas']['StoredQuery'];
 export type SchemaSuggestion = components['schemas']['Suggestion'];
 export type SchemaSupportRead = components['schemas']['SupportRead'];
@@ -20070,6 +20241,7 @@ export type SchemaTilesUrlLayerSource = components['schemas']['TilesUrlLayerSour
 export type SchemaTilesUrlSource = components['schemas']['TilesUrlSource'];
 export type SchemaTimelineEntry = components['schemas']['TimelineEntry'];
 export type SchemaTimelineOutput = components['schemas']['TimelineOutput'];
+export type SchemaTransfer = components['schemas']['Transfer'];
 export type SchemaUploadProgress = components['schemas']['UploadProgress'];
 export type SchemaUploadStatus = components['schemas']['UploadStatus'];
 export type SchemaUploadWindow = components['schemas']['UploadWindow'];
@@ -20080,6 +20252,12 @@ export type SchemaVegetationPeriod = components['schemas']['VegetationPeriod'];
 export type SchemaVegetationTimeline = components['schemas']['VegetationTimeline'];
 export type SchemaVersionCompare = components['schemas']['VersionCompare'];
 export type SchemaVersionReference = components['schemas']['VersionReference'];
+export type SchemaVideoFinish = components['schemas']['VideoFinish'];
+export type SchemaVideoLink = components['schemas']['VideoLink'];
+export type SchemaVideoStart = components['schemas']['VideoStart'];
+export type SchemaVideoStatus = components['schemas']['VideoStatus'];
+export type SchemaVideoUpload = components['schemas']['VideoUpload'];
+export type SchemaVisibleModel = components['schemas']['VisibleModel'];
 export type SchemaWaiting = components['schemas']['Waiting'];
 export type SchemaWeakArea = components['schemas']['WeakArea'];
 export type SchemaWeakAreasRead = components['schemas']['WeakAreasRead'];
@@ -29971,6 +30149,26 @@ export interface operations {
             };
         };
     };
+    delete_organization_api_v1_organization_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationDeletion"];
+                };
+            };
+        };
+    };
     edit_organization_api_v1_organization_patch: {
         parameters: {
             query?: never;
@@ -30004,6 +30202,26 @@ export interface operations {
             };
         };
     };
+    cancel_deletion_api_v1_organization_cancel_deletion_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationRead"];
+                };
+            };
+        };
+    };
     leave_api_v1_organization_leave_post: {
         parameters: {
             query?: never;
@@ -30019,6 +30237,39 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    transfer_api_v1_organization_transfer_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Transfer"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
             };
         };
     };
@@ -35095,6 +35346,186 @@ export interface operations {
             };
         };
     };
+    start_video_api_v1_scan_requests_video_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VideoStart"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VideoUpload"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    finish_video_api_v1_scan_requests_video_finish_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VideoFinish"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VideoStatus"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    video_status_api_v1_scan_requests_video_status_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VideoLink"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VideoStatus"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     scenes_api_v1_scenes_get: {
         parameters: {
             query?: {
@@ -36714,7 +37145,7 @@ export interface operations {
             };
         };
     };
-    model_api_v1_scenes__scene_id__agent_versions__version__get: {
+    visible_model_api_v1_scenes__scene_id__agent_versions__version__get: {
         parameters: {
             query?: never;
             header?: never;
@@ -36732,7 +37163,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["StoredModel"];
+                    "application/json": components["schemas"]["VisibleModel"];
                 };
             };
             /** @description Missing or wrong write token */

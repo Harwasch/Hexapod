@@ -475,6 +475,35 @@ def test_phone_frames_also_saves_the_lidar_of_each_kept_frame(tmp_path: Path) ->
         assert lidar[f"{one}.depth"].shape == lidar[f"{one}.confidence"].shape
 
 
+def test_a_corrected_path_reaches_every_reader_of_the_frame_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import true_path
+
+    records = [moving(i, 0.1 * i) for i in range(16)]
+    last = records[-1]["timestamp"] - records[0]["timestamp"]
+    still, along = np.eye(3), np.array([1.0, 0.0, 0.0])
+    # The world shifts steadily by a metre from the first frame to the last.
+    changes = [(0.0, still, 0 * along), (last, still, along)]
+    report = {"corrected": True, "reason": None}
+    monkeypatch.setattr(true_path, "find", lambda rows, lidar, names: (changes, report))
+    out = normalized_bundle(
+        tmp_path, records, impl="phone_frames", true_path=True, lidar_between=True, max_frames=10
+    )
+    meta = json.loads((out / "frames_meta.json").read_text())
+    now = np.array([row["transform"][3] for row in meta["arkit"]])
+    phone = np.array([row["phoneTransform"][3] for row in meta["arkit"]])
+    times = np.array([row["timestamp"] for row in meta["arkit"]])
+    assert len(now) == 10
+    np.testing.assert_allclose(now - phone, times / last, atol=1e-6)
+    with np.load(out / "lidar.npz") as lidar:
+        moves = [lidar[key] for key in lidar.files if key.endswith(".move")]
+    # The frames in between moved with their neighbours: 1/15 m more per frame than told.
+    assert moves
+    for move in moves:
+        assert np.abs(move[:, 3]).max() == pytest.approx(0.1 + 1 / 15, rel=0.05)
+
+
 def moving(index: int, x: float, yaw_deg: float = 0.0) -> dict[str, Any]:
     record = frame(index)
     angle = np.radians(yaw_deg)
@@ -1079,3 +1108,90 @@ def test_bad_depth_rejected_even_if_inventory_size_matches(tmp_path: Path, bad: 
     make_bundle(directory, [row], payloads=files)
     with pytest.raises(ValueError, match="depth"):
         bundle.read_bundle(directory)
+
+
+def said(observations: int, off: float | None, error: float = 1.2, status: str = "accepted") -> Any:
+    return {"observations": observations, "off": off, "error": error, "status": status}
+
+
+@pytest.mark.parametrize(
+    ("true", "phone", "corrected"),
+    [
+        (said(294_861, 0.01, 1.17), said(308_523, 0.12, 1.20), True),  # a real doubled room
+        (said(100, 0.40), said(100, 0.01), False),  # a moving wall stretched the path
+        (said(60, 0.01), said(100, 0.02), False),  # shaken cameras lose their matches
+        (said(100, 0.01, 1.5), said(100, 0.02), False),  # or keep them less sharply
+        (said(90, None), said(100, None), True),
+        (said(100, 0.01, status="fallback"), said(100, 0.12), False),
+        (said(100, 0.01), {"status": "failed"}, True),
+        ({"status": "failed"}, said(100, 0.12), False),
+    ],
+)
+def test_the_photos_can_refuse_a_corrected_path(true: Any, phone: Any, corrected: bool) -> None:
+    assert arkit_ingest._borne_out(true, phone) is corrected
+
+
+def test_a_failed_path_correction_leaves_the_phones_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import true_path
+
+    def broken(*_: Any) -> Any:
+        raise np.linalg.LinAlgError("singular")
+
+    monkeypatch.setattr(true_path, "find", broken)
+    records = [moving(i, 0.1 * i) for i in range(16)]
+    out = normalized_bundle(
+        tmp_path, records, impl="phone_frames", true_path=True, lidar_between=True, max_frames=10
+    )
+    meta = json.loads((out / "frames_meta.json").read_text())
+    assert len(meta["arkit"]) == 10 and "phoneTransform" not in meta["arkit"][0]
+
+
+@pytest.mark.parametrize("wrong", [None, "matches", "crash"])
+def test_the_pose_step_refines_both_paths_and_keeps_the_one_the_photos_bear_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wrong: str | None
+) -> None:
+    from types import SimpleNamespace
+
+    import arkit_refine
+
+    records = [
+        {**moving(i, 0.2 * i), "phoneTransform": moving(i, 0.1 * i)["transform"]} for i in range(12)
+    ]
+    for record in records:
+        record["trackingState"] = "normal"
+    ctx = pose_context(tmp_path, records)
+    with (tmp_path / "lidar.npz").open("wb") as handle:
+        np.savez(handle, none=np.zeros(1))
+    ctx.has_input = lambda name: (tmp_path / name).exists()
+    ctx.log = lambda _: None
+
+    def run(argv: Any) -> None:
+        (tmp_path / "arkit.db").touch()
+
+    def refined(ctx: Any, rows: Any, out: Path, *_: Any) -> Any:
+        last = rows[-1]["transform"][3]
+        if wrong == "crash" and last > 2:
+            raise ValueError("no usable points")
+        (out / "points3D.bin").write_text(str(last))
+        model = SimpleNamespace(
+            registered=12, points3d=1, mean_reprojection_error=1.0, cameras=[], images=[]
+        )
+        return model, arkit_refine.empty_report("disabled")
+
+    def against(poses: Path, lidar: Any) -> Any:
+        # Which path these cameras stand on; before they are refined, nothing is asked.
+        true = float((poses / "points3D.bin").read_text()) > 2
+        return {"observations": 60 if true and wrong else 100, "off": 0.01 if true else 0.1}
+
+    ctx.run = run
+    monkeypatch.setattr(arkit_ingest, "_against_lidar", against)
+    monkeypatch.setattr(arkit_ingest, "_refined", refined)
+    monkeypatch.setattr(arkit_ingest, "seed_model", lambda *_: None)
+    monkeypatch.setattr("sfm.vocab_tree_path", lambda: None)
+    outcome = arkit_ingest.pose(ctx)
+    path = json.loads(str(outcome.metrics["truePath"]))
+    assert path["corrected"] is (wrong is None)
+    kept = float((tmp_path / "poses" / "points3D.bin").read_text())
+    assert kept == pytest.approx(11 * (0.1 if wrong else 0.2))

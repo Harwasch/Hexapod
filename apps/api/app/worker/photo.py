@@ -16,6 +16,12 @@ upserted (`source: capture`) and the live video keyframes and tiles of this scan
 removed. Its startup views (`kf:<sensor>:start<n>`) stay: they seed relocalization and
 the fused `tile:place`. History keeps the live revisions; a viewer at an earlier time
 still sees them.
+
+A scan with an automatic build keeps its live photos. It runs this pass only when most of
+them never arrived (`scan_build.fill_photos`): its place's line-up and its cameras' search
+read keyframes, so the missing ones are added, without tiles, and nothing is removed. When
+the phone's path was put right (`truePath`, tools/pipeline/true_path.py) its live keyframes
+stand on the wrong path and are replaced too: the finished model is on the corrected one.
 """
 
 from __future__ import annotations
@@ -40,9 +46,11 @@ from sqlalchemy.orm import Session
 from app.models.base import utcnow
 from app.models.scene import ScenePreview, SceneScan, Sensor
 from app.schemas import scene as s
+from app.services import audit
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.place_transfer import rebase_tile
 from app.services.relocalize import Array, apply, matrix, pose_of
+from app.services.scan_build import active_scan_owner
 from app.services.scene_history import publisher, visible_elements
 
 if TYPE_CHECKING:
@@ -277,8 +285,11 @@ def _publish(db: Session, capture_id: UUID, directory: Path) -> dict[str, Any]:
         or scan.sensor_id is None
     ):
         raise PhotoRefusedError("the scan was deleted or moved while publishing")
-    if scan.stopped_at is None or scan.quality != "fast":
-        raise PhotoRefusedError("only a stopped Fast scan can be replaced")
+    if scan.stopped_at is None or scan.quality not in ("fast", "auto"):
+        raise PhotoRefusedError("only a stopped Fast or automatic scan takes this layer")
+    fill = scan.quality == "auto"
+    if audit.enabled(db) and not active_scan_owner(db, scan, capture_id):
+        raise PhotoRefusedError("Scan no longer available")
     phone = db.get(Sensor, scan.sensor_id, populate_existing=True)
     if not phone or phone.scene_id != head.id or phone.kind != "phone" or phone.retired:
         raise PhotoRefusedError("phone sensor retired or unavailable")
@@ -290,7 +301,8 @@ def _publish(db: Session, capture_id: UUID, directory: Path) -> dict[str, Any]:
         if e.layer == "photo" and publisher(e.id) == sensor
     ]
     frames = {f"kf:{sensor}:full{int(k['index']):05d}" for k in document["keyframes"]}
-    tiles = {f"tile:kf:{sensor}:full{int(t['first']):05d}" for t in document["tiles"]}
+    layers = [] if fill else document["tiles"]
+    tiles = {f"tile:kf:{sensor}:full{int(t['first']):05d}" for t in layers}
     previous = {e.id for e in current if e.source == SOURCE}
     if previous:
         if previous != frames | tiles or any(
@@ -307,6 +319,9 @@ def _publish(db: Session, capture_id: UUID, directory: Path) -> dict[str, Any]:
         }
 
     live = _video_frames(db, head.id, sensor, current)
+    timed = live
+    if fill and len(live) < MIN_PAIRS:
+        live = {}  # Too few to check against: the scan's pose is the grant the phone used.
     started = _started_ms(document)
     transform = matrix(list(scan.pose))
     alignment = (
@@ -318,7 +333,11 @@ def _publish(db: Session, capture_id: UUID, directory: Path) -> dict[str, Any]:
     # usable depth. Require the same minimum share of replacement views.
     if len(frames) < MIN_SHARE * len(live):
         raise PhotoRefusedError("too few depth keyframes to replace live coverage")
-    matched = {key for key, (ms, _) in live.items() if ms in alignment.matched}
+    if fill:
+        moved = bool((document.get("truePath") or {}).get("corrected"))
+        matched = set(timed) if moved else set()
+    else:
+        matched = {key for key, (ms, _) in live.items() if ms in alignment.matched}
     removed = [
         e
         for e in current
@@ -368,7 +387,7 @@ def _publish(db: Session, capture_id: UUID, directory: Path) -> dict[str, Any]:
             ),
             _blob(directory, entry["file"]),
         )
-    for tile in document["tiles"]:
+    for tile in layers:
         key = f"tile:kf:{sensor}:full{int(tile['first']):05d}"
         blob = _blob(directory, tile["file"])
         upsert(
@@ -386,6 +405,7 @@ def _publish(db: Session, capture_id: UUID, directory: Path) -> dict[str, Any]:
         )
     for e in removed:
         append(db, head, s.RevisionCreate(op="remove", id=e.id, expected_version=e.version), now)
+    audit.record(db, head.owner_id, "scan.photos.published", scan.id)
     db.flush()
     return {
         "scene": str(head.id),
@@ -397,6 +417,6 @@ def _publish(db: Session, capture_id: UUID, directory: Path) -> dict[str, Any]:
         "medianM": round(alignment.median_m, 4),
         "medianDeg": round(alignment.median_deg, 3),
         "keyframes": len(document["keyframes"]),
-        "tiles": len(document["tiles"]),
+        "tiles": len(layers),
         "removed": len(removed),
     }

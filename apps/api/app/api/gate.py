@@ -45,6 +45,7 @@ from app.models.account import (
     Account,
     Membership,
     PlaceShare,
+    ShareSession,
     SupportGrant,
 )
 from app.models.base import utcnow
@@ -86,6 +87,7 @@ class Caller:
     role: str = ""
     suspended: bool = False
     shared_place: uuid.UUID | None = None
+    auth_time: int | None = None
 
     @property
     def founder(self) -> bool:
@@ -114,6 +116,10 @@ PUBLIC = _compile(
         ("POST", V1 + "/places/pairing/browser/poll"),
         ("POST", V1 + "/public/parcels/near"),
         ("POST", V1 + "/scan-requests"),
+        # The private link's token, in the body, is what opens these.
+        ("POST", V1 + "/scan-requests/video"),
+        ("POST", V1 + "/scan-requests/video/finish"),
+        ("POST", V1 + "/scan-requests/video/status"),
         ("POST", V1 + "/reports"),
         ("POST", V1 + "/guest-scans"),
     ]
@@ -191,7 +197,7 @@ _DRAW_OWNER = [
 _OWNER_ONLY = _compile([*_BRIDGE_MANAGEMENT, *_RUN_OWNER, _ATTEMPTS, *_DRAW_OWNER])
 _PLACEMENT = _compile([_CALIBRATE])
 
-CUSTOMER_ROUTES = [
+_LEGACY_CUSTOMER_ROUTES = [
     _ATTEMPTS,
     *_DRAW_OWNER,
     *_RUN_OWNER,
@@ -396,9 +402,9 @@ BROWSER_ROUTES = [
 ]
 _VERIFIED_BY_ROUTE = {"device": _compile(DEVICE_ROUTES), "browser": _compile(BROWSER_ROUTES)}
 _CUSTOMER = _compile(
-    [(m, p) for m, p in CUSTOMER_ROUTES]
+    [(m, p) for m, p in _LEGACY_CUSTOMER_ROUTES]
     # The same routes spelled with {place_id}, as some handlers name the slot.
-    + [(m, p.replace("{scene_id}", "{place_id}")) for m, p in CUSTOMER_ROUTES]
+    + [(m, p.replace("{scene_id}", "{place_id}")) for m, p in _LEGACY_CUSTOMER_ROUTES]
 )
 #: What a customer starts that costs money, counted against their daily caps (services/usage.py).
 #: Counted once the route is allowed and its ids checked, whatever the handler answers.
@@ -581,7 +587,7 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
     if service is not None:
         return Caller("service", None, service=service)
     if supplied.startswith(place_keys.PREFIX):
-        grant = place_keys.authenticate(session(), supplied)
+        grant = place_keys.authenticate(session(), supplied, organizations=settings.organizations)
         return Caller("place-key", grant.owner_id, place_key=grant)
     if settings.organizations and supplied.startswith(LINK_PREFIX):
         return _link_caller(session(), supplied)
@@ -590,6 +596,8 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
         if settings.organizations:
             db = session()
             audit.context(db, request)
+            # Identity is verified before resolving the selected membership.
+            request.state.customer_sign_in = True
             selected = request.headers.getlist("x-organization")
             if len(selected) > 1:
                 raise NotFoundError("organization", "")
@@ -599,6 +607,8 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
                 claims,
                 selected[0] if selected else None,
                 lambda: _admit(request, settings, db),
+                allow_deleted=bool(selected)
+                and request.url.path == V1 + "/organization/cancel-deletion",
             )
             return Caller(
                 "customer",
@@ -608,6 +618,7 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
                 email=email,
                 role=role,
                 suspended=org.suspended_at is not None,
+                auth_time=stamp if type(stamp := claims.get("auth_time")) is int else None,
             )
         customer = customer_auth.account_for(
             session(), settings, claims, admit=lambda: _admit(request, settings, session())
@@ -669,11 +680,15 @@ def service_of(settings: Settings, supplied: str) -> str | None:
 LINK_PREFIX = "tv_view_"
 RANK = {"owner": 4, "admin": 3, "editor": 2, "viewer": 1}
 ORGANIZATION_ROUTES = {
+    ("POST", V1 + "/shares/open"): "viewer",
     ("GET", V1 + "/people/me"): "viewer",
     ("PATCH", V1 + "/people/me"): "viewer",
     ("GET", V1 + "/organizations"): "viewer",
     ("POST", V1 + "/organizations"): "viewer",
     ("PATCH", V1 + "/organization"): "owner",
+    ("DELETE", V1 + "/organization"): "owner",
+    ("POST", V1 + "/organization/transfer"): "owner",
+    ("POST", V1 + "/organization/cancel-deletion"): "owner",
     ("POST", V1 + "/organization/leave"): "viewer",
     ("GET", V1 + "/memberships"): "admin",
     ("PATCH", V1 + "/memberships/{person_id}"): "admin",
@@ -691,6 +706,14 @@ ORGANIZATION_ROUTES = {
     ("GET", V1 + "/activity.csv"): "admin",
     ("GET", V1 + "/entitlements"): "viewer",
 }
+# Also public for visitors and the phone holding the separate upload link.
+_REQUEST_ROLES = {
+    ("POST", V1 + "/scan-requests"): "editor",
+    ("POST", V1 + "/scan-requests/video"): "editor",
+    ("POST", V1 + "/scan-requests/video/finish"): "editor",
+    ("POST", V1 + "/scan-requests/video/status"): "viewer",
+}
+CUSTOMER_ROUTES = [*_LEGACY_CUSTOMER_ROUTES, *ORGANIZATION_ROUTES, *_REQUEST_ROLES]
 _VIEW_POSTS = {
     _SCENE + "/token",
     V1 + "/me/age",
@@ -700,11 +723,12 @@ _VIEW_POSTS = {
 }
 ROLE_TABLE = {
     (m, p): "viewer" if m == "GET" or (m == "POST" and p in _VIEW_POSTS) else "editor"
-    for m, p in CUSTOMER_ROUTES
+    for m, p in _LEGACY_CUSTOMER_ROUTES
 }
 ROLE_TABLE.update(
     {
         **ORGANIZATION_ROUTES,
+        **_REQUEST_ROLES,
         ("DELETE", V1 + "/me"): "owner",
         ("POST", V1 + "/me/founder"): "owner",
         ("GET", _PLACE + "/keys"): "editor",
@@ -735,8 +759,6 @@ SHARED_ROUTES.update(
         ("POST", _SCAN + "/restore"): "editor",
         ("DELETE", _PLACE + "/scans/{scan_id}"): "editor",
         ("POST", _PLACE + "/scans/{scan_id}/restore"): "editor",
-        ("DELETE", _PLACE): "editor",
-        ("DELETE", _SCENE): "editor",
     }
 )
 
@@ -745,9 +767,10 @@ def _link_caller(db: Session, token: str) -> Caller:
     match = db.execute(
         select(PlaceShare, Account)
         .join(Account)
+        .join(ShareSession, ShareSession.share_id == PlaceShare.id)
         .join(Scene, Scene.id == PlaceShare.scene_id)
         .where(
-            PlaceShare.session_hash == place_keys.digest(token),
+            ShareSession.session_hash == place_keys.digest(token),
             PlaceShare.expires_at > utcnow(),
             Scene.owner_id == Account.id,
             Scene.deleted_at.is_(None),
@@ -775,15 +798,11 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
         owner = db.scalar(select(Scene.owner_id).where(Scene.id == place))
         if owner is not None and owner != caller.owner_id:
             share_role = SHARED_ROUTES.get(operation)
-            if (
-                not share_role
-                or not caller.email
-                or "x-organization" in request.headers
-                or not caller.age_confirmed
-            ):
+            if not share_role or not caller.email or "x-organization" in request.headers:
                 raise NotFoundError("place", place)
-            grant = db.scalar(
-                select(PlaceShare)
+            match = db.execute(
+                select(PlaceShare, Account)
+                .join(Account, Account.id == PlaceShare.account_id)
                 .join(Scene, Scene.id == PlaceShare.scene_id)
                 .where(
                     PlaceShare.scene_id == place,
@@ -792,14 +811,15 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
                     PlaceShare.email == caller.email,
                 )
                 .with_for_update(of=PlaceShare)
-            )
+            ).first()
+            if not match:
+                raise NotFoundError("place", place)
+            grant, org = match
             if (
-                not grant
-                or grant.person_id not in (None, caller.person_id)
+                grant.person_id not in (None, caller.person_id)
                 or RANK[grant.role] < RANK[share_role]
             ):
                 raise NotFoundError("place", place)
-            org = db.get_one(Account, owner)
             if org.deleted_at or (org.suspended_at and operation[0] != "GET"):
                 raise NotFoundError("place", place)
             if grant.person_id is None:
@@ -850,7 +870,7 @@ def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
         if not template.startswith(V1 + "/"):
             template = "/api" + template if template.startswith("/v1/") else V1 + template
         operation = (method, template.replace("{place_id}", "{scene_id}"))
-        if operation == ("POST", V1 + "/shares/open"):
+        if operation == ("POST", V1 + "/shares/open") and caller.kind == "anonymous":
             return
         if operation in ORGANIZATION_ROUTES and (caller.kind != "customer" or not caller.person_id):
             raise ForbiddenError("Sign in to continue.")
@@ -875,13 +895,13 @@ def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
         # Reads the founder's places as before; never a customer's, and never by a grant.
         caller.owner_id = FOUNDER_ACCOUNT_ID
     if caller.kind == "customer":
-        if settings.organizations:
-            _authorize(request, caller, operation, lazy)
-        elif not _matches(_CUSTOMER, method, path):
+        if not settings.organizations and not _matches(_CUSTOMER, method, path):
             raise ForbiddenError("Not available to your account.")
-        caller.customer_route = True
         if not caller.age_confirmed and not _matches(_BEFORE_AGE, method, path):
             raise ForbiddenError("Confirm your age to continue.")
+        if settings.organizations:
+            _authorize(request, caller, operation, lazy)
+        caller.customer_route = True
     if caller.kind == "place-key":
         assert caller.place_key is not None
         place_keys.allow(caller.place_key, method, path, request.path_params)
@@ -897,19 +917,30 @@ def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
             raise ForbiddenError("Outside this service's scope.")
         return
     params = dict(request.path_params)
-    if any(slot in params for slot in _SLOTS):
+    # _authorize already checked this scene, including direct grants. Keep
+    # the composite checks for nested ids (e.g. another scene's scan).
+    checked_scene = (
+        settings.organizations
+        and caller.kind == "customer"
+        and bool(_uuid(params.get("scene_id", params.get("place_id"))))
+        and len(set(params).intersection(_SLOTS)) == 1
+    )
+    if not checked_scene and any(slot in params for slot in _SLOTS):
         if settings.organizations and caller.founder:
             audit.context(lazy(), request)
         _check_owners(
             lazy(), caller, params, method, path, allow_support=not (owner_only or placement)
         )
     # The founder's own sign-in builds without a cap, like the founder's keys.
-    if caller.kind == "customer" and caller.owner_id != FOUNDER_ACCOUNT_ID:
+    exempt = caller.owner_id == FOUNDER_ACCOUNT_ID and (
+        not settings.organizations or (caller.role == "owner" and not caller.shared_place)
+    )
+    if caller.kind == "customer" and not exempt:
         kind = next((k for k, routes in _COSTLY.items() if _matches(routes, method, path)), None)
         if kind is not None:
             assert caller.owner_id is not None
             db = lazy()
-            usage.spend(db, settings, caller.owner_id, kind)
+            usage.spend(db, settings, caller.owner_id, kind, person_id=caller.person_id)
             db.commit()
 
 

@@ -1,15 +1,32 @@
 """Resolve valid time only after excluding revisions unknown at the belief cutoff."""
 
+from collections.abc import Iterable
 from datetime import datetime, timedelta
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, Subquery, func, select
+from sqlalchemy import (
+    ColumnElement,
+    CompoundSelect,
+    SQLColumnExpression,
+    String,
+    Subquery,
+    Uuid,
+    case,
+    cast,
+    func,
+    or_,
+    select,
+    union,
+)
 from sqlalchemy.orm import Session
 
 from app.models.scene import Element, Revision, SceneEvent, SceneScan
 from app.schemas import scene as s
 
 MODEL_PREFIX = "agent:model:"
+#: Events written in pairs when a scan changes places.
+MOVES = ("arrived", "departed")
 
 
 def agent_layer(layer: str) -> bool:
@@ -31,26 +48,101 @@ def publisher(element_id: str) -> str | None:
     return None
 
 
+def deleted_sensors(scene_id: UUID | None = None) -> CompoundSelect[tuple[UUID]]:
+    """Sensors of soft-deleted visits: where each visit is, and where it was moved from,
+    whose history still holds its old versions under its old sensor. Their evidence is
+    hidden, not removed. In every place without `scene_id`."""
+    here = select(SceneScan.sensor_id).where(
+        SceneScan.sensor_id.is_not(None), SceneScan.deleted_at.is_not(None)
+    )
+    left = SceneEvent.payload["scan"]
+    before = (
+        select(cast(left["sensorId"].astext, Uuid))
+        .join(SceneScan, SceneScan.id == cast(left["id"].astext, Uuid))
+        .where(
+            SceneEvent.kind == "departed",
+            left["sensorId"].astext.is_not(None),
+            SceneScan.deleted_at.is_not(None),
+        )
+    )
+    if scene_id is not None:
+        here = here.where(SceneScan.scene_id == scene_id)
+        before = before.where(SceneEvent.scene_id == scene_id)
+    return union(here, before)
+
+
 def hidden_publishers(
     db: Session, scene_id: UUID, *, include_unregistered: bool = False
 ) -> set[str]:
     """Deleted scans. Approximate scenes are shown (app/services/place_graph.py): only a
     legacy unregistered scan that 0054 did not mark approximate stays hidden."""
-    hidden: ColumnElement[bool] = SceneScan.deleted_at.is_not(None)
+    # One statement: every preview a page loads asks this.
+    hidden = deleted_sensors(scene_id)
     if not include_unregistered:
-        hidden = hidden | (
-            (SceneScan.result == "unregistered") & (SceneScan.placement != "approximate")
-        )
-    return {
-        str(sid)
-        for sid in db.scalars(
+        hidden = union(
+            hidden,
             select(SceneScan.sensor_id).where(
                 SceneScan.scene_id == scene_id,
                 SceneScan.sensor_id.is_not(None),
-                hidden,
-            )
+                SceneScan.result == "unregistered",
+                SceneScan.placement != "approximate",
+            ),
         )
+    return {str(sid) for sid in db.scalars(hidden)}
+
+
+def hidden_reference(ref: str, hidden: set[str]) -> bool:
+    """Frames use either a stable element id or <sensor>:<frame>."""
+    return (publisher(ref) or ref.partition(":")[0]) in hidden
+
+
+def visible_revision(db: Session, scene_id: UUID) -> ColumnElement[bool]:
+    """Apply current visibility before time filters and timeline aggregation.
+
+    Match publisher() in SQL. Move events can name the scan without a sensor.
+    Leave version numbers intact so that surviving previews remain addressable.
+    """
+    hidden = hidden_publishers(db, scene_id)
+    return reference_sensor(Revision.element_id).not_in(hidden) & Revision.version.not_in(
+        select(SceneEvent.version).where(SceneEvent.scene_id == scene_id, hidden_event(hidden))
+    )
+
+
+def reference_sensor(key: SQLColumnExpression[str | None]) -> ColumnElement[str]:
+    return case(
+        (func.starts_with(key, "tile:kf:"), func.split_part(key, ":", 3)),
+        (func.split_part(key, ":", 1).in_(("kf", "mesh", "real")), func.split_part(key, ":", 2)),
+        else_=func.coalesce(func.split_part(key, ":", 1), ""),
+    )
+
+
+def hidden_event(hidden: set[str]) -> ColumnElement[bool]:
+    deleted = select(cast(SceneScan.id, String)).where(SceneScan.deleted_at.is_not(None))
+    scan = SceneEvent.payload["scan"]
+    ref = func.jsonb_array_elements_text(SceneEvent.element_refs).column_valued("ref")
+    return or_(
+        select(ref).where(reference_sensor(ref).in_(hidden)).exists(),
+        cast(SceneEvent.sensor_id, String).in_(hidden),
+        scan["sensorId"].astext.in_(hidden),
+        scan["id"].astext.in_(deleted),
+        SceneEvent.payload["scanId"].astext.in_(deleted),
+    )
+
+
+def deleted_scans(db: Session, events: Iterable[SceneEvent]) -> set[UUID]:
+    """Of the scans these events say came or went, the soft-deleted ones."""
+    named = {
+        UUID(e.payload["scan"]["id"]) for e in events if e.kind in MOVES and "scan" in e.payload
     }
+    if not named:
+        return set()
+    gone = select(SceneScan.id).where(SceneScan.id.in_(named), SceneScan.deleted_at.is_not(None))
+    return set(db.scalars(gone))
+
+
+def without_scan(payload: dict[str, Any]) -> dict[str, Any]:
+    """That something came or went, not which scan it was."""
+    return {k: v for k, v in payload.items() if k not in ("scan", "copied")}
 
 
 def _intervals(scene_id: UUID, known: datetime) -> Subquery:
@@ -92,7 +184,7 @@ def _elements(
         .order_by(Element.id, Element.created_at, Element.version)
     )
     hidden = hidden_publishers(db, scene_id, include_unregistered=include_unregistered)
-    return [
+    elements = [
         s.ElementRead(**data, version=version, created_at=created_at, superseded_at=end)
         for element_id, version, created_at, data, end in rows.tuples()
         if publisher(element_id) not in hidden
@@ -100,6 +192,13 @@ def _elements(
         # can share their keyframe evidence, so evidence cannot identify a model.
         and (not agent_layer(data["layer"]) or element_id.startswith(MODEL_PREFIX))
     ]
+
+    if hidden:
+        for item in elements:
+            item.evidence_refs = [
+                ref for ref in item.evidence_refs if not hidden_reference(ref, hidden)
+            ]
+    return elements
 
 
 def visible_elements(
@@ -179,6 +278,22 @@ def visible_events(
     )
     if at:
         stmt = stmt.where(SceneEvent.time <= at)
+    hidden = hidden_publishers(db, scene_id)
+    # Keep the redacted move markers used for replay. An ordinary observation
+    # of a hidden scan, including its timestamp, leaves the timeline.
+    stmt = stmt.where(SceneEvent.kind.in_(MOVES) | ~func.coalesce(hidden_event(hidden), False))
     events = list(db.scalars(stmt.order_by(SceneEvent.time, SceneEvent.version)))
     replaced = {e.revises for e in events if e.revises}
-    return [s.SceneEventRead.model_validate(e) for e in events if e.id not in replaced]
+    gone = deleted_scans(db, events)
+    shown = [(e, s.SceneEventRead.model_validate(e)) for e in events if e.id not in replaced]
+    for event, row in shown:
+        row.element_refs = [ref for ref in row.element_refs if not hidden_reference(ref, hidden)]
+        if str(row.sensor_id) in hidden:
+            row.sensor_id = None
+        if (
+            event.kind in MOVES
+            and "scan" in row.payload
+            and UUID(row.payload["scan"]["id"]) in gone
+        ):
+            row.payload = without_scan(row.payload)
+    return [row for _, row in shown]
