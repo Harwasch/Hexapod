@@ -91,6 +91,11 @@ public struct FlightGuardCore: Sendable {
   private var airborne = false
   private var unsafeSince: Double?
   private var lostSince: Double?
+  private var holdProof: HoldProof?
+  private var cameraInterrupted = false
+  private var firstFix: Double?
+  private var lastFix: Double?
+  private var lastCommandSpeed = 0.0
   // A safety demand survives recovery and later Stop presses. It permits only ordinary LAND.
   private var emergency = false
   private var exhaustion = Double.infinity
@@ -173,6 +178,11 @@ public struct FlightGuardCore: Sendable {
     var result = decide(now: now, wish: wish, pose: pose, telemetry: t, pictureAt: pictureAt,
       space: space, appAt: appAt, command: command, returnSeconds: returnSeconds,
       returnBudget: returnBudget, landingView: landingView, homeRoute: homeRoute)
+    if let full = profile.fullStick {
+      lastCommandSpeed = SIMD3(result.sticks.right * full.right, result.sticks.up * full.up,
+        result.sticks.forward * full.forward).length
+      if lastCommandSpeed > (holdProof?.command ?? 0) { holdProof?.command = lastCommandSpeed }
+    }
     result.mapOnly = padPicture == .notConnected
     if profile.simulated && start != nil {
       // A nil pitch leaves the last command running on the aircraft.
@@ -241,14 +251,44 @@ public struct FlightGuardCore: Sendable {
     let consistent = flying
       ? witness.check(pose, telemetry: t, headingOffset: headingOffset, launch: launch, candidate: candidate)
       : pose.body.map { plausible(pose, $0.position) } == true
-    let tracked = candidate && consistent
+    let acceptedPose = candidate && consistent
     if coarse { needsVisualLock = true }
     if needsVisualLock {
-      if !coarse && tracked {
+      if !coarse && acceptedPose {
         visualSince = visualSince ?? pose.time
         if pose.time - (visualSince ?? pose.time) >= 0.2 { needsVisualLock = false }
       } else { visualSince = nil }
     }
+    // Never spend camera clearance on a dead controller. A height disagreement
+    // with a live controller is loss of localization, including during climb.
+    let live = motion && t.velocity?.valid == true && t.attitude?.valid == true
+      && t.height?.isFinite == true && t.gimbalPitch?.isFinite != false
+      && (0...100).contains(t.batteryPercent ?? -.infinity)
+    let cameraFlight = profile.simulated && start != nil && !down && !coarse
+    if cameraFlight {
+      if !acceptedPose {
+        cameraInterrupted = true
+        firstFix = nil
+        lastFix = nil
+      } else if cameraInterrupted && live {
+        if pose.time - (lastFix ?? pose.time) > 0.5 { firstFix = nil }
+        firstFix = firstFix ?? pose.time
+        lastFix = pose.time
+        if pose.time - (firstFix ?? pose.time) >= 0.2 {
+          cameraInterrupted = false
+          firstFix = nil
+          lastFix = nil
+        }
+      }
+    }
+    let tracked = acceptedPose && !(cameraFlight && cameraInterrupted)
+    if cameraFlight, live, flying, tracked, !needsVisualLock, let p = pose.body?.position,
+      pose.time > (holdProof?.time ?? -.infinity) {
+      holdProof = HoldProof(time: pose.time, position: p, error: pose.positionBound(age: 0),
+        speed: (pose.velocity?.length ?? 0) + 3 * max(0.01, pose.velocityError),
+        command: lastCommandSpeed, map: space, boundary: boundary)
+    }
+    if let v = t.velocity, live { holdProof?.observe(v) }
     let age = time - min(pose.time, t.receivedAt)
     let margin = 0.08 + pose.sweepBound(age: age, speed: 0,
       braking: profile.fullStick?.braking ?? 0, wind: profile.wind)
@@ -321,7 +361,8 @@ public struct FlightGuardCore: Sendable {
     if command == .land { seeking = .operatorLand }
     // Watch the link and position even during a latched hold. A bad planner
     // wish can stop motion, but it cannot count as two seconds of lost position.
-    lostSince = down || (validFlight && tracked) ? nil : lostSince ?? time
+    let supervised = validFlight && (cameraFlight ? live : tracked)
+    lostSince = down || supervised ? nil : lostSince ?? time
     let unattended = start == nil && (airborne || t.motorsOn == true || t.flight == .takingOff)
     let forced: Reason?
     if mandatory || unattended { forced = .aircraft }
@@ -350,6 +391,12 @@ public struct FlightGuardCore: Sendable {
       return Decision(reason: airborne ? .landed : .grounded)
     }
 
+    if cameraFlight && cameraInterrupted && live && validFlight {
+      // Keep the expiry visible to the person without latching an outage.
+      // A recovered, consistent lock can resume the mission.
+      let fits = holdProof?.fits(now: time, profile: profile, current: space, area: boundary) == true
+      return Decision(reason: .stale, landing: !fits, helpReason: fits ? nil : .landingSiteUnverified)
+    }
     if down && command == .takeOff && !boundary.ready(at: time) { return Decision(reason: .locked) }
     if !fresh(appAt, 0.25) { return Decision(reason: .silent) }
     guard validFlight, image, fresh(pose.time), sourceOK,
@@ -793,6 +840,41 @@ public struct FlightGuardCore: Sendable {
       lastLand = now
     }
     return decision
+  }
+}
+
+/// Immutable sortie geometry at the last reliable exposure. A later map or
+/// area change can veto a hold, never buy extra time after losing the camera.
+private struct HoldProof: Sendable {
+  let time: Double
+  let position: SIMD3<Double>
+  let error: Double
+  var speed: Double
+  var command: Double
+  let map: any FreeSpace
+  let boundary: MissionGuard
+
+  mutating func observe(_ velocity: SIMD3<Double>) {
+    // Receiver rounds world axes before yaw rotation. Bound the error
+    // norm in any frame. Simulated residuals and scale from Readings.
+    speed = max(speed, (velocity.length + sqrt(3) * (0.05 + 0.025 + 0.015)) / 0.91)
+  }
+
+  func fits(now: Double, profile: DroneProfile, current: any FreeSpace, area: MissionGuard) -> Bool {
+    guard let brake = profile.fullStick?.braking, brake > 0 else { return false }
+    let dt = now - time
+    let coast = command * min(dt, 0.35 + command / (2 * brake))
+    let growth = (speed + max(0.45, profile.wind)) * dt + coast
+    let radius = profile.halfExtents.length + 0.08 + error + growth
+    let box = SIMD3(repeating: radius)
+    guard dt >= 0, box.valid, boundary.allows(position, position, box: box),
+      area.allows(position, position, box: box) else { return false }
+    for space in [map, current] {
+      guard let ceiling = space.ceiling, position.y + radius + 0.001 < ceiling,
+        space.freeTravel(from: position, along: [0,1,0], halfExtents: box, limit: 0.001) == 0.001
+      else { return false }
+    }
+    return true
   }
 }
 

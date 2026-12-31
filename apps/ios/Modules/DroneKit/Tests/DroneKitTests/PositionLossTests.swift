@@ -137,3 +137,88 @@ import Testing
     #expect(confirmed == (scenario == 0), "scenario \(scenario)")
   }
 }
+
+@Test func lossProofCannotGrowOrRefreshOnFlicker() {
+  var f = Fixture()
+  f.prime()
+  f.showPad = false
+  f.space.halfWidth = 1.0
+  f.wish.phase = .hover
+  _ = f.step(0)
+  f.space.halfWidth = 10
+  for tick in 1...40 {
+    f.pose.state = tick.isMultiple(of: 2) ? .locked : .lost
+    let d = f.step(Double(tick) / 20)
+    #expect(d.action == .none && d.sticks == .neutral)
+    if tick == 1 { #expect(!d.landing) }
+    if tick >= 30 { #expect(d.landing && d.needsHelp) }
+  }
+  f.pose.state = .locked
+  f.wish.phase = .explore
+  #expect(f.step(2.19).sticks == .neutral)
+  #expect(f.step(2.21).sticks.forward > 0)
+  f.pose.state = .lost
+  #expect(!f.step(2.3).landing)
+  f.core.withdrawArea("yard")
+  #expect(f.step(2.35).landing)
+}
+
+@Test func lostBudgetUsesRoundedSpeedGustErrorAndExposureAge() {
+  func exhausted(_ time: Double, _ width: Double, error: Double = 0.01,
+    speed: Double = 0, age: Double = 0) -> Bool {
+    var f = Fixture()
+    f.prime()
+    f.space.halfWidth = width
+    f.pose.error = error
+    f.wish.phase = .hover
+    _ = f.step(age, picture: 0, at: 0)
+    f.pose.state = .lost
+    f.telemetry.velocity = [speed,0,0]
+    return f.step(time + age).landing
+  }
+  // 0.15 hull + 0.08 margin + 0.03 error + 0.45 wind + sqrt(3)*0.09/0.91.
+  #expect(!exhausted(1, 0.89))
+  #expect(exhausted(1, 0.88))
+  #expect(exhausted(1, 0.89, error: 0.02))
+  #expect(exhausted(1, 0.89, speed: 0.1))
+  #expect(exhausted(1, 0.89, age: 0.1))
+  #expect(!exhausted(0.99, 0.88))
+}
+
+@Test func cameraLossNeverExtendsDeadRadioOrAppOrReserve() {
+  var f = Fixture()
+  f.prime()
+  _ = f.step(0)
+  f.pose.state = .lost
+  _ = f.step(0.1)
+  for i in 0...5 {
+    var lost = f
+    switch i {
+    case 0: lost.telemetry.velocity = nil
+    case 1: lost.telemetry.attitude = nil
+    case 2: lost.telemetry.height = nil
+    case 3: lost.telemetry.batteryPercent = nil
+    case 4: lost.telemetry.flight = .unknown
+    default: lost.telemetry.motorsOn = nil
+    }
+    #expect(lost.step(1).action == .none)
+    #expect(lost.step(2.999).action == .none)
+    #expect(lost.step(3).action == .land)
+  }
+  var silent = f
+  #expect(silent.step(2.999, app: 0).action == .none)
+  #expect(silent.step(3, app: 0).action == .land)
+  f.telemetry.batteryPercent = 20
+  #expect(f.step(0.2).action == .land)
+}
+
+@Test func climbDisagreementIsNotDeadAircraftTelemetry() {
+  var f = Fixture()
+  f.prime()
+  f.telemetry.flight = .takingOff
+  f.telemetry.height = 1.21
+  f.showPad = false
+  #expect(f.step(0).action == .none)
+  #expect(f.step(2).action == .none)
+  #expect(f.step(7).action == .none)
+}

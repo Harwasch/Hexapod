@@ -153,3 +153,16 @@ and at least 20 s for inspection and descent. Start the return 2 s before the
 price reaches reserve. Supply points for detours. The guard uses the same proved
 price for both checks and rechecks before every movement. The old 12 s touchdown
 and observed survey pace in the pinned explorer underprice this return.
+
+### Camera outage in simulation
+
+On fresh aircraft readings, level the camera and neutralize the sticks. From the last
+consistent exposure let elapsed seconds be t. Expand the body radius by 8 cm, the
+initial three-sigma position error and t times the peak speed bound plus a new
+sustained draught of at least 0.45 m/s. Also include the last command through 0.35 s
+reaction and braking. The simulated receiver rotates after rounding. Bound speed by
+the larger of visual speed plus three sigma and (controller norm + √3 × 0.09) / 0.91.
+Each axis pays 0.05 m/s rounding, 0.025 residual and 0.015 noise. All assumptions
+need measurement. Use a frozen map and confirmed area from that exposure. The current
+map and area can only shorten the hold. Require a continuous 0.2 s of consistent
+fixes to resume. A frozen frame or one good frame does not renew the budget.

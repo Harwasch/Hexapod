@@ -4,6 +4,7 @@ import Testing
 struct Corridor: FreeSpace {
   var distance: Double = 10
   var speed = 0.5
+  var halfWidth = 10.0
   func speedLimit(at: SIMD3<Double>, along: SIMD3<Double>) -> Double { speed }
   var ceiling: Double? = 10
   var seen = 0.0
@@ -19,7 +20,7 @@ struct Corridor: FreeSpace {
   func freeTravel(from: SIMD3<Double>, along: SIMD3<Double>, halfExtents: SIMD3<Double>,
     limit: Double) -> Double
   {
-    guard halfExtents.min() >= 0.12, halfExtents.x >= 0.21 else { return 0 }
+    guard halfExtents.x < halfWidth, halfExtents.min() >= 0.12, halfExtents.x >= 0.21 else { return 0 }
     return min(distance, limit)
   }
 }
@@ -137,7 +138,8 @@ struct Fixture {
       let result = f.step(time, picture: i == 7 ? 0.9 : time, motion: i == 8 ? 0.9 : time,
         at: i == 9 ? 0.9 : time)
       #expect(result.sticks == .neutral)
-      #expect(result.action == (time < 3 ? .none : .land))
+      let cameraOnly = [0, 1, 2, 7, 9].contains(i)
+      #expect(result.action == (time < 3 || cameraOnly ? .none : .land), "case \(i)")
     }
   }
 }
@@ -405,7 +407,7 @@ struct Fixture {
   #expect(stopped.step(1).sticks == .neutral)
   stopped.pose.state = .lost
   #expect(stopped.step(1.25).action == .none)
-  #expect(stopped.step(3.25).action == .land)
+  #expect(stopped.step(3.25).action == .none)
   var jump = f
   jump.pose.body?.position.x = 0.5
   #expect(jump.step(1).action == .none)

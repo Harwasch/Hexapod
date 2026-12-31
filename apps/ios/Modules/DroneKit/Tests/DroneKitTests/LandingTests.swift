@@ -102,7 +102,7 @@ import Testing
     lost.pose.state = .lost
     #expect(lost.step(1).action == .none)
     #expect(lost.step(2.99).action == .none)
-    #expect(lost.step(3).action == .land)
+    #expect(lost.step(3).action == .none)
     var radio = held
     #expect(radio.step(1, motion: 0).action == .none)
     #expect(radio.step(3, motion: 0).action == .land)
@@ -141,7 +141,6 @@ import Testing
   for trial in 0..<1_000 {
     var f = initial
     var emergency = false
-    var lostAt: Double?
     for tick in 0...6 {
       let time = Double(tick)
       let command: FlightGuardCore.OperatorCommand = pick([.none, .none, .stop, .land, .landHere])
@@ -153,13 +152,12 @@ import Testing
       f.space.shaft = shaft
       let lost = pick([false, false, true])
       f.pose.state = lost ? .lost : .locked
-      lostAt = lost ? (lostAt ?? time) : nil
       let silent = time >= 3 && pick([true, false, false, false])
       let demand = pick([true, false, false, false, false, false])
       f.telemetry.landingDemanded = demand
       let reserve = tick == 6 || pick([false, false, false, false, false, true])
       f.telemetry.batteryPercent = reserve ? 20 : pick([54, 79, 82])
-      emergency = emergency || silent || demand || reserve || time - (lostAt ?? time) >= 2
+      emergency = emergency || silent || demand || reserve
       let d = f.step(time, command, app: silent ? time - 3 : time)
       let clear = !lost && shaft == .clear(surfaceHeight: -1, seenAt: seen)
         && (0...0.5).contains(time + f.offset - seen)
@@ -190,9 +188,9 @@ import Testing
   #expect(f.step(4).action == .none)
   f.pose.state = .lost
   #expect(f.step(5).action == .none)
-  #expect(f.step(7).action == .land)
+  #expect(f.step(7).action == .none)
   f.pose.state = .locked
-  #expect(f.step(8, .stop).action == .land)
+  #expect(f.step(8, .stop).action == .none)
 }
 
 @Test func contradictoryRadioReportCannotProveTheShaft() {
