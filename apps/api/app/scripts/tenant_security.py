@@ -20,6 +20,7 @@ JOB = "job_id IN (SELECT id FROM public.jobs)"
 SITE = "site_id IN (SELECT id FROM public.sites)"
 POLICIES = {
     "captures": f"""{OWNER} AND ({PLACE} IS NULL OR metadata->>'sceneId'={PLACE}::text
+        OR metadata->>'liveScan' IN (SELECT id::text FROM public.scene_scans)
         OR id IN (SELECT capture_id FROM public.scene_scans)
         OR id IN (SELECT capture_id FROM public.scenes))""",  # noqa: S608 - static policy fragments
     "agent_runs": f"{OWNER} AND ({PLACE} IS NULL OR scene_id={PLACE})",
@@ -143,8 +144,20 @@ def install(c: Connection) -> None:
         )
         c.exec_driver_sql(f"GRANT {privileges} ON public.{table} TO teloverse_tenant")
         # Gate, migration, identity and worker connections retain their existing grants.
+        command = "ALL"
+        if table == "audit_events":
+            command = "SELECT"
+            c.exec_driver_sql(
+                f"CREATE POLICY append_event ON public.audit_events FOR INSERT "
+                f"TO teloverse_tenant WITH CHECK (account_id = {TENANT})"
+            )
+            c.exec_driver_sql(
+                "CREATE POLICY retain_events ON public.audit_events "
+                "USING (current_user <> 'teloverse_tenant')"
+            )
         c.exec_driver_sql(
-            f"CREATE POLICY scoped ON public.{table} USING (current_user <> 'teloverse_tenant' OR ({condition}))"
+            f"CREATE POLICY scoped ON public.{table} FOR {command} "
+            f"USING (current_user <> 'teloverse_tenant' OR ({condition}))"
         )
         c.exec_driver_sql(f"ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY")
     install_totals(c)
@@ -175,6 +188,8 @@ def uninstall(c: Connection) -> None:
         c.exec_driver_sql(f"REVOKE ALL ON public.{table} FROM teloverse_tenant")
         c.exec_driver_sql(f"DROP POLICY scoped ON public.{table}")
         c.exec_driver_sql(f"ALTER TABLE public.{table} DISABLE ROW LEVEL SECURITY")
+    c.exec_driver_sql("DROP POLICY append_event ON public.audit_events")
+    c.exec_driver_sql("DROP POLICY retain_events ON public.audit_events")
     sequences(c, grant=False)
     c.exec_driver_sql("DROP FUNCTION public.teloverse_total(text,timestamptz,uuid,text)")
     c.execute(text("DROP FUNCTION public.teloverse_hidden()"))

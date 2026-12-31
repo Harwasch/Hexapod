@@ -4,6 +4,7 @@ from ipaddress import ip_address
 from uuid import UUID
 
 from fastapi import Request
+from sqlalchemy import insert
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -70,12 +71,15 @@ def record(
         fields.update(actor_kind="person", actor_id=person)
     if recovery:
         fields.update(actor_kind="staff", actor_id=recovery[0])
-    db.add(
-        AuditEvent(
-            account_id=org,
-            action=action,
-            target_id=target,
-            detail={"reason": recovery[1]} if recovery else {"role": role} if role else {},
-            **fields,
-        )
+    fields.update(
+        account_id=org,
+        action=action,
+        target_id=target,
+        detail={"reason": recovery[1]} if recovery else {"role": role} if role else {},
     )
+    scope = db.info.get("tenant_scope")
+    if scope and scope[1] is not None:
+        # A place grant can append but cannot SELECT, even via RETURNING.
+        db.connection().execute(insert(AuditEvent).inline().values(**fields))
+    else:
+        db.add(AuditEvent(**fields))

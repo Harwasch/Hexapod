@@ -17,6 +17,7 @@ LIFECYCLE = {
     "test_ops_walk",
     "test_ops_totals",
     "test_ops_flows",
+    "test_ops_pinned",
     "test_ops_recovery",
 }
 
