@@ -4,6 +4,7 @@ import Foundation
 /// next gust. The independent full-wind emergency envelope remains mandatory.
 struct HoverAir: Sendable {
   private var origin: SIMD3<Double>?
+  private var initialMap: (any FreeSpace)?
   private var station: SIMD3<Double>?
   private var started = 0.0
   private var lastPose = -Double.infinity
@@ -22,7 +23,8 @@ struct HoverAir: Sendable {
   }
 
   mutating func observe(position: SIMD3<Double>, poseAt: Double, motionAt: Double,
-    now: Double, hovering: Bool, speed: Double, error: Double, direction: SIMD3<Double> = .zero)
+    now: Double, hovering: Bool, speed: Double, error: Double, direction: SIMD3<Double> = .zero,
+    map: (any FreeSpace)? = nil, footprint: SIMD3<Double> = .zero)
   {
     let sample = speed + max(error, 0.03) // assumed controller error, never average the sensors
     guard sample.isFinite, sample < 0.45, speed >= 0, error.isFinite, error >= 0,
@@ -42,6 +44,12 @@ struct HoverAir: Sendable {
         let along = (delta * direction).sum()
         let off = delta - direction * along
         guard along >= -0.03, (off * off).sum() <= 0.05 * 0.05 else { reset(); return }
+        // A newly opened door cannot inherit a reading taken while it
+        // was closed. Prove a metre along the passage in both snapshots.
+        guard let initialMap, let map, let origin,
+          initialMap.freeTravel(from: origin, along: direction, halfExtents: footprint, limit: 1) == 1,
+          map.freeTravel(from: station, along: direction, halfExtents: footprint, limit: 1) == 1
+        else { reset(); return }
       }
       lastPose = poseAt
       lastMotion = motionAt
@@ -49,9 +57,14 @@ struct HoverAir: Sendable {
     }
     guard hovering, speed <= 0.03 else { reset(); return }
     if origin == nil {
+      initialMap = map
       origin = position
       started = now
       attempts += 1
+    }
+    if let origin {
+      let drift = position - origin
+      guard (drift * drift).sum() <= 0.05 * 0.05 else { reset(); return }
     }
     peak = max(peak, sample)
     // Repeated ticks can raise the maximum but cannot complete a block.

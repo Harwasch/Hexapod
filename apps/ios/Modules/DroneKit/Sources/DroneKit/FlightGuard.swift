@@ -522,7 +522,7 @@ public struct FlightGuardCore: Sendable {
         air = previousAir
         air.observe(position: position, poseAt: pose.time, motionAt: t.receivedAt,
           now: time, hovering: wish.phase == .hover, speed: momentum, error: 3 * proofPose.velocityError,
-          direction: speed > 0 ? direction : .zero)
+          direction: speed > 0 ? direction : .zero, map: space, footprint: footprint)
       }
     }
     let emergency = proofPose.motionLimit(age: age, clearance: proofRadius(free), travel: free,

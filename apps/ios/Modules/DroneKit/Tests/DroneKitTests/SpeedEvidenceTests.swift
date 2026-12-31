@@ -22,6 +22,8 @@ import Testing
   f.pose.velocityError = 0.02
   room.high.x = 0.45
   f.telemetry.velocity = [0,0,-0.029]
+  #expect(issueTransition(f, room: room).sticks == .neutral) // reserve the measured stop too
+  room.high.x = 0.48
   #expect(issueTransition(f, room: room).sticks.forward > 0)
   f.telemetry.velocity = [0,0,-0.04]
   #expect(issueTransition(f, room: room).sticks == .neutral)
