@@ -20,8 +20,9 @@ from draw.build import Estimate, PreparedViews, build, live_inputs, windows
 from draw.contract import TARGET, Adapter, Camera, DrawBundle, DrawError, ErrorCode, Model, Picture
 from draw.depth import metric
 from draw.frames import TOLERANCE_MS, Evidence, Frame, Ring, Row, collect, millis
+from draw.preload import Preload
 from draw.room import Room
-from draw.scene import SceneCache, original_jpeg, placed_rows, read_scene, scene_rows
+from draw.scene import SceneCache, original_jpeg, read_scene, scene_rows
 from draw.steps import Steps, step, tracking
 from draw.worldverse import WorldVerse
 from link import ms, scene_headers
@@ -77,6 +78,8 @@ class Client:
     def __init__(self, scene: str, http: aiohttp.ClientSession, room: Room):
         self.scene, self.http, self.room = scene, http, room
         self.scan_cache = SceneCache()
+        self.preload = Preload(self)
+        room.view = self.preload.notice
         self.prepared: PreparedViews = {}
         self.warm_until = 0
         self.claim_ring: Ring | None = None
@@ -145,6 +148,8 @@ class Client:
         self.room.until = self.warm_until = 0
         self.room.ring = Ring()
         self.prepared.clear()
+        if not self.preload.viewers and not self.preload.drawing:
+            self.preload.drop()
 
     async def evidence(self, instant: int, hidden: str | None) -> Evidence:
         ring = self.claim_ring or self.room.ring
@@ -324,8 +329,10 @@ class Job:
 
         async def read() -> tuple[list[Frame], Mesh | None, set[str]]:
             async with step("read_scan"):
-                rows = placed_rows(await self.client.get("/draw/snapshot"))
+                rows = await self.client.preload.snapshot()
                 metadata.set_result(rows)
+                if loaded := await self.client.preload.join(rows, hidden):
+                    return loaded
                 return await read_scene(
                     rows,
                     self.client.preview,
@@ -543,12 +550,18 @@ async def poll(client: Client, estimate: Estimate, simulate: bool) -> bool:
     if not claim:
         client.claim_ring = None
         return False
-    if not warm:
-        with contextlib.suppress(aiohttp.ClientError, TimeoutError):
-            await client.refresh()
+    client.preload.drawing = True
     try:
+        if not warm:
+            with contextlib.suppress(aiohttp.ClientError, TimeoutError):
+                await client.refresh()
         await Job(client, claim, estimate, simulate).run()
     finally:
+        client.preload.drawing = False
+        if not client.preload.viewers and (
+            client.preload.drop_after_draw or not (claim["job"].get("automatic") or client.renewal)
+        ):
+            client.preload.drop()
         client.claim_ring = None
         # A lost hint falls back to the authenticated job poll.
         with suppress(Exception):
@@ -600,7 +613,9 @@ async def run(scene: str, simulate: bool = False) -> None:
             listener.result()
             raise RuntimeError("Room disconnected")
         finally:
+            room.view = None
             await client.cool()
+            await client.preload.close()
             listener.cancel()
             for task in client.cleanups:
                 task.cancel()

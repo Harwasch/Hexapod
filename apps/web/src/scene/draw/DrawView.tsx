@@ -1,11 +1,11 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CameraOff, ThumbsDown, ThumbsUp } from "lucide-react";
 import { Spinner } from "../Status";
 import type { DrawPoll } from "./poll";
 import { names } from "./api";
 import type { DrawCamera } from "./camera";
 import { History, Picture } from "./Picture";
-import { left, useAuto } from "./useAuto";
+import { IDLE_MS, left, useAuto } from "./useAuto";
 import { useDraw, useSelectedDeletion } from "./useDraw";
 import "./draw.css";
 
@@ -13,14 +13,17 @@ export function DrawView({
   place,
   view,
   wake,
+  presence,
   poll,
 }: {
   place: string;
   view: DrawCamera;
   wake?: () => void;
+  presence?: (open: boolean) => void;
   poll?: DrawPoll;
 }) {
   const draw = useDraw(place, wake, poll);
+  usePresence(!!draw.status, presence);
   const auto = useAuto(place, view, draw, wake, poll);
   useSelectedDeletion(place, auto.session ? undefined : draw.cleanupId, draw.updateDeletion);
   const { status, camera, result, progress, problem, model, back } = draw;
@@ -184,4 +187,43 @@ export function DrawView({
       </section>
     </>
   );
+}
+
+const RENEW_MS = 20_000;
+
+function usePresence(enabled: boolean, send?: (open: boolean) => void) {
+  const lastTouch = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (!enabled) return;
+    lastTouch.current ??= Date.now();
+    let timer: ReturnType<typeof setTimeout>;
+    let open = false;
+
+    function close() {
+      clearTimeout(timer);
+      if (open) send?.(false);
+      open = false;
+    }
+    function renew() {
+      clearTimeout(timer);
+      const left = IDLE_MS - (Date.now() - (lastTouch.current ?? 0));
+      if (!send || document.hidden || left <= 0) return close();
+      send(true);
+      open = true;
+      timer = setTimeout(renew, Math.min(left, RENEW_MS));
+    }
+    function touch() {
+      lastTouch.current = Date.now();
+      if (!open) renew();
+    }
+    const inputs = ["pointerdown", "keydown", "wheel", "click"];
+    for (const name of inputs) window.addEventListener(name, touch, true);
+    document.addEventListener("visibilitychange", renew);
+    renew();
+    return () => {
+      close();
+      document.removeEventListener("visibilitychange", renew);
+      for (const name of inputs) window.removeEventListener(name, touch, true);
+    };
+  }, [enabled, send]);
 }

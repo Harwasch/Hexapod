@@ -12,13 +12,16 @@ import argparse
 import asyncio
 import json
 import math
+import os
 import resource
 import struct
+import sys
 import time
 from collections import Counter
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import cv2
@@ -210,6 +213,10 @@ class ReachedRemote(Exception):
 
 
 async def main(args: argparse.Namespace) -> None:
+    if args.fusion_child:
+        await fusion(args.seconds)
+        return
+    cv2.setNumThreads(1)
     native()  # The production image has already built the library.
     rows, blobs = place(args.scans, args.parts, 320_000, not args.no_mesh)
     # All simulated photos share pixels, but each has its own lens, pose and depth.
@@ -224,7 +231,7 @@ async def main(args: argparse.Namespace) -> None:
             for r in rows
             if r["layer"] == "photo"
         }
-    if args.auto:
+    if args.auto or args.early:
         await automatic(args, rows, blobs, small)
         return
     cache = SceneCache()
@@ -281,6 +288,9 @@ async def automatic(args: argparse.Namespace, rows: list, blobs: dict, small: di
 
     depth_delay, model_delay = 0.25, 5.0
     estimates = photos = 0
+    times: dict[str, float] = {}
+    requests: Counter[str] = Counter()
+    start = 0.0
     image = worker.png(images["camera0"])
     engine = worker.Simulated("atlas")
     engine.max_photos = worker.Atlas.max_photos
@@ -364,10 +374,22 @@ async def automatic(args: argparse.Namespace, rows: list, blobs: dict, small: di
             patch.object(worker, "adapter", return_value=engine),
             patch.object(engine, "draw", send),
         ):
+            if args.early:
+
+                async def draw() -> dict:
+                    nonlocal start
+                    start = time.perf_counter()
+                    await asyncio.sleep(0.05)
+                    await worker.poll(client, estimate, False)
+                    assert "to_finish" in times and estimates == 3
+                    return times
+
+                await early(args, client, draw, requests)
+                return
             for state in ("first", "repeat"):
                 estimates = photos = 0
-                times: dict[str, float] = {}
-                requests: Counter[str] = Counter()
+                times = {}
+                requests = Counter()
                 start = time.perf_counter()
                 await worker.poll(client, estimate, False)
                 assert "to_finish" in times
@@ -420,6 +442,148 @@ async def automatic(args: argparse.Namespace, rows: list, blobs: dict, small: di
             await client.cool()
 
 
+async def fusion(seconds: int) -> None:
+    """Replay staggered scanning phones through the worker's bounded queue and native TSDF."""
+    from buildup.fusion import Fusion
+    from buildup.shape import Shapes
+    from buildup.worker import Camera as Source
+    from protocol import PRESETS
+
+    latencies: list[float] = []
+
+    class Timed(Shapes):
+        async def step(self, sensor: str, camera: Source | None, final: bool = False) -> None:
+            subject = self.subjects[sensor]
+            stamps = [item.ms for item in subject.waiting]
+            count = subject.frames
+            await super().step(sensor, camera, final)
+            completed = time.monotonic() * 1000
+            latencies.extend(completed - stamp for stamp in stamps[: subject.frames - count])
+
+    async def send(_: bytes) -> None:
+        pass
+
+    archive = MagicMock()
+    archive.offer = lambda *_: None
+    shapes = Timed(Fusion, archive, send)
+    cameras = {str(i): Source(scanning=True, k=np.array([0.9, 1.2, 0.5, 0.5])) for i in range(3)}
+    for name in cameras:
+        shapes.subject(name)
+    drive = asyncio.create_task(shapes.run(cameras))
+    rate = PRESETS["Scan"].depth * len(cameras)
+    grid = np.indices((60, 80))[1]
+    depth = tuple(np.where(grid < 40, 1800, 2400).ravel().tolist())
+    print("ready", flush=True)
+    start = time.monotonic()
+    for i in range(rate * seconds):
+        due = start + i / rate
+        await asyncio.sleep(max(0, due - time.monotonic()))
+        sensor = str(i % 3)
+        camera = cameras[sensor]
+        stamp = round(due * 1000)
+        pose = (0.5 * math.sin(i / rate), 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+        camera.geometry(Packet("pose", stamp, pose))
+        packet = Packet("depth", stamp, indices=depth, width=80, height=60)
+        camera.geometry(packet)
+        shapes.depth(sensor, camera, packet)
+    await asyncio.sleep(max(0, start + seconds - time.monotonic()))
+    drive.cancel()
+    await asyncio.gather(drive, return_exceptions=True)
+    print(
+        json.dumps(
+            {
+                "input_fps": rate,
+                "processed_fps": round(len(latencies) / seconds, 2),
+                "median_ms": round(float(np.median(latencies)), 1),
+                "p95_ms": round(float(np.percentile(latencies, 95)), 1),
+            }
+        )
+    )
+
+
+def rss() -> float:
+    return round(
+        int(Path("/proc/self/statm").read_text().split()[1])
+        * os.sysconf("SC_PAGE_SIZE")
+        / (1 << 20),
+        1,
+    )
+
+
+async def early(args, client, draw, requests) -> None:
+    from contextlib import ExitStack
+
+    from draw import preload, scene
+
+    mode = args.early
+    result = {"early": mode, "nice": os.nice(0)}
+    process = None
+    if mode in ("alone", "normal", "low"):
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-m",
+            "sim.draw_bench",
+            "--fusion-child",
+            "--seconds",
+            str(args.seconds),
+            stdout=asyncio.subprocess.PIPE,
+        )
+        assert process.stdout and await process.stdout.readline() == b"ready\n"
+    preload.trim()
+    peak = rss()
+    result["baseline_mib"] = peak
+    reader = client.preload
+
+    async def measure_read() -> None:
+        nonlocal peak
+        start = time.perf_counter()
+        reader.notice("viewer:simulation", True)
+        assert reader.task, "preload skipped"
+        renew = start + 20
+        while reader.task:
+            peak = max(peak, rss())
+            if time.perf_counter() >= renew:
+                renew += 20
+                reader.notice("viewer:simulation", True)
+            await asyncio.sleep(0.02)
+        assert client.scan_cache.value
+        result.update(
+            read_s=round(time.perf_counter() - start, 2),
+            peak_read_mib=max(peak, rss()),
+            cache_mib=round(client.scan_cache.size / (1 << 20), 1),
+            loaded_mib=rss(),
+        )
+
+    try:
+        if mode != "alone":
+            with ExitStack() as stack:
+                if mode == "normal":
+                    stack.enter_context(patch.object(preload, "lower_priority", lambda: None))
+                    stack.enter_context(patch.object(scene, "INDEX_PAUSE", 0))
+                reading = asyncio.create_task(measure_read())
+                if mode == "joining":
+                    await asyncio.sleep(3)
+                    result["request_seconds"] = await draw()
+                await reading
+                if mode == "ready":
+                    result["request_seconds"] = await draw()
+                assert requests["thumbnail"] == args.scans
+                result["requests"] = dict(requests)
+            await reader.close()
+            await client.cool()
+            await asyncio.sleep(0.2)
+            result["dropped_mib"] = rss()
+        if process:
+            output, _ = await process.communicate()
+            assert process.returncode == 0
+            result["fusion"] = json.loads(output)
+        print(json.dumps(result), flush=True)
+    finally:
+        if process and process.returncode is None:
+            process.terminate()
+            await process.wait()
+
+
 async def measure(
     args: argparse.Namespace, rows: list, blobs: dict, small: dict, cache: SceneCache, state: str
 ) -> list:
@@ -431,6 +595,7 @@ async def measure(
     simulated = worker.Simulated("atlas")
     simulated.max_photos = worker.Atlas.max_photos
     client = MagicMock(spec=worker.Client)
+    client.preload = worker.Preload(client)
     client.get.return_value = {"scans": [], "elements": rows}
     client.scan_cache = cache
     lens = {k: getattr(target, k) for k in ("width", "height", "fx", "fy", "cx", "cy")}
@@ -529,6 +694,9 @@ async def measure(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--early", choices=("ready", "joining", "alone", "normal", "low"))
+    parser.add_argument("--seconds", type=int, default=35, help="fusion replay duration")
+    parser.add_argument("--fusion-child", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--auto", action="store_true", help="first and repeated automatic draws")
     parser.add_argument("--worldverse", action="store_true", help="include offline path packaging")
     parser.add_argument("--live", type=int, default=0)

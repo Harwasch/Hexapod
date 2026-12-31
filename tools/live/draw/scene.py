@@ -4,8 +4,12 @@ import asyncio
 import io
 import json
 import struct
+import time
 from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import dataclass, replace
+from typing import Any
 
 import cv2
 import numpy as np
@@ -258,21 +262,33 @@ def scene_rows(rows: list[Row], hidden: str | None) -> tuple[list[Row], list[Row
     return photos, models, chunks
 
 
+Scene = tuple[list[Frame], Mesh | None, set[str]]
+
+
 @dataclass
 class SceneCache:
     """One immutable scan snapshot per place worker. Never cache live or target inputs."""
 
     budget: int = 256 << 20
     key: tuple = ()
-    value: tuple[list[Frame], Mesh | None, set[str]] | None = None
+    value: Scene | None = None
+    size: int = 0
+
+    def clear(self) -> None:
+        self.key, self.value, self.size = (), None, 0
 
 
-def index_scans(scans: list[Frame], mesh: Mesh | None) -> tuple[list[Frame], int]:
+INDEX_PAUSE = 0.004
+
+
+def index_scans(
+    scans: list[Frame], mesh: Mesh | None, pace: Callable[[], bool] | None = None
+) -> tuple[list[Frame], int]:
     frames = []
     size = 0
-    if mesh:
-        size += mesh.triangles.nbytes + mesh.uv.nbytes + mesh.texture.nbytes
     for raw in scans:
+        if pace and pace():
+            time.sleep(INDEX_PAUSE)
         checkpoint()
         frame = raw.upright()
         if mesh:
@@ -284,16 +300,8 @@ def index_scans(scans: list[Frame], mesh: Mesh | None) -> tuple[list[Frame], int
     return frames, size
 
 
-async def read_scene(
-    rows: list[Row],
-    read: Read,
-    hidden: str | None,
-    *,
-    cache: SceneCache | None = None,
-    small: Read | None = None,
-) -> tuple[list[Frame], Mesh | None, set[str]]:
-    photos, models, chunks = scene_rows(rows, hidden)
-    key = tuple(
+def scan_key(photos: list[Row], models: list[Row], chunks: list[Row]) -> tuple:
+    return tuple(
         (
             e["id"],
             e["version"],
@@ -303,30 +311,76 @@ async def read_scene(
         )
         for e in photos + models + chunks
     )
+
+
+async def read_scene(
+    rows: list[Row],
+    read: Read,
+    hidden: str | None,
+    *,
+    cache: SceneCache | None = None,
+    small: Read | None = None,
+    pool: Callable[[], ThreadPoolExecutor] | None = None,
+    pace: Callable[[], bool] | None = None,
+) -> Scene:
+    photos, models, chunks = scene_rows(rows, hidden)
+    key = scan_key(photos, models, chunks)
+
+    async def compute(fn: Callable, *args: Any) -> Any:
+        if not pool:
+            return await asyncio.to_thread(fn, *args)
+        return await asyncio.get_running_loop().run_in_executor(
+            pool(), copy_context().run, fn, *args
+        )
+
+    reused: dict[int, Frame] = {}
     if cache and cache.value is not None:
         if key == cache.key:
             frames, mesh, sources = cache.value
             return frames, mesh, sources.copy()
-        cache.value = None
+        # Photos lead the key in revision order. Keep only exact matches
+        # in the new visible set. Recompute visibility against the new mesh.
+        if small:
+            visible = set(key[: len(photos)])
+            for i, prior in enumerate(cache.value[0]):
+                if prior.scan_revision is not None and cache.key[i] in visible:
+                    reused[prior.scan_revision] = replace(prior, mesh_depth=None)
+        cache.clear()
 
     sources = {e["evidenceRefs"][0] for e in photos + models}
     scans, parts = [], []
     # The element pose alone lacks the normalized lens and depth. Request only
     # reduced keyframes, in batches so we don't retain a second copy of the pool.
     for start in range(0, len(photos), 32):
-        for e, data in await previews(photos[start : start + 32], small or read):
+        batch = photos[start : start + 32]
+        missing = [e for e in batch if e["version"] not in reused]
+        fetched = iter(await previews(missing, small or read))
+        for e in batch:
+            if e["version"] in reused:
+                scans.append(reused.pop(e["version"]))
+                continue
+            _, data = next(fetched)
             checkpoint()
-            frame = await asyncio.to_thread(keyframe, e, data)
+            frame = await compute(keyframe, e, data)
             scans.append(replace(frame, scan_revision=e["version"]) if small else frame)
     for e, data in await previews(models, read):
-        parts.extend(await asyncio.to_thread(photo_mesh, e, data))
+        parts.extend(await compute(photo_mesh, e, data))
     if parts or not chunks:
-        mesh = await asyncio.to_thread(atlas, parts)
+        mesh = await compute(atlas, parts)
     else:
         sources.update(e["evidenceRefs"][0] for e in chunks)
-        mesh = await asyncio.to_thread(fused, await previews(chunks, read), scans)
-    frames, size = await asyncio.to_thread(index_scans, scans, mesh)
+        mesh = await compute(fused, await previews(chunks, read), scans)
+    parts.clear()
+    size = mesh.triangles.nbytes + mesh.uv.nbytes + mesh.texture.nbytes if mesh else 0
+    frames = []
+    # Hand subsequent batches to the normal executor when a draw joins.
+    batch_size = 8 if pool else max(1, len(scans))
+    for start in range(0, len(scans), batch_size):
+        indexed, used = await compute(index_scans, scans[start : start + batch_size], mesh, pace)
+        frames.extend(indexed)
+        size += used
     if cache and size <= cache.budget:
         cache.key = key
+        cache.size = size
         cache.value = frames, mesh, sources.copy()
     return frames, mesh, sources

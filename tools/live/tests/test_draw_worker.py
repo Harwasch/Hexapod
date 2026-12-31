@@ -17,7 +17,7 @@ from draw import build, depth, frames, worker
 from draw.contract import Camera, DrawBundle, DrawError, render
 from draw.frames import Capture, Frame, Ring, collect
 from draw.room import Room
-from draw.scene import SceneCache, original_jpeg, read_scene
+from draw.scene import SceneCache, original_jpeg, placed_rows, read_scene
 from protocol import Packet
 from register.mesh import Mesh
 from sim.tapo import DIST
@@ -252,7 +252,7 @@ async def test_scan_without_a_measured_place_is_never_read(placement):
             {"sensorId": "loose", "placement": placement},
         ],
     )
-    rows = worker.placed_rows(task.client.get.return_value)
+    rows = placed_rows(task.client.get.return_value)
     assert [e["version"] for e in rows] == ([1] if placement == "approximate" else [1, 7, 8, 9])
     if placement == "approximate":
         await task.run()
@@ -319,6 +319,7 @@ async def test_glb_before_fused_texture_and_pose():
 
 def job(simulated=()):
     client = MagicMock(spec=worker.Client)
+    client.preload = worker.Preload(client)
     client.cleanups = set()
     deadline = (datetime.now(UTC) + timedelta(seconds=30)).isoformat()
     claim = {
@@ -1460,6 +1461,7 @@ async def test_settled_notice_after_job_only(monkeypatch, automatic, outcome):
 
 async def test_restart_only_cleans_pending_operations(monkeypatch):
     client = MagicMock(spec=worker.Client)
+    client.preload = worker.Preload(client)
     client.get.return_value = [
         {
             "jobId": "old",

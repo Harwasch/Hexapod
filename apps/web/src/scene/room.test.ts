@@ -102,6 +102,14 @@ test("draw wake uses only an empty room notice, with no HTTP request", async () 
   await vi.waitFor(() => expect(status).toContain("Online"));
   const before = request.mock.calls.length;
   session.wakeDraw();
+  for (const open of [true, false]) {
+    session.drawPresence(open);
+    expect(publishData).toHaveBeenLastCalledWith(new TextEncoder().encode("{}"), {
+      topic: open ? "draw-open" : "draw-close",
+      reliable: true,
+      destinationIdentities: undefined,
+    });
+  }
   expect(publishData).toHaveBeenCalledWith(new TextEncoder().encode("{}"), {
     topic: "draw-ready",
     reliable: true,

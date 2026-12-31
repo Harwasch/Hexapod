@@ -64,6 +64,26 @@ then take the largest common scale keeping every edge inside the sensor and
 all rays before the first radial fold. This loses the curved fringe. Remap
 once, bilinear RGB and nearest depth, without border extension.
 
+## Reading ahead
+
+Opening the enabled photo view sends [room notices](live-protocol.md#control-and-memory).
+The first active viewer starts one snapshot and its previews. Renewals keep
+the scan for all viewers without HTTP polling. Reopens coalesce within 20 s.
+No claim, video boost, depth service or paid work starts here.
+
+A draw shares an outstanding snapshot GET or checks the current snapshot.
+It joins the preview read if the filtered cache key matches. Hiding a fixed
+camera usually leaves that key unchanged. Otherwise exclude its evidence,
+reuse only unchanged previews and rebuild visibility. With no room the
+draw reads on demand.
+
+Use one dedicated thread at Linux nice 19. Yield 4 ms between photos. When a draw joins, hand the remaining
+batches to one normal thread. Both threads exit after the read. Skip or interrupt
+speculation below 768 MiB available to the host or cgroup. The last viewer
+leaving, going idle or expiring cancels unused work and frees the cache.
+An active draw finishes first. With no viewer, automatic draws keep their
+scan through cooldown.
+
 ## Choosing photos
 
 Exclude held evidence before reading previews, and every scan the place could
@@ -81,7 +101,7 @@ Each place worker keeps one scan in memory. It renders the nearest mesh
 surface for each scan camera once, across the whole photo, at up to 240
 pixels on the long side. A new target can reuse these depth maps. Without
 a mesh, use the scan’s own depth. Changes to visible photo or mesh
-revisions, poses or evidence invalidate the cache. The worker skips caching
+revisions, poses, lenses or evidence invalidate the cache. The worker skips caching
 if the mesh, depth maps and preview data exceed 256 MiB.
 
 Sample the target surface on a 160×90 grid. Count a point only if it falls
@@ -372,7 +392,44 @@ reading the scan. Repeat 9.03/14.07 s before and 1.36/6.38 s with Auto.
 Repeats reuse live depth because the simulated cameras do not change. When
 they do, live depth took about 0.8 s for three cameras.
 
+### Opening the view early
+
+Run `HEAVY_CPUS=1 HEAVY_MEM=4G heavy uv run python -m sim.draw_bench --early ready`
+from `tools/live`. Repeat with `joining`, `alone`, `normal` and `low`. Each run
+uses a fresh process. One pinned CPU, a 4 GB cgroup, 2026-12-30.
+
+| First request  | Bundle (s) | Finish (s) | Peak read RSS (MiB) | After drop (MiB) |
+| -------------- | ---------: | ---------: | ------------------: | ---------------: |
+| Scan ready     |       7.18 |      12.24 |                 589 |              364 |
+| 3 s after open | 21.2, 26.8 | 26.2, 31.8 |                 624 |              377 |
+| Never opened   | 27.9, 25.1 | 33.0, 30.1 |                   - |                - |
+
+All include cold video capture (5 s) and simulated services. Two values are
+runs on two CPUs. The ready run read for 29 s before the request. Each run
+fetched 400 thumbnails and seven meshes once. The cache held 255.2 MiB.
+RSS includes the simulated inputs (about 288 MiB before opening). Sample
+every 20 ms during the read and once 200 ms after dropping.
+
+| Concurrent load   | Processed fps | Median (ms) | p95 (ms) |
+| ----------------- | ------------: | ----------: | -------: |
+| Fusion alone      |  44.91, 44.91 |     99, 104 | 178, 200 |
+| Normal scan read  |  44.83, 44.94 |     104, 99 | 187, 178 |
+| Low-priority read |  44.80, 44.91 |     102, 98 | 183, 175 |
+
+Three simulated scanning cameras supply staggered 80×60 depth at 15 Hz each
+for 35 s. A separate process runs the production buildup queue, native fusion
+and mesh packet generation. Latency runs from scheduled exposure through
+the batch's publication step. Storage and transport are stubs. Fixed RGB
+feeds do not enter this fusion path. Video decoding, remote vision and
+network jitter are outside this test. Two runs on two CPUs show no difference
+beyond noise. On a CPU busy with other loads normal priority cost 11% of the
+frames (39.3 of 44.0 fps). Low priority was not repeated there. It took
+25 s and peaked at about 590 MiB, 302 MiB above the simulated inputs.
+
 `/draw/snapshot` takes 11 queries. Photo poses add one.
+
+Opening the photo view adds one snapshot (11 queries) and the selected
+scan's previews once per cold open. The table excludes that initial read.
 
 Estimated Atlas traffic per minute using measured Postgres queries per
 API call. Assume one warm draw every 12 seconds with notices, one visible
@@ -383,14 +440,14 @@ bench uses a stand-in and excludes provider cleanup.
 | ---------------- | ----: | ---------------: | --------------: | --------------: | -------------: | ------------: |
 | Idle, Auto off   |     0 |                0 |              15 |               0 |             45 |            45 |
 | Idle, Auto on    |     0 |                0 |              15 |               0 |             45 |            45 |
-| Drawing, notices |     5 |               35 |              50 |             165 |            215 |           380 |
+| Drawing, notices |     5 |               35 |              50 |             165 |            220 |           385 |
 
-The 6.31 s repeat costs **16 API requests and 73 queries** before idle
+The 6.31 s repeat costs **16 API requests and 74 queries** before idle
 polls. Browser 7/33 covers submit, the four-second read, settlement,
-status, picture, thumbnail and deletion check. Worker 9/40 covers claim,
+status, picture, thumbnail and deletion check. Worker 9/41 covers claim,
 sensors, snapshot, preparation, authorization, operation ID, finish,
 cleanup and the immediate empty claim. Each extra job read adds 1/4.
-Without the room, six reads through finish instead of two give 20/89.
+Without the room, six reads through finish instead of two give 20/90.
 A heartbeat adds 1/3. Startup recovery costs 1/2 per place before retries.
 Idle Auto adds zero requests and zero queries.
 

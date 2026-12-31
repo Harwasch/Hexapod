@@ -3,6 +3,7 @@
 import asyncio
 import json
 import struct
+from collections.abc import Callable
 from dataclasses import replace
 
 import numpy as np
@@ -20,6 +21,7 @@ class Room:
     def __init__(self) -> None:
         self.connection: rtc.Room | None = None
         self.requested = asyncio.Event()
+        self.view: Callable[[str, bool], None] | None = None
         self.ring = Ring()
         self.until = 0
         self.roster: dict[str, Row] = {}
@@ -29,6 +31,8 @@ class Room:
         self.moving: dict[str, bool] = {}
 
     def leave(self, person: rtc.RemoteParticipant) -> None:
+        if self.view and person.identity.startswith("viewer:"):
+            self.view(person.identity, False)
         if person.identity.startswith("sensor:"):
             sid = person.identity[7:]
             self.colors.leave(person)
@@ -47,9 +51,12 @@ class Room:
             pass
 
     def data(self, p: rtc.DataPacket) -> None:
-        if p.topic == "draw-ready":
+        if p.topic in ("draw-ready", "draw-open", "draw-close"):
             if p.participant and p.participant.identity.startswith("viewer:") and p.data == b"{}":
-                self.requested.set()
+                if p.topic == "draw-ready":
+                    self.requested.set()
+                elif self.view:
+                    self.view(p.participant.identity, p.topic == "draw-open")
             return
         if not p.participant or not p.participant.identity.startswith("sensor:"):
             return

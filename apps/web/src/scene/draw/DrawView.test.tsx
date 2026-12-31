@@ -707,3 +707,32 @@ test("history refreshes pending deletions from earlier Auto sessions", async () 
   await advance(5000);
   expect(screen.getByText("1 deletion unconfirmed")).toBeVisible();
 });
+
+test("open view renews slowly until hidden, idle or closed", async () => {
+  const send = vi.fn();
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  fetcher.mockResolvedValueOnce(Response.json(status)).mockResolvedValueOnce(Response.json([]));
+  const rendered = render(<DrawView place={place} view={view} presence={send} />);
+  await advance();
+  expect(send.mock.calls).toEqual([[true]]);
+  for (let i = 0; i < 20; i++) fireEvent.wheel(window);
+  await advance(20000);
+  expect(send.mock.calls).toEqual([[true], [true]]);
+  hidden.mockReturnValue(true);
+  fireEvent(document, new Event("visibilitychange"));
+  await advance(60000);
+  expect(send.mock.calls).toEqual([[true], [true], [false]]);
+  hidden.mockReturnValue(false);
+  fireEvent(document, new Event("visibilitychange"));
+  expect(send).toHaveBeenLastCalledWith(true);
+  await advance(220000);
+  expect(send).toHaveBeenLastCalledWith(false);
+  send.mockClear();
+  await advance(60000);
+  expect(send).not.toHaveBeenCalled();
+  await click("Auto");
+  rendered.unmount();
+  await advance(60000);
+  expect(send.mock.calls).toEqual([[true], [false]]);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});

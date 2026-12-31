@@ -166,6 +166,7 @@ export default function RoomView({
             place={model.scene.id}
             view={session.view.draw}
             wake={session.wakeDraw}
+            presence={online ? session.drawPresence : undefined}
             poll={session.drawPoll}
           />
         )}

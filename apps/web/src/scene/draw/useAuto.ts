@@ -5,7 +5,7 @@ import type { DrawCamera } from "./camera";
 import { changes } from "./change";
 import type { useDraw } from "./useDraw";
 
-const IDLE_MS = 5 * 60_000;
+export const IDLE_MS = 5 * 60_000;
 const REST_MS = 500;
 const DELETION = "Auto off · Deletion unconfirmed";
 const LIMIT = "Daily limit reached";

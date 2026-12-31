@@ -123,6 +123,9 @@ async def test_table_reused_across_targets_and_invalidated_by_photo_or_mesh():
             before = render.call_count
             await draw()
             assert render.call_count > before
+            # Replacing one of two photos reads just that photo. Replacing
+            # the mesh rebuilds visibility with both existing previews.
+            assert small.await_count == 3
         _, _, sources = await scene.read_scene(rows, read, None, cache=cache, small=small)
         assert "held" not in sources
         tiny = scene.SceneCache(budget=1)

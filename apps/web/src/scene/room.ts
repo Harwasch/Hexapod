@@ -839,6 +839,10 @@ export function join(
     stats,
     pin,
     drawPoll,
+    drawPresence: (open: boolean) => {
+      if (!closed && status === "Online")
+        void signal(open ? "draw-open" : "draw-close", {}).catch(() => undefined);
+    },
     wakeDraw: () => {
       // Best effort. The worker also checks the queue every four seconds.
       if (!closed && status === "Online") void signal("draw-ready", {}).catch(() => undefined);
