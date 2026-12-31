@@ -93,6 +93,14 @@ struct Tiles: Sendable {
     return failed.contains(k.tile) ? -1 : 0
   }
 
+  // A launch may straddle the page below its support plane. Missing
+  // (never observed) space under a measured pad is distinct from I/O loss.
+  func intact(_ id: Key) -> Bool {
+    if failed.contains(id) { return false }
+    if let page = cold[id] { return page.read() != nil }
+    return true
+  }
+
   mutating func close(_ id: Key) {
     hot[id] = nil
     cold[id] = nil

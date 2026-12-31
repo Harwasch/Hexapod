@@ -126,7 +126,8 @@ struct Volume: FreeSpace {
   func open(_ key: Key, lifting: Bool) -> Bool {
     guard allowed[key.column] == true, !lintels.contains(key.column) else { return false }
     if lifting && key.y <= Key(Point(0, padHeight + 0.04, 0)).y {
-      return pad.contains(key.column) && !padObstacle.contains(key.column)
+      return evidence.intact(key.tile) && pad.contains(key.column)
+        && !padObstacle.contains(key.column)
     }
     return evidence[key] == 1
   }
@@ -205,7 +206,7 @@ struct Volume: FreeSpace {
       let l = Point(min(a.x, b.x), min(a.y, b.y), min(a.z, b.z)) - h
       let r = Point(max(a.x, b.x), max(a.y, b.y), max(a.z, b.z)) + h
       if (!lift && l.y <= space.floor) || r.y >= min(space.ceiling, self.limit)
-        || (!within && !permitted(a, b, h))
+        || (!within && !permitted(p, b, h))
       {
         return d
       }

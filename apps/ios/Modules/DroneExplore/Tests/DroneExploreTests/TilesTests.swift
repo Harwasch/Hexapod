@@ -198,3 +198,15 @@ import Testing
   }
   #expect(valid > 0)
 }
+
+@Test func lostPageInvalidatesLaunchSupport() {
+  let w = SimulatedWorld()
+  var s = Survey(volume: Volume(space: w.space, launch: w.launch.position))
+  for frame in w.spinScan(rgb: false).keyframes { s.observe(frame.depth, spin: true) }
+  let origin = w.launch.position
+  let half = Point(0.32, 0.18, 0.32)
+  let h = Point(0, 1, 0)
+  #expect(s.volume.freeTravel(from: origin, along: h, halfExtents: half, limit: 1.32) == 1.32)
+  s.volume.evidence.close(Key(Point(0, -0.05, 0)).tile)
+  #expect(s.volume.freeTravel(from: origin, along: h, halfExtents: half, limit: 1.32) == 0)
+}
