@@ -183,3 +183,60 @@ private final class ProjectedFloor: FreeSpace, @unchecked Sendable {
     }
   }
 }
+
+@Test func joinedLostSignedIntegralAndFixedExpiry() {
+  for scenario in 0...6 {
+    var f = Fixture()
+    f.prime()
+    f.space.halfWidth = 0.8
+    f.wish.phase = .hover
+    _ = f.step(0)
+    f.pose.state = .lost
+    var first = -1.0
+    for i in 1...140 {
+      let t = Double(i)/20
+      let sign = (i / 10).isMultiple(of: 2) ? 1.0 : -1
+      switch scenario {
+      case 0: f.telemetry.velocity = [i % 20 < 18 ? 0.2 : 0, 0, 0]
+      case 1: f.telemetry.velocity = [0.1, 0, sign * 0.2]
+      case 2: f.telemetry.velocity = [0.1 * sign,0,0]
+      case 3: f.telemetry.velocity = [0.09,0,0]
+      case 4: f.telemetry.velocity = [-0.1,0,0]
+      case 5:
+        if i % 20 < 6 { continue }
+        f.telemetry.velocity = [0.2,0,0]
+      default: break
+      }
+      let d = f.step(t)
+      if d.action == .land {
+        first = t
+        #expect(d.driftEmergency && d.needsHelp)
+        break
+      }
+    }
+    if [0,1,4].contains(scenario) { #expect((2...2.2).contains(first)) }
+    else { #expect((5...5.9).contains(first)) }
+  }
+}
+
+@Test func joinedLossDeadlineSurvivesStopButProvedRecoveryClearsIt() {
+  var f = Fixture()
+  f.prime()
+  f.showPad = false
+  f.space.halfWidth = 0.8
+  f.wish.phase = .hover
+  _ = f.step(0)
+  f.pose.state = .lost
+  _ = f.step(1)
+  var stopped = f
+  stopped.telemetry.height = 1.4
+  #expect(stopped.step(2, .stop).sticks == .neutral)
+  #expect(stopped.step(6).action == .land)
+  f.pose.state = .locked
+  _ = f.step(3)
+  _ = f.step(3.25)
+  #expect(!f.step(3.5).landing)
+  f.pose.state = .lost
+  #expect(f.step(6).action == .none)
+  #expect(f.step(10).action == .land)
+}

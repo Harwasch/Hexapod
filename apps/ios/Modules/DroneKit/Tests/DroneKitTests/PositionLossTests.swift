@@ -26,7 +26,7 @@ import Testing
   }
   f.pose.state = .locked
   #expect(f.step(2.3).sticks == .neutral)
-  #expect(f.step(2.55).sticks.forward > 0)
+  #expect(f.step(2.81).sticks.forward > 0)
 }
 
 @Test func exhaustedCameraBudgetAsksWithoutBlindLanding() {
@@ -37,9 +37,11 @@ import Testing
   _ = f.step(0)
   f.pose.state = .lost
   _ = f.step(0.1)
-  let exhausted = f.step(10)
+  let exhausted = f.step(4)
   #expect(exhausted.landing && exhausted.needsHelp && exhausted.action == .none)
-  #expect(f.step(11, .landHere).action == .land)
+  var press = f
+  #expect(press.step(4.1, .landHere).action == .land)
+  #expect(f.step(10).action == .land)
 }
 
 @Test func pictureModeCannotBeInferredFromMissingOrUnsolicitedImages() {
@@ -169,11 +171,11 @@ import Testing
   f.pose.state = .locked
   f.wish.phase = .explore
   #expect(f.step(2.19).sticks == .neutral)
-  #expect(f.step(2.21).sticks.forward > 0)
+  #expect(f.step(2.51).sticks.forward > 0)
   f.pose.state = .lost
-  #expect(!f.step(2.3).landing)
+  #expect(!f.step(2.6).landing)
   f.core.withdrawArea("yard")
-  #expect(f.step(2.35).landing)
+  #expect(f.step(2.65).landing)
 }
 
 @Test func lostBudgetUsesRoundedSpeedGustErrorAndExposureAge() {
@@ -271,10 +273,10 @@ import Testing
   #expect(f.step(0.95).landing)
   f.telemetry.attitude?.y = 0
   #expect(f.step(1).landing)
-  #expect(f.step(1.21).sticks.forward > 0)
+  #expect(f.step(1.51).sticks.forward > 0)
   f.pose.state = .lost
   f.space.distance = 0
-  #expect(f.step(1.22).landing)
+  #expect(f.step(1.52).landing)
 }
 
 @Test func lossIncludesPriorCommandVisualSpeedAndCeiling() {
@@ -330,10 +332,10 @@ import Testing
     f.budget = nil
     _ = f.step(0)
     var first: Double?
-    for tick in 1...27 {
+    for tick in 1...165 {
       let time = Double(tick) / 20
       let speed = i == 1 ? 0.03 : i == 2 && tick.isMultiple(of: 2) ? -0.1 : 0.1
-      if i == 3 && (8...13).contains(tick) { continue }
+      if i == 3 && (8...13).contains(tick % 20) { continue }
       f.telemetry.velocity = [speed, 0, 0]
       f.pose.velocity = f.telemetry.velocity
       f.pose.body?.position.x = i == 2 ? 0 : speed * time
@@ -346,12 +348,12 @@ import Testing
         first = time
       }
     }
-    #expect((first != nil) == (i == 0), "case \(i)")
-    if let first { #expect((1.05...1.15).contains(first)) }
+    #expect((first != nil) == (i == 0 || i == 5), "case \(i)")
+    if let first { #expect(i == 5 ? (2...2.15).contains(first) : (8...8.15).contains(first)) }
   }
 }
 
-@Test func failedHoldAfterCameraLossRequiresBothDriftAndExhaustion() {
+@Test func failedHoldAfterCameraLossSumsSignedReadings() {
   var f = Fixture()
   f.prime()
   f.showPad = false
@@ -360,10 +362,10 @@ import Testing
   _ = f.step(0)
   f.pose.state = .lost
   f.telemetry.velocity = [0.1,0,0]
-  for i in 1...20 { #expect(f.step(Double(i) / 20).action == .none) }
-  let d = f.step(1.1)
+  for i in 1...40 { #expect(f.step(Double(i) / 20).action == .none) }
+  let d = f.step(2.05)
   #expect(d.driftEmergency && d.action == .land && d.sticks == .neutral)
   f.telemetry.velocity = .zero
   f.pose.state = .locked
-  #expect(f.step(2.1).action == .land)
+  #expect(f.step(3.1).action == .land)
 }

@@ -352,9 +352,10 @@ struct Fixture {
   #expect(f.step(0.6).sticks == .neutral)
   f.pose.body?.rotation = SIMD4(0, 0, 0, -1)
   #expect(f.step(0.7).sticks == .neutral)
-  #expect(f.step(1).sticks.forward > 0)
+  #expect(f.step(1).sticks == .neutral)
+  #expect(f.step(1.21).sticks.forward > 0)
   f.telemetry.attitude?.y = 0.4
-  #expect(f.step(1.05).sticks == .neutral)
+  #expect(f.step(1.25).sticks == .neutral)
 }
 
 @Test func brakeBeforeYawOrCrossTrackMotion() {
