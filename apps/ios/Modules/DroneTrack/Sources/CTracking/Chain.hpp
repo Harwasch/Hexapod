@@ -93,7 +93,8 @@ struct Chain {
   std::deque<Link> map;
   std::deque<Observation> recent;
   double length = 0, root = 0, variance = 0;
-  double scaleDrift = 0, unsupported = 0;
+  V scaleDrift{};
+  double unsupported = 0;
   bool connected = false;
   int loops = 0;
   double lastLoop = -1e10;
@@ -128,23 +129,27 @@ struct Chain {
     }
     root = length;
     variance = fixedVariance;
-    scaleDrift = unsupported = 0;
+    scaleDrift = {};
+    unsupported = 0;
     connected = true;
   }
 
-  void step(double d, double calibrated) {
+  void step(V delta, double calibrated) {
+    double d = norm(delta);
     // Shared scale error grows linearly. It cannot be divided down
     // by the number of observed rays. Use a wider prior while metric
     // chords are too short to estimate the speed calibration.
-    scaleDrift += d * std::max(.003, .03 * std::exp(-calibrated));
+    // A common velocity gain acts on the displacement vector. When
+    // reversing it cancels, while independent noise grows on both legs.
+    scaleDrift = scaleDrift + delta * std::max(.003, .03 * std::exp(-calibrated));
     length += d;
     // Independent short-baseline triangulation noise is accumulated in
     // variance. Shared scale/heading error is added separately below.
-    variance += 0.000065 * d;
+    variance += 0.00012 * d;
   }
 
   double sigma() const {
-    return std::sqrt(variance + scaleDrift * scaleDrift + unsupported * unsupported);
+    return std::sqrt(variance + dot(scaleDrift, scaleDrift) + unsupported * unsupported);
   }
 
   void append(const Observation &view, const Matches &landmarks) {
@@ -253,6 +258,7 @@ struct Local {
   Fit fit;
   Matches landmarks;
   int metric = 0;
+  bool partial = false;
   double portion = 0;
 };
 
@@ -365,6 +371,16 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
     cells += x;
   double yaw = -yawSum / (weight + 1e-6);
   result.portion = double(valid) / std::max(1, checked);
+  // A doorway can clip the good region to a strip. Retain temporal
+  // continuity only on independently confirmed correspondences. A strip
+  // cannot solve a six-axis pose and never grants lock or enters the map.
+  result.partial = confirmed >= 18 && cells >= 3 && valid * 4 >= checked &&
+                   residual < valid * 1.25 && std::abs(yaw) < .02;
+  // When yaw takes the old baseline out of view, an especially well
+  // supported pair can preserve the image sequence until the next
+  // baseline. It cannot add points, supply a pose or clear a voxel.
+  if (valid >= 55 && cells >= 6 && valid * 3 >= checked && residual < valid && std::abs(yaw) < .012)
+    result.partial = true;
   if (confirmed >= 12 && valid >= 22 && cells >= 5 && valid * 4 >= checked &&
       std::abs(yaw) < 0.02) {
     fit.pose.q = Rotation{{0, yaw * .5, 0}, 1} * fit.pose.q;

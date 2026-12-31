@@ -66,7 +66,15 @@ bool incompatible(Pose a, Pose b) {
 Fit localize(DTState &s, const Image &frame, double time) {
   if (!s.search)
     s.search.emplace(frame, s.guide.previous, time);
-  if (!s.search->advance(s.spin))
+  // Leave headroom for local matching during recovery.
+  int budget = 16;
+  if (s.spin.size() > 8) {
+    if (s.guide.valid)
+      budget = 8;
+    else if (!std::isfinite(s.guide.previous.yaw))
+      budget = 12; // Leave room for visual rotation and dense verification.
+  }
+  if (!s.search->advance(s.spin, budget))
     return {};
   auto fit = s.search->finish(s.spin, frame, s.guide.previous, time);
   s.search.reset();
@@ -206,7 +214,11 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
     }
     auto loop = s.chain.revisit(frame, guess.camera, time);
     if (loop.count()) {
-      s.guide.centre = interpolate(guess.camera, loop.pose, 0.65);
+      // Old keyframes inherit the heading drift of their original leg.
+      // Never feed that rotation back into the independent velocity
+      // integral. Even two degrees would displace it 21 cm in six metres.
+      // Only the immutable spin can recalibrate the heading reference.
+      s.guide.centre.p = guess.camera.p + (loop.pose.p - guess.camera.p) * 0.65;
       s.mapped = true;
       s.drift = s.chain.sigma();
       return loop;
@@ -267,11 +279,14 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   if (s->last && (time - s->last->time > 0.4 || time - s->last->time < 0.001))
     loseTracks(s);
   auto travel = s->guide.travel;
+  auto armOffset = flip(prior.offset);
+  auto oldCentre = s->guide.centre.p - s->guide.centre.q * armOffset;
   auto guess = s->guide.advance(prior, time);
   // Integrate the body path once. Comparing the predicted camera centre
   // with a prior exposure double-counts lever motion and decoder jitter.
   if (guess.valid && s->chain.connected)
-    s->chain.step(s->guide.travel - travel, s->guide.calibration.calibratedDistance);
+    s->chain.step(guess.camera.p - guess.camera.q * armOffset - oldCentre,
+                  s->guide.calibration.calibratedDistance);
   if (s->guide.speedRejected) {
     loseTracks(s);
     s->chain.variance += 0.0016;
@@ -301,6 +316,8 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
     s->pair.reset();
   if (!fit.support() || s->drift > 0.14) {
     if (guess.valid && s->chain.connected && s->chain.bridge(time) && !s->chain.recent.empty()) {
+      if (s->local.partial)
+        s->chain.lastVisual = time;
       s->chain.unsupported += .03 * (s->guide.travel - travel);
       s->chain.append({frame, guess.camera, {}, time}, {});
     }
@@ -411,17 +428,30 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   auto &landmarks = s->local.landmarks;
   if (!s->mapped && s->drift == 0)
     landmarks = s->last->points;
-  if (!s->ephemeral && (s->mapped || s->drift == 0)) {
+  // A verified pair keeps the recent image sequence contiguous. Reserve
+  // map insertion for metric fits. Losing this image would turn a single
+  // weak frame during a turn into a permanent break in the chain.
+  if (s->chain.bridge(time) || s->mapped || s->drift == 0) {
     s->chain.lastVisual = time;
-    s->chain.append(*s->last, landmarks);
+    if (!s->ephemeral && (s->mapped || s->drift == 0))
+      s->chain.append(*s->last, landmarks);
+    else
+      s->chain.append(*s->last, {});
   }
   double relative = 0;
   if (confidence > 0.5) {
     relative = s->window.measure(*s->last, depth, width, height, spinSigma);
     s->window.append(*s->last);
   }
-  return {fit.pose.ar(), error,     confidence,        count,
-          relative,      body.ar(), flip(s->velocity), s->interval > 0 && norm(s->velocity) < 3};
+  return {fit.pose.ar(),
+          error,
+          confidence,
+          count,
+          relative,
+          body.ar(),
+          flip(s->velocity),
+          s->interval > 0 && norm(s->velocity) < 3,
+          relative > 0 ? sites(s->last->image).size() / (24. * 14) : 0};
 }
 
 DTMapStats dt_stats(const DTState *s) {

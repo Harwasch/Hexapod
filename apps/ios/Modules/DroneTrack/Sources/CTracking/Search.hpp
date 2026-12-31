@@ -19,10 +19,9 @@ struct Registration {
       : query(frame), live(frame.corners()), flipped(frame.k), prior(packet), time(now) {
     flipped.cx = frame.k.w - 1 - flipped.cx;
   }
-  bool advance(const std::vector<Reference> &spin) {
+  bool advance(const std::vector<Reference> &spin, int budget) {
     if (live.size() < 20)
       return true;
-    int budget = 16;
     while (cursor < 2 * spin.size() && budget-- > 0) {
       if (cursor == spin.size()) {
         if (winner < 0)
@@ -70,7 +69,8 @@ struct Registration {
     double dt = now - time;
     if (dt > 0.6 || !std::isfinite(packet.yaw) || !std::isfinite(prior.yaw)) {
       auto &ref = spin[best];
-      auto m = associate(ref, frame.corners());
+      auto features = frame.corners();
+      auto m = associate(ref, features);
       auto latest = consensus(frame.k, m, ref.pose, true);
       if (latest.count() >= 14 && latest.cells >= 5 && latest.count() * 2 >= int(m.size()) &&
           norm(latest.pose.p - fit.pose.p) < std::min(0.5, dt * 2 + .05) &&
@@ -78,6 +78,29 @@ struct Registration {
         return latest;
       if (dt > 0.6)
         return {};
+      // A new camera without heading telemetry may have turned several
+      // degrees during the scan. Estimate rotation from corresponding
+      // live descriptors. It only seeds the fresh metric PnP below.
+      auto rays = live;
+      for (auto &f : rays)
+        f.point = query.k.ray(f.pixel);
+      auto pairs = associate({fit.pose, std::move(rays), 0, query}, features);
+      if (pairs.size() >= 12) {
+        std::vector<double> horizontal, vertical;
+        for (auto &pair : pairs) {
+          V a = pair.point, b = frame.k.ray(pair.pixel);
+          horizontal.push_back(std::atan(a.x) - std::atan(b.x));
+          vertical.push_back(std::atan(b.y) - std::atan(a.y));
+        }
+        auto median = [](auto &v) {
+          auto mid = v.begin() + v.size() / 2;
+          std::nth_element(v.begin(), mid, v.end());
+          return *mid;
+        };
+        double yaw = median(horizontal), pitch = median(vertical);
+        if (std::hypot(yaw, pitch) < std::min(.42, dt * 2 + .05))
+          seed.q = seed.q * Rotation{{pitch * .5, yaw * .5, 0}, 1};
+      }
     }
     if (std::isfinite(packet.yaw) && std::isfinite(prior.yaw) && std::isfinite(prior.gimbal) &&
         std::isfinite(packet.gimbal)) {
@@ -94,9 +117,28 @@ struct Registration {
     }
     auto m = follow(query, fit.pose, fit.inliers, frame, seed, 12, .8);
     auto current = consensus(frame.k, m, seed, false);
-    if (current.count() < 14 || current.cells < 5 || current.count() * 2 < int(m.size()))
-      return {};
-    return current;
+    if (current.count() >= 14 && current.cells >= 5 && current.count() * 2 >= int(m.size()))
+      return current;
+    // The original inliers may already be at the edge of a fast turn.
+    // Reproject a bounded sample from the same unambiguous reference.
+    auto &ref = spin[best];
+    Matches source;
+    size_t stride = (ref.points.size() + 179) / 180;
+    for (size_t i = 0; i < ref.points.size(); i += stride)
+      source.push_back({ref.points[i].point, ref.points[i].pixel});
+    Matches rays;
+    if (!std::isfinite(prior.yaw)) {
+      // The original query may have only a handful of descriptor matches.
+      // Densify those with geometry before transferring them to this image.
+      auto dense = follow(ref.image, ref.pose, source, query, fit.pose, 4, .82);
+      rays = follow(query, fit.pose, dense, frame, seed, 12, .82);
+    } else
+      rays = follow(ref.image, ref.pose, source, frame, seed, 12, .82);
+    auto check = consensus(frame.k, rays, seed, false);
+    if (check.count() >= 24 && check.cells >= 6 && check.count() * 2 >= int(rays.size()) &&
+        norm(check.pose.p - seed.p) < .10 && norm((check.pose.q.inverse() * seed.q).v) < .05)
+      return check;
+    return {};
   }
 };
 } // namespace vision

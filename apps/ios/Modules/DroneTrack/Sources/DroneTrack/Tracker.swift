@@ -163,6 +163,7 @@ public actor DroneTracker: DroneTracking {
       pending = DepthView(
         time: t, width: w, height: h, metres: map, lens: frame.lens, camera: camera,
         relativeError: fit.relative)
+      pending?.texture = fit.texture
     }
     acquired = true
     lastAccepted = result
