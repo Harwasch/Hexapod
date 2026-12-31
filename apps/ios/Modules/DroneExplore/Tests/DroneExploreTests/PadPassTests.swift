@@ -138,3 +138,32 @@ private func weakFloor(_ explorer: isolated DroneExplorer) throws {
   #expect(approach.pitch == 0 && station.pitch == -0.48)
   #expect(approach.pass != station.pass)
 }
+
+@Test func stalledReturnCanPhotographFourNewSectorsOnlyWithAProvedWayHome() {
+  var looks = ReturnLooks()
+  let w = SimulatedWorld()
+  let home = Point(0, 1.26, 0)
+  let p = home + Point(0.35, 0, 0)
+  let box = Point(repeating: 0.24)
+  var map = Volume(space: w.space, launch: w.launch.position)
+  let body = SimulatedWorld.pose(at: p, yaw: 0)
+  var pose = PoseEstimate(
+    time: 1, state: .locked, body: body, camera: body, velocity: .zero,
+    error: 0.02, confidence: 0.9)
+  func allowed(_ extra: Double = 110) -> Bool {
+    looks.take(pose: pose, home: home, map: map, box: box, spare: extra)
+  }
+  #expect(!allowed())
+  for x: Int32 in -4...5 {
+    for z: Int32 in -4...4 {
+      for y: Int32 in 2...14 { map.mark(Key(x, y, z), solid: false) }
+    }
+  }
+  #expect(!allowed(80))
+  #expect(!allowed(.nan))
+  pose.confidence = 0.7
+  #expect(!allowed())
+  pose.confidence = 0.9
+  for _ in 0..<4 { #expect(allowed()) }
+  #expect(!allowed())
+}

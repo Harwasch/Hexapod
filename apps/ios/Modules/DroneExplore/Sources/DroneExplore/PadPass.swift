@@ -113,3 +113,23 @@ extension Volume {
     return lower
   }
 }
+
+/// Once a landing request is latched, a failed diversion can strand
+/// the aircraft in a neutral hold until reserve. If the approach stalls
+/// with a good fix and a clear short route, use the remaining light for
+/// a fresh quarter turn and a new route search. At most one revolution.
+struct ReturnLooks {
+  private var sectors = 0
+
+  mutating func take(
+    pose: PoseEstimate, home: Point, map: Volume, box: Point, spare: Double
+  ) -> Bool {
+    guard sectors < 4, spare.isFinite, spare > 100, pose.source == .camera, pose.usableLock,
+      pose.camera?.sane == true, pose.confidence >= 0.75, pose.error <= 0.08,
+      let p = pose.body?.position, (p - home).length < 0.8,
+      map.clear(p, home, box), map.clear(home, p, box)
+    else { return false }
+    sectors += 1
+    return true
+  }
+}

@@ -65,6 +65,7 @@ public actor DroneExplorer: DroneExploring {
   public var airHoverSeconds: Double { air.seconds + doorwayHoverSeconds }
   private var levelUntil = 0.0
   private var padPass = PadPass()
+  private var returnLooks = ReturnLooks()
   public private(set) var padTimeouts = 0
   public private(set) var awaitingGuardLanding = false
   private var inspectingPad = false
@@ -223,6 +224,7 @@ public actor DroneExplorer: DroneExploring {
     positioning = false
     levelUntil = 0
     padPass = PadPass()
+    returnLooks = ReturnLooks()
     padTimeouts = 0
     awaitingGuardLanding = false
     inspectingPad = false
@@ -341,17 +343,7 @@ public actor DroneExplorer: DroneExploring {
       // Never manufacture a clear shaft. While there is time, spend
       // another pass collecting different views, then come back.
       if (budget ?? 0) > returnSeconds + 70, !routeHome.isEmpty {
-        levelUntil = now + 10
-        inspectingPad = false
-        returning = false
-        regroup = false
-        sinceProgress = now
-        path = []
-        pitches = []
-        target = Viewpoint(position: p, yaw: body.yaw, pitch: 0, score: 0)
-        guidance.arcStart = nil
-        sweep = 0
-        return .init(phase: .hover)
+        return anotherView(from: body, now: now)
       }
       // LAND is a request to FlightGuard to seek a verified site. Only
       // the guard can order an unverified descent on its existing rules.
@@ -361,6 +353,20 @@ public actor DroneExplorer: DroneExploring {
     return padPass.look(
       from: p, home: home, map: map, box: footprint, now: now,
       measuredPitch: telemetry.gimbalPitch ?? 0)
+  }
+
+  private func anotherView(from body: Pose, now: Double) -> FlightWish {
+    levelUntil = now + 10
+    inspectingPad = false
+    returning = false
+    regroup = false
+    sinceProgress = now
+    path = []
+    pitches = []
+    target = Viewpoint(position: body.position, yaw: body.yaw, pitch: 0, score: 0)
+    guidance.arcStart = nil
+    sweep = 0
+    return .init(phase: .hover)
   }
 
   private var passageReserve: Double { Double(crossed.count) * DoorTransit.allowance }
@@ -863,6 +869,14 @@ public actor DroneExplorer: DroneExploring {
         if (Point(home.x, p.y, home.z) - p).length < 0.10 {
           inspectingPad = true
           return inspectPad(map, pose: pose, body: body, profile: profile, telemetry: t, now: now)
+        }
+        if trackerAware, crossed.isEmpty, !inspectingPad,
+          returnLooks.take(
+            pose: pose, home: home, map: map, box: box, spare: remaining - returnSeconds)
+        {
+          drift = DriftControl()
+          routeHome = [home]
+          return anotherView(from: body, now: now)
         }
         awaitingGuardLanding = true
         return land()
