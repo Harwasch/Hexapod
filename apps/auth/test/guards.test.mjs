@@ -412,7 +412,7 @@ test("the library sees only the cookies and inputs for its operation", async () 
       env,
       db,
       path,
-      { send: async () => {} },
+      { send: async () => undefined },
       () => ({
         api: { getSession: async () => null },
         handler: async (req) => {
@@ -591,7 +591,7 @@ test("email changes require a session before delivery", async () => {
       { AUTH_ORIGIN: site },
       { query: async () => ({ rowCount: 1 }) },
       "/sign-in/email",
-      { send: async () => {} },
+      { send: async () => undefined },
       (settings) => ({
         handler: async () => {
           await settings.user.changeEmail.sendChangeEmailConfirmation({

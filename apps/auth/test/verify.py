@@ -8,12 +8,13 @@ from app.config import AuthIssuer, Settings
 from app.main import create_app
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 origin, org, status = sys.argv[1:]
 db = create_engine(
-    os.environ["AUTH_TEST_DATABASE_URL"].replace(
-        "postgresql://", "postgresql+psycopg://"
+    make_url(os.environ["AUTH_TEST_DATABASE_URL"]).set(
+        drivername="postgresql+psycopg", username="app_runtime"
     )
 )
 settings = Settings(

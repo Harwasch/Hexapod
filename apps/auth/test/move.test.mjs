@@ -137,8 +137,8 @@ test("moves preserve issuer, subject and person, refusing changes or an unsafe r
 test("schema changes require the migration role, the auth schema and matching history", async (t) => {
   let who = { name: "signin_migrator", schema: "auth" },
     history = [];
-  t.mock.method(pg.Client.prototype, "connect", async () => {});
-  t.mock.method(pg.Client.prototype, "end", async () => {});
+  t.mock.method(pg.Client.prototype, "connect", async () => undefined);
+  t.mock.method(pg.Client.prototype, "end", async () => undefined);
   let saved = [];
   t.mock.method(pg.Client.prototype, "query", async (sql, args) => {
     if (sql.includes("current_user")) return { rows: [who] };

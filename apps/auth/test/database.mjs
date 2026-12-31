@@ -23,6 +23,11 @@ export async function database(url) {
   );
   await migrate(role("signin_migrator"));
   await migrate(role("signin_migrator"));
+  // Exercise the HTTP gate as an application login with its ordinary table grants.
+  await admin.query(
+    "GRANT SELECT ON public.people,public.memberships,public.accounts TO app_runtime",
+  );
+  await admin.query("GRANT UPDATE(last_account_id,email) ON public.people TO app_runtime");
   for (const [name, relation] of [
     ["signin_runtime", "public.people"],
     ["app_runtime", 'auth."user"'],
@@ -31,9 +36,29 @@ export async function database(url) {
     await c.connect();
     await assert.rejects(c.query("SELECT * FROM " + relation), { code: "42501" });
     await assert.rejects(c.query("CREATE TABLE auth.forbidden(value int)"), { code: "42501" });
-    if (name === "signin_runtime")
-      await assert.rejects(c.query("SELECT * FROM public.memberships"), { code: "42501" });
-    else await c.query("SELECT auth.end_sessions($1)", [id()]);
+    const denied =
+      name === "signin_runtime"
+        ? [
+            "SELECT * FROM public.memberships",
+            "SELECT * FROM public.accounts",
+            "SELECT * FROM public.signin_links",
+            "SELECT * FROM public.signin_sessions",
+            "SELECT * FROM auth.imported",
+            "DELETE FROM auth.passkey WHERE false",
+            "UPDATE auth.passkey SET tested=true WHERE false",
+            "SELECT auth.end_sessions(null)",
+            "SELECT public.signin_remove(null,null)",
+          ]
+        : [
+            'SELECT * FROM auth."session"',
+            'SELECT * FROM auth."twoFactor"',
+            "SELECT * FROM auth.account",
+            "SELECT * FROM auth.jwks",
+            "SELECT * FROM auth.passkey",
+            "SELECT auth.security_info(null,null)",
+          ];
+    for (const sql of denied) await assert.rejects(c.query(sql), { code: "42501" });
+    if (name === "app_runtime") await c.query("SELECT auth.end_sessions($1)", [id()]);
     await c.end();
   }
   console.info("PASS isolated roles and repeat migrations");
