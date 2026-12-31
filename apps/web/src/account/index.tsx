@@ -28,7 +28,8 @@ import { Load, Page, State } from "./Controls";
 import { Account, Activity, Organizations, Share, Team, type Workspace } from "./Organization";
 import { current, discard, enabled, subscribe } from "./runtime";
 import { DeleteAccount } from "./DeleteAccount";
-import { hosted } from "./hosted";
+import { checkPolicy, dismissPolicy, requiredSignIn, hosted, security } from "./hosted";
+import { Recovery } from "./Recovery";
 import { Gate } from "./Gate";
 import { Optional } from "./Optional";
 import "./tokens.css";
@@ -182,12 +183,21 @@ function Boundary({ children, changed }: { children: React.ReactNode; changed: (
   const receipt = useSyncExternalStore(subscribe, current);
   const [signing, start] = useState<number>();
   const [skipChallenge, skip] = useState(false);
-  const content =
-    receipt && (receipt.kind !== "invite" || session || signing !== receipt.id) ? (
-      <Session session={session} signIn={() => start(receipt.id)} changed={changed} />
-    ) : (
-      children
-    );
+  const recovery = session && requiredSignIn();
+  const content = recovery ? (
+    <Recovery
+      profile={recovery}
+      service={security}
+      close={() => {
+        dismissPolicy();
+        changed();
+      }}
+    />
+  ) : receipt && (receipt.kind !== "invite" || session || signing !== receipt.id) ? (
+    <Session session={session} signIn={() => start(receipt.id)} changed={changed} />
+  ) : (
+    children
+  );
   if (!session && skipChallenge) return content;
   return (
     <Gate signedIn={!!session} changed={changed} signIn={() => skip(true)}>
@@ -229,7 +239,7 @@ function Session({ session, ...props }: Props & { session: string }) {
     void Promise.resolve(signOut()).then(props.signIn, props.changed);
   }
   async function select(id?: string) {
-    if (id) await client(session, id).profile();
+    if (id) checkPolicy(await client(session, id).profile());
     tenant.current = id;
     forgetPrefetched();
     await forgetCards();

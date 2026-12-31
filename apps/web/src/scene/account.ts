@@ -6,6 +6,7 @@
 import {
   hosted,
   bindSession,
+  checkPolicy,
   clearSession,
   connection,
   authenticate,
@@ -421,7 +422,7 @@ if (hosted)
       redirect: "error",
     });
     if (!response.ok) throw new AuthError("Account unavailable", "", response.status);
-    const profile = (await response.json()) as { id: string };
+    const profile = (await response.json()) as import("../account/access").Schema["MyProfile"];
     if (start !== generation || expected !== identity()) throw Error();
     if (typeof profile.id !== "string" || !profile.id || (expected && profile.id !== expected)) {
       await forget();
@@ -430,6 +431,7 @@ if (hosted)
     founder = info.founder === true;
     email = info.email ?? "";
     pending = nothing;
+    checkPolicy(profile);
     set(token);
     return profile.id;
   });

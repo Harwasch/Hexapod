@@ -523,3 +523,4 @@
 {"id": "J03", "rule": "Scope Membership labels", "path": "app/api/v1/organizations.py", "old": "Membership.account_id == caller.owner_id", "new": "True", "test": "join::test_activity_labels", "nth": 2}
 {"id": "J04", "rule": "Scope OrganizationInvite labels", "path": "app/api/v1/organizations.py", "old": "OrganizationInvite.account_id == caller.owner_id", "new": "True", "test": "join::test_activity_labels", "nth": 2}
 {"id": "J05", "rule": "Scope PlaceShare labels", "path": "app/api/v1/organizations.py", "old": "PlaceShare.account_id == caller.owner_id", "new": "True", "test": "join::test_activity_labels", "nth": 2}
+{"id": "J06", "rule": "Carry the selected organization's sign-in requirement into recovery", "path": "app/api/v1/organizations.py", "old": "missing_policy=caller.missing_policy,", "new": "", "test": "join_policy::test_policy_recovery", "nth": 1}

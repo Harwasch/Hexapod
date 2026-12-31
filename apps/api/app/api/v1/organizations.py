@@ -77,6 +77,7 @@ def profile(caller: SignedIn, db: DbSession, settings: SettingsDep) -> schema.My
     person = db.get_one(Person, caller.person_id)
     org = db.get_one(Account, caller.owner_id)
     return schema.MyProfile(
+        missing_policy=caller.missing_policy,
         **schema.PersonRead.model_validate(person).model_dump(),
         home_organization_id=person.legacy_account_id or FOUNDER_ACCOUNT_ID,
         organization=describe(org, caller.role, settings),

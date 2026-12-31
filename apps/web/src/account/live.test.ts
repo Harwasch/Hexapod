@@ -132,3 +132,56 @@ it("keeps plan recovery available without offering paid-team writes in read-only
     roles: [],
   });
 });
+it.each([
+  ["false", "true", "test", false, false],
+  ["true", "false", "live", false, true],
+  ["true", "true", "off", true, false],
+  ["true", "true", "unknown", true, false],
+] as const)(
+  "isolates the %s/%s/%s switches",
+  async (organizations, auth, billing, security, plan) => {
+    vi.stubEnv("VITE_ORGANIZATIONS", organizations);
+    vi.stubEnv("VITE_AUTH_SELF_HOSTED", auth);
+    vi.stubEnv("VITE_BILLING", billing);
+    const { runtime } = await import("./runtime");
+    expect(!!runtime.services.security).toBe(security);
+    expect(!!runtime.services.plan).toBe(plan);
+    expect((await import("./hosted")).hosted).toBe(organizations === "true" && auth === "true");
+  },
+);
+it("requires configured HTTPS company origins and the SSO switch", async () => {
+  enable();
+  vi.stubEnv(
+    "VITE_COMPANY_LOGINS",
+    JSON.stringify([
+      { id: "ok", origin: "https://sso.example.com", name: "Company" },
+      { id: "no", origin: "http://sso.example.com", name: "Other" },
+      { id: "user", origin: "https://a@sso.example.com", name: "Other" },
+      { id: "a/b", origin: "https://sso.example.com", name: "Other" },
+    ]),
+  );
+  const { companyProviders } = await import("./hosted");
+  expect(companyProviders()).toEqual([]);
+  vi.stubEnv("VITE_SSO", "true");
+  expect(companyProviders().map((p) => p.id)).toEqual(["ok"]);
+});
+it("does not accept incomplete ownership decisions or send a deletion without a home", async () => {
+  const send = vi.fn();
+  vi.stubGlobal("fetch", send);
+  vi.doMock("../scene/account", () => ({
+    customerToken: () => "jwt",
+    accountReady: () => undefined,
+  }));
+  const api = (await import("./api")).client("jwt", "org");
+  await expect(api.deletePerson("")).rejects.toThrow();
+  expect(send).not.toHaveBeenCalled();
+  for (const value of [
+    { code: "ownership_required", teams: [] },
+    { code: "ownership_required", teams: [{ organizationId: "t", name: "A", members: [{}] }] },
+    { purgeAfter: "never" },
+  ]) {
+    send.mockResolvedValueOnce(Response.json(value, { status: 409 }));
+    await expect(api.deletePerson("home")).rejects.toThrow();
+  }
+  vi.doUnmock("../scene/account");
+});

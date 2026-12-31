@@ -1,3 +1,4 @@
+import type { Schema } from "./access";
 import { hostedSignIn } from "./signIn";
 import type { Security } from "./services";
 
@@ -5,12 +6,25 @@ export const hosted =
   import.meta.env.VITE_ORGANIZATIONS === "true" && import.meta.env.VITE_AUTH_SELF_HOSTED === "true";
 let person = "";
 let active = false;
+let recovery: Schema["MyProfile"] | undefined;
+export const requiredSignIn = () => recovery;
+export function checkPolicy(profile: Schema["MyProfile"]) {
+  if (hosted && (profile.missingPolicy || (!person && connection().connection()))) {
+    recovery = profile;
+    return true;
+  }
+  return false;
+}
+export function dismissPolicy() {
+  recovery = undefined;
+}
 let install: ((jwt: string, expected: string) => Promise<string>) | undefined;
 
 export function bindSession(callback: NonNullable<typeof install>) {
   install = callback;
 }
 export function clearSession() {
+  dismissPolicy();
   person = "";
   active = false;
 }

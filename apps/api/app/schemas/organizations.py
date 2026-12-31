@@ -52,6 +52,7 @@ class OrganizationRead(Model):
 
 
 class MyProfile(PersonRead):
+    missing_policy: str | None = None
     home_organization_id: UUID
     organization: OrganizationRead
 

@@ -83,7 +83,16 @@ function BackupCodes({ codes, done }: { codes: string[]; done: () => void }) {
     </>
   );
 }
-function SecurityPage({ workspace, service }: { workspace: Workspace; service: Security }) {
+export function SecurityPage({
+  workspace,
+  service,
+}: {
+  workspace: {
+    profile: Workspace["profile"];
+    allowed: Pick<Workspace["allowed"], "write" | "configure" | "company">;
+  };
+  service: Security;
+}) {
   const { allowed, profile } = workspace;
   const org = profile.organization.id;
   const flags = enabled();
@@ -102,7 +111,7 @@ function SecurityPage({ workspace, service }: { workspace: Workspace; service: S
         const policy = data.policy;
         return (
           <>
-            {allowed.write && (
+            {!data.missing && allowed.write && (
               <>
                 <details>
                   <summary>Change email</summary>
@@ -154,147 +163,173 @@ function SecurityPage({ workspace, service }: { workspace: Workspace; service: S
                 ...companyProviders()
                   .filter((p) => p.id === data.provider)
                   .map((p) => p.id),
-              ].map((provider) => {
-                const name = provider === "google" ? "Google" : (policy?.company ?? "Company");
-                return (
-                  <div className="tv-row" key={provider}>
-                    <button onClick={() => act({ run: () => service.link!(org, provider, false) })}>
-                      Link {name}
-                    </button>
-                    <button
-                      onClick={() =>
+              ]
+                .filter(
+                  (provider) =>
+                    !data.missing ||
+                    (data.missing === "company_login_required" && provider === data.provider),
+                )
+                .map((provider) => {
+                  const name = provider === "google" ? "Google" : (policy?.company ?? "Company");
+                  return (
+                    <div className="tv-row" key={provider}>
+                      <button
+                        onClick={() => act({ run: () => service.link!(org, provider, false) })}
+                      >
+                        Link {name}
+                      </button>
+                      {!data.missing && (
+                        <button
+                          onClick={() =>
+                            act({
+                              confirm: "Unlink " + name + "?",
+                              run: () => service.link!(org, provider, true),
+                            })
+                          }
+                        >
+                          Unlink {name}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+            {(!data.missing || data.missing === "two_step_required") && (
+              <>
+                {" "}
+                <h2>Two-step login</h2>
+                {service.link && allowed.write && !setup && (
+                  <label>
+                    Password (if set)
+                    <input
+                      type="password"
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                    />
+                  </label>
+                )}
+                {data.twoStep ? (
+                  <div className="tv-row">
+                    On
+                    {!data.missing && allowed.write && !policy?.requireTwoStep && (
+                      <button
+                        onClick={() =>
+                          change(
+                            { type: "disable", ...(password ? { password } : {}) },
+                            "Turn off two-step login?",
+                          )
+                        }
+                      >
+                        Turn off
+                      </button>
+                    )}
+                  </div>
+                ) : !allowed.write ? (
+                  <p>Off</p>
+                ) : setup ? (
+                  <>
+                    <Authenticator uri={setup.uri} secret={setup.secret} />
+                    <Form
+                      submit={(f) =>
                         act({
-                          confirm: "Unlink " + name + "?",
-                          run: () => service.link!(org, provider, true),
+                          run: () =>
+                            service.change(org, { type: "enable", code: field(f, "code") }),
+                          finish: (done) => <BackupCodes codes={setup.backupCodes} done={done} />,
                         })
                       }
                     >
-                      Unlink {name}
-                    </button>
+                      <label>
+                        App code
+                        <input
+                          name="code"
+                          required
+                          inputMode="numeric"
+                          pattern="[0-9]{6}"
+                          autoComplete="one-time-code"
+                        />
+                      </label>
+                      <button className="tv-main">Verify</button>
+                    </Form>
+                  </>
+                ) : (
+                  <button
+                    className="tv-main"
+                    onClick={() =>
+                      act({
+                        run: async () => {
+                          const enrollment = await service.enroll(org, password);
+                          setPassword("");
+                          if (
+                            !enrollment.uri.startsWith("otpauth://totp/") ||
+                            enrollment.uri.length > 1024 ||
+                            !enrollment.secret ||
+                            !enrollment.backupCodes.length
+                          )
+                            throw Error();
+                          set(enrollment);
+                        },
+                        after: () => undefined,
+                      })
+                    }
+                  >
+                    Set up
+                  </button>
+                )}
+                <h2>Passkeys</h2>
+                {!data.passkeys.length && <p>No passkeys</p>}
+                {data.passkeys.map((key) => (
+                  <div className="tv-row" key={key.id}>
+                    {key.name}
+                    {!data.missing &&
+                      allowed.write &&
+                      (!policy?.requireCompany || key.removable) && (
+                        <button
+                          aria-label={"Remove " + key.name}
+                          onClick={() =>
+                            change(
+                              { type: "removePasskey", id: key.id },
+                              "Remove " + key.name + "?",
+                            )
+                          }
+                        >
+                          Remove
+                        </button>
+                      )}
                   </div>
-                );
-              })}
-            <h2>Two-step login</h2>
-            {service.link && allowed.write && !setup && (
-              <label>
-                Password (if set)
-                <input
-                  type="password"
-                  autoComplete="current-password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                />
-              </label>
-            )}
-            {data.twoStep ? (
-              <div className="tv-row">
-                On
-                {allowed.write && !policy?.requireTwoStep && (
+                ))}
+                {allowed.write && (
                   <button
-                    onClick={() =>
-                      change(
-                        { type: "disable", ...(password ? { password } : {}) },
-                        "Turn off two-step login?",
-                      )
-                    }
+                    className={data.twoStep ? "tv-main" : undefined}
+                    onClick={() => change({ type: "addPasskey" })}
                   >
-                    Turn off
+                    Add passkey
                   </button>
                 )}
-              </div>
-            ) : !allowed.write ? (
-              <p>Off</p>
-            ) : setup ? (
-              <>
-                <Authenticator uri={setup.uri} secret={setup.secret} />
-                <Form
-                  submit={(f) =>
-                    act({
-                      run: () => service.change(org, { type: "enable", code: field(f, "code") }),
-                      finish: (done) => <BackupCodes codes={setup.backupCodes} done={done} />,
-                    })
-                  }
-                >
-                  <label>
-                    App code
-                    <input
-                      name="code"
-                      required
-                      inputMode="numeric"
-                      pattern="[0-9]{6}"
-                      autoComplete="one-time-code"
-                    />
-                  </label>
-                  <button className="tv-main">Verify</button>
-                </Form>
               </>
-            ) : (
-              <button
-                className="tv-main"
-                onClick={() =>
-                  act({
-                    run: async () => {
-                      const enrollment = await service.enroll(org, password);
-                      setPassword("");
-                      if (
-                        !enrollment.uri.startsWith("otpauth://totp/") ||
-                        enrollment.uri.length > 1024 ||
-                        !enrollment.secret ||
-                        !enrollment.backupCodes.length
-                      )
-                        throw Error();
-                      set(enrollment);
-                    },
-                    after: () => undefined,
-                  })
-                }
-              >
-                Set up
-              </button>
-            )}
-            <h2>Passkeys</h2>
-            {!data.passkeys.length && <p>No passkeys</p>}
-            {data.passkeys.map((key) => (
-              <div className="tv-row" key={key.id}>
-                {key.name}
-                {allowed.write && (!policy?.requireCompany || key.removable) && (
-                  <button
-                    aria-label={"Remove " + key.name}
-                    onClick={() =>
-                      change({ type: "removePasskey", id: key.id }, "Remove " + key.name + "?")
-                    }
-                  >
-                    Remove
-                  </button>
-                )}
-              </div>
-            ))}
-            {allowed.write && (
-              <button
-                className={data.twoStep ? "tv-main" : undefined}
-                onClick={() => change({ type: "addPasskey" })}
-              >
-                Add passkey
-              </button>
-            )}
-            <h2>Sessions</h2>
-            {!data.sessions.length && <p>No sessions</p>}
-            {data.sessions.map((s) => (
-              <div key={s.id} className="tv-row">
-                {s.name}
-                {!s.current && allowed.write && (
-                  <button
-                    aria-label={"Revoke " + s.name}
-                    onClick={() =>
-                      change({ type: "revokeSession", id: s.id }, "Sign out " + s.name + "?")
-                    }
-                  >
-                    Revoke
-                  </button>
-                )}
-              </div>
-            ))}
-            {allowed.configure && policy && (
+            )}{" "}
+            {!data.missing && (
+              <>
+                {" "}
+                <h2>Sessions</h2>
+                {!data.sessions.length && <p>No sessions</p>}
+                {data.sessions.map((s) => (
+                  <div key={s.id} className="tv-row">
+                    {s.name}
+                    {!s.current && allowed.write && (
+                      <button
+                        aria-label={"Revoke " + s.name}
+                        onClick={() =>
+                          change({ type: "revokeSession", id: s.id }, "Sign out " + s.name + "?")
+                        }
+                      >
+                        Revoke
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </>
+            )}{" "}
+            {!data.missing && allowed.configure && policy && (
               <>
                 <h2>Organization</h2>
                 <Toggle

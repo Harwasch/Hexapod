@@ -4,6 +4,7 @@ export interface Security {
   verify(code: string, backup: boolean): Promise<void>;
   read(org: string): Promise<{
     twoStep: boolean;
+    missing?: string;
     provider?: string;
     passkeys: { id: string; name: string; removable?: boolean }[];
     sessions: { id: string; name: string; current: boolean }[];
