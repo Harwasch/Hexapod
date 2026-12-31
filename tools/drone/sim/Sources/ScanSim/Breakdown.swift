@@ -12,9 +12,6 @@ struct Breakdown: Codable {
   var forced: Bool { landingReason != "explorer" || shaftAge == nil }
   var planningMS = 0.0
   var spin = 0.0
-  var viewsPerMinute: Double?
-  var settlingSeconds: Double?
-  var flyingSeconds: Double?
   var airHoverSeconds: Double?
   var padTimeouts: Int?
   var awaitingGuardLanding: Bool?
@@ -60,7 +57,6 @@ struct Breakdown: Codable {
     decision: FlightGuardCore.Decision, profile: DroneProfile, planner: String
   ) {
     let tick = 0.05
-    if state.flight == .flying { flyingSeconds = (flyingSeconds ?? 0) + tick }
     let speed = state.truth.velocity.norm
     if wish.phase == .goHome && !returning {
       directHome = (state.truth.body.position - state.truth.world.launch.position).norm

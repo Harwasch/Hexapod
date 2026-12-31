@@ -8,7 +8,6 @@ struct DriftControl {
   static let timeout = 2.0
   static let cruise = 0.62  // 6 cm/s of cross drift at < 0.1 rad
   private var waiting: Double?
-  var waitingForMotion: Bool { waiting != nil || expired }
   private var anchor: Point?
   private var last: Double?
   private var quiet: (picture: Double, telemetry: Double)?
@@ -16,10 +15,6 @@ struct DriftControl {
   private(set) var expired = false
 
   func waited(at now: Double) -> Double { waiting.map { now - $0 } ?? 0 }
-
-  // A neutral air measurement ends the positioning move. Its 21 s
-  // duration cannot count toward the next two-second settling window.
-  mutating func measureAir() { self = DriftControl() }
 
   mutating func brake() {
     moving = nil
@@ -106,11 +101,8 @@ struct DriftControl {
       if !settled { turn.turn = max(-0.09, min(0.09, turn.turn)) }
       return turn
     }
-    let goal = wish.velocity / speed
-    // Centimetres of pose noise can move a nearby bearing by several
-    // degrees. Keep flying the last accepted line in that deadband. A
-    // larger change is a new leg, which must brake before turning.
-    if let moving, (moving * goal).sum() < cos(0.24) {
+    let aim = wish.velocity / speed
+    if let moving, (moving * aim).sum() < cos(0.1) {
       // Brake first, even if the next segment would be proved clear.
       self.moving = nil
       quiet = nil
@@ -118,14 +110,7 @@ struct DriftControl {
       anchor = p
       return hold
     }
-    let aim = moving ?? goal
-    let candidate = Self.ray(toward: aim, visual: visual, controller: controller)
-    // The held line is only a preference. Both live cones and the
-    // bidirectional sweep are still required on every tick.
-    let ray = candidate.flatMap { v -> Point? in
-      guard let moving else { return v }
-      return (moving * v).sum() >= cos(0.1) ? v : nil
-    }
+    let ray = Self.ray(toward: aim, visual: visual, controller: controller)
     if moving == nil || ray == nil {
       moving = nil
       waiting = waiting ?? now
@@ -165,14 +150,14 @@ struct DriftControl {
       waiting = waiting ?? now
       return hold
     }
-    moving = ray
+    moving = aim
     waiting = nil
     anchor = nil
     var result = wish
     result.velocity = ray * min(speed, checked)
     // A simultaneous yaw above the guard threshold suppresses all
     // translation. Keep the camera steady when following a bent path.
-    result.turn = (ray * goal).sum() < cos(0.01) ? 0 : min(0.09, max(-0.09, wish.turn))
+    result.turn = (ray * aim).sum() < cos(0.01) ? 0 : min(0.09, max(-0.09, wish.turn))
     return result
   }
 

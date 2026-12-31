@@ -8,7 +8,6 @@ struct WidePass {
   var lanes: [Flat] = []
   var breadcrumb: [Point]
   var returning = false
-  private(set) var arrivals = 0
   var closest = Double.infinity
   var advanced = 0.0
   var strips = [Strip]()
@@ -31,15 +30,12 @@ struct WidePass {
   var horizonUntil = 0.0
   var searchingYaw = false
   private var baselineAxis: Point?
-  private var retries = 0
-  private(set) var returnReason: String?
   private(set) var samplingLaunch = false
   var weakSince: Double?
   var speedRule = "clearance"
   var start = 0.0
   var previous = Point.zero
   var lastMotion = 0.0
-  private var motion = MotionEvidence()
   var length = 0.0
   var turnUntil = 0.0
   var remembered = -Double.infinity
@@ -61,43 +57,17 @@ struct WidePass {
   // connector should not send the next pass to the same endpoint.
   mutating func resume(at p: Point, now: Double) {
     returning = false
-    retries = 0
-    returnReason = nil
-    baselineAxis = nil
     lanes = []
     breadcrumb = [home]
     closest = .infinity
     advanced = now
     lastMotion = now
     previous = p
-    motion = MotionEvidence()
     weakSince = nil
     searchingYaw = false
     blockedSide = nil
     dwellGoal = nil
     countdown = FlightBudget.touchdown + FlightBudget.travel(from: p, path: [home])
-  }
-
-  /// A refused start is not an exhausted strip. Preserve the observed
-  /// bearing and the entire route back. On the launch baseline, sample
-  /// the opposite direction, still subject to both swept proofs.
-  mutating func retryConnector(body: Pose, now: Double, spare: Double) -> Bool {
-    guard !returning, spare.isFinite, spare > 70, retries < 2,
-      now.isFinite, body.sane, let lane = lanes.first
-    else { return false }
-    retries += 1
-    if let axis = baselineAxis { baselineAxis = -axis }
-    let p = body.position
-    cameraBias = wrapped(body.yaw - atan2(lane.x - p.x, p.z - lane.y))
-    broadside = false
-    advanced = now
-    lastHeadingError = .infinity
-    return true
-  }
-
-  mutating func stopSurvey(_ reason: String) {
-    if !returning { returnReason = reason }
-    returning = true
   }
 
   mutating func replace(with mission: Mission, ceiling: Double) {
@@ -248,12 +218,9 @@ struct WidePass {
         horizonUntil = now + 16
       }
     }
-    if motion.moved(at: p, bound: pose.positionBound(age: age), picture: pose.time) {
-      lastMotion = now
-      retries = 0
-    }
     if (previous - p).length > 0.8 {
       length += (previous - p).length
+      lastMotion = now
       previous = p
     }
     let deltaHome = p - home
@@ -285,26 +252,13 @@ struct WidePass {
       distance / pace + FlightBudget.touchdown + abs(deltaHome.y) / 0.4 + Double(breadcrumb.count)
       * 0.5
     let searching = weakSince.map { now - $0 } ?? 0
-    if !returning {
-      if remaining < countdown + 32 {
-        stopSurvey("strip return budget")
-      } else if lanes.isEmpty {
-        stopSurvey("no remaining strips")
-      } else if searching > 3 && pose.forRecovery(at: now) {
-        stopSurvey("strip bearing lost")
-      } else if now - lastMotion > 13 {
-        stopSurvey("no measured strip motion for 13 s")
-      } else if now - advanced > 7 {
-        if !pose.forApproach(at: now)
-          || !retryConnector(body: body, now: now, spare: remaining - countdown)
-        {
-          stopSurvey("strip connector stalled")
-        }
-      }
-      if returning {
-        advanced = now
-        closest = .infinity
-      }
+    if !returning
+      && (remaining < countdown + 32 || lanes.isEmpty || now - advanced > 7 || now - lastMotion > 13
+        || searching > 3)
+    {
+      returning = true
+      advanced = now
+      closest = .infinity
     }
     // DroneExplorer inspects this column with the same bounded stereo
     // approach and fresh footprint as every other launch.
@@ -342,7 +296,6 @@ struct WidePass {
         if lanes.count == 2 {
           aimAcross(from: p, toward: lanes[1])
         }
-        arrivals += 1
         lanes.removeFirst()
         legStart = p
         triedSince = nil
@@ -473,8 +426,7 @@ struct WidePass {
     }
     // Count only actual attempts to progress. A slow turn or an
     // initial cautious lift says nothing about the next swath.
-    let pinched =
-      now - max(advanced, triedSince ?? now) > 1.2 && now - lastMotion > 3 && speed < 0.38
+    let pinched = now - max(advanced, triedSince ?? now) > 1.2 && speed < 0.38
     if !returning && lanes.count == 1 && range > 4 && pose.source == .camera {
       // A narrow side or overhead beam may limit speed long before it
       // obstructs the lane. Centre within the measured cross-section,
@@ -609,23 +561,5 @@ struct WidePass {
     speedRule = move < speed ? "standoff" : "clearance"
     return .init(
       phase: returning ? .goHome : .explore, velocity: direction * move, gimbalPitch: pitch)
-  }
-}
-
-/// Estimate pace on long chords, but recognize slow progress as soon
-/// as two distinct pictures give disjoint position uncertainty balls.
-struct MotionEvidence {
-  private var origin: Point?
-  private var error = 0.0
-  private var last = -Double.infinity
-
-  mutating func moved(at p: Point, bound: Double, picture: Double) -> Bool {
-    guard p.sane, bound.isFinite, bound >= 0, picture.isFinite, picture > last else { return false }
-    last = picture
-    if let origin, (p - origin).length <= max(Key.size, error + bound) { return false }
-    let moved = origin != nil
-    origin = p
-    error = bound
-    return moved
   }
 }

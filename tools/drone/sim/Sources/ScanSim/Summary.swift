@@ -48,7 +48,7 @@ enum Summary {
     }
     print(
       "Simulated •", tracker ?? "missing model",
-      "• world  flights  contacts  unlanded  far  first%  final%  coarse%  close%  faces5m%  wire-m  step-ms  RSS-KiB  min-views/min  max-settle-s"
+      "• world  flights  contacts  unlanded  far  first%  final%  coarse%  close%  faces5m%  wire-m  step-ms  RSS-KiB"
     )
     for id in groups.keys.sorted() {
       let rows = groups[id]!
@@ -67,9 +67,7 @@ enum Summary {
         pct(last.map(\.coarse).min() ?? 0), pct(last.map(\.close).min() ?? 0),
         pct(last.map(\.facesAtFiveMetres).min() ?? 0),
         rows.map(\.invisibleWireMetres).max() ?? 0, String(format: "%.2f", worst),
-        rows.map(\.peakRSSKiB).max() ?? 0,
-        rows.compactMap(\.breakdown.viewsPerMinute).min().map { String(format: "%.2f", $0) } ?? "—",
-        rows.compactMap(\.breakdown.settlingSeconds).max().map { String(format: "%.2f", $0) } ?? "—")
+        rows.map(\.peakRSSKiB).max() ?? 0)
       if hits + unlanded + far > 0 || minimum < target || final < 0.90 { accepted = false }
     }
     print("Simulated flights", seen.count, "of", (last - first + 1) * n, accepted ? "PASS" : "FAIL")
