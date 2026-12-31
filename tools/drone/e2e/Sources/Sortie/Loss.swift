@@ -197,6 +197,10 @@ private struct Picture: Encodable {
   var velocity: P?
   var clearance: Bool?
   var launchProbe: LaunchProbe?
+  var refusal: Refusal?
+  var depth: DepthAudit?
+  var air: Air?
+  var pitch: Double?
   var landing: Bool?
 }
 
@@ -244,6 +248,7 @@ final class LossFlight {
   private var plan: Footprint
   private var surface: Surface?
   private let encoder = JSONEncoder()
+  private let audit = Audit()
 
   init(_ site: Site, directory: String, python: String, script: String) throws {
     self.site = site
@@ -328,19 +333,36 @@ final class LossFlight {
   {
     let state = snapshot.state
     let arriving = pending.first?.due == i ? pending.removeFirst() : nil
+    var submitted: DepthView?
     if let result, let item = arriving {
       latest = result.pose
-      if let depth = result.depth { explorer.observe(depth) }
+      submitted = result.depth
+      if let submitted { explorer.observe(submitted) }
       item.row.fix = Fix(latest, item.exposure, result.landmarks)
     }
     let wish = explorer.wish(pose: latest, telemetry: state.telemetry, now: state.now)
     let map = explorer.freeSpace()
+    let command: FlightGuardCore.OperatorCommand =
+      launch == nil && i >= 20 && latest.usableLock ? .takeOff : .none
+    let input = GuardInputs(
+      prior: guardCore, map: map, now: state.now, appAt: state.now, pose: latest,
+      telemetry: state.telemetry, command: command, budget: explorer.currentReturnBudget,
+      profile: drone.profile)
     let decision = guardCore.step(
       now: state.now, wish: wish, pose: latest, telemetry: state.telemetry,
       pictureAt: latest.time, space: map, appAt: state.now,
-      command: launch == nil && i >= 20 && latest.usableLock ? .takeOff : .none,
+      command: command,
       returnBudget: explorer.currentReturnBudget)
+    let refusal = try audit.inspect(input, wish: wish, decision: decision, delivered: result != nil)
     if var row = arriving?.row {
+      row.refusal = refusal
+      row.pitch = wish.gimbalPitch
+      if let result {
+        row.air = audit.air(latest, map)
+        if let depth = result.depth {
+          row.depth = DepthAudit(depth, submitted: submitted, map: map)
+        }
+      }
       row.phase = wish.phase.rawValue
       row.reason = String(describing: decision.reason)
       row.action = String(describing: decision.action)
@@ -400,6 +422,7 @@ final class LossFlight {
     try await main.begin(scan: scan.padSpin, profile: drone.profile)
     try await explorer.configure(mission: mission, aircraftCeiling: 15, legalCeiling: 12)
     try explorer.begin(scan: scan, space: site.world.space, profile: drone.profile, resume: nil)
+    audit.begin(explorer.freeSpace())
     _ = await drone.connect()
     snapshot = await drone.stepSnapshot(0.25)
     var airborne = false

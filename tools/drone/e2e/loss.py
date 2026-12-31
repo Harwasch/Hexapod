@@ -11,6 +11,7 @@ from statistics import median
 
 from evidence import EFFECTS, PASSAGES, controls, fmt, rows, scenarios
 from PIL import Image, ImageDraw, ImageFont
+from refusals import report as refusal_report
 
 ROOT = Path(__file__).resolve().parents[3]
 FONT = ROOT / "apps/ios/App/Drone/Fonts/InstrumentSans-SemiBold.ttf"
@@ -457,6 +458,11 @@ def main(root):
         with (root / (name + ".jsonl")).open("w") as f:
             for row in data:
                 print(json.dumps(row, allow_nan=False, separators=(",", ":")), file=f)
+        if any("air" in row for row in data):
+            refusal_report(folder, data, loss_image)
+            detail.extend(
+                [f"[{name.title()} refusal table and geometry]({name}/refusals.md)", ""]
+            )
         if name == "factory-centre":
             initial = Counter(r["cause"] for r in data)
             detail.append("### Factory centre preflight · additional control")
