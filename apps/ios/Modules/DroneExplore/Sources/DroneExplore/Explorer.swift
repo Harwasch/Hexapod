@@ -295,7 +295,8 @@ public actor DroneExplorer: DroneExploring {
     }
     let before = survey?.last
     survey?.observe(depth)
-    if pass != nil, let survey, survey.last != before {
+    if pass != nil, let survey, survey.last != before, let bound = depth.positionBound, bound < 0.30
+    {
       pass?.observed.observe(depth, map: survey.volume)
     }
   }

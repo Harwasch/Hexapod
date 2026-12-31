@@ -1,0 +1,23 @@
+# Position limits
+
+A lock supplies a measurement. Every movement still requires the live guard.
+The planner uses `PoseEstimate.positionBound(age:)`, the three-sigma position
+radius with drift since exposure. Invalid time or a stale lock gives infinite
+error. These gates preserve the former tracker confidence envelope of
+`0.05 / sigma` even when match quality stays high far from launch.
+
+| Reader                                                                         | Required evidence                                                                                                                                                                                                                                                                                                               |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Explorer local navigation, jump recovery and validation during landing         | Camera source and aged radius strictly below 30 cm. Retain the time, displacement and telemetry checks.                                                                                                                                                                                                                         |
+| Explorer station, regroup, air measurement, gimbal slew and transition request | Camera source, confidence at least 0.75 and aged radius at most 20 cm. Station prediction also charges the larger of current and local capture error plus five times local depth noise, capped at 32 cm.                                                                                                                        |
+| Landmarks, DriftControl and DoorTransit                                        | A close anchor and any door approach use the 20 cm gate. A weaker local observation can support retreat below 30 cm through proved air. Drift control must prove the swept stop again. Door movement still requires the independent guard proof.                                                                                |
+| WidePass bearing recovery                                                      | Camera transform, confidence at least 0.65 and radius at most `3 × 0.05 / 0.65` metres.                                                                                                                                                                                                                                         |
+| WidePass transit                                                               | Above 20 cm, require an additional full error radius outside the stationary stopping envelope and on the proposed sweep. Cap the radius at 1.5 m for visual transit and 3 m for GPS. GPS also needs continuous clearance from an earlier visual fix. Camera radii of 30 cm or more permit only level transit at up to 0.35 m/s. |
+| PadPass and landing                                                            | Voluntary descent requires a camera transform, the 20 cm approach gate and a fresh, complete shaft at the stationary footprint. A failed inspection can request help from FlightGuard. Only the guard may order emergency landing.                                                                                              |
+| Volume, SurveyGrid and camera scoring                                          | Direct support, photographic observations and landmarks require capture error below 30 cm. Range evidence carries its capture bound through projection. An unknown ray cannot prove air. A hit can veto movement even if too uncertain to photograph.                                                                           |
+| ScanSim Runner                                                                 | Both launch and picture scoring require a camera transform, camera source and aged radius strictly below 30 cm. Tracking counters still include broad structural fixes.                                                                                                                                                         |
+
+A turn or a landmark match cannot certify translation. FlightGuard checks
+both measured velocities, wind, exposure age, braking, boundary and reserve
+independently. In particular, the sustained draught proof can refuse a
+passage regardless of the quiet hover measurement.

@@ -75,3 +75,14 @@ private func down(_ p: Point, time: Double, relative: Double, bound: Double) -> 
   map.mark(Key(above), solid: true)
   #expect(map.padApproach(from: p, home: home, box: box) == nil)
 }
+
+@Test func broadCaptureKeepsTheObstacleButEarnsNoPhotoOrLandingSupport() {
+  let world = SimulatedWorld()
+  var survey = Survey(volume: Volume(space: world.space, launch: world.launch.position))
+  let p = Point(0.08, 1.26, 0.08)
+  let floor = Key(Point(p.x, 0, p.z))
+  survey.observe(down(p, time: 1, relative: 0.01, bound: 0.30))
+  #expect(survey.requested == 0)
+  #expect(survey.volume.support[floor.column] == nil)
+  #expect(survey.volume.state(floor) == .solid)
+}
