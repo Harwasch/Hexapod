@@ -47,7 +47,7 @@ public struct LandmarkField: Sendable {
     guard (1...8192).contains(w), (1...8192).contains(h), d.metres.count == w * h,
       d.camera.sane, lens.calibrated, (0.04...10).contains(lens.fx), (0.04...10).contains(lens.fy),
       (0...1).contains(lens.cx), (0...1).contains(lens.cy), (0...0.25).contains(d.relativeError),
-      let bound = d.positionBound, (0..<0.30).contains(bound), d.time.isFinite,
+      let bound = d.positionBound, (0...2).contains(bound), d.time.isFinite,
       picture != nil || (0.4...1).contains(d.texture ?? 0)
     else { return }
     for j in 0..<5 {
