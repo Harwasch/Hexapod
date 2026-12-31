@@ -1,0 +1,26 @@
+{
+  "name": "@twin/auth",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node node.mjs",
+    "test": "node --test --test-concurrency=1 test/*.test.mjs",
+    "migrate": "node migrate.mjs",
+    "integration": "node test/integration.mjs"
+  },
+  "dependencies": {
+    "better-auth": "1.7.32",
+    "@better-auth/passkey": "1.7.32",
+    "@better-auth/sso": "1.7.32",
+    "@better-auth/scim": "1.7.32",
+    "pg": "8.23.1",
+    "@xmldom/xmldom": "0.9.12"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0",
+    "otpauth": "9.6.0",
+    "jose": "6.3.1",
+    "xml-crypto": "6.4.0",
+    "wrangler": "4.177.0"
+  }
+}
