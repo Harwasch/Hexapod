@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from app.config import Settings, get_settings
 from app.models.account import FOUNDER_ACCOUNT_ID, Account
 from app.models.base import utcnow
+from app.models.draw import DrawView
 from app.models.privacy import AccountErasure
 from app.models.scene import Element, Revision, Scene, SceneEvent, SceneScan, Sensor
 from app.services import agent_runs, audit, blob_store, full_delete
@@ -116,6 +117,26 @@ def _erase(
 
 
 def _drop_sensor(db: Session, sensor_id: UUID) -> None:
+    # scan_copies deletes derived pictures when stores are supplied. A skip
+    # alone never deletes a picture, and a database-only purge keeps jobs.
+    sid = str(sensor_id)
+    affected = select(DrawView).where(
+        or_(
+            DrawView.source_sensor_ids.contains([sensor_id]),
+            DrawView.skipped.contains([{"sensor_id": sid}]),
+            DrawView.request["hidden_sensor_id"].astext == sid,
+        )
+    )
+    for row in db.scalars(affected.with_for_update()):
+        row.skipped = [item for item in row.skipped if item["sensor_id"] != sid]
+        row.source_sensor_ids = [i for i in row.source_sensor_ids if i != sensor_id]
+        data = row.request.copy()
+        if data.get("hidden_sensor_id") == sid:
+            data["hidden_sensor_id"] = None
+        if any(p["sensor_id"] == sid for p in data.get("context", {}).get("photos", [])):
+            # A partial list would misrepresent the order and counts.
+            del data["context"]
+        row.request = data
     sensor = db.get(Sensor, sensor_id)
     if sensor is None:
         return

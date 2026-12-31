@@ -181,6 +181,7 @@ class ContextPhoto:
     depth_source: Literal["sensor", "model3d", "estimated"]
     depth_scale: float = 1.0
     exposure_gain: float = 1.0
+    scan_revision: int | None = None
 
 
 @dataclass(frozen=True)

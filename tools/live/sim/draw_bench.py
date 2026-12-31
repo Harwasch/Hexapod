@@ -10,6 +10,8 @@ per step includes concurrent work. For a shared CPU run inside a quota scope:
 
 import argparse
 import asyncio
+import base64
+import io
 import json
 import math
 import os
@@ -17,17 +19,17 @@ import resource
 import struct
 import sys
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import cv2
 import numpy as np
 
-from draw import build, worker, worldverse
+from draw import atlas, build, depth, worker, worldverse
 from draw.contract import TARGET, Camera
 from draw.frames import Evidence, Frame
 from draw.scene import SceneCache, original_jpeg
@@ -198,12 +200,12 @@ def place(scans: int, parts: int, triangles: int, photo_mesh: bool = True) -> tu
     return rows, blobs
 
 
-def cameras(count: int) -> list[Frame]:
+def cameras(count: int, size: tuple[int, int] = (1920, 1080)) -> list[Frame]:
     out = []
     for i in range(count):
         eye = np.array([0.3 if i % 2 else W - 0.3, 2.4, 0.3 + (D - 0.6) * (i // 2 % 2)])
-        c = look(eye, np.array([W / 2, 0.6, D / 2]), 1920, 1080, 1000)
-        rgb = np.random.default_rng(i).integers(0, 255, (1080, 1920, 3), np.uint8)
+        c = look(eye, np.array([W / 2, 0.6, D / 2]), *size, size[0] * 1000 / 1920)
+        rgb = np.random.default_rng(i).integers(0, 255, (*size[::-1], 3), np.uint8)
         out.append(Frame(f"camera{i}", 2000, rgb, c, version=1))
     return out
 
@@ -218,7 +220,7 @@ async def main(args: argparse.Namespace) -> None:
         return
     cv2.setNumThreads(1)
     native()  # The production image has already built the library.
-    rows, blobs = place(args.scans, args.parts, 320_000, not args.no_mesh)
+    rows, blobs = place(args.scans, args.parts, args.triangles, not args.no_mesh)
     # All simulated photos share pixels, but each has its own lens, pose and depth.
     small = {}
     if args.scans:
@@ -231,7 +233,7 @@ async def main(args: argparse.Namespace) -> None:
             for r in rows
             if r["layer"] == "photo"
         }
-    if args.auto or args.early:
+    if args.auto or args.early or args.profile:
         await automatic(args, rows, blobs, small)
         return
     cache = SceneCache()
@@ -263,6 +265,23 @@ def auto_totals(
     }
 
 
+def depth_delay(args: argparse.Namespace, count: int) -> float:
+    # One warm call includes the first inference. Only GPU work repeats.
+    return args.modal + max(0, count - 1) * 0.08
+
+
+def dense_reply(count: int) -> bytes:
+    if not count:
+        return b""
+    raw = np.linspace(2, 4, 294 * 518, dtype="f").reshape(1, 294, 518)
+    data = io.BytesIO()
+    if count == 1:
+        np.savez(data, metric_raw=raw)
+    else:
+        np.savez(data, allow_pickle=False, **{f"metric_raw_{i}": raw for i in range(count)})
+    return data.getvalue()
+
+
 async def automatic(args: argparse.Namespace, rows: list, blobs: dict, small: dict) -> None:
     """Run the real poll and job against a local room and in-memory HTTP replies."""
     from draw.contract import DrawBundle, Picture
@@ -273,21 +292,35 @@ async def automatic(args: argparse.Namespace, rows: list, blobs: dict, small: di
     target = look(np.array([W / 2, 1.5, 1.0]), np.array([W / 2, 0.9, D - 2]), *TARGET, 800)
     lens = {k: getattr(target, k) for k in ("width", "height", "fx", "fy", "cx", "cy")}
     roster, images = [], {}
-    for frame in cameras(3):
+    size = tuple(map(int, args.camera.split("x"))) if args.profile else TARGET
+    width, height = size
+    for frame in cameras((args.live or 3) if args.profile else 3, (width, height)):
         c = frame.camera
-        images[frame.sensor] = cv2.resize(frame.rgb, TARGET, interpolation=cv2.INTER_AREA)
+        # Narrower profile lenses leave space for winning scan windows.
+        images[frame.sensor] = (
+            cv2.GaussianBlur(frame.rgb, (7, 7), 1.5) if args.profile else frame.rgb
+        )
         cal = {
             "resolution": c.size,
             "pose": c.to_pose7(),
             "version": 1,
             "registration": "registered",
             "createdAt": "1970-01-01T00:00:00Z",
-            "intrinsics": [c.fx, c.fy, c.cx - 0.5, c.cy - 0.5],
+            "intrinsics": [
+                c.fx * (3.25 if args.profile else 1),
+                c.fy * (3.25 if args.profile else 1),
+                c.cx - 0.5,
+                c.cy - 0.5,
+            ],
         }
         roster.append({"id": frame.sensor, "calibration": cal, "kind": "fixed", "simulated": True})
 
-    depth_delay, model_delay = 0.25, 5.0
-    estimates = photos = 0
+    if args.profile:
+        await profile(args, rows, blobs, small, roster, images, client, target, lens)
+        return
+    model_delay = 5.0
+    estimates = photos = depth_calls = 0
+    depth_seconds = 0.0
     times: dict[str, float] = {}
     requests: Counter[str] = Counter()
     start = 0.0
@@ -348,11 +381,14 @@ async def automatic(args: argparse.Namespace, rows: list, blobs: dict, small: di
             times["to_finish"] = elapsed()
         return None
 
-    async def estimate(rgb: np.ndarray, camera: Camera) -> tuple[np.ndarray, float]:
-        nonlocal estimates
-        estimates += 1
-        await asyncio.sleep(depth_delay)
-        return np.full(rgb.shape[:2], 3, np.float32), 1.0
+    async def remote(frames: list[bytes], metric: bool) -> bytes:
+        nonlocal estimates, depth_calls, depth_seconds
+        estimates += len(frames)
+        depth_calls += 1
+        delay = depth_delay(args, len(frames))
+        depth_seconds += delay
+        await asyncio.sleep(delay)
+        return dense_reply(len(frames))
 
     def elapsed() -> float:
         return round(time.perf_counter() - start, 3)
@@ -361,7 +397,7 @@ async def automatic(args: argparse.Namespace, rows: list, blobs: dict, small: di
         nonlocal photos
         times["to_bundle"] = elapsed()
         photos = len(bundle.photos)
-        assert sum(p.source == "live" for p in bundle.photos) == 3
+        assert sum(p.source == "live" for p in bundle.photos) == len(images)
         await asyncio.sleep(model_delay)
         return Picture(image, *TARGET, model_delay, 0, "Simulated")
 
@@ -371,9 +407,11 @@ async def automatic(args: argparse.Namespace, rows: list, blobs: dict, small: di
             patch.object(client, "post", post),
             patch.object(client, "preview", preview),
             patch.object(client, "thumbnail", thumbnail),
+            patch.object(depth, "modal_remote", return_value=AsyncMock(return_value=remote)),
             patch.object(worker, "adapter", return_value=engine),
             patch.object(engine, "draw", send),
         ):
+            estimate = depth.metric("simulation")
             if args.early:
 
                 async def draw() -> dict:
@@ -381,13 +419,14 @@ async def automatic(args: argparse.Namespace, rows: list, blobs: dict, small: di
                     start = time.perf_counter()
                     await asyncio.sleep(0.05)
                     await worker.poll(client, estimate, False)
-                    assert "to_finish" in times and estimates == 3
+                    assert "to_finish" in times and estimates == len(images)
                     return times
 
                 await early(args, client, draw, requests)
                 return
             for state in ("first", "repeat"):
-                estimates = photos = 0
+                estimates = photos = depth_calls = 0
+                depth_seconds = 0.0
                 times = {}
                 requests = Counter()
                 start = time.perf_counter()
@@ -426,13 +465,13 @@ async def automatic(args: argparse.Namespace, rows: list, blobs: dict, small: di
                             "seconds_from_claim": times,
                             "from_request": scenarios,
                             "photos": photos,
-                            "depth_calls": estimates,
-                            "depth_delay": depth_delay,
+                            "depth_calls": depth_calls,
+                            "depth_delay": depth_seconds,
                             "model_delay": model_delay,
                             "preview_delay": args.latency,
-                            "live": "3 x 1280x720",
+                            "live": f"{len(images)} x {width}x{height}",
                             "scans": args.scans,
-                            "triangles": 320_000,
+                            "triangles": args.triangles,
                         }
                     ),
                     flush=True,
@@ -440,6 +479,209 @@ async def automatic(args: argparse.Namespace, rows: list, blobs: dict, small: di
     finally:
         if hasattr(client, "cool"):
             await client.cool()
+
+
+async def profile(
+    args: argparse.Namespace,
+    rows: list,
+    blobs: dict,
+    small: dict,
+    roster: list,
+    images: dict,
+    client: worker.Client,
+    target: Camera,
+    lens: dict,
+) -> None:
+    """Offline only. Real Atlas packing, validation, inline decode and operation callback."""
+    from buildup.worker import Camera as Source
+    from draw.contract import DrawBundle
+    from draw.frames import Capture, Row
+
+    room = client.room
+    room.roster = {r["id"]: r for r in roster}
+    room.cameras = {sid: Source(last_frame=worker.ms()) for sid in images}
+    roster.extend(
+        {"id": f"scan{i}", "simulated": True, "calibration": None} for i in range(args.parts)
+    )
+    result = cv2.imencode(".jpg", cv2.resize(images["camera0"], TARGET))[1].tobytes()
+    result = result.ljust(args.picture_kb * 1000, b"\0")
+    inline = base64.b64encode(result).decode()
+    seconds: dict[str, float] = defaultdict(float)
+    calls: Counter[str] = Counter()
+    cold = True
+    turn = asyncio.Lock()
+    generation = args.atlas if args.atlas is not None else (11 if args.manual else 4.2)
+    deadline = datetime.now(UTC) + timedelta(seconds=args.deadline)
+    photos = 0
+
+    def record(name: str, start: float) -> None:
+        seconds[name] += time.perf_counter() - start
+        calls[name] += 1
+
+    async def delay(name: str, duration: float) -> None:
+        start = time.perf_counter()
+        await asyncio.sleep(duration)
+        record(name, start)
+
+    async def remote(frames: list[bytes], metric: bool) -> bytes:
+        nonlocal cold
+        async with turn:
+            duration = depth_delay(args, len(frames)) + (args.cold if cold else 0)
+            await delay("modal" if frames else "startup", duration)
+            cold = False
+        return dense_reply(len(frames))
+
+    async def preview(version: int) -> bytes:
+        await asyncio.sleep(args.latency)
+        return blobs[version]
+
+    async def get(path: str) -> object:
+        await delay(path, args.api)
+        if path == "/sensors":
+            return roster
+        assert path == "/draw/snapshot"
+        return {"scans": [], "elements": rows}
+
+    async def post(path: str, body: Row) -> Row | None:
+        stage = body.get("stage", path.split("/")[-1])
+        if stage == "finish":
+            await delay(stage, args.api + len(json.dumps(body)) * 8e-6 / args.mbps)
+            return {}
+        await delay(stage, args.api)
+        if path == "/claim":
+            instant = worker.ms() + (-1000 if body.get("warm") else 4000)
+            for sid, rgb in images.items():
+                room.ring.add(sid, Capture(instant, rgb, None), instant)
+            return {
+                "lease": "simulation",
+                "job": {
+                    "id": "simulation",
+                    "instant": instant,
+                    "hiddenSensorId": None,
+                    "automatic": not args.manual,
+                    "model": "atlas",
+                    "reservedUsd": 1,
+                    "deadline": deadline.isoformat(),
+                },
+            }
+        if path.endswith("/fail"):
+            raise AssertionError(body)
+        return {
+            "camera": {**lens, "pose": target.to_pose7()},
+            "stage": stage,
+            "deadline": deadline.isoformat(),
+            "reservedUsd": 1,
+            "cleanupPending": True,
+        }
+
+    class Offline(worker.Atlas):
+        def estimate_usd(self, bundle: DrawBundle) -> float:
+            nonlocal photos
+            assert bundle.simulated
+            photos = len(bundle.photos)
+            return 0
+
+        async def _api(self, method: str, path: str, body: dict | None = None) -> dict:
+            assert method == "POST" and path == atlas._SUBMIT
+            await delay("upload", len(json.dumps(body)) * 8e-6 / args.mbps)
+            await delay("atlas", generation)
+            await delay("response", len(inline) * 8e-6 / args.mbps)
+            return {
+                "id": "offline",
+                "done": True,
+                "response": {"frames": [{"imageAsset": {"base64": inline}}]},
+            }
+
+        async def retry_cleanup(self) -> None:
+            pass
+
+    def timed(name, fn):
+        def run(*a, **kw):
+            start = time.perf_counter()
+            value = fn(*a, **kw)
+            record(name, start)
+            return value
+
+        return run
+
+    async def slot(job: worker.Job) -> None:
+        await delay("slot", 0)
+
+    async def settled() -> None:
+        await delay("notice", 0.05)
+
+    try:
+        with (
+            patch.object(client, "get", get),
+            patch.object(client, "post", post),
+            patch.object(client, "preview", preview),
+            patch.object(worker.Job, "wait_for_slot", slot),
+            patch.object(worker, "adapter", side_effect=lambda *a: Offline("simulation", deadline)),
+            patch.object(depth, "modal_remote", return_value=AsyncMock(return_value=remote)),
+            patch.object(room, "settled", settled),
+            patch.object(Frame, "rectify", timed("rectify", Frame.rectify)),
+            patch.object(atlas, "_encode", timed("jpeg+depth", atlas._encode)),
+            patch.object(atlas, "encode_depth", timed("log_depth", atlas.encode_depth)),
+            patch.object(atlas, "Picture", timed("decode", atlas.Picture)),
+            patch.object(build, "choose", timed("choose", build.choose)),
+            patch.object(build, "render", timed("guide", build.render)),
+        ):
+            # The scan was read ahead. Keep its construction out of the measured interval.
+            await worker.read_scene(
+                rows,
+                preview,
+                None,
+                cache=client.scan_cache,
+                small=AsyncMock(side_effect=lambda v: small[v]),
+            )
+            assert client.scan_cache.value
+            estimate = client.metric = depth.metric("simulation")
+            client.preload.notice("viewer:sim", True)
+            await asyncio.sleep(args.lead)
+            if calls["startup"]:
+                print(json.dumps({"before_request_startup": round(seconds["startup"], 3)}))
+            for state in ["manual"] if args.manual else ["first", "repeat", "moved"]:
+                if state == "moved":
+                    target = look(
+                        np.array([W / 2, 1.5, 1.0]),
+                        np.array([W / 2 + 0.4, 0.9, D - 2]),
+                        *TARGET,
+                        800,
+                    )
+                seconds.clear()
+                for name in ("calibration_history", "guide", "modal"):
+                    seconds[name] = 0
+                calls.clear()
+                stamp = worker.ms() - 1000
+                for sid, rgb in images.items():
+                    room.ring.add(sid, Capture(stamp, rgb, None), worker.ms())
+                start = time.perf_counter()
+                cpu = time.process_time()
+                await delay("enqueue", args.api)
+                await delay("notice", 0.05)
+                await worker.poll(client, estimate, False)
+                record("total", start)
+                seconds["cpu"] = time.process_time() - cpu
+                assert calls["finish"] == calls["atlas"] == calls["jpeg+depth"] == 1
+                print(
+                    json.dumps(
+                        {
+                            "state": state,
+                            "photos": photos,
+                            "cameras": len(images),
+                            "seconds": {k: round(v, 3) for k, v in seconds.items()},
+                            "calls": calls,
+                        }
+                    ),
+                    flush=True,
+                )
+                await asyncio.gather(*client.cleanups)
+                # A new exposure. Colour changes without invalidating the depth estimate.
+                for rgb in images.values():
+                    rgb ^= 1
+    finally:
+        await client.cool()
+        await client.preload.close()
 
 
 async def fusion(seconds: int) -> None:
@@ -697,10 +939,29 @@ if __name__ == "__main__":
     parser.add_argument("--early", choices=("ready", "joining", "alone", "normal", "low"))
     parser.add_argument("--seconds", type=int, default=35, help="fusion replay duration")
     parser.add_argument("--fusion-child", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--profile", action="store_true", help="time Auto with offline Atlas and RPCs"
+    )
+    parser.add_argument("--manual", action="store_true", help="one manual draw in --profile")
+    parser.add_argument("--camera", default="2304x1296", help="--profile live resolution")
+    parser.add_argument("--api", type=float, default=0.125, help="control round trip (seconds)")
+    parser.add_argument(
+        "--modal", type=float, default=0.5, help="warm call seconds, plus 0.08 per extra window"
+    )
+    parser.add_argument(
+        "--cold", type=float, default=19.5, help="--profile start seconds (disk 19.5, snapshot 6.5)"
+    )
+    parser.add_argument(
+        "--atlas", type=float, help="generation seconds (default 4.2 Auto, 11 manual)"
+    )
+    parser.add_argument("--picture-kb", type=int, default=1200, help="inline result before base64")
+    parser.add_argument("--mbps", type=float, default=25, help="picture and submission transfer")
+    parser.add_argument("--lead", type=float, default=12, help="seconds between open and request")
     parser.add_argument("--auto", action="store_true", help="first and repeated automatic draws")
     parser.add_argument("--worldverse", action="store_true", help="include offline path packaging")
     parser.add_argument("--live", type=int, default=0)
     parser.add_argument("--scans", type=int, default=400)
+    parser.add_argument("--triangles", type=int, default=320_000)
     parser.add_argument("--parts", type=int, default=7)
     parser.add_argument("--latency", type=float, default=0.15)
     parser.add_argument("--capture-wait", type=float, default=5)

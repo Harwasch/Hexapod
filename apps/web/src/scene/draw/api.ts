@@ -57,9 +57,11 @@ export function draws(
       signal.throwIfAborted();
       return get(id);
     },
-    start: async (request: Request) => {
+    start: async (request: Request, group?: string) => {
       if (request.model === "atlas") await consent(["drawProvider"]);
-      const job = await save(base, "POST", request, signal);
+      // Older servers ignore unknown query parameters but reject extra body fields.
+      const url = group ? base + "?sceneGroup=" + encodeURIComponent(group) : base;
+      const job = await save(url, "POST", request, signal);
       if (!signal.aborted && job.status === "queued") wake?.();
       return job;
     },
