@@ -56,6 +56,20 @@ insufficient role, 404 for unavailable resources, 409 for conflicts and 429 for 
 - Scene history and agent model reads omit deleted scan references.
   `VisibleModel` can have empty evidence, held and samples arrays.
 
+## Scan requests
+
+Editors and above can submit `POST /scan-requests` and use
+`POST /scan-requests/video` and `POST /scan-requests/video/finish`.
+Viewers can also call `POST /scan-requests/video/status`. Send the original
+video token in the body for all three video operations. Signed-in requests
+must use the submitting organization. The visitor form and the private
+phone upload link still work without sign-in. Only the operator can list
+requests. Suspended or deleted organizations' requests are unavailable.
+
+At final erasure, requests follow the submitting organization or person.
+Unbound visitor requests match the person's email. The purge ends unfinished
+uploads and deletes the stored video before issuing the receipt.
+
 ## Activity and limits
 
 Owners and Admins use `GET /activity` (newest 100, pass last id as `before`)
@@ -70,7 +84,7 @@ default 3). Builds count against both personal and organization budgets.
 
 ## Activation
 
-From `apps/api`, migrate through 0077 and follow the
+From `apps/api`, migrate from 0090 to 0077 and follow the
 [activity role setup](../apps/api/scripts/audit_roles.md). Stop legacy identity
 writes before the last sync. Run `uv run python -m app.scripts.sync_organizations --dry-run`,
 then `--apply`, and repeat the dry run. Startup with organizations enabled

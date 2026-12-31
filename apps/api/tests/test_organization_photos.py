@@ -122,3 +122,22 @@ def test_mesh_publish(db: Session, tmp_path: Path) -> None:
         )
         == "system"
     )
+
+
+def test_operator_restores_photos(
+    db: Session, scan_files: tuple[Path, Path, list[dict[str, Any]]]
+) -> None:
+    _, out, frames = scan_files
+    head, scan = place(db, frames)
+    assert scan.capture_id
+    photo.publish(db, scan.capture_id, out)
+    db.commit()
+    restored = select(AuditEvent.actor_kind).where(
+        AuditEvent.target_id == scan.id,
+        AuditEvent.account_id == head.owner_id,
+        AuditEvent.action == "scan.photos.restored",
+    )
+    assert fullres_photo.undo(db, scan, apply=False) > 0
+    assert not db.scalar(restored)
+    assert fullres_photo.undo(db, scan, apply=True) > 0
+    assert db.scalar(restored) == "staff"

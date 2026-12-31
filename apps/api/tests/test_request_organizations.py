@@ -17,8 +17,9 @@ from app.storage import S3Storage, get_storage
 from tests.test_organizations import V, accept, issue, login, profile, team
 from tests.test_organizations import api as api
 from tests.test_organizations import sent as sent
-from tests.test_request_videos import FORM, URL, deliver
+from tests.test_request_videos import FORM, deliver
 from tests.test_scan_lockdown import bearer
+from tests.test_scan_requests import URL
 
 VIDEO = URL + "/video"
 
@@ -87,11 +88,12 @@ def test_request_access_stops(inbox: TestClient, db: Session, state: str) -> Non
     org = db.get_one(Account, UUID(h["X-Organization"]))
     setattr(org, state + "_at", utcnow())
     db.commit()
-    for path, extra in [
+    attempts: list[tuple[str, dict[str, object]]] = [
         (VIDEO, {"size": 5}),
         (VIDEO + "/finish", {"parts": ["x"]}),
         (VIDEO + "/status", {}),
-    ]:
+    ]
+    for path, extra in attempts:
         assert inbox.post(path, json=link | extra).status_code == 404
     if state == "deleted":
         operator = bearer(inbox.app.state.settings.api_write_token)  # type: ignore[attr-defined]

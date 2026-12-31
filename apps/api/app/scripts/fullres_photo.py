@@ -58,13 +58,15 @@ def scans(db: Session, scene_id: uuid.UUID, scan_id: uuid.UUID | None) -> list[S
     return found
 
 
-def check_target(db: Session, scan: SceneScan, apply: bool, action: str) -> None:
+def check_target(db: Session, scan: SceneScan, action: str | None = None) -> None:
     if not audit.enabled(db):
         return
-    owner = scan.capture_id and active_scan_owner(db, scan, scan.capture_id, lock=apply)
+    owner = scan.capture_id and active_scan_owner(
+        db, scan, scan.capture_id, lock=action is not None
+    )
     if not owner:
         raise NotFoundError("scan", scan.id)
-    if apply:
+    if action is not None:
         db.info["audit"] = {"actor_kind": "staff"}
         audit.record(db, owner, action, scan.id)
 
@@ -72,7 +74,7 @@ def check_target(db: Session, scan: SceneScan, apply: bool, action: str) -> None
 def queue(db: Session, scan: SceneScan, *, apply: bool = False) -> tuple[uuid.UUID, str]:
     """The pass's job id and its state, or "would queue". A failed run is retried in place."""
     assert scan.capture_id is not None
-    check_target(db, scan, False, "")
+    check_target(db, scan)
     cid = scan.capture_id
     capture_bundles.completed_capture(db, cid)
     job_id = uuid.uuid5(cid, FULLRES_RECIPE)
@@ -86,7 +88,7 @@ def queue(db: Session, scan: SceneScan, *, apply: bool = False) -> tuple[uuid.UU
         raise ConflictError(f"capture {cid} already has job {running} queued or running")
     if not apply:
         return job_id, "would queue" if existing is None else "would retry"
-    check_target(db, scan, True, "scan.photos.queued")
+    check_target(db, scan, "scan.photos.queued")
     job = jobs.create_on_demand(db, cid, JobCreate(recipe=FULLRES_RECIPE), retry_failed=True)
     return job.id, job.status.value
 
@@ -95,7 +97,7 @@ def undo(db: Session, scan: SceneScan, *, apply: bool = False) -> int:
     """Reverse one unmodified swap by appending revisions, never erasing history."""
     from app.api.v1.scenes import append, scene
 
-    check_target(db, scan, False, "")
+    check_target(db, scan)
     head = scene(db, scan.scene_id, lock=True)
     db.refresh(scan, with_for_update=True)
     if scan.scene_id != head.id or scan.deleted_at or not scan.sensor_id:
@@ -175,7 +177,7 @@ def undo(db: Session, scan: SceneScan, *, apply: bool = False) -> int:
                     now,
                 )
     if apply:
-        check_target(db, scan, True, "scan.photos.restored")
+        check_target(db, scan, "scan.photos.restored")
         db.commit()
     return len(previous)
 
