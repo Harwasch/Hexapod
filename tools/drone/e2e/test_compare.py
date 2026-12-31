@@ -49,3 +49,29 @@ def test_selection_accepts_only_module_sources(tmp_path, monkeypatch, name):
     with pytest.raises(ValueError, match="Unexpected"):
         sources(tmp_path, "DroneExplore", "a" * 40)
     assert not list(tmp_path.iterdir())
+
+
+def test_guard_ref_cannot_replace_the_aircraft_or_leave_a_transition(
+    tmp_path, monkeypatch
+):
+    guard = tmp_path / "DroneKit"
+    guard.mkdir()
+    (guard / "Transition.swift").write_text("new guard")
+    world = tmp_path / "DroneSimulated"
+    world.mkdir()
+    (world / "World.swift").write_text("fixed")
+
+    def archive(args):
+        assert args[-2:] == ["old:apps/ios/Modules/DroneKit/Sources", "DroneKit"]
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode="w") as tar:
+            item = tarfile.TarInfo("DroneKit/FlightGuard.swift")
+            item.size = 3
+            tar.addfile(item, io.BytesIO(b"old"))
+        return data.getvalue()
+
+    monkeypatch.setattr("subprocess.check_output", archive)
+    sources(tmp_path, "DroneKit", "old")
+    assert (guard / "FlightGuard.swift").read_text() == "old"
+    assert not (guard / "Transition.swift").exists()
+    assert (world / "World.swift").read_text() == "fixed"

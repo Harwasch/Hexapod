@@ -251,6 +251,7 @@ final class LossFlight {
   private let encoder = JSONEncoder()
   private let audit = Audit()
   private let metre: MetreLog?
+  private let direction: DirectionLog?
   private let mode: DeliveryMode
   private var order = PhoneOrder()
 
@@ -265,9 +266,10 @@ final class LossFlight {
     self.site = site
     self.directory = directory
     metre = try MetreLog(directory)
+    direction = try DirectionLog(directory)
     sensor = try VirtualCamera(
       seed: site.world.seed, without: ProcessInfo.processInfo.environment["SORTIE_WITHOUT"] ?? "")
-    codec = try Codec(directory, python, script)
+    codec = try Codec(direction == nil ? directory : "-", python, script)
     seed = site.world.seed
     drone = SimulatedDrone(world: site.world, clock: .virtual)
     guardCore = FlightGuardCore(profile: drone.profile, controls: controls)
@@ -305,7 +307,7 @@ final class LossFlight {
     frame?.time = state.now + Double(link.received) / 1000
     pending.append(
       Pending(row: row, frame: frame, exposure: exposure, due: tick + (link.complete + 49) / 50))
-    if state.flight == .flying && tick % 6 == 0 {
+    if direction == nil && state.flight == .flying && tick % 6 == 0 {
       plan.observe(exposure)
       surface?.observe(exposure)
     }
@@ -384,7 +386,16 @@ final class LossFlight {
       pictureAt: latest.time, space: map, appAt: order.appAt,
       command: command,
       returnBudget: order.budget)
-    let refusal = try audit.inspect(input, wish: wish, decision: decision, delivered: result != nil)
+    let refusal = try audit.inspect(
+      input, wish: wish, decision: decision, delivered: result != nil || direction != nil,
+      alternatives: direction == nil)
+    if let direction {
+      try direction.append(
+        input, i: i, n: arriving?.row.n, state: state, wish: wish, decision: decision,
+        refusal: refusal, explorer: explorer, paired: arriving?.row.telemetry,
+        exposure: arriving?.exposure, estimate: result?.pose)
+      return decision
+    }
     try metre?.append(
       input, wish: wish, decision: decision, options: refusal?.options, truth: state.truth,
       n: arriving?.row.n,
@@ -453,7 +464,7 @@ final class LossFlight {
   func run(explorer: isolated DroneExplorer = DroneExplorer()) async throws {
     let mission = try confirm()
     let scan = site.spin()
-    try await raw.begin(scan: scan.padSpin, profile: drone.profile)
+    if direction == nil { try await raw.begin(scan: scan.padSpin, profile: drone.profile) }
     try await main.begin(scan: scan.padSpin, profile: drone.profile)
     try await explorer.configure(mission: mission, aircraftCeiling: 15, legalCeiling: 12)
     try explorer.begin(scan: scan, space: site.world.space, profile: drone.profile, resume: nil)
@@ -466,13 +477,21 @@ final class LossFlight {
     guard (1...750).contains(limit) else { throw DroneFailure.refused("Observation length") }
     var truncated = false
     for i in 0..<(limit * 20 + 3) {
+      try direction?.checkpoint(i)
+      if direction != nil && snapshot.state.flight == .flying && i % 5 == 0 {
+        if surface == nil { surface = Surface(site.world) }
+        plan.observe(snapshot.state.truth)
+        surface?.observe(snapshot.state.truth)
+      }
       let finished = airborne && snapshot.state.flight == .grounded || launch == nil && i >= 200
       truncated = truncated || (!finished && i >= limit * 20)
       let done = finished || truncated
       if !done && i % 2 == 0 {
         let original = try capture(i)
-        let result = await raw.observe(original)
-        record(result)
+        if direction == nil {
+          let result = await raw.observe(original)
+          record(result)
+        }
       }
       var result: Observation?
       if let input = delivery(i) { result = await main.observe(input) }

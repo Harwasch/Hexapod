@@ -177,7 +177,11 @@ struct OptionsAudit: Encodable {
         }
         // The guard's measured-motion clause vetoes every speed on this
         // ray. Skip only definite mismatches, never the rounding boundary.
-        if moving.contains(where: { ($0 * d).sum() < cos(0.1) - 1e-12 }) { continue }
+        if !FlightGuardCore.requiredProof.contains("transition"),
+          moving.contains(where: { ($0 * d).sum() < cos(0.1) - 1e-12 })
+        {
+          continue
+        }
         let result = input.replay(.init(phase: .explore, velocity: d * speed))
         guard result.reason == .explorer, !result.landing, let stick = input.profile.fullStick
         else { continue }
@@ -209,6 +213,7 @@ struct Refusal: Encodable {
   var options: OptionsAudit?
   var yawError, altitudeError, padDistance: Double?
   var queriedSpeedLimit: Double?
+  var provedRequest: Double?
   var owner = "guard"
   var cause: String { conditions.first ?? "other" }
 
@@ -225,7 +230,7 @@ struct Refusal: Encodable {
 
   init(
     _ input: GuardInputs, _ wish: FlightWish, _ decision: FlightGuardCore.Decision, offset: Double?,
-    heights: (Double, Double)?
+    heights: (Double, Double)?, alternatives: Bool = true
   ) throws {
     let t = input.telemetry
     let pose = input.pose
@@ -263,7 +268,7 @@ struct Refusal: Encodable {
       yawError = abs(atan2(sin(delta), cos(delta)))
     }
     let rates = [visual, controller].compactMap { $0 }
-    if t.flight == .flying && input.command == .none {
+    if alternatives && t.flight == .flying && input.command == .none {
       options = OptionsAudit(input, rates: rates, request: wish.velocity, brake: brake, age: age)
     }
     if decision.landing {
@@ -298,7 +303,13 @@ struct Refusal: Encodable {
     let unit = moving ? wish.velocity / wish.velocity.norm : P(0, 1, 0)
     // Separate measured braking calls from the initial request and any
     // binary search. The guard calls these in visual then FC order.
-    var end = sweeps.count
+    // The transition proof may append a final map probe after both stops.
+    let transition =
+      FlightGuardCore.requiredProof.contains("transition")
+      && sweeps.last.map {
+        $0.limit == 0.001 && $0.unit == P(-1, 0, 0) && $0.half.min() > 1.5
+      } == true
+    var end = sweeps.count - (transition ? 1 : 0)
     var brakes = [String]()
     for (index, v) in [visual, controller].enumerated().reversed() {
       guard let v, v.norm > 0 else { continue }
@@ -315,6 +326,9 @@ struct Refusal: Encodable {
       }
     }
     let probes = sweeps.prefix(end)
+    if !alternatives {
+      provedRequest = probes.filter { $0.limit == $0.proved }.map(\.limit).max() ?? 0
+    }
     if let altitudeError, altitudeError > 0.1 + min(0.1, 2 * pose.error) {
       conditions.append("height mismatch")
     }
@@ -335,6 +349,7 @@ struct Refusal: Encodable {
         conditions.append("outside envelope")
       }
     }
+    if transition { conditions.append("transition map") }
     for (index, v) in [visual, controller].enumerated() {
       guard let v, v.norm > 0 else {
         angle.append(nil)
@@ -346,7 +361,15 @@ struct Refusal: Encodable {
         conditions.append(index == 0 ? "visual direction" : "FC direction")
       }
     }
-    conditions.append(contentsOf: brakes.reversed())
+    // In the transition guard a failed braking proof returns before
+    // attempting a change of direction. Preserve the old audit order otherwise.
+    if FlightGuardCore.requiredProof.contains("transition") {
+      conditions.insert(
+        contentsOf: brakes.reversed(),
+        at: conditions.firstIndex { $0.hasSuffix("direction") } ?? conditions.count)
+    } else {
+      conditions.append(contentsOf: brakes.reversed())
+    }
     if conditions.isEmpty { conditions = ["other blocked"] }
     if options?.starts.contains(where: { !$0.isEmpty }) == true {
       owner = "request"
@@ -370,7 +393,8 @@ final class Audit {
     return Air(body, volume, spin)
   }
   func inspect(
-    _ input: GuardInputs, wish: FlightWish, decision: FlightGuardCore.Decision, delivered: Bool
+    _ input: GuardInputs, wish: FlightWish, decision: FlightGuardCore.Decision, delivered: Bool,
+    alternatives: Bool = true
   ) throws -> Refusal? {
     if decision.action == .takeOff, let body = input.pose.body,
       let yaw = input.telemetry.attitude?.y
@@ -381,7 +405,9 @@ final class Audit {
     guard delivered, input.pose.usableLock else { return nil }
     switch decision.reason {
     case .grounded, .takingOff, .explorer, .landed: return nil
-    default: return try Refusal(input, wish, decision, offset: offset, heights: heights)
+    default:
+      return try Refusal(
+        input, wish, decision, offset: offset, heights: heights, alternatives: alternatives)
     }
   }
 }

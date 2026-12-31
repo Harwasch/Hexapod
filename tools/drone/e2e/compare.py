@@ -25,6 +25,7 @@ HARNESS = (
     "Loss",
     "Refusal",
     "Metre",
+    "Direction",
     "Handoff",
     "Paths",
     "World",
@@ -47,7 +48,11 @@ def revision(ref):
 def sources(root, module, commit):
     # No checkout, no branch-supplied package manifest or build script.
     tree = f"{commit}:{MODULES}/{module}/Sources"
-    data = subprocess.check_output(["git", "archive", "--format=tar", tree])
+    command = ["git", "archive", "--format=tar", tree]
+    if module == "DroneKit":
+        # Keep the aircraft, world, transport and mission sources fixed.
+        command.append("DroneKit")
+    data = subprocess.check_output(command)
     names = set()
     changed = False
     with tarfile.open(fileobj=io.BytesIO(data)) as archive:
@@ -59,6 +64,7 @@ def sources(root, module, commit):
                 not item.isfile()
                 or path.is_absolute()
                 or ".." in path.parts
+                or not path.parts
                 or path.parts[0] not in (module, "CTracking")
             ):
                 raise ValueError(f"Unexpected branch input {path}")
@@ -101,8 +107,10 @@ def prepare(work):
         shutil.copytree(MODULES / package / "Sources" / sub, root / name)
 
 
-def build(work, tracker, explorer, output):
+def build(work, tracker, explorer, output, guard=None):
     root = work / "Sources"
+    if guard:
+        sources(root, "DroneKit", guard)
     sources(root, "DroneTrack", tracker)
     sources(root, "DroneExplore", explorer)
     with (output / "build.log").open("w") as log:
@@ -267,6 +275,9 @@ def main():
     parser.add_argument("explorer", nargs="?")
     parser.add_argument("--before", default="HEAD")
     parser.add_argument("--before-explorer")
+    parser.add_argument("--guard", default="HEAD")
+    parser.add_argument("--before-guard", default="HEAD")
+    parser.add_argument("--seed", type=int, default=2)
     parser.add_argument(
         "--seconds", type=int, default=20, choices=range(1, 91), metavar="1..90"
     )
@@ -285,10 +296,21 @@ def main():
         help="omit camera ablations in both arms, preserving full camera simulation",
     )
     args = parser.parse_args()
+    if not 0 <= args.seed < 2**64:
+        parser.error("Seed must be an unsigned 64-bit integer")
+    os.environ["SORTIE_SEED"] = str(args.seed)
     start = time.monotonic()
     refs = [
-        (revision(args.before), revision(args.before_explorer or args.before)),
-        (revision(args.tracker), revision(args.explorer or args.tracker)),
+        (
+            revision(args.before),
+            revision(args.before_explorer or args.before),
+            revision(args.before_guard),
+        ),
+        (
+            revision(args.tracker),
+            revision(args.explorer or args.tracker),
+            revision(args.guard),
+        ),
     ]
     sites = ["home", "factory"] if args.site == "both" else [args.site]
     scripted = args.site == "passages"
@@ -303,7 +325,7 @@ def main():
         if scripted
         else f"First {args.seconds} s or until touchdown or launch refusal. Count · share · seconds. A window can end in flight. A dash means untested. Each recovered picture counts once. Launch checks probe map travel after a refusal with stationary uncertainty, omitting additional drift and spread. Raw replay uses the same path without codec or transport. Earlier ScanSim coverage used a stand-in tracker.",
         "",
-        f"Harness and guard from this checkout ({revision('HEAD')}). Disabled effects — {args.without or 'none'}.",
+        f"Seed {args.seed}. Harness from this checkout ({revision('HEAD')}). Disabled effects — {args.without or 'none'}.",
         "",
     ]
     paired = not (args.flight_only or args.without)
@@ -318,13 +340,17 @@ def main():
     with tempfile.TemporaryDirectory(prefix="compare-") as temp:
         work = Path(temp)
         prepare(work)
-        for arm, (tracker, explorer) in zip(("before", "after"), refs, strict=True):
+        for arm, (tracker, explorer, guard) in zip(
+            ("before", "after"), refs, strict=True
+        ):
             dst = out / arm
             dst.mkdir()
-            print(f"{arm} C {tracker[:10]} G {explorer[:10]}", flush=True)
-            lines.append(f"- {arm.title()} C {tracker} G {explorer}")
+            print(
+                f"{arm} C {tracker[:10]} G {explorer[:10]} A {guard[:10]}", flush=True
+            )
+            lines.append(f"- {arm.title()} C {tracker} G {explorer} A {guard}")
             mode = args.mode if arm == "after" else args.before_mode or args.mode
-            binary = build(work, tracker, explorer, dst)
+            binary = build(work, tracker, explorer, dst, guard)
             measurements.append(
                 {
                     name: passage(binary, dst, name, args.without)

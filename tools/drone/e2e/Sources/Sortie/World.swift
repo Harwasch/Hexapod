@@ -22,18 +22,21 @@ struct Site {
   let lot: AreaProposal
   let avoid: [AreaProposal]
 
-  init(_ name: String, pad: SIMD2<Double> = [20, 32.5], fixture: SimulatedWorld? = nil) throws {
+  init(
+    _ name: String, pad: SIMD2<Double> = [20, 32.5], fixture: SimulatedWorld? = nil,
+    seed: UInt64 = 2
+  ) throws {
     passage = Passage(rawValue: name)
     switch name {
-    case "glass": world = SimulatedWorld(home: 4, seed: 2)
-    case "home", "doorway", "lowlight": world = SimulatedWorld(home: 1, seed: 2)
-    case "factory-centre": world = SimulatedWorld(site: .factory, seed: 2)
+    case "glass": world = SimulatedWorld(home: 4, seed: seed)
+    case "home", "doorway", "lowlight": world = SimulatedWorld(home: 1, seed: seed)
+    case "factory-centre": world = SimulatedWorld(site: .factory, seed: seed)
     case "factory":
       // Clear aisle facing the first machine within the phone's 5 m range.
-      world = try SimulatedWorld(site: .factory, seed: 2).launching(at: [2, -5])
+      world = try SimulatedWorld(site: .factory, seed: seed).launching(at: [2, -5])
     case "ranch":
       // Start beside the east barn, with a facade in LiDAR range.
-      world = try SimulatedWorld(site: .property, seed: 2).launching(at: pad)
+      world = try SimulatedWorld(site: .property, seed: seed).launching(at: pad)
     default:
       guard let fixture else { throw DroneFailure.refused("Unknown site") }
       world = fixture

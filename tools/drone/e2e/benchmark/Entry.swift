@@ -3,7 +3,10 @@ import Foundation
 @main struct Comparison {
   static func main() async throws {
     let args = CommandLine.arguments
-    let site = try Site(args[2])
+    guard let seed = UInt64(ProcessInfo.processInfo.environment["SORTIE_SEED"] ?? "2") else {
+      exit(2)
+    }
+    let site = try Site(args[2], seed: seed)
     if args[1] == "control" {
       try await control(site, scenario: site.passage, input: args[3], without: args[4])
     } else {

@@ -117,3 +117,15 @@ private func checkOrders(_ map: any FreeSpace) throws {
     #expect(sampled == [2 * n + 1])
   }
 }
+
+@Test func pairedScenesChangeOnlyWithTheSelectedSeed() throws {
+  for name in ["home", "ranch", "factory"] {
+    let standard = try Site(name)
+    let same = try Site(name, seed: 2)
+    let other = try Site(name, seed: 1)
+    #expect(standard.world.boxes == same.world.boxes)
+    #expect(standard.world.wind == same.world.wind)
+    #expect(other.world.seed == 1)
+    #expect(other.world.boxes != same.world.boxes || other.world.wind != same.world.wind)
+  }
+}

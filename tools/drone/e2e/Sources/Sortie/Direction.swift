@@ -1,0 +1,128 @@
+import DroneExplore
+import DroneKit
+import DroneSimulated
+import Foundation
+
+/// Read-only measurements after the live decision. No truth reaches the pilot.
+final class DirectionLog {
+  let folder: String
+  let file: FileHandle
+  let encoder = JSONEncoder()
+  init?(_ directory: String) throws {
+    guard ProcessInfo.processInfo.environment["SORTIE_DIRECTION"] == "1" else { return nil }
+    folder = directory
+    let path = folder + "/ticks.jsonl"
+    guard FileManager.default.createFile(atPath: path, contents: nil) else {
+      throw DroneFailure.unsupported
+    }
+    file = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+    encoder.outputFormatting = .sortedKeys
+  }
+
+  // Block at a completed tick with the aircraft, pending frames, codec, tracker,
+  // map, guard and RNGs intact. The next grant comes only inside a new slot.
+  func checkpoint(_ tick: Int) throws {
+    if tick % 10 != 0 { return }
+    let pause = folder + "/pause"
+    guard FileManager.default.fileExists(atPath: pause) else { return }
+    try Data(String(tick).utf8).write(
+      to: URL(fileURLWithPath: folder + "/waiting"), options: .atomic)
+    guard readLine() == "resume", !FileManager.default.fileExists(atPath: pause) else {
+      throw DroneFailure.refused("No slot")
+    }
+  }
+
+  struct Tick: Encodable {
+    let i: Int
+    let n: Int?
+    let flight: Telemetry.Flight
+    let truth, rate: P
+    let gap: Double
+    let minimum, battery, budget: Double?
+    let noProgress, waited, pitch, targetPitch: Double?
+    let slowHistory: Bool?
+    let speedLimit, maxFree, pairedTime: Double?
+    let heightError, velocityError: Double?
+    let estimate: P?
+    let phase: FlightWish.Phase
+    let wish: P
+    let turn: Double
+    let sticks: Sticks
+    let goal: P?
+    let seeking, returning, pad, waiting, expired: Bool
+    let time, stamp: Double
+    let lock: Bool
+    let visual, controller, paired: P?
+    let confidence: Double
+    let bound: Double?
+    let action, reason: String
+    let landing: Bool
+    let help: String?
+    let causes: [String]
+    let crossed: Bool
+    let half: P?
+    let pictureLag, telemetryLag: Double?
+    let error, allowance: Double?
+  }
+  // Mirror only inside explorer isolation. The comparison must also compile
+  // against the pre-settling explorer. Absence of drift state is explicit.
+  private func flag(_ mirror: Mirror, _ key: String) -> Bool {
+    mirror.descendant(key) as? Bool ?? false
+  }
+  func append(
+    _ input: GuardInputs, i: Int, n: Int?, state: SimulationState, wish: FlightWish,
+    decision: FlightGuardCore.Decision, refusal: Refusal?, explorer: isolated DroneExplorer,
+    paired: Telemetry?, exposure: Exposure?, estimate: PoseEstimate?
+  ) throws {
+    let view = Mirror(reflecting: explorer)
+    let drift = view.descendant("drift").map { Mirror(reflecting: $0) }
+    let pose = input.pose
+    let v = pose.velocity
+    let fc = input.telemetry.velocity.flatMap { pose.body?.worldRate($0) }
+    let s = decision.sticks
+    let direction = wish.velocity.norm > 0 ? wish.velocity / wish.velocity.norm : P.zero
+    let crossed =
+      decision.reason == .explorer && (s.forward != 0 || s.right != 0 || s.up != 0)
+      && [v, fc].compactMap { $0 }.contains {
+        $0.norm > 0.03 && ($0 * direction).sum() < $0.norm * cos(0.1)
+      }
+    let p = state.truth.body.position
+    var budget: Double?
+    if case .seconds(let time) = input.budget, time.isFinite { budget = time }
+    let sample = Tick(
+      i: i, n: n, flight: state.flight, truth: p, rate: state.truth.velocity,
+      gap: state.truth.world.clearance(at: p, halfExtents: input.profile.halfExtents),
+      minimum: state.minimumClearance.isFinite ? state.minimumClearance : nil,
+      battery: input.telemetry.batteryPercent, budget: budget,
+      noProgress: (view.descendant("sinceProgress") as? Double).map { input.now - $0 },
+      waited: (drift?.descendant("waiting") as? Double).map { input.now - $0 },
+      pitch: input.telemetry.gimbalPitch, targetPitch: wish.gimbalPitch,
+      slowHistory: Mirror(reflecting: input.prior).descendant("slowHistory") as? Bool,
+      speedLimit: refusal?.queriedSpeedLimit,
+      maxFree: refusal?.provedRequest,
+      pairedTime: paired?.receivedAt,
+      heightError: refusal?.altitudeError,
+      velocityError: pose.usableLock ? pose.velocityError : nil, estimate: pose.body?.position,
+      phase: wish.phase, wish: wish.velocity, turn: wish.turn, sticks: s,
+      goal: explorer.goalPosition,
+      seeking: explorer.seekingLock,
+      returning: flag(view, "returning")
+        || (view.descendant("pass", "some", "returning") as? Bool == true),
+      pad: flag(view, "inspectingPad"), waiting: (drift?.descendant("waiting") as? Double) != nil,
+      expired: drift.map { flag($0, "expired") } ?? false,
+      time: input.now, stamp: pose.time, lock: pose.usableLock, visual: v, controller: fc,
+      paired: paired?.velocity.flatMap { pose.body?.worldRate($0) },
+      confidence: pose.confidence, bound: pose.usableLock ? pose.positionBound(age: 0) : nil,
+      action: String(describing: decision.action), reason: String(describing: decision.reason),
+      landing: decision.landing,
+      help: decision.helpReason.map { String(describing: $0) }, causes: refusal?.conditions ?? [],
+      crossed: crossed, half: refusal?.sweeps.first?.half,
+      pictureLag: exposure.map { input.now - $0.time },
+      telemetryLag: exposure.flatMap { e in paired.map { $0.receivedAt - e.time } },
+      error: exposure.flatMap { e in estimate?.body.map { ($0.position - e.body.position).norm } },
+      allowance: estimate.flatMap { $0.usableLock ? $0.positionBound(age: 0) : nil })
+    var data = try encoder.encode(sample)
+    data.append(10)
+    try file.write(contentsOf: data)
+  }
+}
