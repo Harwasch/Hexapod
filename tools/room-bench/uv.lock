@@ -232,6 +232,16 @@ wheels = [
 ]
 
 [[package]]
+name = "msgspec"
+version = "0.23.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/7b/72/c9d89595763e54800d2c136efadfb65c8ae789bc85b8a0c890358f967667/msgspec-0.23.0.tar.gz", hash = "sha256:a0d57d3ca7734542eb6861e72d974ab051e6cf73ea6b01b263f77170593362be", size = 378550, upload-time = "2026-11-28T19:29:08.14Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/59/7a/910a8ff19a5e759f6775eb9efc3b27c509d8c3705f142ab18b9ef3ae0c48/msgspec-0.23.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:c08f294663135183bd633efd843645687285a445054a876c37506d4e9de7d80b", size = 236624, upload-time = "2026-11-28T19:27:50.272Z" },
+    { url = "https://files.pythonhosted.org/packages/ad/b3/60af281f93ed9d357f51a648d6ce79fc604100248ba80de42af4a91b87c2/msgspec-0.23.0-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:0b8a3cf17156120cc845762a98cfa19f0d02297d338ba529a7d403b2c69ed99e", size = 238651, upload-time = "2026-11-28T19:27:55.626Z" },
+]
+
+[[package]]
 name = "mujoco"
 version = "4.2.0"
 source = { registry = "https://pypi.org/simple" }
@@ -421,6 +431,7 @@ dependencies = [
     { name = "coacd" },
     { name = "fast-simplification" },
     { name = "lpips" },
+    { name = "msgspec" },
     { name = "mujoco" },
     { name = "rtree" },
     { name = "torch" },
@@ -442,6 +453,7 @@ requires-dist = [
     { name = "coacd", specifier = ">=1.0.5" },
     { name = "fast-simplification", specifier = ">=0.2.0" },
     { name = "lpips", specifier = "==0.1.4" },
+    { name = "msgspec", specifier = ">=0.19,<1" },
     { name = "mujoco", specifier = ">=4.2,<4.3" },
     { name = "rtree", specifier = ">=1.4.1" },
     { name = "torch", specifier = "==2.16.0+cpu", index = "https://download.pytorch.org/whl/cpu" },

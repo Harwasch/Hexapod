@@ -33,7 +33,7 @@ All four accept --model INPUT.glb and --out NEW.glb.
 
 
 def invocation(route: Route, minutes: float) -> list[str]:
-    prompt = f"""Rebuild the simulated room as an accurate simulation-ready scene.
+    prompt = f"""Rebuild this room as a physically accurate 3D scene.
 You have {minutes:g} minutes from launch. Work in /room. Save a valid room.glb early,
 then update it atomically as you improve it. The session stops at the deadline.
 Use only /training/room.json, its listed JPEGs and axial uint16 mm depth (zero missing),
@@ -231,6 +231,7 @@ async def run(
     if not room.is_dir():
         raise ValueError("simulated room directory missing")
     login = sandbox.Claude.installed()
+    login.require_lifetime(minutes)
     with TemporaryDirectory() as scratch:
         job = prepare(room, Path(scratch) / "job", route, without_drafts=without_drafts)
         backup = baseline((job.training / "scan.glb").read_bytes())
@@ -239,6 +240,8 @@ async def run(
         folder = out / f"{route}-{uuid.uuid4().hex}"
         with judging(job.judge) as endpoint:
             async with egress.proxy() as proxy:
+                # Staging and judge startup are outside the builder clock.
+                login.require_lifetime(minutes)
                 code, seconds = await execute(job, login, endpoint, proxy, minutes)
         versions = records(job.judge / "versions.jsonl")
         logs = records(job.work / "tools.jsonl")

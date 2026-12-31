@@ -1,11 +1,15 @@
 """Build a fresh namespace for either route. Never fall back to host execution."""
 
+import mmap
 import os
 import shutil
 import sys
 import sysconfig
+import time
 from dataclasses import dataclass
 from pathlib import Path
+
+import msgspec
 
 from .inputs import Session
 
@@ -30,6 +34,14 @@ def intel_render_node() -> Path | None:
     return None
 
 
+class _Expiry(msgspec.Struct):
+    expiresAt: int
+
+
+class _Login(msgspec.Struct):
+    claudeAiOauth: _Expiry
+
+
 @dataclass(frozen=True)
 class Claude:
     executable: Path
@@ -37,7 +49,7 @@ class Claude:
 
     @classmethod
     def installed(cls) -> "Claude":
-        # Only check metadata. Neither the host config nor the login is parsed.
+        # Discovery is metadata-only. Check lifetime before launching the builder.
         folder = Path.home() / ".claude"
         credentials = folder / ".credentials.json"
         if (
@@ -52,6 +64,24 @@ class Claude:
         if not executable:
             raise ValueError("Claude Code executable missing")
         return cls(Path(executable).resolve(strict=True), credentials)
+
+    def require_lifetime(self, minutes: float) -> None:
+        # Project only the millisecond expiry. Unknown fields are skipped by the
+        # typed decoder. Neither the JSON document nor any token is copied out.
+        try:
+            fd = os.open(self.credentials, os.O_RDONLY | os.O_NOFOLLOW)
+            with (
+                os.fdopen(fd, "rb") as stream,
+                mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data,
+            ):
+                expires = msgspec.json.decode(data, type=_Login).claudeAiOauth.expiresAt
+        except (OSError, ValueError, msgspec.DecodeError):
+            raise ValueError("Claude Code login expiry missing or malformed") from None
+        remaining_ns = expires * 1_000_000 - time.time_ns()
+        if remaining_ns <= 0:
+            raise ValueError("Claude Code login expired")
+        if remaining_ns < (minutes + 30) * 60_000_000_000:
+            raise ValueError("Claude Code login needs the run duration plus 30 minutes remaining")
 
 
 def command(
@@ -135,11 +165,12 @@ def command(
     mount(Path(sysconfig.get_path("purelib")), "/opt/packages")
     mount(BLENDER, "/opt/blender")
     mount(Path.home() / ".cache/torch" / WEIGHTS, "/opt/weights/" + WEIGHTS)
-    modules = ["__init__", "__main__", "model", "inputs", "scores"]
+    modules = ["__init__", "__main__", "model", "scores"]
+    mount(TOOLS / "views.py", "/tools/room_bench/inputs.py")
     tools = ["check", "propose"]
     if job.route == "C":
         modules.extend(["editing", "fit", "paint", "dynamics", "overlaps", "physics"])
-        mount(TOOLS.parents[1] / "sim/worldops_sim/scene.py", "/tools/worldops_sim/scene.py")
+        mount(job.work.parent / "scene.py", "/tools/room_bench/scene.py")
         env["MUJOCO_GL"] = "disable"
         tools.extend(["fit", "paint", "overlaps", "physics"])
     for module in modules:

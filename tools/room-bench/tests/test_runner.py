@@ -3,8 +3,10 @@
 import asyncio
 import base64
 import json
+import re
 import signal
 import sys
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -25,7 +27,16 @@ def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> sandbox.Claude:
     home = tmp_path / "user"
     config = home / ".claude"
     config.mkdir(parents=True)
-    (config / ".credentials.json").write_text('{"fake":"login-fixture"}')
+    (config / ".credentials.json").write_text(
+        json.dumps(
+            {
+                "claudeAiOauth": {
+                    "expiresAt": time.time_ns() // 1_000_000 + 4 * 60 * 60_000,
+                    "accessToken": "login-fixture",
+                }
+            }
+        )
+    )
     (config / "settings.json").write_text("unrelated settings")
     (home / ".claude.json").write_text("unrelated sessions")
     for sub in ("projects/old", "skills", "plugins", "hooks", "memory"):
@@ -113,6 +124,113 @@ def test_refusals(tmp_path: Path, room: Path, monkeypatch: pytest.MonkeyPatch) -
     (tmp_path / ".claude" / ".credentials.json").symlink_to(room / "room.json")
     with pytest.raises(ValueError, match="login required"):
         asyncio.run(runner.run(room, "A"))
+
+
+@pytest.mark.parametrize(
+    ("minutes", "remaining_ms", "reason"),
+    [
+        (10, -1, "expired"),
+        (10, 40 * 60_000 - 1, "plus 30 minutes"),
+        (10, 40 * 60_000, None),
+        (runner.DEFAULT_MINUTES, 120 * 60_000 - 1, "plus 30 minutes"),
+        (runner.DEFAULT_MINUTES, 120 * 60_000, None),
+        (120, 149 * 60_000, "plus 30 minutes"),
+        (120, 151 * 60_000, None),
+    ],
+)
+def test_expiry(
+    minutes: float,
+    remaining_ms: int,
+    reason: str | None,
+    fake: sandbox.Claude,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 1_900_000_000_000
+    monkeypatch.setattr(time, "time_ns", lambda: now * 1_000_000)
+    content = json.dumps(
+        {"claudeAiOauth": {"accessToken": "login-fixture", "expiresAt": now + remaining_ms}}
+    )
+    fake.credentials.write_text(content)
+    if reason is None:
+        fake.require_lifetime(minutes)
+    else:
+        with pytest.raises(ValueError, match=reason) as exc:
+            fake.require_lifetime(minutes)
+        assert "login-fixture" not in str(exc.value)
+    assert fake.credentials.read_text() == content
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        '{"claudeAiOauth":{"accessToken":"login-fixture"}}',
+        '{"claudeAiOauth":{"expiresAt":"login-fixture"}}',
+        '{"claudeAiOauth":{"expiresAt":true}}',
+        '{"claudeAiOauth":{"expiresAt":4200000000000},"bad":"login-fixture"',
+        "not JSON login-fixture",
+    ],
+)
+def test_bad_expiry_refused_before_staging(
+    room: Path,
+    tmp_path: Path,
+    fake: sandbox.Claude,
+    contents: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake.credentials.write_text(contents)
+    monkeypatch.setattr(runner, "prepare", lambda *a, **kw: pytest.fail("started staging"))
+    monkeypatch.setattr(
+        sys, "argv", ["runner", "--route", "C", str(room), "--out", str(tmp_path / "out")]
+    )
+    assert runner.main() == 1
+    output = capsys.readouterr()
+    assert "expiry missing or malformed" in output.err
+    assert "login-fixture" not in output.out + output.err
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("route", ["A", "C"])
+def test_builder_view(route: Route, room: Path, tmp_path: Path, fake: sandbox.Claude) -> None:
+    # Inject origin-labelled names into the host input as well as the flag.
+    source = room / "room.json"
+    doc = json.loads(source.read_text())
+    for row in doc["frames"]:
+        row["id"] = "Simulated-" + row["id"]
+    source.write_text(json.dumps(doc))
+    (room / "drafts/box.glb").rename(room / "drafts/SIM_box.glb")
+    job = prepare(room, tmp_path / "job", route)
+    endpoint = tmp_path / "socket"
+    endpoint.touch()
+    args = sandbox.command(
+        job,
+        endpoint,
+        runner.invocation(route, 90),
+        https_socket=endpoint,
+        claude=fake,
+        deadline=100.0,
+    )
+    visible = args[args.index("--") + 1 :]
+    for i, arg in enumerate(args):
+        if arg == "--setenv":
+            visible.extend(args[i + 1 : i + 3])
+        if arg not in ("--bind", "--ro-bind", "--dev-bind"):
+            continue
+        src, dst = Path(args[i + 1]), Path(args[i + 2])
+        visible.append(str(dst))
+        if dst.parts[1] not in ("tools", "training", "room"):
+            continue
+        for path in src.rglob("*") if src.is_dir() else [src]:
+            visible.append(str(dst / path.relative_to(src)))
+            if path.suffix in (".json", ".py") or path.name == "tool":
+                visible.append(path.read_text())
+    assert set(json.loads((job.training / "room.json").read_bytes())) == {"frames"}
+    if route == "C":
+        assert (job.training / "drafts/draft-0.glb").read_bytes() == scene_bytes()
+    assert all(
+        not re.search(r"simulat|(?<![a-z0-9])sim(?![a-z0-9])", item, re.IGNORECASE)
+        for item in visible
+    )
 
 
 def test_mounts_login(room: Path, tmp_path: Path, fake: sandbox.Claude) -> None:

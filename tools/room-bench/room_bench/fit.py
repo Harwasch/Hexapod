@@ -9,6 +9,7 @@ from agent.rendering import Geometry, render
 from numpy.typing import NDArray
 from scipy.spatial.transform import Rotation
 
+from .inputs import require_depth
 from .model import Row, load_glb, move_node, surface
 
 F = NDArray[np.float64]
@@ -53,8 +54,7 @@ def observe(
     camera: Frame, others: list[Geometry], mesh: trimesh.Trimesh, gap: float
 ) -> Observation:
     depth = camera.depth
-    if depth is None or not camera.simulated:
-        raise ValueError("simulated depth required")
+    require_depth(camera)
     h, w = depth.shape
     scale = np.divide([w, h], camera.image.shape[1::-1])
     small = replace(

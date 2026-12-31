@@ -21,6 +21,9 @@ def test_split(room: Path, tmp_path: Path) -> None:
     assert (c.training / "drafts/box.glb").read_bytes() == scene_bytes()
     assert not (a.training / "unlisted.jpg").exists()
     assert "private" not in (a.training / "room.json").read_text()
+    # Staging must never turn an unmarked manifest into an eligible source.
+    with pytest.raises(ValueError, match="simulated"):
+        prepare(a.training, tmp_path / "again", "A")
     train = frames(a.training)
     assert len(train) == 4 and len(manifest(a.judge)) == 2
     assert all(not held(f.stored_digest) and f.depth.dtype == np.uint16 for f in train)
@@ -45,6 +48,7 @@ def test_split(room: Path, tmp_path: Path) -> None:
         ("symlink", "unsafe"),
         ("duplicate", "duplicate"),
         ("real", "simulated"),
+        ("false_flag", "simulated"),
         ("split", "split"),
         ("scan", "missing file"),
         ("jpeg", "cannot identify"),
@@ -82,6 +86,8 @@ def test_refuse(room: Path, tmp_path: Path, case: str, reason: str) -> None:
         doc["frames"].append(row)
     elif case == "real":
         doc.pop("simulated")
+    elif case == "false_flag":
+        doc["simulated"] = False
     elif case == "split":
         doc["frames"] = [row]
     elif case == "jpeg":
@@ -106,6 +112,7 @@ def test_output(tmp_path: Path) -> None:
     folder = tmp_path / "out"
     write_room(folder, data, seconds=12.5, log=[{"tool": "check"}], versions=[{"kept": True}])
     doc = json.loads((folder / "room.json").read_bytes())
+    assert doc["simulated"] is True
     assert (folder / "room.glb").read_bytes() == data
     assert doc["seconds"] == 12.5 and doc["tools"] and doc["versions"]
     nodes = {n["name"]: n for n in header(data)["nodes"]}

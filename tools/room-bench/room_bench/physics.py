@@ -49,7 +49,7 @@ def physics(data: bytes, cameras: list[Frame]) -> tuple[bytes, Row]:
         or not np.isfinite(d.qpos).all()
         or not np.isclose(d.time, 3)
     ):
-        raise ValueError("unstable numerical simulation")
+        raise ValueError("unstable numerical integration")
     held = supports(world)
     remaining = pairs(world.hits())
     objects: dict[str, Row] = {}

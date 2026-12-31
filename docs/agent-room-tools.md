@@ -38,7 +38,9 @@ it repeats these with the time used, tool log and versions.
 - `check`: renders the model at the training photos. PSNR, LPIPS and depth error, with side-by-side pictures.
 - `propose`: a separate judge process scores the model on its own quarter of the **allowed** photos (`agent.held_split`'s
   rule). It keeps a version that gains beyond noise on one metric and loses on none, exactly as the live judge does. It
-  returns totals and the worst regions, never the photos. The builder's sandbox can't read the judge's folder.
+  returns totals and the worst regions, never the photos. As in the live judge, each proposal on either route can return
+  up to three 3D bounding boxes of held-out depth points near the worst grid cell in each selected view. The builder's
+  sandbox can't read the judge's folder.
 
 ## Tools for C only
 

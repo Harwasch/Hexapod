@@ -1,10 +1,8 @@
 """Shared +Y GLB to +Z MuJoCo conversion and convex penetration queries."""
 
 import io
-import sys
 from dataclasses import dataclass
 from itertools import combinations
-from pathlib import Path
 
 import mujoco as mj
 import numpy as np
@@ -12,11 +10,9 @@ import trimesh
 from agent.geometry import Frame
 from numpy.typing import NDArray
 
+from . import scene
+from .inputs import require_depth
 from .model import GlbEditor, Model, Row, load_glb
-
-# tools/sim is an unpackaged sibling. In the builder only scene.py is mounted.
-sys.path.append(str(Path(__file__).resolve().parents[2] / "sim"))
-from worldops_sim import scene
 
 F = NDArray[np.float64]
 LIMIT = 0.005
@@ -44,10 +40,10 @@ def pairs(hits: list[Hit]) -> list[Row]:
 
 class World:
     def __init__(self, data: bytes, cameras: list[Frame]) -> None:
-        if not cameras or any(
-            not f.simulated or f.depth is None or not f.depth.any() for f in cameras
-        ):
-            raise ValueError("expected simulated training depth")
+        for frame in cameras:
+            require_depth(frame)
+        if not cameras or any(not f.depth.any() for f in cameras):
+            raise ValueError("expected valid training depth")
         self.model = load_glb(data, require_metadata=True)
         rows = self.model.rows
         self.names = [r["name"] for r in rows]
@@ -96,7 +92,7 @@ def solid(model: Model, row: Row, i: int) -> Row:
     if not shell and not mesh.is_volume:
         raise ValueError(f"expected closed solid for {name}")
     # Keep closed floor and wall solids separate. Open architectural surfaces
-    # use the simulator's plane and tile builder. Never hull an entire room.
+    # use the engine's plane and tile builder. Never hull an entire room.
     obj = scene.SceneObject(
         str(i),
         scene.from_y_up(mesh.vertices),

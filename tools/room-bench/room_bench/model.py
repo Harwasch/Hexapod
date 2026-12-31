@@ -204,13 +204,15 @@ def write_room(
     run: Row | None = None,
 ) -> None:
     """Validate the very bytes being published, keeping UVs and transforms intact."""
+    from .inputs import ORIGIN
+
     model = load_glb(data, final=True)
     model.geometry()
     if not math.isfinite(seconds) or seconds < 0:
         raise ValueError("invalid elapsed time")
     report = json.dumps(
         {
-            "simulated": True,
+            **ORIGIN,
             "objects": model.rows,
             **({"run": run} if run is not None else {}),
             "seconds": seconds,

@@ -1,4 +1,4 @@
-"""Bake an object's visible surface from simulated RGB-D training views."""
+"""Bake an object's visible surface from RGB-D training views."""
 
 import io
 from dataclasses import dataclass
@@ -14,6 +14,7 @@ from PIL import Image
 from scipy.ndimage import distance_transform_edt
 from scipy.spatial import cKDTree
 
+from .inputs import require_depth
 from .model import GlbEditor, Model, Row, binary_chunk, header, load_glb
 
 F = NDArray[np.float64]
@@ -118,8 +119,9 @@ class Samples:
 
 
 def sample(atlas: Atlas, scene: list[Geometry], f: Frame) -> Samples:
-    if not f.simulated or f.depth is None or not f.depth.any():
-        raise ValueError("simulated depth required")
+    require_depth(f)
+    if not f.depth.any():
+        raise ValueError("valid depth required")
     ids, front = render(scene, f)
     target = ids[:, :, 0] > 0
     sharp = focused(f.image, target)

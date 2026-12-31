@@ -193,7 +193,8 @@ folder under `runs/`. Use `--out` to change that parent. The launcher expects a
 standalone Linux `claude` executable on PATH, a current login at
 `~/.claude/.credentials.json` and the prerequisites above. The command uses
 `claude -p`, `claude-opus-5-6` and high effort. The two prompts differ only by C's
-extra tools.
+extra tools. The host requires the simulated input flag and preserves it in the
+final report. The builder gets a frame-only manifest with local view IDs.
 
 The login file is mounted read-only in a fresh tmpfs home. Code in that namespace
 can read this one file. The host's Claude configuration, history, skills, hooks,
@@ -201,7 +202,10 @@ plugins and other session files stay outside. The runner disables customization,
 MCP and session persistence, clears inherited environment variables and discards
 CLI stdout and stderr. Only the existing proxy to `api.anthropic.com:443` is
 available. The session cannot update the host login or use other login endpoints.
-Use a current sign-in before starting a run.
+The runner checks only the login expiry before staging and again at launch.
+The login must cover the run plus 30 minutes, so a default run needs two hours
+remaining and a 10-minute dry run needs 40 minutes. Missing or malformed expiry
+data stops the run.
 
 The builder clock starts after input validation and judge startup. It includes
 bubblewrap launch. The bridge sends SIGINT during the last second, reserving at

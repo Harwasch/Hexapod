@@ -1,1 +1,1 @@
-"""Local reconstruction on explicitly simulated rooms."""
+"""Local room reconstruction."""

@@ -133,8 +133,16 @@ def test_inside(room: Path, tmp_path: Path, route: Route) -> None:
     (job.work / "room.glb").write_bytes(scene_bytes())
     (job.judge / "sentinel").write_text("private")
     script = """
-import json, socket, subprocess, os, sys
+import json, socket, subprocess, os, sys, re
 from pathlib import Path
+def neutral(value):
+    return not re.search(r"simulat|(?<![a-z0-9])sim(?![a-z0-9])",value,re.I)
+assert all(neutral(k) and neutral(v) for k,v in os.environ.items())
+for root in ("/tools","/training","/room"):
+    for path in Path(root).rglob("*"):
+        assert neutral(str(path)),path
+        if path.suffix in (".py",".json"):
+            assert neutral(path.read_text()),path
 assert not Path(sys.argv[1]).exists()
 assert not Path(sys.argv[2]).exists()
 assert not Path("/home").exists()
@@ -234,16 +242,18 @@ def test_only_render_device_and_runtime(
         "/tools/bin/check": sandbox.TOOLS / "tool",
         "/tools/bin/propose": sandbox.TOOLS / "tool",
     }
-    for name in ("__init__", "__main__", "model", "inputs", "scores"):
+    allowed["/tools/room_bench/inputs.py"] = sandbox.TOOLS / "views.py"
+    for name in ("__init__", "__main__", "model", "scores"):
         allowed[f"/tools/room_bench/{name}.py"] = sandbox.TOOLS / f"{name}.py"
     if route == "C":
         allowed["/tools/bin/fit"] = sandbox.TOOLS / "tool"
         allowed["/tools/bin/paint"] = sandbox.TOOLS / "tool"
         allowed["/tools/bin/overlaps"] = sandbox.TOOLS / "tool"
         allowed["/tools/bin/physics"] = sandbox.TOOLS / "tool"
-        allowed["/tools/worldops_sim/scene.py"] = (
+        allowed["/tools/room_bench/scene.py"] = job.work.parent / "scene.py"
+        assert (job.work.parent / "scene.py").read_bytes() == (
             sandbox.TOOLS.parents[1] / "sim/worldops_sim/scene.py"
-        )
+        ).read_bytes()
         for name in ("editing", "fit", "paint", "dynamics", "overlaps", "physics"):
             allowed[f"/tools/room_bench/{name}.py"] = sandbox.TOOLS / f"{name}.py"
     mounts = [(args[i + 2], Path(args[i + 1])) for i, opt in enumerate(args) if opt == "--ro-bind"]
