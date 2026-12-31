@@ -73,7 +73,9 @@ def test_single_organization_head() -> None:
     from alembic.script import ScriptDirectory
 
     graph = ScriptDirectory.from_config(Config("alembic.ini"))
-    assert graph.get_heads() == ["0077_organizations"]
+    assert graph.get_heads() == ["0082_tenant_scope"]
+    scope = graph.get_revision("0082_tenant_scope")
+    assert scope and scope.down_revision == "0077_organizations"
     head = graph.get_revision("0077_organizations")
     assert head and head.down_revision == "0090_scan_request_videos"
 
@@ -106,7 +108,7 @@ def test_upgrade_from_video_release(alembic_config: Config, engine: Engine) -> N
     finally:
         command.upgrade(alembic_config, "head")
     with engine.begin() as db:
-        assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0077_organizations"
+        assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0082_tenant_scope"
         assert (
             db.scalar(
                 text("""SELECT m.role FROM memberships m JOIN people p ON p.id=m.person_id

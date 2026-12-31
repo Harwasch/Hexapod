@@ -37,7 +37,8 @@ def test_scope_upgrade(engine: Engine, db: Session) -> None:
         assert not c.scalar(
             text("select relrowsecurity from pg_class where oid='scenes'::regclass")
         )
-        with pytest.raises(DBAPIError):
+        c.execute(text("CREATE ROLE teloverse_tenant NOLOGIN"))
+        with pytest.raises(DBAPIError, match="Tenant policies required"):
             c.execute(
                 text("select public.teloverse_scope(:tenant,NULL)"), dict(tenant=GUEST_ACCOUNT_ID)
             )
@@ -103,8 +104,13 @@ def test_pool(engine: Engine, db: Session, protected: None) -> None:
         pool.dispose()
 
 
-def test_coverage(engine: Engine, protected: None) -> None:
-    with engine.begin() as c:
+def test_coverage(engine: Engine) -> None:
+    from app.scripts.tenant_security import install
+
+    # Install and inspect in one rolled-back transaction, including under rule removal.
+    with engine.connect() as c:
+        c.execute(text("CREATE ROLE teloverse_tenant NOLOGIN"))
+        install(c)
         c.execute(text("SET LOCAL ROLE teloverse_tenant"))
         enabled = set(
             c.scalars(
@@ -112,6 +118,11 @@ def test_coverage(engine: Engine, protected: None) -> None:
         and row_security_active(oid)""")
             )
         )
+        for table, expr in c.execute(
+            text("SELECT tablename,qual FROM pg_policies WHERE policyname='scoped'")
+        ):
+            assert "current_user" in expr.lower() and "teloverse_tenant" in expr
+            assert "teloverse.tenant" in expr or "SELECT" in expr, table
         assert enabled == set(
             [
                 "accounts",
@@ -257,3 +268,80 @@ def test_key_and_founder(api: TestClient, db: Session, engine: Engine, protected
     with counting(engine) as operator:
         assert api.get(V + "/scenes", headers=bearer(settings.api_write_token)).is_success
     assert all("teloverse_scope" not in s for s in operator)
+
+
+def test_scope_sql(engine: Engine, protected: None) -> None:
+    from uuid import uuid4
+
+    migration = load(
+        str(Path(app.__file__).resolve().parents[1] / "alembic/versions/0082_tenant_scope.py")
+    )
+    with engine.connect() as c, Operations.context(MigrationContext.configure(c)):
+        migration.downgrade()
+        migration.upgrade()
+        definition = c.scalar(text("select prosrc from pg_proc where proname='teloverse_scope'"))
+        assert definition and definition.count(",true)") == 3
+        with pytest.raises(DBAPIError), c.begin_nested():
+            c.execute(text("SELECT public.teloverse_scope(NULL,NULL)"))
+        key = uuid4()
+        c.execute(
+            text("SELECT public.teloverse_scope(:tenant,:place)"),
+            dict(tenant=GUEST_ACCOUNT_ID, place=key),
+        )
+        assert c.scalar(text("select current_user")) == "teloverse_tenant"
+        for setting, expected in (("tenant", GUEST_ACCOUNT_ID), ("place", key)):
+            assert c.scalar(
+                text("select current_setting(:key,true)"), dict(key="teloverse." + setting)
+            ) == str(expected)
+        c.rollback()
+        assert c.scalar(text("select current_user=session_user"))
+        assert not c.scalar(text("select current_setting('teloverse.tenant',true)"))
+        assert not c.scalar(text("select current_setting('teloverse.place',true)"))
+
+
+def test_role_guard(engine: Engine, db: Session) -> None:
+    from app.services.tenant_scope import bind
+
+    db.execute(text("select 1"))
+    with pytest.raises(RuntimeError):
+        bind(db, FOUNDER_ACCOUNT_ID, None)
+
+
+def test_handler_context() -> None:
+    from unittest.mock import Mock, patch
+    from uuid import uuid4
+
+    from app.api.gate import Caller
+    from app.services.place_keys import PlaceGrant
+    from app.services.tenant_scope import protect
+
+    scene = uuid4()
+    request = Mock(method="GET", scope={"route": Mock(path_format="/api/v1/scenes/{scene_id}")})
+    db = Mock()
+    for caller in (
+        Caller("customer", GUEST_ACCOUNT_ID, shared_place=scene),
+        Caller(
+            "place-key",
+            GUEST_ACCOUNT_ID,
+            place_key=PlaceGrant(uuid4(), GUEST_ACCOUNT_ID, scene, ()),
+        ),
+    ):
+        request.state.caller = caller
+        with patch("app.services.tenant_scope.bind") as bind:
+            protect(request, db)
+            bind.assert_called_once_with(db, GUEST_ACCOUNT_ID, scene)
+    request.scope["route"].path_format = "/api/v1/organizations"
+    request.state.caller = Caller("customer", GUEST_ACCOUNT_ID)
+    with patch("app.services.tenant_scope.bind") as bind:
+        protect(request, db)
+        bind.assert_not_called()
+
+
+def test_first_confirmation_cost(api: TestClient, engine: Engine, protected: None) -> None:
+    settings = state(api).settings
+    with counting(engine) as before:
+        login(api, "early")
+    settings.tenant_rls = True
+    with counting(engine) as after:
+        login(api, "later")
+    assert len(after) == len(before) + 1
