@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# An ephemeral, socket-only PostgreSQL cluster and a loopback API.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../../.." && pwd)
+export PATH="$(pg_config --bindir):$PATH"
+export PYTHONPATH="$repo/apps/api:$repo/tools/live:${PYTHONPATH:-}"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+export PYTHONDONTWRITEBYTECODE=1 AWS_EC2_METADATA_DISABLED=true
+dir=$(mktemp -d "${TMPDIR:-$HOME/.cache}/sortie.XXXXXX")
+cleanup() {
+  if [[ -n ${api_pid:-} ]]; then kill "$api_pid" 2>/dev/null || true; wait "$api_pid" || true; fi
+  if [[ -f "$dir/db/postmaster.pid" ]]; then pg_ctl -D "$dir/db" -m fast -w stop; fi
+  rm -rf "$dir"
+}
+trap cleanup EXIT
+initdb -U pilot -D "$dir/db" -A trust -E UTF8 --locale=C --no-sync >"$dir/setup"
+pg_ctl -D "$dir/db" -l "$dir/postgres" -o "-k $dir -h '' -F" -w start || { cat "$dir/postgres"; exit 1; }
+export DATABASE_URL="postgresql+psycopg://pilot@/postgres?host=$dir"
+export ALEMBIC_DATABASE_URL=$DATABASE_URL
+export API_WRITE_TOKEN=$(cat /proc/sys/kernel/random/uuid)
+export DRONE_SCANS=owner LIVEKIT_URL=ws://127.0.0.1:1
+export LIVEKIT_API_KEY=$(cat /proc/sys/kernel/random/uuid)
+export LIVEKIT_API_SECRET=$(cat /proc/sys/kernel/random/uuid)
+export ANTHROPIC_API_KEY=$(cat /proc/sys/kernel/random/uuid)
+port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
+export DRONE_API_PORT=$(port) E2E_PORT=$(port)
+export API_CORS_ORIGINS="http://127.0.0.1:$E2E_PORT"
+(cd "$repo/apps/api"; python3 -m alembic upgrade head) > "$dir/migrate" 2>&1 || { tail -40 "$dir/migrate"; exit 1; }
+(cd "$dir"; exec python3 "$here/server.py") >"$dir/api.log" 2>&1 &
+api_pid=$!
+python3 - "$DRONE_API_PORT" <<'PY' || { tail -40 "$dir/api.log"; exit 1; }
+import socket, sys, time
+for i in range(400):
+    try:
+        socket.create_connection(("127.0.0.1", int(sys.argv[1])),timeout=.1).close()
+        break
+    except OSError:
+        time.sleep(.1)
+else:
+    raise TimeoutError("API startup")
+PY
+python3 "$here/scan.py" "$@" || { tail -35 "$dir/api.log"; exit 1; }

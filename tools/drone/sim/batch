@@ -2,29 +2,54 @@
 # One process per shard. Only the Swift toolchain and this checkout are needed.
 set -euo pipefail
 usage() {
-    echo 'Usage: batch [summary] indoor|outdoor FIRST_SEED LAST_SEED OUTPUT [BATTERIES]' >&2
+    echo 'Usage: batch [summary|compare] indoor|outdoor FIRST_SEED LAST_SEED OUTPUT [BATTERIES]' >&2
+    echo '       batch fit REPLAY OUTPUT [DIRECTORY|MANIFEST]' >&2
     exit 64
 }
-summary=0
-if [[ ${1:-} == summary ]]; then summary=1; shift; fi
+pkg=$(cd -- "$(dirname -- "$0")" && pwd)
+scratch=${SWIFT_SCRATCH:-"$pkg/.build"}
+args=(--package-path "$pkg" --jobs 2 --disable-sandbox --scratch-path "$scratch" -c release)
+build_simulator() {
+    swift build "${args[@]}" >&2
+    bin=$(swift build "${args[@]}" --show-bin-path)/ScanSim
+}
+mode=run
+case ${1:-} in
+    fit)
+        shift
+        (( $# == 2 || $# == 3 )) || usage
+        build_simulator
+        if [[ -d ${3:-} ]]; then
+            manifest=$3/inputs.json
+            if [[ ! -f $manifest ]]; then manifest="$pkg/inputs.json"; fi
+            exec "$bin" --fit "$1" "$2" "$manifest" "$3"
+        fi
+        exec "$bin" --fit "$@"
+        ;;
+    summary|compare) mode=$1; shift ;;
+esac
 (( $# == 4 || $# == 5 )) || usage
 group=$1 first=$2 last=$3 out=$4 batteries=${5:-1}
 [[ $group == indoor || $group == outdoor ]] || usage
 [[ $first =~ ^[1-9][0-9]{0,4}$ && $last =~ ^[1-9][0-9]{0,4}$ &&
    $batteries =~ ^[1-9][0-9]?$ && -n $out ]] || usage
 (( last >= first && last - first < 1000 && batteries <= 64 )) || usage
-pkg=$(cd -- "$(dirname -- "$0")" && pwd)
-scratch=${SWIFT_SCRATCH:-"$pkg/.build"}
-args=(--package-path "$pkg" --jobs 2 --disable-sandbox --scratch-path "$scratch" -c release)
-swift build "${args[@]}" >&2
-bin=$(swift build "${args[@]}" --show-bin-path)/ScanSim
-if (( summary )); then
+build_simulator
+if [[ $mode == summary ]]; then
     exec "$bin" --summary "$group" "$first" "$last" "$out" "$batteries"
 fi
-# Atomic directory creation prevents accidental replacement of another shard.
+model=${TRACK_MODEL:-"$pkg/tracker.json"}
+flags=(--model "$model" --batteries "$batteries")
+if [[ $group == outdoor ]]; then flags+=(--mixed); fi
 mkdir -p -- "$out"
 shard=$out/$group-$first-$last
+if [[ $mode == compare ]]; then
+    # Never mix diagnostics into a reportable shard.
+    shard=$out/compare-$group-$first-$last
+    mkdir -- "$shard"
+    flags+=(--diagnostic)
+    "$bin" "$shard/baseline" "$((last-first+1))" "$((first-1))" "${flags[@]}" --baseline
+    exec "$bin" "$shard/landmarks" "$((last-first+1))" "$((first-1))" "${flags[@]}"
+fi
 mkdir -- "$shard"
-flags=(--batteries "$batteries")
-if [[ $group == outdoor ]]; then flags+=(--mixed); fi
 exec "$bin" "$shard" "$((last-first+1))" "$((first-1))" "${flags[@]}"

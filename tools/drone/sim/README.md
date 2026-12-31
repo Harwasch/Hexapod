@@ -41,32 +41,11 @@ error above 1 m, a first battery below 30% factory or 50% ranch, or
 a final score below 90%. A one-battery run can meet its first-pass mark
 and still fail the final goal.
 
-### Local reference flights
+### Historical results
 
-Use these single-battery observations as diagnostics. Expect a failing
-summary at the current coverage levels. A successful shard process
-means that it produced measurements. RSS includes scoring and replay data.
-
-| Site    | Seed | Coarse |  Close | Home error | Mean / p95 step |   Peak RSS |
-| ------- | ---: | -----: | -----: | ---------: | --------------: | ---------: |
-| Factory |    1 | 31.33% | 10.57% |    0.024 m |  0.88 / 4.49 ms | 271284 KiB |
-| Ranch   |    2 | 22.41% |  0.49% |    0.026 m |  1.61 / 8.32 ms | 194736 KiB |
-
-Both landed without contact. The factory met its first-pass goal on
-that seed. The ranch did not. Its 284 m of travel produced 1,813 m²
-of new two-view coverage, about 6.4 m² per metre. At that yield, 50%
-would require about 634 m, or 1.10 m/s for the entire usable 576 s.
-The camera frequently lost useful texture when pointing down. These
-are measured planning and observation losses. They do not establish
-a physical limit. No 90% multibattery result is established.
-
-The small-site check scored 88.56% in the yard (seed 8) and 84.55% in
-the studio (seed 9) on the earlier all-face measure. Both landed within
-5 cm without contact. These are regressions against 92.46% and 94.32%
-from before the guard revision. The current guard needs a wider stopping
-envelope. At the pad, the camera did not establish a discretionary landing
-across that full footprint and the flights used the reserve-triggered
-landing. Keep those misses visible in the summary.
+Every previously published flight used the stand-in tracker, including
+the factory and ranch videos. Those results measure simulated geometry.
+They cannot establish coverage with DroneTrack.
 
 ### Several batteries
 

@@ -17,10 +17,13 @@ import Testing
 }
 
 @Test func mildRollingShutterAndSmear() async throws {
+  try await checkSmear(DroneTracker())
+}
+
+private func checkSmear(_ tracker: isolated DroneTracker) throws {
   let key = Room.view(Room.pose(), 0)
-  let tracker = DroneTracker()
-  try await tracker.begin(scan: Room.scan([key]), profile: Room.profile)
-  let start = await tracker.track(key.picture, telemetry: nil)
+  try tracker.begin(scan: Room.scan([key]), profile: Room.profile)
+  let start = tracker.track(key.picture, telemetry: nil)
   let pose = Room.pose(0.02, yaw: 0.01)
   var frame = Room.view(pose, 0.05).picture
   let src = frame.luma
@@ -30,7 +33,7 @@ import Testing
       frame.luma[y * 480 + x] = UInt8((Int(src[j - 1]) + 2 * Int(src[j]) + Int(src[j + 1])) / 4)
     }
   }
-  let shaken = await tracker.track(frame, telemetry: nil)
+  let shaken = tracker.track(frame, telemetry: nil)
   let camera = try #require(shaken.camera)
   #expect(distance(camera.position - pose.position) < 0.05)
   #expect(shaken.confidence < start.confidence)
@@ -43,7 +46,7 @@ import Testing
       frame.luma[y * 480 + x] = UInt8(sum / min(39, x + 1))
     }
   }
-  #expect(await tracker.track(frame, telemetry: nil).confidence < 0.5)
+  #expect(tracker.track(frame, telemetry: nil).confidence < 0.5)
 }
 
 @Test func movingForegroundReducesTrust() async throws {

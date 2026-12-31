@@ -3,6 +3,7 @@
 import csv
 import math
 import sys
+from itertools import groupby
 from pathlib import Path
 from statistics import mean
 
@@ -60,6 +61,16 @@ def transit(name, rows):
     legal = sum(r["usable"] and r["limit"] > 0 and r["actual"] <= r["bound"] for r in rows)
     fits = sum(r["usable"] and r["clearance"] >= r["bound"] for r in rows)
     lock = sum(r["cue"] == "camera" for r in rows)
+    stereo = sum(r["cue"] == "camera" and r.get("stereoInliers", 0) >= 24 for r in rows)
+    coast = sum(r["cue"] == "coast" for r in rows)
+    gps = sum(r["cue"] == "gps" for r in rows)
+    print(name, f"camera {lock}/{count} ({100*lock/count:.2f}%, including {stereo} local stereo),",
+          f"coast {coast}, GPS {gps}, unavailable {count-lock-coast-gps}")
+    def absence(texture):
+        def missing(row):
+            return row["cue"] != "camera" and (not texture or row["textured"])
+        return max((len(list(part)) for gap, part in groupby(rows, missing) if gap), default=0)
+    print(name, f"longest camera gap (all/textured) {absence(False)/10:.1f}/{absence(True)/10:.1f} s")
     # Last approach to within 2 m of the spin, at image texture.
     end = max((i for i, r in enumerate(rows) if math.hypot(r["x"], r["z"]) > 2), default=-1)
     first = next((i for i in range(end+1, count) if rows[i]["textured"]), None)
@@ -78,9 +89,27 @@ def transit(name, rows):
     cpu = sorted(r["cpuMS"] for r in rows if "cpuMS" in r)
     if cpu:
         print(name, f"CPU p95/max {cpu[int(.95*(count-1))]:.2f}/{cpu[-1]:.2f} ms")
-    return legal / count >= .95 and delay <= 2 and times[-1] <= 25 and mean(
+    return legal / count >= .95 and delay <= 2 and absence(True) <= 20 and times[-1] <= 25 and mean(
         r["depth"] for r in rows
-    ) >= .1 and not any(r["sky"] for r in rows)
+    ) >= .2 and not any(r["sky"] for r in rows)
+
+
+def wide_replays(root):
+    rows = []
+    for i in range(40):
+        site = i % 10
+        name = f"seed-{0x9e3779b9 * (i + 1)}-{site}"
+        leg = load(root, name)
+        if len(leg) != (360 if site < 8 else 700):
+            raise ValueError(f"Incomplete replay {name}")
+        rows.extend(leg)
+    print("40 seeded replays", len(rows), "frames")
+    for label, sites in [("homes", range(7)), ("yard", [7]), ("factory", [8]), ("ranch", [9])]:
+        group = [r for r in rows if int(r["name"].split("-")[-1]) in sites]
+        calibration("wide " + label, group)
+        print(label, "usable", sum(bool(r["usable"]) for r in group), "/", len(group),
+              "max ms", max(r["ms"] for r in group))
+    return rows
 
 
 def score(root):
@@ -108,8 +137,12 @@ def score(root):
         if group == "indoor":
             calibration("far", [r for r in subset if r["far"]])
         all_rows.extend(subset)
-    for filename, column in (("outside-sigma", "error"), ("outside-bound", "bound")):
+    if (root.parent / "wide").is_dir():
+        all_rows.extend(wide_replays(root.parent / "wide"))
+    for filename, column in (("outside-sigma", "error"), ("outside-bound", "bound"), ("confident-misses", "bound")):
         violations = [r for r in all_rows if r["actual"] > r[column]]
+        if filename == "confident-misses":
+            violations = [r for r in violations if r["usable"]]
         with (root / f"{filename}.csv").open("w") as stream:
             w = csv.DictWriter(stream, fieldnames="name frame flight t cue confidence actual error bound".split(), extrasaction="ignore")
             w.writeheader()

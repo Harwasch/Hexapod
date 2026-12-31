@@ -1,0 +1,446 @@
+import DroneExplore
+import DroneKit
+import DroneSimulated
+import Foundation
+
+@testable import DroneTrack
+
+// Integer schedule in milliseconds. The aircraft clock advances only at guard ticks.
+// Every packet consumes a draw, including packets after a loss within the same IDR.
+struct LinkBudget: Codable, Equatable {
+  var camera = 30, radio: Int, decode = 8, track: Int, packets: Int, lost: Int
+  var received: Int { camera + radio }
+  var complete: Int { received + decode + track }
+
+  init(bytes: Int, seed: inout UInt64) {
+    func draw() -> Int {
+      seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+      return Int(seed >> 32)
+    }
+    radio = 25 + draw() % 31
+    track = 24 + draw() % 17
+    packets = (bytes + 1249) / 1250
+    lost = 0
+    for _ in 0..<packets where draw() % 1000 == 0 { lost += 1 }
+  }
+}
+
+final class Codec {
+  let child = Process(), send = Pipe(), receive = Pipe()
+  let original: FileHandle?
+  init(_ directory: String, _ python: String, _ script: String) throws {
+    if directory == "-" {
+      original = nil
+    } else {
+      let path = directory + "/raw.gray"
+      guard FileManager.default.createFile(atPath: path, contents: nil) else {
+        throw DroneFailure.unsupported
+      }
+      original = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+    }
+    child.executableURL = URL(fileURLWithPath: python)
+    child.arguments = [script, directory]
+    child.standardInput = send
+    child.standardOutput = receive
+    try child.run()
+  }
+
+  func read(_ n: Int) throws -> Data {
+    var bytes = Data()
+    while bytes.count < n {
+      guard let more = try receive.fileHandleForReading.read(upToCount: n - bytes.count),
+        !more.isEmpty
+      else {
+        throw DroneFailure.notConnected
+      }
+      bytes += more
+    }
+    return bytes
+  }
+
+  func roundtrip(_ frame: CameraFrame) throws -> (Int, CameraFrame?) {
+    try original?.write(contentsOf: Data(frame.luma))
+    try send.fileHandleForWriting.write(contentsOf: Data(frame.rgb!))
+    let header = try read(5)
+    let size = Int(
+      header.prefix(4).enumerated().reduce(0) { $0 | (Int($1.element) << (8 * $1.offset)) })
+    guard header[4] == 1 else { return (size, nil) }
+    var decoded = frame
+    decoded.rgb = nil
+    decoded.luma = Array(try read(frame.width * frame.height))
+    return (size, decoded)
+  }
+
+  func finish() throws {
+    try original?.close()
+    try send.fileHandleForWriting.close()
+    child.waitUntilExit()
+    guard child.terminationStatus == 0 else { throw DroneFailure.notConnected }
+  }
+}
+
+private final class Observation: Sendable {
+  let pose: PoseEstimate
+  let landmarks: Int?
+  let depth: DepthView?
+  init(_ pose: PoseEstimate, _ count: Int?, _ depth: DepthView?) {
+    self.pose = pose
+    self.landmarks = count
+    self.depth = depth
+  }
+}
+
+private final class Snapshot: Sendable {
+  let state: SimulationState
+  init(_ state: SimulationState) { self.state = state }
+}
+
+extension SimulatedDrone {
+  @inline(never)
+  fileprivate func stepSnapshot(_ dt: Double) -> Snapshot { Snapshot(advance(by: dt)) }
+}
+
+private final class InputFrame: Sendable {
+  let frame: CameraFrame
+  let telemetry: Telemetry?
+  init(_ frame: CameraFrame, _ telemetry: Telemetry?) {
+    self.frame = frame
+    self.telemetry = telemetry
+  }
+}
+
+extension DroneTracker {
+  @inline(never)
+  fileprivate func observe(_ input: InputFrame) -> Observation {
+    let pose = track(input.frame, telemetry: input.telemetry)
+    return Observation(pose, mapStats.map { Int($0.landmarks) }, takeDepth())
+  }
+}
+
+private struct Fix: Encodable {
+  let time: Double
+  let state: PoseEstimate.State
+  let lock: Bool
+  let body: Pose?
+  let error, bound, sigma: Double?
+  let confidence: Double
+  let landmarks: Int?
+  init(_ estimate: PoseEstimate, _ exposure: Exposure, _ landmarks: Int?) {
+    time = estimate.time
+    state = estimate.state
+    lock = estimate.usableLock
+    body = estimate.body
+    error = estimate.body.map { ($0.position - exposure.body.position).norm }
+    bound = lock ? estimate.positionBound(age: 0) : nil
+    sigma = estimate.error.isFinite ? estimate.error : nil
+    confidence = estimate.confidence
+    self.landmarks = landmarks
+  }
+}
+
+// Read-only evidence after a blocked launch. These are lower bounds on
+// FlightGuard's sweeps, omitting tilt-independent drift and direction spread.
+// Failure is informative. Success cannot authorise takeoff.
+struct LaunchProbe: Encodable {
+  let rise, unexpanded, expanded, margin: Double
+  let visualVelocity: P?
+  let brakeDistance, brakeTravel: Double
+
+  init?(map: any FreeSpace, pose: PoseEstimate, age: Double, profile: DroneProfile) {
+    guard let body = pose.body, pose.usableLock, (0...0.5).contains(age),
+      let full = profile.fullStick, let braking = full.braking,
+      let excursion = full.takeOffExcursion
+    else { return nil }
+    let r = hypot(profile.halfExtents.x, profile.halfExtents.z)
+    let y = profile.halfExtents.y
+    let axis = body.rotate(P(0, 1, 0))
+    let tilt = hypot(axis.x, axis.z)
+    let base = P(r + y * tilt, y + r * tilt, r + y * tilt)
+    let up = P(0, 1, 0)
+    func travel(_ direction: P, _ distance: Double, _ extra: Double) -> Double {
+      map.freeTravel(
+        from: body.position, along: direction, halfExtents: base + extra, limit: distance)
+    }
+    rise = excursion
+    margin = 0.08 + pose.sweepBound(age: age, speed: 0, braking: braking, wind: profile.wind)
+    unexpanded = travel(up, rise, 0.08)
+    expanded = travel(up, rise, margin)
+    visualVelocity = pose.velocity
+    if let v = pose.velocity, v.norm > 0 {
+      brakeDistance = (0.35 + age) * v.norm + v.norm * v.norm / (2 * braking)
+      brakeTravel = travel(v / v.norm, brakeDistance, margin)
+    } else {
+      brakeDistance = 0
+      brakeTravel = 0
+    }
+  }
+}
+
+private struct Picture: Encodable {
+  let n: Int
+  let sensor: SensorReading
+  let time: Double
+  let body, camera: Pose
+  let flight: Telemetry.Flight
+  let glare: Bool
+  let link: LinkBudget
+  let bytes: Int
+  let decoded: Bool
+  var direct: Fix?
+  let rawTelemetry: Telemetry
+  var telemetry: Telemetry?
+  var fix: Fix?
+  var evaluated: Double?
+  var phase, reason, action: String?
+  var sticks: Sticks?
+  var turn: Double?
+  var velocity: P?
+  var clearance: Bool?
+  var launchProbe: LaunchProbe?
+  var landing: Bool?
+}
+
+// Keep the aligned pose and telemetry payload off Swift 6.2 suspension frames.
+private final class Pending {
+  init(row: Picture, frame: CameraFrame?, exposure: Exposure, due: Int) {
+    self.row = row
+    self.frame = frame
+    self.exposure = exposure
+    self.due = due
+  }
+  var row: Picture
+  var frame: CameraFrame?
+  let exposure: Exposure
+  let due: Int
+}
+
+private struct Outcome: Encodable {
+  let tracker = "DroneTracker"
+  let seed: UInt64
+  let launch: Double?
+  let time: Double
+  let landed, contact: Bool
+  let remaining: Double?
+  let coarse, close, landingError: Double
+  let surface: Double?
+  let last: String
+  let truncated: Bool
+}
+
+// No timestamps from the host. A complete tick and both tracker calls finish before
+// another tick can start. Only the delayed decoded stream can influence the aircraft.
+final class LossFlight {
+  private let site: Site, directory: String
+  private let codec: Codec
+  private var sensor: VirtualCamera
+  private var seed: UInt64
+  private let main = DroneTracker(), raw = DroneTracker()
+  private let drone: SimulatedDrone
+  private let controls = MissionControls(aircraftCeiling: 15, legalCeiling: 12, tieError: 0)
+  private var guardCore: FlightGuardCore
+  private var latest = PoseEstimate(time: 0, state: .searching)
+  private var pending = [Pending]()
+  private var launch: Double?
+  private var plan: Footprint
+  private var surface: Surface?
+  private let encoder = JSONEncoder()
+
+  init(_ site: Site, directory: String, python: String, script: String) throws {
+    self.site = site
+    self.directory = directory
+    sensor = try VirtualCamera(
+      seed: site.world.seed, without: ProcessInfo.processInfo.environment["SORTIE_WITHOUT"] ?? "")
+    codec = try Codec(directory, python, script)
+    seed = site.world.seed
+    drone = SimulatedDrone(world: site.world, clock: .virtual)
+    guardCore = FlightGuardCore(profile: drone.profile, controls: controls)
+    plan = Footprint(site.world)
+    surface = site.world.home < 8 ? Surface(site.world) : nil
+    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+  }
+
+  private func confirm() throws -> Mission {
+    let area = Area(site.lot)
+    let draft = Mission(
+      scan: [area], mayFly: [area], avoid: site.avoid.map { Area($0) },
+      launches: [site.world.launch.position], detail: site.world.home == 8 ? .overview : .standard,
+      heightLimit: site.world.space.ceiling)
+    guard let shown = guardCore.previewMission(draft, at: 0),
+      let mission = guardCore.confirmByPersonPress(shown, current: draft, using: controls, at: 0.1)
+    else { throw DroneFailure.refused("Site") }
+    return mission
+  }
+
+  @inline(never)
+  private func capture(_ tick: Int) throws -> InputFrame {
+    let state = snapshot.state
+    let exposure = state.truth
+    let (original, reading) = try sensor.expose(
+      exposure.picture(), outdoor: site.world.wind != .zero)
+    let (bytes, decoded) = try codec.roundtrip(original)
+    let link = LinkBudget(bytes: bytes, seed: &seed)
+    let row = Picture(
+      n: tick / 2, sensor: reading, time: state.now, body: exposure.body, camera: exposure.camera,
+      flight: state.flight, glare: exposure.glare, link: link, bytes: bytes,
+      decoded: decoded != nil,
+      direct: nil, rawTelemetry: state.telemetry)
+    var frame = link.lost == 0 ? decoded : nil
+    frame?.time = state.now + Double(link.received) / 1000
+    pending.append(
+      Pending(row: row, frame: frame, exposure: exposure, due: tick + (link.complete + 49) / 50))
+    if state.flight == .flying && tick % 6 == 0 {
+      plan.observe(exposure)
+      surface?.observe(exposure)
+    }
+    return InputFrame(original, state.telemetry)
+  }
+
+  // A read-only geometry diagnostic after a refusal. Never feed a different
+  // uncertainty, map answer or alternate decision into the real guard.
+  private func tight(_ map: any FreeSpace, _ wish: FlightWish, _ state: SimulationState) -> Bool {
+    guard latest.usableLock, let p = latest.body?.position else { return false }
+    let profile = drone.profile
+    let r = hypot(profile.halfExtents.x, profile.halfExtents.z)
+    let box = P(r, profile.halfExtents.y, r) + 0.08
+    let age = state.now - min(latest.time, state.telemetry.receivedAt)
+    let uncertainty = latest.sweepBound(
+      age: age, speed: 0, braking: profile.fullStick?.braking ?? 0, wind: profile.wind)
+    let v = wish.velocity
+    let direction = v.norm > 0 ? v / v.norm : P(0, 1, 0)
+    func fits(_ half: P) -> Bool {
+      map.freeTravel(from: p, along: direction, halfExtents: half, limit: 0.001) == 0.001
+    }
+    return fits(box) && !fits(box + uncertainty)
+  }
+
+  @inline(never)
+  private func delivery(_ i: Int) -> InputFrame? {
+    if i % 2 == 1 && !pending.isEmpty {
+      pending[pending.count - 1].row.telemetry = snapshot.state.telemetry
+    }
+    guard let item = pending.first, item.due == i, let frame = item.frame else { return nil }
+    return InputFrame(frame, item.row.telemetry)
+  }
+
+  @inline(never)
+  private func tick(_ i: Int, result: Observation?, explorer: isolated DroneExplorer)
+    throws -> FlightGuardCore.Decision
+  {
+    let state = snapshot.state
+    let arriving = pending.first?.due == i ? pending.removeFirst() : nil
+    if let result, let item = arriving {
+      latest = result.pose
+      if let depth = result.depth { explorer.observe(depth) }
+      item.row.fix = Fix(latest, item.exposure, result.landmarks)
+    }
+    let wish = explorer.wish(pose: latest, telemetry: state.telemetry, now: state.now)
+    let map = explorer.freeSpace()
+    let decision = guardCore.step(
+      now: state.now, wish: wish, pose: latest, telemetry: state.telemetry,
+      pictureAt: latest.time, space: map, appAt: state.now,
+      command: launch == nil && i >= 20 && latest.usableLock ? .takeOff : .none,
+      returnBudget: explorer.currentReturnBudget)
+    if var row = arriving?.row {
+      row.phase = wish.phase.rawValue
+      row.reason = String(describing: decision.reason)
+      row.action = String(describing: decision.action)
+      row.sticks = decision.sticks
+      row.velocity = wish.velocity
+      row.turn = wish.turn
+      row.landing = decision.landing
+      row.clearance = decision.reason == .blocked && tight(map, wish, state)
+      if decision.reason == .blocked && launch == nil && row.fix?.lock == true {
+        row.launchProbe = LaunchProbe(
+          map: map, pose: latest,
+          age: state.now - min(latest.time, state.telemetry.receivedAt), profile: drone.profile)
+      }
+      row.evaluated = state.now
+      try write(row)
+    }
+    return decision
+  }
+
+  private func write(_ row: Picture) throws {
+    var data = try encoder.encode(row)
+    data.append(10)
+    try FileHandle.standardOutput.write(contentsOf: data)
+  }
+
+  private func drive(
+    _ decision: FlightGuardCore.Decision, at time: Double, on: isolated DroneExplorer
+  ) async throws {
+    switch decision.action {
+    case .takeOff:
+      try await drone.takeOff()
+      launch = time
+    case .land:
+      try await drone.land()
+      guardCore.landAccepted(at: time)
+    case .confirmLanding: try await drone.confirmLanding()
+    case .forceLand: try await drone.forceLand()
+    case .none: break
+    }
+    if let pitch = decision.gimbalPitch { try await drone.setGimbal(pitch: pitch) }
+    await drone.setSticks(decision.sticks)
+  }
+
+  // Swift 6.2 can under-allocate a suspension frame containing SimulationState
+  // and an inout update to Picture. Keep both on the heap across suspension.
+  private var snapshot: Snapshot!
+
+  @inline(never)
+  private func record(_ result: Observation) {
+    pending.last?.row.direct = Fix(result.pose, snapshot.state.truth, result.landmarks)
+  }
+
+  func run(explorer: isolated DroneExplorer = DroneExplorer()) async throws {
+    let mission = try confirm()
+    let scan = site.spin()
+    try await raw.begin(scan: scan.padSpin, profile: drone.profile)
+    try await main.begin(scan: scan.padSpin, profile: drone.profile)
+    try await explorer.configure(mission: mission, aircraftCeiling: 15, legalCeiling: 12)
+    try explorer.begin(scan: scan, space: site.world.space, profile: drone.profile, resume: nil)
+    _ = await drone.connect()
+    snapshot = await drone.stepSnapshot(0.25)
+    var airborne = false
+    var last = ""
+    let limit = ProcessInfo.processInfo.environment["SORTIE_SECONDS"].flatMap(Int.init) ?? 750
+    guard (1...750).contains(limit) else { throw DroneFailure.refused("Observation length") }
+    var truncated = false
+    for i in 0..<(limit * 20 + 3) {
+      let finished = airborne && snapshot.state.flight == .grounded || launch == nil && i >= 200
+      truncated = truncated || (!finished && i >= limit * 20)
+      let done = finished || truncated
+      if !done && i % 2 == 0 {
+        let original = try capture(i)
+        let result = await raw.observe(original)
+        record(result)
+      }
+      var result: Observation?
+      if let input = delivery(i) { result = await main.observe(input) }
+      let decision = try tick(i, result: result, explorer: explorer)
+      if !done {
+        last = String(describing: decision.reason)
+        try await drive(decision, at: snapshot.state.now, on: explorer)
+      } else if pending.isEmpty {
+        break
+      }
+      snapshot = await drone.stepSnapshot(0.05)
+      airborne = airborne || snapshot.state.flight != .grounded
+    }
+    try finish(airborne: airborne, last: last, truncated: truncated)
+  }
+
+  @inline(never)
+  private func finish(airborne: Bool, last: String, truncated: Bool) throws {
+    let state = snapshot.state
+    try codec.finish()
+    let outcome = Outcome(
+      seed: site.world.seed, launch: launch, time: state.now,
+      landed: airborne && state.flight == .grounded, contact: state.contact,
+      remaining: state.telemetry.batteryPercent, coarse: plan.coarse, close: plan.close,
+      landingError: (state.truth.body.position - site.world.launch.position).norm,
+      surface: surface?.coverage, last: last, truncated: truncated)
+    try encoder.encode(outcome).write(to: URL(fileURLWithPath: directory + "/outcome.json"))
+  }
+}

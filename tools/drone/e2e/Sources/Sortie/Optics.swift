@@ -1,0 +1,89 @@
+import COptics
+import DroneKit
+import DroneSimulated
+import Foundation
+
+enum Effect: String, CaseIterable {
+  case blur, rolling, exposure, noise
+}
+
+struct SensorReading: Codable {
+  var shutterMS, readoutMS, gain, light, smearPixels, skewPixels, mean: Double
+  var noise: Bool
+}
+
+struct VirtualCamera {
+  let seed: UInt64
+  private(set) var disabled: Set<Effect>
+  private var previous: (Pose, Double)?
+  private var adaptation = 1.0
+  private var sequence: UInt32 = 0
+
+  init(seed: UInt64, without: String = "") throws {
+    self.seed = seed
+    disabled = []
+    if !without.isEmpty {
+      for word in without.split(separator: ",", omittingEmptySubsequences: false) {
+        guard let feature = Effect(rawValue: String(word)) else {
+          throw DroneFailure.refused("Unknown camera option")
+        }
+        disabled.insert(feature)
+      }
+    }
+  }
+
+  // Camera-only projection. World pose and renderer Z never leave the sensor.
+  private func transform(_ current: Pose, previous old: Pose) -> [Float] {
+    let axes = [P(1, 0, 0), P(0, -1, 0), P(0, 0, -1)]
+    let columns = axes.map(current.rotate) + [current.position - old.position]
+    return axes.map(old.rotate).flatMap { row in columns.map { Float((row * $0).sum()) } }
+  }
+
+  mutating func expose(_ image: SpinScan.Keyframe, outdoor: Bool = false, dim: Bool = false) throws
+    -> (CameraFrame, SensorReading)
+  {
+    var frame = image.picture
+    let pose = image.depth.camera
+    let w = frame.width
+    let h = frame.height
+    let lens = frame.lens
+    let dt = previous.map { frame.time - $0.1 } ?? 0.1
+    guard (2...4096).contains(w), (2...4096).contains(h), frame.time.isFinite, frame.time >= 0,
+      dt.isFinite, dt >= 0.001, let pixels = frame.rgb, pixels.count == w * h * 3,
+      image.depth.width == w, image.depth.height == h, image.depth.metres.count == w * h,
+      (0.1...8).contains(lens.fx), (0.1...8).contains(lens.fy),
+      (0...1).contains(lens.cx), (0...1).contains(lens.cy),
+      pose.position.norm < 10000, abs((pose.rotation * pose.rotation).sum() - 1) < 0.001,
+      image.depth.metres.allSatisfy({ $0.isFinite && $0 >= 0 && ($0 == 0 || $0 >= 0.0001) })
+    else { throw DroneFailure.refused("Bad camera input") }
+    // Explicit assumptions, not Neo 2 calibration. See the camera table in README.
+    let shutter = dim ? 1 / 30.0 : outdoor ? 1 / 800.0 : 1 / 120.0
+    let readout = disabled.contains(.rolling) ? 0.0 : 0.012
+    let light = dim ? 0.02 : 1.0
+    let gain = disabled.contains(.exposure) ? 1 : adaptation
+    let noise = !disabled.contains(.noise)
+    let optics = Optics(
+      w: Int32(w), h: Int32(h), fx: Float(lens.fx * Double(w)), fy: Float(lens.fy * Double(h)),
+      cx: Float(lens.cx * Double(w)), cy: Float(lens.cy * Double(h)),
+      exposure: disabled.contains(.blur) ? 0 : Float(shutter), readout: Float(readout),
+      dt: Float(dt), light: Float(light), gain: Float(gain),
+      seed: UInt32(truncatingIfNeeded: seed) &+ sequence &* 2_654_435_761, noise: noise ? 1 : 0)
+    var rgb = [UInt8](repeating: 0, count: pixels.count)
+    var gray = [UInt8](repeating: 0, count: w * h)
+    let m = transform(pose, previous: previous?.0 ?? pose)
+    let stats = exposeRGB(optics, m, image.depth.metres, pixels, &rgb, &gray)
+    frame.rgb = rgb
+    frame.luma = gray
+    let mean = Double(stats.mean)
+    let target = min(4, max(0.5, gain * pow(112 / max(mean, 1), 2)))
+    adaptation += (target - adaptation) * (1 - exp(-dt / 0.4))
+    previous = (pose, frame.time)
+    sequence &+= 1
+    return (
+      frame,
+      SensorReading(
+        shutterMS: 1000 * shutter, readoutMS: 1000 * readout, gain: gain, light: light,
+        smearPixels: Double(stats.smear), skewPixels: Double(stats.skew), mean: mean, noise: noise)
+    )
+  }
+}
