@@ -53,8 +53,12 @@ function securityState(value: unknown, b: Binding) {
             requireTwoStep: bool(p.requireTwoStep),
             requireCompany: bool(p.requireCompany),
             recoveryReady: bool(p.recoveryReady),
-            ...(p.company !== undefined ? { company: str(p.company) } : {}),
-            ...(p.directory !== undefined ? { directory: str(p.directory) } : {}),
+            ...(import.meta.env.VITE_SSO === "true" && p.company !== undefined
+              ? { company: str(p.company) }
+              : {}),
+            ...(import.meta.env.VITE_SCIM === "true" && p.directory !== undefined
+              ? { directory: str(p.directory) }
+              : {}),
           },
         }
       : {}),
@@ -152,6 +156,7 @@ function transport(binding: Binding) {
       await request("email-otp/reset-password", { email, otp, password });
     },
     async company(providerId: string, trustedOrigin: string) {
+      check(import.meta.env.VITE_SSO === "true");
       const data = record(
         await request("sign-in/sso", { providerId, callbackURL: location.origin + "/scene.html" }),
       );
@@ -213,6 +218,7 @@ function transport(binding: Binding) {
         return { secret: str(data.secret), backupCodes: (data.backupCodes as unknown[]).map(str) };
       },
       async change(change: Change) {
+        if (change.type === "requireCompany") check(import.meta.env.VITE_SSO === "true");
         check(
           (await request(
             "security",

@@ -62,7 +62,9 @@ checks before accepting a renewed bearer. Never persist the bearer in the browse
   the site origin, with keys at `/auth/.well-known/jwks.json`. Use the actual
   Neon values for the other entry. Set `ORGANIZATIONS` on the API, then
   `AUTH_SELF_HOSTED=true` on service and API. Only public boolean mirrors
-  `VITE_ORGANIZATIONS` and `VITE_AUTH_SELF_HOSTED` belong in the client.
+  `VITE_ORGANIZATIONS`, `VITE_AUTH_SELF_HOSTED`, `VITE_SSO` and `VITE_SCIM`
+  belong in the client. Turn off mandatory company login before retiring
+  its provider. Removing the provider does not relax an existing team policy.
 
 ## Local checks
 

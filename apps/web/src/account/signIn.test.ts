@@ -14,7 +14,10 @@ function adapter() {
     true,
   );
 }
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
 describe("sign-in transport", () => {
   it("leaves the Neon client alone unless switched on", () => {
     const fetch = vi.fn();
@@ -128,6 +131,7 @@ it("requires both switches and withholds a session during the challenge", async 
 });
 
 it("refuses an unexpected company redirect before navigation", async () => {
+  vi.stubEnv("VITE_SSO", "true");
   vi.stubGlobal(
     "fetch",
     vi.fn().mockResolvedValue(Response.json({ url: "https://other.example.com/login" })),
@@ -167,7 +171,7 @@ it("sends one same-origin retry only for the scoped freshness challenge", async 
     const reauthenticate = vi.fn().mockResolvedValue(person);
     const service = hostedSignIn({ person, org, restore: vi.fn(), reauthenticate }, true);
     let tries = 0;
-    const fetch = vi.fn().mockImplementation(async () => {
+    const fetch = vi.fn().mockImplementation(() => {
       if (++tries > 3) throw Error("retry");
       return Response.json({ code }, { status });
     });
@@ -185,6 +189,7 @@ it("sends one same-origin retry only for the scoped freshness challenge", async 
 });
 
 it("validates provider destinations before leaving the site", async () => {
+  vi.stubEnv("VITE_SSO", "true");
   const assign = vi.fn();
   vi.stubGlobal("location", { origin: "https://app.example.com", assign });
   for (const [url, trusted] of [
@@ -210,13 +215,14 @@ it("validates provider destinations before leaving the site", async () => {
 it("rejects incomplete enrollment, foreign credentials and unexpected write replies", async () => {
   vi.stubGlobal(
     "fetch",
-    vi.fn().mockImplementation(async () => Response.json({ secret: "fixture", backupCodes: [] })),
+    vi.fn().mockImplementation(() => Response.json({ secret: "fixture", backupCodes: [] })),
   );
   await expect(adapter().security.enroll()).rejects.toThrow();
   await expect(adapter().security.change({ type: "removePasskey", id: "key" })).rejects.toThrow();
   vi.stubGlobal(
     "PublicKeyCredential",
     class {
+      readonly id = "fixture";
       static parseCreationOptionsFromJSON() {
         return {};
       }
@@ -224,7 +230,7 @@ it("rejects incomplete enrollment, foreign credentials and unexpected write repl
   );
   const create = vi.fn().mockResolvedValue({ toJSON: () => ({}) });
   vi.stubGlobal("navigator", { credentials: { create } });
-  const fetch = vi.fn().mockImplementation(async () => Response.json({}));
+  const fetch = vi.fn().mockImplementation(() => Response.json({}));
   vi.stubGlobal("fetch", fetch);
   await expect(adapter().security.addPasskey()).rejects.toThrow();
   expect(create).toHaveBeenCalledOnce();
@@ -246,4 +252,41 @@ it("never requests a bearer between the primary and second factor", async () => 
     await adapter().signIn("email", { email: "sample@example.com", password: "fixture" }),
   ).toBe("challenge");
   expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("keeps company and directory operations behind their own switches", async () => {
+  const policy = {
+    requireTwoStep: false,
+    requireCompany: false,
+    recoveryReady: false,
+    company: "example.com",
+    directory: "team",
+  };
+  const fetch = vi
+    .fn()
+    .mockImplementation(() =>
+      Response.json({ person, org, policy, twoStep: false, sessions: [], passkeys: [] }),
+    );
+  vi.stubGlobal("fetch", fetch);
+  try {
+    for (const sso of ["false", "true"])
+      for (const scim of ["false", "true"]) {
+        vi.stubEnv("VITE_SSO", sso);
+        vi.stubEnv("VITE_SCIM", scim);
+        const client = adapter();
+        const data = await client.security.read();
+        expect(data.policy?.company).toBe(sso === "true" ? "example.com" : undefined);
+        expect(data.policy?.directory).toBe(scim === "true" ? "team" : undefined);
+        if (sso !== "true") {
+          fetch.mockClear();
+          await expect(client.company("office", "https://work.example.com")).rejects.toThrow();
+          await expect(
+            client.security.change({ type: "requireCompany", enabled: true }),
+          ).rejects.toThrow();
+          expect(fetch).not.toHaveBeenCalled();
+        }
+      }
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
