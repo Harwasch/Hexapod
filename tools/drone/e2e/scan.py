@@ -277,7 +277,13 @@ def publish(directory, config, phone, leg, mode):
             continue
         last = frames[-1]
         item = load(last)
-        if item["telemetry"]["flight"] != "flying":
+        if (
+            time.monotonic() - item["time"] >= 3
+            or item["telemetry"]["flight"] != "flying"
+        ):
+            continue
+        # Reserve the first rate-limited picture for the question on screen.
+        if mode in ("phone", "web", "late") and not asked and not item.get("question"):
             continue
         data = version(directory, item, config["sensor"], leg, seq, cloud)
         if data:
@@ -365,6 +371,11 @@ def flight(root, config, leg, mode, seconds):
             )
         try:
             sent = publish(directory, config, phone, leg, mode)
+        except Exception:
+            # An HTTP failure cannot end flight. Give the guard and the
+            # aircraft their independent watchdog intervals, then fail the run.
+            phone.wait(timeout=55)
+            raise
         finally:
             if phone.poll() is None:
                 phone.terminate()
@@ -376,6 +387,20 @@ def flight(root, config, leg, mode, seconds):
     print((directory / "phone.log").read_text()[:1400], flush=True)
     print((directory / "peer.log").read_text()[:500], flush=True)
     return sent, phone.returncode
+
+
+def paused_during_flight(timeline):
+    paused = [t for t in timeline if t["fault"] == "suspend"]
+    return (
+        paused
+        and paused[0]["flight"] == "flying"
+        and paused[-1]["time"] - paused[0]["time"] >= 3
+        and all(
+            not any(t["command"]["sticks"].values())
+            for t in paused
+            if 0.5 < t["time"] - paused[0]["time"] < 3
+        )
+    )
 
 
 def run(root, site, mode):
@@ -436,7 +461,17 @@ def run(root, site, mode):
             if mode in ("loss", "vehicle", "suspend", "reserve"):
                 assert row["fault"] == mode
                 if mode == "vehicle":
-                    assert any(t["command"]["vehicle"] for t in timeline)
+                    entered = next(t for t in timeline if t["command"]["vehicle"])
+                    # Downward protection holds for the vehicle's full transit.
+                    assert timeline[-1]["time"] - entered["time"] > 3
+                    assert "Override 0x1F" not in (directory / "peer.log").read_text()
+                    assert all(
+                        t["flight"] == "landing"
+                        for t in timeline
+                        if 0 <= t["time"] - entered["time"] < 3
+                    )
+                if mode == "suspend":
+                    assert paused_during_flight(timeline)
                 if mode == "reserve":
                     assert row["decisions"].get("battery")
                 return

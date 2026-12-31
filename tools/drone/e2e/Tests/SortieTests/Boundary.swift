@@ -64,7 +64,9 @@ private func parcel(_ x: Double = 0) -> AreaProposal {
 func groundPictureHasAnIndependentVisualLock(name: String) async throws {
   let site = try Site(name)
   let tracker = DroneTracker()
-  try await tracker.begin(scan: site.spin(), profile: SimulatedWorld.profile)
+  let spin = site.spin()
+  if name == "ranch" { #expect(spin.padSpin.keyframes.count < spin.keyframes.count) }
+  try await tracker.begin(scan: spin.padSpin, profile: SimulatedWorld.profile)
   var usable = 0
   var sensor = Sensor()
   for i in 0..<18 {
@@ -144,4 +146,17 @@ func editedTargetStaysInTheDisplayedParcel(name: String) throws {
     scan: scan, space: site.world.space, profile: SimulatedWorld.profile, resume: nil)
   let map = await explorer.missionMap()
   #expect(!map.cells.isEmpty)
+}
+
+@Test func pendingQuestionNeverDelaysAReturnOrLanding() {
+  for phase in [FlightWish.Phase.turn, .explore, .hover, .goHome, .land, .done] {
+    let request = FlightWish(phase: phase, velocity: [0.2, 0, 0], turn: 0.2, gimbalPitch: -0.4)
+    #expect(framing(request, waiting: false) == request)
+    let waiting = framing(request, waiting: true)
+    if phase == .turn || phase == .explore {
+      #expect(waiting == FlightWish(phase: .hover))
+    } else {
+      #expect(waiting == request)
+    }
+  }
 }

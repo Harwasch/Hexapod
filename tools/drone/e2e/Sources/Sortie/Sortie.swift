@@ -142,6 +142,15 @@ struct Decoder {
   }
 }
 
+// Keep the proposed view in frame while the person is choosing. The pilot
+// still evaluates the live pose, map and reserve. Never delay a return.
+func framing(_ route: FlightWish, waiting: Bool) -> FlightWish {
+  if waiting && (route.phase == .turn || route.phase == .explore) {
+    return FlightWish(phase: .hover)
+  }
+  return route
+}
+
 func fly(_ site: Site, directory dir: URL, duration: Double) async throws {
   func file(_ name: String) -> URL { dir.appendingPathComponent(name) }
   let proposal = try JSONDecoder().decode(
@@ -179,7 +188,7 @@ func fly(_ site: Site, directory dir: URL, duration: Double) async throws {
   let scan = site.spin()
   let tracker = DroneTracker()
   let explorer = DroneExplorer()
-  try await tracker.begin(scan: scan, profile: aircraft.profile)
+  try await tracker.begin(scan: scan.padSpin, profile: aircraft.profile)
   try await explorer.configure(mission: mission, aircraftCeiling: 15, legalCeiling: 12)
   let resume = file("resume")
   try await explorer.begin(
@@ -200,6 +209,7 @@ func fly(_ site: Site, directory dir: URL, duration: Double) async throws {
   var finish = Double.infinity
   var count = 0
   var checked = false
+  var delivered = false
   while now() < end {
     if await pilot.decision?.landed == true, await feed.landed() {
       try await explorer.saved().write(to: file("checkpoint"), options: .atomic)
@@ -219,7 +229,8 @@ func fly(_ site: Site, directory dir: URL, duration: Double) async throws {
     let pose = await tracker.track(frame, telemetry: telemetry)
     let depth = await tracker.takeDepth()
     if let depth { await explorer.observe(depth) }
-    let wish = await explorer.wish(pose: pose, telemetry: telemetry, now: now())
+    let route = await explorer.wish(pose: pose, telemetry: telemetry, now: now())
+    let wish = framing(route, waiting: talk.guide.question != nil || talk.guide.pending != nil)
     await pilot.update(
       wish: wish, pose: pose, pictureAt: frame.time,
       space: explorer.freeSpace(), returnBudget: explorer.returnBudget())
@@ -263,6 +274,7 @@ func fly(_ site: Site, directory dir: URL, duration: Double) async throws {
       }
       if let pending = talk.guide.pending, let reply = try? Data(contentsOf: file("reply.json")) {
         talk.receive(reply, for: pending.id, now: now())
+        delivered = true
       }
       talk.tick(.explore, now: now())
       if let q = talk.guide.question {
@@ -293,7 +305,7 @@ func fly(_ site: Site, directory dir: URL, duration: Double) async throws {
       _ = talk.update(.lost, areas: [], battery: 0, now: now(), online: false)
       offer = nil
     }
-    if FileManager.default.fileExists(atPath: file("hostile").path) {
+    if delivered && FileManager.default.fileExists(atPath: file("hostile").path) {
       guard talk.guide.mission == mission else { throw DroneFailure.refused("Mission changed") }
       try JSONEncoder().encode(talk.guide.mission).write(
         to: file("unchanged.json"), options: .atomic)

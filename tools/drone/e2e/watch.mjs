@@ -76,9 +76,13 @@ try {
   await inspect();
   await shot("spin");
   await writeFile(join(shots, "ready"), "");
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < 450; i++) {
     if (existsSync(join(root, "finished.json"))) break;
     const question = page.locator(".mission-question");
+    if (!answered && existsSync(join(root, "1")) && !(await question.isVisible())) {
+      await delay(50);
+      continue;
+    }
     if (!answered && existsSync(join(root, "1/board.json")) && (await question.isVisible())) {
       await shot("question");
       await question

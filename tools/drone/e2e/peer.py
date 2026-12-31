@@ -104,7 +104,6 @@ class WorldPeer(Aircraft):
             # Leave space for telemetry and retransmissions on a busy link.
             and len(self.sent) < 48
             and not self.dropped
-            and not (fault == "suspend" and now - self.fault_time < 3.6)
         )
         command = {
             "dt": min(now - self.last, 0.25),
@@ -159,8 +158,6 @@ class WorldPeer(Aircraft):
         if self.dropped:
             if self.returned:
                 raise SystemExit
-            return
-        if fault == "suspend" and now - self.fault_time < 3.6:
             return
         power = bytearray(10)
         power[8] = 20 if fault == "reserve" else 95

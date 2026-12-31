@@ -2,6 +2,17 @@ import DroneKit
 import DroneSimulated
 import Foundation
 
+extension SpinScan {
+  /// C seeds landmarks from fixed spin frames. It receives no per-frame
+  /// handheld drift estimate. Keep the walking pairs for G, which consumes
+  /// their uncertainty when deciding whether a voxel is clear.
+  var padSpin: SpinScan {
+    var fixed = self
+    fixed.keyframes.removeAll { $0.depth.positionBound != 0 }
+    return fixed
+  }
+}
+
 struct Site {
   let world: SimulatedWorld
   // The spin frame has no geodetic reference. The simulated compass puts the
