@@ -2,27 +2,42 @@
 
 ## Joined guard and real tracker
 
-Run the cloud batch from F’s checkout at `b212b96a0`. Fetch the other
-revisions first. Use a fresh output directory for each pilot. Replace
-`G` with the explorer commit to test and set `OUT` to an existing directory.
+Use this checkout in the cloud with full history and the dependencies in
+`tools/drone/e2e`. The explorer on the branch matches control `2db0eaff8`.
+Use a fresh output root. Compare one isolated explorer commit at a time.
 
 ```sh
-git show "$G:tools/drone/sim/linked_batch.py" > "$OUT/linked_batch.py"
-python3 "$OUT/linked_batch.py" "$OUT/home-$G" home:1-8 --guard 70fe4e803 --simulator 70fe4e803 --tracker 69b179876 --explorer "$G" --jobs 4 --stall 0.35
-python3 "$OUT/linked_batch.py" "$OUT/ranch-$G" ranch:1-10 --guard 70fe4e803 --simulator 70fe4e803 --tracker 69b179876 --explorer "$G" --jobs 4 --stall 0.35
+pilot() {
+  python3 tools/drone/sim/linked_batch.py "$OUT/$1" "$2" --guard 70fe4e803 --simulator 70fe4e803 --tracker 70fe4e803 --jobs 4 --stall 0.35 --explorer "$3"
+}
+pilot base home:1-8 2db0eaff8
+pilot blocked home:1-8 9059d586a
+python3 tools/drone/sim/paired.py "$OUT/base" "$OUT/blocked"
 ```
 
-The wrapper adds fields to the private build copy of F’s tick logger.
-It preserves F’s scoring and exit status. Check travel against the stricter
-goals separately, over 40 m for each home and at least 100 m on each ranch
-flight. The summary counts completed local photographic sweeps or strip
-endpoints per minute in the flying state. A path bend, aborted view or
-return is never a completed viewpoint. Settling time counts requested
-translations held by the velocity controller, including failed motion
-proofs. The number of direct hover ↔ explore changes is independent of
-those seconds. Inspect `returnReason`, `searchReason`, `routeIssue` and
-`padWaitReason` in `ticks.jsonl`. A return route obstruction can be repaired
-on the same picture. F’s `shaft` field records per-column evidence.
+The pilot uses F’s harness from `7faac9177`. In its private build copy it
+applies F’s receiver and decoder changes to the joined aircraft. It pins
+`DRONE_READINGS=realistic`. This keeps guard, sweep equations, airframe and
+real tracker unchanged across arms. The receiver is simulated. Measured
+aircraft performance remains unknown. F’s exit status includes stalls and
+short travel. Inspect the summary even on a nonzero status.
+
+Compare the median, minimum and eight paired changes in real tracker
+coarse coverage. Reject a safety failure or regression. Review each pair
+before promoting anything. After a win, reapply just the next candidate
+to the winner. The original independent trials share the same baseline.
+Check over 40 m and below 35% idle for each home. For `ranch:1-10`, check at
+least 100 m per flight before judging coverage.
+
+The summary counts local completed sweeps per flying minute, ticks spent
+hovering while waiting for velocity control and direct hover ↔ explore
+changes. A strip endpoint is not a local sweep. Each blocked tick counts
+once against F’s first reported condition and the actual requested axes.
+The explorer itself receives only `.blocked`. It has no access to that
+offline classification. Turn gain credits changes in F’s coarse score to
+the preceding commanded phase. The scorer samples every 250 ms, so this
+timing cannot isolate whether the turn caused a gain. The logger never
+feeds the score to the controller.
 
 ## Tracker validation
 
@@ -191,20 +206,10 @@ two distinct pictures and telemetry updates spanning at least 90 ms of
 picture time. After 0.3 s a rolling start can follow drift toward the goal
 if the two measured directions permit it. After 0.5 s a correction toward
 the hold point can use up to 5 cm/s under the same direction checks.
-The controller keeps the last accepted heading across bearing jitter of
-up to 0.24 rad, subject to the same two measured cones and fresh stop
-proofs. A larger change requires braking. At 2 s of unsuccessful settling
-the local planner defers the station for 18 s. A wide pass has up to two
-retries between measured advances. FlightGuard still decides whether a
-move or landing can proceed.
-
-An empty station search triggers a look around and a fresh search every
-3 s for at least 30 s and eight attempts, subject to the return budget.
-Try intermediate heights and shorter baselines with positive expected gain.
-A return to a pad with over 70 s spare can start another sector. A final
-alignment within 80 cm requests at most 16 cm/s for up to 12 s, with both
-sweeps proved. Inspection takes up to 14 s. A timed-out inspection cannot
-authorize descent.
+The separate experiments test holding a heading through small bearing
+jitter, spending longer on a missed station search, resuming survey over
+the pad and correcting a short lateral offset. None is active in the
+control. FlightGuard decides whether any request can proceed.
 
 Crossings request up to 0.62 m/s. With 6 cm/s of cross drift that gives
 an angle of 0.0965 rad. The image motion budget, braking sweep, map, pose
