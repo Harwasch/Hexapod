@@ -148,11 +148,11 @@ def test_on_demand_locks_before_creating_and_preserves_legacy_job_ids(
     db.scalar.return_value = None
     payload = JobCreate(recipe="photo-reconstruct")
     assert jobs.create_on_demand(db, cid, payload) is new
-    assert "FOR UPDATE" in str(db.execute.call_args.args[0])
+    assert "FOR UPDATE" in str(db.scalar.call_args_list[0].args[0])
     assert create.call_args.kwargs["job_id"] == new.id
     for status in (RunStatus.NOT_STARTED, RunStatus.IN_PROGRESS, RunStatus.COMPLETE):
         old = Job(id=uuid.uuid4(), status=status)
-        db.scalar.return_value = old
+        db.scalar.side_effect = [None, old]
         assert jobs.create_on_demand(db, cid, payload) is old
     create.assert_called_once()
 
@@ -161,7 +161,7 @@ def test_stopped_unclaimed_phone_job_restarts_with_same_id(monkeypatch: pytest.M
     db = Mock(spec=Session)
     cid = uuid.uuid4()
     job = Job(id=uuid.uuid4(), status=RunStatus.CANCELLED, steps=[], error="Stopped")
-    db.scalar.return_value = job
+    db.scalar.side_effect = [None, job]
     monkeypatch.setattr(jobs, "get_capture", Mock())
     monkeypatch.setattr(recipes, "check_overrides", Mock())
     create = Mock()

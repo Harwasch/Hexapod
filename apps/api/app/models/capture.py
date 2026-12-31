@@ -71,7 +71,10 @@ class Capture(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # confidence, drone flight log...) belongs in `metadata`, as it does on Site.
     device: Mapped[str | None] = mapped_column(String(200), nullable=True)
     sensor: Mapped[str | None] = mapped_column(String(120), nullable=True)
-    recording_expired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # As with build_person_id, omit this on inserts and reads of historical rows.
+    recording_expired_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), deferred=True, server_default=text("NULL")
+    )
     captured_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # app.schemas.common.TemporalExtent — a span, because a video or a 4D capture has one.
     temporal_extent: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)

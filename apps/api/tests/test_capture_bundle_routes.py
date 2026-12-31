@@ -134,7 +134,7 @@ def test_phone_bundle_refine_retries_dead_job(
     job = Job(
         id=uuid.uuid4(), capture_id=cid, status=status, steps=steps, params=capture_bundles.PARAMS
     )
-    db.scalar.return_value = job
+    db.scalar.side_effect = [None, job, None]  # Source, job, retry source.
     db.get.return_value = job
     monkeypatch.setattr(capture_bundles, "completed_capture", Mock())
     monkeypatch.setattr(jobs, "get_capture", Mock())
@@ -153,7 +153,7 @@ def test_phone_bundle_refine_keeps_live_or_complete_job(
 ) -> None:
     db = Mock(spec=Session)
     job = Job(id=uuid.uuid4(), status=status)
-    db.scalar.return_value = job
+    db.scalar.side_effect = [None, job]  # Source expiry, then the current job.
     monkeypatch.setattr(capture_bundles, "completed_capture", Mock())
     monkeypatch.setattr(jobs, "get_capture", Mock())
     assert capture_bundles.process(db, uuid.uuid4(), phone=True) is job
