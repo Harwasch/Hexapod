@@ -27,7 +27,7 @@ export function MountEditor({
       const marker = camera(0xffb400);
       const mount = marker.frustum;
       const cal = initial.calibration;
-      if (cal?.registration === "registered") {
+      if (cal?.registration === "registered" || cal?.method === "manual") {
         mount.position.fromArray(cal.pose);
         mount.quaternion.fromArray(cal.pose, 3).normalize();
       } else {

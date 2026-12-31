@@ -12,8 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, SettingsDep, Storage
 from app.api.gate import lock_member
-from app.api.v1.account import SignedIn, own_place
-from app.api.v1.organizations import require_fresh_sign_in
+from app.api.v1.account import SignedIn, own_place, require_fresh_sign_in
 from app.models.account import AccessLog, Account, Person, SupportGrant
 from app.models.base import utcnow
 from app.models.privacy import AccountErasure
@@ -207,11 +206,7 @@ def privacy(db: DbSession, settings: SettingsDep, caller: SignedIn) -> dict[str,
         ),
         "retention": org.settings.get("rawDays"),
     }
-    if (
-        person
-        and not caller.suspended
-        and (impact := account_deletion.impact(db, db.get_one(Person, person)))
-    ):
+    if person and (impact := account_deletion.impact(db, db.get_one(Person, person))):
         result["deletion"] = impact
     if person and (job := data_export.status(db, person)):
         result["export"] = job
@@ -239,7 +234,7 @@ def change(
     assert caller.person_id
     if isinstance(value, DeleteAccount):
         require_fresh_sign_in(caller)
-        account_deletion.schedule(db, caller.person_id, caller.subject, caller.email)
+        account_deletion.schedule(db, settings, caller.person_id, caller.subject, caller.email)
         db.commit()
         return
     org = lock_member(db, caller)

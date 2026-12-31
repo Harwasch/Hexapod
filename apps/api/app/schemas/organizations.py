@@ -51,6 +51,7 @@ class OrganizationRead(Model):
 
 
 class MyProfile(PersonRead):
+    home_organization_id: UUID
     organization: OrganizationRead
 
 
@@ -141,3 +142,36 @@ class Entitlements(Model):
     places: int
     sso: bool
     activity_log: bool
+
+
+class HandOver(Model):
+    organization_id: UUID
+    action: Literal["transfer"]
+    person_id: UUID
+
+
+class CloseTeam(Model):
+    organization_id: UUID
+    action: Literal["delete"]
+
+
+class DeletePerson(Model):
+    teams: list[HandOver | CloseTeam] = Field(default_factory=list)
+
+
+class Successor(Model):
+    person_id: UUID
+    name: str
+    email: str | None
+    role: Role
+
+
+class TeamDecision(Model):
+    organization_id: UUID
+    name: str
+    members: list[Successor]
+
+
+class DecisionsRequired(Model):
+    code: Literal["ownership_required"] = "ownership_required"
+    teams: list[TeamDecision]

@@ -2276,8 +2276,7 @@ export interface paths {
         post?: never;
         /**
          * Delete Me
-         * @description Delete the account: every place goes at once, files and rows are purged after the
-         *     restore window, and a receipt records it (services/account_deletion.py).
+         * @description Resolve any last-Owner decisions and schedule deletion in one transaction.
          */
         delete: operations["delete_me_api_v1_me_delete"];
         options?: never;
@@ -4560,6 +4559,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scenes/{scene_id}/draw/cleanup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Open Deletions */
+        get: operations["open_deletions_api_v1_scenes__scene_id__draw_cleanup_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scenes/{scene_id}/draw/jobs": {
         parameters: {
             query?: never;
@@ -4723,6 +4739,23 @@ export interface paths {
         get?: never;
         /** Score Draw */
         put: operations["score_draw_api_v1_scenes__scene_id__draw_jobs__draw_id__score_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/scenes/{scene_id}/draw/snapshot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Scan Snapshot */
+        get: operations["scan_snapshot_api_v1_scenes__scene_id__draw_snapshot_get"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -9127,6 +9160,19 @@ export interface components {
             /** Value */
             value: string;
         };
+        /** CloseTeam */
+        CloseTeam: {
+            /**
+             * Action
+             * @constant
+             */
+            action: "delete";
+            /**
+             * Organizationid
+             * Format: uuid
+             */
+            organizationId: string;
+        };
         /** CoarseLocation */
         CoarseLocation: {
             /** Headingaccuracydeg */
@@ -9514,6 +9560,17 @@ export interface components {
              */
             wordMatches?: boolean;
         };
+        /** DecisionsRequired */
+        DecisionsRequired: {
+            /**
+             * Code
+             * @default ownership_required
+             * @constant
+             */
+            code?: "ownership_required";
+            /** Teams */
+            teams: components["schemas"]["TeamDecision"][];
+        };
         /** DedupeRequest */
         DedupeRequest: {
             /** Candidates */
@@ -9527,6 +9584,11 @@ export interface components {
              * @enum {string}
              */
             type: "delete";
+        };
+        /** DeletePerson */
+        DeletePerson: {
+            /** Teams */
+            teams?: (components["schemas"]["HandOver"] | components["schemas"]["CloseTeam"])[];
         };
         /** Deletion */
         Deletion: {
@@ -9853,6 +9915,14 @@ export interface components {
              */
             lease: string;
         };
+        /** DrawClaimRequest */
+        DrawClaimRequest: {
+            /**
+             * Warm
+             * @default false
+             */
+            warm?: boolean;
+        };
         /** DrawCleanup */
         DrawCleanup: {
             /**
@@ -9865,6 +9935,11 @@ export interface components {
              * @constant
              */
             stage: "cleanup";
+            /**
+             * Terminal
+             * @default false
+             */
+            terminal?: boolean;
             /** Unconfirmedassets */
             unconfirmedAssets: number;
         };
@@ -9913,7 +9988,17 @@ export interface components {
         };
         /** DrawJob */
         DrawJob: {
+            /**
+             * Automatic
+             * @default false
+             */
+            automatic?: boolean;
             camera: components["schemas"]["DrawCamera"];
+            /**
+             * Cleanuppending
+             * @default false
+             */
+            cleanupPending?: boolean;
             /** Costusd */
             costUsd: number | null;
             /**
@@ -10003,8 +10088,27 @@ export interface components {
                 [key: string]: number;
             } | null;
         };
+        /** DrawOperation */
+        DrawOperation: {
+            /**
+             * Lease
+             * Format: uuid
+             */
+            lease: string;
+            /** Operationid */
+            operationId: string;
+            /**
+             * Stage
+             * @constant
+             */
+            stage: "operation";
+            /** Terminal */
+            terminal: boolean;
+        };
         /** DrawProgress */
         DrawProgress: {
+            /** Atlasframes */
+            atlasFrames?: number | null;
             /** Calibrationversion */
             calibrationVersion?: number | null;
             /** Estimateusd */
@@ -10025,8 +10129,35 @@ export interface components {
              */
             stage: "preparing" | "drawing" | "saving";
         };
+        /** DrawRecovery */
+        DrawRecovery: {
+            camera: components["schemas"]["DrawCamera"];
+            /** End */
+            end: number;
+            /** Frames */
+            frames: number;
+            /**
+             * Jobid
+             * Format: uuid
+             */
+            jobId: string;
+            /**
+             * Lease
+             * Format: uuid
+             */
+            lease: string;
+            /** Operationid */
+            operationId: string | null;
+            /** Start */
+            start: number;
+        };
         /** DrawRequest */
         DrawRequest: {
+            /**
+             * Automatic
+             * @default false
+             */
+            automatic?: boolean;
             camera: components["schemas"]["DrawCamera"];
             /** Hiddensensorid */
             hiddenSensorId?: string | null;
@@ -10079,6 +10210,10 @@ export interface components {
             enabled: boolean;
             /** Models */
             models: ("atlas" | "worldverse")[];
+            /** Pictureusd */
+            pictureUsd?: {
+                [key: string]: number | null;
+            };
             /** Remainingbymodelusd */
             remainingByModelUsd?: {
                 [key: string]: number;
@@ -10137,6 +10272,8 @@ export interface components {
             evidenceRefs: string[];
             /** Footprint */
             footprint?: number[][] | null;
+            /** Frameus */
+            frameUs?: number | null;
             /**
              * Hidden
              * @default false
@@ -10192,6 +10329,8 @@ export interface components {
             evidenceRefs: string[];
             /** Footprint */
             footprint?: number[][] | null;
+            /** Frameus */
+            frameUs?: number | null;
             /**
              * Hidden
              * @default false
@@ -11124,6 +11263,24 @@ export interface components {
              * Format: uuid
              */
             placeId: string;
+        };
+        /** HandOver */
+        HandOver: {
+            /**
+             * Action
+             * @constant
+             */
+            action: "transfer";
+            /**
+             * Organizationid
+             * Format: uuid
+             */
+            organizationId: string;
+            /**
+             * Personid
+             * Format: uuid
+             */
+            personId: string;
         };
         /** HealthStatus */
         HealthStatus: {
@@ -14274,6 +14431,11 @@ export interface components {
             createdAt: string;
             /** Email */
             email: string | null;
+            /**
+             * Homeorganizationid
+             * Format: uuid
+             */
+            homeOrganizationId: string;
             /**
              * Id
              * Format: uuid
@@ -18808,6 +18970,23 @@ export interface components {
             /** Captureids */
             captureIds: string[];
         };
+        /** Successor */
+        Successor: {
+            /** Email */
+            email: string | null;
+            /** Name */
+            name: string;
+            /**
+             * Personid
+             * Format: uuid
+             */
+            personId: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "owner" | "admin" | "editor" | "viewer";
+        };
         /**
          * Suggestion
          * @description A weak or ambiguous match. The phone shows it and asks Join or New.
@@ -19152,6 +19331,18 @@ export interface components {
             kingdom?: string | null;
             /** Scientificname */
             scientificName: string;
+        };
+        /** TeamDecision */
+        TeamDecision: {
+            /** Members */
+            members: components["schemas"]["Successor"][];
+            /** Name */
+            name: string;
+            /**
+             * Organizationid
+             * Format: uuid
+             */
+            organizationId: string;
         };
         /** TemporalExtent */
         TemporalExtent: {
@@ -20046,6 +20237,7 @@ export type SchemaClaim = components['schemas']['Claim'];
 export type SchemaClaimedPlace = components['schemas']['ClaimedPlace'];
 export type SchemaClarification = components['schemas']['Clarification'];
 export type SchemaClarificationOption = components['schemas']['ClarificationOption'];
+export type SchemaCloseTeam = components['schemas']['CloseTeam'];
 export type SchemaCoarseLocation = components['schemas']['CoarseLocation'];
 export type SchemaCommandRequest = components['schemas']['CommandRequest'];
 export type SchemaCommandResult = components['schemas']['CommandResult'];
@@ -20070,8 +20262,10 @@ export type SchemaDatedImagerySource = components['schemas']['DatedImagerySource
 export type SchemaDatedImageryTiles = components['schemas']['DatedImageryTiles'];
 export type SchemaDatumShift = components['schemas']['DatumShift'];
 export type SchemaDecision = components['schemas']['Decision'];
+export type SchemaDecisionsRequired = components['schemas']['DecisionsRequired'];
 export type SchemaDedupeRequest = components['schemas']['DedupeRequest'];
 export type SchemaDeleteAccount = components['schemas']['DeleteAccount'];
+export type SchemaDeletePerson = components['schemas']['DeletePerson'];
 export type SchemaDeletion = components['schemas']['Deletion'];
 export type SchemaDeletionImpact = components['schemas']['DeletionImpact'];
 export type SchemaDirectorRequest = components['schemas']['DirectorRequest'];
@@ -20089,12 +20283,15 @@ export type SchemaDocumentSearchHit = components['schemas']['DocumentSearchHit']
 export type SchemaDoneEvent = components['schemas']['DoneEvent'];
 export type SchemaDrawCamera = components['schemas']['DrawCamera'];
 export type SchemaDrawClaim = components['schemas']['DrawClaim'];
+export type SchemaDrawClaimRequest = components['schemas']['DrawClaimRequest'];
 export type SchemaDrawCleanup = components['schemas']['DrawCleanup'];
 export type SchemaDrawFail = components['schemas']['DrawFail'];
 export type SchemaDrawFinish = components['schemas']['DrawFinish'];
 export type SchemaDrawJob = components['schemas']['DrawJob'];
 export type SchemaDrawLease = components['schemas']['DrawLease'];
+export type SchemaDrawOperation = components['schemas']['DrawOperation'];
 export type SchemaDrawProgress = components['schemas']['DrawProgress'];
+export type SchemaDrawRecovery = components['schemas']['DrawRecovery'];
 export type SchemaDrawRequest = components['schemas']['DrawRequest'];
 export type SchemaDrawScore = components['schemas']['DrawScore'];
 export type SchemaDrawSensor = components['schemas']['DrawSensor'];
@@ -20151,6 +20348,7 @@ export type SchemaGrantRequest = components['schemas']['GrantRequest'];
 export type SchemaGroundSample = components['schemas']['GroundSample'];
 export type SchemaGuestClaim = components['schemas']['GuestClaim'];
 export type SchemaGuestScan = components['schemas']['GuestScan'];
+export type SchemaHandOver = components['schemas']['HandOver'];
 export type SchemaHealthStatus = components['schemas']['HealthStatus'];
 export type SchemaHeartbeat = components['schemas']['Heartbeat'];
 export type SchemaHeightDatum = components['schemas']['HeightDatum'];
@@ -20544,6 +20742,7 @@ export type SchemaStorageReconciliation = components['schemas']['StorageReconcil
 export type SchemaStoredCapture = components['schemas']['StoredCapture'];
 export type SchemaStoredCaptures = components['schemas']['StoredCaptures'];
 export type SchemaStoredQuery = components['schemas']['StoredQuery'];
+export type SchemaSuccessor = components['schemas']['Successor'];
 export type SchemaSuggestion = components['schemas']['Suggestion'];
 export type SchemaSupport = components['schemas']['Support'];
 export type SchemaSupportRead = components['schemas']['SupportRead'];
@@ -20561,6 +20760,7 @@ export type SchemaTableColumn = components['schemas']['TableColumn'];
 export type SchemaTableOutput = components['schemas']['TableOutput'];
 export type SchemaTask = components['schemas']['Task'];
 export type SchemaTaxonQuery = components['schemas']['TaxonQuery'];
+export type SchemaTeamDecision = components['schemas']['TeamDecision'];
 export type SchemaTemporalExtent = components['schemas']['TemporalExtent'];
 export type SchemaTerminalLink = components['schemas']['TerminalLink'];
 export type SchemaTextEmbedding = components['schemas']['TextEmbedding'];
@@ -30223,7 +30423,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DeletePerson"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             202: {
@@ -30260,7 +30464,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Problem"];
+                    "application/json": components["schemas"]["DecisionsRequired"] | components["schemas"]["Problem"];
                 };
             };
             /** @description Validation error */
@@ -38456,7 +38660,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DrawClaimRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -38465,6 +38673,64 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DrawClaim"] | null;
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    open_deletions_api_v1_scenes__scene_id__draw_cleanup_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DrawRecovery"][];
                 };
             };
             /** @description Missing or wrong write token */
@@ -38942,7 +39208,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["DrawProgress"] | components["schemas"]["DrawCleanup"];
+                "application/json": components["schemas"]["DrawProgress"] | components["schemas"]["DrawCleanup"] | components["schemas"]["DrawOperation"];
             };
         };
         responses: {
@@ -39076,6 +39342,66 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DrawJob"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    scan_snapshot_api_v1_scenes__scene_id__draw_snapshot_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Missing or wrong write token */

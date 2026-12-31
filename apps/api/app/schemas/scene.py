@@ -155,6 +155,8 @@ class ElementCreate(CamelModel):
     # the server clock (Unix ms) when the evidence first reached a scene service or,
     # if the writer omits it, the API. Neither changes createdAt or effectiveAt.
     device_ms: int | None = Field(default=None, ge=0)
+    # Time since the first archived frame, preserved across photo replacements.
+    frame_us: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     received_ms: int | None = Field(default=None, ge=0)
     # Which pass wrote it. "capture": rebuilt by the server from the scan's full uploaded
     # capture (Quality Fast, app/worker/photo.py), replacing the live preview's photos.

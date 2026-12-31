@@ -41,6 +41,7 @@ class Account(UUIDPrimaryKeyMixin, Base):
     kind: Mapped[str] = mapped_column(String(16), server_default="personal")
     settings: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default="{}")
     suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    owner_required: Mapped[bool] = mapped_column(server_default="false")
     suspension_reason: Mapped[str | None] = mapped_column(Text)
     plan: Mapped[str] = mapped_column(String(64), server_default="default")
 
@@ -83,6 +84,7 @@ class PlaceKey(UUIDPrimaryKeyMixin, Base):
     """
 
     __tablename__ = "place_keys"
+    service_issued: Mapped[bool] = mapped_column(server_default="false")
     issued_by: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("people.id", ondelete="SET NULL")
     )
@@ -170,6 +172,7 @@ class Person(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "people"
     # Last reconciled legacy binding. It must survive deletion of that account.
     legacy_account_id: Mapped[uuid.UUID | None]
+    founder_granted: Mapped[bool] = mapped_column(server_default="false")
     founder_checked: Mapped[bool] = mapped_column(server_default="false")
     principal_id: Mapped[str] = mapped_column(String(64), unique=True)
     email: Mapped[str | None] = mapped_column(String(320))
@@ -194,6 +197,7 @@ class Membership(Base):
     )
     role: Mapped[str] = mapped_column(String(16))
     joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    ownership_notice_id: Mapped[uuid.UUID | None]
 
 
 class OrganizationInvite(UUIDPrimaryKeyMixin, Base):

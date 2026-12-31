@@ -3,6 +3,7 @@
 import asyncio
 import json
 import struct
+from collections.abc import Callable
 from dataclasses import replace
 
 import numpy as np
@@ -19,6 +20,8 @@ from register.streams import FrameColors, follow_video
 class Room:
     def __init__(self) -> None:
         self.connection: rtc.Room | None = None
+        self.requested = asyncio.Event()
+        self.view: Callable[[str, bool], None] | None = None
         self.ring = Ring()
         self.until = 0
         self.roster: dict[str, Row] = {}
@@ -28,6 +31,8 @@ class Room:
         self.moving: dict[str, bool] = {}
 
     def leave(self, person: rtc.RemoteParticipant) -> None:
+        if self.view and person.identity.startswith("viewer:"):
+            self.view(person.identity, False)
         if person.identity.startswith("sensor:"):
             sid = person.identity[7:]
             self.colors.leave(person)
@@ -39,7 +44,20 @@ class Room:
     def corrected(self, sid: str, stamp: int) -> int:
         return round(stamp - self.clocks.get(sid, (0, 0))[1])
 
+    async def wait_for_draw(self, timeout: float) -> None:
+        try:
+            await asyncio.wait_for(self.requested.wait(), timeout)
+        except TimeoutError:
+            pass
+
     def data(self, p: rtc.DataPacket) -> None:
+        if p.topic in ("draw-ready", "draw-open", "draw-close"):
+            if p.participant and p.participant.identity.startswith("viewer:") and p.data == b"{}":
+                if p.topic == "draw-ready":
+                    self.requested.set()
+                elif self.view:
+                    self.view(p.participant.identity, p.topic == "draw-open")
+            return
         if not p.participant or not p.participant.identity.startswith("sensor:"):
             return
         sid = p.participant.identity[7:]
@@ -132,6 +150,18 @@ class Room:
                 del frame, rgb, planes
         finally:
             await stream.aclose()
+
+    async def settled(self) -> None:
+        room = self.connection
+        if room is None:
+            return
+        viewers = [
+            identity for identity in room.remote_participants if identity.startswith("viewer:")
+        ]
+        if viewers:
+            await room.local_participant.publish_data(
+                b"{}", topic="draw-settled", reliable=True, destination_identities=viewers
+            )
 
     async def boost(self) -> None:
         room = self.connection

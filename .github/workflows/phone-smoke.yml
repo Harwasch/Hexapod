@@ -24,6 +24,7 @@ on:
             draw,
             machines,
             load,
+            video,
           ]
         default: upload
 
@@ -70,6 +71,15 @@ jobs:
         run: |
           python3 scripts/server_load.py twin-api 12
           python3 scripts/server_load.py twin-api 3 60
+      - name: A video sent with a drone request
+        if: inputs.check == 'video'
+        env:
+          API_WRITE_TOKEN: ${{ secrets.API_WRITE_TOKEN }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg >/dev/null
+          python3 scripts/request_video_check.py https://twin-api.fly.dev | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Unfinished uploads
         if: inputs.check == 'unfinished'
         env:
@@ -112,7 +122,7 @@ jobs:
           retention-days: 3
           if-no-files-found: ignore
       - name: Phone upload, Ask and scope refusals
-        if: ${{ !contains(fromJSON('["requests","unfinished","guest","machines"]'), inputs.check) }}
+        if: ${{ !contains(fromJSON('["requests","unfinished","guest","machines","load","video"]'), inputs.check) }}
         env:
           PHONE_API_TOKEN: ${{ secrets.PHONE_API_TOKEN }}
           API_WRITE_TOKEN: ${{ inputs.check != 'upload' && secrets.API_WRITE_TOKEN || '' }}

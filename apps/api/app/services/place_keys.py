@@ -19,7 +19,7 @@ from sqlalchemy import CursorResult, select, update
 from sqlalchemy.orm import Session
 from starlette.routing import compile_path
 
-from app.models.account import Account, Membership, PlaceKey
+from app.models.account import GUEST_ACCOUNT_ID, Account, Membership, Person, PlaceKey
 from app.models.agent_run import LIVE_STATUSES, AgentRun
 from app.models.base import utcnow
 from app.services import audit
@@ -126,6 +126,7 @@ def issue(
         raise InvalidInputError("A key lasts between a minute and 30 days.")
     issuer = None
     context = db.info.get("audit")
+    service = context is None and audit.enabled(db)
     if context:
         account = db.get_one(Account, owner_id, with_for_update=True, populate_existing=True)
         if account.deleted_at or account.suspended_at:
@@ -134,9 +135,30 @@ def issue(
             raise ForbiddenError("Links disabled.")
         if context["actor_kind"] == "person":
             issuer = context["actor_id"]
+        elif context["actor_kind"] == "key" and context["actor_id"]:
+            parent = db.get(
+                PlaceKey, context["actor_id"], with_for_update=True, populate_existing=True
+            )
+            if (
+                not parent
+                or parent.owner_id != owner_id
+                or parent.scene_id != scene_id
+                or parent.revoked_at
+                or parent.expires_at <= utcnow()
+                or "camera:link" not in parent.scopes
+            ):
+                raise ForbiddenError("Key unavailable.")
+            issuer, service = parent.issued_by, parent.service_issued
+        else:
+            service = True
+        if issuer:
             role = db.scalar(
-                select(Membership.role).where(
-                    Membership.account_id == owner_id, Membership.person_id == issuer
+                select(Membership.role)
+                .join(Person)
+                .where(
+                    Person.deleted_at.is_(None),
+                    Membership.account_id == owner_id,
+                    Membership.person_id == issuer,
                 )
             )
             if role not in ("owner", "admin", "editor"):
@@ -157,6 +179,7 @@ def issue(
         scene_id=scene_id,
         key_hash=digest(key),
         issued_by=issuer,
+        service_issued=service,
         label=label[:80],
         scopes=sorted(set(scopes)),
         created_at=now,
@@ -182,16 +205,30 @@ def authenticate(db: Session, key: str, *, organizations: bool = False) -> Place
             )
             .exists()
         )
+        issuer_active = (
+            select(Membership.person_id)
+            .select_from(Membership)
+            .join(Person)
+            .where(
+                Membership.account_id == PlaceKey.owner_id,
+                Membership.person_id == PlaceKey.issued_by,
+                Membership.role.in_(("owner", "admin", "editor")),
+                Person.deleted_at.is_(None),
+            )
+            .exists()
+        )
         result = db.execute(
-            select(PlaceKey, Account, active)
+            select(PlaceKey, Account, active, issuer_active)
             .join(Account, Account.id == PlaceKey.owner_id)
             .where(PlaceKey.key_hash == digest(key))
         ).first()
         if not result:
             raise UnauthorizedError("That key is not valid.")
-        row, owner, heartbeat = result
+        row, owner, heartbeat, authorized = result
         if (
-            owner.suspended_at
+            (row.issued_by and not authorized)
+            or (not row.issued_by and not row.service_issued and owner.id != GUEST_ACCOUNT_ID)
+            or owner.suspended_at
             or owner.deleted_at
             or ("place:view" in row.scopes and not owner.settings.get("linksAllowed", True))
         ):

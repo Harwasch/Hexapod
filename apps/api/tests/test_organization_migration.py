@@ -80,7 +80,7 @@ def test_single_organization_head() -> None:
     rights = graph.get_revision("0079_data_rights")
     assert rights and rights.down_revision == "0077_organizations"
     head = graph.get_revision("0077_organizations")
-    assert head and head.down_revision == "0090_scan_request_videos"
+    assert head and head.down_revision == "0091_photo_poses"
 
 
 def test_upgrade_from_video_release(alembic_config: Config, engine: Engine) -> None:

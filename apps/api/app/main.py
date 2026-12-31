@@ -29,11 +29,12 @@ from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
 
 from app.api.deps import restrict_phone_routes, scope_agent_request
 from app.api.gate import gate
+from app.api.v1.account import legacy_deletion, organization_deletion
 from app.api.v1.ask import router as ask_router
 from app.api.v1.modeling import router as modeling_router
 from app.api.v1.places import read_view, thumbnail
 from app.api.v1.places import router as places_router
-from app.api.v1.router import api_v1
+from app.api.v1.router import ERROR_RESPONSES, api_v1
 from app.api.v1.scene_library import router as scene_library_router
 from app.api.v1.scenes import router as scenes_router
 from app.api.v1.system import live
@@ -529,6 +530,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     for busy in (scenes_router, tapo_router, scene_library_router, modeling_router):
         app.include_router(busy, prefix=api_v1.prefix, include_in_schema=False)
     app.include_router(api_v1)
+    app.include_router(
+        organization_deletion if settings.organizations else legacy_deletion,
+        prefix=api_v1.prefix,
+        responses=ERROR_RESPONSES,
+    )
     if settings.organizations:
         from app.api.v1.organizations import router as organizations_router
 

@@ -4,8 +4,12 @@ import asyncio
 import io
 import json
 import struct
+import time
 from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import dataclass, replace
+from typing import Any
 
 import cv2
 import numpy as np
@@ -16,7 +20,7 @@ from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 from change.support import placed_chunk
 from draw.build import scan_grid, surface
 from draw.contract import Camera, render_depth
-from draw.frames import Frame, Row, millis
+from draw.frames import Frame, Row, ScanLens, millis
 from register.mesh import Mesh, checkpoint
 
 Read = Callable[[int], Awaitable[bytes]]
@@ -37,6 +41,27 @@ def keyframe(row: Row, data: bytes) -> Frame:
     jpeg = data[24 + 2 * w * h :]
     with Image.open(io.BytesIO(jpeg), formats=["JPEG"]) as image:
         width, height = image.size
+    native = None
+    if lens := row.get("lens"):
+        p = lens["params"]
+        w, h = lens["width"], lens["height"]
+        fx, fy, cx, cy = p["fx"] / w, p["fy"] / h, p["cx"] / w, p["cy"] / h
+        if lens["model"] == "OPENCV":
+            d = [p[k] for k in ("k1", "k2", "p1", "p2")]
+            if any(d):
+                native = ScanLens(fx, fy, cx, cy, *d)
+                # Depth rendering and ranking use an inscribed pinhole. Only
+                # OpenCV uses integer pixel centres. COLMAP and Draw use 0.5.
+                k = np.array(
+                    [
+                        [fx * width, 0, cx * width - 0.5],
+                        [0, fy * height, cy * height - 0.5],
+                        [0, 0, 1],
+                    ]
+                )
+                new, _ = cv2.getOptimalNewCameraMatrix(k, np.array(d, float), (width, height), 0)
+                fx, fy = new[0, 0] / width, new[1, 1] / height
+                cx, cy = (new[0, 2] + 0.5) / width, (new[1, 2] + 0.5) / height
     camera = Camera.from_pose7(
         row["pose"],
         width=width,
@@ -54,6 +79,7 @@ def keyframe(row: Row, data: bytes) -> Frame:
         camera,
         mm.astype("f") / 1000 if mm.any() else None,
         jpeg=jpeg,
+        scan_lens=native,
     )
 
 
@@ -163,7 +189,7 @@ def fused(patches: list[tuple[Row, bytes]], scans: list[Frame]) -> Mesh | None:
         for f in scans:
             checkpoint()
             if f.depth is not None:
-                points.append(surface(f.camera, f.depth))
+                points.append(surface(f.camera, f.depth, f.scan_lens))
                 pixels.append(
                     cv2.resize(
                         f.thumbnail, f.depth.shape[::-1], interpolation=cv2.INTER_NEAREST_EXACT
@@ -236,21 +262,33 @@ def scene_rows(rows: list[Row], hidden: str | None) -> tuple[list[Row], list[Row
     return photos, models, chunks
 
 
+Scene = tuple[list[Frame], Mesh | None, set[str]]
+
+
 @dataclass
 class SceneCache:
     """One immutable scan snapshot per place worker. Never cache live or target inputs."""
 
     budget: int = 256 << 20
     key: tuple = ()
-    value: tuple[list[Frame], Mesh | None, set[str]] | None = None
+    value: Scene | None = None
+    size: int = 0
+
+    def clear(self) -> None:
+        self.key, self.value, self.size = (), None, 0
 
 
-def index_scans(scans: list[Frame], mesh: Mesh | None) -> tuple[list[Frame], int]:
+INDEX_PAUSE = 0.004
+
+
+def index_scans(
+    scans: list[Frame], mesh: Mesh | None, pace: Callable[[], bool] | None = None
+) -> tuple[list[Frame], int]:
     frames = []
     size = 0
-    if mesh:
-        size += mesh.triangles.nbytes + mesh.uv.nbytes + mesh.texture.nbytes
     for raw in scans:
+        if pace and pace():
+            time.sleep(INDEX_PAUSE)
         checkpoint()
         frame = raw.upright()
         if mesh:
@@ -262,6 +300,19 @@ def index_scans(scans: list[Frame], mesh: Mesh | None) -> tuple[list[Frame], int
     return frames, size
 
 
+def scan_key(photos: list[Row], models: list[Row], chunks: list[Row]) -> tuple:
+    return tuple(
+        (
+            e["id"],
+            e["version"],
+            tuple(e["evidenceRefs"]),
+            tuple(e["pose"]),
+            json.dumps(e.get("lens"), sort_keys=True),
+        )
+        for e in photos + models + chunks
+    )
+
+
 async def read_scene(
     rows: list[Row],
     read: Read,
@@ -269,36 +320,67 @@ async def read_scene(
     *,
     cache: SceneCache | None = None,
     small: Read | None = None,
-) -> tuple[list[Frame], Mesh | None, set[str]]:
+    pool: Callable[[], ThreadPoolExecutor] | None = None,
+    pace: Callable[[], bool] | None = None,
+) -> Scene:
     photos, models, chunks = scene_rows(rows, hidden)
-    key = tuple(
-        (e["id"], e["version"], tuple(e["evidenceRefs"]), tuple(e["pose"]))
-        for e in photos + models + chunks
-    )
+    key = scan_key(photos, models, chunks)
+
+    async def compute(fn: Callable, *args: Any) -> Any:
+        if not pool:
+            return await asyncio.to_thread(fn, *args)
+        return await asyncio.get_running_loop().run_in_executor(
+            pool(), copy_context().run, fn, *args
+        )
+
+    reused: dict[int, Frame] = {}
     if cache and cache.value is not None:
         if key == cache.key:
             frames, mesh, sources = cache.value
             return frames, mesh, sources.copy()
-        cache.value = None
+        # Photos lead the key in revision order. Keep only exact matches
+        # in the new visible set. Recompute visibility against the new mesh.
+        if small:
+            visible = set(key[: len(photos)])
+            for i, prior in enumerate(cache.value[0]):
+                if prior.scan_revision is not None and cache.key[i] in visible:
+                    reused[prior.scan_revision] = replace(prior, mesh_depth=None)
+        cache.clear()
 
     sources = {e["evidenceRefs"][0] for e in photos + models}
     scans, parts = [], []
     # The element pose alone lacks the normalized lens and depth. Request only
     # reduced keyframes, in batches so we don't retain a second copy of the pool.
     for start in range(0, len(photos), 32):
-        for e, data in await previews(photos[start : start + 32], small or read):
+        batch = photos[start : start + 32]
+        missing = [e for e in batch if e["version"] not in reused]
+        fetched = iter(await previews(missing, small or read))
+        for e in batch:
+            if e["version"] in reused:
+                scans.append(reused.pop(e["version"]))
+                continue
+            _, data = next(fetched)
             checkpoint()
-            frame = await asyncio.to_thread(keyframe, e, data)
+            frame = await compute(keyframe, e, data)
             scans.append(replace(frame, scan_revision=e["version"]) if small else frame)
     for e, data in await previews(models, read):
-        parts.extend(await asyncio.to_thread(photo_mesh, e, data))
+        parts.extend(await compute(photo_mesh, e, data))
     if parts or not chunks:
-        mesh = await asyncio.to_thread(atlas, parts)
+        mesh = await compute(atlas, parts)
     else:
         sources.update(e["evidenceRefs"][0] for e in chunks)
-        mesh = await asyncio.to_thread(fused, await previews(chunks, read), scans)
-    frames, size = await asyncio.to_thread(index_scans, scans, mesh)
+        mesh = await compute(fused, await previews(chunks, read), scans)
+    parts.clear()
+    size = mesh.triangles.nbytes + mesh.uv.nbytes + mesh.texture.nbytes if mesh else 0
+    frames = []
+    # Hand subsequent batches to the normal executor when a draw joins.
+    batch_size = 8 if pool else max(1, len(scans))
+    for start in range(0, len(scans), batch_size):
+        indexed, used = await compute(index_scans, scans[start : start + batch_size], mesh, pace)
+        frames.extend(indexed)
+        size += used
     if cache and size <= cache.budget:
         cache.key = key
+        cache.size = size
         cache.value = frames, mesh, sources.copy()
     return frames, mesh, sources

@@ -96,7 +96,7 @@ def team(api: TestClient, h: Headers) -> Headers:
     return h | {"X-Organization": r.json()["id"]}
 
 
-def test_identity_selection_and_deletion(api: TestClient, db: Session) -> None:
+def test_identity_selection_and_deletion(api: TestClient, db: Session, sent: list[str]) -> None:
     a = login(api, "a")
     p = profile(api, a)
     home = p["organization"]["id"]
@@ -116,6 +116,8 @@ def test_identity_selection_and_deletion(api: TestClient, db: Session) -> None:
     assert api.delete(V + "/me", headers=t).status_code == 409
     assert api.get(V + "/me", headers=a | {"X-Organization": home}).status_code == 200
     assert profile(api, a)["organization"]["id"] == home
+    issue(api, t, "remaining")
+    assert accept(api, login(api, "remaining"), sent[-1]).is_success
     assert api.delete(V + "/me", headers=a).status_code == 409
     assert api.get(V + "/memberships", headers=t).json()[0]["id"] == p["id"]
     assert (
@@ -425,7 +427,7 @@ def checked_operations(operations: dict[tuple[str, str], Any]) -> dict[tuple[str
         rank, m, p = line.split()
         policy[m, p] = rank
     assert operations.keys() == policy.keys()
-    assert len(operations) == 495
+    assert len(operations) == 497
     return policy
 
 
@@ -566,7 +568,7 @@ def test_every_operation_by_role_and_place(
                 except (ForbiddenError, NotFoundError):
                     actual = False
                 assert actual == allowed, (method, path, role, tenant_id)
-    assert walked == 495 * 5 * 4
+    assert walked == 497 * 5 * 4
 
 
 def test_switch_defaults_and_console(caplog: pytest.LogCaptureFixture) -> None:

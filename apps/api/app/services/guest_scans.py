@@ -178,6 +178,9 @@ def claim(
             audit.record(db, owner_id, "key.changed", row.id)
             if person:
                 row.issued_by = person
+                row.service_issued = False
+            elif settings.organizations:
+                row.service_issued = True
             row.scopes, row.owner_id = [VIEW], owner_id
             row.expires_at = min(row.expires_at, now + WATCH_AFTER)
         else:

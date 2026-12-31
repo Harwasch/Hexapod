@@ -138,3 +138,29 @@ test.each([
   expect((width + pixel.x * w * scale) / 2).toBeCloseTo(((1 + screen.x) * width) / 2, 8);
   expect((height - pixel.y * h * scale) / 2).toBeCloseTo(((1 - screen.y) * height) / 2, 8);
 });
+
+test("watching a view leaves orbit and the canvas live", () => {
+  const host = document.createElement("div");
+  const canvas = document.createElement("canvas");
+  const camera = new PerspectiveCamera(44, 4 / 3);
+  camera.position.z = 5;
+  const controls = orbit(
+    camera,
+    canvas,
+    () => null,
+    () => draw.moved(),
+  );
+  const draw = drawCamera(camera, controls, host, canvas, vi.fn());
+  const moved = vi.fn(),
+    touch = vi.fn();
+  const release = draw.watch(moved, touch);
+  canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+  controls.turn(0.2, 0);
+  expect(moved).toHaveBeenCalledOnce();
+  expect(touch).toHaveBeenCalledOnce();
+  expect(canvas.inert).toBeFalsy();
+  release();
+  controls.turn(0.2, 0);
+  expect(moved).toHaveBeenCalledOnce();
+  controls.dispose();
+});

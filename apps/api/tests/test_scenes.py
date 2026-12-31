@@ -353,11 +353,54 @@ def test_manual_fix_wins_over_inflight_solve(client: TestClient) -> None:
     }
     assert client.put(path + "?expectedVersion=0", json=lost).json()["reason"] == lost["reason"]
     manual = dict(
-        lost, method="manual", registration="registered", reason=None, pose=[1, 2, 3, 0, 0, 0, 1]
+        lost,
+        method="manual",
+        quality=0.9,
+        resolution=[640, 360],
+        registration="registered",
+        reason=None,
+        pose=[1, 2, 3, 0, 0, 0, 1],
     )
     assert client.put(path + "?expectedVersion=1", json=manual).status_code == 200
     assert client.put(path + "?expectedVersion=1", json=lost).status_code == 409
-    assert client.get(path).json()[-1]["method"] == "manual"
+    saved = client.get(path).json()[-1]
+    assert saved["method"] == "manual"
+    for solve in (
+        lost,
+        dict(lost, registration="registered", quality=0.1, reason=None),
+        dict(lost, method="mesh/SIFT", registration="drift"),
+        dict(lost, method="mesh/SIFT", resolution=[480, 640]),
+    ):
+        assert client.put(path, json=solve).json() == saved
+        assert client.put(path + "?expectedVersion=2", json=solve).json() == saved
+    assert len(client.get(path).json()) == 2
+
+    moved = dict(lost, method="T2/moving", reason="Camera moved", registration="drift")
+    assert client.put(path, json=moved).json() == saved
+    drift = client.put(path + "?expectedVersion=2", json=moved).json()
+    assert drift == dict(
+        saved, registration="drift", reason="Camera moved", version=3, createdAt=drift["createdAt"]
+    )
+    assert client.put(path, json=lost).json() == drift
+    revised = dict(manual, pose=[4, 5, 6, 0, 0, 0, 1])
+    restored = client.put(path + "?expectedVersion=3", json=revised).json()
+    assert restored["pose"] == revised["pose"] and restored["registration"] == "registered"
+    assert client.put(path + "?expectedVersion=2", json=moved).status_code == 409
+    assert client.get(path).json()[-1] == restored
+
+    # The owner hands the camera back. Only on purpose, against the exact version.
+    retry = dict(lost, method="T2/retry", reason="Search again")
+    assert client.put(path, json=retry).json() == restored
+    assert client.put(path + "?expectedVersion=3", json=retry).status_code == 409
+    assert (
+        client.put(path + "?expectedVersion=4", json=dict(retry, registration="registered")).json()
+        == restored
+    )
+    released = client.put(path + "?expectedVersion=4", json=retry).json()
+    assert released["version"] == 5 and released["method"] == "T2/retry"
+    assert client.get(path).json()[-2] == restored
+    found = dict(lost, registration="registered", quality=0.8, reason=None)
+    assert client.put(path + "?expectedVersion=5", json=found).json()["version"] == 6
 
 
 def test_repaired_scan_stop(client: TestClient, db: Session) -> None:

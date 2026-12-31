@@ -3,7 +3,7 @@
 from alembic import op
 
 revision = "0077_organizations"
-down_revision = "0090_scan_request_videos"
+down_revision = "0091_photo_poses"
 branch_labels = None
 depends_on = None
 
@@ -16,6 +16,7 @@ def upgrade() -> None:
           ADD settings jsonb NOT NULL DEFAULT '{}',
           ADD suspended_at timestamptz,
           ADD suspension_reason text,
+          ADD owner_required boolean NOT NULL DEFAULT false,
           ADD plan varchar(64) NOT NULL DEFAULT 'default'
     """)
     op.execute("""
@@ -31,6 +32,7 @@ def upgrade() -> None:
             deleted_at timestamptz,
             last_account_id uuid REFERENCES accounts ON DELETE SET NULL,
             legacy_account_id uuid,
+            founder_granted boolean NOT NULL DEFAULT false,
             founder_checked boolean NOT NULL DEFAULT false
         )
     """)
@@ -40,6 +42,7 @@ def upgrade() -> None:
             person_id uuid REFERENCES people ON DELETE CASCADE,
             role varchar(16) NOT NULL CHECK (role IN ('owner','admin','editor','viewer')),
             joined_at timestamptz NOT NULL,
+            ownership_notice_id uuid,
             PRIMARY KEY (account_id,person_id)
         )
     """)
@@ -95,7 +98,7 @@ def upgrade() -> None:
     """)
     op.create_index("ix_share_sessions_share_id", "share_sessions", ["share_id"])
     op.execute("""
-        ALTER TABLE place_keys ADD issued_by uuid REFERENCES people ON DELETE SET NULL
+        ALTER TABLE place_keys ADD service_issued boolean NOT NULL DEFAULT false, ADD issued_by uuid REFERENCES people ON DELETE SET NULL
     """)
     op.execute("""
         ALTER TABLE captures ADD build_person_id uuid REFERENCES people ON DELETE SET NULL
@@ -154,6 +157,7 @@ def downgrade() -> None:
     op.drop_index("usage_person", table_name="usage_events")
     op.drop_column("usage_events", "person_id")
     op.drop_column("captures", "build_person_id")
+    op.drop_column("place_keys", "service_issued")
     op.drop_column("place_keys", "issued_by")
     for table in (
         "share_sessions",
@@ -163,5 +167,13 @@ def downgrade() -> None:
         "people",
     ):
         op.drop_table(table)
-    for column in ("name", "kind", "settings", "suspended_at", "suspension_reason", "plan"):
+    for column in (
+        "name",
+        "kind",
+        "settings",
+        "suspended_at",
+        "suspension_reason",
+        "owner_required",
+        "plan",
+    ):
         op.drop_column("accounts", column)

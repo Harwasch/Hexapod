@@ -68,6 +68,30 @@ def rectified_edges(edges: np.ndarray, k1: float, k2: float) -> np.ndarray:
 
 
 @dataclass(frozen=True)
+class ScanLens:
+    """Native intrinsics normalized to the JPEG, including tangential distortion."""
+
+    fx: float
+    fy: float
+    cx: float
+    cy: float
+    k1: float
+    k2: float
+    p1: float
+    p2: float
+
+    def turned(self) -> "ScanLens":
+        return ScanLens(self.fy, self.fx, self.cy, 1 - self.cx, self.k1, self.k2, -self.p2, self.p1)
+
+    def pixels(self, u: np.ndarray, v: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        r2 = u * u + v * v
+        radial = 1 + r2 * (self.k1 + self.k2 * r2)
+        x = u * radial + 2 * self.p1 * u * v + self.p2 * (r2 + 2 * u * u)
+        y = v * radial + 2 * self.p2 * u * v + self.p1 * (r2 + 2 * v * v)
+        return self.fx * x + self.cx, self.fy * y + self.cy
+
+
+@dataclass(frozen=True)
 class Frame:
     sensor: str
     stamp: int
@@ -81,6 +105,7 @@ class Frame:
     turns: int = 0
     scan_revision: int | None = None  # reduced preview, fetch original only if selected
     mesh_depth: np.ndarray | None = None  # visibility on the whole scan camera, before cropping
+    scan_lens: ScanLens | None = None
 
     @property
     def live(self) -> bool:
@@ -106,7 +131,10 @@ class Frame:
         n = int(np.argmax([-y, x, y, -x]))
         if not n:
             return self
+        lens = self.scan_lens
         for _ in range(n):
+            if lens:
+                lens = lens.turned()
             pose = c.c2w.copy()
             pose[:, 0], pose[:, 1] = c.c2w[:, 1], -c.c2w[:, 0]
             c = Camera(c.height, c.width, c.fy, c.fx, c.cy, c.width - c.cx, pose)
@@ -115,6 +143,7 @@ class Frame:
             camera=c,
             rgb=np.rot90(self.rgb, n),
             turns=n,
+            scan_lens=lens,
             mesh_depth=None if self.mesh_depth is None else np.rot90(self.mesh_depth, n),
             depth=None if self.depth is None else np.rot90(self.depth, n),
         )
@@ -177,6 +206,10 @@ class Frame:
             a, b = a * factor, b * factor
         a = (a + c.cx) / c.width
         b = (b + c.cy) / c.height
+
+        if self.scan_lens:
+            # Sample the native JPEG directly, at either preview or original size.
+            a, b = self.scan_lens.pixels(u, v)
 
         rgb = self.rgb if self.jpeg is None else self.decoded(self.jpeg).rgb
 
@@ -259,7 +292,8 @@ class Capture:
 
 
 class Ring:
-    def __init__(self, budget: int = 192 << 20):
+    def __init__(self, budget: int = 192 << 20, history_ms: int = HISTORY_MS):
+        self.history_ms = history_ms
         self.frames: dict[str, dict[int, Capture]] = {}
         self.used = 0
         self.budget = budget
@@ -276,7 +310,7 @@ class Ring:
     def trim(self, now: int) -> None:
         for sid, frames in list(self.frames.items()):
             for stamp in list(frames):
-                if stamp < now - HISTORY_MS:
+                if stamp < now - self.history_ms:
                     self.remove(sid, stamp)
         while self.used > self.budget:
             # Prefer thinning the densest histories to starving a slow camera.
@@ -288,7 +322,10 @@ class Ring:
             self.remove(sid, times[i])
 
     def add(self, sid: str, frame: Capture, now: int) -> None:
-        if not now - HISTORY_MS <= frame.stamp <= now + TOLERANCE_MS or frame.size > self.budget:
+        if (
+            not now - self.history_ms <= frame.stamp <= now + TOLERANCE_MS
+            or frame.size > self.budget
+        ):
             return
         if frame.stamp in self.frames.get(sid, {}):
             self.remove(sid, frame.stamp)

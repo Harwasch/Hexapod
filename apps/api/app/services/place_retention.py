@@ -266,7 +266,12 @@ def purge(
 
         db.execute(delete(InviteDelivery).where(InviteDelivery.sent_at <= now - timedelta(days=1)))
         # The share foreign key ends every associated opening.
-        db.execute(delete(PlaceShare).where(PlaceShare.expires_at <= now))
+        for tenant, link in db.execute(
+            delete(PlaceShare)
+            .where(PlaceShare.expires_at <= now)
+            .returning(PlaceShare.account_id, PlaceShare.id)
+        ):
+            audit.record(db, tenant, "link.expired", link)
         counts["accounts"] = full_delete.finish_accounts(
             db, now, stores=stores, settings=settings, eraser=eraser
         )

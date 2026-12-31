@@ -112,6 +112,17 @@ test("loads studio assemblies at their sections and draws their moving parts", a
   }
 });
 
+test("starts the first scene with the old drone when the new one's download hangs", async ({
+  page,
+}) => {
+  await page.route(/\/drone-base-.*\.webp/, () => undefined);
+  await page.goto("/");
+  await drawn(page, "drone/gear", ["drone", "dock"], "kit");
+  await expect
+    .poll(() => page.locator("#poster").evaluate((e) => e.style.opacity), { timeout: 60000 })
+    .toBe("0");
+});
+
 // Reduced-motion tiles keep their last frame. Verify that it has pixels,
 // then request a fresh draw by turning the model with a real pointer.
 async function turnFallback(page, tile) {

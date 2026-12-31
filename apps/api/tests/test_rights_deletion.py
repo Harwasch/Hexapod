@@ -53,8 +53,18 @@ def test_delete_permission(rights: TestClient, db: Session, settings: Settings) 
     info = api.get(P, headers=owner).json()["deletion"]
     assert info["items"] and info["eraseAt"]
     t = team(api, owner)
+    guest = fresh(api, "remaining")
+    db.add(
+        Membership(
+            account_id=UUID(t["X-Organization"]),
+            person_id=UUID(profile(api, guest)["id"]),
+            role="viewer",
+        )
+    )
+    db.commit()
     assert "deletion" not in api.get(P, headers=t).json()
     assert api.post(P, headers=owner, json={"type": "delete"}).status_code == 409
+    assert api.delete(V + "/me", headers=owner | {"X-Organization": str(org)}).status_code == 409
     assert api.delete(V + "/organization", headers=t).is_success
     assert api.post(P, headers=owner, json={"type": "delete"}).status_code == 204
     assert full_delete.finish_accounts(db, utcnow() + timedelta(days=6)) == 0
@@ -325,7 +335,7 @@ def test_last_owner(rights: TestClient, db: Session) -> None:
     assert rights.delete(V + f"/memberships/{one}", headers=org).status_code == 409
     assert (
         rights.patch(V + f"/memberships/{two}", headers=org, json={"role": "admin"}).status_code
-        == 409
+        == 404
     )
 
 
@@ -517,3 +527,51 @@ def test_personal_only(rights: TestClient, settings: Settings, db: Session) -> N
     db.commit()
     assert "deletion" not in rights.get(P, headers=h).json()
     assert rights.post(P, headers=h, json={"type": "delete"}).status_code == 409
+
+
+def test_suspended_deletion(rights: TestClient, db: Session) -> None:
+    h = fresh(rights, "suspended")
+    org = db.get_one(Account, home(rights, h))
+    org.suspended_at = utcnow()
+    db.commit()
+    assert rights.get(P, headers=h).json()["deletion"]["items"]
+    assert rights.post(P, headers=h, json={"type": "export"}).status_code == 403
+    assert rights.post(P, headers=h, json={"type": "delete"}).status_code == 204
+    assert db.get_one(AccountErasure, org.id).requested_at
+    assert rights.post(P + "/cancel", headers=h, json={}).is_success
+    db.expire_all()
+    assert org.suspended_at and not org.deleted_at
+
+
+def test_handover_and_erasure(rights: TestClient, db: Session) -> None:
+    h = fresh(rights, "seller")
+    org = home(rights, h)
+    former = UUID(profile(rights, h)["id"])
+    h["X-Organization"] = str(org)
+    successor = UUID(profile(rights, fresh(rights, "successor"))["id"])
+    company = UUID(team(rights, h)["X-Organization"])
+    empty = UUID(team(rights, h)["X-Organization"])
+    db.add(Membership(account_id=company, person_id=successor, role="editor"))
+    db.commit()
+    decision = rights.delete(V + "/me", headers=h)
+    assert decision.status_code == 409
+    assert [row["organizationId"] for row in decision.json()["teams"]] == [str(company)]
+    assert not db.get(AccountErasure, org)
+    choice = {"organizationId": str(company), "action": "transfer", "personId": str(successor)}
+    assert (
+        rights.request("DELETE", V + "/me", headers=h, json={"teams": [choice]}).status_code == 202
+    )
+    db.expire_all()
+    ticket = db.get_one(AccountErasure, org)
+    assert (
+        ticket.requested_at
+        == db.get_one(Person, former).deleted_at
+        == db.get_one(Account, org).deleted_at
+    )
+    assert db.get_one(Account, empty).deleted_at
+    assert rights.post(P + "/cancel", headers=h, json={}).is_success
+    db.expire_all()
+    assert db.get_one(Membership, (company, successor)).role == "owner"
+    assert db.get_one(Membership, (company, former)).role == "viewer"
+    assert not db.get(AccountErasure, org)
+    assert list(db.scalars(select(Notice.event).order_by(Notice.id))) == ["requested", "cancelled"]

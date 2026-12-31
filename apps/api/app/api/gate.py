@@ -44,6 +44,7 @@ from app.models.account import (
     AccessLog,
     Account,
     Membership,
+    Person,
     PlaceShare,
     ShareSession,
     SupportGrant,
@@ -604,7 +605,6 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
             if len(selected) > 1:
                 raise NotFoundError("organization", "")
             if settings.rights:
-                from app.models.account import Person
                 from app.models.privacy import AccountErasure, ExpiredPrincipal
 
                 principal = identity.principal_id(str(claims["iss"]), str(claims["sub"]))
@@ -912,7 +912,14 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
             return
     if RANK.get(caller.role, 0) < RANK[required]:
         raise ForbiddenError("Insufficient role.")
-    if caller.suspended and operation[0] != "GET" and operation[1] not in _VIEW_POSTS:
+    if (
+        caller.suspended
+        and operation[0] != "GET"
+        and operation[1] not in _VIEW_POSTS
+        and operation != ("DELETE", V1 + "/me")
+        # The handler locks and checks suspension again for every non-deletion choice.
+        and operation != ("POST", V1 + "/privacy")
+    ):
         raise ForbiddenError("Organization suspended.")
 
 
@@ -920,7 +927,16 @@ def lock_member(db: Session, caller: Caller, *, leaving: bool = False) -> Accoun
     """Serialize changes per tenant and fail if authority changed after the gate."""
     assert caller.owner_id and caller.person_id
     org = organizations.locked(db, caller.owner_id, leaving=leaving)
-    member = db.get(Membership, (org.id, caller.person_id), populate_existing=True)
+    member = db.scalar(
+        select(Membership)
+        .join(Person)
+        .where(
+            Membership.account_id == org.id,
+            Membership.person_id == caller.person_id,
+            Person.deleted_at.is_(None),
+        )
+        .execution_options(populate_existing=True)
+    )
     if member is None or member.role != caller.role:
         raise NotFoundError("membership", "")
     return org

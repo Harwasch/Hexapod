@@ -383,6 +383,7 @@ def _publish(db: Session, capture_id: UUID, directory: Path) -> dict[str, Any]:
                 provenance="observed",
                 evidence_refs=[sensor, str(scan.id)],
                 device_ms=device if device is not None and device >= 0 else None,
+                frame_us=round(entry["t"] * 1e6),
                 source=SOURCE,
             ),
             _blob(directory, entry["file"]),
@@ -407,6 +408,9 @@ def _publish(db: Session, capture_id: UUID, directory: Path) -> dict[str, Any]:
         append(db, head, s.RevisionCreate(op="remove", id=e.id, expected_version=e.version), now)
     audit.record(db, head.owner_id, "scan.photos.published", scan.id)
     db.flush()
+    from app.worker import photo_poses
+
+    photo_poses.fullres(db, capture_id, sensor, document)
     return {
         "scene": str(head.id),
         "version": head.version,

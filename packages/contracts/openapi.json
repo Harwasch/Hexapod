@@ -6688,6 +6688,27 @@
         "title": "ClarificationOption",
         "type": "object"
       },
+      "CloseTeam": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "delete",
+            "title": "Action",
+            "type": "string"
+          },
+          "organizationId": {
+            "format": "uuid",
+            "title": "Organizationid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "organizationId",
+          "action"
+        ],
+        "title": "CloseTeam",
+        "type": "object"
+      },
       "CoarseLocation": {
         "additionalProperties": false,
         "properties": {
@@ -7762,6 +7783,29 @@
         "title": "Decision",
         "type": "object"
       },
+      "DecisionsRequired": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "const": "ownership_required",
+            "default": "ownership_required",
+            "title": "Code",
+            "type": "string"
+          },
+          "teams": {
+            "items": {
+              "$ref": "#/components/schemas/TeamDecision"
+            },
+            "title": "Teams",
+            "type": "array"
+          }
+        },
+        "required": [
+          "teams"
+        ],
+        "title": "DecisionsRequired",
+        "type": "object"
+      },
       "DedupeRequest": {
         "additionalProperties": false,
         "properties": {
@@ -7797,6 +7841,27 @@
           "type"
         ],
         "title": "DeleteAccount",
+        "type": "object"
+      },
+      "DeletePerson": {
+        "additionalProperties": false,
+        "properties": {
+          "teams": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/HandOver"
+                },
+                {
+                  "$ref": "#/components/schemas/CloseTeam"
+                }
+              ]
+            },
+            "title": "Teams",
+            "type": "array"
+          }
+        },
+        "title": "DeletePerson",
         "type": "object"
       },
       "Deletion": {
@@ -8541,6 +8606,18 @@
         "title": "DrawClaim",
         "type": "object"
       },
+      "DrawClaimRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "warm": {
+            "default": false,
+            "title": "Warm",
+            "type": "boolean"
+          }
+        },
+        "title": "DrawClaimRequest",
+        "type": "object"
+      },
       "DrawCleanup": {
         "additionalProperties": false,
         "properties": {
@@ -8553,6 +8630,11 @@
             "const": "cleanup",
             "title": "Stage",
             "type": "string"
+          },
+          "terminal": {
+            "default": false,
+            "title": "Terminal",
+            "type": "boolean"
           },
           "unconfirmedAssets": {
             "minimum": 0.0,
@@ -8685,8 +8767,18 @@
       "DrawJob": {
         "additionalProperties": false,
         "properties": {
+          "automatic": {
+            "default": false,
+            "title": "Automatic",
+            "type": "boolean"
+          },
           "camera": {
             "$ref": "#/components/schemas/DrawCamera"
+          },
+          "cleanupPending": {
+            "default": false,
+            "title": "Cleanuppending",
+            "type": "boolean"
           },
           "costUsd": {
             "anyOf": [
@@ -9068,9 +9160,55 @@
         "title": "DrawLease",
         "type": "object"
       },
+      "DrawOperation": {
+        "additionalProperties": false,
+        "properties": {
+          "lease": {
+            "format": "uuid",
+            "title": "Lease",
+            "type": "string"
+          },
+          "operationId": {
+            "maxLength": 256,
+            "pattern": "^[a-zA-Z0-9_-]+$",
+            "title": "Operationid",
+            "type": "string"
+          },
+          "stage": {
+            "const": "operation",
+            "title": "Stage",
+            "type": "string"
+          },
+          "terminal": {
+            "title": "Terminal",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "lease",
+          "stage",
+          "operationId",
+          "terminal"
+        ],
+        "title": "DrawOperation",
+        "type": "object"
+      },
       "DrawProgress": {
         "additionalProperties": false,
         "properties": {
+          "atlasFrames": {
+            "anyOf": [
+              {
+                "maximum": 16.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Atlasframes"
+          },
           "calibrationVersion": {
             "anyOf": [
               {
@@ -9144,9 +9282,68 @@
         "title": "DrawProgress",
         "type": "object"
       },
+      "DrawRecovery": {
+        "additionalProperties": false,
+        "properties": {
+          "camera": {
+            "$ref": "#/components/schemas/DrawCamera"
+          },
+          "end": {
+            "title": "End",
+            "type": "number"
+          },
+          "frames": {
+            "title": "Frames",
+            "type": "integer"
+          },
+          "jobId": {
+            "format": "uuid",
+            "title": "Jobid",
+            "type": "string"
+          },
+          "lease": {
+            "format": "uuid",
+            "title": "Lease",
+            "type": "string"
+          },
+          "operationId": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "pattern": "^[a-zA-Z0-9_-]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operationid"
+          },
+          "start": {
+            "title": "Start",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "jobId",
+          "lease",
+          "operationId",
+          "camera",
+          "frames",
+          "start",
+          "end"
+        ],
+        "title": "DrawRecovery",
+        "type": "object"
+      },
       "DrawRequest": {
         "additionalProperties": false,
         "properties": {
+          "automatic": {
+            "default": false,
+            "title": "Automatic",
+            "type": "boolean"
+          },
           "camera": {
             "$ref": "#/components/schemas/DrawCamera"
           },
@@ -9286,6 +9483,27 @@
             },
             "title": "Models",
             "type": "array"
+          },
+          "pictureUsd": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "propertyNames": {
+              "enum": [
+                "atlas",
+                "worldverse"
+              ]
+            },
+            "title": "Pictureusd",
+            "type": "object"
           },
           "remainingByModelUsd": {
             "additionalProperties": {
@@ -9438,6 +9656,18 @@
               }
             ],
             "title": "Footprint"
+          },
+          "frameUs": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frameus"
           },
           "hidden": {
             "default": false,
@@ -9703,6 +9933,18 @@
               }
             ],
             "title": "Footprint"
+          },
+          "frameUs": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frameus"
           },
           "hidden": {
             "default": false,
@@ -12304,6 +12546,33 @@
           }
         },
         "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HandOver": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "transfer",
+            "title": "Action",
+            "type": "string"
+          },
+          "organizationId": {
+            "format": "uuid",
+            "title": "Organizationid",
+            "type": "string"
+          },
+          "personId": {
+            "format": "uuid",
+            "title": "Personid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "organizationId",
+          "action",
+          "personId"
+        ],
+        "title": "HandOver",
         "type": "object"
       },
       "HealthStatus": {
@@ -21811,6 +22080,11 @@
             ],
             "title": "Email"
           },
+          "homeOrganizationId": {
+            "format": "uuid",
+            "title": "Homeorganizationid",
+            "type": "string"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -21841,6 +22115,7 @@
           "email",
           "photoKey",
           "createdAt",
+          "homeOrganizationId",
           "organization"
         ],
         "title": "MyProfile",
@@ -35022,6 +35297,49 @@
         "title": "StoredQuery",
         "type": "object"
       },
+      "Successor": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "personId": {
+            "format": "uuid",
+            "title": "Personid",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "owner",
+              "admin",
+              "editor",
+              "viewer"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "personId",
+          "name",
+          "email",
+          "role"
+        ],
+        "title": "Successor",
+        "type": "object"
+      },
       "Suggestion": {
         "additionalProperties": false,
         "description": "A weak or ambiguous match. The phone shows it and asks Join or New.",
@@ -35929,6 +36247,34 @@
           "scientificName"
         ],
         "title": "TaxonQuery",
+        "type": "object"
+      },
+      "TeamDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/Successor"
+            },
+            "title": "Members",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "organizationId": {
+            "format": "uuid",
+            "title": "Organizationid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "organizationId",
+          "name",
+          "members"
+        ],
+        "title": "TeamDecision",
         "type": "object"
       },
       "TemporalExtent": {
@@ -53603,8 +53949,25 @@
     },
     "/api/v1/me": {
       "delete": {
-        "description": "Delete the account: every place goes at once, files and rows are purged after the\nrestore window, and a receipt records it (services/account_deletion.py).",
+        "description": "Resolve any last-Owner decisions and schedule deletion in one transaction.",
         "operationId": "delete_me_api_v1_me_delete",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/DeletePerson"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Value"
+              }
+            }
+          }
+        },
         "responses": {
           "202": {
             "content": {
@@ -53644,7 +54007,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/DecisionsRequired"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    }
+                  ],
+                  "title": "Response 409 Delete Me Api V1 Me Delete"
                 }
               }
             },
@@ -53666,10 +54037,7 @@
             "customerSession": []
           }
         ],
-        "summary": "Delete Me",
-        "tags": [
-          "account"
-        ]
+        "summary": "Delete Me"
       },
       "get": {
         "operationId": "me_api_v1_me_get",
@@ -66000,6 +66368,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/DrawClaimRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Value"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
@@ -66066,6 +66451,88 @@
           }
         ],
         "summary": "Claim Draw",
+        "tags": [
+          "draw"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/draw/cleanup": {
+      "get": {
+        "operationId": "open_deletions_api_v1_scenes__scene_id__draw_cleanup_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DrawRecovery"
+                  },
+                  "title": "Response Open Deletions Api V1 Scenes  Scene Id  Draw Cleanup Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Open Deletions",
         "tags": [
           "draw"
         ]
@@ -66751,6 +67218,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/DrawCleanup"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DrawOperation"
                   }
                 ],
                 "title": "Value"
@@ -67010,6 +67480,86 @@
           }
         ],
         "summary": "Score Draw",
+        "tags": [
+          "draw"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/draw/snapshot": {
+      "get": {
+        "operationId": "scan_snapshot_api_v1_scenes__scene_id__draw_snapshot_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Scan Snapshot Api V1 Scenes  Scene Id  Draw Snapshot Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Scan Snapshot",
         "tags": [
           "draw"
         ]

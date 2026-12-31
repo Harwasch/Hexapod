@@ -11,13 +11,14 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import AwareDatetime
-from sqlalchemy import Select, delete, or_, select, true
+from sqlalchemy import Select, delete, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, SettingsDep
 from app.api.gate import LINK_PREFIX, RANK, lock_member
-from app.api.v1.account import SignedIn, own_place
+from app.api.v1.account import SignedIn, own_place, require_fresh_sign_in
 from app.models.account import (
+    FOUNDER_ACCOUNT_ID,
     Account,
     AuditEvent,
     Membership,
@@ -61,6 +62,7 @@ def profile(caller: SignedIn, db: DbSession) -> schema.MyProfile:
     org = db.get_one(Account, caller.owner_id)
     return schema.MyProfile(
         **schema.PersonRead.model_validate(person).model_dump(),
+        home_organization_id=person.legacy_account_id or FOUNDER_ACCOUNT_ID,
         organization=describe(org, caller.role),
     )
 
@@ -115,12 +117,6 @@ def create_team(
     return describe(org, "owner")
 
 
-def require_fresh_sign_in(caller: SignedIn) -> None:
-    """Use the verified authentication time. Refreshing a token does not refresh sign-in."""
-    if caller.auth_time is None or not -10 <= utcnow().timestamp() - caller.auth_time <= 300:
-        raise ForbiddenError("Sign in again. A recent sign-in must be verified.")
-
-
 @router.post("/organization/transfer", dependencies=[Depends(require_fresh_sign_in)])
 def transfer(
     caller: SignedIn, value: schema.Transfer, db: DbSession, settings: SettingsDep
@@ -157,7 +153,16 @@ def delete_organization(caller: SignedIn, db: DbSession) -> schema.OrganizationD
 @router.post("/organization/cancel-deletion")
 def cancel_deletion(caller: SignedIn, db: DbSession) -> schema.OrganizationRead:
     org = db.get_one(Account, caller.owner_id, with_for_update=True)
-    member = db.get(Membership, (org.id, caller.person_id))
+    member = db.scalar(
+        select(Membership)
+        .join(Person)
+        .where(
+            Membership.account_id == org.id,
+            Membership.person_id == caller.person_id,
+            Person.deleted_at.is_(None),
+        )
+        .with_for_update(of=Person)
+    )
     if org.kind != "team" or not member or member.role != "owner" or org.suspended_at:
         raise NotFoundError("organization", "")
     now = utcnow()
@@ -165,6 +170,7 @@ def cancel_deletion(caller: SignedIn, db: DbSession) -> schema.OrganizationRead:
     for place in db.scalars(
         select(Scene)
         .where(Scene.owner_id == org.id, Scene.deleted_at == org.deleted_at)
+        .order_by(Scene.id)
         .with_for_update()
     ):
         place_retention.restore_place(db, place, now)
@@ -229,7 +235,7 @@ def members(caller: SignedIn, db: DbSession) -> list[schema.OrganizationMember]:
     rows = db.execute(
         select(Person, Membership)
         .join(Membership)
-        .where(Membership.account_id == caller.owner_id)
+        .where(Membership.account_id == caller.owner_id, Person.deleted_at.is_(None))
         .order_by(Membership.joined_at)
     )
     return [member_read(person, row) for person, row in rows]
@@ -248,64 +254,57 @@ def change(
     if not row:
         raise NotFoundError("member", person_id)
     check_role(caller, row.role)
+    person = db.get_one(Person, person_id, with_for_update=True)
+    if person.deleted_at:
+        raise NotFoundError("member", person_id)
+    if org.suspended_at and org.principal_id == person.principal_id:
+        raise ForbiddenError("Organization suspended.")
     if role:
         check_role(caller, role)
     if (
         row.role == "owner"
         and role != "owner"
         and not db.scalar(
-            select(Membership.person_id).where(
+            select(Membership.person_id)
+            .join(Person)
+            .where(
+                Person.deleted_at.is_(None),
                 Membership.account_id == org.id,
                 Membership.person_id != person_id,
-                Membership.person_id.in_(select(Person.id).where(Person.deleted_at.is_(None)))
-                if settings.rights
-                else true(),
                 Membership.role == "owner",
             )
         )
+        and not (
+            org.suspended_at
+            and not role
+            and person_id == caller.person_id
+            and org.id != FOUNDER_ACCOUNT_ID
+        )
     ):
         raise ConflictError("Keep at least one Owner.")
-    person = db.get_one(Person, person_id, with_for_update=True)
-    if settings.rights and person.deleted_at:
-        raise ConflictError("Account unavailable.")
     if role == "owner" and row.role != "owner":
         usage.admit_owner(db, settings, person_id)
     if not role or RANK[role] < RANK[row.role]:
         teams.revoke_issued(db, org.id, person_id)
+    # Disconnect the legacy sign-in mapping too, including during a rollback.
+    if role != "owner" and org.principal_id == person.principal_id:
+        org.principal_id = org.email = None
+        org.kind = "team"
+        audit.record(db, org.id, "organization.converted", org.id)
+        db.flush()
+        teams.new_home(db, person)
     if role:
         row.role = role
         audit.record(db, org.id, "membership.role", person_id, role=role)
     else:
         db.delete(row)
-        # Disconnect the legacy sign-in mapping too, including during a rollback.
-        if org.principal_id == person.principal_id:
-            org.principal_id = org.email = None
-            org.kind = "team"
-            audit.record(db, org.id, "organization.converted", org.id)
-            db.flush()
-            teams.new_home(db, person)
+        if org.id == FOUNDER_ACCOUNT_ID:
+            person.founder_granted = False
+            if person.legacy_account_id is None:
+                teams.new_home(db, person)
         audit.record(db, org.id, "membership.removed", person_id)
-        # Pending invitations and direct shares cannot silently undo removal.
-        if person.email:
-            for key in db.scalars(
-                delete(OrganizationInvite)
-                .where(
-                    OrganizationInvite.account_id == org.id,
-                    OrganizationInvite.email == person.email.lower(),
-                )
-                .returning(OrganizationInvite.id)
-            ):
-                audit.record(db, org.id, "invite.revoked", key)
-        for key in db.scalars(
-            delete(PlaceShare)
-            .where(
-                PlaceShare.account_id == org.id,
-                (PlaceShare.person_id == person_id)
-                | (PlaceShare.email == (person.email or "").lower()),
-            )
-            .returning(PlaceShare.id)
-        ):
-            audit.record(db, org.id, "share.revoked", key)
+        teams.remove_grants(db, org.id, person)
+        account_deletion.settle_team(db, org, involuntary=bool(org.suspended_at))
     result = member_read(person, row)
     db.commit()
     return result
@@ -349,18 +348,7 @@ def send(request: Request, db: Session, row: OrganizationInvite) -> schema.Organ
     with db.no_autoflush:
         usage.reserve_delivery(db, settings, row.account_id, actor, place_keys.digest(row.email))
     row.invited_by = actor
-    sender: invite_mail.Sender | None = getattr(request.app.state, "invite_sender", None)
-    if sender is None and settings.invite_smtp_host and settings.invite_from:
-        sender = invite_mail.SMTP(
-            settings.invite_smtp_host,
-            settings.invite_smtp_port,
-            settings.invite_from,
-            settings.public_web_base,
-        )
-    if sender is None:
-        if request.app.state.settings.is_production:
-            raise ConflictError("Invite delivery unavailable.")
-        sender = invite_mail.ConsoleSender()
+    sender = invite_mail.delivery(request)
     secret = secrets.token_urlsafe(32)
     row.token_hash = place_keys.digest(secret)
     row.expires_at = utcnow() + timedelta(days=7)

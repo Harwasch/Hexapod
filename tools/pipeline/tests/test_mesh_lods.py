@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import gzip
 import json
 import struct
 from pathlib import Path
@@ -193,6 +194,35 @@ def test_every_level_is_resized_by_the_lidar(
     with lidar.open("wb") as handle:
         np.savez(handle, none=np.zeros(1))
     ctx = dataclasses.replace(ctx, _inputs={**ctx._inputs, "lidar.npz": lidar})
+    # The camera that painted these vertices must grow with them.
+    from test_capture_bundle import frame
+
+    import photo_poses
+
+    row = frame()
+    meta = tmp_path / "frames_meta.json"
+    meta.write_text(
+        json.dumps(
+            dict(
+                arkit=[row],
+                frames=[{"name": "a.jpg"}],
+                photoTrack=photo_poses.track([row], 0, "2026-12-30T00:00:00Z"),
+            )
+        )
+    )
+    ctx = dataclasses.replace(ctx, _inputs={**ctx._inputs, meta.name: meta})
+    ctx.input("poses").mkdir()
+    lens = dict(
+        id=1,
+        model="OPENCV",
+        width=320,
+        height=240,
+        params=dict(fx=500, fy=510, cx=159, cy=121, k1=0.1, k2=-0.02, p1=0.001, p2=0.002),
+    )
+    image = dict(name="a.jpg", cameraId=1, points3D=20, qvec=[0, 1, 0, 0], tvec=[-1, 0, 0])
+    (ctx.input("poses") / "poses.json").write_text(
+        json.dumps(dict(images=[image], cameras=[lens], refinement={}))
+    )
     size = {"factor": 1.1, "reason": None, "centre": [0.0, 0.0, 0.0]}
     monkeypatch.setattr(true_scale, "measure", lambda poses, lidar: size)
     (tmp_path / "work").mkdir()
@@ -201,6 +231,9 @@ def test_every_level_is_resized_by_the_lidar(
     for level in document["lods"]:
         assert level["bounds"][4] == pytest.approx(1.1)
     assert json.loads(str(outcome.metrics["trueScale"])) == size
+    saved = json.loads(gzip.decompress((ctx.output("real") / photo_poses.FILE).read_bytes()))
+    assert saved["frames"][0]["pose"] == pytest.approx([1.1, 0, 0, 0, 0, 0, 1])
+    assert saved["frames"][0]["lens"] == lens
 
 
 @pytest.mark.parametrize(

@@ -3,11 +3,11 @@ import contextlib
 import json
 import struct
 from pathlib import Path
-from types import SimpleNamespace
 
 import cv2
 import numpy as np
 import pytest
+from livekit import rtc
 
 from buildup.geometry import Frame, Selector, fit, splat_tiles, supported_depth
 from buildup.worker import WAITING_FRAMES, Camera, Tile, VideoPairing
@@ -590,11 +590,15 @@ def test_waiting_phone_frames_keep_the_spacing_and_stay_bounded() -> None:
 
 
 def test_only_a_frames_own_stamp_may_wait() -> None:
+    from test_pairing import video_event
+
     pairing = VideoPairing("phone")
-    event = SimpleNamespace(metadata=None, timestamp_us=7)
+    event = video_event(np.zeros((2, 2), np.uint8), 7)
     assert not pairing.exact(event, 1000)  # guessed from its arrival
     pairing.anchor = (7, 1000)
     assert pairing.exact(event, 1000)
-    assert not pairing.exact(SimpleNamespace(metadata=None, timestamp_us=8), 1000)
-    named = SimpleNamespace(metadata=SimpleNamespace(user_timestamp=5), timestamp_us=9)
-    assert pairing.exact(named, 5)
+    event.timestamp_us = 8
+    assert not pairing.exact(event, 1000)
+    event.timestamp_us = 9
+    event.metadata = rtc.FrameMetadata(user_timestamp=5)
+    assert pairing.exact(event, 5)

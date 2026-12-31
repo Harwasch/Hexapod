@@ -94,6 +94,7 @@ NON_BUCKET = set(
         "STATE",
         "Safari",
         "Stream",
+        "T2",  # Camera placement method
         "W",
         "Wh",
         "action",
@@ -137,7 +138,10 @@ NON_BUCKET = set(
         "ocr",
         "osm",
         "overview",
+        "photo",  # Local paths within a downloaded build
         "photo-fullres",
+        "photo-poses",  # Document schema identifier
+        "poses",
         "previews",
         "published",  # ZIP entry prefix for public copies
         "radius",

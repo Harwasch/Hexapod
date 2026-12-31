@@ -270,7 +270,7 @@ def test_routes(rights: TestClient, settings: Settings, db: Session) -> None:
     from tests.test_scan_lockdown import routes
 
     operations = {(m, p) for m, p, _ in routes(rights)}
-    assert len(operations) == 502
+    assert len(operations) == 504
     expected = {(m, p) for m, p in operations if p.startswith(P)}
     assert expected == set(gate.PRIVACY_ROUTES) | {("POST", P + "/records")}
     assert set(gate.PRIVACY_ROUTES.values()) == {"viewer"}
