@@ -45,6 +45,4 @@ out="$HOME/.cache/drone-scan/out/d/review"
 ~/.cache/drone-scan/bin/compile node apps/ios/design/drone/walk.mjs "$out"
 ```
 
-Instrument Sans and its OFL notice come from the phone redesign. The shim copies can be
-removed when the redesign lands by pointing the CSS at App/Fonts and removing the duplicate
-font registrations in project.yml.
+The app and rehearsal share Instrument Sans and its OFL notice in `App/Fonts`.

@@ -1,11 +1,11 @@
 @font-face {
   font-family: Instrument;
-  src: url(../../App/Drone/Fonts/InstrumentSans-Medium.ttf);
+  src: url(../../App/Fonts/InstrumentSans-Medium.ttf);
   font-weight: 500;
 }
 @font-face {
   font-family: Instrument;
-  src: url(../../App/Drone/Fonts/InstrumentSans-SemiBold.ttf);
+  src: url(../../App/Fonts/InstrumentSans-SemiBold.ttf);
   font-weight: 600;
 }
 :root {
