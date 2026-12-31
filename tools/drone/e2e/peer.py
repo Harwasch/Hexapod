@@ -86,6 +86,10 @@ class WorldPeer(Aircraft):
             self.started = now
 
     def physics(self, now):
+        # This fixture remains powered until the phone closes its session.
+        # The base peer otherwise exits two seconds after a quiet touchdown.
+        if self.flight == "ground":
+            self.touchdown = None
         if now < self.next_push:
             return
         self.next_push = now + 0.04

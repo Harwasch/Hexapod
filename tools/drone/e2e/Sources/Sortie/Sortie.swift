@@ -103,6 +103,12 @@ actor Receiver {
     }
     return String(describing: flow.stage)
   }
+  func reconnect() {
+    unit = nil
+    telemetry = nil
+    window = RecordingWindow()
+    flow.pair()
+  }
   func landed() -> Bool { flow.landed(now: now()) }
   func accept(_ event: DroneEvent, _ guardrail: FlightGuard) async {
     switch event {
@@ -222,8 +228,18 @@ func fly(_ site: Site, directory dir: URL, duration: Double) async throws {
   let decoder = try Decoder()
   defer { try? decoder.input.fileHandleForWriting.close() }
   let feed = Receiver()
-  let stream = await aircraft.connect()
-  let reader = Task { for await event in stream { await feed.accept(event, pilot) } }
+  let reader = Task {
+    // An unresolved flight stays on the adapter's own recovery stream.
+    // After it closes, ask the same powered peer for fresh ground evidence.
+    for attempt in 0...2 {
+      if attempt > 0 {
+        try? await Task.sleep(for: .milliseconds(300))
+        guard !Task.isCancelled else { return }
+        await feed.reconnect()
+      }
+      for await event in await aircraft.connect() { await feed.accept(event, pilot) }
+    }
+  }
   defer { reader.cancel() }
   let start = now()
   var launched = false
@@ -237,8 +253,9 @@ func fly(_ site: Site, directory dir: URL, duration: Double) async throws {
   var spent: String?
   while now() < end {
     if await pilot.decision?.landed == true, await feed.landed() {
-      try await explorer.saved().write(to: file("checkpoint"), options: .atomic)
       try await aircraft.disconnect()
+      reader.cancel()
+      try await explorer.saved().write(to: file("checkpoint"), options: .atomic)
       print("Simulated touchdown")
       return
     }
@@ -255,7 +272,8 @@ func fly(_ site: Site, directory dir: URL, duration: Double) async throws {
     let depth = await tracker.takeDepth()
     if let depth { await explorer.observe(depth) }
     let route = await explorer.wish(pose: pose, telemetry: telemetry, now: now())
-    let wish = framing(route, waiting: talk.guide.question != nil || talk.guide.pending != nil)
+    let wish = framing(
+      route, waiting: !checked || talk.guide.question != nil || talk.guide.pending != nil)
     await pilot.update(
       wish: wish, pose: pose, pictureAt: frame.time,
       space: explorer.freeSpace(), returnBudget: explorer.returnBudget())

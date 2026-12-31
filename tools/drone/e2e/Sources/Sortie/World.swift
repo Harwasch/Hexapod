@@ -175,6 +175,7 @@ func simulate(_ world: SimulatedWorld) async throws {
 }
 
 struct SpinImage: Encodable {
+  let origin: SIMD2<Double>
   let camera: Pose
   let width, height: Int
   let depth: [Float]
@@ -185,6 +186,7 @@ func exportSpin(_ site: Site) throws {
   for key in site.spin().keyframes {
     try emit(
       SpinImage(
+        origin: SIMD2(site.world.launch.position.x, site.world.launch.position.z),
         camera: key.depth.camera, width: key.depth.width,
         height: key.depth.height, depth: key.depth.metres, rgb: Data(key.picture.rgb!)))
   }
