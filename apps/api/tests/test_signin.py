@@ -762,15 +762,15 @@ def test_key_outage_is_retryable(api: TestClient, monkeypatch: pytest.MonkeyPatc
 
 
 def test_signing_key_cache_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
-    from types import SimpleNamespace
+    from unittest.mock import Mock
 
     import jwt
 
     clock = [1]
     calls = []
-    first = SimpleNamespace(key_id="one")
+    first: jwt.PyJWK = Mock(spec=jwt.PyJWK, key_id="one")
 
-    def fetch(refresh: bool = False) -> list[object]:
+    def fetch(refresh: bool = False) -> list[jwt.PyJWK]:
         calls.append(refresh)
         if len(calls) > 1:
             raise jwt.PyJWKClientConnectionError("offline")

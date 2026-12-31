@@ -117,9 +117,9 @@ def flows(listing: list[Rule]) -> None:
     with tempfile.TemporaryDirectory(dir=os.environ["PIECE"]) as folder:
         target = copy_client(Path(folder), False)
         (target.parent / "api").symlink_to(Path.cwd(), target_is_directory=True)
-        for src in Path("../auth/test").iterdir():
-            if src.suffix in {".mjs", ".py"}:
-                shutil.copy(src, target / "test" / src.name)
+        for fixture in Path("../auth/test").iterdir():
+            if fixture.suffix in {".mjs", ".py"}:
+                shutil.copy(fixture, target / "test" / fixture.name)
         admin = url._replace(path="/postgres")
         with psycopg.connect(admin.geturl(), autocommit=True) as db:
             for row in listing:
