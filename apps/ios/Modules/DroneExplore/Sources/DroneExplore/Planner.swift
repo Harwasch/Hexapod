@@ -19,13 +19,13 @@ struct Routes {
   var costs: [Key: Int] = [:]
   static let spacing = Key.size * 2
 
-  init(map: Volume, box: Point, from start: Point, home: Point, heightOffset: Double = 0) {
+  init(map: Volume, box: Point, from start: Point, home: Point) {
     self.map = map
     self.box = box
     self.start = start
-    anchor = home + Point(0, heightOffset, 0)
+    anchor = home
     guard map.fits(start, box, checkBelow: false) else { return }
-    let offset = ((start - anchor) / Self.spacing).rounded(.toNearestOrAwayFromZero)
+    let offset = ((start - home) / Self.spacing).rounded(.toNearestOrAwayFromZero)
     let first = Key(Int32(offset.x), Int32(offset.y), Int32(offset.z))
     var seen = Set<Key>()
     for k in [first] + Key.neighbours.map({ first + $0 }) {
@@ -86,8 +86,7 @@ struct Routes {
   func best(
     survey: Survey, visited: [Point], returnPath: [Point], seconds: Double = .infinity,
     infill: Bool = false, lens: Lens? = nil, currentBound: Double = 0,
-    deferred: DeferredDoors = DeferredDoors(), now: Double = 0,
-    search: StationSearch = StationSearch()
+    deferred: DeferredDoors = DeferredDoors(), now: Double = 0
   )
     -> Viewpoint?
   {
@@ -126,7 +125,7 @@ struct Routes {
     let shortlist = Set(
       areas.keys.sorted {
         areas[$0] == areas[$1] ? $0 < $1 : areas[$0]! > areas[$1]!
-      }.prefix(search.widened ? 32 : 8))
+      }.prefix(8))
     var checkpoints = [Point]()
     var a = start
     for b in returnPath {
@@ -138,7 +137,6 @@ struct Routes {
     for (index, k) in nodes.enumerated()
     where index % max(1, nodes.count / (infill || survey.coverage > 0.90 ? 512 : 128)) == 0 {
       let p = point(k)
-      if let blocked = search.exclusion(at: now), (p - blocked).length < 0.38 { continue }
       let distance = visited.reduce(10.0) { min($0, ($1 - p).length) }
       // Keep downward range precision high enough to distinguish the
       // support layer from a low obstacle. Budget three sigma of scatter
@@ -215,7 +213,6 @@ struct Routes {
       }
       guard
         distance >= 1.05 * scale
-          || (search.widened && total > 0 && distance >= Self.spacing)
           || (measuredParallax && distance >= Self.spacing * (infill ? 1 : 2))
       else {
         continue
