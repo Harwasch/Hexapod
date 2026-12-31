@@ -170,6 +170,8 @@ def change(
     ):
         raise ConflictError("Keep at least one Owner.")
     person = db.get_one(Person, person_id, with_for_update=True)
+    if caller.signin_session is not None and role == "owner":
+        signin.check_recovery(db, org.id, person.id)
     if role:
         row.role = role
         audit.record(db, org.id, "membership.role", person_id, role=role)
@@ -323,6 +325,7 @@ def accept_invite(
     if caller.signin_session is not None:
         if row.role == "owner":
             signin.fresh(db, caller.signin_session, "transfer")
+            signin.check_recovery(db, org.id, person.id)
         if db.scalar(
             text("SELECT 1 FROM signin_removed WHERE account_id=:org AND person_id=:person"),
             {"org": org.id, "person": person.id},
@@ -536,4 +539,15 @@ def activity_csv(
 
 @router.get("/entitlements")
 def entitlements(caller: SignedIn, db: DbSession, settings: SettingsDep) -> schema.Entitlements:
-    return limits(settings, db.get_one(Account, caller.owner_id).plan)
+    org = db.get_one(Account, caller.owner_id)
+    enabled = False
+    if settings.auth_self_hosted and settings.sso:
+        enabled = bool(
+            db.scalar(
+                text("""SELECT true FROM signin_policy
+          WHERE account_id=:org AND provider IS NOT NULL AND verified_domain IS NOT NULL
+          AND entitled_plan=:plan"""),
+                dict(org=org.id, plan=org.plan),
+            )
+        )
+    return limits(settings, org.plan, company_configured=enabled)

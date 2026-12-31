@@ -87,6 +87,16 @@ def resolve(
         db.flush()
     if person.deleted_at:
         raise UnauthorizedError("This account was deleted.")
+    if (
+        settings.auth_self_hosted
+        and "sid" not in claims
+        and email != person.email
+        and db.scalar(
+            text("SELECT true FROM signin_links WHERE hosted AND person_id=:id"), {"id": person.id}
+        )
+    ):
+        # During coexistence only the hosted account can confirm a new address.
+        email = None
     membership = (
         select(Account, Membership.role)
         .join(Membership)

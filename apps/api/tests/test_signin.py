@@ -55,13 +55,14 @@ def test_switch_selects_only_configured_keys(monkeypatch: pytest.MonkeyPatch) ->
         customer_auth.claims_of(hosted, config(False))
     assert customer_auth.claims_of(hosted, config())["sub"] == "person"
     assert calls == [OLD["jwks"]] * 3 + [HOST["jwks"]]
-    for claims in [
+    invalid: list[dict[str, object]] = [
         {"iss": "https://unknown.example.com"},
         {"aud": ORIGIN},
         {"sid": None},
         {"exp": int(time.time()) + 3600},
         {"emailVerified": "true"},
-    ]:
+    ]
+    for claims in invalid:
         with pytest.raises(UnauthorizedError):
             customer_auth.claims_of(
                 token(
@@ -150,3 +151,87 @@ def test_legacy_refresh_cannot_authorize_delete_or_transfer(api: TestClient) -> 
         ).status_code
         == 401
     )
+
+
+def test_two_methods_and_company_policy(api: TestClient, db: Session) -> None:
+    subject, sid = uuid4().hex, uuid4().hex
+    h = bearer(token(subject, email="user@example.com", iss=SITE, aud=SITE, sid=sid))
+    db.execute(
+        text(
+            "INSERT INTO signin_sessions VALUES (:id,:subject,now(),now()+interval '1 hour','primary')"
+        ),
+        dict(id=sid, subject=subject),
+    )
+    db.commit()
+    assert api.post(ME + "/age", headers=h, json={"confirmed": True}).is_success
+    org = api.get("/api/v1/people/me", headers=h).json()["organization"]["id"]
+    db.execute(
+        text("""INSERT INTO signin_policy(account_id,require_company,require_two,verified_domain,provider,entitled_plan)
+      VALUES (:org,true,true,'example.com','office','default')"""),
+        dict(org=org),
+    )
+    for method, code in [
+        ("sso:office", 403),
+        ("totp", 403),
+        ("totp:sso:other", 403),
+        ("totp:sso:office", 200),
+        ("backup:sso:office", 200),
+        ("passkey", 200),
+    ]:
+        db.execute(
+            text("UPDATE signin_sessions SET method=:m WHERE sid=:sid"), dict(m=method, sid=sid)
+        )
+        db.commit()
+        assert api.get(ME, headers=h).status_code == code
+    assert api.get("/api/v1/entitlements", headers=h).json()["sso"] is True
+    db.execute(text("UPDATE accounts SET plan='different' WHERE id=:org"), dict(org=org))
+    db.commit()
+    assert api.get("/api/v1/entitlements", headers=h).json()["sso"] is False
+
+
+def test_moved_person_has_one_current_address(api: TestClient, db: Session) -> None:
+    from app.services.identity import principal_id
+
+    subject, sid = uuid4().hex, uuid4().hex
+    old = bearer(token(subject, email="before@example.com"))
+    assert api.post(ME + "/age", headers=old, json={"confirmed": True}).is_success
+    path = "/api/v1/people/me"
+    who = api.get(path, headers=old).json()["id"]
+    db.execute(
+        text("INSERT INTO signin_links VALUES (:key,:who,:sub,true,false)"),
+        dict(key=principal_id(SITE, subject), who=who, sub=subject),
+    )
+    db.execute(
+        text(
+            "INSERT INTO signin_sessions VALUES (:sid,:sub,now(),now()+interval '1 day','primary')"
+        ),
+        dict(sid=sid, sub=subject),
+    )
+    db.commit()
+    hosted = bearer(token(subject, email="after@example.com", iss=SITE, aud=SITE, sid=sid))
+    for h in [hosted, old]:
+        assert api.get(path, headers=h).json()["id"] == who
+    assert (
+        db.scalar(text("SELECT email FROM people WHERE id=:who"), dict(who=who))
+        == "after@example.com"
+    )
+    db.execute(
+        text("UPDATE signin_links SET revoked=true WHERE person_id=:who AND NOT hosted"),
+        dict(who=who),
+    )
+    db.commit()
+    assert api.get(path, headers=old).status_code == 401
+    assert api.get(path, headers=hosted).status_code == 200
+
+
+def test_owner_promotion_needs_recovery(db: Session) -> None:
+    from app.services import signin
+    from app.services.errors import ConflictError
+
+    org, target = uuid4(), uuid4()
+    db.execute(text("INSERT INTO accounts(id,created_at) VALUES(:id,now())"), dict(id=org))
+    db.execute(
+        text("INSERT INTO signin_policy(account_id,require_two) VALUES (:id,true)"), dict(id=org)
+    )
+    with pytest.raises(ConflictError):
+        signin.check_recovery(db, org, target)

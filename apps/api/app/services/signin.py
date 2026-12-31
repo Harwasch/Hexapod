@@ -5,7 +5,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.services.errors import ForbiddenError, UnauthorizedError
+from app.services.errors import ConflictError, ForbiddenError, UnauthorizedError
 
 
 def fresh(db: Session, sid: str | None, action: str) -> None:
@@ -58,3 +58,15 @@ def bind(db: Session, principal: str, person: UUID, claims: dict[str, object]) -
     )
     if alias(db, principal, claims) != person:
         raise UnauthorizedError("Identity conflict.")
+
+
+def check_recovery(db: Session, org: UUID, person: UUID) -> None:
+    # The caller holds the org lock, also taken when switching the policy on.
+    if db.scalar(
+        text("""SELECT true FROM signin_policy WHERE account_id=:org
+      AND (require_company OR require_two) AND NOT EXISTS (
+        SELECT FROM signin_recovery r JOIN signin_links l ON l.subject=r.subject
+        WHERE l.hosted AND NOT l.revoked AND l.person_id=:person)"""),
+        dict(org=org, person=person),
+    ):
+        raise ConflictError("Register a passkey first.")

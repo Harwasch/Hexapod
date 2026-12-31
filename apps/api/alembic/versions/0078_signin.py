@@ -24,6 +24,7 @@ def upgrade() -> None:
         expires_at timestamptz NOT NULL, method text NOT NULL
     );
     CREATE INDEX signin_subject ON signin_sessions(subject);
+    CREATE TABLE signin_recovery(subject text PRIMARY KEY);
     CREATE TABLE signin_policy(
         account_id uuid PRIMARY KEY REFERENCES accounts ON DELETE CASCADE,
         require_two boolean DEFAULT false NOT NULL, require_company boolean DEFAULT false NOT NULL,
@@ -48,11 +49,12 @@ def upgrade() -> None:
     CREATE FUNCTION signin_allowed(org uuid, member_role text, login_method text, address text)
     RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
       SELECT NOT EXISTS(
-        SELECT FROM public.signin_policy p WHERE account_id=org AND (
-          (require_two AND login_method NOT IN ('totp','backup','passkey'))
+        SELECT FROM public.signin_policy p JOIN public.accounts a ON a.id=p.account_id WHERE p.account_id=org AND (
+          (require_two AND split_part(login_method,':',1) NOT IN ('totp','backup','passkey'))
           OR (require_company AND NOT (
             (member_role='owner' AND login_method='passkey')
-            OR (login_method='sso:' || provider AND address IS NOT NULL
+            OR (login_method IN ('sso:'||provider,'totp:sso:'||provider,'backup:sso:'||provider)
+                AND a.plan IS NOT DISTINCT FROM entitled_plan AND address IS NOT NULL
                 AND lower(split_part(address,'@',2))=verified_domain)
           ))
         ))
@@ -60,6 +62,15 @@ def upgrade() -> None:
     """)
     # A migration administrator grants only the auth migrator EXECUTE on these
     # routines. Inputs refer to immutable directory bindings or live sessions.
+    op.execute("""
+    CREATE FUNCTION signin_provider(pid text,domain_name text) RETURNS boolean
+    LANGUAGE sql SECURITY DEFINER STABLE SET search_path=pg_catalog AS $$
+      SELECT EXISTS(SELECT FROM public.signin_policy p JOIN public.accounts a ON a.id=p.account_id
+        WHERE provider=pid AND verified_domain=lower(domain_name) AND a.plan=p.entitled_plan
+          AND a.deleted_at IS NULL AND a.suspended_at IS NULL)
+    $$;
+    REVOKE ALL ON FUNCTION signin_provider(text,text) FROM PUBLIC
+    """)
     op.execute("""
     CREATE FUNCTION signin_directory(connection text) RETURNS boolean
     LANGUAGE sql SECURITY DEFINER STABLE SET search_path=pg_catalog AS $$
@@ -110,6 +121,7 @@ def upgrade() -> None:
           AND a.deleted_at IS NULL AND a.id=org AND p.age_confirmed_at IS NOT NULL;
       IF person IS NULL THEN RETURN NULL; END IF;
       IF NOT public.signin_allowed(org,member_role,login_method,address) THEN RETURN '{"denied": true}'; END IF;
+      IF change='lock' THEN change:=NULL; END IF;
       IF change IS NOT NULL THEN
         IF frozen OR member_role<>'owner' OR change NOT IN ('requireTwoStep','requireCompany')
            OR NOT public.signin_fresh('transfer',session_id) THEN RETURN '{"denied": true}'; END IF;
@@ -165,10 +177,17 @@ def downgrade() -> None:
         "signin_owners",
         "signin_context",
         "signin_remove",
+        "signin_provider",
         "signin_directory",
         "signin_allowed",
         "signin_fresh",
     ):
         op.execute(f"DROP FUNCTION IF EXISTS {f}")
-    for table in ("signin_removed", "signin_policy", "signin_sessions", "signin_links"):
+    for table in (
+        "signin_removed",
+        "signin_policy",
+        "signin_sessions",
+        "signin_links",
+        "signin_recovery",
+    ):
         op.drop_table(table)

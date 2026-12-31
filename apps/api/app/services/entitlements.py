@@ -4,7 +4,9 @@ from app.config import Settings
 from app.schemas.organizations import Entitlements
 
 
-def limits(settings: Settings, plan: str = "default") -> Entitlements:
+def limits(
+    settings: Settings, plan: str = "default", *, company_configured: bool = False
+) -> Entitlements:
     return Entitlements(
         plan=plan,
         seats=None,
@@ -12,7 +14,7 @@ def limits(settings: Settings, plan: str = "default") -> Entitlements:
         daily_builds=settings.customer_daily_builds,
         daily_scans=settings.customer_daily_scans,
         places=settings.customer_max_places,
-        sso=False,
+        sso=settings.auth_self_hosted and settings.sso and company_configured,
         activity_log=settings.organizations,
     )
 
