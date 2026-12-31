@@ -215,6 +215,9 @@ class Settings(BaseSettings):
     data_export: bool = False
     recording_version: str = Field(default="", max_length=64)
     provider_version: str = Field(default="", max_length=64)
+    openai_version: str = Field(default="", max_length=64)
+    activity_days: int | None = Field(default=None, ge=1, le=36500)
+    activity_address_days: int | None = Field(default=None, ge=1, le=36500)
     draw_provider_version: str = Field(default="", max_length=64)
     apple_client_id: str | None = None
     apple_client_secret: SecretStr | None = Field(default=None, repr=False)

@@ -74,6 +74,7 @@ from app.models.privacy import (
     DataExport,
     ExpiredPrincipal,
     Notice,
+    RunPermission,
 )
 from app.models.report import Report
 from app.models.research import (
@@ -182,6 +183,7 @@ __all__ = [
     "ResearchRun",
     "ResearchWorkerPresence",
     "RetentionPass",
+    "RunPermission",
     "RunStatus",
     "ScaleSource",
     "ScanEntity",

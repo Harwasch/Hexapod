@@ -54,6 +54,16 @@ class DataExport(UUIDPrimaryKeyMixin, Base):
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     parts: Mapped[list[UUID]] = mapped_column(ARRAY(PGUUID), default=list)
 
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RunPermission(Base):
+    __tablename__ = "run_permissions"
+    run_id: Mapped[UUID] = mapped_column(
+        ForeignKey("agent_runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    consent_id: Mapped[UUID] = mapped_column(ForeignKey("consents.id", ondelete="CASCADE"))
+
 
 class AccountErasure(Base):
     __tablename__ = "account_erasures"
@@ -63,9 +73,12 @@ class AccountErasure(Base):
     person_id: Mapped[UUID] = mapped_column(
         ForeignKey("people.id", ondelete="CASCADE"), unique=True
     )
+    first_failure: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     subject: Mapped[str] = mapped_column(String(512))
     email: Mapped[str | None] = mapped_column(String(320))
     requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(default=0, server_default="0")
+    next_try: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Notice(Base):
@@ -73,6 +86,8 @@ class Notice(Base):
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
     email: Mapped[str] = mapped_column(String(320))
     event: Mapped[str] = mapped_column(String(16))
+    attempts: Mapped[int] = mapped_column(default=0, server_default="0")
+    next_try: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
