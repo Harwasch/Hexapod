@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 /** Preserve phone pairing and preferences across the staff sign-in cutover. */
 export const staffLogin = import.meta.env.VITE_STAFF_LOGIN === "true";
 
