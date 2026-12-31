@@ -700,10 +700,26 @@ public struct FlightGuardCore: Sendable {
     // Start early enough to absorb one late update and acceleration from hover.
     let enRoute = profile.simulated && flying && seeking == nil
       && hypot(position.x - home.x, position.z - home.z) > 0.1
-    let proved = enRoute && routeCost != nil && !coarse && tracked && mapCeiling.isFinite
-      ? homeward(homeRoute, from: position, home: home, pose: pose,
+    func prove(_ path: HomeRoute?) -> (sticks: Sticks, price: Double, travel: Double)? {
+      guard enRoute, routeCost != nil, !coarse, tracked, mapCeiling.isFinite else { return nil }
+      return homeward(path, from: position, home: home, pose: pose,
         space: space, measured: measured, clearance: box + SIMD3(0, discrepancy, 0),
-        ceiling: ceiling, age: age, full: full, brake: brake) : nil
+        ceiling: ceiling, age: age, full: full, brake: brake)
+    }
+    var proved = prove(homeRoute)
+    // A scalar budget is never corridor evidence. If the explorer is
+    // returning around a corner without points, try its heading up to
+    // the projection of home, then prove the remaining leg as well.
+    if proved == nil, homeRoute == nil, wish.phase == .goHome, speed > 0,
+      direction.y == 0 {
+      let end = SIMD3(home.x, position.y, home.z)
+      let along = ((end - position) * direction).sum()
+      let bend = position + direction * along
+      if along > 0.05 && (end - bend).length > 0.05 {
+        proved = prove(HomeRoute(time: pose.time, points: [bend, end],
+          travelSeconds: 0, landingSeconds: 0))
+      }
+    }
     let budget = max(minimumBudget,
       proved.map { $0.price + 2 } ?? 0)
     if returnOnly || seconds <= reserve + budget {
@@ -713,7 +729,7 @@ public struct FlightGuardCore: Sendable {
       // entire substitute route on every tick, even if the estimate recovers.
       returnOnly = true
       if enRoute {
-        if let proved, seconds - reserve > proved.price {
+        if let proved, seconds - reserve > proved.travel {
           return Decision(reason: .battery, sticks: proved.sticks,
             gimbalPitch: nearPad ? approach : nil)
         }
@@ -811,12 +827,12 @@ public struct FlightGuardCore: Sendable {
     max(20, landing) + travel
   }
 
-  /// A scalar estimate gives no corridor. Without waypoints the only
-  /// candidate we can independently construct is a level run to the pad.
+  /// A scalar estimate gives no corridor. Without waypoints the
+  /// default candidate is a level run to the pad.
   private func homeward(_ route: HomeRoute?, from position: SIMD3<Double>, home: SIMD3<Double>,
     pose: PoseEstimate, space: any FreeSpace, measured: [SIMD3<Double>],
     clearance: SIMD3<Double>, ceiling: Double, age: Double,
-    full: StickCalibration, brake: Double) -> (sticks: Sticks, price: Double)?
+    full: StickCalibration, brake: Double) -> (sticks: Sticks, price: Double, travel: Double)?
   {
     let path = route ?? HomeRoute(time: pose.time, points: [[home.x, position.y, home.z]],
       travelSeconds: 0, landingSeconds: 0)
@@ -858,8 +874,11 @@ public struct FlightGuardCore: Sendable {
       }
       from = point
     }
-    let price = Self.returnPrice(travel: max(travelTime, path.travelSeconds), landing: path.landingSeconds)
-    return command.map { ($0, price) }
+    // Inspection starts the return early. Only travel, including
+    // braking and settling, must still fit ahead of the hard reserve.
+    let travel = max(travelTime, path.travelSeconds)
+    let price = Self.returnPrice(travel: travel, landing: path.landingSeconds)
+    return command.map { ($0, price, travel) }
   }
 
   /// A failed neutral hold is a separate simulated emergency. Loss of

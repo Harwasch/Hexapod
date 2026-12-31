@@ -249,12 +249,12 @@ private func lateReturn() -> Fixture {
   #expect(f.step(1.9).action == .land)
 }
 
-@Test func lateReturnCannotSpendTouchdownTimeOrCrossUnprovedAir() {
+@Test func lateReturnCannotSpendReserveOrCrossUnprovedAir() {
   let start = lateReturn()
   for i in 0..<8 {
     var f = start
     switch i {
-    case 0: f.telemetry.batteryPercent = 31 // plenty for distance alone
+    case 0: f.telemetry.batteryPercent = 22 // distance fits, braking and settling do not
     case 1: f.space.distance = 0.4 // enough for the first braking sweep only
     case 2: f.core.withdrawArea("yard")
     case 3: f.budget = nil
@@ -288,15 +288,16 @@ private func lateReturn() -> Fixture {
   #expect(first.forward < 0 && first.right == 0)
   #expect(request(path, range: 0.4) == .neutral) // second leg closed
   #expect(request(path, stamp: 2.4) == .neutral)
-  #expect(request(path, travel: 20) == .neutral)
-  #expect(request(path, landing: 31) == .neutral)
+  #expect(request(path, travel: 20) != .neutral)
+  #expect(request(path, travel: 40) == .neutral)
+  #expect(request(path, landing: 31) != .neutral)
   #expect(request(path, travel: -1) == .neutral)
   #expect(request(path, landing: -1) == .neutral)
   #expect(request([[0.1,0,0]]) == .neutral)
   #expect(request([[0,0,0.1]]) == .neutral)
   #expect(request([[0,-0.5,0]]) == .neutral)
   #expect(request([[0,1.3,0]]) == .neutral)
-  #expect(request([[0.5,0,3], [0,0,0]], travel: 0, landing: 0) == .neutral)
+  #expect(request([[0.5,0,4], [0,0,0]], travel: 0, landing: 0) == .neutral)
 }
 
 @Test func padProofRejectsMalformedGeometryAndMismatchedExposure() {
