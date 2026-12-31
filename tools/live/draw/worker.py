@@ -4,8 +4,11 @@ import asyncio
 import base64
 import contextlib
 import io
+import os
 from contextlib import suppress
-from datetime import datetime
+from datetime import UTC, datetime
+from pathlib import Path
+from time import monotonic
 from typing import Any
 
 import aiohttp
@@ -13,12 +16,13 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from draw.atlas import Atlas
-from draw.build import Estimate, build, live_inputs, windows
+from draw.build import Estimate, PreparedViews, build, live_inputs, windows
 from draw.contract import TARGET, Adapter, Camera, DrawBundle, DrawError, ErrorCode, Model, Picture
 from draw.depth import metric
 from draw.frames import TOLERANCE_MS, Evidence, Frame, Ring, Row, collect, millis
+from draw.preload import Preload
 from draw.room import Room
-from draw.scene import SceneCache, original_jpeg, placed_rows, read_scene, scene_rows
+from draw.scene import SceneCache, original_jpeg, read_scene, scene_rows
 from draw.steps import Steps, step, tracking
 from draw.worldverse import WorldVerse
 from link import ms, scene_headers
@@ -62,6 +66,8 @@ def adapter(name: Model, job_id: str, deadline: datetime) -> Adapter:
 #: Asking for work. Every place that is awake asks, and the API runs on a fraction of a core:
 #: once a second, with the roster each time, was two requests in five it answered (2026-12-30).
 CLAIM_EVERY_S = 4
+WARM_SECONDS = 60
+AUTO_PHOTOS = 6
 
 
 async def unknown(rgb: np.ndarray, camera: Camera) -> tuple[np.ndarray, float]:
@@ -72,6 +78,12 @@ class Client:
     def __init__(self, scene: str, http: aiohttp.ClientSession, room: Room):
         self.scene, self.http, self.room = scene, http, room
         self.scan_cache = SceneCache()
+        self.preload = Preload(self)
+        room.view = self.preload.notice
+        self.prepared: PreparedViews = {}
+        self.warm_until = 0
+        self.claim_ring: Ring | None = None
+        self.renewal: asyncio.Task[None] | None = None
         self.cleanups: set[asyncio.Future[None]] = set()
 
     async def post(self, path: str, body: Row) -> Row | None:
@@ -105,15 +117,61 @@ class Client:
         self.room.roster = {r["id"]: r for r in roster}
         return roster
 
+    async def renew(self) -> None:
+        try:
+            while ms() < self.warm_until:
+                self.room.ring.trim(ms())
+                with suppress(Exception):
+                    async with asyncio.timeout(1):
+                        await self.room.boost()
+                await asyncio.sleep(min(4, max(0, self.warm_until - ms()) / 1000))
+        finally:
+            self.reset()
+
+    def warm(self, through: int = 0) -> None:
+        # Cold startup can itself take over a minute. Keep the prepared
+        # windows through this job, then start the ordinary 60 s idle timer.
+        self.warm_until = max(through, ms() + WARM_SECONDS * 1000)
+        if self.renewal is None:
+            self.room.ring = Ring(history_ms=2 * TOLERANCE_MS)
+            self.renewal = asyncio.create_task(self.renew())
+        self.room.until = self.warm_until
+
+    async def cool(self) -> None:
+        if self.renewal:
+            self.renewal.cancel()
+            await asyncio.gather(self.renewal, return_exceptions=True)
+            self.reset()
+
+    def reset(self) -> None:
+        self.renewal = None
+        self.room.until = self.warm_until = 0
+        self.room.ring = Ring()
+        self.prepared.clear()
+        if not self.preload.viewers and not self.preload.drawing:
+            self.preload.drop()
+
     async def evidence(self, instant: int, hidden: str | None) -> Evidence:
+        ring = self.claim_ring or self.room.ring
+        self.claim_ring = None
+        if self.renewal or ring is not self.room.ring:
+            # Freeze this window while reading calibration. Resume video as soon
+            # as the selected frames are bound to their capture-time versions.
+            self.room.until = 0
+            try:
+                return await self.match(ring, instant, hidden)
+            finally:
+                self.room.until = self.warm_until
         self.room.until = instant + TOLERANCE_MS
-        ring = self.room.ring
         try:
             await self.room.boost()
             await asyncio.sleep(max(0, (self.room.until - ms()) / 1000))
         finally:
             self.room.until = 0
             self.room.ring = Ring()
+        return await self.match(ring, instant, hidden)
+
+    async def match(self, ring: Ring, instant: int, hidden: str | None) -> Evidence:
         roster = await self.refresh()
         phones = [r for r in roster if r.get("kind") == "phone"]
         if phones:
@@ -133,6 +191,49 @@ class Client:
         return collect(ring, roster, instant, hidden)
 
 
+class Deletion:
+    """Report on the original lease even after the job has settled."""
+
+    def __init__(self, client: Client, job: str, lease: str, engine: Atlas):
+        self.client, self.job, self.lease, self.engine = client, job, lease, engine
+        engine.on_operation = self.operation
+
+    async def report(self, **fields: object) -> None:
+        for attempt in range(3):
+            try:
+                async with asyncio.timeout(2):
+                    await self.client.post(
+                        f"/jobs/{self.job}/progress", dict(lease=self.lease, **fields)
+                    )
+                return
+            except (aiohttp.ClientError, OSError, ValueError):
+                if attempt < 2:
+                    await asyncio.sleep(0.25 * 2**attempt)
+        # The intent remains open. Recovery can also find a lost ID by trace.
+
+    async def operation(self, operation: str, terminal: bool) -> None:
+        await self.report(stage="operation", operationId=operation, terminal=terminal)
+
+    @scene_job
+    async def run(self) -> None:
+        await self.engine.retry_cleanup()
+        await self.report(
+            stage="cleanup", unconfirmedAssets=self.engine.leftover, terminal=self.engine.terminal
+        )
+
+
+@scene_job
+async def recover(client: Client) -> None:
+    for record in await client.get("/draw/cleanup"):
+        target = dict(record["camera"])
+        camera = Camera.from_pose7(target.pop("pose"), **target)
+        engine = Atlas(record["jobId"], datetime.fromtimestamp(record["end"], UTC))
+        engine.restore(
+            record["operationId"], record["start"], record["end"], camera, record["frames"]
+        )
+        await Deletion(client, record["jobId"], record["lease"], engine).run()
+
+
 class Job:
     def __init__(self, client: Client, claim: Row, estimate: Estimate, simulate: bool = False):
         self.client, self.lease, self.job = client, claim["lease"], claim["job"]
@@ -142,19 +243,31 @@ class Job:
         self.report_lock = asyncio.Lock()
         self.billed = False
         self.cost: float | None = None
+        self.deletion: Deletion | None = None
+        self.resources = contextlib.ExitStack()
 
     async def send(self, path: str, **body: object) -> Row | None:
         return await self.client.post(
             f"/jobs/{self.job['id']}/" + path, dict(lease=self.lease, **body)
         )
 
-    @scene_job
-    async def cleanup(self, engine: Atlas) -> None:
-        await engine.retry_cleanup()
-        with suppress(aiohttp.ClientError, OSError, ValueError):
-            await self.send("progress", stage="cleanup", unconfirmedAssets=engine.leftover)
+    async def wait_for_slot(self) -> None:
+        # Each place has a separate process on the same supervisor. Wait before
+        # authorizing so the job stays cancellable and the lease keeps renewing.
+        if folder := os.getenv("LIVE_STATE"):
+            import fcntl
+
+            slot = self.resources.enter_context((Path(folder) / "draw-atlas.lock").open("a"))
+            while True:
+                try:
+                    fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return
+                except BlockingIOError:
+                    await asyncio.sleep(0.1)
 
     async def report(self, name: str | None, seconds: dict[str, float]) -> None:
+        if name and self.job.get("automatic"):
+            return  # Keep step timings local. Only the lease timer sends a heartbeat.
         # Serialize updates so the periodic heartbeat cannot overwrite a newer step.
         try:
             async with self.report_lock, asyncio.timeout(2):
@@ -209,12 +322,17 @@ class Job:
 
     async def prepare(self, engine: Adapter) -> tuple[DrawBundle, str | None, Row]:
         instant, hidden = self.job["instant"], self.job["hiddenSensorId"]
+        automatic = self.job.get("automatic", False)
+        limit = min(AUTO_PHOTOS, engine.max_photos) if automatic else engine.max_photos
+        cache = self.client.prepared if automatic else None
         metadata: asyncio.Future[list[Row]] = asyncio.get_running_loop().create_future()
 
         async def read() -> tuple[list[Frame], Mesh | None, set[str]]:
             async with step("read_scan"):
-                rows = placed_rows(await self.client.get("/snapshot"))
+                rows = await self.client.preload.snapshot()
                 metadata.set_result(rows)
+                if loaded := await self.client.preload.join(rows, hidden):
+                    return loaded
                 return await read_scene(
                     rows,
                     self.client.preview,
@@ -228,6 +346,8 @@ class Job:
                 scan = group.create_task(read())
                 async with step("capture"):
                     evidence, target, real = await self.capture(instant, hidden)
+                    if automatic:
+                        self.client.warm(millis(self.job["deadline"]))
                     views = windows(evidence.live)
 
                 def classify(selected: set[str]) -> bool:
@@ -237,7 +357,8 @@ class Job:
                     return simulated
 
                 early = None
-                if views and len(views) <= min(8, (engine.max_photos + 1) // 2):
+                guaranteed = limit if engine.name == "atlas" else (limit + 1) // 2
+                if views and len(views) <= min(8, guaranteed):
                     rows = await metadata
                     # Every live window will win. While previews are in flight,
                     # check a superset including even a possible TSDF fallback.
@@ -252,7 +373,7 @@ class Job:
                         classify(possible)
                         early = group.create_task(
                             live_inputs(
-                                [(i, f, c) for i, (f, c) in enumerate(views)], self.estimate
+                                [(i, f, c) for i, (f, c) in enumerate(views)], self.estimate, cache
                             )
                         )
 
@@ -271,10 +392,12 @@ class Job:
                     scans,
                     evidence.skipped,
                     mesh,
-                    engine.max_photos,
+                    limit,
                     self.estimate,
                     strict_scans=engine.name == "atlas",
                     early=early,
+                    cache=cache,
+                    geometry=self.client.scan_cache.key if self.client.scan_cache.value else None,
                     original=self.client.original,
                     classify=selected,
                 )
@@ -287,15 +410,24 @@ class Job:
             estimate = engine.estimate_usd(bundle)
             if not 0 <= estimate <= self.job["reservedUsd"]:
                 raise DrawError("over_limit", billed=False)
+            extra = {}
+            if isinstance(engine, Atlas):
+                await self.wait_for_slot()
+                extra["atlasFrames"] = len(bundle.photos)
             allowed = await self.send(
                 "progress",
                 stage="drawing",
                 estimateUsd=estimate,
                 sourceSensorIds=sorted(sources),
                 skipped=[{"sensorId": s.sensor_id, "reason": s.reason} for s in bundle.skipped],
+                **extra,
             )
             if not allowed or allowed["stage"] != "drawing" or allowed["reservedUsd"] < estimate:
                 raise DrawError("rejected", billed=False)
+            if isinstance(engine, Atlas):
+                if not allowed.get("cleanupPending"):
+                    raise DrawError("unavailable", billed=False)
+                self.deletion = Deletion(self.client, self.job["id"], self.lease, engine)
             if ms() >= millis(allowed["deadline"]):
                 raise DrawError("timeout", billed=False)
             return bundle, real, allowed
@@ -313,11 +445,10 @@ class Job:
             self.billed = True
             try:
                 picture = await engine.draw(bundle)
-            finally:
-                if isinstance(engine, Atlas) and engine.leftover:
-                    task = asyncio.ensure_future(self.cleanup(engine))
-                    self.client.cleanups.add(task)
-                    task.add_done_callback(self.client.cleanups.discard)
+            except asyncio.CancelledError:
+                if isinstance(engine, Atlas):
+                    self.billed = engine.may_be_billed
+                raise
             if picture.cost_usd > allowed["reservedUsd"]:
                 raise DrawError("over_limit", billed=True)
             self.cost = picture.cost_usd
@@ -330,9 +461,6 @@ class Job:
             }
 
         async with step("finish"):
-            if isinstance(engine, Atlas) and engine.leftover:
-                result["unconfirmedAssets"] = engine.leftover
-
             # The job timeout bounds both the requests and the backoff. Only replay settlement.
             delay = 1
             while True:
@@ -348,11 +476,22 @@ class Job:
                 delay = min(10, delay * 2)
 
     async def watch(self) -> None:
+        automatic = self.job.get("automatic", False)
         while True:
-            await asyncio.sleep(5)
-            await self.report(self.steps.current, self.steps.seconds)
+            await asyncio.sleep(10 if automatic else 5)
+            await self.report(None if automatic else self.steps.current, self.steps.seconds)
 
     async def run(self) -> None:
+        try:
+            with self.resources:
+                await self.settle()
+        finally:
+            if self.deletion:
+                task = asyncio.ensure_future(self.deletion.run())
+                self.client.cleanups.add(task)
+                task.add_done_callback(self.client.cleanups.discard)
+
+    async def settle(self) -> None:
         remaining = (millis(self.job["deadline"]) - ms()) / 1000
         token = tracking.set(self.steps)
         code: ErrorCode | None = None
@@ -403,14 +542,59 @@ class Job:
 
 
 @scene_job
-async def poll(client: Client, estimate: Estimate, simulate: bool) -> None:
-    claim = await client.post("/claim", {})
-    if claim:
-        # Who is in the room now. The capture starts right after this.
-        with contextlib.suppress(aiohttp.ClientError, TimeoutError):
-            # The last roster will do. A lost claim would leave the owner waiting.
-            await client.refresh()
+async def poll(client: Client, estimate: Estimate, simulate: bool) -> bool:
+    warm = client.warm_until > ms()
+    # A poll sent just before cooldown can return just after it.
+    client.claim_ring = client.room.ring if warm else None
+    claim = await client.post("/claim", {"warm": True} if warm else {})
+    if not claim:
+        client.claim_ring = None
+        return False
+    client.preload.drawing = True
+    try:
+        if not warm:
+            with contextlib.suppress(aiohttp.ClientError, TimeoutError):
+                await client.refresh()
         await Job(client, claim, estimate, simulate).run()
+    finally:
+        client.preload.drawing = False
+        if not client.preload.viewers and (
+            client.preload.drop_after_draw or not (claim["job"].get("automatic") or client.renewal)
+        ):
+            client.preload.drop()
+        client.claim_ring = None
+        # A lost hint falls back to the authenticated job poll.
+        with suppress(Exception):
+            async with asyncio.timeout(1):
+                await client.room.settled()
+    if claim["job"].get("automatic"):
+        client.warm()
+    return True
+
+
+async def claims(
+    client: Client, estimate: Estimate, simulate: bool, listener: asyncio.Future[None]
+) -> None:
+    """One consumer owns both the claim and its job. Notices carry no authority."""
+    room = client.room
+    due = next_notice = 0.0
+    finished = False
+    while not listener.done():
+        now = monotonic()
+        regular = finished or now >= due
+        if not regular and not (room.requested.is_set() and now >= next_notice):
+            # Drop duplicates, including packets arriving during an empty claim.
+            room.requested.clear()
+            await room.wait_for_draw(due - now)
+            continue
+        room.requested.clear()
+        if regular:
+            due = now + CLAIM_EVERY_S
+        else:
+            next_notice = now + 1
+        # A finished or cancelled job consumes any pending notice with one
+        # immediate check. Never run an independent poll alongside a job.
+        finished = room.connection is not None and await poll(client, estimate, simulate)
 
 
 async def run(scene: str, simulate: bool = False) -> None:
@@ -423,14 +607,15 @@ async def run(scene: str, simulate: bool = False) -> None:
         listener = asyncio.create_task(room.listen(scene))
         estimate = unknown if simulate else metric(scene)
         try:
-            while True:
-                if room.connection:
-                    await poll(client, estimate, simulate)
-                if listener.done():
-                    listener.result()
-                    raise RuntimeError("Room disconnected")
-                await asyncio.sleep(CLAIM_EVERY_S)
+            if not simulate and os.getenv("WORLDLABS_API_KEY"):
+                await recover(client)
+            await claims(client, estimate, simulate, listener)
+            listener.result()
+            raise RuntimeError("Room disconnected")
         finally:
+            room.view = None
+            await client.cool()
+            await client.preload.close()
             listener.cancel()
             for task in client.cleanups:
                 task.cancel()
