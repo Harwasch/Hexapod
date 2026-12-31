@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export TMPDIR="${TMPDIR:-/tmp}"
-swift --version 2>&1 | grep -m1 version
+swift --version 2>&1 | sed -n '/version/p'
 git log -1 --format='%H %s' 2>/dev/null || true
 log=$TMPDIR/drone-${1:-none}.log
 run() { # <package> <minutes> <swift test arguments...>
