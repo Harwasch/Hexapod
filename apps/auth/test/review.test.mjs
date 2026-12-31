@@ -4,6 +4,7 @@ import { deflateRawSync } from "node:zlib";
 import { consume, remember, unlink, browserCookie } from "../provider.mjs";
 import { directory, directoryIdentity } from "../directory.mjs";
 import { handle, limits, security } from "../service.mjs";
+import { singleAssertion } from "../saml.mjs";
 import { options } from "../options.mjs";
 const site = "https://app.example.com",
   org = crypto.randomUUID(),
@@ -28,6 +29,11 @@ test("provider consent is browser-bound, expires and is consumed once", async ()
   const start = () => remember(db, auth, "work", undefined, true, headers, refuse);
   await assert.rejects(start(), { status: 403 });
   auth.searchParams.set("RelayState", "example");
+  const noId = new URL(auth);
+  noId.searchParams.set("SAMLRequest", deflateRawSync("<AuthnRequest/>").toString("base64"));
+  await assert.rejects(remember(db, noId, "work", undefined, true, headers, refuse), {
+    status: 403,
+  });
   await start();
   const cookie = headers.get("set-cookie");
   assert.match(
@@ -133,6 +139,7 @@ test("link and unlink require a fresh verified person and enabled provider in th
     verified = true,
     config = env,
     body = input,
+    passkey = false,
     missing,
   } = {}) =>
     security(
@@ -146,9 +153,9 @@ test("link and unlink require a fresh verified person and enabled provider in th
           ],
         }),
       },
-      req,
+      passkey ? new Request(site, { headers: req.headers }) : req,
       config,
-      "/security",
+      passkey ? "/passkey/generate-register-options" : "/security",
       body,
       { session: { id: "sid" }, user: { id: "u", emailVerified: verified } },
       async (route) => route,
@@ -165,6 +172,7 @@ test("link and unlink require a fresh verified person and enabled provider in th
     { body: { ...input, provider: "google" }, config: {} },
     { body: { ...input, provider: "google" }, missing: "company_login_required" },
     { missing: "two_step_required" },
+    { passkey: true, missing: "company_login_required" },
   ])
     await assert.rejects(run(changes), { status: 403 });
 });
@@ -228,6 +236,20 @@ test("directory validation covers every address and only exempts actual removals
   const change = { op: "replace", path: "active", value: false };
   await validate({ Operations: [change] }, "PATCH");
   await validate({}, "DELETE");
+  assert.equal(await validate({ ...profile, active: false }, "PUT"), true);
+  assert.equal(
+    await validate({ Operations: [{ op: "replace", value: { active: false } }] }, "PATCH"),
+    true,
+  );
+  for (const query of [{ ...profile, active: true }, profile])
+    await assert.rejects(validate(query, "PUT"), { status: 403 });
+  await assert.rejects(validate({ userName: "other@example.com", active: false }, "PUT"), {
+    status: 409,
+  });
+  await assert.rejects(
+    validate({ Operations: [{ op: "replace", value: { active: false, name: "Name" } }] }, "PATCH"),
+    { status: 403 },
+  );
   for (const ops of [
     [{ ...change, op: "remove" }],
     [{ ...change, path: "other" }],
@@ -325,4 +347,42 @@ test("only an explicit Google intent enables linking and directory requests pres
   assert.equal(auth.account.accountLinking.disableImplicitLinking, true);
   assert.equal(config("/sign-in/social").account.accountLinking.enabled, false);
   assert.equal(await config("/scim/v2/Users/id").databaseHooks.session.delete.before(), false);
+});
+
+test("the response and its sole assertion confirm the same company login request", async () => {
+  const subject = '<SubjectConfirmationData InResponseTo="request"/>';
+  const response =
+    '<Response xmlns="urn:oasis:names:tc:SAML:2.0:protocol" ID="r" InResponseTo="request">' +
+    '<Assertion xmlns="urn:oasis:names:tc:SAML:2.0:assertion" ID="a">' +
+    '<Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><Reference URI="#a"/></Signature>' +
+    "<NameID>member@example.com</NameID>" +
+    subject +
+    "</Assertion></Response>";
+  const form = (xml) =>
+    new URLSearchParams({
+      SAMLResponse: Buffer.from(xml).toString("base64"),
+      RelayState: "fixture",
+    });
+  assert(singleAssertion(form(response), "request"));
+  for (const invalid of [
+    response.replace(subject, subject + subject),
+    response.replace(subject, subject.replace("request", "other")),
+    response.replace("request", "other"),
+    response.replace(subject, "").replace("</Response>", subject + "</Response>"),
+  ]) {
+    assert(!singleAssertion(form(invalid), "request"));
+  }
+  const req = new Request(site, { headers: { cookie: browserCookie("sample", true) } });
+  const finish = (id) =>
+    consume(
+      { query: async () => ({ rows: [{ request_id: id }] }) },
+      req,
+      new URL(site),
+      form(response),
+      "work",
+      true,
+      refuse,
+    );
+  await finish("request");
+  for (const id of [null, "other"]) await assert.rejects(finish(id), { status: 403 });
 });

@@ -11,6 +11,9 @@ export function options(env, database, send, providers, path, previous) {
     async ({ user, url }) =>
       send({ email: user.email, type, url });
   const socialProviders = JSON.parse(env.AUTH_SOCIAL ?? "{}");
+  if (socialProviders.google)
+    socialProviders.google.mapProfileToUser = (profile) =>
+      profile.email_verified === true ? {} : { email: null };
   // The pinned plugin's password-login challenge is also the second step
   // for an email code or provider callback. Keep verification and consumption
   // in the plugin, including its database-backed one-time challenge.

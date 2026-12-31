@@ -131,7 +131,7 @@ export async function security(db, req, env, path, input, session, call) {
     return info;
   }
   const info = await context();
-  if (info.missing && req.method !== "GET") {
+  if (info.missing && (req.method !== "GET" || path !== "/security")) {
     const allowed =
       info.missing === "company_login_required"
         ? input.type === "link" && input.provider === info.provider && path === "/security"
@@ -152,6 +152,7 @@ export async function security(db, req, env, path, input, session, call) {
     if (user.twoFactorEnabled) refuse(409);
     await fresh(db, "disable", s.id);
     return call("/two-factor/enable", { password: input.password }, (data) => ({
+      uri: data.totpURI,
       secret: new URL(data.totpURI).searchParams.get("secret"),
       backupCodes: data.backupCodes,
     }));
@@ -357,7 +358,14 @@ export async function handle(req, env, db, path, transport, createAuth = betterA
       refuse(403);
     if (path === "/sign-in/sso") input = { providerId: provider, callbackURL: input.callbackURL };
   }
-  if (scim) await directory(db, env, req, input, path, refuse);
+  const deactivate = scim && (await directory(db, env, req, input, path, refuse));
+  if (deactivate) {
+    // A replacement that removes access may not write other fields on a lapsed plan.
+    input = {
+      schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+      Operations: [{ op: "replace", path: "active", value: false }],
+    };
+  }
   const callback = path.startsWith("/sso/") || path === "/callback/google";
   const providerId = path.split("/").pop();
   const intent = callback ? await consume(db, req, url, raw, providerId, acs, refuse) : null;
@@ -438,7 +446,7 @@ export async function handle(req, env, db, path, transport, createAuth = betterA
     headers.set("content-type", type ?? "application/json");
     const reply = await auth.handler(
       new Request(target, {
-        method: confirm ? "GET" : req.method,
+        method: confirm ? "GET" : deactivate ? "PATCH" : req.method,
         headers,
         body: confirm ? undefined : form ? raw : raw ? JSON.stringify(body) : undefined,
       }),

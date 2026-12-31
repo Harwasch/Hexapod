@@ -29,16 +29,22 @@ export function fixture(config) {
     throw Error("No outbound requests in tests");
   };
   return (request, ip, defer) =>
-    dispatch(request, config, {
-      ip,
-      defer,
-      send: async (message) => {
-        const r = await network(idp + "/mail", {
-          method: "POST",
-          body: JSON.stringify({ email: message.email, otp: message.otp ?? message.url }),
-        });
-        await r.text();
+    dispatch(
+      request,
+      request.headers.get("x-test-switches") === "hosted-only"
+        ? { ...config, SSO: "false", SCIM: "false" }
+        : config,
+      {
+        ip,
+        defer,
+        send: async (message) => {
+          const r = await network(idp + "/mail", {
+            method: "POST",
+            body: JSON.stringify({ email: message.email, otp: message.otp ?? message.url }),
+          });
+          await r.text();
+        },
       },
-    });
+    );
 }
 export { start };

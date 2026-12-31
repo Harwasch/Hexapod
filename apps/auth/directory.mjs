@@ -15,7 +15,22 @@ export async function directory(db, env, req, input, path, refuse) {
       operations[0]?.op?.toLowerCase() === "replace" &&
       operations[0].path === "active" &&
       operations[0].value === false);
-  if (!removal && !(await db.query("SELECT directory_enabled($1) AS ok", [source.id])).rows[0]?.ok)
+  if (
+    req.method === "PATCH" &&
+    Array.isArray(operations) &&
+    operations.length === 1 &&
+    operations[0]?.op?.toLowerCase() === "replace" &&
+    operations[0].path === undefined &&
+    operations[0].value?.active === false &&
+    Object.keys(operations[0].value).length === 1
+  )
+    return true;
+  const replacement = req.method === "PUT" && input.active === false;
+  if (
+    !removal &&
+    !replacement &&
+    !(await db.query("SELECT directory_enabled($1) AS ok", [source.id])).rows[0]?.ok
+  )
     refuse(403);
   if (removal || req.method === "GET") return;
   const scope = (await db.query("SELECT directory_scope($1,NULL) AS info", [source.id])).rows[0]
@@ -80,6 +95,7 @@ export async function directory(db, env, req, input, path, refuse) {
     login ??= input.userName.toLowerCase();
     profile(input);
   }
+  return replacement;
 }
 
 export async function directoryIdentity(db, { connectionId, resource }) {

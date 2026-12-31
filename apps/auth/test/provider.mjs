@@ -68,14 +68,14 @@ export function mock(mail) {
         issuer =
           provider === "google" ? "https://accounts.google.com" : "https://appleid.apple.com";
       const id_token = await new SignJWT({
-        email: provider + "@example.com",
-        email_verified: true,
+        email: mail.unverified ?? provider + "@example.com",
+        email_verified: !mail.unverified,
         name: "Test",
       })
         .setProtectedHeader({ alg: "RS256", kid: "test" })
         .setIssuedAt()
         .setAudience("proof")
-        .setSubject(provider)
+        .setSubject(mail.unverified ? "unverified" : provider)
         .setExpirationTime("5m")
         .setIssuer(issuer)
         .sign(keys.privateKey);
@@ -109,6 +109,7 @@ export function samlResponse(url, kind, acs) {
     issuer = "<saml:Issuer>" + url.origin + "</saml:Issuer>";
   const assertion = `<saml:Assertion xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="${id}" IssueInstant="${now}" Version="2.0">${issuer}<saml:Subject><saml:NameID>saml@example.com</saml:NameID><saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"><saml:SubjectConfirmationData Recipient="${acs}" NotOnOrAfter="${exp}" InResponseTo="${request}"/></saml:SubjectConfirmation></saml:Subject><saml:Conditions NotBefore="${start}" NotOnOrAfter="${exp}"><saml:AudienceRestriction><saml:Audience>${kind === "audience" ? "urn:other" : "urn:proof"}</saml:Audience></saml:AudienceRestriction></saml:Conditions><saml:AuthnStatement AuthnInstant="${now}" SessionIndex="_${randomUUID()}"><saml:AuthnContext><saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport</saml:AuthnContextClassRef></saml:AuthnContext></saml:AuthnStatement><saml:AttributeStatement><saml:Attribute Name="email"><saml:AttributeValue>saml@example.com</saml:AttributeValue></saml:Attribute><saml:Attribute Name="verified"><saml:AttributeValue>true</saml:AttributeValue></saml:Attribute><saml:Attribute Name="name"><saml:AttributeValue>Sam</saml:AttributeValue></saml:Attribute></saml:AttributeStatement></saml:Assertion>`;
   let xml = `<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" Version="2.0" ID="_${randomUUID()}" IssueInstant="${now}" Destination="${acs}" InResponseTo="${request}">${issuer}<samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status>${assertion}</samlp:Response>`;
+  if (kind === "independent") xml = xml.replaceAll("saml@example.com", "independent@example.com");
   if (kind === "first") xml = xml.replaceAll("saml@example.com", "first@example.com");
   if (kind === "domain") xml = xml.replaceAll("saml@example.com", "other@outside.example.com");
   const canonicalizationAlgorithm = "http://www.w3.org/2001/10/xml-exc-c14n#",

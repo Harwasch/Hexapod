@@ -106,6 +106,21 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
       session: async () => (await hit("/get-session")).data?.session,
     };
   }
+  await test("provider routes closed with only hosted sign-in enabled", async () => {
+    const c = client();
+    const headers = { "x-test-switches": "hosted-only" };
+    for (const [route, body] of [
+      ["/sign-in/sso", { providerId: "oidc" }],
+      ["/sso/callback/oidc", null],
+      ["/sso/saml2/sp/acs/saml", {}],
+      ["/scim/v2/Users", null],
+      ["/scim/v2/Users", {}],
+    ]) {
+      ensure((await c.hit(route, body, headers)).status === 404, "switch " + route);
+    }
+    ensure((await c.hit("/callback/google", {})).status === 404, "Google POST");
+    ensure((await c.hit("/scim/v2/Groups")).status === 404, "unavailable resource");
+  });
   const sign = (c) => c.ok("/sign-in/email", { email, password: pw });
   let a = client(),
     b = client(),
@@ -209,6 +224,7 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
   });
   await test("password signup and login", async () => {
     await a.ok("/sign-up/email", { email, password: pw, name: "Local" });
+    ensure(!mail.has(email), "unexpected link");
     ensure(
       (await a.hit("/sign-in/email", { email, password: pw })).status === 403,
       "unverified password",
@@ -240,6 +256,17 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
       code: totp.generate({ timestamp: Date.now() + 30000 }),
     });
     ensure(await c.session(), "totp session");
+  });
+  await test("enrolment URI represents the same local authenticator", async () => {
+    const c = await byCode("authenticator@example.com");
+    await link(c);
+    const en = await c.ok("/security/two-step/enroll", {});
+    ensure(
+      en.uri &&
+        new URL(en.uri).protocol === "otpauth:" &&
+        new URL(en.uri).searchParams.get("secret") === en.secret,
+      "local QR",
+    );
   });
   await test("email code cannot skip second factor", async () => {
     const c = client();
@@ -479,6 +506,34 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
       "winners",
     );
   });
+  await test("unverified Google profile never selects an existing or new login", async () => {
+    const replies = [];
+    try {
+      for (const address of ["google@example.com", "unseen@example.com"]) {
+        mail.unverified = address;
+        const c = client();
+        const login = await c.ok("/sign-in/social", {
+          provider: "google",
+          callbackURL: origin + "/success",
+        });
+        const params = new URLSearchParams({
+          state: new URL(login.url).searchParams.get("state"),
+          code: randomUUID(),
+        });
+        const r = await c.hit("/callback/google?" + params);
+        ensure(
+          !(await c.session()) &&
+            !r.loc.searchParams.has("connect") &&
+            r.loc.pathname !== "/success",
+          "unverified",
+        );
+        replies.push([r.status, r.loc.pathname, r.loc.search]);
+      }
+      ensure(JSON.stringify(replies[0]) === JSON.stringify(replies[1]), "different refusal");
+    } finally {
+      delete mail.unverified;
+    }
+  });
   await test("directory address scope on create, replace and patch", async () => {
     const c = client();
     const entry = { ...person, userName: "Team@EXAMPLE.COM", externalId: randomUUID() };
@@ -577,6 +632,18 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
       await db.query("UPDATE accounts SET suspended_at=NULL,plan='default' WHERE id=$1", [org]);
     }
   });
+  await test("directory accepts replacement deactivation after a lapse", async () => {
+    const c = client(),
+      entry = { ...person, userName: "replaced@example.com", externalId: randomUUID() };
+    const created = await c.ok(path, entry, cred);
+    try {
+      await db.query("UPDATE accounts SET plan='lapsed' WHERE id=$1", [org]);
+      const r = await c.hit(path + "/" + created.id, { ...entry, active: false }, cred, "PUT");
+      ensure(r.status === 200 && r.data.active === false, r.why);
+    } finally {
+      await db.query("UPDATE accounts SET plan='default' WHERE id=$1", [org]);
+    }
+  });
   await test("directory first company login has a single identity", async () => {
     const address = "first@example.com",
       c = client();
@@ -593,6 +660,7 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
       callback.why,
     );
     await link(c, org);
+    ensure((await c.ok("/get-session")).user.emailVerified, "verified first company sign-in");
     const jwt = (await c.hit("/get-session")).jwt;
     await db.query("UPDATE accounts SET plan='lapsed' WHERE id=$1", [org]);
     try {
@@ -678,9 +746,29 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
           await db.query("UPDATE signin_policy SET require_company=true WHERE account_id=$1", [
             org,
           ]);
+          const mismatch = await action("link");
+          ensure(mismatch.status === 200, mismatch.why);
+          await c.hit(acs, samlResponse(new URL(mismatch.data.url), "independent", base + acs));
+          ensure(
+            !(
+              await db.query('SELECT FROM auth.account WHERE "userId"=$1 AND "providerId"=$2', [
+                uid,
+                provider,
+              ])
+            ).rowCount,
+            "mismatched profile",
+          );
           ensure((await c.ok("/security")).missing === "company_login_required", "missing link");
           ensure((await c.hit("/security/two-step/enroll", {})).status === 403, "only link");
         }
+        const expired = await action("link");
+        ensure(expired.status === 200, expired.why);
+        await db.query(
+          "UPDATE signin_sessions SET login_at=now()-interval '6 minutes' WHERE subject=$1",
+          [uid],
+        );
+        ensure((await finish(c, new URL(expired.data.url))).status === 403, "expired callback");
+        await db.query("UPDATE signin_sessions SET login_at=now() WHERE subject=$1", [uid]);
         const attempt = await action("link");
         ensure(attempt.status === 200, attempt.why);
         const callback = await finish(c, new URL(attempt.data.url));
