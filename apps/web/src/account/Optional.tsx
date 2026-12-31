@@ -5,7 +5,7 @@ import { date, field, useAction } from "./actions";
 import type { Schema } from "./access";
 import { Email, Form, Load, Toggle } from "./Controls";
 import type { Workspace } from "./Organization";
-import { companyProviders } from "./hosted";
+import { companyProviders, socialProvider } from "./hosted";
 import { enabled, runtime } from "./runtime";
 import type { Plan, Privacy, Security } from "./services";
 
@@ -109,6 +109,7 @@ export function SecurityPage({
     <Load read={() => service.read(org)}>
       {(data) => {
         const policy = data.policy;
+        const link = service.link;
         return (
           <>
             {!data.missing && allowed.write && (
@@ -157,9 +158,9 @@ export function SecurityPage({
               </>
             )}
             {allowed.write &&
-              service.link &&
+              link &&
               [
-                "google",
+                ...(socialProvider("google") ? ["google"] : []),
                 ...companyProviders()
                   .filter((p) => p.id === data.provider)
                   .map((p) => p.id),
@@ -173,9 +174,7 @@ export function SecurityPage({
                   const name = provider === "google" ? "Google" : (policy?.company ?? "Company");
                   return (
                     <div className="tv-row" key={provider}>
-                      <button
-                        onClick={() => act({ run: () => service.link!(org, provider, false) })}
-                      >
+                      <button onClick={() => act({ run: () => link(org, provider, false) })}>
                         Link {name}
                       </button>
                       {!data.missing && (
@@ -183,7 +182,7 @@ export function SecurityPage({
                           onClick={() =>
                             act({
                               confirm: "Unlink " + name + "?",
-                              run: () => service.link!(org, provider, true),
+                              run: () => link(org, provider, true),
                             })
                           }
                         >

@@ -17,13 +17,7 @@ export function verifyAgain() {
     dialog.oncancel = () => close(false);
     root.render(
       <div className="scene-browser">
-        <SignIn
-          title="Sign in again"
-          before={async () => {
-            throw Error();
-          }}
-          retry={() => close(true)}
-        />
+        <SignIn title="Sign in again" reauthenticate retry={() => close(true)} />
         <button onClick={() => close(false)}>Cancel</button>
       </div>,
     );

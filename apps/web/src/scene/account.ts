@@ -1,3 +1,4 @@
+import type { Schema } from "../account/access";
 /** Customer sign-in with Neon Auth (email code). Loaded only when someone signs in.
  *
  * The API accepts the session's short-lived JWT (15 min) as a bearer. It lives in memory
@@ -422,7 +423,7 @@ if (hosted)
       redirect: "error",
     });
     if (!response.ok) throw new AuthError("Account unavailable", "", response.status);
-    const profile = (await response.json()) as import("../account/access").Schema["MyProfile"];
+    const profile = (await response.json()) as Schema["MyProfile"];
     if (start !== generation || expected !== identity()) throw Error();
     if (typeof profile.id !== "string" || !profile.id || (expected && profile.id !== expected)) {
       await forget();

@@ -1,7 +1,9 @@
 import type { components } from "@twin/contracts";
 import { Fragment, useEffect, useState, type ButtonHTMLAttributes } from "react";
 import { LoaderCircle, QrCode, RotateCw, Smartphone } from "lucide-react";
-import { hosted, challenging, security, connection, companyProviders } from "../account/hosted";
+// Accounts mount. The sign-in service owns the additional methods and challenge.
+import { hosted, challenging, socialProvider } from "../account/hosted";
+import { Methods, SecondStep } from "../account/Methods";
 import { staffLogin } from "@/state/browserAccess";
 import { useSettings } from "@/state/settings";
 import {
@@ -298,7 +300,7 @@ function EmailCode({ done }: { done: () => void }) {
 
 type PasswordStep = "in" | "up" | "verify" | "reset" | "new";
 
-function Password({ done }: { done: () => void }) {
+function Password({ done, reauthenticate }: { done: () => void; reauthenticate: boolean }) {
   const [step, setStep] = useState<PasswordStep>("in");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -392,6 +394,7 @@ function Password({ done }: { done: () => void }) {
           ["reset", "Forgot password"],
         ]
       : [["in", "Back"]];
+  if (reauthenticate) return <>{forms[step]}</>;
   if (step === "verify" || step === "new")
     return (
       <>
@@ -502,11 +505,13 @@ type Method = "email" | "password" | "phone" | "token";
 export function SignIn({
   retry,
   ownerOnly = false,
+  reauthenticate = false,
   title = "Sign in",
   before,
 }: {
   retry: () => void;
   ownerOnly?: boolean;
+  reauthenticate?: boolean;
   /** Set for a visitor saving a scan, who gets the customer methods alone. */
   title?: string;
   /** Finished before the page is left for Google. */
@@ -514,8 +519,6 @@ export function SignIn({
 }) {
   const hideToken = staffLogin || import.meta.env.VITE_ORGANIZATIONS === "true";
   const [challenge, setChallenge] = useState(false);
-  const [backup, setBackup] = useState(false);
-  const extra = useAction();
   const [method, setMethod] = useState<Method>(() =>
     !hideToken && new URLSearchParams(location.search).has("token")
       ? "token"
@@ -547,7 +550,7 @@ export function SignIn({
       m !== method &&
       (!hideToken || m !== "token") &&
       (!ownerOnly || m !== "phone") &&
-      (!before || customer(m)) &&
+      ((!before && !reauthenticate) || customer(m)) &&
       (customerSignIn || !customer(m)),
   );
   const labels: Record<Method, string> = {
@@ -558,30 +561,7 @@ export function SignIn({
   };
   // This browser already opens the founder's places with a saved key: one tap ties them to
   // the sign-in, so they open everywhere without it.
-  if (challenge)
-    return (
-      <section className="scene-prompt sign-in">
-        <h1>Two-step sign-in</h1>
-        <Step
-          key={String(backup)}
-          button="Verify"
-          submit={async (f) => {
-            await security.verify(field(f, "code"), backup);
-            done();
-          }}
-        >
-          <input
-            aria-label={backup ? "Backup code" : "App code"}
-            placeholder={backup ? "Backup code" : "App code"}
-            name="code"
-            autoComplete="one-time-code"
-            required
-          />
-        </Step>
-        <button onClick={() => setBackup(!backup)}>{backup ? "App code" : "Backup code"}</button>
-        <button onClick={() => setChallenge(false)}>Back</button>
-      </section>
-    );
+  if (challenge) return <SecondStep done={done} back={() => setChallenge(false)} />;
   if (link)
     return (
       <Question
@@ -625,52 +605,15 @@ export function SignIn({
   return (
     <section className="scene-prompt sign-in">
       <h1>{title}</h1>
-      {customerSignIn && customer(method) && <Google before={before} />}
-      {hosted && customer(method) && (
-        <>
-          <button
-            disabled={!!extra.busy}
-            onClick={() =>
-              extra.run("passkey", async () => {
-                await connection().passkey();
-                done();
-              })
-            }
-          >
-            Use passkey
-          </button>
-          <button
-            disabled={!!extra.busy}
-            onClick={() =>
-              extra.run("apple", async () => {
-                await before?.();
-                await connection().social("apple");
-              })
-            }
-          >
-            Continue with Apple
-          </button>
-          {companyProviders().map((p) => (
-            <button
-              key={p.id}
-              disabled={!!extra.busy}
-              onClick={() =>
-                extra.run("company", async () => {
-                  await before?.();
-                  await connection().company(p.id, p.origin);
-                })
-              }
-            >
-              {p.name}
-            </button>
-          ))}
-          {extra.alert}
-        </>
-      )}
+      {customerSignIn &&
+        customer(method) &&
+        !reauthenticate &&
+        (!hosted || socialProvider("google")) && <Google before={before} />}
+      {hosted && customer(method) && <Methods {...{ done, before, reauthenticate }} />}
       {method === "email" ? (
         <EmailCode done={done} />
       ) : method === "password" ? (
-        <Password done={done} />
+        <Password done={done} reauthenticate={reauthenticate} />
       ) : !hideToken && method === "token" ? (
         <Step
           button="Connect"

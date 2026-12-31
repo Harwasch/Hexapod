@@ -106,3 +106,12 @@ export function companyProviders() {
     return [];
   }
 }
+
+export function socialProvider(provider: "google" | "apple") {
+  return (
+    hosted &&
+    String(import.meta.env.VITE_AUTH_SOCIAL ?? "")
+      .split(",")
+      .includes(provider)
+  );
+}
