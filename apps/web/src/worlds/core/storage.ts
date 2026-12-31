@@ -1,4 +1,4 @@
-import { staffLogin } from "@/state/browserAccess";
+import { staffLogin } from "../../state/browserAccess";
 import {
   DEFAULT_SETTINGS,
   newId,

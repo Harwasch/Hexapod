@@ -90,7 +90,7 @@ describe("a recording's upload", () => {
         seeds: [],
         width: 320,
         height: 240,
-        onProgress: () => {},
+        onProgress: () => undefined,
       });
       expect(paths.filter((p) => p.endsWith("/recordings"))).toHaveLength(1);
       expect(paths.filter((p) => p.endsWith("/complete"))).toHaveLength(2);
