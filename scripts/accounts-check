@@ -8,17 +8,24 @@ case "${1:-}" in
   *) echo 'Usage: scripts/accounts-check off|on|rls api|signin|browser|journey|unit|rules [test arguments]' >&2; exit 2 ;;
 esac
 suite=${2:?Choose a suite}
+# Scope the existing matrix in both switch positions. Its fixtures choose features independently.
+if [ "$suite" = api ] && [ "$rls" = true ]; then enabled=false; billing=off; fi
 shift 2
 for flag in ORGANIZATIONS AUTH_SELF_HOSTED DATA_EXPORT STAFF_LOGIN SSO SCIM LEGAL_LIVE; do
   export "$flag=$enabled" "VITE_$flag=$enabled"
 done
 export BILLING="$billing" VITE_BILLING="$billing" BILLING_LIVE=false TENANT_RLS="$rls"
 export STRIPE_SECRET_KEY='' STRIPE_WEBHOOK_SECRET='' BILLING_PLANS='{}'
-export VITE_RECORDING_VERSION=test
-export TERMS_VERSION=test PRIVACY_VERSION=test RECORDING_VERSION=test
-export OPENAI_VERSION=test DRAW_PROVIDER_VERSION=test PROVIDER_VERSION=test
+if [ "$enabled" = true ]; then
+  export VITE_RECORDING_VERSION=test
+  export TERMS_VERSION=test PRIVACY_VERSION=test RECORDING_VERSION=test
+  export OPENAI_VERSION=test DRAW_PROVIDER_VERSION=test PROVIDER_VERSION=test
+  export API_SERVICE_KEYS="live=$(python3 -c 'import secrets;print(secrets.token_hex(32))')"
+else
+  unset API_SERVICE_KEYS VITE_RECORDING_VERSION TERMS_VERSION PRIVACY_VERSION RECORDING_VERSION
+  unset OPENAI_VERSION DRAW_PROVIDER_VERSION PROVIDER_VERSION
+fi
 export PGHOST=127.0.0.1 PGPORT="${PGPORT:?Choose a disposable cluster port}" PGUSER="${PGADMIN:?Choose its owner}"
-export API_SERVICE_KEYS="live=$(python3 -c 'import secrets;print(secrets.token_hex(32))')"
 export PYTHONPATH="$PWD/scripts/test_loopback${PYTHONPATH:+:$PYTHONPATH}"
 export AWS_EC2_METADATA_DISABLED=true
 trap 'echo "elapsed $SECONDS seconds"' EXIT
@@ -71,6 +78,11 @@ if [ "$suite" = rules ]; then
   : "${PIECE:?Choose isolated scratch space}"
   cd apps/api
   export PATH="$PWD/.venv/bin:$PATH"
+  signin_rules() {
+    psql -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA IF NOT EXISTS auth AUTHORIZATION signin_migrator' -f ../auth/bootstrap.sql
+    (cd ../auth && AUTH_MIGRATION_URL="postgresql://signin_migrator@127.0.0.1:$PGPORT/$PGDATABASE" node migrate.mjs)
+    python tests/check_signin_rules.py "$@"
+  }
   case "${1:-all}" in
     all)
       python tests/check_account_rules.py
@@ -79,10 +91,9 @@ if [ "$suite" = rules ]; then
       python tests/check_ops_rules.py
       python tests/check_staff_rules.py
       python tests/check_join_web.py
-      psql -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA IF NOT EXISTS auth AUTHORIZATION signin_migrator' -f ../auth/bootstrap.sql
-      (cd ../auth && AUTH_MIGRATION_URL="postgresql://signin_migrator@127.0.0.1:$PGPORT/$PGDATABASE" node migrate.mjs)
-      python tests/check_signin_rules.py ;;
-    account|ops|staff|signin) kind=$1; shift; python "tests/check_${kind}_rules.py" "$@" ;;
+      signin_rules ;;
+    signin) shift; signin_rules "$@" ;;
+    account|ops|staff) kind=$1; shift; python "tests/check_${kind}_rules.py" "$@" ;;
     web) shift; python tests/check_join_web.py "$@" ;;
     *) exit 2 ;;
   esac

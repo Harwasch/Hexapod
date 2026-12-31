@@ -15,7 +15,7 @@
 {"id": "R14", "rule": "room sensor consent", "path": "app/api/v1/scenes.py", "old": "settings.rights", "new": "False", "test": "privacy::test_sensor_grant_needs_consent", "nth": 1}
 {"id": "R15", "rule": "phone recording", "path": "app/api/v1/phone.py", "old": "settings.rights", "new": "False", "test": "privacy::test_installed_phone", "nth": 1}
 {"id": "R16", "rule": "guest saved", "path": "app/api/v1/browser_camera.py", "old": "consents.record_guest(db, settings, place.id, \"web\")", "new": "pass", "test": "privacy::test_guest_and_phone", "nth": 3}
-{"id": "R17", "rule": "staff login switch", "path": "app/api/gate.py", "old": "settings.staff_login", "new": "False", "test": "privacy::test_age_and_scope", "nth": 1}
+{"id": "R17", "rule": "staff login switch", "path": "app/api/gate.py", "old": "caller.kind != \"operator\" or settings.staff_login", "new": "caller.kind != \"operator\"", "test": "privacy::test_age_and_scope", "nth": 1}
 {"id": "R18", "rule": "staff only", "path": "app/api/gate.py", "old": "caller.kind != \"operator\"", "new": "False", "test": "rights_records::test_records_closed_without_operator", "nth": 1}
 {"id": "R19", "rule": "age upgrade", "path": "app/api/v1/account.py", "old": "settings.rights", "new": "False", "test": "privacy::test_age_and_scope", "nth": 1}
 {"id": "R20", "rule": "age gate", "path": "app/api/gate.py", "old": "(person.age_minimum or 0) >= 18", "new": "True", "test": "privacy::test_age_and_scope", "nth": 1}
@@ -29,7 +29,7 @@
 {"id": "R28", "rule": "support names", "path": "app/api/v1/privacy.py", "old": "Scene.owner_id == org.id, ", "new": "", "test": "privacy::test_grants_and_policy", "nth": 1}
 {"id": "R29", "rule": "fresh deletion", "path": "app/api/v1/account.py", "old": "require_fresh_sign_in(caller)", "new": "", "test": "rights_deletion::test_freshness", "nth": 1}
 {"id": "R30", "rule": "legacy fresh", "path": "app/api/v1/account.py", "old": "require_fresh_sign_in(caller)", "new": "", "test": "rights_deletion::test_freshness", "nth": 1}
-{"id": "R31", "rule": "pending only", "path": "app/api/gate.py", "old": "pending", "new": "False", "test": "rights_deletion::test_delete_permission", "nth": 2}
+{"id": "R31", "rule": "pending only", "path": "app/api/gate.py", "old": "if pending:", "new": "if False:", "test": "rights_deletion::test_delete_permission", "nth": 1}
 {"id": "R32", "rule": "pending org", "path": "app/api/gate.py", "old": "len(selected) > 1 or (selected and _uuid(selected[0]) != pending.account_id)", "new": "False", "test": "rights_deletion::test_delete_permission", "nth": 1}
 {"id": "R33", "rule": "pending cancel deadline", "path": "app/services/account_deletion.py", "old": "now >= ticket.requested_at + place_retention.RETENTION", "new": "False", "test": "rights_deletion::test_exact_deadline", "nth": 1}
 {"id": "R34", "rule": "restore only own deletion", "path": "app/services/account_deletion.py", "old": ", Scene.deleted_at == home.deleted_at", "new": "", "test": "rights_deletion::test_delete_permission", "nth": 1}
@@ -54,7 +54,7 @@
 {"id": "R53", "rule": "verified address", "path": "app/services/full_delete.py", "old": "addresses = {ticket.email} if ticket.email else set()", "new": "addresses = {'visitor@example.com'}", "test": "rights_deletion::test_expired_or_unverified", "nth": 1}
 {"id": "R54", "rule": "request tenant", "path": "app/services/full_delete.py", "old": "ScanRequest.owner_id.is_(None) & ", "new": "", "test": "rights_deletion::test_erase", "nth": 1}
 {"id": "R55", "rule": "report cleanup", "path": "app/services/full_delete.py", "old": "erase_reports(db, addresses)", "new": "0", "test": "rights_deletion::test_erase", "nth": 1}
-{"id": "R56", "rule": "erase upload", "path": "app/services/full_delete.py", "old": "db.delete(capture)", "new": "pass", "test": "rights_deletion::test_erase", "nth": 2}
+{"id": "R56", "rule": "erase upload", "path": "app/services/full_delete.py", "old": "db.delete(capture)", "new": "pass", "test": "rights_deletion::test_erase", "nth": 3}
 {"id": "R57", "rule": "erase site", "path": "app/services/full_delete.py", "old": "db.execute(delete(Site).where(Site.owner_id == account.id))", "new": "pass", "test": "rights_deletion::test_erase", "nth": 1}
 {"id": "R58", "rule": "retention switch", "path": "app/services/full_delete.py", "old": "not settings.rights", "new": "False", "test": "rights_records::test_retention", "nth": 1}
 {"id": "R59", "rule": "retention org", "path": "app/services/full_delete.py", "old": "Account.settings.contains({\"rawDays\": days}),", "new": "", "test": "rights_records::test_retention", "nth": 1}
@@ -91,7 +91,7 @@
 {"id": "R90", "rule": "no deleted scans", "path": "app/services/data_export.py", "old": "scan.deleted_at", "new": "False", "test": "rights_export::test_export", "nth": 1}
 {"id": "R91", "rule": "no deleted raw", "path": "app/services/data_export.py", "old": "capture.id in blocked", "new": "False", "test": "rights_export::test_hidden_sources", "nth": 1}
 {"id": "R92", "rule": "export owner scenes", "path": "app/services/data_export.py", "old": ".where(Scene.owner_id == org.id)", "new": "", "test": "rights_export::test_export", "nth": 1}
-{"id": "R93", "rule": "visible evidence", "path": "app/services/data_export.py", "old": ", scene_history.visible_revision(db, sid)", "new": "", "test": "rights_export::test_export", "nth": 1}
+{"id": "R93", "rule": "visible evidence", "path": "app/services/data_export.py", "old": ", scene_history.visible_revision(db, sid)", "new": "", "test": "rights_export::test_export", "nth": 2}
 {"id": "R94", "rule": "traces", "path": "app/services/data_export.py", "old": "traces = full_delete.traces(db, scan)", "new": "traces = []", "test": "rights_export::test_export", "nth": 1}
 {"id": "R95", "rule": "omission deadline", "path": "app/services/data_export.py", "old": "sorted(dates)", "new": "[]", "test": "rights_export::test_export", "nth": 1}
 {"id": "R96", "rule": "document availability", "path": "app/services/consents.py", "old": "not all(docs.values())", "new": "False", "test": "privacy::test_unconfigured", "nth": 1}
@@ -223,7 +223,7 @@
 {"id": "R222", "rule": "draw skipped cameras", "path": "app/services/data_export.py", "old": "sources.update(UUID(item[\"sensor_id\"]) for item in row.skipped)", "new": "", "test": "rights_evidence::test_draw_and_poses", "nth": 1}
 {"id": "R223", "rule": "draw exact sensor place", "path": "app/services/data_export.py", "old": "Sensor.scene_id == sid,", "new": "", "test": "rights_evidence::test_draw_and_poses", "nth": 1}
 {"id": "R224", "rule": "draw active device", "path": "app/services/data_export.py", "old": "~Sensor.retired,", "new": "", "test": "rights_evidence::test_draw_and_poses", "nth": 1}
-{"id": "R225", "rule": "draw deleted sensors", "path": "app/services/data_export.py", "old": "Sensor.id.not_in(scene_history.deleted_sensors(sid)),", "new": "", "test": "rights_evidence::test_source_visibility", "nth": 1}
+{"id": "R225", "rule": "draw deleted sensors", "path": "app/services/data_export.py", "old": "Sensor.id.not_in(scene_history.deleted_sensors(db, sid)),", "new": "", "test": "rights_evidence::test_source_visibility", "nth": 1}
 {"id": "R226", "rule": "draw hidden publishers", "path": "app/services/data_export.py", "old": "hidden.intersection(map(str, sources))", "new": "False", "test": "rights_evidence::test_source_visibility", "nth": 1}
 {"id": "R227", "rule": "draw finished pictures only", "path": "app/services/data_export.py", "old": "if row.status == \"done\":", "new": "if True:", "test": "rights_evidence::test_source_visibility", "nth": 1}
 {"id": "R228", "rule": "draw reference photograph", "path": "app/services/data_export.py", "old": "if row.real_photo_offset_ms is not None:", "new": "if False:", "test": "rights_evidence::test_draw_and_poses", "nth": 1}
