@@ -163,7 +163,7 @@ def render(out, binary, index, video):
     scene = json.loads((out / f"run-{index}.json").read_text())
     if video:
         scene = smooth(scene)
-    view = Replay(scene)
+    view = Replay(scene, index)
     indices = range(0, len(view.poses), 1 if video else max(1, len(view.poses)//80))
     with tempfile.TemporaryDirectory(dir=out) as folder:
         Path(folder, f"run-{index}.json").write_text(json.dumps(
