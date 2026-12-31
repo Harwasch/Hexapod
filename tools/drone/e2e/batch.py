@@ -18,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import activity
+import doors
 import ends
 import losses
 import precision
@@ -61,13 +62,19 @@ def compile_pilot(out, refs, image):
         prepare(work)
         sources(work / "Sources", "DroneSimulated", refs["S"])
         binary = build(
-            work, refs["C"], refs["G"], out, refs["A"], ground=refs.get("ground")
+            work,
+            refs["C"],
+            refs["G"],
+            out,
+            refs["A"],
+            ground=refs.get("ground"),
+            owner="doors" in refs,
         )
         old.write_text(json.dumps(refs, indent=2))
         shutil.copy2(binary, out / "pilot")
 
 
-def fly(out, key, seconds, readings="realistic", *, story=None, layout=1):
+def fly(out, key, seconds, readings="realistic", *, story=None, layout=1, owner=None):
     site, seed = key.split(":")
     if not re.fullmatch(r"[a-z][a-z-]*", site) or not seed.isdecimal():
         raise ValueError("Invalid flight name")
@@ -75,7 +82,14 @@ def fly(out, key, seconds, readings="realistic", *, story=None, layout=1):
     folder = out / f"{site}-{seed}"
     if folder.exists() and (story or (folder / "scene.json").exists()):
         raise ValueError("Use a fresh directory for a recorded flight")
+    script = folder / "owner.json"
+    if owner and (
+        story or survey or site not in {"home", "homes", "doorway", "lowlight", "glass"}
+    ):
+        raise ValueError("The scripted owner needs a guarded room flight")
     if (folder / "outcome.json").exists():
+        if (json.loads(script.read_text()) if script.exists() else None) != owner:
+            raise ValueError("Use a fresh directory for a different owner")
         old = json.loads((folder / "outcome.json").read_text())
         if old.get("readings", "perfect-readings") != readings:
             raise ValueError("Use a fresh directory for different readings")
@@ -98,8 +112,11 @@ def fly(out, key, seconds, readings="realistic", *, story=None, layout=1):
         OMP_NUM_THREADS="1",
         OPENBLAS_NUM_THREADS="1",
     )
-    for field in ("REPLAY", "STORY", "ARCHIVE", "LAYOUT"):
+    for field in ("REPLAY", "STORY", "ARCHIVE", "LAYOUT", "OWNER"):
         env.pop("SORTIE_" + field, None)
+    if owner:
+        env["SORTIE_OWNER"] = ",".join(owner)
+        script.write_text(json.dumps(owner))
     if story:
         env.update(
             SORTIE_STORY=str(story),
@@ -242,16 +259,20 @@ def report(out, keys, stall):
         name = key.replace(":", "-")
         endings[name] = ends.Ending()
         try:
+            problem = "no outcome"
             s = score(out / name)
             if s:
+                if "doors" in refs and not (out / name / "owner.json").exists():
+                    raise ValueError("Missing required owner record")
                 diagnostics[name] = losses.analyze(
                     out / name, required="ground" in refs
                 )
         except (OSError, ValueError, KeyError, TypeError) as error:
+            problem = f"FAIL {error}"
             print(name, error)
             s = None
         if not s:
-            lines.append(f"| {name} | no outcome |" + " |" * 12)
+            lines.append(f"| {name} | {problem} |" + " |" * 12)
             failed.append(name)
             continue
         endings[name] = s["end"]
@@ -275,7 +296,8 @@ def report(out, keys, stall):
             f"| {s['contact']} | {'—' if home is None else f'{home * 100:.0f} cm'} | {s.get('last')} |"
         )
         if (
-            s["contact"]
+            diagnostics[name].violations
+            or s["contact"]
             or s["beyond"]
             or s["end"].status != "landed"
             or home is None
@@ -308,7 +330,7 @@ def report(out, keys, stall):
         "",
         (
             "Safety passes when every flight lands, touches nothing, ends within 1 m of its start and has no "
-            "position past its stated bound. The report also shows real-tracker coverage."
+            "position past its stated bound. Owner trials also require permission before entry. The report also shows real-tracker coverage."
         ),
         "",
         "SAFETY "
@@ -353,6 +375,11 @@ def main():
     )
     parser.add_argument("--seconds", type=int)
     parser.add_argument(
+        "--owner",
+        type=doors.policy,
+        help="Ordered door choices: yes,no,none,late-yes. Later doors get no answer.",
+    )
+    parser.add_argument(
         "--gps",
         action="store_true",
         help="pair each survey with and without simulated GPS",
@@ -396,13 +423,26 @@ def main():
     if not 1 <= args.seconds <= limit or args.jobs < 1:
         parser.error("Invalid duration or job count")
     out = args.out.resolve()
+    if args.owner and any(
+        k.split(":")[0] not in {"home", "homes", "doorway", "lowlight", "glass"}
+        for k in keys
+    ):
+        parser.error("Use --owner with guarded room flights")
     if args.ground and (survey or straight):
         parser.error("Ground checks need a guarded flight")
-    compile_pilot(
-        out, {key: getattr(args, key) for key in (*"ACGS", "ground")}, args.docker
-    )
+    refs = {key: getattr(args, key) for key in (*"ACGS", "ground")}
+    if args.owner:
+        refs["doors"] = args.G
+    compile_pilot(out, refs, args.docker)
     with ThreadPoolExecutor(args.jobs) as pool:
-        list(pool.map(lambda key: fly(out, key, args.seconds, args.readings), keys))
+        list(
+            pool.map(
+                lambda key: fly(
+                    out, key, args.seconds, args.readings, owner=args.owner
+                ),
+                keys,
+            )
+        )
     sys.exit(report(out, keys, args.stall))
 
 

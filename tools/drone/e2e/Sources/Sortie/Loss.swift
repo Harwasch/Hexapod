@@ -266,6 +266,9 @@ final class LossFlight {
     private let postWish = false
   #endif
   private let journey: Journey?
+  #if SORTIE_OPENINGS
+    private var owner: RoomOwner?
+  #endif
   #if SORTIE_GROUND
     private var ground: LandingCheck?
     private var lastClear: (time: Double, square: SIMD3<Double>)?
@@ -287,7 +290,7 @@ final class LossFlight {
     direction = try DirectionLog(directory, site: site)
     sensor = try VirtualCamera(
       seed: site.world.seed, without: ProcessInfo.processInfo.environment["SORTIE_WITHOUT"] ?? "")
-    #if SORTIE_GROUND
+    #if SORTIE_GROUND || SORTIE_OPENINGS
       codec = try Codec(direction == nil ? directory : "-", python, script, colour: true)
     #else
       codec = try Codec(direction == nil ? directory : "-", python, script)
@@ -305,7 +308,14 @@ final class LossFlight {
   }
 
   private func confirm() throws -> Mission {
-    let area = Area(site.lot)
+    #if SORTIE_OPENINGS
+      guard journey == nil, direction != nil, mode == .phone else {
+        throw DroneFailure.refused("Expected a single room mission")
+      }
+      let area = Area(site.startingRoom)
+    #else
+      let area = Area(site.lot)
+    #endif
     let draft =
       try journey?.draft(site)
       ?? Mission(
@@ -493,6 +503,15 @@ final class LossFlight {
         exposure: arriving?.exposure, estimate: result?.pose,
         pictureFlight: arriving?.row.flight, coarse: plan.coarse, close: plan.close,
         surface: surface?.coverage ?? 0)
+      #if SORTIE_OPENINGS
+        let landed = launch != nil && state.flight == .grounded
+        if applied || landed {
+          try owner?.update(
+            i, input: input, frame: arriving?.frame, depth: submitted, decision: decision,
+            landed: landed,
+            explorer: explorer, core: &guardCore, controls: controls)
+        }
+      #endif
       return decision
     }
     try metre?.append(
@@ -563,6 +582,14 @@ final class LossFlight {
   func run(explorer: isolated DroneExplorer = DroneExplorer()) async throws {
     let mission = try confirm()
     let scan = site.spin()
+    #if SORTIE_OPENINGS
+      guard let script = ProcessInfo.processInfo.environment["SORTIE_OWNER"] else {
+        throw DroneFailure.refused("Missing owner")
+      }
+      owner = try RoomOwner(
+        script: script, mission: mission, spin: scan, lot: site.lot, profile: drone.profile,
+        directory: directory, throughDoorways: site.world.space.throughDoorways)
+    #endif
     #if SORTIE_GROUND
       // The staged Spin.swift multiplies each range by 1 + 0.012 * noise
       // with noise in [-1, 1]. No per-exposure truth enters the comparison.
@@ -604,6 +631,11 @@ final class LossFlight {
       if !done {
         last = String(describing: decision.reason)
         try await drive(decision, at: snapshot.state.now, on: explorer)
+        #if SORTIE_OPENINGS
+          if let changed = owner?.takeMission() {
+            try await explorer.configure(mission: changed, aircraftCeiling: 15, legalCeiling: 12)
+          }
+        #endif
         if let updated = try journey?.update(
           i, now: snapshot.state.now, telemetry: snapshot.state.telemetry, pose: latest,
           landing: decision.landing, order: order, explorer: explorer,

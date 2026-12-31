@@ -240,3 +240,30 @@ private func checkOrders(_ map: any FreeSpace) throws {
     #expect((world.doorway != nil) == [1, 2, 3, 5, 6].contains(seed))
   }
 }
+
+@Test func ownerStartsInsideTheFirstRoomEvenWhenTheSpinSawBeyondIt() throws {
+  for seed in [1, 2, 3, 5, 6] {
+    let site = try Site("homes", seed: UInt64(seed))
+    let threshold = try #require(site.world.doorway)
+    #expect(site.startingRoom.outline.allSatisfy { $0.y >= threshold.z })
+    #expect(site.lot.outline.contains { $0.y < threshold.z })
+    #expect(site.startingRoom.isValid)
+    let room = Area(site.startingRoom)
+    let mission = Mission(
+      scan: [room], mayFly: [room], launches: [site.world.launch.position],
+      heightLimit: site.world.space.ceiling)
+    let controls = MissionControls(aircraftCeiling: 15, legalCeiling: 12, tieError: 0)
+    var guardCore = FlightGuardCore(profile: SimulatedWorld.profile, controls: controls)
+    let preview = try #require(guardCore.previewMission(mission, at: 0))
+    let confirmed = try #require(
+      guardCore.confirmByPersonPress(preview, current: mission, using: controls, at: 0.1))
+    #expect(!confirmed.allows(threshold - P(0, 0, 0.2), halfExtents: .zero))
+  }
+  #expect(OwnerChoice.none.press(asked: 2, now: 100) == nil)
+  #expect(OwnerChoice.yes.press(asked: 2, now: 3.99) == nil)
+  #expect(OwnerChoice.yes.press(asked: 2, now: 4) == .scan)
+  #expect(OwnerChoice.no.press(asked: 2, now: 4) == .notNow)
+  #expect(OwnerChoice.late.press(asked: 2, now: 32) == nil)
+  #expect(OwnerChoice.late.press(asked: 2, now: 32.25) == .scan)
+  #expect(OwnerChoice.late.press(asked: 2, now: .nan) == nil)
+}

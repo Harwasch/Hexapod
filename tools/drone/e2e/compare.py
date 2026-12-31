@@ -27,6 +27,7 @@ HARNESS = (
     "Loss",
     "Journey",
     "Neighbour",
+    "Owner",
     "Survey",
     "Satellite",
     "Refusal",
@@ -285,7 +286,31 @@ def wire(root, ground):
     return [arg for flag in flags for arg in ("-Xswiftc", flag)]
 
 
-def build(work, tracker, explorer, output, guard=None, *, ground=None):
+def openings(root, explorer):
+    # E ships matching guide and explorer APIs together. Never simulate
+    # the detection or splice an E detector into an older G comparison.
+    sources(root, "DroneMission", explorer)
+    text = "\n".join(
+        p.read_text()
+        for module in ["DroneMission", "DroneExplore"]
+        for p in (root / module).glob("*.swift")
+    )
+    if not all(
+        name in text
+        for name in [
+            "OpeningSurvey",
+            "answerOpening(",
+            "refusedOpenings",
+            "observeOpenings(",
+        ]
+    ):
+        raise ValueError(
+            "--owner needs an --explorer ref with E's OpeningSurvey, guide and refusal feedback"
+        )
+    return ["-Xswiftc", "-DSORTIE_OPENINGS"]
+
+
+def build(work, tracker, explorer, output, guard=None, *, ground=None, owner=False):
     root = work / "Sources"
     if guard:
         sources(root, "DroneKit", guard)
@@ -295,6 +320,8 @@ def build(work, tracker, explorer, output, guard=None, *, ground=None):
     if ground is None and (root / "DroneTrack/LandingHistory.swift").exists():
         ground = tracker
     flags = wire(root, ground)
+    if owner:
+        flags += openings(root, explorer)
     with (output / "build.log").open("w") as log:
         try:
             subprocess.run(

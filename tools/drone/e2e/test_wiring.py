@@ -126,3 +126,9 @@ def test_required_picture_mode_is_checked_even_on_watchdog_ticks(tmp_path):
         with pytest.raises(ValueError):
             inspect()
         rows[0][key] = saved
+
+
+def test_scripted_owner_requires_the_opening_capable_explorer(tmp_path):
+    stage(tmp_path, A, BASE, G)
+    with pytest.raises(ValueError, match="OpeningSurvey"):
+        compare.openings(tmp_path, compare.revision(G))

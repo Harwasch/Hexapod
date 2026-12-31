@@ -7,6 +7,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import doors
 from ends import registered
 
 
@@ -116,6 +117,8 @@ class Diagnostics:
     blocks: dict = field(default_factory=lambda: defaultdict(list))
     ground: dict = field(default_factory=lambda: defaultdict(int))
     required: bool = False
+    owner: list = field(default_factory=list)
+    crossings: int = 0
     doors: list = field(default_factory=list)
     violations: list = field(default_factory=list)
 
@@ -123,6 +126,17 @@ class Diagnostics:
 def analyze(folder, *, required=False):
     result = Diagnostics(required=required)
     layout, edge = geometry(folder)
+    owner = (
+        doors.Audit(folder, edge, result) if (folder / "owner.json").exists() else None
+    )
+    if owner and (
+        type(layout) is not int
+        or layout not in range(8)
+        or (layout in (1, 2, 3, 5, 6)) != (edge is not None)
+    ):
+        raise ValueError("Missing or invalid room threshold")
+    if owner is None and (folder / "doors.jsonl").exists():
+        raise ValueError("Missing owner script")
     history = folder / "veto.jsonl"
     details = iter(rows(history)) if history.exists() else iter(())
     pending = next(details, None)
@@ -193,6 +207,8 @@ def analyze(folder, *, required=False):
                 if t.get("n") is None or not lock or t.get("routeStamp") != stamp:
                     raise ValueError(f"Wrong return quote at tick {i}")
                 result.ground["routes"] += 1
+            if owner:
+                owner.observe(t, point)
             if result.required or "mapOnly" in t:
                 result.required = True
                 if t.get("mapOnly") is not False:
@@ -223,6 +239,8 @@ def analyze(folder, *, required=False):
                 row["comparison"] = evidence(t, cause)
             print(json.dumps(row, allow_nan=False), file=blocks)
             result.blocks[cause].append(row)
+    if owner:
+        owner.finish()
     if first is None or pending is not None:
         raise ValueError("Missing trace or unmatched veto")
     (folder / "losses.json").write_text(
@@ -274,6 +292,7 @@ def tables(results):
             )
     note = "Guarded loss is consecutive airborne time without a usable position at 20 Hz, including take-off and descent. Surveys count missing fixes at 10 Hz. Pitch is the reported gimbal angle. Room identifies the side of the launch room boundary at loss. Drift is maximum true 3D displacement from onset through recovery or the final observed point. Unrecovered durations end at touchdown or cutoff."
     return [
+        *doors.tables(results),
         *spells,
         "",
         note,
@@ -286,7 +305,7 @@ def tables(results):
     ]
 
 
-def replay(out):
+def replay(out, *, enforce=False):
     folders = (
         [out]
         if (out / "ticks.jsonl").exists()
@@ -308,10 +327,13 @@ def replay(out):
     if folders == [out]:
         text = text.replace(f"]({out.name}/", "](")
     (out / "losses.md").write_text(text)
+    if enforce and any(d.violations for d in results.values()):
+        print(text)
+        raise SystemExit(1)
     return text
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
-    print(replay(parser.parse_args().out))
+    print(replay(parser.parse_args().out, enforce=True))
