@@ -153,6 +153,7 @@ func fly(_ site: Site, directory dir: URL, duration: Double) async throws {
   let aircraft = Neo2Drone(loopbackBLE: Socket(), loopbackUDP: Socket())
   let pilot = FlightGuard(drone: aircraft, controls: controls)
   guard
+    proposal.scan.allSatisfy({ site.covers($0.outline) }),
     let draft = proposal.draft(
       held: [site.lot], mayFly: [site.lot], avoid: site.avoid,
       launches: [world.launch.position], maximumY: world.space.ceiling),

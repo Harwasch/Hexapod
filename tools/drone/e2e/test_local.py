@@ -45,3 +45,46 @@ def test_storage_is_one_time_and_checks_the_bytes(tmp_path):
     )
     assert result.size == 13
     assert (tmp_path / session / "capture.hexcap").read_bytes() == b"local capture"
+
+
+@pytest.mark.parametrize(
+    "instruction,north",
+    [
+        ("Do the west half of the parcel", [0, -1]),
+        ("Cover the south side of the property", [1 / 26**0.5, -5 / 26**0.5]),
+    ],
+)
+def test_half_parcel_is_grounded_in_this_place(instruction, north):
+    from uuid import uuid4
+    from app.schemas.drone_mission import GuideRequest
+    from app.services.drone_mission import ground, prompt
+    from shapely.geometry import Polygon
+
+    parcel = dict(
+        id="lot",
+        source="parcel",
+        name="New parcel",
+        error=0.1,
+        outline=[
+            [-45, -44.96507136],
+            [45, -44.96507136],
+            [45, 44.96507136],
+            [-45, 44.96507136],
+        ],
+    )
+    request = GuideRequest.model_validate(
+        dict(
+            scanId=uuid4(),
+            instruction=instruction,
+            phoneNorth=north,
+            candidates=[parcel],
+            heightLimit=12,
+        )
+    )
+    proposal = ground(request, replay(None, prompt(request))[0])
+    assert not proposal.question
+    assert len(proposal.scan) == 1
+    selected = Polygon(proposal.scan[0].outline)
+    lot = Polygon(parcel["outline"])
+    assert lot.covers(selected)
+    assert selected.area == pytest.approx(lot.area / 2)

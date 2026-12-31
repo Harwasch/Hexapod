@@ -530,20 +530,30 @@ def interpret_mission(payload: GuideRequest, edit: Selection) -> Proposal:
             nx, nz = north[0] / length, north[1] / length
             local = ShapePolygon([(-nz * x + nx * z, nx * x + nz * z) for x, z in area.outline])
             left, bottom, right, top = local.bounds
-            if "N" in direction:
-                bottom = (bottom + top) / 2
-            if "S" in direction:
-                top = (bottom + top) / 2
-            if "W" in direction:
-                right = (left + right) / 2
-            if "E" in direction:
-                left = (left + right) / 2
-            part = local.intersection(box(left, bottom, right, top))
-            if not isinstance(part, ShapePolygon) or part.is_empty or part.interiors:
+            # Rotate only the cutting rectangle. Transforming the parcel back
+            # after clipping can round a boundary vertex outside the held lot.
+            # Extend its uncut sides so they cannot shave a corner off the lot.
+            east, northing = (left + right) / 2, (bottom + top) / 2
+            span = max(right - left, top - bottom)
+            cut = box(
+                east if "E" in direction else left - span,
+                northing if "N" in direction else bottom - span,
+                east if "W" in direction else right + span,
+                northing if "S" in direction else top + span,
+            )
+            window = ShapePolygon(
+                [(-nz * e + nx * n, nx * e + nz * n) for e, n in cut.exterior.coords]
+            )
+            held = ShapePolygon(area.outline)
+            part = held.intersection(window)
+            if (
+                not isinstance(part, ShapePolygon)
+                or part.is_empty
+                or part.interiors
+                or not held.covers(part)
+            ):
                 return clarify
-            proposed.outline = [
-                [-nz * e + nx * n, nx * e + nz * n] for e, n in list(part.exterior.coords)[:-1]
-            ]
+            proposed.outline = [[x, z] for x, z in list(part.exterior.coords)[:-1]]
             try:
                 proposed = MissionOutline.model_validate(proposed.model_dump())
             except ValidationError:

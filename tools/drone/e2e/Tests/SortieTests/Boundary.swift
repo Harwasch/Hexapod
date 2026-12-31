@@ -95,3 +95,14 @@ func groundPictureHasAnIndependentVisualLock(name: String) async throws {
   #expect(b.area.outline.allSatisfy { $0.x >= 0 && $0.y <= 0.5 })
   #expect(Neighbour.nearby(Neighbour(step: .nan, cells: cells), launch: .zero, leg: 0).isEmpty)
 }
+
+@Test(arguments: ["home","ranch"])
+func editedTargetStaysInTheDisplayedParcel(name: String) throws {
+  let site = try Site(name)
+  #expect(site.covers(site.lot.outline))
+  for value in [1e9, -1e9, .nan, .infinity] {
+    var outline = site.lot.outline
+    outline[2].x = value
+    #expect(!site.covers(outline))
+  }
+}

@@ -32,6 +32,16 @@ struct Site {
     }
   }
 
+  /// Both measured lots are rectangles. A segment between any two points
+  /// in a convex lot also stays in it. Do not extend this check to parcels
+  /// with concavities or exclusions.
+  func covers(_ target: [SIMD2<Double>]) -> Bool {
+    let lo = lot.outline[0], hi = lot.outline[2]
+    return target.count >= 3 && target.allSatisfy {
+      $0.x >= lo.x && $0.y >= lo.y && $0.x <= hi.x && $0.y <= hi.y
+    }
+  }
+
   func spin() -> SpinScan {
     var scan = world.spinScan(extended: true)
     // Lower the simulated phone to the pad before placing the aircraft.
