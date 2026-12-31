@@ -177,7 +177,7 @@ async function visit(browser, width) {
       seeds: [],
       width: 320,
       height: 240,
-      onProgress() {},
+      onProgress: () => undefined,
     });
   }, place);
   console.info("Recording finished");
