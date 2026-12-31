@@ -294,6 +294,44 @@ async def test_ambiguous_dispatch_charges_call_limit_and_tail(accelerator, dense
     assert settle.args[1] == {"settleId": reserve.args[1]["reserveId"], "seconds": 90}
 
 
+def modal_error(name):
+    error = type(name, (Exception,), {})
+    error.__module__ = "modal.exception"
+    return error
+
+
+async def settled(accelerator, monkeypatch, error):
+    invoke, send = accelerator
+    monkeypatch.setattr(worker, "time", MagicMock(monotonic=MagicMock(side_effect=[10, 10.5])))
+    remote = await worker.modal_remote("local")()
+    invoke.side_effect = error
+    with pytest.raises(RuntimeError):
+        await remote([b"live"], True)
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    return send.await_args_list[1].args[1]["seconds"]
+
+
+@pytest.mark.parametrize("name", sorted(worker.REFUSED))
+async def test_refused_call_charges_only_the_wait(accelerator, monkeypatch, name):
+    # A page asks again every few seconds: 90 s each would close live 3D for everybody.
+    error = modal_error(name.rpartition(".")[2])
+    assert await settled(accelerator, monkeypatch, error) == 0.5
+
+
+@pytest.mark.parametrize(
+    "name", ["ServiceError", "InternalError", "ConnectionError", "FunctionTimeoutError"]
+)
+async def test_unclear_modal_error_keeps_the_full_charge(accelerator, monkeypatch, name):
+    assert await settled(accelerator, monkeypatch, modal_error(name)) == 90
+
+
+def test_refusals_are_real_modal_errors():
+    modal = pytest.importorskip("modal")
+    for name in worker.REFUSED:
+        assert worker.refused(getattr(modal.exception, name.rpartition(".")[2])("no"))
+
+
 @pytest.mark.parametrize("dispatched", [True, False])
 async def test_last_close_during_draw_stops_only_admission(accelerator, dispatched, monkeypatch):
     from draw.room import Room

@@ -478,6 +478,26 @@ async def modal_client() -> Any:
 
 CALL_LIMIT_S = 60  # Vision.window timeout in infra/modal/live_vision.py
 
+#: Modal answered that it won't take the call: no container ran, so only the wait counts.
+#: Named, not imported, so hub-only installs keep working without the SDK. Its ServiceError,
+#: InternalError and timeouts stay out: after those the call may still be running.
+REFUSED = frozenset(
+    "modal.exception." + name
+    for name in (
+        "AuthError",
+        "ConflictError",
+        "InvalidError",
+        "NotFoundError",
+        "PermissionDeniedError",
+        "ResourceExhaustedError",
+    )
+)
+
+
+def refused(error: BaseException) -> bool:
+    kind = type(error)
+    return f"{kind.__module__}.{kind.__qualname__}" in REFUSED
+
 
 def modal_remote(
     scene: str, *, dense: bool = False, warm_dispatched: asyncio.Event | None = None
@@ -505,7 +525,10 @@ def modal_remote(
                 # Losing the reply doesn't stop the remote. Charge the whole
                 # possible run without crediting future calls for an unknown tail.
                 elapsed = time.monotonic() - began
-                active.spend(max(CALL_LIMIT_S, elapsed) + meter.scaledown)
+                if refused(error):
+                    active.spend(elapsed)
+                else:
+                    active.spend(max(CALL_LIMIT_S, elapsed) + meter.scaledown)
                 if isinstance(error, asyncio.CancelledError):
                     raise
                 raise RuntimeError("Vision accelerator unavailable") from error
