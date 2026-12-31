@@ -39,6 +39,9 @@
 name = "twin-web"
 pages_build_output_dir = "apps/web/dist"
 compatibility_date = "2026-09-01"
+# Required to bundle the PostgreSQL driver and the sign-in plugins, even
+# while the /auth handler is disabled. This does not enable sign-in.
+compatibility_flags = ["nodejs_compat"]
 
 # Environment for the Pages Function. Pages reads `[vars]` from this file, and once it
 # does this file is the source of truth for them: a value set in the dashboard is not.

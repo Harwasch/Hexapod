@@ -71,5 +71,19 @@ export async function database(url) {
   assert.equal(await count(), 0);
   assert.equal((await admin.query("select * from people where id=$1", [person])).rowCount, 1);
   console.info("PASS import dry run, repeat, check, collision and rollback");
+  await move(admin, data, "apply");
+  const app = new pg.Client({ connectionString: role("app_runtime") });
+  await app.connect();
+  await assert.rejects(app.query("SELECT auth.erase_user($1)", [person]));
+  await admin.query("UPDATE people SET deleted_at=now()-interval '8 days' WHERE id=$1", [person]);
+  assert.equal((await app.query("SELECT auth.erase_user($1) AS n", [person])).rows[0].n, 1);
+  assert.equal((await app.query("SELECT auth.erase_user($1) AS n", [person])).rows[0].n, 0);
+  assert.equal(
+    (await admin.query("SELECT FROM signin_links WHERE person_id=$1 AND NOT revoked", [person]))
+      .rowCount,
+    0,
+  );
+  await app.end();
+  console.info("PASS delayed erasure and tombstones");
   return { admin, connectionString: role("signin_runtime") };
 }
