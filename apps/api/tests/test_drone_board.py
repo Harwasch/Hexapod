@@ -119,10 +119,21 @@ def test_invalid_question_does_not_lose_map(
     assert client.get(url).json()["areas"]["scan"] == info["scan"]
 
 
+def browser(client: TestClient, url: str) -> dict[str, Any]:
+    result = client.get(url)
+    assert "question-1" not in result.text
+    return YES | dict(questionId=result.json()["areas"]["question"]["id"])
+
+
+@pytest.mark.parametrize("phone", [False, True])
 def test_atomic_first_answer(
-    board: tuple[str, dict[str, Any]], client: TestClient, sessions: sessionmaker[Session]
+    phone: bool,
+    board: tuple[str, dict[str, Any]],
+    client: TestClient,
+    sessions: sessionmaker[Session],
 ) -> None:
     url, info = board
+    web = browser(client, url)
     barrier = Barrier(2)
 
     def separate() -> Iterator[Session]:
@@ -133,23 +144,71 @@ def test_atomic_first_answer(
 
     def press(choice: str) -> dict[str, Any]:
         barrier.wait(timeout=10)
-        response = client.post(url + "/answer", json=YES | dict(choice=choice))
+        value = YES if phone and choice == "notNow" else web
+        response = client.post(url + "/answer", json=value | dict(choice=choice))
         assert response.is_success, response.text
         return cast(dict[str, Any], response.json())
 
     with ThreadPoolExecutor(2) as pool:
         a, b = pool.map(press, ["scan", "notNow"])
-    assert a["won"] != b["won"]
-    assert a["answer"] == b["answer"]
-    assert a["answer"]["choice"] == ("scan" if a["won"] else "notNow")
-    assert client.post(url + "/answer", json=YES).json() == dict(won=False, answer=a["answer"])
-    assert client.put(url, json=info).json()["answer"] == a["answer"]
+    if phone:
+        assert b["won"] and b["phoneDecided"]
+        assert not a["won"] or not a["phoneDecided"]
+    else:
+        assert a["won"] != b["won"]
+        assert a["answer"] == b["answer"]
+    expected = "notNow" if phone or b["won"] else "scan"
+    repeat = client.post(url + "/answer", json=web).json()
+    assert repeat == dict(won=False, answer=web | dict(choice=expected), phoneDecided=phone)
+    assert client.put(url, json=info).json()["answer"] == YES | dict(choice=expected)
     result = client.get(url)
     assert result.headers["cache-control"] == "no-store"
-    assert result.json()["answer"] == a["answer"]
+    assert "question-1" not in result.text
+    assert result.json()["answer"] == repeat["answer"]
     assert result.json()["pictureVersion"] == 1
     assert len(result.json()["areas"]["scan"]) == 1
     assert "question-1" not in client.get(url.split("/mission/")[0] + "/snapshot").text
+
+
+@pytest.mark.parametrize("web_first", [False, True])
+def test_only_the_phone_decides(
+    client: TestClient, board: tuple[str, dict[str, Any]], web_first: bool
+) -> None:
+    url, info = board
+    web = browser(client, url) | dict(choice="dontAsk")
+    endpoint = url + "/answer"
+    for headers in [{"Origin": "https://place.local"}, {"Sec-Fetch-Site": "same-origin"}]:
+        assert client.post(endpoint, json=YES, headers=headers).status_code == 409
+        assert client.put(url, json=info, headers=headers).status_code == 409
+    assert client.post(endpoint, json=web | dict(phoneDecided=True)).status_code == 422
+    if web_first:
+        sent = client.post(endpoint, json=web)
+        assert "question-1" not in sent.text
+        assert sent.json() == dict(answer=web, won=True, phoneDecided=False)
+        assert not client.get(url).json()["muted"]
+        assert client.put(url, json=info).json()["answer"] == YES | dict(choice="dontAsk")
+    assert client.post(endpoint, json=YES).json() == dict(answer=YES, won=True, phoneDecided=True)
+    for value in (web, YES | dict(choice="notNow")):
+        receipt = client.post(endpoint, json=value).json()
+        assert not receipt["won"] and receipt["phoneDecided"]
+        assert receipt["answer"] == value | dict(choice="scan")
+    assert client.put(url, json=info).json()["answer"] == YES
+    result = client.get(url)
+    assert "question-1" not in result.text
+    assert result.json()["phoneDecided"] and not result.json()["muted"]
+    assert result.json()["areas"]["mayFly"] == info["mayFly"]
+
+
+def test_expired_while_disconnected(
+    client: TestClient, board: tuple[str, dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url, info = board
+    web = browser(client, url)
+    now = datetime.fromisoformat(info["question"]["expiresAt"]) + timedelta(seconds=1)
+    monkeypatch.setattr(drone_board, "utcnow", lambda: now)
+    assert client.post(url + "/answer", json=web).status_code == 409
+    assert client.post(url + "/answer", json=YES).json()["phoneDecided"]
+    assert client.get(url).json()["answer"] == web
 
 
 def test_exact_outline_only(client: TestClient, board: tuple[str, dict[str, Any]]) -> None:
@@ -193,6 +252,8 @@ def test_time_and_battery(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     url, info = board
+    web = browser(client, url)
+    assert client.post(url + "/answer", json=web).json()["won"]
     path, sid = live
     now = datetime.fromisoformat(info["question"]["expiresAt"]) - timedelta(seconds=30)
     monkeypatch.setattr(drone_board, "utcnow", lambda: now)
@@ -206,7 +267,11 @@ def test_time_and_battery(
     assert changed.is_success and changed.json()["areas"]["question"] is None
     assert client.get(url).json()["areas"]["found"][0]["error"] == 0.001
     now += timedelta(seconds=3)
-    assert client.post(url + "/answer", json=YES).status_code == 409
+    assert client.post(url + "/answer", json=web).status_code == 409
+    wrong = YES | dict(shown=FOUND | dict(error=0.001))
+    assert client.post(url + "/answer", json=wrong).status_code == 409
+    assert client.post(url + "/answer", json=YES | dict(choice="notNow")).json()["phoneDecided"]
+    assert client.get(url).json()["answer"] == web | dict(choice="notNow")
     now += timedelta(seconds=26)
 
     def post(n: int, leg: int) -> None:
@@ -216,7 +281,7 @@ def test_time_and_battery(
         assert client.post(path + "/versions", json=row).is_success
 
     post(3, 0)
-    assert client.post(url + "/answer", json=YES).status_code == 409
+    assert client.post(url + "/answer", json=web).status_code == 409
     new = info["question"] | dict(id="second", expiresAt=(now + timedelta(seconds=30)).isoformat())
     assert (
         client.put(url, json=info | dict(sequence=3, question=new)).json()["areas"]["question"]
