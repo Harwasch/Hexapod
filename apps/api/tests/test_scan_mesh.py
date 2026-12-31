@@ -780,7 +780,9 @@ def test_a_finished_build_compares_for_longer_and_outside_a_transaction(
     budgets: list[float] = []
     applied: list[bool] = []
 
-    def compare(_db: Session, place: uuid.UUID, scan: uuid.UUID, *, budget_s: float) -> Any:
+    def compare(
+        _db: Session, place: uuid.UUID, scan: uuid.UUID, *, budget_s: float, again: bool = False
+    ) -> Any:
         budgets.append(budget_s)
         return place_graph.Comparison(place, scan, [], {})
 

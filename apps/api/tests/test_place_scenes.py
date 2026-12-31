@@ -299,6 +299,105 @@ def test_photos_move_a_scan_its_phone_recognised(
     assert scan_of(rooms, place, hanging["scan"])["pose"] == pytest.approx(before["pose"])
 
 
+def rewrite(client: TestClient, visit: dict[str, Any], poses: list[list[float]]) -> None:
+    """Put a scan's photos on another path, as the photo pass after a build does. Its first
+    ones too: on a real scan those are right already, being where the path began."""
+    snapshot = client.get(f"{ROOT}/{visit['place']}/snapshot").json()
+    mine = {e["id"]: e for e in snapshot["elements"]}
+    stamped = [(f"{visit['clock'] + 1300 * i}", i) for i in range(len(poses))]
+    for stamp, i in [*stamped, *((f"start{i}", i) for i in range(len(poses)))]:
+        row = mine.get(f"kf:{visit['sensor']}:{stamp}")
+        if row is None:
+            assert stamp.startswith("start")
+            continue
+        pose = poses[i]
+        body = {
+            "op": "upsert",
+            "expectedVersion": row["version"],
+            "previewBase64": visit["frames"][i]["patch"],
+            "element": {
+                **{k: row[k] for k in ("id", "class", "layer", "provenance", "evidenceRefs")},
+                "pose": pose,
+                "bounds": [*np.subtract(pose[:3], 1), *np.add(pose[:3], 1)],
+            },
+        }
+        reply = client.post(f"{ROOT}/{visit['place']}/versions", json=body)
+        assert reply.status_code == 200, reply.text
+
+
+@pytest.mark.parametrize("whose", ["later", "founding"])
+def test_a_corrected_path_measures_the_link_again(
+    rooms: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch, whose: str
+) -> None:
+    """A link made on the phone's own path is as wrong as that path. Once the build has put
+    the photos right it is measured again, whichever of the two scans was corrected."""
+    from app.api.v1 import places
+
+    walks = dict(house())
+    names = {"later": "corner", "founding": "front"}
+    right, truth = walks[names[whose]]
+    bend = np.eye(4)
+    bend[0, 3] = 0.25
+    bent = [{**f, "pose": pose_of(bend @ matrix(f["pose"]))} for f in right]
+    monkeypatch.setitem(house(), names[whose], (bent, truth))
+    front = walk(rooms, "front")
+    place = front["place"]
+    _set_session(db, front["scan"], "arsession-1")
+    monkeypatch.setattr(places, "place_fit", lambda *_: None)
+    # The phone recognised the room: right at its start, as the truth of the walk says.
+    real = pose_of(matrix(scan_of(rooms, place, front["scan"])["pose"]))
+    corner, corner_truth = house()["corner"]
+    shift = np.linalg.inv(matrix(real)) @ matrix(corner_truth)
+    monkeypatch.setitem(
+        house(),
+        "recognised",
+        ([{**f, "pose": pose_of(shift @ matrix(f["pose"]))} for f in corner], real),
+    )
+    visit = walk(
+        rooms,
+        "recognised",
+        place,
+        previousScanId=front["scan"],
+        arSessionId="arsession-1",
+        relocalized=True,
+    )
+    realign(rooms, visit)
+    wrong = scan_of(rooms, place, visit["scan"])
+    assert wrong["placement"] == "locked"
+    assert error(wrong["pose"], real)[0] > 0.1, "the bent path moved it off"
+
+    fixed = {"later": visit, "founding": front}[whose]
+    fixed["frames"] = right
+    through = matrix(scan_of(rooms, place, fixed["scan"])["pose"])
+    if whose == "later":
+        through = through @ shift
+    rewrite(rooms, fixed, [pose_of(through @ matrix(f["pose"])) for f in right])
+
+    def visions() -> list[dict[str, Any]]:
+        links = rooms.get(f"{PLACES}/{place}/scenes").json()["links"]
+        return [x for x in links if x["kind"] == "vision"]
+
+    first = visions()
+    # Without `again` the pair is skipped, and nothing moves.
+    ids = UUID(place), UUID(fixed["scan"])
+    db.rollback()
+    place_graph.apply_plan(db, place_graph.compare(db, *ids))
+    db.commit()
+    assert scan_of(rooms, place, visit["scan"])["pose"] == wrong["pose"]
+
+    summary = place_graph.apply_plan(db, place_graph.compare(db, *ids, again=True))
+    db.commit()
+    after = scan_of(rooms, place, visit["scan"])
+    metres, degrees = report("measured again", after, real)
+    assert metres < 0.05 and degrees < 1.0
+    assert scan_of(rooms, place, front["scan"])["pose"] == real
+    assert visions() != first and len(visions()) == 1
+    undo = rooms.post(f"{PLACES}/{place}/placements/{summary['batch']}/undo")
+    assert undo.status_code == 200, undo.text
+    assert scan_of(rooms, place, visit["scan"])["pose"] == pytest.approx(wrong["pose"])
+    assert visions() == first
+
+
 def _set_session(db: Session, scan: str, session_id: str) -> None:
     from app.models.scene import SceneScan
 
