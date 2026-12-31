@@ -186,6 +186,13 @@ private func observation(_ x: Double, _ time: Double, _ error: Double?) -> Depth
   let map = Volume(space: world.space, launch: world.launch.position)
   _ = pass.wish(
     map: map, profile: SimulatedWorld.profile, body: body, pose: fix, remaining: 480, now: 1)
+  // A structural lock with a 45 cm bound and no mapped air cannot
+  // count as arrival. Supply a precise camera fix at the same station.
+  #expect(!pass.broadside && pass.lanes.count == 2)
+  let local = PoseEstimate(
+    time: 1.1, state: .locked, body: body, camera: body, error: 0.03, confidence: 0.9)
+  _ = pass.wish(
+    map: map, profile: SimulatedWorld.profile, body: body, pose: local, remaining: 479, now: 1.1)
   #expect(pass.broadside && pass.cameraBias < -1)
   #expect(pass.lanes == [.init(50, -5)])
 }
@@ -243,10 +250,12 @@ private func observation(_ x: Double, _ time: Double, _ error: Double?) -> Depth
   #expect(old > cruise)
   let room = SimulatedWorld()
   var map = Volume(space: room.space, launch: room.launch.position)
-  // The revised age model counts receipt drift once. A 64 cm
-  // half-aisle distinguishes the 63.3 cm stop from the 69.4 cm one.
-  #expect(hypot(0.14, 0.14) + 0.08 + settled < 0.64)
-  #expect(hypot(0.14, 0.14) + 0.08 + cruise > 0.64)
+  // Include the 85 ms capture delay. The old hull no longer clears
+  // this aisle even at 5 cm/s. Check the installed hull independently.
+  let bodyRadius = hypot(profile.halfExtents.x, profile.halfExtents.z)
+  #expect(hypot(0.14, 0.14) + 0.08 + settled > 0.64)
+  #expect(bodyRadius + 0.08 + settled < 0.64)
+  #expect(bodyRadius + 0.08 + cruise > 0.64)
   for x: Int32 in -4...3 {
     for z: Int32 in -10...5 {
       for y: Int32 in 4...11 { map.mark(Key(x, y, z), solid: false) }
@@ -254,7 +263,8 @@ private func observation(_ x: Double, _ time: Double, _ error: Double?) -> Depth
   }
   let p = body.position
   let target = p - Point(0, 0, Routes.spacing)
-  let hull = Point(0.198, 0.06, 0.198) + 0.08
+  let hull = Point(bodyRadius, profile.halfExtents.y, bodyRadius) + 0.08
+  #expect(!map.clear(p, target, Point(0.198, 0.06, 0.198) + 0.08 + settled))
   #expect(map.clear(p, target, hull + settled))
   #expect(!map.clear(p, target, hull + cruise))
   #expect(!map.clear(p, target, hull + old))
