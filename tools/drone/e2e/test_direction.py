@@ -135,7 +135,7 @@ def test_no_launch_matrix_preserves_all_denominators(tmp_path):
     folders = tmp_path / "direction"
     folders.mkdir()
     (folders / "refs.json").write_text(
-        json.dumps(dict.fromkeys("A C F OLD G".split(), "fixture"))
+        json.dumps(dict.fromkeys(["A", "C", "F", "OLD", "G"], "fixture"))
     )
     for d in cases(folders):
         d.mkdir(parents=True)
@@ -143,18 +143,18 @@ def test_no_launch_matrix_preserves_all_denominators(tmp_path):
         rows[3].update(n=0, telemetryLag=0, pictureLag=0.15)
         write(d, rows)
         (d / "exit").write_text("0")
-        outcome = dict(
-            tracker="DroneTracker",
-            delivery="phone",
-            seed=int(d.name[-1]),
-            landed=False,
-            remaining=100,
-            truncated=False,
-            contact=False,
-            time=0.4,
-            coarse=0,
-            close=0,
-        )
+        outcome = {
+            "tracker": "DroneTracker",
+            "delivery": "phone",
+            "seed": int(d.name[-1]),
+            "landed": False,
+            "remaining": 100,
+            "truncated": False,
+            "contact": False,
+            "time": 0.4,
+            "coarse": 0,
+            "close": 0,
+        }
         (d / "outcome.json").write_text(json.dumps(outcome))
     report(folders)
     results = json.loads((folders / "summary.json").read_text())
@@ -162,3 +162,26 @@ def test_no_launch_matrix_preserves_all_denominators(tmp_path):
     assert all(r["end"] == "no launch" and r["surface"] is None for r in results)
     assert "Simulated" in (tmp_path / "direction.md").read_text()
     assert (tmp_path / "direction.png").stat().st_size > 0
+
+
+def test_conflict_veto_is_distinct_from_direction_acceptance():
+    from direction_report import compare_guards, transition_top
+
+    steps = [tick(i) for i in range(3)]
+    veto = dict(
+        steps[1],
+        reason="velocityConflict",
+        stamp=0.2,
+        velocityError=0.08,
+        estimate=[0, 1.25, 0],
+        bound=0.06,
+    )
+    steps[1]["sticks"] = dict(steps[1]["sticks"], right=0.1)
+    delta = compare_guards(steps, [steps[0], veto])
+    assert delta["i"] == 1 and delta["sameWish"]
+    assert delta["after"] == "velocityConflict"
+    assert compare_guards(steps, steps) is None
+    assert compare_guards(steps, steps[:2])["after"] == "duration"
+    assert transition_top(veto) == pytest.approx(
+        1.25 + 0.14 + 0.06 + 0.27 * 0.185 + 0.6 * 0.885 + 0.2 + 0.72 * (0.885 + 2 / 3)
+    )

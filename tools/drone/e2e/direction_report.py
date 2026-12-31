@@ -63,6 +63,47 @@ def activity(t):
     return "other hold"
 
 
+def transition_top(t):
+    """Necessary ceiling from cb98ff9ed Transition.swift, optimistic lower bound.
+
+    Omit height discrepancy and any additional FC age. Never authorize a move.
+    """
+    elapsed = t["time"] - t["stamp"] + 0.085
+    errors = 3 * max(0.01, t["velocityError"]) + 0.03
+    powered = elapsed + 0.70
+    horizon = powered + 0.6 / (0.75 * 1.2)
+    return (
+        t["estimate"][1]
+        + 0.06
+        + 0.08
+        + t["bound"]
+        + errors * elapsed
+        + 0.60 * powered
+        + 0.20
+        + (0.45 + errors) * horizon
+    )
+
+
+def compare_guards(baseline, transition):
+    """Compare command streams up to first measured divergence."""
+    for old, new in zip(baseline, transition, strict=False):
+        if (old["action"], old["sticks"]) != (new["action"], new["sticks"]):
+            return {
+                "i": new["i"],
+                "time": new["time"],
+                "before": old["reason"],
+                "after": new["reason"],
+                "sameTruth": old["truth"] == new["truth"],
+                "sameWish": old["wish"] == new["wish"],
+                "visual": new.get("visual"),
+                "controller": new.get("controller"),
+                "sigma": new.get("velocityError"),
+            }
+    if len(baseline) != len(transition):
+        return {"i": min(len(baseline), len(transition)), "after": "duration"}
+    return None
+
+
 def trace(folder):
     data = []
     picture = 0
@@ -104,6 +145,8 @@ def decision_end(data, result):
     cause = trigger["reason"]
     if cause == "explorer":
         cause = "requested"
+    if trigger.get("help") == "landingSiteUnverified":
+        cause += " · unverified"
     return cause + " → landed"
 
 
@@ -123,7 +166,11 @@ def summarize(folder):
     hover = len(flights) - len(moving)
     rejected = Counter(c for t in flights if (c := refusal(t)))
     preflight = Counter(
-        c for t in data[:-1] if t["flight"] == "grounded" and (c := refusal(t))
+        c
+        for t in data[:-1]
+        if t["flight"] == "grounded"
+        and t["time"] <= result.get("launch", math.inf)
+        and (c := refusal(t))
     )
     states = Counter(map(activity, flights))
     fixes = [t for t in data if "allowance" in t]
@@ -144,6 +191,7 @@ def summarize(folder):
             k: t[k]
             for k in (
                 "i",
+                "n",
                 "time",
                 "phase",
                 "reason",
@@ -194,8 +242,48 @@ def summarize(folder):
         and not rejects(t["wish"], t["visual"])
         and rejects(t["wish"], t["controller"])
     ]
+    change = [
+        t
+        for t in dirs
+        if abs(t["turn"]) <= 0.1
+        and t.get("slowHistory") is True
+        and "visual" in t
+        and "controller" in t
+        and max(size(t["visual"]), size(t["controller"])) <= 0.5
+    ]
+    initial = next(
+        (t["goal"] for t in flights if t.get("goal") and not t["returning"]), None
+    )
+    initial_ticks = [
+        t
+        for t in flights
+        if initial and not t["returning"] and t.get("goal") == initial
+    ]
+    before_pad = [t for t in flights if not t["pad"]]
+    tail = []
+    for t in reversed([t for t in flights if not t["landing"]]):
+        if t["reason"] not in ("stale", "silent"):
+            break
+        tail.append(t)
     return {
         "arm": folder.parent.name,
+        "checked": len(change),
+        "minTop": min(map(transition_top, change), default=None),
+        "ceiling": sum(transition_top(t) >= 2.9 for t in change)
+        if folder.name.startswith("home-")
+        else None,
+        "initial": initial,
+        "initialSeconds": len(initial_ticks) * DT,
+        "firstRadius": max(map(extent, initial_ticks), default=None),
+        "goals": len(
+            {tuple(t["goal"]) for t in flights if t.get("goal") and not t["returning"]}
+        ),
+        "padSeconds": sum(t["pad"] for t in flights) * DT,
+        "padTurn": sum(t["pad"] and t["sticks"]["turn"] != 0 for t in flights) * DT,
+        "prePad": dict(Counter(map(activity, before_pad))),
+        "finalStale": len(tail) * DT,
+        "finalNoFix": sum(not t["lock"] for t in tail) * DT,
+        "finalCauses": dict(Counter(map(refusal, tail))),
         "site": folder.name,
         "seconds": result["time"] - 0.25,
         "distance": sum(math.dist(a["truth"], b["truth"]) for a, b in pairwise(data)),
@@ -213,6 +301,10 @@ def summarize(folder):
         "fixes": len(fixes),
         "over": len(over),
         "worst": max((t["error"] / t["allowance"] for t in fixes), default=None),
+        "allGap": min((t["gap"] for t in data if size(t["rate"]) > 0.03), default=None),
+        "lift": dict(
+            Counter(c for t in data if t["flight"] == "takingOff" and (c := refusal(t)))
+        ),
         "minGap": min((t["gap"] for t in moving), default=None),
         "minimum": data[-1].get("minimum"),
         "end": decision_end(data, result),
@@ -342,7 +434,7 @@ def counts(counter):
 
 def table(results):
     lines = [
-        "| Flight | End | Flight s | Path m | Max radius m | Coarse % | Close % | Surface % | Hover s | Refusals | Contact | Landing cm | Over / locks | Worst × | Gap cm |",
+        "| Flight | End | Flight s | Path m | Max radius m | Coarse % | Close % | Surface % | Hover s | Refusals | Contact | Landing cm | Over / locks | Worst × | Gap cm free / all |",
         "|---|---|" + "---:|" * 13,
     ]
     for r in results:
@@ -360,7 +452,7 @@ def table(results):
             number(r["landing"], 100),
             f"{r['over']} / {r['fixes']}",
             number(r["worst"], 1, 3),
-            number(r["minGap"], 100),
+            number(r["minGap"], 100) + " / " + number(r["allGap"], 100, 3),
         ]
         lines.append("| " + " | ".join(map(str, vals)) + " |")
     return lines
@@ -408,12 +500,12 @@ def aggregate(results):
 
 def breakdown(results):
     lines = [
-        "| Flight | Guard refusals in flight · ticks | Preflight · ticks | 50 ms direction vetoes | Mismatch only with newer FC · pictures | Passed change · ticks |",
-        "|---|---|---|---:|---:|---:|",
+        "| Flight | Guard refusals in flight · ticks | Preflight · ticks | Automatic ascent · ticks | 50 ms direction vetoes | Mismatch only with newer FC · pictures | Passed change · ticks |",
+        "|---|---|---|---|---:|---:|---:|",
     ]
     for r in results:
         lines.append(
-            f"| {r['site']} {r['arm']} | {counts(r['refusals'])} | {counts(r['preflight'])} | {r['directions']} | {r['newVeto']} / {r['latest']} | {r['crossed']} |"
+            f"| {r['site']} {r['arm']} | {counts(r['refusals'])} | {counts(r['preflight'])} | {counts(r['lift'])} | {r['directions']} | {r['newVeto']} / {r['latest']} | {r['crossed']} |"
         )
     return lines
 
@@ -473,6 +565,61 @@ def brake(results):
     return lines
 
 
+def rule(results):
+    lines = [
+        "| Guard swap | First differing sticks or action · tick | Old → new | Direction vetoes | Turn | Prior speed blocks | Slow candidates | Need ≥2.90 m | Min top m | Velocity conflicts | Crossed |",
+        "|---|---:|---|" + "---:|" * 8,
+    ]
+    for r in results:
+        if r["arm"] not in "cd":
+            continue
+        x = r["diverge"]
+        event = "—" if not x else x.get("before", "—") + " → " + x["after"]
+        vals = [
+            r["site"] + " " + r["arm"],
+            x["i"] if x else "identical",
+            event,
+            r["directions"],
+            r["turned"],
+            r["slowDisabled"],
+            r["checked"],
+            r["ceiling"] if r["ceiling"] is not None else "—",
+            number(r["minTop"], 1, 3),
+            r["refusals"].get("velocityConflict", 0),
+            r["crossed"],
+        ]
+        lines.append("| " + " | ".join(map(str, vals)) + " |")
+    return lines
+
+
+def timing(results):
+    lines = [
+        "| Both | Survey goals | First goal s | First goal radius m | Pad mode s | Pad yaw s | Final stale / silent s | Of which no fix s | Final landing help |",
+        "|---|" + "---:|" * 7 + "---|",
+    ]
+    for r in results:
+        if r["arm"] != "d":
+            continue
+        vals = [
+            r["site"],
+            r["goals"],
+            *(
+                number(r[k])
+                for k in (
+                    "initialSeconds",
+                    "firstRadius",
+                    "padSeconds",
+                    "padTurn",
+                    "finalStale",
+                    "finalNoFix",
+                )
+            ),
+            (r["landingEvent"] or {}).get("help", "—"),
+        ]
+        lines.append("| " + " | ".join(map(str, vals)) + " |")
+    return lines
+
+
 def report(root):
     refs = json.loads((root / "refs.json").read_text())
     results = []
@@ -482,6 +629,11 @@ def report(root):
         r = summarize(folder)
         if r["arm"] in "ab" and r["crossed"]:
             raise ValueError("Original guard crossed a measured cone")
+        if r["arm"] in "cd":
+            other = "a" if r["arm"] == "c" else "b"
+            r["diverge"] = compare_guards(
+                trace(root / other / folder.name), trace(folder)
+            )
         results.append(r)
     results.sort(key=lambda r: (r["site"].startswith("factory"), r["site"], r["arm"]))
     (root / "summary.json").write_text(json.dumps(results, indent=2, allow_nan=False))
@@ -505,7 +657,7 @@ def report(root):
         "",
         *table(results),
         "",
-        "Each link opens the 20 Hz JSON lines. True 3D path includes take-off and landing. Radius is horizontal distance from the pad. Free flight excludes automatic ascent and descent. Hover means true speed ≤3 cm/s, including yaw. Gap uses exact simulator box-to-surface clearance sampled every 50 ms above that speed in free flight. Contact uses continuous simulator collision checks. Landing error is Euclidean pad distance at touchdown. Over / locks counts delivered usable positions whose true exposure error exceeds the reported capture bound. A dash means no measurement.",
+        "Each link opens the 20 Hz JSON lines. True 3D path includes take-off and landing. Radius is horizontal distance from the pad. Free flight excludes automatic ascent and descent. Hover means true speed ≤3 cm/s, including yaw. Gap uses exact simulator box-to-surface clearance sampled every 50 ms above that speed in free flight and then across all phases including the floor at lift-off and touchdown. Contact uses continuous simulator collision checks. Landing error is Euclidean pad distance at touchdown. Over / locks counts delivered usable positions whose true exposure error exceeds the reported capture bound. A dash means no measurement.",
         "",
         "Both independent scorers use actual simulated camera geometry at 4 Hz. Coarse and close are two-angle footprint fractions at 1 cm and 2.5 mm per pixel. Surface is reachable area seen at 0.35–5 m with at least 15° separation. The scorers use truth only after the pilot receives its own estimated pose. Wires remain collision hazards, outside the area denominator. The 750 s limit exceeds the 720 s model battery. Launch attempts stop after 10 s without a take-off. The factory uses the pad at (2, −5) m and only proceeds if the guard launches.",
         "",
@@ -513,11 +665,23 @@ def report(root):
         "",
         *breakdown(results),
         "",
-        "One tick is 50 ms. Each non-landing refusal has one primary observed cause. The transition guard checks braking before the direction proof. A direction veto identifies the failing measured cone, including cases where the transition cannot be proved. Transition map means the final 1 mm transition query reached the map and failed. Missing positions count separately. Landing holds are in the time budget. Mismatch is vetoes / picture ticks where visual and paired FC vectors both permit a translation but the newer controller vector disagrees. Passed change counts translated ticks outside at least one original direction cone.",
+        "One tick is 50 ms. Ascent decisions are listed separately because the aircraft is executing its automatic climb. Each non-landing refusal has one primary observed cause. The transition guard checks braking before the direction proof. A direction veto identifies the failing measured cone, including cases where the transition cannot be proved. Transition map means the final 1 mm transition query reached the map and failed. Missing positions count separately. Landing holds are in the time budget. Mismatch is vetoes / picture ticks where visual and paired FC vectors both permit a translation but the newer controller vector disagrees. Passed change counts translated ticks outside at least one original direction cone.",
+        "",
+        "## Did the guard permit a new direction?",
+        "",
+        *rule(results),
+        "",
+        "Compare c with a and d with b. Identical refers to every stick and flight action through the drain, excluding gimbal. Prior speed and turn filters may overlap. Slow candidates have a primary angular veto, turn ≤0.1 rad/s, slow history, both velocities present and measured speeds ≤0.5 m/s. These are necessary conditions. The actual command may also exceed 0.5 m/s.",
+        "",
+        "For the frozen transition only, compute a lower bound for the top of its box from Transition.swift. With e = decision time − pose stamp + 0.085, u = 3 max(0.01, velocity sigma) + 0.03 and p = e + 0.70, top ≥ estimated y + 0.14 + capture bound + u e + 0.60 p + 0.20 + (0.45 + u)(p + 2/3). Omit any extra FC age and height discrepancy. The proof needs strictly more headroom than this. Home 1 ceilings are at most 2.90 m (World.swift, 6e6f82271). This independent necessary test applies even with perfect map coverage.",
         "",
         "## Both changes · time budget",
         "",
         *brake(results),
+        "",
+        *timing(results),
+        "",
+        "Goals count distinct non-return goal positions. First goal time includes lateral crossings and holds while that station remains selected. Pad mode covers every tick with the inspection flag, including refusals. Pad yaw counts nonzero turn sticks there. Final stale / silent measures the contiguous stale or silent decisions immediately before landing, including short recoveries still waiting for confirmation. The guard can initiate descent after two seconds of unresolved unsafe tracking (FlightGuard.swift). No fix is the part without a usable lock.",
         "",
         "The rows partition free flight by the first applicable state. Landing and a refusal take precedence over translation. Then come pad inspection, reacquisition, a hover with an active settling timer, yaw and other holds. Translation is an accepted stick command. Hover in the flight table is measured speed and can overlap any state. All event times are on the virtual clock starting at 0.25 s.",
         "",
