@@ -115,3 +115,42 @@ struct RecordingHomes: Sendable {
     try checkpoint()
   }
 }
+
+extension RecordingHomes {
+  struct GuestList: Sendable {
+    let recordings: [LocalCapture]
+    let ask: Bool
+    var ids: [String] { recordings.map(\.id).sorted() }
+  }
+
+  private var kept: URL { accounts.appendingPathComponent("kept.json") }
+
+  private func guests() throws -> GuestList {
+    let root = try base("Guest").appendingPathComponent("Captures")
+    let rows = try CaptureInventory.list(at: root, forPlaces: true)
+    let retained = (try? JSONDecoder().decode([String].self, from: Data(contentsOf: kept))) ?? []
+    return GuestList(recordings: rows, ask: rows.contains { !retained.contains($0.id) })
+  }
+
+  func guestList() throws -> GuestList {
+    try Self.lock.withLock {
+      try recover()
+      return try guests()
+    }
+  }
+
+  func decide(_ shown: GuestList, add: Bool, session: AccountSession,
+    checkpoint: () throws -> Void = {}) throws {
+    try Self.lock.withLock {
+      try recover()
+      guard let profile = session.profile, !session.usableToken.isEmpty,
+        !shown.ids.isEmpty, try guests().ids == shown.ids else { throw AccountError.unavailable }
+      guard add else {
+        try JSONEncoder().encode(shown.ids).write(to: kept, options: .atomic)
+        return
+      }
+      let home = profile.id.uuidString + "/" + profile.homeOrganizationId.uuidString
+      try begin(Move(sources: ["Guest"], destination: home, layout: nil), checkpoint)
+    }
+  }
+}

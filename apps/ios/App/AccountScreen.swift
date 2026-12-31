@@ -125,6 +125,9 @@ import SwiftUI
           run { try await account.client().rename(name); try await account.reload() }
         }
       }
+      if account.hasGuestRecordings {
+        row("On this phone") { account.showGuestRecordings(automatic: false) }
+      }
       link(.organization, value: team.name)
       if account.auth?.hosted == true { link(.security) }
       if team.managesPeople {
@@ -368,5 +371,43 @@ import SwiftUI
     }
     .padding(24).font(.instrument(.body)).foregroundStyle(HexStyle.ink)
     .presentationBackground(HexStyle.bg).interactiveDismissDisabled(busy)
+  }
+}
+
+@MainActor struct GuestRecordings: View {
+  let account: PhoneAccount
+  @State private var busy = false
+  @State private var failed = false
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 16) {
+        Text("On this phone").font(.instrument(.title, strong: true)).accessibilityAddTraits(.isHeader)
+        if let offer = account.guestOffer {
+          ForEach(offer.recordings, id: \.directory) { recording in
+            Text(CaptureRow(recording).name).frame(minHeight: 44)
+          }
+        }
+        if failed { Text("Couldn’t finish") }
+        if busy { ProgressView().accessibilityLabel("Loading") }
+        Button("Add to this account") { decide(true) }
+          .buttonStyle(.borderedProminent).tint(HexStyle.ink).foregroundStyle(HexStyle.bg)
+          .controlSize(.large).accessibilityIdentifier("guest.add")
+        Button("Keep on this phone") { decide(false) }
+          .frame(minHeight: 48).accessibilityIdentifier("guest.keep")
+      }
+      .disabled(busy).font(.instrument(.body)).frame(maxWidth: .infinity, alignment: .leading).padding(22)
+    }
+    .background(HexStyle.bg.ignoresSafeArea()).foregroundStyle(HexStyle.ink).tint(HexStyle.ink)
+  }
+
+  private func decide(_ add: Bool) {
+    busy = true
+    failed = false
+    Task {
+      defer { busy = false }
+      do { try await account.decideGuests(add: add) }
+      catch { failed = true; account.showGuestRecordings(automatic: false) }
+    }
   }
 }

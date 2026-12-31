@@ -151,3 +151,8 @@ class ManifestTests(unittest.TestCase):
         account = (APP / "Support/PhoneAccount.swift").read_text()
         self.assertIn("try homes.activate(previous:", account)
         self.assertIn("await CaptureUploadQueue.shared.prepareMove()", account)
+        self.assertIn("keeper.session == current", account)
+        screen = (APP / "AccountScreen.swift").read_text()
+        self.assertIn('Button("Add to this account")', screen)
+        self.assertIn('Button("Keep on this phone")', screen)
+        self.assertIn('row("On this phone")', screen)

@@ -26,6 +26,8 @@ struct HexApp: App {
       Group {
         if PhoneAccount.shared.pending?.blocked == true {
           AccountScreen(account: .shared)
+        } else if PhoneAccount.shared.guestOffer != nil {
+          GuestRecordings(account: .shared)
         } else {
           HomeScreen()
         }
@@ -53,6 +55,7 @@ struct HexApp: App {
         }
         .task(id: scenePhase == .active && !RoomActivity.shared.recording) {
           guard scenePhase == .active, !RoomActivity.shared.recording, !LaunchMode.current.isUITest else { return }
+          PhoneAccount.shared.showGuestRecordings(automatic: true)
           await PhoneAccount.shared.refresh()
           try? await PhoneAccount.shared.reload()
         }

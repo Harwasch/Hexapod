@@ -78,3 +78,57 @@ struct AccountHomesTests {
     #expect(interrupted >= 12)
   }
 }
+
+extension AccountHomesTests {
+  @Test func guestRecordingsWaitForAnExplicitChoice() throws {
+    defer { try? fm.removeItem(at: support) }
+    let homes = RecordingHomes(support: support)
+    try seed(support, id: "guest")
+    try homes.activate(previous: nil, current: current)
+    let guest = try homes.root(for: nil)
+    let personal = try homes.root(for: current)
+    #expect(try CaptureInventory.list(at: personal, forPlaces: true).isEmpty)
+    let offer = try homes.guestList()
+    #expect(offer.ask && offer.ids == ["guest"])
+    try homes.decide(offer, add: false, session: current)
+    let retained = try homes.guestList()
+    #expect(!retained.ask && retained.ids == ["guest"])
+    var other = current
+    other.profile = AccountHomesTests().current.profile
+    try homes.activate(previous: nil, current: other)
+    #expect(try CaptureInventory.list(at: homes.root(for: other), forPlaces: true).isEmpty)
+    #expect(try CaptureInventory.list(at: guest, forPlaces: true).count == 1)
+    #expect(throws: AccountError.unavailable) { try homes.decide(retained, add: true, session: legacy) }
+    try seed(guest.deletingLastPathComponent(), id: "next")
+    #expect(throws: AccountError.unavailable) { try homes.decide(retained, add: true, session: current) }
+    let changed = try homes.guestList()
+    #expect(changed.ask)
+    try homes.decide(changed, add: true, session: current)
+    #expect(try homes.guestList().ids.isEmpty)
+    #expect(Set(try CaptureInventory.list(at: personal, forPlaces: true).map(\.id)) == ["guest", "next"])
+  }
+
+  @Test func guestMoveResumesOnlyForOriginalPerson() throws {
+    defer { try? fm.removeItem(at: support) }
+    for cut in 1...12 {
+      let base = support.appendingPathComponent(String(cut))
+      let homes = RecordingHomes(support: base)
+      try seed(base, id: "guest")
+      try homes.activate(previous: nil, current: current)
+      let offer = try homes.guestList()
+      var steps = 0
+      do {
+        try homes.decide(offer, add: true, session: current) {
+          steps += 1
+          if steps == cut { throw CancellationError() }
+        }
+      } catch is CancellationError {}
+      let other = AccountHomesTests().current
+      let reopened = RecordingHomes(support: base)
+      #expect(try CaptureInventory.list(at: reopened.root(for: other), forPlaces: true).isEmpty)
+      #expect(try reopened.guestList().ids.isEmpty)
+      try expectOne("guest", in: [reopened.root(for: current).deletingLastPathComponent()])
+      if steps < cut { break }
+    }
+  }
+}

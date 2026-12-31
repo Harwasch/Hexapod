@@ -393,6 +393,8 @@ final class AccountKeeper: @unchecked Sendable {
   @ObservationIgnored private let transport: any APITransport
   @ObservationIgnored private let now: @Sendable () -> Date
   @ObservationIgnored private var refreshing: Task<Void, Never>?
+  private(set) var hasGuestRecordings = false
+  private(set) var guestOffer: RecordingHomes.GuestList?
   private(set) var signOutFailed = false
   private(set) var challenged = false
   private(set) var profile: PhoneProfile?
@@ -744,6 +746,8 @@ final class AccountKeeper: @unchecked Sendable {
     let previous = scope
     try keeper.set(session)
     if keeper === AccountKeeper.shared && previous != keeper.scope {
+      guestOffer = nil
+      hasGuestRecordings = false
       AccountCache.clearPlaces()
       RoomActivity.shared.begin(nil)
       CaptureUploadQueue.shared.leaveAccount()
@@ -753,6 +757,7 @@ final class AccountKeeper: @unchecked Sendable {
     privacy = session?.privacy
     scope = keeper.scope
     step = Self.step(session)
+    if previous != scope { showGuestRecordings(automatic: true) }
   }
 }
 
@@ -790,5 +795,28 @@ extension PhoneAccount {
   var webDeletion: URL? {
     guard web?.scheme == "https" else { return nil }
     return web?.appendingPathComponent("scene.html")
+  }
+}
+
+extension PhoneAccount {
+  func showGuestRecordings(automatic: Bool) {
+    guard keeper === AccountKeeper.shared, profile != nil, pending?.blocked != true, !recording(),
+      let list = try? LaunchMode.current.homes.guestList(), !list.ids.isEmpty else { return }
+    hasGuestRecordings = true
+    if !automatic || list.ask { guestOffer = list }
+  }
+
+  func decideGuests(add: Bool) async throws {
+    guard let current = keeper.session, let list = guestOffer, !recording() else { throw AccountError.unavailable }
+    let queue = CaptureUploadQueue.shared
+    if add { await queue.prepareMove() }
+    defer { if add { queue.finishMove() } }
+    guard keeper.session == current, !recording() else { throw CancellationError() }
+    try LaunchMode.current.homes.decide(list, add: add, session: current)
+    guestOffer = nil
+    hasGuestRecordings = !add
+    if add, let profile = current.profile, profile.homeOrganizationId != profile.organization.id {
+      try await reload(selecting: profile.homeOrganizationId)
+    }
   }
 }
