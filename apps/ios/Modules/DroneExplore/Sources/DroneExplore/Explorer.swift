@@ -63,6 +63,7 @@ public actor DroneExplorer: DroneExploring {
   private var deferred = DeferredDoors()
   public private(set) var doorwayHoverSeconds = 0.0
   public var airHoverSeconds: Double { air.seconds + doorwayHoverSeconds }
+  private var levelUntil = 0.0
   private var padPass = PadPass()
   public private(set) var padTimeouts = 0
   public private(set) var awaitingGuardLanding = false
@@ -220,6 +221,7 @@ public actor DroneExplorer: DroneExploring {
     measuredAt = -.infinity
     feedbackAt = -.infinity
     positioning = false
+    levelUntil = 0
     padPass = PadPass()
     padTimeouts = 0
     awaitingGuardLanding = false
@@ -332,12 +334,12 @@ public actor DroneExplorer: DroneExploring {
     }
     if padPass.expired(at: now) {
       padPass.finish()
+      drift = DriftControl()
       padTimeouts += 1
       // Never manufacture a clear shaft. While there is time, spend
       // another pass collecting different views, then come back.
-      if (budget ?? 0) > returnSeconds + 70, pose.confidence >= 0.75,
-        pose.error <= 0.08, !routeHome.isEmpty
-      {
+      if (budget ?? 0) > returnSeconds + 70, !routeHome.isEmpty {
+        levelUntil = now + 10
         inspectingPad = false
         returning = false
         regroup = false
@@ -552,7 +554,10 @@ public actor DroneExplorer: DroneExploring {
       } else if drift.expired && positioning {
         air.stop()
       } else if drift.expired && padPass.active {
-        if !padPass.final { padPass.finish() }
+        if !padPass.final {
+          padPass.finish()
+          levelUntil = now + 10
+        }
       } else if drift.expired {
         // Do not spend a battery cycling through rejected starts. Recheck
         // the route home. The landing proof is still independent.
@@ -581,6 +586,7 @@ public actor DroneExplorer: DroneExploring {
     -> (pass: CameraPass, pitch: Double)?
   {
     guard let goal = goalPosition else { return nil }
+    if levelUntil > 0 { return (.level, 0) }
     if padPass.active && !padPass.final { return (.sampling, padPass.pitch) }
     if inspectingPad
       || (pass?.returning == true
@@ -673,7 +679,28 @@ public actor DroneExplorer: DroneExploring {
     if trackerAware, pose.source == .camera, pose.camera != nil, remaining > returnSeconds + 32 {
       let strong = pose.confidence >= 0.75 && pose.error <= 0.08
       let action = recovery.action(strong: strong, picture: pose.time, now: now)
-      if action != .resume {
+      // A floor view can lose the horizon. Finish the sample, then
+      // recover the known level bearing without turning or translating.
+      // Only strong pictures can slew the gimbal in wish().
+      if !returning && padPass.active && !padPass.final
+        && (padPass.expired(at: now) || action == .retreat)
+      {
+        padPass.finish()
+        drift = DriftControl()
+        levelUntil = now + 10
+        guidance.arcStart = nil
+      }
+      if levelUntil > 0 {
+        if now < levelUntil && remaining > returnSeconds + 70,
+          let pitch = t.gimbalPitch, pitch < -0.06
+        {
+          sinceProgress = now
+          return strong ? .init(phase: .hover, gimbalPitch: 0) : hover
+        }
+        levelUntil = 0
+        reacquireUntil = 0
+      }
+      if action != .resume && !(inspectingPad && padPass.expired(at: now)) {
         previousYaw = nil
         dwellPicture = nil
         if action == .hold || transit != nil { return hover }
@@ -755,6 +782,9 @@ public actor DroneExplorer: DroneExploring {
     }
     // Reserve half the usable confidence interval (0.5...1) for
     // re-localization and the checked return. Never translate on weak lock.
+    if inspectingPad && padPass.expired(at: now) {
+      return inspectPad(map, pose: pose, body: body, profile: profile, telemetry: t, now: now)
+    }
     if trackerAware && pose.camera != nil && (pose.confidence < 0.75 || pose.error > 0.08) {
       headHome()
     } else if pose.confidence < 0.75 || pose.error > 0.08 {

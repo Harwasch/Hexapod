@@ -13,7 +13,7 @@ struct PadPass {
   private var crossed = false
   private var lower: Point?
   private var lastStep = -Double.infinity
-  var pitch: Double { final ? -1.48 : -1.15 }
+  var pitch: Double { final ? -1.48 : -0.72 }
 
   mutating func rearm(away: Double, station: Int) {
     if !active && away > 1 && station > lastStation {
@@ -42,7 +42,7 @@ struct PadPass {
     from p: Point, home: Point, map: Volume, box: Point, now: Double, measuredPitch: Double
   ) -> FlightWish {
     let hold = FlightWish(phase: .hover, gimbalPitch: pitch)
-    guard active, !expired(at: now), measuredPitch < -0.65 else { return hold }
+    guard active, !expired(at: now), measuredPitch < (final ? -0.65 : -0.30) else { return hold }
     var target = destination(at: now, position: p, home: home)
     let centre = Point(home.x, p.y, home.z)
     if final && end - now > 3 && measuredPitch < -1.15 && (p - centre).length < 0.09 {

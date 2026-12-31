@@ -92,3 +92,30 @@ private func stall(_ explorer: isolated DroneExplorer) throws {
     }
   }
 }
+
+@Test func weakFloorPictureNeverCommitsAnEarlyLandingOrARecoveryTranslation() async throws {
+  try await weakFloor(DroneExplorer())
+}
+
+private func weakFloor(_ explorer: isolated DroneExplorer) throws {
+  let w = SimulatedWorld(home: 1, seed: 2)
+  try explorer.begin(
+    scan: w.spinScan(rgb: false, extended: true), space: w.space, profile: SimulatedWorld.profile,
+    resume: nil)
+  let body = SimulatedWorld.pose(at: Point(0, 1.232, 0), yaw: 0)
+  for i in 0...315 {
+    let t = Double(i) / 10
+    let weak = i >= 260 && i < 300
+    let pose = PoseEstimate(
+      time: t, state: .locked, body: body, camera: body, velocity: .zero,
+      error: 0.02, confidence: weak ? 0.68 : 0.92)
+    let telemetry = Telemetry(
+      receivedAt: t, flight: .flying, motorsOn: true, batteryPercent: 94,
+      velocity: .zero, gimbalPitch: i < 260 ? 0 : -0.7)
+    let wish = explorer.wish(pose: pose, telemetry: telemetry, now: t)
+    if weak { #expect(wish.phase == .hover && wish.turn == 0 && wish.velocity == .zero) }
+    if i > 300 { #expect(wish.phase == .hover && wish.velocity == .zero) }
+  }
+  let timeouts = explorer.padTimeouts
+  #expect(timeouts == 0)
+}
