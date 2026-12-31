@@ -1,4 +1,4 @@
-"""One externally scheduled check. Inputs and activation are in docs/OPERATIONS.md."""
+"""One externally scheduled check. Inputs and activation are in docs/ACCOUNT_OPERATIONS.md."""
 
 import os
 import re
@@ -27,14 +27,17 @@ class Limits(Plan):
     transfer: PositiveInt
 
 
-class Sample(BaseModel):
+class Counters(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     sampled_at: AwareDatetime
-    backup_at: AwareDatetime | None
-    erase_overdue: NonNegativeInt
     webhook_failures: NonNegativeInt
     signins: NonNegativeInt
     previous: NonNegativeInt
+
+
+class Sample(Counters):
+    backup_at: AwareDatetime | None
+    erase_overdue: NonNegativeInt
 
 
 def usage(read: Callable[[str], dict[str, Any]]) -> Plan:

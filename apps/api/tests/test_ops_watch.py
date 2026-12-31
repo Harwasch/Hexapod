@@ -1,12 +1,15 @@
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from unittest.mock import Mock
 from uuid import uuid4
 
 import httpx
 import pytest
+from sqlalchemy.orm import Session
 
 from app.scripts import ops_watch as watch
+from tests.test_db_backup import s3 as s3
 
 NOW = datetime(2026, 4, 2, tzinfo=UTC)
 HEALTHY = dict(
@@ -30,12 +33,11 @@ def test_plan(metric: str) -> None:
 
 
 def test_provider() -> None:
-    read = Mock(
-        side_effect=lambda path: (
-            {"branches": [{"logical_size": 210}, {"logical_size": 290}]}
-            if path == "/branches"
-            else read.return_value
-        )
+    read = Mock()
+    read.side_effect = lambda path: (
+        {"branches": [{"logical_size": 210}, {"logical_size": 290}]}
+        if path == "/branches"
+        else read.return_value
     )
     read.return_value = {"project": {"compute_time_seconds": 3600, "data_transfer_bytes": 30}}
     assert watch.usage(read) == watch.Plan(compute=3600, storage=500, transfer=30)
@@ -118,7 +120,7 @@ def test_sources(
         }[httpx.URL(url).path]
         return httpx.Response(200, request=httpx.Request("GET", url), json=payload)
 
-    monkeypatch.setattr(watch.httpx, "get", get)
+    monkeypatch.setattr(httpx, "get", get)
     assert watch.run(now=NOW) == 1
     assert capsys.readouterr().err.splitlines() == [
         "Teloverse alert api-down",
@@ -128,15 +130,65 @@ def test_sources(
     monkeypatch.setenv("OPS_PROJECT", "../sample")
     with pytest.raises(ValueError):
         watch.check_plan()
+    branches: dict[str, Any]
     for branches in (
         {"branches": []},
         {"branches": [{"logical_size": 1}], "pagination": {"cursor": "more"}},
     ):
+        read = Mock(
+            side_effect=[
+                {"project": {"compute_time_seconds": 1, "data_transfer_bytes": 1}},
+                branches,
+            ]
+        )
         with pytest.raises(ValueError):
-            watch.usage(
-                lambda path: (
-                    branches
-                    if path
-                    else {"project": {"compute_time_seconds": 1, "data_transfer_bytes": 1}}
-                )
-            )
+            watch.usage(read)
+
+
+def test_observations(db: Session, s3: Any) -> None:
+    from app.models.account import GUEST_ACCOUNT_ID
+    from app.scripts import ops_sample
+    from tests.test_db_backup import BUCKET
+    from tests.test_organization_rules import place
+
+    assert ops_sample.backup(s3, BUCKET) is None
+    s3.put_object(Bucket=BUCKET, Key="archive/sample/database.dump", Body=b"sample")
+    assert ops_sample.backup(s3, BUCKET) is None
+    s3.put_object(Bucket=BUCKET, Key="archive/sample/complete", Body=b"1")
+    assert ops_sample.backup(s3, BUCKET)
+    now = datetime.now(UTC)
+    row = place(db, GUEST_ACCOUNT_ID)
+    row.deleted_at = now - timedelta(days=7)
+    db.flush()
+    assert ops_sample.erase(db, now) == 0
+    assert ops_sample.erase(db, now + timedelta(seconds=1)) == 1
+
+
+def test_sample_switch(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    db: Session,
+    s3: Any,
+) -> None:
+    from contextlib import nullcontext
+
+    from app.scripts import ops_sample
+    from tests.test_db_backup import BUCKET
+
+    monkeypatch.delenv("OPS_WATCH", raising=False)
+    monkeypatch.delenv("OPS_COUNTERS", raising=False)
+    assert ops_sample.main() == 0 and not capsys.readouterr().out
+    monkeypatch.setenv("OPS_WATCH", "true")
+    assert ops_sample.main() == 1
+    counters = tmp_path / "counts"
+    counters.write_text(
+        watch.Counters(sampled_at=NOW, webhook_failures=1, signins=2, previous=1).model_dump_json()
+    )
+    monkeypatch.setenv("OPS_COUNTERS", str(counters))
+    monkeypatch.setenv("OPS_ARCHIVE_BUCKET", BUCKET)
+    monkeypatch.setattr(ops_sample, "archive_client", lambda: s3)
+    monkeypatch.setattr(ops_sample, "get_session_factory", lambda: lambda: nullcontext(db))
+    assert ops_sample.main() == 0
+    sample = watch.Sample.model_validate_json(capsys.readouterr().out)
+    assert sample.sampled_at == NOW and sample.webhook_failures == 1 and sample.backup_at is None
