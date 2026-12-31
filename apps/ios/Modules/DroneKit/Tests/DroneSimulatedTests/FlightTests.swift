@@ -55,3 +55,17 @@ import Testing
   }
   #expect(await drone.state().contact)
 }
+
+@Test func simulatedFullStickMatchesCruiseCalibration() async throws {
+  let drone = SimulatedDrone()
+  _ = await drone.connect()
+  try await drone.takeOff()
+  _ = await drone.advance(by: 3)
+  for _ in 0..<15 {
+    await drone.setSticks(.init(right: 1, up: 0, forward: 0, turn: 0))
+    _ = await drone.advance(by: 0.08)
+  }
+  let velocity = await drone.state().truth.velocity.x
+  #expect(abs(velocity - drone.profile.speedCap) < 0.1)
+  #expect(velocity > 2.8)
+}
