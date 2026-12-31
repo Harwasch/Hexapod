@@ -500,16 +500,48 @@ public struct FlightGuardCore: Sendable {
     if coarse && (velocity.y < 0 || turning) { blocked = true }
     if launching, let pads = mission?.launches, !pads.isEmpty,
       !pads.contains(where: { ($0 - position).length < 0.05 }) { blocked = true }
+    // An aircraft already approaching the wall must first lose some
+    // clearance. Require room for that entire transient in every direction,
+    // even if BOTH signs are wrong. Never apply this to yaw, a diversion,
+    // a lost hold, hardware or an arbitrary change of direction.
+    func retreat() -> Bool {
+      guard flying, roomHold, hold.bound != nil, hold.freshPair, !coarse, seeking == nil,
+        wish.phase == .explore, wish.turn == 0, speed > 0, speed <= 0.15,
+        direction.y == 0, direction.x == 0 || direction.z == 0,
+        time - (hold.neutralSince ?? time) >= 1, measured.count == 2,
+        measured.allSatisfy({ v in
+          v.length <= 0.10 && -(v * direction).sum() > max(0.03, v.length * cos(0.1))
+        }) else { return false }
+      let initial = momentum + max(0.03, 3 * proofPose.velocityError)
+      let weak = min(brake, 0.9)
+      let inbound = initial * (PoseEstimate.captureLag + reaction) + initial * initial / (2 * weak)
+      // A pulse may survive delivery and neutral, then both servo
+      // filters. Sum path lengths instead of subtracting the reversal.
+      let pulse = speed * (0.35 + 0.075 + 0.22) + speed * speed / (2 * weak)
+      let extent = profile.halfExtents.length + 0.08 + proofPose.positionBound(age: 0)
+        + inbound + pulse + 2 * StationHold.restoration * maxWash
+      let horizontal = extent + StationHold.excursion(residual: residual)
+      let reach = SIMD3(horizontal, extent + discrepancy, horizontal)
+      let end = position + direction * pulse
+      guard reach.valid, position.y + reach.y < ceiling,
+        boundary.allows(position, end, box: reach),
+        space.freeTravel(from: position, along: direction, halfExtents: reach, limit: pulse) == pulse,
+        StationHold.room(in: space, at: position, along: direction, distance: pulse,
+          sweep: reach, held: reach) else { return false }
+      return StationHold.widening(in: space, from: position, along: direction, box: reach, distance: pulse)
+    }
+    var veto = false
     for actual in measured {
       let v = actual.length
       if v > 0 {
         if v > 0.03 && (turning || (speed > 0 && (actual * direction).sum() < v * cos(0.1))) {
-          blocked = true
+          veto = true
         }
         let distance = stop(v)
         if high + distance * max(0, actual.y / v) > ceiling || travel(actual / v, distance) < distance { blocked = true }
       }
     }
+    if veto && !retreat() { blocked = true }
     let available = profile.flightSeconds * (battery / 100)
     let seconds = min(available, exhaustion - time)
     let returnSpeed = min(cap > 0 ? cap : 0.5, full.right, full.up, full.forward) * pose.confidence

@@ -105,3 +105,37 @@ import Testing
     }
   }
 }
+
+@Test func stationLossNextToOneWallWithLandingObeyed() async throws {
+  // No guard or pilot reaction credit. Apply LAND once the telemetry
+  // demand has arrived and another 100 ms of dispatch has elapsed.
+  var world = SimulatedWorld(home: 0)
+  world.boxes = [world.boxes[0], SimBox([1.45,0,-2], [1.55,3,2], .blank, 0)]
+  for (k, air) in [(3.0, 0.45), (1.0, 2.0)] {
+    for faultAt in [0, 35, 70] {
+      let drone = SimulatedDrone(world: world)
+      _ = await drone.connect()
+      try await drone.takeOff()
+      _ = await drone.advance(by: 4)
+      await drone.stressHold()
+      await drone.setDraught(.init(k: k, near: air, far: air))
+      var firstDemand: Int?
+      var state = await drone.state()
+      for tick in 0..<800 {
+        if tick == faultAt { await drone.loseStationHold() }
+        state = await drone.advance(by: 0.01)
+        if state.telemetry.landingDemanded { firstDemand = firstDemand ?? tick }
+        if let firstDemand, tick == firstDemand + 10 { try await drone.land() }
+        if state.contact || state.flight == .grounded { break }
+      }
+      print("HOLD single wall", air, "loss tick", faultAt, "contact", state.contact,
+        "m/s", state.truth.velocity.x, "x", state.truth.body.position.x)
+      #expect(firstDemand != nil)
+      if air == 0.45 {
+        #expect(state.flight == .grounded && !state.contact && state.minimumClearance > 0.08)
+      } else {
+        #expect(state.contact)
+      }
+    }
+  }
+}

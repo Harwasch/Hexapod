@@ -127,4 +127,24 @@ extension StationHold {
     }
     return false
   }
+
+  /// Cardinal retreat only. Measure horizontal square clearance at a fixed
+  /// protected height. A square at p+d*u with half-width r+d contains all
+  /// squares of radius r+s at p+s*u for 0...d. Check the entire final
+  /// square, not a set of samples. The opposing face stays fixed.
+  static func widening(in space: any FreeSpace, from p: V, along u: V, box: V,
+    distance: Double) -> Bool {
+    guard abs(u.x) == 1 || abs(u.z) == 1, u.y == 0, distance > 0 else { return false }
+    func fits(_ centre: V, _ radius: Double) -> Bool {
+      space.freeTravel(from: centre, along: u, halfExtents: V(radius, box.y, radius),
+        limit: 0.001) == 0.001
+    }
+    var lo = max(box.x, box.z), hi = 2.0
+    guard lo < hi, fits(p, lo), !fits(p, hi) else { return false }
+    for _ in 0..<14 {
+      let mid = (lo + hi) / 2
+      if fits(p, mid) { lo = mid } else { hi = mid }
+    }
+    return fits(p + u * distance, lo + distance)
+  }
 }

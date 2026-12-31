@@ -72,6 +72,33 @@ private func wall(_ d: Double) -> TransitionRoom {
   #expect(f.step(1.95).sticks == .neutral && f.core.lastingDrift == 0.45)
 }
 
+@Test func stationRetreatOnBothRoomProfiles() {
+  for profile in [neoProfile, transitionProfile] {
+    let f = station(profile)
+    let away = issueTransition(f, room: wall(1.5))
+    #expect(away.sticks.right < 0 && away.sticks.forward == 0 && away.sticks.turn == 0)
+    #expect(issueTransition(f, room: wall(0.9)).sticks == .neutral)
+    var wrong = f
+    wrong.wish.velocity = [0,0,-0.1]
+    #expect(issueTransition(wrong, room: wall(1.5)).sticks == .neutral)
+    wrong.wish.velocity = [-0.1,0,0]
+    wrong.wish.turn = 0.001
+    #expect(issueTransition(wrong, room: wall(1.5)).sticks == .neutral)
+    var door = wall(1.5)
+    door.opening = true
+    #expect(issueTransition(f, room: door).sticks == .neutral)
+    #expect(issueTransition(f, room: wall(1.5), age: 0.16).sticks == .neutral)
+    #expect(issueTransition(f, room: wall(1.5), age: 0.1).sticks == .neutral) // repeated frame
+    var stuck = f
+    stuck.telemetry.velocity = [0.03,0,0]
+    #expect(issueTransition(stuck, room: wall(1.5)).sticks == .neutral)
+    var corner = wall(1.5)
+    corner.high.z = 1.35
+    #expect(issueTransition(f, room: corner).sticks == .neutral)
+    #expect(issueTransition(f, room: wall(10)).sticks == .neutral)
+  }
+}
+
 private struct LivingRoom: FreeSpace {
   let speed: Double
   var ceiling: Double? { 1.30 }
@@ -127,6 +154,92 @@ private struct LivingRoom: FreeSpace {
     print("HOLD living room", speed, "peak command", peak, "moves", moves, "distance", -position.z, "s", t)
     #expect(position.z <= -2 && peak >= speed - 1e-9)
   }
+}
+
+@Test func stationRetreatRemainsInTheMissionAndAboveTheFloor() {
+  let f = station()
+  var ground = wall(1.5)
+  ground.low.y = -0.23
+  #expect(issueTransition(f, room: ground).sticks == .neutral)
+  var roof = wall(1.5)
+  roof.ceiling = 0.23
+  #expect(issueTransition(f, room: roof).sticks == .neutral)
+  var fence = f
+  fence.core.tightenTie(error: 9, displacement: 0)
+  #expect(issueTransition(fence, room: wall(1.5)).sticks == .neutral)
+  for stuck in 1...3 {
+    #expect(issueTransition(station(stuck: stuck), room: wall(1.5)).sticks == .neutral)
+  }
+  var ordinary = f
+  ordinary.wish.velocity = [-0.151,0,0]
+  #expect(issueTransition(ordinary, room: wall(1.5)).sticks == .neutral)
+  var repeatCommand = f
+  repeatCommand.pose.time = 2.5
+  repeatCommand.telemetry.receivedAt = 2.5
+  for i in 0...1 {
+    let now = 2.5 + Double(i) * 0.05
+    let d = repeatCommand.core.step(now: now, wish: repeatCommand.wish, pose: repeatCommand.pose,
+      telemetry: repeatCommand.telemetry, pictureAt: 2.5, space: wall(1.5), appAt: now, returnSeconds: 1)
+    #expect((d.sticks.right < 0) == (i == 0))
+  }
+}
+
+/// Independent time stepping. Start near the measured refusal edge with
+/// either sign of initial error. Include the entire reversed wind history,
+/// simultaneous worst residual excursion and loss of camera after issuance.
+@Test func stationReachAtEveryInterruption() {
+  let count = ProcessInfo.processInfo.environment["DRONE_FULL_DRAUGHT"] == "1" ? 100_000 : 480
+  var seed: UInt64 = 47
+  func random() -> Double {
+    seed = seed &* 6364136223846793005 &+ 1
+    return Double(seed >> 11) * 0x1p-53
+  }
+  var accepted = 0, near = 0, worst = 10.0, contacts = 0
+  for profile in [neoProfile, transitionProfile] {
+    for error in [0.01, 0.08] {
+      let base = station(profile, error: error)
+      var lo = 0.85, hi = 1.9
+      for _ in 0..<16 {
+        let mid = (lo + hi) / 2
+        if issueTransition(base, room: wall(mid)).sticks.right < 0 { hi = mid } else { lo = mid }
+      }
+      #expect(hi < 1.9)
+      for i in 0..<(count / 4) {
+        let d = hi + 0.20 * random() - 0.1
+        let result = issueTransition(base, room: wall(d))
+        guard result.sticks.right < 0 else { continue }
+        accepted += 1
+        if d - hi <= 0.10 { near += 1 }
+        let dt = 0.01
+        let delay = i % 2 == 0 ? 0.70 : 0.35
+        let k = i % 3 == 0 ? 3 : 0.24 + 2.76 * random()
+        let age = 0.085
+        var initial = 0.05 + (i % 2 == 0 ? 3 : -3) * error
+        var x = 0.07 + 0.03 + age * initial
+        var gust = 0.0, lag = 0.0, servo = 0.0
+        let edge = Int(random() * 60)
+        let loss = Int(random() * 25)
+        let trim = 0.30 * (0.05 + 3 * error + 0.12)
+        let body = (profile.halfExtents * profile.halfExtents).sum().squareRoot()
+        for tick in 0..<1000 {
+          let input = tick >= 10 && tick < 10 + loss ? 3 * result.sticks.right : 0
+          lag += (input - lag) * dt / 0.075
+          servo += max(-0.9, min(0.9, (lag - servo) / 0.22)) * dt
+          if tick >= 35 { initial -= max(-0.009, min(0.009, initial)) }
+          // Equivalent to prior -0.45 changing to +0.45, with the
+          // previous compensation still active during the response.
+          let acceleration = tick >= edge && tick < edge + Int((delay / dt).rounded()) ? 0.9 * k : 0
+          gust += (acceleration - k * gust) * dt
+          x += (servo + initial + gust) * dt
+          let gap = d - x - trim - body - 0.08
+          worst = min(worst, gap)
+          if gap <= 0 { contacts += 1; break }
+        }
+      }
+    }
+  }
+  print("HOLD reach", count, "accepted", accepted, "near", near, "contacts", contacts, "min reserve", worst)
+  #expect(accepted > count / 3 && near == accepted && contacts == 0)
 }
 
 /// Verify the matched table against the actual full-reserve guard probe,
