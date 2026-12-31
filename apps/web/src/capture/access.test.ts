@@ -2,7 +2,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { guestOf } from "@/scene/guest";
 import { useSettings } from "@/state/settings";
-import { handheld, openPlace, readAccess } from "./access";
+import { handheld, knownPlace, openPlace, readAccess, withoutKey } from "./access";
+
+const restore = vi.hoisted(() => vi.fn<() => Promise<boolean>>());
+vi.mock("@/scene/account", async (original) => ({ ...(await original<object>()), restore }));
+/** The bearer calls go out with, however this browser came by it. */
+const signIn = () => useSettings.getState().set({ writeToken: "mine" });
 
 function storage() {
   const kept = new Map<string, string>();
@@ -18,6 +23,7 @@ const server = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>();
 const never = new AbortController().signal;
 
 beforeEach(() => {
+  restore.mockResolvedValue(false);
   localStorage.clear();
   sessionStorage.clear();
   history.replaceState(null, "", "/scan");
@@ -25,6 +31,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   server.mockReset();
+  restore.mockReset();
   vi.unstubAllGlobals();
   useSettings.getState().set({ writeToken: "" });
 });
@@ -62,6 +69,37 @@ it("gives someone with an account a place of their own", async () => {
   expect(url).toMatch(/\/places\/pairing$/);
   expect(init?.headers).toMatchObject({ Authorization: "Bearer mine" });
   expect(guestOf("p2")).toBeNull();
+});
+
+it("picks up the sign-in before it opens someone's own place", async () => {
+  restore.mockImplementation(() => {
+    signIn();
+    return Promise.resolve(true);
+  });
+  expect(await knownPlace({ placeId: "mine", key: null }, never)).toEqual({
+    placeId: "mine",
+    key: null,
+  });
+  expect(restore).toHaveBeenCalledOnce();
+});
+
+it("asks to sign in when nobody is, and says offline when that can't be known", async () => {
+  const mine = { placeId: "mine", key: null };
+  await expect(knownPlace(mine, never)).rejects.toThrow("token");
+  restore.mockRejectedValue(Error("no answer"));
+  await expect(knownPlace(mine, never)).rejects.toThrow("offline");
+});
+
+it("a code's key needs no sign-in, until the server refuses it", async () => {
+  const coded = readAccess("#place/wo_pk_old", sessionStorage);
+  expect(await knownPlace(coded, never)).toBe(coded);
+  expect(restore).not.toHaveBeenCalled();
+  // Nobody signed in: the key stays, and the page asks for a new code.
+  await expect(withoutKey(coded, never)).rejects.toThrow("token");
+  expect(readAccess("#place", sessionStorage).key).toBe("wo_pk_old");
+  signIn();
+  expect(await withoutKey(coded, never)).toEqual({ placeId: "place", key: null });
+  expect(readAccess("#place", sessionStorage).key).toBeNull();
 });
 
 it.each([
