@@ -69,6 +69,10 @@ public actor DroneExplorer: DroneExploring {
   public private(set) var padTimeouts = 0
   public private(set) var awaitingGuardLanding = false
   private var inspectingPad = false
+  public private(set) var returnReason: String?
+  public private(set) var padWaitReason: String?
+  public private(set) var searchReason: String?
+  private var search = StationSearch()
   private var regroup = false
   private var slowLeg = false
   private var reacquireUntil = 0.0
@@ -224,6 +228,10 @@ public actor DroneExplorer: DroneExploring {
     padPass = PadPass()
     returnLooks = ReturnLooks()
     padTimeouts = 0
+    search = StationSearch()
+    searchReason = nil
+    returnReason = nil
+    padWaitReason = nil
     awaitingGuardLanding = false
     inspectingPad = false
     slowLeg = false
@@ -326,12 +334,22 @@ public actor DroneExplorer: DroneExploring {
     guard half.isFinite else { return hold }
     let footprint = Point(repeating: half)
     let lateral = (Point(home.x, p.y, home.z) - p).length
-    if pose.camera != nil, pose.forApproach(at: now), lateral < 0.10,
-      case .clear(_, let seen) = map.landingShaft(at: p, halfExtents: footprint),
-      (0...0.5).contains(now - seen)
-    {
-      padPass.finish()
-      return land()
+    if pose.camera == nil || !pose.forApproach(at: now) {
+      padWaitReason = "camera fix"
+    } else if lateral >= 0.10 {
+      padWaitReason = "pad alignment"
+    } else {
+      switch map.landingShaft(at: p, halfExtents: footprint) {
+      case .clear(_, let seen):
+        if (0...0.5).contains(now - seen) {
+          padPass.finish()
+          padWaitReason = nil
+          return land()
+        }
+        padWaitReason = "stale footprint"
+      case .blocked: padWaitReason = "blocked shaft"
+      case .unknown: padWaitReason = "incomplete footprint or shaft"
+      }
     }
     guard padPass.start(at: now, position: p, home: home, yaw: body.yaw, final: true) else {
       return hold
@@ -343,7 +361,7 @@ public actor DroneExplorer: DroneExploring {
       // Never manufacture a clear shaft. While there is time, spend
       // another pass collecting different views, then come back.
       if (budget ?? 0) > returnSeconds + 70, !routeHome.isEmpty,
-        pose.forApproach(at: now), pass?.strips.isEmpty != true
+        pass?.strips.isEmpty != true
       {
         pass?.resume(at: p, now: now)
         return anotherView(from: body, now: now)
@@ -360,6 +378,12 @@ public actor DroneExplorer: DroneExploring {
   }
 
   private func anotherView(from body: Pose, now: Double) -> FlightWish {
+    search = StationSearch()
+    searchReason = "new sector"
+    returnReason = nil
+    padWaitReason = nil
+    padPass.finish()
+    drift = DriftControl()
     levelUntil = now + 10
     inspectingPad = false
     returning = false
@@ -375,8 +399,21 @@ public actor DroneExplorer: DroneExploring {
 
   private var passageReserve: Double { Double(crossed.count) * DoorTransit.allowance }
 
-  private func headHome() {
+  private func retryStation(_ reason: String, at now: Double) {
+    search.deferGoal(target?.position, at: now)
+    searchReason = reason
+    target = nil
+    path = []
+    pitches = []
+    previousYaw = nil
+    closest = .infinity
+    sinceProgress = now
+    drift = DriftControl()
+  }
+
+  private func headHome(_ reason: String) {
     if !returning {
+      returnReason = reason
       returning = true
       target = nil
       path = []
@@ -577,7 +614,13 @@ public actor DroneExplorer: DroneExploring {
       } else if drift.expired {
         // Do not spend a battery cycling through rejected starts. Recheck
         // the route home. The landing proof is still independent.
-        if pass != nil { pass?.returning = true } else { headHome() }
+        if pass != nil {
+          pass?.returning = true
+        } else if !returning && (budget ?? 0) > returnSeconds + 50 {
+          retryStation("settle timeout", at: now)
+        } else {
+          headHome("settle timeout near reserve")
+        }
         regroup = false
         // Retain progress on a return leg. Re-inserting the first
         // waypoint on every failed start would reset the stall clock.
@@ -814,7 +857,12 @@ public actor DroneExplorer: DroneExploring {
       return inspectPad(map, pose: pose, body: body, profile: profile, telemetry: t, now: now)
     }
     if trackerAware && pose.camera != nil && !pose.forApproach(at: now) {
-      headHome()
+      if !returning && remaining > returnSeconds + 50 {
+        searchReason = "recover visual fix"
+        sinceProgress = now
+        return .init(phase: .turn)
+      }
+      headHome("weak fix near reserve")
     } else if !pose.forApproach(at: now) {
       if reacquireUntil == 0 { reacquireUntil = now + 1.5 }
       if now < reacquireUntil {
@@ -823,24 +871,25 @@ public actor DroneExplorer: DroneExploring {
         return .init(
           phase: .turn, turn: max(-0.6, min(0.6, wrapped(bearing - body.yaw))), gimbalPitch: -0.45)
       }
-      headHome()
+      if !returning && remaining > returnSeconds + 50 {
+        sinceProgress = now
+        searchReason = "recover bearing"
+        return hover
+      }
+      headHome("bearing lost near reserve")
     } else {
       reacquireUntil = 0
     }
-    if remaining <= returnSeconds + 15 { headHome() }
+    if remaining <= returnSeconds + 15 { headHome("battery") }
     if transit != nil { return .init(phase: returning ? .goHome : .explore) }
     // At the edge of measured air a new station search can be empty
     // even though the verified way back still works. Replan once from
     // the centre after each successful visit. Never cancel a mandatory
     // return, or spend the reserve on a second look.
-    if returning && regroup && (p - home).length < 0.10 && !inspectingPad {
-      regroup = false
-      if remaining > returnSeconds + 100 && pose.forApproach(at: now) {
-        path = []
-        routeHome = [home]
-        returning = false
-        sinceProgress = now
-      }
+    if returning && remaining > returnSeconds + 70 && crossed.isEmpty,
+      (Point(home.x, p.y, home.z) - p).length < 0.10
+    {
+      return anotherView(from: body, now: now)
     }
     if returning,
       (p - home).length < 0.06 || inspectingPad
@@ -894,10 +943,17 @@ public actor DroneExplorer: DroneExploring {
           routeHome = [home]
           return anotherView(from: body, now: now)
         }
+        if remaining > returnSeconds + 70 && crossed.isEmpty {
+          return anotherView(from: body, now: now)
+        }
         awaitingGuardLanding = true
         return land()
       }
-      headHome()
+      if remaining > returnSeconds + 50 {
+        retryStation("no progress", at: now)
+      } else {
+        headHome("no progress near reserve")
+      }
       sinceProgress = now
     }
 
@@ -949,13 +1005,15 @@ public actor DroneExplorer: DroneExploring {
         return .init(phase: visited.isEmpty ? .turn : .explore, turn: 0.81, gimbalPitch: tilt)
       }
       visited.append(p)
+      search = StationSearch()
+      searchReason = nil
       target = nil
       // The fraction of discovered voxels is optimistic at blind corners.
       // Leave time for measured infill even after reaching the nominal goal.
       if visited.count >= 5 && survey.coverage >= 0.94
         && remaining <= returnSeconds + 100
       {
-        headHome()
+        headHome("survey complete")
       }
     }
 
@@ -981,7 +1039,7 @@ public actor DroneExplorer: DroneExploring {
       }
     }
     if path.isEmpty || !map.clear(p, path[0], box) {
-      if remaining < returnSeconds + 50 { headHome() }
+      if remaining < returnSeconds + 50 { headHome("battery") }
       if !returning {
         // A photographic station is useful only if the controller can
         // actually settle there. Include wind and velocity uncertainty
@@ -990,19 +1048,23 @@ public actor DroneExplorer: DroneExploring {
         // If the cruise search is exhausted, try a settling approach on
         // fresh telemetry. Never assume a younger fix than the one in hand.
         // A later, older frame still has to clear the guard's current sweep.
+        let look = FlightWish(phase: .turn, turn: 0.55)
+        if !search.ready(at: now) { return look }
         let age = now - min(pose.time, t.receivedAt)
-        for slow in [false, true] {
+        for attempt in 0..<(search.widened ? 3 : 2) {
+          let slow = attempt != 0
           let settled = pose.sweepBound(
             age: slow ? age : max(0.16, age), speed: slow ? 0.05 : 0.1,
             braking: profile.fullStick?.braking ?? 0, wind: profile.wind)
           guard settled.isFinite else { return hover }
           let station = Point(radius, profile.halfExtents.y, radius) + 0.08 + settled
-          let routes = Routes(map: map, box: station, from: p, home: home)
+          let routes = Routes(
+            map: map, box: station, from: p, home: home, heightOffset: attempt == 2 ? Key.size : 0)
           if let next = routes.best(
             survey: survey, visited: visited, returnPath: routeHome,
             seconds: remaining - returnSeconds, infill: slow,
             lens: trackerAware ? profile.lens : nil, currentBound: pose.positionBound(age: age),
-            deferred: deferred, now: now)
+            deferred: deferred, now: now, search: search)
           {
             path = routes.path(to: next.position)
             if !path.isEmpty {
@@ -1014,15 +1076,20 @@ public actor DroneExplorer: DroneExploring {
           }
           if !path.isEmpty { break }
         }
-        if path.isEmpty && remaining > returnSeconds + 100 && (p - home).length > 0.5 {
-          regroup = true
-        }
-        if path.isEmpty
-          || !FlightBudget.canSurvey(
-            remaining: remaining, returnSeconds: returnSeconds,
-            detour: FlightBudget.travel(from: p, path: path))
+        if path.isEmpty {
+          target = nil
+          sinceProgress = now
+          searchReason = "look for shorter baselines and intermediate heights"
+          if !search.missed(at: now) { return look }
+          regroup = remaining > returnSeconds + 100
+          headHome("station search exhausted after 30 s or more")
+        } else if !FlightBudget.canSurvey(
+          remaining: remaining, returnSeconds: returnSeconds,
+          detour: FlightBudget.travel(from: p, path: path))
         {
-          headHome()
+          headHome("round trip exceeds budget")
+        } else {
+          searchReason = nil
         }
       }
       if returning { path = routeHome }
