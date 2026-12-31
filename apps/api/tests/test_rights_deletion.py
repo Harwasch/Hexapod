@@ -21,11 +21,23 @@ from tests.test_privacy import P, fresh, home
 from tests.test_privacy import rights as rights
 from tests.test_privacy import settings as settings
 from tests.test_rights_records import EMAIL, submission
+from tests.test_scan_lockdown import bearer, token
 
 
 def test_freshness(rights: TestClient) -> None:
     api = rights
-    for h in (login(api, "missing"), fresh(api, "old", 301), fresh(api, "future", -90)):
+    # The normal login fixture supplies auth_time. Exercise an issuer that omits it.
+    missing = bearer(
+        token(
+            str(uuid4()),
+            iss="https://example.com",
+            aud="https://example.com",
+            email="missing@example.com",
+            emailVerified=True,
+        )
+    )
+    assert api.post(V + "/me/age", headers=missing, json={"confirmed": True}).is_success
+    for h in (missing, fresh(api, "old", 301), fresh(api, "future", -90)):
         assert api.post(P, headers=h, json={"type": "delete"}).status_code == 403
         assert api.delete(V + "/me", headers=h).status_code == 403
 
