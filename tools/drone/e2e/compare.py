@@ -24,6 +24,7 @@ MODULES = Path("apps/ios/Modules")
 HARNESS = (
     "Loss",
     "Survey",
+    "Satellite",
     "Refusal",
     "Metre",
     "Direction",

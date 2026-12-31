@@ -112,3 +112,34 @@ def test_navigation_precision_is_reported_separately_from_moving_locks():
     rows = list(error_rows(data))
     assert stats(rows)[-2:] == [1, "0.400"]
     assert stats([])[-2:] == [0, "—"]
+
+
+def test_satellite_pair_has_the_same_motion_and_delivery(tmp_path):
+    from survey_report import paired_inputs
+
+    base = picture(0) | {
+        "camera": {},
+        "telemetry": {"receivedAt": 0.25},
+        "sensor": {},
+        "link": {},
+    }
+    folder = tmp_path / "survey-camera-1"
+    folder.mkdir()
+    (folder / "ticks.jsonl").write_text(json.dumps(base))
+    partner = tmp_path / "survey-gps-1"
+    packet = {
+        "time": 0.25,
+        "horizontalError": 1.2,
+        "verticalError": 1.92,
+        "obstruction": 0,
+    }
+    lost = base | {"satellite": packet}
+    paired_inputs(partner, [lost])
+    for corrupt in [
+        base,
+        lost | {"link": {"lost": 1}},
+        lost | {"satellite": packet | {"time": 0.1}},
+        lost | {"satellite": packet | {"horizontalError": math.nan}},
+    ]:
+        with pytest.raises(ValueError):
+            paired_inputs(partner, [corrupt])
