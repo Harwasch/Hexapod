@@ -44,7 +44,7 @@ from app.services import (
     usage,
 )
 from app.services import organizations as teams
-from app.services.entitlements import limits, plan_for
+from app.services.entitlements import limits, plan_for, read_only
 from app.services.errors import ConflictError, ForbiddenError, InvalidInputError, NotFoundError
 from app.services.ratelimit import client_key, limits_of
 
@@ -62,6 +62,7 @@ def describe(org: Account, role: str, settings: SettingsDep) -> schema.Organizat
             max_link_days=org.settings.get("maxLinkDays", 90),
             purge_after=org.deleted_at + place_retention.RETENTION if org.deleted_at else None,
             suspended=org.suspended_at is not None,
+            read_only=read_only(settings, org),
             plan=plan_for(settings, org),
         )
     )

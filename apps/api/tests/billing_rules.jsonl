@@ -346,3 +346,4 @@
 {"id": "F345", "rule": "Reject provider invoices belonging to another customer", "path": "app/services/stripe.py", "old": "self._check(row, customer)", "new": "pass", "test": "staff_payments::test_staff_payments", "nth": 3}
 {"id": "F346", "rule": "Exclude unpaid invoices from staff choices", "path": "app/services/stripe.py", "old": "row[\"status\"] != \"paid\" or ", "new": "", "test": "staff_payments::test_staff_payments", "nth": 1}
 {"id": "F347", "rule": "Deliver committed invoice adjustments using a stable retry key", "path": "app/services/adjustments.py", "old": "client.credit_note(job)", "new": "pass", "test": "staff_payments::test_staff_payments", "nth": 1}
+{"id": "F348", "rule": "Report read-only billing state to the selected organization", "path": "app/api/v1/organizations.py", "old": "read_only=read_only(settings, org),", "new": "", "test": "billing_join::test_unpaid_end", "nth": 1}

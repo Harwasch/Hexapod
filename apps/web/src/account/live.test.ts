@@ -116,3 +116,19 @@ it("sends deletion decisions only to the personal home", async () => {
   expect(JSON.parse(send.mock.calls[1]?.[1].body)).toEqual({ teams });
   vi.doUnmock("../scene/account");
 });
+it("keeps plan recovery available without offering paid-team writes in read-only", async () => {
+  const { access } = await import("./access");
+  const org = {
+    role: "owner",
+    suspended: false,
+    readOnly: true,
+    linksAllowed: true,
+  } as import("./access").Organization;
+  expect(access(org, { activityLog: true, sso: true })).toMatchObject({
+    plan: true,
+    write: false,
+    share: false,
+    configure: false,
+    roles: [],
+  });
+});

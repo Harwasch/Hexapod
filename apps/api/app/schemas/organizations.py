@@ -47,6 +47,7 @@ class OrganizationRead(Model):
     max_link_days: Literal[7, 30, 90, 365]
     purge_after: datetime | None
     suspended: bool
+    read_only: bool = False
     plan: str
 
 

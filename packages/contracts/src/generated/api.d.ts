@@ -14970,6 +14970,11 @@ export interface components {
             /** Purgeafter */
             purgeAfter: string | null;
             /**
+             * Readonly
+             * @default false
+             */
+            readOnly?: boolean;
+            /**
              * Role
              * @enum {string}
              */

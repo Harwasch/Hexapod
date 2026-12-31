@@ -137,6 +137,8 @@ def test_unpaid_end(paid: TestClient, stripe: Stripe, db: Session) -> None:
         assert stripe.send(paid, stripe.event()) == 204
         result = paid.get(PATH, headers=h).json()
         assert result["status"] == ("Read only" if status == "open" else "Cancelled")
+        profile = paid.get(V + "/people/me", headers=h).json()
+        assert profile["organization"]["readOnly"] is (status == "open")
         db.refresh(org)
         assert entitlements.plan_for(state(paid).settings, org) == "default"
         if status == "open":

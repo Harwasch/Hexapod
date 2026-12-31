@@ -10,7 +10,8 @@ export function access(
 ) {
   const owner = org.role === "owner";
   const team = owner || org.role === "admin";
-  const write = !org.suspended && (team || org.role === "editor" || org.role === "viewer");
+  const write =
+    !org.readOnly && !org.suspended && (team || org.role === "editor" || org.role === "viewer");
   const share = write && (team || org.role === "editor");
   const configure = write && owner;
   const roles: Role[] = write && team ? ["viewer", "editor", "admin"] : [];

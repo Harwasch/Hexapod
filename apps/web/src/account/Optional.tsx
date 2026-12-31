@@ -555,7 +555,7 @@ function PlanPage({
           {data.trialEnds && <p>Trial ends {date(data.trialEnds)}</p>}
           {data.graceEnds && <p>Read only from {date(data.graceEnds)}</p>}
           {data.cancelAt && <p>Ends {date(data.cancelAt)}</p>}
-          {workspace.allowed.write && data.portal && (
+          {!workspace.profile.organization.suspended && data.portal && (
             <button className="tv-main" onClick={() => open({ type: "portal" })}>
               Manage
             </button>

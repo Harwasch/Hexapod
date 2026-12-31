@@ -23113,6 +23113,11 @@
             ],
             "title": "Purgeafter"
           },
+          "readOnly": {
+            "default": false,
+            "title": "Readonly",
+            "type": "boolean"
+          },
           "role": {
             "enum": [
               "owner",
