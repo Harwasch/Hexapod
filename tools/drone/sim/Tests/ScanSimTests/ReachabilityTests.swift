@@ -43,3 +43,14 @@ import Testing
     }
   }
 }
+
+@Test func stagingNeverUsesAnUnreachableRoom() throws {
+  var w = SimulatedWorld(home: 2)
+  #expect(try ScanSim.stages(w, batteries: 1).count == 1)
+  let open = try ScanSim.stages(w, batteries: 2)
+  #expect(open.count == 2)
+  #expect(open[1].launch.position.z < (w.doorway?.z ?? 0))
+  w.closeDoor()
+  #expect(try ScanSim.stages(w, batteries: 2).count == 1)
+  #expect(try ScanSim.stages(SimulatedWorld(home: 3), batteries: 2).count == 1)
+}

@@ -227,6 +227,27 @@ func run(
     }
     return SimulatedWorld(home: id, seed: seed)
   }
+  /// Places offered by the simulated person. Only the launch positions
+  /// are in the confirmed mission. The planner never receives the boxes.
+  static func stages(_ world: SimulatedWorld, batteries: Int) throws -> [SimulatedWorld] {
+    guard batteries > 1 else { return [world] }
+    if let opening = world.doorway {
+      let spot = opening - P(0, 0, 1.4)
+      let approach = opening + P(0, 0, 0.5)
+      guard
+        !world.boxes.dropFirst().contains(where: {
+          $0.intersects(from: approach, to: spot, halfExtents: P(repeating: 0.35))
+        })
+      else { return [world] }
+      return [world, try world.launching(at: .init(spot.x, spot.z))]
+    }
+    guard world.space.outline[2].x > 25, world.space.outline[2].y > 17 else { return [world] }
+    let sites: [SIMD2<Double>] = [
+      .init(0, 16), .init(0, -16), .init(-12, 0), .init(12, 0), .init(-24, 0), .init(24, 0),
+    ]
+    return try [world] + sites.prefix(batteries - 1).map { try world.launching(at: $0) }
+  }
+
   static func main() async throws {
     let args = CommandLine.arguments
     guard args.count >= 3 else {
@@ -270,15 +291,7 @@ func run(
       let world = world(id, seed: UInt64(i + 1))
       let output =
         i < (args.contains("--mixed") ? 4 : 8) ? dir.appendingPathComponent("run-\(id).json") : nil
-      let sites: [SIMD2<Double>] =
-        (id == 8 || id == 9)
-        ? [
-          SIMD2<Double>(0, 0), .init(0, 16), .init(0, -16),
-          .init(-12, 0), .init(12, 0), .init(-24, 0), .init(24, 0),
-        ] : [.zero]
-      let stages = try sites.prefix(batteries).map {
-        $0 == .zero ? world : try world.launching(at: $0)
-      }
+      let stages = try stages(world, batteries: batteries)
       var plan = Campaign(world: world, launches: stages.map { $0.launch.position })
       for j in 0..<batteries {
         let result = try await run(

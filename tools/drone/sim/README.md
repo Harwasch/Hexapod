@@ -25,7 +25,8 @@ for launch, phase changes and missed surface area.
 
 Each series writes `results-<first>.json` after each landing or refusal.
 `--batteries N` keeps a cumulative surface score for each seed. The two
-large sites have multiple launch spots. Each battery uses fresh ground
+large sites have multiple launch spots. An open doorway also lets the
+simulated person offer a pad on the other side for the second battery. Each battery uses fresh ground
 evidence, a separate guard and a new simulated person confirmation.
 The runner never credits a refused launch or a fault that was not injected.
 Check landing error separately. A protected or emergency landing away from
