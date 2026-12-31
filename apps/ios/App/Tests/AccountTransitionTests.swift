@@ -55,7 +55,7 @@ final class TestSessionStore: AccountSessionStore, @unchecked Sendable {
   }
   func lapse(issuer: String? = nil, withProfile: Bool = false) async throws -> AccountSession {
     let answers = withProfile ? admitted(files.person) : [(404, ""), (200, ready), (404, "")]
-    let a = app(login("first", issuer: issuer ?? old, hosted: false) + answers + [(401, "")])
+    let a = app(login("first", issuer: issuer ?? old, hosted: false) + answers + [(401, "{}")])
     try await verify(a)
     let root = try homes.root(for: keeper.session)
     try files.seed(root.deletingLastPathComponent(), id: "mine")
@@ -281,7 +281,7 @@ extension AccountTransitionTests {
   @Test func subjectComparisonUsesExactBytes() async throws {
     defer { clean() }
     let a = app(login("e\u{301}", issuer: old, hosted: false) +
-      [(404, ""), (200, ready), (404, ""), (401, "")])
+      [(404, ""), (200, ready), (404, ""), (401, "{}")])
     try await verify(a)
     try files.seed(files.support, id: "mine")
     await a.refresh()
@@ -337,5 +337,21 @@ extension AccountTransitionTests {
     #expect(try ids(previous) == ["mine"])
     #expect(b.pending == nil)
     #expect(try homes.root(for: previous).path == files.support.appendingPathComponent("Captures").path)
+  }
+}
+
+extension AccountTransitionTests {
+  @Test func replacementWithoutProfilesStillProtectsSavedOwner() async throws {
+    defer { clean() }
+    let previous = try await lapse()
+    let answers: [(Int, String)] = [(404, ""), (200, ready), (404, "")]
+    let b = app(login("second", issuer: old, hosted: false) + answers + [(204, "")])
+    try await verify(b)
+    try assertOther(b, previous: previous)
+    await b.signOut()
+    #expect(try ids(nil).isEmpty)
+    let a = app(login("first", issuer: old, hosted: false) + answers)
+    try await verify(a)
+    #expect(try ids(keeper.session) == ["mine"])
   }
 }

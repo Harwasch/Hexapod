@@ -799,8 +799,11 @@ final class AccountKeeper: @unchecked Sendable {
     if session?.pending?.blocked == true, keeper.session == nil { session?.guestAtSignIn = true }
     if session?.profile != nil { session?.guestAtSignIn = nil }
     let replacing = session?.principal != keeper.session?.principal
-    let pending = session == nil || session?.pending?.blocked == true
-    if let homes, pending || (session?.profile != nil && (replacing || keeper.session?.profile == nil || keeper.session?.lapsed == true)) {
+    let protectPrevious = replacing && keeper.session != nil && session?.profile == nil
+    let pending = session == nil || session?.pending?.blocked == true || protectPrevious
+    let needsHome = session?.profile != nil &&
+      (replacing || keeper.session?.profile == nil || keeper.session?.lapsed == true)
+    if let homes, pending || needsHome {
       if keeper === AccountKeeper.shared { await CaptureUploadQueue.shared.prepareMove() }
       defer { if keeper === AccountKeeper.shared { CaptureUploadQueue.shared.finishMove() } }
       try checkAdmission(attempt)
