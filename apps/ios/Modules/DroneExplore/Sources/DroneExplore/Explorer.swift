@@ -534,6 +534,12 @@ public actor DroneExplorer: DroneExploring {
   }
 
   public func wish(pose: PoseEstimate, telemetry t: Telemetry, now: Double) -> FlightWish {
+    // Clamp at the public boundary too, including early returns and
+    // recovery. Only the guard can drive the final vertical exposure.
+    planWish(pose: pose, telemetry: t, now: now).keepingWalls()
+  }
+
+  private func planWish(pose: PoseEstimate, telemetry t: Telemetry, now: Double) -> FlightWish {
     awaitingGuardLanding = false
     padWaitReason = nil
     homeRoute = nil
@@ -674,7 +680,7 @@ public actor DroneExplorer: DroneExploring {
     }
     if returning || pass?.returning == true { return (.home, -0.12) }
     if let pass {
-      return (.strip(goal), pass.lanes.count > 1 ? -0.08 : (pass.near ? -1.30 : -0.82))
+      return (.strip(goal), pass.lanes.count > 1 ? -0.08 : (pass.near ? PassCamera.wallLimit : -0.82))
     }
     return PassCamera.view(
       goal: goal, travelling: !path.isEmpty,

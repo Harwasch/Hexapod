@@ -168,7 +168,7 @@ struct Routes {
       var peak = 0.0
       var yaw = 0.0
       var pitch = 0.0
-      for tilt in [0.0, -0.48, 0.48, -1.05, 1.05] {
+      for tilt in [0.0, -0.48, 0.48, PassCamera.wallLimit, 1.05] {
         for sector in 0..<12 {
           let angle = Double(sector) * Double.pi / 6
           let ray = Point(sin(angle) * cos(tilt), sin(tilt), -cos(angle) * cos(tilt))
