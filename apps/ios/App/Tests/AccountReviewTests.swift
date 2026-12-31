@@ -317,6 +317,7 @@ extension AccountReviewTests {
       let delay = until.timeIntervalSince(book.started)
       #expect(delay >= 1 && delay <= UploadRetryBook.cap)
       if value == "5" { #expect(delay == 5) }
+      if Int(value) == nil { #expect(delay == UploadRetryBook.base) }
       #expect(book.decide(now: book.started, manual: true) == .run)
     }
   }

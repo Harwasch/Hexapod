@@ -52,7 +52,7 @@ def main():
     ]
     python = [sys.executable, "-m", "unittest"]
     suites = (
-        ("swift", swift + ["Account(Access|Portal|Upload|Review|Homes)Tests"]),
+        ("swift", swift + ["Account(Access|Portal|Upload|Review|Homes|Transition)Tests"]),
         ("python", python + ["ci_scripts.test_privacy_manifest", "-v"]),
     )
 
