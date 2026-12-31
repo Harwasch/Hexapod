@@ -250,9 +250,18 @@ private func observation(_ x: Double, _ time: Double, _ error: Double?) -> Depth
   #expect(old > cruise)
   let room = SimulatedWorld()
   var map = Volume(space: room.space, launch: room.launch.position)
-  // Include the 85 ms capture delay. The old hull no longer clears
-  // this aisle even at 5 cm/s. Check the installed hull independently.
-  let bodyRadius = hypot(profile.halfExtents.x, profile.halfExtents.z)
+  // Test both geometries at the same (unchanged) 64 cm aperture.
+  // The joined and landing fixtures still ship the 14 cm half-box.
+  // Keep that negative control and the installed positive control on
+  // both kits. Do not substitute the smaller hull on a flight.
+  let oldHull = Point(0.14, 0.06, 0.14)
+  let installed = Point(0.0855, 0.027, 0.0835) + Point(repeating: 0.005)
+  #if EXPLORER_PRE_DRAUGHT
+  #expect(profile.halfExtents == oldHull)
+  #else
+  #expect(profile.halfExtents == installed)
+  #endif
+  let bodyRadius = hypot(installed.x, installed.z)
   #expect(hypot(0.14, 0.14) + 0.08 + settled > 0.64)
   #expect(bodyRadius + 0.08 + settled < 0.64)
   #expect(bodyRadius + 0.08 + cruise > 0.64)
@@ -263,7 +272,9 @@ private func observation(_ x: Double, _ time: Double, _ error: Double?) -> Depth
   }
   let p = body.position
   let target = p - Point(0, 0, Routes.spacing)
-  let hull = Point(bodyRadius, profile.halfExtents.y, bodyRadius) + 0.08
+  let hull = Point(bodyRadius, installed.y, bodyRadius) + 0.08
+  let oldRadius = hypot(oldHull.x, oldHull.z)
+  #expect(!map.clear(p, target, Point(oldRadius, oldHull.y, oldRadius) + 0.08 + settled))
   #expect(!map.clear(p, target, Point(0.198, 0.06, 0.198) + 0.08 + settled))
   #expect(map.clear(p, target, hull + settled))
   #expect(!map.clear(p, target, hull + cruise))
