@@ -39,9 +39,11 @@ def in_docker(image, bin_dir, mounts):
 
 
 def compile_pilot(out, refs, image):
-    from compare import build, prepare, revision, sources
+    from compare import build, prepare, revision, simulator_ref, sources
 
     refs = {key: revision(value) for key, value in refs.items()}
+    refs["F"] = revision("HEAD")
+    refs["S"] = simulator_ref(refs["A"], refs["S"])
     old = out / "refs.json"
     if (out / "pilot").exists():
         if json.loads(old.read_text()) != refs:

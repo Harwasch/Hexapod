@@ -1,6 +1,7 @@
 """Build the same camera and guard with two selections of C and G sources."""
 
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -136,14 +137,65 @@ def feedback_flags(root):
     return []
 
 
+def aircraft(root):
+    """Keep joined integrate/move verbatim. Only the harness supplies sensors."""
+    sim = root / "DroneSimulated"
+    source = MODULES / "DroneKit/Sources/Simulated"
+    drone = sim / "SimulatedDrone.swift"
+    original = drone.read_bytes()
+    if b"readings.enqueue(" not in original:
+        # Only this reviewed pre-receiver plant can use the delivery bridge.
+        if (
+            hashlib.sha256(original).hexdigest()
+            != "d13c82744b98ec0371e07efb077f70d4e224114ea1159ff4caf981931332969e"
+        ):
+            raise ValueError("Unknown pre-receiver aircraft")
+        current = (source / drone.name).read_bytes()
+        start = b"  private func integrate("
+        end = b"  private func deliver()"
+        plant = original[original.index(start) : original.index(end)]
+        joined = current[: current.index(start)] + plant + current[current.index(end) :]
+        # Changes outside the receiver need review before comparing flights.
+        if (
+            hashlib.sha256(joined).hexdigest()
+            != "5ae2a9b72cea7de76027b20f99d7a7f8a761d5f1f5b0acdc97e9409d32d78a14"
+        ):
+            raise ValueError("Review changes to the joined aircraft delivery bridge")
+        drone.write_bytes(joined)
+    for name in ("Readings.swift", "Spin.swift", "Pasture.swift"):
+        shutil.copyfile(source / name, sim / name)
+    bridge = Path("DroneKit/Neo2/SimulatedReceiver.swift")
+    shutil.copyfile(source.parent / bridge, root / bridge)
+
+
+def simulator_ref(guard, simulator):
+    """Resolve the legacy pairing explicitly and report its actual physics."""
+    tree = f"{MODULES}/DroneKit/Sources"
+    world = subprocess.check_output(
+        ["git", "show", f"{simulator}:{tree}/Simulated/World.swift"]
+    )
+    if (
+        b"DroneProfile.neo2HalfExtents" in world
+        and subprocess.run(
+            ["git", "cat-file", "-e", f"{guard}:{tree}/DroneKit/Airframe.swift"],
+            stderr=subprocess.DEVNULL,
+            check=False,
+        ).returncode
+    ):
+        joined = revision("70fe4e803")
+        print(
+            f"Guard lacks Airframe. Using joined physics {joined} in place of {simulator}",
+            flush=True,
+        )
+        return joined
+    return simulator
+
+
 def build(work, tracker, explorer, output, guard=None):
     root = work / "Sources"
-    if not (root / "DroneSimulated/Readings.swift").is_file():
-        raise ValueError(
-            "Simulator predates AircraftReadings. Select a current --simulator."
-        )
     if guard:
         sources(root, "DroneKit", guard)
+    aircraft(root)
     sources(root, "DroneTrack", tracker)
     sources(root, "DroneExplore", explorer)
     with (output / "build.log").open("w") as log:
@@ -350,6 +402,8 @@ def main():
             revision(args.guard),
         ),
     ]
+    for _, _, guard in refs:
+        simulator = simulator_ref(guard, simulator)
     sites = ["home", "factory"] if args.site == "both" else [args.site]
     scripted = args.site == "passages"
     if scripted:
