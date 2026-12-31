@@ -52,6 +52,7 @@ public actor DroneExplorer: DroneExploring {
   private var returning = false, landing = false
   private var rescanUntil = 0.0
   private var inspectingPad = false
+  private var regroup = false
   private var reacquireUntil = 0.0
   private var started: Double?
   private var lastTime = -Double.infinity
@@ -159,6 +160,7 @@ public actor DroneExplorer: DroneExploring {
     landing = false
     rescanUntil = 0
     inspectingPad = false
+    regroup = false
     reacquireUntil = 0
     started = nil
     path = []
@@ -354,6 +356,19 @@ public actor DroneExplorer: DroneExploring {
       reacquireUntil = 0
     }
     if remaining <= returnSeconds + 15 { headHome() }
+    // At the edge of measured air a new station search can be empty
+    // even though the verified way back still works. Replan once from
+    // the centre after each successful visit. Never cancel a mandatory
+    // return, or spend the reserve on a second look.
+    if returning && regroup && (p - home).length < 0.10 && !inspectingPad {
+      regroup = false
+      if remaining > returnSeconds + 100 && pose.confidence >= 0.75 && pose.error <= 0.08 {
+        path = []
+        routeHome = [home]
+        returning = false
+        sinceProgress = now
+      }
+    }
     if returning, (p - home).length < 0.06 || inspectingPad {
       inspectingPad = true
       if case .clear = map.landingShaft(
@@ -450,8 +465,11 @@ public actor DroneExplorer: DroneExploring {
           // Retrace the swept corners. A direct line can be legal for
           // a stationary body yet too tight for even slow braking.
           if !path.isEmpty {
-            routeHome = [p] + routeHome
+            routeHome = map.clear(p, home, station) ? [p, home] : [p] + routeHome
           }
+        }
+        if path.isEmpty && remaining > returnSeconds + 100 && (p - home).length > 0.5 {
+          regroup = true
         }
         if path.isEmpty
           || !FlightBudget.canSurvey(
@@ -475,7 +493,7 @@ public actor DroneExplorer: DroneExploring {
       path.removeFirst()
       if !returning && !path.isEmpty { routeHome.insert(p, at: 0) }
       closest = .infinity
-      if returning && path.isEmpty {
+      if returning && path.isEmpty && !regroup {
         if (p - home).length < 0.06 {
           if case .clear = map.landingShaft(at: p, halfExtents: box) { return land() }
           sinceProgress = now
