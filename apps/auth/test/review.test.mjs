@@ -94,10 +94,13 @@ test("link callback checks the live user, original clock, provider and team agai
 });
 test("unlink serializes alternatives, filters both user and provider and preserves the last method", async () => {
   const queries = [];
-  let changed = 0;
+  let changed = 0,
+    released = 0;
   const db = {
     connect: async () => ({
-      release() {},
+      release() {
+        released++;
+      },
       query: async (q, args) => {
         queries.push([q, args]);
         return { rowCount: changed };
@@ -109,6 +112,7 @@ test("unlink serializes alternatives, filters both user and provider and preserv
   assert.equal(queries.at(-1)[0], "ROLLBACK");
   changed = 1;
   await run();
+  assert.equal(released, 2);
   assert.match(queries[1][0], /id=\$1 FOR UPDATE/);
   assert.match(queries[2][0], /WHERE "userId"=\$1 AND "providerId"=\$2 AND/);
   assert.match(queries[2][0], /id=\$1 AND "emailVerified"/);

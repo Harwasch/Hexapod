@@ -12,7 +12,7 @@ function clean(value) {
   );
 }
 class Report extends Error {}
-export async function move(db, { old, next, users, skip }, mode, report = () => {}) {
+export async function move(db, { old, next, users, skip }, mode, report = () => undefined) {
   const returning = ["return-dry-run", "return", "return-check"].includes(mode);
   requireMatch(returning || ["dry-run", "check", "apply", "rollback"].includes(mode));
   requireMatch((returning || (Array.isArray(users) && users.length)) && old !== next);
@@ -168,8 +168,9 @@ export async function move(db, { old, next, users, skip }, mode, report = () => 
   } catch (error) {
     await db.query("ROLLBACK");
     if (error instanceof Report) throw error;
-    throw Error("Move conflict. No changes saved.");
   }
+  // Driver errors can contain private row data. Return only a fixed message.
+  throw Error("Move conflict. No changes saved.");
 }
 export async function runImport(env, input, mode = "dry-run") {
   if (!env.AUTH_MOVE_URL || env.AUTH_SELF_HOSTED !== "true") throw Error();

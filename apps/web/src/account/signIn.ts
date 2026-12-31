@@ -172,8 +172,8 @@ function transport(binding: Binding) {
     // another provider proof, with the destination supplied by trusted settings.
     connection() {
       const providers = new URLSearchParams(location.search).getAll("connect");
-      if (providers.length !== 1 || !enabled(providers[0]!)) return undefined;
-      const provider = providers[0]!;
+      const provider = providers[0] ?? "";
+      if (providers.length !== 1 || !enabled(provider)) return undefined;
       return {
         provider,
         send: sendCode,

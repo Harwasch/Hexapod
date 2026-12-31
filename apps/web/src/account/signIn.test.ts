@@ -423,7 +423,8 @@ it("a temporary key outage retries the same identity check once", async () => {
       const client = hostedSignIn({ restore, person, org, reauthenticate: vi.fn() }, true);
       const call = client.restore().then(
         () => "ready",
-        (error: { status: number }) => error.status,
+        (error: unknown) =>
+          error instanceof Object && "status" in error ? error.status : undefined,
       );
       await vi.advanceTimersByTimeAsync(14999);
       expect(restore).toHaveBeenCalledTimes(1);
