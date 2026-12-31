@@ -351,3 +351,25 @@ private struct PadMap: FreeSpace {
   #expect(time == 0.2 && view.time == 1)
   #expect(current(check, 0.3).view == nil)
 }
+
+@Test func groundRingCannotFollowAMovedPatchOrUseItToLocateItself() {
+  let f = GroundTest(shift: 1, seed: 11)
+  let surface = LandingSurface(source: .spin, centre: [1.0 / 96, 0, 0], halfWidth: 0.25,
+    error: 0.04, slope: 0, relief: 0, clearThrough: 2, minimumReturns: 3)
+  func check(_ picture: CameraFrame) -> LandingView? {
+    LandingCheck.compare(picture, pose: f.pose, now: 1, reference: f.old,
+      surface: surface, drift: 0.01)
+  }
+  #expect(check(f.frame) != nil)
+  var moved = f.frame, isolated = f.frame
+  for y in 0..<128 {
+    for x in 0..<128 {
+      let i = y * 128 + x
+      if (39...88).contains(x), (39...88).contains(y) {
+        moved.luma[i] = f.frame.luma[i + 2]
+      } else { isolated.luma[i] = 120 }
+    }
+  }
+  #expect(check(moved) == nil)
+  #expect(check(isolated) == nil)
+}

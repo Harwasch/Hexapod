@@ -12,7 +12,7 @@ double sample(const uint8_t *image, int w, Pixel p) {
 } // namespace
 
 // All inputs checked by LandingCheck. Project a single plane into the native
-// grid. Fit just one translation to the entire view, never a warp per tile.
+// grid. Fit a global translation plus bounded shear from the surrounding floor.
 // A runner-up outside the interpolation neighbourhood vetoes registration.
 DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, DTPose old,
                    const uint8_t *base, DTLens grid, const float *ranges, double bound,
@@ -60,23 +60,48 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
   double radius = window * std::max(ref.fx, ref.fy) / height;
   if (!(radius > 0 && radius <= 24)) return veto(4);
   int limit = int(std::ceil(radius));
-  struct Anchor { Pixel p; int value; };
-  std::array<Anchor, 144> anchors;
-  for (int i = 0; i < 144; ++i) {
-    int x = (2 * (i % 12) + 1) * w / 24, y = (2 * (i / 12) + 1) * h / 24;
-    V v = start + dx * x + dy * y;
-    if (!(v.z > .05)) return veto(5);
-    Pixel a = ref.project(v);
-    if (!ref.inside(a, limit + 1)) return veto(5);
-    anchors[i] = {a, live[(t + y) * k.w + l + x]};
+  // Correspondences come only from the ground outside the swept square.
+  // Sample four strips in world space, then snap to native pixel centres.
+  // Check again at both height limits after snapping. No live pixel from
+  // the footprint can lower the alignment cost.
+  struct Anchor { Pixel p; int value; int edge; };
+  std::vector<Anchor> anchors;
+  std::array<int, 4> counts{};
+  anchors.reserve(192);
+  for (int edge = 0; edge < 4; ++edge) {
+    for (int i = 0; i < 48; ++i) {
+      double along = width * (2 * (i + .5) / 48 - 1);
+      double across = (width + window + .025 + .035 * ((i * 7) % 5)) * (edge % 2 ? -1 : 1);
+      V q = now.local(c + (edge < 2 ? V{across, 0, along} : V{along, 0, across}));
+      if (!(q.z > .1)) continue;
+      Pixel pixel = k.project(q);
+      if (!k.inside(pixel, 1)) continue;
+      int x = int(pixel.x + .5), y = int(pixel.y + .5);
+      V direction = now.q * k.ray({double(x), double(y)});
+      if (!(direction.y > .3)) continue;
+      V ground = now.p + direction * ((c.y - now.p.y) / direction.y) - c;
+      double outside = edge < 2 ? ground.x : ground.z;
+      double slope = edge < 2 ? direction.x : direction.z;
+      if (std::abs(outside) <= width + std::abs(slope) * vertical / direction.y) continue;
+      V v = warp(x, y);
+      if (!(v.z > .05)) continue;
+      Pixel a = ref.project(v);
+      if (!ref.inside(a, limit + 1)) continue;
+      anchors.push_back({a, live[y * k.w + x], edge});
+      ++counts[edge];
+    }
   }
-  auto score = [&](double u, double v) {
+  int supported = 0;
+  for (int n : counts) supported += n >= 12;
+  if (supported < 3 || anchors.size() < 64) return veto(5);
+  auto score = [&](double u, double v, int edge = -1) {
     double sum = 0;
     for (auto &a : anchors) {
+      if (edge >= 0 && a.edge != edge) continue;
       double e = sample(base, ref.w, {a.p.x + u, a.p.y + v}) - a.value;
       sum += std::min(1600., e * e);
     }
-    return sum / anchors.size();
+    return sum / (edge < 0 ? anchors.size() : counts[edge]);
   };
   double best = 1e9, u = 0, v = 0;
   double costs[49][49];
@@ -98,6 +123,39 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
     for (int i = -limit; i <= limit; ++i)
       if ((i-u)*(i-u) + (j-v)*(j-v) >= 4 && costs[j + limit][i + limit] <= 1.5 * best + 9)
         return veto(4);
+  // Local corrections form one small affine adjustment of the plane
+  // projection. Opposite edges determine differential scale and shear.
+  // The anchor search never sees the residuals used for object detection.
+  std::array<Pixel, 4> shift{};
+  double mean = 0, square = 0;
+  for (auto &a : anchors) {
+    mean += a.value;
+    square += a.value * a.value;
+  }
+  mean /= anchors.size();
+  if (square / anchors.size() - mean * mean < 64) return veto(7);
+  for (int edge = 0; edge < 4; ++edge) {
+    if (counts[edge] < 12) continue;
+    double cost = score(u, v, edge);
+    for (int j = -2; j <= 2; ++j)
+      for (int i = -2; i <= 2; ++i) {
+        double x = u + i * .25, y = v + j * .25;
+        if (std::hypot(x, y) > radius) continue;
+        double local = score(x, y, edge);
+        if (local + 1 < cost) {
+          cost = local;
+          shift[edge] = {i * .25, j * .25};
+        }
+      }
+  }
+  auto correct = [&](Pixel p, double x, double z) {
+    double sx = .5 * std::clamp(x / width, -1., 1.);
+    double sz = .5 * std::clamp(z / width, -1., 1.);
+    double du = u + sx * (shift[0].x - shift[1].x) + sz * (shift[2].x - shift[3].x);
+    double dv = v + sx * (shift[0].y - shift[1].y) + sz * (shift[2].y - shift[3].y);
+    if (du * du + dv * dv > radius * radius) return Pixel{-1, -1};
+    return Pixel{p.x + du, p.y + dv};
+  };
   result = {l, t, r, b, 0, std::hypot(u, v)};
   double energy = 0;
   bool exposed = true;
@@ -105,9 +163,10 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
     V ray = start + dy * y;
     for (int x = 0; x < w; ++x, ray = ray + dx) {
       if (!(ray.z > .05)) return veto(5);
-      Pixel a = ref.project(ray);
-      a.x += u;
-      a.y += v;
+      V liveRay = now.q * k.ray({double(l + x), double(t + y)});
+      if (!(liveRay.y > .3)) return veto(5);
+      V point = now.p + liveRay * ((c.y - now.p.y) / liveRay.y) - c;
+      Pixel a = correct(ref.project(ray), point.x, point.z);
       if (!ref.inside(a, 0)) return veto(5);
       V direction = ref.ray(a);
       double down = (before.q * direction).y;
