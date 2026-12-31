@@ -14,6 +14,7 @@ struct Footprint {
     var counted = false
   }
   var buckets = [SIMD2<Int>: [Cell]]()
+  var marks: [SIMD3<Float>]?
   let area: Double
   let total: Int
   var wide = 0, fine = 0
@@ -96,6 +97,7 @@ struct Footprint {
             if cells[i].coarse == nil {
               cells[i].coarse = u
             } else {
+              marks?.append(.init(Float(cells[i].p.x), Float(cells[i].p.z), Float(e.time)))
               wide += 1
               cells[i].counted = true
             }
@@ -104,7 +106,10 @@ struct Footprint {
             if cells[i].close == nil {
               cells[i].close = u
             } else {
-              if !cells[i].counted { wide += 1 }
+              if !cells[i].counted {
+                marks?.append(.init(Float(cells[i].p.x), Float(cells[i].p.z), Float(e.time)))
+                wide += 1
+              }
               fine += 1
               cells.swapAt(i, cells.count - 1)
               cells.removeLast()

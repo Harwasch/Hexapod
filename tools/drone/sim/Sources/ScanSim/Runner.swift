@@ -23,6 +23,7 @@ struct Scene: Codable {
   var seed: UInt64
   var cameras: [Pose] = []
   var coverage: [Double] = []
+  var marks: [SIMD3<Float>]?
 }
 
 struct NoiseModel {
@@ -70,7 +71,7 @@ struct Campaign {
 
 func run(
   _ world: SimulatedWorld, fault: SimulationFault?, output: URL?, trace: Bool,
-  campaign: inout Campaign, saving: Bool = false
+  campaign: inout Campaign, saving: Bool = false, trackerStress: Bool = false
 ) async throws
   -> Result
 {
@@ -81,6 +82,7 @@ func run(
   var noise = NoiseModel(seed: world.seed)
   let wide = (world.space.outline[2] - world.space.outline[0]).max() > 20
   var stereo = Stereo()
+  if wide && output != nil { campaign.plan.marks = [] }
   campaign.battery += 1
   var scene = Scene(boxes: world.boxes.map { [$0.low, $0.high] }, seed: world.seed)
   do {
@@ -141,7 +143,7 @@ func run(
       injected = true
       state = await drone.state()
     }
-    let pose = state.estimate(survey: wide)
+    let pose = state.estimate(survey: wide, trackerStress: trackerStress)
     let video = state.video
     let integrate =
       tick % 5 == 0 && (state.flight == .flying || state.flight == .landing)
@@ -161,6 +163,7 @@ func run(
         var d = stereo.sample(
           video.world, truth: video.camera, estimate: camera, bound: bound, time: video.time,
           glare: video.glare)
+        d.texture = video.texture
         if (state.truth.body.position - world.launch.position).norm < 2
           && video.camera.rotate(.init(0, 0, -1)).y < -0.95
         {
@@ -188,7 +191,8 @@ func run(
       returnBudget: await explorer.returnBudget())
     timings.append((ProcessInfo.processInfo.systemUptime - begin) * 1000)
     breakdown.count(
-      state: state, pose: pose, wish: wish, decision: decision, profile: drone.profile)
+      state: state, pose: pose, wish: wish, decision: decision, profile: drone.profile,
+      planner: await explorer.speedRule)
     if decision.reason == .blocked { blocked += 1 }
     if trace, tick == 8 {
       let bound = pose.sweepBound(
@@ -227,7 +231,13 @@ func run(
     if state.flight != .grounded { airborne = true }
     if state.flight == .grounded && (airborne || tick > 8) { break }
   }
-  if let output { try JSONEncoder().encode(scene).write(to: output, options: .atomic) }
+  if let output {
+    scene.marks = campaign.plan.marks
+    campaign.plan.marks = nil
+    scene.cameras.append(state.truth.camera)
+    scene.coverage.append(wide ? campaign.plan.coarse : campaign.surface.coverage)
+    try JSONEncoder().encode(scene).write(to: output, options: .atomic)
+  }
   if trace {
     var missing = [String: Double]()
     for patch in campaign.surface.remaining {
@@ -346,7 +356,8 @@ func run(
       for j in 0..<batteries {
         let result = try await run(
           stages[j % stages.count], fault: nil, output: j == 0 ? output : nil,
-          trace: args.contains("--trace"), campaign: &plan, saving: j + 1 < batteries)
+          trace: args.contains("--trace"), campaign: &plan, saving: j + 1 < batteries,
+          trackerStress: args.contains("--tracker-stress"))
         try record(result)
         if result.contact || !result.landed { break }
       }

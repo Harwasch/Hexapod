@@ -194,6 +194,8 @@ public actor DroneExplorer: DroneExploring {
     return survey.topView(profile: profile)
   }
 
+  public var speedRule: String { pass?.speedRule ?? "local planner" }
+
   public func progress() -> ScanProgress {
     .init(coverage: survey?.coverage ?? 0, secondsLeft: budget, path: path)
   }

@@ -16,6 +16,9 @@ struct WidePass {
   var near = false
   var closeHeight = 0.0
   var nextShortcut = 0.0
+  var lastAnchor: Point?
+  var weakSince: Double?
+  var speedRule = "clearance"
   var start = 0.0
   var previous = Point.zero
   var length = 0.0
@@ -107,7 +110,15 @@ struct WidePass {
       advanced = now
       previous = p
     }
-    if pose.source == .camera { remembered = pose.time }
+    if pose.source == .camera {
+      remembered = pose.time
+      if pose.confidence >= 0.65 {
+        lastAnchor = p
+        weakSince = nil
+      } else {
+        weakSince = weakSince ?? now
+      }
+    }
     if (previous - p).length > 0.8 {
       length += (previous - p).length
       previous = p
@@ -135,7 +146,10 @@ struct WidePass {
     let pace = min(1.2, max(0.25, length / max(1, now - start)))
     if !returning && lanes.isEmpty { choose(from: p, speed: pace) }
     countdown = distance / pace + 12 + abs(deltaHome.y) / 0.4 + Double(breadcrumb.count) * 0.5
-    if !returning && (remaining < countdown + 32 || lanes.isEmpty || now - advanced > 9) {
+    let searching = weakSince.map { now - $0 } ?? 0
+    if !returning
+      && (remaining < countdown + 32 || lanes.isEmpty || now - advanced > 9 || searching > 3)
+    {
       returning = true
       advanced = now
       closest = .infinity
@@ -234,10 +248,24 @@ struct WidePass {
           provedBy: remembered)
       else { return hover }
     }
+    // Preserve the last landmark view. Only the same aged, camera
+    // swept stop is allowed when crossing a weakly textured patch.
+    if searching > 0 {
+      speedRule = "confidence"
+      if searching > 1.5 && !returning, let anchor = lastAnchor {
+        let toward = atan2(anchor.x - p.x, p.z - anchor.z)
+        return .init(
+          phase: .turn, turn: min(0.85, max(-0.85, wrapped(toward - body.yaw))), gimbalPitch: -0.18)
+      }
+      return .init(
+        phase: returning ? .goHome : .explore, velocity: direction * min(speed, 0.35),
+        gimbalPitch: -0.14)
+    }
     let cycle = (now - start).truncatingRemainder(dividingBy: 8)
     let overview = min(1.24, 0.58 + (p.y - home.y) * 0.09)
     let pitch = returning ? -0.85 : speed < 0.2 || cycle < 1.8 ? -0.08 : near ? -1.30 : -overview
     let move = min(speed, range * 1.2)
+    speedRule = move < speed ? "standoff" : "clearance"
     return .init(
       phase: returning ? .goHome : .explore, velocity: direction * move, gimbalPitch: pitch)
   }

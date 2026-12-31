@@ -18,7 +18,6 @@ struct Stereo {
     }
   }
   var history = [Witness]()
-  var previous: P?
   static let width = 96, height = 54
 
   static func lower(_ z: Double, baseline: Double, focal: Double) -> Double {
@@ -80,7 +79,11 @@ struct Stereo {
       // distant surface provides a lower bound even when too far to map.
       ranges[i] = Float(handheld && z * ray.norm <= 5 ? z * 0.96 : lower)
       confidence[i] = ranges[i] > 0 && !glare ? 0.95 : 0
-      d.metres[i] = lower > 0 && lower >= z * 0.92 && z <= 12 ? Float(z) : 0
+      // Only report a hit when the matched disparity supports the
+      // declared relative error. Clear ranges can extend farther.
+      let precise = lower >= z / (1 + 3 * d.relativeError)
+      let noise = handheld ? 0 : 0.012 * sin(Double(i) * 55.17 + time * 43)
+      d.metres[i] = precise && !glare ? Float(z * (1 + noise)) : 0
     }
     if history.last.map({
       ($0.origin - current.origin).norm > 0.35 || ($0.front * current.front).sum() < 0.92

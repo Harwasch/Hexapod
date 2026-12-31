@@ -97,3 +97,21 @@ import Testing
   #expect(horizon.metres[0] > 6)
   #expect(sky.metres == [0])
 }
+
+@Test func distanceStressCannotInventALock() async throws {
+  let world = SimulatedWorld(site: .factory)
+  let drone = SimulatedDrone(world: world)
+  _ = await drone.connect()
+  _ = await drone.advance(by: 0.3)
+  try await drone.takeOff()
+  _ = await drone.advance(by: 4)
+  for _ in 0..<60 {
+    await drone.setSticks(.init(right: 0.55, up: 0, forward: 0, turn: 0))
+    _ = await drone.advance()
+  }
+  let state = await drone.state()
+  #expect(state.truth.body.position.x > 3)
+  #expect(state.estimate(survey: true).error > 0.02)
+  #expect(state.estimate(survey: true, trackerStress: true).state == .lost)
+  #expect(state.estimate(survey: true, trackerStress: true).body == nil)
+}

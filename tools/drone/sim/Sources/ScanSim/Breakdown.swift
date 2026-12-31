@@ -19,7 +19,7 @@ struct Breakdown: Codable {
 
   mutating func count(
     state: SimulationState, pose: PoseEstimate, wish: FlightWish,
-    decision: FlightGuardCore.Decision, profile: DroneProfile
+    decision: FlightGuardCore.Decision, profile: DroneProfile, planner: String
   ) {
     let tick = 0.05
     let speed = state.truth.velocity.norm
@@ -39,7 +39,9 @@ struct Breakdown: Codable {
     } else {
       hover += tick
     }
-    guard wish.phase == .explore || wish.phase == .goHome, let rates = profile.fullStick else {
+    guard abs(wish.turn) <= 0.1, wish.phase == .explore || wish.phase == .goHome,
+      let rates = profile.fullStick
+    else {
       return
     }
     let asked = wish.velocity.norm
@@ -57,7 +59,7 @@ struct Breakdown: Codable {
     } else if asked >= profile.speedCap * pose.confidence - 0.001 {
       cause = "confidence"
     } else {
-      cause = "planner"
+      cause = planner
     }
     limits[cause, default: 0] += tick
   }
