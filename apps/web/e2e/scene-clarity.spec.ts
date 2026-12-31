@@ -17,23 +17,24 @@ test("a recording scan says Live only while its phone sends, else Waiting for ph
   await expect(page.locator(".scan-status")).toHaveCount(0);
   const status = page.locator(".return-place");
   await expect(status).toHaveText("Live");
-  await expect(status.locator("i.pulse")).toHaveCount(1);
-  const dot = status.locator("i.pulse");
+  const dot = status.locator("i.live-dot");
+  await expect(dot).toBeVisible();
   await expect(dot).toHaveCSS("background-color", "rgb(63, 208, 201)");
-  // The live ring must not repaint a shadow on every animation frame.
-  const ring = () => dot.evaluate((el) => getComputedStyle(el, "::after").animationName);
+  // A dot that keeps moving repaints the header on every frame of the scan.
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  await expect(dot).toHaveCSS("animation-name", "none");
-  await expect.poll(ring).toBe("pulse");
+  const endless = () =>
+    page.evaluate(
+      () =>
+        document
+          .getAnimations()
+          .filter((a) => a.effect?.getComputedTiming().iterations === Infinity).length,
+    );
+  await expect.poll(endless).toBe(0);
   const stage = page.locator(".stage");
   await stage.evaluate((el) => el.toggleAttribute("data-awaiting-photo", true));
-  await expect.poll(ring).toBe("none");
   await expect(stage).toHaveCSS("transition-duration", "0s");
-  await expect(dot).toBeVisible();
   await stage.evaluate((el) => el.removeAttribute("data-awaiting-photo"));
-  await expect.poll(ring).toBe("pulse");
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await expect.poll(ring).toBe("none");
   await expect(page.locator("html")).toHaveCSS("background-color", "rgb(14, 15, 15)");
   await expect(status).toHaveCSS("font-family", /Instrument Sans/);
   expect(
@@ -41,7 +42,7 @@ test("a recording scan says Live only while its phone sends, else Waiting for ph
       async () => (await document.fonts.load('500 15px "Instrument Sans"')).length,
     ),
   ).toBeGreaterThan(0);
-  // The timeline's handle pulses with it.
+  // The timeline's handle shows it too.
   await expect(page.locator(".knob")).toHaveAttribute("data-arriving", "true");
   await shot(page, "live");
   expect(errors).toEqual([]);

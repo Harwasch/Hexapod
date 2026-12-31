@@ -20,10 +20,10 @@ test("recording: leave Live to the strip, show Waiting for phone when data stops
     <ScanStatus {...base} recording arriving progress={null} />,
   );
   expect(screen.queryByRole("status")).toBeNull();
-  expect(container.querySelector("i.pulse")).toBeNull();
+  expect(container.querySelector("i.live-dot")).toBeNull();
   rerender(<ScanStatus {...base} recording progress={null} />);
   expect(screen.getByRole("status")).toHaveTextContent("Waiting for phone");
-  expect(container.querySelector("i.pulse")).toBeNull();
+  expect(container.querySelector("i.live-dot")).toBeNull();
   rerender(<ScanStatus {...base} empty progress={null} />);
   expect(screen.getByRole("status")).toHaveTextContent("Waiting for phone");
   rerender(<ScanStatus {...base} progress={null} />);

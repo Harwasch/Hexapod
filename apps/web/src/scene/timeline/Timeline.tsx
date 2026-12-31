@@ -351,7 +351,7 @@ export function Timeline({
                 setOpen(false);
               }}
             >
-              {arriving && !past && <i className="live-dot pulse" />} {last}
+              {arriving && !past && <i className="live-dot" />} {last}
             </button>
           )}
           {open && (

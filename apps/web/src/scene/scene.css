@@ -864,37 +864,10 @@ article h3 > svg {
 .scan-status[data-step="waiting"] {
   color: var(--mute);
 }
-/* A moving shadow rerasterizes the header and timeline on every live frame.
-   Scale and fade a separate ring without repainting either surface. */
-i.pulse {
-  position: relative;
-  box-shadow: none;
-}
-i.pulse::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: inherit;
-  pointer-events: none;
-  opacity: 0;
-  animation: pulse 1.4s ease-out infinite;
-}
 /* The first pose can arrive well before the first mesh. Show the tile
    immediately and keep the canvas at its final size through that handoff. */
-.room:has(.stage[data-awaiting-photo]) i.pulse::after,
 .room:has(.stage[data-awaiting-photo]) .camera-list article {
   animation: none;
-}
-@keyframes pulse {
-  from {
-    transform: scale(1);
-    opacity: 1;
-  }
-  to {
-    transform: scale(2.75);
-    opacity: 0;
-  }
 }
 .prices .price-row > button {
   display: grid;
