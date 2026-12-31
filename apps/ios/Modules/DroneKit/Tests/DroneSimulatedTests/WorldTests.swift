@@ -121,3 +121,11 @@ import Testing
   #expect(h.y == 0.032)
   #expect(SimulatedWorld(home: 1).launch.position.y == h.y)
 }
+
+@Test func draftEdgesCanDifferAcrossOpeningAndReverse() {
+  let field = SimulatedDraught(k: 3, near: 2, far: -2, plane: -1, balanced: 2, reverseAt: 1)
+  #expect(field.change(z: 0, elapsed: 0) == 0)
+  #expect(field.change(z: -1.1, elapsed: 0.99) == -4)
+  #expect(field.change(z: -1.1, elapsed: 1) == 0)
+  #expect(SimulatedWorld.profile.rotorDrag == 1)
+}

@@ -135,6 +135,7 @@ public actor SimulatedDrone: Drone {
   private var nextPicture = 0.0, nextSample = 0.0
   private var faults: Set<SimulationFault> = []
   private var gustAt = -Double.infinity
+  private var draught: SimulatedDraught?
   private var lostAt = 0.0, enteredAt = 0.0
   private var personStart = V.zero, personMotion = V.zero
   private var contact = false
@@ -237,6 +238,12 @@ public actor SimulatedDrone: Drone {
     recording = on
   }
 
+  /// Test-only environment input. A gust does not change the aircraft profile.
+  public func setDraught(_ field: SimulatedDraught?) {
+    draught = field
+    gustAt = now
+  }
+
   public func inject(_ fault: SimulationFault) {
     guard faults.insert(fault).inserted else { return }
     switch fault {
@@ -245,7 +252,7 @@ public actor SimulatedDrone: Drone {
       lostAt = now
       events?.yield(.link(.lost("Simulated")))
     case .lowBattery, .distantBattery: battery = 9
-    case .gust: gustAt = now
+    case .gust: setDraught(.init())
     case .gpsJump, .tileFailure: break
     case .vehicle:
       enteredAt = now
@@ -329,7 +336,6 @@ public actor SimulatedDrone: Drone {
       if speed > profile.speedCap { target *= profile.speedCap / speed }
       // Residual after the simulated aircraft's position controller.
       target += world.wind * (0.012 * sin(now * 0.7))
-      if now - gustAt < 0.65 { target += V(0.34, 0, -0.12) }
       target += V(0.006 * sin(now), 0.019 * cos(2.7 * now), 0.007 * sin(now * 0.6))
       target += V(rng.sample(), rng.sample(), rng.sample()) * 0.018
       for box in world.boxes where box.high.y > 0 {
@@ -338,9 +344,22 @@ public actor SimulatedDrone: Drone {
         if d > 0 && d < 0.47 { target += delta * ((0.47 - d) * 0.25 / d) }
       }
     }
-    velocity += (target - velocity) * (dt / 0.16)
     let old = position
-    position += velocity * dt
+    if let draught, now - gustAt <= draught.duration {
+      // Retain the velocity servo but limit available lateral brake.
+      // The changing air continues to act while the controller brakes.
+      let control = min(0.9, max(-0.9, (target.x - velocity.x) / 0.22))
+      let wind = draught.change(z: position.z, elapsed: now - gustAt)
+      let forced = Draught.change(speed: velocity.x, wind: wind, k: draught.k,
+        control: control, dt: dt)
+      velocity += (target - velocity) * (dt / 0.16)
+      velocity.x = forced.speed
+      position += velocity * dt
+      position.x = old.x + forced.distance
+    } else {
+      velocity += (target - velocity) * (dt / 0.16)
+      position += velocity * dt
+    }
     let h = profile.yawEnvelope(heading: yaw, uncertainty: abs(yawSpeed) * dt)
     if flight == .flying {
       let gap = position.y - ground - abs(world.slope) * h.x

@@ -133,6 +133,10 @@ public struct DroneProfile: Sendable, Equatable, Codable {
   public var flightSeconds: Double
   // Optional storage keeps previously encoded profiles readable.
   private var configuredSpeed, residualWind: Double?
+  // Previous simulated plants specify a residual velocity, not a force.
+  // All hardware and the force-driven simulator require the draught proof.
+  package var rotorDrag: Double?
+  var requiresDraughtProof: Bool { !simulated || rotorDrag != nil }
   /// Commanded vector speed in m/s. Real flight cannot opt into simulated rates.
   public var speedCap: Double {
     get {
