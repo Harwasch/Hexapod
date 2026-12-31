@@ -117,6 +117,7 @@ def main() -> None:
             "apps/api/alembic",
             "apps/api/tests",
             "infra/ops",
+            "scripts/test_loopback",
             ".github/scripts",
         ):
             shutil.copytree(

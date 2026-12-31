@@ -28,6 +28,11 @@ def copy_client(root: Path, web: bool) -> Path:
     target = root / "apps" / ("web" if web else "auth")
     source = Path("..") / target.name
     target.mkdir(parents=True)
+    shutil.copytree(
+        "../../scripts/test_loopback",
+        root / "scripts/test_loopback",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
     (target / "node_modules").symlink_to(
         (source / "node_modules").resolve(), target_is_directory=True
     )
@@ -66,6 +71,8 @@ def clients(listing: list[Rule], web: bool) -> None:
                 if web
                 else [
                     "node",
+                    "--import",
+                    "../../scripts/test_loopback/network.mjs",
                     "--test",
                     "--test-concurrency=1",
                     *sorted(str(p.relative_to(target)) for p in target.glob("test/*.test.mjs")),
