@@ -29,6 +29,7 @@ def test_return_cleanup(db: Session, path: str) -> None:
         "active",
         "team",
         "pending",
+        "reassigned",
         "email",
         "missing",
         "place",
@@ -50,6 +51,10 @@ def test_return_cleanup(db: Session, path: str) -> None:
             email="person@example.com" if case == "email" else None,
             deleted_at=None if case == "active" else at,
         )
+        # A changed login on the old account and a new account for the old
+        # login must independently protect their owners.
+        if case == "reassigned":
+            home.principal_id = uuid4().hex
         db.add(home)
         db.flush()
         person = Person(
@@ -66,7 +71,7 @@ def test_return_cleanup(db: Session, path: str) -> None:
             db.add(Account(principal_id=principal))
         if case == "other_team":
             db.add(Membership(account_id=peers.id, person_id=person.id, role="viewer"))
-        if case == "pending":
+        if case in ("pending", "reassigned"):
             blocked.add(home.id)
         if case == "staff":
             db.execute(text("INSERT INTO staff VALUES(:id,'support')"), {"id": person.id})
