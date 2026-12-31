@@ -12,7 +12,7 @@
 {"id": "R11", "rule": "consent document", "path": "app/services/consents.py", "old": "Consent.document == document,", "new": "", "test": "privacy::test_consent", "nth": 1}
 {"id": "R12", "rule": "consent active", "path": "app/services/consents.py", "old": "Consent.withdrawn_at.is_(None),", "new": "", "test": "privacy::test_consent", "nth": 1}
 {"id": "R13", "rule": "guest version", "path": "app/api/gate.py", "old": "request.headers.get(\"x-recording-consent\") == settings.recording_version", "new": "True", "test": "privacy::test_guest_and_phone", "nth": 1}
-{"id": "R14", "rule": "room sensor consent", "path": "app/api/v1/scenes.py", "old": "settings.rights", "new": "False", "test": "privacy::test_sensor_grant_needs_consent", "nth": 1}
+{"id": "R14", "rule": "room sensor consent", "path": "app/api/v1/scenes.py", "old": "if settings.rights:\n            from app.services import consents", "new": "if False:\n            from app.services import consents", "test": "privacy::test_sensor_grant_needs_consent", "nth": 1}
 {"id": "R15", "rule": "phone recording", "path": "app/api/v1/phone.py", "old": "settings.rights", "new": "False", "test": "privacy::test_installed_phone", "nth": 1}
 {"id": "R16", "rule": "guest saved", "path": "app/api/v1/browser_camera.py", "old": "consents.record_guest(db, settings, place.id, \"web\")", "new": "pass", "test": "privacy::test_guest_and_phone", "nth": 3}
 {"id": "R17", "rule": "staff login switch", "path": "app/api/gate.py", "old": "caller.kind != \"operator\" or settings.staff_login", "new": "caller.kind != \"operator\"", "test": "privacy::test_age_and_scope", "nth": 1}

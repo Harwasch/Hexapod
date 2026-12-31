@@ -205,6 +205,8 @@ def test_coverage(engine: Engine) -> None:
 
 def test_gate_scope(api: TestClient, db: Session, engine: Engine, protected: None) -> None:
     settings = state(api).settings
+    # The off matrix sets an explicit false. Check the unconfigured default too.
+    assert Settings.model_fields["tenant_rls"].default is False
     assert not Settings(_env_file=None).tenant_rls
     a, b = login(api, "one"), login(api, "two")
     own = place(db, profile(api, a)["organization"]["id"])

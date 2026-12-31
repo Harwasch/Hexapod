@@ -322,8 +322,16 @@ def test_age_and_scope(rights: TestClient, settings: Settings, db: Session) -> N
     )
 
 
-def test_sensor_grant_needs_consent(rights: TestClient, settings: Settings, db: Session) -> None:
+def test_sensor_grant_needs_consent(
+    rights: TestClient, settings: Settings, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+
+    from app.api.v1 import scenes
+    from app.models.privacy import Consent
     from app.models.scene import Sensor
+    from app.schemas.scene import Grant
+    from app.services import live_wake
 
     scene = Scene(name="Room")
     db.add(scene)
@@ -331,12 +339,38 @@ def test_sensor_grant_needs_consent(rights: TestClient, settings: Settings, db: 
     sensor = Sensor(scene_id=scene.id, name="browser", kind="browser", simulated=False)
     db.add(sensor)
     db.commit()
+    grant = Mock(
+        return_value=Grant(
+            scene_id=scene.id, url="https://example.com", token=uuid4().hex, identity="example"
+        )
+    )
+    monkeypatch.setattr(scenes, "mint", grant)
+    monkeypatch.setattr(live_wake.WAKER, "nudge", Mock())
     r = rights.post(
         V + f"/scenes/{scene.id}/token",
         headers=bearer(settings.api_write_token or ""),
         json={"role": "sensor", "sensorId": str(sensor.id)},
     )
     assert r.status_code == 403 and "Recording" in r.text
+    path = V + f"/scenes/{scene.id}/token"
+    payload = {"role": "sensor", "sensorId": str(sensor.id)}
+    headers = bearer(settings.api_write_token or "") | {"x-recording-consent": "old"}
+    stale = rights.post(path, headers=headers, json=payload)
+    assert stale.status_code == 403 and "Recording" in stale.text
+    grant.assert_not_called()
+    receipt = select(Consent).where(Consent.guest_id == scene.id)
+    assert db.scalar(receipt) is None
+
+    headers["x-recording-consent"] = settings.recording_version
+    assert rights.post(path, headers=headers, json=payload).is_success
+    grant.assert_called_once_with(settings, scene.id, "sensor", sensor.id, can_subscribe=True)
+    row = db.scalars(receipt).one()
+    assert (row.document, row.version, row.surface, row.withdrawn_at) == (
+        "Recording",
+        settings.recording_version,
+        "web",
+        None,
+    )
 
 
 def test_pending_provider_is_inert(rights: TestClient, settings: Settings, db: Session) -> None:
