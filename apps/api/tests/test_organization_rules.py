@@ -232,6 +232,32 @@ def test_issuer_authority(api: TestClient, db: Session, sent: list[str], remove:
     } <= actions(db, p.owner_id)
 
 
+def test_no_links_and_suspension(api: TestClient, db: Session) -> None:
+    a = team(api, login(api, "a"))
+    p = place(db, a["X-Organization"])
+    path = V + f"/places/{p.id}"
+    read = V + f"/scenes/{p.id}"
+
+    def make(scope: str) -> Any:
+        return api.post(path + "/keys", headers=a, json={"label": "k", "scopes": [scope]})
+
+    view = bearer(make("place:view").json()["key"])
+    raw = bearer(make("place:read").json()["key"])
+    assert api.patch(V + "/organization", headers=a, json={"linksAllowed": False}).is_success
+    assert api.get(read, headers=view).status_code == 401
+    assert make("place:view").status_code == 403
+    api.app.state.settings.browser_camera = "on"  # type: ignore[attr-defined]
+    assert api.post(path + "/browser-camera/link", headers=a).status_code == 403
+    assert api.get(read, headers=raw).is_success
+    org = db.get_one(Account, p.owner_id)
+    org.suspended_at = utcnow()
+    db.commit()
+    assert api.get(read, headers=raw).status_code == 401
+    org.deleted_at, org.suspended_at = utcnow(), None
+    db.commit()
+    assert api.get(read, headers=raw).status_code == 401
+
+
 def test_inviter_rechecked(api: TestClient, db: Session, sent: list[str]) -> None:
     a = team(api, login(api, "a"))
     b = login(api, "b")
@@ -248,6 +274,72 @@ def test_inviter_rechecked(api: TestClient, db: Session, sent: list[str]) -> Non
     row.role = "admin"
     db.commit()
     assert accept(api, login(api, "c"), sent[-1]).status_code == 404
+
+
+def test_team_lifecycle(
+    api: TestClient, db: Session, sent: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "organizations", True)
+    sub = uuid4().hex
+    personal = login(api, "one", subject=sub)
+    a = team(api, personal)
+    org = a["X-Organization"]
+    p = place(db, org)
+    other = uuid4().hex
+    b = login(api, "two", subject=other)
+    issue(api, a, "two", "admin")
+    assert accept(api, b, sent[-1]).is_success
+    recipient = profile(api, b)["id"]
+    path = V + "/organization"
+    transfer = path + "/transfer"
+    for claims in (
+        {},
+        {"auth_time": int(utcnow().timestamp()) - 301},
+        {"auth_time": int(utcnow().timestamp()) + 60},
+    ):
+        stale = signed("one", sub, **claims) | {"X-Organization": org}
+        assert api.delete(path, headers=stale).status_code == 403
+        assert api.post(transfer, headers=stale, json={"personId": recipient}).status_code == 403
+
+    def fresh(name: str, subject: str) -> Headers:
+        return signed(name, subject, auth_time=int(utcnow().timestamp())) | {"X-Organization": org}
+
+    owner = fresh("one", sub)
+    new = fresh("two", other)
+    assert api.delete(path, headers=new).status_code == 403
+    assert api.post(transfer, headers=owner, json={"personId": str(uuid4())}).status_code == 404
+    assert api.post(transfer, headers=owner, json={"personId": recipient}).is_success
+    assert profile(api, a)["organization"]["role"] == "admin"
+    assert profile(api, b)["organization"]["role"] == "owner"
+    assert api.delete(path, headers=owner).status_code == 403
+    assert api.delete(path, headers=new).status_code == 202
+    assert api.get(V + "/scenes", headers=a).status_code == 404
+    assert api.get(V + "/scenes", headers=new).status_code == 404
+    assert api.post(path + "/cancel-deletion", headers=owner).status_code in (403, 404)
+    assert api.post(path + "/cancel-deletion", headers=new).is_success
+    assert api.get(V + f"/scenes/{p.id}", headers=a).is_success
+    assert api.delete(path, headers=new).is_success
+    place_retention.purge(db, utcnow() + timedelta(days=6), write=True)
+    db.commit()
+    db.expire_all()
+    assert db.get(Scene, p.id) is not None
+    db.execute(
+        text("UPDATE accounts SET deleted_at=now()-interval '8 days' WHERE id=:id"), {"id": org}
+    )
+    db.commit()
+    assert api.post(path + "/cancel-deletion", headers=new).status_code in (404, 409, 410)
+    place_retention.purge(db, utcnow() + timedelta(days=8), write=True)
+    db.commit()
+    assert not db.scalar(select(Scene.id).where(Scene.owner_id == UUID(org)))
+    assert not db.scalar(select(Membership).where(Membership.account_id == UUID(org)))
+    assert {
+        "organization.transferred",
+        "organization.restored",
+        "organization.purged",
+        "place.purged",
+    } <= actions(db, UUID(org))
 
 
 def test_team_limits(api: TestClient, db: Session) -> None:
@@ -287,6 +379,67 @@ def test_founder_and_shared_editor(api: TestClient, db: Session) -> None:
         assert api.delete(V + f"/{root}/{p.id}", headers=b).status_code == 404
 
 
+def test_link_policy(api: TestClient, db: Session) -> None:
+    a = team(api, login(api, "a"))
+    p = place(db, a["X-Organization"])
+    path = V + f"/places/{p.id}"
+
+    def make(**body: Any) -> Any:
+        return api.post(path + "/links", headers=a, json=body)
+
+    for days in (0, 1, 31, 365):
+        assert make(days=days).status_code == 422
+    for days in (7, 30, 90):
+        assert make(days=days).is_success
+    assert api.patch(V + "/organization", headers=a, json={"maxLinkDays": 365}).is_success
+    assert make(days=365).is_success
+    data = make().json()
+    share = db.get_one(PlaceShare, UUID(data["id"]))
+    assert share.expires_at and timedelta(days=6) < share.expires_at - utcnow() <= timedelta(days=7)
+
+    def redeem() -> Any:
+        return api.post(V + "/shares/open", json={"token": data["token"]})
+
+    one = redeem().json()["bearer"]
+    two = redeem().json()["bearer"]
+    assert one != two
+    logs = api.get(V + "/activity?action=link.opened", headers=a).json()
+    assert len(logs) == 1
+    assert "link.created" in actions(db, p.owner_id)
+    assert api.delete(path + "/shares/" + data["id"], headers=a).is_success
+    for session in (one, two):
+        assert api.get(V + f"/scenes/{p.id}", headers=bearer(session)).status_code == 401
+    assert redeem().status_code == 404
+
+
+@pytest.mark.parametrize("reason", ["expired", "place", "org", "links"])
+def test_open_session_checked(api: TestClient, db: Session, reason: str) -> None:
+    a = team(api, login(api, "a"))
+    p = place(db, a["X-Organization"])
+    data = api.post(
+        V + f"/places/{p.id}/links",
+        headers=a,
+        json={"days": 7},
+    ).json()
+
+    def redeem() -> Any:
+        return api.post(V + "/shares/open", json={"token": data["token"]})
+
+    h = bearer(redeem().json()["bearer"])
+    org = db.get_one(Account, p.owner_id)
+    if reason == "expired":
+        db.get_one(PlaceShare, UUID(data["id"])).expires_at = utcnow()
+    elif reason == "place":
+        p.deleted_at = utcnow()
+    elif reason == "org":
+        org.deleted_at = utcnow()
+    else:
+        org.settings = {"linksAllowed": False}
+    db.commit()
+    assert api.get(V + f"/scenes/{p.id}", headers=h).status_code == 401
+    assert redeem().status_code == 404
+
+
 @pytest.mark.parametrize("scope", ["organization", "sender", "address"])
 def test_mail_budget(api: TestClient, sent: list[str], scope: str) -> None:
     settings = api.app.state.settings  # type: ignore[attr-defined]
@@ -310,6 +463,13 @@ def test_mail_budget(api: TestClient, sent: list[str], scope: str) -> None:
         == 429
     )
     assert len(sent) == 1
+
+
+def test_link_request_limits(api: TestClient) -> None:
+    assert api.post(V + "/shares/open", json={"token": "x" * 4096}).status_code == 413
+    assert 429 in {
+        api.post(V + "/shares/open", json={"token": "x" * 43}).status_code for _ in range(60)
+    }
 
 
 def test_viewer_and_first_visit(
@@ -339,6 +499,29 @@ def test_viewer_and_first_visit(
     )
 
 
+def test_filtered_grants_and_csv(api: TestClient, db: Session) -> None:
+    a = team(api, login(api, "a"))
+    p = place(db, a["X-Organization"])
+    q = place(db, p.owner_id)
+    b = login(api, "b")
+    other = login(api, "b")
+    path = V + f"/places/{p.id}/shares"
+    key = api.post(path, headers=a, json={"email": "b@example.com", "role": "editor"}).json()["id"]
+    assert api.delete(V + f"/places/{q.id}/shares/{key}", headers=a).status_code == 404
+    read = V + f"/scenes/{p.id}"
+    assert api.get(read, headers=b).is_success
+    assert api.get(read, headers=other).status_code == 404
+    db.get_one(Account, p.owner_id).suspended_at = utcnow()
+    db.add(AuditEvent(account_id=p.owner_id, actor_kind="system", action="=test"))
+    db.commit()
+    assert api.patch(read, headers=b, json={"keepImproving": True}).status_code == 404
+    assert "'=test" in api.get(V + "/activity.csv", headers=a).text
+    assert (
+        api.get(V + "/me", headers=[*a.items(), ("X-Organization", str(p.owner_id))]).status_code
+        == 404
+    )
+
+
 def test_lock_checks_current_authority(api: TestClient, db: Session) -> None:
     from app.api.gate import Caller, lock_member
     from app.services.errors import NotFoundError
@@ -361,7 +544,7 @@ def test_first_login_serialized(api: TestClient, engine: Engine) -> None:
 
     h = signed("new")
     wait = Barrier(2)
-    seen = set()
+    seen: set[Any] = set()
 
     def meet(conn: Any, cursor: Any, stmt: str, *args: Any) -> None:
         if "FROM people" in stmt and conn not in seen and len(seen) < 2:
@@ -428,6 +611,28 @@ def test_team_daily_limit_is_separate(api: TestClient) -> None:
     assert api.post(V + "/organizations", headers=b, json={"name": "Second"}).status_code == 429
 
 
+def test_visitor_days(api: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.api.v1 import organizations
+
+    a = team(api, login(api, "a"))
+    p = place(db, a["X-Organization"])
+    link = api.post(V + f"/places/{p.id}/links", headers=a, json={}).json()
+
+    def visit(agent: str) -> None:
+        assert api.post(
+            V + "/shares/open", headers={"User-Agent": agent}, json={"token": link["token"]}
+        ).is_success
+
+    visit("Firefox")
+    visit("Firefox")
+    visit("Safari")
+    assert len(api.get(V + "/activity?action=link.opened", headers=a).json()) == 2
+    tomorrow = utcnow() + timedelta(days=1)
+    monkeypatch.setattr(organizations, "utcnow", lambda: tomorrow)
+    visit("Safari")
+    assert len(api.get(V + "/activity?action=link.opened", headers=a).json()) == 3
+
+
 def test_smtp_delivery_is_injectable(api: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     from email.message import EmailMessage
     from smtplib import SMTPException
@@ -448,6 +653,30 @@ def test_smtp_delivery_is_injectable(api: TestClient, monkeypatch: pytest.Monkey
     send.side_effect = SMTPException("internal detail")
     result = api.post(V + "/invites", headers=a, json={"email": "c@example.com", "role": "viewer"})
     assert result.status_code == 409 and "internal detail" not in result.text
+
+
+@pytest.mark.parametrize("role", ["viewer", "editor", "admin", "owner"])
+def test_signed_access_by_role(api: TestClient, db: Session, sent: list[str], role: str) -> None:
+    a = team(api, login(api, "one"))
+    p = place(db, a["X-Organization"])
+    h = login(api, "two")
+    issue(api, a, "two", role)
+    assert accept(api, h, sent[-1]).is_success
+    h["X-Organization"] = a["X-Organization"]
+    assert api.get(V + f"/scenes/{p.id}", headers=h).is_success
+    assert api.patch(V + f"/scenes/{p.id}", headers=h, json={"keepImproving": True}).is_success == (
+        role != "viewer"
+    )
+    assert api.get(V + "/memberships", headers=h).is_success == (role in ("admin", "owner"))
+    assert api.patch(V + "/organization", headers=h, json={"name": "Team"}).is_success == (
+        role == "owner"
+    )
+    assert api.get(V + "/activity.csv", headers=h).is_success == (role in ("admin", "owner"))
+    assert api.get(V + f"/places/{p.id}/keys", headers=h).is_success == (role != "viewer")
+    assert api.get(V + f"/places/{p.id}/support", headers=h).is_success == (
+        role in ("admin", "owner")
+    )
+    assert api.get(V + "/workspace", headers=h).status_code in (403, 404)
 
 
 def test_replaced_founder_has_no_explicit_access(api: TestClient, db: Session) -> None:
@@ -546,3 +775,10 @@ def test_team_ownership_limit(api: TestClient) -> None:
     h = login(api, "one")
     team(api, h)
     assert api.post(V + "/organizations", headers=h, json={"name": "Next"}).status_code == 429
+
+
+def test_unverified_link_is_not_an_email_share(api: TestClient, db: Session) -> None:
+    a = team(api, login(api, "owner"))
+    p = place(db, a["X-Organization"])
+    assert api.post(V + f"/places/{p.id}/links", headers=a, json={}).is_success
+    assert api.get(V + f"/scenes/{p.id}", headers=login(api, "b", False)).status_code == 404

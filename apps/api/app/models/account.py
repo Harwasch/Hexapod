@@ -216,7 +216,6 @@ class PlaceShare(UUIDPrimaryKeyMixin, Base):
     person_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("people.id", ondelete="CASCADE"))
     role: Mapped[str] = mapped_column(String(16))
     token_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
-    session_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
@@ -233,6 +232,14 @@ class AuditEvent(Base):
     user_agent: Mapped[str | None] = mapped_column(String(160))
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     detail: Mapped[dict[str, str]] = mapped_column(JSONB, default=dict)
+
+
+class ShareSession(Base):
+    __tablename__ = "share_sessions"
+    session_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    share_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("place_shares.id", ondelete="CASCADE"), index=True
+    )
 
 
 class InviteDelivery(UUIDPrimaryKeyMixin, Base):

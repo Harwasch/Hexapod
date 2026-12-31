@@ -45,6 +45,7 @@ from app.models.account import (
     Account,
     Membership,
     PlaceShare,
+    ShareSession,
     SupportGrant,
 )
 from app.models.base import utcnow
@@ -86,6 +87,7 @@ class Caller:
     role: str = ""
     suspended: bool = False
     shared_place: uuid.UUID | None = None
+    auth_time: int | None = None
 
     @property
     def founder(self) -> bool:
@@ -599,6 +601,8 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
                 claims,
                 selected[0] if selected else None,
                 lambda: _admit(request, settings, db),
+                allow_deleted=bool(selected)
+                and request.url.path == V1 + "/organization/cancel-deletion",
             )
             return Caller(
                 "customer",
@@ -608,6 +612,7 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
                 email=email,
                 role=role,
                 suspended=org.suspended_at is not None,
+                auth_time=stamp if type(stamp := claims.get("auth_time")) is int else None,
             )
         customer = customer_auth.account_for(
             session(), settings, claims, admit=lambda: _admit(request, settings, session())
@@ -675,6 +680,9 @@ ORGANIZATION_ROUTES = {
     ("GET", V1 + "/organizations"): "viewer",
     ("POST", V1 + "/organizations"): "viewer",
     ("PATCH", V1 + "/organization"): "owner",
+    ("DELETE", V1 + "/organization"): "owner",
+    ("POST", V1 + "/organization/transfer"): "owner",
+    ("POST", V1 + "/organization/cancel-deletion"): "owner",
     ("POST", V1 + "/organization/leave"): "viewer",
     ("GET", V1 + "/memberships"): "admin",
     ("PATCH", V1 + "/memberships/{person_id}"): "admin",
@@ -745,9 +753,10 @@ def _link_caller(db: Session, token: str) -> Caller:
     match = db.execute(
         select(PlaceShare, Account)
         .join(Account)
+        .join(ShareSession, ShareSession.share_id == PlaceShare.id)
         .join(Scene, Scene.id == PlaceShare.scene_id)
         .where(
-            PlaceShare.session_hash == place_keys.digest(token),
+            ShareSession.session_hash == place_keys.digest(token),
             PlaceShare.expires_at > utcnow(),
             Scene.owner_id == Account.id,
             Scene.deleted_at.is_(None),

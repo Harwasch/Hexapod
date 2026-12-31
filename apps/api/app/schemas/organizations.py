@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints
 from pydantic.alias_generators import to_camel
 
 Role = Literal["owner", "admin", "editor", "viewer"]
@@ -44,6 +44,8 @@ class OrganizationRead(Model):
     kind: Literal["personal", "team"]
     role: Role
     links_allowed: bool
+    max_link_days: Literal[7, 30, 90, 365]
+    purge_after: datetime | None
     suspended: bool
     plan: str
 
@@ -55,6 +57,15 @@ class MyProfile(PersonRead):
 class OrganizationUpdate(Model):
     name: Name | None = None
     links_allowed: bool | None = None
+    max_link_days: Literal[7, 30, 90, 365] | None = None
+
+
+class Transfer(Model):
+    person_id: UUID
+
+
+class OrganizationDeletion(Model):
+    purge_after: datetime
 
 
 class OrganizationMember(PersonRead):
@@ -87,7 +98,7 @@ class ShareByEmail(Model):
 
 
 class LinkInput(Model):
-    expires_at: AwareDatetime
+    days: Literal[7, 30, 90, 365] = 7
 
 
 class PlaceShareRead(Model):

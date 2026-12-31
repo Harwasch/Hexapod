@@ -84,7 +84,7 @@ def test_shared_history(api: TestClient, db: Session, sent: list[str], surface: 
         secret = api.post(
             place + "/links",
             headers=a,
-            json={"expiresAt": (utcnow() + timedelta(hours=1)).isoformat()},
+            json={"days": 7},
         ).json()["token"]
         h = bearer(api.post(V + "/shares/open", json={"token": secret}).json()["bearer"])
     else:

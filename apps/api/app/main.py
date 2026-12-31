@@ -97,6 +97,7 @@ def _problem(
 #: radius are well under a hundred; a scan request's outline is up to fifty county parcels'
 #: polygons, a few kilobytes each.
 PUBLIC_BODY_LIMITS: dict[str, int] = {
+    "/api/v1/shares/open": 1024,
     "/api/v1/tapo/device": 1024,
     "/api/v1/places/pairing/browser": 1024,
     "/api/v1/public/": 4_096,
@@ -111,6 +112,7 @@ BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
 #: Each open route's per-client bucket (an attribute of RateLimits), taken in the same middleware
 #: as the body cap: before the body is read, so a malformed body spends a token like any other.
 PUBLIC_RATE_LIMITS: dict[str, str] = {
+    "/api/v1/shares/open": "share_opens",
     "/api/v1/tapo/device": "bridge_create",
     "/api/v1/tapo/poll": "bridge_poll",
     "/api/v1/places/pairing/browser": "browser_create",
@@ -335,7 +337,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return _problem(
                 status.HTTP_403_FORBIDDEN, "Forbidden", "Outside the modeling worker's scope."
             )
-        bucket = PUBLIC_RATE_LIMITS.get(request.url.path)
+        path = request.url.path
+        if path.startswith("/api/v1/shares/open") and not settings.organizations:
+            path = ""
+        bucket = PUBLIC_RATE_LIMITS.get(path)
         if bucket is not None and request.method in BODY_METHODS:
             try:
                 getattr(limits_of(request), bucket).take(
@@ -343,7 +348,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
             except RateLimited as limited:
                 return _rate_limited(limited)
-        cap = public_body_limit_of(request.url.path)
+        cap = public_body_limit_of(path)
         if cap is not None and request.method in BODY_METHODS:
             length = request.headers.get("content-length")
             if length is None:

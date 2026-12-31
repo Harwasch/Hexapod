@@ -74,14 +74,20 @@ def upgrade() -> None:
             person_id uuid REFERENCES people ON DELETE CASCADE,
             role varchar(16) NOT NULL CHECK (role IN ('editor','viewer')),
             token_hash varchar(64) UNIQUE,
-            session_hash varchar(64) UNIQUE,
             expires_at timestamptz,
             UNIQUE (scene_id,email),
-            CHECK ((email IS NOT NULL AND token_hash IS NULL AND session_hash IS NULL AND expires_at IS NULL)
+            CHECK ((email IS NOT NULL AND token_hash IS NULL AND expires_at IS NULL)
                 OR (email IS NULL AND person_id IS NULL AND role='viewer' AND expires_at IS NOT NULL
-                    AND (token_hash IS NULL) <> (session_hash IS NULL)))
+                    AND token_hash IS NOT NULL))
         )
     """)
+    op.execute("""
+        CREATE TABLE share_sessions (
+            session_hash varchar(64) PRIMARY KEY,
+            share_id uuid NOT NULL REFERENCES place_shares ON DELETE CASCADE
+        )
+    """)
+    op.create_index("ix_share_sessions_share_id", "share_sessions", ["share_id"])
     op.execute("""
         ALTER TABLE place_keys ADD issued_by uuid REFERENCES people ON DELETE SET NULL
     """)
@@ -138,6 +144,7 @@ def downgrade() -> None:
     op.drop_column("usage_events", "person_id")
     op.drop_column("place_keys", "issued_by")
     for table in (
+        "share_sessions",
         "place_shares",
         "organization_invites",
         "memberships",

@@ -288,6 +288,7 @@ def test_entitlements_and_suspension(api: TestClient, db: Session) -> None:
     settings = api.app.state.settings  # type: ignore[attr-defined]
     assert api.get(V + "/entitlements", headers=t).json() == dict(
         plan="default",
+        ownedTeams=3,
         seats=None,
         storageBytes=None,
         dailyBuilds=settings.customer_daily_builds,
@@ -357,7 +358,7 @@ def test_shares_and_links(api: TestClient, db: Session) -> None:
     opened = redeem(secret)
     assert opened.status_code == 200, opened.text
     h = bearer(opened.json()["bearer"])
-    assert redeem(secret).status_code == 404
+    assert redeem(secret).json()["bearer"] != h["Authorization"].split()[1]
     assert api.get(read, headers=h).is_success
     assert api.get(V + "/scenes", headers=h).status_code in (403, 404)
     assert api.get(V + f"/scenes/{other.id}", headers=h).status_code in (403, 404)
@@ -423,7 +424,7 @@ def checked_operations(operations: dict[tuple[str, str], Any]) -> dict[tuple[str
         rank, m, p = line.split()
         policy[m, p] = rank
     assert operations.keys() == policy.keys()
-    assert len(operations) == 489
+    assert len(operations) == 492
     return policy
 
 
@@ -445,10 +446,10 @@ def test_every_operation_by_role_and_place(
     policy = checked_operations(operations)
     settings = api.app.state.settings  # type: ignore[attr-defined]
     settings.customer_daily_builds = 1000
-    tenants = [Account() for _ in range(3)]
+    tenants = [Account() for _ in range(4)]
     db.add_all(tenants)
     db.flush()
-    own, _other, shared = [org.id for org in tenants]
+    own, _other, shared, editable = [org.id for org in tenants]
     locations = []
     for org in tenants:
         scene = Scene(owner_id=org.id, name="Test")
@@ -470,7 +471,12 @@ def test_every_operation_by_role_and_place(
         locations.append((org.id, scene.id, scan.id, site.id, capture.id))
     db.add(
         PlaceShare(
-            scene_id=locations[-1][1], account_id=shared, email="share@example.com", role="viewer"
+            scene_id=locations[-2][1], account_id=shared, email="share@example.com", role="viewer"
+        )
+    )
+    db.add(
+        PlaceShare(
+            scene_id=locations[-1][1], account_id=editable, email="share@example.com", role="editor"
         )
     )
     who = Person(principal_id=uuid4().hex, email="share@example.com")
@@ -478,9 +484,25 @@ def test_every_operation_by_role_and_place(
     db.commit()
     ranks = ["viewer", "editor", "admin", "owner"]
     walked = 0
-    for role in ranks:
+    edits = {
+        "PATCH /places/{scene_id}",
+        "PATCH /scenes/{scene_id}",
+        "POST /scenes/{scene_id}/build",
+        "GET /scenes/{scene_id}/scans/{scan_id}/improve-options",
+        "POST /scenes/{scene_id}/scans/{scan_id}/improve",
+        "POST /places/{scene_id}/scenes/{group}/pose",
+        "POST /places/{scene_id}/placements/{batch}/undo",
+        "PUT /scenes/{scene_id}/sensors/{sensor_id}/calibration",
+        "DELETE /places/{scene_id}/scans/{scan_id}",
+        "DELETE /scenes/{scene_id}/scans/{scan_id}",
+        "POST /places/{scene_id}/scans/{scan_id}/restore",
+        "POST /scenes/{scene_id}/scans/{scan_id}/restore",
+    }
+    for role in [*ranks, "link"]:
 
         def identify(*args: object, role: str = role) -> gate.Caller:
+            if role == "link":
+                return gate.Caller("customer", shared, role="viewer", shared_place=locations[-2][1])
             return gate.Caller("customer", own, person_id=who.id, role=role, email=who.email)
 
         monkeypatch.setattr(gate, "identify", identify)
@@ -515,11 +537,11 @@ def test_every_operation_by_role_and_place(
                     }
                 )
                 allowed = minimum == "public" or (
-                    minimum in ranks and ranks.index(role) >= ranks.index(minimum)
+                    role in ranks and minimum in ranks and ranks.index(role) >= ranks.index(minimum)
                 )
-                if tenant_id != own and params.keys() & ids.keys():
+                if role == "link" or (tenant_id != own and params.keys() & ids.keys()):
                     allowed = (
-                        tenant_id == shared
+                        (tenant_id == shared or (tenant_id == editable and role != "link"))
                         and minimum == "viewer"
                         and "scene_id" in params
                         and not any(
@@ -534,13 +556,16 @@ def test_every_operation_by_role_and_place(
                             )
                         )
                     )
+                    if tenant_id == editable and role != "link":
+                        template = path.split("/v1", 1)[1].replace("{place_id}", "{scene_id}")
+                        allowed |= f"{method} {template}" in edits
                 try:
                     gate._judge(req, settings, lambda: db)  # type: ignore[arg-type]
                     actual = True
                 except (ForbiddenError, NotFoundError):
                     actual = False
                 assert actual == allowed, (method, path, role, tenant_id)
-    assert walked == 489 * 4 * 3
+    assert walked == 492 * 5 * 4
 
 
 def test_switch_defaults_and_console(caplog: pytest.LogCaptureFixture) -> None:
@@ -574,9 +599,7 @@ def test_link_race_and_suspension(api: TestClient, db: Session, engine: Engine) 
     path = V + f"/places/{scene.id}/links"
 
     def create() -> str:
-        r = api.post(
-            path, headers=h, json={"expiresAt": (utcnow() + timedelta(days=1)).isoformat()}
-        )
+        r = api.post(path, headers=h, json={"days": 7})
         return str(r.json()["token"])
 
     secret = create()
@@ -584,13 +607,13 @@ def test_link_race_and_suspension(api: TestClient, db: Session, engine: Engine) 
     def open_once() -> Response:
         return api.post(V + "/shares/open", json={"token": secret})
 
-    assert parallel(engine, open_once, open_once) == [200, 404]
+    assert parallel(engine, open_once, open_once) == [200, 200]
     secret = create()
     view = bearer(open_once().json()["bearer"])
     org.suspended_at = utcnow()
     db.commit()
     assert api.get(V + f"/scenes/{scene.id}", headers=view).status_code == 401
-    assert api.post(path, headers=h, json={"expiresAt": utcnow().isoformat()}).status_code == 403
+    assert api.post(path, headers=h, json={"days": 7}).status_code == 403
 
 
 def test_support_visits_and_bulk_revocations(api: TestClient, db: Session) -> None:
@@ -746,7 +769,7 @@ def test_each_organization_route_admits_a_signed_in_owner(api: TestClient, db: S
         assert gate.caller_of(req).customer_route and gate.caller_of(req).owner_id == org
         assert (method, path) in gate.CUSTOMER_ROUTES
         walked += 1
-    assert walked == 22
+    assert walked == 25
 
 
 def test_new_route_needs_a_role_entry(api: TestClient) -> None:
