@@ -22,7 +22,7 @@ func ninthSpin(_ world: SimulatedWorld, arc: Bool = false) -> SpinScan {
     let t = Double(scan.keyframes.count) / 2
     var key = world.render(camera: camera, time: t, rgb: false)
     var d = world.phoneDepth(camera: camera, time: t)
-    if bound > 0 { d.positionBound = 0.06 }
+    if bound > 0 { d.positionBound = arc ? bound : 0.06 }
     key.depth = d
     scan.keyframes.append(key)
   }

@@ -82,3 +82,21 @@ func hasTexture(_ f: CameraFrame) -> Bool {
   }
   return cells >= 24
 }
+
+extension AircraftReadings {
+  /// Synthetic camera clips begin in an already running flight. Give the
+  /// controller a quarter second of steady initial conditions before the
+  /// first exposure. Never invent a receipt for a dropped or late packet.
+  mutating func sample(_ truth: Telemetry, clip: inout CameraFrame) -> Telemetry {
+    var input = truth
+    clip.time += 0.25
+    if truth.receivedAt == 0 {
+      for tick in 0...4 {
+        input.receivedAt = Double(tick) / 20
+        enqueue(input)
+      }
+    }
+    input.receivedAt = truth.receivedAt + 0.25
+    return sample(input)
+  }
+}
