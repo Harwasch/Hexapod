@@ -1944,7 +1944,8 @@ async def test_ring_retains_only_planes_and_measures_once(monkeypatch):
         chosen = (await client.match(ring, 3000, None)).live[0]
         assert chosen.stamp == 2997 and chosen.sharp >= 12
         del chosen
-        await asyncio.sleep(0)
+        # The thread drops its last result just after handing it over.
+        await asyncio.get_running_loop().run_in_executor(client.pixels, int)
         assert all(ref() is None for ref in seen)
     assert measures == 4
     assert len(seen) == 6
