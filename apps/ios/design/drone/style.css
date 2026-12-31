@@ -41,7 +41,7 @@ main {
   height: min(100dvh, 956px);
   position: relative;
   overflow: hidden;
-  background: radial-gradient(ellipse at 50% 47%, #282c2b, var(--bg) 68%);
+  background: radial-gradient(ellipse at 50% 47%, var(--up), var(--bg) 68%);
 }
 main:before {
   content: "";
@@ -133,7 +133,7 @@ header span {
 }
 section {
   position: absolute;
-  left: 24px;
+  left: 20px;
   top: 15%;
   pointer-events: none;
 }
@@ -160,10 +160,10 @@ section {
 }
 h1 {
   margin: 6px 0;
-  font-size: min(calc(40px * var(--type)), 10.5vw);
+  font-size: min(calc(40px * var(--type)), 11vw);
   font-weight: 600;
   line-height: 1.04;
-  letter-spacing: -0.045em;
+  letter-spacing: -0.025em;
 }
 footer {
   position: absolute;
@@ -177,10 +177,10 @@ footer {
 .panel {
   width: 100%;
   padding: 0 20px;
-  min-height: 60px;
+  min-height: 56px;
   border-radius: 20px;
-  background: var(--ink);
-  color: var(--bg);
+  background: var(--line);
+  color: var(--ink);
   font-size: calc(17px * var(--type));
   font-weight: 600;
   display: flex;
@@ -193,6 +193,11 @@ footer {
   background: var(--up);
   color: var(--ink);
   box-shadow: inset 0 0 0 1px var(--line);
+}
+.stop {
+  background: var(--ink);
+  color: var(--bg);
+  min-height: 60px;
 }
 .panel {
   justify-content: space-between;
@@ -207,28 +212,28 @@ footer {
 .slide b {
   width: 56px;
   height: 56px;
-  background: var(--ink);
-  color: var(--bg);
+  background: var(--line);
+  color: var(--ink);
   position: absolute;
   left: 6px;
   display: grid;
   place-items: center;
-  border-radius: 16px;
+  border-radius: 12px;
   pointer-events: none;
 }
 .switch {
   border-radius: 99px;
-  width: 51px;
-  height: 31px;
-  padding: 3px;
+  width: 40px;
+  height: 24px;
+  padding: 4px;
   background: var(--line);
   flex-shrink: 0;
 }
 .switch:after {
   content: "";
   display: block;
-  width: 25px;
-  height: 25px;
+  width: 16px;
+  height: 16px;
   background: var(--ink);
   border-radius: 50%;
   transition: transform 0.2s;
@@ -238,7 +243,7 @@ footer {
 }
 [aria-checked="true"] .switch:after {
   background: var(--bg);
-  transform: translateX(20px);
+  transform: translateX(16px);
 }
 #edges button {
   position: absolute;
@@ -278,9 +283,12 @@ aside span {
   left: 6px;
   font-weight: 600;
   font-size: calc(13px * var(--type));
-  background: #101212c9;
-  padding: 3px 7px;
-  border-radius: 12px;
+  background: #1c1e1ee0;
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 99px;
 }
 aside span:before,
 .rec:before {
@@ -315,6 +323,13 @@ progress {
   width: 100%;
   height: 5px;
   overflow: hidden;
+  border-radius: 8px;
+}
+progress {
+  background: var(--line);
+}
+progress::-moz-progress-bar {
+  background: var(--ink);
   border-radius: 8px;
 }
 progress::-webkit-progress-bar {
@@ -376,9 +391,6 @@ progress::-webkit-progress-value {
 }
 #edges .obstacle:before {
   display: none;
-}
-[data-state="done"] {
-  background: radial-gradient(ellipse at 52% 51%, #594634 0%, #252420 33%, var(--bg) 65%);
 }
 [data-state="done"] #world {
   filter: drop-shadow(0 20px 20px #000b);
