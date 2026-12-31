@@ -118,6 +118,12 @@ private actor OfflineRadio: Neo2BLE, Neo2UDP {
   let pilot = FlightGuard(drone: radio)
   #expect(try await pilot.claimUnresolvedFlight() == nil)
   try journal.mark(peer)
+  func abandonBeforeConnect() async throws {
+    let prior = FlightGuard(drone: adapter())
+    _ = try #require(try await prior.claimUnresolvedFlight())
+  }
+  try await abandonBeforeConnect()
+  #expect(try journal.pending() == peer)
   let claim = try #require(try await pilot.claimUnresolvedFlight())
   let rival = FlightGuard(drone: adapter())
   await #expect(throws: DroneFailure.self) { try await rival.claimUnresolvedFlight() }

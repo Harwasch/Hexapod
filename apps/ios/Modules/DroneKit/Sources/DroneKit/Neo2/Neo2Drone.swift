@@ -71,6 +71,10 @@ public actor Neo2Drone: Drone, MotionRevoking, ProtectedDescent {
   }
   #endif
 
+  // Dropping an unopened claim must not strand the radio. The durable flight
+  // remains unresolved for the next owner.
+  deinit { RadioOwner.shared.release(owner) }
+
   public var rawProximity: Data? { observations.ring }
 
   // Acquire before opening the radio. Hold the same exclusive owner through
@@ -91,7 +95,7 @@ public actor Neo2Drone: Drone, MotionRevoking, ProtectedDescent {
   }
 
   func confirmGroundByPersonPress(_ receipt: UnresolvedFlight) async throws {
-    guard receipt === claim, let peer = unresolved, !service.ready(now),
+    guard receipt === claim, let peer = unresolved, !ready, !service.ready(now),
       now - lastAirborne > 0.5, try journal.pending() == peer
     else { throw DroneFailure.refused("Recovery not releasable") }
     try journal.clear()
@@ -425,6 +429,7 @@ public actor Neo2Drone: Drone, MotionRevoking, ProtectedDescent {
     timer?.cancel()
     reader = nil
     timer = nil
+    ready = false
     service = Service(identity: identity)
     commands.removeAll()
     takeOffAt = nil
