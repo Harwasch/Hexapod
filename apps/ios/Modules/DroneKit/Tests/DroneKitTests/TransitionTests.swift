@@ -59,7 +59,9 @@ private func crossing(_ profile: DroneProfile = transitionProfile) -> Fixture {
 
 /// An observed rectangular room. Beyond each face is unknown or solid.
 /// The map's independent flight ceiling need not coincide with the roof.
-struct TransitionRoom: FreeSpace {
+struct TransitionRoom: DraughtSpace {
+  var opening = false
+  func crossesOpening(from: SIMD3<Double>, to: SIMD3<Double>, halfExtents: SIMD3<Double>) -> Bool { opening }
   var low = SIMD3<Double>(repeating: -12)
   var high = SIMD3<Double>(repeating: 12)
   var ceiling: Double? = 12

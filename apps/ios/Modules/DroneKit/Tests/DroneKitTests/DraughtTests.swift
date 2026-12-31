@@ -110,7 +110,8 @@ private func forceFixture() -> Fixture {
     baseline.prime()
     baseline.pose = f.pose
     baseline.wish = approaching.wish
-    #expect(issueTransition(baseline, room: door).sticks != .neutral)
+    // Reconstructing a profile without optional drag must not bypass protection.
+    #expect(issueTransition(baseline, room: door).sticks == .neutral)
   }
 }
 
@@ -364,4 +365,26 @@ private struct ForcedPassage {
   monitor.observe(visual: [0.2,0,0], poseTime: 0, fc: nil, motionTime: 0)
   monitor.observe(visual: [0.23,0,0], poseTime: 0.1, fc: nil, motionTime: 0)
   #expect(monitor.exceeded)
+}
+
+@Test func persistentResidualHasNoFiniteStopEvenWithoutRotorDrag() {
+  for wind in [0.0001, 0.15, 0.30, 0.45, .nan] {
+    let radius = Draught.reserve(drift: 0, error: 0.03, reaction: 0.35,
+      brake: 0.9, kMax: 0, windChange: 0, residual: wind)
+    #expect(radius.isInfinite)
+  }
+}
+
+@Test func cannotLaunchBetweenJambs() {
+  var f = Fixture(core: testCore(neoProfile))
+  f.prime(launch: false)
+  var door = TransitionRoom()
+  door.low.x = -0.73
+  door.high.x = 0.73
+  f.pose.time = 0.4
+  f.telemetry = .init(receivedAt: 0.4, flight: .grounded, motorsOn: false,
+    batteryPercent: 90, height: 0, velocity: .zero, attitude: .zero)
+  let decision = f.core.step(now: 0.4, wish: f.wish, pose: f.pose, telemetry: f.telemetry,
+    pictureAt: 0.4, space: door, appAt: 0.4, command: .takeOff, returnSeconds: 1)
+  #expect(decision.action == .none && decision.reason == .noDraughtStop)
 }

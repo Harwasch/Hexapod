@@ -30,7 +30,11 @@ package enum Draught {
   /// beneficial damping, so even an edge that arrives late is covered.
   /// The brake must be able to hold zero against the continuing push.
   static func reserve(drift: Double, error: Double, reaction: Double, brake: Double,
-    kMax: Double = upper, windChange: Double = reversal) -> Double {
+    kMax: Double = upper, windChange: Double = reversal, residual: Double = 0) -> Double {
+    // This component is external to the station keeper. Even an ideal
+    // stop of the commanded motion cannot terminate it. Its integral
+    // over an unbounded hover is infinite for any positive speed.
+    guard residual == 0 else { return .infinity }
     guard [drift, error, reaction, brake, kMax, windChange].allSatisfy({ $0.isFinite && $0 >= 0 })
     else { return .infinity }
     let push = kMax * windChange

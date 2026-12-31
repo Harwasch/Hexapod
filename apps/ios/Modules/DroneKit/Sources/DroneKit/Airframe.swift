@@ -20,6 +20,12 @@ public extension DroneProfile {
     return [support(h.x, h.z), h.y, support(h.z, h.x)]
   }
 
+  // A change of wish cannot reset the yaw in the filters. Use the
+  // same interval for the hull and the commanded direction.
+  static func headingError(age: Double, rate: Double) -> Double {
+    0.15 + rate * (PoseEstimate.captureLag + age + 0.10 + 0.25 + 0.075 + 0.12)
+  }
+
   func sweptBody(heading: Double?, age: Double, rate: Double, tilt: Double) -> SIMD3<Double> {
     let h = halfExtents
     let radius = hypot(h.x, h.z)
@@ -38,7 +44,7 @@ public extension DroneProfile {
     // Assumed 0.15 rad heading bound. Charge receipt lag, decision age, delivery
     // and neutral, plus the integrated tails of BOTH simulated yaw filters.
     // The maximum rate includes every previous command in this sortie.
-    let angle = 0.15 + rate * (0.085 + age + 0.10 + 0.25 + 0.075 + 0.12)
+    let angle = Self.headingError(age: age, rate: rate)
     let level = yawEnvelope(heading: heading ?? .nan, uncertainty: angle)
     // Simulated body stays level. Additionally stress an assumed 0.20 rad
     // tilt about any horizontal axis during gusts and braking. Horizontal

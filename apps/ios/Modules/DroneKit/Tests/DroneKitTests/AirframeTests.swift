@@ -41,9 +41,11 @@ var neoProfile: DroneProfile {
   f.pose.velocityError = 0.01
   f.wish.velocity = [0, 0, -0.1]
   var room = TransitionRoom()
-  room.high.x = 0.397
+  room.low.y = -0.85
+  let extra = 1 + 0.085 * 0.57
+  room.high.x = extra + 0.397
   #expect(issueTransition(f, room: room).sticks == .neutral) // wash as well as room air
-  room.high.x = 0.439
+  room.high.x = extra + 0.439
   #expect(issueTransition(f, room: room).sticks.forward > 0)
   var biased = f
   biased.telemetry.attitude = [0, 0.151, 0]
@@ -64,12 +66,12 @@ var neoProfile: DroneProfile {
   f.pose.velocity = .zero
   f.pose.velocityError = 0.01
   f.wish.velocity = [0,0,-0.001]
-  for width in [80, 86, 87] {
+  for width in [80, 86, 87, 100, 120, 146] {
     var door = TransitionRoom()
     door.high.x = Double(width) / 200
     door.low.x = -door.high.x
     let pass = issueTransition(f, room: door).sticks.forward > 0
-    #expect(pass == (width == 87))
+    #expect(!pass)
   }
   // Express each endpoint in local coordinates. A convex square also
   // contains every intervening box. Move along the longer hull dimension.
@@ -81,7 +83,7 @@ var neoProfile: DroneProfile {
       room.high = [half - offset, 1.35, half]
       f.wish.velocity = [0.001,0,0]
       let pass = issueTransition(f, room: room).sticks.right > 0
-      #expect(pass == (width == 137))
+      #expect(!pass)
     }
   }
 }

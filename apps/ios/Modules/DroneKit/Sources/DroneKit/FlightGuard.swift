@@ -14,7 +14,7 @@ public struct FlightGuardCore: Sendable {
   }
   /// Why the pilot needs help now, independent of what initiated the landing.
   public enum HelpReason: Sendable, Equatable {
-    case landingSiteUnverified, noSafeDiversion, reentryBlocked
+    case landingSiteUnverified, noSafeDiversion, reentryBlocked, uncontrolledDrift
     case landingUnacknowledged, descentStalled, confirmationRequested
   }
   public struct Decision: Sendable, Equatable {
@@ -64,7 +64,7 @@ public struct FlightGuardCore: Sendable {
   private var air = HoverAir()
   private var push = PushMonitor()
   private var lastNeutral = false
-  /// Local planning allowance only. Every emergency stop uses profile.wind.
+  /// Diagnostic only. The guard never spends a lower hover reading on motion.
   public var windAllowance: Double { air.bound ?? profile.wind }
 
   public private(set) var rotorWashAllowance = 0.12
@@ -337,8 +337,10 @@ public struct FlightGuardCore: Sendable {
     let vertical = body.rotation.rotate(SIMD3(0, 1, 0))
     let tilt = atan2(hypot(vertical.x, vertical.z), vertical.y)
     let heading = !coarse && headingOffset != nil ? body.rotation.heading : nil
-    let sweptBody = profile.sweptBody(heading: heading, age: age,
-      rate: max(peakYawRate, min(abs(wish.turn), full.turn)), tilt: tilt)
+    let yawRate = max(peakYawRate, min(abs(wish.turn), full.turn))
+    let sweptBody = profile.sweptBody(heading: heading, age: age, rate: yawRate, tilt: tilt)
+    let headingError = DroneProfile.headingError(age: age, rate: max(0.1, yawRate))
+    let transverse = sin(min(Double.pi / 2, headingError))
     let box = sweptBody + SIMD3(repeating: margin)
     let launching = down && command == .takeOff
     if !launching && (wish.phase == .land || wish.phase == .done) { seeking = seeking ?? .explorer }
@@ -387,7 +389,7 @@ public struct FlightGuardCore: Sendable {
       let path = stop(peak)
       let radius = proofPose.sweepBound(age: age, speed: peak, braking: brake,
         wind: profile.wind + maxWash)
-      let excursion = radius + drift + discrepancy + path * (1 + sin(0.15 + 0.1 * reaction))
+      let excursion = radius + drift + discrepancy + path * (1 + transverse)
       rotorWashAllowance = Airflow.wash(at: position, excursion: excursion, in: space)
     }
     let emergencyWind = profile.wind + rotorWashAllowance
@@ -403,7 +405,7 @@ public struct FlightGuardCore: Sendable {
     }
     var draughtBlocked = false
     func canStopInAir(_ unit: SIMD3<Double>, _ distance: Double, _ sweep: SIMD3<Double>) -> Bool {
-      guard profile.requiresDraughtProof, unit.x != 0 || unit.z != 0 else { return true }
+      guard profile.requiresDraughtProof, launching || unit.x != 0 || unit.z != 0 else { return true }
       guard !push.exceeded else { return false }
       guard Draught.exposed(in: space, at: position, along: unit, distance: distance,
         sweep: sweep) else { return true }
@@ -411,7 +413,8 @@ public struct FlightGuardCore: Sendable {
       // the total speed, so the brake is spent once across all axes.
       // Use capture at age zero as the rate error already spans the age.
       let radius = Draught.reserve(drift: max(momentum, cap), error: 3 * max(0.01, proofPose.velocityError) + maxWash,
-        reaction: age + Draught.reaction, brake: min(0.9, brake))
+        reaction: PoseEstimate.captureLag + age + Draught.reaction, brake: min(0.9, brake),
+        residual: profile.wind)
       let fixed = sweptBody + SIMD3(0, discrepancy, 0)
         + SIMD3(repeating: 0.08 + proofPose.positionBound(age: 0))
       guard radius.isFinite, (sweep - fixed).min() > radius else {
@@ -425,7 +428,7 @@ public struct FlightGuardCore: Sendable {
       // A direction-dependent drift bound should shrink with the distance we actually
       // authorize. Otherwise a long hypothetical stop can seal even a short safe move.
       func fits(_ distance: Double) -> Bool {
-        let spread = distance * hypot(unit.x, unit.z) * sin(0.15 + 0.1 * reaction)
+        let spread = distance * hypot(unit.x, unit.z) * transverse
         let extra = max(0, proofRadius(distance) + 0.08 - margin)
         let swept = envelope + SIMD3(spread + extra, extra, spread + extra)
         let end = position + unit * distance
@@ -501,7 +504,9 @@ public struct FlightGuardCore: Sendable {
       let recoveryCap = min(0.25, cruise, full.right, full.forward, full.up)
       let recoveryRadius = proofPose.sweepBound(age: age, speed: max(momentum, recoveryCap),
         braking: brake, wind: profile.wind + maxWash)
+      let sideways = stop(max(momentum, recoveryCap)) * transverse
       let recoveryBox = currentBox + SIMD3(repeating: max(0, 0.08 + recoveryRadius - margin))
+        + SIMD3(sideways, 0, sideways)
       if !coarse, seeking == nil, agrees, mapCeiling.isFinite, recoveryBox.valid,
         position.y + recoveryBox.y < ceiling,
         let end = boundary.entry(from: position, box: recoveryBox, previous: inside, space: space) {
@@ -537,8 +542,16 @@ public struct FlightGuardCore: Sendable {
         return Decision(reason: seeking, landing: true, helpReason: .noSafeDiversion)
       }
     }
-    if flying && push.exceeded { return Decision(reason: .strongDraught) }
-    if blocked { return Decision(reason: draughtBlocked ? .noDraughtStop : .blocked) }
+    // Neutral cannot promise station keeping against a lasting residual.
+    // Ask for intervention when already drifting and unable to translate.
+    let drifting = flying && profile.requiresDraughtProof && measured.contains { hypot($0.x, $0.z) > 0.03 }
+    if flying && push.exceeded {
+      return Decision(reason: .strongDraught, helpReason: drifting ? .uncontrolledDrift : nil)
+    }
+    if blocked {
+      return Decision(reason: draughtBlocked ? .noDraughtStop : .blocked,
+        helpReason: drifting ? .uncontrolledDrift : nil)
+    }
     if launching {
       guard let lockStart, pose.time - lockStart >= 0.2 else { return Decision(reason: .locked) }
       exhaustion = time + available
@@ -561,7 +574,7 @@ public struct FlightGuardCore: Sendable {
       !coarse, seeking == nil, !turning, age <= 0.15 {
       let reach = max(free, stop(momentum))
       let side = 1 + sweptBody.max() + 0.08 + proofRadius(reach) + drift
-        + discrepancy + reach * (1 + sin(0.15 + 0.1 * reaction))
+        + discrepancy + reach * (1 + transverse)
       if Airflow.surveyed(at: position, radius: side, in: space) {
         air = previousAir
         air.observe(position: position, poseAt: pose.time, motionAt: t.receivedAt,
@@ -569,10 +582,8 @@ public struct FlightGuardCore: Sendable {
           direction: speed > 0 ? direction : .zero, map: space, footprint: footprint)
       }
     }
-    let emergency = proofPose.motionLimit(age: age, clearance: proofRadius(free), travel: free,
+    let allowed = proofPose.motionLimit(age: age, clearance: proofRadius(free), travel: free,
       braking: brake, cap: cap, wind: emergencyWind)
-    let allowed = air.bound == nil ? emergency : min(emergency, proofPose.motionLimit(age: age, clearance: proofRadius(free),
-      travel: free, braking: brake, cap: cap, wind: windAllowance + rotorWashAllowance))
     let bodyMotion = body.rotation.boundedVelocity(direction, speed: min(speed, allowed))
     let scaled = bodyMotion / SIMD3(full.right, full.up, full.forward)
     let axes = scaled / max(1, scaled.max(), -scaled.min())
