@@ -203,7 +203,19 @@ public actor DroneExplorer: DroneExploring {
   public func wish(pose: PoseEstimate, telemetry t: Telemetry, now: Double) -> FlightWish {
     let hover = FlightWish(phase: .hover)
     if landing {
-      return t.flight == .grounded && t.motorsOn == false ? .init(phase: .done) : land()
+      // Keep validating descent images even after LAND. The guard may
+      // need several seconds of fresh shaft evidence while stationary.
+      if now.isFinite, now >= lastTime, pose.usableLock, pose.error <= 0.12,
+        (0...0.5).contains(now - pose.time), let body = pose.body, body.sane,
+        let previous = lastPose, let old = previous.body, pose.time > previous.time,
+        (body.position - old.position).length <= 2 * min(0.5, pose.time - previous.time)
+          + previous.error + pose.error + 0.05, rejectedAt == nil
+      {
+        lastTime = now
+        lastPose = pose
+      }
+      return t.flight == .grounded && t.motorsOn == false && (0...0.5).contains(now - t.receivedAt)
+        ? .init(phase: .done) : land()
     }
     guard let profile, survey != nil, now.isFinite, now >= 0, now >= lastTime else { return hover }
     lastTime = now

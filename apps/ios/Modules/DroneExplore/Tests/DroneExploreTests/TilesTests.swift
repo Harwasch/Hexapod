@@ -128,3 +128,30 @@ import Testing
     #expect(d == 1.32, "incomplete launch sweep in \(site)")
   }
 }
+
+@Test func descendingStillRefreshesGuardEvidenceAfterOrdinaryLand() async throws {
+  let world = SimulatedWorld()
+  let explorer = DroneExplorer()
+  try await explorer.begin(
+    scan: world.spinScan(), space: world.space, profile: SimulatedWorld.profile, resume: nil)
+  let p = Point(0, 1.26, 0)
+  let camera = SimulatedWorld.pose(at: p, yaw: 0, pitch: -.pi / 2)
+  for i in 0...12 {
+    let t = Double(i) * 0.25
+    let pose = PoseEstimate(
+      time: t, state: .locked, body: SimulatedWorld.pose(at: p, yaw: 0),
+      camera: camera, error: 0.02, confidence: 0.95)
+    let telemetry = Telemetry(
+      receivedAt: t, flight: i == 1 ? .landing : .flying, motorsOn: true, batteryPercent: 90)
+    await explorer.observe(world.depth(camera: camera, time: t))
+    let wish = await explorer.wish(pose: pose, telemetry: telemetry, now: t)
+    if i > 0 { #expect(wish.phase == .land) }
+  }
+  let map = await explorer.freeSpace()
+  guard case .clear(_, let seen) = map.landingShaft(at: p, halfExtents: .init(repeating: 0.32))
+  else {
+    Issue.record("fresh support missing")
+    return
+  }
+  #expect(seen == 3)
+}
