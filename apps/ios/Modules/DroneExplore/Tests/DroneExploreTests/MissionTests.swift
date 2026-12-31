@@ -147,3 +147,22 @@ import Testing
   survey.recount()
   #expect(survey.coverage == 0.5)
 }
+
+@Test func distantReturnFindsDetourBeforeExhaustingLocalSearch() {
+  let w = SimulatedWorld(site: .factory)
+  let a = Point(-8, 1.26, 0)
+  let b = Point(8, 1.26, 0)
+  let box = Point(0.37, 0.23, 0.37)
+  var map = Volume(space: w.space, launch: b)
+  for x: Int32 in -55...55 {
+    for z: Int32 in -22...22 {
+      for y: Int32 in 1...21 {
+        map.mark(Key(x, y, z), solid: x == 0 && z < 5)
+      }
+    }
+  }
+  #expect(!map.clear(a, b, box))
+  let path = map.fineReturn(from: a, to: b, box: box)
+  #expect(path.last == b)
+  for (u, v) in zip([a] + path, path) { #expect(map.clear(u, v, box)) }
+}

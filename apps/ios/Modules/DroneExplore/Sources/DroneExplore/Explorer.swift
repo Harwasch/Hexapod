@@ -283,7 +283,9 @@ public actor DroneExplorer: DroneExploring {
       routeHome = [home]
       returnSeconds = FlightBudget.travel(from: p, path: routeHome) + 12
     } else {
-      routeHome = Routes(map: map, box: box, from: p, home: home).path(to: home)
+      routeHome =
+        (p - home).length < 5
+        ? Routes(map: map, box: box, from: p, home: home).path(to: home) : []
       if routeHome.isEmpty { routeHome = map.fineReturn(from: p, to: home, box: box) }
       if routeHome.isEmpty { return .init(phase: .hover, gimbalPitch: -1.48) }
       returnSeconds = FlightBudget.travel(from: p, path: routeHome) + 12
