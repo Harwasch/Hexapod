@@ -46,9 +46,11 @@ from sqlalchemy.orm import Session
 from app.models.base import utcnow
 from app.models.scene import ScenePreview, SceneScan, Sensor
 from app.schemas import scene as s
+from app.services import audit
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.place_transfer import rebase_tile
 from app.services.relocalize import Array, apply, matrix, pose_of
+from app.services.scan_build import active_scan_owner
 from app.services.scene_history import publisher, visible_elements
 
 if TYPE_CHECKING:
@@ -286,6 +288,8 @@ def _publish(db: Session, capture_id: UUID, directory: Path) -> dict[str, Any]:
     if scan.stopped_at is None or scan.quality not in ("fast", "auto"):
         raise PhotoRefusedError("only a stopped Fast or automatic scan takes this layer")
     fill = scan.quality == "auto"
+    if audit.enabled(db) and not active_scan_owner(db, scan, capture_id):
+        raise PhotoRefusedError("Scan no longer available")
     phone = db.get(Sensor, scan.sensor_id, populate_existing=True)
     if not phone or phone.scene_id != head.id or phone.kind != "phone" or phone.retired:
         raise PhotoRefusedError("phone sensor retired or unavailable")
@@ -401,6 +405,7 @@ def _publish(db: Session, capture_id: UUID, directory: Path) -> dict[str, Any]:
         )
     for e in removed:
         append(db, head, s.RevisionCreate(op="remove", id=e.id, expected_version=e.version), now)
+    audit.record(db, head.owner_id, "scan.photos.published", scan.id)
     db.flush()
     return {
         "scene": str(head.id),

@@ -28,12 +28,21 @@ from sqlalchemy import Select, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import Job, JobStep
+from app.models import Capture, Job, JobStep
+from app.models.account import Account
 from app.models.base import utcnow
 from app.models.enums import RunStatus, UploadStatus
 from app.models.scene import Scene, SceneScan
 from app.schemas.job import JobCreate
-from app.services import capture_bundles, jobs, live_build, phone_access, recipes, worker_wake
+from app.services import (
+    audit,
+    capture_bundles,
+    jobs,
+    live_build,
+    phone_access,
+    recipes,
+    worker_wake,
+)
 from app.services.errors import (
     ConflictError,
     InvalidInputError,
@@ -320,7 +329,37 @@ def _shown_build(db: Session, capture_id: UUID) -> UUID | None:
     return None
 
 
+def active_scan_owner(
+    db: Session, scan: SceneScan, capture_id: UUID, *, lock: bool = False
+) -> UUID | None:
+    """Recheck the place and its capture at the time of a repair or publication."""
+    stmt = (
+        select(Scene.owner_id)
+        .join(Account, Account.id == Scene.owner_id)
+        .join(SceneScan, SceneScan.scene_id == Scene.id)
+        .join(Capture, Capture.id == capture_id)
+        .where(
+            SceneScan.id == scan.id,
+            Scene.id == scan.scene_id,
+            SceneScan.deleted_at.is_(None),
+            Scene.deleted_at.is_(None),
+            Account.deleted_at.is_(None),
+            Account.suspended_at.is_(None),
+            Capture.owner_id == Scene.owner_id,
+            SceneScan.capture_id == scan.capture_id,
+            SceneScan.sensor_id == scan.sensor_id,
+        )
+    )
+    if lock:
+        stmt = stmt.with_for_update(of=(Scene, SceneScan))
+    return db.scalar(stmt)
+
+
 def needs_photos(db: Session, scan: SceneScan) -> bool:
+    if audit.enabled(db) and (
+        not scan.capture_id or not active_scan_owner(db, scan, scan.capture_id)
+    ):
+        return False
     return scan.capture_id is not None and (
         lacks_photos(db, scan) or path_corrected(db, scan.capture_id)
     )
@@ -359,6 +398,11 @@ def fill_photos(db: Session, capture_id: UUID) -> bool:
             return False
         # On the path the finished model stands on, whichever that is.
         corrected = path_corrected(db, capture_id)
+        if audit.enabled(db):
+            owner = active_scan_owner(db, scan, capture_id, lock=True)
+            if not owner:
+                return False
+            audit.record(db, owner, "scan.photos.queued", scan.id)
         _queue_fullres(db, capture_id, {"photo": {"true_path": corrected}})
     except (ConflictError, InvalidInputError, NotFoundError) as exc:
         db.rollback()

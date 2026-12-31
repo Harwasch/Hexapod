@@ -19,7 +19,7 @@ import uuid
 
 from app.db import get_session_factory
 from app.models.scene import SceneScan
-from app.services import scan_build, worker_wake
+from app.services import audit, scan_build, worker_wake
 
 #: The last line of a run that finished, for a caller over SSH.
 DONE = "FILL-PHOTOS-OK"
@@ -32,9 +32,13 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     woke = False
     with get_session_factory()() as db:
+        if audit.enabled(db):
+            db.info["audit"] = {"actor_kind": "staff"}
         for key in args.scan:
             scan = db.get(SceneScan, key)
             if scan is None or scan.deleted_at or scan.capture_id is None:
+                raise SystemExit(f"{key}: no uploaded scan")
+            if audit.enabled(db) and not scan_build.active_scan_owner(db, scan, scan.capture_id):
                 raise SystemExit(f"{key}: no uploaded scan")
             if not scan_build.needs_photos(db, scan):
                 sys.stdout.write(f"{key}: has its photos\n")

@@ -31,11 +31,11 @@ from app.models import Job, JobStep
 from app.models.base import utcnow
 from app.models.scene import Sensor
 from app.schemas import scene as s
-from app.services import blob_store, live_build
+from app.services import audit, blob_store, live_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.place_transfer import MESH_CLASS, MESH_LAYER, preview_url
 from app.services.relocalize import matrix
-from app.services.scan_build import KEPT_FIRST
+from app.services.scan_build import KEPT_FIRST, active_scan_owner
 from app.services.scene_history import publisher, visible_elements
 from app.worker.photo import _bounds
 
@@ -161,6 +161,8 @@ def _publish(db: Session, capture_id: UUID, job_id: UUID, directory: Path) -> di
     moved = scan.capture_id != capture_id and round_of is None
     if scan.deleted_at is not None or scan.scene_id != head.id or moved:
         raise MeshRefusedError("the scan was deleted or moved while publishing")
+    if audit.enabled(db) and not active_scan_owner(db, scan, capture_id):
+        raise MeshRefusedError("Scan no longer available")
     phone = db.get(Sensor, scan.sensor_id, populate_existing=True)
     if not phone or phone.scene_id != head.id or phone.retired:
         raise MeshRefusedError("phone sensor retired or unavailable")
@@ -234,6 +236,7 @@ def _publish(db: Session, capture_id: UUID, job_id: UUID, directory: Path) -> di
                     db, head, s.RevisionCreate(op="remove", id=key, expected_version=e.version), now
                 )
                 removed.append(key)
+    audit.record(db, head.owner_id, "scan.mesh.published", scan.id)
     db.flush()
     return {
         "scene": str(head.id),
