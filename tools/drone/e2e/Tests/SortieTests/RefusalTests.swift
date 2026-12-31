@@ -1,9 +1,9 @@
-import DroneExplore
 import DroneKit
 import DroneSimulated
 import Foundation
 import Testing
 
+@testable import DroneExplore
 @testable import Sortie
 
 @Test func flightDepthMustCarryItsPoseUncertaintyToTheExplorer() throws {
@@ -128,4 +128,25 @@ private func checkOrders(_ map: any FreeSpace) throws {
     #expect(other.world.seed == 1)
     #expect(other.world.boxes != same.world.boxes || other.world.wind != same.world.wind)
   }
+}
+
+@Test func padAuditDistinguishesMissingSparseUncertainAndExpiredReturns() throws {
+  let site = try Site("home")
+  let p = P(0, 1.4, 0)
+  var map = Volume(space: site.world.space, launch: p)
+  map.observation = 2
+  var s = Support(seen: 2)
+  s.add(0, sigma: 0.01)
+  map.support[Key(0, 0, 0)] = s
+  s.add(0, sigma: 0.06)
+  map.support[Key(-1, 0, 0)] = s
+  var stale = Support(seen: 1.59)
+  stale.add(0, sigma: 0.02)
+  stale.add(0, sigma: 0.01)
+  map.support[Key(0, 0, -1)] = stale
+  let r = try #require(PadAudit(map, at: p, half: 0.1, time: 2))
+  #expect(r.columns == 4 && r.missing == 1 && r.sparse == 1 && r.uncertain == 1 && r.old == 1)
+  #expect(r.ready == 0 && r.updated && r.result == "unknown")
+  #expect(PadAudit(map, at: p, half: .nan, time: 2) == nil)
+  #expect(PadAudit(map, at: P(.infinity, 0, 0), half: 1, time: 2) == nil)
 }

@@ -419,7 +419,8 @@ The transition proof comes from `cb98ff9ed`, before A reverted it in
 crossing speed changes. Refs for all components, including the current C
 and G tips, are resolved once and saved in `direction/refs.json`. To
 reproduce with frozen inputs, set `SORTIE_OLD`, `SORTIE_A`, `SORTIE_C`
-and `SORTIE_G` to those commits in the recorded harness revision.
+and `SORTIE_G` to those commits. Run the launcher in this checkout.
+The recorded F ref identifies the flight source at build time.
 Only C's delayed decoded stream drives the explorer. Camera effects, link
 loss and guard timing are unchanged. Omit the independent raw tracker,
 luma dumps and alternative command probes during this measurement. The
@@ -442,3 +443,17 @@ The next slot resumes only acknowledged workers. If scheduling stops
 between slots on the same machine, append `--resume` to the command.
 A dead process cannot be resumed from its JSON trace. Use a fresh output
 directory after a restart. No measured time comes from the host clock.
+
+The report distinguishes a missing finite return budget from the battery
+reserve. Both can trigger FlightGuard’s battery decision. It also checks
+the optimistic transition ceiling at angular vetoes under the frozen
+airframe and reports the first stick or action difference for each guard
+pair. The top-of-box diagnostic applies only to the historical proof.
+
+At the first local return the trace records the reachable station counts
+for both search speeds. During pad inspection each locked camera picture
+records the actual landing shaft query and a partition of its support
+columns. These read-only queries run after the decision. Earlier flights
+can supply the same observations by replaying the start of d with the same
+build inputs into `direction/probe/home-<seed>/`. The report compares each
+shared field on every tick before the replay drain and rejects divergence.

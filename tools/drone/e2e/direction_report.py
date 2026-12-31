@@ -143,6 +143,8 @@ def decision_end(data, result):
     if not trigger:
         return "aircraft"
     cause = trigger["reason"]
+    if cause == "battery":
+        cause = "no return budget" if "budget" not in trigger else "reserve"
     if cause == "explorer":
         cause = "requested"
     if trigger.get("help") == "landingSiteUnverified":
@@ -620,6 +622,97 @@ def timing(results):
     return lines
 
 
+def replay(data, probe):
+    """Stop on any change to the recorded flight. Ignore only the new observations."""
+    extra = {"visited", "routeCount", "arc", "regroup", "shaft", "search"}
+    if len(probe) > len(data):
+        raise ValueError("Probe exceeds original flight")
+    for old, new in zip(data, probe, strict=False):
+        if {k: v for k, v in new.items() if k not in extra} != {
+            k: v for k, v in old.items() if k not in extra
+        }:
+            raise ValueError(f"Replay diverged at tick {new['i']}")
+    return probe
+
+
+def evidence(root):
+    search = []
+    shafts = []
+    for path in cases(root):
+        if path.parent.name != "d":
+            continue
+        data = trace(path)
+        probe = root / "probe" / path.name
+        if (probe / "outcome.json").exists():
+            stop = json.loads((probe / "outcome.json").read_text())
+            prefix = trace(probe)
+            if stop["truncated"]:
+                # Exclude the drain through the last delayed picture.
+                prefix = prefix[: (prefix[-1]["i"] // 20) * 20]
+            data = replay(data, prefix)
+        for t in data:
+            if "search" in t:
+                for mode, a in zip(["cruise", "slow"], t["search"], strict=True):
+                    fields = [
+                        path.name,
+                        t["i"],
+                        mode,
+                        t.get("visited"),
+                        number(a["half"][0], 100),
+                        a["fits"],
+                        a["reachable"],
+                        a["precise"],
+                        number(a.get("minimum"), 100),
+                        number(a["capture"], 100),
+                        number(a["rangeError"], 100),
+                    ]
+                    search.append("| " + " | ".join(map(str, fields)) + " |")
+        checks = [t for t in data if "shaft" in t]
+        if not checks:
+            continue
+        q = [t["shaft"] for t in checks]
+
+        def total(k, q=q):
+            return sum(item[k] for item in q)
+
+        best = max(q, key=lambda x: x["ready"] / x["columns"])
+        fields = [
+            path.name,
+            f"{checks[0]['i']}–{checks[-1]['i']}",
+            len(q),
+            total("updated"),
+            total("fits"),
+            total("plane"),
+            sum(item["result"] == "clear" for item in q),
+            f"{best['ready']} / {best['columns']}",
+            *(
+                number(total(k) / total("columns"), 100, 1)
+                for k in ["missing", "sparse", "uncertain", "old", "ready"]
+            ),
+        ]
+        shafts.append("| " + " | ".join(map(str, fields)) + " |")
+    if not search and not shafts:
+        return []
+    return [
+        "## Both changes · station and pad observations",
+        "",
+        "Read-only probes on arm d. Where a separate [replay](direction/probe/) exists, every original field on every tick of the prefix must match before scoring. A truncated probe excludes the drain. These are samples of the flights above, never additional batteries.",
+        "",
+        "| Site | Return tick | Search | Visited | Half width cm | Fits here | Nodes | Precise | Best uncertainty cm | Map capture cm | Map range % |",
+        "|---|---:|---|---:|---:|---|---:|---:|---:|---:|---:|",
+        *search,
+        "",
+        "At entry to a local return, rebuild both station lattices using G’s actual Routes on a snapshot. Precise counts nodes satisfying 5 × height × map range error + map capture bound ≤32 cm, a necessary test before ranking (Planner.swift). Zero nodes can explain a failed search. A nonzero count alone proves neither a usable view nor the reason for a return.",
+        "",
+        "| Site | Tick range | Checks | Map updated | Fits | Plane | Shaft clear | Best ready | Missing % | Sparse % | Error % | Old % | Ready % |",
+        "|---|---|" + "---:|" * 11,
+        *shafts,
+        "",
+        "At locked camera pictures during pad inspection, repeat Explorer.inspectPad’s stationary footprint and call the actual Volume.landingShaft. Fits and plane are separate prerequisites. The final five columns partition all requested 16 cm columns by first failed support condition in Support.swift. Missing includes spin-only. Sparse means fewer than two hits, error exceeds 5 cm, old exceeds 0.4 s since observation in map time. Ready still needs terrain, intervening air, slope, boundary and a fresh plane. Best ready is the most complete single footprint.",
+        "",
+    ]
+
+
 def report(root):
     refs = json.loads((root / "refs.json").read_text())
     results = []
@@ -665,7 +758,7 @@ def report(root):
         "",
         *breakdown(results),
         "",
-        "One tick is 50 ms. Ascent decisions are listed separately because the aircraft is executing its automatic climb. Each non-landing refusal has one primary observed cause. The transition guard checks braking before the direction proof. A direction veto identifies the failing measured cone, including cases where the transition cannot be proved. Transition map means the final 1 mm transition query reached the map and failed. Missing positions count separately. Landing holds are in the time budget. Mismatch is vetoes / picture ticks where visual and paired FC vectors both permit a translation but the newer controller vector disagrees. Passed change counts translated ticks outside at least one original direction cone.",
+        "Both reserve and no return budget are FlightGuard battery decisions. With no finite cost from the explorer the guard uses infinity for the return budget (FlightGuard.swift, cb98ff9ed lines 399–405). This can end a flight even at high charge. Unverified records landingSiteUnverified at the first decision. One tick is 50 ms. Ascent decisions are listed separately because the aircraft is executing its automatic climb. Each non-landing refusal has one primary observed cause. The transition guard checks braking before the direction proof. A direction veto identifies the failing measured cone, including cases where the transition cannot be proved. Transition map means the final 1 mm transition query reached the map and failed. Missing positions count separately. Landing holds are in the time budget. Mismatch is vetoes / picture ticks where visual and paired FC vectors both permit a translation but the newer controller vector disagrees. Passed change counts translated ticks outside at least one original direction cone.",
         "",
         "## Did the guard permit a new direction?",
         "",
@@ -685,6 +778,7 @@ def report(root):
         "",
         "The rows partition free flight by the first applicable state. Landing and a refusal take precedence over translation. Then come pad inspection, reacquisition, a hover with an active settling timer, yaw and other holds. Translation is an accepted stick command. Hover in the flight table is measured speed and can overlap any state. All event times are on the virtual clock starting at 0.25 s.",
         "",
+        *evidence(root),
         "[First events, longest spells, bounds and all counts](direction/summary.json). Tick i and exposure n are zero-based. Ticks without a newly evaluated exposure omit n. Position and velocity vectors use metres and seconds with positive Y up. A paused worker stays blocked between ticks with all actors, codec and random streams retained. No clock time from the shared runner enters the flight.",
     ]
     finding = root / "findings.md"

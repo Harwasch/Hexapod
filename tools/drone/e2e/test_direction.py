@@ -185,3 +185,24 @@ def test_conflict_veto_is_distinct_from_direction_acceptance():
     assert transition_top(veto) == pytest.approx(
         1.25 + 0.14 + 0.06 + 0.27 * 0.185 + 0.6 * 0.885 + 0.2 + 0.72 * (0.885 + 2 / 3)
     )
+
+
+def test_lost_route_is_not_low_charge():
+    from direction_report import decision_end
+
+    t = dict(tick(1), landing=True, reason="battery", battery=91)
+    result = {"launch": 1, "landed": True}
+    assert decision_end([t], result) == "no return budget → landed"
+    t.update(budget=14, battery=22)
+    assert decision_end([t], result) == "reserve → landed"
+
+
+def test_pad_probe_must_match_original_flight():
+    from direction_report import replay
+
+    original = [tick(i) for i in range(6)]
+    measured = [dict(t, shaft={"columns": 48}) for t in original[:4]]
+    assert replay(original, measured) == measured
+    measured[2]["truth"] = [0, 1, 0.03]
+    with pytest.raises(ValueError, match="tick 2"):
+        replay(original, measured)

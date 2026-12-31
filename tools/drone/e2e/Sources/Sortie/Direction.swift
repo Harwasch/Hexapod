@@ -1,11 +1,13 @@
-import DroneExplore
 import DroneKit
 import DroneSimulated
 import Foundation
 
+@testable import DroneExplore
+
 /// Read-only measurements after the live decision. No truth reaches the pilot.
 final class DirectionLog {
   let folder: String
+  private var alreadyReturning = false
   let file: FileHandle
   let encoder = JSONEncoder()
   init?(_ directory: String) throws {
@@ -49,6 +51,9 @@ final class DirectionLog {
     let turn: Double
     let sticks: Sticks
     let goal: P?
+    let visited, routeCount: Int?
+    let arc: Double?
+    let regroup: Bool
     let seeking, returning, pad, waiting, expired: Bool
     let time, stamp: Double
     let lock: Bool
@@ -62,6 +67,8 @@ final class DirectionLog {
     let crossed: Bool
     let half: P?
     let pictureLag, telemetryLag: Double?
+    let shaft: PadAudit?
+    let search: [SearchAudit]?
     let error, allowance: Double?
   }
   // Mirror only inside explorer isolation. The comparison must also compile
@@ -89,6 +96,16 @@ final class DirectionLog {
     let p = state.truth.body.position
     var budget: Double?
     if case .seconds(let time) = input.budget, time.isFinite { budget = time }
+    var search: [SearchAudit]?
+    if flag(view, "returning"), !alreadyReturning, let paired, let map = input.map as? Volume,
+      let position = pose.body?.position, let home = view.descendant("home") as? P,
+      pose.usableLock, position.sane, home.sane
+    {
+      search = [false, true].compactMap {
+        SearchAudit(map, input, paired: paired, position: position, home: home, slow: $0)
+      }
+    }
+    alreadyReturning = flag(view, "returning")
     let sample = Tick(
       i: i, n: n, flight: state.flight, truth: p, rate: state.truth.velocity,
       gap: state.truth.world.clearance(at: p, halfExtents: input.profile.halfExtents),
@@ -105,6 +122,9 @@ final class DirectionLog {
       velocityError: pose.usableLock ? pose.velocityError : nil, estimate: pose.body?.position,
       phase: wish.phase, wish: wish.velocity, turn: wish.turn, sticks: s,
       goal: explorer.goalPosition,
+      visited: (view.descendant("visited") as? [P])?.count,
+      routeCount: (view.descendant("path") as? [P])?.count,
+      arc: view.descendant("sweep") as? Double, regroup: flag(view, "regroup"),
       seeking: explorer.seekingLock,
       returning: flag(view, "returning")
         || (view.descendant("pass", "some", "returning") as? Bool == true),
@@ -119,10 +139,109 @@ final class DirectionLog {
       crossed: crossed, half: refusal?.sweeps.first?.half,
       pictureLag: exposure.map { input.now - $0.time },
       telemetryLag: exposure.flatMap { e in paired.map { $0.receivedAt - e.time } },
+      shaft: flag(view, "inspectingPad") && estimate?.usableLock == true
+        ? PadAudit(input, paired: paired) : nil,
+      search: search,
       error: exposure.flatMap { e in estimate?.body.map { ($0.position - e.body.position).norm } },
       allowance: estimate.flatMap { $0.usableLock ? $0.positionBound(age: 0) : nil })
     var data = try encoder.encode(sample)
     data.append(10)
     try file.write(contentsOf: data)
+  }
+}
+
+/// At the paired picture time, repeat the explorer's stationary query
+/// against the same immutable map. Count necessary support conditions
+/// separately. Even a complete grid does not authorize descent.
+struct PadAudit: Encodable {
+  let half: Double
+  let result: String
+  let fits, plane, updated: Bool
+  var columns = 0, missing = 0, sparse = 0, uncertain = 0, old = 0, ready = 0
+  var worst: Double = 0
+
+  init?(_ input: GuardInputs, paired: Telemetry?) {
+    guard let paired, let position = input.pose.body?.position, input.pose.usableLock,
+      input.pose.source == .camera, let map = input.map as? Volume
+    else { return nil }
+    let profile = input.profile
+    let margin =
+      0.08
+      + input.pose.sweepBound(
+        age: input.now - min(input.pose.time, paired.receivedAt), speed: 0,
+        braking: profile.fullStick?.braking ?? 0, wind: profile.wind)
+    self.init(map, at: position, half: profile.halfExtents.norm + margin, time: input.pose.time)
+  }
+
+  init?(_ map: Volume, at p: P, half: Double, time: Double) {
+    guard p.sane, (0...2).contains(half), time.isFinite else { return nil }
+    self.half = half
+    let h = P(repeating: half)
+    updated = map.observation == time
+    fits = map.fits(p, h, checkBelow: false)
+    plane = map.ground(at: p.flat) != nil
+    switch map.landingShaft(at: p, halfExtents: h) {
+    case .clear: result = "clear"
+    case .blocked: result = "blocked"
+    case .unknown: result = "unknown"
+    }
+    let lo = Key(p - h)
+    let hi = Key(p + h)
+    for x in lo.x...hi.x {
+      for z in lo.z...hi.z {
+        columns += 1
+        guard let s = map.support[Key(x, 0, z)], s.seen >= 0 else {
+          missing += 1
+          continue
+        }
+        worst = max(worst, s.error)
+        if s.count < 2 {
+          sparse += 1
+        } else if s.error > 0.05 {
+          uncertain += 1
+        } else if map.observation - s.seen > 0.4 {
+          old += 1
+        } else {
+          ready += 1
+        }
+      }
+    }
+  }
+}
+
+/// Necessary conditions at entry to a local return. This does not infer
+/// the trigger from an empty search if the explorer returned for safety.
+struct SearchAudit: Encodable {
+  let half: P
+  let fits: Bool
+  let reachable: Int
+  let capture, rangeError: Double
+  var precise = 0
+  var minimum: Double?
+
+  init?(
+    _ map: Volume, _ input: GuardInputs, paired: Telemetry, position: P, home: P, slow: Bool
+  ) {
+    let profile = input.profile
+    let age = input.now - min(input.pose.time, paired.receivedAt)
+    let bound = input.pose.sweepBound(
+      age: slow ? age : max(0.16, age), speed: slow ? 0.05 : 0.1,
+      braking: profile.fullStick?.braking ?? 0, wind: profile.wind)
+    guard bound.isFinite, (0...0.5).contains(age) else { return nil }
+    let h = profile.halfExtents
+    let radius = hypot(h.x, h.z)
+    half = P(radius, h.y, radius) + 0.08 + bound
+    fits = map.fits(position, half, checkBelow: false)
+    let routes = Routes(map: map, box: half, from: position, home: home)
+    reachable = routes.nodes.count
+    capture = map.captureBound
+    rangeError = map.rangeError
+    for node in routes.nodes {
+      let p = routes.point(node)
+      let floor = map.terrain[Key(p).column] ?? map.padHeight
+      let uncertainty = (p.y - floor) * 5 * rangeError + capture
+      if uncertainty <= 2 * Key.size { precise += 1 }
+      minimum = min(minimum ?? uncertainty, uncertainty)
+    }
   }
 }
