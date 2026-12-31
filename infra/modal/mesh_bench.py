@@ -8,6 +8,7 @@
 Leave --poses out to run this checkout's pose stage on the frames first, as the recipe does;
 with --tracked it keeps the phone's own cameras instead of solving them, and with
 --pairs tracked it matches only the photos those cameras say see the same things.
+--true-path first puts the phone's path right from its LiDAR, as the recipe's first step does.
 With --numbers no model and no picture of the scan leaves Modal, only times and scores.
 
 Every tenth frame is held out of the pose model the build sees, so it reaches neither
@@ -280,7 +281,7 @@ def _scale(poses, document, lidar):
     phone = {}
     for name, row in zip(document["frames"], document["arkit"], strict=True):
         phone[name["name"]] = capture_bundle.world_to_camera(
-            capture_bundle.matrix(row["transform"], 4)
+            capture_bundle.matrix(row.get("phoneTransform", row["transform"]), 4)
         )
 
     class Phone:
@@ -321,9 +322,8 @@ def _alignment(model, document, capture, directory):
 
     log = capture.frames
     kept = [round(f["timestamp"], 6) for f in document["arkit"]]
-    first = next(
-        i for i, f in enumerate(log) if f["transform"] == document["arkit"][0]["transform"]
-    )
+    phone = [f.get("phoneTransform", f["transform"]) for f in document["arkit"]]
+    first = next(i for i, f in enumerate(log) if f["transform"] == phone[0])
     start = log[first]["timestamp"]
     at = {round(f["timestamp"] - start, 6): i for i, f in enumerate(log)}
     index = {f["name"]: at[t] for f, t in zip(document["frames"], kept, strict=True)}
@@ -440,6 +440,55 @@ def _download(prefix, target):
 @app.function(
     image=pose_image, secrets=[SECRET], cpu=4, memory=8192, timeout=7200, ephemeral_disk=524288
 )
+def repath(volume_id, meta, upload, segments=""):
+    """The frame log with the phone's path put right (true_path.py), kept on the volume."""
+    sys.path[:0] = ["/opt/pipeline", "/opt/captures"]
+    import arkit_ingest
+    import capture_bundle
+    import fill_depth
+
+    work = Path("/tmp/path")
+    _download(meta, work / "meta")
+    _download(upload, work / "upload")
+    if segments:
+        _download(segments, work / "upload" / capture_bundle.LIVE_DIR)
+    archive, parts = capture_bundle.bundle_input(work / "upload")
+    capture_bundle.unpack(archive, work / "bundle", parts)
+    source = work / "meta/frames_meta.json"
+    document = json.loads(source.read_text())
+    names = [f["name"] for f in document["frames"]]
+    capture = capture_bundle.read_bundle(work / "bundle")
+    began = time.monotonic()
+    rows, report = arkit_ingest.correct_path(capture)
+    took = round(time.monotonic() - began, 1)
+    # The run's rows are the log's own, renumbered.
+    at = {json.dumps(row["transform"]): n for n, row in enumerate(capture.frames)}
+    for row in document["arkit"]:
+        new = rows[at[json.dumps(row["transform"])]]
+        row.update({key: new[key] for key in ("transform", "phoneTransform") if key in new})
+    source.write_text(json.dumps(document))
+    fill_depth.save_lidar(work / "bundle", document["arkit"], names, work / "lidar.npz")
+    with modal.Volume.from_id(volume_id).batch_upload(force=True) as batch:
+        batch.put_file(str(source), "/repath/frames_meta.json")
+        batch.put_file(str(work / "lidar.npz"), "/repath/lidar.npz")
+    return {"seconds": took, **report}
+
+
+def _meta(volume_id, meta, target):
+    """The run's own frame log, or what `repath` left (LiDAR too) when `meta` is empty."""
+    if meta:
+        return _download(meta, target)
+    target.mkdir(parents=True, exist_ok=True)
+    for name in ("frames_meta.json", "lidar.npz"):
+        with (target / name).open("wb") as handle:
+            for chunk in modal.Volume.from_id(volume_id).read_file(f"repath/{name}"):
+                handle.write(chunk)
+    return 2
+
+
+@app.function(
+    image=pose_image, secrets=[SECRET], cpu=4, memory=8192, timeout=7200, ephemeral_disk=524288
+)
 def repose(volume_id, frames, meta, scale_limit=0.0, solve=True, pairs=""):
     """The recipe's pose stage from this checkout, written to the volume as `poses`.
 
@@ -460,7 +509,7 @@ def repose(volume_id, frames, meta, scale_limit=0.0, solve=True, pairs=""):
         arkit_ingest.arkit_refine.MAX_SCALE_DELTA = scale_limit
     root = Path("/tmp/pose")
     _download(frames, root / "frames")
-    _download(meta, root / "meta")
+    _meta(volume_id, meta, root / "meta")
 
     class Context:
         work_dir = root / "work"
@@ -470,7 +519,10 @@ def repose(volume_id, frames, meta, scale_limit=0.0, solve=True, pairs=""):
             return given.get(key, default)
 
         def input(self, key):
-            return root / ("meta/frames_meta.json" if key == "frames_meta.json" else key)
+            return root / (f"meta/{key}" if key != "frames" else key)
+
+        def has_input(self, key):
+            return self.input(key).exists()
 
         def output(self, key):
             (root / "out" / key).mkdir(parents=True, exist_ok=True)
@@ -520,7 +572,7 @@ def prepare(volume_id, frames, poses, meta, upload, segments=""):
     work = Path("/tmp/scan")
     counts = {
         "frames": _download(frames, work / "frames"),
-        "meta": _download(meta, work / "meta"),
+        "meta": _meta(volume_id, meta, work / "meta"),
         "upload": _download(upload, work / "upload"),
     }
     if poses:
@@ -745,6 +797,23 @@ build_cpu = app.function(
 )(_build)
 
 
+def _plan(render, name, model):
+    """The mesh from straight above, cut a little over the cameras, 1 cm a pixel (JPEG)."""
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    centres = np.array([i.projection_center() for i in model.images.values() if i.has_pose])
+    low, high = centres.min(0) - 3.5, centres.max(0) + 3.5
+    x, z = np.meshgrid(np.arange(low[0], high[0], 0.01), np.arange(low[2], high[2], 0.01))
+    origins = np.stack([x, np.full_like(x, np.median(centres[:, 1]) + 0.25), z], -1)
+    colour, _ = render(name, origins, np.broadcast_to([0.0, -1.0, 0.0], origins.shape))
+    data = io.BytesIO()
+    Image.fromarray(colour.clip(0, 255).astype(np.uint8)).save(data, "JPEG", quality=88)
+    return data.getvalue()
+
+
 @app.function(image=score_image, cpu=8, memory=32768, timeout=2400)
 def score(volume_id, variants, draw=True):
     """Per-variant picture and shape numbers, and three side-by-side pictures (JPEG)."""
@@ -880,6 +949,8 @@ def score(volume_id, variants, draw=True):
             data = io.BytesIO()
             Image.fromarray(strip.clip(0, 255).astype(np.uint8)).save(data, "JPEG", quality=85)
             pictures.append(data.getvalue())
+    if draw:
+        pictures += [_plan(render, name, model) for name in variants]
     table = {
         name: {
             "psnr": round(float(np.mean(r["all"])), 2),
@@ -917,8 +988,9 @@ def main(
     cpu: bool = False,
     numbers: bool = False,
     pairs: str = "",
+    true_path: bool = False,
 ):
-    names = variants.split(",")
+    names = [name for name in variants.split(",") if name]
     target = Path(out)
     target.mkdir(parents=True, exist_ok=True)
     if solves:
@@ -934,6 +1006,11 @@ def main(
         return
     with modal.Volume.ephemeral() as volume:
         volume_id = volume.object_id
+        if true_path:
+            found = repath.remote(volume_id, meta, upload, segments)
+            (target / "path.json").write_text(json.dumps(found, indent=1))
+            print("path", found)
+            meta = ""
         if not poses:
             posed = repose.remote(volume_id, frames, meta, scale_limit, not tracked, pairs)
             (target / "pose.json").write_text(json.dumps(posed, indent=1))
@@ -941,7 +1018,7 @@ def main(
         ready = prepare.remote(volume_id, frames, poses, meta, upload, segments)
         (target / "prepare.json").write_text(json.dumps(ready))
         print("prepared", ready)
-        if not variants:
+        if not names:
             return
         results = (build_cpu if cpu else build).remote(volume_id, names)
         (target / "build.json").write_text(json.dumps(results, indent=1))

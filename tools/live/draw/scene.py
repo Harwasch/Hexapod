@@ -203,6 +203,20 @@ async def previews(rows: list[Row], read: Read) -> list[tuple[Row, bytes]]:
     return list(zip(rows, results, strict=True))
 
 
+def placed_rows(snapshot: Row) -> list[Row]:
+    """Drop evidence from scans placed only by GPS and compass, which can be metres off."""
+    loose = {
+        s["sensorId"]
+        for s in snapshot["scans"]
+        if s["sensorId"] and s.get("placement") == "approximate"
+    }
+    return [
+        e
+        for e in snapshot["elements"]
+        if loose.isdisjoint(p for ref in [e["id"], *e["evidenceRefs"]] for p in ref.split(":"))
+    ]
+
+
 def scene_rows(rows: list[Row], hidden: str | None) -> tuple[list[Row], list[Row], list[Row]]:
     visible = [
         e

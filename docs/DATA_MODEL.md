@@ -433,10 +433,14 @@ Site scans requested from the landing page's form (`POST /api/v1/scan-requests`,
 the write token, `GET`, and in the admin console's Requests view). Columns: `name`, `email`,
 `notes`, `boundary` (`geometry(MULTIPOLYGON, 4326)`, nullable: acres only), `parcel_ids`
 (text[]), `outline_unvalidated` and `raw_outline` (jsonb; an outline kept as sent when it could
-not be cleaned in time), `created_at` (indexed).
+not be cleaned in time), `created_at` (indexed), and the quick video of the space a drone request
+may come with: `video_token_hash` (unique; SHA-256 of the private link's token), `video_key`
+(`scan-requests/<id>/video.*` in the private bucket), `video_upload_id`, `video_bytes`,
+`video_received_at`. A link takes one video, for 14 days (`services/request_videos.py`).
 
 Kept indefinitely, with no automatic deletion: a request is deleted only when the person who
-sent it asks (Harrison, 2026-10-20).
+sent it asks (Harrison, 2026-10-20). Its video stays as long and goes with it: deleting a request
+means deleting everything under `scan-requests/<id>/` too.
 
 ## Shared metadata objects
 

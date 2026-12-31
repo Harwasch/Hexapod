@@ -19,6 +19,7 @@ import paint_gaps
 import true_scale
 from artifacts import ArtifactDecl
 from contracts import StageContext
+from errors import QualityGateError
 from plan import plan_recipe, remote_only
 from recipe import load_recipe
 
@@ -202,6 +203,31 @@ def test_every_level_is_resized_by_the_lidar(
     assert json.loads(str(outcome.metrics["trueScale"])) == size
 
 
+@pytest.mark.parametrize(
+    ("fit", "refused"),
+    [
+        ({"pairs": 400, "within2cm": 0.4}, True),
+        ({"pairs": 400, "within2cm": 0.8}, False),
+        ({"pairs": 5, "within2cm": 0.1}, False),
+        (None, False),
+    ],
+)
+def test_a_scan_whose_parts_do_not_fit_makes_no_finished_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fit: dict[str, Any] | None, refused: bool
+) -> None:
+    calls = fake_openmvs(monkeypatch, faces=2_000_000)
+    size = {"factor": 1.0, "reason": "more than 10% off", "centre": [0, 0, 0], "surfaces": fit}
+    monkeypatch.setattr(mesh_lods, "_true_size", lambda ctx: size)
+    (tmp_path / "work").mkdir()
+    ctx = context(tmp_path, min_surface_fit=0.55)
+    if refused:
+        with pytest.raises(QualityGateError, match="surface-fit"):
+            mesh_lods.build(ctx)
+        assert not calls
+    else:
+        mesh_lods.build(ctx)
+
+
 def test_a_pack_over_its_triangle_ceiling_is_reduced_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -298,6 +324,7 @@ def test_photo_mesh_recipe_runs_frames_pose_then_mesh_on_the_l4_image() -> None:
     ]
     normalize, pose, quick, mesh = plan.stages
     assert quick.params["surface"] == "lidar" and normalize.params["lidar_between"]
+    assert normalize.params["true_path"] and mesh.params["min_surface_fit"] == 0.60
     # The scan goes from storage to the machine that cuts it, not through the worker.
     assert remote_only(plan, "upload")
     assert normalize.params["capture_bundle"] and normalize.params["max_frames"] == 350

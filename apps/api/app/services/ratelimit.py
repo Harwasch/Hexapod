@@ -89,6 +89,9 @@ PUBLIC_PARCELS = Limit(burst=8, per_minute=12)
 #: Scan requests. Three at once, for a person who corrects a mistake and sends again, then one
 #: a minute: a person asks once, and a script gets 1,440 rows a day from one address at most.
 SCAN_REQUESTS = Limit(burst=3, per_minute=1)
+#: The video sent with a request. The home page asks for its visitors, so many share an address;
+#: a wrong token costs one indexed lookup.
+REQUEST_VIDEOS = Limit(burst=120, per_minute=600)
 #: Reports (`POST /reports`), open to anyone from the /report page. A person sends one or two.
 REPORTS = Limit(burst=3, per_minute=1)
 #: Historical map tiles (`/imagery/usgs-topo/tiles`): each a few byte-range reads of a USGS
@@ -184,6 +187,7 @@ class RateLimits:
         self.cell_map = TokenBucket(CELL_MAP, clock=clock)
         self.public_parcels = TokenBucket(PUBLIC_PARCELS, clock=clock)
         self.scan_requests = TokenBucket(SCAN_REQUESTS, clock=clock)
+        self.request_videos = TokenBucket(REQUEST_VIDEOS, clock=clock)
         self.reports = TokenBucket(REPORTS, clock=clock)
         self.live_wake = TokenBucket(LIVE_WAKE, clock=clock)
         self.new_accounts = TokenBucket(NEW_ACCOUNTS, clock=clock)

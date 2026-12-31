@@ -53,6 +53,10 @@ GATING_SCHEMES = {
 #: ("scan requests go to our own API and database"); its list is read with the write token.
 #: `POST /reports` is the /report page, asked for by the launch coordinator on 2026-12-27 as part
 #: of the public launch; its list is read with the write token too.
+#: `POST /scan-requests/video...` take the video of the space Harrison asked for on 2026-12-31
+#: ("give them a link they can copy ... on their smartphone"). Each needs the private link's token
+#: in its body, 192 random bits, which opens that one request's one video and nothing else
+#: (tests/test_request_videos.py).
 PUBLIC_OPERATIONS = {
     # Harrison's bridge flow starts before sign-in. Only the operator can approve.
     "POST /api/v1/tapo/device",
@@ -64,6 +68,9 @@ PUBLIC_OPERATIONS = {
     "POST /api/v1/public/parcels/near",
     "POST /api/v1/reports",
     "POST /api/v1/scan-requests",
+    "POST /api/v1/scan-requests/video",
+    "POST /api/v1/scan-requests/video/finish",
+    "POST /api/v1/scan-requests/video/status",
 }
 
 

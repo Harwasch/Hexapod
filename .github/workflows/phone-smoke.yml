@@ -8,10 +8,23 @@ on:
         type: string
         default: ""
       check:
-        description: "upload = phone key smoke (writes a test upload); before/access = read-only release check; web = public pages; sim = robot physics of each place; models = every finished model downloads whole; requests = recent API requests, routes and statuses only; unfinished = what storage holds of unfinished uploads; guest = a visitor's scan at /scan in a real browser with a made-up camera (uses one of the day's visitor scans); draw = the live services' Modal login reaches WorldVerse and its inbox (no GPU), and who is offered Draw this view; machines = when the live machines started, stopped or crashed"
+        description: "upload = phone key smoke (writes a test upload); before/access = read-only release check; web = public pages; sim = robot physics of each place; models = every finished model downloads whole; requests = recent API requests, routes and statuses only; unfinished = what storage holds of unfinished uploads; guest = a visitor's scan at /scan in a real browser with a made-up camera (uses one of the day's visitor scans); draw = the live services' Modal login reaches WorldVerse and its inbox (no GPU), and who is offered Draw this view; machines = when the live machines started, stopped or crashed; load = how busy the API machine was in the last 12 hours"
         type: choice
         options:
-          [upload, before, access, web, sim, models, requests, unfinished, guest, draw, machines]
+          [
+            upload,
+            before,
+            access,
+            web,
+            sim,
+            models,
+            requests,
+            unfinished,
+            guest,
+            draw,
+            machines,
+            load,
+          ]
         default: upload
 
 permissions:
@@ -50,6 +63,13 @@ jobs:
             echo "$app"
             timeout 60 flyctl machine list --app "$app" --json 2>/dev/null | python3 scripts/live_machine_events.py
           done
+      - name: API machine load
+        if: inputs.check == 'load'
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          python3 scripts/server_load.py twin-api 12
+          python3 scripts/server_load.py twin-api 3 60
       - name: Unfinished uploads
         if: inputs.check == 'unfinished'
         env:
