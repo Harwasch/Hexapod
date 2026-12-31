@@ -37,7 +37,7 @@ def test_photos_get_their_own_moment_however_late_the_data(behind: int, monkeypa
     poses = {stamp: pose for stamp, pose, _ in frames}
     came = [(i * PERIOD + behind * i / len(frames), i) for i in range(len(frames))]
     named: list[tuple[int, int]] = []  # stamp given, true stamp
-    truth = {}
+    truth: dict[int, int] = {}
     for step in range(len(frames) + behind // PERIOD + 10):
         clock[0] = 1_000_000 + step * PERIOD
         while came and came[0][0] <= step * PERIOD:
@@ -53,6 +53,7 @@ def test_photos_get_their_own_moment_however_late_the_data(behind: int, monkeypa
             given, planes = track.resolve(camera, event)
             if track.guessed:
                 truth[clock[0]] = stamp
+                assert planes is not None
                 camera.hold(planes, False)
             else:
                 named.append((given, stamp))
@@ -150,3 +151,18 @@ def test_a_found_frame_gets_the_depth_of_its_own_moment(depth_first: bool, monke
     assert np.allclose(frame.pose[:3], pose[:3])
     # Turned back to the sensor's own orientation, as its depth is.
     assert frame.rgb.shape[1] > frame.rgb.shape[0]
+
+
+def test_a_still_phone_does_not_search_the_poses_for_every_notice(monkeypatch) -> None:
+    """Every notice ties when nothing moves. One search each, 30 times a second, is too much."""
+    camera = Camera(scanning=True)
+    [(_, pose, y)] = views(1)
+    for i in range(worker.NOTICES):
+        stamp = 10_000 + i * PERIOD
+        camera.update("pose", Packet("pose", stamp, pose).encode())
+        near = np.clip(y.astype(int) + i % 2, 0, 255).astype(np.uint8)
+        camera.update("frame", notice(stamp, near, 90))
+    searched = []
+    monkeypatch.setattr(camera, "pose_at", lambda stamp: searched.append(stamp))
+    assert camera.pair(np.rot90(y, -1).copy(), pending=False) is not None
+    assert not searched

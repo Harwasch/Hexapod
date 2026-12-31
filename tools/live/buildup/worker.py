@@ -283,8 +283,17 @@ class Camera:
         return scores
 
     def choose(self, scores: list[tuple[int, float]], near: int | None = None) -> int | None:
+        # A phone held still ties with every notice. Searching all the poses for each one held
+        # the loop 16 ms a frame, so take the pose with the notice's own stamp when there is one.
+        exact: dict[int, np.ndarray] = {}
+
+        def pose_at(stamp: int) -> np.ndarray | None:
+            if not exact:
+                exact.update((p.ms, np.array(p.values)) for p in reversed(self.poses))
+            return exact[stamp] if stamp in exact else self.pose_at(stamp)
+
         def same(a: int, b: int) -> bool:
-            pa, pb = self.pose_at(a), self.pose_at(b)
+            pa, pb = pose_at(a), pose_at(b)
             if pa is None or pb is None:
                 return False
             turn = 2 * math.degrees(

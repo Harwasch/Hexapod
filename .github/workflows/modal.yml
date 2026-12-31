@@ -45,6 +45,15 @@ on:
       - .github/workflows/modal.yml
   workflow_dispatch:
     inputs:
+      app:
+        description: "pipeline, or live-vision (depth for browser cameras and Draw; no smoke)"
+        type: choice
+        options: [pipeline, live-vision]
+        default: pipeline
+      rollback:
+        description: "live-vision only: go back to this version (e.g. v11) instead of deploying"
+        type: string
+        default: ""
       smoke:
         description: Run the smoke training after deploying
         type: boolean
@@ -66,8 +75,44 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # A separate job: it needs no storage secret, and must never rebuild the training image.
+  live-vision:
+    name: Deploy the live depth app
+    if: github.event_name == 'workflow_dispatch' && inputs.app == 'live-vision'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      ROLLBACK: ${{ inputs.rollback }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      # Fails when this login does not already hold the app, rather than making a second one.
+      # Version and time only: the table also names who deployed, and this log is public.
+      - name: The version running now
+        run: |
+          set -o pipefail
+          uvx modal==1.5.5 app history worldops-live-vision --json \
+            | jq -er 'if length > 0 then .[:3][] | [.version, .time_deployed] | @tsv else error("no versions") end'
+      - name: Deploy, or go back
+        run: |
+          if [ -z "$ROLLBACK" ]; then
+            uvx modal==1.5.5 deploy infra/modal/live_vision.py
+          elif [[ "$ROLLBACK" =~ ^v[0-9]+$ ]]; then
+            uvx modal==1.5.5 app rollback worldops-live-vision "$ROLLBACK"
+          else
+            echo "::error::rollback must look like v11"
+            exit 1
+          fi
+      - name: The version running after
+        run: |
+          set -o pipefail
+          uvx modal==1.5.5 app history worldops-live-vision --json \
+            | jq -er 'if length > 0 then .[:3][] | [.version, .time_deployed] | @tsv else error("no versions") end'
   deploy:
     name: Deploy the Modal app, and prove the GPU path
+    if: github.event_name == 'push' || inputs.app != 'live-vision'
     # ubuntu-latest is now 26.04, whose apt colmap 3.12.6 fails on a missing libPoseLib.so.
     runs-on: ubuntu-24.04
     # A first gsplat source build measured 112 min on 2026-11-06 (#118 smoke); 150 leaves headroom.
