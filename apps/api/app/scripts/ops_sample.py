@@ -1,8 +1,10 @@
 """Combine a read-only database and archive check with aggregated service counters."""
 
+import fcntl
+import json
 import os
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -38,14 +40,41 @@ def erase(db: Session, now: datetime) -> int:
     )
 
 
+def daily(counters: Path, now: datetime) -> int:
+    """Reserve one observation per 24 hours, including failed attempts."""
+    cache = counters.with_name(counters.name + ".daily")
+    with cache.open("a+") as state:
+        fcntl.flock(state, fcntl.LOCK_EX)
+        state.seek(0)
+        if raw := state.read():
+            stamp, count = json.loads(raw)
+            if now - datetime.fromisoformat(stamp) < timedelta(days=1):
+                if now < datetime.fromisoformat(stamp) or type(count) is not int or count < 0:
+                    raise ValueError("Daily observation unavailable")
+                return count
+
+        def save(value: int | None) -> None:
+            state.seek(0)
+            state.truncate()
+            json.dump([now.isoformat(), value], state)
+            state.flush()
+            os.fsync(state.fileno())
+
+        save(None)
+        with get_session_factory()() as db:
+            overdue = erase(db, now)
+        save(overdue)
+        return overdue
+
+
 def main() -> int:
     if os.getenv("OPS_WATCH") != "true":
         return 0
     try:
         # Refuse partial samples and preserve the counters' original observation time.
-        raw = Path(os.environ["OPS_COUNTERS"]).read_text()
-        with get_session_factory()() as db:
-            overdue = erase(db, datetime.now(UTC))
+        path = Path(os.environ["OPS_COUNTERS"])
+        raw = path.read_text()
+        overdue = daily(path, datetime.now(UTC))
         last = backup(archive_client(), os.environ["OPS_ARCHIVE_BUCKET"])
         counters = Counters.model_validate_json(raw)
         sample = Sample(**counters.model_dump(), erase_overdue=overdue, backup_at=last)

@@ -98,8 +98,8 @@ def check_plan() -> list[str]:
 
 
 def healthy() -> bool:
-    response = httpx.get(os.environ["OPS_API"].rstrip("/") + "/api/v1/health", timeout=10)
-    return response.status_code == 200 and response.json()["database"] is True
+    response = httpx.get(os.environ["OPS_API"].rstrip("/") + "/api/v1/health/live", timeout=10)
+    return response.status_code == 200 and response.json()["status"] == "ok"
 
 
 def latest() -> Sample:

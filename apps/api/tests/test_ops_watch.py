@@ -112,7 +112,7 @@ def test_sources(
 
     def get(url: str, **kwargs: object) -> httpx.Response:
         payload = {
-            "/api/v1/health": {"database": False},
+            "/api/v1/health/live": {"status": "down"},
             "/api/v2/projects/sample": {
                 "project": {"compute_time_seconds": 70, "data_transfer_bytes": 1}
             },
