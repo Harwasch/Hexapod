@@ -191,6 +191,28 @@ for (const phone of [false, true]) {
           await expect(page.locator("[data-lit]")).toBeVisible();
           await expect(page.locator("[data-area]")).toHaveCount(5);
           await expect(page.locator("[data-badge]:visible")).toHaveCount(5);
+          await expect(page.locator(".mission-areas")).not.toContainText("±");
+          await expect(card(page)).not.toContainText("±");
+          if (site === "studio") {
+            const appearance = (name) =>
+              button(page, name).evaluate((el) => {
+                const s = getComputedStyle(el);
+                return [
+                  s.width,
+                  s.height,
+                  s.borderRadius,
+                  s.border,
+                  s.background,
+                  s.color,
+                  s.font,
+                  s.opacity,
+                ];
+              });
+            expect(await appearance("Not now")).toEqual(await appearance("Scan it too"));
+            await button(page, "Outline").click();
+            await expect(card(page)).toContainText("±");
+            await button(page, "Outline").click();
+          }
           await expect
             .poll(async () => Number(await page.locator(".stage").getAttribute("data-keyframes")))
             .toBeGreaterThanOrEqual(8);
@@ -244,7 +266,7 @@ test.describe("two owners", () => {
     ["factory", "Not now"],
     ["property", "Don't ask"],
   ]) {
-    test(`${site} · first answer wins`, async ({ page, browser }) => {
+    test(`${site} · both screens follow the phone decision`, async ({ page, browser }) => {
       await flight(page, ["--frames", "27", "--site", site, "--question"], async (phoneId) => {
         const phone = await browser.newPage({
           viewport: { width: 390, height: 844 },

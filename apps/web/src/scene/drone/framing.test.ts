@@ -25,7 +25,7 @@ for (const [w, h] of [
       expect(Math.abs(p.z)).toBeLessThan(1);
       expect(Math.abs(p.x)).toBeLessThan(1);
       expect(((1 - p.y) * h) / 2).toBeGreaterThanOrEqual(w < h ? 119 : 71);
-      expect(((1 + p.y) * h) / 2).toBeGreaterThanOrEqual(w < h ? 298 : 223);
+      expect(((1 + p.y) * h) / 2).toBeGreaterThanOrEqual(w < h ? 298 : 267);
     }
     const span = (axis: "x" | "y") =>
       Math.max(...pixels.map((p) => p[axis])) - Math.min(...pixels.map((p) => p[axis]));

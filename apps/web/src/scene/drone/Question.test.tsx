@@ -56,8 +56,11 @@ it.each(["Offline", "Stale", "Expired", "Sending"])("allows no choice while %s",
   for (const button of screen.getAllByRole("button")) fireEvent.click(button);
   expect(answer).not.toHaveBeenCalled();
 });
-it("reports a decision on the other screen without implying that flight changed", () => {
-  render(<Receipt phoneDecided choice="notNow" />);
+it("replaces the sent choice with the phone's decision", () => {
+  const view = render(<Receipt phoneDecided={false} choice="scan" />);
+  expect(screen.getByRole("status")).toHaveTextContent("Sent · Scan it too");
+  view.rerender(<Receipt phoneDecided choice="notNow" />);
+  expect(screen.queryByText(/Sent/)).toBeNull();
   expect(screen.getByRole("status")).toHaveTextContent("Phone decided · Not now");
   expect(screen.queryByRole("button")).toBeNull();
 });
