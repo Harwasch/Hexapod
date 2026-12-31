@@ -37,6 +37,90 @@ inline Prediction predict(Pose camera, DTPrior previous, DTPrior current, double
   return {camera, true};
 }
 
+// Fit scale and two body-fixed velocity offsets from independent metric
+// chords. Rotating through a doorway makes a body offset distinguishable
+// from a map translation. Bound the normal equations with exponential
+// forgetting and keep the factory scale as a prior.
+struct SpeedCalibration {
+  V origin{}, displacement{}, right{}, forward{}, raw{};
+  double duration = 0;
+  bool active = false;
+  double normal[3][4] = {};
+  int observations = 0;
+  double calibratedDistance = 0;
+
+  void add(Rotation before, Rotation after, V v, double dt) {
+    if (active) {
+      V x = {1, 0, 0}, z = {0, 0, 1};
+      right = right + (before * x + after * x) * (dt / 2);
+      forward = forward + (before * z + after * z) * (dt / 2);
+      displacement = displacement + (before * raw + after * v) * (dt / 2);
+      duration += dt;
+    }
+    raw = v;
+  }
+
+  void fix(V point, V &bias, double &scale) {
+    auto reset = [&] {
+      origin = point;
+      active = true;
+      displacement = right = forward = {};
+      duration = 0;
+    };
+    if (!active) {
+      reset();
+      return;
+    }
+    if (duration < 1.6)
+      return;
+    V truth = point - origin;
+    truth.y = displacement.y = right.y = forward.y = 0;
+    V error = truth - displacement;
+    if (duration > 12 || norm(error) > 0.06 * duration + .04) {
+      reset();
+      return;
+    }
+    V columns[] = {displacement, right, forward};
+    // Large residuals (for example, a foreground occlusion at an
+    // endpoint) should make a smaller contribution than short chords.
+    V innovation = truth - (displacement - right * bias.x + forward * bias.z) * scale;
+    double w = 1 / (1 + dot(innovation, innovation) / .0036);
+    double a[3][4] = {};
+    for (int i = 0; i < 3; i++) {
+      for (int j = 0; j < 4; j++) {
+        double y = dot(columns[i], j == 3 ? error : columns[j]);
+        normal[i][j] = .98 * normal[i][j] + w * y;
+        a[i][j] = normal[i][j];
+      }
+      a[i][i] += i == 0 ? .3 : 2.;
+    }
+    a[1][3] -= 2 * bias.x;
+    a[2][3] += 2 * bias.z;
+    reset();
+    for (int i = 0; i < 3; i++) {
+      if (!(a[i][i] > 1e-8))
+        return;
+      for (int j = 0; j < 3; j++)
+        if (i != j) {
+          double f = a[j][i] / a[i][i];
+          for (int k = 0; k < 4; k++)
+            a[j][k] -= f * a[i][k];
+        }
+    }
+    // A vertical climb or hover carries almost no information about
+    // horizontal speed gain. Keep the factory scale until translation
+    // exceeds the noise in the anchor poses by an order of magnitude.
+    double gain = normal[0][0] > .3 ? 1 + a[0][3] / a[0][0] : 1;
+    V proposed = {-a[1][3] / a[1][1] / gain, bias.y, a[2][3] / a[2][2] / gain};
+    if (std::abs(gain - 1) < .085 && norm(proposed) < .05) {
+      bias = proposed;
+      scale = gain;
+      observations++;
+      calibratedDistance = std::min(12., calibratedDistance + norm(truth));
+    }
+  }
+};
+
 // Keep a bounded search prior through visual dropouts. It can veto an
 // implausible alias but is never a pose measurement in its own right.
 struct Guide {
@@ -46,9 +130,8 @@ struct Guide {
   bool valid = false;
   V zero{};
   double heightBias = 0, samples = 0, scale = 1, weight = 0;
-  V start{}, integral{};
-  double distance = 0;
-  bool calibrating = false;
+  SpeedCalibration calibration;
+  bool speedRejected = false;
 
   Prediction advance(DTPrior &packet, double now) {
     double dt = now - time;
@@ -71,16 +154,29 @@ struct Guide {
     packet.velocity = (p.velocity - zero) * scale;
     packet.altitude -= heightBias;
     auto step = predict(centre, previous, packet, dt);
+    speedRejected = false;
+    if (valid && !step.valid && norm(packet.velocity) < 2.3 && norm(previous.velocity) < 2.3) {
+      // A bad speed sample must not reset the heading constraint. Test
+      // the rotation independently. No translation or lock on this step.
+      DTPrior a = previous, b = packet;
+      a.velocity = b.velocity = {};
+      step = predict(centre, a, b, dt);
+      speedRejected = step.valid;
+      calibration.active = false;
+    }
+    if (valid && step.valid)
+      calibration.add(centre.q * tilt(-previous.gimbal), step.camera.q * tilt(-packet.gimbal),
+                      flip(p.velocity), dt);
+    else
+      calibration.raw = flip(p.velocity);
     previous = packet;
     if (!valid || !step.valid) {
       valid = false;
-      calibrating = false;
+      calibration.active = false;
       return {};
     }
     V arm = flip(packet.offset);
     V movement = step.camera.p - centre.p - (step.camera.q * arm - centre.q * arm);
-    integral = integral + movement * (1 / scale);
-    distance += norm(movement);
     travel += norm(movement);
     age += dt;
     centre = step.camera;
@@ -100,24 +196,18 @@ struct Guide {
     if (norm(p.velocity) < 0.04 && (!valid || norm(centre.p - camera.p) < 0.025)) {
       double alpha = 1 / std::min(40., ++samples);
       V candidate = zero + p.velocity * (alpha / scale);
-      if (norm(candidate) < 0.05)
+      if (calibration.observations < 1 && norm(candidate) < 0.05 && norm(p.velocity) < .025)
         zero = candidate;
-      double dh = p.altitude + body.y;
-      if (std::abs(dh) < 0.1 && std::abs(heightBias + dh * alpha) < 0.1)
-        heightBias += dh * alpha;
     }
-    if (!calibrating || distance > 4 || norm(integral) > 1.25) {
-      if (calibrating && norm(integral) > 1.25) {
-        double gain = dot(integral, body - start) / dot(integral, integral);
-        if (std::abs(gain - 1) < 0.085 && norm(body - start - integral * gain) < 0.08) {
-          scale += (gain - scale) / std::min(15., ++weight);
-        }
-      }
-      start = body;
-      integral = {};
-      distance = 0;
-      calibrating = true;
-    }
+    // A pressure offset moves even in cruise. Update from short, gated
+    // vertical innovations at each independent spin registration.
+    double alpha = 1 / std::min(12., 1 + samples + weight);
+    double dh = p.altitude + body.y;
+    if (std::abs(dh) < 0.1 && std::abs(heightBias + dh * alpha) < 0.1)
+      heightBias += dh * alpha;
+    if (norm(p.velocity) < 2.3)
+      calibration.fix(body, zero, scale);
+    weight = calibration.observations;
     if (valid) {
       // Average the yaw innovation. Exposure jitter during fast turns
       // must not rotate subsequent legs of the path.
