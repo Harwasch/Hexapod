@@ -98,47 +98,35 @@ public struct AreaDiscovery: Sendable {
           && grid[p]!.upper > area.floor ?? -.infinity
       }
     })
-    var remaining = Set(grid.keys).subtracting(portals.keys)
+    let (spaces, roofs) = self.spaces(grid, Set(grid.keys).subtracting(portals.keys), beyond, step)
+    let box = Mission.swept(halfExtents, clearance)
     var parts: [[Grid]] = []
-    for start in remaining.sorted(by: before) where remaining.remove(start) != nil {
-      var queue = [start], index = 0
-      while index < queue.count {
-        let p = queue[index], cell = grid[p]!
-        index += 1
-        for d in offsets {
-          let n = p &+ d
-          if let next = grid[n], next.roof == cell.roof, beyond.contains(n) == beyond.contains(p),
-            next.lower < cell.upper, cell.lower < next.upper, remaining.remove(n) != nil
-          { queue.append(n) }
-        }
-      }
-      let lower = queue.map { grid[$0]!.lower }.max()!
-      let upper = queue.map { grid[$0]!.upper }.min()!
-      if lower < upper || beyond.contains(start), let ring = contour(Set(queue), step: step), ring.count <= 512 {
-        parts.append(queue)
+    for space in spaces {
+      // What a yes would open is wider than the cells by the drone itself, and that closes the gap
+      // around a chair or a post.
+      if beyond.contains(space[0]), contour(ground(space, box, step), step: step / 2) != nil {
+        parts.append(space)
       } else {
-        parts.append(contentsOf: rectangles(queue, grid))
+        parts.append(contentsOf: pieces(space, step))
       }
     }
     var next: [Grid: String] = [:], used = Set<String>(), result: [FoundArea] = []
     // Too small to ask about, or not seen well enough yet: it can only be a way to something.
     var ways = Set(portals.keys)
-    for part in parts where beyond.contains(part[0]) && Double(part.count) * step * step < 1 {
+    for part in parts where beyond.contains(part[0]) && Double(part.count) * step * step < Self.smallest {
       ways.formUnion(part)
     }
     let taken = Set(mission.map { ($0.scan + $0.mayFly).map(\.id) } ?? [])
     parts.sort { $0.count == $1.count ? before($0[0], $1[0]) : $0.count > $1.count }
     for part in parts {
-      let start = part[0], roof = grid[start]!.roof, outside = beyond.contains(start)
+      let start = part[0], roof = roofs[start]!, outside = beyond.contains(start)
       var matches = [String: Int]()
       var kinds = Set<MissionCell.Passage>()
       var exterior = false
-      var lower = -Double.infinity, upper = Double.infinity, cost = 0.0, coverage = 0.0
+      var cost = 0.0, coverage = 0.0
       var travel = Double.infinity
       for p in part {
         let cell = grid[p]!
-        lower = max(lower, cell.lower)
-        upper = min(upper, cell.upper)
         cost += cell.batteryPercent
         travel = min(travel, cell.travelPercent)
         coverage += cell.coverage
@@ -147,7 +135,7 @@ public struct AreaDiscovery: Sendable {
         for d in offsets {
           let n = p &+ d
           if let portal = portals[n] { kinds.insert(portal) }
-          if grid[n]?.roof == false { exterior = true }
+          if roofs[n] == false { exterior = true }
         }
       }
       let id: String
@@ -158,27 +146,26 @@ public struct AreaDiscovery: Sendable {
       used.insert(id)
       for p in part { next[p] = id }
       let kind: FoundArea.Kind
-      if start.y != 0 { kind = .level }
+      if !part.contains(where: { $0.y == 0 }) { kind = .level }
       else if roof && exterior { kind = .building }
       else if kinds.contains(.gate) { kind = .gate }
       else if kinds.contains(.doorway) { kind = .doorway }
       else if kinds.contains(.gap) { kind = .gap }
       else { kind = roof ? .room : .ground }
-      if outside { (lower, upper) = Self.span(part.map { grid[$0]! }) }
-      guard lower < upper, let outline = contour(Set(part), step: step) else { continue }
+      // A crumb is no place to a person, and to the drone it is one stop at most.
+      guard Double(part.count) * step * step >= Self.smallest else { continue }
+      let (lower, upper) = Self.span(part.map { grid[$0]! })
+      guard let outline = contour(Self.flat(part), step: step)
+        ?? (outside ? contour(ground(part, box, step), step: step / 2) : nil) else { continue }
       var area = AreaProposal(id: id, name: kind.rawValue.capitalized, source: .found,
         outline: outline, error: step / 2, floor: lower, ceiling: upper)
-      // A first glimpse through a doorway isn't worth a question yet.
-      let large = Double(part.count) * step * step >= 1
       var way: AreaProposal?
-      if outside, large, let mission {
-        way = flyable(part, grid, beyond, ways, mission, Mission.swept(halfExtents, clearance), step, like: area)
-      }
+      if outside, let mission { way = flyable(part, grid, beyond, ways, mission, box, step, like: area) }
       area = way ?? area
       guard area.isValid else { continue }
       let found = FoundArea(area: area, kind: kind, coverage: coverage / Double(part.count),
         batteryPercent: min(100, cost + travel), travelPercent: min(100, travel))
-      if !outside || way != nil { result.append(found) } else if large { closed.append(found) }
+      if !outside || way != nil { result.append(found) } else { closed.append(found) }
     }
     previous = next
     return result
@@ -226,58 +213,199 @@ public struct AreaDiscovery: Sendable {
     guard let way else { return nil }
     let core = Set(part).union(way)
     let (lower, upper) = Self.span(core.map { grid[$0]! })
-    // The planner's stops are 0.32 m apart, so half of that on either side. Without it a doorway one
-    // cell wide could fall between two stops, and a yes would open a room nobody can reach.
-    let half = step / 2
-    let reach = max(1, Int(((hypot(box.x, box.z) + area.error + 0.16) / half - 1).rounded(.up)))
-    var ground = Set<Grid>()
-    for p in core {
-      for x in -reach...(reach + 1) {
-        for z in -reach...(reach + 1) { ground.insert([2 * p.x + x, p.y, 2 * p.z + z]) }
-      }
-    }
-    guard let outline = contour(ground, step: half), outline.count <= 512 else { return nil }
+    guard let outline = contour(ground(Array(core), box, step), step: step / 2), outline.count <= 512 else { return nil }
     let height = box.y + area.error
     let result = AreaProposal(id: area.id, name: area.name, source: .found, outline: outline,
       error: area.error, floor: lower - height, ceiling: min(upper + height, mission.heightLimit))
     return result.isValid ? result : nil
   }
 
+  /// The cells of half the step that hold all of the drone with its middle anywhere in `cells`.
+  private func ground(_ cells: [Grid], _ box: SIMD3<Double>, _ step: Double) -> Set<Grid> {
+    // The planner's stops are 0.32 m apart, so half of that on either side. Without it a doorway one
+    // cell wide could fall between two stops, and a yes would open a room nobody can reach.
+    let half = step / 2
+    let wide = (hypot(box.x, box.z) + half + 0.16) / half - 1
+    guard wide.isFinite, wide < 256 else { return [] }
+    let reach = max(1, Int(wide.rounded(.up)))
+    var ground = Set<Grid>()
+    for p in cells {
+      for x in -reach...(reach + 1) {
+        for z in -reach...(reach + 1) { ground.insert([2 * p.x + x, 0, 2 * p.z + z]) }
+      }
+    }
+    return ground
+  }
+
   private func before(_ a: Grid, _ b: Grid) -> Bool { (a.y,a.z,a.x) < (b.y,b.z,b.x) }
 
-  /// A courtyard around an unknown island, or a hillside without a common
-  /// vertical interval, needs multiple targets. Grow disjoint rectangles only
-  /// through measured cells with a shared centre height.
-  private func rectangles(_ part: [Grid], _ grid: [Grid: MissionCell]) -> [[Grid]] {
-    var remaining = Set(part), pieces: [[Grid]] = []
-    for start in part.sorted(by: before) where remaining.contains(start) {
-      var lower = grid[start]!.lower, upper = grid[start]!.upper
-      var row = [start]
-      var right = start &+ Self.offsets[0]
-      while remaining.contains(right), let cell = grid[right],
-        cell.lower < upper && cell.upper > lower
-      {
-        lower = max(lower, cell.lower)
-        upper = min(upper, cell.upper)
-        row.append(right)
-        right = right &+ Self.offsets[0]
-      }
-      var piece = row
-      remaining.subtract(row)
-      while true {
-        row = row.map { $0 &+ Self.offsets[1] }
-        guard row.allSatisfy(remaining.contains) else { break }
-        for p in row {
-          lower = max(lower, grid[p]!.lower)
-          upper = min(upper, grid[p]!.upper)
+  /// Floor in m² where the middle of the drone fits. Less is a corner between furniture: a place of
+  /// one stop, about 3% of a battery, that a person would not know by any name.
+  private static let smallest = 1.0
+  /// Open sky or a roof over less than this is a hole in what was seen, not a yard or a shed.
+  private static let yard = 4.0
+
+  private static func flat(_ cells: [Grid]) -> Set<Grid> { Set(cells.map { [$0.x, 0, $0.z] }) }
+
+  private func flood(_ cells: Set<Grid>, _ joins: (Grid, Grid) -> Bool = { _, _ in true }) -> [[Grid]] {
+    var rest = cells, groups: [[Grid]] = []
+    for start in cells.sorted(by: before) where rest.remove(start) != nil {
+      var queue = [start], index = 0
+      while index < queue.count {
+        let p = queue[index]
+        index += 1
+        for d in Self.offsets where joins(p, p &+ d) && rest.remove(p &+ d) != nil {
+          queue.append(p &+ d)
         }
-        guard lower < upper else { break }
-        piece.append(contentsOf: row)
-        remaining.subtract(row)
       }
-      pieces.append(piece)
+      groups.append(queue)
     }
-    return pieces
+    return groups
+  }
+
+  /// Touching free ground is one space to a person, whatever stands on it: over a table and under a
+  /// lamp the drone has other heights, and the ceiling is seen in patches. No column comes twice, so
+  /// a room above another stays apart.
+  private func spaces(_ grid: [Grid: MissionCell], _ cells: Set<Grid>, _ beyond: Set<Grid>,
+    _ step: Double) -> ([[Grid]], roofs: [Grid: Bool])
+  {
+    var groups = flood(cells) { beyond.contains($0) == beyond.contains($1) }
+    // Over a shelf the free air can start so high that it counts as the next level.
+    if Set(cells.map(\.y)).count > 1 {
+      groups.sort { $0.count == $1.count ? before($0[0], $1[0]) : $0.count < $1.count }
+      var owner: [Grid: Int] = [:]
+      for (i, group) in groups.enumerated() { for p in group { owner[p] = i } }
+      let levels = Set(cells.map(\.y)).sorted()
+      for i in groups.indices {
+        let mine = Self.flat(groups[i])
+        var into: Int?
+        var above = Set<Int>()
+        search: for p in groups[i] {
+          let here = grid[p]!
+          for d in Self.offsets {
+            for y in levels where y != p.y {
+              let n = Grid(p.x + d.x, y, p.z + d.z)
+              guard let j = owner[n], j != i, !above.contains(j), let there = grid[n], there.lower < here.upper,
+                here.lower < there.upper, beyond.contains(n) == beyond.contains(p)
+              else { continue }
+              guard mine.isDisjoint(with: Self.flat(groups[j])) else {
+                above.insert(j)
+                continue
+              }
+              into = j
+              break search
+            }
+          }
+        }
+        guard let into else { continue }
+        for p in groups[i] { owner[p] = into }
+        groups[into] += groups[i]
+        groups[i] = []
+      }
+    }
+    var roofs: [Grid: Bool] = [:], result: [[Grid]] = []
+    for group in groups where !group.isEmpty {
+      let cell = Dictionary(uniqueKeysWithValues: group.map { (Grid($0.x, 0, $0.z), $0) })
+      func covered(_ p: Grid) -> Bool { grid[cell[p]!]!.roof }
+      let columns = Set(cell.keys)
+      let patches = flood(columns) { columns.contains($1) && covered($0) == covered($1) }
+      let large = patches.filter { Double($0.count) * step * step >= Self.yard }
+      var known: [Grid: Bool] = [:]
+      if large.isEmpty {
+        let roof = 2 * columns.filter(covered).count >= columns.count
+        for p in columns { known[p] = roof }
+      } else {
+        // The rest goes with the nearest patch large enough to trust.
+        var queue = large.flatMap { $0 }, index = 0
+        for p in queue { known[p] = covered(p) }
+        while index < queue.count {
+          let p = queue[index]
+          index += 1
+          for d in Self.offsets where columns.contains(p &+ d) && known[p &+ d] == nil {
+            known[p &+ d] = known[p]
+            queue.append(p &+ d)
+          }
+        }
+      }
+      for part in flood(columns, { known[$0] == known[$1] }) {
+        for p in part { roofs[cell[p]!] = known[p] ?? false }
+        result.append(part.map { cell[$0]! })
+      }
+    }
+    return (result, roofs)
+  }
+
+  private func draws(_ cells: Set<Grid>, _ step: Double) -> Bool {
+    contour(cells, step: step).map { $0.count <= 512 } ?? false
+  }
+
+  /// One outline can't go around a hole, and none may cover ground outside its cells. So a space
+  /// around a pillar is cut at the pillar, and cut again only where one outline still won't do.
+  private func pieces(_ space: [Grid], _ step: Double) -> [[Grid]] {
+    let cell = Dictionary(uniqueKeysWithValues: space.map { (Grid($0.x, 0, $0.z), $0) })
+    var open = [Set(cell.keys)], done: [Set<Grid>] = []
+    func small(_ part: some Collection<Grid>) -> Bool { Double(part.count) * step * step < Self.smallest }
+    while let part = open.popLast() {
+      if draws(part, step) {
+        done.append(part)
+        continue
+      }
+      var best: (score: SIMD3<Int>, parts: [Set<Grid>])?
+      for (axis, line) in cuts(part) {
+        let low = part.filter { $0[axis] < line }
+        guard !low.isEmpty, low.count < part.count else { continue }
+        let sides = (flood(low) + flood(part.subtracting(low))).map { Set($0) }
+        let score = SIMD3(sides.filter { !draws($0, step) }.count, sides.filter { !small($0) }.count,
+          sides.count)
+        if best.map({ (score.x, score.y, score.z) < ($0.score.x, $0.score.y, $0.score.z) }) ?? true {
+          best = (score, sides)
+        }
+      }
+      // Unreachable: a part that won't draw is more than one cell, so its middle cuts it.
+      guard let best else { continue }
+      open += best.parts
+    }
+    // A cut can leave slivers. Give each to a neighbour when one outline still holds both.
+    done.sort { $0.count == $1.count ? before($0.min(by: before)!, $1.min(by: before)!) : $0.count < $1.count }
+    var i = 0
+    while i < done.count {
+      let part = done[i]
+      let edge = Set(part.flatMap { p in Self.offsets.map { p &+ $0 } })
+      if small(part), let j = done.indices.last(where: {
+        $0 != i && !done[$0].isDisjoint(with: edge) && draws(done[$0].union(part), step)
+      }) {
+        done[j].formUnion(part)
+        done.remove(at: i)
+        i = 0
+      } else {
+        i += 1
+      }
+    }
+    return done.map { $0.sorted(by: before).map { cell[$0]! } }
+  }
+
+  /// Lines through the holes and the pinched corners nearest the middle, then through the middle.
+  private func cuts(_ part: Set<Grid>) -> [(axis: Int, line: Int)] {
+    let low = part.reduce(part.first!) { Grid(min($0.x, $1.x), 0, min($0.z, $1.z)) }
+    let high = part.reduce(part.first!) { Grid(max($0.x, $1.x), 0, max($0.z, $1.z)) }
+    var gaps = Set<Grid>()
+    for x in (low.x - 1)...(high.x + 1) {
+      for z in (low.z - 1)...(high.z + 1) where !part.contains([x, 0, z]) { gaps.insert([x, 0, z]) }
+    }
+    var marks = flood(gaps).filter { !$0.contains(Grid(low.x - 1, 0, low.z - 1)) }.map { hole in
+      Grid((hole.map(\.x).min()! + hole.map(\.x).max()! + 1) / 2, 0,
+        (hole.map(\.z).min()! + hole.map(\.z).max()! + 1) / 2)
+    }
+    for p in part {
+      for z in [-1, 1] where part.contains(p &+ Grid(1, 0, z)) && !part.contains(p &+ Grid(1, 0, 0))
+        && !part.contains(p &+ Grid(0, 0, z))
+      { marks.append(Grid(p.x + 1, 0, z > 0 ? p.z + 1 : p.z)) }
+    }
+    let middle = Grid((low.x + high.x + 1) / 2, 0, (low.z + high.z + 1) / 2)
+    func away(_ p: Grid) -> Int { abs(p.x - middle.x) + abs(p.z - middle.z) }
+    marks.sort { away($0) == away($1) ? before($0, $1) : away($0) < away($1) }
+    // A large site has many holes, and each line costs a walk over all of it.
+    return (marks.prefix(part.count > 2000 ? 1 : 6) + [middle]).flatMap { [(axis: 0, line: $0.x), (axis: 2, line: $0.z)] }
   }
 
   /// Walk exposed cell edges. Never bridge holes, diagonal pinches or unknown cells

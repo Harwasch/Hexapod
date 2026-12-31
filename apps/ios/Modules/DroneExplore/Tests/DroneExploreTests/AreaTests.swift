@@ -16,12 +16,13 @@ private let indoors = DroneProfile(
   flightSeconds: profile.flightSeconds, speedCap: profile.speedCap, wind: 0)
 
 /// Everything a drone sees from a ring of spots in one room.
-private func looked(_ home: Int) throws -> Survey {
+private func looked(_ home: Int, each: (SimulatedWorld, Survey) throws -> Void = { _, _ in }) throws -> Survey {
   let w = SimulatedWorld(home: home)
   let spin = w.spinScan(rgb: false, extended: true)
   var s = Survey(volume: Volume(space: w.space, launch: spin.launch.position))
   for frame in spin.keyframes { s.observe(frame.depth, spin: true) }
   try s.volume.mesh(spin)
+  try each(w, s)
   var time = 1.0
   for x in [-1.0, 0, 1] {
     for z in [-0.8, 0, 0.8] {
@@ -31,8 +32,55 @@ private func looked(_ home: Int) throws -> Survey {
         time += 1
       }
     }
+    try each(w, s)
   }
   return s
+}
+
+/// Homes 0 to 6 once fell into 9, 10, 10, 11, 15, 43 and 18 areas around the furniture, and the yard
+/// into 144 around its trees.
+@Test(arguments: 0..<8) func aHomeIsAFewAreas(home: Int) throws {
+  let survey = try looked(home)
+  var cutter = AreaDiscovery()
+  let areas = cutter.discover(survey.topView(profile: profile))
+  #expect((1...(home == 7 ? 3 : 1)).contains(areas.count))
+  #expect(Set(areas.map(\.id)).count == areas.count)
+}
+
+/// All the questions while the map grows, for a person who confirmed one room, or half of the only
+/// one, and says no to everything.
+@Test(arguments: 0..<8) func aFlightAsksAFewQuestions(home: Int) throws {
+  var cutter = AreaDiscovery()
+  var events = MissionEvents()
+  var mission: Mission?
+  var asked = Set<String>()
+  var time = 0.0
+  _ = try looked(home) { world, survey in
+    if mission == nil {
+      let b = world.space.outline[2]
+      let near = world.doorway?.z ?? 0
+      let room = AreaProposal(
+        id: "room", name: "Room", source: .spin,
+        outline: [.init(-b.x, near), .init(b.x, near), b, .init(-b.x, b.y)], error: 0.05)
+      let area = try #require(room.confirmedByPersonPress(shown: room, at: 0))
+      mission = Mission(scan: [area], mayFly: [area], heightLimit: world.space.ceiling)
+    }
+    time += 100
+    let map = survey.topView(
+      profile: indoors, home: survey.volume.launch + Point(0, 1.2, 0))
+    let areas = cutter.discover(
+      map, mission: mission, halfExtents: profile.halfExtents, clearance: indoors.clearance)
+    for event in events.changes(areas, mission: mission!, now: time, batteryPercent: 90) {
+      guard case .adjacent(let id) = event, let area = areas.first(where: { $0.id == id }),
+        mission!.canPropose(
+          area.area, halfExtents: profile.halfExtents, clearance: indoors.clearance)
+      else { continue }
+      asked.insert(id)
+    }
+  }
+  #expect(asked.count <= 2)
+  // What is not asked about is known to be out of reach, not lost.
+  #expect(asked.count + cutter.closed.count >= 1)
 }
 
 /// Seconds from take-off to touchdown, the middle of each home's finished flights in the simulator.

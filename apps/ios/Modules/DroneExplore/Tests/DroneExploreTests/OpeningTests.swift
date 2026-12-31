@@ -96,10 +96,13 @@ private struct Flight {
     return routes.path(to: rooms.home + Point(0, 0, -13 * Routes.spacing))
   }
 
+  /// The guard takes an addition only from a drone in the air. That is flown in AreaTests.
   mutating func allow(_ area: AreaProposal) throws {
-    let draft = try #require(core.mission).proposingAddition(area)
-    let pressed = press(draft)
-    let mission = try #require(pressed)
+    let before = try #require(core.mission)
+    let added = try #require(area.confirmedByPersonPress(shown: area, at: time))
+    let mission = Mission(
+      scan: before.scan + [added], mayFly: before.mayFly + [added], launches: before.launches,
+      heightLimit: before.heightLimit)
     rooms.volume.mission = mission
     rooms.volume.open(mission)
   }

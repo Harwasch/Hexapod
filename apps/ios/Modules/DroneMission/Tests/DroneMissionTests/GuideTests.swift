@@ -197,7 +197,7 @@ private struct Grid: MissionMap {
   #expect(first.count == 2 && first.allSatisfy { $0.kind == .doorway })
   map.add(-1,0)
   map.add(1,1,1)
-  map.add(7,1,roof: false)
+  for z in 0...3 { map.add(7,z,roof: false) }
   map.cells.reverse()
   let grown = cutter.discover(map)
   #expect(Set(first.map(\.id)).isSubset(of: Set(grown.map(\.id))))
@@ -288,6 +288,37 @@ private struct Grid: MissionMap {
   #expect(active.mayFly == m.mayFly && active.avoid == m.avoid && active.heightLimit == m.heightLimit)
 }
 
+private func area(_ ring: [SIMD2<Double>]) -> Double {
+  ring.indices.map { i in
+    let a = ring[i], b = ring[(i + 1) % ring.count]
+    return (a.x * b.y - b.x * a.y) / 2
+  }.reduce(0, +)
+}
+
+@Test func furnitureLampsAndUnseenCeilingDontCutARoom() {
+  var map = Grid(), cutter = AreaDiscovery()
+  map.step = 0.32
+  func add(_ x: Int, _ z: Int, level: Int = 0, _ heights: ClosedRange<Double>, roof: Bool = true) {
+    map.cells.append(MissionCell(x: x, z: z, level: level, lower: heights.lowerBound,
+      upper: heights.upperBound, roof: roof, coverage: 0, batteryPercent: 1))
+  }
+  for x in 0..<12 {
+    for z in 0..<10 {
+      switch (x, z) {
+      case (0...2, 0...2): add(x, z, 1.2...2.2, roof: false)  // over a table, ceiling not seen
+      case (3, 0...2): add(x, z, 0.3...0.4)  // under it
+      case (9...11, 8...9): add(x, z, level: 1, 1.9...2.3)  // over a shelf
+      default: add(x, z, 0.3...2.2, roof: (x * 7 + z) % 5 != 0)
+      }
+    }
+  }
+  // And a scrap behind a cupboard.
+  for x in 14..<17 { add(x, 0, 0.3...2.2) }
+  let areas = cutter.discover(map)
+  #expect(areas.count == 1 && areas.first?.kind == .room)
+  #expect(areas.first.map { abs(abs(area($0.area.outline)) - 120 * 0.32 * 0.32) < 1e-9 } == true)
+}
+
 @Test func courtyardKeepsUnknownIslandClosed() {
   var map = Grid(), cutter = AreaDiscovery()
   for x in 0..<7 {
@@ -296,12 +327,20 @@ private struct Grid: MissionMap {
   let ground = cutter.discover(map)
   #expect(ground.count > 1)
   #expect(ground.map(\.batteryPercent).reduce(0,+) == 48)
+  #expect(ground.count == 2)
+  var floor = 0.0
   for region in ground {
     let ring = region.area.outline
-    let spansX = ring.map(\.x).min()! < 3.5 && ring.map(\.x).max()! > 3.5
-    let spansZ = ring.map(\.y).min()! < 3.5 && ring.map(\.y).max()! > 3.5
-    #expect(!spansX || !spansZ)
+    var inside = false
+    for i in ring.indices {
+      let a = ring[i], b = ring[(i + 1) % ring.count]
+      floor += abs(area(ring)) / Double(ring.count)
+      if (a.y > 3.5) != (b.y > 3.5), 3.5 < (b.x - a.x) * (3.5 - a.y) / (b.y - a.y) + a.x { inside.toggle() }
+    }
+    #expect(!inside)
   }
+  // Exactly the cells: nothing wider, nothing lost, nothing twice.
+  #expect(abs(floor - 48) < 1e-9)
 }
 
 /// The way there is 10 of the 12 percent. Rooms the drone flies on into share it.
