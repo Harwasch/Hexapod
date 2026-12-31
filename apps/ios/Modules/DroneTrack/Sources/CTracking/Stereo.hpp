@@ -422,7 +422,7 @@ struct Window {
               spread = std::max(spread, std::abs(value / u - 1));
             }
           }
-          if (!support || spread > .12)
+          if (!support || spread > .12 || (support < 2 && !close))
             continue;
           variance += var + spread * spread;
           out[y * width + x] = float(z);
@@ -473,6 +473,11 @@ struct Window {
       double contrast = std::max(.5, hi / lo - 1);
       variance += contrast * contrast;
     }
+    // Sparse maps may contain a small cluster of mixed pixels
+    // even without a detected range gap. Budget the footprint of
+    // a single 13 px patch at the two-to-one foreground edge.
+    double footprint = (13. * width / k.w) * (13. * height / k.h);
+    variance += .25 * std::max(0., footprint - (edge ? 1. : 0.));
     if (!(variance < kept)) {
       reason = uncertain;
       return 0;

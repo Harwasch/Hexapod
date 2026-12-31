@@ -96,7 +96,10 @@ private struct DepthScore {
     actual += square
     let rms = sqrt(square / Double(log.depths.count - first))
     worst = max(worst, rms)
-    if rms > sigma { over += 1 }
+    if rms > sigma {
+      print("excess", maps, log.depths.count - first, rms, sigma, log.depths[first...].max()!)
+      over += 1
+    }
   }
   func check(_ name: String) {
     print(
