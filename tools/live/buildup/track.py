@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 from bisect import bisect_left
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -46,6 +47,36 @@ class Mark:
         }
         return json.dumps(body, separators=(",", ":")).encode()
 
+    @classmethod
+    def read(cls, data: bytes) -> tuple[str, Mark]:
+        """The sensor and mark of a `message`. ValueError, KeyError or TypeError if unsound."""
+        m = json.loads(data)
+        told, centre, swing = (np.asarray(m[k], float) for k in ("told", "centre", "swing"))
+        factor = float(m["factor"])
+        if (
+            not isinstance(m["sensor"], str)
+            or (told.shape, centre.shape, swing.shape) != ((3,), (3,), (4,))
+            or not np.isfinite([*told, *centre, *swing]).all()
+            or abs(np.linalg.norm(swing) - 1) > 0.01
+            or not 0.5 < factor < 2
+        ):
+            raise ValueError("unsound path mark")
+        turn = Rotation.from_quat(swing).as_matrix()
+        return m["sensor"], cls(int(m["ms"]), told, centre, turn, factor)
+
+
+def corrected(marks: Sequence[Mark], stamp: int, pose: np.ndarray) -> np.ndarray:
+    """A phone's own pose at any moment of its scan, moved onto the path of `marks`."""
+    if not marks:
+        return pose
+    after = bisect_left(marks, stamp, key=lambda m: m.ms)
+    a, b = marks[max(0, after - 1)], marks[min(after, len(marks) - 1)]
+    t = (stamp - a.ms) / (b.ms - a.ms) if a is not b else 0.0
+    centre = (1 - t) * a.place(pose[:3]) + t * b.place(pose[:3])
+    apart = Rotation.from_matrix(b.swing @ a.swing.T)
+    swing = Rotation.from_rotvec(t * apart.as_rotvec()) * Rotation.from_matrix(a.swing)
+    return np.concatenate((centre, (swing * Rotation.from_quat(pose[3:])).as_quat()))
+
 
 @dataclass
 class Track:
@@ -76,13 +107,4 @@ class Track:
 
     def place(self, stamp: int, pose: np.ndarray) -> np.ndarray:
         """The corrected pose of any moment of this scan."""
-        marks = self.marks
-        if not marks:
-            return pose
-        after = bisect_left(marks, stamp, key=lambda m: m.ms)
-        a, b = marks[max(0, after - 1)], marks[min(after, len(marks) - 1)]
-        t = (stamp - a.ms) / (b.ms - a.ms) if a is not b else 0.0
-        centre = (1 - t) * a.place(pose[:3]) + t * b.place(pose[:3])
-        apart = Rotation.from_matrix(b.swing @ a.swing.T)
-        swing = Rotation.from_rotvec(t * apart.as_rotvec()) * Rotation.from_matrix(a.swing)
-        return np.concatenate((centre, (swing * Rotation.from_quat(pose[3:])).as_quat()))
+        return corrected(self.marks, stamp, pose)

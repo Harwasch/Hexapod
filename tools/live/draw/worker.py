@@ -289,7 +289,7 @@ class Client:
                     history = await self.get(f"/sensors/{sid}/calibration")
                 ring.calibrate(sid, history)
         return await asyncio.get_running_loop().run_in_executor(
-            self.pixels, collect, ring, roster, instant, hidden
+            self.pixels, collect, ring, roster, instant, hidden, dict(self.room.paths)
         )
 
 
