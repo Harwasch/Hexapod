@@ -233,6 +233,12 @@ public actor DroneTracker: DroneTracking {
       pending = nil
       return failure
     }
+    // Constant descent can look like scale change against an unanchored
+    // floor. Require fixed spin support before claiming a landing pose.
+    if telemetry?.flight == .landing && dt_stats(engine.handle).anchored == 0 {
+      pending = nil
+      return failure
+    }
     let b = fit.body
     var body = Pose(position: [b.p.x, b.p.y, b.p.z], rotation: [b.x, b.y, b.z, b.w])
     // A shallow view of one facade can exchange pitch for height even

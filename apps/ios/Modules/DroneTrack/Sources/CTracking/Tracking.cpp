@@ -1,6 +1,7 @@
 #include "Chain.hpp"
 #include "Field.hpp"
 #include "Pad.hpp"
+#include "Pivot.hpp"
 #include "Search.hpp"
 using namespace vision;
 
@@ -19,7 +20,7 @@ struct DTState {
   std::optional<Registration> search;
   Local local;
   bool retry = false;
-  bool mapped = false;
+  bool mapped = false, pivoted = false;
   double lastAnchor = -1e10;
   bool ephemeral = false;
   double disagreement = 0;
@@ -149,13 +150,44 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
   Fit flow;
   s.retention = 1;
   s.ephemeral = false;
-  s.mapped = false;
+  s.mapped = s.pivoted = false;
   s.local = {};
   if (s.guide.previous.grounded) {
     s.drift = 0;
     auto fix = s.pad.solve(s.spin, frame, s.guide.previous, error);
     s.spinError = error;
     return fix;
+  }
+  auto pivot = guess.valid ? pivotSeed(s.spin, frame, s.guide) : std::nullopt;
+  if (pivot) {
+    auto fixed = anchor(s, frame, *pivot, error, 4);
+    if (fixed.count() < 24 || fixed.cells < 5 || fixed.rms > 1.48)
+      fixed = anchor(s, frame, *pivot, error, 8);
+    if (fixed.count() >= 16 && fixed.cells >= 4 && !incompatible(fixed.pose, *pivot)) {
+      auto fine = anchor(s, frame, fixed.pose, error);
+      if (fine.count() >= 24 && fine.cells >= 5 && fine.rms <= 1.48)
+        fixed = std::move(fine);
+    }
+    // Oblique floor patches undergo an anisotropic scale change at
+    // steep pitch. Reproject their whole footprint on the local plane.
+    if ((fixed.count() < 60 || fixed.rms > 1.15 || norm(fixed.pose.p - guess.camera.p) > .035) &&
+        (pivot->q * V{0, 0, 1}).y > .3) {
+      auto floor = returningView(s.spin, frame, *pivot, error);
+      if (floor.cells >= 5 && floor.count() >= 24 && floor.rms <= 1.48 &&
+          norm(floor.pose.p - guess.camera.p) < .07 &&
+          norm((floor.pose.q.inverse() * pivot->q).v) < .04 &&
+          (fixed.count() < 24 || fixed.cells < 5 || fixed.rms > 1.48 ||
+           norm(fixed.pose.p - guess.camera.p) > .07 || floor.rms < fixed.rms))
+        fixed = std::move(floor);
+    }
+    if (fixed.cells >= 5 && fixed.count() >= 24 && fixed.rms <= 1.48 &&
+        norm(fixed.pose.p - guess.camera.p) < .07 &&
+        norm((fixed.pose.q.inverse() * pivot->q).v) < .04) {
+      s.pivoted = true;
+      s.drift = 0;
+      s.spinError = error;
+      return fixed;
+    }
   }
   if (guess.valid && !s.chain.recent.empty()) {
 
@@ -398,6 +430,11 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   // Accept only if undoing it leaves a plausible upright airframe.
   Pose body = fit.pose;
   V arm = fit.pose.q * flip(prior.offset);
+  // The lagged sample can be a full picture behind on a fast tilt.
+  // Compare to the latest encoder sample instead, after independent
+  // metric resection. Keep the same upright and pitch checks.
+  if (s->pivoted)
+    prior.gimbal = s->guide.raw.gimbal;
   bool pitchValid = false;
   if (std::isfinite(prior.gimbal)) {
     double a = -0.5 * prior.gimbal;
@@ -487,7 +524,14 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
     confidence = std::min(confidence, 0.35);
   if (!s->mapped && s->drift == 0) {
     s->chain.close(guess.valid ? guess.camera : fit.pose, fit.pose, s->chain.root, 0);
-    s->guide.observe(fit.pose);
+    Pose measurement = fit.pose;
+    if (s->pivoted && pitchValid) {
+      // Keep the integrated attitude on the encoder timeline. Otherwise
+      // the next prediction adds the already observed tilt a second time.
+      measurement.q = body.q * tilt(s->guide.previous.gimbal);
+      measurement.p = fit.pose.p - arm + measurement.q * armOffset;
+    }
+    s->guide.observe(measurement);
     if (s->pair)
       s->pair->pose = s->guide.centre;
   }

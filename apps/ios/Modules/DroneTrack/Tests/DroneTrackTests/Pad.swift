@@ -13,7 +13,7 @@ private struct Received: Decodable {
 
 // Reconstruct F's ninth spin. The optional free-space rays used by
 // the explorer are never consulted by the tracker.
-private func ninthSpin(_ world: SimulatedWorld, arc: Bool = false) -> SpinScan {
+func ninthSpin(_ world: SimulatedWorld, arc: Bool = false) -> SpinScan {
   var scan =
     arc
     ? SpinScan(vertices: [], triangles: [], keyframes: [], launch: world.launch)
@@ -41,17 +41,19 @@ private func ninthSpin(_ world: SimulatedWorld, arc: Bool = false) -> SpinScan {
     }
     return scan
   }
-  let start = world.launch.position + XYZ(0, 1, 0)
-  for i in 0..<8 {
-    let yaw = Double(i) * Double.pi / 4
-    let forward = XYZ(sin(yaw), 0, -cos(yaw))
-    let right = XYZ(cos(yaw), 0, sin(yaw))
-    for offset in [-1.5, -0.5, 0.5, 1.5] {
-      let p = start + XYZ(0, 0.97, 0) - forward * 3.5 + right * offset
-      if !world.boxes.dropFirst().contains(where: {
-        $0.intersects(from: start, to: p - XYZ(0, 1, 0), halfExtents: XYZ(0.32, 1, 0.32))
-      }) {
-        add(SimulatedWorld.pose(at: p, yaw: yaw, pitch: -0.32), bound: 0.04)
+  if world.home == 9 {
+    let start = world.launch.position + XYZ(0, 1, 0)
+    for i in 0..<8 {
+      let yaw = Double(i) * Double.pi / 4
+      let forward = XYZ(sin(yaw), 0, -cos(yaw))
+      let right = XYZ(cos(yaw), 0, sin(yaw))
+      for offset in [-1.5, -0.5, 0.5, 1.5] {
+        let p = start + XYZ(0, 0.97, 0) - forward * 3.5 + right * offset
+        if !world.boxes.dropFirst().contains(where: {
+          $0.intersects(from: start, to: p - XYZ(0, 1, 0), halfExtents: XYZ(0.32, 1, 0.32))
+        }) {
+          add(SimulatedWorld.pose(at: p, yaw: yaw, pitch: -0.32), bound: 0.04)
+        }
       }
     }
   }
