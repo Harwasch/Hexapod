@@ -165,3 +165,34 @@ def test_a_lidar_surface_follows_the_path_even_when_the_points_disagree() -> Non
     assert true_scale.for_lidar_surface(told) == told
     wild = {**told, "path": 1.3}
     assert true_scale.for_lidar_surface(wild) == wild
+
+
+def room(size: float = 1.0, walls: int = 6) -> tuple[np.ndarray, np.ndarray]:
+    """The room of `cast` without its box, `size` times as large, as twelve big triangles."""
+    corners = np.array([[x, y, z] for x in (-2, 2) for y in (-1.3, 1.3) for z in (-1.5, 1.5)])
+    quads = [(0, 1, 3, 2), (4, 5, 7, 6), (0, 1, 5, 4), (2, 3, 7, 6), (0, 2, 6, 4), (1, 3, 7, 5)]
+    faces = [t for a, b, c, d in quads[:walls] for t in ((a, b, c), (a, c, d))]
+    return corners * size, np.array(faces)
+
+
+def test_missing_walls_and_a_wrong_size_leave_lidar_uncovered(tmp_path: Path) -> None:
+    lidar = scan(tmp_path / "poses", 1.0, 1.0)
+
+    def share(vertices: np.ndarray, faces: np.ndarray, size: Any = None) -> float:
+        found = true_scale.covered(tmp_path / "poses", lidar, vertices, faces, size)
+        assert found is not None
+        return found
+
+    whole = share(*room())
+    assert whole > 0.8  # the box in the room is not in this surface
+    assert share(*room(walls=3)) < 0.8 * whole
+    assert share(*room(0.8)) < 0.5 * whole
+
+
+def test_a_corrected_size_covers_what_the_true_room_does(tmp_path: Path) -> None:
+    lidar = scan(tmp_path / "poses", 0.95, 0.95)
+    size = {"factor": 1 / 0.95, "centre": [0.0, 0.0, 0.0]}
+    grown = true_scale.covered(tmp_path / "poses", lidar, *room(0.95), size)
+    assert grown is not None and grown > 0.8
+    empty = np.zeros((0, 3))
+    assert true_scale.covered(tmp_path / "poses", lidar, empty, empty.astype(int), None) is None

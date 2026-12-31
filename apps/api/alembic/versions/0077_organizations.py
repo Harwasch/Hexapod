@@ -3,7 +3,7 @@
 from alembic import op
 
 revision = "0077_organizations"
-down_revision = "0076_retention_passes"
+down_revision = "0090_scan_request_videos"
 branch_labels = None
 depends_on = None
 

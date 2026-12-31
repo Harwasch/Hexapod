@@ -271,7 +271,13 @@ export function join(
     updateSensors(data.sensors);
   }
   const deltas = inOrder<Delta>(
-    (d) => state.apply(d),
+    (d) => {
+      const applied = state.apply(d);
+      // The scans' own poses and groups are not in the delta, and decide which are drawn.
+      if (applied && d.op === "event" && d.event.kind === "scene-placed")
+        void snapshot().catch(() => undefined);
+      return applied;
+    },
     () => state.store.getState().version,
     () => {
       // Perhaps a correction to an instant already read.

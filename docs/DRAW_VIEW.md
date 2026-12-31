@@ -38,7 +38,8 @@ once, bilinear RGB and nearest depth, without border extension.
 
 ## Choosing photos
 
-Exclude held evidence before reading previews. Consider every remaining
+Exclude held evidence before reading previews, and every scan the place could
+only position by GPS and compass (`approximate`). Consider every remaining
 scan keyframe in revision order. Element rows give the pose, but the lens
 and scan depth are in the preview. Ask for the 320-pixel version in batches
 of 32 with at most four requests at once. Fetch and decode the original

@@ -235,7 +235,10 @@ kill_timeout = "30s"
 
 [[vm]]
   processes = ["app"]
-  size = "shared-cpu-1x"
+  # Two shared cores, because each only lets it use 6.25% of a core for good. On one, three
+  # live cameras and an open page took 7.1%, the saved-up time ran out twice on 2026-12-30,
+  # and answers took 5 to 14 s. A deploy starts a new machine with little saved up.
+  size = "shared-cpu-2x"
   # 2 GB for the text encoder (TEXT_ENCODER_ENABLED above): loading it takes the API
   # process from ~360 MB to a 1.03 GB peak (PR #43, measured locally), which a 1 GB machine
   # would be OOM-killed for. This shared-cpu machine is now billed continuously.

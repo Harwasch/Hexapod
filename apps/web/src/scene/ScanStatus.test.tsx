@@ -83,6 +83,9 @@ test("labels and prices", () => {
     "Alignment failed",
   );
   expect(label({ step: "failed", fraction: null, failedStep: "meshing" })).toBe("Mesh failed");
+  expect(
+    label({ step: "failed", fraction: null, failedStep: "meshing", error: "Scan again" }),
+  ).toBe("Scan again");
   expect(label({ step: "failed", fraction: null, failedStep: null })).toBe("Failed");
   expect(dollars([1, 3])).toBe("$1–3");
   expect(dollars([0.5, 1.5])).toBe("$0.5–1.5");

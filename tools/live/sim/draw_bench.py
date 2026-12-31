@@ -239,7 +239,7 @@ async def measure(
     simulated = worker.Simulated("atlas")
     simulated.max_photos = worker.Atlas.max_photos
     client = MagicMock(spec=worker.Client)
-    client.get.return_value = rows
+    client.get.return_value = {"scans": [], "elements": rows}
     client.scan_cache = cache
     lens = {k: getattr(target, k) for k in ("width", "height", "fx", "fy", "cx", "cy")}
     client.post.side_effect = [
