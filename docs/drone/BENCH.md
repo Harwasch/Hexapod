@@ -89,6 +89,8 @@ clipped at both support-height limits using the measured camera pose. Its
 lost lock or missing image yields no positive evidence. F logs `visiblePad`,
 `groundCheck`, `minimumHeight` and elapsed `lastClearAge`. The latter is absent
 until a full match and must keep increasing through every blind interval.
+`lastClearSquare` gives that match’s centre X, centre Z and half-width in metres.
+It is historical telemetry and cannot be passed as a current `LandingView`.
 
 The registered initializer is additive for simulation. The original byte-exact
 initializer still applies to its existing callers. The tracker checks the actual

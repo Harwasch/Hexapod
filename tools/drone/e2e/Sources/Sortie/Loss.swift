@@ -259,7 +259,8 @@ final class LossFlight {
   private var order = PhoneOrder()
   #if !SORTIE_NO_GROUND
     private var ground: LandingCheck?
-    private var lastClearTime: Double?
+    private var lastClear: (time: Double, square: SIMD3<Double>)?
+    private var seekingPad = false
   #endif
 
   init(_ site: Site, directory: String, python: String, script: String) throws {
@@ -393,7 +394,7 @@ final class LossFlight {
         if let submitted, let paired = arriving?.row.telemetry {
           ground?.learn(frame, depth: submitted, pose: latest, telemetry: paired, since: launch)
         }
-        if wish.phase == .land || wish.phase == .done || wish.phase == .goHome
+        if seekingPad || wish.phase == .land || wish.phase == .done || wish.phase == .goHome
           || state.telemetry.flight == .landing
         {
           let assessment = ground?.assess(frame, pose: latest, now: state.now,
@@ -402,14 +403,19 @@ final class LossFlight {
           input.groundCheck = assessment?.status.rawValue
           input.visiblePad = assessment?.coverage?.polygon
           input.minimumHeight = assessment?.minimumHeight
-          if let view = input.landingView { lastClearTime = view.time }
+          if let view = input.landingView {
+            let s = view.surface
+            lastClear = (view.time, [s.centre.x, s.centre.z, s.halfWidth])
+          }
         }
       }
-      input.lastClearAge = lastClearTime.map { state.now - $0 }
+      input.lastClearAge = lastClear.map { state.now - $0.time }
+      input.lastClearSquare = lastClear?.square
       let decision = guardCore.step(
         now: state.now, wish: wish, pose: latest, telemetry: state.telemetry,
         pictureAt: latest.time, space: map, appAt: order.appAt, command: command,
         returnBudget: order.budget, landingView: input.landingView)
+      seekingPad = decision.landing || decision.helpReason == .landingSiteUnverified
     #else
       let decision = guardCore.step(
         now: state.now, wish: wish, pose: latest, telemetry: state.telemetry,

@@ -17,6 +17,7 @@ struct GuardInputs {
   let profile: DroneProfile
   var groundCheck: String?
   var visiblePad: [SIMD2<Double>]?
+  var lastClearSquare: SIMD3<Double>?
   var minimumHeight, lastClearAge: Double?
   #if !SORTIE_NO_GROUND
     var landingView: LandingView? = nil
