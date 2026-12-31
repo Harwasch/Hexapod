@@ -12,6 +12,7 @@ from sqlalchemy.orm import aliased
 from app.api.deps import DbSession, RequireWriteToken, SettingsDep, Storage
 from app.api.gate import caller_of
 from app.api.v1.scenes import SnapshotReader, scene, sensor, snapshot
+from app.config import get_settings
 from app.models import Capture
 from app.models.account import FOUNDER_ACCOUNT_ID, Account
 from app.models.base import utcnow
@@ -316,8 +317,9 @@ def draw_phones(scene_id: UUID, db: DbSession) -> list[UUID]:
 
 @router.post("/claim", dependencies=worker)
 def claim_draw(
-    settings: SettingsDep, scene_id: UUID, db: DbSession, value: s.DrawClaimRequest | None = None
+    scene_id: UUID, db: DbSession, value: s.DrawClaimRequest | None = None
 ) -> s.DrawClaim | None:
+    settings = db.info["rights_settings"] if "rights_settings" in db.info else get_settings()
     now = utcnow()
     draw.expire(db, now, scene_id)
     room_source(db, scene_id)

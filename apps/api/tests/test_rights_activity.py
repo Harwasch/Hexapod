@@ -33,7 +33,7 @@ def test_staff_activity(
     db.commit()
     start = db.scalar(select(func.max(AuditEvent.id))) or 0
     url = P + "/records"
-    for action in ["find", "export", "delete", "find"]:
+    for action in ("find", "export", "delete") * 2:
         assert rights.post(
             url, headers=op, json={"action": action, "email": EMAIL, "reason": "Customer request"}
         ).is_success
