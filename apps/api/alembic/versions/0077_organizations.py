@@ -31,6 +31,7 @@ def upgrade() -> None:
             deleted_at timestamptz,
             last_account_id uuid REFERENCES accounts ON DELETE SET NULL,
             legacy_account_id uuid,
+            founder_granted boolean NOT NULL DEFAULT false,
             founder_checked boolean NOT NULL DEFAULT false
         )
     """)
@@ -95,7 +96,7 @@ def upgrade() -> None:
     """)
     op.create_index("ix_share_sessions_share_id", "share_sessions", ["share_id"])
     op.execute("""
-        ALTER TABLE place_keys ADD issued_by uuid REFERENCES people ON DELETE SET NULL
+        ALTER TABLE place_keys ADD service_issued boolean NOT NULL DEFAULT false, ADD issued_by uuid REFERENCES people ON DELETE SET NULL
     """)
     op.execute("""
         ALTER TABLE captures ADD build_person_id uuid REFERENCES people ON DELETE SET NULL
@@ -154,6 +155,7 @@ def downgrade() -> None:
     op.drop_index("usage_person", table_name="usage_events")
     op.drop_column("usage_events", "person_id")
     op.drop_column("captures", "build_person_id")
+    op.drop_column("place_keys", "service_issued")
     op.drop_column("place_keys", "issued_by")
     for table in (
         "share_sessions",

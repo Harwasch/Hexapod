@@ -10,18 +10,24 @@ from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session
 
 from app.models.account import (
+    FOUNDER_ACCOUNT_ID,
     Account,
     InviteDelivery,
+    Membership,
+    Person,
+    PlaceKey,
     PlaceShare,
     ShareSession,
 )
 from app.models.base import utcnow
-from app.services import place_retention
+from app.services import organizations as orgs
+from app.services import place_keys, place_retention
 from app.services.ratelimit import RateLimits
 from tests.test_organization_rules import place, signed
 from tests.test_organizations import Headers, V, accept, issue, login, profile, team
 from tests.test_organizations import api as api
 from tests.test_organizations import sent as sent
+from tests.test_scan_lockdown import bearer
 
 
 def state(api: TestClient) -> Any:
@@ -152,3 +158,117 @@ def test_expiry_cleanup(api: TestClient, db: Session, sent: list[str]) -> None:
                 db.scalars(select(ShareSession).join(PlaceShare).where(PlaceShare.scene_id == p.id))
             )
         ) == (1 if write else 2)
+
+
+def test_key_chain(api: TestClient, db: Session, sent: list[str]) -> None:
+    state(api).settings.browser_camera = "on"
+    a = team(api, login(api, "a"))
+    b = join(api, sent, a, "b", "editor")
+    who = profile(api, b)["id"]
+    p = place(db, a["X-Organization"])
+    path = V + f"/places/{p.id}"
+    key = api.post(
+        path + "/keys", headers=b, json={"label": "a", "scopes": ["camera:link"]}
+    ).json()["key"]
+    link = api.post(path + "/browser-camera/link", headers=bearer(key))
+    child = next(x for x in link.json()["url"].split("#")[1].split("/") if x.startswith("wo_pk_"))
+    row = db.scalars(select(PlaceKey).where(PlaceKey.key_hash == place_keys.digest(child))).one()
+    assert row.issued_by == UUID(who)
+    assert api.delete(V + "/memberships/" + who, headers=a).status_code == 204
+    assert api.get(V + f"/scenes/{p.id}", headers=bearer(child)).status_code == 401
+
+
+def test_old_keys(api: TestClient, db: Session, sent: list[str]) -> None:
+    settings = state(api).settings
+    a = login(api, "a")
+    who = profile(api, a)
+    p = place(db, who["organization"]["id"])
+    settings.organizations = False
+    k = api.post(
+        V + f"/places/{p.id}/keys", headers=a, json={"label": "a", "scopes": ["place:view"]}
+    ).json()["key"]
+    h = bearer(k)
+    scene = V + f"/scenes/{p.id}"
+    assert api.get(scene, headers=h).is_success
+    settings.organizations = True
+    assert api.get(scene, headers=h).status_code == 401
+    assert orgs.sync(db, settings, write=False) > 0
+    orgs.sync(db, settings, write=True)
+    db.commit()
+    assert api.get(scene, headers=h).is_success
+    b = join(api, sent, a, "b", "owner")
+    assert api.delete(V + "/memberships/" + who["id"], headers=b).is_success
+    assert api.get(scene, headers=h).status_code == 401
+    assert (
+        db.scalars(select(PlaceKey).where(PlaceKey.key_hash == place_keys.digest(k)))
+        .one()
+        .revoked_at
+    )
+
+
+def test_config_swap(api: TestClient, db: Session, sent: list[str]) -> None:
+    s = state(api).settings
+    s.founder_emails = "one@example.com"
+    one = login(api, "one")
+    two = login(api, "two")
+    issue(api, one, "waiting")
+    s.founder_emails = "two@example.com"
+    orgs.check_sync(db, s)
+    founder = {"X-Organization": str(FOUNDER_ACCOUNT_ID)}
+    assert api.get(V + "/me", headers=two | founder).is_success
+    orgs.sync(db, s, write=True)
+    db.commit()
+    assert orgs.sync(db, s, write=False) == 0
+    assert api.get(V + "/me", headers=one | founder).status_code == 404
+    assert not api.get(V + "/me", headers=one).json()["founder"]
+    assert api.get(V + "/invites", headers=two | founder).json() == []
+
+
+def test_config_depart(api: TestClient, db: Session, sent: list[str]) -> None:
+    s = state(api).settings
+    s.founder_emails = "one@example.com"
+    one = login(api, "one")
+    join(api, sent, one, "two", "owner")
+    assert api.post(V + "/organization/leave", headers=one).status_code == 204
+    assert not api.get(V + "/me", headers=one).json()["founder"]
+    orgs.sync(db, s, write=True)
+    db.commit()
+    assert (
+        api.get(V + "/me", headers=one | {"X-Organization": str(FOUNDER_ACCOUNT_ID)}).status_code
+        == 404
+    )
+
+
+def test_config_deleted(api: TestClient, db: Session) -> None:
+    s = state(api).settings
+    s.organizations = False
+    a = login(api, "one")
+    assert api.delete(V + "/me", headers=a).is_success
+    s.organizations = True
+    s.founder_emails = "one@example.com"
+    orgs.sync(db, s, write=True)
+    db.commit()
+    assert orgs.sync(db, s, write=False) == 0
+    orgs.check_sync(db, s)
+    assert not db.scalar(select(Membership).where(Membership.account_id == FOUNDER_ACCOUNT_ID))
+
+
+@pytest.mark.parametrize("sync", [True, False])
+def test_legacy_erase(api: TestClient, db: Session, sync: bool) -> None:
+    s = state(api).settings
+    h = login(api, "old")
+    p = profile(api, h)
+    account = UUID(p["organization"]["id"])
+    s.organizations = False
+    assert api.delete(V + "/me", headers=h).is_success
+    db.execute(update(Account).where(Account.id == account).values(principal_id=None, email=None))
+    db.commit()
+    s.organizations = True
+    if sync:
+        orgs.sync(db, s, write=True)
+        db.commit()
+    else:
+        assert api.get(V + "/me", headers=h).status_code == 401
+    assert not db.scalar(select(Account).where(Account.email == "old@example.com"))
+    assert not db.scalar(select(Person).where(Person.email == "old@example.com"))
+    assert orgs.sync(db, s, write=False) == 0

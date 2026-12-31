@@ -18,6 +18,7 @@ from app.api.deps import DbSession, SettingsDep
 from app.api.gate import LINK_PREFIX, RANK, lock_member
 from app.api.v1.account import SignedIn, own_place
 from app.models.account import (
+    FOUNDER_ACCOUNT_ID,
     Account,
     AuditEvent,
     Membership,
@@ -279,6 +280,10 @@ def change(
             audit.record(db, org.id, "organization.converted", org.id)
             db.flush()
             teams.new_home(db, person)
+        if org.id == FOUNDER_ACCOUNT_ID:
+            person.founder_granted = False
+            if person.legacy_account_id is None:
+                teams.new_home(db, person)
         audit.record(db, org.id, "membership.removed", person_id)
         # Pending invitations and direct shares cannot silently undo removal.
         if person.email:
