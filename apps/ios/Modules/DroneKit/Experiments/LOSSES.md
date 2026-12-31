@@ -2,57 +2,156 @@
 
 ## Deadline for losing the camera on the joined guard
 
-I recommend **five seconds after the proved hold first fails**, shortened by
-a net-motion alarm, the hard reserve, loss of supervision or an aircraft
-demand. No separate fence trigger. A single fix cannot restart this clock.
-The old sustained-speed rule below is retained here only as historical evidence.
+**Recommendation for the owner's decision: five seconds after the proved
+hold first fails.** The selectable constant is `CameraOutage.graceSeconds`.
+Cut the wait short for a net-motion alarm, hard reserve, loss of supervision
+or aircraft demand. There is no separate fence trigger.
 
-| Extra seconds | Exits | Wall contacts | Person 2/5 | Person 1/20 | Person 1/50 | Worst outside m | Longest travel m | Recovered if transient |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 | 1.58 | 2.76 | 164.15 | 20.52 | 8.21 | 1.43 | 2.78 | 0.00 |
-| 5 | 2.21 | 4.01 | 186.06 | 23.26 | 9.30 | 2.08 | 3.04 | 958.24 |
-| 10 | 2.57 | 4.53 | 201.91 | 25.24 | 10.10 | 2.08 | 3.04 | 958.24 |
-| 20 | 2.85 | 5.26 | 245.91 | 30.74 | 12.30 | 2.08 | 3.04 | 958.24 |
-| 30 | 2.91 | 5.57 | 281.54 | 35.19 | 14.08 | 2.08 | 3.04 | 958.24 |
+Immediate descent minimizes the three adverse outcomes in the permanent-loss
+model, but pre-empts all recoveries in the two-second transient model. Five
+seconds is the shortest positive choice. It allows 994.00 and 946.69 recoveries
+per 1,000 temporary outages in the two bands. No longer choice adds recoveries
+in this comparison. At the strongest draught band and a 1 m wall the trade is
+particularly costly, with 11.46 contacts per 1,000 permanent outages at five
+seconds. The estimates depend on the assumed mix of failed holds, wall distances,
+visitor timing and outage duration. They do not establish safe real-world limits.
 
-Run `python3 Experiments/deadlines.py` from DroneKit. The first five outcome
-columns are expected counts per 1,000 permanent losses. Distances are sample
-maxima, **not bounds**. The last column is a separate sensitivity test per
-1,000 temporary losses. Give the camera a fix at 2 s followed by 0.5 s of stable
-fixes. Count a recovery only if still inside, clear and without a LAND by 2.5 s.
-Give no credit for the rest of that flight. No assumed frequency of temporary
-losses enters the other columns.
+## Recorded frequency of losing position
 
-For permanent losses immediate descent wins every compared rate. It pre-empts
-all recoveries in the transient case. Five seconds is the shortest positive
-option and buys all the recoveries seen here. Against zero, it costs 0.63 exits,
-1.25 contacts and 2.74 extra person overlaps per 1,000 permanent losses at 1/20.
-Longer waits increase each rate. A different arrival distribution or more
-temporary faults could change the choice.
+Two selected **137 s flight prefixes** with realistic packets, tracker and
+simulator 70fe4e803, guard d9b72dbfb and explorer 2db0eaff8 both lost lock.
+They give 7 episodes in 2 partial flights, or 3.5 per recorded prefix. This is
+a failure-selected sample. No representative full-battery frequency can be
+inferred. A stale guard decision alone does not count as a tracker loss.
 
-Assumed simulation with 2,000 paired draws, equally cycling room, corner,
-ranch edge, working/weak/lost hold and k of 1 or 3 per second. Weight the
-hold groups 95/4/1 percent. Use the earlier geometry, first-order response,
-0.35 s cancellation delay, 0.25 s descent delay and 0.35 m/s descent below.
-Draught is uniform 0.03–0.45 m/s at random heading, persisting through
-touchdown. The 20 Hz speed measurements have a common ±9% gain error,
-a phase-shifted sinusoid up to 0.025 m/s per axis, uniform ±0.015 noise and
-0.1 m/s rounding, including zero. Sum signed readings on each horizontal
-axis over two seconds. Require an average outside ±0.09 m/s on at least
-one axis to distinguish motion from zero. A sub-bin drift can still be
-indistinguishable from rest. The deadline covers this case. The model has
-no radio gaps, vertical draught, rotation, altitude correction or prior
-command. Its expanding sphere includes the floor and closest edge.
-Real map and mission checks may exhaust the guard budget sooner.
+| Tracker and sample | Flights with loss | Loss runs | Episodes after flicker grouping | Still lost at end |
+| --- | ---: | ---: | ---: | ---: |
+| Current, home 6 | 1/1 | 3 | 2 | 1 |
+| Current, home 8 | 1/1 | 5 | 5 | 1 |
+| Re-finding experiment v5, same two recordings replayed | 2/2 | 8 | 7 | 0 |
+| Current, eight whole batteries | pending tick logs | — | — | — |
+| Re-finding, eight whole batteries | pending tick logs | — | — | — |
+
+Count runs of false `lock` during `flying`. A new episode needs at least 0.5 s
+of intervening lock. For example a 0.2 s flicker splits the last loss in home 6
+into two runs. In v5 replay the final episodes regained lock after 1.29 and
+1.98 s respectively, followed by at least 0.5 s of lock. This is the paired
+picture replay, with flight paths held fixed. It does not predict new flight
+paths or serve as guard recovery evidence. To reproduce from DroneKit, use
+
+```bash
+R=~/.cache/drone-scan/out/c/refind
+python3 Experiments/lock_losses.py "$R"/base/home-*/ticks.jsonl "$R"/{baseline,v5}/{6,8}.csv
+```
+
+Apply the same script to each cloud arm's `home-*/ticks.jsonl`.
+
+## What the columns measure
+
+Run `python3 Experiments/deadlines.py` from DroneKit. Each table uses 2,160
+paired draws, 720 per wall distance. The event columns are weighted counts
+per **1,000 losses**, with permanent outages except in the last column.
+Distance maxima are in metres across the sampled cases. The operating
+assumptions and random seeds are shared between time limits and bands.
+
+- **Left clear air** counts actual hull incursions into the final 8 cm of
+  clearance to a wall or permission edge, including crossings. It is different
+  from expiry of the possible-position bound that starts the timer.
+- **Contact** counts a physical wall strike before or during descent.
+  **Person** counts a touchdown overlapping a sitting visitor for each
+  stated visit probability. Exclude earlier wall strikes. **Exits** counts
+  actual permission-edge crossings on the ranch, per 1,000 of all losses.
+- **Worst outside** is maximum hull overrun of the permission edge.
+  **Travel** is maximum integrated horizontal distance up to planned touchdown
+  without clipping at a wall. Neither is a bound.
+- **Recovered** uses a separate transient case. Give the camera a fix at
+  2 s followed by 0.5 s of stable fixes. Count a recovery only if still inside,
+  without wall contact and without LAND by 2.5 s. Give no credit for the rest
+  of that flight. No assumed frequency of temporary outages enters the other
+  columns.
+
+**Keep the space below clear until the motors stop.** The effect of this
+prompt has not been measured. If it prevents 90% of otherwise overlapping
+visits independently, multiply each person column by 0.10. For five seconds
+and a 1/20 visitor probability this gives 2.18 and 2.08 overlaps per 1,000
+instead of 21.83 and 20.82. With no compliance the printed rates stand.
+The model grants no clearance, contact or battery benefit for asking.
+
+### Draught 0–12 cm/s
+
+| Wall m | T s | Left clear air | Contact | Person 2/5 | Person 1/20 | Person 1/50 | Exits | Worst outside m | Travel m | Recovered |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| all | 0 | 0.00 | 0.00 | 154.11 | 19.26 | 7.71 | 0.00 | 0.00 | 0.78 | 0.00 |
+| all | 5 | 0.11 | 0.01 | 174.67 | 21.83 | 8.73 | 0.01 | 0.04 | 1.01 | 994.00 |
+| all | 10 | 0.76 | 0.31 | 193.04 | 24.13 | 9.65 | 0.07 | 0.27 | 1.46 | 994.00 |
+| all | 20 | 3.01 | 2.26 | 235.65 | 29.46 | 11.78 | 0.31 | 1.01 | 2.37 | 994.00 |
+| all | 30 | 4.67 | 3.64 | 282.94 | 35.37 | 14.15 | 0.53 | 1.77 | 3.27 | 994.00 |
+| 1 | 0 | 0.00 | 0.00 | 138.78 | 17.35 | 6.94 | 0.00 | 0.00 | 0.67 | 0.00 |
+| 1 | 5 | 0.33 | 0.04 | 161.25 | 20.16 | 8.06 | 0.04 | 0.04 | 0.96 | 994.12 |
+| 1 | 10 | 2.29 | 0.92 | 181.53 | 22.69 | 9.08 | 0.21 | 0.27 | 1.35 | 994.12 |
+| 1 | 20 | 9.04 | 6.79 | 225.28 | 28.16 | 11.26 | 0.92 | 1.01 | 2.26 | 994.12 |
+| 1 | 30 | 13.88 | 10.79 | 279.13 | 34.89 | 13.96 | 1.58 | 1.77 | 3.17 | 994.12 |
+| 2.5 | 0 | 0.00 | 0.00 | 154.97 | 19.37 | 7.75 | 0.00 | 0.00 | 0.75 | 0.00 |
+| 2.5 | 5 | 0.00 | 0.00 | 171.55 | 21.44 | 8.58 | 0.00 | 0.00 | 1.01 | 993.71 |
+| 2.5 | 10 | 0.00 | 0.00 | 189.52 | 23.69 | 9.48 | 0.00 | 0.00 | 1.46 | 993.71 |
+| 2.5 | 20 | 0.00 | 0.00 | 240.88 | 30.11 | 12.04 | 0.00 | 0.00 | 2.37 | 993.71 |
+| 2.5 | 30 | 0.12 | 0.12 | 285.38 | 35.67 | 14.27 | 0.00 | 0.00 | 3.27 | 993.71 |
+| 5 | 0 | 0.00 | 0.00 | 168.58 | 21.07 | 8.43 | 0.00 | 0.00 | 0.78 | 0.00 |
+| 5 | 5 | 0.00 | 0.00 | 191.22 | 23.90 | 9.56 | 0.00 | 0.00 | 0.99 | 994.17 |
+| 5 | 10 | 0.00 | 0.00 | 208.08 | 26.01 | 10.40 | 0.00 | 0.00 | 1.38 | 994.17 |
+| 5 | 20 | 0.00 | 0.00 | 240.78 | 30.10 | 12.04 | 0.00 | 0.00 | 2.21 | 994.17 |
+| 5 | 30 | 0.00 | 0.00 | 284.32 | 35.54 | 14.22 | 0.00 | 0.00 | 3.07 | 994.17 |
+
+### Draught 12–45 cm/s
+
+| Wall m | T s | Left clear air | Contact | Person 2/5 | Person 1/20 | Person 1/50 | Exits | Worst outside m | Travel m | Recovered |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| all | 0 | 3.43 | 2.24 | 149.33 | 18.67 | 7.47 | 0.39 | 1.43 | 2.78 | 0.00 |
+| all | 5 | 5.79 | 3.93 | 166.53 | 20.82 | 8.33 | 0.67 | 1.95 | 3.02 | 946.69 |
+| all | 10 | 6.40 | 4.38 | 186.06 | 23.26 | 9.30 | 0.72 | 1.95 | 3.02 | 946.69 |
+| all | 20 | 6.46 | 4.49 | 229.86 | 28.73 | 11.49 | 0.72 | 1.95 | 3.02 | 946.69 |
+| all | 30 | 6.79 | 4.82 | 277.38 | 34.67 | 13.87 | 0.78 | 1.95 | 3.40 | 946.69 |
+| 1 | 0 | 10.17 | 6.67 | 134.32 | 16.79 | 6.72 | 1.17 | 1.43 | 2.41 | 0.00 |
+| 1 | 5 | 16.88 | 11.46 | 155.28 | 19.41 | 7.76 | 1.92 | 1.95 | 3.00 | 951.50 |
+| 1 | 10 | 18.71 | 12.79 | 175.87 | 21.98 | 8.79 | 2.08 | 1.95 | 3.00 | 951.50 |
+| 1 | 20 | 18.88 | 13.12 | 220.20 | 27.53 | 11.01 | 2.08 | 1.95 | 3.00 | 951.50 |
+| 1 | 30 | 19.04 | 13.46 | 274.17 | 34.27 | 13.71 | 2.08 | 1.95 | 3.17 | 951.50 |
+| 2.5 | 0 | 0.12 | 0.04 | 150.08 | 18.76 | 7.50 | 0.00 | 0.00 | 2.63 | 0.00 |
+| 2.5 | 5 | 0.50 | 0.33 | 161.43 | 20.18 | 8.07 | 0.08 | 0.17 | 2.86 | 938.33 |
+| 2.5 | 10 | 0.50 | 0.33 | 182.02 | 22.75 | 9.10 | 0.08 | 0.17 | 2.86 | 938.33 |
+| 2.5 | 20 | 0.50 | 0.33 | 234.27 | 29.28 | 11.71 | 0.08 | 0.17 | 2.86 | 938.33 |
+| 2.5 | 30 | 1.33 | 1.00 | 278.60 | 34.83 | 13.93 | 0.25 | 0.17 | 3.40 | 938.33 |
+| 5 | 0 | 0.00 | 0.00 | 163.58 | 20.45 | 8.18 | 0.00 | 0.00 | 2.78 | 0.00 |
+| 5 | 5 | 0.00 | 0.00 | 182.87 | 22.86 | 9.14 | 0.00 | 0.00 | 3.02 | 950.25 |
+| 5 | 10 | 0.00 | 0.00 | 200.28 | 25.04 | 10.01 | 0.00 | 0.00 | 3.02 | 950.25 |
+| 5 | 20 | 0.00 | 0.00 | 235.12 | 29.39 | 11.76 | 0.00 | 0.00 | 3.02 | 950.25 |
+| 5 | 30 | 0.00 | 0.00 | 279.38 | 34.92 | 13.97 | 0.00 | 0.00 | 3.17 | 950.25 |
+
+### Assumed inputs
+
+Cycle through a square room, a two-wall corner and a single ranch edge at
+1, 2.5 or 5 m from the centre. Other sides of the latter two are effectively
+open. Use random heading and uniform speed in each band. Cycle the earlier
+working, weak and lost hold models at k = 1 and 3 per second and weight
+the groups at 95/4/1 percent. Wind persists throughout descent. Height is
+uniform 0.8–1.8 m, cancellation delay 0.35 s, descent delay 0.25 s and
+descent rate 0.35 m/s. Reserve is 30–400 s away. No initial command, yaw,
+vertical draught, radio loss or height feedback in this calculation.
+
+At 20 Hz give the speed a common ±9% scale error, phase-shifted sinusoidal
+bias up to 0.025 m/s per axis, uniform ±0.015 noise and 0.1 m/s rounding
+including zero. Sum signed readings on each horizontal axis for two seconds.
+An average outside ±0.09 m/s on one axis can trigger an earlier descent.
+The expiry sphere includes the floor and closest edge. The model samples it
+every 50 ms. The guard also refines the instant of failure. Real maps and
+mission controls may exhaust clearance sooner.
 
 Given a visitor, arrival is uniform from 30 s before to 60 s after loss,
 independent of policy. The person sits for 120 s at the aircraft's horizontal
 location on arrival (the starting point before loss). Count a 0.35 m person
-plus the 0.207 m hull at touchdown, excluding earlier wall contacts. Multiply
-that conditional risk by the three stated presence probabilities. This
-deliberately tests a person directly beneath the flight, not random occupancy
-of an entire room. No real aircraft, human detection or contact probabilities
-are validated here.
+plus the 0.207 m hull. Multiply conditional risk by each presence probability.
+This deliberately tests a person directly beneath the flight. No real aircraft,
+human detection or contact probabilities are validated here.
 
 ## Earlier comparison before the joined guard
 
