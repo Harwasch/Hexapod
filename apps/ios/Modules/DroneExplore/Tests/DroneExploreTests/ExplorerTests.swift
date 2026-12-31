@@ -27,9 +27,12 @@ import Testing
   #expect(await explorer.wish(pose: pose, telemetry: t, now: 3.1).phase == .goHome)
   pose.time = 2.5
   #expect(await explorer.wish(pose: pose, telemetry: t, now: 3.2).phase == .hover)
-  await #expect(throws: (any Error).self) {
+  // Keep this throw out of the async expectation macro. In Swift 6.2
+  // release builds ASan reports an out-of-bounds write in that expansion.
+  do {
     try await explorer.begin(scan: scan, space: w.space, profile: profile, resume: Data([1, 2]))
-  }
+    Issue.record("Accepted a corrupt checkpoint")
+  } catch is DecodingError {}
   #expect(
     await explorer.freeSpace().freeTravel(
       from: a.position, along: .init(1, 0, 0),
