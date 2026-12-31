@@ -283,3 +283,23 @@ private func turning() -> Hold {
   let diversion = h.step(281.1, .land)
   #expect(diversion.landing && diversion.sticks.turn == 0 && diversion.sticks.right > 0)
 }
+
+@Test func hoverTurnOneRevolutionAcrossPausesAndReversals() {
+  var h = Hold()
+  var commanded = 0.0
+  var yaw = 0.0
+  for tick in 0..<2100 {
+    let now = 281 + Double(tick) / 10
+    h.flight.telemetry.attitude?.y = atan2(sin(yaw), cos(yaw))
+    h.flight.pose.body?.rotation = [0, sin(-yaw / 2), 0, cos(yaw / 2)]
+    let sign = tick < 1000 ? 1.0 : -1.0
+    h.flight.wish = tick % 100 == 99 ? .init(phase: .hover) : .init(phase: .turn, turn: sign)
+    let d = h.step(now)
+    yaw += 0.1 * d.sticks.turn
+    commanded += 0.1 * abs(d.sticks.turn)
+    #expect(!d.landing)
+  }
+  #expect(commanded > 6.2 && commanded <= 2 * Double.pi)
+  h.flight.wish = .init(phase: .turn, turn: 1)
+  #expect(h.step(491).sticks == .neutral)
+}
