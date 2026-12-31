@@ -121,10 +121,12 @@ enum GroundStudy {
           // A separate, coarser range sensor with bounded quantisation.
           depth.width = 96
           depth.height = 54
-          depth.metres = (0..<54).flatMap { j in
-            (0..<96).map { i in
-              let z = earlier.depth.metres[(5 * j + 2) * w + 5 * i + 2]
-              return (z * 1000).rounded() / 1000
+          depth.metres = []
+          for row in 0..<depth.height {
+            let offset = (5 * row + 2) * w + 2
+            for col in 0..<depth.width {
+              let z = earlier.depth.metres[offset + 5 * col]
+              depth.metres.append((z * 1000).rounded() / 1000)
             }
           }
           let reference = SpinScan.Keyframe(picture: picture, depth: depth)
