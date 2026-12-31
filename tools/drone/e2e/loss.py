@@ -208,6 +208,22 @@ def motion(name, data):
     return report
 
 
+def launch_report(data):
+    probes = [r["launchProbe"] for r in data if "launchProbe" in r]
+    if not probes:
+        return "—"
+    shaft = sum(p["expanded"] < p["rise"] for p in probes)
+    clear = sum(
+        p["unexpanded"] == p["rise"] and p["expanded"] < p["rise"] for p in probes
+    )
+    brake = sum(p["brakeTravel"] < p["brakeDistance"] for p in probes)
+    both = sum(
+        p["brakeTravel"] < p["brakeDistance"] and p["expanded"] < p["rise"]
+        for p in probes
+    )
+    return f"{len(probes)} blocked · shaft short {shaft} ({clear} only with uncertainty) · braking short {brake} · both {both}"
+
+
 def site_report(folder, data, result):
     name = folder.name
     n = len(data)
@@ -230,6 +246,9 @@ def site_report(folder, data, result):
             else ""
         ),
     ]
+    launch_check = launch_report(data)
+    if launch_check != "—":
+        report.append(f"Launch checks — {launch_check}.")
     for kind in ("guard", "unknown"):
         detail = Counter(
             r["reason"] if kind == "guard" else r["fix"]["state"]
@@ -459,7 +478,7 @@ def main(root):
         "",
         "Simulated camera assumptions, uncalibrated — 12 ms top-to-bottom readout, indoor shutter 1/120 s, outdoors 1/800 s, dim 1/30 s. Five midpoint samples in linear light over constant flow from consecutive rendered views. Gamma 2. Dim light provides 2% signal after shutter. Gain targets mean code 112 with 0.4 s adaptation, limited to 0.5–4×. Seeded shot and read noise assume 4096 electrons at white and 4 electrons RMS read. No occlusion fill or measured Neo 2 calibration. See sensor per exposure for shutterMS, readoutMS, gain, light, noise, mean and maximum smearPixels and skewPixels.",
         "",
-        "Priority — missing packets, decode, guard age over 0.5 s, failed registration, clearance, other guard reason, usable. Grounded and takingOff with lock count as accepted. A stale decision alone does not imply lateness. Clearance is a diagnostic proxy for blocked decisions where the static body with the guard buffer fits 1 mm of map travel but its stationary uncertainty sweep does not. It cannot exclude simultaneous constraints.",
+        "Priority — missing packets, decode, guard age over 0.5 s, failed registration, clearance, other guard reason, usable. Grounded and takingOff with lock count as accepted. A stale decision alone does not imply lateness. Clearance is a diagnostic proxy for blocked decisions where the static body with the guard buffer fits 1 mm of map travel but its stationary uncertainty sweep does not. It cannot exclude simultaneous constraints. Where present, launchProbe separately tests the full rise with body and buffer, then with stationary uncertainty, and the stop implied by visual velocity. Tests omit additional drift and spread. Short travel identifies insufficient mapped space even with that smaller sweep. Neither success nor failure affects decisions.",
         "",
         "Visual attribution is diagnostic. First check paired camera recoveries where measured. Then check C's periodic detector and simulated glare, then at most 25 BRIEF corners (C requires confidence above 0.5, support divided by 50), then at least 3° of view rotation under 3 cm travel in the preceding 0.5 s. Glass and doorway passages are tested separately. The autonomous texture row measures glare or periodicity only. Remaining failures stay unresolved. A spell starts at the first missing lock after a lock, including a missing packet, and ends on the next lock. Yaw uses the same 3° window. Loss links show decoded luma, or raw for a missing picture. No pose means no measurable error.",
         "",

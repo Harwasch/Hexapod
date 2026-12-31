@@ -138,6 +138,44 @@ private struct Fix: Encodable {
   }
 }
 
+// Read-only evidence after a blocked launch. These are lower bounds on
+// FlightGuard's sweeps, omitting tilt-independent drift and direction spread.
+// Failure is informative. Success cannot authorise takeoff.
+struct LaunchProbe: Encodable {
+  let rise, unexpanded, expanded, margin: Double
+  let visualVelocity: P?
+  let brakeDistance, brakeTravel: Double
+
+  init?(map: any FreeSpace, pose: PoseEstimate, age: Double, profile: DroneProfile) {
+    guard let body = pose.body, pose.usableLock, (0...0.5).contains(age),
+      let full = profile.fullStick, let braking = full.braking,
+      let excursion = full.takeOffExcursion
+    else { return nil }
+    let r = hypot(profile.halfExtents.x, profile.halfExtents.z)
+    let y = profile.halfExtents.y
+    let axis = body.rotate(P(0, 1, 0))
+    let tilt = hypot(axis.x, axis.z)
+    let base = P(r + y * tilt, y + r * tilt, r + y * tilt)
+    let up = P(0, 1, 0)
+    func travel(_ direction: P, _ distance: Double, _ extra: Double) -> Double {
+      map.freeTravel(
+        from: body.position, along: direction, halfExtents: base + extra, limit: distance)
+    }
+    rise = excursion
+    margin = 0.08 + pose.sweepBound(age: age, speed: 0, braking: braking, wind: profile.wind)
+    unexpanded = travel(up, rise, 0.08)
+    expanded = travel(up, rise, margin)
+    visualVelocity = pose.velocity
+    if let v = pose.velocity, v.norm > 0 {
+      brakeDistance = (0.35 + age) * v.norm + v.norm * v.norm / (2 * braking)
+      brakeTravel = travel(v / v.norm, brakeDistance, margin)
+    } else {
+      brakeDistance = 0
+      brakeTravel = 0
+    }
+  }
+}
+
 private struct Picture: Encodable {
   let n: Int
   let sensor: SensorReading
@@ -158,6 +196,7 @@ private struct Picture: Encodable {
   var turn: Double?
   var velocity: P?
   var clearance: Bool?
+  var launchProbe: LaunchProbe?
   var landing: Bool?
 }
 
@@ -310,6 +349,11 @@ final class LossFlight {
       row.turn = wish.turn
       row.landing = decision.landing
       row.clearance = decision.reason == .blocked && tight(map, wish, state)
+      if decision.reason == .blocked && launch == nil && row.fix?.lock == true {
+        row.launchProbe = LaunchProbe(
+          map: map, pose: latest,
+          age: state.now - min(latest.time, state.telemetry.receivedAt), profile: drone.profile)
+      }
       row.evaluated = state.now
       try write(row)
     }

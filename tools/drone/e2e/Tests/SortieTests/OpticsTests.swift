@@ -1,3 +1,4 @@
+import DroneExplore
 import DroneKit
 import DroneSimulated
 import Foundation
@@ -84,4 +85,45 @@ private func target(time: Double, yaw: Double = 0) -> SpinScan.Keyframe {
     }
     #expect(seen)
   }
+}
+
+@Test func translationUsesDepthAndRowsRunTopToBottom() throws {
+  let a = target(time: 0)
+  var b = target(time: 0.1)
+  let w = b.picture.width
+  let h = b.picture.height
+  b.depth.camera.position.x += 0.5
+  b.picture.rgb = (0..<(w * h * 3)).map { UInt8(2 * (($0 / 3) % w)) }
+  func atDepth(_ depth: Float) throws -> (CameraFrame, SensorReading) {
+    var sensor = try VirtualCamera(seed: 1, without: "blur,exposure,noise")
+    _ = try sensor.expose(a)
+    var plane = b
+    plane.depth.metres = Array(repeating: depth, count: w * h)
+    return try sensor.expose(plane)
+  }
+  let (frame, near) = try atDepth(2)
+  let far = try atDepth(4).1
+  let sky = try atDepth(0).1
+  let top = w / 2
+  let bottom = (h - 1) * w + top
+  #expect(frame.luma[top] < UInt8(w))
+  #expect(frame.luma[bottom] > UInt8(w))
+  #expect(abs(near.skewPixels - 2 * far.skewPixels) < 0.0001)
+  #expect(sky.skewPixels < 0.0001)
+}
+
+@Test func blockedLaunchProbeSeparatesShaftFromVisualMotion() async throws {
+  let site = try Site("home")
+  let scan = site.spin()
+  let explorer = DroneExplorer()
+  let profile = SimulatedWorld.profile
+  try await explorer.begin(scan: scan, space: site.world.space, profile: profile, resume: nil)
+  let map = await explorer.freeSpace()
+  let pose = PoseEstimate(
+    time: 1, state: .locked, body: scan.launch,
+    velocity: [0, -0.01, 0], error: 0.02, confidence: 1)
+  let probe = try #require(LaunchProbe(map: map, pose: pose, age: 0.1, profile: profile))
+  #expect(probe.unexpanded == probe.rise)
+  #expect(probe.brakeDistance > 0 && probe.brakeTravel == 0)
+  #expect(LaunchProbe(map: map, pose: pose, age: 0.51, profile: profile) == nil)
 }

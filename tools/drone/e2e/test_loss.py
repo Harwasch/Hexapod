@@ -104,3 +104,24 @@ def test_invalid_measurement_is_not_a_loss_rate(field):
     target[field] = math.nan
     with pytest.raises(ValueError):
         annotate([r], [[100, 0]], [[100, 0]])
+
+
+def test_launch_probes_do_not_double_count_refusals():
+    from loss import launch_report
+
+    def blocked(up, stop):
+        return {
+            "launchProbe": {
+                "unexpanded": 1,
+                "expanded": up,
+                "rise": 1,
+                "brakeTravel": stop,
+                "brakeDistance": 0.01,
+            }
+        }
+
+    assert launch_report([{}]) == "—"
+    assert (
+        launch_report([blocked(0, 0), blocked(1, 0), blocked(0, 0.01)])
+        == "3 blocked · shaft short 2 (2 only with uncertainty) · braking short 2 · both 1"
+    )
