@@ -404,7 +404,9 @@ public actor DroneExplorer: DroneExploring {
     response.observe(reason, at: time)
     if reason != .explorer {
       drift.brake()
-      if reason == .blocked && sentMove { transit?.refuse(at: time) }
+      if DoorTransit.refused(reason, requestedMove: sentMove) {
+        transit?.refuse(at: time)
+      }
     }
     measuredAt =
       reason == .explorer && (0..<profile.wind).contains(windAllowance) ? time : -.infinity

@@ -90,3 +90,11 @@ private func ask(
   #expect(!deferred.blocks(from: run.near, to: run.near + Point(1, 0, 0), at: 24))
   #expect(!deferred.blocks(from: run.near, to: door.centre + door.forward, at: 112))
 }
+
+@Test func aDraughtVetoDefersTheOpeningEvenDuringTheNearSideHover() {
+  #expect(DoorTransit.refused(.strongDraught, requestedMove: false))
+  #expect(DoorTransit.refused(.noDraughtStop, requestedMove: true))
+  #expect(DoorTransit.refused(.blocked, requestedMove: true))
+  #expect(!DoorTransit.refused(.explorer, requestedMove: true))
+  #expect(!DoorTransit.refused(.stale, requestedMove: true))
+}

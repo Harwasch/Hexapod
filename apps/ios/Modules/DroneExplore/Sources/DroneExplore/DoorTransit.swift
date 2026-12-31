@@ -34,6 +34,17 @@ struct DoorTransit {
     return .init(phase: wish.phase, velocity: wish.velocity)
   }
 
+  /// A missing picture calls for a stationary hold. All other
+  /// vetoes, including newer draught and brake failures, end the
+  /// attempt. Older guards only have the generic blocked reason.
+  static func refused(_ reason: FlightGuardCore.Reason, requestedMove: Bool) -> Bool {
+    switch reason {
+    case .explorer, .stale, .recovering: return false
+    case .blocked: return requestedMove
+    default: return true
+    }
+  }
+
   mutating func refuse(at now: Double) {
     if stage == .crossing {
       stage = .retreat
