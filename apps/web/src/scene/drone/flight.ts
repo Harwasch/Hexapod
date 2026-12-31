@@ -102,11 +102,16 @@ export function blend(a: Sample, b: Sample, fraction: number): Sample {
 export class Flight {
   frames: Frame[] = [];
   stopped = false;
+  private airborneLeg?: number;
   private ageAt = 0;
   private ageMs = Infinity;
   constructor(readonly id: string) {}
   get latest() {
     return this.frames.at(-1);
+  }
+  get landed() {
+    const last = this.latest?.drone;
+    return last?.flight === "grounded" && last.leg === this.airborneLeg;
   }
   age(now: number) {
     return this.ageMs + Math.max(0, now - this.ageAt);
@@ -147,6 +152,8 @@ export class Flight {
           (row.drone.leg === prior.drone.leg && Number(row.deviceMs) <= Number(prior.deviceMs)))
       )
         continue;
+      if (row.drone.flight === "flying" || row.drone.flight === "landing")
+        this.airborneLeg = row.drone.leg;
       added.push(row);
       this.frames.push(row);
       this.ageAt = now;

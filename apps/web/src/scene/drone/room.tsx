@@ -152,13 +152,13 @@ function join(...[host, initial, update, failed]: Parameters<typeof connect>): S
               : "Searching";
       return {
         ...s,
-        fresh,
+        fresh: fresh && !flight.landed,
         replayable: false,
         lastSeen: latest?.drone.capturedMs,
         drone: {
-          frame: latest,
+          frame: flight.landed ? undefined : latest,
           signal,
-          label,
+          label: flight.landed ? "Landed" : label,
           scan: !scan?.stoppedAt && !flight.stopped ? scan?.id : undefined,
           primary: flight === primary,
           mission:

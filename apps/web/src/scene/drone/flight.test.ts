@@ -55,6 +55,22 @@ describe("flight log", () => {
     b.drone.tracking = "lost";
     expect(sample(b)).toBeUndefined();
   });
+  it("requires touchdown after flight on the same battery leg", () => {
+    const flight = new Flight("sim");
+    const landing = row(1);
+    landing.drone.flight = "landing";
+    flight.accept(log(landing), 0, 0);
+    expect(flight.landed).toBe(false);
+    const pad = row(2);
+    pad.drone.flight = "grounded";
+    flight.accept(log(pad), 0, 0);
+    expect(flight.landed).toBe(true);
+    const next = row(3);
+    next.drone.leg++;
+    next.drone.flight = "grounded";
+    flight.accept(log(next), 1, 1);
+    expect(flight.landed).toBe(false);
+  });
   it("ages from capture including transit and ignores repeats and reordering", () => {
     const stream = new Flight("sim");
     expect(stream.signal(0)).toBe("waiting");
@@ -154,6 +170,26 @@ it("keeps the airframe separate from the gimbal and retires the cone on tracking
   layer.frame(Infinity);
   expect(cone?.visible).toBe(false);
   expect(body?.position.toArray()).toEqual([2, 1, 0.1]);
+  const pad = row(4);
+  pad.drone.flight = "grounded";
+  pad.pose[1] = 0.05;
+  flight.accept({ ...log(pad), now: pad.createdAt }, now, now);
+  layer.frame(Infinity);
+  expect(body?.position.toArray()).toEqual([4, 0.05, 0.1]);
+  expect(path?.visible).toBe(false);
+  expect(cone?.visible).toBe(false);
+  expect(body?.getObjectByName("pad")?.visible).toBe(true);
+  const blind = row(5);
+  blind.drone = {
+    ...loss.drone,
+    sequence: 5,
+    capturedMs: blind.drone.capturedMs,
+    flight: "grounded",
+  };
+  blind.class = "telemetry";
+  flight.accept({ ...log(blind), now: blind.createdAt }, now, now);
+  layer.frame(Infinity);
+  expect(body?.visible).toBe(false);
   layer.frame(epoch);
   expect(layer.group.visible).toBe(false);
   surface.visible = false;

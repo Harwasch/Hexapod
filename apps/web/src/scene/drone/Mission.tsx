@@ -50,12 +50,13 @@ export function Mission({
       : null;
   const completed = board.zones.filter((a) => a.kind === "done").length;
   const total = completed + board.zones.filter((a) => a.kind === "scan").length;
+  const done = completed === total && flight.landed && board.leg === flight.latest?.drone.leg;
   return createPortal(
     <>
       {(total > 0 || simulated) && (
         <div className="scan-status flight-progress" role="status">
           {simulated && <small>Simulated</small>}
-          {total > 0 && (completed === total ? "Done" : `${completed} of ${total} areas`)}
+          {total > 0 && (done ? "Done" : `${completed} of ${total} areas`)}
           {total > 0 && (
             <span className="scan-meter" aria-hidden>
               <i style={{ transform: `scaleX(${completed / total})` }} />

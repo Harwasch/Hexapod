@@ -42,6 +42,14 @@ export function marker(
     craft.add(mesh);
     return mesh;
   }
+  const pad = part(disk, rim, 0, 0, 42);
+  pad.name = "pad";
+  pad.position.y = -0.06;
+  pad.scale.setScalar(4.5);
+  const ring = new T.RingGeometry(0.06, 0.064, 48);
+  const edgeMark = new T.Mesh(ring, signal);
+  edgeMark.renderOrder = 43;
+  pad.add(edgeMark);
   for (const x of [-0.103, 0.103])
     for (const z of [-0.094, 0.094]) {
       part(outline, rim, x, z, 44);
@@ -107,6 +115,15 @@ export function marker(
     const rows = flight.frames;
     const last = flight.latest;
     if (!last || version === last.version) return;
+    // A grounded observation must never inherit the last airborne pose.
+    pad.visible = last.drone.flight === "grounded";
+    if (pad.visible) {
+      version = last.version;
+      from = undefined;
+      to = sample(last);
+      path.visible = false;
+      return;
+    }
     const previous = rows.at(-2);
     const animate =
       previous?.version === version && connected(previous, last) && flight.age(now) < 1500;
@@ -172,7 +189,7 @@ export function marker(
       const at = from && t < 1 ? blend(from, to, t) : to;
       locate(craft, at.body);
       locate(optics, at.camera);
-      optics.visible = live;
+      optics.visible = live && !pad.visible;
       if (from && end) {
         end.setXYZ(end.count - 1, ...at.body.position.toArray());
         end.needsUpdate = true;
@@ -193,6 +210,7 @@ export function marker(
         guard,
         outline,
         disk,
+        ring,
         spindle,
         housing,
         arrow,

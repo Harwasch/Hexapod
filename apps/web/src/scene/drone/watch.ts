@@ -9,6 +9,7 @@ import { readMission, sendAnswer, type Offer } from "./missionApi";
 
 export interface Board {
   scan: string;
+  leg?: number;
   zones: Zone[];
   question?: Omit<ComponentProps<typeof Question>, "simulated"> & { id: string; version: number };
   receipt?: ComponentProps<typeof Receipt>;
@@ -25,6 +26,7 @@ export function watch(
   const { signal } = controller;
   const timeout = () => AbortSignal.any([signal, AbortSignal.timeout(3500)]);
   let zones: Zone[] = [];
+  let leg: number | undefined;
   let offer: Offer | undefined;
   let decision: Decision | undefined;
   let last = -Infinity;
@@ -46,7 +48,7 @@ export function watch(
     const d = decision;
     const shown = offer;
     const view = d?.view(now, flight, online());
-    const board: Board = { scan, zones };
+    const board: Board = { scan, leg, zones };
     if (view && !view.hidden && d && shown) {
       if (view.receipt) board.receipt = view.receipt;
       else
@@ -65,6 +67,7 @@ export function watch(
     else if (now - reached >= 3000) board.status = "Stale";
     else if (now < closedUntil) board.status = "Closed";
     const key = JSON.stringify([
+      leg,
       d?.id,
       board.question?.status,
       board.question?.seconds,
@@ -128,6 +131,7 @@ export function watch(
         render();
         return;
       }
+      leg = state.leg;
       if (state.sequence !== undefined) sequence = state.sequence;
       const q = state.offer;
       if (
