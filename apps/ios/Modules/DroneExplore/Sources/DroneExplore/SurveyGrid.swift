@@ -120,16 +120,6 @@ struct SurveyGrid: Sendable {
     let ex = spread(dx)
     let ey = spread(dy)
     let ez = spread(dz)
-    // A tilted camera's nearest corner need not be its highest.
-    // Pair each numerator with its own depth. With positive depth
-    // throughout, perspective extrema occur at the eight vertices.
-    let corners = (0..<8).map { i -> Point in
-      let offset = Point(
-        i & 1 == 0 ? -radius : radius,
-        i & 2 == 0 ? -radius : radius,
-        i & 4 == 0 ? -radius : radius)
-      return Point((offset * dx).sum(), (offset * dy).sum(), (offset * dz).sum())
-    }
     let L = Self.bin(centre.x - reach)
     let R = Self.bin(centre.x + reach)
     let T = Self.bin(centre.z - reach)
@@ -163,27 +153,12 @@ struct SurveyGrid: Sendable {
           guard depth > ez, depth + ez < reach else { continue }
           let a = u + dx.y * height
           let b = v + dy.y * height
-          var l = Double.infinity
-          var r = -Double.infinity
-          var t = Double.infinity
-          var bottom = -Double.infinity
-          if spin && depth <= 6 {
-            for c in corners {
-              let x = cx + fx * (a + c.x) / (depth + c.z)
-              let y = cy + fy * (b + c.y) / (depth + c.z)
-              l = min(l, x.nextDown)
-              r = max(r, x.nextUp)
-              t = min(t, y.nextDown)
-              bottom = max(bottom, y.nextUp)
-            }
-          } else {
-            l = cx + fx * (a - ex) / (a < ex ? depth - ez : depth + ez)
-            r = cx + fx * (a + ex) / (a > -ex ? depth - ez : depth + ez)
-            t = cy + fy * (b - ey) / (b < ey ? depth - ez : depth + ez)
-            bottom = cy + fy * (b + ey) / (b > -ey ? depth - ez : depth + ez)
-          }
+          let l = cx + fx * (a - ex) / (a < ex ? depth - ez : depth + ez)
+          let r = cx + fx * (a + ex) / (a > -ex ? depth - ez : depth + ez)
+          let t = cy + fy * (b - ey) / (b < ey ? depth - ez : depth + ez)
+          let bottom = cy + fy * (b + ey) / (b > -ey ? depth - ez : depth + ez)
           guard l >= 0, r < Double(w), t >= 0, bottom < Double(h) else { continue }
-          let far = Float(depth + ez).nextUp
+          let far = Float(depth + ez)
           var seen = true
           rows: for j in Int(t)...Int(bottom) {
             for i in Int(l)...Int(r) where depths[j * w + i] <= far {

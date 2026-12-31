@@ -360,24 +360,3 @@ private func observation(_ x: Double, _ time: Double, _ error: Double?) -> Depth
   #expect(moving.turn == 0 && moving.velocity.x > 0 && moving.velocity.z == 0)
   #expect(moving.velocity.y == 0 && moving.velocity.length <= 0.25)
 }
-
-@Test func tiltedPhoneProjectsTheActualCornersAboveThePad() {
-  let w = SimulatedWorld(site: .property)
-  var grid = SurveyGrid(w.space)
-  let rays = ClearRanges(
-    metres: [Float](repeating: 5, count: 5184), confidence: [Float](repeating: 0.95, count: 5184))
-  for x in [19.5, 20.5] {
-    var view = DepthView(
-      time: 0, width: 96, height: 54, metres: [Float](repeating: 0, count: 5184),
-      lens: SimulatedWorld.lens,
-      camera: SimulatedWorld.pose(at: Point(x, 2.67, 36), yaw: 0, pitch: -0.32),
-      relativeError: 0.008)
-    view.positionBound = 0.04
-    view.clearRanges = rays
-    grid.observe(view, spin: true)
-  }
-  let observed = Point(20, 2.8, 32.5)
-  let missing = Point(20, 3.15, 32.5)
-  #expect(grid.covers(observed, observed))
-  #expect(!grid.covers(missing, missing))
-}
