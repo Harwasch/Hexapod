@@ -6,6 +6,7 @@ import json
 import math
 import os
 import signal
+import stat
 import sys
 import time
 import uuid
@@ -14,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import msgspec
 import trimesh
 
 from . import egress, sandbox
@@ -36,9 +38,24 @@ Additional tools (all four are optional)
 - physics builds convex collision children and runs gravity for three seconds.
 All four accept --model INPUT.glb and --out NEW.glb.
 """
+GUIDED = """Work with the tools on this build:
+- Start by looking at every draft in /training/drafts and comparing it with the photos.
+- For each large object: place its draft, run fit, then keep it or rebuild it yourself. Paint it from the photos.
+- Judge each result with check and by looking at it. Never keep a result you can see is worse; undo it.
+- Before your last proposal, run overlaps --fix and physics on the whole room and repair what they report.
+- Write each choice to /room/choices.jsonl: object, draft kept, fitted or rebuilt, painted or not, and the reason in one line.
+Leave at least 20 minutes for the whole-room steps.
+"""
 
 
-def invocation(route: Route, minutes: float, *, without_drafts: bool = False) -> list[str]:
+def check_guided(route: Route, without_drafts: bool) -> None:
+    if route != "C" or without_drafts:
+        raise ValueError("--guided requires --route C with drafts (omit --without-drafts)")
+
+
+def invocation(
+    route: Route, minutes: float, *, without_drafts: bool = False, guided: bool = False
+) -> list[str]:
     prompt = f"""Rebuild this room as a physically accurate 3D scene.
 You have {minutes:g} minutes across all rounds. Work in /room. Save a valid room.glb
 early, then update it atomically as you improve it. The session stops at the deadline.
@@ -58,6 +75,9 @@ proposal, otherwise your final room.glb. Keep improving until time expires.
 """
     if route == "C":
         prompt += EXTRA.replace(DRAFTS, "") if without_drafts else EXTRA
+    if guided:
+        check_guided(route, without_drafts)
+        prompt += GUIDED
     return [
         "claude",
         "-p",
@@ -140,6 +160,26 @@ def records(path: Path) -> list[Row]:
     return result
 
 
+def read_choices(path: Path) -> tuple[str, bytes | None]:
+    """Validate the exact bytes to publish, without following links or blocking on pipes."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return "invalid", None
+            data = stream.read(1_000_000)
+        if len(data) >= 1_000_000:
+            return "invalid", None
+        for line in data.split(b"\n"):
+            if line.strip():
+                msgspec.json.decode(line)
+    except FileNotFoundError:
+        return "missing", None
+    except (OSError, ValueError, msgspec.DecodeError, RecursionError):
+        return "invalid", None
+    return "saved", data
+
+
 def select(job: Session, versions: list[Row], fallback: bytes) -> tuple[bytes, str, bytes | None]:
     last: bytes | None
     try:
@@ -181,14 +221,23 @@ class Progress:
 
 
 async def execute(
-    job: Session, login: sandbox.Claude, judge: Path, proxy: Path, minutes: float
+    job: Session,
+    login: sandbox.Claude,
+    judge: Path,
+    proxy: Path,
+    minutes: float,
+    *,
+    guided: bool = False,
 ) -> tuple[int, float, Progress]:
     start = time.monotonic()
     deadline = start + minutes * 60
+    argv = invocation(
+        job.route, minutes, without_drafts=not (job.training / "drafts").is_dir(), guided=guided
+    )
     command = sandbox.command(
         job,
         judge,
-        invocation(job.route, minutes, without_drafts=not (job.training / "drafts").is_dir()),
+        ["--guided", *argv] if guided else argv,
         https_socket=proxy,
         claude=login,
         deadline=deadline,
@@ -274,7 +323,10 @@ async def run(
     minutes: float = DEFAULT_MINUTES,
     out: Path = Path("runs"),
     without_drafts: bool = False,
+    guided: bool = False,
 ) -> tuple[Path, Row]:
+    if guided:
+        check_guided(route, without_drafts)
     if not math.isfinite(minutes * 60) or minutes <= 0:
         raise ValueError("minutes must be positive and finite")
     if not room.is_dir():
@@ -283,6 +335,8 @@ async def run(
     login.require_lifetime(minutes)
     with TemporaryDirectory() as scratch:
         job = prepare(room, Path(scratch) / "job", route, without_drafts=without_drafts)
+        if guided and not any((job.training / "drafts").glob("*.glb")):
+            raise ValueError("--guided requires drafts in the prepared job's /training/drafts")
         backup = baseline((job.training / "scan.glb").read_bytes())
         load_glb(backup, final=True).geometry()
         out.mkdir(parents=True, exist_ok=True)
@@ -294,7 +348,9 @@ async def run(
                 async with egress.proxy() as proxy:
                     # Staging and judge startup are outside the builder clock.
                     login.require_lifetime(minutes)
-                    code, seconds, progress = await execute(job, login, endpoint, proxy, minutes)
+                    code, seconds, progress = await execute(
+                        job, login, endpoint, proxy, minutes, guided=guided
+                    )
         versions = records(job.judge / "versions.jsonl")
         logs = records(job.work / "tools.jsonl")
         data, source, last = select(job, versions, backup)
@@ -304,12 +360,18 @@ async def run(
             "effort": "high",
             "minutes": minutes,
             "withoutDrafts": without_drafts,
+            "guided": guided,
             **outcome(progress, code, source),
             "lastValid": last is not None,
             "lastIdentical": last == data if last is not None else None,
             "saved": source,
         }
+        choices = None
+        if guided:
+            info["choices"], choices = read_choices(job.work / "choices.jsonl")
         write_room(folder, data, seconds=seconds, log=logs, versions=versions, run=info)
+        if choices is not None:
+            (folder / "choices.jsonl").write_bytes(choices)
         if last is not None:
             with (folder / "last.glb").open("xb") as target:
                 target.write(last)
@@ -328,6 +390,7 @@ def main() -> int:
     parser.add_argument("--minutes", type=float, default=DEFAULT_MINUTES)
     parser.add_argument("--out", type=Path, default=Path("runs"), help="parent of new run folder")
     parser.add_argument("--without-drafts", action="store_true")
+    parser.add_argument("--guided", action="store_true", help="guide route C with drafts")
     args = parser.parse_args()
     try:
         folder, info = asyncio.run(
@@ -337,6 +400,7 @@ def main() -> int:
                 minutes=args.minutes,
                 out=args.out,
                 without_drafts=args.without_drafts,
+                guided=args.guided,
             )
         )
     except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:

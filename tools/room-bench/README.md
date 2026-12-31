@@ -213,6 +213,8 @@ standalone Linux `claude` executable on PATH, a current login at
 optional tool list. It describes what the shapes in `/training/drafts` are for
 when supplied. With `--without-drafts`, C gets the same four tools and no mention
 of drafts. The builder gets a frame-only manifest with local view IDs.
+With drafts, `--route C --guided` adds a workflow and whole-room reminders to the
+builder prompts and saves a valid `choices.jsonl` under 1 MB in the run folder.
 
 The login file is mounted read-only in a fresh tmpfs home. Code in that namespace
 can read this one file. The host's Claude configuration, history, skills, hooks,

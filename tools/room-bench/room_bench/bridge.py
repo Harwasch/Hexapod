@@ -53,11 +53,18 @@ def finish(reason: Stop, code: int) -> int:
     return 128 - code if code < 0 else code
 
 
-def follow_up(command: list[str], remaining: float, *, resume: bool) -> list[str]:
+def follow_up(
+    command: list[str], remaining: float, *, resume: bool, guided: bool = False
+) -> list[str]:
     prompt = (
         f"{remaining / 60:.2f} minutes remain. Compare the current model with the training "
         "photos, find the worst mismatch, and improve it. Keep /room/room.glb valid."
     )
+    if guided:
+        prompt += (
+            " Before your last proposal, run overlaps --fix and physics on the whole room."
+            " Keep /room/choices.jsonl up to date."
+        )
     args = command.copy()
     index = args.index("-p") + 1
     if resume:
@@ -72,6 +79,10 @@ def follow_up(command: list[str], remaining: float, *, resume: bool) -> list[str
 
 async def supervise(command: list[str], deadline: float) -> int:
     """Run all rounds inside this namespace, with one monotonic cutoff."""
+    # Consume the runner's flag once, before launching any builder process.
+    guided = command[0] == "--guided"
+    if guided:
+        command = command[1:]
     short = failures = 0
     code = 0
     first = True
@@ -88,7 +99,7 @@ async def supervise(command: list[str], deadline: float) -> int:
             # No transcript contents or filenames enter the host status pipe.
             projects = Path.home() / ".claude/projects"
             resume = any(projects.glob("*/*.jsonl"))
-            args = follow_up(command, remaining, resume=resume)
+            args = follow_up(command, remaining, resume=resume, guided=guided)
         first = False
         try:
             # Only the bridge writes status to the host. Never pipe Claude's

@@ -91,10 +91,16 @@ def trace_fake(fake: sandbox.Claude, monkeypatch: pytest.MonkeyPatch) -> None:
     execute = runner.execute
 
     async def capture(
-        job: Session, login: sandbox.Claude, judge: Path, proxy: Path, minutes: float
+        job: Session,
+        login: sandbox.Claude,
+        judge: Path,
+        proxy: Path,
+        minutes: float,
+        *,
+        guided: bool = False,
     ) -> tuple[int, float, runner.Progress]:
         assert login == fake
-        code, seconds, progress = await execute(job, login, judge, proxy, minutes)
+        code, seconds, progress = await execute(job, login, judge, proxy, minutes, guided=guided)
         if code or any(r["exitCode"] for r in progress.rounds):
             trace = job.work / "fake-traceback.txt"
             if trace.is_file() and not trace.is_symlink():
@@ -106,27 +112,135 @@ def trace_fake(fake: sandbox.Claude, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(runner, "execute", capture)
 
 
-def test_prompts() -> None:
-    a, c = (runner.invocation(route, 90) for route in ("A", "C"))
+# Frozen builder arguments and prompts from 46e2d75e0.
+BASE_PROMPT = """Rebuild this room as a physically accurate 3D scene.
+You have 90 minutes across all rounds. Work in /room. Save a valid room.glb
+early, then update it atomically as you improve it. The session stops at the deadline.
+Use only the supplied room data in /training. This includes room.json, its listed JPEGs,
+axial uint16 mm depth (zero missing), and scan.glb. Poses are camera-to-world
+[x,y,z,qx,qy,qz,qw]. Stay in scan coordinates, metres, +Y up. Python, trimesh and Blender
+are available. Do not access login files, network services or other sessions.
+Match the visible geometry, colours and physical supports. Write a self-contained GLB
+with one named mesh node per object and one fixed shell of class shell. Give each node
+extras class, movable (boolean), material, massKg, massSource (estimated unless measured)
+and collision (static for fixed geometry or an array of convex mesh child node names).
+You can use room_bench.model.Model(meshes, rows).encode() on world-space trimesh meshes.
+Validate with room_bench.model.load_glb(data, final=True). The host writes room.json.
+Use check [model.glb] --out NEW_DIRECTORY for training scores and comparisons.
+Use propose [model.glb] to submit valid candidates. The host saves the latest accepted
+proposal, otherwise your final room.glb. Keep improving until time expires.
+"""
+BASE_DRAFTS = """/training/drafts holds object shapes with approximate textures. They may be slightly misplaced.
+Both fit and paint work on these shapes or on objects you make yourself.
+"""
+BASE_EXTRA = """
+Additional tools (all four are optional)
+{drafts}- fit NAME [--scale] moves and turns a named object to match measured depth, optionally adjusting its size.
+- paint NAME bakes the real photos onto a named object and records unseen texels.
+- overlaps [--fix] checks or repairs penetrations.
+- physics builds convex collision children and runs gravity for three seconds.
+All four accept --model INPUT.glb and --out NEW.glb.
+"""
+GUIDANCE = """Work with the tools on this build:
+- Start by looking at every draft in /training/drafts and comparing it with the photos.
+- For each large object: place its draft, run fit, then keep it or rebuild it yourself. Paint it from the photos.
+- Judge each result with check and by looking at it. Never keep a result you can see is worse; undo it.
+- Before your last proposal, run overlaps --fix and physics on the whole room and repair what they report.
+- Write each choice to /room/choices.jsonl: object, draft kept, fitted or rebuilt, painted or not, and the reason in one line.
+Leave at least 20 minutes for the whole-room steps.
+"""
+REMINDER = (
+    " Before your last proposal, run overlaps --fix and physics on the whole room."
+    " Keep /room/choices.jsonl up to date."
+)
+
+
+@pytest.mark.parametrize(
+    ("route", "without_drafts", "guided"),
+    [("A", False, False), ("C", False, False), ("C", True, False), ("C", False, True)],
+)
+def test_prompts(route: Route, without_drafts: bool, guided: bool) -> None:
     assert runner.DEFAULT_MINUTES == 90
-    assert a[:2] == c[:2] == ["claude", "-p"]
-    assert a[3:] == c[3:] and c[2] == a[2] + runner.EXTRA
-    for tool in ("fit NAME", "paint NAME", "overlaps [--fix]", "physics"):
-        assert tool in runner.EXTRA and tool not in a[2]
-    assert "--safe-mode" in a and "--strict-mcp-config" in a and "--no-session-persistence" not in a
-    assert "draft" not in a[2].lower()
-    assert "/training/drafts" in runner.EXTRA
-    assert "optional" in runner.EXTRA and "real photos" in runner.EXTRA
-    ablation = runner.invocation("C", 90, without_drafts=True)
-    assert ablation[2].startswith(a[2]) and "draft" not in ablation[2].lower()
-    assert all(tool in ablation[2] for tool in ("fit NAME", "paint NAME", "overlaps", "physics"))
-    assert bridge.follow_up(a, 440, resume=True) == bridge.follow_up(c, 440, resume=True)
-    assert "draft" not in bridge.follow_up(ablation, 440, resume=False)[2].lower()
-    assert json.loads(a[a.index("--mcp-config") + 1]) == {"mcpServers": {}}
-    assert a[a.index("--setting-sources") + 1] == ""
-    assert a[a.index("--disallowedTools") + 1] == "mcp__*"
-    settings = json.loads(a[a.index("--settings") + 1])
-    assert settings == {"disableAllHooks": True, "enabledPlugins": {}}
+    prompt = BASE_PROMPT
+    if route == "C":
+        prompt += BASE_EXTRA.format(drafts="" if without_drafts else BASE_DRAFTS)
+    if guided:
+        prompt += GUIDANCE
+    args = [
+        "claude",
+        "-p",
+        prompt,
+        "--model",
+        "claude-opus-5-6",
+        "--effort",
+        "high",
+        "--safe-mode",
+        "--no-chrome",
+        "--add-dir",
+        "/training",
+        "--strict-mcp-config",
+        "--mcp-config",
+        '{"mcpServers":{}}',
+        "--disallowedTools",
+        "mcp__*",
+        "--setting-sources",
+        "",
+        "--settings",
+        '{"disableAllHooks":true,"enabledPlugins":{}}',
+        "--permission-mode",
+        "dontAsk",
+        "--tools",
+        "Bash,Read,Write,Edit,Glob,Grep",
+        "--allowedTools",
+        "Bash,Read,Write,Edit,Glob,Grep",
+    ]
+    flags = {"guided": True} if guided else {}
+    command = runner.invocation(route, 90, without_drafts=without_drafts, **flags)
+    assert command == args
+    follow = (
+        "7.33 minutes remain. Compare the current model with the training "
+        "photos, find the worst mismatch, and improve it. Keep /room/room.glb valid."
+    )
+    if guided:
+        follow += REMINDER
+    assert bridge.follow_up(command, 440, resume=True, **flags) == [
+        *args[:2],
+        follow,
+        *args[3:],
+        "--continue",
+    ]
+    assert bridge.follow_up(command, 440, resume=False, **flags) == [
+        *args[:2],
+        prompt + "\nContinue from the files in /room. " + follow,
+        *args[3:],
+    ]
+    assert command == args
+
+
+@pytest.mark.parametrize(
+    ("flags", "reason"),
+    [
+        (["--route", "A"], "route C"),
+        (["--route", "C", "--without-drafts"], "--without-drafts"),
+        (["--route", "C"], "/training/drafts"),
+    ],
+)
+def test_guided_refusals(
+    room: Path,
+    fake: sandbox.Claude,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+    reason: str,
+) -> None:
+    def no_drafts(source: Path, dest: Path, route: Route, *, without_drafts: bool) -> Session:
+        return prepare(source, dest, route, without_drafts=True)
+
+    monkeypatch.setattr(runner, "prepare", no_drafts)
+    monkeypatch.setattr(sys, "argv", ["runner", "--guided", *flags, str(room), "--minutes", "2"])
+    assert runner.main() == 1
+    error = capsys.readouterr().err
+    assert "--guided" in error and reason in error
 
 
 def test_refusals(tmp_path: Path, room: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -304,7 +418,9 @@ def stub(monkeypatch: pytest.MonkeyPatch, fake: sandbox.Claude) -> sandbox.Claud
         claude: sandbox.Claude,
         deadline: float,
     ) -> list[str]:
-        assert claude == fake and argv[0] == "claude" and https_socket.is_socket()
+        assert claude == fake and https_socket.is_socket()
+        argv = argv.copy()
+        argv[argv.index("claude")] = str(fake.executable)
         assert sock.parent == job.judge or sock.is_socket()
         code = f"""import sys,asyncio,os
 os.environ["TEST_JUDGE"]={str(sock)!r}
@@ -317,11 +433,66 @@ bridge.sleep=skip_delay
 {getattr(launch, "timer", "")}
 sys.exit(asyncio.run(bridge.supervise(sys.argv[1:],{deadline})))
 """
-        return [sys.executable, "-c", code, str(fake.executable), *argv[1:]]
+        return [sys.executable, "-c", code, *argv]
 
     monkeypatch.setattr(runner, "judging", judge)
     monkeypatch.setattr(sandbox, "command", launch)
     return fake
+
+
+@pytest.mark.parametrize(
+    ("setup", "status"),
+    [
+        ("choices.write_bytes(valid)", "saved"),
+        ("pass", "missing"),
+        ("choices.symlink_to('valid.jsonl')", "invalid"),
+        ("choices.mkdir()", "invalid"),
+        ("choices.write_bytes(b' ' * 999_999 + b'1')", "invalid"),
+        ("choices.write_bytes(b' ' * 1_000_000 + b'1')", "invalid"),
+        ("choices.write_bytes(valid + b'bad')", "invalid"),
+        ("choices.write_bytes(bytes([34, 255, 34]))", "invalid"),
+        ("choices.write_bytes(b'NaN')", "invalid"),
+    ],
+)
+def test_guided_choices(
+    room: Path,
+    tmp_path: Path,
+    stub: sandbox.Claude,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    setup: str,
+    status: str,
+) -> None:
+    valid = b'{"object": "box"}\r\n\n{"painted":false}\n'
+    script(
+        stub,
+        f"""
+if "--continue" in sys.argv:
+    assert sys.argv[2].endswith({REMINDER!r})
+else:
+    assert sys.argv[2].endswith({GUIDANCE!r})
+    valid = {valid!r}
+    Path("valid.jsonl").write_bytes(valid)
+    choices = Path("choices.jsonl")
+    {setup}
+    Path("room.glb").write_bytes(data)
+""",
+    )
+    monkeypatch.setattr(
+        sys, "argv", ["runner", "--route", "C", "--guided", str(room), "--out", str(tmp_path)]
+    )
+    assert runner.main() == 0
+    info = json.loads(capsys.readouterr().out)
+    folder = Path(info.pop("output"))
+    assert info == json.loads((folder / "room.json").read_bytes())["run"]
+    assert info["guided"] is True and info["choices"] == status
+    assert len(info["rounds"]) == 3
+    assert all(r["exitCode"] == 0 for r in info["rounds"])
+    target = folder / "choices.jsonl"
+    if status == "saved":
+        assert target.read_bytes() == valid
+    else:
+        assert not target.exists() and not target.is_symlink()
 
 
 @pytest.fixture
@@ -693,6 +864,7 @@ else:
     assert "--continue" not in sys.argv
     assert ("draft" in sys.argv[2].lower())=={route == "C" and not without_drafts!r}
     model.write_bytes(data)
+    Path("choices.jsonl").write_text("{{}}")
 """,
     )
     login = stub.credentials.read_bytes()
@@ -701,6 +873,7 @@ else:
     )
     assert info["stopReason"] == "short-rounds" and info["exitCode"] == 0
     assert info["rounds"] == [{"seconds": n, "exitCode": 0} for n in durations]
+    assert info["guided"] is False and "choices" not in info
     assert stub.credentials.read_bytes() == login
     assert not (stub.credentials.parent / "projects/-room").exists()
     saved = (folder / "room.json").read_text()
