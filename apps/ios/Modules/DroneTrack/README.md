@@ -724,7 +724,29 @@ their radius, and a measured return within 1 m in the last second. Losses
 remain in the denominator. The scripted pilot never reads these estimates.
 There is no surface coverage measurement or flight authorization here.
 
+The [short ranch loss audit](Benchmarks/RANCH.md) separates missing
+range from matching failures using a second, offline process. Only
+the live estimator is scored for flight.
+
 ## Current speed and landing depth
+
+With at least five consecutive precise resections over 360–640 ms, the
+tracker can also fit a current velocity to position differences. Chords
+share an endpoint. For each chord, bound velocity relative to the chord
+by distance error divided by duration plus half the acceleration
+envelope times duration. Check both extremes of the duration uncertainty.
+Add the difference between that chord and the fitted derivative before
+using the tightest enclosing radius. A steady receiver can corroborate
+the fit but cannot reduce this radius.
+
+The model assumes a shared translation, 4.5% scale allowance, at least
+10 mm differential registration error per endpoint, 30 ms differential
+receipt jitter (simulated radio 25–55 ms) and 3.2 m/s² acceleration
+during slow passes. Even a 100 ms chord without position noise allows
+16 cm/s of hidden endpoint motion at this acceleration. These assumptions
+require measurement on the aircraft. The trigger is deliberately narrow.
+A gap, disagreement, rough registration or fast pass restores the wider
+estimate. The guard uses three times PoseEstimate.velocityError.
 
 The 390–650 ms window estimates bias from the difference between the
 fixed-view chord and the packet integral. The latest packet carries the
@@ -737,17 +759,43 @@ with a perfect speed reading before the step. A longer past window cannot
 prove 5 cm/s under this assumption. The timing offset and dynamics need
 independent bench measurement. Keep the guard's wind reserve.
 
-In the simulated near-nadir approach at 0.3 m/s, a printed two-scale
-surface at 0.5, 1 and 1.3 m gave four maps per height. At 24 cm lateral
-travel the stated single-view relative errors were 5.79%, 6.23% and
-6.64%, or 2.90, 6.23 and 8.63 cm at nadir. Even the first had a separate
-11.5 cm capture bound. At 42 cm the three depth errors were 5.69%,
-5.84% and 5.98%. These are optimistic simulated direct returns with
-surveyed phone poses. The common term is 4.5% plus √2 times the spin
+With realistic readings the simulated near-nadir approach at 0.3 m/s
+gave three depth maps on each of the six 15-picture passes. The printed
+mat at heights 0.5, 1 and 1.3 m had stated single-view relative errors
+of 6.07%, 7.16% and 7.40% at 27 cm sideways travel. These are 3.0,
+7.2 and 9.6 cm at nadir before adding pose uncertainty. The surveyed
+starting views are optimistic. The common term is 4.5% plus √2 times the spin
 depth error. More rays sharing the same scale cannot reduce it. An
 independent measured baseline or synchronized range sensor and a
 calibrated motion model would be needed to estimate scale error per
 flight. No 5 cm landing proof follows.
+
+On 23 held-out Freiburg XYZ maps (539 samples), 4.03% actual RMS
+compares with 17.85% stated. None meets 10%. Of the claimed variance,
+65.37% comes from reserving a mixed foreground patch, 16.85% from common
+scale, 15.88% from baseline motion, 1.89% from stereo and 0% from a
+separate detected edge. A 13-by-13 pixel footprint covers 2.25 output
+cells at this resolution. Reserving a 50% error there costs 0.563 in
+summed squared relative error before dividing by retained points. The
+reserve remains in force even when no discontinuity was detected.
+
+### One-picture appearance veto
+
+Call `GroundAppearance.compare(frame, pose: fix, now: now, reference: key, floorY: y, radius: r)`
+with the current exposure, surveyed keyframe and physical sweep radius.
+The reference must be co-registered to depth on a level surface. Both
+cameras must look down. The tracker expands the box for uncertainty and
+rejects any missing range or pixel. Only `.unchanged(reference: pixels)`
+can supply the optional native luma grid for the guard's LandingView.
+The guard must independently check the whole surface, time and shaft.
+Never use this as a range, clearance or LAND decision.
+
+In exact simulated integer translations on textured print, 15/15 matched
+and 0/135 changed or ambiguous cases matched (hand silhouette, toy, thin
+cable, shadow, dim light, blur, plain floor and two single-pixel changes).
+These are deterministic optical tests. Exact equality refuses ordinary
+noise as well. No real acceptance rate is known. A camouflaged object
+projecting identical pixels cannot be excluded from a single picture.
 
 ### Simulated short checks at 18bdb77f7
 
@@ -788,3 +836,15 @@ acquisition uses a zero centre with the entire motion envelope.
 | Scanned creep |        6 | 4.99 / 10.52 / 10.52 | 73.89 / 87.76 / 87.76 | 0.063 / 0.128 / 0.128 |
 | New hover     |       11 | 0.37 / 1.11 / 1.11   | 40.96 / 75.23 / 75.23 | 0.008 / 0.026 / 0.026 |
 | New creep     |        8 | 0.61 / 0.97 / 0.97   | 44.29 / 45.21 / 45.21 | 0.014 / 0.021 / 0.021 |
+
+### Handoff at ba05fa1ba
+
+Hold promotion. The slow-flight and depth estimates above are research
+results. Neither meets its landing or 5 cm/s objective. The standalone
+appearance check and its tests are in 89e98e448 for the ground track.
+The surveyed-wall blackout test passes. The separate grass blackout and
+return test still fails both recovery checks. Contradictory-packet
+quarantine helps the reversed-speed doorway case but also rejects some
+real climbs. The paired room bounds sometimes exceed the camera-only
+ones. Use the full survey and 40 passages for availability. Prefix
+measurements in earlier sections are diagnostics only.
