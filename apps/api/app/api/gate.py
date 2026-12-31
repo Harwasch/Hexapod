@@ -88,6 +88,8 @@ class Caller:
     role: str = ""
     suspended: bool = False
     activity_log: bool = True
+    read_only: bool = False
+    allow_suspended: bool = False
     shared_place: uuid.UUID | None = None
     auth_time: int | None = None
 
@@ -620,6 +622,7 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
                 email=email,
                 role=role,
                 suspended=org.suspended_at is not None,
+                read_only=entitlements.read_only(settings, org),
                 activity_log=entitlements.limits(
                     settings, entitlements.plan_for(settings, org)
                 ).activity_log,
@@ -788,7 +791,30 @@ def _link_caller(db: Session, token: str) -> Caller:
     return Caller("customer", match[1].id, role="viewer", shared_place=match[0].scene_id)
 
 
+def _exit_or_payment(operation: tuple[str, str]) -> bool:
+    return operation in {
+        ("GET", V1 + "/billing"),
+        ("POST", V1 + "/billing/open"),
+        ("POST", V1 + "/organization/leave"),
+        ("DELETE", V1 + "/me"),
+        ("DELETE", V1 + "/organization"),
+    }
+
+
+def _blocked(operation: tuple[str, str], caller: Caller) -> bool:
+    method, path = operation
+    if method == "GET" or _exit_or_payment(operation):
+        return False
+    if method == "DELETE" and path in {_PLACE, _SCENE, _SCAN, _PLACE + "/scans/{scan_id}"}:
+        return False
+    if method == "POST" and path in _VIEW_POSTS:
+        return bool(caller.place_key and "sensor:publish" in caller.place_key.scopes)
+    return True
+
+
 def _authorize(request: Request, caller: Caller, operation: tuple[str, str], lazy: LazyDb) -> None:
+    settings: Settings = request.app.state.settings
+    billing = settings.billing != "off"
     required = ROLE_TABLE.get(operation)
     if not required:
         raise ForbiddenError("Not available to your account.")
@@ -825,7 +851,11 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
                 or RANK[grant.role] < RANK[share_role]
             ):
                 raise NotFoundError("place", place)
-            if org.deleted_at or (org.suspended_at and operation[0] != "GET"):
+            if org.deleted_at or (
+                entitlements.read_only(settings, org) and _blocked(operation, caller)
+                if billing
+                else org.suspended_at and operation[0] != "GET"
+            ):
                 raise NotFoundError("place", place)
             if grant.person_id is None:
                 grant.person_id = caller.person_id
@@ -838,14 +868,18 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
         raise ForbiddenError("Insufficient role.")
     if operation[1] in (V1 + "/activity", V1 + "/activity.csv") and not caller.activity_log:
         raise ForbiddenError("Activity unavailable.")
-    if caller.suspended and operation[0] != "GET" and operation[1] not in _VIEW_POSTS:
+    if billing:
+        caller.allow_suspended = _exit_or_payment(operation)
+        if caller.read_only and _blocked(operation, caller):
+            raise ForbiddenError("Organization is read only.")
+    elif caller.suspended and operation[0] != "GET" and operation[1] not in _VIEW_POSTS:
         raise ForbiddenError("Organization suspended.")
 
 
 def lock_member(db: Session, caller: Caller) -> Account:
     """Serialize changes per tenant and fail if authority changed after the gate."""
     assert caller.owner_id and caller.person_id
-    org = organizations.locked(db, caller.owner_id)
+    org = organizations.locked(db, caller.owner_id, allow_suspended=caller.allow_suspended)
     member = db.get(Membership, (org.id, caller.person_id), populate_existing=True)
     if member is None or member.role != caller.role:
         raise NotFoundError("membership", "")
@@ -912,6 +946,15 @@ def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
     if caller.kind == "place-key":
         assert caller.place_key is not None
         place_keys.allow(caller.place_key, method, path, request.path_params)
+    if (
+        settings.billing != "off"
+        and caller.kind in ("place-key", "device")
+        and caller.owner_id
+        and _blocked(operation, caller)
+    ):
+        org = lazy().get_one(Account, caller.owner_id)
+        if entitlements.read_only(settings, org):
+            raise ForbiddenError("Organization is read only.")
     owner_only = _matches(_OWNER_ONLY, method, path)
     placement = _matches(_PLACEMENT, method, path)
     if (owner_only or (placement and caller.kind != "service")) and caller.kind not in (

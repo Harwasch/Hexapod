@@ -20,10 +20,14 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.config import Settings
+from app.models import BundleSegment, Capture, CaptureFile
 from app.models.account import Account, InviteDelivery, Membership, Person, UsageEvent
 from app.models.base import utcnow
-from app.models.scene import Scene
-from app.services.entitlements import daily_signups, limits
+from app.models.enums import UploadStatus
+from app.models.scan_request import ScanRequest
+from app.models.scene import Scene, SceneScan
+from app.services.entitlements import daily_signups, limits, plan_for, read_only
+from app.services.errors import ForbiddenError, InvalidInputError
 from app.services.ratelimit import RateLimited
 
 Kind = Literal["build", "scan"]
@@ -44,15 +48,13 @@ def _retry_after(db: Session, owner_id: uuid.UUID, kind: Kind) -> float:
     return max(60.0, ((oldest + DAY) - utcnow()).total_seconds()) if oldest else 60.0
 
 
-def personal_plan(db: Session, person_id: uuid.UUID) -> str:
-    return (
-        db.scalar(
-            select(Account.plan)
-            .join(Person, Person.principal_id == Account.principal_id)
-            .where(Person.id == person_id)
-        )
-        or "default"
+def personal_plan(db: Session, person_id: uuid.UUID, settings: Settings) -> str:
+    home = db.scalar(
+        select(Account)
+        .join(Person, Person.principal_id == Account.principal_id)
+        .where(Person.id == person_id)
     )
+    return plan_for(settings, home) if home else "default"
 
 
 def spend(
@@ -70,7 +72,9 @@ def spend(
     plan = "default"
     if settings.organizations:
         account = db.get_one(Account, owner_id, with_for_update=True, populate_existing=True)
-        plan = account.plan
+        plan = plan_for(settings, account)
+        if settings.billing != "off" and read_only(settings, account):
+            raise ForbiddenError("Organization is read only.")
         if kind == "build" and person_id:
             db.get_one(Person, person_id, with_for_update=True)
             total = db.scalar(
@@ -80,7 +84,7 @@ def spend(
                     UsageEvent.at > utcnow() - DAY,
                 )
             )
-            if (total or 0) >= limit_of(settings, kind, personal_plan(db, person_id)):
+            if (total or 0) >= limit_of(settings, kind, personal_plan(db, person_id, settings)):
                 raise RateLimited(86400)
     used = db.scalar(
         select(func.count()).where(
@@ -90,17 +94,27 @@ def spend(
     if (used or 0) >= limit_of(settings, kind, plan):
         raise RateLimited(_retry_after(db, owner_id, kind))
     if new_place:
-        admit_new_place(db, settings, owner_id)
+        admit_new_place(db, settings, owner_id, locked_plan=plan)
     db.add(UsageEvent(owner_id=owner_id, kind=kind, person_id=person_id))
     db.flush()
 
 
-def admit_new_place(db: Session, settings: Settings, owner_id: uuid.UUID) -> None:
+def admit_new_place(
+    db: Session, settings: Settings, owner_id: uuid.UUID, *, locked_plan: str | None = None
+) -> None:
     """How many places one customer keeps at once, checked before another is made."""
+    plan = locked_plan or "default"
+    if settings.organizations and locked_plan is None:
+        account = db.get_one(
+            Account,
+            owner_id,
+            with_for_update=settings.billing != "off",
+            populate_existing=settings.billing != "off",
+        )
+        plan = plan_for(settings, account)
     places = db.scalar(
         select(func.count()).where(Scene.owner_id == owner_id, Scene.deleted_at.is_(None))
     )
-    plan = db.get_one(Account, owner_id).plan if settings.organizations else "default"
     if (places or 0) >= limits(settings, plan).places:
         raise RateLimited(24 * 3600)
 
@@ -117,7 +131,7 @@ def admit_new_account(db: Session, settings: Settings) -> None:
 
 def admit_owner(db: Session, settings: Settings, person: uuid.UUID) -> None:
     db.get_one(Person, person, with_for_update=True)
-    plan = personal_plan(db, person)
+    plan = personal_plan(db, person, settings)
     count = db.scalar(
         select(func.count())
         .select_from(Membership)
@@ -158,3 +172,64 @@ def reserve_delivery(
     ):
         raise RateLimited(86400)
     db.add(InviteDelivery(account_id=org, sender_id=sender, address_hash=address_hash))
+
+
+def admit_seat(db: Session, settings: Settings, org: Account) -> None:
+    """Invite acceptance holds the target organization lock, even for an outside caller."""
+    if settings.billing == "off":
+        return
+    if read_only(settings, org):
+        raise ForbiddenError("Organization is read only.")
+    cap = limits(settings, plan_for(settings, org)).seats
+    if (
+        cap is not None
+        and (db.scalar(select(func.count()).where(Membership.account_id == org.id)) or 0) >= cap
+    ):
+        raise RateLimited(86400)
+
+
+def stored_bytes(db: Session, owner: uuid.UUID) -> int:
+    """Billable originals include active multipart reservations, excluding aborted uploads."""
+    files = (
+        select(func.coalesce(func.sum(CaptureFile.bytes), 0))
+        .join(Capture)
+        .where(Capture.owner_id == owner, CaptureFile.status != UploadStatus.ABORTED)
+    )
+    segments = (
+        select(func.coalesce(func.sum(BundleSegment.bytes), 0))
+        .join(SceneScan, SceneScan.id == BundleSegment.bundle_id)
+        .join(Scene, Scene.id == SceneScan.scene_id)
+        .where(Scene.owner_id == owner, BundleSegment.status != UploadStatus.ABORTED)
+    )
+    videos = select(func.coalesce(func.sum(ScanRequest.video_bytes), 0)).where(
+        ScanRequest.owner_id == owner
+    )
+    return int(
+        db.scalar(
+            select(files.scalar_subquery() + segments.scalar_subquery() + videos.scalar_subquery())
+        )
+        or 0
+    )
+
+
+def check_writable(db: Session, owner: uuid.UUID) -> int | None:
+    settings: Settings | None = db.info.get("billing")
+    if settings is None:
+        return None
+    org = db.get_one(Account, owner, with_for_update=True, populate_existing=True)
+    if org.deleted_at or read_only(settings, org):
+        raise ForbiddenError("Organization is read only.")
+    return limits(settings, plan_for(settings, org)).storage_bytes
+
+
+def admit_storage(
+    db: Session, owner: uuid.UUID, size: int | None, *, replacing: int | None = 0
+) -> None:
+    """Lock before counting. The reservation and upload row are the same row."""
+    cap = check_writable(db, owner)
+    if cap is None:
+        return
+    if size is None:
+        raise InvalidInputError("File size required.")
+    if stored_bytes(db, owner) + size - (replacing or 0) > cap:
+        raise RateLimited(86400)

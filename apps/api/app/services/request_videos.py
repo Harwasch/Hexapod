@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from app.models.account import GUEST_ACCOUNT_ID, Account, Person
 from app.models.scan_request import ScanRequest
 from app.schemas.scan_request import VideoStart, VideoUpload
-from app.services import audit
+from app.services import audit, usage
 from app.services.errors import ConflictError, GoneError, InvalidInputError, NotFoundError
 from app.storage import ObjectStorage
 from app.storage.base import MultipartPart
@@ -87,6 +87,8 @@ def start(
     row = _request(db, payload.token, selected=selected, lock=True)
     if row.video_received_at is not None:
         raise ConflictError("This request already has its video.")
+    if row.owner_id:
+        usage.admit_storage(db, row.owner_id, payload.size, replacing=row.video_bytes)
     _abandon(storage, row)
     extension = EXTENSIONS.get(payload.type, "mp4")
     kind = payload.type if payload.type in EXTENSIONS else "video/mp4"
@@ -116,6 +118,8 @@ def finish(
     selected: UUID | None = None,
 ) -> None:
     row = _request(db, token, selected=selected, lock=True)
+    if row.owner_id:
+        usage.check_writable(db, row.owner_id)
     if row.video_received_at is not None:
         return  # the answer to the first try was lost on the way
     if not row.video_key or not row.video_upload_id:

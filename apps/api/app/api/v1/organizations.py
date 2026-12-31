@@ -444,6 +444,7 @@ def accept_invite(
         raise ConflictError("Already a member.")
     if org.kind == "team" and row.role == "owner":
         usage.admit_owner(db, settings, person.id)
+    usage.admit_seat(db, settings, org)
     db.add(Membership(account_id=org.id, person_id=person.id, role=row.role))
     person.last_account_id = org.id
     db.delete(row)

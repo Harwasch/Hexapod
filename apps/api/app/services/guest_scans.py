@@ -161,6 +161,8 @@ def claim(
         raise NotFoundError("guest scan", place.id)
     if owner_id != FOUNDER_ACCOUNT_ID:
         usage.admit_new_place(db, settings, owner_id)
+    if settings.billing != "off" and owner_id != FOUNDER_ACCOUNT_ID:
+        usage.spend(db, settings, owner_id, "scan")
     place.owner_id = owner_id
     actor = db.info.get("audit") if settings.organizations else None
     person = actor["actor_id"] if actor and actor["actor_kind"] == "person" else None
@@ -168,6 +170,9 @@ def claim(
         capture.owner_id = owner_id
         if person:
             capture.build_person_id = person
+    if settings.billing != "off":
+        db.flush()
+        usage.admit_storage(db, owner_id, 0)
     # Every camera key ends. The page that made the place may be the computer showing the scan
     # while a phone claims it, so its own key goes on watching, and only that, for a while.
     now = utcnow()

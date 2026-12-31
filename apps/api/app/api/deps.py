@@ -55,6 +55,8 @@ def request_session(request: Request, db: Annotated[Session, Depends(_db)]) -> S
         from app.services import audit
 
         audit.context(db, request)
+        if request.app.state.settings.billing != "off":
+            db.info["billing"] = request.app.state.settings
     return db
 
 

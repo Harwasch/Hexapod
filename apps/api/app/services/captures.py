@@ -41,7 +41,7 @@ from app.schemas.capture import (
 )
 from app.schemas.common import Attribution, LicenseMetadata, Provenance, TemporalExtent
 from app.schemas.job import JobRead
-from app.services import handoff
+from app.services import handoff, usage
 from app.services.errors import ConflictError, GoneError, InvalidInputError, NotFoundError
 from app.services.slugs import slugify
 from app.storage import DEFAULT_EXPIRES_IN, MultipartPart, ObjectStorage
@@ -293,6 +293,7 @@ def register_file(
             f"capture {capture.id} is {capture.status.value}; files can only be added "
             "before processing starts"
         )
+    usage.admit_storage(db, capture.owner_id, payload.bytes)
     file_id = uuid.uuid4()
     key = storage_key_for(capture.id, file_id, payload.filename)
     content_type = payload.content_type or _DEFAULT_CONTENT_TYPE
@@ -433,9 +434,13 @@ def complete_file(
     parts: Sequence[MultipartPart] = [
         MultipartPart(part_number=part.part_number, etag=part.etag) for part in payload.parts
     ]
+    limited = (
+        file.capture.owner_id == GUEST_ACCOUNT_ID
+        or usage.check_writable(db, file.capture.owner_id) is not None
+    )
     stored = storage.complete_multipart(file.storage_key, file.upload_id, parts)
-    if file.capture.owner_id == GUEST_ACCOUNT_ID and stored.size > (file.bytes or 0):
-        # What a visitor's place may store was counted from the promised size.
+    if limited and stored.size > (file.bytes or 0):
+        # Storage was counted from the promised size.
         storage.delete_object(file.storage_key)
         file.status, file.upload_id = UploadStatus.ABORTED, None
         _refresh_capture_status(file.capture)
