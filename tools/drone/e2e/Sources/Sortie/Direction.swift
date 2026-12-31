@@ -317,7 +317,7 @@ struct LandingAudit: Encodable {
     // prove the landing. The stricter guard also requires a live view.
     self.shaftAge = shaftAge
     if emergency != nil {
-      evidence = "no LandingView"
+      evidence = input.hasView ? "view supplied" : "no LandingView"
     } else if decision.helpReason == .landingSiteUnverified {
       evidence = "unverified"
     } else if let shaftAge, (0...0.5).contains(shaftAge), decision.action != .none,

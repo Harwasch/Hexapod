@@ -257,6 +257,9 @@ final class LossFlight {
   private let direction: DirectionLog?
   private let mode: DeliveryMode
   private var order = PhoneOrder()
+  #if !SORTIE_NO_GROUND
+    private var ground: LandingCheck?
+  #endif
 
   init(_ site: Site, directory: String, python: String, script: String) throws {
     guard
@@ -380,15 +383,33 @@ final class LossFlight {
     let map = order.space ?? explorer.freeSpace()
     let command: FlightGuardCore.OperatorCommand =
       launch == nil && i >= 20 && latest.usableLock ? .takeOff : .none
-    let input = GuardInputs(
+    var input = GuardInputs(
       prior: guardCore, map: map, now: state.now, appAt: order.appAt, pose: latest,
       telemetry: state.telemetry, command: command, budget: order.budget,
       profile: drone.profile)
+    #if !SORTIE_NO_GROUND
+      if let frame = arriving?.frame, let launch, result != nil {
+        if let submitted, let paired = arriving?.row.telemetry {
+          ground?.learn(frame, depth: submitted, pose: latest, telemetry: paired, since: launch)
+        }
+        if wish.phase == .land || wish.phase == .goHome || state.telemetry.flight == .landing
+          || (wish.gimbalPitch ?? 0) <= -1.4
+        {
+          input.landingView = ground?.view(frame, pose: latest, now: state.now,
+            telemetry: state.telemetry, profile: drone.profile, map: map, since: launch)
+        }
+      }
+      let decision = guardCore.step(
+        now: state.now, wish: wish, pose: latest, telemetry: state.telemetry,
+        pictureAt: latest.time, space: map, appAt: order.appAt, command: command,
+        returnBudget: order.budget, landingView: input.landingView)
+    #else
     let decision = guardCore.step(
       now: state.now, wish: wish, pose: latest, telemetry: state.telemetry,
       pictureAt: latest.time, space: map, appAt: order.appAt,
       command: command,
       returnBudget: order.budget)
+    #endif
     // Match ScanSim. Only the live decision can acknowledge this wish.
     // Guard replays below must never advance the explorer's brake state.
     #if !SORTIE_NO_FEEDBACK
@@ -483,6 +504,9 @@ final class LossFlight {
   func run(explorer: isolated DroneExplorer = DroneExplorer()) async throws {
     let mission = try confirm()
     let scan = site.spin()
+    #if !SORTIE_NO_GROUND
+      ground = LandingCheck(scan: scan.padSpin)
+    #endif
     if direction == nil { try await raw.begin(scan: scan.padSpin, profile: drone.profile) }
     try await main.begin(scan: scan.padSpin, profile: drone.profile)
     try await explorer.configure(mission: mission, aircraftCeiling: 15, legalCeiling: 12)

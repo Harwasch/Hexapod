@@ -15,12 +15,25 @@ struct GuardInputs {
   let command: FlightGuardCore.OperatorCommand
   let budget: ReturnBudget
   let profile: DroneProfile
+  #if !SORTIE_NO_GROUND
+    var landingView: LandingView? = nil
+    var hasView: Bool { landingView != nil }
+  #else
+    var hasView: Bool { false }
+  #endif
 
   func replay(_ wish: FlightWish, recording: (any FreeSpace)? = nil) -> FlightGuardCore.Decision {
     var copy = prior
+    #if !SORTIE_NO_GROUND
+      return copy.step(
+        now: now, wish: wish, pose: pose, telemetry: telemetry, pictureAt: pose.time,
+        space: recording ?? map, appAt: appAt, command: command, returnBudget: budget,
+        landingView: landingView)
+    #else
     return copy.step(
       now: now, wish: wish, pose: pose, telemetry: telemetry, pictureAt: pose.time,
       space: recording ?? map, appAt: appAt, command: command, returnBudget: budget)
+    #endif
   }
 }
 

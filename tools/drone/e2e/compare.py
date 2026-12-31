@@ -204,6 +204,9 @@ def build(work, tracker, explorer, output, guard=None):
     aircraft(root)
     sources(root, "DroneTrack", tracker)
     sources(root, "DroneExplore", explorer)
+    ground = (root / "DroneTrack/LandingCheck.swift").exists() and (
+        root / "DroneKit/LandingView.swift"
+    ).exists()
     with (output / "build.log").open("w") as log:
         try:
             subprocess.run(
@@ -222,6 +225,7 @@ def build(work, tracker, explorer, output, guard=None):
                     "-Xswiftc",
                     "-enable-testing",
                     *feedback_flags(root),
+                    *([] if ground else ["-Xswiftc", "-DSORTIE_NO_GROUND"]),
                 ],
                 stdout=log,
                 stderr=subprocess.STDOUT,
