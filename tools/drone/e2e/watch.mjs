@@ -43,19 +43,6 @@ const browser = await chromium.launch({
 });
 try {
   const page = await browser.newPage({ viewport: { width: 1364, height: 618 } });
-  // In a loopback-only namespace Linux has no default route. Chromium
-  // may infer offline even though this page and the API share a socket host.
-  await page.context().setOffline(false);
-  if (!(await page.evaluate(() => navigator.onLine))) {
-    const session = await page.context().newCDPSession(page);
-    await session.send("Network.enable");
-    await session.send("Network.overrideNetworkState", {
-      offline: false,
-      latency: 0,
-      uploadThroughput: -1,
-      downloadThroughput: -1,
-    });
-  }
   await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/])/, (r) => r.abort());
   page.on("pageerror", (e) => console.error(e.message));
   page.on("response", (r) => {
@@ -64,9 +51,26 @@ try {
   });
   const scene = "http://127.0.0.1:" + port + "/scene.html#" + config.path.split("/").pop();
   await page.goto(scene);
-  console.log("Online", await page.evaluate(() => navigator.onLine));
+
   const stage = page.locator(".stage");
   await stage.waitFor({ timeout: 20000 });
+  // In a loopback-only namespace Linux has no default route. Chromium
+  // may infer offline even though this page and the API share a socket host.
+  await page.context().setOffline(false);
+  if (!(await page.evaluate(() => navigator.onLine))) {
+    const session = await page.context().newCDPSession(page);
+    await session.send("Network.enable");
+    const link = {
+      connectionType: "ethernet",
+      offline: false,
+      latency: 0,
+      uploadThroughput: -1,
+      downloadThroughput: -1,
+    };
+    await session.send("Network.emulateNetworkConditions", link);
+    await session.send("Network.overrideNetworkState", link);
+  }
+  console.log("Online", await page.evaluate(() => navigator.onLine));
   await page.waitForFunction(
     () => Number(document.querySelector(".stage")?.dataset.keyframes) > 0,
     null,
@@ -95,7 +99,7 @@ try {
     if (existsSync(join(root, "finished.json"))) break;
     const question = page.locator(".mission-question");
     if (!answered && existsSync(join(root, "1")) && !(await question.isVisible())) {
-      await delay(50);
+      await delay(100);
       continue;
     }
     if (!answered && existsSync(join(root, "1/board.json")) && (await question.isVisible())) {
