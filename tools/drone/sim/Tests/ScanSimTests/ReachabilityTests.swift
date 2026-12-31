@@ -29,3 +29,17 @@ import Testing
     #expect(noisy.clearRanges?.metres[i] == 0)
   }
 }
+
+@Test func beyondRangeObjectsCannotHideANearbyWitness() {
+  let w = SimulatedWorld(site: .factory)
+  let p = SIMD3<Double>(0, 1.26, 6)
+  let local = w.boxes.dropFirst().filter { $0.distance(from: p) <= 5.001 }
+  #expect(!local.isEmpty && local.count < w.boxes.count - 1)
+  for x in -8...8 {
+    for z in 2...14 {
+      let patch = Surface.Patch(
+        centre: .init(Double(x) / 2, 0, Double(z)), normal: .init(0, 1, 0), area: 1)
+      #expect(patch.visible(p, local) == patch.visible(p, Array(w.boxes.dropFirst())))
+    }
+  }
+}

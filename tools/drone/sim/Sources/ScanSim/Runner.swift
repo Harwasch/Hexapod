@@ -268,7 +268,8 @@ func run(
     for i in start..<(start + count) {
       let id = args.contains("--mixed") ? [8, 9, 10, 11][i % 4] : i % 8
       let world = world(id, seed: UInt64(i + 1))
-      let output = i < 8 ? dir.appendingPathComponent("run-\(id).json") : nil
+      let output =
+        i < (args.contains("--mixed") ? 4 : 8) ? dir.appendingPathComponent("run-\(id).json") : nil
       let sites: [SIMD2<Double>] =
         (id == 8 || id == 9)
         ? [
