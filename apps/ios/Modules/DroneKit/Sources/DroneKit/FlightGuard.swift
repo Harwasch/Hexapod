@@ -26,7 +26,7 @@ public struct FlightGuardCore: Sendable {
   }
 
   public static let requiredProof: Set<String> = [
-    "open-air", "gps", "slope", "wires", "sections",
+    "transition", "open-air", "gps", "slope", "wires", "sections",
     "link", "land", "link-loss", "lens", "sticks", "ring", "files", "track", "room",
   ]
 
