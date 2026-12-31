@@ -9,8 +9,9 @@ from pathlib import Path
 from typing import Any
 
 
-def rules() -> list[dict[str, Any]]:
-    return [json.loads(line) for line in Path("tests/account_rules.jsonl").read_text().splitlines()]
+def rules(billing: bool = False) -> list[dict[str, Any]]:
+    inventory = Path("tests/billing_rules.jsonl" if billing else "tests/account_rules.jsonl")
+    return [json.loads(line) for line in inventory.read_text().splitlines()]
 
 
 def mutate(rule: dict[str, Any], source: str) -> str:
@@ -85,7 +86,10 @@ def run() -> None:
     # Load native dependencies once, before forking an isolated interpreter per case.
     import importlib
 
-    listing = rules()
+    billing = "--billing" in sys.argv
+    if billing:
+        sys.argv.remove("--billing")
+    listing = rules(billing)
     if sys.argv[1:] == ["--list"]:
         for rule in listing:
             test = rule["test"].replace("::", ".py::")
@@ -146,6 +150,8 @@ def run() -> None:
 
                     assert app.__file__ and Path(app.__file__).parent == copy / "app"
                     first = First(node)
+                    if billing:
+                        files = [node]
                     result = pytest.main(
                         ["-xq", "--tb=short", "-p", "no:cacheprovider", *files], plugins=[first]
                     )
@@ -156,7 +162,11 @@ def run() -> None:
                     if path.parts[0] == "alembic":
                         # test_tenant_upgrade opens this copy relative to the application package.
                         loaded = (
-                            node == "tests/test_account_contract.py::test_tenant_upgrade"
+                            node
+                            in {
+                                "tests/test_account_contract.py::test_tenant_upgrade",
+                                "tests/test_billing_rules.py::test_billing_schema",
+                            }
                             and target.is_file()
                         )
                     os._exit(0 if loaded and result == 1 and first.failed == node else 1)

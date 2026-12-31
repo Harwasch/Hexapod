@@ -27,7 +27,7 @@ from app.models.account import (
 from app.models.base import utcnow
 from app.models.scene import Scene
 from app.schemas import organizations as schema
-from app.services import audit, organizations, place_retention, usage
+from app.services import audit, billing, organizations, place_retention, usage
 from app.services.errors import ConflictError, ForbiddenError, NotFoundError
 
 
@@ -40,6 +40,7 @@ def request(db: Session, account_id: uuid.UUID, now: datetime | None = None) -> 
     if account is None:
         raise ForbiddenError("No such account.")
     account.deleted_at = account.deleted_at or now
+    billing.queue_renewal(db, account)
     for place in db.scalars(
         select(Scene)
         .where(Scene.owner_id == account_id, Scene.deleted_at.is_(None))
@@ -333,6 +334,7 @@ def cancel_person(db: Session, person_id: uuid.UUID) -> None:
             member.role = "viewer"
             audit.record(db, account_id, "membership.role", person.id, role="viewer")
     home.deleted_at = person.deleted_at = None
+    billing.queue_renewal(db, home)
     audit.record(db, home.id, "person.restored", person.id, person=person.id)
 
 

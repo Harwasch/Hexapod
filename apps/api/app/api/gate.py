@@ -54,6 +54,7 @@ from app.models.scene import Scene, SceneScan
 from app.services import (
     audit,
     customer_auth,
+    entitlements,
     handoff,
     identity,
     organizations,
@@ -87,6 +88,9 @@ class Caller:
     email: str | None = None
     role: str = ""
     suspended: bool = False
+    activity_log: bool = True
+    read_only: bool = False
+    allow_suspended: bool = False
     shared_place: uuid.UUID | None = None
     auth_time: int | None = None
 
@@ -609,7 +613,13 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
                 selected[0] if selected else None,
                 lambda: _admit(request, settings, db),
                 allow_deleted=bool(selected)
-                and request.url.path == V1 + "/organization/cancel-deletion",
+                and (
+                    request.url.path == V1 + "/organization/cancel-deletion"
+                    or (
+                        settings.billing != "off"
+                        and request.url.path in (V1 + "/billing", V1 + "/billing/open")
+                    )
+                ),
             )
             return Caller(
                 "customer",
@@ -619,6 +629,10 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
                 email=email,
                 role=role,
                 suspended=org.suspended_at is not None,
+                read_only=entitlements.read_only(settings, org),
+                activity_log=entitlements.limits(
+                    settings, entitlements.plan_for(settings, org)
+                ).activity_log,
                 auth_time=stamp if type(stamp := claims.get("auth_time")) is int else None,
             )
         customer = customer_auth.account_for(
@@ -706,6 +720,8 @@ ORGANIZATION_ROUTES = {
     ("GET", V1 + "/activity"): "admin",
     ("GET", V1 + "/activity.csv"): "admin",
     ("GET", V1 + "/entitlements"): "viewer",
+    ("GET", V1 + "/billing"): "admin",
+    ("POST", V1 + "/billing/open"): "admin",
 }
 # Also public for visitors and the phone holding the separate upload link.
 _REQUEST_ROLES = {
@@ -785,7 +801,42 @@ def _link_caller(db: Session, token: str) -> Caller:
     return Caller("customer", match[1].id, role="viewer", shared_place=match[0].scene_id)
 
 
+def _exit_or_payment(operation: tuple[str, str]) -> bool:
+    return operation in {
+        ("GET", V1 + "/billing"),
+        ("POST", V1 + "/billing/open"),
+        ("DELETE", V1 + "/me"),
+        ("DELETE", V1 + "/organization"),
+        ("DELETE", V1 + "/memberships/{person_id}"),
+        ("DELETE", V1 + "/invites/{invite_id}"),
+        ("DELETE", _PLACE + "/shares/{share_id}"),
+        ("DELETE", _PLACE + "/keys/{key_id}"),
+        ("DELETE", _PLACE + "/support/{grant_id}"),
+        ("POST", V1 + "/invites/accept"),
+        ("POST", V1 + "/organization/cancel-deletion"),
+    }
+
+
+def _blocked(operation: tuple[str, str], caller: Caller) -> bool:
+    method, path = operation
+    if caller.kind == "service":
+        # Completion handlers independently require the accepted job and its lease.
+        return method != "GET" and operation not in {
+            ("POST", _SCENE + "/draw/jobs/{draw_id}/" + action)
+            for action in ("progress", "heartbeat", "finish", "fail")
+        }
+    if method == "GET" or _exit_or_payment(operation):
+        return False
+    if method == "DELETE" and path in {_PLACE, _SCENE, _SCAN, _PLACE + "/scans/{scan_id}"}:
+        return False
+    if method == "POST" and path in _VIEW_POSTS:
+        return bool(caller.place_key and "sensor:publish" in caller.place_key.scopes)
+    return True
+
+
 def _authorize(request: Request, caller: Caller, operation: tuple[str, str], lazy: LazyDb) -> None:
+    settings: Settings = request.app.state.settings
+    billing = settings.billing != "off"
     required = ROLE_TABLE.get(operation)
     if not required:
         raise ForbiddenError("Not available to your account.")
@@ -821,7 +872,11 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
                 or RANK[grant.role] < RANK[share_role]
             ):
                 raise NotFoundError("place", place)
-            if org.deleted_at or (org.suspended_at and operation[0] != "GET"):
+            if org.deleted_at or (
+                entitlements.read_only(settings, org) and _blocked(operation, caller)
+                if billing
+                else org.suspended_at and operation[0] != "GET"
+            ):
                 raise NotFoundError("place", place)
             if grant.person_id is None:
                 claimed = db.scalar(
@@ -855,7 +910,13 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
             return
     if RANK.get(caller.role, 0) < RANK[required]:
         raise ForbiddenError("Insufficient role.")
-    if (
+    if operation[1] in (V1 + "/activity", V1 + "/activity.csv") and not caller.activity_log:
+        raise ForbiddenError("Activity unavailable.")
+    if billing:
+        caller.allow_suspended = _exit_or_payment(operation)
+        if caller.read_only and _blocked(operation, caller):
+            raise ForbiddenError("Organization is read only.")
+    elif (
         caller.suspended
         and operation[0] != "GET"
         and operation[1] not in _VIEW_POSTS
@@ -864,10 +925,23 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
         raise ForbiddenError("Organization suspended.")
 
 
-def lock_member(db: Session, caller: Caller, *, leaving: bool = False) -> Account:
+def lock_member(
+    db: Session,
+    caller: Caller,
+    *,
+    leaving: bool = False,
+    for_update: bool = True,
+    billing: bool = False,
+) -> Account:
     """Serialize changes per tenant and fail if authority changed after the gate."""
     assert caller.owner_id and caller.person_id
-    org = organizations.locked(db, caller.owner_id, leaving=leaving)
+    org = organizations.locked(
+        db,
+        caller.owner_id,
+        allow_suspended=caller.allow_suspended or leaving,
+        for_update=for_update,
+        allow_deleted=billing and caller.role == "owner",
+    )
     member = db.scalar(
         select(Membership)
         .join(Person)
@@ -908,6 +982,10 @@ def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
         if not template.startswith(V1 + "/"):
             template = "/api" + template if template.startswith("/v1/") else V1 + template
         operation = (method, template.replace("{place_id}", "{scene_id}"))
+        if settings.billing != "off" and operation == ("POST", V1 + "/billing/webhook"):
+            if caller.kind != "anonymous":
+                raise ForbiddenError("Provider delivery only.")
+            return
         if operation == ("POST", V1 + "/shares/open") and caller.kind == "anonymous":
             return
         if operation in ORGANIZATION_ROUTES and (caller.kind != "customer" or not caller.person_id):
@@ -943,6 +1021,15 @@ def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
     if caller.kind == "place-key":
         assert caller.place_key is not None
         place_keys.allow(caller.place_key, method, path, request.path_params)
+    if (
+        settings.billing != "off"
+        and caller.kind in ("place-key", "device")
+        and caller.owner_id
+        and _blocked(operation, caller)
+    ):
+        org = lazy().get_one(Account, caller.owner_id)
+        if entitlements.read_only(settings, org):
+            raise ForbiddenError("Organization is read only.")
     owner_only = _matches(_OWNER_ONLY, method, path)
     placement = _matches(_PLACEMENT, method, path)
     if (owner_only or (placement and caller.kind != "service")) and caller.kind not in (
@@ -953,6 +1040,16 @@ def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
     if caller.kind == "service":
         if not _matches(SERVICE_SCOPES[caller.service or ""], method, path):
             raise ForbiddenError("Outside this service's scope.")
+        if settings.billing != "off" and _blocked(operation, caller):
+            scene = _uuid(request.path_params.get("scene_id", request.path_params.get("place_id")))
+            if scene:
+                target = lazy().scalar(
+                    select(Account)
+                    .join(Scene, Scene.owner_id == Account.id)
+                    .where(Scene.id == scene)
+                )
+                if target and (target.deleted_at or entitlements.read_only(settings, target)):
+                    raise ForbiddenError("Organization is read only.")
         return
     params = dict(request.path_params)
     # _authorize already checked this scene, including direct grants. Keep

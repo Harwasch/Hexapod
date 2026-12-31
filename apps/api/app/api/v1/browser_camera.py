@@ -43,6 +43,7 @@ from app.services import (
     live_wake,
     place_keys,
     place_pairing,
+    usage,
 )
 from app.services.errors import ForbiddenError, NotFoundError
 from app.services.scene_history import deleted_sensors
@@ -228,6 +229,8 @@ def add_browser_recording(
     if sensor is None or sensor.scene_id != scene_id or sensor.kind != KIND or sensor.retired:
         raise NotFoundError("browser camera", sensor_id)
     guest_scans.admit_recording(db, place)
+    if settings.billing != "off" and place.owner_id not in (GUEST_ACCOUNT_ID, FOUNDER_ACCOUNT_ID):
+        usage.spend(db, settings, place.owner_id, "scan")
     capture = captures.create_capture(
         db,
         CaptureCreate(

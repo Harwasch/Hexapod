@@ -2522,6 +2522,97 @@
         "title": "BillingLine",
         "type": "object"
       },
+      "BillingRead": {
+        "additionalProperties": false,
+        "properties": {
+          "cancelAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cancelat"
+          },
+          "graceEnds": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Graceends"
+          },
+          "invoices": {
+            "items": {
+              "$ref": "#/components/schemas/Reference"
+            },
+            "title": "Invoices",
+            "type": "array"
+          },
+          "offers": {
+            "items": {
+              "$ref": "#/components/schemas/OfferRead"
+            },
+            "title": "Offers",
+            "type": "array"
+          },
+          "portal": {
+            "title": "Portal",
+            "type": "boolean"
+          },
+          "status": {
+            "enum": [
+              "Trial",
+              "Active",
+              "Past due",
+              "Read only",
+              "Cancelled",
+              "Purchase order"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "trialEnds": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trialends"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/Usage"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "status",
+          "usage",
+          "warnings",
+          "offers",
+          "invoices",
+          "portal"
+        ],
+        "title": "BillingRead",
+        "type": "object"
+      },
       "Binding": {
         "properties": {
           "action": {
@@ -7815,6 +7906,20 @@
           "deletedAt"
         ],
         "title": "Deletion",
+        "type": "object"
+      },
+      "Destination": {
+        "additionalProperties": false,
+        "properties": {
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "title": "Destination",
         "type": "object"
       },
       "DirectorRequest": {
@@ -22761,6 +22866,62 @@
         "title": "Offer",
         "type": "object"
       },
+      "OfferRead": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "price": {
+            "title": "Price",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "price"
+        ],
+        "title": "OfferRead",
+        "type": "object"
+      },
+      "OpenBilling": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "pattern": "^[a-zA-Z0-9_-]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "type": {
+            "enum": [
+              "checkout",
+              "portal",
+              "invoice"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "OpenBilling",
+        "type": "object"
+      },
       "OrganizationDeletion": {
         "additionalProperties": false,
         "properties": {
@@ -27271,6 +27432,25 @@
           "token"
         ],
         "title": "RedeemToken",
+        "type": "object"
+      },
+      "Reference": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "Reference",
         "type": "object"
       },
       "ReferenceGenerationRequest": {
@@ -36091,6 +36271,40 @@
         "title": "UploadWindow",
         "type": "object"
       },
+      "Usage": {
+        "additionalProperties": false,
+        "properties": {
+          "dailyBuilds": {
+            "title": "Dailybuilds",
+            "type": "integer"
+          },
+          "dailyScans": {
+            "title": "Dailyscans",
+            "type": "integer"
+          },
+          "places": {
+            "title": "Places",
+            "type": "integer"
+          },
+          "seats": {
+            "title": "Seats",
+            "type": "integer"
+          },
+          "storageBytes": {
+            "title": "Storagebytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "storageBytes",
+          "dailyBuilds",
+          "dailyScans",
+          "seats",
+          "places"
+        ],
+        "title": "Usage",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -39416,6 +39630,92 @@
         "summary": "Attach sidecars to an asset by cutting a new generation",
         "tags": [
           "assets"
+        ]
+      }
+    },
+    "/api/v1/billing": {
+      "get": {
+        "operationId": "plan_api_v1_billing_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "customerSession": []
+          }
+        ],
+        "summary": "Plan",
+        "tags": [
+          "billing"
+        ]
+      }
+    },
+    "/api/v1/billing/open": {
+      "post": {
+        "operationId": "open_billing_api_v1_billing_open_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenBilling"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Destination"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "customerSession": []
+          }
+        ],
+        "summary": "Open Billing",
+        "tags": [
+          "billing"
+        ]
+      }
+    },
+    "/api/v1/billing/webhook": {
+      "post": {
+        "operationId": "webhook_api_v1_billing_webhook_post",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Webhook",
+        "tags": [
+          "billing"
         ]
       }
     },

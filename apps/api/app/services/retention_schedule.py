@@ -92,11 +92,28 @@ def sweep(
         .on_conflict_do_update(index_elements=[RetentionPass.id], set_=done)
     )
     db.commit()
+    from app.services import billing
+    from app.services.stripe import StripeClient
+
+    settings = get_settings()
+    full_delete.drain_storage(db, buckets)
+    if settings.billing != "off":
+        db.info["billing"] = settings
+        billing.retry_renewals(db, settings, StripeClient(settings))
     if counts.get("waiting") or counts.get("builds"):
         # It cancels the remote calls of a stopped build, and drops a deleted one's files.
         worker_wake.after_purge()
     # Commits one locked batch. Needs the configured bucket to abort multiparts.
     counts["expiredUploads"] = captures.expire_stale_uploads(db, get_storage(), limit=10_000)
+    if settings.billing != "off":
+        from app.services import usage
+
+        try:
+            usage.measure_generated(db, settings, buckets)
+            db.commit()
+        except Exception:
+            db.rollback()
+            log.error("Generated storage measurement failed")
     return counts
 
 

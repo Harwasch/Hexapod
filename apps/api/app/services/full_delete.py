@@ -23,7 +23,7 @@ import uuid
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from botocore.exceptions import ClientError
 from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
@@ -54,7 +54,7 @@ from app.services.db_backup import KEEP_DAILY, KEEP_WEEKLY
 from app.services.scene_history import MOVES, without_scan
 from app.storage import ObjectStorage
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("twin.retention")
 
 #: How old the oldest backup copy gets (db_backup.to_prune): the daily copies, then the
 #: newest of each earlier week. Longer than Neon's own restore window. A day to spare.
@@ -171,6 +171,7 @@ def _drop_uploads(
     captures: Sequence[Capture],
     scan_ids: Collection[uuid.UUID],
     stores: Sequence[ObjectStorage],
+    pending: dict[str, Any] | None = None,
 ) -> None:
     """End unfinished uploads, whose parts no listing shows, and delete the live segments'
     rows, which hang on no upload row."""
@@ -190,6 +191,9 @@ def _drop_uploads(
     ]
     for key, upload in unfinished:
         assert upload is not None
+        if pending is not None:
+            pending["uploads"].append([key, upload])
+            continue
         for store in stores:
             try:
                 store.abort_multipart(key, upload)
@@ -336,6 +340,89 @@ def _list(store: ObjectStorage, prefix: str) -> Iterable[str]:
             return
 
 
+def _work(db: Session, keys: set[str], prefixes: set[str]) -> dict[str, Any] | None:
+    """Store private cleanup work separately from the public receipt counts."""
+    from app.config import get_settings
+
+    settings = db.info.get("billing") or get_settings()
+    if settings.billing == "off" and not db.info.get("billing_cleanup"):
+        return None
+    return dict(keys=sorted(keys), prefixes=sorted(prefixes), uploads=[])
+
+
+def drain_storage(db: Session, stores: Sequence[ObjectStorage]) -> None:
+    """Use a fresh transaction for each committed receipt. Retry even after a restart."""
+    if not stores:
+        return
+    ids = list(
+        db.scalars(select(DeletionReceipt.id).where(DeletionReceipt.pending_storage.is_not(None)))
+    )
+    for key in ids:
+        receipt = db.get(DeletionReceipt, key, with_for_update=True, populate_existing=True)
+        if not receipt or not (work := receipt.pending_storage):
+            db.rollback()
+            continue
+        removed = left = 0
+        for store in stores:
+            try:
+                for name, upload in work["uploads"]:
+                    try:
+                        store.abort_multipart(name, upload)
+                    except ClientError as error:
+                        if error.response["Error"]["Code"] != "NoSuchUpload":
+                            raise
+                gone, remaining = _sweep(store, set(work["keys"]), set(work["prefixes"]))
+                removed += gone
+                left += remaining
+            except Exception:
+                left += 1
+        receipt.counts = dict(
+            receipt.counts,
+            objects=receipt.counts.get("objects", 0) + removed,
+            objectsRemaining=left,
+        )
+        if left:
+            log.error("Storage erasure pending for receipt %s", key)
+        else:
+            receipt.pending_storage = None
+        db.commit()
+
+
+def retire_billing(
+    db: Session, cutoff: datetime, keep_owner: uuid.UUID | None = None
+) -> set[uuid.UUID]:
+    """Resolve provider work before locking places. Keep failed owners intact."""
+    from app.services import billing, entitlements
+
+    blocked = set()
+    query = (
+        select(Account.id)
+        .where(Account.deleted_at <= cutoff, Account.billing_state != {})
+        .order_by(Account.id)
+    )
+    if keep_owner:
+        query = query.where(Account.id != keep_owner)
+    for key in list(db.scalars(query)):
+        try:
+            # A slow provider must never inherit a lock on a previous tenant.
+            with Session(
+                db.get_bind(),
+                info={k: db.info[k] for k in ("billing", "billing_client") if k in db.info},
+            ) as tenant:
+                entitlements.serialize(tenant, key)
+                account = tenant.get(Account, key)
+                if account and account.deleted_at and account.deleted_at <= cutoff:
+                    entitlements.erase(tenant, account)
+                    tenant.commit()
+        except billing.PROVIDER_ERRORS:
+            blocked.add(key)
+            log.error("Billing erasure pending for organization %s", key)
+    # During rollback a provider-bound account can still be pending. Keep the
+    # rest of this pass on the same commit-before-removal path.
+    db.info["billing_cleanup"] = bool(blocked)
+    return blocked
+
+
 def purge_places(
     db: Session,
     places: Sequence[Scene],
@@ -356,11 +443,15 @@ def purge_places(
         keys.update((copies or {}).get(place.id, ()))
         prefixes.update((f"places/{place.id}/", f"scenes/{place.id}/"))
         counts: Counter[str] = Counter(uploads=len(captures))
-        for store in stores:
-            gone, left = _sweep(store, keys, prefixes)
-            counts["objects"] += gone
-            counts["objectsRemaining"] += left
-        _drop_uploads(db, captures, scan_ids, stores)
+        pending = _work(db, keys, prefixes)
+        if pending is not None:
+            counts["objectsRemaining"] = 1
+        else:
+            for store in stores:
+                gone, left = _sweep(store, keys, prefixes)
+                counts["objects"] += gone
+                counts["objectsRemaining"] += left
+        _drop_uploads(db, captures, scan_ids, stores, pending)
         for capture in captures:
             # Job and file rows go with it (ON DELETE CASCADE).
             db.execute(
@@ -376,6 +467,7 @@ def purge_places(
             requested_at=place.deleted_at or now,
             purged_at=now,
             counts=dict(counts),
+            pending_storage=pending,
             backups_clear_at=now + BACKUPS_KEEP,
         )
         db.add(receipt)
@@ -399,11 +491,15 @@ def purge_scan_upload(
     keys, prefixes = object_keys(db, captures, [scan.id])
     keys.update(copies)
     counts: Counter[str] = Counter(uploads=len(captures))
-    for store in stores:
-        gone, left = _sweep(store, keys, prefixes)
-        counts["objects"] += gone
-        counts["objectsRemaining"] += left
-    _drop_uploads(db, captures, [scan.id], stores)
+    pending = _work(db, keys, prefixes)
+    if pending is not None:
+        counts["objectsRemaining"] = 1
+    else:
+        for store in stores:
+            gone, left = _sweep(store, keys, prefixes)
+            counts["objects"] += gone
+            counts["objectsRemaining"] += left
+    _drop_uploads(db, captures, [scan.id], stores, pending)
     if scan.capture_id is not None:
         scan.capture_id = None
         db.flush()
@@ -416,6 +512,7 @@ def purge_scan_upload(
         requested_at=scan.deleted_at or now,
         purged_at=now,
         counts=dict(counts),
+        pending_storage=pending,
         backups_clear_at=now + BACKUPS_KEEP,
     )
     db.add(receipt)
@@ -439,10 +536,26 @@ def purge_rounds(db: Session, stores: Sequence[ObjectStorage], now: datetime | N
         )
     )
     rows = [row for row in found if quiet(db, [row], now)]
-    keys, prefixes = object_keys(db, rows)
-    for store in stores:
-        _sweep(store, keys, prefixes)
+    defer = bool(rows and stores and _work(db, set(), set()) is not None)
+    if not defer:
+        keys, prefixes = object_keys(db, rows)
+        for store in stores:
+            _sweep(store, keys, prefixes)
     for row in rows:
+        if defer:
+            keys, prefixes = object_keys(db, [row])
+            db.add(
+                DeletionReceipt(
+                    owner_id=row.owner_id,
+                    subject="round",
+                    subject_id=row.id,
+                    requested_at=now,
+                    purged_at=now,
+                    counts={"objectsRemaining": 1},
+                    pending_storage=_work(db, keys, prefixes),
+                    backups_clear_at=now + BACKUPS_KEEP,
+                )
+            )
         db.delete(row)
     db.flush()
     return len(rows)
@@ -454,6 +567,7 @@ def purge_requests(
     person: Person | None,
     addresses: set[str],
     stores: Sequence[ObjectStorage],
+    pending: dict[str, Any] | None = None,
 ) -> dict[str, int] | None:
     """Keep the rows for a retry until the private upload is gone, including its parts."""
     owned = ScanRequest.owner_id == account.id
@@ -481,6 +595,13 @@ def purge_requests(
             continue
         if not stores:
             return None
+        if pending is not None:
+            pending["keys"].append(row.video_key)
+            pending["prefixes"].append(f"scan-requests/{row.id}/")
+            if row.video_upload_id:
+                pending["uploads"].append([row.video_key, row.video_upload_id])
+            counts["objectsRemaining"] = 1
+            continue
         for store in stores:
             if row.video_upload_id:
                 try:
@@ -499,7 +620,11 @@ def purge_requests(
 
 
 def finish_accounts(
-    db: Session, now: datetime | None = None, *, stores: Sequence[ObjectStorage] = ()
+    db: Session,
+    now: datetime | None = None,
+    *,
+    stores: Sequence[ObjectStorage] = (),
+    blocked: set[uuid.UUID] | None = None,
 ) -> int:
     """Accounts deleted by their owner whose places are all purged: forget who they were
     and write the account's receipt. The row stays as a tombstone for the receipts."""
@@ -507,6 +632,8 @@ def finish_accounts(
     done = 0
     from app.services import place_retention
 
+    if blocked is None:
+        blocked = retire_billing(db, now - place_retention.RETENTION)
     if audit.enabled(db):
         from app.services.account_deletion import schedule_empty_teams
 
@@ -532,7 +659,9 @@ def finish_accounts(
         .order_by(Account.id)
         .with_for_update()
     )
-    for account in db.scalars(pending):
+    for account in db.scalars(pending.execution_options(populate_existing=True)):
+        if account.id in blocked or account.billing_state:
+            continue
         if db.scalar(select(Scene.id).where(Scene.owner_id == account.id).limit(1)):
             continue
         person = None
@@ -546,7 +675,8 @@ def finish_accounts(
                 for email in (account.email, person.email if person else None)
                 if email
             }
-        counts = purge_requests(db, account, person, addresses, stores)
+        work = _work(db, set(), set())
+        counts = purge_requests(db, account, person, addresses, stores, work)
         if counts is None:
             continue
         if account.kind == "team":
@@ -582,6 +712,7 @@ def finish_accounts(
                 requested_at=account.deleted_at,
                 purged_at=now,
                 counts=counts,
+                pending_storage=work if work and work["keys"] else None,
                 backups_clear_at=now + BACKUPS_KEEP,
             )
         )

@@ -31,16 +31,24 @@ from app.models.account import (
 from app.models.base import utcnow
 from app.models.scene import Scene
 from app.schemas import organizations as schema
-from app.services import account_deletion, audit, invite_mail, place_keys, place_retention, usage
+from app.services import (
+    account_deletion,
+    audit,
+    billing,
+    invite_mail,
+    place_keys,
+    place_retention,
+    usage,
+)
 from app.services import organizations as teams
-from app.services.entitlements import limits
+from app.services.entitlements import limits, plan_for
 from app.services.errors import ConflictError, ForbiddenError, InvalidInputError, NotFoundError
 from app.services.ratelimit import client_key, limits_of
 
 router = APIRouter(tags=["organizations"])
 
 
-def describe(org: Account, role: str) -> schema.OrganizationRead:
+def describe(org: Account, role: str, settings: SettingsDep) -> schema.OrganizationRead:
     return schema.OrganizationRead.model_validate(
         dict(
             id=org.id,
@@ -51,19 +59,19 @@ def describe(org: Account, role: str) -> schema.OrganizationRead:
             max_link_days=org.settings.get("maxLinkDays", 90),
             purge_after=org.deleted_at + place_retention.RETENTION if org.deleted_at else None,
             suspended=org.suspended_at is not None,
-            plan=org.plan,
+            plan=plan_for(settings, org),
         )
     )
 
 
 @router.get("/people/me")
-def profile(caller: SignedIn, db: DbSession) -> schema.MyProfile:
+def profile(caller: SignedIn, db: DbSession, settings: SettingsDep) -> schema.MyProfile:
     person = db.get_one(Person, caller.person_id)
     org = db.get_one(Account, caller.owner_id)
     return schema.MyProfile(
         **schema.PersonRead.model_validate(person).model_dump(),
         home_organization_id=person.legacy_account_id or FOUNDER_ACCOUNT_ID,
-        organization=describe(org, caller.role),
+        organization=describe(org, caller.role, settings),
     )
 
 
@@ -78,7 +86,9 @@ def edit_profile(caller: SignedIn, value: schema.NameInput, db: DbSession) -> sc
 
 
 @router.get("/organizations")
-def organizations(caller: SignedIn, db: DbSession) -> list[schema.OrganizationRead]:
+def organizations(
+    caller: SignedIn, db: DbSession, settings: SettingsDep
+) -> list[schema.OrganizationRead]:
     rows = db.execute(
         select(Account, Membership.role)
         .join(Membership)
@@ -91,7 +101,7 @@ def organizations(caller: SignedIn, db: DbSession) -> list[schema.OrganizationRe
         )
         .order_by(Membership.joined_at)
     )
-    return [describe(org, role) for org, role in rows]
+    return [describe(org, role, settings) for org, role in rows]
 
 
 @router.post("/organizations")
@@ -114,7 +124,7 @@ def create_team(
     teams.add_owner(db, org, person)
     audit.record(db, org.id, "organization.created", org.id)
     db.commit()
-    return describe(org, "owner")
+    return describe(org, "owner", settings)
 
 
 @router.post("/organization/transfer", dependencies=[Depends(require_fresh_sign_in)])
@@ -137,7 +147,7 @@ def transfer(
     audit.record(db, org.id, "membership.role", caller.person_id, role="admin")
     audit.record(db, org.id, "organization.transferred", value.person_id)
     db.commit()
-    return describe(org, "admin")
+    return describe(org, "admin", settings)
 
 
 @router.delete("/organization", status_code=202, dependencies=[Depends(require_fresh_sign_in)])
@@ -147,11 +157,14 @@ def delete_organization(caller: SignedIn, db: DbSession) -> schema.OrganizationD
         raise ConflictError("Use account deletion.")
     deadline = account_deletion.request(db, org.id)
     db.commit()
+    billing.after_deletion(db)
     return schema.OrganizationDeletion(purge_after=deadline)
 
 
 @router.post("/organization/cancel-deletion")
-def cancel_deletion(caller: SignedIn, db: DbSession) -> schema.OrganizationRead:
+def cancel_deletion(
+    caller: SignedIn, db: DbSession, settings: SettingsDep
+) -> schema.OrganizationRead:
     org = db.get_one(Account, caller.owner_id, with_for_update=True)
     member = db.scalar(
         select(Membership)
@@ -175,14 +188,16 @@ def cancel_deletion(caller: SignedIn, db: DbSession) -> schema.OrganizationRead:
     ):
         place_retention.restore_place(db, place, now)
     org.deleted_at = None
+    billing.queue_renewal(db, org)
     audit.record(db, org.id, "organization.restored", org.id)
     db.commit()
-    return describe(org, "owner")
+    billing.after_deletion(db)
+    return describe(org, "owner", settings)
 
 
 @router.patch("/organization")
 def edit_organization(
-    caller: SignedIn, value: schema.OrganizationUpdate, db: DbSession
+    caller: SignedIn, value: schema.OrganizationUpdate, db: DbSession, settings: SettingsDep
 ) -> schema.OrganizationRead:
     org = lock_member(db, caller)
     if value.name is not None:
@@ -217,7 +232,7 @@ def edit_organization(
                 audit.record(db, org.id, "share.revoked", key)
     audit.record(db, org.id, "organization.updated", org.id)
     db.commit()
-    return describe(org, caller.role)
+    return describe(org, caller.role, settings)
 
 
 def member_read(person: Person, row: Membership) -> schema.OrganizationMember:
@@ -307,6 +322,7 @@ def change(
         account_deletion.settle_team(db, org, involuntary=bool(org.suspended_at))
     result = member_read(person, row)
     db.commit()
+    billing.after_deletion(db)
     return result
 
 
@@ -440,13 +456,14 @@ def accept_invite(
         raise ConflictError("Already a member.")
     if row.role == "owner":
         usage.admit_owner(db, settings, person.id)
+    usage.admit_seat(db, settings, org)
     db.add(Membership(account_id=org.id, person_id=person.id, role=row.role))
     person.last_account_id = org.id
     db.delete(row)
     audit.record(db, org.id, "invite.accepted", row.id)
     audit.record(db, org.id, "membership.joined", person.id, role=row.role)
     db.commit()
-    return describe(org, row.role)
+    return describe(org, row.role, settings)
 
 
 @router.get("/places/{scene_id}/shares")
@@ -663,4 +680,4 @@ def activity_csv(
 
 @router.get("/entitlements")
 def entitlements(caller: SignedIn, db: DbSession, settings: SettingsDep) -> schema.Entitlements:
-    return limits(settings, db.get_one(Account, caller.owner_id).plan)
+    return limits(settings, plan_for(settings, db.get_one(Account, caller.owner_id)))

@@ -17,7 +17,7 @@ from datetime import UTC, datetime, timedelta
 
 import segno
 from pydantic import ValidationError
-from sqlalchemy import select, update
+from sqlalchemy import select, true, update
 from sqlalchemy.orm import Session, selectinload
 
 from app.config import Settings
@@ -41,7 +41,7 @@ from app.schemas.capture import (
 )
 from app.schemas.common import Attribution, LicenseMetadata, Provenance, TemporalExtent
 from app.schemas.job import JobRead
-from app.services import handoff
+from app.services import handoff, usage
 from app.services.errors import ConflictError, GoneError, InvalidInputError, NotFoundError
 from app.services.slugs import slugify
 from app.storage import DEFAULT_EXPIRES_IN, MultipartPart, ObjectStorage
@@ -293,6 +293,7 @@ def register_file(
             f"capture {capture.id} is {capture.status.value}; files can only be added "
             "before processing starts"
         )
+    usage.admit_storage(db, capture.owner_id, payload.bytes)
     file_id = uuid.uuid4()
     key = storage_key_for(capture.id, file_id, payload.filename)
     content_type = payload.content_type or _DEFAULT_CONTENT_TYPE
@@ -337,11 +338,13 @@ def drop_upload(storage: ObjectStorage, file: CaptureFile) -> None:
     file.parts_completed = 0
 
 
-def expire_if_stale(storage: ObjectStorage, file: CaptureFile, now: datetime | None = None) -> bool:
+def expire_if_stale(
+    storage: ObjectStorage, file: CaptureFile, now: datetime | None = None, *, plain: bool = False
+) -> bool:
     now = now or datetime.now(tz=UTC)
     if file.status is not UploadStatus.IN_PROGRESS or now - file.updated_at < STALE_UPLOAD:
         return False
-    if not file.capture.metadata_.get("bundleFormat"):
+    if not plain and not file.capture.metadata_.get("bundleFormat"):
         return False
     drop_upload(storage, file)
     file.status = UploadStatus.ABORTED
@@ -354,11 +357,12 @@ def expire_stale_uploads(
 ) -> int:
     """Abandon silent uploads, oldest first. Bounded, so any request may call it."""
     now = now or datetime.now(tz=UTC)
+    metered = usage.billing_settings(db) is not None
     stale = db.scalars(
         select(CaptureFile)
         .join(Capture)
         .where(
-            Capture.metadata_["bundleFormat"].as_string().is_not(None),
+            true() if metered else Capture.metadata_["bundleFormat"].as_string().is_not(None),
             CaptureFile.status == UploadStatus.IN_PROGRESS,
             CaptureFile.updated_at < now - STALE_UPLOAD,
         )
@@ -368,9 +372,13 @@ def expire_stale_uploads(
         .limit(limit)
     ).all()
     # Keep every lock until all selected handles have been checked.
-    count = sum(expire_if_stale(storage, file, now) for file in stale)
+    count = sum(expire_if_stale(storage, file, now, plain=metered) for file in stale)
     if stale:
         db.commit()
+    if metered:
+        from app.services import request_videos
+
+        count += request_videos.expire_stale(db, storage, now, limit)
     return count
 
 
@@ -401,6 +409,8 @@ def presign_parts(
             f"capture file {file.id} is {file.status.value}; only an upload in progress "
             "can be presigned"
         )
+    if usage.billing_settings(db) is not None:
+        usage.admit_storage(db, file.capture.owner_id, file.bytes, file_id=file.id)
     window = _presign_window(
         storage, file, first_part_number=payload.first_part_number, count=payload.count
     )
@@ -433,9 +443,20 @@ def complete_file(
     parts: Sequence[MultipartPart] = [
         MultipartPart(part_number=part.part_number, etag=part.etag) for part in payload.parts
     ]
-    stored = storage.complete_multipart(file.storage_key, file.upload_id, parts)
-    if file.capture.owner_id == GUEST_ACCOUNT_ID and stored.size > (file.bytes or 0):
-        # What a visitor's place may store was counted from the promised size.
+    limited = file.capture.owner_id == GUEST_ACCOUNT_ID or usage.admit_storage(
+        db, file.capture.owner_id, file.bytes, file_id=file.id
+    )
+    try:
+        stored = storage.complete_multipart(file.storage_key, file.upload_id, parts)
+    except Exception:
+        if usage.billing_settings(db) is None:
+            raise
+        # Release immediately. A plain multipart can still be retried before the sweep.
+        file.updated_at = datetime.now(UTC) - STALE_UPLOAD
+        db.commit()
+        raise InvalidInputError("Upload incomplete. Retry the upload.") from None
+    if limited and stored.size > (file.bytes or 0):
+        # Storage was counted from the promised size.
         storage.delete_object(file.storage_key)
         file.status, file.upload_id = UploadStatus.ABORTED, None
         _refresh_capture_status(file.capture)

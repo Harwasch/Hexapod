@@ -369,11 +369,18 @@ def resolve(
     return person, org, role, email
 
 
-def locked(db: Session, org_id: UUID, *, leaving: bool = False) -> Account:
-    org = db.get(Account, org_id, with_for_update=True, populate_existing=True)
-    if not org or org.deleted_at:
+def locked(
+    db: Session,
+    org_id: UUID,
+    *,
+    allow_suspended: bool = False,
+    for_update: bool = True,
+    allow_deleted: bool = False,
+) -> Account:
+    org = db.get(Account, org_id, with_for_update=for_update, populate_existing=True)
+    if not org or (org.deleted_at and not allow_deleted):
         raise NotFoundError("organization", "")
-    if org.suspended_at and not leaving:
+    if org.suspended_at and not allow_suspended:
         raise ForbiddenError("Organization suspended.")
     return org
 

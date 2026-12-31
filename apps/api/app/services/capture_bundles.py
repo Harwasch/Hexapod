@@ -16,7 +16,7 @@ from app.models.enums import CaptureKind, CaptureStatus, UploadStatus
 from app.models.scene import Scene, SceneScan
 from app.schemas.capture import CaptureCreate, CaptureFileCreate, CaptureFileRead
 from app.schemas.job import JobCreate
-from app.services import bundle_segments, captures, jobs, phone_access, phone_history
+from app.services import bundle_segments, captures, jobs, phone_access, phone_history, usage
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.storage import ObjectStorage
 
@@ -178,6 +178,12 @@ def restart(
 ) -> CaptureFileRead:
     if capture.status not in (CaptureStatus.AWAITING_FILES, CaptureStatus.NOT_STARTED):
         raise ConflictError(f"capture {capture.id} is {capture.status.value}")
+    usage.admit_storage(
+        db,
+        capture.owner_id,
+        payload.bytes,
+        file_id=file.id,
+    )
     captures.drop_upload(storage, file)
     assert payload.bytes is not None
     file.bytes = payload.bytes

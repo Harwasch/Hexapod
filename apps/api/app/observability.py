@@ -93,6 +93,12 @@ class Redactor:
         return cls(
             [
                 settings.api_write_token,
+                settings.stripe_secret_key.get_secret_value()
+                if settings.stripe_secret_key
+                else None,
+                settings.stripe_webhook_secret.get_secret_value()
+                if settings.stripe_webhook_secret
+                else None,
                 settings.agent_write_token,
                 settings.api_handoff_secret,
                 settings.api_phone_key_hash,

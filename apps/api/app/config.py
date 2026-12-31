@@ -8,10 +8,18 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field, ValidationInfo, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
+from pydantic_settings import BaseSettings, ForceDecode, SettingsConfigDict
 
 
 def repo_root_for(config_module: PurePosixPath | Path) -> Path:
@@ -37,6 +45,30 @@ def repo_root_for(config_module: PurePosixPath | Path) -> Path:
 REPO_ROOT = repo_root_for(Path(__file__).resolve())
 
 
+class Offer(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=100)
+    price: str = Field(min_length=1, max_length=100)
+    price_id: str = Field(alias="priceId", pattern=r"^price_[a-zA-Z0-9]+$")
+    trial_days: int | None = Field(default=None, alias="trialDays", ge=1, le=730)
+
+
+Quota = Annotated[int, Field(ge=0, strict=True)]
+
+
+class BillingPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    offer: Offer | None = None
+    seats: Quota | None = None
+    storage_bytes: Quota | None = Field(default=None, alias="storageBytes")
+    daily_builds: Quota | None = Field(default=None, alias="dailyBuilds")
+    daily_scans: Quota | None = Field(default=None, alias="dailyScans")
+    places: Quota | None = None
+    owned_teams: Quota | None = Field(default=None, alias="ownedTeams")
+    sso: bool = False
+    activity_log: bool = Field(default=True, alias="activityLog")
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=(REPO_ROOT / ".env", Path(".env")),
@@ -47,6 +79,7 @@ class Settings(BaseSettings):
         # API_CORS_ORIGINS that .env.example documents raises SettingsError and nothing can
         # import. `_split_csv` below is what is meant to parse it.
         enable_decoding=False,
+        hide_input_in_errors=True,
     )
 
     livekit_url: str | None = None
@@ -206,7 +239,7 @@ class Settings(BaseSettings):
     land_oidc_audience: str | None = None
     land_oidc_jwks_url: str | None = None
 
-    # Independent rollouts. Only the organization routes are installed by this API.
+    # Independent rollouts. Billing uses organization membership and audit.
     organizations: bool = False
     organization_plans: dict[str, dict[str, int]] = Field(default_factory=dict)
     customer_owned_teams: int = Field(default=3, ge=0)
@@ -220,6 +253,40 @@ class Settings(BaseSettings):
     auth_self_hosted: bool = False
     data_export: bool = False
     billing: Literal["off", "test", "live"] = "off"
+    billing_live: bool = False
+    billing_plans: Annotated[
+        dict[Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")], BillingPlan], ForceDecode
+    ] = Field(default_factory=dict)
+    billing_return_url: str | None = Field(
+        default=None, pattern=r"^https://[A-Za-z0-9.-]+(/[A-Za-z0-9._/-]*)?$"
+    )
+    stripe_secret_key: SecretStr | None = Field(default=None, repr=False)
+    stripe_webhook_secret: SecretStr | None = Field(default=None, repr=False)
+
+    @field_validator("stripe_secret_key", "stripe_webhook_secret", mode="before")
+    @classmethod
+    def billing_secret(cls, value: object, info: ValidationInfo) -> object:
+        if info.data.get("billing") == "off" or (isinstance(value, str) and not value.strip()):
+            return None
+        return value
+
+    @model_validator(mode="after")
+    def validate_billing(self) -> Settings:
+        if self.billing != "off" and not self.organizations:
+            raise ValueError("Billing requires organizations")
+        if self.billing == "live" and not self.billing_live:
+            raise ValueError("Live billing requires BILLING_LIVE")
+        if self.stripe_secret_key is not None:
+            key = self.stripe_secret_key.get_secret_value()
+            if not key.startswith((f"sk_{self.billing}_", f"rk_{self.billing}_")):
+                raise ValueError("Stripe key does not match billing mode")
+            if not self.stripe_webhook_secret or not self.billing_return_url:
+                raise ValueError("Configure webhook verification and a return URL")
+        prices = [v.offer.price_id for v in self.billing_plans.values() if v.offer]
+        if len(set(prices)) != len(prices):
+            raise ValueError("Each price must identify exactly one plan")
+        return self
+
     staff_login: bool = False
     sso: bool = False
     scim: bool = False

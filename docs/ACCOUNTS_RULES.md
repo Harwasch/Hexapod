@@ -7,6 +7,7 @@ A covers the individual permissions and events, B the independent checks at othe
 points in the request, and C the storage, plan and lifecycle checks. The
 [route matrix](../apps/api/tests/organization_routes.txt) records the expected
 minimum role and allowed shares, independently of the gate.
+[Billing rules](BILLING_RULES.md) covers the rest of section 5 and its rollout checks.
 
 ## People, organizations and places
 

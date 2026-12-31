@@ -38,7 +38,7 @@ from app.models.enums import CaptureStatus, UploadStatus
 from app.models.scene import Scene, SceneScan
 from app.schemas.capture import CaptureFileComplete, PresignedPart, UploadWindow
 from app.schemas.scene import SegmentCreate, SegmentMember, SegmentRead, SegmentUpload
-from app.services import captures, upload_diff
+from app.services import captures, upload_diff, usage
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.storage import DEFAULT_EXPIRES_IN, MultipartPart, ObjectStorage
 from app.storage.base import ObjectBody
@@ -232,6 +232,15 @@ def register(
     )
     if (count or 0) >= MAX_SEGMENTS:
         raise ConflictError("this scan has reached its live segment limit")
+    if usage.billing_settings(db) is not None:
+        owner = db.scalar(
+            select(Scene.owner_id)
+            .join(SceneScan, SceneScan.scene_id == Scene.id)
+            .where(SceneScan.id == bundle_id)
+        )
+        if owner is None:
+            raise NotFoundError("scan", bundle_id)
+        usage.admit_storage(db, owner, payload.bytes)
     key = f"captures/bundles/{bundle_id}/live/{segment_id}.hexseg"
     segment = BundleSegment(
         id=segment_id,

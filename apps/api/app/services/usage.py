@@ -13,18 +13,24 @@ forgets nothing. Only customers are counted: the founder and the machines are no
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from datetime import timedelta
 from typing import Literal
 
-from sqlalchemy import func, select, text
+from sqlalchemy import BigInteger, func, select, text
 from sqlalchemy.orm import Session
 
 from app.config import Settings
+from app.models import BundleSegment, Capture, CaptureFile
 from app.models.account import Account, InviteDelivery, Membership, Person, UsageEvent
 from app.models.base import utcnow
-from app.models.scene import Scene
-from app.services.entitlements import daily_signups, limits
+from app.models.enums import UploadStatus
+from app.models.scan_request import ScanRequest
+from app.models.scene import Scene, SceneScan
+from app.services.entitlements import daily_signups, limits, plan_for, read_only, state, status_at
+from app.services.errors import ForbiddenError, InvalidInputError
 from app.services.ratelimit import RateLimited
+from app.storage import ObjectStorage
 
 Kind = Literal["build", "scan"]
 DAY = timedelta(hours=24)
@@ -44,15 +50,13 @@ def _retry_after(db: Session, owner_id: uuid.UUID, kind: Kind) -> float:
     return max(60.0, ((oldest + DAY) - utcnow()).total_seconds()) if oldest else 60.0
 
 
-def personal_plan(db: Session, person_id: uuid.UUID) -> str:
-    return (
-        db.scalar(
-            select(Account.plan)
-            .join(Person, Person.principal_id == Account.principal_id)
-            .where(Person.id == person_id)
-        )
-        or "default"
+def personal_plan(db: Session, person_id: uuid.UUID, settings: Settings) -> str:
+    home = db.scalar(
+        select(Account)
+        .join(Person, Person.principal_id == Account.principal_id)
+        .where(Person.id == person_id)
     )
+    return plan_for(settings, home) if home else "default"
 
 
 def spend(
@@ -70,7 +74,11 @@ def spend(
     plan = "default"
     if settings.organizations:
         account = db.get_one(Account, owner_id, with_for_update=True, populate_existing=True)
-        plan = account.plan
+        plan = plan_for(settings, account)
+        if settings.billing != "off" and read_only(settings, account):
+            raise ForbiddenError("Organization is read only.")
+        if status_at(state(settings, account), utcnow()) == "Cancelled":
+            check_free_capacity(db, account.id, settings)
         if kind == "build" and person_id:
             db.get_one(Person, person_id, with_for_update=True)
             total = db.scalar(
@@ -80,7 +88,10 @@ def spend(
                     UsageEvent.at > utcnow() - DAY,
                 )
             )
-            if (total or 0) >= limit_of(settings, kind, personal_plan(db, person_id)):
+            personal = limit_of(settings, kind, personal_plan(db, person_id, settings))
+            if settings.billing != "off":
+                personal = max(personal, limit_of(settings, kind, plan))
+            if (total or 0) >= personal:
                 raise RateLimited(86400)
     used = db.scalar(
         select(func.count()).where(
@@ -90,17 +101,27 @@ def spend(
     if (used or 0) >= limit_of(settings, kind, plan):
         raise RateLimited(_retry_after(db, owner_id, kind))
     if new_place:
-        admit_new_place(db, settings, owner_id)
+        admit_new_place(db, settings, owner_id, locked_plan=plan)
     db.add(UsageEvent(owner_id=owner_id, kind=kind, person_id=person_id))
     db.flush()
 
 
-def admit_new_place(db: Session, settings: Settings, owner_id: uuid.UUID) -> None:
+def admit_new_place(
+    db: Session, settings: Settings, owner_id: uuid.UUID, *, locked_plan: str | None = None
+) -> None:
     """How many places one customer keeps at once, checked before another is made."""
+    plan = locked_plan or "default"
+    if settings.organizations and locked_plan is None:
+        account = db.get_one(
+            Account,
+            owner_id,
+            with_for_update=settings.billing != "off",
+            populate_existing=settings.billing != "off",
+        )
+        plan = plan_for(settings, account)
     places = db.scalar(
         select(func.count()).where(Scene.owner_id == owner_id, Scene.deleted_at.is_(None))
     )
-    plan = db.get_one(Account, owner_id).plan if settings.organizations else "default"
     if (places or 0) >= limits(settings, plan).places:
         raise RateLimited(24 * 3600)
 
@@ -118,7 +139,7 @@ def admit_new_account(db: Session, settings: Settings) -> None:
 
 def admit_owner(db: Session, settings: Settings, person: uuid.UUID) -> None:
     db.get_one(Person, person, with_for_update=True)
-    plan = personal_plan(db, person)
+    plan = personal_plan(db, person, settings)
     count = db.scalar(
         select(func.count())
         .select_from(Membership)
@@ -165,3 +186,176 @@ def reserve_delivery(
     ):
         raise RateLimited(86400)
     db.add(InviteDelivery(account_id=org, sender_id=sender, address_hash=address_hash))
+
+
+def admit_seat(db: Session, settings: Settings, org: Account) -> None:
+    """Invite acceptance holds the target organization lock, even for an outside caller."""
+    if settings.billing == "off":
+        return
+    if read_only(settings, org):
+        raise ForbiddenError("Organization is read only.")
+    cap = limits(settings, plan_for(settings, org)).seats
+    if (
+        cap is not None
+        and (db.scalar(select(func.count()).where(Membership.account_id == org.id)) or 0) >= cap
+    ):
+        raise RateLimited(86400)
+
+
+def stored_bytes(
+    db: Session,
+    owner: uuid.UUID,
+    *,
+    file_id: uuid.UUID | None = None,
+    video_id: uuid.UUID | None = None,
+) -> int:
+    """Billable originals include active multipart reservations, excluding aborted uploads."""
+    from app.services.captures import STALE_UPLOAD
+    from app.services.request_videos import LINK_LIFE
+
+    now = utcnow()
+    files = (
+        select(func.coalesce(func.sum(CaptureFile.bytes), 0))
+        .join(Capture)
+        .where(
+            Capture.owner_id == owner,
+            CaptureFile.status != UploadStatus.ABORTED,
+            (CaptureFile.status == UploadStatus.COMPLETE)
+            | (CaptureFile.updated_at >= now - STALE_UPLOAD),
+        )
+    )
+    segments = (
+        select(func.coalesce(func.sum(BundleSegment.bytes), 0))
+        .join(SceneScan, SceneScan.id == BundleSegment.bundle_id)
+        .join(Scene, Scene.id == SceneScan.scene_id)
+        .where(Scene.owner_id == owner, BundleSegment.status != UploadStatus.ABORTED)
+    )
+    videos = select(func.coalesce(func.sum(ScanRequest.video_bytes), 0)).where(
+        ScanRequest.owner_id == owner,
+        ScanRequest.video_received_at.is_not(None)
+        | (
+            ScanRequest.video_upload_id.is_not(None)
+            & (ScanRequest.updated_at >= now - STALE_UPLOAD)
+            & (ScanRequest.created_at >= now - LINK_LIFE)
+        ),
+    )
+    # A restart replaces one row. Its old reservation might already have expired.
+    if file_id is not None:
+        files = files.where(CaptureFile.id != file_id)
+    if video_id is not None:
+        videos = videos.where(ScanRequest.id != video_id)
+    return int(
+        db.scalar(
+            select(files.scalar_subquery() + segments.scalar_subquery() + videos.scalar_subquery())
+        )
+        or 0
+    )
+
+
+def billing_settings(db: Session) -> Settings | None:
+    """Only a request with an active billing configuration opts into storage metering."""
+    value = db.info.get("billing")
+    if isinstance(value, Settings) and value.billing != "off":
+        return value
+    return None
+
+
+def check_writable(db: Session, owner: uuid.UUID) -> int | None:
+    settings = billing_settings(db)
+    if settings is None:
+        return None
+    org = db.get_one(Account, owner, with_for_update=True, populate_existing=True)
+    if org.deleted_at or read_only(settings, org):
+        raise ForbiddenError("Organization is read only.")
+    return limits(settings, plan_for(settings, org)).storage_bytes
+
+
+def admit_storage(
+    db: Session,
+    owner: uuid.UUID,
+    size: int | None,
+    *,
+    file_id: uuid.UUID | None = None,
+    video_id: uuid.UUID | None = None,
+) -> bool:
+    """Lock before counting. The reservation and upload row are the same row."""
+    cap = check_writable(db, owner)
+    if cap is None:
+        return False
+    if size is None:
+        raise InvalidInputError("File size required.")
+    if stored_bytes(db, owner, file_id=file_id, video_id=video_id) + size > cap:
+        raise RateLimited(86400)
+    return True
+
+
+def check_free_capacity(db: Session, owner: uuid.UUID, settings: Settings) -> None:
+    """Once a paid term ends, preserve existing resources while the owner reduces usage."""
+    cap = limits(settings)
+    if cap.storage_bytes is not None and stored_bytes(db, owner) > cap.storage_bytes:
+        raise RateLimited(86400)
+    if (
+        cap.seats is not None
+        and (db.scalar(select(func.count()).where(Membership.account_id == owner)) or 0) > cap.seats
+    ):
+        raise RateLimited(86400)
+    if (
+        db.scalar(select(func.count()).where(Scene.owner_id == owner, Scene.deleted_at.is_(None)))
+        or 0
+    ) > cap.places:
+        raise RateLimited(86400)
+
+
+def measure_generated(db: Session, settings: Settings, stores: Sequence[ObjectStorage]) -> None:
+    """Staff-only inventory of stored outputs. Never read by plan or admission code."""
+    if settings.billing == "off":
+        return
+    from app.models import Job
+    from app.models.scene import ScenePreview
+
+    scenes = {str(scene): owner for scene, owner in db.execute(select(Scene.id, Scene.owner_id))}
+    runs = {
+        str(job): owner for job, owner in db.execute(select(Job.id, Capture.owner_id).join(Capture))
+    }
+    totals = dict(
+        db.execute(
+            select(Scene.owner_id, func.sum(func.octet_length(ScenePreview.content)))
+            .join(ScenePreview, ScenePreview.scene_id == Scene.id)
+            .where(ScenePreview.object_key.is_(None))
+            .group_by(Scene.owner_id)
+        )
+        .tuples()
+        .all()
+    )
+
+    for store in {s.bucket: s for s in stores}.values():
+        for prefix, owners in (("places/", scenes), ("scenes/", scenes), ("runs/", runs)):
+            token = None
+            while True:
+                page = store.list_objects(prefix, continuation_token=token)
+                for item in page.objects:
+                    owner = owners.get(item.key.removeprefix(prefix).partition("/")[0])
+                    if owner:
+                        totals[owner] = totals.get(owner, 0) + item.size
+                token = page.next_continuation_token
+                if token is None:
+                    break
+
+    # Patch just this key so a concurrent webhook or renewal change is preserved.
+    previous = Account.billing_state["generated_bytes"].astext.cast(BigInteger)
+    changes = [
+        {"size": int(totals.get(org, 0)), "org": org}
+        for org, old in db.execute(
+            select(Account.id, previous).where(Account.deleted_at.is_(None)).order_by(Account.id)
+        )
+        if old != totals.get(org, 0)
+    ]
+    if changes:
+        db.execute(
+            text("""
+            UPDATE accounts
+            SET billing_state=jsonb_set(billing_state, '{generated_bytes}', to_jsonb(CAST(:size AS bigint)))
+            WHERE id=:org AND deleted_at IS NULL
+        """),
+            changes,
+        )

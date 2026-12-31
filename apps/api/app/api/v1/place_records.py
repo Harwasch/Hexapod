@@ -6,7 +6,7 @@ from fastapi import APIRouter, Request, Response
 from sqlalchemy.orm import Session
 
 from app.api import gate
-from app.api.deps import DbSession, RequireWriteOrPhoneKey, RequireWriteToken, Storage
+from app.api.deps import DbSession, RequireWriteOrPhoneKey, RequireWriteToken, SettingsDep, Storage
 from app.api.scene_access import viewer
 from app.api.v1.captures import STORAGE_RESPONSES
 from app.api.v1.scenes import SnapshotReader, describe, save, scene
@@ -14,7 +14,7 @@ from app.models.base import utcnow
 from app.models.scene import SceneScan
 from app.schemas import scene as s
 from app.services import phone_history as phone_history_service
-from app.services import place_lod, place_retention, stored_captures
+from app.services import place_lod, place_retention, stored_captures, usage
 from app.services.errors import NotFoundError
 from app.services.phone_device import device_hash
 
@@ -69,8 +69,10 @@ def delete_place(place_id: UUID, db: DbSession) -> None:
 
 
 @router.post("/{place_id}/restore", dependencies=operator)
-def restore_place(place_id: UUID, db: DbSession) -> s.Deletion:
+def restore_place(place_id: UUID, db: DbSession, settings: SettingsDep) -> s.Deletion:
     place = scene(db, place_id, lock=True, deleted=True)
+    if settings.billing != "off" and place.deleted_at:
+        usage.admit_new_place(db, settings, place.owner_id)
     place_retention.restore_place(db, place)
     save(db)
     return s.Deletion(id=place_id, deleted_at=None)

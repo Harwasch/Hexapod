@@ -98,6 +98,7 @@ def _problem(
 #: radius are well under a hundred; a scan request's outline is up to fifty county parcels'
 #: polygons, a few kilobytes each.
 PUBLIC_BODY_LIMITS: dict[str, int] = {
+    "/api/v1/billing/webhook": 262_144,
     "/api/v1/shares/open": 1024,
     "/api/v1/tapo/device": 1024,
     "/api/v1/places/pairing/browser": 1024,
@@ -114,6 +115,7 @@ BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
 #: Each open route's per-client bucket (an attribute of RateLimits), taken in the same middleware
 #: as the body cap: before the body is read, so a malformed body spends a token like any other.
 PUBLIC_RATE_LIMITS: dict[str, str] = {
+    "/api/v1/billing/webhook": "billing_webhooks",
     "/api/v1/shares/open": "share_opens",
     "/api/v1/tapo/device": "bridge_create",
     "/api/v1/tapo/poll": "bridge_poll",
@@ -345,6 +347,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         path = request.url.path
         if path.startswith("/api/v1/shares/open") and not settings.organizations:
             path = ""
+        if path.startswith("/api/v1/billing/webhook") and settings.billing == "off":
+            path = ""
         bucket = PUBLIC_RATE_LIMITS.get(path)
         if bucket is not None and request.method in BODY_METHODS:
             try:
@@ -537,6 +541,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         from app.api.v1.organizations import router as organizations_router
 
         app.include_router(organizations_router, prefix=api_v1.prefix)
+    if settings.billing != "off":
+        from app.api.v1.billing import router as billing_router
+        from app.services.stripe import StripeClient
+
+        app.state.billing_client = StripeClient(settings)
+        app.include_router(billing_router, prefix=api_v1.prefix)
     app.include_router(scenes_router, prefix="/v1", include_in_schema=False)
     app.include_router(places_router, prefix="/v1", include_in_schema=False)
     app.include_router(ask_router, prefix="/v1", include_in_schema=False)
