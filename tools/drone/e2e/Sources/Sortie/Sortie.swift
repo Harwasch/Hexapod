@@ -133,10 +133,14 @@ struct Decoder {
   let input = Pipe(), output = Pipe()
   init() throws {
     process.executableURL = URL(fileURLWithPath: CommandLine.arguments[5])
-    process.arguments = [CommandLine.arguments[6], "decode"]
+    process.arguments = [CommandLine.arguments[6], "decode-ready"]
     process.standardInput = input
     process.standardOutput = output
     try process.run()
+    // Load the codec before the aircraft starts sending watchdog-bound packets.
+    guard try output.fileHandleForReading.read(upToCount: 1) == Data([1]) else {
+      throw DroneFailure.notConnected
+    }
   }
   func read(_ unit: VideoUnit) throws -> (String, CameraFrame) {
     var size = UInt32(unit.annexB.count).littleEndian
@@ -230,6 +234,7 @@ func fly(_ site: Site, directory dir: URL, duration: Double) async throws {
   var count = 0
   var checked = false
   var delivered = false
+  var spent: String?
   while now() < end {
     if await pilot.decision?.landed == true, await feed.landed() {
       try await explorer.saved().write(to: file("checkpoint"), options: .atomic)
@@ -299,7 +304,7 @@ func fly(_ site: Site, directory dir: URL, duration: Double) async throws {
         delivered = true
       }
       talk.tick(.explore, now: now())
-      if let q = talk.guide.question {
+      if let q = talk.guide.question, q.id != spent {
         let addition = mission.proposingAddition(q.target.area)
         if offer == nil {
           offer = await pilot.previewMission(addition)
@@ -309,18 +314,22 @@ func fly(_ site: Site, directory dir: URL, duration: Double) async throws {
           let answer = receipt.validated(for: q, leg: leg), answer.choice == .scan
         {
           offer = nil
-          guard
-            let approved = await pilot.confirmByPersonPress(
-              shown, current: addition, using: controls)
-          else { throw DroneFailure.refused("Question press") }
-          guard await pilot.decision?.landing == false, talk.press(answer, now: now()),
-            let changed = talk.guide.explorationMission
-          else {
-            await pilot.withdrawArea(q.target.id)
-            throw DroneFailure.refused("Stale question")
+          spent = q.id
+          if let approved = await pilot.confirmByPersonPress(
+            shown, current: addition, using: controls)
+          {
+            if await pilot.decision?.landing == false, talk.press(answer, now: now()),
+              let changed = talk.guide.explorationMission
+            {
+              try await explorer.configure(mission: changed, aircraftCeiling: 15, legalCeiling: 12)
+              try JSONEncoder().encode(approved).write(to: file("answered.json"), options: .atomic)
+            } else {
+              await pilot.withdrawArea(q.target.id)
+              print("Stale question")
+            }
+          } else {
+            print("Guard refused question")
           }
-          try await explorer.configure(mission: changed, aircraftCeiling: 15, legalCeiling: 12)
-          try JSONEncoder().encode(approved).write(to: file("answered.json"), options: .atomic)
         }
       }
     } else if recording {

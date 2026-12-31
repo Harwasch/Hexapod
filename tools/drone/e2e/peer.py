@@ -22,6 +22,9 @@ from aircraft import Aircraft, frame, pack
 def decode():
     codec = av.CodecContext.create("hevc", "r")
     codec.thread_count = 1
+    if sys.argv[1] == "decode-ready":
+        sys.stdout.buffer.write(bytes([1]))
+        sys.stdout.buffer.flush()
     while header := sys.stdin.buffer.read(4):
         (n,) = struct.unpack("<I", header)
         if not 0 < n <= 4 << 20:
@@ -189,7 +192,7 @@ class WorldPeer(Aircraft):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "decode":
+    if sys.argv[1] in ("decode", "decode-ready"):
         decode()
     else:
         _, binary, site, path, fault = sys.argv
