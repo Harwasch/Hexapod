@@ -1,0 +1,97 @@
+import DroneKit
+import DroneSimulated
+import Foundation
+import Testing
+
+@testable import Sortie
+
+@Test func surveyPathsReturnAndStayAboveTheRanch() throws {
+  var shapes = Set<String>()
+  for seed in 1...20 {
+    let world = try Site("ranch", seed: UInt64(seed)).world
+    let route = SurveyRoute(world)
+    shapes.insert(route.shape)
+    #expect(route.point(0).position == world.launch.position)
+    #expect((route.point(719.9).position - world.launch.position).norm < 1e-8)
+    for i in 0..<4 {
+      let delta = route.corners[i] - route.corners[(i + 1) % 4]
+      #expect((30...60).contains(hypot(delta.x, delta.y)))
+    }
+    var minimum = Double.infinity
+    var speed = 0.0
+    var last = route.point(7.9).position
+    for i in 80...6960 {
+      let p = route.point(Double(i) * 0.1).position
+      speed = max(speed, (p - last).norm * 10)
+      minimum = min(
+        minimum, world.clearance(at: p, halfExtents: SimulatedWorld.profile.halfExtents))
+      last = p
+    }
+    #expect(minimum > 0)
+    #expect(speed < SimulatedWorld.profile.speedCap)
+  }
+  #expect(shapes.count == 3)
+}
+
+@Test func delayedWeakPoseIsNotTheNextImagesReceiptTime() throws {
+  let route = SurveyRoute(try Site("ranch", seed: 2).world)
+  var input = route.sample(83)
+  input.fix = DeliveryTime(time: 8.513)  // G's last lock, before this exposure
+  var seed: UInt64 = 2
+  var packet = LinkBudget(bytes: 31000, seed: &seed)
+  packet.radio = 51
+  packet.lost = 0
+  input.link = packet
+  let receipt = try #require(try input.receiptTime())
+  #expect(abs(receipt - 8.631) < 1e-9)
+  input.link?.radio = -1
+  #expect(throws: DroneFailure.self) { try input.receiptTime() }
+  input.fix = nil
+  #expect(try input.receiptTime() == nil)
+}
+
+@Test func satelliteErrorsPersistAndScreenedFixesDropInBursts() throws {
+  let world = try Site("ranch", seed: 7).world
+  let open = P(0, 3, 0)
+  let barn = P(21, 2, 30.5)
+  let tree = try #require(world.boxes.dropFirst().first { $0.finish == .turf })
+  #expect(SatelliteReceiver.obstruction(at: open, in: world) == 0)
+  #expect(SatelliteReceiver.obstruction(at: (tree.low + tree.high) * 0.5, in: world) == 1)
+  var a = try SatelliteReceiver(world)
+  var b = try SatelliteReceiver(world)
+  var blocked = try SatelliteReceiver(world)
+  var last: P?
+  var power = 0.0
+  var difference = 0.0
+  var missing = 0
+  var screened = 0
+  var burst = false
+  var lost = false
+  for i in 0..<3000 {
+    let time = Double(i) / 5
+    let packet = try a.sample(at: open, time: time, world: world)
+    let repeatPacket = try b.sample(at: open, time: time, world: world)
+    #expect(packet == repeatPacket)
+    let other = try blocked.sample(at: barn, time: time, world: world)
+    #expect(other.horizontalError > packet.horizontalError)
+    if other.measurement == nil { screened += 1 }
+    guard let fix = Telemetry(receivedAt: time, flight: .flying).satelliteFix(packet) else {
+      missing += 1
+      burst = burst || lost
+      lost = true
+      last = nil
+      continue
+    }
+    lost = false
+    #expect(Telemetry(receivedAt: time + 0.1, flight: .flying).satelliteFix(packet) == nil)
+    let pos = try #require(a.tie.locate(fix)).position
+    power += (pos - open).norm
+    if let last { difference += (pos - last).norm }
+    last = pos
+  }
+  #expect(burst && missing > 0 && screened > missing)
+  #expect(power > 0 && difference < power)
+  #expect(throws: DroneFailure.self) { try a.sample(at: open, time: 5, world: world) }
+  #expect(throws: DroneFailure.self) { try a.sample(at: open, time: .nan, world: world) }
+  #expect(throws: DroneFailure.self) { try a.sample(at: [.nan, 0, 0], time: 601, world: world) }
+}

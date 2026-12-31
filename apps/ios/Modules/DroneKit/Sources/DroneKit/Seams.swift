@@ -134,7 +134,11 @@ public extension PoseEstimate {
     return 3 * sigma + driftBound * age
   }
 
-  // Even a reported zero variance cannot eliminate growth between observations.
+  // Assumed maximum camera exposure-to-receipt delay. Position error
+  // covers tracker error at capture. External wind also acts in transit.
+  internal static let captureLag = 0.085
+
+  // Assumed 0.01 m/s sigma floor even for a reported zero variance.
   private var driftBound: Double { 3 * max(0.01, velocityError) }
 
   /// Radius to prove in addition to the body, safety and directional margins.
@@ -144,7 +148,10 @@ public extension PoseEstimate {
       wind.isFinite, wind >= 0 else { return .infinity }
     let bound = positionBound(age: age)
     guard bound.isFinite else { return .infinity }
-    return bound + wind * age + (driftBound + wind) * (0.35 + age + speed / braking)
+    // positionBound already includes rate uncertainty from receipt to now.
+    // Add wind over that same interval, then both over delivery, neutral
+    // and braking. Charge only wind and wash before receipt.
+    return bound + wind * (Self.captureLag + age) + (driftBound + wind) * (0.35 + speed / braking)
   }
 
   /// Maximum m/s for a proved sweep. Clearance is the least extra radius beyond
@@ -159,7 +166,7 @@ public extension PoseEstimate {
       braking.isFinite, braking > 0, cap.isFinite, cap > 0, wind.isFinite, wind >= 0 else { return 0 }
     let reaction = 0.35 + age
     let drift = driftBound + wind
-    let radial = braking * ((clearance - bound - wind * age) / drift - reaction)
+    let radial = braking * ((clearance - bound - wind * (Self.captureLag + age)) / drift - 0.35)
     let a = braking * reaction
     let stop = sqrt(a * a + 2 * braking * travel) - a
     guard radial.isFinite, stop.isFinite else { return 0 }

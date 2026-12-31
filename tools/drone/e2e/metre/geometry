@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+out=${1:?Output directory}
+export SWIFT_DETERMINISTIC_HASHING=1
+bin=.swift-scratch/Sortie/release/Sortie
+if [[ ! -x $bin ]]; then "$(dirname "$0")/build"; fi
+for site in home door-80 factory; do
+  for step in 0.4 0.2 0.1; do
+    echo "$site $step"
+    "$bin" metre-geometry "$site" "$step" > "$out/$site-$step.txt"
+    cat "$out/$site-$step.txt"
+  done
+done

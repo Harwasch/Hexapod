@@ -64,18 +64,23 @@ public struct SimBox: Sendable, Equatable {
 /// Metres, +Y up, front wall at negative Z. Home numbers wrap every eight.
 public struct SimulatedWorld: Sendable {
   public static let lens = Lens(fx: 0.55, fy: 0.55 * 16 / 9, cx: 0.5, cy: 0.5, calibrated: true)
-  public static let profile = DroneProfile(
-    model: "Simulated", simulated: true,
-    halfExtents: .init(0.14, 0.06, 0.14), lens: lens, gimbalRange: -1.48...1.05,
-    // At 3 m/s the model needs 1.05 m to react and 3.75 m to brake at 1.2 m/s².
-    // Reserve residual gust (0.361), wind (0.011), oscillation and noise (<0.06) separately.
-    fullStick: .init(right: 3, up: 0.8, forward: 3, turn: 1, braking: 1.2, takeOffExcursion: 1.32),
-    flightSeconds: 720, speedCap: 3, wind: 0.45)
+  public static let profile: DroneProfile = {
+    var profile = DroneProfile(
+      model: "Simulated", simulated: true,
+      halfExtents: DroneProfile.neo2HalfExtents, lens: lens, gimbalRange: -1.48...1.05,
+      // At 3 m/s the model needs 1.05 m to react and 3.75 m to brake at 1.2 m/s².
+      // Retain the outdoor residual floor. Door gusts apply acceleration separately.
+      fullStick: .init(right: 3, up: 0.8, forward: 3, turn: 1, braking: 1.2, takeOffExcursion: 1.32),
+      flightSeconds: 720, speedCap: 3, wind: 0.45)
+    profile.rotorDrag = Draught.nominal
+    return profile
+  }()
   public let home: Int
   public let seed: UInt64
   public internal(set) var slope = 0.0
   public internal(set) var wind = SIMD3<Double>.zero
-  public internal(set) var launch = Pose(position: .init(0, 0.06, 0), rotation: .init(0, 0, 0, 1))
+  var draught: (start: Double, velocity: V)?
+  public internal(set) var launch = Pose(position: .init(0, SimulatedWorld.profile.halfExtents.y, 0), rotation: .init(0, 0, 0, 1))
   public let space: ScanSpace
   public let doorway: SIMD3<Double>?
   public internal(set) var boxes: [SimBox]

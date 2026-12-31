@@ -117,22 +117,40 @@ struct Passage {
   let centre, forward: Point
   func beyond(_ p: Point) -> Double { ((p - centre) * forward).sum() }
 
-  static func find(from p: Point, along v: Point, map: Volume) -> Passage? {
+  static func find(from p: Point, along v: Point, map: Volume, structural: Bool = false) -> Passage?
+  {
     let axis = abs(v.x) > abs(v.z) ? 0 : 2
-    guard abs(v[axis]) > 0.01 else { return nil }
+    guard p.sane, v.sane, abs(v[axis]) > 0.01 else { return nil }
     var forward = Point.zero
     forward[axis] = v[axis] > 0 ? 1 : -1
     for i in 0...6 {
       let q = p + v * (Double(i) * Key.size / abs(v[axis]))
-      func jamb(_ side: Double) -> Bool {
-        for j in 2...8 {
+      let side = 2 - axis
+      func jamb(_ sign: Double) -> Double? {
+        for j in 1...8 {
           var r = q
-          r[2 - axis] += side * Double(j) * Key.size
-          if map.state(Key(r)) == .solid { return true }
+          r[side] += sign * Double(j) * Key.size
+          let cell = Key(r)
+          if map.state(cell) == .solid {
+            if structural {
+              // Exclude a lone depth hit and the ends of two low objects.
+              r[side] += sign * Key.size
+              guard map.state(Key(r)) == .solid,
+                map.state(cell + Key(0, 1, 0)) == .solid,
+                map.state(cell + Key(0, -1, 0)) == .solid
+              else { return nil }
+            }
+            return cell.centre[side]
+          }
         }
-        return false
+        return nil
       }
-      if jamb(-1) && jamb(1) { return Passage(centre: q, forward: forward) }
+      if let left = jamb(-1), let right = jamb(1) {
+        var centre = q
+        centre[side] = (left + right) / 2
+        centre[axis] = Key(q).centre[axis]
+        return Passage(centre: centre, forward: forward)
+      }
     }
     return nil
   }
@@ -155,8 +173,9 @@ struct Passage {
 struct VisualGuidance {
   struct Fix {
     let position: Point
-    let yaw, pitch: Double
+    let yaw: Double
   }
+  var bearing = BearingCommitment()
   var fix: Fix?
   var passage: Passage?
   var arcStart: Point?
@@ -165,7 +184,9 @@ struct VisualGuidance {
   /// Maintain parallax throughout a scan. As the bearing changes, the
   /// endpoints move around the station. Each crossing still requires a
   /// fresh swept proof, including a path back to the centre.
-  mutating func crossing(at p: Point, right: Point, map: Volume, box: Point) -> Point? {
+  mutating func crossing(at p: Point, right: Point, map: Volume, box: Point, speed: Double = 0.16)
+    -> Point?
+  {
     if arcStart == nil {
       arcStart = p
       side = 1
@@ -180,7 +201,7 @@ struct VisualGuidance {
       let end = p + direction * min(0.24, delta.length)
       guard map.clear(p, end, box), map.clear(end, origin, box) else { continue }
       side = sign
-      return direction * min(0.16, delta.length)
+      return direction * min(speed, delta.length)
     }
     return nil
   }
@@ -207,12 +228,13 @@ struct VisualGuidance {
     guard d.length > 0.06, d.length <= 2, map.clear(p, fix.position, box) else { return nil }
     return .init(
       phase: .explore, velocity: d * min(1, 0.16 / d.length),
-      turn: max(-0.1, min(0.1, wrapped(fix.yaw - yaw))), gimbalPitch: fix.pitch)
+      turn: max(-0.1, min(0.1, wrapped(fix.yaw - yaw))))
   }
 
   mutating func guide(
     _ wish: FlightWish, survey: Survey, body: Pose, pose: PoseEstimate,
-    lens: Lens, box: Point, interval: Double, now: Double, canDetour: Bool
+    lens: Lens, box: Point, interval: Double, now: Double, canDetour: Bool,
+    crossingSpeed: Double = 0.16, profile: DroneProfile? = nil
   ) -> FlightWish {
     guard pose.source == .camera, pose.usableLock, let camera = pose.camera, camera.sane,
       (0...0.5).contains(now - pose.time), box.sane, box.min() > 0,
@@ -223,24 +245,21 @@ struct VisualGuidance {
     let pitch = asin(max(-1, min(1, camera.rotate(Point(0, 0, -1)).y)))
     let field = survey.landmarks
     let here = field.visible(from: p, yaw: yaw, pitch: pitch, lens: lens)
-    if pose.confidence >= 0.75, pose.error <= 0.08, here.established {
-      fix = Fix(position: p, yaw: yaw, pitch: pitch)
-    } else if canDetour, pose.confidence < 0.75 || pose.error > 0.08 {
+    let supported =
+      pose.forApproach(at: now)
+      || (pose.confidence >= 0.75
+        && profile.map { survey.volume.allowsTransit(pose, at: now, profile: $0) } == true)
+    if supported, here.established {
+      fix = Fix(position: p, yaw: yaw)
+    } else if canDetour, !supported {
       if var back = retreat(from: p, yaw: yaw, map: survey.volume, box: box) {
         let cap = Self.rate(
           lens: lens, interval: interval, lateral: back.velocity.length, depth: here.range)
         back.turn = min(cap, max(-cap, back.turn))
-        back.gimbalPitch = Self.tilt(back.gimbalPitch, from: pitch, interval: interval, lens: lens)
         return back
       }
-      // Do not switch the gimbal back and forth between the recovery
-      // and survey tilts on alternate frames. Hold the last good image.
-      if let fix {
-        return .init(
-          phase: .turn, turn: max(-0.1, min(0.1, wrapped(fix.yaw - yaw))),
-          gimbalPitch: Self.tilt(fix.pitch, from: pitch, interval: interval, lens: lens))
-      }
-      return .init(phase: .hover)
+      // A blocked retreat is a hold. Do not pivot at a stale bearing.
+      return .init(phase: .hover, gimbalPitch: pitch)
     }
     var output = wish
     let right = Point(cos(yaw), 0, sin(yaw))
@@ -249,14 +268,19 @@ struct VisualGuidance {
       let desired = yaw + wish.turn
       let tilt = wish.gimbalPitch ?? pitch
       var best = -Double.infinity
+      var candidate = desired
       for a in [desired, yaw, yaw - 0.6, yaw + 0.6, yaw + Double.pi] {
         let support = field.visible(from: step, yaw: a, pitch: tilt, lens: lens)
         let score = support.score - 0.15 * abs(wrapped(a - desired))
         if score > best {
           best = score
-          output.turn = wrapped(a - yaw)
+          candidate = a
         }
       }
+      let incumbent = bearing.yaw ?? candidate
+      let support = field.visible(from: step, yaw: incumbent, pitch: tilt, lens: lens)
+      let score = support.score - 0.15 * abs(wrapped(incumbent - desired))
+      output.turn = wrapped(bearing.choose(candidate, advantage: best - score, at: pose.time) - yaw)
       if canDetour {
         if passage == nil {
           passage = Passage.find(from: p, along: wish.velocity, map: survey.volume)
@@ -283,7 +307,12 @@ struct VisualGuidance {
         }
       }
     } else if canDetour, abs(wish.turn) > 0.1, pitch > -1.1,
-      let leg = crossing(at: p, right: right, map: survey.volume, box: box)
+      let leg = crossing(
+        at: p, right: right, map: survey.volume, box: box,
+        speed: min(
+          crossingSpeed,
+          max(0.25, here.range)
+            * Self.rate(lens: lens, interval: interval, lateral: 0, depth: here.range)))
     {
       output.phase = .explore
       output.velocity = leg

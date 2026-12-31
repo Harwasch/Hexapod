@@ -54,9 +54,19 @@ extension Trace {
         row.time > (previous?.time ?? -.infinity),
         row.evaluated > (previous?.evaluated ?? -.infinity)
       else { throw invalid }
-      if i == 0 && (site.launch.position - p).norm > 0.01 {
-        site = try site.launching(at: .init(p.x, p.z))
-        guard (site.launch.position - p).norm <= 0.01 else { throw invalid }
+      if i == 0 {
+        // F recorded the first linked tapes with a 6 cm half-height.
+        // Recognize that exact mounting height only in the offline
+        // importer. Do not widen the accepted launch neighbourhood.
+        let oldHeight = site.groundHeight(x: p.x) + 0.06
+        var reference = p
+        if abs(p.y - oldHeight) < 1e-8 {
+          reference.y = site.groundHeight(x: p.x) + SimulatedWorld.profile.halfExtents.y
+        }
+        if (site.launch.position - reference).norm > 0.01 {
+          site = try site.launching(at: .init(p.x, p.z))
+          guard (site.launch.position - reference).norm <= 0.01 else { throw invalid }
+        }
       }
       let velocity = previous.map { (p - $0.body.position) / (row.time - $0.time) } ?? .zero
       let missing = !row.decoded || row.link.lost > 0

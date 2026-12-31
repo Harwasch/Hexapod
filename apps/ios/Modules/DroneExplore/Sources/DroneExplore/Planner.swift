@@ -85,7 +85,9 @@ struct Routes {
   /// surfaces earn gain only for a fresh angle at a usable distance.
   func best(
     survey: Survey, visited: [Point], returnPath: [Point], seconds: Double = .infinity,
-    infill: Bool = false, lens: Lens? = nil
+    infill: Bool = false, lens: Lens? = nil, currentBound: Double = 0,
+    deferred: DeferredDoors = DeferredDoors(), now: Double = 0,
+    overlap: TrackerOverlap? = nil, camera: Pose? = nil
   )
     -> Viewpoint?
   {
@@ -140,9 +142,10 @@ struct Routes {
       // Keep downward range precision high enough to distinguish the
       // support layer from a low obstacle. Budget three sigma of scatter
       // plus the two-sigma exclusion band that must stay closed.
-      let floor = map.terrain[Key(p).column] ?? map.padHeight
-      guard (p.y - floor) * 5 * map.rangeError + map.captureBound <= 2 * Key.size else { continue }
-      guard shortlist.contains(Key(p).tile) else { continue }
+      guard map.stationError(at: p, currentBound: currentBound) <= 2 * Key.size else { continue }
+      guard !deferred.blocks(from: start, to: p, at: now), shortlist.contains(Key(p).tile) else {
+        continue
+      }
       // Where a full station baseline does not fit, require explicit
       // parallax on a measured, unfinished surface in the view search.
       var measuredParallax = false
@@ -166,7 +169,7 @@ struct Routes {
       var peak = 0.0
       var yaw = 0.0
       var pitch = 0.0
-      for tilt in [0.0, -0.48, 0.48, -1.05, 1.05] {
+      for tilt in [0.0, -0.48, 0.48, PassCamera.wallLimit, 1.05] {
         for sector in 0..<12 {
           let angle = Double(sector) * Double.pi / 6
           let ray = Point(sin(angle) * cos(tilt), sin(tilt), -cos(angle) * cos(tilt))
@@ -201,6 +204,11 @@ struct Routes {
             let support = survey.landmarks.visible(from: p, yaw: angle, pitch: tilt, lens: lens)
             gain *= 0.5 + support.score
           }
+          if gain > 0, let overlap, let lens, let camera {
+            let next = TrackedView(position: p, yaw: angle, pitch: min(0.35, max(-0.48, tilt)))
+            guard overlap.keeps(TrackedView(camera), next, field: survey.landmarks, lens: lens)
+            else { continue }
+          }
           total += gain
           if gain > peak {
             peak = gain
@@ -232,7 +240,7 @@ struct Routes {
       let score =
         total * paired * high * min(2.2, distance) * comfort * sqrt(areas[area] ?? 0)
         / (1 + 0.055 * cost)
-      if score > (best?.score ?? 0) {
+      if score > 0, score > (best?.score ?? 0) {
         best = .init(position: p, yaw: yaw, pitch: pitch, score: score)
       }
     }
@@ -295,8 +303,9 @@ extension Volume {
   func canSeePassage(from p: Point, through q: Point, home: Point) -> Bool {
     for axis in [0, 2] {
       let other = 2 - axis
-      guard (home[other] - q[other]) * (p[other] - q[other]) < 0,
-        4 * rangeError * abs(p[axis] - q[axis]) > Key.size
+      let offset = abs(p[axis] - q[axis])
+      guard (home[other] - q[other]) * (p[other] - q[other]) < 0, offset > 0,
+        4 * (precision[Key(q).column]?.relative ?? .infinity) * offset > Key.size
       else { continue }
       func wall(_ sign: Double) -> Bool {
         for n in 2...7 {

@@ -49,3 +49,61 @@ def test_selection_accepts_only_module_sources(tmp_path, monkeypatch, name):
     with pytest.raises(ValueError, match="Unexpected"):
         sources(tmp_path, "DroneExplore", "a" * 40)
     assert not list(tmp_path.iterdir())
+
+
+def test_guard_ref_cannot_replace_the_aircraft_or_leave_a_transition(
+    tmp_path, monkeypatch
+):
+    guard = tmp_path / "DroneKit"
+    guard.mkdir()
+    (guard / "Transition.swift").write_text("new guard")
+    world = tmp_path / "DroneSimulated"
+    world.mkdir()
+    (world / "World.swift").write_text("fixed")
+
+    def archive(args):
+        assert args[-2:] == ["old:apps/ios/Modules/DroneKit/Sources", "DroneKit"]
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode="w") as tar:
+            item = tarfile.TarInfo("DroneKit/FlightGuard.swift")
+            item.size = 3
+            tar.addfile(item, io.BytesIO(b"old"))
+        return data.getvalue()
+
+    monkeypatch.setattr("subprocess.check_output", archive)
+    sources(tmp_path, "DroneKit", "old")
+    assert (guard / "FlightGuard.swift").read_text() == "old"
+    assert not (guard / "Transition.swift").exists()
+    assert (world / "World.swift").read_text() == "fixed"
+
+
+def test_selecting_a_matching_simulator_is_independent(tmp_path, monkeypatch):
+    def archive(args):
+        assert args[-2:] == ["pad:apps/ios/Modules/DroneKit/Sources", "Simulated"]
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode="w") as tar:
+            item = tarfile.TarInfo("Simulated/World.swift")
+            item.size = 3
+            tar.addfile(item, io.BytesIO(b"old"))
+        return data.getvalue()
+
+    monkeypatch.setattr("subprocess.check_output", archive)
+    sources(tmp_path, "DroneSimulated", "pad")
+    assert (tmp_path / "DroneSimulated/World.swift").read_text() == "old"
+    assert not (tmp_path / "DroneKit").exists()
+
+
+def test_historical_targets_cannot_receive_fabricated_guard_feedback(tmp_path):
+    from compare import feedback_flags
+
+    explorer = tmp_path / "DroneExplore"
+    guard = tmp_path / "DroneKit"
+    explorer.mkdir()
+    guard.mkdir()
+    (explorer / "Explorer.swift").write_text("public actor DroneExplorer {}")
+    (guard / "FlightGuard.swift").write_text("public struct FlightGuardCore {}")
+    assert feedback_flags(tmp_path) == ["-Xswiftc", "-DSORTIE_NO_FEEDBACK"]
+    (explorer / "Explorer.swift").write_text("public func observeGuard(")
+    assert feedback_flags(tmp_path) == ["-Xswiftc", "-DSORTIE_NO_WIND_READING"]
+    (guard / "FlightGuard.swift").write_text("public var windAllowance: Double")
+    assert not feedback_flags(tmp_path)

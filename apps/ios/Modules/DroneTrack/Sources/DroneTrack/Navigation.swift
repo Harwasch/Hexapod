@@ -57,6 +57,9 @@ struct Navigation {
   private var heading = 0.0
   private var inclination = 0.0
   private var rate = 0.0
+  private var acceleration = 0.0
+  private var packetLead = 0.0
+  private var clockSigma = ExposureClock().sigma
   private var packetTime = -Double.infinity
   private var imageTime = -Double.infinity
   private(set) var evidence = Evidence.none
@@ -73,7 +76,10 @@ struct Navigation {
     return sqrt(startVariance + shared + walk + noiseVariance + pressureVariance) + gpsInfluence
   }
 
-  mutating func advance(_ info: Telemetry?, at t: Double, launch: Double, noise n: MotionNoise)
+  mutating func advance(
+    _ info: Telemetry?, at t: Double, launch: Double, noise n: MotionNoise,
+    clock: ExposureClock = ExposureClock()
+  )
     -> Bool
   {
     evidence = .none
@@ -98,6 +104,8 @@ struct Navigation {
     last = info
     packetTime = info.receivedAt
     imageTime = t
+    packetLead = clock.offset - (t - packetTime)
+    clockSigma = clock.sigma
     heading = a.y + offset
     inclination = g
     if !aligned {
@@ -111,6 +119,7 @@ struct Navigation {
     let delta = wrap(a.y - oldYaw)
     let next = turn(v, heading)
     let height = launch + h - altitudeOffset
+    acceleration = max(0.7 * acceleration, length(next - velocity) / dt)
     let step = (velocity + next) * (dt / 2)
     let vertical = height - (position.y + step.y)
     guard abs(delta) < 2 * dt + 0.04, abs(g - oldPitch) < 0.06 + 3 * dt,
@@ -120,7 +129,7 @@ struct Navigation {
       self = Navigation()
       return false
     }
-    let lag = min(1, 0.08 / dt)
+    let lag = min(1, max(0, packetLead / dt))
     rate = abs(delta) / dt
     heading -= delta * lag
     inclination -= (g - oldPitch) * lag
@@ -152,7 +161,7 @@ struct Navigation {
     let q = body.rotation
     let angle = atan2(-2 * (q.x * q.z + q.w * q.y), 1 - 2 * (q.x * q.x + q.y * q.y))
     let delta = wrap(angle - heading)
-    let lag = velocity * 0.08
+    let lag = velocity * packetLead
     let innovation = body.position + lag - position
     if aligned
       && (abs(delta) > 0.18
@@ -168,17 +177,17 @@ struct Navigation {
       offset += k * delta
       heading += k * delta
       velocity = turn(v, yaw + offset)
-      let correction = launch + h - body.position.y - velocity.y * 0.08
+      let correction = launch + h - body.position.y - velocity.y * packetLead
       altitudeOffset += k * (correction - altitudeOffset)
       if !aligned || elapsed > 1 || estimate.error < sigma(n) {
-        position = body.position + velocity * 0.08
-        startVariance = square(estimate.error) + square(n.speed * 0.08)
+        position = body.position + velocity * packetLead
+        startVariance = square(estimate.error) + square(n.speed * packetLead)
         // Heading error is correlated across the flight. Only the
         // fraction of a new observation actually fused contributes
         // its exposure timing uncertainty.
         let floor = square(max(n.heading, 0.005))
         let prior = max(0, headingVariance - floor)
-        headingVariance = floor + square(1 - k) * prior + square(k * rate * 0.03)
+        headingVariance = floor + square(1 - k) * prior + square(k * rate * clockSigma)
         // The uncertainty of the pressure datum is common to all
         // subsequent heights. Only independent noise averages down.
         startVariance += square(n.height)
@@ -257,7 +266,7 @@ struct Navigation {
     let lever = V(
       arm.x, cos(inclination) * arm.y - sin(inclination) * arm.z,
       sin(inclination) * arm.y + cos(inclination) * arm.z)
-    return Pose(position: position - velocity * 0.08 + turn(lever, heading), rotation: q)
+    return Pose(position: position - velocity * packetLead + turn(lever, heading), rotation: q)
   }
 
   /// A pose from older stereo landmarks is a local camera measurement.
@@ -315,16 +324,16 @@ struct Navigation {
     }
     let age = imageTime - lastCue
     let speedError = hypot(n.speed, length(velocity) * sqrt(headingVariance + square(n.scale)))
-    let timing = hypot(length(velocity), speedError) * 0.08 / sqrt(3)
+    let timing = hypot(length(velocity), speedError) * hypot(clockSigma, 0.08 / sqrt(3))
     let error = hypot(sigma(n), timing)
     guard age >= 0, age <= 0.5, error.isFinite, error < 5 else { return nil }
     let confidence = min(0.85, 1 / (1 + speedError * 3 + age + 0.1 * error))
     let q = SIMD4(0, sin(-heading / 2), 0, cos(heading / 2))
-    let body = Pose(position: position - velocity * 0.08, rotation: q)
+    let body = Pose(position: position - velocity * packetLead, rotation: q)
     evidence = field.valid == 0 && lastAbsolute == lastCue ? .gps : .coast
     return PoseEstimate(
       time: lastCue, state: confidence > 0.5 ? .locked : .weak, body: body,
       velocity: velocity, error: error, confidence: confidence, source: .gps,
-      velocityError: speedError)
+      velocityError: hypot(speedError + n.bias, acceleration * (abs(packetLead) + clockSigma)))
   }
 }

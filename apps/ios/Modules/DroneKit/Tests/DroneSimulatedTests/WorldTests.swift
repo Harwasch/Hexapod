@@ -115,3 +115,34 @@ import Testing
   #expect(state.estimate(survey: true, trackerStress: true).state == .lost)
   #expect(state.estimate(survey: true, trackerStress: true).body == nil)
 }
+
+@Test func launchHeightUsesInstalledHull() {
+  let h = SimulatedWorld.profile.halfExtents
+  #expect(h.y == 0.032)
+  #expect(SimulatedWorld(home: 1).launch.position.y == h.y)
+}
+
+@Test func draftEdgesCanDifferAcrossOpeningAndReverse() {
+  let field = SimulatedDraught(k: 3, near: 2, far: -2, plane: -1, balanced: 2, reverseAt: 1, duration: 2)
+  #expect(field.change(z: 0, elapsed: 0) == 0)
+  #expect(field.change(z: -1.1, elapsed: 0.99) == -4)
+  #expect(field.change(z: -1.1, elapsed: 1) == 0)
+  #expect(SimulatedWorld.profile.rotorDrag == 1)
+}
+
+@Test func draughtPulseEndsWithoutLendingTheServoStrongerBrakes() async throws {
+  let standard = SimulatedDraught()
+  #expect(standard.change(z: 0, elapsed: 0) == 0.45)
+  #expect(standard.change(z: 0, elapsed: 600) == 0.45)
+  #expect(SimulatedDraught(duration: 0.65).change(z: 0, elapsed: 0.66) == 0)
+  let drone = SimulatedDrone(world: .init(home: 7))
+  _ = await drone.connect()
+  try await drone.takeOff()
+  _ = await drone.advance(by: 4)
+  await drone.setDraught(.init(k: 1, near: 2, far: 2, duration: 0.501))
+  let edge = await drone.advance(by: 0.5).truth.velocity.x
+  let after = await drone.advance(by: 0.01).truth.velocity.x
+  #expect(edge > 0.4 && after < edge)
+  // Still-air damping can assist the 0.9 m/s² servo after the pulse.
+  #expect(edge - after <= (edge + 0.9) * 0.01)
+}

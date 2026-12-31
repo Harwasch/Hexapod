@@ -8,12 +8,13 @@ struct WidePass {
   var lanes: [Flat] = []
   var breadcrumb: [Point]
   var returning = false
-  var done = false
   var closest = Double.infinity
   var advanced = 0.0
   var strips = [Strip]()
   var observed = Detail()
   var near = false
+  private var dwellGoal: Flat?
+  private var dwellSince = 0.0
   var crossingFrom: Flat?
   var cameraBias = 0.0
   var broadside = false
@@ -28,6 +29,8 @@ struct WidePass {
   var nextShortcut = 0.0
   var horizonUntil = 0.0
   var searchingYaw = false
+  private var baselineAxis: Point?
+  private(set) var samplingLaunch = false
   var weakSince: Double?
   var speedRule = "clearance"
   var start = 0.0
@@ -36,7 +39,8 @@ struct WidePass {
   var length = 0.0
   var turnUntil = 0.0
   var remembered = -Double.infinity
-  var countdown = 12.0
+  var quote: ExplorerHomeRoute?
+  var countdown = FlightBudget.touchdown
   var desiredHeight: Double
 
   init(mission: Mission, home: Point, ceiling: Double) {
@@ -44,6 +48,27 @@ struct WidePass {
     breadcrumb = [home]
     desiredHeight = home.y
     replace(with: mission, ceiling: ceiling)
+  }
+
+  func atPad(_ p: Point) -> Bool {
+    returning && hypot(p.x - home.x, p.z - home.z) < 0.10 && abs(p.y - home.y) < 0.4
+  }
+
+  // Preserve the survey and its outstanding strips. A failed first
+  // connector should not send the next pass to the same endpoint.
+  mutating func resume(at p: Point, now: Double) {
+    returning = false
+    lanes = []
+    breadcrumb = [home]
+    closest = .infinity
+    advanced = now
+    lastMotion = now
+    previous = p
+    weakSince = nil
+    searchingYaw = false
+    blockedSide = nil
+    dwellGoal = nil
+    quote = nil  // Retain the last price until the next accepted fix.
   }
 
   mutating func replace(with mission: Mission, ceiling: Double) {
@@ -160,12 +185,16 @@ struct WidePass {
 
   mutating func wish(
     map: Volume, profile: DroneProfile, body: Pose, pose: PoseEstimate, remaining: Double,
-    now: Double, field: LandmarkField? = nil
+    now: Double, field: LandmarkField? = nil, observationAge: Double? = nil
   ) -> FlightWish {
+    quote = nil
+    samplingLaunch = false
     let p = body.position
     let age = now - pose.time
     let hover = FlightWish(phase: .hover, gimbalPitch: -0.1)
-    guard let brake = profile.fullStick?.braking, brake > 0 else { return hover }
+    guard let brake = profile.fullStick?.braking, brake > 0,
+      map.allowsTransit(pose, at: now, profile: profile)
+    else { return hover }
     let nominal =
       Point(
         hypot(profile.halfExtents.x, profile.halfExtents.z), profile.halfExtents.y,
@@ -176,9 +205,9 @@ struct WidePass {
       lastMotion = now
       previous = p
     }
-    if pose.source == .camera {
-      remembered = pose.time
-      if pose.confidence >= 0.65 {
+    if pose.source == .camera && pose.camera != nil {
+      if pose.forRecovery(at: now) { remembered = pose.time }
+      if pose.forBearing(at: now) {
         if searchingYaw && !returning, let goal = lanes.first {
           // Keep the recovered bearing even when it means flying sideways.
           cameraBias = wrapped(body.yaw - atan2(goal.x - p.x, p.z - goal.y))
@@ -213,15 +242,19 @@ struct WidePass {
         breadcrumb = [home, p]
       }
     }
-    let distance = zip(breadcrumb, breadcrumb.dropFirst()).reduce((p - breadcrumb.last!).length) {
-      $0 + ($1.0 - $1.1).length
-    }
     let pace = min(1.2, max(0.25, length / max(1, now - start)))
     if !returning && lanes.isEmpty {
       choose(from: p, speed: pace, field: field, lens: profile.lens)
       advanced = now
     }
-    countdown = distance / pace + 12 + abs(deltaHome.y) / 0.4 + Double(breadcrumb.count) * 0.5
+    func cost(_ points: [Point]) -> ExplorerHomeRoute? {
+      FlightBudget.price(path: Array(points.reversed()), pose: pose,
+        age: max(age, observationAge ?? age), map: map, profile: profile,
+        landing: FlightBudget.touchdown + abs(deltaHome.y) / 0.4)
+    }
+    quote = cost(breadcrumb)
+    countdown = quote?.total ?? .infinity
+    guard quote != nil else { return hover }
     let searching = weakSince.map { now - $0 } ?? 0
     if !returning
       && (remaining < countdown + 32 || lanes.isEmpty || now - advanced > 7 || now - lastMotion > 13
@@ -231,15 +264,9 @@ struct WidePass {
       advanced = now
       closest = .infinity
     }
-    if returning && deltaHome.length < 0.12 {
-      if pose.source == .camera,
-        case .clear = map.landingShaft(at: p, halfExtents: nominal + pose.positionBound(age: age))
-      {
-        done = true
-        return .init(phase: .land)
-      }
-      return .init(phase: .hover, gimbalPitch: profile.gimbalRange.lowerBound)
-    }
+    // DroneExplorer inspects this column with the same bounded stereo
+    // approach and fresh footprint as every other launch.
+    if atPad(p) { return hover }
 
     // Take the longest independently clear shortcut to a recorded
     // breadcrumb. A blocked corner never grants a straight-line return.
@@ -252,6 +279,9 @@ struct WidePass {
           == r
         {
           breadcrumb.removeSubrange((i + 1)...)
+          quote = cost(breadcrumb)
+          countdown = quote?.total ?? .infinity
+          guard quote != nil else { return hover }
           closest = .infinity
           break
         }
@@ -261,7 +291,15 @@ struct WidePass {
     if !returning, let lane = lanes.first {
       let flat = lane - p.flat
       let run = (flat * flat).sum().squareRoot()
+      if dwellGoal != lane {
+        dwellGoal = lane
+        dwellSince = pose.time
+      }
       if run < 0.65 {
+        // A moving turn is already time on this view. Do not add another
+        // full stop at the end of a long strip.
+        if field != nil && pose.time - dwellSince < BearingCommitment.dwell { return hover }
+        dwellGoal = nil
         if lanes.count == 2 {
           aimAcross(from: p, toward: lanes[1])
         }
@@ -284,6 +322,37 @@ struct WidePass {
       closest = range
       advanced = now
     }
+    // First establish stereo without pivoting away from the spin
+    // landmarks. Commit to a side once. A blocked baseline is a hold,
+    // never permission to assume empty space or turn into a blank view.
+    if !returning, field != nil, pose.forApproach(at: now), pose.camera != nil,
+      length == 0, now - start < 7, (p - home).length < 0.65
+    {
+      samplingLaunch = true
+      let side = Point(cos(body.yaw), 0, sin(body.yaw))
+      let preferred = (side * delta).sum() >= 0 ? side : -side
+      for v in baselineAxis.map({ [$0] }) ?? [preferred, -preferred] {
+        for speed in [0.25, 0.16, 0.08] {
+          let h =
+            nominal + pose.sweepBound(age: age, speed: speed, braking: brake, wind: profile.wind)
+          let stop = speed * (0.35 + age) + speed * speed / (2 * brake)
+          let proof = max(stop, 0.16)
+          guard map.freeTravel(from: p, along: v, halfExtents: h, limit: proof) == proof,
+            map.freeTravel(from: p + v * proof, along: -v, halfExtents: h, limit: proof) == proof
+          else { continue }
+          baselineAxis = v
+          return .init(phase: .explore, velocity: v * speed, gimbalPitch: -0.08)
+        }
+      }
+      return hover
+    }
+    if !returning, baselineAxis != nil {
+      // The first strip can be flown sideways. Keep the bearing that
+      // provided the fix until the next independently planned strip.
+      cameraBias = wrapped(body.yaw - atan2(delta.x, -delta.z))
+      baselineAxis = nil
+      advanced = now
+    }
     // A camera need not turn through 180 degrees when backing up
     // through a freshly mapped lane. Keep observing the same landmarks.
     let bearing = atan2(delta.x, -delta.z) + (returning ? 0 : cameraBias)
@@ -292,11 +361,11 @@ struct WidePass {
       ? bearing : body.yaw
     // Give re-lock priority over nominal lane yaw. Alternating the
     // two commands leaves the camera oscillating above featureless turf.
-    if !returning && searching > 0.95 && pose.source == .camera {
+    if !returning && searching > 0.95 && pose.forRecovery(at: now) {
       searchingYaw = true
       return .init(phase: .turn, turn: 0.84, gimbalPitch: -0.22)
     }
-    let turn = wrapped(angle - body.yaw)
+    let turn = pose.forRecovery(at: now) ? wrapped(angle - body.yaw) : 0
     if abs(turn) > 0.12 || now < turnUntil {
       if abs(turn) < lastHeadingError - 0.08 {
         advanced = now
@@ -319,9 +388,11 @@ struct WidePass {
         // Leave room for the uncertainty increase if the next look
         // down loses a landmark. Only outbound planning spends this
         // smaller envelope. The guard proves the actual return afresh.
-        let relock = !returning && horizonUntil > 0 ? (pose.confidence >= 0.65 ? 0.29 : 0.12) : 0.0
+        let relock = !returning && horizonUntil > 0 ? (pose.forBearing(at: now) ? 0.29 : 0.12) : 0.0
+        let bound = pose.positionBound(age: age)
+        let buffer = max(relock, bound > 0.20 ? bound : 0)
         let free = map.freeTravel(
-          from: p, along: v, halfExtents: nominal + clearance + relock, limit: proof)
+          from: p, along: v, halfExtents: nominal + clearance + buffer, limit: proof)
         guard free > 0 else { continue }
         best = max(
           best,
@@ -395,7 +466,7 @@ struct WidePass {
     // A projected corner can be closed at cruise height even when
     // there is a full lower corridor. Move vertically first in that
     // case, then retry the same long leg.
-    if !returning && !near && pose.source == .camera && speed < 0.32
+    if !returning && !near && pose.forApproach(at: now) && speed < 0.32
       && desiredHeight > home.y + 1.5,
       map.freeTravel(
         from: p, along: Point(0, -1, 0), halfExtents: nominal + lowRadius + 0.25, limit: 1.5) == 1.5
@@ -446,6 +517,14 @@ struct WidePass {
         speed = alternative
       }
     }
+    if pose.source == .camera && !pose.forRecovery(at: now) {
+      // Broad visual support may continue a measured lane only. Do
+      // not spend it on a vertical approach, capture or a pivot.
+      let flat = Point(direction.x, 0, direction.z)
+      guard !near, flat.length > 0.1 else { return hover }
+      direction = flat / flat.length
+      speed = min(0.35, limit(direction))
+    }
     if pose.source == .gps {
       let horizontal = Point(direction.x, 0, direction.z)
       guard horizontal.length > 0.1 else { return hover }
@@ -463,11 +542,11 @@ struct WidePass {
       speedRule = "confidence"
       return .init(
         phase: returning ? .goHome : .explore, velocity: direction * min(speed, 0.35),
-        gimbalPitch: !returning && searching < 0.35 && speed > 0.35 ? -1.1 : -0.14)
+        gimbalPitch: !returning && searching < 0.35 && speed > 0.35 ? PassCamera.wallLimit : -0.14)
     }
     let cycle = (now - start).truncatingRemainder(dividingBy: 8)
     let overview = now < horizonUntil ? 0.43 : min(1.24, 0.58 + (p.y - home.y) * 0.09)
-    let homePitch = deltaHome.length < 4 ? profile.gimbalRange.lowerBound : -0.85
+    let homePitch = deltaHome.length < 4 ? PadView.pitch : -0.85
     let pitch: Double
     if returning {
       pitch = homePitch
@@ -483,7 +562,7 @@ struct WidePass {
         && map.freeTravel(
           from: p, along: direction, halfExtents: nominal + lowRadius,
           limit: 4) < 4
-      pitch = probe ? -0.08 : near ? -1.30 : -overview
+      pitch = probe ? -0.08 : near ? PassCamera.wallLimit : max(PassCamera.wallLimit, -overview)
     }
     let move = min(speed, range * 1.2)
     speedRule = move < speed ? "standoff" : "clearance"

@@ -17,6 +17,9 @@ func freiburgXYZ() async throws {
   var keys = [SpinScan.Keyframe]()
   let tracker = DroneTracker()
   var log = FlightLog()
+  let trainingOnly = ProcessInfo.processInfo.environment["TRAIN_ONLY"] != nil
+  var training = DepthScore()
+  var heldOut = DepthScore()
   while let record = try file.read(upToCount: 64 + n * 5) {
     try #require(record.count == 64 + n * 5)
     let t = record.prefix(64).withUnsafeBytes { Array($0.bindMemory(to: Double.self)) }
@@ -45,11 +48,62 @@ func freiburgXYZ() async throws {
       // The handheld sensor looks down at a desk. Model a fixed 45° mount
       // so a tilted camera does not imply an inverted aircraft.
       let mount = Telemetry(receivedAt: f.time, flight: .unknown, gimbalPitch: -Double.pi / 4)
+      let start = log.depths.count
+      let previous = log.maps
       await log.run(tracker, view, mount)
+      if log.maps > previous {
+        if index < 540 {
+          training.add(log, start)
+        } else {
+          heldOut.add(log, start)
+        }
+      }
     }
     index += 1
+    if trainingOnly && index == 540 { break }
+  }
+  training.check("train")
+  if !trainingOnly {
+    #expect(index == 796)
+    heldOut.check("held out")
   }
   try log.report("freiburg")
   #expect(log.confident > log.ms.count / 2)
   #expect(log.worst <= 0.2)
+}
+
+// Score the same pixel residuals as FlightLog. Never discard a bad
+// comparison, including a point straddling a depth discontinuity.
+private struct DepthScore {
+  var count = 0, maps = 0, precise = 0, usable = 0, usablePixels = 0
+  var actual = 0.0, claimed = 0.0, worst = 0.0
+  var over = 0
+  mutating func add(_ log: FlightLog, _ first: Int) {
+    maps += 1
+    guard first < log.depths.count else { return }
+    let sigma = log.depthClaims[first]
+    if sigma <= 0.10 { precise += 1 }
+    if sigma <= 0.25 {
+      usable += 1
+      usablePixels += log.depths.count - first
+    }
+    var square = 0.0
+    for i in first..<log.depths.count {
+      square += log.depths[i] * log.depths[i]
+      claimed += log.depthClaims[i] * log.depthClaims[i]
+      count += 1
+    }
+    actual += square
+    let rms = sqrt(square / Double(log.depths.count - first))
+    worst = max(worst, rms)
+    if rms > sigma { over += 1 }
+  }
+  func check(_ name: String) {
+    print(
+      "real", name, "maps", maps, "within 25%", usable, "within 10%", precise, "pixels", count,
+      usablePixels, "RMS", sqrt(actual / Double(count)), sqrt(claimed / Double(count)),
+      "views over", over, "worst", worst)
+    #expect(maps > 0 && usable > 0 && count > 0)
+    #expect(actual <= claimed)
+  }
 }
