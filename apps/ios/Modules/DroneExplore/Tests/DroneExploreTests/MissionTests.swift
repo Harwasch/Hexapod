@@ -69,3 +69,34 @@ import Testing
   map.mark(Key(0, 6, 0), solid: true)
   #expect(map.fineReturn(from: a, to: b, box: box).isEmpty)
 }
+
+@Test func alternateLaunchRestoresViewsWithoutOldClearance() async throws {
+  let w = SimulatedWorld(site: .factory)
+  let b = try w.launching(at: .init(0, 16))
+  let site = AreaProposal(
+    id: "factory", name: "Factory", source: .plan, outline: w.space.outline, error: 0.2)
+  let a = try #require(site.confirmedByPersonPress(shown: site, at: 0))
+  let m = Mission(
+    scan: [a], mayFly: [a], launches: [w.launch.position, b.launch.position], heightLimit: 5)
+  let e = DroneExplorer()
+  try await e.configure(mission: m, aircraftCeiling: 6, legalCeiling: 8)
+  try await e.begin(
+    scan: w.spinScan(rgb: false, extended: true), space: w.space, profile: SimulatedWorld.profile,
+    resume: nil)
+  for i in 1...2 {
+    await e.observe(
+      w.depth(
+        camera: SimulatedWorld.pose(at: Point(Double(i), 1.2, 0), yaw: 0, pitch: -1.3),
+        time: Double(i)))
+  }
+  let progress = await e.progress()
+  #expect(progress.coverage > 0)
+  let checkpoint = try await e.saved()
+  try await e.begin(
+    scan: b.spinScan(rgb: false, extended: true), space: b.space, profile: SimulatedWorld.profile,
+    resume: checkpoint)
+  #expect(await e.progress().coverage == progress.coverage)
+  let old = await e.freeSpace().freeTravel(
+    from: Point(0, 1, 0), along: Point(1, 0, 0), halfExtents: .zero, limit: 1)
+  #expect(old == 0)
+}

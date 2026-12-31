@@ -77,13 +77,16 @@ struct Reachability {
   }
 
   func reachable(_ patch: Surface.Patch) -> Bool {
-    let normal = patch.normal, p = patch.centre
+    let normal = patch.normal
+    let p = patch.centre
     // Exterior faces have no possible positive-incidence witness.
-    let a = world.space.outline[0], b = world.space.outline[2]
-    if p.y < world.groundHeight(x: p.x) || (normal.y > 0 && p.y >= world.space.ceiling-gap.y)
-      || (normal.y == -1 && p.y <= world.space.floor+gap.y)
-      || (normal.x == -1 && p.x <= a.x+gap.x) || (normal.x == 1 && p.x >= b.x-gap.x)
-      || (normal.z == -1 && p.z <= a.y+gap.z) || (normal.z == 1 && p.z >= b.y-gap.z) {
+    let a = world.space.outline[0]
+    let b = world.space.outline[2]
+    if p.y < world.groundHeight(x: p.x) || (normal.y > 0 && p.y >= world.space.ceiling - gap.y)
+      || (normal.y == -1 && p.y <= world.space.floor + gap.y)
+      || (normal.x == -1 && p.x <= a.x + gap.x) || (normal.x == 1 && p.x >= b.x - gap.x)
+      || (normal.z == -1 && p.z <= a.y + gap.z) || (normal.z == 1 && p.z >= b.y - gap.z)
+    {
       return false
     }
     let boxes = objects(patch.centre)

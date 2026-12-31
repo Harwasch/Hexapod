@@ -83,12 +83,13 @@ import Testing
 @Test func arrivingPlatformCannotReplaceKnownGround() {
   let w = SimulatedWorld()
   var s = Survey(volume: Volume(space: w.space, launch: w.launch.position))
-  let p = Point(0,1.26,0), h = Point(repeating: 0.32)
-  for f in w.spinScan().keyframes { s.observe(f.depth,spin: true) }
-  var d = w.depth(camera: SimulatedWorld.pose(at: p,yaw: 0,pitch: -.pi/2),time: 2)
-  d.metres = .init(repeating: 0.82,count: d.metres.count)
+  let p = Point(0, 1.26, 0)
+  let h = Point(repeating: 0.32)
+  for f in w.spinScan().keyframes { s.observe(f.depth, spin: true) }
+  var d = w.depth(camera: SimulatedWorld.pose(at: p, yaw: 0, pitch: -.pi / 2), time: 2)
+  d.metres = .init(repeating: 0.82, count: d.metres.count)
   s.observe(d)
-  if case .clear = s.volume.landingShaft(at: p,halfExtents: h) {
+  if case .clear = s.volume.landingShaft(at: p, halfExtents: h) {
     Issue.record("an elevated platform cannot replace measured support")
   }
 }
@@ -98,18 +99,19 @@ import Testing
   var map = Volume(space: world.space, launch: world.launch.position)
   for x: Int32 in -10...10 {
     for z: Int32 in -10...10 {
-      for y: Int32 in 2...14 { map.mark(Key(x,y,z),solid: false) }
+      for y: Int32 in 2...14 { map.mark(Key(x, y, z), solid: false) }
     }
   }
-  let a = Point(-0.8,0.82,0.96), b = Point(0.92,1.78,-0.8)
-  let h = Point(0.22,0.2,0.2)
-  #expect(map.clear(a,b,h))
+  let a = Point(-0.8, 0.82, 0.96)
+  let b = Point(0.92, 1.78, -0.8)
+  let h = Point(0.22, 0.2, 0.2)
+  #expect(map.clear(a, b, h))
   for i in 0...100 {
     var obstacle = map
-    let p = a + (b-a)*(Double(i)/100)
-    obstacle.mark(Key(p+Point(0.22,0.2,-0.2)),solid: true)
-    #expect(!obstacle.clear(a,b,h))
-    #expect(!obstacle.clear(b,a,h))
+    let p = a + (b - a) * (Double(i) / 100)
+    obstacle.mark(Key(p + Point(0.22, 0.2, -0.2)), solid: true)
+    #expect(!obstacle.clear(a, b, h))
+    #expect(!obstacle.clear(b, a, h))
   }
 }
 
@@ -117,9 +119,12 @@ import Testing
   for site in SimulatedWorld.Site.allCases {
     let world = SimulatedWorld(site: site)
     let e = DroneExplorer()
-    try await e.begin(scan: world.spinScan(rgb: false,extended: true),space: world.space,profile: SimulatedWorld.profile,resume: nil)
-    let d = await e.freeSpace().freeTravel(from: world.launch.position, along: Point(0,1,0),
-      halfExtents: .init(0.318,0.18,0.318),limit: 1.32)
+    try await e.begin(
+      scan: world.spinScan(rgb: false, extended: true), space: world.space,
+      profile: SimulatedWorld.profile, resume: nil)
+    let d = await e.freeSpace().freeTravel(
+      from: world.launch.position, along: Point(0, 1, 0),
+      halfExtents: .init(0.318, 0.18, 0.318), limit: 1.32)
     #expect(d == 1.32, "incomplete launch sweep in \(site)")
   }
 }

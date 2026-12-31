@@ -60,7 +60,8 @@ extension Volume {
           s.error <= 0.05, observation - s.seen <= 0.4
         else { return .unknown }
         guard let prior = terrain[col], abs(prior - s.height) <= 0.10,
-          s.high - s.low <= 0.18 else { return .blocked }
+          s.high - s.low <= 0.18
+        else { return .blocked }
         oldest = min(oldest, s.seen)
         top = max(top, s.height)
         bottom = min(bottom, s.height)
