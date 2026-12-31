@@ -85,6 +85,11 @@ has it first). Its one function, `/deposit`, takes the refundable drone deposit 
 `STRIPE_SECRET_KEY` are set; the amount is in `apps/home/functions/price.js`. It says `noindex` in two
 places (`apps/home/index.html`, `infra/home/_headers`); take both out when it is promoted.
 
+A preview of the app can go to `https://new-design.twin-web-f57.pages.dev` (Pages branch `new-design`) with
+target `new-design`, dispatched on the branch to try. It never touches the live site, but it uses the live
+API and real places. The API needs `DESIGN_SITE_ORIGIN` (`fly.toml`) first, and Neon Auth needs the address
+among its trusted domains. How to take it all back is noted at the `web` job in `deploy.yml`.
+
 To be told of each new scan request, save a Slack incoming webhook or a private `https://ntfy.sh/<topic>`
 address as the repository secret `SCAN_REQUEST_ALERT_URL` and deploy `api`. The message says only that a
 request came in.

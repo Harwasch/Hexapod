@@ -494,7 +494,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             *settings.api_cors_origins,
             *(
                 origin
-                for site in (settings.globe_site_origin, settings.home_site_origin)
+                for site in (
+                    settings.globe_site_origin,
+                    settings.home_site_origin,
+                    settings.design_site_origin,
+                )
                 if (origin := site.strip().rstrip("/"))
             ),
         ],
