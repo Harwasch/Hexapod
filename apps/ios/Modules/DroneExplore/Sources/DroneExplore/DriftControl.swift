@@ -14,6 +14,13 @@ struct DriftControl {
   private var moving: Point?
   private(set) var expired = false
 
+  func waited(at now: Double) -> Double { waiting.map { now - $0 } ?? 0 }
+
+  mutating func brake() {
+    moving = nil
+    quiet = nil
+  }
+
   static func worldVelocity(_ velocity: Point, body: Pose) -> Point {
     // Use the guard's normalization even for near-unit quaternions.
     let q = body.rotation
@@ -186,5 +193,44 @@ struct DriftControl {
       speed *= 0.75
     }
     return 0
+  }
+}
+
+/// A settled start is always preferred. A recent guard acknowledgement
+/// permits asking about ONE slow transition while waiting for cross drift
+/// to fade. A blocked transition restores strict settling for the sortie.
+/// No guard feedback (including legacy callers) means strict settling.
+struct GuardResponse {
+  private var acknowledged = -Double.infinity
+  private var awaiting = false
+  private var declined = false
+
+  mutating func observe(_ reason: FlightGuardCore.Reason, at now: Double) {
+    if awaiting && reason != .explorer { declined = true }
+    awaiting = false
+    acknowledged = reason == .explorer ? now : -.infinity
+  }
+
+  mutating func transition(
+    _ wish: FlightWish, waited: Double, visual: Point?, controller: Point?,
+    sigma: Double, now: Double, prove: (Point, Double) -> Double
+  ) -> FlightWish? {
+    guard !declined, !awaiting, (0...0.15).contains(now - acknowledged),
+      (0.5..<DriftControl.timeout).contains(waited), wish.velocity.sane,
+      wish.velocity.length > 0.01, wish.phase == .explore || wish.phase == .goHome,
+      let visual, let controller, visual.sane, controller.sane,
+      sigma.isFinite, sigma >= 0, (visual - controller).length <= 3 * sigma,
+      (visual * controller).sum() >= 0, max(visual.length, controller.length) <= 0.10
+    else { return nil }
+    let aim = wish.velocity / wish.velocity.length
+    guard DriftControl.ray(toward: aim, visual: visual, controller: controller) == nil else {
+      return nil
+    }
+    let speed = min(0.2, wish.velocity.length)
+    let clear = prove(aim, speed)
+    guard clear.isFinite, clear > 0 else { return nil }
+    awaiting = true
+    return .init(
+      phase: wish.phase, velocity: aim * min(speed, clear), gimbalPitch: wish.gimbalPitch)
   }
 }

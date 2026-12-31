@@ -82,6 +82,8 @@ public actor DroneExplorer: DroneExploring {
   private var camera = PassCamera()
   private var recovery = Recovery()
   private var drift = DriftControl()
+  private var response = GuardResponse()
+  private var sentMove = false
   private var dwelling = 0.0
   private var dwellPicture: Double?
   private var steeringGoal: Point?
@@ -192,6 +194,8 @@ public actor DroneExplorer: DroneExploring {
     camera = PassCamera()
     recovery = Recovery()
     drift = DriftControl()
+    response = GuardResponse()
+    sentMove = false
     dwelling = 0
     dwellPicture = nil
     steeringGoal = nil
@@ -390,6 +394,11 @@ public actor DroneExplorer: DroneExploring {
   {
     guard let profile, time.isFinite, time == lastTime, time > feedbackAt else { return }
     feedbackAt = time
+    response.observe(reason, at: time)
+    if reason != .explorer {
+      drift.brake()
+      if reason == .blocked && sentMove { transit?.refuse(at: time) }
+    }
     measuredAt =
       reason == .explorer && (0..<profile.wind).contains(windAllowance) ? time : -.infinity
   }
@@ -474,6 +483,7 @@ public actor DroneExplorer: DroneExploring {
 
   public func wish(pose: PoseEstimate, telemetry t: Telemetry, now: Double) -> FlightWish {
     positioning = false
+    sentMove = false
     let previous = lastPose?.time
     var wish = navigate(pose: pose, telemetry: t, now: now)
     guard trackerAware, let survey, let profile, let body = pose.body, lastPose == pose,
@@ -508,14 +518,24 @@ public actor DroneExplorer: DroneExploring {
         crossingSpeed: DriftControl.cruise)
     }
     if pose.source == .camera, pose.camera != nil {
-      wish = drift.shape(
-        wish, position: body.position, visual: pose.velocity,
-        controller: t.velocity.map { DriftControl.worldVelocity($0, body: body) },
-        picture: pose.time, telemetry: t.receivedAt, now: now
-      ) { direction, request in
+      let requested = wish
+      let controller = t.velocity.map { DriftControl.worldVelocity($0, body: body) }
+      func prove(_ direction: Point, _ request: Double) -> Double {
         DriftControl.speed(
           direction: direction, request: request, pose: pose, telemetry: t,
           profile: profile, map: survey.volume, now: now)
+      }
+      wish = drift.shape(
+        requested, position: body.position, visual: pose.velocity, controller: controller,
+        picture: pose.time, telemetry: t.receivedAt, now: now, prove: prove)
+      if wish.phase == .hover, transit == nil, !padPass.active, !positioning,
+        profile.simulated, pose.confidence >= 0.75, pose.error <= 0.08,
+        let alternative = response.transition(
+          requested, waited: drift.waited(at: now),
+          visual: pose.velocity, controller: controller, sigma: pose.velocityError, now: now,
+          prove: prove)
+      {
+        wish = alternative
       }
       if let transit, transit.straight {
         // No bend, corrective yaw or sideways correction inside the frame.
@@ -539,6 +559,7 @@ public actor DroneExplorer: DroneExploring {
     } else {
       drift = DriftControl()
     }
+    sentMove = wish.velocity.length > 0
     wish.gimbalPitch = nil
     guard pose.confidence >= 0.75, pose.error <= 0.08, pose.source == .camera,
       let optical = pose.camera, optical.sane, let stage
