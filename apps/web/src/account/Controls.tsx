@@ -10,7 +10,7 @@ import {
 import { createPortal } from "react-dom";
 import { CircleAlert, LoaderCircle, WifiOff, X } from "lucide-react";
 import { Actions, type Action } from "./actions";
-import { Refused } from "./api";
+import { MailFailure, Refused } from "./api";
 
 function network(listener: () => void) {
   window.addEventListener("online", listener);
@@ -154,6 +154,12 @@ export function Page({
     setStatus("Saving");
     void Promise.resolve()
       .then(action.run)
+      .then((result) => {
+        if (result && typeof result === "object" && "delivery" in result) {
+          if (result.delivery === "unconfigured") action.success = "Shared · Email off";
+          if (result.delivery === "unknown") action.success = "Shared · Email unconfirmed";
+        }
+      })
       .then(() => {
         if (!active.current) return;
         setStatus(action.success ?? "");
@@ -179,6 +185,7 @@ export function Page({
               ? "No longer available"
               : "Couldn’t complete",
         );
+        if (error instanceof MailFailure) setStatus(error.notice);
         if (stale) refresh((n) => n + 1);
       })
       .finally(() => {

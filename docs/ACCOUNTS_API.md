@@ -27,9 +27,12 @@ insufficient role, 404 for unavailable resources, 409 for conflicts and 429 for 
   original organization becomes a team without moving its places.
 - Owners and Admins use `GET /invites`, `POST /invites` with `{email, role}`,
   `POST /invites/{invite_id}/resend` or `DELETE /invites/{invite_id}`.
-  A resend replaces the seven-day invitation. Read `#invite=<token>` once,
+  A resend of an active invitation keeps the same link and seven-day deadline.
+  Changing the role or renewing after expiry issues a new link. Read `#invite=<token>` once,
   clear the fragment, then sign in with a matching verified address.
-  `POST /invites/accept` with `{token}` selects the team.
+  The website keeps the pending invitation in tab storage for up to ten minutes
+  during Google sign-in. Confirm with Accept. `POST /invites/accept` with
+  `{token}` selects the team.
   Removal and demotion also revoke the member's pending invitations and place keys.
 - A team Owner can `POST /organization/transfer` with `{personId}` to promote
   another member and become Admin atomically. A team Owner can also
@@ -59,7 +62,10 @@ insufficient role, 404 for unavailable resources, 409 for conflicts and 429 for 
 ## Places
 
 - Editors and above use `GET /places/{scene_id}/shares` or POST there with
-  `{email, role}` (viewer or editor). Recipients open that place while signed
+  `{email, role}` (viewer or editor). The response includes `delivery`. A configured
+  relay gets a link to `/scene.html#<scene_id>`. Email grants stay outside the
+  organization list. With `unconfigured`, send that link separately.
+  Recipients open that place while signed
   in with their verified address, without the organization header. A direct
   share alone never allows deleting or restoring the whole place. Hide the
   deleted-places list for Viewers.
@@ -126,9 +132,21 @@ account erasure at the next eligible purge. On gives people seven days.
 
 Configure `INVITE_SMTP_HOST`, `INVITE_SMTP_PORT`, `INVITE_FROM` and an HTTPS
 `PUBLIC_WEB_BASE` for a trusted SMTP relay with implicit TLS. Development uses
-a console sender when unconfigured. Delivery budgets per rolling day are
+a console sender for diagnostics only. Invitations require delivery. Delivery budgets per rolling day are
 `INVITE_ORGANIZATION_PER_DAY` (100), `INVITE_SENDER_PER_DAY` (30) and
-`INVITE_ADDRESS_PER_DAY` (10), including resends.
+`INVITE_ADDRESS_PER_DAY` (10), including resends, refusals and place mail.
+
+The grant and attempt commit before SMTP. On a definite refusal, the API
+undoes the unchanged grant and returns `409 delivery_refused`. With an
+uncertain handoff, the grant stays active. Invitations return
+`409 delivery_unknown` and place shares return `delivery: unknown`. A relay
+acknowledgement gives `delivery: sent` for place shares. Check the list before
+retrying. Revoke an invitation to cancel all copies.
+
+Invitation links use a keyed digest of the grant and deadline. Keep the API
+write key consistent across machines. Acceptance checks the stored hash, so
+key rotation alone leaves outstanding invitations valid. Resending a link
+issued under another key or by an earlier release replaces that link.
 
 Ownership notices use the same sender. A pending notice is a random ID on the
 membership. The delivery worker can retry with

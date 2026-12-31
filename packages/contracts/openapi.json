@@ -24586,6 +24586,65 @@
         "title": "PlaceScenes",
         "type": "object"
       },
+      "PlaceShareDelivery": {
+        "additionalProperties": false,
+        "properties": {
+          "delivery": {
+            "default": "unconfigured",
+            "enum": [
+              "sent",
+              "unknown",
+              "unconfigured"
+            ],
+            "title": "Delivery",
+            "type": "string"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "expiresAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expiresat"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "viewer",
+              "editor"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "role",
+          "expiresAt"
+        ],
+        "title": "PlaceShareDelivery",
+        "type": "object"
+      },
       "PlaceShareRead": {
         "additionalProperties": false,
         "properties": {
@@ -59209,7 +59268,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PlaceShareRead"
+                  "$ref": "#/components/schemas/PlaceShareDelivery"
                 }
               }
             },

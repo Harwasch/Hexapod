@@ -169,7 +169,7 @@ def test_invites(api: TestClient, sent: list[str], db: Session) -> None:
     path = V + "/invites/" + i
     assert api.post(path + "/resend", headers=b).status_code == 404
     assert api.post(path + "/resend", headers=a).status_code == 200
-    assert accept(api, b, first).status_code == 404
+    assert sent[-1] == first
     assert api.delete(path, headers=a).status_code == 204
     assert accept(api, b, sent[-1]).status_code == 404
     i = issue(api, a, "b")

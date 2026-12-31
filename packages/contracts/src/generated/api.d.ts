@@ -15729,6 +15729,29 @@ export interface components {
             /** Scenes */
             scenes: components["schemas"]["PlaceSceneRead"][];
         };
+        /** PlaceShareDelivery */
+        PlaceShareDelivery: {
+            /**
+             * Delivery
+             * @default unconfigured
+             * @enum {string}
+             */
+            delivery?: "sent" | "unknown" | "unconfigured";
+            /** Email */
+            email: string | null;
+            /** Expiresat */
+            expiresAt: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "viewer" | "editor";
+        };
         /** PlaceShareRead */
         PlaceShareRead: {
             /** Email */
@@ -21314,6 +21337,7 @@ export type SchemaPlacementStep = components['schemas']['PlacementStep'];
 export type SchemaPlaceObservation = components['schemas']['PlaceObservation'];
 export type SchemaPlaceSceneRead = components['schemas']['PlaceSceneRead'];
 export type SchemaPlaceScenes = components['schemas']['PlaceScenes'];
+export type SchemaPlaceShareDelivery = components['schemas']['PlaceShareDelivery'];
 export type SchemaPlaceShareRead = components['schemas']['PlaceShareRead'];
 export type SchemaPlaceUpdate = components['schemas']['PlaceUpdate'];
 export type SchemaPlanArea = components['schemas']['PlanArea'];
@@ -33345,7 +33369,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PlaceShareRead"];
+                    "application/json": components["schemas"]["PlaceShareDelivery"];
                 };
             };
             /** @description Validation Error */

@@ -19,6 +19,11 @@ export class Refused extends Error {
   }
 }
 
+export class MailFailure extends Refused {
+  constructor(readonly notice: string) {
+    super(409);
+  }
+}
 async function request(
   path: string,
   headers: Record<string, string>,
@@ -35,6 +40,15 @@ async function request(
     redirect: "error",
     signal: AbortSignal.timeout(30000),
   });
+  if (
+    response.status === 409 &&
+    method === "POST" &&
+    (path.startsWith("/invites") || path.endsWith("/shares"))
+  ) {
+    const problem = (await response.json().catch(() => null)) as { code?: string } | null;
+    if (problem?.code === "delivery_refused") throw new MailFailure("Email not sent");
+    if (problem?.code === "delivery_unknown") throw new MailFailure("Email unconfirmed");
+  }
   if (!response.ok && !(path === "/me" && method === "DELETE" && response.status === 409))
     throw new Refused(response.status);
   return response;
