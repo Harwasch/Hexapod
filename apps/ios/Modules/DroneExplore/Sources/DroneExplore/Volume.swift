@@ -8,24 +8,31 @@ struct Volume: FreeSpace {
   let launch: Point
   // Negative = solid. Three distinct observations through it to re-open.
   var evidence = Tiles()
+  var atlas: SurveyGrid?
+  var speedCap = 1.5
   var mission: Mission?
+  var parcel: Mission?
   var limit = Double.infinity
   var weak: Set<Key> = []
   var firstRange: [Key: Point] = [:]
   var support: [Key: Support] = [:]
   var recent = Set<Key>()
+  var rangeError = 0.0
+  var captureBound = 0.0
   var observation = -Double.infinity
   var poles: [Flat] = []
   var invalidPoles = false
   var floorReturns: Set<Key> = []
   var pad: Set<Key> = []
   var padObstacle: Set<Key> = []
+  var padPeaks = [Key: Double]()
   var lintels: Set<Key> = []
   var allowed: [Key: Bool] = [:]
   var ground = true
   var padHeight: Double { measuredPad ?? space.floor }
   var measuredPad: Double?
   var terrain = [Key: Double]()
+  var terrainError = [Key: Double]()
 
   func state(_ key: Key) -> State {
     let n = evidence[key]
@@ -58,7 +65,9 @@ struct Volume: FreeSpace {
   }
 
   func permitted(_ a: Point, _ b: Point, _ h: Point) -> Bool {
-    guard !invalidPoles, mission?.allows(from: a, to: b, halfExtents: h) != false else {
+    guard !invalidPoles, parcel?.allows(from: a, to: b, halfExtents: h) != false,
+      mission?.allows(from: a, to: b, halfExtents: h) != false
+    else {
       return false
     }
     for i in poles.indices {
@@ -83,6 +92,36 @@ struct Volume: FreeSpace {
     }
   }
 
+  // Fit the grade to paired samples on opposite sides of the pad.
+  // A local bump must never define its own reference plane. Keep the
+  // launch height fixed and fall back to flat if the grade is uncertain.
+  mutating func resolvePad() {
+    let centre = Key(launch).column
+    func gradient(_ axis: Key) -> Double {
+      var slopes = [Double]()
+      for i: Int32 in 3...6 {
+        for j: Int32 in -2...2 {
+          let offset = Key(i * axis.x + j * axis.z, 0, i * axis.z + j * axis.x)
+          let other = Key(-offset.x, 0, -offset.z)
+          if let a = terrain[centre + offset], let b = terrain[centre + other] {
+            slopes.append((a - b) / (2 * Double(i) * Key.size))
+          }
+        }
+      }
+      guard slopes.count >= 12 else { return 0 }
+      slopes.sort()
+      guard slopes[slopes.count * 3 / 4] - slopes[slopes.count / 4] < 0.025 else { return 0 }
+      return slopes[slopes.count / 2]
+    }
+    let grade = Flat(gradient(Key(1, 0, 0)), gradient(Key(0, 0, 1)))
+    let gentle = (grade * grade).sum().squareRoot() <= 0.05
+    for (cell, peak) in padPeaks {
+      let d = cell.centre.flat - centre.centre.flat
+      let rise = gentle ? min(0.04, (d * grade).sum()) : 0
+      if peak > padHeight + rise + 0.04 { padObstacle.insert(cell) }
+    }
+  }
+
   mutating func mesh(_ scan: SpinScan) throws {
     guard scan.vertices.count <= 2_000_000, scan.triangles.count <= 6_000_000,
       scan.triangles.count.isMultiple(of: 3)
@@ -90,12 +129,15 @@ struct Volume: FreeSpace {
     for vertex in scan.vertices {
       let p = Point(vertex)
       guard p.sane else { throw DroneFailure.refused("Vertex") }
-      if p.y > padHeight + 0.04 && p.y < padHeight + Key.size + 0.04 {
-        padObstacle.insert(Key(p).column)
+      if p.y > padHeight - 0.04 && p.y < padHeight + Key.size + 0.04 {
+        let col = Key(p).column
+        padPeaks[col] = max(p.y, padPeaks[col] ?? -.infinity)
       }
       overhead(p, uncertainty: 0)
+      atlas?.obstruct(p)
       mark(Key(p), solid: true)
     }
+    resolvePad()
     var budget = 6_000_000
     for i in stride(from: 0, to: scan.triangles.count, by: 3) {
       let t = scan.triangles[i...i + 2]
@@ -112,7 +154,9 @@ struct Volume: FreeSpace {
       if n <= 1 { continue }
       for j in 0...n {
         for k in 0...(n - j) {
-          mark(Key(a + (b * Double(j) + c * Double(k)) / Double(n)), solid: true)
+          let sample = a + (b * Double(j) + c * Double(k)) / Double(n)
+          atlas?.obstruct(sample)
+          mark(Key(sample), solid: true)
         }
       }
     }
@@ -124,9 +168,17 @@ struct Volume: FreeSpace {
   func open(_ key: Key, lifting: Bool) -> Bool {
     guard allowed[key.column] == true, !lintels.contains(key.column) else { return false }
     if lifting && key.y <= Key(Point(0, padHeight + 0.04, 0)).y {
-      return pad.contains(key.column) && !padObstacle.contains(key.column)
+      return evidence.intact(key.tile) && pad.contains(key.column)
+        && !padObstacle.contains(key.column)
     }
-    return evidence[key] == 1
+    if evidence[key] == 1 { return true }
+    if !lifting, let atlas, evidence.intact(key.tile), evidence[key] == 0 {
+      // Fine unknowns can be proved by a complete enclosing coarse
+      // observation. Never override a solid or a lost page.
+      let r = Key.size / 2
+      return atlas.covers(key.centre - r, key.centre + r)
+    }
+    return false
   }
 
   /// Require recent or spin evidence of a level floor in every touchdown
@@ -147,6 +199,14 @@ struct Volume: FreeSpace {
     return true
   }
 
+  // Use the same two floor voxels as at the lowest point of the
+  // outline. Only this extra check below a cruise path uses them.
+  // Both the body sweep and the landing shaft still test occupancy.
+  func obstacleStart(_ column: Key, bottom: Int32) -> Int32 {
+    guard let level = terrain[column] else { return bottom }
+    return max(bottom, Key(Point(0, level, 0)).y + 2)
+  }
+
   // A forced LAND can interrupt any segment. Also avoid flying directly
   // above furniture or steps even when there is clearance at cruise height.
   private func hazardBelow(_ lo: Key, _ hi: Key, leaving: (Key, Key)? = nil) -> Bool {
@@ -156,10 +216,7 @@ struct Volume: FreeSpace {
     for x in lo.x...hi.x {
       for z in lo.z...hi.z {
         if let (a, b) = leaving, x >= a.x, x <= b.x, z >= a.z, z <= b.z { continue }
-        var start = bottom
-        if let level = terrain[Key(x, 0, z)] {
-          start = max(start, Key(Point(0, level + 0.04, 0)).y + 1)
-        }
+        let start = obstacleStart(Key(x, 0, z), bottom: bottom)
         if start >= lo.y { continue }
         for y in start..<lo.y where state(Key(x, y, z)) == .solid { return true }
       }
@@ -184,11 +241,30 @@ struct Volume: FreeSpace {
   /// Sweep the entire box, including corners. Each subdivision tests its
   /// enclosing prism, hence can stop early but can never skip a touched voxel.
   func freeTravel(from p: Point, along v: Point, halfExtents h: Point, limit: Double) -> Double {
-    guard p.sane, abs(v.length - 1) < 1e-5, h.sane, h.min() >= 0, h.max() <= 2,
+    guard p.sane, abs(v.length - 1) < 1e-5, h.sane, h.min() >= 0, h.max() <= 10,
       limit > 0, limit <= 100
     else { return 0 }
     let lift = ground && (p - launch).length < 0.04 && v.y > 0.999999
+    if !lift, let atlas {
+      guard p.y - h.y > space.floor,
+        max(p.y, p.y + v.y * limit) + h.y < min(space.ceiling, self.limit),
+        permitted(p, p + v * limit, h)
+      else { return 0 }
+      var progress = 0.0
+      while progress < limit {
+        let n = min(limit, progress + 0.48)
+        let a = p + v * progress
+        let b = p + v * n
+        let low = Point(min(a.x, b.x), min(a.y, b.y), min(a.z, b.z)) - h
+        let high = Point(max(a.x, b.x), max(a.y, b.y), max(a.z, b.z)) + h
+        guard atlas.covers(low, high), evidence.intact(from: low, to: high) else { return progress }
+        progress = n
+      }
+      return limit
+    }
     var d = 0.0
+    var previous: (Key, Key)?
+    let within = permitted(p, p + v * limit, h)
     while d < limit {
       let next = min(limit, d + Key.size / 2)
       let a = p + v * d
@@ -196,20 +272,38 @@ struct Volume: FreeSpace {
       let l = Point(min(a.x, b.x), min(a.y, b.y), min(a.z, b.z)) - h
       let r = Point(max(a.x, b.x), max(a.y, b.y), max(a.z, b.z)) + h
       if (!lift && l.y <= space.floor) || r.y >= min(space.ceiling, self.limit)
-        || !permitted(a, b, h)
+        || (!within && !permitted(p, b, h))
       {
         return d
       }
       let lo = Key(l)
       let hi = Key(r)
+      if let (l, r) = previous, l == lo, r == hi {
+        d = next
+        continue
+      }
       // If a new obstacle appears below us, retain the ability to turn
       // and leave. Never add another obstructed column to the footprint.
       if !lift && hazardBelow(lo, hi, leaving: (Key(p - h), Key(p + h))) { return d }
       for x in lo.x...hi.x {
         for z in lo.z...hi.z {
-          for y in lo.y...hi.y where !open(Key(x, y, z), lifting: lift) { return d }
+          // Adjacent swept prisms overlap. Read only the faces that
+          // entered this segment. Snapshot evidence is immutable.
+          var bottom = lo.y
+          var top = hi.y
+          if let (l, r) = previous, x >= l.x, x <= r.x, z >= l.z, z <= r.z {
+            if lo.y < l.y {
+              top = min(top, l.y - 1)
+            } else if hi.y > r.y {
+              bottom = max(bottom, r.y + 1)
+            } else {
+              continue
+            }
+          }
+          for y in bottom...top where !open(Key(x, y, z), lifting: lift) { return d }
         }
       }
+      previous = (lo, hi)
       d = next
     }
     return limit
@@ -236,9 +330,20 @@ struct Survey: Sendable {
   var volume: Volume
   var sightings: [Key: Sight] = [:]
   var texture: [Key: Double] = [:]
-  var covered = 0
+  var covered = 0, requested = 0
   var last = -Double.infinity
-  var coverage: Double { Double(covered) / Double(max(1, sightings.count)) }
+  var coverage: Double { Double(covered) / Double(max(1, requested)) }
+
+  /// Reordering or skipping an area must not inherit its percentage.
+  /// Preserve its angular witnesses for discovery and later batteries.
+  mutating func recount() {
+    covered = 0
+    requested = 0
+    for (key, sight) in sightings where volume.scans(key.centre) {
+      requested += 1
+      if sight.covered { covered += 1 }
+    }
+  }
 
   /// Integrate one vote per voxel per frame. The entire two-sigma band
   /// around a return is closed, even when another pixel sees past it.
@@ -252,6 +357,7 @@ struct Survey: Sendable {
       (0...0.25).contains(view.relativeError), view.time.isFinite,
       spin || (view.time > last && view.time >= 0)
     else { return }
+    guard let bound = view.positionBound, (0...2).contains(bound) else { return }
     if !spin { last = view.time }
     let p = view.camera.position
     if let quality = view.texture, (0...1).contains(quality) {
@@ -259,6 +365,8 @@ struct Survey: Sendable {
     }
     if !spin {
       volume.observation = view.time
+      volume.captureBound = max(volume.captureBound, bound)
+      volume.rangeError = max(volume.rangeError, view.relativeError)
       volume.recent.removeAll(keepingCapacity: true)
     }
     if view.poles.count > 32 {
@@ -277,6 +385,10 @@ struct Survey: Sendable {
         }
         volume.poles.append(pole)
       }
+    }
+    if volume.atlas != nil {
+      volume.atlas?.observe(view, spin: spin)
+      if !spin && (p - volume.launch).length > 2.5 { return }
     }
     var supports = [Key: Support]()
     let ranges = view.clearRanges
@@ -297,7 +409,7 @@ struct Survey: Sendable {
           let d = Double(ranges.metres[y * w + x])
           if d.isFinite && d > 0 {
             let length = direction.length
-            let far = min(6, d * length * (1 - 2 * view.relativeError))
+            let far = min(6, d * length * (1 - 2 * view.relativeError) - bound)
             var r = 0.0
             while r + Key.size < far {
               candidates.insert(Key(p + direction * (r / length)))
@@ -310,7 +422,7 @@ struct Survey: Sendable {
         let distance = ray.length
         guard distance <= 12 else { continue }
         let unit = ray / distance
-        let edge = distance * (1 - 2 * view.relativeError)
+        let edge = max(0, distance * (1 - 2 * view.relativeError) - bound)
         let end = p + ray
         let hit = Key(end)
         if unit.y < -0.55 {
@@ -322,13 +434,14 @@ struct Survey: Sendable {
           volume.floorReturns.insert(hit.column)
           if spin { volume.pad.insert(hit.column) }
         }
-        if volume.ground && end.y > volume.padHeight + 0.04
+        if volume.ground && end.y > volume.padHeight + (spin ? -0.04 : 0.04)
           && end.y < volume.padHeight + Key.size + 0.04
         {
-          volume.padObstacle.insert(hit.column)
+          volume.padPeaks[hit.column] = max(end.y, volume.padPeaks[hit.column] ?? -.infinity)
+          if !spin { volume.padObstacle.insert(hit.column) }
         }
         if !spin && distance >= 0.35 && distance <= 5 && view.relativeError <= 0.10
-          && volume.scans(end)
+          && volume.scans(hit.centre)
         {
           if var sight = sightings[hit] {
             if !sight.covered {
@@ -338,7 +451,8 @@ struct Survey: Sendable {
                 sightings[hit] = sight
               }
             }
-          } else if sightings.count < 150_000 {
+          } else {
+            requested += 1
             sightings[hit] = Sight(direction: unit)
           }
         }
@@ -349,7 +463,7 @@ struct Survey: Sendable {
         }
         blocked.insert(hit)
         s = edge
-        while s <= distance * (1 + 2 * view.relativeError) {
+        while s <= distance * (1 + 2 * view.relativeError) + bound {
           blocked.insert(Key(p + unit * s))
           s += Key.size * 0.5
         }
@@ -372,7 +486,16 @@ struct Survey: Sendable {
       let radius = (distance * distance).sum().squareRoot()
       let base = volume.padHeight
       if abs(s.height - base) <= 0.05 + min(0.2, radius * 0.05), s.high - s.low < 0.16 {
-        volume.terrain[k] = min(volume.terrain[k] ?? .infinity, s.height)
+        // Keep the most precise ground reference. A running minimum
+        // drifts downwards as more noisy frames arrive. Never accept
+        // a step up from a previously established lower surface.
+        let error = max(s.error, (s.high - s.low) / 2)
+        if error < (volume.terrainError[k] ?? .infinity),
+          s.height <= (volume.terrain[k] ?? .infinity) + 0.04
+        {
+          volume.terrain[k] = s.height
+          volume.terrainError[k] = error
+        }
       }
       if !spin { volume.recent.insert(k) }
     }

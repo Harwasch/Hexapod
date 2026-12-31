@@ -7,11 +7,15 @@ struct Result: Codable {
   let home: Int, seed: UInt64, fault: String
   let contact: Bool, minimumClearance: Double, coverage: Double, reachableM2: Double
   let landed: Bool, duration: Double, landingError: Double
+  let coarse, close, planM2, facesAtFiveMetres: Double
   let meanStepMS, p95StepMS, maxStepMS: Double
   let peakRSSKiB: Int
   let blockedTicks: Int
   let invisibleWireMetres, maxDistance, maxGPSError: Double
   let entered: Bool
+  let launch: P
+  let battery: Int
+  let breakdown: Breakdown
 }
 
 struct Scene: Codable {
@@ -19,6 +23,7 @@ struct Scene: Codable {
   var seed: UInt64
   var cameras: [Pose] = []
   var coverage: [Double] = []
+  var marks: [SIMD3<Float>]?
 }
 
 struct NoiseModel {
@@ -39,7 +44,7 @@ struct NoiseModel {
         d.metres[i] = 0
       } else if d.metres[i] > 5 {
         // A far, resolved surface supplies a lower bound, never a sky ray.
-        ranges[i] = min(6, d.metres[i]) * 0.9
+        if d.metres[i] < 25 { ranges[i] = min(6, d.metres[i]) * 0.9 }
         d.metres[i] = 0
       } else {
         d.metres[i] *= Float(1 + 0.025 * (random() + random() + random()))
@@ -50,21 +55,40 @@ struct NoiseModel {
   }
 }
 
-func run(_ world: SimulatedWorld, fault: SimulationFault?, output: URL?, trace: Bool) async throws
+struct Campaign {
+  var surface: Surface
+  var plan: Footprint
+  var checkpoint: Data?
+  var battery = 0
+  let launches: [P]
+
+  init(world: SimulatedWorld, launches: [P]) {
+    surface = Surface(world)
+    plan = Footprint(world)
+    self.launches = launches
+  }
+}
+
+func run(
+  _ world: SimulatedWorld, fault: SimulationFault?, output: URL?, trace: Bool,
+  campaign: inout Campaign, saving: Bool = false, trackerStress: Bool = false
+) async throws
   -> Result
 {
   let drone = SimulatedDrone(world: world)
   let explorer = DroneExplorer()
-  var guardCore = FlightGuardCore(profile: drone.profile)
+  let controls = MissionControls(aircraftCeiling: 15, legalCeiling: 12, tieError: 0)
+  var guardCore = FlightGuardCore(profile: drone.profile, controls: controls)
   var noise = NoiseModel(seed: world.seed)
-  var surface = Surface(world)
+  let wide = (world.space.outline[2] - world.space.outline[0]).max() > 20
+  var stereo = Stereo()
+  if wide && output != nil { campaign.plan.marks = [] }
+  campaign.battery += 1
   var scene = Scene(boxes: world.boxes.map { [$0.low, $0.high] }, seed: world.seed)
-  if world.home >= 8 {
+  do {
     let proposal = AreaProposal(
       id: "site", name: "Site", source: .walked, outline: world.space.outline, error: 0.08)
-    guard let area = proposal.confirmedByPersonPress(shown: proposal, at: 0) else {
-      throw DroneFailure.refused("Invalid site")
-    }
+    let area = Area(proposal)
     let avoid = world.boxes.filter { $0.finish == .wire }.compactMap { box in
       let a = box.low.x - 2
       let b = box.high.x + 2
@@ -73,17 +97,25 @@ func run(_ world: SimulatedWorld, fault: SimulationFault?, output: URL?, trace: 
       let strip = AreaProposal(
         id: "wire", name: "Wire", source: .drawn,
         outline: [.init(a, c), .init(b, c), .init(b, d), .init(a, d)], error: 0.2)
-      return strip.confirmedByPersonPress(shown: strip, at: 0)
+      return Area(strip)
     }
-    let mission = Mission(
-      scan: [area], mayFly: [area], avoid: avoid, launches: [world.launch.position],
-      heightLimit: world.space.ceiling)
+    let draft = Mission(
+      scan: [area], mayFly: [area], avoid: avoid, launches: campaign.launches,
+      detail: wide ? .overview : .standard, heightLimit: world.space.ceiling)
+    guard let shown = guardCore.previewMission(draft, at: 0),
+      let mission = guardCore.confirmByPersonPress(shown, current: draft, using: controls, at: 0.1)
+    else { throw DroneFailure.refused("Invalid site") }
     try await explorer.configure(mission: mission, aircraftCeiling: 15, legalCeiling: 12)
   }
+  var scan = world.spinScan(rgb: false, extended: true)
+  stereo.sweep(world, scan: &scan)
   try await explorer.begin(
-    scan: world.spinScan(rgb: false), space: world.space, profile: drone.profile, resume: nil)
+    scan: scan, space: world.space, profile: drone.profile,
+    resume: campaign.checkpoint)
   _ = await drone.connect()
   var state = await drone.advance(by: 0.25)
+  var breakdown = Breakdown()
+  breakdown.spin = Double(scan.keyframes.count) * 0.5
   var timings = [Double]()
   var blocked = 0
   var airborne = false
@@ -111,21 +143,38 @@ func run(_ world: SimulatedWorld, fault: SimulationFault?, output: URL?, trace: 
       injected = true
       state = await drone.state()
     }
-    let pose = state.estimate()
+    let pose = state.estimate(survey: wide, trackerStress: trackerStress)
     let video = state.video
     let integrate =
       tick % 5 == 0 && (state.flight == .flying || state.flight == .landing)
       && pose.time >= state.now - 0.3
-    if integrate, let video { surface.observe(video) }
+    if integrate, let video {
+      campaign.surface.observe(video)
+      campaign.plan.observe(video)
+    }
     if tick % 14 == 0, output != nil {
       scene.cameras.append(state.truth.camera)
-      scene.coverage.append(surface.coverage)
+      scene.coverage.append(wide ? campaign.plan.coarse : campaign.surface.coverage)
     }
     let begin = ProcessInfo.processInfo.systemUptime
     if integrate, let video, let camera = pose.camera {
-      await explorer.observe(noise.view(video, estimate: camera))
+      // The map uses the pose at exposure. The guard adds motion age separately.
+      let bound = pose.positionBound(age: 0)
+      if wide {
+        var d = stereo.sample(
+          video.world, truth: video.camera, estimate: camera, bound: bound, time: video.time,
+          glare: video.glare)
+        d.texture = video.texture
+        await explorer.observe(d)
+      } else {
+        var d = noise.view(video, estimate: camera)
+        d.positionBound = bound
+        await explorer.observe(d)
+      }
     }
+    let planning = ProcessInfo.processInfo.systemUptime
     let wish = await explorer.wish(pose: pose, telemetry: state.telemetry, now: state.now)
+    breakdown.planningMS += 1000 * (ProcessInfo.processInfo.systemUptime - planning)
     let map = await explorer.freeSpace()
     let decision = guardCore.step(
       now: state.now, wish: wish, pose: pose, telemetry: state.telemetry,
@@ -133,11 +182,38 @@ func run(_ world: SimulatedWorld, fault: SimulationFault?, output: URL?, trace: 
       command: tick == 8 ? .takeOff : (.none),
       returnBudget: await explorer.returnBudget())
     timings.append((ProcessInfo.processInfo.systemUptime - begin) * 1000)
+    breakdown.count(
+      state: state, pose: pose, wish: wish, decision: decision, profile: drone.profile,
+      planner: await explorer.speedRule)
     if decision.reason == .blocked { blocked += 1 }
+    if trace, tick == 8 {
+      let bound = pose.sweepBound(
+        age: state.now - min(pose.time, state.telemetry.receivedAt), speed: 0, braking: 1.2,
+        wind: drone.profile.wind)
+      let h = P(0.278, 0.14, 0.278) + bound
+      print(
+        "Launch", decision.reason, h,
+        map.freeTravel(from: world.launch.position, along: P(0, 1, 0), halfExtents: h, limit: 1.32),
+        map.freeTravel(
+          from: world.launch.position, along: P(0, 1, 0), halfExtents: P(0.318, 0.18, 0.318),
+          limit: 1.32))
+    }
     if trace && (tick % 100 == 0 || lastPhase != wish.phase || decision.action != .none) {
       print(
         Int(state.now), wish.phase, decision.reason, decision.action,
-        state.truth.body.position, Int(surface.coverage * 100), await explorer.progress())
+        state.truth.body.position,
+        Int((wide ? campaign.plan.coarse : campaign.surface.coverage) * 100), wish.velocity,
+        decision.sticks)
+      if wide, let p = pose.body?.position {
+        let dirs = [P(-1, 0, 0), P(1, 0, 0), P(0, 0, -1), P(0, 0, 1), P(0, 1, 0), P(0, -1, 0)]
+        let h =
+          P(0.278, 0.14, 0.278)
+          + pose.sweepBound(
+            age: state.now - pose.time, speed: 0.1, braking: 1.2, wind: drone.profile.wind)
+        print(
+          "Air", h, dirs.map { map.freeTravel(from: p, along: $0, halfExtents: h, limit: 4) },
+          "shaft", map.landingShaft(at: p, halfExtents: P(repeating: h.x)))
+      }
     }
     lastPhase = wish.phase
     if state.connected {
@@ -157,15 +233,24 @@ func run(_ world: SimulatedWorld, fault: SimulationFault?, output: URL?, trace: 
     if state.flight != .grounded { airborne = true }
     if state.flight == .grounded && (airborne || tick > 8) { break }
   }
-  if let output { try JSONEncoder().encode(scene).write(to: output, options: .atomic) }
+  if let output {
+    scene.marks = campaign.plan.marks
+    campaign.plan.marks = nil
+    scene.cameras.append(state.truth.camera)
+    scene.coverage.append(wide ? campaign.plan.coarse : campaign.surface.coverage)
+    try JSONEncoder().encode(scene).write(to: output, options: .atomic)
+  }
   if trace {
     var missing = [String: Double]()
-    for patch in surface.remaining {
+    for patch in campaign.surface.remaining {
       let n = patch.normal
       let label = n.y > 0 ? (patch.centre.y < 0.01 ? "ground" : "top") : n.y < 0 ? "bottom" : "side"
       missing[label, default: 0] += patch.area
     }
     print("Missed m²", missing)
+  }
+  if saving && airborne && state.flight == .grounded && !state.contact {
+    campaign.checkpoint = try await explorer.saved()
   }
   timings.sort()
   var usage = rusage()
@@ -179,14 +264,18 @@ func run(_ world: SimulatedWorld, fault: SimulationFault?, output: URL?, trace: 
   return Result(
     home: world.home, seed: world.seed, fault: fault?.rawValue ?? "none",
     contact: state.contact, minimumClearance: airborne ? state.minimumClearance : 0,
-    coverage: surface.coverage, reachableM2: surface.area,
+    coverage: wide ? campaign.plan.coarse : campaign.surface.coverage,
+    reachableM2: wide ? campaign.plan.area : campaign.surface.area,
     landed: airborne && state.flight == .grounded && (fault == nil || injected),
     duration: state.now, landingError: (world.launch.position - state.truth.body.position).norm,
+    coarse: campaign.plan.coarse, close: campaign.plan.close, planM2: campaign.plan.area,
+    facesAtFiveMetres: campaign.surface.coverage,
     meanStepMS: timings.reduce(0, +) / Double(timings.count),
     p95StepMS: timings[timings.count * 95 / 100],
     maxStepMS: timings.last!, peakRSSKiB: memory, blockedTicks: blocked,
-    invisibleWireMetres: surface.wires, maxDistance: maxDistance,
-    maxGPSError: maxGPSError, entered: entered)
+    invisibleWireMetres: campaign.surface.wires, maxDistance: maxDistance,
+    maxGPSError: maxGPSError, entered: entered, launch: world.launch.position,
+    battery: campaign.battery, breakdown: breakdown)
 }
 
 @main struct ScanSim {
@@ -196,8 +285,33 @@ func run(_ world: SimulatedWorld, fault: SimulationFault?, output: URL?, trace: 
     }
     return SimulatedWorld(home: id, seed: seed)
   }
+  /// Places offered by the simulated person. Only the launch positions
+  /// are in the confirmed mission. The planner never receives the boxes.
+  static func stages(_ world: SimulatedWorld, batteries: Int) throws -> [SimulatedWorld] {
+    guard batteries > 1 else { return [world] }
+    if let opening = world.doorway {
+      let spot = opening - P(0, 0, 1.4)
+      let approach = opening + P(0, 0, 0.5)
+      guard
+        !world.boxes.dropFirst().contains(where: {
+          $0.intersects(from: approach, to: spot, halfExtents: P(repeating: 0.35))
+        })
+      else { return [world] }
+      return [world, try world.launching(at: .init(spot.x, spot.z))]
+    }
+    guard world.space.outline[2].x > 25, world.space.outline[2].y > 17 else { return [world] }
+    let sites: [SIMD2<Double>] = [
+      .init(0, 16), .init(0, -16), .init(-12, 0), .init(12, 0), .init(-24, 0), .init(24, 0),
+    ]
+    return try [world] + sites.prefix(batteries - 1).map { try world.launching(at: $0) }
+  }
+
   static func main() async throws {
     let args = CommandLine.arguments
+    if args.dropFirst().first == "--summary" {
+      if try !Summary.run(args) { exit(1) }
+      return
+    }
     guard args.count >= 3 else {
       print("ScanSim OUT COUNT [START] [--trace] [--faults]")
       return
@@ -229,11 +343,26 @@ func run(_ world: SimulatedWorld, fault: SimulationFault?, output: URL?, trace: 
         to: dir.appendingPathComponent("results-\(start).json"), options: .atomic)
       print(r)
     }
+    let batteries =
+      args.firstIndex(of: "--batteries").flatMap {
+        $0 + 1 < args.count ? Int(args[$0 + 1]) : nil
+      } ?? 1
+    guard (1...64).contains(batteries) else { return }
     for i in start..<(start + count) {
-      let id = args.contains("--mixed") ? [8, 9, 10, 11][i % 4] : i % 8
+      let id = Summary.world(outdoor: args.contains("--mixed"), seed: i + 1)
       let world = world(id, seed: UInt64(i + 1))
-      let output = i < 8 ? dir.appendingPathComponent("run-\(id).json") : nil
-      try record(await run(world, fault: nil, output: output, trace: args.contains("--trace")))
+      let output =
+        i < (args.contains("--mixed") ? 4 : 8) ? dir.appendingPathComponent("run-\(id).json") : nil
+      let stages = try stages(world, batteries: batteries)
+      var plan = Campaign(world: world, launches: stages.map { $0.launch.position })
+      for j in 0..<batteries {
+        let result = try await run(
+          stages[j % stages.count], fault: nil, output: j == 0 ? output : nil,
+          trace: args.contains("--trace"), campaign: &plan, saving: j + 1 < batteries,
+          trackerStress: args.contains("--tracker-stress"))
+        try record(result)
+        if result.contact || !result.landed { break }
+      }
     }
     if args.contains("--faults") {
       for (i, f) in SimulationFault.allCases.enumerated() {
@@ -245,7 +374,9 @@ func run(_ world: SimulatedWorld, fault: SimulationFault?, output: URL?, trace: 
           default: i
           }
         let world = world(id, seed: UInt64(1001 + i))
-        try record(await run(world, fault: f, output: nil, trace: args.contains("--trace")))
+        var plan = Campaign(world: world, launches: [world.launch.position])
+        try record(
+          await run(world, fault: f, output: nil, trace: args.contains("--trace"), campaign: &plan))
       }
     }
   }

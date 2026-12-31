@@ -18,6 +18,30 @@ public struct Exposure: Sendable {
     return world.wind != .zero && (look * V(0.8, 0.48, -0.36)).sum() > 0.91
   }
 
+  /// Approximate usable texture from visible relief. Low grass viewed
+  /// straight down and glare do not give a long-range anchor.
+  public var texture: Double {
+    if glare { return 0.08 }
+    let frame = Camera(camera)
+    if world.boxes[0].finish != .turf { return 0.78 }
+    for object in world.boxes.dropFirst() where object.finish != .wire {
+      let centre = (object.high + object.low) / 2
+      let local = frame.local(centre)
+      guard local.z > 0, local.z < 35, abs(local.x) < 0.85 * local.z,
+        abs(local.y) < 0.48 * local.z
+      else { continue }
+      let delta = centre - camera.position
+      let length = (delta * delta).sum().squareRoot()
+      let to = camera.position + delta * 0.97
+      if !world.boxes.dropFirst().contains(where: { box in
+        box.finish != .wire && box != object && box.intersects(from: camera.position, to: to)
+      }) && length > 0 {
+        return 0.72
+      }
+    }
+    return 0.32
+  }
+
   public func picture(width: Int = 480, height: Int = 270, rgb: Bool = true) -> SpinScan.Keyframe {
     world.render(camera: camera, width: width, height: height, time: time, rgb: rgb)
   }
@@ -43,7 +67,7 @@ public struct SimulationState: Sendable {
   }
 
   /// Synthetic delayed visual estimate. Error varies smoothly over the flight.
-  public func estimate() -> PoseEstimate {
+  public func estimate(survey: Bool = false, trackerStress: Bool = false) -> PoseEstimate {
     guard let video else { return .init(time: now, state: .searching) }
     let t = video.time
     let phi = Double(video.world.seed % 1000)
@@ -59,6 +83,22 @@ public struct SimulationState: Sendable {
     let far = (video.body.position - video.world.launch.position)
     let distance = (far * far).sum().squareRoot()
     let confidence = 0.94 - min(0.30, max(0, distance - 3) * 0.024) - (video.glare ? 0.16 : 0)
+    if survey {
+      // Optional stress envelope from the first C site traces. Neither
+      // route retained visual lock beyond 3 m horizontally. Do not
+      // fabricate a camera pose once that envelope has been exceeded.
+      if trackerStress && hypot(far.x, far.z) >= 3 {
+        return PoseEstimate(time: t, state: .lost)
+      }
+      let weak = video.texture < 0.4 && distance > 3
+      let drift = min(0.13, distance * 0.003)
+      offset += V(sin(t * 0.14 + phi), 0, cos(t * 0.19 + phi)) * drift
+      let sigma = 0.02 + drift + (weak ? 0.055 : 0) + (video.glare ? 0.09 : 0)
+      return PoseEstimate(
+        time: t, state: .locked, body: shifted(video.body), camera: shifted(video.camera),
+        velocity: video.velocity, error: sigma, confidence: weak ? 0.58 : max(0.68, confidence),
+        velocityError: 0.05)
+    }
     return PoseEstimate(
       time: t, state: .locked, body: shifted(video.body), camera: shifted(video.camera),
       velocity: video.velocity, error: 0.02, confidence: confidence)
@@ -75,7 +115,7 @@ public actor SimulatedDrone: Drone {
   private var now = 0.0
   private var world: SimulatedWorld
   private var connected = false
-  private var events: AsyncStream<DroneEvent>.Continuation?
+  private var events: DroneEventBuffer?
   private var pictures: AsyncStream<CameraFrame>.Continuation?
   private var flight = Telemetry.Flight.grounded
   private var battery = 100.0
@@ -115,7 +155,8 @@ public actor SimulatedDrone: Drone {
 
   public func connect() -> AsyncStream<DroneEvent> {
     events?.finish()
-    let (stream, sink) = AsyncStream<DroneEvent>.makeStream(bufferingPolicy: .bufferingNewest(4))
+    let sink = DroneEventBuffer()
+    let stream = sink.stream
     events = sink
     sink.yield(.link(.searching))
     if faults.contains(.lostLink) {
@@ -281,7 +322,8 @@ public actor SimulatedDrone: Drone {
       let rates = profile.fullStick
       yawSpeed += (lag.w * (rates?.turn ?? 0) - yawSpeed) * (dt / 0.12)
       yaw += dt * yawSpeed
-      let x = lag.x * (rates?.right ?? 0), z = lag.z * (rates?.forward ?? 0)
+      let x = lag.x * (rates?.right ?? 0)
+      let z = lag.z * (rates?.forward ?? 0)
       target = V(x * cos(yaw) + z * sin(yaw), lag.y * (rates?.up ?? 0), x * sin(yaw) - z * cos(yaw))
       let speed = (target * target).sum().squareRoot()
       if speed > profile.speedCap { target *= profile.speedCap / speed }

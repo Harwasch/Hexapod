@@ -1,9 +1,18 @@
 import DroneKit
 import Foundation
 
+extension Mission {
+  var parcelBoundary: Mission? {
+    let parcels = (mayFly + scan).filter { $0.source == .parcel }
+    if parcels.isEmpty { return nil }
+    return Mission(scan: parcels, mayFly: parcels, heightLimit: heightLimit)
+  }
+}
+
 struct MissionPlan: Sendable {
   let mission: Mission
   let ceiling: Double
+  var parcel: Mission?
 
   init(_ mission: Mission, aircraft: Double, legal: Double) throws {
     guard mission.isConfirmed, aircraft.isFinite, legal.isFinite,
@@ -12,12 +21,14 @@ struct MissionPlan: Sendable {
       mission.order.allSatisfy({ id in mission.scan.contains { $0.id == id } })
     else { throw DroneFailure.refused("Unconfirmed mission") }
     self.mission = mission
+    parcel = mission.parcelBoundary
     ceiling = min(aircraft, legal, mission.heightLimit)
   }
 
   func accepts(_ p: Point) -> Bool {
     (mission.launches.isEmpty || mission.launches.contains { ($0 - p).length < 0.05 })
-      && p.y + 1.5 < ceiling && mission.allows(p, halfExtents: .zero)
+      && parcel?.allows(p, halfExtents: .zero) != false && p.y + 1.5 < ceiling
+      && mission.allows(p, halfExtents: .zero)
   }
 }
 

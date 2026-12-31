@@ -2,7 +2,7 @@ import DroneKit
 import Foundation
 
 struct Support: Sendable {
-  var sum = 0.0, squares = 0.0, count = 0
+  var sum = 0.0, count = 0
   var high = -Double.infinity, low = Double.infinity
   var error = 0.0
   let seen: Double
@@ -10,7 +10,6 @@ struct Support: Sendable {
   mutating func add(_ y: Double, sigma: Double) {
     count += 1
     sum += y
-    squares += y * y
     high = max(y, high)
     low = min(y, low)
     error = max(error, sigma)
@@ -22,6 +21,8 @@ extension Volume {
 
   func speedLimit(at p: Point, along v: Point) -> Double {
     guard p.sane, abs(v.length - 1) < 1e-5 else { return 0 }
+    if atlas != nil { return speedCap }
+    if v.y > 0.99 { return 0.5 }
     let h = Point(repeating: 0.55)
     let clear = freeTravel(from: p, along: v, halfExtents: h, limit: 4)
     let range = (0...8).contains { weak.contains(Key(p + v * (Double($0) * 0.25))) }
@@ -59,7 +60,9 @@ extension Volume {
         guard let s = support[col], s.seen >= 0, s.count >= 2,
           s.error <= 0.05, observation - s.seen <= 0.4
         else { return .unknown }
-        guard s.high - s.low <= 0.18 else { return .blocked }
+        guard let prior = terrain[col], abs(prior - s.height) <= 0.10,
+          s.high - s.low <= 0.18
+        else { return .blocked }
         oldest = min(oldest, s.seen)
         top = max(top, s.height)
         bottom = min(bottom, s.height)
@@ -73,7 +76,7 @@ extension Volume {
       }
     }
     guard plane.slope <= 0.14, top - bottom <= 0.10, oldest >= 0,
-      mission?.allows(from: p, to: Point(p.x, bottom, p.z), halfExtents: h) != false
+      permitted(p, Point(p.x, bottom, p.z), h)
     else { return .blocked }
     return .clear(surfaceHeight: plane.height, seenAt: oldest)
   }

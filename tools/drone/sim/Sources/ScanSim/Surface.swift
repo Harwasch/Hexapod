@@ -134,7 +134,9 @@ struct Surface {
     let right = camera.rotate(.init(1, 0, 0))
     let up = camera.rotate(.init(0, 1, 0))
     let forward = camera.rotate(.init(0, 0, -1))
-    let objects = Array(e.world.boxes.dropFirst())
+    // The complete witness segment lies in the five-metre ball.
+    // Recompute at each exposure to include new doors and people.
+    let objects = e.world.boxes.dropFirst().filter { $0.distance(from: camera.position) <= 5.001 }
     let tile = Reachability.tile(camera.position)
     for x in -1...1 {
       for z in -1...1 {
