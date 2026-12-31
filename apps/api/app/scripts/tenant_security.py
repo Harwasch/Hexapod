@@ -144,7 +144,8 @@ def install(c: Connection) -> None:
         privileges = (
             "SELECT, INSERT" if table == "audit_events" else "SELECT, INSERT, UPDATE, DELETE"
         )
-        c.exec_driver_sql(f"GRANT {privileges} ON public.{table} TO teloverse_tenant")
+        # On install and removal, take the policy lock before changing grants.
+        # Maintenance can hold a table lock while updating the same catalog row.
         # Gate, migration, identity and worker connections retain their existing grants.
         command = "ALL"
         if table == "audit_events":
@@ -162,6 +163,7 @@ def install(c: Connection) -> None:
             f"USING (current_user <> 'teloverse_tenant' OR ({condition}))"
         )
         c.exec_driver_sql(f"ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY")
+        c.exec_driver_sql(f"GRANT {privileges} ON public.{table} TO teloverse_tenant")
     install_totals(c)
     install_forecast(c)
     install_keys(c)
@@ -189,9 +191,9 @@ def install(c: Connection) -> None:
 
 def uninstall(c: Connection) -> None:
     for table in POLICIES:
-        c.exec_driver_sql(f"REVOKE ALL ON public.{table} FROM teloverse_tenant")
         c.exec_driver_sql(f"DROP POLICY scoped ON public.{table}")
         c.exec_driver_sql(f"ALTER TABLE public.{table} DISABLE ROW LEVEL SECURITY")
+        c.exec_driver_sql(f"REVOKE ALL ON public.{table} FROM teloverse_tenant")
     c.exec_driver_sql("DROP POLICY IF EXISTS append_event ON public.audit_events")
     c.exec_driver_sql("DROP POLICY IF EXISTS retain_events ON public.audit_events")
     sequences(c, grant=False)

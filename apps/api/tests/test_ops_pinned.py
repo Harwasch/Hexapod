@@ -270,3 +270,37 @@ def test_prior_policies(engine: Engine) -> None:
         assert (
             c.scalar(text("SELECT count(*) FROM pg_policies WHERE tablename='audit_events'")) == 3
         )
+
+
+@pytest.mark.parametrize("operation", ["install", "uninstall"])
+def test_maintenance_order(engine: Engine, request: pytest.FixtureRequest, operation: str) -> None:
+    """Do not change the catalog row and then wait for a maintenance lock."""
+    from typing import Any
+
+    from sqlalchemy import Connection, event
+
+    from app.scripts.tenant_security import install, uninstall
+
+    if operation == "uninstall":
+        request.getfixturevalue("protected")
+    with engine.connect() as c:
+        if operation == "install":
+            c.exec_driver_sql("CREATE ROLE teloverse_tenant NOLOGIN")
+        held: list[bool] = []
+
+        @event.listens_for(c, "before_cursor_execute")
+        def observe(conn: Connection, cursor: Any, statement: str, *args: Any) -> None:
+            if statement.startswith(("GRANT ", "REVOKE ")) and " ON public.accounts " in statement:
+                held.append(
+                    bool(
+                        conn.scalar(
+                            text("""
+                    SELECT true FROM pg_locks WHERE pid=pg_backend_pid() AND granted
+                    AND relation='public.accounts'::regclass AND mode='AccessExclusiveLock'
+                """)
+                        )
+                    )
+                )
+
+        (install if operation == "install" else uninstall)(c)
+        assert held == [True]
