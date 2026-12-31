@@ -86,6 +86,7 @@ def events(db: Session, who: UUID) -> list[AuditEvent]:
 
 def test_off() -> None:
     settings = config()
+    assert type(settings).model_fields["staff_login"].default is False
     assert not settings.staff_login
     assert not any(path.startswith(S) for path in create_app(settings).openapi()["paths"])
     settings.staff_login = True
@@ -129,6 +130,11 @@ def test_bootstrap(api: TestClient, db: Session) -> None:
     with pytest.raises(ConflictError):
         bootstrap(db, settings, who)
     settings.staff_login = True
+    for switch in ("organizations", "auth_self_hosted"):
+        setattr(settings, switch, False)
+        with pytest.raises(ConflictError):
+            bootstrap(db, settings, who)
+        setattr(settings, switch, True)
     bootstrap(db, settings, who)
     db.commit()
     assert db.scalar(text("SELECT role FROM staff WHERE person_id=:id"), dict(id=who)) == "admin"
@@ -148,6 +154,7 @@ def test_role_race(api: TestClient, db: Session) -> None:
         ).status_code
 
     assert change(c, z, "admin") == 403
+    assert change(a, z, "superuser") == 422
     assert change(a, x) == 409
     assert api.delete(V + "/me", headers=a).status_code == 409
     assert change(a, z, "operator") == 200
@@ -200,12 +207,37 @@ def test_staff_permissions(api: TestClient, db: Session, role: str) -> None:
     assert len(published) == 15
     assert published == {("POST", S + action) for action in admin}
     actions = {"support": expected, "operator": ops, "admin": admin, "": set()}[role]
-    h, _, _ = person(api, db, role)
+    from app.models.account import PlaceShare
+    from app.models.scene import Scene
+
+    h, actor, own = person(api, db, role)
+    _, _, other = person(api, db)
+    places = [Scene(owner_id=org, name="Sample") for org in (own, other, other)]
+    db.add_all(places)
+    db.flush()
+    db.add(
+        PlaceShare(
+            scene_id=places[2].id,
+            account_id=other,
+            person_id=actor,
+            email=db.get_one(Person, actor).email,
+            role="editor",
+        )
+    )
+    db.commit()
     assert not allowed(role, "unknown")
     for action in admin:
         assert allowed(role, action) == (action in actions)
         response = api.post(S + action, headers=h, json={})
         assert response.status_code == (422 if action in actions else 403)
+        for place in places:
+            ids = dict(organizationId=str(place.owner_id), placeId=str(place.id))
+            assert api.post(S + action, headers=h, json=ids).status_code == response.status_code
+    for place in places:
+        ids = dict(organizationId=str(place.owner_id), placeId=str(place.id))
+        assert api.post(S + "visit", headers=h, json=ids | WHY).status_code == (
+            404 if role else 403
+        )
     if role:
         data = api.post(S + "session", headers=h, json=WHY).json()
         assert data["role"] == role and set(data["actions"]) == actions
@@ -338,6 +370,8 @@ def test_customer(api: TestClient, db: Session) -> None:
             [
                 Job(capture_id=capture.id, recipe="sample", recipe_version="1"),
                 UsageEvent(owner_id=target, kind="scan"),
+                UsageEvent(owner_id=target, kind="scan", at=utcnow() - timedelta(days=2)),
+                Scene(owner_id=target, name="Deleted", deleted_at=utcnow()),
                 Scene(owner_id=target, name="Private"),
             ]
         )
@@ -377,11 +411,13 @@ def test_customer(api: TestClient, db: Session) -> None:
 
 
 def test_invitation(api: TestClient, db: Session, sent: list[str]) -> None:
-    from app.models.account import OrganizationInvite
+    from app.models.account import Membership, OrganizationInvite
 
     h, actor, other = person(api, db, "support")
     member, owner, org = person(api, db)
     recipient, who, _ = person(api, db)
+    db.add(Membership(account_id=other, person_id=owner, role="admin"))
+    db.commit()
     invite = api.post(
         V + "/invites",
         headers=member,
@@ -394,7 +430,9 @@ def test_invitation(api: TestClient, db: Session, sent: list[str]) -> None:
     )
     assert api.post(S + "resend", headers=h, json=value).is_success
     assert len(sent) == 2 and sent[0] != sent[1]
-    assert db.get_one(OrganizationInvite, UUID(invite["id"])).invited_by == owner
+    pending = db.get_one(OrganizationInvite, UUID(invite["id"]))
+    assert pending.invited_by == owner
+    assert timedelta(days=6) < pending.expires_at - utcnow() <= timedelta(days=7)
     for secret, code in zip([*sent, sent[1]], [404, 200, 404], strict=True):
         assert (
             api.post(V + "/invites/accept", headers=recipient, json={"token": secret}).status_code
@@ -431,6 +469,8 @@ def test_recovery(api: TestClient, db: Session) -> None:
 
     assert act("assign", team.id, new) == 409
     assert act("retire", other, who) == 404
+    assert act("retire", team.id, who) == 404
+    assert act("assign", other, who) == 404
     assert act("retire", team.id, actor) == 409
     assert act("retire", org, who) == 200
     db.refresh(team)
@@ -443,6 +483,7 @@ def test_recovery(api: TestClient, db: Session) -> None:
         e.action for e in events(db, actor) if e.detail == WHY
     }
     assert api.post(S + "directory", headers=h, json=WHY).json()[0]["id"] == str(actor)
+    assert events(db, actor)[-1].action == "staff.directory"
 
 
 def test_adjustments(api: TestClient, db: Session) -> None:
@@ -453,10 +494,6 @@ def test_adjustments(api: TestClient, db: Session) -> None:
     calls = []
 
     class Billing:
-        def generated_bytes(self, db: Session, account: UUID) -> int:
-            assert account == org
-            return 101
-
         def adjust(
             self,
             db: Session,
@@ -474,7 +511,9 @@ def test_adjustments(api: TestClient, db: Session) -> None:
     state.staff_billing = Billing()
     assert api.post(S + "credit", headers=h, json=value).status_code == 409
     state.settings.billing = "test"
-    assert api.post(S + "customer", headers=h, json=why).json()["generatedBytes"] == 101
+    assert api.post(S + "customer", headers=h, json=why).json()["adjustments"] is True
+    for bad in ("25", 100_000_000, True):
+        assert api.post(S + "credit", headers=h, json=value | {"amount": bad}).status_code == 422
     for action in ("refund", "credit"):
         assert api.post(S + action, headers=h, json=value | {"amount": 0}).status_code == 422
         assert api.post(S + action, headers=h, json=value).is_success
@@ -552,7 +591,7 @@ def test_live_checks(api: TestClient, db: Session) -> None:
     assert not events(db, actor)
 
 
-@pytest.mark.parametrize("revoke", ["role", "session"])
+@pytest.mark.parametrize("revoke", ["role", "session", "read"])
 def test_staff_lock(db: Session, api: TestClient, engine: Engine, revoke: str) -> None:
     from threading import Event
 
@@ -573,14 +612,15 @@ def test_staff_lock(db: Session, api: TestClient, engine: Engine, revoke: str) -
     try:
         with ThreadPoolExecutor(1) as pool:
             task = pool.submit(
-                api.post, S + "role", headers=h, json={**WHY, "role": "admin", "personId": str(who)}
+                api.post,
+                S + ("session" if revoke == "read" else "role"),
+                headers=h,
+                json=WHY if revoke == "read" else {**WHY, "role": "admin", "personId": str(who)},
             )
             try:
                 assert requested.wait(5)
-                if revoke == "role":
-                    db.execute(
-                        text("UPDATE staff SET role='support' WHERE person_id=:id"), {"id": actor}
-                    )
+                if revoke in {"role", "read"}:
+                    db.execute(text("DELETE FROM staff WHERE person_id=:id"), {"id": actor})
                 else:
                     db.execute(
                         text(
@@ -663,6 +703,13 @@ def test_scope(api: TestClient, db: Session) -> None:
         api.post(S + "visit", headers=h, json=value | {"organizationId": str(other)}).status_code
         == 404
     )
+    # A grant follows neither a moved place nor another place in that tenant.
+    db.add(Scene(owner_id=other, name="Other"))
+    db.commit()
+    assert (
+        api.post(S + "visit", headers=h, json=value | {"organizationId": str(other)}).status_code
+        == 404
+    )
     grant.owner_id = org
     scene.deleted_at = utcnow()
     db.commit()
@@ -676,3 +723,211 @@ def test_scope(api: TestClient, db: Session) -> None:
     customer.deleted_at = utcnow()
     db.commit()
     assert api.post(S + "visit", headers=h, json=value).status_code == 404
+
+
+def test_storage_scope(api: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services import usage
+
+    monkeypatch.delattr(usage, "stored_bytes", raising=False)
+    from app.models import BundleSegment, Capture, CaptureFile
+    from app.models.enums import CaptureKind, UploadStatus
+    from app.models.scan_request import ScanRequest
+    from app.models.scene import Scene, SceneScan
+
+    h, _, _ = person(api, db, "operator")
+    _, _, org = person(api, db)
+    _, _, other = person(api, db)
+    for owner in (org, other):
+        capture = Capture(owner_id=owner, name="Field", slug=uuid4().hex, kind=CaptureKind.VIDEO)
+        scene = Scene(name="Home", owner_id=owner)
+        db.add_all([capture, scene])
+        db.flush()
+        scan = SceneScan(scene_id=scene.id)
+        db.add(scan)
+        db.flush()
+        for status in (UploadStatus.IN_PROGRESS, UploadStatus.ABORTED):
+            db.add_all(
+                [
+                    CaptureFile(
+                        capture_id=capture.id,
+                        status=status,
+                        storage_key=uuid4().hex,
+                        bytes=100,
+                        filename="photo",
+                    ),
+                    BundleSegment(
+                        bundle_id=scan.id,
+                        status=status,
+                        storage_key=uuid4().hex,
+                        bytes=200,
+                        members=[],
+                    ),
+                ]
+            )
+        stale = utcnow() - timedelta(days=100)
+        for status in (UploadStatus.IN_PROGRESS, UploadStatus.COMPLETE):
+            db.add(
+                CaptureFile(
+                    capture_id=capture.id,
+                    status=status,
+                    storage_key=uuid4().hex,
+                    bytes=25,
+                    filename="old",
+                    updated_at=stale,
+                )
+            )
+        for options in (
+            {"video_received_at": utcnow()},
+            {"video_upload_id": "active"},
+            {},
+            {"video_upload_id": "inactive", "updated_at": stale},
+            {"video_upload_id": "expired", "created_at": stale},
+        ):
+            db.add(
+                ScanRequest(
+                    email="sample@example.com",
+                    name="Visit",
+                    owner_id=owner,
+                    video_bytes=300,
+                    **options,
+                )
+            )
+    db.commit()
+    result = api.post(S + "customer", headers=h, json=dict(**WHY, organizationId=str(org))).json()
+    assert result["storageBytes"] == 925 and not result["adjustments"]
+
+
+def test_session_bound(api: TestClient, db: Session) -> None:
+    from app.models.signin import SigninLink
+    from app.services.errors import ForbiddenError
+    from app.services.staff import check_session
+
+    _, actor, _ = person(api, db, "admin")
+    _, other, _ = person(api, db)
+    link = db.scalars(select(SigninLink).where(SigninLink.person_id == actor)).one()
+    row = db.scalars(select(SigninSession).where(SigninSession.subject == link.subject)).one()
+    check_session(db, actor, row.sid, "totp")
+    for who, sid, method in (
+        (other, row.sid, "totp"),
+        (actor, "missing", "totp"),
+        (actor, row.sid, "backup"),
+    ):
+        with pytest.raises(ForbiddenError):
+            check_session(db, who, sid, method)
+    for field, invalid in (("revoked", True), ("hosted", False)):
+        setattr(link, field, invalid)
+        with pytest.raises(ForbiddenError):
+            check_session(db, actor, row.sid, "totp")
+        setattr(link, field, not invalid)
+    row.expires_at = utcnow()
+    with pytest.raises(ForbiddenError):
+        check_session(db, actor, row.sid, "totp")
+    row.expires_at = utcnow() + timedelta(days=1)
+    db.get_one(Person, actor).deleted_at = utcnow()
+    with pytest.raises(ForbiddenError):
+        check_session(db, actor, row.sid, "totp")
+
+
+def test_recovery_guards(api: TestClient, db: Session) -> None:
+    from app.models.account import Account, Membership
+    from app.models.signin import SigninPolicy
+
+    h, _, _ = person(api, db, "admin")
+    _, who, _ = person(api, db)
+    _, staff, home = person(api, db, "operator")
+    team = Account(name="Team", kind="team", owner_required=True)
+    db.add(team)
+    db.flush()
+    db.add_all(
+        [
+            Membership(account_id=team.id, person_id=who, role="viewer"),
+            Membership(account_id=team.id, person_id=staff, role="viewer"),
+            SigninPolicy(account_id=team.id, require_two=True),
+        ]
+    )
+    db.commit()
+    value = dict(**WHY, organizationId=str(team.id), personId=str(who))
+    assert api.post(S + "assign", headers=h, json=value).status_code == 409
+    assert (
+        api.post(
+            S + "retire",
+            headers=h,
+            json=value | {"personId": str(staff), "organizationId": str(home)},
+        ).status_code
+        == 409
+    )
+
+
+def test_staff_upgrade(engine: Engine) -> None:
+    from pathlib import Path
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy.exc import IntegrityError
+
+    import app
+    from tests.test_place_migration import load
+
+    migration = load(
+        str(Path(app.__file__).resolve().parents[1] / "alembic/versions/0081_staff.py")
+    )
+    with engine.connect() as db, Operations.context(MigrationContext.configure(db)):
+        migration.downgrade()
+        who = uuid4()
+        db.execute(
+            text("INSERT INTO people(id,principal_id,created_at) VALUES (:id,:key,now())"),
+            dict(id=who, key=uuid4().hex),
+        )
+        migration.upgrade()
+        assert db.scalar(text("SELECT count(*) FROM staff")) == 0
+
+        def add(person: UUID, role: str) -> None:
+            db.execute(
+                text("INSERT INTO staff(person_id,role) VALUES (:id,:role)"),
+                dict(id=person, role=role),
+            )
+
+        for target, role in ((who, "owner"), (uuid4(), "support")):
+            with pytest.raises(IntegrityError), db.begin_nested():
+                add(target, role)
+        add(who, "admin")
+        with pytest.raises(IntegrityError), db.begin_nested():
+            add(who, "support")
+        db.execute(text("DELETE FROM people WHERE id=:id"), dict(id=who))
+        assert db.scalar(text("SELECT count(*) FROM staff")) == 0
+
+
+def test_generated_meter(api: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.models.account import Account
+
+    h, _, _ = person(api, db, "admin")
+    member, _, org = person(api, db)
+
+    def record(size: object) -> None:
+        state = {"generated_bytes": size}
+        if "billing_state" in Account.__table__.columns:
+            from sqlalchemy import update
+
+            db.execute(update(Account).where(Account.id == org).values(billing_state=state))
+            db.commit()
+        else:
+            monkeypatch.setattr(Account, "billing_state", state, raising=False)
+
+    record(2381)
+    value = dict(**WHY, organizationId=str(org))
+
+    def detail() -> int | None:
+        result = api.post(S + "customer", headers=h, json=value).json()
+        assert result["adjustments"] is False
+        measured: int | None = result["generatedBytes"]
+        return measured
+
+    assert detail() is None
+    api.app.state.settings.billing = "test"  # type: ignore[attr-defined]
+    assert detail() == 2381
+    assert "generated" not in api.get(V + "/people/me", headers=member).text
+    record(0)
+    assert detail() == 0
+    for bad in (True, -1):
+        record(bad)
+        assert detail() is None

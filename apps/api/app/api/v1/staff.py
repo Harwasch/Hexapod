@@ -200,7 +200,7 @@ def customer(op: Op, value: schema.StaffOrganization, request: Request) -> schem
         daily_builds=counts.get("build", 0),
         daily_scans=counts.get("scan", 0),
         storage_bytes=staff_billing.stored_bytes(db, org.id),
-        generated_bytes=billing.generated_bytes(db, org.id) if billing else None,
+        generated_bytes=staff_billing.generated_bytes(request, org),
         adjustments=billing is not None,
     )
     op.finish(value, org.id, org.id)
@@ -307,6 +307,8 @@ def recover(op: Op, value: schema.StaffMember, request: Request, settings: Setti
     else:
         signin.fresh(op.db, caller_of(request).signin_session, "delete", team=True)
         staff.require_customer(op.db, who)
+        if op.db.get_one(Person, who).legacy_account_id != org.id:
+            raise NotFoundError("personal organization", "")
         account_deletion.request_involuntary(op.db, settings, who, staff=op.person)
     op.db.info["audit"] = context
     op.finish(value, org.id, who)
