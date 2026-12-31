@@ -32,6 +32,7 @@ struct WidePass {
   var speedRule = "clearance"
   var start = 0.0
   var previous = Point.zero
+  var lastMotion = 0.0
   var length = 0.0
   var turnUntil = 0.0
   var remembered = -Double.infinity
@@ -166,6 +167,7 @@ struct WidePass {
     if start == 0 {
       start = now
       advanced = now
+      lastMotion = now
       previous = p
     }
     if pose.source == .camera {
@@ -185,6 +187,7 @@ struct WidePass {
     }
     if (previous - p).length > 0.8 {
       length += (previous - p).length
+      lastMotion = now
       previous = p
     }
     let deltaHome = p - home
@@ -215,7 +218,8 @@ struct WidePass {
     countdown = distance / pace + 12 + abs(deltaHome.y) / 0.4 + Double(breadcrumb.count) * 0.5
     let searching = weakSince.map { now - $0 } ?? 0
     if !returning
-      && (remaining < countdown + 32 || lanes.isEmpty || now - advanced > 7 || searching > 3)
+      && (remaining < countdown + 32 || lanes.isEmpty || now - advanced > 7 || now - lastMotion > 13
+        || searching > 3)
     {
       returning = true
       advanced = now
@@ -282,7 +286,7 @@ struct WidePass {
       ? bearing : body.yaw
     // Give re-lock priority over nominal lane yaw. Alternating the
     // two commands leaves the camera oscillating above featureless turf.
-    if !returning && searching > 0.55 && pose.source == .camera {
+    if !returning && searching > 0.95 && pose.source == .camera {
       searchingYaw = true
       return .init(phase: .turn, turn: 0.84, gimbalPitch: -0.22)
     }
@@ -309,7 +313,7 @@ struct WidePass {
         // Leave room for the uncertainty increase if the next look
         // down loses a landmark. Only outbound planning spends this
         // smaller envelope. The guard proves the actual return afresh.
-        let relock = !returning && now < horizonUntil && pose.confidence >= 0.65 ? 0.18 : 0.0
+        let relock = !returning && horizonUntil > 0 ? (pose.confidence >= 0.65 ? 0.29 : 0.12) : 0.0
         let free = map.freeTravel(
           from: p, along: v, halfExtents: nominal + clearance + relock, limit: proof)
         guard free > 0 else { continue }
@@ -437,7 +441,7 @@ struct WidePass {
       speedRule = "confidence"
       return .init(
         phase: returning ? .goHome : .explore, velocity: direction * min(speed, 0.35),
-        gimbalPitch: -0.14)
+        gimbalPitch: !returning && searching < 0.35 && speed > 0.35 ? -1.1 : -0.14)
     }
     let cycle = (now - start).truncatingRemainder(dividingBy: 8)
     let overview = now < horizonUntil ? 0.56 : min(1.24, 0.58 + (p.y - home.y) * 0.09)
@@ -448,7 +452,7 @@ struct WidePass {
     } else if speed < 0.2 {
       pitch = -0.08
     } else if broadside && now >= horizonUntil {
-      pitch = -0.66
+      pitch = -0.82
     } else {
       pitch = cycle < 1.8 ? -0.08 : near ? -1.30 : -overview
     }
