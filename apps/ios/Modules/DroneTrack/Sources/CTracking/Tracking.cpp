@@ -481,8 +481,6 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
     return flow;
   }
   s.drift = s.guide.uncertainty();
-  if (s.drift > 0.14)
-    return {};
   if (flow.count() && norm(flow.pose.p - guess.camera.p) < 0.055) {
     flow.pose.p = flow.pose.p * 0.7 + guess.camera.p * 0.3;
     return flow;
@@ -542,7 +540,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
     s->pair = Observation{frame, guess.camera, {}, time};
   else
     s->pair.reset();
-  if (!fit.support() || s->drift > 0.14) {
+  if (!fit.support()) {
     if (guess.valid && s->chain.connected && s->chain.bridge(time) && !s->chain.recent.empty()) {
       if (s->local.partial)
         s->chain.lastVisual = time;
@@ -650,7 +648,10 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
     double discrepancy = norm(fit.pose.p - arm - s->pad.launch.p);
     error = std::hypot(error, std::hypot(discrepancy, s->pad.bound) / 3);
   }
-  double confidence = std::min({0.96, fit.support() / 50., fit.cells / 8., 0.05 / error});
+  // Confidence describes support. Precision belongs to the radial
+  // bound. Keep the former accuracy gate for absolute reset and
+  // clearance evidence, never for continuing the local landmark chain.
+  double confidence = std::min({0.96, fit.support() / 50., fit.cells / 8.});
   confidence *= quality;
   if (s->ephemeral)
     confidence = std::min(confidence, 0.35);
@@ -668,11 +669,14 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
       direct = std::hypot(direct, std::hypot(s->qualityPenalty, s->disagreement));
       // The phone pose and scale can require a larger bound too.
       error = direct;
-      confidence = std::min(confidence, .05 / error);
       s->precise = true;
     }
   } else
     s->consecutive = 0;
+  if (!s->mapped && s->drift == 0 && !(error < .10)) {
+    // A loose absolute hypothesis cannot retire a shared error term.
+    confidence = std::min(confidence, .5);
+  }
   if (!s->mapped && s->drift == 0 && confidence > .5) {
     s->chain.close(guess.valid ? guess.camera : fit.pose, fit.pose, s->chain.root, 0);
     Pose measurement = fit.pose;
@@ -713,7 +717,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
       s->chain.append(*s->last, {});
   }
   double relative = 0;
-  if (confidence > 0.5) {
+  if (confidence > 0.5 && error < .10) {
     relative = s->window.measure(*s->last, depth, width, height, spinSigma);
     s->window.append(*s->last);
     // Keep pose refinement and keyframe selection independent of the
