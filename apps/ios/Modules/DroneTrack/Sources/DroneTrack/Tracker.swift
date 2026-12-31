@@ -34,7 +34,8 @@ public actor DroneTracker: DroneTracking {
   private var acquired = false
   private var lastAccepted: PoseEstimate?
   private var calibrated = false
-  private var launchHeight = 0.0
+  private var launch = SIMD3<Double>.zero
+  private var launchHeight: Double { launch.y }
   private var gimbalRange = 0.0...0.0
 
   public nonisolated let globeTie: GlobeTie?
@@ -78,7 +79,7 @@ public actor DroneTracker: DroneTracking {
     guard (cameraOffset * cameraOffset).sum() <= 1, scan.launch.checked != nil,
       !scan.keyframes.isEmpty, scan.keyframes.count <= 512
     else { throw DroneFailure.refused("Invalid spin scan") }
-    launchHeight = scan.launch.position.y
+    launch = scan.launch.position
     gimbalRange = profile.gimbalRange
     let next = Engine()
     var usable = 0
@@ -193,6 +194,21 @@ public actor DroneTracker: DroneTracking {
     }
     let b = fit.body
     var body = Pose(position: [b.p.x, b.p.y, b.p.z], rotation: [b.x, b.y, b.z, b.w])
+    // A shallow view of one facade can exchange pitch for height even
+    // with dozens of inliers. Check the independent surveyed pad before
+    // accepting a stationary solution or propagating any of its landmarks.
+    if let info = telemetry, info.flight == .grounded {
+      let delta = body.position - launch
+      guard info.motorsOn == false, abs(t - info.receivedAt) <= 0.15,
+        abs(info.height ?? .infinity) <= 0.1, let speed = info.velocity,
+        (speed * speed).sum() <= 0.01, (delta * delta).sum() <= 0.0025
+      else {
+        pending = nil
+        navigation = Navigation()
+        dt_reset(engine.handle)
+        return failure
+      }
+    }
     // Preserve the last physically possible position across resets. After
     // a blackout, even a geometrically excellent match cannot move the
     // aircraft farther than the intervening time permits.
@@ -214,7 +230,7 @@ public actor DroneTracker: DroneTracking {
       velocity: velocity, error: fit.error, confidence: confidence)
     // Fuse only after the independent visual lock gate. This correction
     // cannot seed recognition, populate the landmark map or raise confidence.
-    if result.usableLock, let gpsFix {
+    if result.usableLock, telemetry?.flight != .grounded, let gpsFix {
       let d = gpsFix.correction(from: body.position, error: fit.error)
       body.position += d
       camera.position += d
