@@ -1,5 +1,6 @@
 // The page behind the private link: the phone's own camera takes a video of the space, and it goes
 // straight to our private storage, in parts so a dropped connection costs one part and not the lot.
+import { videoLink } from "./api.js";
 import { parts, send } from "./sending.js";
 
 const $ = (id) => document.getElementById(id);
@@ -7,15 +8,7 @@ const token = location.hash.slice(1);
 let video = null; // what they filmed, kept until it has arrived
 let awake = null;
 
-const ask = async (step, more) => {
-  const r = await fetch("/video-link", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token, step, ...more }),
-  });
-  if (!r.ok) throw Object.assign(new Error(`${step}: ${r.status}`), { status: r.status });
-  return r.json();
-};
+const ask = (step, more) => videoLink(step, { token, ...more });
 
 // "ask" to film, "going", "stuck" on the way, "done", or "gone": no such link
 const face = (at, wrong = "") => {

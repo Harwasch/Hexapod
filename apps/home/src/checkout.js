@@ -1,8 +1,9 @@
 // Reserving a drone scan: a refundable deposit by Apple Pay, Google Pay or card, all through Stripe.
-// First a few questions, sent to us through functions/request.js. While no Stripe account is connected
+// First a few questions, sent to our API (api.js). While no Stripe account is connected
 // the pay buttons only end on a page that says the deposit is still to come.
 import { renderSVG } from "uqr";
 import { DEPOSIT } from "../functions/price.js";
+import { request as reserve, videoLink } from "./api.js";
 
 const $ = (id) => document.getElementById(id);
 const looks = {
@@ -34,7 +35,7 @@ export function checkout(film) {
   let pay = null; // how the card form pays
   let opened = null;
   let sent = ""; // the request that last went off, so going back and on doesn't send it twice
-  let link = ""; // where their phone sends a video of the space, once we have the request
+  let token = ""; // the request's own, once we have it: its video and its deposit go by it
   let watch = 0;
   const form = $("order");
   const say = (text) => {
@@ -76,6 +77,7 @@ export function checkout(film) {
   const phone = matchMedia("(pointer: coarse) and (hover: none)");
   const invite = () => {
     clearTimeout(watch);
+    const link = token && `${location.origin}/video#${token}`;
     $("show-us").hidden = !link;
     $("got-film").hidden = true;
     $("leave").classList.toggle("quiet", !!link);
@@ -87,34 +89,28 @@ export function checkout(film) {
     $("film-link").firstElementChild.textContent = link.replace(/^https?:\/\//, "");
     $("film-link").lastElementChild.textContent = "Copy";
     $("film-code").innerHTML = renderSVG(link, { border: 0 });
-    look(link.split("#")[1], 0);
+    look(token, 0);
   };
   $("film-link").onclick = async () => {
     try {
-      await navigator.clipboard.writeText(link);
+      await navigator.clipboard.writeText($("film-here").href);
       $("film-link").lastElementChild.textContent = "Copied";
     } catch {
       getSelection().selectAllChildren($("film-link").firstElementChild);
     }
   };
   // The computer says so when the phone's video is in. Asks less and less often, for half an hour.
-  const look = (token, n) => {
+  const look = (mine, n) => {
     watch = setTimeout(
       async () => {
-        if (link.split("#")[1] !== token || $("paid").hidden) return;
-        const r = document.hidden
-          ? null
-          : await fetch("/video-link", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ token, step: "status" }),
-            }).catch(() => null);
-        if (r?.ok && (await r.json().catch(() => ({}))).received) {
+        if (mine !== token || $("paid").hidden) return;
+        const now = document.hidden ? null : await videoLink("status", { token }).catch(() => null);
+        if (now?.received) {
           $("show-us").hidden = true;
           $("got-film").hidden = false;
           $("leave").classList.remove("quiet");
           $("leave").textContent = "Done";
-        } else if (n < 120) look(token, n + 1);
+        } else if (n < 120) look(mine, n + 1);
       },
       n < 40 ? 5000 : 20000,
     );
@@ -165,23 +161,20 @@ export function checkout(film) {
     say("");
     try {
       if (body !== sent) {
-        const r = await fetch("/request", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body,
-        });
-        if (r.status === 400) return say("Please check your email address.");
-        if (!r.ok) throw new Error(`request: ${r.status}`);
+        token = (await reserve(all)) ?? "";
         sent = body;
-        const { video } = await r.json().catch(() => ({}));
-        link = video ? `${location.origin}/video#${video}` : "";
       }
       face(1);
       $("edit").firstElementChild.textContent = `${all.kind} · ${all.size}`;
       scrollTo({ top: 0, behavior: "instant" });
     } catch (e) {
+      if (e.status === 422) return say("Please check your email address.");
       console.warn(e);
-      say("That didn’t go through. Please try again.");
+      say(
+        e.status === 429
+          ? "Please wait a minute, then try again."
+          : "That didn’t go through. Please try again.",
+      );
     } finally {
       busy(false);
     }
@@ -219,18 +212,15 @@ export function checkout(film) {
         paymentMethodTypes: ["card"],
         appearance: looks,
       });
-    const orders = new Map(); // one payment per address, so a second try can't charge twice
-    const order = async (email) => {
-      if (!orders.has(email)) {
-        const r = await fetch("/deposit", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email }),
-        });
-        if (!r.ok) throw new Error(`deposit: ${r.status}`);
-        orders.set(email, (await r.json()).secret);
-      }
-      return orders.get(email);
+    // The payment that belongs to this request: always the same one, so a second try can't charge twice.
+    const order = async () => {
+      const r = await fetch("/deposit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token }),
+      });
+      if (!r.ok) throw new Error(`deposit: ${r.status}`);
+      return (await r.json()).secret;
     };
     const settle = async (elements, email) => {
       busy(true);
@@ -240,18 +230,16 @@ export function checkout(film) {
         if (wrong) return say(wrong.message);
         const { error } = await stripe.confirmPayment({
           elements,
-          clientSecret: await order(email),
+          clientSecret: await order(),
           confirmParams: {
             return_url: `${location.origin}/#drone-scan`,
+            receipt_email: email,
             payment_method_data: { billing_details: { email } },
           },
           redirect: "if_required",
         });
         if (error) say(error.message);
-        else {
-          orders.clear();
-          done(true);
-        }
+        else done(true);
       } catch (e) {
         console.warn(e);
         say("That didn't go through. Please try again.");

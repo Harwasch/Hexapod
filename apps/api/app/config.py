@@ -91,6 +91,9 @@ class Settings(BaseSettings):
     # API_CORS_ORIGINS. Apart from it because that one is a deployment secret, and because
     # the agent tools (app/api/v1/mcp.py) accept a browser from those origins only.
     globe_site_origin: str = ""
+    # The public home page (apps/home). It sends scan requests and their videos from the browser,
+    # so that each visitor has a rate limit of their own.
+    home_site_origin: str = ""
     # When false, user-supplied URLs that resolve to loopback/private hosts are rejected.
     allow_private_urls: bool = True
 

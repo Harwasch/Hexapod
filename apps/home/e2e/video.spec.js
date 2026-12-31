@@ -9,11 +9,12 @@ test.beforeEach(({ page }) => {
 });
 test.afterEach(({ page }) => expect(page.faults).toEqual([]));
 
-/** The API behind /video-link, and storage behind the addresses it gives. */
+/** Our API, and storage behind the addresses it gives. */
 async function server(page, { lose = 0, received = false, status } = {}) {
   const state = { received, steps: [], stored: {}, lose };
-  await page.route("**/video-link", (route) => {
-    const { step, ...asked } = route.request().postDataJSON();
+  await page.route(/\/scan-requests\/video/, (route) => {
+    const asked = route.request().postDataJSON();
+    const step = /video\/(\w+)$/.exec(route.request().url())?.[1] ?? "start";
     state.steps.push([step, asked]);
     if (status) return route.fulfill({ status, json: {} });
     if (step === "start") return route.fulfill({ json: { size: 4, urls: ["/part/1", "/part/2"] } });
@@ -35,7 +36,7 @@ const film = (page) =>
 
 async function reserve(page, video) {
   await page.route("**/deposit", (r) => r.fulfill({ json: { key: null } }));
-  await page.route("**/request", (r) => r.fulfill({ status: 202, json: { video } }));
+  await page.route("**/v1/scan-requests", (r) => r.fulfill({ status: 202, json: { video } }));
   await page.goto("/#drone-scan");
   await page.locator("#q-kind label", { hasText: "Farm" }).click();
   await page.locator("#q-size label").first().click();
@@ -116,7 +117,7 @@ test("says so when the video is in already, or the link has ended", async ({ pag
   await server(page, { received: true });
   await page.goto(`/video#${TOKEN}`);
   await expect(page.locator("#say")).toHaveText("Thank you");
-  await page.unroute("**/video-link");
+  await page.unroute(/\/scan-requests\/video/);
   await server(page, { status: 410 });
   await page.reload();
   await expect(page.locator("#say")).toHaveText("This link has ended");

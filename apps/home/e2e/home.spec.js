@@ -293,13 +293,17 @@ test("the scan button opens the real scanner in this tab, on every device", asyn
   page.faults = page.faults.filter((f) => f !== scanner);
 });
 
-// Answers every question on the reservation page. `asked` collects what reaches /request.
+// Answers every question on the reservation page. `asked` collects what reaches our API.
+const TOKEN = "q3VtN8sYw1Zr5KdLx7Bm2AqW9eRt4uYp";
 const listen = async (page, status = 202) => {
   const asked = [];
-  await page.route("**/request", (r) => {
+  await page.route("**/v1/scan-requests", (r) => {
     asked.push(r.request().postDataJSON());
-    return r.fulfill({ status, json: {} });
+    return r.fulfill({ status, json: { status: "received", video: TOKEN } });
   });
+  await page.route("**/scan-requests/video/status", (r) =>
+    r.fulfill({ json: { received: false } }),
+  );
   return asked;
 };
 const fill = async (page) => {
@@ -311,12 +315,9 @@ const fill = async (page) => {
   await page.getByLabel("Email").fill("a@example.com");
 };
 const ANSWERS = {
-  where: "Inside",
-  kind: "Warehouse",
-  size: "Over 10,000 sq ft",
-  place: "1 Main St, Springfield",
   name: "Ada",
   email: "a@example.com",
+  notes: "Drone scan\nInside: Warehouse, Over 10,000 sq ft\n1 Main St, Springfield",
   website: "",
 };
 
@@ -344,14 +345,20 @@ test("asks what to scan, and claims no payment while none can be taken", async (
 });
 
 test("a request that fails says so and keeps the answers", async ({ page }) => {
-  await listen(page, 502);
   await page.goto("/#drone-scan");
   await fill(page);
-  await page.locator("#send").click();
-  await expect(page.locator("#trouble")).toContainText("Please try again");
-  await expect(page.locator("#paid")).toBeHidden();
-  await expect(page.getByLabel("Email")).toHaveValue("a@example.com");
-  page.faults = page.faults.filter((f) => !/request|502/.test(f));
+  for (const [status, words] of [
+    [502, "Please try again"],
+    [429, "Please wait a minute"],
+    [422, "check your email"],
+  ]) {
+    await listen(page, status);
+    await page.locator("#send").click();
+    await expect(page.locator("#trouble")).toContainText(words);
+    await expect(page.locator("#paid")).toBeHidden();
+    await expect(page.getByLabel("Email")).toHaveValue("a@example.com");
+  }
+  page.faults = page.faults.filter((f) => !/request|502|429|422/.test(f));
 });
 
 test("a test key never tells the public they have paid", async ({ page }) => {
@@ -389,7 +396,7 @@ const STRIPE = `window.Stripe = (key) => {
       },
     }),
     confirmPayment: async (p) => {
-      log.confirmed.push([p.elements.o.amount, p.clientSecret]);
+      log.confirmed.push([p.elements.o.amount, p.clientSecret, p.confirmParams.receipt_email]);
       return window.decline ? { error: { message: "Your card was declined." } } : {};
     },
   };
@@ -402,13 +409,13 @@ const connect = async (page, key) => {
   await page.route("**/deposit", (r) => {
     if (r.request().method() === "GET") return r.fulfill({ json: { key } });
     sent.push(r.request().postDataJSON());
-    return r.fulfill({ json: { secret: `cs_${sent.length}` } });
+    return r.fulfill({ json: { secret: "cs_1" } }); // one payment for one request
   });
   return sent;
 };
 // These do send a request, and two reach for Stripe and the deposit; nothing else may go wrong.
 const expected = (page) => {
-  page.faults = page.faults.filter((f) => !/js\.stripe\.com|^POST .*\/(deposit|request)$/.test(f));
+  page.faults = page.faults.filter((f) => !/js\.stripe\.com|\/scan-requests|\/deposit$/.test(f));
 };
 
 test("takes the deposit by Apple Pay or Google Pay", async ({ page }) => {
@@ -422,10 +429,10 @@ test("takes the deposit by Apple Pay or Google Pay", async ({ page }) => {
   await expect(page.locator("#done")).toHaveText("Your spot is reserved");
   await expect(page.locator("#unpaid")).toBeHidden();
   expect(asked).toEqual([ANSWERS]);
-  expect(sent).toEqual([{ email: "wallet@example.com" }]);
+  expect(sent).toEqual([{ token: TOKEN }]);
   expect(await page.evaluate(() => window.asked)).toEqual({
     key: "pk_live_x",
-    confirmed: [[10000, "cs_1"]],
+    confirmed: [[10000, "cs_1", "wallet@example.com"]],
   });
   expected(page);
 });
@@ -445,7 +452,7 @@ test("a declined card says so, and trying again reuses the same payment", async 
   await page.evaluate(() => (window.decline = false));
   await page.locator("#next").click();
   await expect(page.locator("#paid")).toBeVisible();
-  expect(sent).toEqual([{ email: "a@example.com" }]);
+  expect(sent).toEqual([{ token: TOKEN }, { token: TOKEN }]);
   expect(asked).toHaveLength(1); // going back and on again doesn't ask twice
   expect(await page.evaluate(() => window.asked.confirmed.length)).toBe(2);
   expected(page);

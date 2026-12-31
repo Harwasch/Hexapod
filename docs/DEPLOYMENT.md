@@ -79,8 +79,9 @@ The write token is kept per address, so it is entered once on each. `globe-embed
 with the app because installed iPhone builds load it from there and refuse any other origin.
 
 The public home page (`apps/home`) is a third site, `https://home.twin-web-f57.pages.dev`, on the
-Pages branch `home`. Only target `home` deploys it, and it calls no API. Its one function,
-`/deposit`, takes the refundable drone deposit through Stripe once `STRIPE_PUBLISHABLE_KEY` and
+Pages branch `home`. Only target `home` deploys it. It sends scan requests and their
+videos to the same API from the visitor's browser (`HOME_SITE_ORIGIN` in `fly.toml`; deploy an API that
+has it first). Its one function, `/deposit`, takes the refundable drone deposit through Stripe once `STRIPE_PUBLISHABLE_KEY` and
 `STRIPE_SECRET_KEY` are set; the amount is in `apps/home/functions/price.js`. It says `noindex` in two
 places (`apps/home/index.html`, `infra/home/_headers`); take both out when it is promoted.
 
