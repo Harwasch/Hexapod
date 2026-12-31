@@ -635,10 +635,10 @@ def replay(data, probe):
     return probe
 
 
-def evidence(root):
+def evidence(root, completed):
     search = []
     shafts = []
-    for path in cases(root):
+    for path in completed:
         if path.parent.name != "d":
             continue
         data = trace(path)
@@ -713,10 +713,14 @@ def evidence(root):
     ]
 
 
-def report(root):
+def report(root, finished_only=False):
     refs = json.loads((root / "refs.json").read_text())
     results = []
+    completed = []
     for folder in cases(root):
+        if finished_only and not (folder / "exit").exists():
+            continue
+        completed.append(folder)
         if (folder / "exit").read_text() != "0":
             raise ValueError(f"Worker failed {folder}")
         r = summarize(folder)
@@ -724,12 +728,18 @@ def report(root):
             raise ValueError("Original guard crossed a measured cone")
         if r["arm"] in "cd":
             other = "a" if r["arm"] == "c" else "b"
+            if not (root / other / folder.name / "exit").exists():
+                raise ValueError("Incomplete guard pair")
             r["diverge"] = compare_guards(
                 trace(root / other / folder.name), trace(folder)
             )
         results.append(r)
     results.sort(key=lambda r: (r["site"].startswith("factory"), r["site"], r["arm"]))
     (root / "summary.json").write_text(json.dumps(results, indent=2, allow_nan=False))
+    if not results:
+        raise ValueError("No completed flights")
+    sites = Counter(r["site"] for r in results)
+    paired = [r for r in results if sites[r["site"]] == 4]
     plot(results, root.parent / "direction.png")
     parts = [
         "# Simulated · Direction changes",
@@ -742,9 +752,9 @@ def report(root):
         "",
         "## Paired homes",
         "",
-        *aggregate(results),
+        *aggregate(paired),
         "",
-        "Totals across seeds 1–5, same Home 1 layout with seeded dimensions and optical, radio and motion disturbances. Coverage means include launched flights only. A paired guard effect compares c with a or d with b. An explorer effect compares b with a or d with c. A new route can change every later observation.",
+        "Totals across complete four-arm groups, same Home 1 layout with seeded dimensions and optical, radio and motion disturbances. Coverage means include launched flights only. A paired guard effect compares c with a or d with b. An explorer effect compares b with a or d with c. A new route can change every later observation.",
         "",
         "## One battery per flight",
         "",
@@ -778,7 +788,7 @@ def report(root):
         "",
         "The rows partition free flight by the first applicable state. Landing and a refusal take precedence over translation. Then come pad inspection, reacquisition, a hover with an active settling timer, yaw and other holds. Translation is an accepted stick command. Hover in the flight table is measured speed and can overlap any state. All event times are on the virtual clock starting at 0.25 s.",
         "",
-        *evidence(root),
+        *evidence(root, completed),
         "[First events, longest spells, bounds and all counts](direction/summary.json). Tick i and exposure n are zero-based. Ticks without a newly evaluated exposure omit n. Position and velocity vectors use metres and seconds with positive Y up. A paused worker stays blocked between ticks with all actors, codec and random streams retained. No clock time from the shared runner enters the flight.",
     ]
     finding = root / "findings.md"
@@ -788,4 +798,4 @@ def report(root):
 
 
 if __name__ == "__main__":
-    report(Path(sys.argv[1]))
+    report(Path(sys.argv[1]), sys.argv[2:] == ["--finished-only"])

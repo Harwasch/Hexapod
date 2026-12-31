@@ -206,3 +206,13 @@ def test_pad_probe_must_match_original_flight():
     measured[2]["truth"] = [0, 1, 0.03]
     with pytest.raises(ValueError, match="tick 2"):
         replay(original, measured)
+
+
+def test_stopped_is_not_a_completed_flight(tmp_path):
+    from direction_report import report
+
+    (tmp_path / "refs.json").write_text("{}")
+    with pytest.raises(ValueError, match="No completed"):
+        report(tmp_path, finished_only=True)
+    with pytest.raises(FileNotFoundError):
+        report(tmp_path)
