@@ -68,6 +68,8 @@ public actor DroneExplorer: DroneExploring {
   private var returnLooks = ReturnLooks()
   public private(set) var padTimeouts = 0
   public private(set) var awaitingGuardLanding = false
+  private var finalLook = FinalLook()
+  private var padWaitReason: String?
   private var inspectingPad = false
   private var regroup = false
   private var slowLeg = false
@@ -227,6 +229,8 @@ public actor DroneExplorer: DroneExploring {
     returnLooks = ReturnLooks()
     padTimeouts = 0
     awaitingGuardLanding = false
+    finalLook = FinalLook()
+    padWaitReason = nil
     inspectingPad = false
     slowLeg = false
     regroup = false
@@ -302,66 +306,93 @@ public actor DroneExplorer: DroneExploring {
     }
   }
 
-  /// Use the same stationary footprint and observation deadline as the
-  /// independent guard. A smaller planning box cannot authorize descent.
+  /// LAND requests a guarded inspection. Only an aircraft demand or an
+  /// acknowledged descent is irreversible. A predicted view, a timer or
+  /// a stationary map alone can never command a discretionary descent.
   private func inspectPad(
     _ map: Volume, pose: PoseEstimate, body: Pose, profile: DroneProfile,
     telemetry: Telemetry, now: Double
   ) -> FlightWish {
     let p = body.position
-    let down = PadView.pitch
-    let hold = FlightWish(phase: .hover, gimbalPitch: down)
+    let hold = FlightWish(phase: .hover, gimbalPitch: PadView.pitch)
     let age = now - min(pose.time, telemetry.receivedAt)
-    var proof = pose
-    if let visual = pose.velocity, let fc = telemetry.velocity {
-      if (visual - DriftControl.worldVelocity(fc, body: body)).length > 0.03 {
-        proof.velocityError = max(proof.velocityError, 0.08)
-      }
-    } else {
-      proof.velocityError = max(proof.velocityError, 0.05)
+    guard let launch, let camera = pose.camera, camera.sane, pose.forApproach(at: now),
+      let height = telemetry.height, (0.5...2.2).contains(height),
+      let pitch = telemetry.gimbalPitch, profile.gimbalRange.contains(pitch),
+      let visual = pose.velocity, let fc = telemetry.velocity, fc.sane,
+      let brake = profile.fullStick?.braking, brake > 0
+    else {
+      finalLook.cancel()
+      return .init(phase: .hover, gimbalPitch: 0)
     }
-    let half =
-      profile.halfExtents.length + 0.08
-      + proof.sweepBound(
-        age: age, speed: 0, braking: profile.fullStick?.braking ?? 0, wind: profile.wind + 0.12)
-    guard half.isFinite else { return hold }
-    let footprint = Point(repeating: half)
-    let lateral = (Point(home.x, p.y, home.z) - p).length
-    if pose.camera != nil, pose.forApproach(at: now), lateral < 0.10,
-      case .clear(_, let seen) = map.landingShaft(at: p, halfExtents: footprint),
-      (0...0.5).contains(now - seen)
-    {
-      padPass.finish()
-      return land()
-    }
-    guard padPass.start(at: now, position: p, home: home, yaw: body.yaw, final: true) else {
-      return hold
-    }
+    guard padPass.start(at: now, position: p, home: home, yaw: body.yaw, final: true)
+    else { return hold }
     if padPass.expired(at: now) {
-      padPass.finish()
-      drift = DriftControl()
-      padTimeouts += 1
-      // Never manufacture a clear shaft. While there is time, spend
-      // another pass collecting different views, then come back.
+      finalLook.cancel()
+      awaitingGuardLanding = false
       if (budget ?? 0) > returnSeconds + 70, !routeHome.isEmpty,
-        pose.forApproach(at: now), pass?.strips.isEmpty != true
+        pass?.strips.isEmpty != true
       {
+        padPass.finish()
+        drift = DriftControl()
+        padTimeouts += 1
         pass?.resume(at: p, now: now)
         return anotherView(from: body, now: now)
       }
-      // LAND is a request to FlightGuard to seek a verified site. Only
-      // the guard can order an unverified descent on its existing rules.
-      awaitingGuardLanding = true
-      return land()
+      // The guard handles reserve and aircraft demands independently.
+      padWaitReason = "no full view before deadline"
+      return hold
     }
-    guard pose.camera != nil, pose.forApproach(at: now) else { return hold }
-    return padPass.look(
-      from: p, home: home, map: map, box: footprint, now: now,
-      measuredPitch: telemetry.gimbalPitch ?? 0)
+    let lateral = hypot(home.x - p.x, home.z - p.z)
+    let half = profile.halfExtents.length + 0.08
+      + pose.sweepBound(age: age, speed: 0, braking: brake, wind: profile.wind)
+    let box = Point(repeating: half)
+    let bound = pose.positionBound(age: age)
+    let centre = Point(p.x, map.padHeight, p.z)
+    let speed = max(visual.length, fc.length) + hypot(0.05, 0.05)
+    let stop = speed * (0.35 + age) + speed * speed / (2 * brake)
+    guard half.isFinite, (0...0.5).contains(age), lateral < 0.10,
+      abs(p.y - launch.position.y - height) <= bound + 0.05,
+      map.landingShaft(at: p, halfExtents: box) != .blocked
+    else {
+      finalLook.cancel()
+      padWaitReason = "alignment, height or shaft"
+      return hold
+    }
+    let possible = PadView.possible(camera: camera, profile: profile, centre: centre,
+      radius: half + stop, error: bound)
+    let measured = asin(max(-1, min(1, camera.rotate([0,0,-1]).y)))
+    let radius = finalLook.active ? 0.10 : 0.06
+    if finalLook.ask(at: now, height: min(height, p.y - launch.position.y),
+      aligned: lateral < radius && height <= 1.5
+        && p.y - map.padHeight <= 1.5 && measured <= -Double.pi / 4,
+      possible: possible, pitch: pitch)
+    {
+      awaitingGuardLanding = true
+      padWaitReason = "awaiting guarded exposure"
+      return .init(phase: .land, gimbalPitch: PadView.pitch)
+    }
+    awaitingGuardLanding = false
+    // Stop at 1.48 m above ground, allowing for the launch body offset.
+    // Recheck the complete outward and reverse leg before every climb.
+    let rise = min(1.48 - (p.y - map.padHeight), 1.48 - height)
+    if (height < 1.28 || !possible), rise > 0.025 {
+      let above = p + Point(0, rise, 0)
+      guard map.clear(p, above, box), map.clear(above, p, box) else {
+        padWaitReason = "climb blocked"
+        return hold
+      }
+      padWaitReason = "climb for full footprint"
+      return .init(phase: .goHome, velocity: [0, min(0.16, rise), 0], gimbalPitch: PadView.pitch)
+    }
+    padWaitReason = possible ? "waiting for approach pitch" : "footprint clipped"
+    return hold
   }
 
   private func anotherView(from body: Pose, now: Double) -> FlightWish {
     levelUntil = now + 10
+    finalLook = FinalLook()
+    padWaitReason = nil
     inspectingPad = false
     returning = false
     regroup = false
@@ -487,7 +518,8 @@ public actor DroneExplorer: DroneExploring {
     deferred.add(opening, at: now)
     if goingHome || stranded {
       awaitingGuardLanding = true
-      return land()
+      headHome()
+      return .init(phase: .land, gimbalPitch: PadView.pitch)
     }
     if var wide = pass {
       if !wide.lanes.isEmpty { wide.lanes.removeFirst() }
@@ -502,15 +534,22 @@ public actor DroneExplorer: DroneExploring {
   }
 
   public func wish(pose: PoseEstimate, telemetry t: Telemetry, now: Double) -> FlightWish {
+    awaitingGuardLanding = false
+    padWaitReason = nil
     homeRoute = nil
     positioning = false
     sentMove = false
     let previous = lastPose?.time
     var wish = navigate(pose: pose, telemetry: t, now: now)
+    if wish.phase == .land { return wish }
     let inbound = returning || pass?.returning == true || inspectingPad
-    if trackerAware && inbound && !landing && wish.phase != .done,
+    let nearHome = (pose.body ?? lastPose?.body).map {
+      hypot($0.position.x - home.x, $0.position.z - home.z) <= 1.5
+    } ?? false
+    if trackerAware && inbound && (nearHome || inspectingPad) && !landing && wish.phase != .done,
       !pose.forApproach(at: now) || pose.camera?.sane != true || !pose.usableLock
     {
+      finalLook.cancel()
       camera = PassCamera()
       return .init(phase: .hover, gimbalPitch: 0)
     }
@@ -835,7 +874,7 @@ public actor DroneExplorer: DroneExploring {
     guard returnSeconds.isFinite else { return hover }
     // Reserve half the usable confidence interval (0.5...1) for
     // re-localization and the checked return. Never translate on weak lock.
-    if inspectingPad && padPass.expired(at: now) {
+    if inspectingPad {
       return inspectPad(map, pose: pose, body: body, profile: profile, telemetry: t, now: now)
     }
     if trackerAware && pose.camera != nil && !pose.forApproach(at: now) {
@@ -869,6 +908,7 @@ public actor DroneExplorer: DroneExploring {
     }
     if returning,
       (p - home).length < 0.06 || inspectingPad
+        || (hypot(home.x - p.x, home.z - p.z) < 0.06 && (0.65...1.5).contains(p.y - map.padHeight))
         || (routeHome.count == 1 && (p - routeHome[0]).length < 0.06)
     {
       inspectingPad = true
@@ -920,7 +960,7 @@ public actor DroneExplorer: DroneExploring {
           return anotherView(from: body, now: now)
         }
         awaitingGuardLanding = true
-        return land()
+        return .init(phase: .land, gimbalPitch: PadView.pitch)
       }
       headHome()
       sinceProgress = now
