@@ -1041,3 +1041,10 @@ def test_rate_limit_at_deadline_releases_reservation(
     assert (
         locked.get(ready + "/status", headers=OPERATOR).json()["remainingByModelUsd"]["atlas"] == 1
     )
+
+
+def test_only_worker_reads_draw_snapshot(ready: str, locked: TestClient) -> None:
+    assert locked.get(ready + "/snapshot", headers=OPERATOR).status_code == 403
+    response = locked.get(ready + "/snapshot", headers=WORKER)
+    assert response.status_code == 200
+    assert response.json() == {"elements": [], "scans": []}

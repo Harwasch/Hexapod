@@ -9369,6 +9369,18 @@
             ],
             "title": "Footprint"
           },
+          "frameUs": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frameus"
+          },
           "hidden": {
             "default": false,
             "title": "Hidden",
@@ -9633,6 +9645,18 @@
               }
             ],
             "title": "Footprint"
+          },
+          "frameUs": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frameus"
           },
           "hidden": {
             "default": false,
@@ -64458,6 +64482,86 @@
           }
         ],
         "summary": "Score Draw",
+        "tags": [
+          "draw"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/draw/snapshot": {
+      "get": {
+        "operationId": "scan_snapshot_api_v1_scenes__scene_id__draw_snapshot_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Scan Snapshot Api V1 Scenes  Scene Id  Draw Snapshot Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Scan Snapshot",
         "tags": [
           "draw"
         ]

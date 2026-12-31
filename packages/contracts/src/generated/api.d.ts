@@ -4332,6 +4332,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scenes/{scene_id}/draw/snapshot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Scan Snapshot */
+        get: operations["scan_snapshot_api_v1_scenes__scene_id__draw_snapshot_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scenes/{scene_id}/draw/status": {
         parameters: {
             query?: never;
@@ -9707,6 +9724,8 @@ export interface components {
             evidenceRefs: string[];
             /** Footprint */
             footprint?: number[][] | null;
+            /** Frameus */
+            frameUs?: number | null;
             /**
              * Hidden
              * @default false
@@ -9762,6 +9781,8 @@ export interface components {
             evidenceRefs: string[];
             /** Footprint */
             footprint?: number[][] | null;
+            /** Frameus */
+            frameUs?: number | null;
             /**
              * Hidden
              * @default false
@@ -37363,6 +37384,66 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DrawJob"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    scan_snapshot_api_v1_scenes__scene_id__draw_snapshot_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Missing or wrong write token */

@@ -324,7 +324,7 @@ class Job:
 
         async def read() -> tuple[list[Frame], Mesh | None, set[str]]:
             async with step("read_scan"):
-                rows = placed_rows(await self.client.get("/snapshot"))
+                rows = placed_rows(await self.client.get("/draw/snapshot"))
                 metadata.set_result(rows)
                 return await read_scene(
                     rows,

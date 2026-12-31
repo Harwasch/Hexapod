@@ -300,7 +300,7 @@ async def automatic(args: argparse.Namespace, rows: list, blobs: dict, small: di
         requests[path.strip("/")] += 1
         if path == "/sensors":
             return roster
-        assert path == "/snapshot"
+        assert path == "/draw/snapshot"
         return {"scans": [], "elements": rows}
 
     async def post(path: str, body: Row) -> Row | None:

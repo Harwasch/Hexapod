@@ -1,0 +1,218 @@
+"""Bind the surface's cameras to archived frame times, including later photo passes."""
+
+from __future__ import annotations
+
+import gzip
+import json
+import logging
+import math
+from bisect import bisect_left
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+import numpy as np
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
+
+from app.models.base import utcnow
+from app.models.scene import PhotoPose, SceneScan
+from app.services.relocalize import matrix
+from app.services.scene_history import publisher, visible_elements
+from app.worker import photo
+
+log = logging.getLogger(__name__)
+FILE = "photo-poses.json.gz"
+# 2026-12-30, LR1, leave each of 176 solved cameras out between its neighbours
+# before mesh scaling. At gaps <= 2 s (161 predictions), median/p90 errors fell
+# from 12.52/18.80 to 3.71/14.50 mm and from 1.46/2.61 to 0.12/0.85 degrees.
+# At 2-3 s (8 predictions) p90 rotation got worse, 2.67 to 3.48 degrees.
+MAX_GAP_US = 2_000_000
+
+
+def _validate(row: dict[str, Any]) -> None:
+    if row["status"] == "rejected":
+        return
+    lens = row["lens"]
+    p = lens["params"]
+    keys = {"fx", "fy", "cx", "cy"}
+    if lens["model"] == "OPENCV":
+        keys.update(("k1", "k2", "p1", "p2"))
+    elif lens["model"] != "PINHOLE":
+        raise ValueError("unknown camera")
+    if (
+        row["status"] != "solved"
+        or set(p) != keys
+        or not all(map(math.isfinite, (*p.values(), row["delta"][0])))
+        or type(lens["width"]) is not int
+        or type(lens["height"]) is not int
+        or min(p["fx"], p["fy"], lens["width"], lens["height"], row["delta"][0]) <= 0
+        or len(row["delta"]) != 8
+    ):
+        raise ValueError("invalid photo lens or correction")
+    for pose in (row["pose"], row["delta"][1:]):
+        if (
+            len(pose) != 7
+            or not all(map(math.isfinite, pose))
+            or not math.isclose(math.hypot(*pose[3:]), 1, abs_tol=1e-6)
+        ):
+            raise ValueError("invalid camera")
+
+
+def estimate(anchors: list[PhotoPose], us: int, raw: list[float], index: int) -> PhotoPose | None:
+    from scipy.spatial.transform import Rotation, Slerp  # type: ignore[import-untyped]
+
+    i = bisect_left(anchors, us, key=lambda a: a.frame_us)
+    if not 0 < i < len(anchors):
+        return None
+    a, b = anchors[i - 1 : i + 1]
+    gap = b.frame_us - a.frame_us
+    if gap > MAX_GAP_US:
+        return None
+    u = (us - a.frame_us) / gap
+    assert a.delta and b.delta
+    x, y = np.array(a.delta), np.array(b.delta)
+    turn = Slerp([0, 1], Rotation.from_quat([x[4:], y[4:]]))(u)
+    scale, *shift = (1 - u) * x[:4] + u * y[:4]
+    centre = scale * turn.apply(raw[:3]) + shift
+    rotation = turn * Rotation.from_quat(raw[3:])
+    return PhotoPose(
+        job_id=a.job_id,
+        capture_id=a.capture_id,
+        first=a.first,
+        frame_us=us,
+        frame_index=index,
+        status="estimated",
+        pose=[*centre.tolist(), *rotation.as_quat().tolist()],
+        lens=a.lens if u <= 0.5 else b.lens,
+    )
+
+
+def _bind(
+    rows: dict[int, PhotoPose],
+    trajectory: list[list[float]],
+    photos: Mapping[int, tuple[str, int | None]],
+) -> None:
+    anchors = sorted((r for r in rows.values() if r.status == "solved"), key=lambda r: r.frame_us)
+    for frame in trajectory:
+        us = round(frame[1] * 1e6)
+        if us not in photos:
+            continue
+        row = rows.get(us) or estimate(anchors, us, frame[2:], int(frame[0]))
+        if row:
+            row.element_id, device = photos[us]
+            if device is not None:
+                row.device_ms = device
+            rows[us] = row
+
+
+def _photos(
+    db: Session, scan: SceneScan, data: dict[str, Any]
+) -> dict[int, tuple[str, int | None]]:
+    now = utcnow()
+    sensor = str(scan.sensor_id)
+    current = visible_elements(
+        db, scan.scene_id, now, now, include_unregistered=True, layer="photo", class_name="keyframe"
+    )
+    times = {int(i): round(t * 1e6) for i, t, *_ in data["trajectory"]}
+    photos = {}
+    live = {}
+    for e in current:
+        if publisher(e.id) != sensor:
+            continue
+        key = e.id.split(":")[-1]
+        if e.frame_us is not None:
+            photos[e.frame_us] = (e.id, e.device_ms)
+        elif e.source == "capture" and key.startswith("full") and key[4:].isdigit():
+            # Legacy full photos carry the original archive index, never the solve index.
+            if int(key[4:]) in times:
+                photos[times[int(key[4:])]] = (e.id, e.device_ms)
+        elif e.device_ms is not None or key.isdigit():
+            ms = e.device_ms if e.device_ms is not None else int(key)
+            live[ms] = (e.id, np.array(e.pose))
+    if live:
+        trajectory = photo.Trajectory.read(data["trajectory"])
+        start = photo._started_ms(data)
+        try:
+            alignment = photo.align_by_time(
+                trajectory, start, [(ms, p) for ms, (_, p) in live.items()], matrix(scan.pose)
+            )
+        except photo.PhotoRefusedError as exc:
+            log.warning("No live photo times: %s", exc)
+        else:
+            assert alignment.offset_s is not None
+            for ms in alignment.matched:
+                t = (ms - start) / 1000 - alignment.offset_s
+                nearest = trajectory.t[np.argmin(abs(trajectory.t - t))]
+                us = round(float(nearest) * 1e6)
+                # Auto can keep both live and full-resolution photos at this time.
+                photos[us] = (photos[us][0] if us in photos else live[ms][0], ms)
+    return photos
+
+
+def cameras(
+    db: Session, scan: SceneScan, job_id: UUID, first: bool, data: dict[str, Any]
+) -> list[PhotoPose]:
+    if data["schema"] != "photo-poses/1" or data["first"] is not first or not data["frames"]:
+        raise ValueError("wrong or empty photo pose file")
+    times = {round(t * 1e6): int(i) for i, t, *_ in data["trajectory"]}
+    rows = {}
+    for item in data["frames"]:
+        _validate(item)
+        us = item["us"]
+        if us in rows:
+            raise ValueError("duplicate photo time")
+        rows[us] = PhotoPose(
+            job_id=job_id,
+            capture_id=scan.capture_id,
+            frame_us=us,
+            frame_index=times[us],
+            first=first,
+            status=item["status"],
+            pose=item.get("pose"),
+            lens=item.get("lens"),
+            delta=item.get("delta"),
+        )
+    _bind(rows, data["trajectory"], _photos(db, scan, data))
+    return list(rows.values())
+
+
+def replace(db: Session, job_id: UUID, rows: list[PhotoPose]) -> None:
+    db.execute(delete(PhotoPose).where(PhotoPose.job_id == job_id))
+    db.add_all(rows)
+    db.flush()
+
+
+def publish(db: Session, scan: SceneScan, job_id: UUID, first: bool, directory: Path) -> None:
+    try:
+        with db.begin_nested():
+            # Even a retry of this same job must fall back to raw on a bad file.
+            try:
+                data = json.loads(gzip.decompress((directory / FILE).read_bytes()))
+                rows = cameras(db, scan, job_id, first, data)
+            except Exception as error:
+                log.warning("Build %s has no usable photo poses: %s", job_id, error)
+                rows = []
+            replace(db, job_id, rows)
+    except Exception:
+        log.warning("Build %s could not store photo poses", job_id, exc_info=True)
+
+
+def fullres(db: Session, capture_id: UUID, sensor: str, document: dict[str, Any]) -> None:
+    """The pass can run after any number of builds. Keep their original time keys."""
+    try:
+        with db.begin_nested():
+            builds: dict[UUID, dict[int, PhotoPose]] = {}
+            for row in db.scalars(select(PhotoPose).where(PhotoPose.capture_id == capture_id)):
+                builds.setdefault(row.job_id, {})[row.frame_us] = row
+            for rows in builds.values():
+                photos = {
+                    round(k["t"] * 1e6): (f"kf:{sensor}:full{int(k['index']):05d}", None)
+                    for k in document["keyframes"]
+                }
+                _bind(rows, document["trajectory"], photos)
+                db.add_all(list(rows.values()))
+            db.flush()
+    except Exception:
+        log.warning("Capture %s could not bind photo times", capture_id, exc_info=True)

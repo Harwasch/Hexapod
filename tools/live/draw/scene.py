@@ -16,7 +16,7 @@ from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 from change.support import placed_chunk
 from draw.build import scan_grid, surface
 from draw.contract import Camera, render_depth
-from draw.frames import Frame, Row, millis
+from draw.frames import Frame, Row, ScanLens, millis
 from register.mesh import Mesh, checkpoint
 
 Read = Callable[[int], Awaitable[bytes]]
@@ -37,6 +37,27 @@ def keyframe(row: Row, data: bytes) -> Frame:
     jpeg = data[24 + 2 * w * h :]
     with Image.open(io.BytesIO(jpeg), formats=["JPEG"]) as image:
         width, height = image.size
+    native = None
+    if lens := row.get("lens"):
+        p = lens["params"]
+        w, h = lens["width"], lens["height"]
+        fx, fy, cx, cy = p["fx"] / w, p["fy"] / h, p["cx"] / w, p["cy"] / h
+        if lens["model"] == "OPENCV":
+            d = [p[k] for k in ("k1", "k2", "p1", "p2")]
+            if any(d):
+                native = ScanLens(fx, fy, cx, cy, *d)
+                # Depth rendering and ranking use an inscribed pinhole. Only
+                # OpenCV uses integer pixel centres. COLMAP and Draw use 0.5.
+                k = np.array(
+                    [
+                        [fx * width, 0, cx * width - 0.5],
+                        [0, fy * height, cy * height - 0.5],
+                        [0, 0, 1],
+                    ]
+                )
+                new, _ = cv2.getOptimalNewCameraMatrix(k, np.array(d, float), (width, height), 0)
+                fx, fy = new[0, 0] / width, new[1, 1] / height
+                cx, cy = (new[0, 2] + 0.5) / width, (new[1, 2] + 0.5) / height
     camera = Camera.from_pose7(
         row["pose"],
         width=width,
@@ -54,6 +75,7 @@ def keyframe(row: Row, data: bytes) -> Frame:
         camera,
         mm.astype("f") / 1000 if mm.any() else None,
         jpeg=jpeg,
+        scan_lens=native,
     )
 
 
@@ -163,7 +185,7 @@ def fused(patches: list[tuple[Row, bytes]], scans: list[Frame]) -> Mesh | None:
         for f in scans:
             checkpoint()
             if f.depth is not None:
-                points.append(surface(f.camera, f.depth))
+                points.append(surface(f.camera, f.depth, f.scan_lens))
                 pixels.append(
                     cv2.resize(
                         f.thumbnail, f.depth.shape[::-1], interpolation=cv2.INTER_NEAREST_EXACT
@@ -272,7 +294,13 @@ async def read_scene(
 ) -> tuple[list[Frame], Mesh | None, set[str]]:
     photos, models, chunks = scene_rows(rows, hidden)
     key = tuple(
-        (e["id"], e["version"], tuple(e["evidenceRefs"]), tuple(e["pose"]))
+        (
+            e["id"],
+            e["version"],
+            tuple(e["evidenceRefs"]),
+            tuple(e["pose"]),
+            json.dumps(e.get("lens"), sort_keys=True),
+        )
         for e in photos + models + chunks
     )
     if cache and cache.value is not None:

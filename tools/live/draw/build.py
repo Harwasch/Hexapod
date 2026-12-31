@@ -19,7 +19,7 @@ from draw.contract import (
     render,
     render_depth,
 )
-from draw.frames import Frame
+from draw.frames import Frame, ScanLens
 from draw.steps import step
 from register.mesh import Mesh, checkpoint
 
@@ -31,9 +31,17 @@ GAP_MINIMUM = 0.01  # share of all target points
 Estimate = Callable[[np.ndarray, Camera], Awaitable[tuple[np.ndarray, float]]]
 
 
-def surface(camera: Camera, depth: np.ndarray) -> np.ndarray:
+def surface(camera: Camera, depth: np.ndarray, lens: ScanLens | None = None) -> np.ndarray:
     h, w = depth.shape
     y, x = np.nonzero(depth)
+    if lens and len(x):
+        # Native LiDAR samples have not passed through the JPEG rectification.
+        uv = np.column_stack(((x + 0.5) / w, (y + 0.5) / h))
+        k = np.array([[lens.fx, 0, lens.cx], [0, lens.fy, lens.cy], [0, 0, 1]])
+        d = np.array([lens.k1, lens.k2, lens.p1, lens.p2], float)
+        rays = cv2.undistortPoints(uv, k, d).reshape(-1, 2)
+        local = np.column_stack((rays, np.ones(len(x)))) * depth[y, x, None]
+        return local @ camera.c2w[:3, :3].T + camera.c2w[:3, 3]
     return camera.unproject(
         np.column_stack(((x + 0.5) * camera.width / w, (y + 0.5) * camera.height / h, depth[y, x]))
     )
@@ -52,7 +60,7 @@ def scan_depth(target: Camera, scans: list[Frame], size: tuple[int, int] = (160,
     for f in scans:
         checkpoint()
         if f.depth is not None:
-            _, uvz = project(target, surface(f.camera, f.depth))
+            _, uvz = project(target, surface(f.camera, f.depth, f.scan_lens))
             x, y = (uvz[:, :2] * size / target.size).astype(int).T
             np.minimum.at(nearest, (y, x), uvz[:, 2])
     nearest[np.isinf(nearest)] = 0
@@ -86,9 +94,19 @@ def scan_grid(c: Camera) -> Camera:
     return Camera(w, h, c.fx * x, c.fy * y, c.cx * x, c.cy * y, c.c2w)
 
 
-def unobstructed(camera: Camera, uvz: np.ndarray, z: np.ndarray) -> np.ndarray:
-    x, y = (uvz[:, :2] * z.shape[::-1] / camera.size).astype(int).T
-    visible = z[y, x]
+def unobstructed(
+    camera: Camera, uvz: np.ndarray, z: np.ndarray, lens: ScanLens | None = None
+) -> np.ndarray:
+    if lens:
+        u, v = (uvz[:, 0] - camera.cx) / camera.fx, (uvz[:, 1] - camera.cy) / camera.fy
+        xy = np.column_stack(lens.pixels(u, v))
+        inside = ((xy >= 0) & (xy < 1)).all(1)
+        x, y = (xy[inside] * z.shape[::-1]).astype(int).T
+        visible = np.zeros(len(xy), z.dtype)
+        visible[inside] = z[y, x]
+    else:
+        x, y = (uvz[:, :2] * z.shape[::-1] / camera.size).astype(int).T
+        visible = z[y, x]
     # One projected sample footprint for depth quantization on sloping faces.
     footprint = uvz[:, 2] * max(
         camera.width / z.shape[1] / camera.fx, camera.height / z.shape[0] / camera.fy
@@ -104,11 +122,12 @@ def scan_projection(
     if z is None and mesh is not None and len(ids):
         # Standalone simulations supply raw frames without a scene cache.
         z = render_depth(mesh, scan_grid(frame.camera))
-    if z is None:
-        z = frame.depth
-    if z is None:
+    if z is not None:
+        keep = unobstructed(frame.camera, uvz, z)
+    elif frame.depth is not None:
+        keep = unobstructed(frame.camera, uvz, frame.depth, frame.scan_lens)
+    else:
         return ids, uvz
-    keep = unobstructed(frame.camera, uvz, z)
     return ids[keep], uvz[keep]
 
 

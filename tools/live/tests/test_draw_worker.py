@@ -1534,3 +1534,45 @@ async def test_missing_durable_ack_never_sends(monkeypatch):
     draw.assert_not_awaited()
     path, body = task.client.post.await_args.args
     assert path.endswith("/fail") and not body["billed"]
+
+
+async def test_solved_scan_lens_scales_and_invalidates_cached_depth():
+    row = element("s")
+    row["lens"] = {
+        "model": "PINHOLE",
+        "width": 1280,
+        "height": 720,
+        "params": {"fx": 800, "fy": 816, "cx": 608, "cy": 352},
+    }
+    cache = SceneCache()
+    read = AsyncMock(return_value=patch_data())
+    scans, _, _ = await read_scene([row], read, None, cache=cache)
+    camera = scans[0].camera
+    assert camera.size == (160, 90)
+    assert (camera.fx, camera.fy, camera.cx, camera.cy) == pytest.approx((100, 102, 76, 44))
+    p = row["lens"]["params"]
+    row["lens"]["model"] = "OPENCV"
+    p.update(k1=0.08, k2=-0.01, p1=0.007, p2=-0.004)
+    scans, _, _ = await read_scene([row], read, None, cache=cache)
+    assert read.await_count == 2
+    frame = scans[0]
+    # A tangential lens must turn along with the JPEG. Compare against OpenCV's projection.
+    pixels = np.array([[0.35, 0.2, 1.0], [-0.2, 0.3, 1.0]])
+    k = np.array([[100.0, 0, 76], [0, 102, 44], [0, 0, 1]])
+    uv, _ = cv2.projectPoints(
+        pixels, np.zeros(3), np.zeros(3), k, np.array([0.08, -0.01, 0.007, -0.004])
+    )
+    u, v = pixels[:, :2].T
+    assert frame.scan_lens
+    x, y = frame.scan_lens.turned().pixels(v, -u)
+    np.testing.assert_allclose(np.column_stack([160 * (1 - y), 90 * x]), uv[:, 0])
+    xyz = build.surface(frame.camera, frame.depth, frame.scan_lens)
+    ray = xyz[0] / 1.25
+    uv = frame.scan_lens.pixels(ray[0], -ray[1])
+    np.testing.assert_allclose(uv, [0.25, 0.5])
+    # Without rendered depth, visibility samples the native depth grid.
+    depth = np.zeros((90, 160), "f")
+    depth[22, 38] = 2
+    point = build.surface(frame.camera, depth, frame.scan_lens)
+    ids, _ = build.scan_projection(replace(frame, mesh_depth=None, depth=depth), point, None)
+    assert ids.tolist() == [0]

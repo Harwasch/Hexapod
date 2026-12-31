@@ -68,8 +68,12 @@ once, bilinear RGB and nearest depth, without border extension.
 
 Exclude held evidence before reading previews, and every scan the place could
 only position by GPS and compass (`approximate`). Consider every remaining
-scan keyframe in revision order. Element rows give the pose, but the lens
-and scan depth are in the preview. Ask for the 320-pixel version in batches
+scan keyframe in revision order. The worker reads `/draw/snapshot`, which
+pairs each photo with the visible whole-scan surface in one database snapshot.
+It omits rejected frames. Where a correction exists, the response carries the
+camera in place coordinates and the lens at its calibration size. Otherwise
+the element pose and preview lens still apply. Depth comes from the preview.
+Ask for the 320-pixel version in batches
 of 32 with at most four requests at once. Fetch and decode the original
 once for each winning photo, even when several windows win.
 
@@ -113,6 +117,28 @@ The fixed prompt identifies the last _n_ photos as current and asks to
 keep each person once in the same place, pose and clothing. It mentions
 earlier photos only when scans are present. Scan-only draws keep their
 original prompt. Automatic draws use at most six photos on either path.
+
+## Recovering scan cameras
+
+Migration `0091_photo_poses` adds a row per build, capture and archive time in
+microseconds. The quick and final stages each write `photo-poses.json.gz` next
+to `real.json`. Publication replaces the quick rows of that job only when
+the final surface replaces it. A later photo pass uses the original trajectory
+to fill gaps between solved cameras. The reader applies the current scan pose
+once. Switching surfaces or moving the scan does not rewrite cameras.
+
+From `apps/api`, use a local mirror containing `runs/<job>/` or the job's worker
+directory containing `stages/`. Dry runs only read. Add `--apply` to write.
+
+```sh
+uv run python -m app.scripts.backfill_photo_poses JOB ROOT
+```
+
+Older builds need `normalize/frames_meta.json`, the chosen stage's `trueScale`
+metrics and, for a final surface, `pose/poses/poses.json` or its image and
+camera binaries. The photo pass's `photo.json` restores the original time
+origin. If it is absent, supply `--archive DIR` with the same capture's
+`manifest.json` and `frames.jsonl`. No video decode is needed for this step.
 
 ## Preparing the inputs
 

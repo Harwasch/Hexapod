@@ -11,7 +11,7 @@ from sqlalchemy.orm import aliased
 
 from app.api.deps import DbSession, RequireWriteToken, SettingsDep, Storage
 from app.api.gate import caller_of
-from app.api.v1.scenes import scene, sensor
+from app.api.v1.scenes import SnapshotReader, scene, sensor, snapshot
 from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.base import utcnow
 from app.models.draw import DrawView
@@ -19,6 +19,7 @@ from app.models.scene import Calibration, Sensor
 from app.schemas import draw as s
 from app.services import alert_spend, draw, live_wake
 from app.services.errors import ConflictError, ForbiddenError, NotFoundError
+from app.services.photo_poses import draw_snapshot
 from app.services.scene_history import deleted_sensors
 
 
@@ -47,6 +48,11 @@ router = APIRouter(
 owner = [Depends(founder)]
 worker = [Depends(live)]
 one = "/jobs/{draw_id}"
+
+
+@router.get("/snapshot", dependencies=worker)
+def scan_snapshot(scene_id: UUID, db: SnapshotReader) -> dict[str, Any]:
+    return draw_snapshot(db, snapshot(scene_id, db))
 
 
 def find(db: DbSession, scene_id: UUID, draw_id: UUID, *, lock: bool = False) -> DrawView:
