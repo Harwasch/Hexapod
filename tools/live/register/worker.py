@@ -10,7 +10,7 @@ import numpy as np
 
 from change.worker import Writer
 from link import ms
-from register.automatic import Strategy, features, locate
+from register.automatic import Strategy, features, locate, preview_size
 from register.burst import WINDOW, Burst
 from register.diagnostics import Trace, record
 from register.photos import PhotoCache
@@ -79,6 +79,23 @@ def moved(
     return bool(np.median(np.linalg.norm(xy - uv, axis=1)[keep]) > 2)
 
 
+async def report_movement(writer: Writer, sid: str, prior: dict) -> None:
+    manual = prior["method"] == "manual"
+    await writer.request(
+        f"/sensors/{sid}/calibration?expectedVersion={prior['version']}",
+        {
+            "pose": prior["pose"] if manual else [0, 0, 0, 0, 0, 0, 1],
+            "quality": prior["quality"] if manual else 0,
+            "registration": "drift" if manual else "lost",
+            "reason": "Camera moved" if manual else "Camera moving",
+            "intrinsics": prior["intrinsics"],
+            "resolution": prior["resolution"],
+            "method": "T2/moving",
+        },
+        method="PUT",
+    )
+
+
 class Placement:
     def __init__(self) -> None:
         self.attempts: asyncio.Queue[tuple[str, dict]] = asyncio.Queue(maxsize=16)
@@ -130,6 +147,31 @@ class Placement:
         if sid in self.active:
             self.latest.setdefault(sid, Burst()).add(rgb, now)
 
+    async def check_manual(self, writer: Writer, sid: str, prior: dict, tapo: bool) -> None:
+        self.forced.discard(sid)
+        self.daylight.pop(sid, None)
+        self.retry.pop(sid, None)
+        burst = self.latest.get(sid)
+        if prior["registration"] != "registered" or not burst:
+            return
+        sample = burst.take(ms())
+        if not sample:
+            return
+        image, _ = sample
+        # Burst normalizes equal-aspect frames to the same size. A different
+        # crop is no evidence of motion. Compare again when the shape returns.
+        size = prior.get("resolution")
+        if size and (min(size) <= 0 or preview_size(*size) != image.shape[1::-1]):
+            return
+        anchor = self.manual.get(sid)
+        version = prior["version"]
+        if not anchor or anchor[0] != version:
+            self.manual[sid] = (version, image)
+        elif anchor[1].shape == image.shape and await asyncio.to_thread(
+            moved, anchor[1], image, False, tapo
+        ):
+            await report_movement(writer, sid, prior)
+
     async def tick(self, writer: Writer, roster: list[dict[str, Any]]) -> None:
         mounts = {}
         for sensor in roster:
@@ -148,19 +190,7 @@ class Placement:
                 and prior
                 and prior["registration"] == "registered"
             ):
-                await writer.request(
-                    f"/sensors/{sid}/calibration?expectedVersion={prior['version']}",
-                    {
-                        "pose": [0, 0, 0, 0, 0, 0, 1],
-                        "quality": 0,
-                        "registration": "lost",
-                        "reason": "Camera moving",
-                        "intrinsics": prior["intrinsics"],
-                        "resolution": prior["resolution"],
-                        "method": "T2/moving",
-                    },
-                    method="PUT",
-                )
+                await report_movement(writer, sid, prior)
             if kind in FIXED_KINDS or (kind == "browser" and self.fixed.get(sid)):
                 mounts[sid] = sensor
         self.active = set(mounts)
@@ -172,6 +202,14 @@ class Placement:
             del self.daylight[stale]
         for stale in self.retry.keys() - self.active:
             del self.retry[stale]
+        # Manual movement checks need no scan or retrieval index.
+        for sid in list(mounts):
+            prior = mounts[sid].get("calibration")
+            if prior and prior["method"] == "manual":
+                sensor = mounts.pop(sid)
+                await self.check_manual(writer, sid, prior, sensor["kind"].lower() == "tapo")
+            else:
+                self.manual.pop(sid, None)
         if not mounts:
             self.versions.clear()
             self.photos = PhotoCache()
@@ -196,11 +234,7 @@ class Placement:
                 self.forced.add(sid)
             retry = self.retry.get(sid)
             if retry:
-                if (
-                    sid in self.forced
-                    or (prior and prior["method"] == "manual")
-                    or retry.changed(burst)
-                ):
+                if sid in self.forced or retry.changed(burst):
                     del self.retry[sid]
                     retry = None
                 elif asyncio.get_running_loop().time() < retry.after:
@@ -217,17 +251,8 @@ class Placement:
             )
             self.forced.discard(sid)
             version = prior["version"] if prior else 0
-            if forced or (prior and prior["method"] == "manual"):
+            if forced:
                 self.daylight.pop(sid, None)
-            if prior and prior["method"] == "manual" and not forced:
-                anchor = self.manual.get(sid)
-                if not anchor or anchor[0] != version:
-                    self.manual[sid] = (version, image)
-                    continue
-                if not await asyncio.to_thread(moved, anchor[1], image, False, tapo):
-                    continue
-            else:
-                self.manual.pop(sid, None)
             mono = burst.monochrome
             day = None
             if mono and not forced:
@@ -308,7 +333,6 @@ class Placement:
                 not forced
                 and prior
                 and mode in prior["method"]
-                and prior["method"] != "manual"
                 and prior["registration"] == result["registration"]
                 and prior.get("reason") == result["reason"]
                 and not result["method"].endswith("/drift")

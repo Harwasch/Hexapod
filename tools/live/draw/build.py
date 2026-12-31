@@ -1,11 +1,13 @@
 """Geometric selection and construction of anonymous model inputs."""
 
 import asyncio
+import hashlib
 import heapq
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Literal
 
+import cv2
 import numpy as np
 
 from draw.contract import (
@@ -17,19 +19,29 @@ from draw.contract import (
     render,
     render_depth,
 )
-from draw.frames import Frame
+from draw.frames import Frame, ScanLens
 from draw.steps import step
 from register.mesh import Mesh, checkpoint
 
+# A person or object can sit in the hidden space just behind a couch back or table.
+HIDDEN_DEPTH_M = 2.0
 STRICT_OVERLAP = 0.05
 GAP_MINIMUM = 0.01  # share of all target points
 
 Estimate = Callable[[np.ndarray, Camera], Awaitable[tuple[np.ndarray, float]]]
 
 
-def surface(camera: Camera, depth: np.ndarray) -> np.ndarray:
+def surface(camera: Camera, depth: np.ndarray, lens: ScanLens | None = None) -> np.ndarray:
     h, w = depth.shape
     y, x = np.nonzero(depth)
+    if lens and len(x):
+        # Native LiDAR samples have not passed through the JPEG rectification.
+        uv = np.column_stack(((x + 0.5) / w, (y + 0.5) / h))
+        k = np.array([[lens.fx, 0, lens.cx], [0, lens.fy, lens.cy], [0, 0, 1]])
+        d = np.array([lens.k1, lens.k2, lens.p1, lens.p2], float)
+        rays = cv2.undistortPoints(uv, k, d).reshape(-1, 2)
+        local = np.column_stack((rays, np.ones(len(x)))) * depth[y, x, None]
+        return local @ camera.c2w[:3, :3].T + camera.c2w[:3, 3]
     return camera.unproject(
         np.column_stack(((x + 0.5) * camera.width / w, (y + 0.5) * camera.height / h, depth[y, x]))
     )
@@ -48,7 +60,7 @@ def scan_depth(target: Camera, scans: list[Frame], size: tuple[int, int] = (160,
     for f in scans:
         checkpoint()
         if f.depth is not None:
-            _, uvz = project(target, surface(f.camera, f.depth))
+            _, uvz = project(target, surface(f.camera, f.depth, f.scan_lens))
             x, y = (uvz[:, :2] * size / target.size).astype(int).T
             np.minimum.at(nearest, (y, x), uvz[:, 2])
     nearest[np.isinf(nearest)] = 0
@@ -82,9 +94,19 @@ def scan_grid(c: Camera) -> Camera:
     return Camera(w, h, c.fx * x, c.fy * y, c.cx * x, c.cy * y, c.c2w)
 
 
-def unobstructed(camera: Camera, uvz: np.ndarray, z: np.ndarray) -> np.ndarray:
-    x, y = (uvz[:, :2] * z.shape[::-1] / camera.size).astype(int).T
-    visible = z[y, x]
+def unobstructed(
+    camera: Camera, uvz: np.ndarray, z: np.ndarray, lens: ScanLens | None = None
+) -> np.ndarray:
+    if lens:
+        u, v = (uvz[:, 0] - camera.cx) / camera.fx, (uvz[:, 1] - camera.cy) / camera.fy
+        xy = np.column_stack(lens.pixels(u, v))
+        inside = ((xy >= 0) & (xy < 1)).all(1)
+        x, y = (xy[inside] * z.shape[::-1]).astype(int).T
+        visible = np.zeros(len(xy), z.dtype)
+        visible[inside] = z[y, x]
+    else:
+        x, y = (uvz[:, :2] * z.shape[::-1] / camera.size).astype(int).T
+        visible = z[y, x]
     # One projected sample footprint for depth quantization on sloping faces.
     footprint = uvz[:, 2] * max(
         camera.width / z.shape[1] / camera.fx, camera.height / z.shape[0] / camera.fy
@@ -100,11 +122,12 @@ def scan_projection(
     if z is None and mesh is not None and len(ids):
         # Standalone simulations supply raw frames without a scene cache.
         z = render_depth(mesh, scan_grid(frame.camera))
-    if z is None:
-        z = frame.depth
-    if z is None:
+    if z is not None:
+        keep = unobstructed(frame.camera, uvz, z)
+    elif frame.depth is not None:
+        keep = unobstructed(frame.camera, uvz, frame.depth, frame.scan_lens)
+    else:
         return ids, uvz
-    keep = unobstructed(frame.camera, uvz, z)
     return ids[keep], uvz[keep]
 
 
@@ -114,6 +137,7 @@ def visibility(
     points: np.ndarray,
     mesh: Mesh | None,
     scans: list[Frame],
+    hidden: np.ndarray | None = None,
 ) -> np.ndarray:
     seen = np.zeros(len(points), bool)
     if not frame.live:
@@ -130,6 +154,10 @@ def visibility(
         if z is None and any(f.depth is not None for f in scans):
             z = scan_depth(camera, scans)
         seen[ids] = True if z is None else unobstructed(camera, uvz, z)
+        if hidden is not None and z is not None:
+            x, y = uvz[:, :2].astype(int).T
+            first = z[y, x]
+            hidden[ids] = (first > 0) & (uvz[:, 2] <= first + HIDDEN_DEPTH_M)
     return seen
 
 
@@ -197,8 +225,9 @@ def pick_scans(
     slots: int,
     covered: np.ndarray,
     strict: bool,
+    protected: np.ndarray,
 ) -> list[Candidate]:
-    if slots <= 0 or not scans or (strict and covered.all()):
+    if slots <= 0 or not scans or (strict and protected.all()):
         return []
     if not len(points):
         # No surface to score. Keep one centred view per source, as before.
@@ -211,7 +240,7 @@ def pick_scans(
 
     target_rays, distance = directions(target, points)
     minimum = GAP_MINIMUM * len(points)
-    allowed = STRICT_OVERLAP * np.count_nonzero(covered)
+    allowed = STRICT_OVERLAP * np.count_nonzero(protected)
     counts = np.zeros(len(points), int)
     queue: list[tuple[float, int, int, ScanScore]] = []
     for raw in scans:
@@ -238,8 +267,10 @@ def pick_scans(
             if not len(ids):
                 continue
             overlap = int(np.count_nonzero(covered[ids]))
-            if strict and (overlap > allowed or len(ids) - overlap < minimum):
-                continue
+            if strict:
+                blocked = np.count_nonzero(protected[ids])
+                if blocked > allowed or len(ids) - blocked < minimum:
+                    continue
             seen = np.zeros(len(points), bool)
             seen[ids] = True
             candidate = Candidate(frame, window, seen, len(queue))
@@ -261,7 +292,10 @@ def pick_scans(
         if -negative < cutoff or negative >= 0:
             break
         if best.updated < len(chosen):
-            if strict and np.count_nonzero(~covered[best.ids] & (counts[best.ids] == 0)) < minimum:
+            if (
+                strict
+                and np.count_nonzero(~protected[best.ids] & (counts[best.ids] == 0)) < minimum
+            ):
                 continue
             gain = best.gain(chosen, counts, points)
             heapq.heappush(queue, (-gain, overlap, index, best))
@@ -315,10 +349,14 @@ def choose(
 
     if strict_scans:
         limit = min(16, limit)
-    current = [
-        Candidate(frame, window, visibility(frame, window, points, mesh, scans), i)
-        for i, (frame, window) in enumerate(windows(live))
-    ]
+    current = []
+    hidden = []
+    for i, (frame, window) in enumerate(windows(live)):
+        extra = np.zeros_like(covered) if strict_scans and scans else None
+        seen = visibility(frame, window, points, mesh, scans, extra)
+        current.append(Candidate(frame, window, seen, i))
+        if extra is not None:
+            hidden.append(extra)
 
     def take(n: int) -> None:
         while current and len(chosen) < min(8, n):
@@ -329,8 +367,19 @@ def choose(
             covered[:] |= best.seen
 
     take(limit if strict_scans else (limit + 1) // 2)
+    protected = covered.copy()
+    if hidden:
+        for candidate in chosen:
+            protected |= hidden[candidate.index]
     history = pick_scans(
-        target, scans, mesh, points, limit - len(chosen), covered, strict_scans and bool(live)
+        target,
+        scans,
+        mesh,
+        points,
+        limit - len(chosen),
+        covered,
+        strict_scans and bool(live),
+        protected,
     )
     if not strict_scans:
         take(limit - len(history))
@@ -342,15 +391,70 @@ def choose(
 LiveInputs = dict[int, tuple[np.ndarray, np.ndarray, float]]
 
 
-async def live_inputs(views: list[tuple[int, Frame, Camera]], estimate: Estimate) -> LiveInputs:
-    result = {}
+# Mean absolute difference in mean-centred 8-bit grey, as in the browser.
+CHANGE_THRESHOLD = 6.0
+
+
+@dataclass
+class Prepared:
+    thumb: np.ndarray
+    digest: bytes
+    rgb: np.ndarray
+    depth: np.ndarray
+    scale: float
+    geometry: tuple | None = None
+    factor: float = 1.0
+
+
+PreparedViews = dict[tuple, Prepared]
+
+
+def view_key(frame: Frame, camera: Camera) -> tuple:
+    return frame.sensor, frame.version, frame.camera.size, camera.fx, camera.cx, camera.cy
+
+
+def fingerprint(rgb: np.ndarray) -> tuple[np.ndarray, bytes]:
+    small = cv2.resize(rgb, (32, 18), interpolation=cv2.INTER_AREA)
+    grey = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    return grey - grey.mean(), hashlib.sha256(np.ascontiguousarray(rgb)).digest()
+
+
+async def live_inputs(
+    views: list[tuple[int, Frame, Camera]], estimate: Estimate, cache: PreparedViews | None = None
+) -> LiveInputs:
+    result: LiveInputs = {}
+    keep: PreparedViews = {}
     async with step("live_depth"):
         for i, frame, camera in views:
+            key = view_key(frame, camera)
+            fixed = (
+                cache is not None
+                and not frame.moving
+                and frame.version is not None
+                and frame.depth is None
+            )
+            prior = cache.get(key) if fixed and cache is not None else None
+            if fixed:
+                thumb, digest = await asyncio.to_thread(fingerprint, frame.rgb)
+                if prior and np.mean(np.abs(thumb - prior.thumb)) < CHANGE_THRESHOLD:
+                    # Always send current colour. Even a small change can be a person.
+                    # Keep the depth baseline fixed so slow movements accumulate.
+                    if prior.digest != digest:
+                        prior.rgb, _ = await asyncio.to_thread(frame.rectify, camera)
+                        prior.digest = digest
+                    keep[key] = prior
+                    result[i] = prior.rgb, prior.depth, prior.scale
+                    continue
             rgb, depth = await asyncio.to_thread(frame.rectify, camera)
             scale = 1.0
             if depth is None:
                 depth, scale = await estimate(rgb, camera)
+                if fixed:
+                    keep[key] = Prepared(thumb, digest, rgb, depth, scale)
             result[i] = rgb, depth, scale
+    if cache is not None:
+        cache.clear()
+        cache.update(keep)
     return result
 
 
@@ -366,6 +470,8 @@ async def build(
     *,
     strict_scans: bool = False,
     early: Awaitable[LiveInputs] | None = None,
+    cache: PreparedViews | None = None,
+    geometry: tuple | None = None,
     original: Callable[[int], Awaitable[bytes]] | None = None,
     classify: Callable[[set[str]], bool] | None = None,
 ) -> DrawBundle:
@@ -390,18 +496,18 @@ async def build(
         # Check the selected sources before remote depth estimation sees any pixels.
         simulated = classify({c.frame.sensor for c in chosen}) if classify else False
     views = [(c.index, c.frame, c.window) for c in chosen if c.frame.live]
-    inputs = await early if early is not None else await live_inputs(views, estimate)
-    async with step("scan_photos"):
-        # Group crops for decoding only. Restore the greedy order for the adapter.
-        groups: dict[int, list[int]] = {}
-        for i, candidate in enumerate(chosen):
+    # Fetch each winning original once while live depth is in flight.
+    groups: dict[int, list[int]] = {}
+    for i, candidate in enumerate(chosen):
+        if not candidate.frame.live:
             groups.setdefault(id(candidate.frame), []).append(i)
-        crops = {}
-        for indices in groups.values():
+    crops: dict[int, tuple[np.ndarray, np.ndarray | None]] = {}
+    pending = iter(groups.values())
+
+    async def decode() -> None:
+        for indices in pending:
             checkpoint()
             frame = chosen[indices[0]].frame
-            if frame.live:
-                continue
             jpeg = frame.jpeg
             if frame.scan_revision is not None:
                 if original is None:
@@ -412,44 +518,64 @@ async def build(
             for i in indices:
                 crops[i] = await asyncio.to_thread(frame.rectify, chosen[i].window)
             del frame
-        photos = []
-        for i, candidate in enumerate(chosen):
-            checkpoint()
-            frame, camera = candidate.frame, candidate.window
-            source: Literal["live", "scan"] = "live" if frame.live else "scan"
-            kind: Literal["sensor", "estimated", "model3d"] = "sensor"
-            scale = 1.0
-            depth: np.ndarray | None
-            if frame.live:
-                rgb, depth, scale = inputs[candidate.index]
-                if frame.depth is None:
-                    factor = await asyncio.to_thread(depth_factor, camera, depth, mesh, scans)
-                    depth = depth * factor
-                    scale *= factor
-                    kind = "estimated"
-            else:
-                rgb, depth = crops.pop(i)
-            if not frame.live and mesh and (depth is None or not depth.all()):
-                model = await asyncio.to_thread(render_depth, mesh, camera, depth)
-                if depth is None:
-                    depth, kind = model, "model3d"
+
+    tasks = [asyncio.create_task(decode()) for _ in range(min(3, len(groups)))]
+    try:
+        inputs = await early if early is not None else await live_inputs(views, estimate, cache)
+        async with step("scan_photos"):
+            await asyncio.gather(*tasks)
+            photos = []
+            for i, candidate in enumerate(chosen):
+                checkpoint()
+                frame, camera = candidate.frame, candidate.window
+                source: Literal["live", "scan"] = "live" if frame.live else "scan"
+                kind: Literal["sensor", "estimated", "model3d"] = "sensor"
+                scale = 1.0
+                depth: np.ndarray | None
+                if frame.live:
+                    rgb, depth, scale = inputs[candidate.index]
+                    if frame.depth is None:
+                        # The scale belongs to both the original estimate and the
+                        # exact geometry used for it. A scan revision changes the key.
+                        saved = cache.get(view_key(frame, camera)) if cache else None
+                        if saved and geometry is not None and saved.geometry == geometry:
+                            factor = saved.factor
+                        else:
+                            factor = await asyncio.to_thread(
+                                depth_factor, camera, depth, mesh, scans
+                            )
+                            if saved:
+                                saved.geometry, saved.factor = geometry, factor
+                        depth = depth * factor
+                        scale *= factor
+                        kind = "estimated"
                 else:
-                    depth = np.where(depth > 0, depth, model)
-            if depth is None:
-                raise DrawError("no_guide", billed=False)
-            photos.append(
-                ContextPhoto(
-                    rgb,
-                    camera,
-                    depth,
-                    source,
-                    frame.sensor,
-                    frame.stamp,
-                    frame.stamp - instant,
-                    kind,
-                    scale,
+                    rgb, depth = crops.pop(i)
+                if not frame.live and mesh and (depth is None or not depth.all()):
+                    model = await asyncio.to_thread(render_depth, mesh, camera, depth)
+                    if depth is None:
+                        depth, kind = model, "model3d"
+                    else:
+                        depth = np.where(depth > 0, depth, model)
+                if depth is None:
+                    raise DrawError("no_guide", billed=False)
+                photos.append(
+                    ContextPhoto(
+                        rgb,
+                        camera,
+                        depth,
+                        source,
+                        frame.sensor,
+                        frame.stamp,
+                        frame.stamp - instant,
+                        kind,
+                        scale,
+                    )
                 )
+            return DrawBundle(
+                target, photos, instant, skipped + extra, guide, mesh, simulated=simulated
             )
-        return DrawBundle(
-            target, photos, instant, skipped + extra, guide, mesh, simulated=simulated
-        )
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)

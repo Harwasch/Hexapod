@@ -1,6 +1,7 @@
 """Resolve a signed principal without treating an organization id as a credential."""
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
@@ -84,6 +85,22 @@ def reconcile(
         .execution_options(populate_existing=True)
     )
     configured = customer_auth.is_founder(settings, principal, email)
+    if person and person.legacy_account_id and (not home or home.id != person.legacy_account_id):
+        previous_home = db.get(
+            Account, person.legacy_account_id, with_for_update=True, populate_existing=True
+        )
+        if previous_home and previous_home.deleted_at and not previous_home.principal_id:
+            # A release that predates people already completed this erase.
+            from app.services import full_delete
+
+            full_delete.erase_identity(
+                db, person, {person.email.lower()} if person.email else set()
+            )
+            audit.record(db, previous_home.id, "person.purged", person.id)
+            db.flush()
+            if not home:
+                return
+            person = None
     if not person:
         if home is None and not configured:
             if admit is None:
@@ -120,17 +137,6 @@ def reconcile(
     # The legacy binding tracks identity changes, independently of role changes.
     # Repeating a sync must never restore a deliberately removed membership.
     if person.legacy_account_id and (not home or home.id != person.legacy_account_id):
-        previous_home = db.get(Account, person.legacy_account_id, with_for_update=True)
-        if previous_home and previous_home.deleted_at and not previous_home.principal_id:
-            # A release that predates people already completed this erase.
-            from app.services import full_delete
-
-            full_delete.erase_identity(
-                db, person, {person.email.lower()} if person.email else set()
-            )
-            audit.record(db, previous_home.id, "person.purged", person.id)
-            db.flush()
-            return
         detach_legacy(db, person, replace=home is None)
     if home and person.legacy_account_id != home.id:
         # Whichever principal signs in first, move the legacy binding atomically.
@@ -148,7 +154,7 @@ def reconcile(
         if home.id == FOUNDER_ACCOUNT_ID:
             person.founder_checked = True
             person.founder_granted = False
-    if not configured and person.founder_granted:
+    if email and not configured and person.founder_granted:
         stale = db.get(Membership, (FOUNDER_ACCOUNT_ID, person.id))
         if stale:
             revoke_issued(db, FOUNDER_ACCOUNT_ID, person.id)
@@ -196,7 +202,19 @@ def ensure_owner(db: Session, org: Account, person: Person) -> None:
         audit.record(db, org.id, "membership.role", person.id, role="owner")
 
 
-def sync(db: Session, settings: Settings, *, write: bool, activation: bool = False) -> int:
+@dataclass
+class SyncReport:
+    unbound: int = 0
+
+
+def sync(
+    db: Session,
+    settings: Settings,
+    *,
+    write: bool,
+    activation: bool = False,
+    report: SyncReport | None = None,
+) -> int:
     """Identify legacy changes, including principals displaced by an old writer."""
     pending = []
     for person, home in db.execute(
@@ -207,7 +225,11 @@ def sync(db: Session, settings: Settings, *, write: bool, activation: bool = Fal
         principal = home.principal_id if home else person.principal_id
         if not principal:
             continue
-        email = person.email if person else home.email
+        email = (
+            home.email
+            if home and (not person or home.id != person.legacy_account_id)
+            else person.email
+        )
         configured = (
             person.founder_checked
             if activation and person
@@ -216,8 +238,13 @@ def sync(db: Session, settings: Settings, *, write: bool, activation: bool = Fal
         if not person or drift(person, home, configured):
             pending.append((principal, email))
     if write:
-        for principal, email in sorted(pending):
-            reconcile(db, settings, principal, email, None)
+        # The previous release still authenticates these keys directly.
+        db.info["bind_only"] = not settings.organizations
+        try:
+            for principal, email in sorted(pending):
+                reconcile(db, settings, principal, email, None)
+        finally:
+            db.info.pop("bind_only")
     if activation:
         return len(pending)
     # Unknown issuers cannot authenticate. Only bind a key to an active
@@ -249,11 +276,13 @@ def sync(db: Session, settings: Settings, *, write: bool, activation: bool = Fal
         elif org.id != FOUNDER_ACCOUNT_ID:
             candidates = candidates.where(false())
         owners = list(db.scalars(candidates.limit(2)))
+        if report and len(owners) != 1 and not settings.organizations:
+            report.unbound += 1
         if write:
             if len(owners) == 1:
                 key.issued_by = owners[0]
                 audit.record(db, org.id, "key.changed", key.id)
-            else:
+            elif settings.organizations:
                 key.revoked_at = utcnow()
                 audit.record(db, org.id, "key.revoked", key.id)
     return len(pending) + len(keys)
@@ -377,6 +406,8 @@ def resolve(
             if org and requirement and not personal:
                 raise ForbiddenError("Use your organization's sign-in method.", code=requirement)
 
+        if person and not email and person.founder_granted:
+            configured = True
         if (
             person
             and not drift(person, home, configured)
@@ -384,7 +415,9 @@ def resolve(
         ):
             break
         if attempt:
-            raise UnauthorizedError("Identity unavailable.")
+            if person is None:
+                raise UnauthorizedError("This account was deleted.")
+            break
         reconcile(db, settings, principal, email, admit)
         db.commit()
     assert person
@@ -435,15 +468,18 @@ def sole_personal(db: Session, org: Account, person: Person) -> None:
 
 
 def revoke_issued(db: Session, org: UUID, person: UUID) -> None:
-    for key in db.scalars(
-        update(PlaceKey)
-        .where(
-            PlaceKey.owner_id == org, PlaceKey.issued_by == person, PlaceKey.revoked_at.is_(None)
-        )
-        .values(revoked_at=utcnow())
-        .returning(PlaceKey.id)
-    ):
-        audit.record(db, org, "key.revoked", key)
+    if not db.info.get("bind_only"):
+        for key in db.scalars(
+            update(PlaceKey)
+            .where(
+                PlaceKey.owner_id == org,
+                PlaceKey.issued_by == person,
+                PlaceKey.revoked_at.is_(None),
+            )
+            .values(revoked_at=utcnow())
+            .returning(PlaceKey.id)
+        ):
+            audit.record(db, org, "key.revoked", key)
     for key in db.scalars(
         delete(OrganizationInvite)
         .where(OrganizationInvite.account_id == org, OrganizationInvite.invited_by == person)

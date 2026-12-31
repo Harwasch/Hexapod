@@ -53,6 +53,7 @@ from app.schemas import scene as s
 from app.services import (
     activity,
     alerts,
+    audit,
     blob_store,
     browser_pairing,
     browser_scan,
@@ -98,7 +99,7 @@ operator = [Depends(require_scene_operator)]
 def snapshot_reader(db: DbSession) -> Iterator[Session]:
     # Keep all queries on one PostgreSQL snapshot, even when an observation
     # commits between the head, roster and history reads.
-    with Session(db.get_bind()) as reader:
+    with Session(db.get_bind(), info={"audit": db.info.get("audit")}) as reader:
         reader.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
         yield reader
 
@@ -716,9 +717,34 @@ def calibrate(
         raise ForbiddenError("Only the place owner can save a manual pose.")
     if expected_version is not None and row.calibration_version != expected_version:
         raise ConflictError("Calibration changed")
+    released = False
+    data = value.model_dump()
+    if row.calibration_version and value.method != "manual":
+        prior = db.get(Calibration, (row.id, row.calibration_version))
+        # The owner can hand a camera back to the automatic search. The hand
+        # placement stays in the history. A worker can never ask for this.
+        released = (
+            gate.caller_of(request).kind != "service"
+            and expected_version is not None
+            and value.method == "T2/retry"
+            and value.registration == "lost"
+        )
+        if prior and prior.data.get("method") == "manual" and not released:
+            # Manual saves have no solve score. Only a movement observation
+            # against this exact version can invalidate the placement.
+            if not (
+                expected_version is not None
+                and value.method == "T2/moving"
+                and value.registration == "drift"
+                and prior.data.get("registration") == "registered"
+            ):
+                return calibration_read(prior)
+            data = dict(prior.data, registration="drift", reason="Camera moved")
     row.calibration_version += 1
-    cal = Calibration(sensor_id=row.id, version=row.calibration_version, data=value.model_dump())
+    cal = Calibration(sensor_id=row.id, version=row.calibration_version, data=data)
     db.add(cal)
+    if released and audit.enabled(db):
+        audit.record(db, scene(db, scene_id).owner_id, "camera.released", row.id)
     db.commit()
     return calibration_read(cal)
 

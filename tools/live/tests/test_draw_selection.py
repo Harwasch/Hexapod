@@ -104,14 +104,20 @@ def eager(
         counts = np.zeros(len(points), int)
         nearest = np.ones_like(scores)
         overlap = (seen & covered).sum(1)
+        protected = covered.copy()
+        if strict:
+            for c in chosen:
+                hidden = np.zeros_like(covered)
+                visibility(c.frame, c.window, points, mesh, scans, hidden)
+                protected |= hidden
         selected: list[int] = []
         while len(picked) < slots:
             weight = np.array([1, 0.5, 0.25, 0.08, 0.03, 0.01])[counts.clip(max=5)]
             gains = (scores * weight * nearest).sum(1)
             gains[selected] = 0
             if strict:
-                gains[overlap > 0.05 * covered.sum()] = 0
-                gains[(seen & ~covered & (counts == 0)).sum(1) < 0.01 * len(points)] = 0
+                gains[(seen & protected).sum(1) > 0.05 * protected.sum()] = 0
+                gains[(seen & ~protected & (counts == 0)).sum(1) < 0.01 * len(points)] = 0
             i = max(range(len(gains)), key=lambda i: (gains[i], -overlap[i]))
             if not picked:
                 first = gains[i]

@@ -447,6 +447,7 @@ export function stage(
       camera.position.fromArray(eye);
       controls.target.fromArray(target);
       controls.update();
+      draw.moved();
       invalidate();
     },
     seek(ms: number | null, sensors: Snapshot["sensors"] = []) {
@@ -524,6 +525,8 @@ export function stage(
       }
     },
     video(id: string, v?: HTMLVideoElement) {
+      if (v) draw.videos.set(id, v);
+      else draw.videos.delete(id);
       layers.forEach((l) => l.video?.(id, v));
       wake.video(id, v);
     },

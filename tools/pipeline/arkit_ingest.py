@@ -205,6 +205,16 @@ def normalize(ctx: StageContext) -> StageOutcome:
         "sensor": "ARKit LiDAR",
     }
     ctx.output("source_meta.json").write_text(json.dumps(source) + "\n")
+    extra: dict[str, Any] = {}
+    if ctx.recipe == "photo-mesh":
+        try:
+            import photo_poses
+
+            extra["photoTrack"] = photo_poses.track(
+                told.frames, chosen[0] if chosen else 0, source["capturedAt"]
+            )
+        except Exception as error:
+            ctx.log(f"no photo trajectory: {error}")
     ctx.output("frames_meta.json").write_text(
         json.dumps(
             {
@@ -213,6 +223,7 @@ def normalize(ctx: StageContext) -> StageOutcome:
                 "platform": platform,
                 "frames": records,
                 "arkit": log,
+                **extra,
                 "locations": capture.locations,
             }
         )

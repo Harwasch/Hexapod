@@ -1186,6 +1186,7 @@ def test_the_pose_step_refines_both_paths_and_keeps_the_one_the_photos_bear_out(
         return {"observations": 60 if true and wrong else 100, "off": 0.01 if true else 0.1}
 
     ctx.run = run
+    monkeypatch.setattr("sfm.colmap_exe", lambda: "colmap-stand-in")
     monkeypatch.setattr(arkit_ingest, "_against_lidar", against)
     monkeypatch.setattr(arkit_ingest, "_refined", refined)
     monkeypatch.setattr(arkit_ingest, "seed_model", lambda *_: None)

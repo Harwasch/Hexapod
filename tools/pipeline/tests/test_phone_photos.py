@@ -120,6 +120,8 @@ def test_photos_bypass_unreadable_movie(tmp_path: Path, monkeypatch: pytest.Monk
     assert meta["arkit"][0]["depth"] == frame(1)["depth"]
     assert meta["arkit"][-1]["intrinsics"] == frame(149)["intrinsics"]
     assert meta["frames"][0]["original"] == "photo_00000001.jpg"
+    assert meta["photoTrack"]["origin"] == frame(1)["timestamp"]
+    assert meta["photoTrack"]["trajectory"][1][:2] == [1, frame(1)["timestamp"]]
     assert (out / "frames" / bundle.frame_name(0, ".jpg")).read_bytes() == jpeg
 
 

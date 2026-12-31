@@ -4975,7 +4975,7 @@ def textured_mesh(ctx: StageContext) -> StageOutcome:
 @stage_impl(
     "textured_mesh_lods",
     consumes=("frames", "poses"),
-    optional_consumes=("lidar.npz",),
+    optional_consumes=("lidar.npz", "frames_meta.json"),
     produces=(
         ArtifactDecl(
             "real",

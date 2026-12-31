@@ -4,7 +4,7 @@ All scene and library HTTP reads use the same operator bearer credential as
 writes, including the index, previews and historical evidence. Room grants
 are for LiveKit. In the installed SDK, data publication is a single permission
 for all topics. Check the authenticated sender on **every** packet. Accept
-only `pin` and `ping` from viewers. In particular, ignore viewer state,
+only `pin`, `ping` and the draw notices below from viewers. Ignore viewer state,
 sensor reports, changes and scheduler messages.
 
 A scene UUID selects LiveKit room `scene-<sceneId>`. Obtain a short-lived grant from
@@ -58,6 +58,19 @@ Unknown topics are ignored. The following keys define v1.
 | budget | sensor          | level, pin (preset or null), simulated (boolean)               |
 | change | sensor          | ms, difference (mean absolute 8-bit luma change)               |
 | state  | worker          | version (increasing scene revision), ms, op and payload below  |
+
+The draw notices are reliable. Require exactly the two bytes `{}` and the
+authenticated participant role. They carry no authority or job data.
+
+- A viewer sends `draw-open` on opening the photo view and every 20 seconds
+  while visible and active. Hide, close or five minutes without input sends
+  `draw-close`. Resume on return or input. The worker tracks viewers separately.
+  Disconnect removes that viewer and a lost close expires after 60 seconds.
+  The first viewer can start one scan read. Renewals never refresh it. The last
+  viewer leaving releases it when no draw is using it.
+- A viewer's `draw-ready` can wake the normal claim. A worker's `draw-settled`
+  can wake the viewer's authenticated job read. Coalesce each to at most one
+  extra request per second. See [Draw this view](DRAW_VIEW.md).
 
 Clock offset (remote minus local) is remote − (sent + received) / 2.
 State op `upsert` carries `element`, `remove` carries `id`, `event` carries
@@ -163,6 +176,9 @@ Additive JSON controls. Binary framing remains v1. [Vectors](../packages/live/fi
 - Fixed sensor calibration adds `resolution` [width,height], OpenCV `distortion`,
   `inliers`, `residualPx` (RMS reprojection) and `registration` (registered, drift, lost).
   Use only registered poses for fusion. Preserve failed checks in calibration history.
+  A [manual placement](../tools/live/sim/placement.md#requesting-another-attempt)
+  survives automatic checks. Confirmed motion marks it `drift` while preserving
+  the manual pose and lens. Only a new manual save replaces those values.
 
 ## v1.4 · Live elements and beliefs (additive)
 

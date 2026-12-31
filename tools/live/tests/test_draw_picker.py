@@ -123,6 +123,9 @@ async def test_table_reused_across_targets_and_invalidated_by_photo_or_mesh():
             before = render.call_count
             await draw()
             assert render.call_count > before
+            # Replacing one of two photos reads just that photo. Replacing
+            # the mesh rebuilds visibility with both existing previews.
+            assert small.await_count == 3
         _, _, sources = await scene.read_scene(rows, read, None, cache=cache, small=small)
         assert "held" not in sources
         tiny = scene.SceneCache(budget=1)
@@ -211,3 +214,21 @@ def test_strict_gap_boundaries_and_new_coverage_after_each_pick():
     other = scan("second", x=0.4, camera=replace(TARGET, fx=2000, fy=2000, cx=800))
     assert pick([other], points=points, live=live) == ["second", "current"]
     assert len(pick([valid, other], points=points, live=live)) == 2
+
+
+@pytest.mark.parametrize(
+    "behind, allowed", [(1, False), (2, False), (4, True)], ids=["couch", "edge", "wall"]
+)
+def test_strict_scan_behind_live_surface(behind, allowed):
+    # Only the old camera, on the far side of the obstruction, sees the seat.
+    points = np.array([[0.0, 0.0, -1 - behind]])
+    triangles = np.array([[[-3.0, -3, z], [3, -3, z], [0, 3, z]] for z in (-1, -1 - behind)])
+    mesh = Mesh(triangles, np.zeros((2, 3, 2)), RGB)
+    live = replace(scan("now"), version=1)
+    old = scan("seat", z=-1.25)
+    args = TARGET, [live], [old], mesh, points, 2
+    regular, _ = build.choose(*args)
+    assert [c.frame.sensor for c in regular] == ["seat", "now"]
+    chosen, _ = build.choose(*args, strict_scans=True)
+    assert not chosen[-1].seen.any()
+    assert [c.frame.sensor for c in chosen] == (["seat", "now"] if allowed else ["now"])

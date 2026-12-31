@@ -106,6 +106,8 @@ async def check(
                 result = await asyncio.to_thread(solve, mesh, frames, spec, anchor)
                 async with client.put(url, json=result) as response:
                     response.raise_for_status()
+                    # A manual save can win while the mesh solve is in flight.
+                    result = await response.json()
                 if result["registration"] == "registered":
                     if anchor is None:
                         anchor = np.array(result["pose"])

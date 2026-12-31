@@ -49,9 +49,9 @@ class ProductionCorrectionsTests(unittest.TestCase):
         )
         return result, outputs
 
-    def plan(self, correction="redate-epochs", ids=EPOCH, apply="false", confirm=""):
+    def plan(self, correction="redate-epochs", ids=EPOCH, apply="false", confirm="", undo="false"):
         return self.run_step(
-            "plan", {"CORRECTION": correction, "IDS": ids, "APPLY": apply, "CONFIRM": confirm}
+            "plan", {"CORRECTION": correction, "IDS": ids, "APPLY": apply, "CONFIRM": confirm, "UNDO": undo}
         )
 
     def correct(self, printed, exit_code=0, messages=""):
@@ -115,6 +115,18 @@ class ProductionCorrectionsTests(unittest.TestCase):
 
         result, outputs = self.plan(correction="offload-previews", ids=SITE)
         self.assertEqual((outputs["module"], outputs["flags"]), ("app.scripts.offload_previews", f" --place {SITE}"))
+
+    def test_undo_is_only_for_photo_poses(self):
+        job = {"correction": "photo-poses", "undo": "true"}
+        result, outputs = self.plan(**job)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual((outputs["module"], outputs["flags"]), ("app.scripts.photo_poses", f" --job {EPOCH} --undo"))
+        self.assertNotEqual(self.plan(**job, apply="true")[0].returncode, 0)
+        _, outputs = self.plan(**job, apply="true", confirm="correct-production")
+        self.assertEqual(outputs["flags"], f" --job {EPOCH} --undo --apply")
+        result, outputs = self.plan(undo="true")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("flags", outputs)
 
     def test_hostile_or_missing_ids_are_refused_before_anything_runs(self):
         # A file whose name is an id: a glob that matched it would pass for one.

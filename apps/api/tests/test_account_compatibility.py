@@ -122,7 +122,7 @@ def test_absent_owner_deletion(api: TestClient, db: Session, sent: list[str], ca
     who = UUID(profile(api, t)["id"])
     org = UUID(t["X-Organization"])
     if cause == "staff":
-        account_deletion.request_involuntary(db, s, who, staff=uuid4())
+        account_deletion.request_involuntary(db, s, who, staff=uuid4(), reason="scim")
     else:
         s.organizations = False
         assert api.delete(V + "/me", headers=a).status_code == 202
@@ -164,10 +164,10 @@ def test_staff_deletion_scope(api: TestClient, db: Session) -> None:
     s = state(api).settings
     with pytest.raises(ForbiddenError):
         account_deletion.request_involuntary(
-            db, s.model_copy(update={"organizations": False}), who, staff=uuid4()
+            db, s.model_copy(update={"organizations": False}), who, staff=uuid4(), reason="scim"
         )
     assert api.post(
         V + "/me/founder", headers=a, json={"operatorToken": s.api_write_token}
     ).is_success
     with pytest.raises(ConflictError):
-        account_deletion.request_involuntary(db, s, who, staff=uuid4())
+        account_deletion.request_involuntary(db, s, who, staff=uuid4(), reason="scim")

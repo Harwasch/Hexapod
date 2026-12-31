@@ -101,14 +101,20 @@ def test_a_final_model_that_lost_the_room_leaves_the_first_one(
             db.add(
                 JobStep(job_id=row.id, stage_id=stage, ordinal=ordinal, impl="x", metrics=metrics)
             )
-        row.status = RunStatus.COMPLETE
+        row.status = RunStatus.IN_PROGRESS if "quick" in covered else RunStatus.COMPLETE
         db.flush()
         return row.id
 
     build = job(quick=first, mesh=final)
     mesh_publish.publish_quick(db, capture.id, build, levels(tmp_path / "a", [0, 1]))
-    assert (mesh_publish.lost_too_much(db, capture.id, build) is not None) is stays
-    if stays:
+    reason = mesh_publish.lost_too_much(db, capture.id, build)
+    assert (reason is not None) is stays
+    if reason:
+        mesh_publish.hold_back(db, build, reason)
+        row = db.get(Job, build)
+        assert row
+        row.status = RunStatus.COMPLETE
+        db.flush()
         # A later build is held against the first model too, not the one that never showed.
         worse, better = job(mesh=0.6), job(mesh=0.97)
         assert mesh_publish.lost_too_much(db, capture.id, worse) is not None
@@ -153,3 +159,25 @@ def test_photos_follow_the_path_of_the_model_that_shows(
     mesh_publish.hold_back(db, build(False, False), "worse")
     db.flush()
     assert scan_build.path_corrected(db, capture.id) is corrected
+
+
+def test_before_final_publication_the_normalize_path_still_shows(
+    db: Session, tmp_path: Path
+) -> None:
+    _, _, capture = mesh_place(db)
+    job = Job(id=uuid.uuid4(), capture_id=capture.id, recipe="photo-mesh", recipe_version="1")
+    db.add(job)
+    db.flush()
+    for i, stage in enumerate(("normalize", "pose")):
+        db.add(
+            JobStep(
+                job_id=job.id,
+                stage_id=stage,
+                ordinal=i,
+                impl="x",
+                metrics={"truePath": json.dumps({"corrected": i == 0})},
+            )
+        )
+    db.flush()
+    mesh_publish.publish_quick(db, capture.id, job.id, levels(tmp_path / "a", [0]))
+    assert scan_build.path_corrected(db, capture.id)

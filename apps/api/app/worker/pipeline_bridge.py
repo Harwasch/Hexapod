@@ -104,6 +104,7 @@ from live_payload import checkpoint_keys as live_checkpoint_keys  # noqa: E402
 from live_payload import read as read_live_payload  # noqa: E402
 from modal_adapter import ModalAdapter  # noqa: E402
 from paint_gaps import paint as paint_gaps  # noqa: E402
+from photo_poses import recover as recover_photo_poses  # noqa: E402
 from plan import Plan, PlannedStage, plan_recipe, remote_only  # noqa: E402
 from progress import latest as latest_progress  # noqa: E402
 from progress import tail as tail_of  # noqa: E402
@@ -177,6 +178,7 @@ __all__ = [
     "rates_from_env",
     "read_live_payload",
     "recipe_dir",
+    "recover_photo_poses",
     "remote_only",
     "run_cost",
     "sample_evenly",

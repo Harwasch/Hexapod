@@ -265,7 +265,7 @@ class Release:
             seen[f"{status} {offer}".strip()] += 1
             for who in ("none", "phone"):
                 shut[who, self.get(path, who)[0]] += 1
-        offered = bool(seen) and all(key.startswith("200 w") for key in seen)
+        offered = bool(seen) and all(key.startswith("200 atlas") and "worldverse" in key for key in seen)
         self.say(offered, f"owner is offered drawing: {dict(seen)}")
         for (who, code), count in sorted(shut.items()):
             self.say(code in (401, 403, 404), f"{who} key, drawing: {code} x{count}")
