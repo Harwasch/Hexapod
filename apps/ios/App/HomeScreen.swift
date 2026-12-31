@@ -194,7 +194,10 @@ enum UIFixtureLaunch {
       historyIssue = nil
       history = remote
       let configuration = registry.configuration
-      Task.detached(priority: .utility) { PhoneHistoryCache.save(remote, in: base, for: configuration) }
+      Task.detached(priority: .utility) {
+        guard root == LaunchMode.current.captureRoot else { return }
+        PhoneHistoryCache.save(remote, in: base, for: configuration)
+      }
       places = ScanPlace.grouped(next, history: remote)
       route.reconcile(places)
       revision += 1
@@ -373,7 +376,8 @@ private struct CaptureQualityBadge: View {
       }
       ToolbarItem(placement: .topBarTrailing) {
         HStack(spacing: 4) {
-          if capture.saving { Text("Saving") }
+          if queue.issues[capture.id] == "Temporarily unavailable" { Text("Temporarily unavailable") }
+          else if capture.saving { Text("Saving") }
           else if capture.local.interrupted { interruptedIcon }
           else { UploadIndicator(upload: upload).accessibilityIdentifier("capture.status") }
           if upload.canRetry && !capture.local.interrupted {

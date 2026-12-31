@@ -42,7 +42,8 @@ struct LaunchMode: Equatable, Sendable {
   var captureRoot: URL {
     let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
       ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-    let root = isUITest ? support.appendingPathComponent("UITest") : support
+    let root = isUITest ? support.appendingPathComponent("UITest") :
+      support.appendingPathComponent("Accounts/" + AccountKeeper.shared.scope)
     return root.appendingPathComponent("Captures")
   }
 

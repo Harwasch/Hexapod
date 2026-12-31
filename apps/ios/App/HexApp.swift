@@ -24,6 +24,7 @@ struct HexApp: App {
   var body: some Scene {
     WindowGroup {
       HomeScreen()
+        .id(PhoneAccount.shared.scope)
         .preferredColorScheme(.dark)
         .transaction { transaction in
           if LaunchMode.current.isUITest {

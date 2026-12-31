@@ -26,6 +26,7 @@ enum PhoneReads {
     var clean = next
     clean.setValue(nil, forHTTPHeaderField: "Authorization")
     clean.setValue(nil, forHTTPHeaderField: PhoneHistory.header)
+    clean.setValue(nil, forHTTPHeaderField: "X-Organization")
     return clean
   }
 

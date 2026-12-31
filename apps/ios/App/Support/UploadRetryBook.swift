@@ -16,11 +16,14 @@ struct UploadRetryBook: Codable, Equatable, Sendable {
   var started: Date
   var failures = 0
   var nextAttempt: Date?
+  var serverDelay: Bool?
+  var unavailable: Bool?
   var gaveUp: String?
 
   init(started: Date) { self.started = started }
 
   func decide(now: Date, manual: Bool) -> Decision {
+    if serverDelay == true, let nextAttempt, nextAttempt > now { return .wait(until: nextAttempt) }
     if manual { return .run }
     if let gaveUp { return .failed(gaveUp) }
     if now.timeIntervalSince(started) > Self.maxAge { return .failed("expired") }
@@ -35,13 +38,23 @@ struct UploadRetryBook: Codable, Equatable, Sendable {
 
   mutating func failed(_ error: any Error, now: Date) {
     failures += 1
+    serverDelay = nil
+    unavailable = nil
     if Self.terminal(error) {
       gaveUp = "rejected"
     } else if now.timeIntervalSince(started) > Self.maxAge {
       gaveUp = "expired"
     } else {
       let delay = min(Self.cap, Self.base * pow(2, Double(min(failures - 1, 20))))
-      nextAttempt = now.addingTimeInterval(delay)
+      if let outage = error as? UploadOutage {
+        serverDelay = true
+        unavailable = outage.database
+        let minimum = max(delay, Double(outage.seconds ?? 0))
+        let jitter = Double.random(in: 0...min(15, minimum / 4))
+        nextAttempt = now.addingTimeInterval(max(minimum, min(Self.cap, minimum + jitter)))
+      } else {
+        nextAttempt = now.addingTimeInterval(delay)
+      }
     }
   }
 

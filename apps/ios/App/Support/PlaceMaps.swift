@@ -55,8 +55,7 @@ struct PlaceMapStore: Sendable {
 
   #if os(iOS)
     static var shared: Self {
-      let base = (try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-        appropriateFor: nil, create: true)) ?? FileManager.default.temporaryDirectory
+      let base = LaunchMode.current.captureRoot.deletingLastPathComponent()
       return Self(root: base.appendingPathComponent("PlaceMaps", isDirectory: true))
     }
   #endif

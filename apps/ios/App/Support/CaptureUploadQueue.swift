@@ -31,7 +31,36 @@ import Upload
   @Observable
 #endif
 @MainActor final class CaptureUploadQueue {
-  static let shared = CaptureUploadQueue()
+  static let shared = CaptureUploadQueue(scoped: true)
+  private let scoped: Bool
+  private func owns(_ capture: LocalCapture) -> Bool {
+    !scoped || capture.belongs(to: LaunchMode.current.captureRoot)
+  }
+
+  private func boundToken(_ capture: LocalCapture) -> @Sendable () -> String {
+    if !scoped { return credential }
+    let scope = AccountKeeper.shared.scope
+    return {
+      guard capture.belongs(to: LaunchMode.current.captureRoot) else { return "" }
+      return AccountKeeper.shared.token(for: scope)
+    }
+  }
+
+  private func boundTransport(_ capture: LocalCapture) -> AccountUploadTransport {
+    AccountUploadTransport(inner: uploadTransport, directory: capture.uploadDirectory,
+      binding: scoped ? AccountKeeper.shared.scope : nil)
+  }
+
+  func leaveAccount() {
+    for task in refinementTasks.values { task.cancel() }
+    for task in starts.values { task.cancel() }
+    for uploader in uploaders.values { Task { await uploader.abandon() } }
+    uploaders.removeAll()
+    states.removeAll()
+    issues.removeAll()
+    uploadRevision += 1
+  }
+
   #if os(iOS)
     private let network = NWPathMonitor()
   #endif
@@ -49,7 +78,8 @@ import Upload
 
   private var preparationFailures: Set<String> = []
   private let fixtureAPI: (any FixtureCaptureServing)?
-  init(fixtureAPI: (any FixtureCaptureServing)? = LaunchMode.current.captureAPI) {
+  init(fixtureAPI: (any FixtureCaptureServing)? = LaunchMode.current.captureAPI, scoped: Bool = false) {
+    self.scoped = scoped
     self.fixtureAPI = fixtureAPI
     #if os(iOS)
       if fixtureAPI == nil {
@@ -108,9 +138,7 @@ import Upload
 
   func canDelete(_ capture: LocalCapture) -> Bool {
     guard !capture.quarantined, !busy(capture.id) else { return false }
-    if capture.interrupted { return !RecordingDirectories.shared.contains(capture.directory) }
-    guard let state = states[capture.id] ?? saved(capture) else { return issues[capture.id] != nil }
-    return state.uploadComplete || state.lastError != nil || state.paused == true
+    return owns(capture) && (states[capture.id] ?? saved(capture))?.uploadComplete == true
   }
 
   /// Nothing here is sending, preparing or refining the scan.
@@ -184,6 +212,7 @@ import Upload
       }
       return true
     case .wait:
+      if book.unavailable == true { issues[id] = "Temporarily unavailable" }
       // A cold processing wake during back-off must still schedule the next attempt.
       if states[id] == nil { states[id] = state }
       if issues[id] == nil { issues[id] = "Retry upload" }
@@ -202,6 +231,10 @@ import Upload
 
   private func record(_ error: any Error, for capture: LocalCapture) async {
     var book = UploadRetryBook.current(capture.uploadDirectory, now: now())
+    if let outage = error as? UploadOutage {
+      if outage.database { issues[capture.id] = "Temporarily unavailable" }
+      if book.serverDelay == true { return }
+    }
     book.failed(error, now: now())
     book.save(capture.uploadDirectory)
     if book.gaveUp != nil {
@@ -227,7 +260,7 @@ import Upload
   private func start(_ capture: LocalCapture, siteName: String?, siteID: UUID?, manual: Bool = false) async {
     let id = capture.id
     // A freed scan is stored, and its files are no longer here to send.
-    guard !capture.interrupted, !capture.freed, !busy(id) else { return }
+    guard owns(capture), !capture.interrupted, !capture.freed, !busy(id) else { return }
     let task = Task { [self] in
       defer { starts[id] = nil }
       guard await admit(capture, manual: manual) else { return }
@@ -291,8 +324,9 @@ import Upload
       }
       return false
     }
-    let token = credential
-    let transport = uploadTransport
+    guard owns(capture) else { return false }
+    let token = boundToken(capture)
+    let transport = boundTransport(capture)
     guard !token().isEmpty || saved(capture) != nil || uploaders[id] != nil else {
       issues[id] = "Sign in"
       return false
@@ -337,6 +371,7 @@ import Upload
             throughput: { SessionJournal.note(.upload($0), in: capture.directory) })
         }.value
         // A background wake may have reattached while the archive was being prepared.
+        guard owns(capture) else { return false }
         uploader = uploaders[id] ?? prepared
         attach(uploader, to: capture)
       }
@@ -393,6 +428,10 @@ import Upload
       if let next { report(next, for: capture) }
     }
     if !busy(capture.id), let state = states[capture.id] {
+      if state.paused == true, UploadRetryBook.load(capture.uploadDirectory)?.unavailable == true {
+        issues[capture.id] = "Temporarily unavailable"
+        return
+      }
       if state.lastError != nil || state.paused == true {
         if issues[capture.id] == nil { issues[capture.id] = "Retry upload" }
       } else if issues[capture.id] == "Retry upload" {
@@ -433,6 +472,7 @@ import Upload
   }
 
   private func resume(_ captures: [LocalCapture]) async {
+    let captures = captures.filter { owns($0) }
     if fixtureAPI == nil && !LaunchMode.current.isUITest {
       let configuration = ServiceConfiguration(defaults: .standard)
       for capture in captures where !capture.interrupted && capture.summary?.recovered != nil && !capture.isSimulated {
@@ -469,6 +509,9 @@ import Upload
   /// Called only after the product's cost confirmation. Upload completion may be
   /// delivered by URLSession after this screen closes; the intent survives relaunch.
   func requestRefinement(_ capture: LocalCapture) async throws {
+    guard owns(capture), !scoped || AccountKeeper.shared.session?.allowsProvider != false else {
+      throw APICredentials.CredentialError.unavailable
+    }
     if fixtureAPI == nil, credential().isEmpty { throw APICredentials.CredentialError.unavailable }
     try CloudRefineIntent.confirm(for: capture)
     issues[capture.id] = nil
@@ -566,6 +609,9 @@ import Upload
       states[capture.id] = try await fixtureAPI.refine(capture)
       return
     }
+    guard owns(capture), !scoped || AccountKeeper.shared.session?.allowsProvider != false else {
+      throw UploadError.missingCredentials
+    }
     guard let base = apiRoot() else { throw UploadError.invalidURL }
     let uploader: BundleUploader
     if let existing = uploaders[capture.id] {
@@ -573,7 +619,7 @@ import Upload
     } else {
       uploader = try BundleUploader(
         directory: capture.uploadDirectory, bundle: capture.directory, apiBase: base,
-        token: credential, transport: uploadTransport,
+        token: boundToken(capture), transport: boundTransport(capture),
         beginBackgroundTask: Self.beginBackgroundTask)
       attach(uploader, to: capture)
     }
@@ -600,7 +646,7 @@ import Upload
     let capture = await Task.detached(priority: .utility) {
       try? CaptureInventory.backgroundCapture(at: root, identifier: identifier)
     }.value
-    if let capture, let state = capture.upload, let base = apiRoot(),
+    if let capture, owns(capture), let state = capture.upload, let base = apiRoot(),
       state.apiBase == base.absoluteString,
       !replaced.contains(capture.id) || uploaders[capture.id] != nil {
       do {
@@ -610,7 +656,7 @@ import Upload
         } else {
           uploader = try BundleUploader(
             directory: capture.uploadDirectory, bundle: capture.directory, apiBase: base,
-            token: { APICredentials.token }, transport: PhoneHistory.UploadTransport(),
+            token: boundToken(capture), transport: boundTransport(capture),
             beginBackgroundTask: Self.beginBackgroundTask,
             throughput: { SessionJournal.note(.upload($0), in: capture.directory) })
           attach(uploader, to: capture)

@@ -50,6 +50,8 @@ actor GalleryPreviews {
   static let shared = GalleryPreviews()
   private var recent: [(id: String, file: URL, bytes: Data)] = []
 
+  func clear() { recent.removeAll() }
+
   func forget(_ id: String, cache: URL) {
     let folder = cache.appendingPathComponent(ScanPreviewGeometry.folder)
     recent.removeAll { $0.id == id && $0.file.deletingLastPathComponent().path == folder.path }

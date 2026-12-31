@@ -486,10 +486,19 @@ final class AccountKeeper: @unchecked Sendable {
     generation = UUID()
     refreshing?.cancel()
     let service = auth
+    let base = LaunchMode.current.captureRoot.deletingLastPathComponent()
     do { try keep(nil) } catch { return }
     challenged = false
     challenge = nil
     auth = legacy
+    if keeper === AccountKeeper.shared {
+      CaptureUploadQueue.shared.leaveAccount()
+      await GalleryPreviews.shared.clear()
+      if let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
+        AccountCache.clear(base: base, cache: cache)
+      }
+      URLCache.shared.removeAllCachedResponses()
+    }
     if let service, let cookies { try? await service.signOut(cookies) }
   }
 

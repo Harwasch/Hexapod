@@ -24,6 +24,9 @@ enum SceneHTTP {
     request.httpMethod = method
     request.timeoutInterval = 90
     if !token.isEmpty { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
+    if let session = AccountKeeper.shared.session, token == session.jwt {
+      request.setValue(session.profile?.organization.id.uuidString.lowercased(), forHTTPHeaderField: "X-Organization")
+    }
     if method == "POST" { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
     return request
   }

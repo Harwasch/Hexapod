@@ -240,7 +240,8 @@ enum ProviderError: Error, CustomStringConvertible {
 struct ServiceConfiguration: Sendable {
   let baseURL: URL?
   private let tokenOverride: String?
-  var writeToken: String { tokenOverride ?? APICredentials.token }
+  private let scope = AccountKeeper.shared.scope
+  var writeToken: String { tokenOverride ?? AccountKeeper.shared.token(for: scope) }
   let webBaseURL: URL?
   /// Customer sign-in (Neon Auth). Nil hides it.
   let authBaseURL: URL?
@@ -254,8 +255,8 @@ struct ServiceConfiguration: Sendable {
     func setting(_ name: String, _ info: String) -> String {
       let bundled = Bundle.main.object(forInfoDictionaryKey: info) as? String ?? ""
       #if os(iOS) && !DEBUG
-        // A previous debug install can leave a development API origin in preferences.
-        let value = info == "HEX_API_BASE_URL" ? bundled : defaults.string(forKey: name) ?? bundled
+        // All three origins carry credentials. Use the signed configuration.
+        let value = bundled
       #else
         let value = defaults.string(forKey: name) ?? bundled
       #endif
