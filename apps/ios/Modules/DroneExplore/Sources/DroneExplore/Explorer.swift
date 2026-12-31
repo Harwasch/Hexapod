@@ -205,7 +205,13 @@ public actor DroneExplorer: DroneExploring {
   public var speedRule: String { pass?.speedRule ?? "local planner" }
 
   public func progress() -> ScanProgress {
-    .init(coverage: survey?.coverage ?? 0, secondsLeft: budget, path: path)
+    let coverage: Double
+    if let pass, let plan {
+      coverage = pass.observed.coverage(in: plan.mission)
+    } else {
+      coverage = survey?.coverage ?? 0
+    }
+    return .init(coverage: coverage, secondsLeft: budget, path: path)
   }
 
   public func observe(_ depth: DepthView) {

@@ -205,3 +205,20 @@ private func observation(_ x: Double, _ time: Double, _ error: Double?) -> Depth
   #expect(
     grid.topView(volume: volume, profile: SimulatedWorld.profile, detail: detail).cells.isEmpty)
 }
+
+@Test func progressKeepsCoarseAndCloseSeparateAfterAnAreaEdit() throws {
+  let world = SimulatedWorld(site: .factory)
+  let p = AreaProposal(
+    id: "site", name: "Site", source: .plan, outline: world.space.outline, error: 0.1)
+  let area = try #require(p.confirmedByPersonPress(shown: p, at: 1))
+  var detail = Detail()
+  let sight = Sight(direction: Point(0, -1, 0), covered: true)
+  detail.overview[.zero] = sight
+  detail.overview[.init(3, 3)] = sight
+  detail.overview[.init(65, 65)] = sight
+  detail.close[.zero] = sight
+  let wide = Mission(scan: [area], mayFly: [area], detail: .overview, heightLimit: 6)
+  let fine = Mission(scan: [area], mayFly: [area], detail: .fine, heightLimit: 6)
+  #expect(detail.coverage(in: wide) == 1)
+  #expect(detail.coverage(in: fine) == 0.5)
+}

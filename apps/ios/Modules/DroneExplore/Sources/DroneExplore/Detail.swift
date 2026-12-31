@@ -94,3 +94,27 @@ struct Strip: Sendable {
     )
   }
 }
+
+extension Detail {
+  /// ScanProgress refers to the surface discovered so far. Recheck
+  /// membership after a guide edit. The independent benchmark keeps
+  /// unseen land in its denominator throughout.
+  func coverage(in mission: Mission) -> Double {
+    var seen = 0
+    var total = 0
+    for (index, sight) in overview {
+      let x = Double(index.x) + 0.5
+      let z = Double(index.y) + 0.5
+      guard
+        mission.scan.contains(where: { area in
+          let height = ((area.floor ?? 0) + (area.ceiling ?? 0)) / 2
+          return area.includes(Point(x, height, z))
+        })
+      else { continue }
+      total += 1
+      let observation = mission.detail == .overview ? sight : close[index]
+      if observation?.covered == true { seen += 1 }
+    }
+    return Double(seen) / Double(max(1, total))
+  }
+}
