@@ -107,3 +107,69 @@ def test_historical_targets_cannot_receive_fabricated_guard_feedback(tmp_path):
     assert feedback_flags(tmp_path) == ["-Xswiftc", "-DSORTIE_NO_WIND_READING"]
     (guard / "FlightGuard.swift").write_text("public var windAllowance: Double")
     assert not feedback_flags(tmp_path)
+
+
+def test_joined_aircraft_keeps_physics_and_uses_current_sensors(tmp_path):
+    from compare import MODULES, aircraft, revision, simulator_ref
+
+    base = revision("70fe4e803")
+    assert simulator_ref(base, revision("b98cff1a4")) == base
+    assert simulator_ref(base, base) == base
+    sources(tmp_path, "DroneSimulated", base)
+    sources(tmp_path, "DroneKit", base)
+    guard = tmp_path / "DroneKit"
+    sim = tmp_path / "DroneSimulated"
+    path = sim / "SimulatedDrone.swift"
+
+    def physics():
+        body = path.read_bytes()
+        return body[
+            body.index(b"  private func integrate(") : body.index(
+                b"  private func deliver()"
+            )
+        ]
+
+    def protected():
+        return [
+            physics(),
+            *(
+                p.read_bytes()
+                for p in [
+                    sim / "World.swift",
+                    sim / "Sites.swift",
+                    guard / "FlightGuard.swift",
+                    guard / "Seams.swift",
+                    guard / "Neo2/Observations.swift",
+                ]
+            ),
+        ]
+
+    before = protected()
+    old = path.read_bytes()
+    aircraft(tmp_path)
+    assert protected() == before
+    assert b"readings.enqueue(" in path.read_bytes()
+    assert b"readings.receive(at: now)" in path.read_bytes()
+    for name in ("Spin.swift", "Readings.swift", "Pasture.swift"):
+        assert (sim / name).read_bytes() == (
+            MODULES / "DroneKit/Sources/Simulated" / name
+        ).read_bytes()
+    path.write_bytes(old + b"// unexpected")
+    with pytest.raises(ValueError, match="Unknown"):
+        aircraft(tmp_path)
+
+
+def test_staging_preserves_unchanged_sensor_files_but_replaces_obsolete_bytes(tmp_path):
+    import os
+
+    from compare import sensor_file
+
+    src, dst = tmp_path / "new", tmp_path / "cached"
+    src.write_bytes(b"sensor")
+    sensor_file(src, dst)
+    os.utime(dst, (1000, 1000))
+    sensor_file(src, dst)
+    assert dst.stat().st_mtime == 1000
+    src.write_bytes(b"change")
+    sensor_file(src, dst)
+    assert dst.read_bytes() == b"change"

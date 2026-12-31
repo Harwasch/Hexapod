@@ -51,6 +51,9 @@ final class DirectionLog {
     let turn: Double
     let sticks: Sticks
     let goal: P?
+    let request: String
+    let settlingSeconds: Double?
+    let returnReason, padWaitReason, searchReason, routeIssue: String?
     let visited, routeCount: Int?
     let arc: Double?
     let regroup: Bool
@@ -62,6 +65,7 @@ final class DirectionLog {
     let bound: Double?
     let action, reason: String
     let landing: Bool
+    let descent: LandingAudit?
     let help: String?
     let causes: [String]
     let crossed: Bool
@@ -84,6 +88,7 @@ final class DirectionLog {
   func append(
     _ input: GuardInputs, i: Int, n: Int?, state: SimulationState, wish: FlightWish,
     decision: FlightGuardCore.Decision, refusal: Refusal?, explorer: isolated DroneExplorer,
+    descent: LandingAudit?,
     paired: Telemetry?, exposure: Exposure?, estimate: PoseEstimate?,
     pictureFlight: Telemetry.Flight?, coarse: Double, close: Double, surface: Double
   ) throws {
@@ -128,6 +133,12 @@ final class DirectionLog {
       velocityError: pose.usableLock ? pose.velocityError : nil, estimate: pose.body?.position,
       phase: wish.phase, wish: wish.velocity, turn: wish.turn, sticks: s,
       goal: explorer.goalPosition,
+      request: Refusal.request(wish, input.telemetry),
+      settlingSeconds: view.descendant("settlingSeconds") as? Double,
+      returnReason: view.descendant("returnReason") as? String,
+      padWaitReason: view.descendant("padWaitReason") as? String,
+      searchReason: view.descendant("searchReason") as? String,
+      routeIssue: view.descendant("routeIssue") as? String,
       visited: (view.descendant("visited") as? [P])?.count,
       routeCount: (view.descendant("path") as? [P])?.count,
       arc: view.descendant("sweep") as? Double, regroup: flag(view, "regroup"),
@@ -140,7 +151,7 @@ final class DirectionLog {
       paired: paired?.velocity.flatMap { pose.body?.worldRate($0) },
       confidence: pose.confidence, bound: pose.usableLock ? pose.positionBound(age: 0) : nil,
       action: String(describing: decision.action), reason: String(describing: decision.reason),
-      landing: decision.landing,
+      landing: decision.landing, descent: descent,
       help: decision.helpReason.map { String(describing: $0) }, causes: refusal?.conditions ?? [],
       crossed: crossed, half: refusal?.sweeps.first?.half,
       pictureLag: exposure.map { input.now - $0.time },
@@ -253,6 +264,68 @@ struct SearchAudit: Encodable {
       let uncertainty = (p.y - floor) * 5 * rangeError + capture
       if uncertainty <= 2 * Key.size { precise += 1 }
       minimum = min(minimum ?? uncertainty, uncertainty)
+    }
+  }
+}
+
+/// A landing wish may still divert. Only a latched reason in the live
+/// core commits to descent. Record its cause separately from any later
+/// safety override. This observer never provides LandingView or a command.
+struct LandingAudit: Encodable {
+  let latch, overrideReason: String?
+  let evidence: String
+  let shaftAge: Double?
+  let reserveReached: Bool?
+  let applied: Bool
+
+  init?(
+    _ input: GuardInputs, after: FlightGuardCore, decision: FlightGuardCore.Decision,
+    shaftAge: Double?, applied: Bool
+  ) {
+    guard decision.landing else { return nil }
+    self.applied = applied
+    let core = Mirror(reflecting: after)
+    let reason = core.descendant("landing", "some") as? FlightGuardCore.Reason
+    latch = reason.map { String(describing: $0) }
+    let now = input.now
+    let reserve = max(15, input.profile.flightSeconds * 0.2)
+    let remaining = core.descendant("exhaustion") as? Double
+    let emergency = core.descendant("emergency") as? Bool
+    reserveReached = remaining.map {
+      emergency == nil ? $0 - now <= reserve : $0 <= now + reserve
+    }
+    let t = input.telemetry
+    if emergency == true {
+      if t.confirmationRequestedAt != nil || t.flight == .landing || t.landingDemanded
+        || t.batteryCritical || t.landingReason != nil
+      {
+        overrideReason = "aircraft"
+      } else if reserveReached == true {
+        overrideReason = "reserve"
+      } else if !(0..<3).contains(now - input.appAt) {
+        overrideReason = "silent"
+      } else if let lost = core.descendant("lostSince", "some") as? Double, now - lost >= 2 {
+        overrideReason = "stale"
+      } else {
+        overrideReason = "unknown"
+      }
+    } else {
+      overrideReason = nil
+    }
+    // Corroborate a positive decision with the shaft actually queried
+    // during identical guard replay. A clear-looking map alone cannot
+    // prove the landing. The stricter guard also requires a live view.
+    self.shaftAge = shaftAge
+    if emergency != nil {
+      evidence = "no LandingView"
+    } else if decision.helpReason == .landingSiteUnverified {
+      evidence = "unverified"
+    } else if let shaftAge, (0...0.5).contains(shaftAge), decision.action != .none,
+      decision.helpReason != .confirmationRequested, input.pose.source == .camera
+    {
+      evidence = "proved shaft"
+    } else {
+      evidence = "unknown"
     }
   }
 }

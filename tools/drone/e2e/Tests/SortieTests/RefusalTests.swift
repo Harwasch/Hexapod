@@ -158,3 +158,40 @@ private func checkOrders(_ map: any FreeSpace) throws {
   #expect(PadAudit(map, at: p, half: .nan, time: 2) == nil)
   #expect(PadAudit(map, at: P(.infinity, 0, 0), half: 1, time: 2) == nil)
 }
+
+@Test func aLatchIsNotProofAndQueueDrainCannotIssueLand() throws {
+  let site = try Site("home")
+  let profile = SimulatedWorld.profile
+  let map = Volume(space: site.world.space, launch: site.world.launch.position)
+  var core = FlightGuardCore(profile: profile)
+  let t = Telemetry(receivedAt: 1, flight: .landing, motorsOn: true, landingDemanded: true)
+  let pose = PoseEstimate(time: 1, state: .lost)
+  let input = GuardInputs(
+    prior: core, map: map, now: 1, appAt: 1, pose: pose, telemetry: t, command: .none,
+    budget: .noKnownWayHome, profile: profile)
+  let wish = FlightWish(phase: .hover)
+  let decision = core.step(
+    now: 1, wish: wish, pose: pose, telemetry: t, pictureAt: 1, space: map, appAt: 1)
+  let audit = try #require(
+    LandingAudit(input, after: core, decision: decision, shaftAge: 0, applied: false))
+  #expect(audit.latch == "aircraft")
+  #expect(audit.evidence != "proved shaft" && !audit.applied)
+  #expect(input.replay(wish) == decision)
+}
+
+@Test func zeroDoorwayLocksCountAsFailureAndDoNotStopTheNextSeed() {
+  var failures = 0
+  var results = [Double]()
+  for seed: UInt64 in [124, 125] {
+    var score = DoorwayScore()
+    score.observe(region: false, locked: true)
+    #expect(score.percent == nil && score.failures(seed: seed) == 1)
+    for _ in 0..<53 { score.observe(region: true, locked: seed == 125) }
+    if let percent = score.percent { results.append(percent) }
+    failures += score.failures(seed: seed)
+  }
+  #expect(failures == 1 && results == [0, 100])
+  var short = DoorwayScore()
+  short.observe(region: true, locked: true)
+  #expect(short.failures(seed: 2) == 1)
+}

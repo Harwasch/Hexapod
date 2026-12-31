@@ -85,6 +85,23 @@ enum Passage: String, CaseIterable {
   }
 }
 
+/// Also compiled into C's passages.sh driver. A door with no fixes is
+/// measured zero availability. It must fail the batch after later seeds fly.
+struct DoorwayScore {
+  private(set) var count = 0
+  private(set) var locks = 0
+  mutating func observe(region: Bool, locked: Bool) {
+    if region {
+      count += 1
+      if locked { locks += 1 }
+    }
+  }
+  var percent: Double? { count == 0 ? nil : 100 * Double(locks) / Double(count) }
+  func failures(seed: UInt64) -> Int {
+    locks == 0 || (seed == 2 && count != 53) ? 1 : 0
+  }
+}
+
 struct DeliveryTime: Codable { let time: Double }
 
 struct PathSample: Codable {
