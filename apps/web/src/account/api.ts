@@ -70,7 +70,7 @@ export function client(session: string, org?: string) {
     const value: unknown =
       response.status === 204
         ? undefined
-        : path.startsWith("/activity.csv")
+        : path.startsWith("/activity.csv") || path.startsWith("/privacy/export/")
           ? await response.blob()
           : await response.json();
     check();
@@ -78,6 +78,13 @@ export function client(session: string, org?: string) {
   }
   const shares = (place: string) => "/places/" + segment(place) + "/shares";
   return {
+    pending: () => call<Schema["PendingPrivacy"]>("/privacy/pending"),
+    privacy: () => call<Schema["PrivacyRead"]>("/privacy"),
+    choice: (value: object) => call("/privacy", "POST", value),
+    cancelPersonalDeletion: () => call("/privacy/cancel", "POST"),
+    agree: (terms: Schema["Document"][]) =>
+      call("/privacy/agree", "POST", { terms, surface: "web" }),
+    archive: (part: string) => call<Blob>("/privacy/export/" + segment(part)),
     async profile() {
       const profile = await call<Schema["MyProfile"]>("/people/me");
       if (profile.organization.purgeAfter || (org && org !== profile.organization.id))

@@ -5,7 +5,15 @@ import { Form } from "./Controls";
 import type { Schema } from "./access";
 import type { Workspace } from "./Organization";
 
-export function DeleteAccount({ workspace, signIn }: { workspace: Workspace; signIn: () => void }) {
+export function DeleteAccount({
+  workspace,
+  signIn,
+  impact,
+}: {
+  workspace: Workspace;
+  signIn: () => void;
+  impact?: string[];
+}) {
   const [teams, setTeams] = useState<Schema["TeamDecision"][]>([]);
   const act = useAction();
   const home = workspace.profile.homeOrganizationId;
@@ -15,9 +23,11 @@ export function DeleteAccount({ workspace, signIn }: { workspace: Workspace; sig
       confirm: "Delete account?",
       label: "Delete account",
       impact: [
-        "Your personal places and recordings",
-        "Your sign-in and profile",
-        "Erased after 7 days",
+        ...(impact ?? [
+          "Your personal places and recordings",
+          "Your sign-in and profile",
+          "Erased after 7 days",
+        ]),
         ...teams.map(
           (t, i) => t.name + " · " + (choices?.[i]?.action === "delete" ? "Delete" : "Transfer"),
         ),

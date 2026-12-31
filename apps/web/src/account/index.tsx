@@ -339,7 +339,13 @@ function Session({
                         <Activity workspace={workspace} />
                       ) : (
                         <Optional
-                          {...{ screen, workspace, limits: data.limits, changed: props.changed }}
+                          {...{
+                            screen,
+                            workspace,
+                            limits: data.limits,
+                            changed: props.changed,
+                            signIn: signInAgain,
+                          }}
                         />
                       )}
                     </div>

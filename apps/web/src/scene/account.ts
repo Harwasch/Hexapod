@@ -402,7 +402,41 @@ let generation = 0;
 if (hosted)
   bindSession(async (token, expected) => {
     const start = generation;
-    const info = await me(token);
+    const recover = async (kind: "deletion" | "terms") => {
+      if (expected || import.meta.env.VITE_DATA_EXPORT !== "true")
+        throw new AuthError("Account unavailable", "", 401);
+      const status = await fetch(meUrl.replace(/me$/, "privacy/pending"), {
+        headers: { Authorization: "Bearer " + token },
+        cache: "no-store",
+        credentials: "omit",
+        redirect: "error",
+      });
+      if (!status.ok) throw new AuthError("Account unavailable", "", status.status);
+      const result = (await status.json()) as Schema["PendingPrivacy"];
+      if (
+        start !== generation ||
+        expected !== identity() ||
+        !(kind === "deletion"
+          ? result.deletionAt
+          : import.meta.env.VITE_LEGAL_LIVE === "true" && result.terms.length)
+      )
+        throw Error();
+      pending = nothing;
+      set(token);
+      return "";
+    };
+    let info: Me;
+    try {
+      info = await me(token);
+    } catch (error) {
+      if (
+        error instanceof AuthError &&
+        error.status === 401 &&
+        import.meta.env.VITE_DATA_EXPORT === "true"
+      )
+        return recover("deletion");
+      throw error;
+    }
     if (start !== generation || expected !== identity()) throw Error();
     if (
       info.ageConfirmed === false &&
@@ -422,6 +456,12 @@ if (hosted)
       credentials: "omit",
       redirect: "error",
     });
+    if (
+      response.status === 403 &&
+      import.meta.env.VITE_DATA_EXPORT === "true" &&
+      import.meta.env.VITE_LEGAL_LIVE === "true"
+    )
+      return recover("terms");
     if (!response.ok) throw new AuthError("Account unavailable", "", response.status);
     const profile = (await response.json()) as Schema["MyProfile"];
     if (start !== generation || expected !== identity()) throw Error();

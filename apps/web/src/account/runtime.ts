@@ -1,3 +1,4 @@
+import { privacy } from "./privacy";
 import { plan } from "./plan";
 import { hosted, security } from "./hosted";
 import type { Services } from "./services";
@@ -17,6 +18,7 @@ export const runtime: { env: Record<string, unknown>; services: Services } = {
   services: {},
 };
 if (runtime.env.VITE_ORGANIZATIONS === "true") {
+  if (runtime.env.VITE_DATA_EXPORT === "true") runtime.services.privacy = privacy;
   if (hosted) runtime.services.security = security;
   if (["test", "live"].includes(String(runtime.env.VITE_BILLING))) runtime.services.plan = plan;
 }

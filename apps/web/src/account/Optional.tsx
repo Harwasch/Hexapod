@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { encode } from "uqr";
+import { DeleteAccount } from "./DeleteAccount";
 import { ownsFounder } from "../scene/account";
 import { date, field, useAction } from "./actions";
 import type { Schema } from "./access";
@@ -14,13 +15,16 @@ interface Options {
   screen: "Security" | "Privacy" | "Plan";
   limits: Schema["Entitlements"];
   changed: () => void;
+  signIn: () => void;
 }
-export function Optional({ workspace, screen, limits, changed }: Options) {
+export function Optional({ workspace, screen, limits, changed, signIn }: Options) {
   const { security, privacy, plan } = runtime.services;
   if (screen === "Security" && security)
     return <SecurityPage workspace={workspace} service={security} />;
   if (screen === "Privacy" && privacy)
-    return <PrivacyPage workspace={workspace} service={privacy} changed={changed} />;
+    return (
+      <PrivacyPage workspace={workspace} service={privacy} changed={changed} signIn={signIn} />
+    );
   if (screen === "Plan" && plan)
     return <PlanPage workspace={workspace} service={plan} limits={limits} />;
   return null;
@@ -368,11 +372,13 @@ export function SecurityPage({
 }
 
 function PrivacyPage({
+  signIn,
   workspace,
   service,
   changed,
 }: {
   workspace: Workspace;
+  signIn: () => void;
   service: Privacy;
   changed: () => void;
 }) {
@@ -388,7 +394,7 @@ function PrivacyPage({
   return (
     <Load read={() => service.read(org)}>
       {(data) => {
-        const { provider, support, deletion } = data;
+        const { support, deletion } = data;
         const job = data.export;
         return (
           <>
@@ -399,13 +405,17 @@ function PrivacyPage({
                   on={data.recording}
                   change={() => change({ type: "recording", enabled: !data.recording })}
                 />
-                {provider?.name.trim() && (
-                  <Toggle
-                    label={provider.name}
-                    on={provider.enabled}
-                    change={() => change({ type: "provider", enabled: !provider.enabled })}
-                  />
-                )}
+                {(["provider", "openai", "drawProvider"] as const).map((type) => {
+                  const provider = data[type];
+                  return provider?.name.trim() ? (
+                    <Toggle
+                      key={type}
+                      label={provider.name}
+                      on={provider.enabled}
+                      change={() => change({ type, enabled: !provider.enabled })}
+                    />
+                  ) : null;
+                })}
               </>
             ) : (
               <div className="tv-row">
@@ -429,7 +439,7 @@ function PrivacyPage({
                   Download {i + 1}
                 </button>
               ))}
-            {allowed.write && job?.state !== "Preparing" && (
+            {(allowed.write || service.ownershipChoices) && job?.state !== "Preparing" && (
               <button
                 className={job?.parts.length ? undefined : "tv-main"}
                 onClick={() => change({ type: "export" })}
@@ -535,7 +545,14 @@ function PrivacyPage({
                 )}
               </>
             )}
-            {allowed.write && deletion && !ownsFounder() && (
+            {deletion && service.ownershipChoices && (
+              <DeleteAccount
+                workspace={workspace}
+                signIn={signIn}
+                impact={[...deletion.items, date(deletion.eraseAt)]}
+              />
+            )}
+            {!service.ownershipChoices && allowed.write && deletion && !ownsFounder() && (
               <button
                 className="tv-logout tv-delete"
                 onClick={() =>

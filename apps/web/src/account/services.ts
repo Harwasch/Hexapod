@@ -45,6 +45,8 @@ export interface Privacy {
   read(org: string): Promise<{
     recording: boolean;
     provider?: { name: string; enabled: boolean };
+    openai?: { name: string; enabled: boolean };
+    drawProvider?: { name: string; enabled: boolean };
     retention: 30 | 90 | 365 | null;
     export?: { state: "Preparing" | "Ready" | "Failed"; expiresAt?: string; parts: string[] };
     deletion?: { eraseAt: string; items: string[] };
@@ -57,12 +59,13 @@ export interface Privacy {
   change(
     org: string,
     action:
-      | { type: "recording" | "provider"; enabled: boolean }
+      | { type: "recording" | "provider" | "openai" | "drawProvider"; enabled: boolean }
       | { type: "retention"; days: 30 | 90 | 365 | null }
       | { type: "support"; place: string | null; hours: 24 | 72 }
       | { type: "revoke"; id: string }
       | { type: "export" | "delete" },
   ): Promise<void>;
+  ownershipChoices?: boolean;
   download(part: string): Promise<void>;
 }
 export interface Plan {
