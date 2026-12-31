@@ -34,7 +34,8 @@ case "${1:-}" in
     swift build --package-path apps/ios/App --disable-sandbox --jobs 4 -Xswiftc -use-ld=lld --target DroneSupport > "$log" 2>&1 \
       || { grep -E 'error:' "$log" | head; exit 1; }
     products=$(swift build --package-path apps/ios/App --show-bin-path)
-    mapfile -t maps < <(find "$products" "$modules" -name module.modulemap -not -path '*/checkouts/*')
+    # A used clone also has the other packages' own .build folders. Their maps would define each module twice.
+    mapfile -t maps < <(find "$products" "$modules"/*/Sources -name module.modulemap)
     args=(-frontend -wmo -swift-version 6 -parse-as-library -module-name DroneSupport -I "$products/Modules")
     for map in "${maps[@]}"; do args+=(-Xcc "-fmodule-map-file=$PWD/${map#"$PWD/"}"); done
     swiftc "${args[@]}" -Onone -DDEBUG -emit-ir apps/ios/App/Drone/*.swift -o "$FRAMES_OUT/debug-DroneSupport.ll"
