@@ -198,3 +198,41 @@ extension AccountAccessTests {
     #expect(!ScanConsent.allowed(session, local: true))
   }
 }
+
+extension AccountAccessTests {
+  @Test func agePrecedesRestrictedPendingRoute() async throws {
+    let server = PhoneServer([(404, ""), (200, "{}"), (200, "{}"), (200, signedIn),
+      (403, ""), (200, #"{"ageConfirmed":false,"minAge":18}"#), (200, admitted),
+      (200, pending), (200, profile), (200, #"{"recording":true}"#)])
+    let (account, keeper) = fixture(server)
+    try await account.sendCode("test@example.com")
+    try await account.verify("111111")
+    #expect(keeper.session == nil)
+    try await account.confirmAge()
+    #expect(keeper.session?.privacy?.recording == true)
+    #expect(await server.requests[7].url?.lastPathComponent == "pending")
+  }
+
+  @Test func ageDenialIsNotASwitch() async throws {
+    let server = PhoneServer([(404, ""), (200, "{}"), (200, "{}"), (200, signedIn),
+      (403, ""), (200, admitted), (404, "")])
+    let (account, keeper) = fixture(server)
+    try await account.sendCode("test@example.com")
+    await #expect(throws: AccountError.refused(403)) { try await account.verify("111111") }
+    #expect(keeper.session == nil)
+  }
+
+  @Test func signOutWinsPendingProfile() async throws {
+    let server = PhoneServer([(404, ""), (200, "{}"), (200, "{}"), (200, signedIn),
+      (404, ""), (200, admitted), (200, profile)])
+    let (account, keeper) = fixture(server)
+    try await account.sendCode("test@example.com")
+    await server.pause("me", method: "GET", after: 6)
+    let signIn = Task { try await account.verify("111111") }
+    await server.waitForPause()
+    await account.signOut()
+    await server.release()
+    _ = try? await signIn.value
+    #expect(keeper.session == nil && account.step == .signedOut)
+  }
+}

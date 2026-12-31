@@ -723,7 +723,7 @@ esac
         self.assertNotIn('testing = true', home)
         self.assertIn('Toggle("Enable testing", isOn: $testingEnabled)', (app / 'DebugMenu.swift').read_text())
         self.assertRegex(home, r'if testingAvailable && testing \{\s+preferences\s+location\s+extra')
-        self.assertIn('if testingAvailable || PhoneAccount.shared.auth == nil { credentials', home)
+        self.assertIn('if testingAvailable && testing { credentials', home)
         self.assertIn('toggleStyle(HexToggleStyle(settingsRow: true))', home)
         self.assertIn('.accessibilityLabel("On-phone model").accessibilityIdentifier("model.onPhone")', home)
         self.assertIn('.accessibilityIdentifier("settings.liveSplat")', home)

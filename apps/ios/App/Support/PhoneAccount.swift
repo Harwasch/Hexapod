@@ -374,6 +374,7 @@ final class AccountKeeper: @unchecked Sendable {
   private(set) var privacy: PhonePrivacy?
   private(set) var scope: String
   @ObservationIgnored private var generation = UUID()
+  @ObservationIgnored private var checkAfterAge = false
   @ObservationIgnored private var challenge: [String: String]?
   @ObservationIgnored private let discover: Bool
   @ObservationIgnored private let legacy: NeonAuth?
@@ -479,7 +480,8 @@ final class AccountKeeper: @unchecked Sendable {
     guard case .age(var session, _) = step else { return }
     let attempt = generation
     let me = try await me(session.jwt, method: "POST", path: "age", body: ["confirmed": true])
-    guard me.ageConfirmed else { throw AccountError.unavailable }
+    guard me.ageConfirmed, attempt == generation else { throw AccountError.unavailable }
+    if checkAfterAge { session.pending = try await portal(session).pending() }
     session.founder = me.founder ?? false
     try await publish(session, attempt: attempt)
   }
@@ -497,7 +499,6 @@ final class AccountKeeper: @unchecked Sendable {
     challenge = nil
     auth = legacy
     if keeper === AccountKeeper.shared {
-      CaptureUploadQueue.shared.leaveAccount()
       await GalleryPreviews.shared.clear()
       if let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
         AccountCache.clear(base: base, cache: cache)
@@ -605,8 +606,10 @@ final class AccountKeeper: @unchecked Sendable {
     let attempt = UUID()
     generation = attempt
     var session = incoming
+    var needsAge = false
     if discover {
-      session.pending = try await portal(session).pending()
+      do { session.pending = try await portal(session).pending() }
+      catch AccountError.refused(403) { needsAge = true }
       if session.pending?.deletionAt != nil {
         guard attempt == generation else { throw CancellationError() }
         session.profile = nil
@@ -618,9 +621,12 @@ final class AccountKeeper: @unchecked Sendable {
     let me = try await me(session.jwt)
     guard attempt == generation else { throw CancellationError() }
     guard me.ageConfirmed else {
+      if keeper.session != nil { try keep(nil) }
+      checkAfterAge = needsAge
       step = .age(session, minimum: me.minAge)
       return
     }
+    guard !needsAge else { throw AccountError.refused(403) }
     session.founder = me.founder ?? false
     try await publish(session, attempt: attempt, selecting: organization)
   }
@@ -642,7 +648,11 @@ final class AccountKeeper: @unchecked Sendable {
   }
 
   private func keep(_ session: AccountSession?) throws {
+    let previous = scope
     try keeper.set(session)
+    if keeper === AccountKeeper.shared && previous != keeper.scope {
+      CaptureUploadQueue.shared.leaveAccount()
+    }
     profile = session?.profile
     pending = session?.pending
     privacy = session?.privacy

@@ -9,11 +9,23 @@ import Testing
 actor PhoneServer: APITransport {
   var requests = [URLRequest]()
   var answers: [(Int, String)]
+  private var stop: (String, String, Int)?
+  private var paused = false
+  func pause(_ path: String, method: String, after: Int) { stop = (path, method, after) }
+  func waitForPause() async {
+    while !paused { await Task.yield() }
+  }
+  func release() { paused = false; stop = nil }
   init(_ answers: [(Int, String)] = []) { self.answers = answers }
   func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
     requests.append(request)
     guard !answers.isEmpty else { throw URLError(.notConnectedToInternet) }
     let (status, body) = answers.removeFirst()
+    if let stop, request.url?.lastPathComponent == stop.0, request.httpMethod == stop.1,
+      requests.count > stop.2 {
+      paused = true
+      while paused { await Task.yield() }
+    }
     let headers = ["Set-Cookie": "teloverse.two_factor=fixture; Path=/; Secure"]
     return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status,
       httpVersion: nil, headerFields: headers)!)
