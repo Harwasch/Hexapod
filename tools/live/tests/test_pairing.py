@@ -17,7 +17,7 @@ import numpy as np
 from livekit import rtc
 
 from buildup.pairing import MATCH, best, decode_print, luma_print
-from buildup.worker import DEPTH_MS, Camera, VideoPairing, yuv_planes
+from buildup.worker import DEPTH_MS, NOTICES, Camera, VideoPairing, yuv_planes
 from protocol import Packet
 from sim.lidar import LENS
 from sim.room import BASE, path, render
@@ -245,9 +245,9 @@ def test_malformed_print_cannot_enable_legacy_pairing_or_replace_calibration() -
 
 def test_notice_history_is_bounded_without_forgetting_print_capability() -> None:
     camera, _ = scan(1)
-    for i in range(100):
+    for i in range(NOTICES + 9):
         camera.update("frame", json.dumps({"ms": 11000 + i, "k": LENS.tolist()}).encode())
-    assert len(camera.notices) <= 24
+    assert len(camera.notices) <= NOTICES
     assert camera.printing
 
 

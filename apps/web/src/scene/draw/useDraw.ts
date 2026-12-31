@@ -5,7 +5,7 @@ import { DailyLimit, draws, type Job, type Request, type Status } from "./api";
 
 type Task =
   | { type: "load"; model?: Job["model"] }
-  | { type: "start"; body: Request }
+  | { type: "start"; body: Request; group?: string }
   | { type: "poll"; job: Job }
   | { type: "score"; job: Job; score: Job["score"] };
 
@@ -14,7 +14,7 @@ const unavailable = (reason: unknown) =>
 
 const running = (job: Job) => job.status !== "done" && job.status !== "failed";
 
-export function useDraw(place: string, wake?: () => void, poll?: DrawPoll) {
+export function useDraw(place: string, wake?: () => void, poll?: DrawPoll, group?: string) {
   const [status, setStatus] = useState<Status>();
   const [model, setModel] = useState<Job["model"]>("atlas");
   const [sensor, setSensor] = useState("");
@@ -65,7 +65,9 @@ export function useDraw(place: string, wake?: () => void, poll?: DrawPoll) {
         return;
       }
       const job =
-        action.type === "start" ? await api.start(action.body) : await api.poll(action.job.id);
+        action.type === "start"
+          ? await api.start(action.body, action.group)
+          : await api.poll(action.job.id);
       if (signal.aborted) return;
       if (running(job)) {
         setTask({ type: "poll", job });
@@ -152,6 +154,7 @@ export function useDraw(place: string, wake?: () => void, poll?: DrawPoll) {
     setFinished(undefined);
     setTask({
       type: "start",
+      group,
       body: {
         camera,
         model: retry?.model ?? model,

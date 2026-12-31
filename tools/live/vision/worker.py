@@ -294,6 +294,7 @@ class Vision:
                 if not b.estimating():
                     continue
                 stamp, _ = pairing.resolve(b.camera, event)
+                # Guessed moments too: the estimate is of this picture, whatever its name.
                 if not stamp or stamp - b.last_key < KEY_MS:
                     continue
                 b.last_key = stamp
@@ -475,7 +476,32 @@ async def modal_client() -> Any:
     return await modal.Client.from_credentials.aio(*token) if all(token) else None
 
 
-def modal_remote(scene: str, *, dense: bool = False) -> Callable[[], Awaitable[Remote]]:
+CALL_LIMIT_S = 60  # Vision.window timeout in infra/modal/live_vision.py
+
+#: Modal answered that it won't take the call: no container ran, so only the wait counts.
+#: Named, not imported, so hub-only installs keep working without the SDK. Its ServiceError,
+#: InternalError and timeouts stay out: after those the call may still be running.
+REFUSED = frozenset(
+    "modal.exception." + name
+    for name in (
+        "AuthError",
+        "ConflictError",
+        "InvalidError",
+        "NotFoundError",
+        "PermissionDeniedError",
+        "ResourceExhaustedError",
+    )
+)
+
+
+def refused(error: BaseException) -> bool:
+    kind = type(error)
+    return f"{kind.__module__}.{kind.__qualname__}" in REFUSED
+
+
+def modal_remote(
+    scene: str, *, dense: bool = False, warm_dispatched: asyncio.Event | None = None
+) -> Callable[[], Awaitable[Remote]]:
     """The deployed L4 class (`modal deploy infra/modal/live_vision.py`), metered
     against the live GPU budget. Without the budget's yes no call is made."""
 
@@ -488,19 +514,43 @@ def modal_remote(scene: str, *, dense: bool = False) -> Callable[[], Awaitable[R
         # One call at a time from this room: a scan's windows follow each other.
         turn = asyncio.Lock()
 
+        async def invoke(active: Lease, jpegs: list[bytes], metric: bool) -> bytes:
+            began = time.monotonic()
+            try:
+                if dense:
+                    result: bytes = await vision.window.remote.aio(jpegs, metric, False, True)
+                else:
+                    result = await vision.window.remote.aio(jpegs, metric, False)
+            except (Exception, asyncio.CancelledError) as error:
+                # Losing the reply doesn't stop the remote. Charge the whole
+                # possible run without crediting future calls for an unknown tail.
+                elapsed = time.monotonic() - began
+                if refused(error):
+                    active.spend(elapsed)
+                else:
+                    active.spend(max(CALL_LIMIT_S, elapsed) + meter.scaledown)
+                if isinstance(error, asyncio.CancelledError):
+                    raise
+                raise RuntimeError("Vision accelerator unavailable") from error
+            active.spend(meter.finish(began, time.monotonic()))
+            return result
+
         async def remote(jpegs: list[bytes], metric: bool) -> bytes:
+            if dense and not jpegs:
+                # Speculation takes the turn only for the GPU call. A draw
+                # joins that call, never the budget request or settlement.
+                paid = meter.paid_until
+                active = Lease(Budget(scene), background=True)
+                async with active:
+                    if turn.locked() or meter.paid_until != paid:
+                        return b""  # A draw got there first.
+                    # Match Vision.window's timeout. Budget limits its own round trips.
+                    async with turn, asyncio.timeout(CALL_LIMIT_S):
+                        if warm_dispatched:
+                            warm_dispatched.set()
+                        return await invoke(active, jpegs, metric)
             async with turn, lease:
-                began = time.monotonic()
-                try:
-                    if dense:
-                        result: bytes = await vision.window.remote.aio(jpegs, metric, False, True)
-                    else:
-                        result = await vision.window.remote.aio(jpegs, metric, False)
-                except Exception as error:
-                    raise RuntimeError("Vision accelerator unavailable") from error
-                finally:
-                    lease.spend(meter.finish(began, time.monotonic()))
-                return result
+                return await invoke(lease, jpegs, metric)
 
         return remote
 

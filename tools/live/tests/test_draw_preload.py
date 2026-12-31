@@ -1,4 +1,4 @@
-"""Room hints may prepare only the scan. No queue, camera or model work."""
+"""Room hints share the scan without claiming work or polling."""
 
 import asyncio
 import io
@@ -41,13 +41,23 @@ def client(monkeypatch):
     return client
 
 
-def notice(client, sender="viewer:a", topic="draw-open", data=b"{}"):
+def notice(client, sender="viewer:a", topic="draw-open", data=b"{}", draw="1"):
     client.room.data(
-        SimpleNamespace(topic=topic, participant=SimpleNamespace(identity=sender), data=data)
+        SimpleNamespace(
+            topic=topic,
+            participant=SimpleNamespace(identity=sender, attributes={"draw": draw} if draw else {}),
+            data=data,
+        )
     )
 
 
 async def test_open_once_renew_close_and_two_viewers(client):
+    for draw in [None, "0"]:
+        notice(client, draw=draw)
+    assert not client.preload.viewers and not client.renewal and not client.preload.task
+    notice(client, topic="draw-ready", draw=None)
+    assert client.room.requested.is_set()
+    client.room.requested.clear()
     for sender in ["sensor:x", "worker:x", "other"]:
         notice(client, sender)
     for value in [b"[]", b"{ }", b'{"job":1}']:
@@ -55,6 +65,9 @@ async def test_open_once_renew_close_and_two_viewers(client):
     assert not client.preload.task and not client.room.requested.is_set()
     for _ in range(8):
         notice(client)
+    timer = client.preload.viewers["viewer:a"]
+    notice(client, draw=None)
+    assert client.preload.viewers["viewer:a"] is timer
     await client.preload.task
     frame = weakref.ref(client.scan_cache.value[0][0])
     notice(client, "viewer:b")

@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import heapq
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 import cv2
@@ -15,6 +15,7 @@ from draw.contract import (
     ContextPhoto,
     DrawBundle,
     DrawError,
+    Render,
     SkippedSensor,
     render,
     render_depth,
@@ -307,6 +308,21 @@ def pick_scans(
     return chosen[::-1]
 
 
+@dataclass
+class Repeat:
+    """Last Auto geometry. Never retain a live frame or a privacy decision here."""
+
+    key: tuple = ()
+    guide: Render | None = None
+    seen: dict[int, np.ndarray] = field(default_factory=dict)
+    history: list[Candidate] = field(default_factory=list)
+    photos: dict[tuple, ContextPhoto] = field(default_factory=dict)
+
+
+def projection(camera: Camera) -> tuple:
+    return camera.size, camera.fx, camera.fy, camera.cx, camera.cy, camera.c2w.tobytes()
+
+
 def choose(
     target: Camera,
     live: list[Frame],
@@ -316,6 +332,7 @@ def choose(
     limit: int,
     *,
     strict_scans: bool = False,
+    prior: Repeat | None = None,
 ) -> tuple[list[Candidate], list[SkippedSensor]]:
     chosen: list[Candidate] = []
     covered = np.zeros(len(points), bool)
@@ -352,6 +369,9 @@ def choose(
     current = []
     hidden = []
     for i, (frame, window) in enumerate(windows(live)):
+        if prior is not None:
+            current.append(Candidate(frame, window, prior.seen[i], i))
+            continue
         extra = np.zeros_like(covered) if strict_scans and scans else None
         seen = visibility(frame, window, points, mesh, scans, extra)
         current.append(Candidate(frame, window, seen, i))
@@ -367,6 +387,10 @@ def choose(
             covered[:] |= best.seen
 
     take(limit if strict_scans else (limit + 1) // 2)
+    if prior is not None:
+        # All live windows fit. Their union is invariant to the current
+        # sharpness and timestamp tie breaks, so the same scans fill the gaps.
+        return prior.history + chosen, []
     protected = covered.copy()
     if hidden:
         for candidate in chosen:
@@ -424,6 +448,9 @@ async def live_inputs(
 ) -> LiveInputs:
     result: LiveInputs = {}
     keep: PreparedViews = {}
+    fingerprints: dict[int, tuple[np.ndarray, bytes]] = {}
+    missing: dict[int, tuple[np.ndarray, Camera]] = {}
+    fixed_misses: dict[int, tuple[tuple, np.ndarray, bytes]] = {}
     async with step("live_depth"):
         for i, frame, camera in views:
             key = view_key(frame, camera)
@@ -435,7 +462,9 @@ async def live_inputs(
             )
             prior = cache.get(key) if fixed and cache is not None else None
             if fixed:
-                thumb, digest = await asyncio.to_thread(fingerprint, frame.rgb)
+                if id(frame.rgb) not in fingerprints:
+                    fingerprints[id(frame.rgb)] = await asyncio.to_thread(fingerprint, frame.rgb)
+                thumb, digest = fingerprints[id(frame.rgb)]
                 if prior and np.mean(np.abs(thumb - prior.thumb)) < CHANGE_THRESHOLD:
                     # Always send current colour. Even a small change can be a person.
                     # Keep the depth baseline fixed so slow movements accumulate.
@@ -446,12 +475,26 @@ async def live_inputs(
                     result[i] = prior.rgb, prior.depth, prior.scale
                     continue
             rgb, depth = await asyncio.to_thread(frame.rectify, camera)
-            scale = 1.0
-            if depth is None:
-                depth, scale = await estimate(rgb, camera)
+            if depth is not None:
+                result[i] = rgb, depth, 1.0
+            else:
+                missing[i] = rgb, camera
                 if fixed:
+                    fixed_misses[i] = key, thumb, digest
+        if missing:
+            # Here, not at the top: reading a scan must not need LiveKit.
+            from draw.depth import Metric
+
+            if isinstance(estimate, Metric):
+                estimates = await estimate.many(list(missing.values()))
+            else:
+                estimates = [await estimate(rgb, camera) for rgb, camera in missing.values()]
+            for i, (depth, scale) in zip(missing, estimates, strict=True):
+                rgb, _ = missing[i]
+                result[i] = rgb, depth, scale
+                if i in fixed_misses:
+                    key, thumb, digest = fixed_misses[i]
                     keep[key] = Prepared(thumb, digest, rgb, depth, scale)
-            result[i] = rgb, depth, scale
     if cache is not None:
         cache.clear()
         cache.update(keep)
@@ -472,11 +515,31 @@ async def build(
     early: Awaitable[LiveInputs] | None = None,
     cache: PreparedViews | None = None,
     geometry: tuple | None = None,
+    repeat: Repeat | None = None,
     original: Callable[[int], Awaitable[bytes]] | None = None,
     classify: Callable[[set[str]], bool] | None = None,
 ) -> DrawBundle:
     async with step("choose_photos"):
-        guide = await asyncio.to_thread(render, mesh, target) if mesh else None
+        prior = None
+        key: tuple = ()
+        if repeat is not None and strict_scans and geometry is not None:
+            live_views = windows(live)
+            if len(live_views) <= min(8, limit) and not any(f.moving for f in live):
+                key = (
+                    geometry,
+                    projection(target),
+                    limit,
+                    tuple((view_key(f, c), projection(c)) for f, c in live_views),
+                )
+                if repeat.key == key:
+                    prior = repeat
+        else:
+            repeat = None
+        guide = (
+            prior.guide
+            if prior
+            else (await asyncio.to_thread(render, mesh, target) if mesh else None)
+        )
         if guide:
             # Sample actual guide pixel centres, preserving the exact ray of every Z.
             z = guide.depth[4::8, 4::8]
@@ -489,7 +552,7 @@ async def build(
         else:
             points = surface(target, await asyncio.to_thread(scan_depth, target, scans))
         chosen, extra = await asyncio.to_thread(
-            choose, target, live, scans, mesh, points, limit, strict_scans=strict_scans
+            choose, target, live, scans, mesh, points, limit, strict_scans=strict_scans, prior=prior
         )
         if not chosen:
             raise DrawError("no_context", billed=False)
@@ -498,10 +561,41 @@ async def build(
     views = [(c.index, c.frame, c.window) for c in chosen if c.frame.live]
     # Fetch each winning original once while live depth is in flight.
     groups: dict[int, list[int]] = {}
+    assembled: dict[int, ContextPhoto] = {}
+    scan_keys = {}
     for i, candidate in enumerate(chosen):
         if not candidate.frame.live:
+            revision = candidate.frame.scan_revision
+            if repeat is not None and revision is not None:
+                scan_keys[i] = (geometry, revision, projection(candidate.window))
+                if saved_photo := repeat.photos.get(scan_keys[i]):
+                    assembled[i] = replace(saved_photo, offset_ms=saved_photo.captured_at - instant)
+                    continue
             groups.setdefault(id(candidate.frame), []).append(i)
-    crops: dict[int, tuple[np.ndarray, np.ndarray | None]] = {}
+
+    def scan_photo(frame: Frame, camera: Camera) -> ContextPhoto:
+        rgb, depth = frame.rectify(camera)
+        kind: Literal["sensor", "model3d"] = "sensor"
+        if mesh and (depth is None or not depth.all()):
+            model = render_depth(mesh, camera, depth)
+            if depth is None:
+                depth, kind = model, "model3d"
+            else:
+                depth = np.where(depth > 0, depth, model)
+        if depth is None:
+            raise DrawError("no_guide", billed=False)
+        return ContextPhoto(
+            rgb,
+            camera,
+            depth,
+            "scan",
+            frame.sensor,
+            frame.stamp,
+            frame.stamp - instant,
+            kind,
+            scan_revision=frame.scan_revision,
+        )
+
     pending = iter(groups.values())
 
     async def decode() -> None:
@@ -516,62 +610,53 @@ async def build(
             if jpeg is not None:
                 frame = await asyncio.to_thread(frame.decoded, jpeg)
             for i in indices:
-                crops[i] = await asyncio.to_thread(frame.rectify, chosen[i].window)
+                assembled[i] = await asyncio.to_thread(scan_photo, frame, chosen[i].window)
             del frame
 
     tasks = [asyncio.create_task(decode()) for _ in range(min(3, len(groups)))]
     try:
         inputs = await early if early is not None else await live_inputs(views, estimate, cache)
         async with step("scan_photos"):
-            await asyncio.gather(*tasks)
-            photos = []
+            # Fit the live scales while the same three decode workers fill scan holes.
             for i, candidate in enumerate(chosen):
                 checkpoint()
                 frame, camera = candidate.frame, candidate.window
-                source: Literal["live", "scan"] = "live" if frame.live else "scan"
-                kind: Literal["sensor", "estimated", "model3d"] = "sensor"
-                scale = 1.0
-                depth: np.ndarray | None
-                if frame.live:
-                    rgb, depth, scale = inputs[candidate.index]
-                    if frame.depth is None:
-                        # The scale belongs to both the original estimate and the
-                        # exact geometry used for it. A scan revision changes the key.
-                        saved = cache.get(view_key(frame, camera)) if cache else None
-                        if saved and geometry is not None and saved.geometry == geometry:
-                            factor = saved.factor
-                        else:
-                            factor = await asyncio.to_thread(
-                                depth_factor, camera, depth, mesh, scans
-                            )
-                            if saved:
-                                saved.geometry, saved.factor = geometry, factor
-                        depth = depth * factor
-                        scale *= factor
-                        kind = "estimated"
-                else:
-                    rgb, depth = crops.pop(i)
-                if not frame.live and mesh and (depth is None or not depth.all()):
-                    model = await asyncio.to_thread(render_depth, mesh, camera, depth)
-                    if depth is None:
-                        depth, kind = model, "model3d"
+                if not frame.live:
+                    continue
+                kind: Literal["sensor", "estimated"] = "sensor"
+                rgb, depth, scale = inputs[candidate.index]
+                if frame.depth is None:
+                    # The scale belongs to both the original estimate and the
+                    # exact geometry used for it. A scan revision changes the key.
+                    saved = cache.get(view_key(frame, camera)) if cache else None
+                    if saved and geometry is not None and saved.geometry == geometry:
+                        factor = saved.factor
                     else:
-                        depth = np.where(depth > 0, depth, model)
-                if depth is None:
-                    raise DrawError("no_guide", billed=False)
-                photos.append(
-                    ContextPhoto(
-                        rgb,
-                        camera,
-                        depth,
-                        source,
-                        frame.sensor,
-                        frame.stamp,
-                        frame.stamp - instant,
-                        kind,
-                        scale,
-                    )
+                        factor = await asyncio.to_thread(depth_factor, camera, depth, mesh, scans)
+                        if saved:
+                            saved.geometry, saved.factor = geometry, factor
+                    depth = depth * factor
+                    scale *= factor
+                    kind = "estimated"
+                assembled[i] = ContextPhoto(
+                    rgb,
+                    camera,
+                    depth,
+                    "live",
+                    frame.sensor,
+                    frame.stamp,
+                    frame.stamp - instant,
+                    kind,
+                    scale,
                 )
+            await asyncio.gather(*tasks)
+            photos = [assembled[i] for i in range(len(chosen))]
+            if repeat is not None:
+                repeat.photos = {k: photos[i] for i, k in scan_keys.items()}
+                if key and prior is None:
+                    repeat.key, repeat.guide = key, guide
+                    repeat.seen = {c.index: c.seen for c in chosen if c.frame.live}
+                    repeat.history = [c for c in chosen if not c.frame.live]
             return DrawBundle(
                 target, photos, instant, skipped + extra, guide, mesh, simulated=simulated
             )

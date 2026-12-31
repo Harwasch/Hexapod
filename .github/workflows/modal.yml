@@ -45,6 +45,11 @@ on:
       - .github/workflows/modal.yml
   workflow_dispatch:
     inputs:
+      app:
+        description: "pipeline, live-vision (depth for browser cameras and Draw; no smoke), or status (read-only)"
+        type: choice
+        options: [pipeline, live-vision, status]
+        default: pipeline
       smoke:
         description: Run the smoke training after deploying
         type: boolean
@@ -66,8 +71,80 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Read-only, starts nothing. App names, counts and times only: this log is public.
+  status:
+    name: What runs on Modal now
+    if: github.event_name == 'workflow_dispatch' && inputs.app == 'status'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+    steps:
+      - uses: astral-sh/setup-uv@v6
+      - name: Containers and queues
+        run: |
+          uvx modal==1.5.5 container list --json | jq -r '
+            "containers: \(length)", (.[] | to_entries | map(select(.key | test("app.?name|start"; "i")) | .value | tostring) | join("  "))'
+          uv run --no-project --with modal==1.5.5 python - <<'PY'
+          import modal
+
+          for name in ("run_stage_mesh_l4", "run_stage_mesh_cpu8"):
+              print(name, modal.Function.from_name("twin-pipeline", name).get_current_stats())
+          PY
+          uvx modal==1.5.5 app history worldops-live-vision --json | jq -r '.[:2][] | [.version, .time_deployed] | @tsv'
+  # A separate job: it needs no storage secret, and must never rebuild the training image.
+  live-vision:
+    name: Deploy the live depth app
+    if: github.event_name == 'workflow_dispatch' && inputs.app == 'live-vision'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      # Fails when this login does not already hold the app, rather than making a second one.
+      # Version and time only: the table also names who deployed, and this log is public.
+      - name: The version running now
+        run: |
+          set -o pipefail
+          uvx modal==1.7.1 app history worldops-live-vision --json \
+            | jq -er 'if length > 0 then .[:3][] | [.version, .time_deployed] | @tsv else error("no versions") end'
+      # The version in tools/live/uv.lock. Deployed with 1.5.5 on 2026-12-31, every container
+      # crashed importing modal itself, and visitors had no quick 3D. Going back = this job on an
+      # older ref: `modal app rollback` is not in our plan.
+      - name: Deploy
+        run: |
+          set -o pipefail
+          uvx modal==1.7.1 deploy infra/modal/live_vision.py 2>&1 | grep -v "https://modal.com"
+      # A deploy that never starts still succeeds, so start it once. This is a new version's slow
+      # start too, which would otherwise fall on the first visitor.
+      - name: It starts
+        run: |
+          uv run --no-project --with modal==1.7.1 python - <<'PY'
+          import time
+
+          import modal
+
+          began = time.monotonic()
+          call = modal.Cls.from_name("worldops-live-vision", "Vision")().window.spawn([], False)
+          try:
+              call.get(timeout=300)
+          except BaseException:
+              call.cancel(terminate_containers=True)
+              raise
+          print(f"answered after {time.monotonic() - began:.0f} s")
+          PY
+      - name: The version running after
+        run: |
+          set -o pipefail
+          uvx modal==1.7.1 app history worldops-live-vision --json \
+            | jq -er 'if length > 0 then .[:3][] | [.version, .time_deployed] | @tsv else error("no versions") end'
   deploy:
     name: Deploy the Modal app, and prove the GPU path
+    if: github.event_name == 'push' || inputs.app == 'pipeline'
     # ubuntu-latest is now 26.04, whose apt colmap 3.12.6 fails on a missing libPoseLib.so.
     runs-on: ubuntu-24.04
     # A first gsplat source build measured 112 min on 2026-11-06 (#118 smoke); 150 leaves headroom.

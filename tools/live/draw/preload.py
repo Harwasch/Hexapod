@@ -88,10 +88,12 @@ class Preload:
             previous.cancel()
         if not opened:
             if previous and not self.viewers:
+                self.client.closed()
                 self.drop()
             return
         loop = asyncio.get_running_loop()
         self.viewers[viewer] = loop.call_later(OPEN_SECONDS, self.notice, viewer, False)
+        self.client.opened()
         if first:
             self.drop_after_draw = False
             if self.next_open > loop.time():
@@ -203,6 +205,7 @@ class Preload:
         for timer in self.viewers.values():
             timer.cancel()
         self.viewers.clear()
+        self.client.closed()
         self.drop()
         if self.task:
             await asyncio.gather(self.task, return_exceptions=True)
