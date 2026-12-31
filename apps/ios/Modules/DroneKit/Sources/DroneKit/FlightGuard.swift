@@ -521,6 +521,7 @@ public struct FlightGuardCore: Sendable {
 /// Barometric height and yaw are checked independently by the guard.
 private struct MotionWitness: Sendable {
   private var reference: PoseEstimate?
+  private var anchor = SIMD3<Double>.zero
   private var position = SIMD3<Double>.zero
   private var speed = SIMD3<Double>.zero
   private var last = -Double.infinity
@@ -553,7 +554,7 @@ private struct MotionWitness: Sendable {
       // Bound registration noise even when the reported sigma is very large. Sparse
       // camera samples also have a bounded unobserved acceleration interval.
       let timing = abs(last - pose.time) + min(0.1, elapsed)
-      let sparse = !coarse && !rejected && elapsed > 0.25 ? 0.5 : 0
+      let sparse = !coarse && !rejected && elapsed > 0.25 && change > 0.03 ? 0.5 : 0
       let tolerance = 0.03 + min(0.25, 3 * (pose.error + reference.error))
         + min(0.2, change * timing) + sparse
       if disagreement > tolerance || (coarse && elapsed > 0.5) {
@@ -565,9 +566,12 @@ private struct MotionWitness: Sendable {
           hypot(velocity.x - speed.x, velocity.z - speed.z) <= 0.35 + min(0.2, change)
         else { return false }
       }
-      // Small successive innovations must not walk a stationary aircraft across
-      // the map. GPS alone never gets to move the visual reference.
-      if pose.source == .gps || (sparse == 0 && (travelled < 0.1 || pose.time - reference.time < 0.5)) {
+      // Both sensors must report progress before refreshing the reference.
+      // Otherwise slow drift or a frozen camera could reset the check every
+      // half second without once accounting for the cumulative discrepancy.
+      if pose.source == .gps { return true }
+      if travelled < 0.1 && sparse == 0 { return true }
+      if (aligned - anchor).length < 0.1 || (pose.time - reference.time < 0.5 && sparse == 0) {
         return true
       }
     } else {
@@ -579,6 +583,7 @@ private struct MotionWitness: Sendable {
     }
     self.reference = pose
     travelled = 0
+    anchor = aligned
     position = aligned
     rejected = false
     return true

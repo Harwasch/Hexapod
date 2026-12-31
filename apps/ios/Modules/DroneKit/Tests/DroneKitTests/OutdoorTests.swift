@@ -234,3 +234,24 @@ private struct Transit {
   frozen.telemetry.batteryPercent = 100
   #expect(frozen.step(141).action == .land)
 }
+
+@Test func confidentlyFrozenCameraCannotResetDisplacement() {
+  var x = Transit()
+  x.f.pose.source = .camera
+  x.f.pose.error = 0.02
+  x.f.telemetry.velocity = [0, 0, -0.2]
+  for i in 1...35 {
+    let d = x.tick(Double(i) * 0.05)
+    if i >= 20 { #expect(d.sticks == .neutral) }
+  }
+}
+
+@Test func sparseFixesCannotWalkAStationaryReference() {
+  var x = Transit()
+  x.f.pose.source = .camera
+  x.f.pose.error = 0.005
+  for i in 1...5 {
+    x.f.pose.body?.position.x = Double(i) * 0.12
+    #expect(x.tick(Double(i) * 0.3).sticks == .neutral)
+  }
+}
