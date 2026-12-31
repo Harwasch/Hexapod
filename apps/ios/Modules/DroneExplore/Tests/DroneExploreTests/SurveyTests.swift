@@ -318,3 +318,35 @@ private func observation(_ x: Double, _ time: Double, _ error: Double?) -> Depth
   grid.observe(layer(0.45, 2.8), spin: true)
   #expect(grid.covers(high, high))
 }
+
+@Test func firstStripCollectsParallaxBeforeTurningAwayFromTheLaunchView() throws {
+  let w = SimulatedWorld(site: .property)
+  let proposal = AreaProposal(
+    id: "lot", name: "Lot", source: .plan, outline: w.space.outline, error: 0.1)
+  let a = try #require(proposal.confirmedByPersonPress(shown: proposal, at: 1))
+  let m = Mission(scan: [a], mayFly: [a], detail: .standard, heightLimit: 12)
+  let p = Point(0, 3, 0)
+  let camera = SimulatedWorld.pose(at: p, yaw: 0)
+  let fix = PoseEstimate(
+    time: 1, state: .locked, body: camera, camera: camera, velocity: .zero, error: 0.02,
+    confidence: 0.9)
+  func start(_ map: Volume) -> FlightWish {
+    var pass = WidePass(mission: m, home: p, ceiling: 12)
+    pass.lanes = [Flat(6, 4), Flat(6, -16)]
+    return pass.wish(
+      map: map, profile: SimulatedWorld.profile, body: camera, pose: fix, remaining: 500, now: 1,
+      field: LandmarkField())
+  }
+  var map = Volume(space: w.space, launch: w.launch.position)
+  var grid = SurveyGrid(w.space)
+  map.atlas = grid
+  let refused = start(map)
+  #expect(refused.turn == 0 && refused.velocity == .zero)
+  for x in -6...6 {
+    for z in -6...6 { grid.columns[SurveyGrid.id(x, z)] = .init(open: .max) }
+  }
+  map.atlas = grid
+  let moving = start(map)
+  #expect(moving.turn == 0 && moving.velocity.x > 0 && moving.velocity.z == 0)
+  #expect(moving.velocity.y == 0 && moving.velocity.length <= 0.25)
+}

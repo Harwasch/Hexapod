@@ -528,6 +528,7 @@ public actor DroneExplorer: DroneExploring {
     // recovery request can substitute another pitch mid-pass.
     if let stage { wish.gimbalPitch = stage.pitch }
     if crossing == nil && !positioning && !padPass.active && !inspectingPad
+      && pass?.samplingLaunch != true
       && pose.forRecovery(at: now)
       && (pass?.returning != true || wish.phase == .goHome)
     {

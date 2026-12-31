@@ -29,6 +29,8 @@ struct WidePass {
   var nextShortcut = 0.0
   var horizonUntil = 0.0
   var searchingYaw = false
+  private var baselineAxis: Point?
+  private(set) var samplingLaunch = false
   var weakSince: Double?
   var speedRule = "clearance"
   var start = 0.0
@@ -184,6 +186,7 @@ struct WidePass {
     map: Volume, profile: DroneProfile, body: Pose, pose: PoseEstimate, remaining: Double,
     now: Double, field: LandmarkField? = nil
   ) -> FlightWish {
+    samplingLaunch = false
     let p = body.position
     let age = now - pose.time
     let hover = FlightWish(phase: .hover, gimbalPitch: -0.1)
@@ -310,6 +313,37 @@ struct WidePass {
     guard range > 0.01 else { return hover }
     if range < closest - 0.12 {
       closest = range
+      advanced = now
+    }
+    // First establish stereo without pivoting away from the spin
+    // landmarks. Commit to a side once. A blocked baseline is a hold,
+    // never permission to assume empty space or turn into a blank view.
+    if !returning, field != nil, pose.forApproach(at: now), pose.camera != nil,
+      length == 0, now - start < 7, (p - home).length < 0.65
+    {
+      samplingLaunch = true
+      let side = Point(cos(body.yaw), 0, sin(body.yaw))
+      let preferred = (side * delta).sum() >= 0 ? side : -side
+      for v in baselineAxis.map({ [$0] }) ?? [preferred, -preferred] {
+        for speed in [0.25, 0.16, 0.08] {
+          let h =
+            nominal + pose.sweepBound(age: age, speed: speed, braking: brake, wind: profile.wind)
+          let stop = speed * (0.35 + age) + speed * speed / (2 * brake)
+          let proof = max(stop, 0.16)
+          guard map.freeTravel(from: p, along: v, halfExtents: h, limit: proof) == proof,
+            map.freeTravel(from: p + v * proof, along: -v, halfExtents: h, limit: proof) == proof
+          else { continue }
+          baselineAxis = v
+          return .init(phase: .explore, velocity: v * speed, gimbalPitch: -0.08)
+        }
+      }
+      return hover
+    }
+    if !returning, baselineAxis != nil {
+      // The first strip can be flown sideways. Keep the bearing that
+      // provided the fix until the next independently planned strip.
+      cameraBias = wrapped(body.yaw - atan2(delta.x, -delta.z))
+      baselineAxis = nil
       advanced = now
     }
     // A camera need not turn through 180 degrees when backing up
