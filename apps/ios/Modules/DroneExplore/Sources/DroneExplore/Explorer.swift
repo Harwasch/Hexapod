@@ -53,6 +53,7 @@ public actor DroneExplorer: DroneExploring {
   private var rescanUntil = 0.0
   private var inspectingPad = false
   private var regroup = false
+  private var slowLeg = false
   private var reacquireUntil = 0.0
   private var started: Double?
   private var lastTime = -Double.infinity
@@ -164,6 +165,7 @@ public actor DroneExplorer: DroneExploring {
     landing = false
     rescanUntil = 0
     inspectingPad = false
+    slowLeg = false
     regroup = false
     reacquireUntil = 0
     started = nil
@@ -462,24 +464,30 @@ public actor DroneExplorer: DroneExploring {
         // A photographic station is useful only if the controller can
         // actually settle there. Include wind and velocity uncertainty
         // even at the last slow approach, including at a body corner.
-        let settled = pose.sweepBound(
-          age: max(0.16, now - pose.time), speed: 0.1,
-          braking: profile.fullStick?.braking ?? 0, wind: profile.wind)
-        guard settled.isFinite else { return hover }
-        let station = Point(radius, profile.halfExtents.y, radius) + 0.08 + settled
-        let routes = Routes(map: map, box: station, from: p, home: home)
         path = []
-        if let next = routes.best(
-          survey: survey, visited: visited, returnPath: routeHome,
-          seconds: remaining - returnSeconds)
-        {
-          target = next
-          path = routes.path(to: next.position)
-          // Retrace the swept corners. A direct line can be legal for
-          // a stationary body yet too tight for even slow braking.
-          if !path.isEmpty {
-            routeHome = map.clear(p, home, station) ? [p, home] : [p] + routeHome
+        // If the cruise search is exhausted, try a settling approach on
+        // fresh telemetry. Never assume a younger fix than the one in hand.
+        // A later, older frame still has to clear the guard's current sweep.
+        let age = now - min(pose.time, t.receivedAt)
+        for slow in [false, true] {
+          let settled = pose.sweepBound(
+            age: slow ? age : max(0.16, age), speed: slow ? 0.05 : 0.1,
+            braking: profile.fullStick?.braking ?? 0, wind: profile.wind)
+          guard settled.isFinite else { return hover }
+          let station = Point(radius, profile.halfExtents.y, radius) + 0.08 + settled
+          let routes = Routes(map: map, box: station, from: p, home: home)
+          if let next = routes.best(
+            survey: survey, visited: visited, returnPath: routeHome,
+            seconds: remaining - returnSeconds, infill: slow)
+          {
+            path = routes.path(to: next.position)
+            if !path.isEmpty {
+              slowLeg = slow
+              target = next
+              routeHome = map.clear(p, home, station) ? [p, home] : [p] + routeHome
+            }
           }
+          if !path.isEmpty { break }
         }
         if path.isEmpty && remaining > returnSeconds + 100 && (p - home).length > 0.5 {
           regroup = true
@@ -521,7 +529,8 @@ public actor DroneExplorer: DroneExploring {
     // make the estimated bearing oscillate and repeatedly trigger braking.
     let heading = hypot(delta.x, delta.z) < 0.6 ? body.yaw : atan2(delta.x, -delta.z)
     let speed = map.speedLimit(at: p, along: delta / distance)
-    let velocity = delta * min(speed * pose.confidence / distance, 1.45)
+    let approach = !returning && slowLeg ? min(speed, max(0.05, (distance - 0.10) * 0.6)) : speed
+    let velocity = delta * min(approach * pose.confidence / distance, 1.45)
     return .init(
       phase: returning ? .goHome : .explore, velocity: velocity,
       turn: max(-0.8, min(0.8, wrapped(heading - body.yaw) * 1.5)), gimbalPitch: -0.12)

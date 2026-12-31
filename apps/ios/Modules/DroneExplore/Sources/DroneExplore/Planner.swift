@@ -83,7 +83,10 @@ struct Routes {
   /// Score a stratified set of reachable poses by ray marching into the map.
   /// Unknown next to free is a frontier, never a translation target. Existing
   /// surfaces earn gain only for a fresh angle at a usable distance.
-  func best(survey: Survey, visited: [Point], returnPath: [Point], seconds: Double = .infinity)
+  func best(
+    survey: Survey, visited: [Point], returnPath: [Point], seconds: Double = .infinity,
+    infill: Bool = false
+  )
     -> Viewpoint?
   {
     // First rank reachable neighbourhoods. Charge the checked path both
@@ -130,7 +133,8 @@ struct Routes {
       a = b
     }
     var best: Viewpoint?
-    for (index, k) in nodes.enumerated() where index % max(1, nodes.count / 128) == 0 {
+    for (index, k) in nodes.enumerated()
+    where index % max(1, nodes.count / (infill ? 512 : 128)) == 0 {
       let p = point(k)
       let distance = visited.reduce(10.0) { min($0, ($1 - p).length) }
       // Keep downward range precision high enough to distinguish the
@@ -201,7 +205,10 @@ struct Routes {
           }
         }
       }
-      guard distance >= 1.05 * scale || (measuredParallax && distance >= Self.spacing * 2) else {
+      guard
+        distance >= 1.05 * scale
+          || (measuredParallax && distance >= Self.spacing * (infill ? 1 : 2))
+      else {
         continue
       }
       // Prefer a useful baseline, and penalize travel and hovering near boundaries.

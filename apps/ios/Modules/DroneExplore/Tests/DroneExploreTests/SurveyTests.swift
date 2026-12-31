@@ -222,3 +222,29 @@ private func observation(_ x: Double, _ time: Double, _ error: Double?) -> Depth
   #expect(detail.coverage(in: wide) == 1)
   #expect(detail.coverage(in: fine) == 0.5)
 }
+
+@Test func slowApproachKeepsTheActualAgeAndWholeStop() {
+  let body = SimulatedWorld.pose(at: Point(0, 1.26, 0), yaw: 0)
+  let pose = PoseEstimate(time: 1, state: .locked, body: body, error: 0.02, confidence: 0.9)
+  let profile = SimulatedWorld.profile
+  let age = 0.10
+  let settled = pose.sweepBound(age: age, speed: 0.05, braking: 1.2, wind: profile.wind)
+  let cruise = pose.sweepBound(age: 0.16, speed: 0.1, braking: 1.2, wind: profile.wind)
+  #expect(settled < cruise)
+  let old = pose.sweepBound(age: 0.3, speed: 0.05, braking: 1.2, wind: profile.wind)
+  #expect(old > cruise)
+  let room = SimulatedWorld()
+  var map = Volume(space: room.space, launch: room.launch.position)
+  // The passage fits a short, fresh approach only.
+  for x: Int32 in -5...5 {
+    for z: Int32 in -10...5 {
+      for y: Int32 in 4...11 { map.mark(Key(x, y, z), solid: false) }
+    }
+  }
+  let p = body.position
+  let target = p - Point(0, 0, Routes.spacing)
+  let hull = Point(0.198, 0.06, 0.198) + 0.08
+  #expect(map.clear(p, target, hull + settled))
+  #expect(!map.clear(p, target, hull + cruise))
+  #expect(!map.clear(p, target, hull + old))
+}
