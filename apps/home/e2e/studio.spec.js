@@ -232,7 +232,9 @@ async function checkFraming(tiles, resting) {
   for (const { name, w, h, margin, span } of bounds) {
     expect(span, name).toBeGreaterThan(0);
     expect(margin, name).toBeGreaterThan(0);
-    if (resting && w === h)
+    // A slow machine makes the page draw at 1x. A 39 px tile then loses whole
+    // edge pixels to antialiasing (4 units each here), so its size says nothing.
+    if (resting && w === h && w >= 80)
       expect(Math.abs((162 * span) / w - spans[name]), name).toBeLessThanOrEqual(
         0.05 * spans[name],
       );
