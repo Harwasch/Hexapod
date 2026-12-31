@@ -124,7 +124,7 @@ function aircraft({
     [-66, 66],
     [66, 66],
   ];
-  art += `<g opacity="${quiet ? 0.54 : 1}">`;
+  art += `<g class="airframe" opacity="${quiet ? 0.54 : 1}">`;
   for (const h of [-15, -7, 0]) {
     art += plane(h);
     fans.forEach(([u, v], i) => {

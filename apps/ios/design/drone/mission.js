@@ -688,7 +688,9 @@ function missionGuide({ params, show, next, icon }) {
     askedAt = performance.now();
     finishedAt = 0;
     main.dataset.ask = "true";
-    question = element(main, "article", "question guide");
+    // Let the footer reserve the gap above telemetry, even as text grows.
+    question = element(foot, "article", "question guide");
+    foot.prepend(question);
     label(question, "Scan this area too? " + site.extra + ", " + site.cost + " percent battery");
     question.setAttribute("aria-keyshortcuts", "y n");
     const row = element(question, "div", "ask-title");
@@ -729,7 +731,7 @@ function missionGuide({ params, show, next, icon }) {
     element(info, "span", "", site.cost + "% battery");
     const actions = element(question, "div", "pair-actions");
     button(actions, "Not now", () => reply("no"));
-    button(actions, "Scan it too", () => reply("yes"), "primary");
+    button(actions, "Scan it too", () => reply("yes"));
     button(question, "Don’t ask", () => reply("mute"), "mute");
     announce(
       "Scan this area too? " +
