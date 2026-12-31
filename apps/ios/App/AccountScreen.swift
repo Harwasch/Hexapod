@@ -50,7 +50,8 @@ import SwiftUI
         Text(destination.rawValue).font(.instrument(.title, strong: true))
           .accessibilityAddTraits(.isHeader).accessibilityIdentifier("account.title." + destination.rawValue)
         if busy { ProgressView().accessibilityLabel("Loading") }
-        if let failure {
+        if account.signOutFailed { Text("Couldn’t sign out") }
+      if let failure {
           Text(failure).accessibilityIdentifier("account.error")
           if fresh { row("Sign in again") { run { await account.signOut() } } }
           else { row("Retry") { run { try await load() } } }

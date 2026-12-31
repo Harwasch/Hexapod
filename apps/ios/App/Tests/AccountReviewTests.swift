@@ -73,3 +73,24 @@ extension AccountReviewTests {
     }
   }
 }
+
+extension AccountReviewTests {
+  @Test func clearRememberedPlaces() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let keys = ["hex.currentSite.id", "hex.currentSite.name", "hex.place." + UUID().uuidString,
+      "hex.latestScan", "hex.lastScanFailure"]
+    for key in keys + ["hex.testing"] { defaults.set("Example", forKey: key) }
+    AccountCache.clearPlaces(in: defaults)
+    for key in keys { #expect(defaults.object(forKey: key) == nil) }
+    #expect(defaults.string(forKey: "hex.testing") == "Example")
+  }
+
+  @Test func signOutReportsKeychainFailure() async throws {
+    let (account, keeper) = try fixture(PhoneServer(), refuseDelete: true)
+    await account.signOut()
+    #expect(account.signOutFailed)
+    #expect(keeper.session != nil)
+  }
+}

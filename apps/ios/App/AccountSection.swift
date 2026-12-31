@@ -30,6 +30,7 @@ import SwiftUI
       case .signedIn(_, let founder): signedIn(founder)
       }
       if busy { ProgressView().accessibilityLabel("Loading") }
+      if account.signOutFailed { Text("Couldn’t sign out") }
       if let failure {
         Text(failure).font(.instrument(.body, strong: true)).foregroundStyle(HexStyle.ink)
           .accessibilityIdentifier("account.error")

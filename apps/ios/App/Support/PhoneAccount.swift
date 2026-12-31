@@ -390,6 +390,7 @@ final class AccountKeeper: @unchecked Sendable {
   @ObservationIgnored private let transport: any APITransport
   @ObservationIgnored private let now: @Sendable () -> Date
   @ObservationIgnored private var refreshing: Task<Void, Never>?
+  private(set) var signOutFailed = false
   private(set) var challenged = false
   private(set) var profile: PhoneProfile?
   private(set) var pending: PendingPrivacy?
@@ -531,7 +532,8 @@ final class AccountKeeper: @unchecked Sendable {
       try? outbox?.save(waiting)
     }
     let base = LaunchMode.current.captureRoot.deletingLastPathComponent()
-    do { try keep(nil) } catch { return }
+    do { try keep(nil) } catch { signOutFailed = true; return }
+    signOutFailed = false
     challenged = false
     challenge = nil
     auth = legacy
@@ -724,6 +726,8 @@ final class AccountKeeper: @unchecked Sendable {
     let previous = scope
     try keeper.set(session)
     if keeper === AccountKeeper.shared && previous != keeper.scope {
+      AccountCache.clearPlaces()
+      RoomActivity.shared.begin(nil)
       CaptureUploadQueue.shared.leaveAccount()
     }
     profile = session?.profile

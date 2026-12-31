@@ -12,6 +12,13 @@ extension LocalCapture {
 }
 
 enum AccountCache {
+  static func clearPlaces(in defaults: UserDefaults = .standard) {
+    let fixed = ["hex.currentSite.id", "hex.currentSite.name", "hex.latestScan", "hex.lastScanFailure"]
+    for key in defaults.dictionaryRepresentation().keys where fixed.contains(key) || key.hasPrefix("hex.place.") {
+      defaults.removeObject(forKey: key)
+    }
+  }
+
   static func clear(base: URL, cache: URL) {
     let fm = FileManager.default
     let person = base.deletingLastPathComponent()
