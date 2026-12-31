@@ -59,9 +59,10 @@ CONFIGS: list[tuple[str, str, list[tuple[str, str]]]] = [
             (r'  WORLD_API_MAY_SLEEP = "false"', '  WORLD_API_MAY_SLEEP = "true"'),
             # The phone key is the test copy's own, set as a secret.
             (r'  API_PHONE_KEY_HASH = "[^"]*"', ""),
-            # These two sites are production's; the test copy answers its own origins only.
+            # These three sites are production's; the test copy answers its own origins only.
             (r'  GLOBE_SITE_ORIGIN = "[^"]*"', ""),
             (r'  HOME_SITE_ORIGIN = "[^"]*"', ""),
+            (r'  DESIGN_SITE_ORIGIN = "[^"]*"', ""),
             # Test scans are not worth keeping copies of.
             (r'  BACKUP_TO_STORAGE = "true"', '  BACKUP_TO_STORAGE = "false"'),
             (r'  auto_stop_machines = "off"', '  auto_stop_machines = "stop"'),
