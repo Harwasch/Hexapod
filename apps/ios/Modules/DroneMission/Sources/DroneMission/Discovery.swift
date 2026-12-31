@@ -208,12 +208,17 @@ public struct AreaDiscovery: Sendable {
     guard let way else { return nil }
     let core = Set(part).union(way)
     let (lower, upper) = Self.span(core.map { grid[$0]! })
-    let reach = Int(max(1, ((hypot(box.x, box.z) + area.error) / step - 0.5).rounded(.up)))
+    // The planner's stops are 0.32 m apart, so half of that on either side. Without it a doorway one
+    // cell wide could fall between two stops, and a yes would open a room nobody can reach.
+    let half = step / 2
+    let reach = max(1, Int(((hypot(box.x, box.z) + area.error + 0.16) / half - 1).rounded(.up)))
     var ground = Set<Grid>()
     for p in core {
-      for x in -reach...reach { for z in -reach...reach { ground.insert(p &+ [x, 0, z]) } }
+      for x in -reach...(reach + 1) {
+        for z in -reach...(reach + 1) { ground.insert([2 * p.x + x, p.y, 2 * p.z + z]) }
+      }
     }
-    guard let outline = contour(ground, step: step), outline.count <= 512 else { return nil }
+    guard let outline = contour(ground, step: half), outline.count <= 512 else { return nil }
     let height = box.y + area.error
     let result = AreaProposal(id: area.id, name: area.name, source: .found, outline: outline,
       error: area.error, floor: lower - height, ceiling: min(upper + height, mission.heightLimit))
