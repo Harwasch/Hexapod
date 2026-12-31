@@ -91,3 +91,72 @@ touchdown is `now - view.time + (height - 0.06) / descentSpeed` at constant
 positive speed. No earlier view means unknown. A stall or slower descent
 lengthens the gap. Never use this estimate to refresh evidence or to force
 a landing.
+
+## Simulated codec study
+
+The test uses 480 × 270 RGB floor projections, F’s `VirtualCamera` and
+`COptics`, then the same `codec.py` HEVC IDR encode and decode as batch
+flights. Each reference is independently encoded. Range is sampled on a
+96 × 54 grid and quantized to millimetres. The study isolates the appearance
+veto by supplying a known support square with 3 cm error and half-width
+0.30 m plus the tracked position bound. This is smaller than the full windy
+aircraft envelope. Whole flights use the live map, tracked camera and guard
+radius instead. The figures below cannot predict how often a flight will
+land. A plane renderer, simplified object silhouettes and a translucent glass
+disc with a brighter rim do not model real reflections or animal motion.
+
+The first tuning pass measured 5.67 grey levels median RMS on clean
+same-position downward pairs that registered. The corresponding median
+for oblique pictures registered to a downward view was 11.45. Over the
+latter group the 95th percentile peak error reached 94 codes. At 2 m a
+2 mm cable on grass gave 6.57 RMS and a peak of 27, inside that noise.
+The initial conservative version rejected all clean approaches and all but
+two of 432 clean tuning controls. Simply increasing the global tolerance
+would admit changes. The revised version uses these simulated rejection
+tests, with all differences in 8-bit luma codes.
+
+- Require at least 32 pixels in each direction, luma 24–231 and texture
+  across every 10 × 10 block of both images. Refuse below 0.15 projected
+  pixels per 2 mm at the centre. This sampling screen alone gives no
+  detection guarantee.
+- Reject RMS over 8 globally or 12 in any 10 × 10 block. Reject a mean
+  signed shift above 3.2 in magnitude in any sliding 11 × 11 area.
+- On the tuning images at 1 m, clean oblique wood reached peaks of 43
+  and 5 × 5 shifts over 8. A glass change could pass both. Only within
+  1.5 m including vertical uncertainty and at focal lengths of at least
+  240 pixels, allow peak 44 and 5 × 5 shift 9, subject to the larger-area
+  veto and a search for coherent narrow lines. Elsewhere retain peak 36
+  and shift 5. Refuse a line of six samples spanning ten pixels when at
+  least five have the same sign and magnitude at least 8 and the signed
+  sum has magnitude at least 90.
+- Do not fit away a local shadow, glare or illumination change. Plain
+  floors have no independent registration. They are uncheckable.
+
+The final cohorts each include six floors, heights 2, 1.2, 1, 0.5 and
+0.3 m and twelve camera configurations. Nine use a downward reference,
+including a scale change of 1.2%, a 3 mm translation and position errors
+up to the 12 cm search limit including drift. Three use a separate
+matching-angle reference at −45°, −50° or −55°. Those three require a
+comparable prior view and do not imply the default spin contains one.
+Each scene has eight changes, two clean repeats and seven lighting or
+blur controls. Threshold selection used the pilot and tuning scenes.
+The revised unseen seeds start at 9000, disjoint from both the first
+evaluation and the tuning scenes.
+
+To reproduce in F’s batch environment from this branch, set `OUT` to a
+fresh directory. Use the project compile wrapper on the shared machine.
+The cloud flight command in `fly.md` does not require the study flag.
+
+```sh
+SORTIE_GROUND_STUDY=1 python3 tools/drone/e2e/batch.py "$OUT" homes:1 --seconds 2 --jobs 1 --guard 6b2b33805 --tracker HEAD --explorer 2db0eaff8 --simulator 70fe4e803
+for split in tune unseen; do
+  taskset -c 0 "$OUT/pilot" ground "$split" "$(command -v python3)" "$PWD/tools/drone/e2e/codec.py" > "$OUT/$split.csv"
+done
+python3 tools/drone/e2e/ground_report.py "$OUT"
+```
+
+The two-second smoke flight intentionally truncates and batch scoring may
+exit nonzero. Verify the pilot and outcome before proceeding. Report the full
+counts including unobservable cases. Separately compare hazards only where
+both clean controls passed on the same reference. A refusal on a clipped or
+unmatchable scene provides no evidence of object detection.

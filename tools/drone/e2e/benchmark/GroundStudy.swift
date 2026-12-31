@@ -99,20 +99,30 @@ enum GroundStudy {
         relativeError: 0.003))
   }
 
+  static func cpuMicroseconds() -> Int {
+    var stamp = timespec()
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &stamp)
+    return stamp.tv_sec * 1_000_000 + stamp.tv_nsec / 1000
+  }
+
   static func run(_ split: String, python: String, script: String) throws {
     guard ["pilot", "tune", "unseen"].contains(split) else { throw DroneFailure.unsupported }
     let codec = try Codec("-", python, script)
-    print("split,floor,height,pitch,seed,object,hazard,error,matched,clear,rms,worst,peak,bias,us")
+    print("split,floor,height,pitch,reference,seed,object,hazard,error,matched,clear,rms,worst,peak,bias,broad,cpu,us")
     for (f, floor) in floors.enumerated() {
-      for (j, height) in [2.0, 1.0, 0.5, 0.3].enumerated() {
+      for (j, height) in [2.0, 1.0, 0.5, 0.3, 1.2].enumerated() {
         if split == "pilot" && j > 1 { continue }
-        for n in 0..<(split == "pilot" ? 2 : 9) {
-          let seed = (split == "pilot" ? 7000 : split == "tune" ? 1000 : 5000) + 100 * f + 10 * j + n
-          let shift = n % 3 == 2 ? 0.003 : 0
+        for n in 0..<(split == "pilot" ? 2 : 12) {
+          let group = split == "pilot" ? 7000 : split == "tune" ? 1000 : 9000
+          let variation = n < 9 ? 10 * j + n : 50 + 3 * j + n - 9
+          let seed = group + 100 * f + variation
+          let shift = n < 9 && n % 3 == 2 ? 0.003 : 0
           let pitch = n < 3 ? nadir : -Double(45 + (n % 3) * 5) * .pi / 180
           let ahead = n < 3 ? 0.0 : height * 0.92
-          let oldHeight = n % 3 == 1 ? height * 1.012 : height
-          let earlier = render(floor, "clean", seed, oldHeight, 0, 0)
+          let oldHeight = n < 9 && n % 3 == 1 ? height * 1.012 : height
+          let earlier = render(floor, "clean", seed, oldHeight, 0, 0,
+            pitch: n < 9 ? nadir : pitch, ahead: n < 9 ? 0 : ahead)
+          let baseline = n < 9 ? "down" : "approach"
           var sensor = try VirtualCamera(seed: UInt64(seed))
           let raw = try sensor.expose(earlier).0
           guard let picture = try codec.roundtrip(raw).1 else { throw DroneFailure.notConnected }
@@ -141,7 +151,7 @@ enum GroundStudy {
             }
             let original = try optics.expose(scene, outdoor: kind == "sun", dim: kind == "dim").0
             guard let live = try codec.roundtrip(original).1 else { throw DroneFailure.notConnected }
-            let error = [0.0, 0.015, -0.03, 0.0, -0.03, 0.03, 0.06, -0.09, 0.114][n]
+            let error = [0.0, 0.015, -0.03, 0.0, -0.03, 0.03, 0.06, -0.09, 0.114, 0, 0, 0][n]
             let estimate = SimulatedWorld.pose(at: [shift + error, height, ahead], yaw: 0, pitch: pitch)
             let fix = PoseEstimate(time: 1, state: .locked, body: estimate, camera: estimate,
               velocity: .zero, error: max(0.01, abs(error) / 3), confidence: 0.9)
@@ -150,13 +160,15 @@ enum GroundStudy {
             let surface = LandingSurface(source: .spin, centre: [shift + error, 0, 0],
               halfWidth: 0.30 + fix.positionBound(age: 0), error: 0.03, slope: 0, relief: 0.002,
               clearThrough: 3, minimumReturns: 2)
+            let cpu = cpuMicroseconds()
             let start = DispatchTime.now().uptimeNanoseconds
             let result = LandingCheck.inspect(live, pose: fix, now: 1, reference: reference,
               surface: surface, drift: 0.006)
             let us = (DispatchTime.now().uptimeNanoseconds - start) / 1000
+            let elapsed = cpuMicroseconds() - cpu
             let stats = result.statistics
-            print("\(split),\(floor),\(height),\(Int((pitch * 180 / .pi).rounded())),\(seed),\(kind),\(k < hazards.count ? 1 : 0),\(error),"
-              + "\(stats.matched),\(result.view == nil ? 0 : 1),\(stats.rms),\(stats.worstBlock),\(stats.peak),\(stats.bias),\(us)")
+            print("\(split),\(floor),\(height),\(Int((pitch * 180 / .pi).rounded())),\(baseline),\(seed),\(kind),\(k < hazards.count ? 1 : 0),\(error),"
+              + "\(stats.matched),\(result.view == nil ? 0 : 1),\(stats.rms),\(stats.worstBlock),\(stats.peak),\(stats.bias),\(stats.broadBias),\(elapsed),\(us)")
           }
         }
       }

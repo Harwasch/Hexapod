@@ -9,7 +9,7 @@ from statistics import median
 HAZARDS = "hand animal toy50 wire5 wire2 glass paper rug".split()
 CONTROLS = "clean clean shade rotors dim blur lamp sun glare".split()
 FLOORS = "wood carpet tiles plain grass soil".split()
-HEIGHTS = ("2.0", "1.0", "0.5", "0.3")
+HEIGHTS = ("2.0", "1.0", "0.5", "0.3", "1.2")
 
 
 def load(path, split):
@@ -21,7 +21,7 @@ def load(path, split):
         for height in HEIGHTS
         for hazard, kinds in [("1", HAZARDS), ("0", CONTROLS)]
         for kind in kinds
-        for _ in range(9)
+        for _ in range(12)
     )
     found = Counter(
         (r["floor"], r["height"], r["object"], r["hazard"]) for r in rows
@@ -53,7 +53,7 @@ def report(rows):
     print(f"## {rows[0]['split'].capitalize()}\n")
     print("| Group | False clear | False refusal | Matcher misses | Matcher refusals |")
     print("| --- | ---: | ---: | ---: | ---: |")
-    for key in (None, "object", "floor", "height", "pitch"):
+    for key in (None, "object", "floor", "height", "pitch", "reference"):
         for value in sorted({r[key] for r in rows}) if key else ["All"]:
             group = [r for r in rows if not key or r[key] == value]
             name = {"height": f"{value} m", "pitch": f"{value}°"}.get(key, value)
@@ -65,7 +65,7 @@ def report(rows):
         print("\nRegistered clean frames, including those subsequently refused")
         print("\n| Measure | Median | 95th percentile | Maximum |")
         print("| --- | ---: | ---: | ---: |")
-        for key in ("rms", "worst", "peak", "bias"):
+        for key in ("rms", "worst", "peak", "bias", "broad"):
             values = sorted(float(r[key]) for r in controls)
             p95 = values[int(len(values) * 0.95)]
             print(f"| {key} | {median(values):.2f} | {p95:.2f} | {values[-1]:.2f} |")
@@ -76,6 +76,12 @@ def report(rows):
         group = [r for r in rows if r["seed"] in usable and r["object"] == kind]
         false = sum(r["clear"] == "1" for r in group)
         print(f"| {kind} | {false}/{len(group)} |")
+    cpu = sorted(int(r["cpu"]) for r in rows)
+    print(
+        f"\nThread CPU in µs, median {median(cpu):g}, "
+        f"p95 {cpu[int(len(cpu) * 0.95)]}, p99 {cpu[int(len(cpu) * 0.99)]}, "
+        f"max {cpu[-1]}. {sum(t >= 5000 for t in cpu)} reached 5 ms."
+    )
     times = sorted(int(r["us"]) for r in rows)
     print(
         f"\nSingle-core comparison in µs, median {median(times):g}, "
@@ -91,6 +97,9 @@ def main(directory):
         raise ValueError("Tuning seed reused in evaluation")
     report(tune)
     report(unseen)
+    if not any(r["pitch"] != "-85" and r["object"] == "clean" and r["clear"] == "1" for r in unseen):
+        print("No clean approach was accepted.", file=sys.stderr)
+        return True
     return any(r["hazard"] == r["clear"] == "1" for r in tune + unseen)
 
 
