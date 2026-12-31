@@ -44,6 +44,7 @@ from app.models.account import (
     AccessLog,
     Account,
     Membership,
+    Person,
     PlaceShare,
     ShareSession,
     SupportGrant,
@@ -862,7 +863,16 @@ def lock_member(db: Session, caller: Caller, *, leaving: bool = False) -> Accoun
     """Serialize changes per tenant and fail if authority changed after the gate."""
     assert caller.owner_id and caller.person_id
     org = organizations.locked(db, caller.owner_id, leaving=leaving)
-    member = db.get(Membership, (org.id, caller.person_id), populate_existing=True)
+    member = db.scalar(
+        select(Membership)
+        .join(Person)
+        .where(
+            Membership.account_id == org.id,
+            Membership.person_id == caller.person_id,
+            Person.deleted_at.is_(None),
+        )
+        .execution_options(populate_existing=True)
+    )
     if member is None or member.role != caller.role:
         raise NotFoundError("membership", "")
     return org

@@ -530,10 +530,18 @@ def finish_accounts(
         if counts is None:
             continue
         if account.kind == "team":
-            db.execute(delete(Membership).where(Membership.account_id == account.id))
-            db.execute(
-                delete(OrganizationInvite).where(OrganizationInvite.account_id == account.id)
-            )
+            for member in db.scalars(
+                delete(Membership)
+                .where(Membership.account_id == account.id)
+                .returning(Membership.person_id)
+            ):
+                audit.record(db, account.id, "membership.removed", member)
+            for invite in db.scalars(
+                delete(OrganizationInvite)
+                .where(OrganizationInvite.account_id == account.id)
+                .returning(OrganizationInvite.id)
+            ):
+                audit.record(db, account.id, "invite.revoked", invite)
             db.execute(delete(InviteDelivery).where(InviteDelivery.account_id == account.id))
             audit.record(db, account.id, "organization.purged", account.id)
         else:

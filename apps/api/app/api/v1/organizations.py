@@ -224,7 +224,7 @@ def members(caller: SignedIn, db: DbSession) -> list[schema.OrganizationMember]:
     rows = db.execute(
         select(Person, Membership)
         .join(Membership)
-        .where(Membership.account_id == caller.owner_id)
+        .where(Membership.account_id == caller.owner_id, Person.deleted_at.is_(None))
         .order_by(Membership.joined_at)
     )
     return [member_read(person, row) for person, row in rows]
@@ -249,7 +249,10 @@ def change(
         row.role == "owner"
         and role != "owner"
         and not db.scalar(
-            select(Membership.person_id).where(
+            select(Membership.person_id)
+            .join(Person)
+            .where(
+                Person.deleted_at.is_(None),
                 Membership.account_id == org.id,
                 Membership.person_id != person_id,
                 Membership.role == "owner",

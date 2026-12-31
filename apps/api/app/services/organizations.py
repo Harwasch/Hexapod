@@ -155,7 +155,13 @@ def reconcile(
             ensure_owner(db, db.get_one(Account, FOUNDER_ACCOUNT_ID), person)
             person.founder_granted = True
         person.founder_checked = True
-    if not person.legacy_account_id and not person.founder_granted and not person.deleted_at:
+    db.flush()
+    if (
+        not person.legacy_account_id
+        and not person.deleted_at
+        and not db.get(Membership, (FOUNDER_ACCOUNT_ID, person.id))
+    ):
+        person.founder_granted = False
         new_home(db, person)
     db.flush()
 
@@ -294,7 +300,11 @@ def resolve(
         .execution_options(populate_existing=True)
     )
     row = db.execute(query).first()
-    if not row or drift(row[0], row[1], configured):
+    if (
+        not row
+        or drift(row[0], row[1], configured)
+        or (requested is None and row[2] is None and not row[0].deleted_at)
+    ):
         reconcile(db, settings, principal, email, admit)
         db.commit()
         row = db.execute(query).first()
