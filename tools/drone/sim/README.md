@@ -41,6 +41,27 @@ error above 1 m, a first battery below 30% factory or 50% ranch, or
 a final score below 90%. A one-battery run can meet its first-pass mark
 and still fail the final goal.
 
+### Local reference flights
+
+Use these single-battery observations as diagnostics. Expect a failing
+summary at the current coverage levels. A successful shard process
+means that it produced measurements. RSS includes scoring and replay data.
+
+| Site    | Seed | Coarse |  Close | Home error | Mean / p95 step |   Peak RSS |
+| ------- | ---: | -----: | -----: | ---------: | --------------: | ---------: |
+| Factory |    1 | 31.33% | 10.57% |    0.024 m |  0.88 / 4.49 ms | 271284 KiB |
+| Ranch   |    2 | 22.41% |  0.49% |    0.026 m |  1.61 / 8.32 ms | 194736 KiB |
+
+Both landed without contact. The factory met its first-pass goal on
+that seed. The ranch did not. Its 284 m of travel produced 1,813 m²
+of new two-view coverage, about 6.4 m² per metre. At that yield, 50%
+would require about 634 m, or 1.10 m/s for the entire usable 576 s.
+The camera frequently lost useful texture when pointing down. These
+are measured planning and observation losses. They do not establish
+a physical limit. No 90% multibattery result is established.
+
+### Several batteries
+
 Append the same battery count to both commands for a separate multibattery
 series. Each battery gets a fresh guard, air map, launch sweep and simulated
 confirmation. Detail sightings persist across launches. The scorer keeps
@@ -104,6 +125,9 @@ and replayed at 24 Hz. Choose individual worlds with
 - On map changes pass `await explorer.missionMap()` to DroneMission's
   `AreaDiscovery.discover`. It includes observed physical intervals beyond
   the current permission for display. It cannot authorize flight.
+  On long strips, `progress().coverage` reports second-angle coverage
+  among discovered one-metre cells at the requested detail. The independent
+  full-footprint score below remains the benchmark.
 - DroneExplore's `LaunchPlan(mission:profile:sightRadius:visible:)` assigns
   provisional stations to confirmed launches within sight and battery.
   Supply an independent line-of-sight check. Review `unserved` before
