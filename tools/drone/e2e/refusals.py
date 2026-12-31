@@ -1,11 +1,17 @@
 """Postflight diagnostics. These files cannot affect a decision or a subsequent frame."""
 
+import itertools
 import math
 from collections import Counter, defaultdict
 from pathlib import Path
 
 from evidence import fmt
 
+LATTICE = {
+    tuple(round(x / math.hypot(*v), 10) for x in v)
+    for v in itertools.product((-1, 0, 1), repeat=3)
+    if any(v)
+}
 DISTANCES = (0.1, 0.25, 0.5)
 CONDITIONS = (
     "no proved air",
@@ -52,6 +58,8 @@ def refusals(data):
                 for v in option["rays"]
             ):
                 raise ValueError("Incomplete direction set")
+            if {tuple(round(x, 10) for x in v) for v in option["rays"][:26]} != LATTICE:
+                raise ValueError("Missing lattice direction")
             for k in ("starts", "full", "spatial"):
                 probes = option[k]
                 if len(probes) != len(DISTANCES) or any(
@@ -141,6 +149,15 @@ def breakdown(data):
     plain = Counter(r["refusal"]["conditions"][0] for r in rejected)
     for condition in dict.fromkeys((*CONDITIONS, *plain)):
         result[condition] = fmt(plain[condition], len(rejected)) if rejected else "—"
+    for cause, name in (("guard", "Other"), ("clearance", "Clearance")):
+        counts = Counter(
+            reason
+            for r in rejected
+            if r["cause"] == cause
+            for reason in r["refusal"]["conditions"]
+        )
+        for reason in sorted(counts):
+            result[f"{name} · {reason} (including overlaps)"] = str(counts[reason])
     return result
 
 

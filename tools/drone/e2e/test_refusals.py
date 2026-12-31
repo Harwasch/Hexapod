@@ -1,3 +1,4 @@
+import itertools
 import math
 
 import pytest
@@ -30,7 +31,11 @@ def frame():
                 }
             ],
             "options": {
-                "rays": [[1, 0, 0]] * 26,
+                "rays": [
+                    [x / math.hypot(*v) for x in v]
+                    for v in itertools.product((-1, 0, 1), repeat=3)
+                    if any(v)
+                ],
                 "starts": [[0], [0], [0]],
                 "spatial": [[0], [0], []],
                 "full": [[0], [], []],
@@ -54,6 +59,7 @@ def test_overlap_is_not_double_counted(tmp_path):
     assert tally["visual direction"] == "1 · 100.0% · 0.1 s"
     assert tally["FC direction"] == "0 · 0.0% · 0.0 s"
     assert tally["0.25 m · map / start / full"] == "1 / 1 / 0"
+    assert tally["Other · FC direction (including overlaps)"] == "1"
     assert tally["Depth · arrived / integrated"] == "1 / 1"
     assert tally["Depth · unstamped in / out"] == "1 / 0"
     assert "0.029 spin · 0.004 new · 0.008 lost" in tally["Front"]
@@ -79,6 +85,8 @@ def test_overlap_is_not_double_counted(tmp_path):
         "unlocked",
         "unattributed",
         "missing",
+        "repeated",
+        "omitted",
     ],
 )
 def test_no_rates_from_broken_geometry(invalid):
@@ -100,6 +108,10 @@ def test_no_rates_from_broken_geometry(invalid):
     if invalid == "unattributed":
         o["starts"] = [[], [], []]
         o["full"] = [[], [], []]
+    if invalid == "repeated":
+        o["rays"][0] = o["rays"][1]
+    if invalid == "omitted":
+        o["rays"][0] = [math.sin(0.4), math.cos(0.4), 0]
     if invalid == "missing":
         del r["refusal"]
     with pytest.raises(ValueError):
