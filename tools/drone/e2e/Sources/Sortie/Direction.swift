@@ -79,6 +79,9 @@ final class DirectionLog {
     let pictureFlight: Telemetry.Flight?
     let pictureSpeed, clearance: Double?
     let cameraLock: Bool
+    // Scoring only, after the live decision. The pilot never reads this log.
+    let cameraResidual: P?
+    let exposureRotation, trackedRotation: SIMD4<Double>?
     let mapOnly, carriedProof: Bool?
     let proofSince: Double?
     let twiceSeen: Int?
@@ -173,6 +176,8 @@ final class DirectionLog {
       pictureSpeed: exposure.map { hypot($0.velocity.x, $0.velocity.z) },
       clearance: exposure.map { $0.world.clearance(at: $0.body.position, halfExtents: .zero) },
       cameraLock: estimate?.source == .camera && estimate?.camera != nil,
+      cameraResidual: exposure.flatMap { e in estimate?.camera.map { $0.position - e.camera.position } },
+      exposureRotation: exposure?.camera.rotation, trackedRotation: estimate?.camera?.rotation,
       mapOnly: input.mapOnly, carriedProof: input.carriedProof,
       proofSince: input.proofSince, twiceSeen: input.twiceSeen,
       groundCheck: input.groundCheck, visiblePad: input.visiblePad,

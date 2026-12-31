@@ -118,7 +118,8 @@ def prepare(work):
     shutil.copy(HERE / "benchmark/Package.swift", work)
     shutil.copy(HERE / "benchmark/Entry.swift", dst)
     if os.environ.get("SORTIE_GROUND_STUDY") == "1":
-        shutil.copy(HERE / "benchmark/GroundStudy.swift", dst)
+        for name in ("GroundStudy", "GroundApproaches"):
+            shutil.copy(HERE / f"benchmark/{name}.swift", dst)
     for name in HARNESS:
         shutil.copy(HERE / f"Sources/Sortie/{name}.swift", dst)
     shutil.copytree(HERE / "Sources/COptics", root / "COptics")

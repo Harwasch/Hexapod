@@ -40,7 +40,8 @@ enum GroundStudy {
   // Analytic floor intersections in metres. Thin wires use area coverage
   // across the projected pixel rather than rounding their width to a pixel.
   static func render(_ floor: String, _ kind: String, _ seed: Int, _ height: Double,
-    _ time: Double, _ shift: Double, pitch: Double = nadir, ahead: Double = 0) -> SpinScan.Keyframe
+    _ time: Double, _ shift: Double, pitch: Double = nadir, ahead: Double = 0,
+    surround: Bool = false) -> SpinScan.Keyframe
   {
     let pose = SimulatedWorld.pose(at: [shift, height, ahead], yaw: 0, pitch: pitch)
     let ca = cos(pitch), sa = sin(pitch)
@@ -58,7 +59,8 @@ enum GroundStudy {
         let x = shift + pitchM * (Double(i) + 0.5 - Double(w) * lens.cx)
         let dx = x * u + z * v - distance, dz = z * u - x * v
         let r2 = dx * dx + dz * dz
-        let base = texture(floor, x, z, seed)
+        let outside = surround && max(abs(x), abs(z)) > 0.63
+        let base = texture(floor == "plain" && outside ? "wood" : floor, x, z, seed)
         var c = base, above = 0.0
         switch kind {
         case "hand":
@@ -76,6 +78,12 @@ enum GroundStudy {
         case "glass":
           if r2 < 0.0025 { c += (r2 > 0.0022 ? 23 : 4); above = 0.08 }
         case "paper": if abs(dx) < 0.05 && abs(dz) < 0.07 { c = 122 }
+        case "mat", "moved":
+          let offset = dx + (kind == "mat" ? 0 : 0.067)
+          if abs(offset) < 0.23 && abs(dz) < 0.22 {
+            c = 112 + 22 * sin(53 * offset) + 16 * sin(65 * dz)
+          }
+        case "camouflage": if abs(dx) < 0.05 && abs(dz) < 0.07 { c = 120 }
         case "rug":
           if abs(dx) < 0.23 && abs(dz) < 0.22 { c = texture(floor, x + 0.067, z, seed) }
         case "shade": if dx < 0.02 { c *= 0.68 }
@@ -106,6 +114,10 @@ enum GroundStudy {
   }
 
   static func run(_ split: String, python: String, script: String) throws {
+    if split == "sequences" || split == "sample" {
+      try GroundApproaches.run(split, python, script)
+      return
+    }
     guard ["pilot", "tune", "unseen", "diagnose"].contains(split) else { throw DroneFailure.unsupported }
     let codec = try Codec("-", python, script, colour: true)
     print("split,floor,height,pitch,reference,seed,object,hazard,error,matched,clear,rms,worst,peak,bias,broad,cpu,us,failure")
