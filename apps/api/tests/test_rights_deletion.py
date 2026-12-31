@@ -62,7 +62,7 @@ def test_delete_permission(rights: TestClient, db: Session, settings: Settings) 
         )
     )
     db.commit()
-    assert "deletion" not in api.get(P, headers=t).json()
+    assert api.get(P, headers=t).json()["deletion"]["items"]
     assert api.post(P, headers=owner, json={"type": "delete"}).status_code == 409
     assert api.delete(V + "/me", headers=owner | {"X-Organization": str(org)}).status_code == 409
     assert api.delete(V + "/organization", headers=t).is_success
@@ -279,9 +279,12 @@ def test_notices(db: Session, settings: Settings) -> None:
     settings.data_export = False
     assert not account_deletion.deliver(db, settings, fail)
     settings.data_export = True
-    with pytest.raises(RuntimeError):
-        account_deletion.deliver(db, settings, fail)
-    db.rollback()
+    assert account_deletion.deliver(db, settings, fail)
+    row = db.scalars(select(Notice).order_by(Notice.id)).first()
+    assert row and row.attempts == 1 and row.next_try and row.next_try > utcnow()
+    assert not account_deletion.deliver(db, settings, fail)
+    row.next_try = utcnow() - timedelta(seconds=1)
+    db.commit()
     assert len(list(db.scalars(select(Notice)))) == 3
     for expected in ("requested", "cancelled", "done"):
         assert account_deletion.deliver(db, settings, lambda address, notice: calls.append(notice))
@@ -304,7 +307,7 @@ def test_expired_or_unverified(
         full_delete.finish_accounts(
             db, utcnow() + timedelta(days=9), stores=[storage], settings=settings, eraser=Fake()
         )
-        == 0
+        == 1
     )
     settings.data_export = True
     db.rollback()
@@ -337,13 +340,15 @@ def test_last_owner(rights: TestClient, db: Session) -> None:
     # Older writers can leave the role in place through the recovery window.
     pending.role = "owner"
     db.commit()
-    assert "deletion" not in rights.get(P, headers=primary).json()
-    assert rights.post(P, headers=primary, json={"type": "delete"}).status_code == 409
+    assert rights.get(P, headers=primary).json()["deletion"]["items"]
     assert rights.delete(V + f"/memberships/{one}", headers=org).status_code == 409
     assert (
         rights.patch(V + f"/memberships/{two}", headers=org, json={"role": "admin"}).status_code
         == 404
     )
+    assert rights.post(P, headers=primary, json={"type": "delete"}).status_code == 204
+    db.expire_all()
+    assert db.get_one(Account, team_id).deleted_at
 
 
 def test_apple(db: Session, settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -379,7 +384,6 @@ def test_incomplete_purge(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app.models.scene import SceneScan
-    from app.services.errors import ConflictError
 
     h = fresh(rights, "cleanup")
     org = home(rights, h)
@@ -392,11 +396,11 @@ def test_incomplete_purge(
     db.commit()
     assert rights.post(P, headers=h, json={"type": "delete"}).is_success
     end = utcnow() + timedelta(days=8)
-    for enabled, stores in [(False, [storage]), (True, [])]:
+    for enabled in (False, True):
         settings.data_export = enabled
         assert (
             place_retention.purge(
-                db, end, write=True, stores=stores, settings=settings, eraser=Fake()
+                db, end, write=True, stores=[], settings=settings, eraser=Fake()
             )["accounts"]
             == 0
         )
@@ -407,10 +411,10 @@ def test_incomplete_purge(
         storage.put_object(key, b"remain", "image/jpeg")
         with monkeypatch.context() as patch:
             patch.setattr(storage, "delete_object", lambda k: None)
-            with pytest.raises(ConflictError):
-                place_retention.purge(
-                    db, end, write=True, stores=[storage], settings=settings, eraser=Fake()
-                )
+            result = place_retention.purge(
+                db, end, write=True, stores=[storage], settings=settings, eraser=Fake()
+            )
+            assert result["failedPlaces" if key.startswith("places/") else "failedAccounts"] == 1
         db.rollback()
         assert db.scalar(select(AccountErasure))
         assert not db.scalar(select(DeletionReceipt))
@@ -420,10 +424,12 @@ def test_incomplete_purge(
         def erase(self, db: Session, subject: str) -> int:
             raise RuntimeError("offline")
 
-    with pytest.raises(RuntimeError):
+    assert (
         place_retention.purge(
             db, end, write=True, stores=[storage], settings=settings, eraser=Offline()
-        )
+        )["failedAccounts"]
+        == 1
+    )
     db.rollback()
     assert db.get(Account, org) and db.scalar(select(Person))
     assert not db.scalar(select(DeletionReceipt))
@@ -432,15 +438,16 @@ def test_incomplete_purge(
 def test_place_storage(
     db: Session, settings: Settings, storage: S3Storage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from app.services.errors import ConflictError
 
     place = Scene(name="Place", deleted_at=utcnow() - timedelta(days=8))
     db.add(place)
     db.commit()
     storage.put_object(f"scenes/{place.id}/file", b"test", "image/jpeg")
     monkeypatch.setattr(storage, "delete_object", lambda key: None)
-    with pytest.raises(ConflictError):
-        place_retention.purge(db, write=True, stores=[storage], settings=settings)
+    assert (
+        place_retention.purge(db, write=True, stores=[storage], settings=settings)["failedPlaces"]
+        == 1
+    )
     db.rollback()
     assert db.scalar(select(Scene)) and not db.scalar(select(DeletionReceipt))
 
@@ -542,7 +549,8 @@ def test_suspended_deletion(rights: TestClient, db: Session) -> None:
     org.suspended_at = utcnow()
     db.commit()
     assert rights.get(P, headers=h).json()["deletion"]["items"]
-    assert rights.post(P, headers=h, json={"type": "export"}).status_code == 403
+    assert rights.post(P, headers=h, json={"type": "retention", "days": 30}).status_code == 403
+    assert rights.post(P, headers=h, json={"type": "export"}).status_code == 204
     assert rights.post(P, headers=h, json={"type": "delete"}).status_code == 204
     assert db.get_one(AccountErasure, org.id).requested_at
     assert rights.post(P + "/cancel", headers=h, json={}).is_success

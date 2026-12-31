@@ -48,7 +48,7 @@ from pathlib import Path
 from sqlalchemy import ColumnElement, and_, exists, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.models import Job, JobStep
+from app.models import Capture, Job, JobStep
 from app.models.enums import RunStatus
 from app.worker.pipeline_bridge import Workdir
 from app.worker.steps import DETACHED
@@ -183,7 +183,13 @@ class DiskGuard:
             return []
         db = self._sessions()
         try:
-            known = set(db.scalars(select(Job.id).where(Job.id.in_(list(found)))))
+            known = set(
+                db.scalars(
+                    select(Job.id)
+                    .join(Capture)
+                    .where(Job.id.in_(list(found)), Capture.recording_expired_at.is_(None))
+                )
+            )
             db.commit()
         finally:
             db.close()

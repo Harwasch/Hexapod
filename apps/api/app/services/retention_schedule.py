@@ -85,7 +85,7 @@ def sweep(
         return counts
     counts.update(full_delete.expire_raw(db, get_settings(), buckets, utcnow()))
     draw.expire(db, utcnow())
-    counts["liveRounds"] = full_delete.purge_rounds(db, buckets)
+    counts["liveRounds"] = full_delete.purge_rounds(db, buckets, failures=counts)
     done = {"finished_at": utcnow(), "counts": counts}
     db.execute(
         insert(RetentionPass)
@@ -93,6 +93,12 @@ def sweep(
         .on_conflict_do_update(index_elements=[RetentionPass.id], set_=done)
     )
     db.commit()
+    if not get_settings().rights:
+        # A rollback leaves only notices for deletions already requested.
+        from app.services import account_deletion
+
+        while account_deletion.deliver(db, get_settings(), draining=True):
+            pass
     if counts.get("waiting") or counts.get("builds"):
         # It cancels the remote calls of a stopped build, and drops a deleted one's files.
         worker_wake.after_purge()

@@ -186,15 +186,15 @@ def test_recheck_before_erasure(
     else:
         db.add(camera(job, outside, away, 1))
     db.commit()
-    with pytest.raises(ConflictError):
-        place_retention.purge(
-            db,
-            utcnow() + timedelta(days=8),
-            write=True,
-            stores=[storage],
-            settings=settings,
-            eraser=Fake(),
-        )
+    result = place_retention.purge(
+        db,
+        utcnow() + timedelta(days=8),
+        write=True,
+        stores=[storage],
+        settings=settings,
+        eraser=Fake(),
+    )
+    assert result["failedPlaces"] == 1
     db.rollback()
     assert storage.head_object(key) and db.get(Capture, outside.id)
 

@@ -25,8 +25,19 @@ from app.services.photo_poses import draw_snapshot
 from app.services.scene_history import deleted_sensors
 
 
-def enabled(scene_id: UUID, settings: SettingsDep, db: DbSession, response: Response) -> None:
+def enabled(
+    scene_id: UUID, settings: SettingsDep, db: DbSession, response: Response, request: Request
+) -> None:
     response.headers["Cache-Control"] = "private, no-store"
+    if (
+        settings.rights
+        and caller_of(request).service == "live"
+        and request.scope.get("endpoint") in (open_deletions, draw_progress)
+        and db.scalar(select(Scene.owner_id).where(Scene.id == scene_id)) == FOUNDER_ACCOUNT_ID
+    ):
+        # The original lease may finish provider cleanup even after the room closes.
+        # Non-settlement progress below still requires the active room.
+        return
     if settings.draw_view != "owner" or scene(db, scene_id).owner_id != FOUNDER_ACCOUNT_ID:
         raise NotFoundError("draw", scene_id)
 
@@ -384,8 +395,9 @@ def draw_heartbeat(scene_id: UUID, draw_id: UUID, value: s.DrawLease, db: DbSess
 
 
 @router.get("/cleanup", dependencies=worker)
-def open_deletions(scene_id: UUID, db: DbSession) -> list[s.DrawRecovery]:
-    room_source(db, scene_id)
+def open_deletions(scene_id: UUID, db: DbSession, settings: SettingsDep) -> list[s.DrawRecovery]:
+    if not settings.rights:
+        room_source(db, scene_id)
     rows = db.scalars(
         select(DrawView).where(
             DrawView.scene_id == scene_id,
@@ -393,7 +405,10 @@ def open_deletions(scene_id: UUID, db: DbSession) -> list[s.DrawRecovery]:
         )
     )
     result = []
-    for row in shown(db, scene_id, rows) if audit.enabled(db) else rows:
+    visible: Iterable[DrawView] = rows
+    if not settings.rights:
+        visible = shown(db, scene_id, rows) if audit.enabled(db) else rows
+    for row in visible:
         record = row.request["atlas_cleanup"]
         assert row.lease is not None
         result.append(
@@ -453,6 +468,10 @@ def draw_progress(
         )
         db.commit()
         return draw.job(row)
+    if settings.rights:
+        if settings.draw_view != "owner":
+            raise NotFoundError("draw", scene_id)
+        scene(db, scene_id)
     row = leased(db, scene_id, draw_id, value.lease)
     if value.stage == "drawing" and not storage.available:
         raise ConflictError("Picture storage unavailable", code="unavailable")

@@ -182,7 +182,6 @@ def test_raw_safety(
     settings: Settings, db: Session, storage: S3Storage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from app.services import full_delete
-    from app.services.errors import ConflictError
 
     old = utcnow() - timedelta(days=400)
     now = utcnow()
@@ -239,13 +238,13 @@ def test_raw_safety(
     assert expire() == 0
     db.delete(job)
     file.storage_key = f"captures/{uuid4()}/source/raw"
-    with pytest.raises(ConflictError):
-        expire()
+    db.flush()
+    assert full_delete.expire_raw(db, settings, [storage], now)["failedRecordings"] == 1
     file.storage_key = key
     with monkeypatch.context() as patch:
         patch.setattr(storage, "delete_object", lambda key: None)
-        with pytest.raises(ConflictError):
-            expire()
+        db.flush()
+        assert full_delete.expire_raw(db, settings, [storage], now)["failedRecordings"] == 1
     assert storage.head_object(key)
     assert expire() == 1
     assert not storage.head_object(key)
@@ -300,7 +299,6 @@ def test_raw_bundle(settings: Settings, db: Session, storage: S3Storage) -> None
     from app.models import BundleSegment
     from app.models.scene import Scene, SceneScan
     from app.services import full_delete
-    from app.services.errors import ConflictError
 
     now = utcnow()
     old = now - timedelta(days=100)
@@ -350,8 +348,8 @@ def test_raw_bundle(settings: Settings, db: Session, storage: S3Storage) -> None
         db.flush()
         return full_delete.expire_raw(db, settings, [storage], now)["recordings"]
 
-    with pytest.raises(ConflictError):
-        expire()
+    db.flush()
+    assert full_delete.expire_raw(db, settings, [storage], now)["failedRecordings"] == 1
     assert storage.head_object(key) and storage.head_object(raw)
     place.owner_id = account.id
     segment.status = UploadStatus.IN_PROGRESS
@@ -361,8 +359,8 @@ def test_raw_bundle(settings: Settings, db: Session, storage: S3Storage) -> None
     assert expire() == 0
     segment.created_at = old
     segment.storage_key = f"captures/bundles/{uuid4()}/live/part"
-    with pytest.raises(ConflictError):
-        expire()
+    db.flush()
+    assert full_delete.expire_raw(db, settings, [storage], now)["failedRecordings"] == 1
     segment.storage_key = key
     assert expire() == 1
     assert not db.scalar(select(BundleSegment))
@@ -376,7 +374,6 @@ def test_capture_path(
 ) -> None:
     from app.models.scene import Scene, SceneScan
     from app.services import place_retention
-    from app.services.errors import ConflictError
     from tests.test_privacy import home
     from tests.test_rights_deletion import Fake
 
@@ -410,13 +407,23 @@ def test_capture_path(
     db.commit()
     if scope in ("account", "bundle"):
         assert rights.post(P, headers=h, json={"type": "delete"}).is_success
-    with pytest.raises(ConflictError):
-        place_retention.purge(
-            db,
-            utcnow() + timedelta(days=8),
-            write=True,
-            settings=settings,
-            stores=[storage],
-            eraser=Fake(),
-        )
+    result = place_retention.purge(
+        db,
+        utcnow() + timedelta(days=8),
+        write=True,
+        settings=settings,
+        stores=[storage],
+        eraser=Fake(),
+    )
+    assert (
+        result[
+            {
+                "account": "failedAccounts",
+                "place": "failedPlaces",
+                "scan": "failedScans",
+                "bundle": "failedAccounts",
+            }[scope]
+        ]
+        == 1
+    )
     assert storage.head_object(key)

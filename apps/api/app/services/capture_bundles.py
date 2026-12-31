@@ -98,6 +98,8 @@ def locked_capture(db: Session, capture_id: uuid.UUID) -> Capture:
     capture = captures.get_capture(db, capture_id)
     db.execute(select(Capture.id).where(Capture.id == capture_id).with_for_update())
     db.refresh(capture)
+    if capture.recording_expired_at:
+        raise ConflictError("Recording expired.", code="recording_expired")
     if capture.kind != CaptureKind.VIDEO or capture.metadata_.get("bundleFormat") not in FORMATS:
         raise InvalidInputError("capture is not a supported bundle")
     return capture

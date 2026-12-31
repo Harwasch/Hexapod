@@ -548,7 +548,12 @@ def _capture_fields(capture: Capture) -> dict[str, object]:
         "scale_source": capture.scale_source,
         "uncertainty_m": capture.uncertainty_m,
         "quality": quality_of(capture),
-        "metadata": capture.metadata_,
+        "metadata": {
+            **capture.metadata_,
+            "recordingExpiredAt": capture.recording_expired_at.isoformat(),
+        }
+        if capture.recording_expired_at
+        else capture.metadata_,
         "attribution": [Attribution.model_validate(a) for a in capture.attribution],
         "license": LicenseMetadata.model_validate(capture.license) if capture.license else None,
         "provenance": Provenance.model_validate(capture.provenance) if capture.provenance else None,
