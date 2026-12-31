@@ -10,10 +10,13 @@ struct Result: Codable {
   let meanStepMS, p95StepMS, maxStepMS: Double
   let peakRSSKiB: Int
   let blockedTicks: Int
+  let invisibleWireMetres, maxDistance, maxGPSError: Double
+  let entered: Bool
 }
 
 struct Scene: Codable {
   var boxes: [[P]]
+  var seed: UInt64
   var cameras: [Pose] = []
   var coverage: [Double] = []
 }
@@ -29,13 +32,20 @@ struct NoiseModel {
       camera: exposure.camera, width: 48, height: 27, time: exposure.time)
     d.camera = estimate
     d.relativeError = 0.025
+    d.texture = exposure.glare ? 0.08 : 0.75
+    var ranges = [Float](repeating: 0, count: d.metres.count)
     for i in d.metres.indices {
-      if random() < -0.80 || d.metres[i] > 5 {
+      if random() < (exposure.glare ? 0.2 : -0.8) {
+        d.metres[i] = 0
+      } else if d.metres[i] > 5 {
+        // A far, resolved surface supplies a lower bound, never a sky ray.
+        ranges[i] = min(6, d.metres[i]) * 0.9
         d.metres[i] = 0
       } else {
         d.metres[i] *= Float(1 + 0.025 * (random() + random() + random()))
       }
     }
+    d.clearRanges = .init(metres: ranges, confidence: .init(repeating: 0.9, count: ranges.count))
     return d
   }
 }
@@ -48,7 +58,28 @@ func run(_ world: SimulatedWorld, fault: SimulationFault?, output: URL?, trace: 
   var guardCore = FlightGuardCore(profile: drone.profile)
   var noise = NoiseModel(seed: world.seed)
   var surface = Surface(world)
-  var scene = Scene(boxes: world.boxes.map { [$0.low, $0.high] })
+  var scene = Scene(boxes: world.boxes.map { [$0.low, $0.high] }, seed: world.seed)
+  if world.home >= 8 {
+    let proposal = AreaProposal(
+      id: "site", name: "Site", source: .walked, outline: world.space.outline, error: 0.08)
+    guard let area = proposal.confirmedByPersonPress(shown: proposal, at: 0) else {
+      throw DroneFailure.refused("Invalid site")
+    }
+    let avoid = world.boxes.filter { $0.finish == .wire }.compactMap { box in
+      let a = box.low.x - 2
+      let b = box.high.x + 2
+      let c = box.low.z - 2
+      let d = box.high.z + 2
+      let strip = AreaProposal(
+        id: "wire", name: "Wire", source: .drawn,
+        outline: [.init(a, c), .init(b, c), .init(b, d), .init(a, d)], error: 0.2)
+      return strip.confirmedByPersonPress(shown: strip, at: 0)
+    }
+    let mission = Mission(
+      scan: [area], mayFly: [area], avoid: avoid, launches: [world.launch.position],
+      heightLimit: world.space.ceiling)
+    try await explorer.configure(mission: mission, aircraftCeiling: 15, legalCeiling: 12)
+  }
   try await explorer.begin(
     scan: world.spinScan(rgb: false), space: world.space, profile: drone.profile, resume: nil)
   _ = await drone.connect()
@@ -58,15 +89,33 @@ func run(_ world: SimulatedWorld, fault: SimulationFault?, output: URL?, trace: 
   var airborne = false
   var injected = false
   var lastPhase = FlightWish.Phase.hover
+  var maxDistance = 0.0
+  var maxGPSError = 0.0
+  var entered = false
   for tick in 0..<15_000 {
-    if let fault, !injected, state.flight == .flying, state.now >= 40 {
+    let pos = state.truth.body.position
+    let distance = (pos - world.launch.position).norm
+    maxDistance = max(maxDistance, distance)
+    maxGPSError = max(maxGPSError, (pos - state.gps.position).norm)
+    if let door = world.doorway, pos.z < door.z - 0.8 { entered = true }
+    let ready =
+      switch fault {
+      case .doorBehind: entered
+      case .distantBattery: distance > 3.5
+      case .vehicle: state.flight == .landing && pos.y > 1
+      default: state.now >= 40
+      }
+    if let fault, !injected, ready, state.flight == .flying || state.flight == .landing {
+      if fault == .tileFailure { await explorer.simulatePageLoss(at: pos) }
       await drone.inject(fault)
       injected = true
       state = await drone.state()
     }
     let pose = state.estimate()
     let video = state.video
-    let integrate = tick % 5 == 0 && state.flight == .flying && pose.time >= state.now - 0.3
+    let integrate =
+      tick % 5 == 0 && (state.flight == .flying || state.flight == .landing)
+      && pose.time >= state.now - 0.3
     if integrate, let video { surface.observe(video) }
     if tick % 14 == 0, output != nil {
       scene.cameras.append(state.truth.camera)
@@ -81,11 +130,11 @@ func run(_ world: SimulatedWorld, fault: SimulationFault?, output: URL?, trace: 
     let decision = guardCore.step(
       now: state.now, wish: wish, pose: pose, telemetry: state.telemetry,
       pictureAt: video?.time ?? -.infinity, space: map, appAt: state.now,
-      command: tick == 0 ? .takeOff : (fault == .ignoredLand && injected ? .land : .none),
-      returnSeconds: await explorer.returnSeconds)
+      command: tick == 8 ? .takeOff : (.none),
+      returnBudget: await explorer.returnBudget())
     timings.append((ProcessInfo.processInfo.systemUptime - begin) * 1000)
     if decision.reason == .blocked { blocked += 1 }
-    if trace && (tick % 200 == 0 || lastPhase != wish.phase || decision.action != .none) {
+    if trace && (tick % 100 == 0 || lastPhase != wish.phase || decision.action != .none) {
       print(
         Int(state.now), wish.phase, decision.reason, decision.action,
         state.truth.body.position, Int(surface.coverage * 100), await explorer.progress())
@@ -94,7 +143,10 @@ func run(_ world: SimulatedWorld, fault: SimulationFault?, output: URL?, trace: 
     if state.connected {
       switch decision.action {
       case .takeOff: try await drone.takeOff()
-      case .land: try await drone.land()
+      case .land:
+        try await drone.land()
+        guardCore.landAccepted(at: state.now)
+      case .confirmLanding: try await drone.confirmLanding()
       case .forceLand: try await drone.forceLand()
       case .none: break
       }
@@ -103,7 +155,7 @@ func run(_ world: SimulatedWorld, fault: SimulationFault?, output: URL?, trace: 
     }
     state = await drone.advance()
     if state.flight != .grounded { airborne = true }
-    if state.flight == .grounded { break }
+    if state.flight == .grounded && (airborne || tick > 8) { break }
   }
   if let output { try JSONEncoder().encode(scene).write(to: output, options: .atomic) }
   if trace {
@@ -132,10 +184,18 @@ func run(_ world: SimulatedWorld, fault: SimulationFault?, output: URL?, trace: 
     duration: state.now, landingError: (world.launch.position - state.truth.body.position).norm,
     meanStepMS: timings.reduce(0, +) / Double(timings.count),
     p95StepMS: timings[timings.count * 95 / 100],
-    maxStepMS: timings.last!, peakRSSKiB: memory, blockedTicks: blocked)
+    maxStepMS: timings.last!, peakRSSKiB: memory, blockedTicks: blocked,
+    invisibleWireMetres: surface.wires, maxDistance: maxDistance,
+    maxGPSError: maxGPSError, entered: entered)
 }
 
 @main struct ScanSim {
+  static func world(_ id: Int, seed: UInt64) -> SimulatedWorld {
+    if let site = SimulatedWorld.Site(rawValue: id) {
+      return SimulatedWorld(site: site, seed: seed)
+    }
+    return SimulatedWorld(home: id, seed: seed)
+  }
   static func main() async throws {
     let args = CommandLine.arguments
     guard args.count >= 3 else {
@@ -144,10 +204,10 @@ func run(_ world: SimulatedWorld, fault: SimulationFault?, output: URL?, trace: 
     }
     let dir = URL(fileURLWithPath: args[1], isDirectory: true)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    if args[2] == "--replay", args.count == 4, let home = Int(args[3]), (0..<8).contains(home) {
+    if args[2] == "--replay", args.count == 4, let home = Int(args[3]), (0..<12).contains(home) {
       let scene = try JSONDecoder().decode(
         Scene.self, from: Data(contentsOf: dir.appendingPathComponent("run-\(home).json")))
-      let world = SimulatedWorld(home: home, seed: UInt64(home + 1))
+      let world = world(home, seed: scene.seed)
       for pose in scene.cameras {
         let picture = world.render(camera: pose, width: 480, height: 270).picture
         guard let rgb = picture.rgb, rgb.count == 480 * 270 * 3 else {
@@ -170,13 +230,21 @@ func run(_ world: SimulatedWorld, fault: SimulationFault?, output: URL?, trace: 
       print(r)
     }
     for i in start..<(start + count) {
-      let world = SimulatedWorld(home: i % 8, seed: UInt64(i + 1))
-      let output = i < 8 ? dir.appendingPathComponent("run-\(i).json") : nil
+      let id = args.contains("--mixed") ? [8, 9, 10, 11][i % 4] : i % 8
+      let world = world(id, seed: UInt64(i + 1))
+      let output = i < 8 ? dir.appendingPathComponent("run-\(id).json") : nil
       try record(await run(world, fault: nil, output: output, trace: args.contains("--trace")))
     }
     if args.contains("--faults") {
       for (i, f) in SimulationFault.allCases.enumerated() {
-        let world = SimulatedWorld(home: f == .closedDoor ? 1 : i, seed: UInt64(1001 + i))
+        let id =
+          switch f {
+          case .closedDoor, .doorBehind, .distantBattery: 1
+          case .gust, .gpsJump: 11
+          case .vehicle, .tileFailure: 0
+          default: i
+          }
+        let world = world(id, seed: UInt64(1001 + i))
         try record(await run(world, fault: f, output: nil, trace: args.contains("--trace")))
       }
     }

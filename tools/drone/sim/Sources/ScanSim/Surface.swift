@@ -34,7 +34,6 @@ struct Surface {
       return direction
     }
   }
-  var remaining = [Patch]()
   var area = 0.0, seen = 0.0
   var coverage: Double { area > 0 ? seen / area : 0 }
 
@@ -70,9 +69,28 @@ struct Surface {
     return nodes.map(point)
   }
 
+  var wires = 0.0
+  var buckets: [SIMD2<Int>: [Patch]] = [:]
+  var remaining: [Patch] { buckets.values.flatMap { $0 } }
+
   init(_ world: SimulatedWorld) {
-    let poses = Self.flood(world)
-    for box in world.boxes {
+    let legacy = world.home < 8 ? Self.flood(world) : []
+    let poses = legacy.isEmpty ? Reachability(world) : nil
+    func reachable(_ patch: Patch) -> Bool {
+      if let poses { return poses.reachable(patch) }
+      var p = patch
+      for candidate in legacy {
+        guard let ray = p.visible(candidate, world.boxes) else { continue }
+        if p.first != nil { return true }
+        p.first = ray
+      }
+      return false
+    }
+    for (index, box) in world.boxes.enumerated() {
+      if box.finish == .wire {
+        wires += box.high.x - box.low.x
+        continue
+      }
       let size = box.high - box.low
       for i in 0..<3 {
         let a = (i + 1) % 3
@@ -88,16 +106,20 @@ struct Surface {
             p[a] = box.low[a] + (Double(j) + 0.5) * size[a] / Double(m)
             for k in 0..<n {
               p[b] = box.low[b] + (Double(k) + 0.5) * size[b] / Double(n)
-              var patch = Patch(centre: p, normal: normal, area: size[a] * size[b] / Double(m * n))
-              for candidate in poses {
-                guard let ray = patch.visible(candidate, world.boxes) else { continue }
-                if patch.first != nil {
-                  patch.first = nil
-                  remaining.append(patch)
-                  area += patch.area
-                  break
-                }
-                patch.first = ray
+              var centre = p
+              var facing = normal
+              var weight = size[a] * size[b] / Double(m * n)
+              if index == 0 {
+                guard i == 1, sign > 0 else { continue }
+                centre.y = world.groundHeight(x: centre.x)
+                facing = P(-world.slope, 1, 0)
+                weight *= facing.norm
+                facing /= facing.norm
+              }
+              let patch = Patch(centre: centre, normal: facing, area: weight)
+              if reachable(patch) {
+                buckets[Reachability.tile(centre), default: []].append(patch)
+                area += weight
               }
             }
           }
@@ -112,19 +134,28 @@ struct Surface {
     let right = camera.rotate(.init(1, 0, 0))
     let up = camera.rotate(.init(0, 1, 0))
     let forward = camera.rotate(.init(0, 0, -1))
-    for i in remaining.indices.reversed() {
-      let delta = remaining[i].centre - camera.position
-      let depth = (forward * delta).sum()
-      guard abs((right * delta).sum()) * lens.fx < depth * 0.5,
-        abs((up * delta).sum()) * lens.fy < depth * 0.5,
-        let ray = remaining[i].visible(camera.position, e.world.boxes)
-      else { continue }
-      if remaining[i].first == nil {
-        remaining[i].first = ray
-      } else {
-        seen += remaining[i].area
-        remaining.swapAt(i, remaining.count - 1)
-        remaining.removeLast()
+    let objects = Array(e.world.boxes.dropFirst())
+    let tile = Reachability.tile(camera.position)
+    for x in -1...1 {
+      for z in -1...1 {
+        let key = tile &+ SIMD2(x, z)
+        guard var remaining = buckets.removeValue(forKey: key) else { continue }
+        defer { if !remaining.isEmpty { buckets[key] = remaining } }
+        for i in remaining.indices.reversed() {
+          let delta = remaining[i].centre - camera.position
+          let depth = (forward * delta).sum()
+          guard abs((right * delta).sum()) * lens.fx < depth * 0.5,
+            abs((up * delta).sum()) * lens.fy < depth * 0.5,
+            let ray = remaining[i].visible(camera.position, objects)
+          else { continue }
+          if remaining[i].first == nil {
+            remaining[i].first = ray
+          } else {
+            seen += remaining[i].area
+            remaining.swapAt(i, remaining.count - 1)
+            remaining.removeLast()
+          }
+        }
       }
     }
   }

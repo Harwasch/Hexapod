@@ -37,7 +37,7 @@ extension SimBox {
     var c = tint
     var k = 1.0
     switch finish {
-    case .blank: return c
+    case .wire, .blank: return c
     case .plaster:
       // Mottled limewash with flecks and alternating hand-printed motifs.
       k += coarse * 0.17 + fine * 0.23 + grain(u * 8, v * 8, seed) * 0.26
@@ -120,6 +120,21 @@ extension SimulatedWorld {
     let start = cam.look - dx * cx - dy * cy
     if valid {
       for (id, box) in boxes.enumerated() {
+        if box.finish == .wire { continue }
+        if id == 0, slope != 0 {
+          for y in 0..<h {
+            for x in 0..<w {
+              let ray = start + dx * Double(x) + dy * Double(y)
+              let r = (cam.origin.y - slope * cam.origin.x) / (slope * ray.x - ray.y)
+              let p = cam.origin + ray * r
+              if r > 0, r < 1e4, abs(p.x) <= box.high.x, abs(p.z) <= box.high.z {
+                z[y * w + x] = Float(r)
+                faces[y * w + x] = 1
+              }
+            }
+          }
+          continue
+        }
         for i in 0..<3 {
           let o = cam.origin[i]
           if o >= box.low[i] && o <= box.high[i] { continue }
@@ -187,11 +202,16 @@ extension SimulatedWorld {
             let j = y * w + x
             let f = faces[j]
             let p = cam.origin + (base + dx * Double(x)) * Double(z[j])
-            let c =
+            var c =
               f < 0
               ? V(163, 209, 236)
               : boxes[f / 3].colour(p, axis: f % 3, seed: seed).clamped(
                 lowerBound: .zero, upperBound: V(repeating: 255))
+            if wind != .zero {
+              let ray = base + dx * Double(x)
+              let sun = (ray * V(0.8, 0.48, -0.36)).sum() / (ray * ray).sum().squareRoot()
+              c += (V(255, 249, 232) - c) * pow(max(0, sun), 32)
+            }
             luma[j] = UInt8(0.299 * c.x + 0.587 * c.y + 0.114 * c.z)
             if rgb {
               pixels[j * 3] = UInt8(c.x)
