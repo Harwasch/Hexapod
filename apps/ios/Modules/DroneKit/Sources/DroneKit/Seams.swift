@@ -125,7 +125,20 @@ public extension PoseEstimate {
   /// Three-sigma radial bound in metres, including drift over the age of the fix.
   func positionBound(age: Double) -> Double {
     guard usableLock, (0...0.5).contains(age) else { return .infinity }
-    return 3 * (error + velocityError * age)
+    // A GPS fix alone cannot certify sub-metre precision near a surface. Keep
+    // at least 1.5 m of radial allowance even for an overconfident receiver.
+    let sigma = source == .gps ? max(0.5, error) : error
+    return 3 * (sigma + velocityError * age)
+  }
+
+  /// Radius to prove in addition to the body, safety and directional margins.
+  /// Reserve velocity uncertainty and residual wind throughout reaction and braking.
+  func sweepBound(age: Double, speed: Double, braking: Double, wind: Double) -> Double {
+    guard speed.isFinite, speed >= 0, braking.isFinite, braking > 0,
+      wind.isFinite, wind >= 0 else { return .infinity }
+    let bound = positionBound(age: age)
+    guard bound.isFinite else { return .infinity }
+    return bound + wind * age + (3 * velocityError + wind) * (0.35 + age + speed / braking)
   }
 
   /// Maximum m/s for a proved sweep. Clearance is the least extra radius beyond
@@ -140,11 +153,16 @@ public extension PoseEstimate {
       braking.isFinite, braking > 0, cap.isFinite, cap > 0, wind.isFinite, wind >= 0 else { return 0 }
     let reaction = 0.35 + age
     let drift = 3 * velocityError + wind
-    let radial = drift > 0 ? braking * ((clearance - bound) / drift - reaction) : cap
+    let radial = drift > 0 ? braking * ((clearance - bound - wind * age) / drift - reaction) : cap
     let a = braking * reaction
     let stop = sqrt(a * a + 2 * braking * travel) - a
     guard radial.isFinite, stop.isFinite else { return 0 }
-    return max(0, min(cap * confidence, stop, radial))
+    let candidate = cap * confidence
+    if candidate * reaction + candidate * candidate / (2 * braking) <= travel,
+      sweepBound(age: age, speed: candidate, braking: braking, wind: wind) <= clearance {
+      return candidate
+    }
+    return max(0, min(candidate, stop, radial))
   }
 }
 
