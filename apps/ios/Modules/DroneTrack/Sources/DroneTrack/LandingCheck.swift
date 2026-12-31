@@ -2,13 +2,13 @@ import CTracking
 @_spi(RegisteredGround) import DroneKit
 import Foundation
 
-/// One per spin frame and sortie. Only spin and a registered vertical climb
-/// may supply a baseline. Never learn during approach, hover or descent.
+/// One per spin frame and sortie. A new inbound reference must have
+/// independent depth and match the original spin or climb.
 public struct LandingCheck: Sendable {
   private let spin, approach: [SpinScan.Keyframe]
   private let pad: SpinPad?
   private let home: SIMD3<Double>
-  private var climb: SpinScan.Keyframe?
+  private var references = GroundReferences()
 
   /// hardRangeLimit is an independently established cap on multiplicative
   /// spin noise. Leave it absent for a sensor reporting only a sigma.
@@ -31,7 +31,7 @@ public struct LandingCheck: Sendable {
       let bound = depth.positionBound, bound >= pose.positionBound(age: 0), bound <= 0.05,
       (0...0.05).contains(depth.relativeError), frame.lens.calibrated, depth.lens.calibrated
     else { return }
-    climb = .init(picture: frame, depth: depth)
+    references.insert(.init(picture: frame, depth: depth))
   }
 
   public struct Assessment: Sendable {
@@ -77,18 +77,22 @@ public struct LandingCheck: Sendable {
       let dot = (old.rotation * camera.rotation).sum()
       return (d * d).sum() <= 0.04 && abs(dot) > 0.998
     }
-    let references = climb.map { [$0] } ?? (similar.isEmpty ? spin : similar)
-    guard let key = references.min(by: {
-      abs($0.depth.camera.position.y - p.y) < abs($1.depth.camera.position.y - p.y)
-    }), let drift = key.depth.positionBound, (0...0.05).contains(drift),
-      climb == nil || key.depth.time >= start
-    else { return Assessment(.noReference) }
-    // The approach target is the pad, not the invisible ground below
-    // the lens. Never shift the square towards the middle of the image.
     let target = camera.isDownward ? p : SIMD3(home.x, p.y, home.z)
+    let prior = references.closest(to: camera, target: target, radius: r + 0.05,
+      since: start, before: frame.time)
+    func cost(_ key: SpinScan.Keyframe) -> Double {
+      let q = key.depth.camera
+      let d = q.position - camera.position
+      return (d * d).sum() + 8 * (1 - abs((q.rotation * camera.rotation).sum()))
+    }
+    let original = (similar.isEmpty ? spin : similar).min { cost($0) < cost($1) }
+    let flight = prior.map { cost($0.key) <= (original.map(cost) ?? .infinity) } ?? false
+    guard let key = flight ? prior?.key : original,
+      let drift = key.depth.positionBound, (0...0.05).contains(drift)
+    else { return Assessment(.noReference) }
     let width = r + 0.05 + drift
     let shaft = map.landingShaft(at: target, halfExtents: .init(repeating: width))
-    let support = climb == nil ? pad : nil
+    let support = flight ? nil : pad
     let y: Double
     if let height = support?.height(at: target) { y = height }
     else if case .clear(let height, _) = shaft { y = height }
@@ -110,7 +114,7 @@ public struct LandingCheck: Sendable {
     guard y.isFinite else { return Assessment(.uncertainDepth) }
     let measured = support?.surface(centre: centre, width: width, top: p.y + width)
     let single = support == nil ? Self.measure(key.depth, centre: centre, width: width, top: p.y + width,
-      source: climb == nil ? .spin : .depth(key.depth.time)) : nil
+      source: flight ? .depth(key.depth.time) : .spin) : nil
     guard let surface = measured ?? single
     else { return outcome(.uncertainDepth, provisional) }
     let vertical = drift + surface.error + surface.relief + positionError
@@ -132,6 +136,9 @@ public struct LandingCheck: Sendable {
     guard check.statistics.right > 0 else { return outcome(.unmatched, vertical) }
     guard check.statistics.matched != 0 else { return outcome(.changedOrPoorQuality, vertical) }
     guard let view = check.view else { return outcome(.comparisonFailed, vertical) }
+    if flight, let area = prior?.verified,
+      abs(area.centre.y - y) > surface.error + area.error
+    { return outcome(.uncertainDepth, vertical) }
     return outcome(.matched, vertical, view)
   }
 

@@ -418,3 +418,25 @@ private struct PadMap: FreeSpace {
   f.frame.luma = Array(repeating: 120, count: 128 * 128)
   #expect(check(f) == nil)
 }
+
+@Test func groundReferencesRespectTheMeasuredAreaTimeAndViewpoint() throws {
+  var bank = GroundReferences()
+  let f = GroundTest(shift: 1, seed: 3)
+  var key = f.old
+  for i in 0..<9 {
+    key.picture.time = Double(i)
+    key.depth.time = Double(i)
+    key.depth.camera.position.y = 0.5 + Double(i) * 0.25
+    bank.insert(key)
+  }
+  #expect(bank.entries.count == 6)
+  let camera = try #require(bank.entries.first?.key.depth.camera)
+  #expect(bank.closest(to: camera, target: .zero, radius: 0.25, since: 0,
+    before: 10)?.key.depth.camera == camera)
+  #expect(bank.closest(to: camera, target: .zero, radius: 0.25, since: 9, before: 10) == nil)
+  key.picture.time = 9
+  bank.insert(key, verified: LandingSurface(source: .spin, centre: .zero, halfWidth: 0.3,
+    error: 0.01, slope: 0, relief: 0, clearThrough: 3, minimumReturns: 2))
+  #expect(bank.closest(to: camera, target: .zero, radius: 0.25, since: 9, before: 10) != nil)
+  #expect(bank.closest(to: camera, target: .zero, radius: 0.31, since: 9, before: 10) == nil)
+}
