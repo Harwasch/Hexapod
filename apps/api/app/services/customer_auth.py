@@ -79,8 +79,9 @@ class SigningKeys(jwt.PyJWKClient):
             mine = stale and not self.busy and now - self.attempt >= 15
             if mine:
                 self.busy, self.attempt = True, now
-            elif not self.good:
-                # Nothing to go by yet. The fetch in flight gives up by itself.
+            elif now - self.fetched >= 600:
+                # No key is usable, at the start or after a quiet spell, so wait for
+                # the fetch in flight. It gives up by itself.
                 self.lock.wait_for(lambda: not self.busy, timeout=10)
         if mine:
             self._refresh()

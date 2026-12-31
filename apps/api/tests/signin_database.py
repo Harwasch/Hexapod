@@ -121,6 +121,7 @@ def exercises(db: psycopg.Connection[Any], rows: list[dict[str, Any]]) -> None:
         with db.transaction(force_rollback=True):
             q(f"UPDATE accounts SET principal_id='first' WHERE id='{org}'")
             q(f"UPDATE people SET legacy_account_id='{org}' WHERE id='{who}'")
+            q("UPDATE accounts SET suspended_at=now()-interval '1 day',suspension_reason='review'")
             q("SELECT signin_remove('company','a')")
             check(
                 f"owner_required AND kind='team' AND principal_id IS NULL FROM accounts WHERE id='{org}'"
@@ -128,7 +129,8 @@ def exercises(db: psycopg.Connection[Any], rows: list[dict[str, Any]]) -> None:
             check(
                 f"""exists(SELECT FROM people p JOIN accounts a ON a.id=p.legacy_account_id JOIN
             memberships m ON a.id=m.account_id AND p.id=m.person_id WHERE p.id='{who}' AND
-            a.kind='personal' AND m.role='owner' AND a.principal_id=p.principal_id)"""
+            a.kind='personal' AND m.role='owner' AND a.principal_id=p.principal_id AND
+            a.suspended_at<now() AND a.suspension_reason='review')"""
             )
         with db.transaction(force_rollback=True):
             q(
@@ -196,6 +198,25 @@ def exercises(db: psycopg.Connection[Any], rows: list[dict[str, Any]]) -> None:
                 return val(f"""SELECT (SELECT count(*) FROM auth.account WHERE "userId"='{uid}')
                     +10*(SELECT count(*) FROM auth."session" WHERE "userId"='{uid}')""")
 
+            # The operator may detach the provider first. Leaving still ends its sessions,
+            # and only for whoever leaves.
+            for detach in [
+                "UPDATE signin_policy SET provider=NULL WHERE provider='office'",
+                "UPDATE signin_policy SET provider='next' WHERE provider='office'",
+                "DELETE FROM signin_policy WHERE provider='office'",
+            ]:
+                with db.transaction(force_rollback=True):
+                    q(f"""INSERT INTO signin_policy(account_id,verified_domain,provider,entitled_plan)
+                        VALUES('{alt}','second.example.com','second','default');
+                        INSERT INTO memberships VALUES('{alt}','{friend}','viewer',now())""")
+                    q(login.format("b", "sso:second"))
+                    q(detach)
+                    q(f"DELETE FROM memberships WHERE person_id='{friend}' AND account_id='{org}'")
+                    check(
+                        """string_agg("userId"||':'||method,' ' ORDER BY "userId",method) FROM auth."session"
+                        WHERE id<>'one'""",
+                        "a:primary a:sso:office b:primary b:sso:second",
+                    )
             before = {uid: ways(uid) for uid in ["a", "b"]}
             for ending, ended in [
                 (f"DELETE FROM memberships WHERE person_id='{friend}'", ["b"]),
@@ -408,6 +429,15 @@ def exercises(db: psycopg.Connection[Any], rows: list[dict[str, Any]]) -> None:
                 check(
                     """array_agg(method)=ARRAY['primary'] FROM auth."session" WHERE "userId"='pending'"""
                 )
+            for ending in [
+                """UPDATE auth."scimUser" SET active=false WHERE id='d'""",
+                """DELETE FROM auth."scimUser" WHERE id='d'""",
+            ]:
+                with db.transaction(force_rollback=True):
+                    q(login.format("pending", "sso:office"))
+                    q("UPDATE signin_policy SET provider=NULL")
+                    q(ending)
+                    check("""exists(SELECT FROM auth."session" WHERE "userId"='pending')""", False)
             # Recreate a stale marker to check eligibility independently of trigger cleanup.
             for update in [
                 """UPDATE auth."scimUser" SET active=false WHERE id='d'""",

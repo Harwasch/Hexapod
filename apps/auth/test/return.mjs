@@ -250,6 +250,56 @@ export async function returnConflicts(db) {
         for (const table of ['"session"', "account", "verification"])
           assert.equal((await q("SELECT FROM neon_auth." + table)).rowCount, 0);
       },
+      // Left out of the move, then joined again. Their old row keeps nobody from going back,
+      // and one that was later moved after all is a person again.
+      async skipped(first, second) {
+        const other = randomUUID();
+        for (const [id, email] of [
+          [first, "never-opened@example.com"],
+          [other, "gone@example.com"],
+        ]) {
+          await squatter(id, email, true);
+          await q("INSERT INTO neon_auth.account VALUES($1,'google','x')", id);
+        }
+        await q('INSERT INTO neon_auth."session" VALUES($1)', first);
+        const gone = randomUUID();
+        await q(
+          "INSERT INTO people(id,principal_id,email,created_at,deleted_at) VALUES($1,$2,$3,now(),now())",
+          gone,
+          key(old, other),
+          "gone@example.com",
+        );
+        const users = [
+          { id: first, email: "never-opened@example.com", emailVerified: true },
+          { id: other, email: "gone@example.com", emailVerified: true },
+        ];
+        const leave = (mode) =>
+          move(db, { ...origins, users, skip: { neverOpened: true, deleted: true } }, mode);
+        await person(second, "never-opened@example.com", false);
+        for (const mode of ["dry-run", "check"]) await leave(mode);
+        await assert.rejects(back(), /conflicting destination/);
+        await leave("apply");
+        await leave("rollback");
+        await assert.rejects(back(), /conflicting destination/);
+        await leave("apply");
+        await leave("apply");
+        const left = await back();
+        assert.equal(left[second], "never-opened@example.com");
+        assert.match(left[first], /\.invalid$/);
+        assert.equal(left[other], "gone@example.com");
+        assert.equal((await q('SELECT FROM neon_auth."session"')).rowCount, 0);
+        assert.equal((await q("SELECT FROM neon_auth.account")).rowCount, 1);
+        // Whoever is moved after all holds their address like anyone else.
+        const late = randomUUID(),
+          user = { id: late, email: "late@example.com", emailVerified: true };
+        await move(db, { ...origins, users: [user], skip: { neverOpened: true } }, "apply");
+        await person(late, user.email);
+        const { rows } = await q("SELECT subject FROM auth.skipped ORDER BY subject");
+        assert.deepEqual(
+          rows.map((r) => r.subject),
+          [first, other].sort(),
+        );
+      },
       async verified(first, second) {
         await squatter(first, "owned@example.com", true);
         await person(second, "owned@example.com", false);
@@ -308,6 +358,7 @@ export async function returnConflicts(db) {
           await q("DELETE FROM accounts WHERE principal_id IS NOT NULL");
           await q('DELETE FROM auth."user"');
           await q("DELETE FROM auth.imported");
+          await q("DELETE FROM auth.skipped");
         }
       }
   }

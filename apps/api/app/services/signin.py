@@ -77,10 +77,16 @@ def welcome_back(db: Session, org: UUID, person: UUID, invited: datetime) -> Non
 
 
 def kept(db: Session, principal: str | None) -> bool:
-    """Whether the sign-in tables, switched on or not, hold this person's login."""
+    """Whether the sign-in tables, switched on or not, hold this person's login.
+
+    A schema of that name may belong to something else, so ask only what the app may use."""
     return bool(
         principal
-        and db.scalar(text("SELECT to_regprocedure('auth.erase_user(uuid)') IS NOT NULL"))
+        and db.scalar(text("SELECT has_schema_privilege(to_regnamespace('auth'),'USAGE')"))
+        and db.scalar(
+            text("""SELECT has_table_privilege(to_regclass('public.signin_links'),'SELECT') AND
+                has_function_privilege(to_regprocedure('auth.erase_user(uuid)'),'EXECUTE')""")
+        )
         and db.scalar(
             text("""SELECT EXISTS(SELECT FROM signin_links l JOIN people p ON p.id=l.person_id
                 WHERE p.principal_id=:principal AND l.hosted)"""),

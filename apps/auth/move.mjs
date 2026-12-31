@@ -60,6 +60,11 @@ export async function move(db, { old, next, users, skip }, mode, report = () => 
           const deleted = !!people.length;
           reason = deleted ? "deleted" : "never opened";
           if (skip?.[deleted ? "deleted" : "neverOpened"] === true) {
+            // Their old row may later hold an address that someone new has here.
+            if (mode === "apply")
+              await db.query("INSERT INTO auth.skipped VALUES($1) ON CONFLICT DO NOTHING", [id]);
+            if (mode === "rollback")
+              await db.query("DELETE FROM auth.skipped WHERE subject=$1", [id]);
             report(label + reason);
             continue;
           }
@@ -150,6 +155,7 @@ export async function move(db, { old, next, users, skip }, mode, report = () => 
           person,
           id,
         ]);
+        await db.query("DELETE FROM auth.skipped WHERE subject=$1", [id]);
         await db.query("INSERT INTO auth.imported VALUES($1,$2,$3)", [
           id,
           snapshot,
@@ -313,7 +319,11 @@ async function restore(db, old, next, check) {
   });
 
   // Free the addresses. Everyone linked gets their own back below. An unverified
-  // leftover proved nothing, so it never keeps an address from its verified owner.
+  // leftover proved nothing, and a row left out of the move belongs to no account here,
+  // so neither keeps an address from its verified owner. Anyone else stops the return.
+  const skipped = new Set(
+    (await db.query("SELECT subject FROM auth.skipped")).rows.map((r) => r.subject),
+  );
   const freed = await each(living, async (r, step) => {
     step.reason = "conflicting destination";
     if (r.previous && r.previous.email !== r.email) await park(r.subject);
@@ -324,7 +334,7 @@ async function restore(db, old, next, check) {
     );
     for (const holder of holders) {
       if (linked.has(holder.id)) continue;
-      requireMatch(!holder.verified);
+      requireMatch(!holder.verified || skipped.has(holder.id));
       await park(holder.id);
       for (const table of ['"session"', "account"])
         await db.query("DELETE FROM neon_auth." + table + ' WHERE "userId"::text=$1', [holder.id]);

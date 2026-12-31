@@ -475,6 +475,46 @@ def test_erasure_clears_sign_in_after_going_back(db: Session) -> None:
     )
 
 
+def test_erasure_ignores_a_schema_the_app_may_not_use(db: Session) -> None:
+    """Some other tool may own a schema named auth. Switched off, deletion goes on as today."""
+    from app.config import get_settings
+    from app.services.full_delete import finish_accounts
+
+    assert not get_settings().auth_self_hosted
+    args = {"org": uuid4(), "who": uuid4(), "key": uuid4().hex}
+    for stmt in [
+        "INSERT INTO accounts(id,principal_id,created_at,deleted_at) VALUES(:org,:key,now(),now())",
+        "INSERT INTO people(id,principal_id,created_at) VALUES(:who,:key,now())",
+        "INSERT INTO signin_links VALUES(:key,:who,'local',true,false)",
+    ]:
+        db.execute(text(stmt), args)
+    role = "purge_" + uuid4().hex
+    erase = "CREATE FUNCTION auth.erase_user(person uuid) RETURNS int LANGUAGE sql AS 'SELECT 1'"
+    for schema in [
+        ["CREATE SCHEMA auth"],
+        ["CREATE SCHEMA auth", erase],
+        ["CREATE SCHEMA auth", f"GRANT USAGE ON SCHEMA auth TO {role}"],
+        [
+            "CREATE SCHEMA auth",
+            erase,
+            f"GRANT USAGE ON SCHEMA auth TO {role}",
+            "REVOKE ALL ON FUNCTION auth.erase_user(uuid) FROM PUBLIC",
+        ],
+    ]:
+        with db.begin_nested() as undo:
+            for stmt in [
+                f"CREATE ROLE {role}",
+                f"GRANT USAGE ON SCHEMA public TO {role}",
+                f"GRANT ALL ON ALL TABLES IN SCHEMA public TO {role}",
+                f"GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO {role}",
+                *schema,
+                f"SET LOCAL ROLE {role}",
+            ]:
+                db.execute(text(stmt))
+            assert finish_accounts(db) == 1, schema
+            undo.rollback()
+
+
 def test_trust_configuration_and_claim_types(monkeypatch: pytest.MonkeyPatch) -> None:
     from pydantic import ValidationError
 
@@ -955,6 +995,43 @@ def test_an_unusable_key_answer_is_an_outage(monkeypatch: pytest.MonkeyPatch) ->
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_keys_that_ran_out_are_fetched_once_for_everyone(monkeypatch: pytest.MonkeyPatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from unittest.mock import Mock
+
+    import jwt
+
+    clock, calls, down = [0.0], [0], [False]
+    key = Mock(key_id="one")
+
+    def fetch(refresh: bool = False) -> list[Mock]:
+        calls[0] += 1
+        time.sleep(0.2)
+        if down[0]:
+            raise jwt.PyJWKClientConnectionError("down")
+        return [key]
+
+    source = customer_auth.SigningKeys(SITE)
+    monkeypatch.setattr(customer_auth, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(source, "get_signing_keys", fetch)
+    assert source.lookup("one") is key
+
+    def ask(start: Barrier) -> object:
+        start.wait()
+        try:
+            return source.lookup("one")
+        except jwt.PyJWKClientConnectionError:
+            return "again"
+
+    with ThreadPoolExecutor(6) as pool:
+        for quiet, answer in [(601.0, key), (1300.0, key), (2000.0, "again")]:
+            clock[0], calls[0], down[0] = quiet, 0, answer == "again"
+            start = Barrier(6)
+            assert list(pool.map(ask, [start] * 6)) == [answer] * 6
+            assert calls[0] == 1
 
 
 def test_one_slow_refresh_holds_up_nobody_with_a_known_key(monkeypatch: pytest.MonkeyPatch) -> None:

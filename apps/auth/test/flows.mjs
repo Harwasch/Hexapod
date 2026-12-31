@@ -199,7 +199,15 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached, ch
       { env: { ...process.env, PYTHONPATH: process.cwd() + "/../api" } },
     );
     child.child.stdin.end(jwt);
-    await child;
+    try {
+      await child;
+    } catch (e) {
+      // Only the kind of failure: the output may hold more.
+      const got =
+        /AssertionError: (\d+)/.exec(e.stderr)?.[1] ??
+        /^(\w+(?:\.\w+)*)(?::|$)/m.exec(e.stderr?.trim().split("\n").at(-1) ?? "")?.[1];
+      ensure(false, "API answered " + got + " instead of " + status);
+    }
   }
   let org;
   await test("JWT and organization boundary", async () => {
