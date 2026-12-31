@@ -30,6 +30,7 @@ actor LiveSegments {
   private let base: URL
   private let token: @Sendable () -> String
   private let transport: any APITransport
+  private let control: any APITransport
   private let device: String?
   private let policy: Policy
   private let now: @Sendable () -> ContinuousClock.Instant
@@ -85,7 +86,8 @@ actor LiveSegments {
   private(set) var sent: [String] = []
 
   init(bundle: URL, bundleID: UUID, api: URL, token: @escaping @Sendable () -> String,
-    transport: any APITransport = URLSessionAPITransport(), phone: PhoneInstance = .shared,
+    transport: any APITransport = URLSessionAPITransport(), control: (any APITransport)? = nil,
+    phone: PhoneInstance = .shared,
     policy: Policy = Policy(), uplink: ScanUplink? = nil,
     now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
     sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
@@ -94,6 +96,7 @@ actor LiveSegments {
     base = api.appendingPathComponent("captures/bundles/" + bundleID.uuidString.lowercased() + "/segments")
     self.token = token
     self.transport = transport
+    self.control = control ?? transport
     device = PhoneHistory.instance(for: api, using: phone)
     self.policy = policy
     startedAt = now()
@@ -482,7 +485,7 @@ actor LiveSegments {
     begin.setValue(device, forHTTPHeaderField: PhoneHistory.header)
     begin.httpBody = try JSONEncoder().encode(Begin(
       members: batch.map { Member(path: $0.name, bytes: $0.bytes) }, bytes: UInt64(payload.count)))
-    let (started, beginReply) = try await transport.data(for: begin, onProgress: advanced)
+    let (started, beginReply) = try await control.data(for: begin, onProgress: advanced)
     advanced()
     try Self.check(beginReply.statusCode)
     let reply = try JSONDecoder().decode(Started.self, from: started)
@@ -515,7 +518,7 @@ actor LiveSegments {
     var done = SceneHTTP.request(url.appendingPathComponent("complete"), token: token())
     done.setValue(device, forHTTPHeaderField: PhoneHistory.header)
     done.httpBody = try JSONEncoder().encode(Done(parts: [Finished(partNumber: part.partNumber, etag: etag)]))
-    let (_, doneReply) = try await transport.data(for: done, onProgress: advanced)
+    let (_, doneReply) = try await control.data(for: done, onProgress: advanced)
     try Self.check(doneReply.statusCode)
     return payload.count
   }

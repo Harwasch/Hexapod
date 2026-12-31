@@ -175,3 +175,46 @@ extension AccountUploadTests {
     }
   }
 }
+
+private actor SegmentBucket: APITransport {
+  var uploads = 0
+  func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    guard request.url?.host == "storage.example.com" else { throw AccountError.unavailable }
+    #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+    #expect(request.value(forHTTPHeaderField: PhoneHistory.header) == nil)
+    #expect(request.value(forHTTPHeaderField: "X-Organization") == nil)
+    uploads += 1
+    return (Data(), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
+      headerFields: ["ETag": "part"])!)
+  }
+}
+
+extension AccountUploadTests {
+  @Test func liveControlSharesTheQueueDeadline() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let id = UUID()
+    let directory = root.appendingPathComponent("Captures/" + id.uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let file = directory.appendingPathComponent("still_1.jpg")
+    try Data([1]).write(to: file)
+    let server = PhoneServer([
+      (200, #"{"segment":{"status":"pending"},"upload":{"parts":[{"partNumber":1,"url":"https://storage.example.com/part"}]}}"#),
+      (503, #"{"code":"database_unavailable"}"#),
+    ])
+    let state = LocalCapture(directory: directory, upload: nil).uploadDirectory
+    let bucket = SegmentBucket()
+    let control = AccountUploadTransport(inner: server, directory: state)
+    let live = LiveSegments(bundle: directory, bundleID: id, api: URL(string: "https://example.com/api/v1")!,
+      token: { "fixture" }, transport: bucket, control: control, phone: PhoneInstance(store: MemoryInstances()),
+      policy: .init(batchDelay: .zero))
+    await live.enqueue([file.lastPathComponent])
+    for _ in 0..<200 where UploadRetryBook.load(state) == nil {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    await live.stop()
+    #expect(await server.requests.count == 2)
+    #expect(await bucket.uploads == 1)
+    #expect(UploadRetryBook.load(state)?.unavailable == true)
+    #expect(try Data(contentsOf: file) == Data([1]))
+  }
+}

@@ -127,8 +127,11 @@
               let config = ServiceConfiguration(defaults: .standard)
               if previewTask != nil, !LaunchMode.current.isUITest, let api = config.apiRoot,
                 !config.writeToken.isEmpty {
+                let state = LocalCapture(directory: directory, upload: nil).uploadDirectory
                 let live = LiveSegments(bundle: directory, bundleID: scanID, api: api,
                   token: { config.writeToken },
+                  control: AccountUploadTransport(inner: PhoneHistory.UploadTransport(),
+                    directory: state, binding: config.scope),
                   uplink: uplink)
                 segments = live
                 await worker.upload(live)
