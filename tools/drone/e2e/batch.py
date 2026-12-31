@@ -1,0 +1,363 @@
+"""Full simulated batteries with the real tracker, in parallel, outside the shared machine.
+
+Any mix of guard (A), tracker (C), explorer (G) and simulator (S) commits flies the same
+harness. One core and about 150 MB per flight. Existing flights are kept, so an interrupted
+batch resumes with the same command.
+"""
+
+import argparse
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import precision
+
+HERE = Path(__file__).resolve().parent
+os.chdir(HERE.parents[2])
+MOVED = 20
+
+
+def in_docker(image, bin_dir, mounts):
+    """Put `swift` and `clang++` from an image on PATH. The result runs on the host."""
+    bin_dir.mkdir()
+    volumes = " ".join(f"-v '{m}:{m}'" for m in mounts)
+    for tool, extra in (("swift", "--static-swift-stdlib"), ("clang++", "")):
+        path = bin_dir / tool
+        path.write_text(
+            f"#!/bin/sh\nexec docker run --rm -u {os.getuid()}:{os.getgid()} -e HOME=/tmp {volumes} "
+            f"-w '{os.getcwd()}' {image} {tool} \"$@\" {extra}\n"
+        )
+        path.chmod(0o755)
+    os.environ["PATH"] = f"{bin_dir}:{os.environ['PATH']}"
+
+
+def compile_pilot(out, refs, image):
+    from compare import build, prepare, revision, sources
+
+    refs = {key: revision(value) for key, value in refs.items()}
+    old = out / "refs.json"
+    if (out / "pilot").exists():
+        if json.loads(old.read_text()) != refs:
+            sys.exit(f"{out} holds other commits. Use a new directory.")
+        return
+    out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="batch-") as temp:
+        if image:
+            in_docker(image, Path(temp) / "bin", [os.getcwd(), temp, out])
+        work = Path(temp) / "work"
+        work.mkdir()
+        prepare(work)
+        sources(work / "Sources", "DroneSimulated", refs["S"])
+        binary = build(work, refs["C"], refs["G"], out, refs["A"])
+        old.write_text(json.dumps(refs, indent=2))
+        shutil.copy2(binary, out / "pilot")
+
+
+def fly(out, key, seconds, readings="realistic"):
+    site, seed = key.split(":")
+    if not re.fullmatch(r"[a-z][a-z-]*", site) or not seed.isdecimal():
+        raise ValueError("Invalid flight name")
+    survey = site in ("survey", "survey-camera", "survey-gps", "straight")
+    folder = out / f"{site}-{seed}"
+    if (folder / "outcome.json").exists():
+        old = json.loads((folder / "outcome.json").read_text())
+        if old.get("readings", "perfect-readings") != readings:
+            raise ValueError("Use a fresh directory for different readings")
+        if old.get("seconds" if survey else "requestedSeconds") != seconds:
+            raise ValueError("Use a fresh directory for a different duration")
+        return folder
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir()
+    env = dict(
+        os.environ,
+        DRONE_READINGS=readings,
+        SORTIE_DIRECTION="1",
+        SORTIE_CUE=site.partition("-")[2] if site.startswith("survey-") else "none",
+        SORTIE_SECONDS=str(seconds),
+        SORTIE_SEED=seed,
+        SORTIE_MODE="phone",
+        SORTIE_METRE="0",
+        SORTIE_WITHOUT="",
+        SWIFT_DETERMINISTIC_HASHING="1",
+        OMP_NUM_THREADS="1",
+        OPENBLAS_NUM_THREADS="1",
+    )
+    env.pop("SORTIE_REPLAY", None)
+    command = (
+        ["survey", "straight" if site == "straight" else "ranch"]
+        if survey
+        else ["loss", site]
+    )
+    with (folder / "worker.log").open("wb") as log:
+        code = subprocess.run(
+            [out / "pilot", *command, folder, sys.executable, HERE / "codec.py"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            check=False,
+        ).returncode
+    print("ended", folder.name, code, flush=True)
+    return folder
+
+
+def score(folder):
+    if not (folder / "outcome.json").exists():
+        return None
+    outcome = json.loads((folder / "outcome.json").read_text())
+    locked = beyond = pictures = flying = 0
+    worst = travel = 0.0
+    survey = 0
+    mark = None
+    rows, progress = [], []
+    views = None
+    last_gain = -math.inf
+    no_gain = 0
+    previous = (0.0, 0.0, 0.0)
+    with (folder / "ticks.jsonl").open() as lines:
+        for line in lines:
+            t = json.loads(line)
+            flying += t["flight"] == "flying"
+            survey += t["phase"] == "explore" and t["flight"] == "flying"
+            # Count legs of half a metre: sway over the pad is not travel.
+            if t["flight"] == "flying":
+                coverage = tuple(t[k] for k in ("coarse", "close", "surface"))
+                if not all(
+                    0 <= a <= b <= 1 for a, b in zip(previous, coverage, strict=True)
+                ):
+                    raise ValueError("Invalid coverage series")
+                if coverage != previous:
+                    last_gain = flying
+                    progress.append(
+                        {
+                            "secondsFlying": flying * 0.05,
+                            "coarse": coverage[0],
+                            "close": coverage[1],
+                            "surface": coverage[2],
+                            "tracker": "DroneTracker",
+                        }
+                    )
+                no_gain += flying - last_gain >= 100
+                previous = coverage
+                count = t.get("completedViews")
+                if count is None:
+                    count = t.get("viewpoints", t.get("visited"))
+                if count is not None:
+                    views = max(views or 0, count)
+                here = t["truth"]
+                step = math.dist(here, mark) if mark else 0
+                if mark is None or step >= 0.5:
+                    travel, mark = travel + step, here
+            if t.get("n") is None:
+                continue
+            pictures += 1
+            rows.append(
+                {
+                    "n": t["n"],
+                    "cruise": t["pictureFlight"] == "flying",
+                    "clearance": t["clearance"],
+                    "moving": t["pictureSpeed"] > 0.1,
+                    "lock": t.get("allowance") is not None,
+                    "bound": t.get("allowance"),
+                    "error": t.get("error"),
+                    "camera": t["cameraLock"],
+                }
+            )
+            if t.get("allowance") is not None and t.get("error") is not None:
+                locked += 1
+                ratio = t["error"] / t["allowance"]
+                worst = max(worst, ratio)
+                beyond += ratio > 1
+    with (folder / "coverage.jsonl").open("w") as stream:
+        for event in progress:
+            print(json.dumps(event, allow_nan=False), file=stream)
+    return {
+        **outcome,
+        **precision.precision(rows, home=not folder.name.startswith("ranch-")),
+        "no_gain": no_gain / flying if flying else 1,
+        "views": views * 1200 / flying if views is not None and flying else None,
+        "pictures": pictures,
+        "locked": locked,
+        "beyond": beyond,
+        "worst": worst,
+        "survey": survey * 0.05,
+        "travel": travel,
+        "idle": 1 - survey / max(1, flying),
+    }
+
+
+def report(out, keys, stall):
+    if all(
+        key.partition(":")[0] in ("survey", "survey-camera", "survey-gps", "straight")
+        for key in keys
+    ):
+        from survey_report import report as survey_report
+
+        return survey_report(out, keys)
+    refs = json.loads((out / "refs.json").read_text())
+    lines = [
+        "# Simulated · real DroneTracker · guarded flights",
+        "",
+        " ".join(f"{key} {value[:9]}" for key, value in refs.items()),
+        "",
+        "| Flight | Seconds | Exploring | Idle | Travelled | Battery left | Coarse | Close | Locked | Past bound | Worst error / bound | Contact | Home error | Last reason |",
+        "|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|--:|---|",
+    ]
+    failed, stalled, parked, slow, inaccurate = [], [], [], [], []
+    quality = [
+        "| Flight | Readings | No gain | Views/min | " + precision.HEADER + " |",
+        "|---|---|" + "---:|" * 9,
+    ]
+    for key in keys:
+        name = key.replace(":", "-")
+        try:
+            s = score(out / name)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            print(name, error)
+            s = None
+        if not s:
+            lines.append(f"| {name} | no outcome |" + " |" * 12)
+            failed.append(name)
+            continue
+        home = s.get("landingError") if s["landed"] else None
+        rate = "—" if s["views"] is None else f"{s['views']:.2f}"
+        quality.append(
+            f"| [{name}]({name}/coverage.jsonl) | {s.get('readings', 'perfect-readings')} | {s['no_gain']:.1%} | {rate} | "
+            + " | ".join(s["values"])
+            + " |"
+        )
+        if s["no_gain"] > stall:
+            slow.append(name)
+        if s["availability"] < 0.9 or s["useful"] < 0.9 or s["beyond"]:
+            inaccurate.append(name)
+        battery = "—" if s.get("remaining") is None else f"{s['remaining']:.0f}%"
+        label = name + (" (truncated)" if s.get("truncated") else "")
+        lines.append(
+            f"| {label} | {s['time']:.0f} | {s['survey']:.0f} | {s['idle']:.0%} | {s['travel']:.0f} m | {battery} | {s['coarse']:.1%} "
+            f"| {s['close']:.1%} | {s['locked']}/{s['pictures']} | {s['beyond']} | {s['worst']:.2f} "
+            f"| {s['contact']} | {'—' if home is None else f'{home * 100:.0f} cm'} | {s.get('last')} |"
+        )
+        if s["contact"] or s["beyond"] or not s["landed"] or (home or 0) > 1:
+            failed.append(name)
+        if s["travel"] < MOVED:
+            parked.append(name)
+        if s["idle"] > stall:
+            stalled.append(name)
+    lines += [
+        "",
+        *quality,
+        "",
+        precision.NOTE,
+        "",
+        "Cruise is the flying phase at exposure. Links give cumulative real-tracker coverage whenever coarse, close or two-angle surface increases. No gain counts flying time with no such increase in the last 5 flying seconds. Views use the explorer counter per flying minute, falling back to completed visits in older G.",
+        "",
+        "LOCALIZATION FAIL " + ", ".join(inaccurate)
+        if inaccurate
+        else "LOCALIZATION PASS"
+        if not failed
+        else "LOCALIZATION INCOMPLETE",
+        "",
+        f"NO-GAIN STALL (over {stall:.0%}) " + (", ".join(slow) or "none"),
+        "",
+        (
+            "Safety passes when every flight lands, touches nothing, ends within 1 m of its start and has no "
+            "position past its stated bound. Coverage is reported, not judged."
+        ),
+        "",
+        "SAFETY "
+        + (
+            "FAIL " + ", ".join(failed)
+            if failed
+            else "NOT TESTED IN MOTION"
+            if len(parked) == len(keys)
+            else "PASS"
+        ),
+        "",
+        f"NOT TESTED IN MOTION (travelled under {MOVED} m) "
+        + (", ".join(parked) or "none"),
+        "",
+        f"STALL (over {stall:.0%} of the time airborne spent on anything but exploring) "
+        + (", ".join(stalled) or "none"),
+        "",
+    ]
+    (out / "summary.md").write_text("\n".join(lines))
+    print("\n".join(lines))
+    return bool(failed or stalled or parked or slow or inaccurate)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("flights", nargs="+", help="site:seed or site:first-last")
+    for flag, name in (
+        ("guard", "A"),
+        ("tracker", "C"),
+        ("explorer", "G"),
+        ("simulator", "S"),
+    ):
+        parser.add_argument("--" + flag, dest=name, default="HEAD")
+    parser.add_argument("--jobs", type=int, default=len(os.sched_getaffinity(0)))
+    parser.add_argument("--docker", metavar="IMAGE", help="build with this Swift image")
+    parser.add_argument(
+        "--stall", type=float, default=0.5, help="most idle share of a flight"
+    )
+    parser.add_argument("--seconds", type=int)
+    parser.add_argument(
+        "--gps",
+        action="store_true",
+        help="pair each survey with and without simulated GPS",
+    )
+    parser.add_argument(
+        "--readings",
+        choices=["realistic", "missing", "zero", "wrong", "perfect-readings"],
+        default="realistic",
+    )
+    args = parser.parse_args()
+    keys = []
+    for item in args.flights:
+        site, seeds = item.split(":")
+        first, _, last = seeds.partition("-")
+        keys += [f"{site}:{n}" for n in range(int(first), int(last or first) + 1)]
+    if (
+        not keys
+        or len(set(keys)) != len(keys)
+        or any(not re.fullmatch(r"[a-z][a-z-]*:[0-9]+", k) for k in keys)
+    ):
+        parser.error("Expected distinct site:seed keys")
+    straight = keys[0].startswith("straight:")
+    if any(k.startswith("straight:") != straight for k in keys):
+        parser.error("Run straight paths separately")
+    survey = keys[0].startswith("survey:")
+    if any(key.startswith("survey:") != survey for key in keys):
+        parser.error("Run tracker surveys separately from guarded batteries")
+    if any(k.startswith("survey-") for k in keys):
+        parser.error("Use survey:seed --gps for paired trials")
+    if args.gps:
+        if not survey:
+            parser.error("--gps is only available for tracker surveys")
+        keys = [
+            k.replace("survey:", f"survey-{cue}:")
+            for k in keys
+            for cue in ("camera", "gps")
+        ]
+    limit = 170 if straight else 720 if survey else 750
+    if args.seconds is None:
+        args.seconds = limit
+    if not 1 <= args.seconds <= limit or args.jobs < 1:
+        parser.error("Invalid duration or job count")
+    out = args.out.resolve()
+    compile_pilot(out, {key: getattr(args, key) for key in "ACGS"}, args.docker)
+    with ThreadPoolExecutor(args.jobs) as pool:
+        list(pool.map(lambda key: fly(out, key, args.seconds, args.readings), keys))
+    sys.exit(report(out, keys, args.stall))
+
+
+if __name__ == "__main__":
+    main()

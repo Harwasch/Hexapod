@@ -69,6 +69,7 @@ func groundPictureHasAnIndependentVisualLock(name: String) async throws {
   try await tracker.begin(scan: spin.padSpin, profile: SimulatedWorld.profile)
   var usable = 0
   var sensor = Sensor()
+  var readings = AircraftReadings(world: site.world)
   for i in 0..<18 {
     let time = Double(i) / 10 + 30
     var image = site.world.render(camera: site.world.launch, time: time).picture
@@ -76,7 +77,7 @@ func groundPictureHasAnIndependentVisualLock(name: String) async throws {
     let t = Telemetry(
       receivedAt: time, flight: .grounded, motorsOn: false, height: 0,
       velocity: .zero, attitude: .zero, gimbalPitch: 0)
-    let pose = await tracker.track(image, telemetry: t)
+    let pose = await tracker.track(image, telemetry: readings.sample(t))
     if pose.usableLock, let body = pose.body {
       #expect((body.position - site.world.launch.position).norm <= pose.positionBound(age: 0))
       usable += 1
@@ -192,8 +193,9 @@ func editedTargetStaysInTheDisplayedParcel(name: String) throws {
 @Test func factoryUsesTheSimulatedSite() throws {
   let factory = try Site("factory")
   let centre = try Site("factory-centre")
-  #expect(centre.world.launch.position == [0, 0.06, 0])
-  #expect(factory.world.launch.position == [2, 0.06, -5])
+  let height = SimulatedWorld.profile.halfExtents.y
+  #expect(centre.world.launch.position == [0, height, 0])
+  #expect(factory.world.launch.position == [2, height, -5])
   #expect(factory.world.home == 8)
   #expect(factory.world.seed == 2)
   #expect(factory.lot.outline == factory.world.space.outline)

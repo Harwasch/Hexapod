@@ -1,5 +1,21 @@
 # DroneTrack
 
+**Calibration warning.** The earlier simulated surveys, home and doorway
+checks used path-derived motion readings. Their position errors cannot
+validate camera-only accuracy or flight with a real encoded sensor. In
+particular the ranch integral can follow an exact path while its stated
+radius grows to tens of metres. Treat those runs as historical diagnostics.
+
+See [the encoded-receiver results](READINGS.md) for the current short
+replays, speed errors, floor measurements and 5 m flight limit. The
+[consumer audit](LOCKS.md) lists the precision checks each reader needs.
+With simulated receiver effects the real tracker produced **146/150**
+camera positions at home, **103/150** on a straight doorway passage and
+**124/360** on the ranch prefix. None came from coasting or GPS alone.
+The ranch fails the 90% availability goal. These are position counts,
+not scan coverage. Previous ScanSim surface coverage used a stand-in
+tracker.
+
 Use one `DroneTracker` actor per flight. Its only runtime dependency is DroneKit.
 The camera rotates about body right. `DroneTracker(cameraOffset: [0, 0, -0.09])`
 models a lens 9 cm forward, rotating with the gimbal around the body centre.
@@ -64,7 +80,8 @@ depth and a position bound per view. These are the limits used for start.
   most sixteen references per call, including the mirror pass. A fresh
   fit to the newest image is mandatory before returning a pose.
 - The local map retains eight recent images and up to 96 keyframes.
-  Each holds at most 180 landmarks. New points require matching patches
+  Each key holds at most 180 landmarks. A recent frame can carry 260.
+  Up to 32 additional surveyed views survive local key eviction. New points require matching patches
   over two baselines, consistent parallax and small reprojection residuals.
   Tracking first projects older points into the new image and solves for
   pose. A three-view sliding window refines poses and depths. Bearing-only
@@ -73,14 +90,19 @@ depth and a position bound per view. These are the limits used for start.
   a geometric fit distributes the end-point correction over the chain of
   keyframes since the last anchor. A large inconsistent correction discards
   the local map. Beyond half a second without visual support, extending the
-  chain requires recognition of an earlier mapped view or the spin.
+  chain normally requires recognition of an earlier mapped view or the
+  spin. A match against a saved surveyed view must repeat on a second
+  exposure within 350 ms with translation corrections agreeing to 35 mm
+  and angular corrections agreeing to about 1.15°. Its original error
+  remains a floor. A flight-only loop never retires the shared error.
 - With fresh body speed and attitude, a motion prior predicts where to
-  search. It uses heading changes, a nominal 80 ms video lag relative to
-  telemetry, and the rotating mount. Anchored observations constrain
-  altitude offset, speed bias and speed gain. In a new area, position
-  depends heavily on the speed integral. Distance increases uncertainty,
-  especially with little travel between metric anchors. A speed sample
-  alone cannot establish lock.
+  search. It uses heading changes, estimates the relative clock offset
+  and accounts for the rotating mount. Anchored observations constrain
+  altitude offset, speed bias and speed gain. Fit against up to three
+  older views before adding new stereo points. Deduplicate live image
+  cells and use half-resolution search followed by a full-resolution fit
+  if the first pass is sparse. The packet can predict a patch centre.
+  Bearing agreement alone cannot supply the position.
 - Velocity, altitude and gimbal are optional. Arrival age, physical bounds
   and visual consistency gate their use. The drone's yaw is never world yaw.
 - Depth is sparse. A patch must have texture, a unique peak along its
@@ -104,60 +126,20 @@ a map boundary. This tangent frame is limited to 10 km from the origin.
 
 After tracking starts, send each new fix to `await tracker.observeGPS(fix)`
 before its corresponding picture, in phone monotonic time. The stream checks
-order, age and displacement. A correction to a camera pose requires visual
-`usableLock` and agreement within the combined errors. It uses separate
-inverse-variance weights for horizontal and vertical position, capped at
-2 cm and 1 cm of influence respectively. It never starts or preserves a
-visual lock or changes the scale of the local map.
+order, age and displacement. The receiver can constrain the uncertainty
+of an already measured optical position. It cannot move the camera centre,
+start a track, supply map points or keep the output locked after visual
+loss. Optional calibrated motion predictions are restricted to search.
+The GPS source has a 1.5 m minimum radius under the current contract,
+so it cannot qualify for a 1 m budget. Older GPS and coasting experiments
+below describe earlier implementations.
 
-### Position without an absolute camera lock
-
-Call `DroneTracker(cameraOffset:globeTie:motionNoise:)` with a surveyed
-tie and **independently measured** `MotionNoise` for the aircraft. Omit
-the calibration to disable coarse navigation. All errors are RMS. Supply
-speed noise and residual bias in m/s, fractional gain error, pressure
-height noise in metres, residual heading error in radians and yaw random
-walk in radians per square root second. The simulated values are test
-inputs. No real aircraft calibration has been established.
-
-A spin registration aligns the heading and pressure datum. A pair of
-consistent fixes and fresh velocity, height, gimbal and heading samples
-are required for transit. The filter integrates body velocity in spin
-coordinates. Uncertainty includes integrated noise, correlated errors
-over elapsed time and displacement, yaw drift over the travelled path
-and the accumulated influence of GPS corrections. After a jump, only
-consistent changes in GPS position can contribute until absolute fixes
-agree again. The filter keeps the original datum. Distant patch motion
-constrains rotation. It cannot establish a new absolute position.
-
-Outside spin coverage, a separate local camera fit projects landmarks
-triangulated from earlier images into the new exposure. It requires at
-least 24 unique matches across five image regions, at least half of
-matches in consensus, reprojection RMS at most 1.48 px and agreement with
-motion within 7 cm. A fresh six-axis PnP solution can produce `.camera`.
-The output carries the inherited GPS allowance plus the observed
-disagreement. It cannot reset the navigation filter. The CSV records
-`stereoInliers` separately. A depth map or rotation estimate alone can
-only corroborate motion.
-
-Pass the resulting `PoseEstimate` to FlightGuard. Both
-coasting and GPS-only fixes use `.gps` with a nil camera. The timestamp
-is the last contributing fix or picture. Prediction cannot renew it.
-Only the guard can authorize motion, using `positionBound(age:)`,
-`motionLimit` and a continuous `CoarseFlightSpace` proof from before
-visual loss. Clearance must never decrease along a GPS segment. Do
-not use a guard that only checks `usableLock`.
-
-Depth carries the capture position bound separately from relative
-range uncertainty. The coarse window keeps up to 24 views. A pair of
-baselines must resolve at least ten pixels on the longer one and seven
-on the shorter one. For a side step B and focal length f in pixels, the
-first condition gives an approximate limit of fB/10 metres. A forward
-step provides little parallax at image centre. In coarse transit the
-downward component must exceed one third of ray length plus a 12-pixel
-vertical margin in normalized coordinates before a patch can contribute
-to the voxel grid. Near a skyline the whole neighbourhood must also show
-texture. No depth means unknown.
+Use `await tracker.setPositionBudget(metres)` before the next picture for
+a tighter operational limit, e.g. 0.30 indoors. The default is 1 m at
+exposure. Lacking a clearance input the tracker cannot infer the guard's
+remaining budget. It reports lost when a matched fix reaches the supplied
+limit and continues searching internally. Capture still needs a separate
+strict 30 cm check. Only FlightGuard can authorize motion.
 
 ## Replays
 
@@ -319,11 +301,22 @@ subsequent poses and depths from the tracker.
 The handheld Kinect points down at a desk. The replay assumes a fixed −45°
 camera mount. There are no speed, altitude or attitude inputs in this replay.
 
-On this replay, 726/766 frames locked. Median and 95th-percentile
-position errors were 1.18 and 2.94 cm. The measured relative depth RMS
-was **10.17% against 7.79% claimed** on 1,922 valid comparisons.
-This underestimation on recorded data remains open. No real flight
-or transparent obstacle clearance has been demonstrated.
+The encoded-receiver revision also runs this camera-only replay.
+760/766 frames locked. Median, p95 and maximum errors were 1.13, 2.62
+and 3.53 cm. The first depth model reported 7.79% against 10.17% RMS.
+One 5.77 m estimate against 1.27 m at frame 223 accounted for most of
+the excess. The current model propagates endpoint and disparity error,
+tests adjacent shoulder rays and reserves a mixed patch footprint.
+The table compares it with the previous endpoint-only revision.
+
+| Freiburg frames | Maps |  Rays | RMS measured / stated | Maps ≤10% before → now | Views over claim |
+| --------------- | ---: | ----: | --------------------: | ---------------------: | ---------------: |
+| 30–539          |   49 | 1,157 |        6.45% / 22.41% |                 16 → 0 |                0 |
+| 540–795         |   23 |   539 |        4.03% / 17.85% |                 17 → 0 |                0 |
+
+The later segment was reserved after the aggregate had been seen. It
+has since been used for regression checks. No real flight or transparent
+obstacle clearance has been demonstrated.
 
 The two short simulated depth regressions in round 5 produced 9 and
 4 maps against a minimum of 10 in 10 seconds. The revised scheduling
@@ -494,8 +487,8 @@ had failed. These numbers cannot establish safe takeoff.
 Each entry gives usable pictures on the pad (of 100) and during the
 scripted climb and hover (of 500). In the factory centre, steps raised
 the median number of projected triangulations beyond 15 m from 10 to 143. A 1 m height transfer at 8% radial error alone costs 8 cm RMS
-before reprojection, timing and pose error. At quality 0.8 this already
-limits confidence to 0.50. The geometry precheck is insufficient in
+before reprojection, timing and pose error. Under the old quality rule at 0.8 this
+limited confidence to 0.50. The geometry precheck is insufficient in
 that hall. Prefer a pad facing a textured object in LiDAR range. Wide
 steps are a request for more evidence when the scan lacks depth.
 They do not reliably solve a factory start. Sparse triangulation is
@@ -611,3 +604,187 @@ hard wall-time deadline. Across three batteries the process grew from
 43.4 to 61.1 MiB resident by 15 minutes and peaked at 61.2 MiB including
 the harness. The map retained at most 96 keyframes. Median CPU time
 in the first and last minute was 2.96 and 3.00 ms. Phone timing is unknown.
+
+## Timing, velocity and fixed views
+
+Read `await tracker.speedTiming` for the estimated speed offset and its
+one-sigma uncertainty in seconds. Positive means a packet and picture
+arriving together sampled speed later than light. Subtract packet age for
+a specific picture. The tracker ignores future, stale and out-of-order
+motion measurements. Camera resection can still succeed independently.
+An absolute camera latency is unobservable this way. Measure it separately
+using the link procedure in `docs/drone/BENCH.md`.
+
+An accelerating chord between fixed views gives a timing observation.
+To first order, integrated packet velocity minus visual displacement is
+the endpoint velocity difference times the clock offset, after correcting
+for receipt age. The estimator uses disjoint intervals of at least 390 ms
+with at least 0.16 m/s velocity change. It keeps a 20 mm displacement
+noise floor, rejects offsets outside ±320 ms and carries unexplained
+cross-axis errors. Unobserved timing starts with 110 ms standard deviation.
+The prior grows in variance by 0.0001 s² per second without excitation
+up to the initial variance. A 30 ms floor and 25 ms independent jitter
+remain after learning. These are assumptions awaiting hardware data.
+
+The position bound includes this uncertainty times speed as well as
+residual exposure uncertainty. The same alignment applies to GPS transit.
+A stationary packet stream cannot teach a clock. On a fresh start the
+guard must reserve the motion envelope until a derivative is available.
+Use `3 * max(0.01, pose.velocityError)` in m/s for the radial allowance
+already used by `PoseEstimate.sweepBound`. An absent derivative has zero
+nominal velocity and a full envelope. Weak estimates never authorize motion.
+
+A repeated fixed view no longer has to pay range times scale error as if a
+depth perturbation moved the pixel in its source picture. It pays separation
+from that picture times scale error, the phone pose bound, disagreement
+between two independent resections, angular error, image quality, tracking
+innovation and timing. Three consecutive well-spread, agreeing fits are
+required. Neither a local loop nor unstamped phone poses qualify. At the
+middle of the short simulated two-view test the old geometry term was
+17.1 mm at one sigma. The bound fell from 9.46 to 5.73 cm while position
+error remained 0.45 cm. This is a controlled comparison, not a door-width
+approval.
+
+## Simulated cloud regression
+
+From the root of a fresh checkout with Swift 6.2, Python, numpy and av,
+supply a new output directory.
+
+```bash
+bash apps/ios/Modules/DroneTrack/Benchmarks/validate.sh "$PWD/tracker-results"
+```
+
+The script uses the real tracker offline. No surface coverage is scored.
+Previous ScanSim surface coverage used a stand-in tracker. For a short
+local build check only, run the same script through the shared compile
+wrapper with `--smoke` after the output directory.
+
+- The compressed inputs contain motion records only. The `.f64` files
+  are the original pilot paths from `record.sh` and `record-sites.sh`.
+  The 40 seeded tests retain the original 360-picture indoor/yard and
+  700-picture outdoor prefixes. Their velocity reference comes from
+  simulator truth at exposure.
+- `in` and `optics` preserve the trajectories, telemetry and receipt
+  stamps of F's two simulated home runs. The script renders fresh pictures,
+  applies F's sensor model to `optics` and scores raw and HEVC delivery.
+  The recorded velocity field was a pilot request, so the speed reference
+  is a centred difference of body positions over 200 ms, one-sided at
+  the ends. This cannot verify instantaneous gust peaks.
+- Seeds 101–120 repeat the five passage paths with F's camera effects
+  and the scripted derivative. The timing stress adds a smooth 12 cm
+  lateral gust, peaking at 0.314 m/s. The original and stressed trials
+  run separately. The same seeds were scored in round 6.
+- Stress assumptions span a fixed shift uniform in ±120 ms, linear drift
+  of up to ±40 ms over the trial, independent jitter uniform in ±20 ms,
+  packet ages of 90 and 190 ms every 43 and 53 pictures, and one lost
+  image every 89. The ranges straddle one 10 Hz video interval and the
+  150 ms receipt gate. They are not Neo 2 measurements. Only the sensor
+  generator receives the offset.
+- Inspect `misses.csv` and the per-frame files. A missed position or speed
+  bound, missing evidence, or incomplete batch fails the command. Report
+  lock counts alongside error and speed statistics.
+
+## Simulated ranch position audit
+
+[Position consumers and precision gates](LOCKS.md) lists the decisions
+that need a separate precision check. A good image match can now have a
+large radial bound. A regular match outside the capture limit has no
+camera transform or depth. It cannot clear launch or landing. Track A
+still owns the guard and G owns the route and doorway limits.
+
+The old packet integral charged 5 mm/s times elapsed time as a
+common one-sigma bias. Even at rest, 366 s contributed 5.49 m of
+three-sigma radius. A local key match always retained the maximum.
+`Benchmarks/known.sh` checks the 5.518 m reproduction, including a
+one-frame glimpse and a flight-only key. The current visual estimator
+has no flight-long packet integral. See [the sensor audit](READINGS.md).
+
+For the optional receiver run use a surveyed `GlobeTie`, including heading
+error, and send each `GPSMeasurement` with `observeGPS` before its picture.
+Record horizontal and vertical **one-sigma** errors in metres, ellipsoidal
+height and a monotonic sample time. A qualified fix can cap a wide radius
+at the distance from the camera-derived body centre to the fix plus
+three times the full receiver and tie uncertainty and the maximum travel
+since that fix. This output is `.gps`. It cannot seed a new landmark.
+A jump or expiry removes that constraint. Repeated biases never divide
+down. Without the cue, the optical solution and its common uncertainty
+remain available. F supplies simulated satellites through the existing telemetry adapter.
+
+In a cloud checkout with the simulator history and Python dependencies
+above plus Pillow, run one batch per new directory.
+
+```bash
+bash apps/ios/Modules/DroneTrack/Benchmarks/survey.sh "$PWD/ranch-four" 4
+bash apps/ios/Modules/DroneTrack/Benchmarks/survey.sh "$PWD/ranch-twenty" 20
+```
+
+These use F’s fixed paths, realistic receiver and noisy phone poses. Every 720-second
+flight needs at least 6,480 locks in 7,200 pictures, zero positions outside
+their radius, and a measured return within 1 m in the last second. Losses
+remain in the denominator. The scripted pilot never reads these estimates.
+There is no surface coverage measurement or flight authorization here.
+
+## Current speed and landing depth
+
+The 390–650 ms window estimates bias from the difference between the
+fixed-view chord and the packet integral. The latest packet carries the
+change in speed since the window mean. A gap or disagreement invalidates
+the correction. The delay budget includes an unseen step in target speed.
+The simulator injects (0.34, 0, −0.12) m/s with a 160 ms response. We
+also stress 120 and 220 ms as assumptions. At a 120 ms response and
+120 ms hidden delay, a new draught can change speed by 22.8 cm/s, even
+with a perfect speed reading before the step. A longer past window cannot
+prove 5 cm/s under this assumption. The timing offset and dynamics need
+independent bench measurement. Keep the guard's wind reserve.
+
+In the simulated near-nadir approach at 0.3 m/s, a printed two-scale
+surface at 0.5, 1 and 1.3 m gave four maps per height. At 24 cm lateral
+travel the stated single-view relative errors were 5.79%, 6.23% and
+6.64%, or 2.90, 6.23 and 8.63 cm at nadir. Even the first had a separate
+11.5 cm capture bound. At 42 cm the three depth errors were 5.69%,
+5.84% and 5.98%. These are optimistic simulated direct returns with
+surveyed phone poses. The common term is 4.5% plus √2 times the spin
+depth error. More rays sharing the same scale cannot reduce it. An
+independent measured baseline or synchronized range sensor and a
+calibrated motion model would be needed to estimate scale error per
+flight. No 5 cm landing proof follows.
+
+### Simulated short checks at 18bdb77f7
+
+F's fixed HEVC survey, original simulator and no GPS. The old path 1
+prefix had 78 confirmed bearings across 11 regions at 15.218 s, then
+five pictures without an accepted fit. At 15.824 s its map extension
+window had expired. On path 2 at 20.426 s there were still 104 bearings
+and 30 metric points but the old error cap gave 0.497 confidence. Both
+heading-rate estimates were zero. Neither had the minute of fixed
+observations required for slow drift estimation.
+
+| Path      | Seconds | Distance | Usable / attempted | Error RMS | Heading RMS | Five-second scale RMS | Final bound | Past |
+| --------- | ------: | -------: | -----------------: | --------: | ----------: | --------------------: | ----------: | ---: |
+| Crossed 1 |     128 | 123.51 m |        1161 / 1280 |    1.4 cm |      0.220° |                0.263% |     10.43 m |    0 |
+| Offset 2  |     128 | 110.84 m |        1210 / 1280 |    1.2 cm |      0.158° |                0.256% |      9.10 m |    0 |
+
+These are short position checks only. The script supplies accurate
+body-frame derivatives, pressure height and relative heading. It does
+not simulate the full range of telemetry biases. Large bounds can still
+prevent movement. Neither prefix reached the final landing. The longest
+gap was 29 pictures, during the high pass on path 1.
+
+In the timing-stressed straight passage with camera effects, seed 101,
+148 usable poses from 149 received pictures included 53 in the new room.
+The new-room median position error was 2.94 cm against a 63.16 cm bound.
+The original timing gave 2.67 cm against 60.89 cm. Every tested position
+and velocity was inside its bound. These are development results on a
+single route. The cloud regression is required before relying on them.
+
+Speed at exposure, in cm/s. Entries are median / p95 / largest.
+The ratio uses paired samples. Hover includes speeds up to 5 cm/s.
+Creep covers the rest through 30 cm/s. Missing velocity at initial
+acquisition uses a zero centre with the entire motion envelope.
+
+| Timing stress | Pictures | True error           | Stated radius         | Error / radius        |
+| ------------- | -------: | -------------------- | --------------------- | --------------------- |
+| Scanned hover |       23 | 0.19 / 5.40 / 8.77   | 42.45 / 75.86 / 345   | 0.004 / 0.084 / 0.120 |
+| Scanned creep |        6 | 4.99 / 10.52 / 10.52 | 73.89 / 87.76 / 87.76 | 0.063 / 0.128 / 0.128 |
+| New hover     |       11 | 0.37 / 1.11 / 1.11   | 40.96 / 75.23 / 75.23 | 0.008 / 0.026 / 0.026 |
+| New creep     |        8 | 0.61 / 0.97 / 0.97   | 44.29 / 45.21 / 45.21 | 0.014 / 0.021 / 0.021 |

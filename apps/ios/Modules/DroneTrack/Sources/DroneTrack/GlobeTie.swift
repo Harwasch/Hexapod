@@ -1,3 +1,4 @@
+import DroneKit
 import Foundation
 
 /// An ellipsoidal WGS84 fix. Degrees, metres and monotonic phone time.
@@ -149,5 +150,56 @@ extension SpinPosition {
     let h = min(0.20, pow(error / horizontal, 2), 0.02 / max(radius, 0.001))
     let v = min(0.10, pow(error / vertical, 2), 0.01 / max(abs(d.y), 0.001))
     return d * SIMD3(h, v, h)
+  }
+}
+
+/// Intersect a large visual error ball with an independent receiver ball.
+/// Keep the optical centre. By the triangle inequality its distance from
+/// truth is bounded by the full receiver radius plus their separation.
+/// Never feed this external constraint back into the relative map.
+struct ReceiverRadius {
+  private var last: (time: Double, innovation: SIMD3<Double>)?
+  private var recent: (time: Double, fix: SpinPosition)?
+
+  mutating func limit(
+    _ pose: PoseEstimate, fix: SpinPosition?, stamp: Double?, speedCap: Double
+  ) -> PoseEstimate {
+    guard pose.usableLock, pose.source == .camera, let p = pose.body?.position,
+      speedCap.isFinite, speedCap > 0
+    else { return pose }
+    func norm(_ v: SIMD3<Double>) -> Double { sqrt((v * v).sum()) }
+    if let fix, let stamp, (0...0.25).contains(pose.time - stamp),
+      stamp > (last?.time ?? -.infinity)
+    {
+      let innovation = fix.position - p
+      let sigma = hypot(fix.horizontalError, fix.verticalError)
+      // Two packets on the same side of a receiver jump can agree with
+      // each other. Also check against the last camera-relative residual.
+      let stepOK =
+        last.map {
+          norm(innovation - $0.innovation) <= 2 + min(2, 0.15 * (stamp - $0.time))
+        } ?? true
+      guard stepOK, sigma.isFinite, sigma > 0,
+        norm(innovation) <= min(12, 3 * (sigma + pose.error) + speedCap * (pose.time - stamp))
+      else {
+        recent = nil
+        return pose
+      }
+      last = (stamp, innovation)
+      recent = (stamp, fix)
+    }
+    guard let recent, (0...0.25).contains(pose.time - recent.time),
+      pose.velocity != nil, pose.error > 0.5
+    else { return pose }
+    let point = recent.fix
+    let travel = speedCap * (pose.time - recent.time)
+    let receiver = max(0.5, hypot(point.horizontalError, point.verticalError))
+    let sigma = receiver + (travel + norm(point.position - p)) / 3
+    guard sigma < pose.error else { return pose }
+    var aided = pose
+    aided.source = .gps
+    aided.camera = nil
+    aided.error = sigma
+    return aided
   }
 }

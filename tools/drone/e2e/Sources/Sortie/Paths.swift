@@ -5,6 +5,27 @@ import Foundation
 
 // Replay-only photographic experiments. These paths issue no flight commands.
 // Never use a reference pose to seed a registration.
+/// Sample the path at 20 Hz even between pictures. Prime a stationary
+/// receiver before exposure zero. The clock never advances on a codec call.
+struct ScriptClock {
+  private var receiver: AircraftReadings
+  private var next = -5
+  init(_ world: SimulatedWorld, mode: AircraftReadings.Mode = .selected) {
+    receiver = AircraftReadings(world: world, mode: mode)
+  }
+  mutating func at(_ index: Int, truth: (Double) -> Telemetry) -> Telemetry {
+    while next <= index {
+      let t = Double(next) / 20
+      // The historical comparison had a fixed 40 ms motion lag.
+      var sample = truth(t - (receiver.mode == .perfect ? 0.04 : 0))
+      sample.receivedAt = t + 0.25
+      receiver.enqueue(sample)
+      next += 1
+    }
+    return receiver.receive(at: Double(index) / 20 + 0.25)
+  }
+}
+
 enum Passage: String, CaseIterable {
   case doorway, glass, lowlight
 
@@ -29,21 +50,21 @@ enum Passage: String, CaseIterable {
     }
   }
 
-  func sample(_ world: SimulatedWorld, n: Int) -> PathSample {
+  func sample(_ world: SimulatedWorld, n: Int, readings: inout ScriptClock) -> PathSample {
     let t = Double(n) * 0.1
     let pose = view(world, at: t)
-    // Onboard motion channels sampled 40 ms before the camera, at the
-    // simulator's packet latency. Only relative height and rates are sent.
-    let motion = view(world, at: t - 0.04)
-    let speed = (motion.position - view(world, at: t - 0.09).position) / 0.05
-    let yaw = -2 * atan2(motion.rotation.y, motion.rotation.w)
-    let v = P(
-      speed.x * cos(yaw) + speed.z * sin(yaw), speed.y, -speed.x * sin(yaw) + speed.z * cos(yaw))
-    let info = Telemetry(
-      receivedAt: t + 0.25, flight: t < 1 ? .grounded : t < 3 ? .takingOff : .flying,
-      motorsOn: t >= 1, batteryPercent: 100 - t / 7.2,
-      height: motion.position.y - world.launch.position.y,
-      velocity: v, attitude: [0, yaw, 0], gimbalPitch: 0, sourceOrder: UInt64(n + 1))
+    let info = readings.at(n * 2) { t in
+      let motion = view(world, at: t)
+      let speed = (motion.position - view(world, at: t - 0.05).position) / 0.05
+      let yaw = -2 * atan2(motion.rotation.y, motion.rotation.w)
+      let v = P(
+        speed.x * cos(yaw) + speed.z * sin(yaw), speed.y, -speed.x * sin(yaw) + speed.z * cos(yaw))
+      return Telemetry(
+        receivedAt: t + 0.25, flight: t < 1 ? .grounded : t < 3 ? .takingOff : .flying,
+        motorsOn: t >= 1, batteryPercent: 100 - max(0, t) / 7.2,
+        height: motion.position.y - world.launch.position.y,
+        velocity: v, attitude: [0, yaw, 0], gimbalPitch: 0)
+    }
     return PathSample(n: n, time: t + 0.25, body: pose, camera: pose, rawTelemetry: info)
   }
 
@@ -72,7 +93,22 @@ struct PathSample: Codable {
   let body, camera: Pose
   let rawTelemetry: Telemetry
   var telemetry: Telemetry?
+  var readings: String? = AircraftReadings.Mode.selected.rawValue
+  var validMode: Bool {
+    (readings ?? "perfect-readings") == AircraftReadings.Mode.selected.rawValue
+  }
   var fix: DeliveryTime?
+  var link: LinkBudget?
+
+  // A weak estimate can retain the previous lock's timestamp. Replay
+  // the camera packet from the exposure clock, never from the estimate.
+  func receiptTime() throws -> Double? {
+    guard fix != nil else { return nil }
+    guard let link, link.lost == 0, (0...1000).contains(link.camera),
+      (0...1000).contains(link.radio)
+    else { throw DroneFailure.refused("Invalid delivery record") }
+    return time + Double(link.received) / 1000
+  }
 }
 
 private struct Control: Encodable {
@@ -94,7 +130,8 @@ func control(
   let world = site.world
   let samples: [PathSample]
   if let scenario {
-    samples = (0..<150).map { scenario.sample(world, n: $0) }
+    var readings = ScriptClock(world)
+    samples = (0..<150).map { scenario.sample(world, n: $0, readings: &readings) }
   } else {
     let source = try String(contentsOfFile: input, encoding: .utf8)
     samples = try source.split(separator: "\n").map {
@@ -112,7 +149,7 @@ func control(
   let codec = args.count >= 7 ? try Codec("-", args[5], args[6]) : nil
   var exercised = 0
   for (n, r) in samples.enumerated() {
-    guard n == r.n, abs(r.time - (Double(n) * 0.1 + 0.25)) < 1e-7 else {
+    guard r.validMode, n == r.n, abs(r.time - (Double(n) * 0.1 + 0.25)) < 1e-7 else {
       throw DroneFailure.refused("Reordered exposure")
     }
     let image = world.render(camera: r.camera, time: r.time)
@@ -124,8 +161,8 @@ func control(
     let submitted: Bool
     if let codec {
       guard var picture = try codec.roundtrip(frame).1 else { throw DroneFailure.notConnected }
-      if let stamp = r.fix {
-        picture.time = stamp.time
+      if let stamp = try r.receiptTime() {
+        picture.time = stamp
         pose = tracker.track(picture, telemetry: r.telemetry)
         _ = tracker.takeDepth()
         submitted = true

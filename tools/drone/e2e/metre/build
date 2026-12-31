@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Run inside compile. Nothing in the tracker or guard tree is modified.
+set -eu
+d=$(mktemp -d "${TMPDIR:?}/metre.XXXXXX")
+trap 'rm -r "$d"' EXIT
+c=apps/ios/Modules/DroneTrack/Sources/CTracking
+sed '/^DTState \*dt_create/,$d' "$c/Tracking.cpp" >"$d/State.hpp"
+grep -q '^struct DTState {' "$d/State.hpp"
+clang++ -std=c++17 -O2 -I"$d" -I"$c" -I"$c/include" -c tools/drone/e2e/metre/observe.cpp -o "$d/observer.o"
+swift test --package-path tools/drone/e2e --jobs 2 --disable-sandbox --no-parallel \
+  --scratch-path "$PWD/.swift-scratch/Sortie" -c release -Xswiftc -DDEBUG -Xswiftc -enable-testing \
+  -Xlinker "$d/observer.o" -Xlinker --wrap=dt_track

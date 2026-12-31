@@ -92,6 +92,13 @@ struct Link {
 
 struct Chain {
   std::deque<Link> map;
+  // Keep original phone points with the appearance they had in the
+  // aircraft camera. They must survive eviction and graph deformation.
+  std::deque<Link> controls;
+  double lastControl = -1e10, candidate = -1e10, candidateKey = -1e10;
+  V correction{};
+  Rotation rotation{};
+  bool pendingControl(double time) const { return time > candidate && time - candidate <= .35; }
   std::deque<Observation> recent;
   double length = 0, root = 0, variance = 0;
   V scaleDrift{};
@@ -99,18 +106,37 @@ struct Chain {
   // Local matches can constrain motion relative to it but cannot
   // observe it. Even a return to a local key must retain this floor.
   double commonVariance = 0, gainDistance = 0, sinceSpin = 0;
+  double scaleNoise = .03;
   double growth(double d, double calibrated) const {
-    double increment = d * std::max(.003, .03 * std::exp(-calibrated));
+    double increment = d * std::max(scaleNoise, .03 * std::exp(-calibrated));
     return .00012 * d + increment * (2 * gainDistance + increment);
   }
   void commit(double time, double sigma, bool anchored) {
     if (anchored) {
       sinceSpin = gainDistance = commonVariance = 0;
+      scaleNoise = .03;
     }
     commonVariance = std::max(commonVariance, sigma * sigma);
     if (!recent.empty() && recent.back().time == time)
       for (auto &m : recent.back().points)
         m.poseSigma = std::max(m.poseSigma, sigma);
+    if (anchored && sigma < .10 && !recent.empty() && recent.back().time == time &&
+        recent.back().points.size() >= 32) {
+      const auto &view = recent.back();
+      bool duplicate = false;
+      double floor = sigma;
+      for (auto &key : controls)
+        if (norm(key.view.pose.p - view.pose.p) < .18 &&
+            norm((key.view.pose.q.inverse() * view.pose.q).v) < .10)
+          duplicate = true;
+      for (auto &m : view.points)
+        floor = std::max(floor, m.poseSigma);
+      if (!duplicate && floor < .10) {
+        if (controls.size() == 32)
+          controls.pop_front();
+        controls.push_back({view, length, floor * floor});
+      }
+    }
     if (!map.empty() && map.back().view.time == time) {
       auto &key = map.back();
       key.variance = std::max(key.variance, commonVariance);
@@ -162,14 +188,14 @@ struct Chain {
   void step(V delta, double calibrated) {
     double d = norm(delta);
     commonVariance += growth(d, calibrated);
-    gainDistance += d * std::max(.003, .03 * std::exp(-calibrated));
+    gainDistance += d * std::max(scaleNoise, .03 * std::exp(-calibrated));
     sinceSpin += d;
     // Shared scale error grows linearly. It cannot be divided down
     // by the number of observed rays. Use a wider prior while metric
     // chords are too short to estimate the speed calibration.
     // A common velocity gain acts on the displacement vector. When
     // reversing it cancels, while independent noise grows on both legs.
-    scaleDrift = scaleDrift + delta * std::max(.003, .03 * std::exp(-calibrated));
+    scaleDrift = scaleDrift + delta * std::max(scaleNoise, .03 * std::exp(-calibrated));
     length += d;
     // Independent short-baseline triangulation noise is accumulated in
     // variance. Shared scale/heading error is added separately below.
@@ -197,7 +223,9 @@ struct Chain {
     // A weak estimate may supply image correspondences, but it must
     // never return later as an independent loop constraint. Carry the
     // total pose uncertainty, including past registration disagreement.
-    if (!trusted || landmarks.size() < 18 || (!map.empty() && length - map.back().length < 0.24))
+    if (!trusted || landmarks.size() < 18 ||
+        (!map.empty() && length - map.back().length < 0.24 &&
+         norm((map.back().view.pose.q.inverse() * view.pose.q).v) < .14))
       return;
     if (map.size() >= 96)
       map.pop_front();
@@ -209,13 +237,62 @@ struct Chain {
   // Revisit a view only with geometric support from previously
   // triangulated points, independently of the new image pair.
   Fit revisit(const Image &frame, Pose guess, double time) {
+    // Relative keys constrain the deformation only. A control has an
+    // unbroken association to original surveyed points. Require the same
+    // correction in two different, non-frozen exposures. Never retire the
+    // inherited error here: the caller must still accept the capture.
+    if (commonVariance >= .01 && (pendingControl(time) || time - lastControl >= .25)) {
+      const Link *key = nullptr;
+      double score = .85;
+      for (const auto &k : controls) {
+        if (time - k.view.time < 1 || k.variance >= commonVariance)
+          continue;
+        auto &v = k.view;
+        double d = norm(v.pose.p - guess.p) + 3 * norm((v.pose.q.inverse() * guess.q).v);
+        if (d < score) {
+          score = d;
+          key = &k;
+        }
+      }
+      if (key) {
+        lastControl = time;
+        const auto &v = key->view;
+        auto points = follow(v.image, v.pose, v.points, frame, guess, 9, .85);
+        auto fit = consensus(frame.k, points, guess, false);
+        V shift = fit.pose.p - guess.p;
+        Rotation dq = fit.pose.q * guess.q.inverse();
+        if (fit.cells >= 6 && fit.count() >= 32 && 4 * fit.count() >= 3 * int(points.size()) &&
+            fit.rms <= 1.25 && norm(shift) <= .11 && norm(dq.v) <= .035) {
+          bool verified = pendingControl(time) && candidateKey == v.time &&
+                          norm(shift - correction) < .035 &&
+                          norm((dq * rotation.inverse()).v) < .01;
+          candidateKey = v.time;
+          candidate = time;
+          correction = shift;
+          rotation = dq;
+          if (verified) {
+            candidate = -1e10;
+            fit.surveyed = std::sqrt(key->variance);
+            return fit;
+          }
+          return {};
+        }
+        candidate = -1e10;
+      }
+    }
     if (time - lastLoop < 0.45)
       return {};
     const Link *near = nullptr;
     double best = 1;
     for (auto &key : map) {
       auto &v = key.view;
-      if (time - v.time < 1 || (key.length >= root && bridge(time)) || key.variance > 0.003)
+      // An out-and-back can revisit an earlier local key without a
+      // video gap. Require an actual detour, not successive frames.
+      double d = norm(v.pose.p - guess.p);
+      bool returned =
+          time - v.time > 2 && d < .22 && length - key.length > .6 && length - key.length > 4 * d;
+      if (time - v.time < 1 || (key.length >= root && bridge(time) && !returned) ||
+          key.variance > std::max(.003, commonVariance))
         continue;
       double score = norm(v.pose.p - guess.p) + 3 * norm((v.pose.q.inverse() * guess.q).v);
       if (score < best) {
@@ -234,6 +311,8 @@ struct Chain {
         norm((fit.pose.q.inverse() * guess.q).v) > 0.035)
       return {};
     commonVariance = std::max(commonVariance, near->variance);
+    if (bridge(time) && near->length >= root && fit.rms > 1)
+      return {};
     close(guess, fit.pose, std::max(root, near->length), near->variance + 0.0004);
     return fit;
   }
@@ -289,15 +368,104 @@ inline Pose exposure(const Observation &old, const Image &frame, Pose pose,
   return winner;
 }
 
+inline Image reduced(const Image &src) {
+  Image dst = src;
+  int w = src.k.w;
+  auto &k = dst.k;
+  k.w /= 2;
+  k.h /= 2;
+  k.fx /= 2;
+  k.fy /= 2;
+  k.cx = (k.cx - .5) * .5;
+  k.cy = (k.cy - .5) * .5;
+  dst.pixels.resize(k.w * k.h);
+  for (int j = 0; j < k.h; ++j)
+    for (int i = 0; i < k.w; ++i) {
+      auto p = src.pixels.data() + 2 * (j * w + i);
+      dst.pixels[j * k.w + i] = (p[0] + p[1] + p[w] + p[w + 1] + 2) / 4;
+    }
+  return dst;
+}
+
+// Fit a single six-axis pose over previously measured points. Score
+// each live feature once even when it survived in several keyframes.
+// New stereo points from the current exposure cannot vote in this fit.
+inline Fit resect(const Chain &chain, const Image &frame, Pose seed) {
+  Matches matches;
+  bool occupied[48 * 27] = {};
+  auto add = [&](const Matches &rays) {
+    for (auto &ray : rays) {
+      int x = int(ray.pixel.x * 48 / frame.k.w);
+      int y = int(ray.pixel.y * 27 / frame.k.h);
+      if (x < 0 || x >= 48 || y < 0 || y >= 27 || occupied[y * 48 + x])
+        continue;
+      matches.push_back(ray);
+      occupied[y * 48 + x] = true;
+    }
+  };
+  const Observation *primary = nullptr;
+  int budget = 3;
+  for (auto it = chain.recent.rbegin(); it != chain.recent.rend() && budget; ++it) {
+    if (it->points.empty() || norm((it->pose.q.inverse() * seed.q).v) > .25)
+      continue;
+    if (!primary)
+      primary = &*it;
+    else if (primary->time - it->time < .15)
+      continue;
+    add(follow(it->image, it->pose, it->points, frame, seed, 6, .80));
+    --budget;
+    if (matches.size() >= 145)
+      break;
+  }
+  if (!primary)
+    return {};
+  // A biased velocity, an old gimbal report or a fast pan can put
+  // correct bearings outside the full-size patch search.
+  if (matches.size() < 28 && frame.k.w >= 240 && primary->image.k.w >= 240) {
+    auto coarse = primary->points;
+    for (auto &m : coarse)
+      m.pixel = {(m.pixel.x - .5) * .5, (m.pixel.y - .5) * .5};
+    auto small = reduced(frame);
+    auto rays = follow(reduced(primary->image), primary->pose, coarse, small, seed, 10, .82);
+    auto fit = consensus(small.k, rays, seed, false);
+    if (fit.count() >= 15 && fit.cells >= 4 && norm(fit.pose.p - seed.p) < .10 &&
+        norm((seed.q.inverse() * fit.pose.q).v) < .045) {
+      add(follow(primary->image, primary->pose, primary->points, frame, fit.pose, 4, .80));
+      seed = fit.pose;
+    }
+  }
+  auto measured = consensus(frame.k, matches, seed, false);
+  // Reproject and trim drifting points before the next frame. Keep
+  // the original candidate count for the inlier fraction check.
+  if (measured.rms > 1 && measured.count() >= 24) {
+    Matches stable;
+    for (const auto &m : measured.inliers) {
+      V p = measured.pose.local(m.point);
+      if (p.z > .2 && frame.k.project(p).squared(m.pixel) <= 4)
+        stable.push_back(m);
+    }
+    auto polished = consensus(frame.k, stable, measured.pose, false);
+    if (polished.count() >= 15 && polished.cells >= 4 &&
+        polished.count() * 2 >= int(matches.size()) && polished.rms < measured.rms)
+      measured = std::move(polished);
+  }
+  if (measured.count() < 15 || measured.cells < 4 || measured.count() * 2 < int(matches.size()) ||
+      measured.rms > 1.5)
+    return {};
+  return measured;
+}
+
 struct Local {
   Fit fit;
   Matches landmarks;
   int metric = 0;
+  double scale = 0;
   bool partial = false;
   double portion = 0;
 };
 
-inline Local extend(const Chain &chain, const Image &frame, Pose prediction, double time) {
+inline Local extend(const Chain &chain, const Image &frame, Pose prediction, double time,
+                    bool rate) {
   if (!chain.connected || chain.recent.empty() || !chain.bridge(time))
     return {};
   const auto &last = chain.recent.back();
@@ -315,14 +483,24 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
   Pose pose = exposure(last, frame, prediction, grid);
   // Reproject the previous submap first. Unlike pairwise flow, these
   // points have a metric depth determined before this frame arrived.
-  auto m = follow(last.image, last.pose, last.points, frame, pose, 5, 0.80);
-  auto measured = consensus(frame.k, m, pose, false);
+  auto measured = resect(chain, frame, pose);
+  if (rate && measured.count() >= 15) {
+    auto joint = consensus(frame.k, measured.inliers, pose, false, &prediction);
+    if (joint.cells >= 4 && joint.count() * 4 >= 3 * measured.count() && joint.rms <= 1.5)
+      measured = std::move(joint);
+  }
   Local result;
-  if (measured.count() >= 15 && measured.cells >= 4 && measured.count() * 2 >= int(m.size()) &&
-      norm(measured.pose.p - pose.p) < 0.07 &&
+  if (measured.count() >= 15 && measured.cells >= 4 && norm(measured.pose.p - pose.p) < 0.07 &&
       norm((measured.pose.q.inverse() * pose.q).v) < 0.035) {
     result.metric = measured.count();
-    pose = interpolate(pose, measured.pose, 0.35);
+    for (const auto &m : measured.inliers)
+      result.scale += m.scaleSigma * m.scaleSigma;
+    result.scale = std::sqrt(result.scale / result.metric);
+    // In a turn, a one-pixel angular error trades directly against
+    // several centimetres of apparent translation. Apply a local rate
+    // prior only inside its measured innovation gate. Do not update a
+    // point or a pose unless independent metric geometry was present.
+    pose = measured.pose;
     result.fit = std::move(measured);
     result.fit.rms = result.fit.rms * result.fit.rms * result.metric;
   }
@@ -332,7 +510,7 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
     if (&v == &last)
       break;
     double d = norm(v.pose.p - pose.p);
-    if (d > .065 && d < 0.35 && norm((v.pose.q.inverse() * pose.q).v) < .12) {
+    if (!v.points.empty() && d > .065 && d < .36 && norm((v.pose.q.inverse() * pose.q).v) < .30) {
       base = &v;
       break;
     }
@@ -344,8 +522,8 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
     double full = norm(base->pose.p - pose.p);
     for (auto &v : chain.recent) {
       double d = norm(v.pose.p - pose.p);
-      if (d > full * .4 && d < full * .75 && &v != &last &&
-          norm((v.pose.q.inverse() * pose.q).v) < .12) {
+      if (!v.points.empty() && d > full * .4 && d < full * .75 && &v != &last &&
+          norm((v.pose.q.inverse() * pose.q).v) < .20) {
         mid = &v;
         break;
       }
@@ -354,6 +532,7 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
   auto &fit = result.fit;
   fit.pose = pose;
   bool occupied[12] = {};
+  Matches historical;
   int checked = 0, valid = 0, confirmed = 0;
   double yawSum = 0, weight = 0, residual = 0;
   for (auto p : grid) {
@@ -386,6 +565,26 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
     if (!base)
       continue;
     auto b = trace(*base, pose, ray, patch);
+    if (!b.pixel.x && a.rho > 0 && a.disparity >= 3) {
+      Epipolar ep(*base, pose, ray);
+      // A fast forward step changes the projected footprint in
+      // the older view. Predict magnification from the first baseline.
+      V h = ep.direction + ep.offset * a.rho;
+      if (h.z > .65 && h.z < 1.5) {
+        Patch scaled(frame, p, h.z);
+        Pixel measuredPixel = base->image.k.project(h);
+        if (scaled.find(base->image, measuredPixel, 5, .86)) {
+          V r = base->image.k.ray(measuredPixel);
+          V u = cross(ep.direction, r), v = cross(ep.offset, r);
+          double inv = -dot(u, v) / (dot(v, v) + 1e-12);
+          V q = ep.direction + ep.offset * inv;
+          if (inv > .02 && inv < 3 && q.z > .25 && ep.direction.z > .35 &&
+              base->image.k.project(q).squared(measuredPixel) < 1.5)
+            b = {measuredPixel, inv,
+                 std::sqrt(base->image.k.project(ep.direction).squared(measuredPixel)), 0};
+        }
+      }
+    }
     if (b.pixel.x && (b.disparity < 3 || a.disparity < 3 || std::abs(a.rho - b.rho) < .3 * b.rho))
       confirmed++;
     else if (chain.recent.size() > 2 && b.pixel.x == 0) {
@@ -394,7 +593,27 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
           trace(older, pose, ray, patch).pixel.x > 0)
         confirmed++;
     }
-    if (mid && (a.rho == 0 || a.disparity < 2.5) && b.disparity >= 6)
+    // Triangulate from two older camera centres. The current
+    // measurement is excluded from both rays. This third-view test
+    // survives loss of the original point detector in a sharp turn.
+    if (!result.metric && !last.points.empty() && b.pixel.x &&
+        norm(base->pose.p - last.pose.p) > .05) {
+      V r0 = base->image.k.ray(b.pixel), r1 = last.image.k.ray(a.pixel);
+      V direction = last.pose.q.inverse() * (base->pose.q * r0);
+      V offset = last.pose.local(base->pose.p);
+      V u = cross(direction, r1), v = cross(offset, r1);
+      double inv = -dot(u, v) / (dot(v, v) + 1e-12);
+      if (inv > .02 && inv < 3.5 && direction.z > .35) {
+        auto point = base->pose.world(r0 * (1 / inv));
+        auto local = last.pose.local(point);
+        double parallax = std::sqrt(last.image.k.project(direction).squared(a.pixel));
+        if (local.z > .2 && parallax >= 6 && last.image.k.project(local).squared(a.pixel) < 1.5)
+          historical.push_back(
+              {point, p, std::sqrt(chain.commonVariance),
+               std::hypot(1 / parallax, std::sqrt(.0002) / norm(base->pose.p - last.pose.p))});
+      }
+    }
+    if (mid && b.disparity >= 6 && a.disparity < .4 * b.disparity)
       a = trace(*mid, pose, ray, patch);
     if (a.rho == 0 || a.disparity < 2.5 || b.rho == 0 || b.disparity < 6 ||
         std::abs(a.rho - b.rho) > .18 * b.rho)
@@ -407,7 +626,14 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
       continue;
     fit.inliers.push_back({prior, p});
     fit.rms += frame.k.project(r).squared(p);
-    result.landmarks.push_back({point, p});
+    // A stereo point inherits the worse endpoint. Never treat a
+    // re-observation of this stretch as independent scale evidence.
+    // One pixel of correspondence error, plus the differential
+    // baseline error of two endpoints (10 mm each). Preserve it as
+    // common scale uncertainty when this cohort carries the camera.
+    double length = norm(base->pose.p - pose.p);
+    double scale = std::hypot(1. / b.disparity, std::sqrt(.0002) / length);
+    result.landmarks.push_back({point, p, std::sqrt(chain.commonVariance), scale});
   }
   int cells = 0;
   for (bool x : occupied)
@@ -426,13 +652,38 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
     result.partial = true;
   if (confirmed >= 12 && valid >= 22 && cells >= 5 && valid * 4 >= checked &&
       std::abs(yaw) < 0.02) {
-    fit.pose.q = Rotation{{0, yaw * .5, 0}, 1} * fit.pose.q;
+    if (!result.metric)
+      fit.pose.q = Rotation{{0, yaw * .5, 0}, 1} * fit.pose.q;
     fit.cells = std::max(cells, fit.cells);
     fit.bearings = valid;
     fit.rms += residual;
   }
-  for (int i = 0; i < result.metric && result.landmarks.size() < 180; i++)
-    result.landmarks.push_back(fit.inliers[i]);
+  if (!result.metric && historical.size() >= 22 && result.partial) {
+    auto check = consensus(frame.k, historical, pose, false, rate ? &prediction : nullptr);
+    if (check.count() >= 18 && check.count() * 4 >= 3 * int(historical.size()) &&
+        check.cells >= 5 && check.rms < 1.25 && norm(check.pose.p - pose.p) < .045 &&
+        norm((check.pose.q.inverse() * pose.q).v) < .012) {
+      result.metric = check.count();
+      for (auto &m : check.inliers)
+        result.scale += m.scaleSigma * m.scaleSigma;
+      result.scale = std::sqrt(result.scale / result.metric);
+      check.pose = interpolate(pose, check.pose, rate ? .3 : 1.);
+      check.bearings = fit.bearings;
+      check.rms = check.rms * check.rms * check.count() + residual;
+      fit = std::move(check);
+    }
+  }
+  // Preserve long-lived ranges instead of retriangulating the entire
+  // map through each new short, correlated baseline. Reserve at least
+  // one third of the slots for points entering at the edges.
+  Matches keep;
+  int older = std::min(120, result.metric);
+  for (int i = 0; i < older; ++i)
+    keep.push_back(fit.inliers[i * result.metric / older]);
+  size_t fresh = std::min<size_t>(180 - older, result.landmarks.size());
+  for (size_t i = 0; i < fresh; ++i)
+    keep.push_back(result.landmarks[i * result.landmarks.size() / fresh]);
+  result.landmarks = std::move(keep);
   fit.rms = std::sqrt(fit.rms / std::max(1, fit.count() + fit.bearings));
   return result;
 }

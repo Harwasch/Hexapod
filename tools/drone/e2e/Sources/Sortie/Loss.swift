@@ -187,6 +187,7 @@ private struct Picture: Encodable {
   let bytes: Int
   let decoded: Bool
   var direct: Fix?
+  let readings = AircraftReadings.Mode.selected.rawValue
   let rawTelemetry: Telemetry
   var telemetry: Telemetry?
   var fix: Fix?
@@ -197,6 +198,10 @@ private struct Picture: Encodable {
   var velocity: P?
   var clearance: Bool?
   var launchProbe: LaunchProbe?
+  var refusal: Refusal?
+  var depth: DepthAudit?
+  var air: Air?
+  var pitch: Double?
   var landing: Bool?
 }
 
@@ -215,6 +220,8 @@ private final class Pending {
 }
 
 private struct Outcome: Encodable {
+  let readings = AircraftReadings.Mode.selected.rawValue
+  let requestedSeconds = Int(ProcessInfo.processInfo.environment["SORTIE_SECONDS"] ?? "750")
   let tracker = "DroneTracker"
   let seed: UInt64
   let launch: Double?
@@ -225,6 +232,7 @@ private struct Outcome: Encodable {
   let surface: Double?
   let last: String
   let truncated: Bool
+  let delivery: String
 }
 
 // No timestamps from the host. A complete tick and both tracker calls finish before
@@ -244,13 +252,27 @@ final class LossFlight {
   private var plan: Footprint
   private var surface: Surface?
   private let encoder = JSONEncoder()
+  private let audit = Audit()
+  private let metre: MetreLog?
+  private let direction: DirectionLog?
+  private let mode: DeliveryMode
+  private var order = PhoneOrder()
 
   init(_ site: Site, directory: String, python: String, script: String) throws {
+    guard
+      let mode = DeliveryMode(
+        rawValue: ProcessInfo.processInfo.environment["SORTIE_MODE"] ?? "phone")
+    else {
+      throw DroneFailure.refused("Unknown delivery mode")
+    }
+    self.mode = mode
     self.site = site
     self.directory = directory
+    metre = try MetreLog(directory)
+    direction = try DirectionLog(directory)
     sensor = try VirtualCamera(
       seed: site.world.seed, without: ProcessInfo.processInfo.environment["SORTIE_WITHOUT"] ?? "")
-    codec = try Codec(directory, python, script)
+    codec = try Codec(direction == nil ? directory : "-", python, script)
     seed = site.world.seed
     drone = SimulatedDrone(world: site.world, clock: .virtual)
     guardCore = FlightGuardCore(profile: drone.profile, controls: controls)
@@ -288,7 +310,7 @@ final class LossFlight {
     frame?.time = state.now + Double(link.received) / 1000
     pending.append(
       Pending(row: row, frame: frame, exposure: exposure, due: tick + (link.complete + 49) / 50))
-    if state.flight == .flying && tick % 6 == 0 {
+    if direction == nil && state.flight == .flying && tick % 6 == 0 {
       plan.observe(exposure)
       surface?.observe(exposure)
     }
@@ -315,8 +337,8 @@ final class LossFlight {
 
   @inline(never)
   private func delivery(_ i: Int) -> InputFrame? {
-    if i % 2 == 1 && !pending.isEmpty {
-      pending[pending.count - 1].row.telemetry = snapshot.state.telemetry
+    if let last = pending.last, FlightSample.samplesMotion(picture: last.row.n, tick: i) {
+      last.row.telemetry = snapshot.state.telemetry
     }
     guard let item = pending.first, item.due == i, let frame = item.frame else { return nil }
     return InputFrame(frame, item.row.telemetry)
@@ -328,19 +350,80 @@ final class LossFlight {
   {
     let state = snapshot.state
     let arriving = pending.first?.due == i ? pending.removeFirst() : nil
-    if let result, let item = arriving {
-      latest = result.pose
-      if let depth = result.depth { explorer.observe(depth) }
-      item.row.fix = Fix(latest, item.exposure, result.landmarks)
+    var submitted: DepthView?
+    if let result, let item = arriving, let frame = item.frame {
+      let estimate = result.pose
+      item.row.fix = Fix(estimate, item.exposure, result.landmarks)
+      latest =
+        mode == .phone && !FlightSample.registered(estimate, frame: frame)
+        ? PoseEstimate(time: frame.time, state: .lost) : estimate
+      submitted =
+        mode == .legacy
+        ? result.depth : FlightSample.registeredDepth(result.depth, pose: latest, frame: frame)
+      if let submitted { explorer.observe(submitted) }
+      if mode == .phone, let telemetry = item.row.telemetry {
+        order.update(
+          now: state.now, pose: latest, telemetry: telemetry, map: explorer.freeSpace(),
+          budget: explorer.currentReturnBudget
+        ) {
+          explorer.wish(pose: latest, telemetry: telemetry, now: state.now)
+        }
+      }
     }
-    let wish = explorer.wish(pose: latest, telemetry: state.telemetry, now: state.now)
-    let map = explorer.freeSpace()
+    if mode != .phone {
+      order.appAt = state.now
+      order.wish = explorer.wish(pose: latest, telemetry: state.telemetry, now: state.now)
+      order.space = explorer.freeSpace()
+      order.budget = explorer.currentReturnBudget
+    }
+    let wish = order.wish
+    let map = order.space ?? explorer.freeSpace()
+    let command: FlightGuardCore.OperatorCommand =
+      launch == nil && i >= 20 && latest.usableLock ? .takeOff : .none
+    let input = GuardInputs(
+      prior: guardCore, map: map, now: state.now, appAt: order.appAt, pose: latest,
+      telemetry: state.telemetry, command: command, budget: order.budget,
+      profile: drone.profile)
     let decision = guardCore.step(
       now: state.now, wish: wish, pose: latest, telemetry: state.telemetry,
-      pictureAt: latest.time, space: map, appAt: state.now,
-      command: launch == nil && i >= 20 && latest.usableLock ? .takeOff : .none,
-      returnBudget: explorer.currentReturnBudget)
+      pictureAt: latest.time, space: map, appAt: order.appAt,
+      command: command,
+      returnBudget: order.budget)
+    // Match ScanSim. Only the live decision can acknowledge this wish.
+    // Guard replays below must never advance the explorer's brake state.
+    #if !SORTIE_NO_FEEDBACK
+      #if SORTIE_NO_WIND_READING
+        let wind = drone.profile.wind
+      #else
+        let wind = guardCore.windAllowance
+      #endif
+      explorer.observeGuard(decision.reason, at: state.now, windAllowance: wind)
+    #endif
+    let refusal = try audit.inspect(
+      input, wish: wish, decision: decision, delivered: result != nil || direction != nil,
+      alternatives: direction == nil)
+    if let direction {
+      try direction.append(
+        input, i: i, n: arriving?.row.n, state: state, wish: wish, decision: decision,
+        refusal: refusal, explorer: explorer, paired: arriving?.row.telemetry,
+        exposure: arriving?.exposure, estimate: result?.pose,
+        pictureFlight: arriving?.row.flight, coarse: plan.coarse, close: plan.close,
+        surface: surface?.coverage ?? 0)
+      return decision
+    }
+    try metre?.append(
+      input, wish: wish, decision: decision, options: refusal?.options, truth: state.truth,
+      n: arriving?.row.n,
+      received: result == nil ? nil : arriving?.exposure)
     if var row = arriving?.row {
+      row.refusal = refusal
+      row.pitch = wish.gimbalPitch
+      if let result {
+        row.air = audit.air(latest, map)
+        if let depth = result.depth {
+          row.depth = DepthAudit(depth, submitted: submitted, map: map)
+        }
+      }
       row.phase = wish.phase.rawValue
       row.reason = String(describing: decision.reason)
       row.action = String(describing: decision.action)
@@ -396,10 +479,11 @@ final class LossFlight {
   func run(explorer: isolated DroneExplorer = DroneExplorer()) async throws {
     let mission = try confirm()
     let scan = site.spin()
-    try await raw.begin(scan: scan.padSpin, profile: drone.profile)
+    if direction == nil { try await raw.begin(scan: scan.padSpin, profile: drone.profile) }
     try await main.begin(scan: scan.padSpin, profile: drone.profile)
     try await explorer.configure(mission: mission, aircraftCeiling: 15, legalCeiling: 12)
     try explorer.begin(scan: scan, space: site.world.space, profile: drone.profile, resume: nil)
+    audit.begin(explorer.freeSpace())
     _ = await drone.connect()
     snapshot = await drone.stepSnapshot(0.25)
     var airborne = false
@@ -408,13 +492,21 @@ final class LossFlight {
     guard (1...750).contains(limit) else { throw DroneFailure.refused("Observation length") }
     var truncated = false
     for i in 0..<(limit * 20 + 3) {
+      try direction?.checkpoint(i)
+      if direction != nil && snapshot.state.flight == .flying && i % 5 == 0 {
+        if surface == nil { surface = Surface(site.world) }
+        plan.observe(snapshot.state.truth)
+        surface?.observe(snapshot.state.truth)
+      }
       let finished = airborne && snapshot.state.flight == .grounded || launch == nil && i >= 200
       truncated = truncated || (!finished && i >= limit * 20)
       let done = finished || truncated
       if !done && i % 2 == 0 {
         let original = try capture(i)
-        let result = await raw.observe(original)
-        record(result)
+        if direction == nil {
+          let result = await raw.observe(original)
+          record(result)
+        }
       }
       var result: Observation?
       if let input = delivery(i) { result = await main.observe(input) }
@@ -440,7 +532,7 @@ final class LossFlight {
       landed: airborne && state.flight == .grounded, contact: state.contact,
       remaining: state.telemetry.batteryPercent, coarse: plan.coarse, close: plan.close,
       landingError: (state.truth.body.position - site.world.launch.position).norm,
-      surface: surface?.coverage, last: last, truncated: truncated)
+      surface: surface?.coverage, last: last, truncated: truncated, delivery: mode.rawValue)
     try encoder.encode(outcome).write(to: URL(fileURLWithPath: directory + "/outcome.json"))
   }
 }

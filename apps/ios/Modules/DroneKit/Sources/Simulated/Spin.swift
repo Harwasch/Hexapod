@@ -2,6 +2,37 @@ import DroneKit
 import Foundation
 
 extension SimulatedWorld {
+  /// Assumed handheld drift, pending measured ARKit sweeps. The launch
+  /// mark defines the local origin. Images stay at the physical pose.
+  public func phonePose(_ pose: Pose, time: Double) -> Pose {
+    let phase = Double(seed % 997) * 1.31
+    let t = min(60, max(0, time))
+    let offset = V(sin(phase), 0.3 * cos(0.7 * t + phase), cos(phase)) * (0.003 + 0.0007 * t)
+    let half = 0.0004 * sin(t + phase) + 0.00006 * t * cos(phase)
+    let q = pose.rotation
+    let rotated = q * cos(half) + SIMD4(q.z, q.w, -q.x, -q.y) * sin(half)
+    return Pose(position: pose.position + offset, rotation: rotated)
+  }
+
+  /// Lowering the phone to a pad is part of the sweep. Apply the same
+  /// registration drift, assumed 1.2% range noise and 5% missing rays.
+  public func phoneDepth(camera: Pose, time: Double) -> DepthView {
+    var d = depth(camera: camera, width: 96, height: 54, time: time)
+    var rng = Noise(state: seed ^ time.bitPattern)
+    for i in d.metres.indices {
+      let u = ((Double(i % 96) + 0.5) / 96 - d.lens.cx) / d.lens.fx
+      let v = ((Double(i / 96) + 0.5) / 54 - d.lens.cy) / d.lens.fy
+      let scale = sqrt(1 + u * u + v * v)
+      let inRange = Double(d.metres[i]) * scale <= 5
+      d.metres[i] *= inRange && rng.sample() > -0.90 ? Float(1 + 0.012 * rng.sample()) : 0
+      if Double(d.metres[i]) * scale > 5 { d.metres[i] = 0 }
+    }
+    d.camera = phonePose(camera, time: time)
+    d.relativeError = 0.012
+    d.positionBound = 0.012 + 0.001 * max(0, time)
+    return d
+  }
+
   /// A handheld sweep, including floor and ceiling tilts. Use an odd decimation
   /// so each range sample has exactly the same ray as its source colour pixel.
   public func spinScan(range: Double = 5, rgb: Bool = true, extended: Bool = false) -> SpinScan {
@@ -19,7 +50,7 @@ extension SimulatedWorld {
         let yaw = Double(i) * Double.pi / 4
         let radius = tilt == -0.32 ? -0.94 : extended && tilt > -1 ? 0.32 : 0.10
         let pose = Self.pose(
-          at: launch.position - V(0, 0.06, 0)
+          at: launch.position - V(0, Self.profile.halfExtents.y, 0)
             + V(radius * sin(yaw), (tilt < 0 ? (extended ? 2.05 : 1.78) : 1.38), -radius * cos(yaw)),
           yaw: yaw, pitch: tilt)
         if radius < 0,
@@ -31,8 +62,9 @@ extension SimulatedWorld {
         {
           continue
         }
-        let cam = Camera(pose)
         let time = Double(scan.keyframes.count) * 0.5
+        let registration = phonePose(pose, time: time)
+        let cam = Camera(registration)
         let (view, faces) = raster(pose, lens, 480, 270, time, rgb, true)
         var ranges = [Float](repeating: 0, count: w * h)
         var indices = [UInt32](repeating: .max, count: w * h)
@@ -55,6 +87,7 @@ extension SimulatedWorld {
               continue
             }
             let z = d * (1 + 0.012 * rng.sample())
+            guard z * (ray * ray).sum().squareRoot() <= min(5, range) else { continue }
             values[j] = Float(z)
             indices[j] = UInt32(scan.vertices.count)
             scan.vertices.append(SIMD3<Float>(cam.origin + ray * z))
@@ -72,8 +105,8 @@ extension SimulatedWorld {
         }
         var depth = DepthView(
           time: time, width: w, height: h, metres: values, lens: lens,
-          camera: pose, relativeError: 0.008)
-        depth.positionBound = 0
+          camera: registration, relativeError: 0.012)
+        depth.positionBound = 0.012 + time * 0.001
         if extended {
           depth.clearRanges = ClearRanges(
             metres: ranges, confidence: .init(repeating: 0.9, count: ranges.count))

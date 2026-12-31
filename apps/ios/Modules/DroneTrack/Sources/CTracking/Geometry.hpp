@@ -65,12 +65,15 @@ struct Match {
   V point;
   Pixel pixel;
   double poseSigma = 0;
+  // Relative range uncertainty carried by a triangulated point.
+  double scaleSigma = 0;
 };
 using Matches = std::vector<Match>;
 
 // Pose-only bundle adjustment. Solve for a local camera increment using
 // normalized image derivatives. A redescending weight suppresses moving objects.
-inline bool refine(Pose &pose, const Camera &k, const Matches &m, int iterations, double cutoff) {
+inline bool refine(Pose &pose, const Camera &k, const Matches &m, int iterations, double cutoff,
+                   const Pose *prior = nullptr) {
   for (int iter = 0; iter < iterations; iter++) {
     double a[6][7] = {};
     int used = 0;
@@ -93,6 +96,18 @@ inline bool refine(Pose &pose, const Camera &k, const Matches &m, int iterations
     }
     if (used < 4)
       return false;
+    // Conditional local solve only after ordinary six-axis consensus.
+    // A 20 mm step prior competes with up to twelve independent
+    // regions, not one independent constraint per correlated pixel.
+    if (prior) {
+      V offset = pose.local(prior->p);
+      double w = used * std::pow(cutoff / (k.fx * .02), 2) / 12.;
+      double value[] = {offset.x, offset.y, offset.z};
+      for (int i = 0; i < 3; ++i) {
+        a[i][i] += w;
+        a[i][6] -= w * value[i];
+      }
+    }
     // Symmetric elimination, rejecting rank deficient samples.
     for (int i = 0; i < 6; i++) {
       if (!(a[i][i] > 1e-10))
@@ -127,11 +142,15 @@ struct Fit {
   int cells = 0;
   double rms = 0;
   int bearings = 0;
+  // Set only by direct resection from two verified phone views.
+  double surveyed = -1;
+  double separation = 0;
   int support() const { return std::max(bearings, count()); }
   int count() const { return int(inliers.size()); }
 };
 
-inline Fit consensus(const Camera &k, const Matches &m, Pose seed, bool global) {
+inline Fit consensus(const Camera &k, const Matches &m, Pose seed, bool global,
+                     const Pose *prior = nullptr) {
   Pose best = seed;
   double scale = std::max(0.65, k.w / 480.);
   double limit = 3 * scale;
@@ -166,7 +185,7 @@ inline Fit consensus(const Camera &k, const Matches &m, Pose seed, bool global) 
     if (refine(candidate, k, subset, 7, 200))
       score(candidate);
   }
-  if (highest < 6 || !refine(best, k, m, 6, limit))
+  if (highest < 6 || !refine(best, k, m, 6, limit, prior))
     return {};
   Fit result;
   result.pose = best;

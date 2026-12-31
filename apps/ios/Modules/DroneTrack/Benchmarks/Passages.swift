@@ -20,26 +20,53 @@ extension Pose {
 
 @main
 enum Doorways {
-  static func sample(_ world: SimulatedWorld, _ n: Int, _ route: Int) -> PathSample {
+  static func sample(
+    _ world: SimulatedWorld, _ n: Int, _ route: Int, _ readings: inout ScriptClock?
+  )
+    -> PathSample
+  {
     let path = Passage.doorway
-    if route == 0 || route == 4 { return path.sample(world, n: n) }
+
     func view(_ t: Double) -> Pose {
+      if route == 5 {
+        // Brake over 1 s, creep at one quarter of the source
+        // rate for 1.5 s, then ease to hover in the unscanned room.
+        let u = min(1, max(0, t - 9.3))
+        let w = min(0.5, max(0, t - 11.8))
+        let tick =
+          min(t, 9.3) + u - 0.375 * u * u
+          + 0.25 * min(1.5, max(0, t - 10.3)) + 0.25 * w * (1 - w)
+        return path.view(world, at: tick)
+      }
+      if route == 0 || route == 4 { return path.view(world, at: t) }
       let p = path.view(world, at: t).position
       let f = min(1, max(0, (t - 8) / 4))
       let side = (route == 1 ? -0.36 : route == 2 ? 0.36 : 0) * f * f * (3 - 2 * f)
       let yaw = (route == 3 ? 0.9 * sin(Double.pi * f) : side)
       return SimulatedWorld.pose(at: p + P(side, 0, 0), yaw: yaw)
     }
-    let s = path.sample(world, n: n)
     let t = Double(n) * 0.1
     let body = view(t)
-    var info = s.rawTelemetry
-    let motion = view(t - 0.04)
-    let v = (motion.position - view(t - 0.09).position) / 0.05
-    let a = -2 * atan2(motion.rotation.y, motion.rotation.w)
-    info.attitude = [0, a, 0]
-    info.velocity = P(v.x * cos(a) + v.z * sin(a), v.y, -v.x * sin(a) + v.z * cos(a))
-    return PathSample(n: n, time: s.time, body: body, camera: body, rawTelemetry: info)
+    func source(_ t: Double) -> Telemetry {
+      let motion = view(t)
+      let v = (motion.position - view(t - 0.05).position) / 0.05
+      let a = -2 * atan2(motion.rotation.y, motion.rotation.w)
+      let speed = P(v.x * cos(a) + v.z * sin(a), v.y, -v.x * sin(a) + v.z * cos(a))
+      return Telemetry(
+        receivedAt: t + 0.25, flight: t < 1 ? .grounded : t < 3 ? .takingOff : .flying,
+        motorsOn: t >= 1, batteryPercent: 100 - max(0, t) / 7.2,
+        height: motion.position.y - world.launch.position.y, velocity: speed, attitude: [0, a, 0],
+        gimbalPitch: 0)
+    }
+    let info = readings?.at(n * 2, truth: source) ?? source(t - 0.04)
+    return PathSample(n: n, time: t + 0.25, body: body, camera: body, rawTelemetry: info)
+  }
+
+  // Physical input for experiments varying the receiver or its clock.
+  // Encode exactly once in TimingReplay or Readings before tracking.
+  static func sample(_ world: SimulatedWorld, _ n: Int, _ route: Int) -> PathSample {
+    var source: ScriptClock?
+    return sample(world, n, route, &source)
   }
 
   static func replay(_ tracker: isolated DroneTracker, _ seed: UInt64, _ route: Int, _ path: String)
@@ -49,7 +76,7 @@ enum Doorways {
     var closed = world
     closed.closeDoor()
     var scan = ninthSpin(closed)
-    scan.keyframes.removeAll { $0.depth.positionBound != 0 }
+    scan.keyframes.removeAll { $0.depth.positionBound == 0.06 }
     try tracker.begin(scan: scan, profile: SimulatedWorld.profile)
     var sensor = try VirtualCamera(seed: seed)
     var csv =
@@ -59,8 +86,9 @@ enum Doorways {
     var count = 0
     var greatest = 0.0
     var inherited = 0.0
+    var readings: ScriptClock? = ScriptClock(world)
     for n in 0..<(route == 4 ? 300 : 150) {
-      let r = sample(world, n, route)
+      let r = sample(world, n, route, &readings)
       if n >= 30
         && world.clearance(at: r.body.position, halfExtents: SimulatedWorld.profile.halfExtents)
           <= 0
@@ -112,7 +140,34 @@ enum Doorways {
   }
 
   static func main() async throws {
+    print("Simulated · real DroneTracker", AircraftReadings.Mode.selected.rawValue)
     let path = CommandLine.arguments[1]
+    if path == "--ranch" {
+      for mode in CommandLine.arguments.dropFirst(4) {
+        try await ranch(DroneTracker(), mode, CommandLine.arguments[2], CommandLine.arguments[3])
+      }
+      return
+    }
+    if path == "--level" || path == "--level-prefix" {
+      let dir = CommandLine.arguments[2]
+      try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: false)
+      var ok = true
+      for i in 1...Int(CommandLine.arguments[3])! {
+        let pass = try await level(
+          DroneTracker(), seed: UInt64(i), dir: dir, steps: path == "--level" ? 1040 : 300)
+        ok = ok && pass
+      }
+      if !ok { exit(1) }
+      return
+    }
+    if path == "--readings" {
+      try await sensorComparison(CommandLine.arguments[2])
+      return
+    }
+    if path == "--timing" {
+      try await timingReplay()
+      return
+    }
     try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
     var failures = 0
     let count = Int(CommandLine.arguments[2])!

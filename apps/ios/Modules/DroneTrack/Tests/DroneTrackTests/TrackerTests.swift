@@ -1,7 +1,8 @@
 import DroneKit
-import DroneTrack
 import Foundation
 import Testing
+
+@testable import DroneTrack
 
 @Test func registration() async throws {
   try await checkRegistration(DroneTracker())
@@ -156,7 +157,7 @@ private func pitchedKey(_ tilt: Double) -> SpinScan.Keyframe {
   try verifyGimbal(result)
 }
 
-@Test func conflictingSpeedWidensExposureTimingError() async throws {
+@Test func contradictoryReadingIsEquivalentToMissingSpeed() async throws {
   let key = Room.view(Room.pose(), 0)
   let view = Room.view(Room.pose(0.01), 0.1)
   func measure(_ velocity: XYZ?) async throws -> PoseEstimate {
@@ -170,5 +171,21 @@ private func pitchedKey(_ tilt: Double) -> SpinScan.Keyframe {
   let baseline = try await measure(nil)
   let conflict = try await measure(XYZ(-1, 0, 0))
   #expect(baseline.usableLock && conflict.usableLock)
-  #expect(conflict.velocityError > baseline.velocityError && conflict.error > baseline.error)
+  #expect(conflict.velocityError == baseline.velocityError)
+  #expect(conflict.error == baseline.error)
+  #expect(conflict.velocity == baseline.velocity && conflict.body == baseline.body)
+}
+
+@Test func stuckVelocityNeedsThreeIndependentConfirmations() {
+  var gate = VelocityGate()
+  func accept(_ v: XYZ, optical: XYZ?, fixed: Bool) -> Bool {
+    gate.observe(v, optical: optical, fixed: fixed)
+  }
+  let v = XYZ(0.3, 0, 0)
+  #expect(!accept(.zero, optical: v, fixed: true))
+  #expect(!accept(.zero, optical: nil, fixed: false))
+  for _ in 0..<4 { #expect(!accept(v, optical: v, fixed: false)) }
+  #expect(!accept(v, optical: v, fixed: true))
+  #expect(!accept(v, optical: v, fixed: true))
+  #expect(accept(v, optical: v, fixed: true))
 }

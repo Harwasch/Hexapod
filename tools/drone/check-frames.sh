@@ -16,7 +16,7 @@ for config in "$@"; do
   esac
   dir=$work/$config
   mkdir "$dir"
-  for pkg in DroneKit DroneExplore DroneTrack DroneMission ScanSim; do
+  for pkg in DroneKit DroneMission DroneExplore DroneTrack ScanSim; do
     base=apps/ios/Modules/$pkg
     if [[ $pkg == ScanSim ]]; then base=tools/drone/sim; fi
     for folder in "$base"/Sources/* "$base"/Tests/*; do

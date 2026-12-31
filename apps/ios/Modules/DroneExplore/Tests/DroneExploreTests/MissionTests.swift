@@ -124,12 +124,19 @@ import Testing
   let home = Point(0, 1.26, 1.5)
   let far = Point(0, 1.26, -1.5)
   let sideways = Point(2, 1.26, -1.5)
-  map.rangeError = 0.025
+  let gap = Key(Point(0, 1.26, 0)).column
+  map.precision[gap] = .init(capture: 0, relative: 0.025, scatter: 0)
   #expect(map.canSeePassage(from: sideways, through: .init(0, 1.26, 0), home: home))
   for sign in [-1.0, 1.0] { map.mark(Key(Point(sign * 0.73, 1.26, 0)), solid: true) }
   #expect(map.canSeePassage(from: far, through: .init(0, 1.26, 0), home: home))
   #expect(!map.canSeePassage(from: sideways, through: .init(0, 1.26, 0), home: home))
   #expect(map.canSeePassage(from: home, through: .init(0, 1.26, 0), home: home))
+  map.rangeError = 0.001
+  map.precision[gap] = nil
+  #expect(!map.canSeePassage(from: sideways, through: .init(0, 1.26, 0), home: home))
+  map.rangeError = 0.10
+  map.precision[gap] = .init(capture: 0, relative: 0.01, scatter: 0)
+  #expect(map.canSeePassage(from: sideways, through: .init(0, 1.26, 0), home: home))
 }
 
 @Test func scopeChangesKeepTheHistoryButRecomputeTheShare() throws {

@@ -20,7 +20,7 @@ typedef struct {
 typedef struct {
   DTVec velocity;
   DTVec offset;
-  double altitude, pitch, gimbal, yaw;
+  double altitude, pitch, gimbal, yaw, lag, sampleTime;
   DTPose hint;
   int hasHint, grounded, landing;
 } DTPrior;
@@ -39,6 +39,11 @@ typedef struct {
   double path, sigma, speedScale;
   DTVec bias;
   int depthReason;
+  double geometry, quality, innovation;
+  int precise, cells;
+  double rms;
+  // Contributions to relative depth variance on the last measured grid.
+  double commonVariance, motionVariance, stereoVariance, edgeVariance, footprintVariance;
 } DTMapStats;
 typedef struct {
   int valid, matches, distant;
@@ -49,9 +54,10 @@ typedef struct {
 } DTField;
 DTField dt_field(DTState *, DTLens, const uint8_t *, double, DTPose, double, double, double,
                  float *, int, int);
-double dt_floor(const DTState *);
+double dt_floor(DTState *, double);
 void dt_commit(DTState *, double, double, int);
 double dt_projected_bound(const DTState *, double, double);
+void dt_recover(DTState *, int);
 void dt_drop_bridge(DTState *, double);
 int dt_rotation(DTLens, const uint8_t *, const uint8_t *, double, double, double);
 typedef struct {
@@ -60,6 +66,7 @@ typedef struct {
   int fixed;
 } DTLandmark;
 int dt_forecast(const DTState *, DTPose, DTLens, DTLandmark *, int, int *, int *);
+double dt_endpoint(const DTState *);
 DTMapStats dt_stats(const DTState *);
 DTState *dt_create(void);
 void dt_free(DTState *);

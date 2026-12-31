@@ -73,15 +73,6 @@ private struct Sensor {
     return frame
   }
 
-  func telemetry(_ s: Sample) -> Telemetry {
-    var t = s.telemetry
-    t.receivedAt = s.time - 0.04
-    t.height = (t.height ?? 0) + 0.035 + 0.018 * sin(s.time * 0.21)
-    t.velocity = (t.velocity ?? .zero) * 1.026 + XYZ(0.008, -0.004, -0.012)
-    t.gimbalPitch = (t.gimbalPitch ?? 0) + 0.009
-    t.attitude = (t.attitude ?? .zero) + XYZ(0.01, 0.43 + 0.0008 * s.time, 0)
-    return t
-  }
 }
 
 func runHome(_ id: Int, _ path: String, _ limit: Int, seed: UInt64? = nil) async throws {
@@ -105,6 +96,7 @@ func runHome(_ id: Int, _ path: String, _ limit: Int, seed: UInt64? = nil) async
   try handle.seekToEnd()
   try await tracker.begin(scan: scan, profile: profile)
   var audit = BridgeAudit()
+  var speeds = SpeedAudit()
   var offset = 0.0
   var sensor = Sensor()
   if let seed { sensor.rng = UInt32(truncatingIfNeeded: seed) }
@@ -112,6 +104,14 @@ func runHome(_ id: Int, _ path: String, _ limit: Int, seed: UInt64? = nil) async
   // batteries. No call to begin() at the intervening landings.
   for flight in 0..<(id == 6 && limit == .max ? 3 : 1) {
     let frames = try sortie(world, seconds: id == 6 ? 300 : 240, offset: offset)
+    var readings = AircraftReadings(world: world, mode: .realistic)
+    for row in frames.prefix(limit) {
+      // The archived input is the historical physical sample.
+      var source = row.telemetry
+      source.attitude = source.attitude.map { $0 + XYZ(0.01, 0.43 + 0.0008 * row.time, 0) }
+      source.gimbalPitch = source.gimbalPitch.map { $0 + 0.009 }
+      readings.enqueue(source)
+    }
     var errors = [Double]()
     var worst = 0.0
     var confident = 0
@@ -133,7 +133,7 @@ func runHome(_ id: Int, _ path: String, _ limit: Int, seed: UInt64? = nil) async
             halfExtents: profile.halfExtents) > 0, "Contact at frame \(i)")
       }
       let picture = sensor.picture(s, elapsed: elapsed)
-      let telemetry = sensor.telemetry(s)
+      let telemetry = readings.receive(at: s.time)
       let textured = hasTexture(picture)
       let far = id != 3 && s.video.body.position.z < (world.doorway?.z ?? -.infinity) - 0.12
       let cpu = cpuTime()
@@ -147,6 +147,10 @@ func runHome(_ id: Int, _ path: String, _ limit: Int, seed: UInt64? = nil) async
       let p = s.video.body.position
       let q = result.body?.position ?? XYZ(repeating: .nan)
       let e = distance(p - q)
+      if seed != nil {
+        speeds.record(
+          i, result, stats.anchored != 0, s.video.velocity, e, s.time - result.time, far: far)
+      }
       if seed != nil { audit.observe(i, picture, telemetry, result, p, depth) }
       if e.isFinite { errors.append(e) }
       if result.usableLock {
@@ -186,6 +190,7 @@ func runHome(_ id: Int, _ path: String, _ limit: Int, seed: UInt64? = nil) async
     offset = frames.last!.time + 10
   }
   try audit.write(base)
+  if seed != nil { try speeds.write(base) }
 }
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["LONG_OUT"] != nil))

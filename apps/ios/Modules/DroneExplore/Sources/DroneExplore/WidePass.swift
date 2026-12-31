@@ -14,6 +14,8 @@ struct WidePass {
   var strips = [Strip]()
   var observed = Detail()
   var near = false
+  private var dwellGoal: Flat?
+  private var dwellSince = 0.0
   var crossingFrom: Flat?
   var cameraBias = 0.0
   var broadside = false
@@ -261,7 +263,15 @@ struct WidePass {
     if !returning, let lane = lanes.first {
       let flat = lane - p.flat
       let run = (flat * flat).sum().squareRoot()
+      if dwellGoal != lane {
+        dwellGoal = lane
+        dwellSince = pose.time
+      }
       if run < 0.65 {
+        // A moving turn is already time on this view. Do not add another
+        // full stop at the end of a long strip.
+        if field != nil && pose.time - dwellSince < BearingCommitment.dwell { return hover }
+        dwellGoal = nil
         if lanes.count == 2 {
           aimAcross(from: p, toward: lanes[1])
         }

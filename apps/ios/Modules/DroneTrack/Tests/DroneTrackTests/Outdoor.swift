@@ -96,12 +96,13 @@ func outdoorRun(_ site: SimulatedWorld.Site, _ out: String, high: Bool, seed: UI
       horizontalError: 0.1, verticalError: 0.2))
   let tie = try #require(
     GlobeTie(origin: anchor, spinOrigin: .zero, heading: 0.36, headingError: 0.003))
-  // SimulatedDrone samples noiseless body speed, yaw and barometric height.
-  // Include nonzero sensor errors and decoder timing uncertainty anyway.
+  // F's receiver rounds at 0.1 m/s with gain up to 9%, 2.5 cm/s
+  // correlated offsets per axis and a pressure wave. These are
+  // assumptions for simulation, never a hardware calibration.
   let noise = try #require(
     MotionNoise(
-      speed: 0.03, bias: 0.001, scale: 0.005, height: 0.035,
-      heading: 0.006, yawWalk: 0.0003))
+      speed: 0.055, bias: 0.045, scale: 0.09 / sqrt(3), height: 0.08,
+      heading: 0.035, yawWalk: 0.001))
   try await score(DroneTracker(globeTie: tie, motionNoise: noise), world, name, out, tie, states)
 }
 
@@ -113,6 +114,7 @@ private func score(
   var csv =
     "flight,t,x,y,z,px,py,pz,confidence,error,ms,rss,returning,speed,state,delay,depth,usable,far,textured,glare,jump,sky,keys,points,loops,rays,metric,anchor,path,sigma,gain,bx,bz,cue,bound,clearance,limit,age,field,distant,velocityError,stamp,cpuMS,stereoPoints,stereoInliers\n"
   var audit = BridgeAudit()
+  var speeds = SpeedAudit()
   var worst = 0.0
   var falseSky = 0
   var maps = 0
@@ -121,7 +123,14 @@ private func score(
   var glare = 0
   var depthErrors = [Double]()
   var depthClaims = [Double]()
+  var readings = AircraftReadings(world: world, mode: .realistic)
+  for s in states {
+    var source = s.telemetry
+    source.receivedAt -= 0.04
+    readings.enqueue(source)
+  }
   for (i, s) in states.enumerated() {
+    let telemetry = readings.receive(at: s.time)
     if key.hasPrefix("seed-") {
       try #require(
         world.clearance(at: s.body.position, halfExtents: SimulatedWorld.profile.halfExtents) > 0)
@@ -135,16 +144,19 @@ private func score(
     }
     let cpu = cpuTime()
     let start = DispatchTime.now().uptimeNanoseconds
-    let pose = tracker.track(view.picture, telemetry: s.telemetry)
+    let pose = tracker.track(view.picture, telemetry: telemetry)
     let depth = tracker.takeDepth()
     let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
     let cpuMS = cpuTime() - cpu
     let p = s.body.position
     let q = pose.body?.position ?? XYZ(repeating: .nan)
     let e = distance(p - q)
-    if key.hasPrefix("seed-") { audit.observe(i, view.picture, s.telemetry, pose, p, depth) }
+    if key.hasPrefix("seed-") { audit.observe(i, view.picture, telemetry, pose, p, depth) }
     let age = s.time - pose.time
     let bound = pose.positionBound(age: age)
+    if key.hasPrefix("seed-") {
+      speeds.record(i, pose, tracker.mapStats?.anchored != 0, s.speed, e, age)
+    }
     let (gap, limit) = clearance(world, pose, at: s.time)
     if pose.usableLock {
       #expect((pose.source == .camera) == (tracker.evidence == .camera))
@@ -200,6 +212,7 @@ private func score(
   #expect(falseSky == 0)
   if world.home != SimulatedWorld.Site.factory.rawValue { #expect(glare > 0) }
   try audit.write(out + "/" + key)
+  if key.hasPrefix("seed-") { try speeds.write(out + "/" + key) }
 }
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["OUTDOOR_OUT"] != nil))

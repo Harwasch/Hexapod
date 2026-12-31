@@ -8,6 +8,9 @@ struct Observation {
   Pose pose;
   Matches points;
   double time;
+  // Differential pose error at this endpoint. The spin frame itself
+  // is common and cancels when forming a baseline.
+  double endpoint = 0, angular = 0;
 };
 
 // A point at optical depth z along ray r projects as R*r + t/z.
@@ -42,7 +45,7 @@ struct Epipolar {
     return rho;
   }
 
-  double search(const Patch &patch) const {
+  double search(const Patch &patch, bool close = false) const {
     if (direction.z <= 0.25)
       return 0;
     const Camera &k = image.k;
@@ -54,7 +57,8 @@ struct Epipolar {
     Pixel peak{};
     // Start at the least disparity that could pass triangulation.
     // Range follows the projected baseline, not a room-size distance.
-    for (double rho = std::min(.025, 6. / pixels); rho < 3; rho += std::max(step, 0.055 * rho)) {
+    for (double rho = std::min(.025, 6. / pixels); rho < 3;
+         rho += std::max(step, (close ? 0.012 : 0.055) * rho)) {
       V h = direction + offset * rho;
       if (h.z < 0.5 || h.z > 1.6)
         continue;
@@ -157,6 +161,9 @@ struct Window {
     flatPatch
   };
   Reason reason = noLock;
+  struct Budget {
+    double common = 0, motion = 0, stereo = 0, edge = 0, footprint = 0;
+  } budget;
   void append(const Observation &view, size_t capacity = 12) {
     if (!history.empty() && view.time - history.back().time < 0.12)
       return;
@@ -294,14 +301,21 @@ struct Window {
       nextPhase = (nextPhase + 1) % 2;
 
     const Camera &k = now.image.k;
+    // At close range a 5.5% inverse-depth increment skips several
+    // pixels, enough to miss a narrow grain peak. Densify only for
+    // verified nearby surfaces. No measured depth comes from the prior.
+    const bool close = !field && (now.pose.q * V{0, 0, 1}).y > .90 &&
+                       std::count_if(now.points.begin(), now.points.end(), [&](const Match &m) {
+                         double z = now.pose.local(m.point).z;
+                         return z > .2 && z < 1.6;
+                       }) >= 60;
     int count = 0, tracked = 0, peaks = 0, consistent = 0;
+    std::vector<int> returns;
     double variance = 0;
+    Budget current;
     // Two poses carry spin-scale error. Shared calibration bias cannot
     // be divided by the number of successful patch matches.
     const double common = 0.045 + std::sqrt(2.) * spinSigma;
-    const double duration = now.time - far->time;
-    const double translation = speedNoise * std::sqrt(0.1 * duration) / baseline;
-    const double anglePixels = yawNoise * std::sqrt(duration) * k.fx;
     // A silhouette can support optical flow even when no voxel can
     // be cleared. Retry sparse maps on complementary pixels and fresh
     // exposures, without feeding extra points into pose refinement.
@@ -327,6 +341,15 @@ struct Window {
         if (!near)
           break;
       }
+      // Use the actual pair, including when retrying on a shorter
+      // baseline. Scale error is shared by every patch on this pair.
+      const double duration = now.time - far->time;
+      const double separation = norm(now.pose.p - far->pose.p);
+      const double endpoint = std::hypot(now.endpoint, far->endpoint);
+      const double translation =
+          std::hypot(endpoint, speedNoise * std::sqrt(0.1 * duration)) / separation;
+      const double anglePixels =
+          std::hypot(std::hypot(now.angular, far->angular), yawNoise * std::sqrt(duration) * k.fx);
       const bool addTracks = !extra && augment && tracked < 16;
       if (!field && !addTracks && (!publish || count >= 16))
         break;
@@ -341,7 +364,7 @@ struct Window {
             continue;
           V r = k.ray(p);
           Epipolar a(*far, now.pose, r), b(*near, now.pose, r);
-          double rho = a.search(patch);
+          double rho = a.search(patch, close);
           if (rho == 0)
             continue;
           ++peaks;
@@ -355,7 +378,11 @@ struct Window {
           double z = (sa * sa + sb * sb) / (u * sb * sb + v * sa * sa);
           // A common pose component remains even on agreement. Pixel error
           // projects into range in inverse proportion to parallax.
-          double var = common * common + translation * translation +
+          // Motion almost along the ray gives a much smaller effective
+          // baseline. Use the transverse separation for pose noise.
+          const double transverse = norm(cross(a.direction, a.offset)) / norm(a.direction);
+          double relativeMotion = translation * separation / std::max(.001, transverse);
+          double var = common * common + relativeMotion * relativeMotion +
                        (1 + anglePixels * anglePixels) * sa * sa +
                        0.25 * (v - u) * (v - u) / (u * u);
           if (field) {
@@ -370,11 +397,42 @@ struct Window {
             // independently of whether they can clear a voxel.
             now.points.push_back({now.pose.world(r * z), p});
           }
+          // An unresolved ray cannot borrow certainty from the other
+          // pixels in this view. Use the same limit as broad-view stereo.
+          if (!(var < .04))
+            continue;
           ++consistent;
           if (!publish || (!extra && !interior(texture, p, now.pose.q * r, field)))
             continue;
-          variance += var;
+          // Challenge the centre estimate on each side of a possible
+          // occlusion. A strong edge elsewhere in a patch can move with
+          // a roof while its middle sees a different surface. Refit the
+          // shoulders on the long baseline, perpendicular to the edge.
+          int u0 = int(p.x + .5), v0 = int(p.y + .5);
+          if (!texture.k.inside(p, 12))
+            continue;
+          auto centre = texture.pixels.data() + v0 * texture.k.w + u0;
+          int dx = std::abs(centre[-3] - centre[3]);
+          int dy = std::abs(centre[-3 * texture.k.w] - centre[3 * texture.k.w]);
+          int support = 0;
+          double spread = 0;
+          for (int side : {-4, 4}) {
+            Pixel q{p.x + (dx > dy ? side : 0), p.y + (dx > dy ? 0 : side)};
+            Epipolar test(*far, now.pose, k.ray(q));
+            double uncertainty = 0;
+            auto value = test.triangulate(Patch(now.image, q), u, uncertainty);
+            if (value > 0) {
+              ++support;
+              spread = std::max(spread, std::abs(value / u - 1));
+            }
+          }
+          if (!support || spread > .12 || (support < 2 && !close))
+            continue;
+          variance += var + spread * spread;
+          current.common += common * common;
+          current.motion += relativeMotion * relativeMotion;
           out[y * width + x] = float(z);
+          returns.push_back(y * width + x);
           count++;
         }
     }
@@ -384,6 +442,58 @@ struct Window {
       reason = peaks < 16 ? noMatch : consistent < 16 ? uncertain : flatPatch;
     if (count < 16)
       return 0;
+    // Reject an isolated range layer. A spurious correspondence on
+    // the same edge in both references can agree in inverse depth
+    // while looking through the foreground. Require another ray at
+    // a compatible range. Keep the rejected variance in the budget.
+    std::sort(returns.begin(), returns.end(), [&](int i, int j) { return out[i] < out[j]; });
+    int kept = count;
+    bool edge = false;
+    for (int i = 0; i < count; ++i) {
+      double z = out[returns[i]];
+      bool previous = i && z <= out[returns[i - 1]] * 1.25;
+      bool next = i + 1 < count && out[returns[i + 1]] <= z * 1.25;
+      if (!previous && !next) {
+        out[returns[i]] = 0;
+        --kept;
+      }
+      if (i && !previous)
+        edge = true;
+    }
+    if (kept < 16) {
+      reason = uncertain;
+      return 0;
+    }
+    // A split range distribution is evidence for a depth boundary.
+    // A foreground pixel assigned to the farther surface incurs
+    // (far/near - 1) relative error, not (1 - near/far). Reserve one
+    // such return at the observed range contrast. If this alone would
+    // exhaust the view budget, the grid cannot prove clear air.
+    current.stereo = variance - current.motion - current.common;
+    if (edge) {
+      double lo = 1e10, hi = 0;
+      for (int i : returns)
+        if (out[i] > 0) {
+          lo = std::min(lo, double(out[i]));
+          hi = std::max(hi, double(out[i]));
+        }
+      double contrast = std::max(.5, hi / lo - 1);
+      current.edge = contrast * contrast;
+      variance += current.edge;
+    }
+    // Sparse maps may contain a small cluster of mixed pixels
+    // even without a detected range gap. Budget the footprint of
+    // a single 13 px patch at the two-to-one foreground edge.
+    double footprint = (13. * width / k.w) * (13. * height / k.h);
+    current.footprint = .25 * std::max(0., footprint - (edge ? 1. : 0.));
+    variance += current.footprint;
+    if (!(variance < kept)) {
+      reason = uncertain;
+      return 0;
+    }
+    budget = {current.common / kept, current.motion / kept, current.stereo / kept,
+              current.edge / kept, current.footprint / kept};
+    count = kept;
     reason = measured;
     // Keep the working baseline while it still resolves this surface.
     // A failed measurement advances to the next working distance.

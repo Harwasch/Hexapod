@@ -6,11 +6,14 @@ the aircraft side of the measured client subset independently of the Swift codec
 
 import argparse
 import heapq
+import json
 import math
+import os
 import random
 import selectors
 import socket
 import struct
+import subprocess
 import time
 from functools import reduce
 from operator import xor
@@ -317,7 +320,7 @@ class Aircraft:
         if self.flight != "ground":
             self.energy = max(0, self.energy - dt * 100 / 720)
             if not self.args.frozen:
-                self.battery = int(self.energy)
+                self.battery = self.energy
             elif self.energy < 94 and not self.faulted:
                 self.faulted = True
                 print("Gauge frozen", flush=True)
@@ -325,34 +328,45 @@ class Aircraft:
             self.battery = 12
         if now >= self.next_push:
             self.next_push = now + 0.05
-            motion = bytearray(85)
-            flags = {"ground": 0, "takeoff": 8, "flying": 12, "landing": 12}[self.flight]
-            struct.pack_into("<4h", motion, 16, *(round(v * 10) for v in (self.y, -vz, vx, -vy)))
-            struct.pack_into("<h", motion, 28, round(math.degrees(self.yaw) * 10))
-            motion[30] = 12 if self.flight == "landing" else 6
-            motion[32] = flags
-            power = bytearray(10)
-            power[8] = self.battery
-            power[0] = 8 if self.battery <= 15 else 0
-            camera = bytes([128 if self.record else 0, 0, 0, 0, self.mode]) + bytes(55)
-            frames = frame(3, 2, self.number(), 0, 3, 85, power)
-            frames += self.forward(frame(1, 2, self.number(), 0, 2, 128, camera))
-            frames += self.forward(frame(4, 2, self.number(), 0, 4, 5, pack("h48x", self.pitch)))
-            if self.args.false_ground and self.record and not self.faulted:
-                motion = bytes(85)
-                self.faulted = True
-                print("False ground", flush=True)
-            if self.args.confirm:
-                flag = 32 if self.confirmation else 0
-                frames += frame(3, 14, self.number(), 0, 3, 83, pack("I", flag))
-            if not (self.args.low_battery and self.record and self.flight == "flying"):
-                frames += frame(3, 14, self.number(), 0, 3, 67, motion)
-            self.stream(3, frames)
+            sample = {
+                "time": now,
+                "velocity": [vx, vy, vz],
+                "height": self.y,
+                "yaw": self.yaw,
+                "pitch": math.radians(self.pitch / 10),
+                "battery": self.battery,
+                "flight": {"ground": "grounded", "takeoff": "takingOff"}.get(self.flight, self.flight),
+            }
+            print(json.dumps(sample, allow_nan=False), file=self.receiver.stdin, flush=True)
+            packet = json.loads(self.receiver.stdout.readline())
+            if packet is not None:
+                self.controller_push(packet)
         if now >= self.next_video:
             self.next_video = now + 0.025
             data = self.video[self.offset:self.offset + 600]
             self.offset = (self.offset + len(data)) % len(self.video)
             self.stream(2, data)
+
+    def controller_push(self, packet):
+        motion = bytes(packet["motion"])
+        power = bytes(packet["power"])
+        if self.args.frozen:
+            power = power[:8] + bytes([self.battery]) + power[9:]
+        camera = bytes([128 if self.record else 0, 0, 0, 0, self.mode]) + bytes(55)
+        frames = frame(3, 2, self.number(), 0, 3, 85, power)
+        frames += self.forward(frame(1, 2, self.number(), 0, 2, 128, camera))
+        frames += self.forward(frame(4, 2, self.number(), 0, 4, 5, bytes(packet["gimbal"])))
+        if self.args.false_ground and self.record and not self.faulted:
+            motion = bytes(85)
+            self.faulted = True
+            print("False ground", flush=True)
+        if self.args.confirm:
+            flag = 32 if self.confirmation else 0
+            frames += frame(3, 14, self.number(), 0, 3, 83, pack("I", flag))
+        if os.getenv("DRONE_READINGS") != "missing" and not (
+                self.args.low_battery and self.record and self.flight == "flying"):
+            frames += frame(3, 14, self.number(), 0, 3, 67, motion)
+        self.stream(3, frames)
 
     def run(self):
         selector = selectors.DefaultSelector()
@@ -408,4 +422,11 @@ if __name__ == "__main__":
         parser.add_argument("--" + flag, action="store_true")
     parser.add_argument("--low-battery", action="store_true")
     parser.add_argument("--video", type=Path, default=Path(__file__).with_name("chart.hevc"))
-    Aircraft(parser.parse_args()).run()
+    args = parser.parse_args()
+    directory = Path(__file__).resolve().parents[3] / ".swift-scratch/DroneKit/debug"
+    binary = os.getenv("CONTROLLER_PACKETS", directory / "ControllerPackets")
+    with subprocess.Popen([binary, str(args.seed)], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as receiver:
+        aircraft = Aircraft(args)
+        aircraft.receiver = receiver
+        aircraft.run()

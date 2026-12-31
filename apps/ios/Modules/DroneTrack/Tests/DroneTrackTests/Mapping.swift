@@ -1,4 +1,5 @@
 import DroneKit
+import DroneSimulated
 import Foundation
 import Testing
 
@@ -49,8 +50,10 @@ private func chainBeyondTheFirstView(_ tracker: isolated DroneTracker) throws {
   var mapped = 0
   var observed = 0
   var discovered = 0
+  var worst = 0.0
   // Fly past the front panel and look directly at the previously unseen
   // rear wall. Return along the same arc to close on the original image.
+  var readings = AircraftReadings(seed: 2)
   for i in 0...140 {
     let t = Double(i) * 0.1
     let s = min(t, 14 - t)
@@ -62,9 +65,16 @@ private func chainBeyondTheFirstView(_ tracker: isolated DroneTracker) throws {
       receivedAt: t, flight: .flying, height: 1.3,
       velocity: XYZ(speed * sin(yaw), 0, speed * cos(yaw)), attitude: XYZ(0, yaw + 0.47, 0),
       gimbalPitch: 0)
-    let result = tracker.track(view.picture, telemetry: info)
+    var picture = view.picture
+    let reading = readings.sample(info, clip: &picture)
+    let result = tracker.track(picture, telemetry: reading)
     let snapshot = tracker.mapStats
     let stats = try #require(snapshot)
+    if ProcessInfo.processInfo.environment["TRACK_DIAGNOSTICS"] != nil {
+      print(
+        "turn", i, result.state.rawValue, result.error, result.confidence, stats.anchored,
+        stats.metric, stats.bearings, stats.keyframes, stats.path)
+    }
     if s > 4.2 {
       #expect(stats.anchored == 0)
       let viewMap = tracker.forecast(camera: view.depth.camera, lens: Room.lens)
@@ -84,11 +94,15 @@ private func chainBeyondTheFirstView(_ tracker: isolated DroneTracker) throws {
     }
     if result.usableLock {
       let body = try #require(result.body)
-      #expect(distance(body.position - view.depth.camera.position) < 0.2)
+      let error = distance(body.position - view.depth.camera.position)
+      worst = max(worst, error)
+      #expect(error < 0.2)
+      #expect(error <= result.positionBound(age: 0))
     }
   }
   let snapshot = tracker.mapStats
   let stats = try #require(snapshot)
+  print("Simulated chain worst m", worst, "beyond", locks, "of", observed, "loops", stats.loops)
   #expect(stats.keyframes > 4 && stats.keyframes <= 96)
   #expect(stats.loops > 0)
   #expect(discovered > 0)
@@ -171,6 +185,7 @@ private func verifyOpening(_ tracker: isolated DroneTracker, sky: Bool, range: D
   twin.depth.camera.position.x += 6
   try await tracker.begin(
     scan: Room.scan(Array(repeating: key, count: 19) + [twin]), profile: Room.profile)
+  var readings = AircraftReadings(seed: 2)
   for i in 0..<12 {
     let time = Double(i) * 0.1
     let yaw = time * 0.08
@@ -178,7 +193,7 @@ private func verifyOpening(_ tracker: isolated DroneTracker, sky: Bool, range: D
     let info = Telemetry(
       receivedAt: time, flight: .flying, height: 1.3,
       velocity: .zero, attitude: XYZ(0, yaw + 0.47, 0), gimbalPitch: 0)
-    let value = await tracker.track(frame, telemetry: info)
+    let value = await tracker.track(frame, telemetry: readings.sample(info))
     #expect(value.state == .searching && !value.usableLock && value.camera == nil)
   }
 }
