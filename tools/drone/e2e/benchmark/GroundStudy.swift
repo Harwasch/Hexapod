@@ -106,9 +106,9 @@ enum GroundStudy {
   }
 
   static func run(_ split: String, python: String, script: String) throws {
-    guard ["pilot", "tune", "unseen"].contains(split) else { throw DroneFailure.unsupported }
+    guard ["pilot", "tune", "unseen", "diagnose"].contains(split) else { throw DroneFailure.unsupported }
     let codec = try Codec("-", python, script)
-    print("split,floor,height,pitch,reference,seed,object,hazard,error,matched,clear,rms,worst,peak,bias,broad,cpu,us")
+    print("split,floor,height,pitch,reference,seed,object,hazard,error,matched,clear,rms,worst,peak,bias,broad,cpu,us,failure")
     for (f, floor) in floors.enumerated() {
       for (j, height) in [2.0, 1.0, 0.5, 0.3, 1.2].enumerated() {
         if split == "pilot" && j > 1 { continue }
@@ -141,6 +141,7 @@ enum GroundStudy {
           }
           let reference = SpinScan.Keyframe(picture: picture, depth: depth)
           for (k, kind) in (hazards + controls).enumerated() {
+            if split == "diagnose" && kind != "clean" && kind != "rotors" { continue }
             let scene = render(floor, kind, seed, height, 1, shift, pitch: pitch, ahead: ahead)
             var optics = try VirtualCamera(seed: UInt64(seed * 137 + k))
             if kind == "blur" {
@@ -168,7 +169,7 @@ enum GroundStudy {
             let elapsed = cpuMicroseconds() - cpu
             let stats = result.statistics
             print("\(split),\(floor),\(height),\(Int((pitch * 180 / .pi).rounded())),\(baseline),\(seed),\(kind),\(k < hazards.count ? 1 : 0),\(error),"
-              + "\(stats.matched),\(result.view == nil ? 0 : 1),\(stats.rms),\(stats.worstBlock),\(stats.peak),\(stats.bias),\(stats.broadBias),\(elapsed),\(us)")
+              + "\(stats.matched),\(result.view == nil ? 0 : 1),\(stats.rms),\(stats.worstBlock),\(stats.peak),\(stats.bias),\(stats.broadBias),\(elapsed),\(us),\(stats.failure)")
           }
         }
       }

@@ -22,19 +22,24 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
   Pose now(pose), before(old);
   V c = flip(centre);
   DTGround result{};
+  auto veto = [](int reason) {
+    DTGround rejected{};
+    rejected.failure = reason;
+    return rejected;
+  };
   // Sampling screen for a 2 mm line at the pad centre. Use the
   // foreshortened axis of the floor, not the horizontal image width.
   // This is a veto only. A larger projection still may be invisible.
   double scale = std::min(k.fx, k.fy) * (c.y - now.p.y) / (norm(c - now.p) * now.local(c).z);
-  if (!(scale * .002 >= .15)) return {};
+  if (!(scale * .002 >= .15)) return veto(1);
   int l = k.w, r = 0, t = k.h, b = 0;
   for (double x : {-width, width})
     for (double z : {-width, width})
       for (double y : {-vertical, vertical}) {
         V q = now.local(c + V{x, y, z});
-        if (!(q.z > .1)) return {};
+        if (!(q.z > .1)) return veto(2);
         auto pixel = k.project(q);
-        if (!k.inside(pixel, 1)) return {};
+        if (!k.inside(pixel, 1)) return veto(2);
         int u = int(pixel.x + .5), v = int(pixel.y + .5);
         l = std::min(l, u);
         r = std::max(r, u);
@@ -42,7 +47,7 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
         b = std::max(b, v);
       }
   int w = r - l + 1, h = b - t + 1;
-  if (w < 32 || h < 32 || w * h > 110000) return {};
+  if (w < 32 || h < 32 || w * h > 110000) return veto(1);
   // Homogeneous coordinates for the fixed floor. The old depth test
   // must accompany every pixel, including any registration correction.
   auto warp = [&](double x, double y) {
@@ -51,18 +56,18 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
   };
   V start = warp(l, t), dx = warp(l + 1, t) - start, dy = warp(l, t + 1) - start;
   double height = c.y - before.p.y;
-  if (!(height > .1)) return {};
+  if (!(height > .1)) return veto(3);
   double radius = window * std::max(ref.fx, ref.fy) / height;
-  if (!(radius > 0 && radius <= 24)) return {};
+  if (!(radius > 0 && radius <= 24)) return veto(4);
   int limit = int(std::ceil(radius));
   struct Anchor { Pixel p; int value; };
   std::array<Anchor, 144> anchors;
   for (int i = 0; i < 144; ++i) {
     int x = (2 * (i % 12) + 1) * w / 24, y = (2 * (i / 12) + 1) * h / 24;
     V v = start + dx * x + dy * y;
-    if (!(v.z > .05)) return {};
+    if (!(v.z > .05)) return veto(5);
     Pixel a = ref.project(v);
-    if (!ref.inside(a, limit + 1)) return {};
+    if (!ref.inside(a, limit + 1)) return veto(5);
     anchors[i] = {a, live[(t + y) * k.w + l + x]};
   }
   auto score = [&](double u, double v) {
@@ -88,42 +93,42 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
         if (s < best) { best = s; u = a + step * i; v = d + step * j; }
       }
   }
-  if (std::hypot(u, v) > radius) return {};
+  if (std::hypot(u, v) > radius) return veto(4);
   for (int j = -limit; j <= limit; ++j)
     for (int i = -limit; i <= limit; ++i)
       if ((i-u)*(i-u) + (j-v)*(j-v) >= 4 && costs[j + limit][i + limit] <= 1.5 * best + 9)
-        return {};
+        return veto(4);
   result = {l, t, r, b, 0, std::hypot(u, v)};
   double energy = 0;
   bool exposed = true;
   for (int y = 0; y < h; ++y) {
     V ray = start + dy * y;
     for (int x = 0; x < w; ++x, ray = ray + dx) {
-      if (!(ray.z > .05)) return {};
+      if (!(ray.z > .05)) return veto(5);
       Pixel a = ref.project(ray);
       a.x += u;
       a.y += v;
-      if (!ref.inside(a, 0)) return {};
+      if (!ref.inside(a, 0)) return veto(5);
       V direction = ref.ray(a);
       double down = (before.q * direction).y;
-      if (!(down > .3)) return {};
+      if (!(down > .3)) return veto(5);
       Pixel g = depth.project(direction);
-      if (!(g.x >= -.5 && g.y >= -.5 && g.x < depth.w - .5 && g.y < depth.h - .5)) return {};
+      if (!(g.x >= -.5 && g.y >= -.5 && g.x < depth.w - .5 && g.y < depth.h - .5)) return veto(3);
       int gx = int(g.x + .5), gy = int(g.y + .5);
       if (side) {
         // A separately measured world grid. Each contributing cell has
         // direct returns at two or more distinct spin exposures.
         V offset = flip(before.world(direction * (height / down))) - origin;
         double tx = offset.x / step, tz = offset.z / step;
-        if (!(tx >= 0 && tx < side && tz >= 0 && tz < side)) return {};
+        if (!(tx >= 0 && tx < side && tz >= 0 && tz < side)) return veto(3);
         int cell = 2 * (int(tz) * side + int(tx));
         if (!(intervals[cell] >= centre.y - .05 && intervals[cell + 1] <= centre.y + .05))
-          return {};
+          return veto(3);
       } else {
         double z = ranges[gy * depth.w + gx];
         double cellDown = (before.q * depth.ray({double(gx), double(gy)})).y;
         if (!(z > 0 && std::abs(z * cellDown - height) + bound + 3 * relative * z <= .05))
-          return {};
+          return veto(3);
       }
       int index = (y + t) * k.w + x + l;
       int predicted = int(sample(base, ref.w, a) + .5);
@@ -183,6 +188,11 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
   result.matched = exposed && detail && result.rms <= 8 && result.worstBlock <= 12 &&
                    result.peak <= (near ? 44 : 36) && result.bias <= (near ? 9 : 5) &&
                    result.broadBias <= 3.2;
+  if (!result.matched) {
+    if (!exposed) result.failure = 6;
+    else if (!detail) result.failure = 7;
+    else result.failure = 8;
+  }
   // Check short, same-sign runs in eight directions. A cable can be
   // narrower than the square windows. Require many individually unusual
   // samples so a single hot pixel cannot dominate this statistic.
@@ -207,6 +217,7 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
             }
             if (count >= 5 && std::abs(sum) >= 90) {
               result.matched = 0;
+              result.failure = 9;
               return result;
             }
           }
