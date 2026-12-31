@@ -297,8 +297,9 @@ extension Volume {
   func canSeePassage(from p: Point, through q: Point, home: Point) -> Bool {
     for axis in [0, 2] {
       let other = 2 - axis
-      guard (home[other] - q[other]) * (p[other] - q[other]) < 0,
-        4 * (precision[Key(q).column]?.relative ?? rangeError) * abs(p[axis] - q[axis]) > Key.size
+      let offset = abs(p[axis] - q[axis])
+      guard (home[other] - q[other]) * (p[other] - q[other]) < 0, offset > 0,
+        4 * (precision[Key(q).column]?.relative ?? .infinity) * offset > Key.size
       else { continue }
       func wall(_ sign: Double) -> Bool {
         for n in 2...7 {

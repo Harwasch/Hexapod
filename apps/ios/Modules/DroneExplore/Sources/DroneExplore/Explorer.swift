@@ -493,6 +493,12 @@ public actor DroneExplorer: DroneExploring {
       !landing, wish.phase != .done, wish.phase != .hover || wish.gimbalPitch != nil
     else { return wish }
     if let previous, pose.time > previous { interval = pose.time - previous }
+    if transit != nil
+      && (pose.source != .camera || pose.camera == nil || pose.confidence < 0.75
+        || pose.error > 0.08)
+    {
+      return .init(phase: .hover)
+    }
     if steeringGoal != goalPosition {
       steeringGoal = goalPosition
       guidance.bearing = BearingCommitment()
@@ -540,12 +546,7 @@ public actor DroneExplorer: DroneExploring {
       {
         wish = alternative
       }
-      if let transit, transit.straight {
-        // No bend, corrective yaw or sideways correction inside the frame.
-        let axis = transit.door.forward
-        if wish.velocity.cross(axis).length > 1e-7 { wish.velocity = .zero }
-        wish.turn = 0
-      }
+      if let transit { wish = transit.constrain(wish) }
       if drift.expired && transit != nil {
         transit?.refuse(at: now)
       } else if drift.expired && positioning {
@@ -565,7 +566,8 @@ public actor DroneExplorer: DroneExploring {
     }
     sentMove = wish.velocity.length > 0
     wish.gimbalPitch = nil
-    guard pose.confidence >= 0.75, pose.error <= 0.08, pose.source == .camera,
+    guard transit?.straight != true, pose.confidence >= 0.75, pose.error <= 0.08,
+      pose.source == .camera,
       let optical = pose.camera, optical.sane, let stage
     else { return wish }
     let measured = t.gimbalPitch ?? asin(max(-1, min(1, optical.rotate(Point(0, 0, -1)).y)))
@@ -674,7 +676,7 @@ public actor DroneExplorer: DroneExploring {
       if action != .resume {
         previousYaw = nil
         dwellPicture = nil
-        if action == .hold { return hover }
+        if action == .hold || transit != nil { return hover }
         // Only VisualGuidance may replace this zero-motion request with
         // a checked retreat. A prolonged failure still triggers return.
         if reacquireUntil == 0 { reacquireUntil = now + 1.5 }

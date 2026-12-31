@@ -49,6 +49,9 @@ private func ask(
   }
   let start = ask(&run, map, 18, measured: true)
   #expect(abs(run.seconds - 16) < 0.01)
+  #expect(run.constrain(.init(phase: .explore, velocity: -door.forward * 0.02)).phase == .hover)
+  #expect(run.constrain(.init(phase: .explore, velocity: Point(0.001, 0, -0.1))).phase == .hover)
+  #expect(run.constrain(.init(phase: .explore, velocity: door.forward * 0.1, turn: 0.1)).turn == 0)
   #expect(start.velocity.z < 0 && start.turn == 0 && start.velocity.x == 0)
   #expect(ask(&run, map, 19, position: door.centre).turn == 0)
   #expect(ask(&run, map, 20, position: door.centre + door.forward * 0.62).phase == .hover)

@@ -23,6 +23,17 @@ struct DoorTransit {
     deadline = now + 16
   }
 
+  /// Drift shaping can propose a bend or a small correction toward
+  /// its anchor. Neither may replace the specific straight sweep.
+  func constrain(_ wish: FlightWish) -> FlightWish {
+    guard straight else { return wish }
+    let axis = stage == .crossing ? door.forward : -door.forward
+    guard wish.velocity.sane, wish.velocity.cross(axis).length < 1e-7,
+      (wish.velocity * axis).sum() > 0
+    else { return .init(phase: .hover) }
+    return .init(phase: wish.phase, velocity: wish.velocity)
+  }
+
   mutating func refuse(at now: Double) {
     if stage == .crossing {
       stage = .retreat
