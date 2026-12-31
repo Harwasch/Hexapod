@@ -18,7 +18,7 @@ private struct Closed: FreeSpace {
 /// detour, including turns and gimbal sweeps. The reserve is separate.
 struct FlightBudget {
   // The guard needs time for the inspection and the descent itself.
-  static let touchdown = 14.0 + 6
+  static let touchdown = FlightGuardCore.returnPrice(travel: 0, landing: 14 + 6)
 
   static func travel(from start: Point, path: [Point]) -> Double {
     var last = start
@@ -79,6 +79,7 @@ public actor DroneExplorer: DroneExploring {
   private var rejectedAt: Double?
   private var budget: Double?
   private var sinceProgress = 0.0, closest = Double.infinity
+  public private(set) var homeRoute: ExplorerHomeRoute?
   public private(set) var returnSeconds = 0.0
 
   private let trackerAware: Bool
@@ -135,7 +136,7 @@ public actor DroneExplorer: DroneExploring {
   /// Allows an isolated control tick to read the budget alongside its map
   /// without opening a suspension point between the two.
   public var currentReturnBudget: ReturnBudget {
-    guard survey != nil, !routeHome.isEmpty else { return .noKnownWayHome }
+    guard survey != nil, !routeHome.isEmpty, returnSeconds.isFinite else { return .noKnownWayHome }
     return .seconds(returnSeconds + passageReserve)
   }
 
@@ -205,6 +206,7 @@ public actor DroneExplorer: DroneExploring {
     interval = 0.1
     rejectedAt = nil
     budget = nil
+    homeRoute = nil
     returnSeconds = FlightBudget.touchdown
     routeHome = [home]
     exhaustion = .infinity
@@ -500,6 +502,7 @@ public actor DroneExplorer: DroneExploring {
   }
 
   public func wish(pose: PoseEstimate, telemetry t: Telemetry, now: Double) -> FlightWish {
+    homeRoute = nil
     positioning = false
     sentMove = false
     let previous = lastPose?.time
@@ -696,6 +699,14 @@ public actor DroneExplorer: DroneExploring {
     exhaustion = min(exhaustion, now + profile.flightSeconds * percent / 100)
     let remaining = exhaustion - now - reserve - passageReserve
     budget = max(0, remaining)
+    let age = now - min(t.receivedAt, pose.time)
+    func updatePrice() {
+      let descent = abs((routeHome.last ?? home).y - home.y) / 0.18
+      let quote = FlightBudget.price(path: routeHome, pose: pose, age: age, map: map,
+        profile: profile, landing: FlightBudget.touchdown + descent)
+      homeRoute = quote?.proposal
+      returnSeconds = quote?.total ?? .infinity
+    }
     if trackerAware, pose.source == .camera, pose.camera != nil, remaining > returnSeconds + 32 {
       let strong =
         pose.forApproach(at: now)
@@ -750,7 +761,7 @@ public actor DroneExplorer: DroneExploring {
       {
         positioning = true
         routeHome = [home]
-        returnSeconds = FlightBudget.travel(from: p, path: routeHome) + FlightBudget.touchdown
+        updatePrice()
         sinceProgress = now
         return request
       }
@@ -763,13 +774,14 @@ public actor DroneExplorer: DroneExploring {
     if var pass {
       let result = pass.wish(
         map: map, profile: profile, body: body, pose: pose, remaining: remaining, now: now,
-        field: trackerAware ? survey.landmarks : nil)
+        field: trackerAware ? survey.landmarks : nil, observationAge: age)
       path =
         pass.returning
         ? Array(pass.breadcrumb.reversed())
         : pass.lanes.map { Point($0.x, pass.desiredHeight, $0.y) }
       self.pass = pass
       returnSeconds = pass.countdown
+      homeRoute = pass.quote?.proposal
       routeHome = Array(pass.breadcrumb.reversed())
       if inspectingPad || pass.atPad(p) {
         inspectingPad = true
@@ -787,25 +799,20 @@ public actor DroneExplorer: DroneExploring {
     if let first = routeHome.first, map.clear(p, first, box),
       zip(routeHome, routeHome.dropFirst()).allSatisfy({ map.clear($0, $1, box) })
     {
-      returnSeconds =
-        FlightBudget.travel(from: p, path: routeHome) + FlightBudget.touchdown + abs(
-          (routeHome.last ?? home).y - home.y) / 0.18
+      // Keep the already proved route.
     } else if let above = map.padApproach(from: p, home: home, box: box) {
       routeHome = [above]
-      returnSeconds =
-        FlightBudget.travel(from: p, path: routeHome) + FlightBudget.touchdown + abs(p.y - home.y)
-        / 0.18
     } else if map.clear(p, home, box) {
       routeHome = [home]
-      returnSeconds = FlightBudget.travel(from: p, path: routeHome) + FlightBudget.touchdown
     } else {
       routeHome =
         (p - home).length < 5
         ? Routes(map: map, box: box, from: p, home: home).path(to: home) : []
       if routeHome.isEmpty { routeHome = map.fineReturn(from: p, to: home, box: box) }
       if routeHome.isEmpty { return .init(phase: .hover, gimbalPitch: -1.48) }
-      returnSeconds = FlightBudget.travel(from: p, path: routeHome) + FlightBudget.touchdown
     }
+    updatePrice()
+    guard returnSeconds.isFinite else { return hover }
     // Reserve half the usable confidence interval (0.5...1) for
     // re-localization and the checked return. Never translate on weak lock.
     if inspectingPad && padPass.expired(at: now) {
