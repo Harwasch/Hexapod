@@ -22,6 +22,7 @@ IDENTITY = {
     ("POST", "/invites/accept"),
     ("POST", "/me/founder"),
     ("POST", "/guest-scans/claim"),
+    ("POST", "/guest-scans/import"),
     ("POST", "/places/pairing/redeem"),
     ("DELETE", "/me"),
     ("POST", "/organization/leave"),

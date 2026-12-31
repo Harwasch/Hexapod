@@ -13526,6 +13526,47 @@
         "title": "ImageRegistrationResult",
         "type": "object"
       },
+      "ImportRecording": {
+        "additionalProperties": false,
+        "properties": {
+          "captureId": {
+            "format": "uuid",
+            "title": "Captureid",
+            "type": "string"
+          },
+          "confirmed": {
+            "title": "Confirmed",
+            "type": "boolean"
+          },
+          "organizationId": {
+            "format": "uuid",
+            "title": "Organizationid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "captureId",
+          "organizationId",
+          "confirmed"
+        ],
+        "title": "ImportRecording",
+        "type": "object"
+      },
+      "ImportedRecording": {
+        "additionalProperties": false,
+        "properties": {
+          "captureId": {
+            "format": "uuid",
+            "title": "Captureid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "captureId"
+        ],
+        "title": "ImportedRecording",
+        "type": "object"
+      },
       "ImproveAccepted": {
         "additionalProperties": false,
         "properties": {
@@ -43643,6 +43684,52 @@
           }
         ],
         "summary": "Claim Guest Scan",
+        "tags": [
+          "places"
+        ]
+      }
+    },
+    "/api/v1/guest-scans/import": {
+      "post": {
+        "operationId": "import_recording_api_v1_guest_scans_import_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportRecording"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportedRecording"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "customerSession": []
+          }
+        ],
+        "summary": "Import Recording",
         "tags": [
           "places"
         ]

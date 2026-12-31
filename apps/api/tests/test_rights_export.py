@@ -20,7 +20,7 @@ from app.models.base import utcnow
 from app.models.privacy import DataExport
 from app.models.scene import Revision, Scene, SceneEvent, ScenePreview, SceneScan, Sensor
 from app.storage import S3Storage, get_storage
-from tests.test_organizations import login
+from tests.test_organizations import V, login
 from tests.test_privacy import P, home
 from tests.test_privacy import rights as rights
 from tests.test_privacy import settings as settings
@@ -276,7 +276,9 @@ def test_routes(rights: TestClient, settings: Settings, db: Session) -> None:
     from tests.test_scan_lockdown import routes
 
     operations = {(m, p) for m, p, _ in routes(rights)}
-    assert len(operations) == 505
+    assert len(operations) == 506
+    phone_import = ("POST", V + "/guest-scans/import")
+    assert phone_import in operations and gate.ROLE_TABLE[phone_import] == "editor"
     expected = {(m, p) for m, p in operations if p.startswith(P)}
     assert expected == set(gate.PRIVACY_ROUTES) | {
         ("POST", P + "/records"),

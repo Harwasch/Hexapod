@@ -744,6 +744,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/guest-scans/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Import Recording */
+        post: operations["import_recording_api_v1_guest_scans_import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/health": {
         parameters: {
             query?: never;
@@ -11949,6 +11966,29 @@ export interface components {
             /** Warnings */
             warnings: string[];
         };
+        /** ImportedRecording */
+        ImportedRecording: {
+            /**
+             * Captureid
+             * Format: uuid
+             */
+            captureId: string;
+        };
+        /** ImportRecording */
+        ImportRecording: {
+            /**
+             * Captureid
+             * Format: uuid
+             */
+            captureId: string;
+            /** Confirmed */
+            confirmed: boolean;
+            /**
+             * Organizationid
+             * Format: uuid
+             */
+            organizationId: string;
+        };
         /** ImproveAccepted */
         ImproveAccepted: {
             /**
@@ -21077,6 +21117,8 @@ export type SchemaImageControlPoint = components['schemas']['ImageControlPoint']
 export type SchemaImageRegistrationCreate = components['schemas']['ImageRegistrationCreate'];
 export type SchemaImageRegistrationRead = components['schemas']['ImageRegistrationRead'];
 export type SchemaImageRegistrationResult = components['schemas']['ImageRegistrationResult'];
+export type SchemaImportedRecording = components['schemas']['ImportedRecording'];
+export type SchemaImportRecording = components['schemas']['ImportRecording'];
 export type SchemaImproveAccepted = components['schemas']['ImproveAccepted'];
 export type SchemaImproveOption = components['schemas']['ImproveOption'];
 export type SchemaImproveOptions = components['schemas']['ImproveOptions'];
@@ -24322,6 +24364,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    import_recording_api_v1_guest_scans_import_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportRecording"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportedRecording"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

@@ -172,3 +172,57 @@ Require the original verified subject when finishing a pre-move request. R420 us
 Keep pending Draw cleanup discoverable after place deletion. R421 uses `test_rights_recovery::test_provider_settlement`.
 
 Keep the release response for a missing recovery route. R422 uses `test_join_off::test_rollback_absence`.
+
+Only the original installation can import a phone recording. R423 uses `test_phone_import::test_import`.
+
+Require an explicit choice of the selected organization. R424 uses `test_phone_import::test_import`.
+
+Require affirmative confirmation of a phone import. R425 uses `test_phone_import::test_import`.
+
+Do not accept an integer as import confirmation. R426 uses `test_phone_import::test_import`.
+
+Only Editors or higher may import. R427 uses `test_phone_import::test_import`.
+
+Require current recording agreement for an import. R428 uses `test_phone_import::test_import`.
+
+Only move a recording from the shared phone account. R429 uses `test_phone_import::test_source`.
+
+Leave registered sites in place. R430 uses `test_phone_import::test_source`.
+
+Leave expired recordings in place. R431 uses `test_phone_import::test_source`.
+
+Require a recording receipt from the original registration. R432 uses `test_phone_import::test_source`.
+
+Only move phone recordings. R433 uses `test_phone_import::test_source`.
+
+Import only supported phone archives. R434 uses `test_phone_import::test_source`.
+
+Leave proposed site captures in place. R435 uses `test_phone_import::test_source`.
+
+Leave live recording references in place. R436 uses `test_phone_import::test_source`.
+
+Leave attached recordings with their scan. R437 uses `test_phone_import::test_source`.
+
+Every segment must come from that installation. R438 uses `test_phone_import::test_source`.
+
+Record the import once for the chosen organization. R439 uses `test_phone_import::test_import`.
+
+Serialize ownership changes on the recording. R440 uses `test_phone_import::test_locked`.
+
+A later history binding does not authorize import. R441 uses `test_phone_import::test_late_binding`.
+
+Keep a registration receipt for the phone recording. R442 uses `test_phone_import::test_import`.
+
+Keep phone import absent without data rights. R443 uses `test_phone_import::test_import`.
+
+Return control to the chosen account. R444 uses `test_phone_import::test_import`.
+
+Require the original registration to include an installation. R445 uses `test_phone_import::test_late_binding`.
+
+Serialize a transfer with phone registration. R446 uses `test_phone_import::test_locked`.
+
+Count the import against the scan budget. R447 uses `test_phone_import::test_locked`.
+
+Count existing uploads against storage before accepting a transfer. R448 uses `test_phone_import::test_import_storage`.
+
+Remove shared phone control from the imported recording. R449 uses `test_phone_import::test_import_storage`.

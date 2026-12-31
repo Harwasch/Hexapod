@@ -159,7 +159,8 @@ def create_capture(
                 guest_capture_id=capture.id,
                 document=RECORDING,
                 version=recording_version,
-                surface="phone",
+                # Only the installation present at registration may move a bundle.
+                surface="phone-unbound" if scan_id and not device else "phone",
             )
         )
     if scan_id is not None:

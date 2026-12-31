@@ -807,6 +807,7 @@ PRIVACY_ROUTES = {
 }
 _RECORDING = _compile(
     [
+        ("POST", V1 + "/guest-scans/import"),
         ("POST", V1 + "/guest-scans"),
         ("POST", V1 + "/phone/captures"),
         ("POST", V1 + "/places/phone"),
@@ -827,6 +828,7 @@ _RECORDING = _compile(
 )
 ORGANIZATION_ROUTES = {
     **PRIVACY_ROUTES,
+    ("POST", V1 + "/guest-scans/import"): "editor",
     ("POST", V1 + "/shares/open"): "viewer",
     ("GET", V1 + "/people/me"): "viewer",
     ("PATCH", V1 + "/people/me"): "viewer",

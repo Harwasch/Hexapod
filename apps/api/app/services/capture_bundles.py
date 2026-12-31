@@ -79,7 +79,16 @@ def begin(
     value = payload.model_copy(
         update={"slug": slug, "metadata": {**payload.metadata, "bundleFormat": requested}}
     )
-    return captures.create_capture(db, value, scan_id=bundle_id, device=device, owner=owner)
+    return captures.create_capture(
+        db,
+        value,
+        scan_id=bundle_id,
+        device=device,
+        owner=owner,
+        recording_version=(
+            phone_settings.recording_version if phone_settings and phone_settings.rights else None
+        ),
+    )
 
 
 def bind(db: Session, capture: Capture, device: str | None) -> None:

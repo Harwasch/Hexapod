@@ -681,9 +681,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         app.include_router(organizations_router, prefix=api_v1.prefix)
         if settings.rights:
+            from app.api.v1.phone_import import router as import_router
             from app.api.v1.privacy import router as privacy_router
 
             app.include_router(privacy_router, prefix=api_v1.prefix)
+            app.include_router(import_router, prefix=api_v1.prefix)
     if not settings.rights:
         # No published Privacy API while off. Keep the two ticket operations until drained.
         from starlette.routing import Route, Router
