@@ -4,7 +4,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from tests.test_signin import ME, SITE, bearer, token
+from tests.test_scan_lockdown import bearer, token
+from tests.test_signin import ME, SITE
 from tests.test_signin import api as api
 
 
