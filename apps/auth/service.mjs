@@ -391,14 +391,8 @@ export async function handle(req, env, db, path, transport, createAuth = betterA
       refuse(403);
     if (path === "/sign-in/sso") input = { providerId: provider, callbackURL: input.callbackURL };
   }
-  const deactivate = scim && (await directory(db, env, req, input, path, refuse));
-  if (deactivate) {
-    // A replacement that removes access may not write other fields on a lapsed plan.
-    input = {
-      schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
-      Operations: [{ op: "replace", path: "active", value: false }],
-    };
-  }
+  let deactivate = false;
+  if (scim) ({ input, deactivate } = await directory(db, env, req, input, path, refuse));
   const callback = path.startsWith("/sso/") || path === "/callback/google";
   const providerId = path.split("/").pop();
   const intent = callback ? await consume(db, req, url, raw, providerId, acs, refuse) : null;

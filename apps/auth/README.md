@@ -62,7 +62,8 @@ checks before accepting a renewed bearer. Never persist the bearer in the browse
   Use `/auth/scim/v2/Users`. Provisioning alone grants no membership.
   Removal of the final Owner marks the team for staff. A new invitation or directory
   entry made after the removal clears its `signin_removed` record. Joining the team
-  always takes an invitation.
+  always takes an invitation. The usual Okta and Entra requests work; map only the
+  company address, since other attributes are dropped and other domains refused.
 - API `AUTH_ISSUERS` is a JSON array of unique `issuer`, `audience`, `jwks`
   entries. Mark exactly one `hosted: true`. Its issuer and audience both equal
   the site origin, with keys at `/auth/.well-known/jwks.json`. Use the actual

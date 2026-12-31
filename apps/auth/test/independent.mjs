@@ -403,4 +403,144 @@ export async function independentTests(kit) {
     );
     ensure(rows[0].email === person.address, "attached to the former person");
   });
+  const scim = (method, target, body) =>
+    client().hit(directory.path + (target ? "/" + target : ""), body, directory.cred, method);
+  const patchOp = "urn:ietf:params:scim:api:messages:2.0:PatchOp",
+    core = "urn:ietf:params:scim:schemas:core:2.0:User",
+    enterprise = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User";
+  const operations = (...Operations) => ({ schemas: [patchOp], Operations });
+  await test("ordinary Okta and Entra requests work and addresses stay strict", async () => {
+    const address = "okta-made@example.com",
+      other = "entra-made@example.com";
+    const okta = {
+      schemas: [core],
+      userName: address,
+      name: { givenName: "Sample", familyName: "Person", middleName: "" },
+      emails: [{ primary: true, value: address, type: "work", display: address }],
+      displayName: "Sample Person",
+      locale: "en-US",
+      externalId: randomUUID(),
+      groups: [],
+      password: "never-stored-anywhere",
+      active: true,
+    };
+    const entra = {
+      schemas: [core, enterprise],
+      externalId: randomUUID(),
+      userName: other,
+      active: "True",
+      emails: [{ primary: "True", type: "work", value: other }],
+      meta: { resourceType: "User" },
+      name: { formatted: "Second Person", familyName: "Person", givenName: "Second" },
+      roles: [],
+      [enterprise]: { department: "Example", manager: { value: "example" } },
+    };
+    const made = [];
+    for (const body of [okta, entra]) {
+      const r = await scim("POST", null, body);
+      ensure(r.status === 201 && r.data.active === true, "create " + r.why);
+      made.push(r.data.id);
+    }
+    const kept = await db.query('SELECT u::text FROM auth."scimUser" u WHERE id=ANY($1)', [made]);
+    ensure(!/never-stored|department/.test(JSON.stringify(kept.rows)), "kept unknown attributes");
+    const put = await scim("PUT", made[0], { ...okta, id: made[0], displayName: "Renamed" });
+    ensure(put.status === 200 && put.data.displayName === "Renamed", "replace " + put.why);
+    const changed = await scim(
+      "PATCH",
+      made[1],
+      operations(
+        { op: "Replace", path: 'emails[type eq "work"].value', value: other },
+        { op: "Replace", path: "name.familyName", value: "Changed" },
+        { op: "Add", path: core + ":title", value: ["Lead"] },
+        { op: "Add", path: enterprise + ":manager", value: [{ value: "example" }] },
+        { op: "Add", value: { DisplayName: "Entra Changed", [enterprise + ":department"]: "x" } },
+      ),
+    );
+    ensure(
+      changed.status === 200 &&
+        changed.data.name.familyName === "Changed" &&
+        changed.data.displayName === "Entra Changed" &&
+        changed.data.title === "Lead",
+      "patch " + changed.why,
+    );
+    const nothing = await scim(
+      "PATCH",
+      made[1],
+      operations({ op: "Add", path: "manager", value: [{ value: "example" }] }),
+    );
+    ensure(nothing.status === 200 && nothing.data.id === made[1], "unknown only " + nothing.why);
+    for (const [path, value] of [
+      ['emails[type eq "work"].value', "out@elsewhere.example"],
+      ['emails[type eq "home"].value', "someone@example.com"],
+      ["emails[primary eq true].value", "someone@example.com"],
+      ["emails.value", "someone@example.com"],
+      [core + ":USERNAME", "someone@example.com"],
+      ["Emails", [{ VALUE: "out@elsewhere.example", primary: true }]],
+    ])
+      for (const op of [
+        { op: "Replace", path, value },
+        { op: "Add", value: { [path]: value } },
+      ]) {
+        const r = await scim("PATCH", made[1], operations(op));
+        ensure([400, 403, 409].includes(r.status), path + " " + r.status);
+      }
+    const after = await scim("GET", made[1]);
+    ensure(
+      after.data.userName === other && after.data.emails.every((e) => e.value === other),
+      "address moved",
+    );
+  });
+  await test("a deactivation in any shape works on a lapsed plan", async () => {
+    const entry = (person) => ({ ...directory.entry, userName: person.address });
+    const shapes = {
+      text: () => ["PATCH", operations({ op: "Replace", path: "active", value: "False" })],
+      pathless: () => ["PATCH", operations({ op: "replace", value: { active: "false" } })],
+      mixed: () => [
+        "PATCH",
+        operations({ op: "Replace", value: { Active: false, displayName: "Leaving" } }),
+      ],
+      several: () => [
+        "PATCH",
+        operations(
+          { op: "Add", path: enterprise + ":department", value: "x" },
+          { op: "Add", path: core + ":active", value: [false] },
+        ),
+      ],
+      replaced: (person) => ["PUT", { ...entry(person), ACTIVE: "False", groups: [] }],
+    };
+    for (const [name, shape] of Object.entries(shapes)) {
+      const person = await employee("lapsed-" + name);
+      try {
+        await db.query("UPDATE accounts SET plan='lapsed' WHERE id=$1", [org]);
+        const [method, body] = shape(person);
+        const r = await scim(method, person.entry.id, body);
+        ensure(r.status === 200 && r.data.active === false, name + " " + r.why);
+      } finally {
+        await db.query("UPDATE accounts SET plan='default' WHERE id=$1", [org]);
+      }
+      const { rowCount } = await db.query(
+        "SELECT FROM memberships WHERE person_id=$1 AND account_id=$2",
+        [person.who, org],
+      );
+      ensure(!rowCount, name + " still a member");
+    }
+  });
+  await test("a directory entry still updates after its member changed address", async () => {
+    const person = await employee("renamed-member"),
+      body = { ...directory.entry, ...pick(person.entry), displayName: "Updated" };
+    await db.query('UPDATE auth."user" SET email=$2 WHERE email=$1', [
+      person.address,
+      "renamed-own@example.com",
+    ]);
+    const put = await scim("PUT", person.entry.id, body);
+    ensure(put.status === 200 && put.data.displayName === "Updated", put.why);
+    for (const on of [false, true])
+      ensure((await scim("PATCH", person.entry.id, patch(on))).status === 200, "active " + on);
+    const own = await scim("PUT", person.entry.id, {
+      ...body,
+      userName: "renamed-own@example.com",
+    });
+    ensure(own.status === 409, "entry followed the person " + own.status);
+  });
 }
+const pick = ({ userName, externalId }) => ({ userName, externalId });

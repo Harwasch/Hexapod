@@ -281,6 +281,14 @@ def exercises(db: psycopg.Connection[Any], rows: list[dict[str, Any]]) -> None:
             check(pending, False)
             q("""UPDATE auth."scimUser" SET active=true""")
             check(pending)
+            with db.transaction(force_rollback=True):
+                q("""UPDATE auth."user" SET email='own@example.com' WHERE id='unused'""")
+                try:
+                    q("""UPDATE auth."scimUser" SET "displayName"='Changed'""")
+                except psycopg.Error as error:
+                    raise AssertionError("the entry can no longer be updated") from error
+                fails("""UPDATE auth."scimUser" SET "primaryEmail"='own@example.com',
+                    "userName"='own@example.com'""")
             q("""DELETE FROM auth."scimUser" WHERE id='first'""")
             with db.transaction(force_rollback=True):
                 q("""UPDATE auth."user" SET "emailVerified"=true WHERE id='unused'""")

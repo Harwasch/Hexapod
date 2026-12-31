@@ -272,31 +272,112 @@ test("directory validation covers every address and only exempts actual removals
     await directoryIdentity(db, { connectionId: "d", resource: { primaryEmail: address } }),
     { action: "link", userId: "u", profile: "preserve" },
   );
-  active = false;
-  const change = { op: "replace", path: "active", value: false };
-  await validate({ Operations: [change] }, "PATCH");
-  await validate({}, "DELETE");
-  assert.equal(await validate({ ...profile, active: false }, "PUT"), true);
-  assert.equal(
-    await validate({ Operations: [{ op: "replace", value: { active: false } }] }, "PATCH"),
-    true,
+  const urn = "urn:ietf:params:scim:schemas:core:2.0:User",
+    applied = async (...ops) =>
+      (await validate({ Operations: ops }, "PATCH")).input.Operations.map((o) => [
+        o.op,
+        o.path,
+        o.value,
+      ]);
+  assert.deepEqual(
+    (
+      await validate({
+        USERNAME: address,
+        Active: "True",
+        password: "x",
+        groups: [],
+        name: { GivenName: "One", middleName: "", other: "x" },
+        nickName: "x",
+        locale: null,
+        externalId: null,
+        [urn]: { title: "Lead" },
+        eMails: { Value: address, primary: "true", display: "x" },
+      })
+    ).input,
+    {
+      schemas: [urn],
+      userName: address,
+      active: true,
+      name: { givenName: "One" },
+      title: "Lead",
+      emails: [{ value: address, primary: true }],
+    },
   );
+  assert.deepEqual(
+    await applied(
+      { Op: "Add", Path: "manager", value: "x" },
+      { op: "Replace", path: urn + ":name.FAMILYNAME", value: ["Two"] },
+      { value: { title: "", "name.givenName": null, "roles.x": 1, displayName: "New" } },
+      { op: "Remove", path: "locale" },
+    ),
+    [
+      ["replace", "name.familyName", "Two"],
+      ["remove", "title", undefined],
+      ["remove", "name.givenName", undefined],
+      ["replace", "displayName", "New"],
+      ["remove", "locale", undefined],
+    ],
+  );
+  assert.deepEqual(await applied({ op: "add", path: "groups", value: [] }), []);
+  for (const [input, method] of [
+    [{ ...profile, USERNAME: address }, "POST"],
+    [{ ...profile, [urn + ":userName"]: address }, "PUT"],
+    [{ ...profile, active: "no" }, "PUT"],
+    [{ ...profile, emails: null }, "PUT"],
+    [{ ...profile, 'emails[type eq "work"].value': address }, "PUT"],
+    [{ Operations: [{ op: "add", path: "active", value: null }] }, "PATCH"],
+    [{ Operations: [{ op: "remove", path: 'emails[type eq "work"]' }] }, "PATCH"],
+    [{ Operations: [{ op: "remove", path: "externalId" }] }, "PATCH"],
+    [{ Operations: [{ op: "remove" }] }, "PATCH"],
+    [{ Operations: [{ op: "move", path: "title", value: "x" }] }, "PATCH"],
+    [{ Operations: [{ op: "add", path: 5, value: "x" }] }, "PATCH"],
+  ])
+    await assert.rejects(validate(input, method), { status: 400 }, JSON.stringify(input));
+  for (const [value, status] of [
+    ["other@example.com", 409],
+    ["one@elsewhere.example", 403],
+  ])
+    for (const path of ["userName", "emails", "emails.value", 'emails[type eq "work"].value'])
+      await assert.rejects(
+        applied({ op: "add", path, value: path === "emails" ? [{ value }] : value }),
+        { status },
+      );
+  // Only a removal passes on a lapsed plan, and nothing else in its request does.
+  active = false;
+  const change = { op: "replace", path: "active", value: false },
+    only = {
+      deactivate: true,
+      input: {
+        schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+        Operations: [change],
+      },
+    };
+  await validate({}, "DELETE");
+  for (const [input, method] of [
+    [{ ...profile, active: false }, "PUT"],
+    [{ userName: "other@example.com", active: " False " }, "PUT"],
+    ...[
+      [change],
+      [{ op: "Replace", path: "ACTIVE", value: "False" }],
+      [{ op: "add", value: { active: [false], name: "Name" } }],
+      [
+        { op: "add", path: urn + ":active", value: false },
+        { op: "add", path: "x", value: 1 },
+      ],
+      [change, change],
+      [change, { ...change, value: true }],
+    ].map((Operations) => [{ Operations }, "PATCH"]),
+  ])
+    assert.deepEqual(await validate(input, method), only);
   for (const query of [{ ...profile, active: true }, profile])
     await assert.rejects(validate(query, "PUT"), { status: 403 });
-  await assert.rejects(validate({ userName: "other@example.com", active: false }, "PUT"), {
-    status: 409,
-  });
-  await assert.rejects(
-    validate({ Operations: [{ op: "replace", value: { active: false, name: "Name" } }] }, "PATCH"),
-    { status: 403 },
-  );
-  for (const ops of [
-    [{ ...change, op: "remove" }],
-    [{ ...change, path: "other" }],
-    [{ ...change, value: true }],
-    [change, change],
+  await assert.rejects(validate({ ...profile, active: false }), { status: 403 });
+  for (const op of [
+    { ...change, op: "remove" },
+    { ...change, path: "other" },
+    { ...change, value: true },
   ])
-    await assert.rejects(validate({ Operations: ops }, "PATCH"), { status: 403 });
+    await assert.rejects(validate({ Operations: [op] }, "PATCH"), { status: 403 });
 });
 test("per-address reservations count each code route separately from other ways in", async () => {
   const q = [];
