@@ -76,3 +76,56 @@ extension Survey {
     return ExplorationMap(cells: cells)
   }
 }
+
+extension SurveyGrid {
+  /// Expose the same continuously measured layer used in the long-range
+  /// swept test. An unknown column cannot bridge two known rooms.
+  func topView(volume: Volume, profile: DroneProfile, detail: Detail) -> ExplorationMap {
+    guard !failed else { return ExplorationMap(cells: []) }
+    let radius = hypot(profile.halfExtents.x, profile.halfExtents.z) + 0.13
+    let h = profile.halfExtents.y + 0.13
+    let margin = Int(ceil(radius / Self.cell))
+    let samples = volume.mission?.detail == .overview ? detail.overview : detail.close
+    var cells = [MissionCell]()
+    for key in columns.keys.sorted() {
+      let x = Int(key >> 32)
+      let z = Int(Int32(truncatingIfNeeded: key))
+      let column = columns[key]!
+      var mask = column.open & ~column.blocked
+      guard mask != 0 else { continue }
+      footprint: for a in (x - margin)...(x + margin) {
+        for b in (z - margin)...(z + margin) {
+          guard let neighbour = columns[Self.id(a, b)] else {
+            mask = 0
+            break footprint
+          }
+          mask &= neighbour.open & ~neighbour.blocked
+        }
+      }
+      let p = Flat(Double(x) + 0.5, Double(z) + 0.5) * Self.cell
+      let score = samples[Detail.index(p)]?.covered == true ? 1.0 : 0.0
+      let delta = p - volume.launch.flat
+      let cost = 100 * (12 + 2 * (delta * delta).sum().squareRoot() / 0.5) / profile.flightSeconds
+      var levelsSeen = Set<Int>()
+      while mask != 0 {
+        let from = mask.trailingZeroBitCount
+        let end = from + (~(mask >> from)).trailingZeroBitCount
+        mask &= UInt64.max << end
+        let lower = base + Double(from) * Self.cell + h
+        let upper = min(volume.space.ceiling, base + Double(end) * Self.cell) - h
+        let level = Int(floor((lower - volume.launch.y) / 3 + 0.25))
+        guard lower < upper,
+          volume.evidence.intact(
+            from: Point(p.x - radius, lower - h, p.y - radius),
+            to: Point(p.x + radius, upper + h, p.y + radius)),
+          levelsSeen.insert(level).inserted
+        else { continue }
+        cells.append(
+          MissionCell(
+            x: x, z: z, level: level, lower: lower, upper: upper,
+            roof: (column.blocked >> end) != 0, coverage: score, batteryPercent: min(100, cost)))
+      }
+    }
+    return ExplorationMap(cells: cells)
+  }
+}

@@ -185,3 +185,23 @@ private func observation(_ x: Double, _ time: Double, _ error: Double?) -> Depth
   #expect(pass.broadside && pass.cameraBias < -1)
   #expect(pass.lanes == [.init(50, -5)])
 }
+
+@Test func surveyLayerShowsOnlyFullIntervalsAndLosesCoverageOnPageFailure() {
+  let w = SimulatedWorld(site: .factory)
+  var grid = SurveyGrid(w.space)
+  var volume = Volume(space: w.space, launch: w.launch.position)
+  for x in -2...2 {
+    for z in -2...2 {
+      grid.columns[SurveyGrid.id(x, z)] = SurveyGrid.Column(open: 0x1ff, blocked: 1 << 9)
+    }
+  }
+  var detail = Detail()
+  detail.close[.zero] = Sight(direction: Point(0, -1, 0), covered: true)
+  let cells = grid.topView(volume: volume, profile: SimulatedWorld.profile, detail: detail).cells
+  #expect(cells.count == 1)
+  #expect(cells.first?.coverage == 1)
+  #expect(cells.first?.roof == true)
+  volume.evidence.close(Key(Point(0, 2, 0)).tile)
+  #expect(
+    grid.topView(volume: volume, profile: SimulatedWorld.profile, detail: detail).cells.isEmpty)
+}

@@ -196,6 +196,9 @@ public actor DroneExplorer: DroneExploring {
 
   public func missionMap() -> ExplorationMap {
     guard let profile, let survey else { return ExplorationMap(cells: []) }
+    if let grid = survey.volume.atlas, let pass {
+      return grid.topView(volume: survey.volume, profile: profile, detail: pass.observed)
+    }
     return survey.topView(profile: profile)
   }
 
