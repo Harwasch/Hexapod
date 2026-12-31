@@ -54,10 +54,22 @@
     /// The picture for Places: a room seen into from a corner above, near walls left out.
     static func picture(_ files: [PlaceModelFile]) async -> Data? {
       guard let model = try? await load(files), !Task.isCancelled else { return nil }
-      return autoreleasepool { model.draw() }
+      // The same triangles as plain numbers: they decide where to look from.
+      var corners = [SIMD3<Float>]()
+      for file in files {
+        guard let bytes = ScanPreviewGeometry.mapped(file.url, limit: PlaceModelGeometry.limit),
+          let part = PlaceModelGeometry.corners(bytes, pose: file.pose) else {
+          corners = []
+          break
+        }
+        corners += part
+      }
+      let seen = corners
+      guard !Task.isCancelled else { return nil }
+      return autoreleasepool { model.draw(seen) }
     }
 
-    private func draw() -> Data? {
+    private func draw(_ triangles: [SIMD3<Float>]) -> Data? {
       let surfaces = surfaces
       let walls = TexturedWalls(kind: .cloudGLB, determinants: surfaces.map { $0.simdWorldTransform.determinant })
       let cut = walls.faces(cutaway: true) == .cullBack
@@ -78,12 +90,15 @@
         }
       }
       guard !corners.isEmpty, let device = MTLCreateSystemDefaultDevice() else { return nil }
-      let orbit = GalleryCamera.fit(corners)
-      let p = orbit.pose
+      let view = triangles.isEmpty ? nil : GalleryCamera.view(triangles, cut: cut)
+      let p = (view?.orbit ?? GalleryCamera.fit(corners)).pose
       let eye = SCNNode()
       let camera = SCNCamera()
       camera.fieldOfView = CGFloat(2 * atan(1 / GalleryCamera.focal) * 180 / .pi)
-      camera.automaticallyAdjustsZRange = true
+      if let view {
+        camera.zNear = Double(view.near)
+        camera.zFar = Double(view.near) + Double(view.orbit.distance) * 4
+      } else { camera.automaticallyAdjustsZRange = true }
       eye.camera = camera
       eye.simdTransform = simd_float4x4(columns: (
         SIMD4(p[0], p[4], p[8], 0), SIMD4(p[1], p[5], p[9], 0),

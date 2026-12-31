@@ -190,3 +190,70 @@ private func corner(_ n: Int) -> ScanMesh {
   }
   #expect(reach < 1 && reach > 0.9)
 }
+
+/// A file as the pipeline writes it: quantized corners, the scale on the node.
+private func glb(_ corners: [SIMD3<UInt16>], scale: Double, at: [Double], cut: Int = 0) -> Data {
+  var bin = Data()
+  func put(_ value: UInt16) { bin.append(contentsOf: [UInt8(value & 255), UInt8(value >> 8)]) }
+  for corner in corners { for i in 0..<3 { put(corner[i]) }; put(0) }
+  let points = bin.count
+  for i in corners.indices { put(UInt16(i)) }
+  while bin.count % 4 != 0 { bin.append(0) }
+  var json = Data("""
+    {"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"children":[1],"translation":\(at)},
+     {"mesh":0,"scale":[\(scale),\(scale),\(scale)]}],
+     "meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],
+     "accessors":[{"bufferView":0,"componentType":5123,"count":\(corners.count),"type":"VEC3"},
+      {"bufferView":1,"componentType":5123,"count":\(corners.count),"type":"SCALAR"}],
+     "bufferViews":[{"buffer":0,"byteLength":\(points),"byteStride":8},
+      {"buffer":0,"byteOffset":\(points),"byteLength":\(corners.count * 2)}]}
+    """.utf8)
+  while json.count % 4 != 0 { json.append(32) }
+  func word(_ value: Int) -> Data { Data((0..<4).map { UInt8(value >> (8 * $0) & 255) }) }
+  let body = word(json.count) + Data("JSON".utf8) + json + word(bin.count) + Data([0x42, 0x49, 0x4E, 0]) + bin
+  return (Data("glTF".utf8) + word(2) + word(12 + body.count) + body).dropLast(cut)
+}
+
+@Test func theTrianglesOfAPublishedModelAreReadWhereTheyStand() throws {
+  let file = glb([SIMD3(0, 0, 0), SIMD3(100, 0, 0), SIMD3(0, 200, 0)], scale: 0.01, at: [1, 0, 0])
+  let half = 0.5.squareRoot()
+  // A quarter turn about up, then 5 m along x.
+  let corners = try #require(PlaceModelGeometry.corners(file, pose: [5, 0, 0, 0, half, 0, half]))
+  for (corner, expected) in zip(corners, [SIMD3<Float>(5, 0, -1), SIMD3(5, 0, -2), SIMD3(5, 2, -1)]) {
+    #expect((corner - expected).max() < 1e-4 && (expected - corner).max() < 1e-4)
+  }
+  #expect(corners.count == 3)
+  #expect(PlaceModelGeometry.corners(glb([SIMD3(0, 0, 0)], scale: 1, at: [0, 0, 0], cut: 4)) == nil)
+  #expect(PlaceModelGeometry.corners(Data("glTF".utf8)) == nil)
+}
+
+/// A flat wall of small squares, facing `normal` (x or z).
+private func wall(_ from: SIMD3<Float>, _ u: SIMD3<Float>, _ v: SIMD3<Float>, _ n: Int = 24) -> [SIMD3<Float>] {
+  (0..<n * n).flatMap { i -> [SIMD3<Float>] in
+    let a = u / Float(n), b = v / Float(n)
+    let at = from + a * Float(i % n) + b * Float(i / n)
+    return [at, at + a, at + a + b, at, at + a + b, at + b]
+  }
+}
+
+@Test func strayPiecesDoNotMakeTheRoomSmall() {
+  let floor = wall(SIMD3(0, 0, 4), SIMD3(4, 0, 0), SIMD3(0, 0, -4))
+  let stray = wall(SIMD3(20, 9, 20), SIMD3(0.1, 0, 0), SIMD3(0, 0, -0.1), 1)
+  let clean = GalleryCamera.view(floor, cut: true), crumbs = GalleryCamera.view(floor + stray, cut: true)
+  #expect(abs(clean.orbit.distance - crumbs.orbit.distance) < 0.3)
+  let shown = GalleryCamera.covered(floor, crumbs, cut: true)
+  #expect(shown > GalleryCamera.cells * GalleryCamera.cells / 5)
+}
+
+@Test func aRoomScannedFromOneSideIsSeenFromThere() {
+  // One wall whose photographed side faces away from the usual corner.
+  let away = wall(SIMD3(4, 0, 0), SIMD3(-4, 0, 0), SIMD3(0, 2.5, 0))
+  let usual = GalleryCamera.View(orbit: GalleryCamera.fit(away, yaw: 0.45), near: 0.01)
+  #expect(GalleryCamera.covered(away, usual, cut: true) == 0)
+  let view = GalleryCamera.view(away, cut: true)
+  #expect(GalleryCamera.covered(away, view, cut: true) > GalleryCamera.cells * GalleryCamera.cells / 4)
+  // Seen well enough from the usual corner, it is not turned around.
+  let toward = wall(SIMD3(0, 0, 0), SIMD3(4, 0, 0), SIMD3(0, 2.5, 0)) + wall(SIMD3(0, 0, 4), SIMD3(4, 0, 0), SIMD3(0, 0, -4))
+    + wall(SIMD3(0, 0, 4), SIMD3(0, 0, -4), SIMD3(0, 2.5, 0))
+  #expect(GalleryCamera.view(toward, cut: true).orbit.yaw == 0.45)
+}

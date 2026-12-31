@@ -46,8 +46,9 @@ enum GalleryCamera {
 
 extension GalleryCamera {
   /// The same view of a room as `orbit`, as close as every given point allows.
-  static func fit(_ points: [SIMD3<Float>]) -> SplatOrbit {
+  static func fit(_ points: [SIMD3<Float>], yaw: Float? = nil) -> SplatOrbit {
     var camera = orbit(points)
+    if let yaw { camera.yaw = yaw }
     guard !points.isEmpty else { return camera }
     let p = camera.pose
     let right = SIMD3(p[0], p[4], p[8]), up = SIMD3(p[1], p[5], p[9]), back = SIMD3(p[2], p[6], p[10])
