@@ -3,9 +3,9 @@
 import json
 import math
 from itertools import groupby
-from statistics import fmean
+from statistics import fmean, median
 
-HEADER = "Locks | Past | Worst | Error m | Along m | Side m | Up m | Heading ° | Scale % | Pairs"
+HEADER = "Locks | Past | Worst | Error m | Along m | Side m | Up m | Heading ° | Scale % | Pairs | Moving <30 cm | Median bound m"
 
 
 def diff(a, b):
@@ -93,6 +93,8 @@ def stats(rows):
         f"{worst['ratio']:.3f} × at {worst['n']}" if worst else "—",
         *(rms(k) for k in ["error", "along", "side", "height", "heading", "scale"]),
         sum("scale" in r for r in rows),
+        sum("along" in r and r["bound"] < 0.30 for r in fixes),
+        f"{median(r['bound'] for r in fixes):.3f}" if fixes else "—",
     ]
 
 
@@ -146,7 +148,7 @@ def score(folder):
     ]
     for field, step, unit in [("n", 300, "s"), ("distance", 50, "m")]:
         detail.extend(
-            [f"| From {unit} | Time s | Path m | {HEADER} |", "|---:|" + "---:|" * 12]
+            [f"| From {unit} | Time s | Path m | {HEADER} |", "|---:|" + "---:|" * 14]
         )
         for k, g in groupby(
             rows, lambda r, field=field, step=step: int(r[field] // step)
@@ -191,7 +193,7 @@ def report(out, keys):
             if status != "PASS":
                 failed.append(folder.name)
         except (OSError, ValueError, KeyError, TypeError) as err:
-            rows.append(line([folder.name, "invalid", *(["—"] * 13), "FAIL"]))
+            rows.append(line([folder.name, "invalid", *(["—"] * 15), "FAIL"]))
             print(folder, err)
             failed.append(folder.name)
     refs = json.loads((out / "refs.json").read_text())
@@ -203,10 +205,10 @@ def report(out, keys):
         "| Survey | Route | Seconds | Path m | Moving locks | "
         + HEADER
         + " | Result |",
-        "|---|---|" + "---:|" * 14,
+        "|---|---|" + "---:|" * 16,
         *rows,
         "",
-        "Any usable position outside its stated exposure bound fails the flight. A short window, under 20 m of travel ending in moving locks, or missing return cannot pass. This tests localization only. Click a seed for 30 s and 50 m intervals. All errors are RMS except the maximum ratio and its zero-based picture. Locks include every usable pose, including hover and outliers. Along and rightward errors use the horizontal path tangent above 0.10 m/s. Scale is signed chord length error relative to truth over five seconds on the same leg, with two locked endpoints at least 2 m apart. Gaps remain missing. Errors per picture are signed in errors.jsonl.",
+        "Any usable position outside its stated exposure bound fails the flight. A short window, under 20 m of travel ending in moving locks, or missing return cannot pass. This tests localization only. Click a seed for 30 s and 50 m intervals. Component errors are RMS. Worst gives the maximum ratio and its zero-based picture. The median bound covers all locks. Moving <30 cm counts moving locks strictly inside the camera precision threshold by stated radius alone. It cannot prove camera availability, mapping or clearance. Locks include every usable pose, including hover and outliers. Along and rightward errors use the horizontal path tangent above 0.10 m/s. Scale is signed chord length error relative to truth over five seconds on the same leg, with two locked endpoints at least 2 m apart. Gaps remain missing. Errors per picture are signed in errors.jsonl.",
         "",
         "FAIL " + ", ".join(failed) if failed else "PASS",
         "",

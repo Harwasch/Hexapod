@@ -103,3 +103,12 @@ def test_full_return_can_pass_but_locks_only_on_pad_cannot(tmp_path):
                 print(json.dumps(row), file=file)
         assert report(tmp_path, ["survey:2"]) is not moving
         assert f"| {expected} |" in (tmp_path / "summary.md").read_text()
+
+
+def test_navigation_precision_is_reported_separately_from_moving_locks():
+    data = [picture(i) for i in range(4)]
+    for sample, bound in zip(data, [0.29, 0.30, 0.50, 1.0], strict=True):
+        sample["bound"] = bound
+    rows = list(error_rows(data))
+    assert stats(rows)[-2:] == [1, "0.400"]
+    assert stats([])[-2:] == [0, "—"]
