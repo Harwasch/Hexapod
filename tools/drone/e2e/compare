@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+here=$PWD/tools/drone/e2e
+if [[ ${1:-} == --direction ]]; then shift; exec "$here/direction" "$@"; fi
+export TMPDIR=${TMPDIR:-"$HOME/.cache/drone-scan/tmp"}
+mkdir -p "$TMPDIR"
+export HEAVY_CPUS=4 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 SWIFT_DETERMINISTIC_HASHING=1
+cores=$(python3 -c 'import os; print(*sorted(os.sched_getaffinity(0))[:4], sep=",")')
+slot="$HOME/.cache/drone-scan/bin/compile"
+job=(timeout -k 5 282 taskset -c "$cores" bash "$here/benchmark/run" "$@")
+if [[ -x $slot ]]; then exec "$slot" "${job[@]}"; else exec "${job[@]}"; fi

@@ -4,19 +4,20 @@ frozen proposal. Only the flight phone can check it and publish a new map.
 
 from datetime import timedelta
 from typing import Literal, Self
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Request, Response
-from pydantic import AwareDatetime, Field, model_validator
+from pydantic import AwareDatetime, Field, ValidationError, field_validator, model_validator
 from shapely.geometry import Polygon
 
 from app.api.deps import DbSession, RequireWriteToken, SettingsDep
+from app.api.gate import caller_of
 from app.api.v1 import drone, scenes
 from app.models import AskRun
 from app.models.base import utcnow
 from app.models.scene import SceneScan
 from app.schemas.base import CamelModel
-from app.schemas.drone_mission import Identifier, MissionOutline, Percent
+from app.schemas.drone_mission import Coordinate, Identifier, MissionOutline, Percent
 from app.schemas.scene import DroneObservation
 from app.services.errors import ConflictError, NotFoundError
 
@@ -41,7 +42,18 @@ class DroneMap(CamelModel):
     avoid: list[MissionOutline] = Field(max_length=64)
     done: list[Identifier] = Field(max_length=64)
     found: list[MissionOutline] = Field(max_length=64)
+    height_limit: Coordinate | None = None
     question: DroneQuestion | None = None
+
+    @field_validator("question", mode="before")
+    @classmethod
+    def optional_question(cls, raw: object) -> DroneQuestion | None:
+        if raw is None:
+            return None
+        try:
+            return DroneQuestion.model_validate(raw)
+        except ValidationError:
+            return None
 
     @model_validator(mode="after")
     def consistent(self) -> Self:
@@ -54,44 +66,41 @@ class DroneMap(CamelModel):
             a.id for a in self.scan + self.avoid + self.may_fly
         ):
             raise ValueError("Area already assigned")
-        if self.question:
-            target = next(
-                (a for a in self.found if self.question and a.id == self.question.target), None
-            )
-            if (
-                not target
-                or target.source != "found"
-                or target.floor is None
-                or target.ceiling is None
-            ):
-                raise ValueError("Unknown discovery")
-            shape = Polygon(target.outline)
-            # Only a coarse consistency check. The phone checks the full
-            # airframe, current evidence and altitude before consuming a yes.
-            if any(
-                shape.distance(Polygon(a.outline)) <= target.error + a.error for a in self.avoid
-            ):
-                raise ValueError("Excluded discovery")
-
-            floor, ceiling = target.floor, target.ceiling
-            error = target.error
-
-            def fits(allowed: MissionOutline) -> bool:
-                boundary = Polygon(allowed.outline)
-                gap = allowed.error + error
-                if (
-                    allowed.floor is not None
-                    and allowed.ceiling is not None
-                    and (floor <= allowed.floor + gap or ceiling >= allowed.ceiling - gap)
-                ):
-                    return False
-                return bool(boundary.contains(shape) and shape.distance(boundary.boundary) > gap)
-
-            # The property edge may be supplied independently of the flight envelope.
-            parcels = [a for a in self.scan + self.may_fly if a.source == "parcel"]
-            if not any(map(fits, self.may_fly)) or (parcels and not any(map(fits, parcels))):
-                raise ValueError("Outside flight boundary")
+        if self.question and not self.can_ask(self.question.target):
+            self.question = None
         return self
+
+    def can_ask(self, target: str) -> bool:
+        # Connectivity is enough for a question. The phone alone can approve
+        # flight and publish new permissions after checking the full airframe.
+        area = next((a for a in self.found if a.id == target), None)
+        if not area or area.source != "found" or area.floor is None or area.ceiling is None:
+            return False
+        floor, ceiling = area.floor, area.ceiling
+        error = area.error
+        if self.height_limit is not None and ceiling + error > self.height_limit:
+            return False
+        shape = Polygon(area.outline)
+        if any(shape.distance(Polygon(a.outline)) <= error + a.error for a in self.avoid):
+            return False
+
+        def fits(a: MissionOutline, *, parcel: bool) -> bool:
+            gap = a.error + error
+            if (
+                a.floor is not None
+                and a.ceiling is not None
+                and (floor <= a.floor + gap or ceiling >= a.ceiling - gap)
+            ):
+                return False
+            boundary = Polygon(a.outline)
+            if parcel:
+                return bool(boundary.contains(shape) and shape.distance(boundary.boundary) > gap)
+            return bool(boundary.intersects(shape))
+
+        parcels = [a for a in self.scan + self.may_fly if a.source == "parcel"]
+        return any(fits(a, parcel=False) for a in self.may_fly) and (
+            not parcels or any(fits(a, parcel=True) for a in parcels)
+        )
 
 
 class DroneAnswer(CamelModel):
@@ -104,6 +113,7 @@ class DroneAnswer(CamelModel):
 class DroneReceipt(CamelModel):
     answer: DroneAnswer
     won: bool
+    phone_decided: bool = False
 
 
 class DroneBoard(CamelModel):
@@ -112,12 +122,45 @@ class DroneBoard(CamelModel):
     picture_version: int | None = None
     answer: DroneAnswer | None = None
     muted: bool = False
+    phone_decided: bool = False
 
 
 class Mailbox(DroneBoard):
     # Bound memory even on a long flight. Older IDs cannot reopen a question.
     used: list[str] = Field(default_factory=list)
     asked: AwareDatetime | None = None
+    # The native publisher generates a fresh private UUID. Give browsers a
+    # different ID for the same frozen outline, even in losing POST receipts.
+    web_id: str | None = None
+    frozen: MissionOutline | None = None
+
+    def for_web(self) -> DroneBoard:
+        # Project only the public fields. Never serialize the ID history.
+        areas, answer = self.areas, self.answer
+        if areas and areas.question:
+            question = (
+                areas.question.model_copy(update={"id": self.web_id}) if self.web_id else None
+            )
+            areas = areas.model_copy(update={"question": question})
+        if answer:
+            answer = answer.model_copy(update={"question_id": self.web_id}) if self.web_id else None
+        return DroneBoard(
+            now=self.now,
+            areas=areas,
+            answer=answer,
+            picture_version=self.picture_version,
+            muted=self.muted,
+            phone_decided=self.phone_decided,
+        )
+
+    def from_phone(self, question_id: str) -> bool:
+        return bool(self.web_id and self.used and self.used[-1] == question_id)
+
+
+def is_browser(request: Request) -> bool:
+    return caller_of(request).kind == "browser" or any(
+        name in {"origin", "referer"} or name.startswith("sec-fetch-") for name in request.headers
+    )
 
 
 def open_board(
@@ -129,6 +172,7 @@ def open_board(
     response: Response,
     *,
     lock: bool,
+    outcome_id: str | None = None,
 ) -> tuple[AskRun, Mailbox, int, DroneObservation | None]:
     response.headers["Cache-Control"] = "no-store"
     head = drone.place(scene_id, db, settings, request, lock=lock)
@@ -159,16 +203,21 @@ def open_board(
     if not row:
         raise ConflictError("No picture")
     current = drone.observation(row).drone
+    if not current:
+        raise ConflictError("Not live")
+    if board.areas and current.leg != board.areas.leg:
+        board = Mailbox(now=now)
+    # A delayed outcome records a decision already made on this leg. Only
+    # new requests and map updates require a fresh, locked picture.
+    if outcome_id and board.from_phone(outcome_id):
+        return record, board, row.version, current
     if (
-        not current
-        or current.tracking != "locked"
+        current.tracking != "locked"
         or current.flight != "flying"
         or now - row.created_at >= timedelta(seconds=3)
         or now.timestamp() * 1000 - current.captured_ms >= 3000
     ):
         raise ConflictError("Not live")
-    if board.areas and current.leg != board.areas.leg:
-        board = Mailbox(now=now)
     return record, board, row.version, current
 
 
@@ -187,7 +236,7 @@ def latest(
     request: Request,
     response: Response,
 ) -> DroneBoard:
-    return open_board(scene_id, scan_id, db, settings, request, response, lock=False)[1]
+    return open_board(scene_id, scan_id, db, settings, request, response, lock=False)[1].for_web()
 
 
 @router.put("")
@@ -203,11 +252,11 @@ def publish(
     record, board, version, current = open_board(
         scene_id, scan_id, db, settings, request, response, lock=True
     )
-    if not current:
-        raise ConflictError("Not live")
+    if not current or is_browser(request):
+        raise ConflictError("Phone required")
     prior = board.areas
     if prior == value:
-        return board
+        return board if value.question else board.for_web()
     if (
         value.leg != current.leg
         or value.sequence != current.sequence
@@ -216,27 +265,32 @@ def publish(
         raise ConflictError("Out of order")
     q = value.question
     old = prior.question if prior else None
-    if q and old and old.id == q.id:
+    if q and not board.now < q.expires_at <= board.now + timedelta(seconds=30):
+        value.question = None
+    elif q and old and old.id == q.id:
         if not prior or q != old or proposal(value) != proposal(prior):
-            raise ConflictError("Question changed")
+            value.question = None
     elif q:
         if (
             board.muted
             or q.id in board.used
             or len(board.used) >= 256
             or (board.asked and board.now - board.asked < timedelta(minutes=1))
-            or not board.now < q.expires_at <= board.now + timedelta(seconds=30)
         ):
-            raise ConflictError("Question unavailable")
-        board.used.append(q.id)
-        board.asked = board.now
-        board.answer = None
-        board.picture_version = version
-    elif not q:
+            value.question = None
+        else:
+            board.web_id = str(uuid4())
+            board.frozen = proposal(value)
+            board.phone_decided = False
+            board.used.append(q.id)
+            board.asked = board.now
+            board.answer = None
+            board.picture_version = version
+    if not value.question:
         board.picture_version = None
     board.areas = value
     save(db, record, board)
-    return board
+    return board if value.question else board.for_web()
 
 
 def proposal(areas: DroneMap) -> MissionOutline:
@@ -253,21 +307,33 @@ def answer(
     request: Request,
     response: Response,
 ) -> DroneReceipt:
-    record, board, _, _ = open_board(scene_id, scan_id, db, settings, request, response, lock=True)
+    native_id = None if is_browser(request) else value.question_id
+    record, board, _, _ = open_board(
+        scene_id,
+        scan_id,
+        db,
+        settings,
+        request,
+        response,
+        lock=True,
+        outcome_id=native_id,
+    )
     areas = board.areas
+    phone = native_id is not None and board.from_phone(native_id)
     if (
         not areas
-        or not areas.question
         or value.leg != areas.leg
-        or value.question_id != areas.question.id
-        or value.shown != proposal(areas)
+        or (not phone and value.question_id != board.web_id)
+        or value.shown != board.frozen
     ):
         raise ConflictError("Different proposal")
-    if board.answer:
-        return DroneReceipt(answer=board.answer, won=False)
-    if board.now >= areas.question.expires_at:
-        raise ConflictError("Expired")
-    board.answer = value
-    board.muted = value.choice == "dontAsk"
+    if not phone and (not areas.question or board.now >= areas.question.expires_at):
+        raise ConflictError("Closed")
+    if board.answer and (board.phone_decided or not phone):
+        prior = board.answer.model_copy(update={"question_id": value.question_id})
+        return DroneReceipt(answer=prior, won=False, phone_decided=board.phone_decided)
+    board.answer = value.model_copy(update={"question_id": board.used[-1]})
+    board.phone_decided = phone
+    board.muted = phone and value.choice == "dontAsk"
     save(db, record, board)
-    return DroneReceipt(answer=value, won=True)
+    return DroneReceipt(answer=value, won=True, phone_decided=phone)

@@ -68,24 +68,23 @@ in the spin frame. Only the phone publishes its measured map.
 1. `PUT` a DroneMap just after a locked flying frame. Include its `sequence`
    and `leg`, arrays of MissionOutline named `scan`, `mayFly`, `avoid` and
    `found`, and `done` as IDs from `scan`. Include `question` for an active
-   discovery. Its `id` is unique per leg, `target` names one found outline,
+   discovery. Its `id` is a fresh private UUID. The `target` names one found outline,
    `batteryPercent` is the cost and `expiresAt` is a UTC timestamp up to
    30 seconds from the phone’s question. Include floor and ceiling on that
-   discovery. The opening frame fixes the picture. Keep the question
+   discovery. An invalid question drops out of the map. Include `heightLimit`
+   when available. The opening frame fixes the picture. Keep the question
    and its target identical across updates. Omit the question to withdraw it.
 2. `GET` returns DroneBoard, including `now`, `areas`, `pictureVersion`,
-   `answer` and `muted`. Poll while flying. Bind everything to the current
-   leg. Use the flight log for liveness. Never wait on this read to fly.
+   `answer`, `phoneDecided` and `muted`. Browser question IDs are aliases.
+   Use the flight log for liveness. Never wait on this read to fly.
 3. Both screens `POST` to the same URL plus `/answer` with `leg`, `questionId`,
    `choice` (`scan`, `notNow`, `dontAsk`) and `shown`, the exact MissionOutline
-   displayed, including source, error and vertical bounds. Render the returned
-   `answer`. Only the winning write returns `won: true`. A conflict means refresh.
-   Do not queue or replay a tap on reconnect.
-4. On the phone consume the winning choice once for its live question. Match
-   leg, ID, deadline and the entire frozen proposal against current evidence.
-   Recheck all local guard limits. A yes confirms only this scan target and
-   grants no flight permission. Discard a mismatch. Only the phone publishes
-   any resulting change. Respect `muted` until the next leg.
+   displayed. The first web tap is pending. Never replay it on reconnect.
+4. The phone reads the pending answer from its map PUT response. Check the
+   leg, private ID, deadline, exact outline, current evidence and guard limits.
+   Post the actual decision with the private ID, even if the question has
+   since closed. That decision is final (`phoneDecided`). Only the phone can
+   change the map. Respect `muted` until the next leg.
 
 ## Local simulated sender
 

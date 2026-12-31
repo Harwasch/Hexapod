@@ -7,10 +7,13 @@ let package = Package(
   dependencies: [
     .package(path: "../../../apps/ios/Modules/DroneKit"),
     .package(path: "../../../apps/ios/Modules/DroneExplore"),
+    .package(path: "../../../apps/ios/Modules/DroneTrack"),
   ],
   targets: [
-    .executableTarget(name: "ScanSim", dependencies: [
-      "DroneKit", "DroneExplore", .product(name: "DroneSimulated", package: "DroneKit"),
-    ]),
-    .testTarget(name: "ScanSimTests", dependencies: ["ScanSim"]),
+    .executableTarget(
+      name: "ScanSim",
+      dependencies: [
+        "DroneKit", "DroneExplore", .product(name: "DroneSimulated", package: "DroneKit"),
+      ]),
+    .testTarget(name: "ScanSimTests", dependencies: ["ScanSim", "DroneTrack"]),
   ])

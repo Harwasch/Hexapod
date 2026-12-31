@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../../../.."
+root=${1:?Use a fresh output directory}
+mkdir -p "$root"
+root=$(realpath "$root")
+d="$root/metre"
+mkdir "$d"
+export HEAVY_CPUS=4 SWIFT_DETERMINISTIC_HASHING=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+export TMPDIR=${TMPDIR:-"$HOME/.cache/drone-scan/tmp"}
+mkdir -p "$TMPDIR"
+s=tools/drone/e2e
+cores=$(python3 -c 'import os; print(*sorted(os.sched_getaffinity(0))[:4], sep=",")')
+slot(){
+  local wrapper="$HOME/.cache/drone-scan/bin/compile"
+  local -a job=(timeout -k 5 267 taskset -c "$cores" "$@")
+  if [[ -x $wrapper ]]; then "$wrapper" "${job[@]}"; else "${job[@]}"; fi
+}
+git rev-parse HEAD > "$d/source.txt"
+slot "$s/metre/build"
+slot "$s/metre/record" "$d" home
+slot "$s/metre/record" "$d" ranch doorway-path ranch-path
+slot "$s/metre/geometry" "$d"
+slot "$s/metre/record" "$d" room-{120,150,170,190,210,230,250,270,300,350}
+slot env ROOM_SECONDS=90 "$s/metre/record" "$d" door-80
+mkdir "$d/long"
+slot env ROOM_SECONDS=60 "$s/metre/record" "$d/long" room-230 room-350
+slot apps/api/.venv/bin/python "$s/metre_report.py" "$d"

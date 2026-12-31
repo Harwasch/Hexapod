@@ -19,6 +19,7 @@ enum Summary {
     var groups = [Int: [Result]]()
     var seen = Set<SIMD2<Int>>()
     var accepted = true
+    var tracker: String?
     for shard in try manager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
     where shard.lastPathComponent.hasPrefix(args[2] + "-") {
       for file in try manager.contentsOfDirectory(at: shard, includingPropertiesForKeys: nil)
@@ -26,7 +27,9 @@ enum Summary {
         let results = try JSONDecoder().decode([Result].self, from: Data(contentsOf: file))
         for r in results where (UInt64(first)...UInt64(last)).contains(r.seed) {
           let seed = Int(r.seed)
-          guard r.fault == "none", r.home == world(outdoor: outdoor, seed: seed),
+          tracker = tracker ?? r.tracker
+          guard r.tracker.hasPrefix("fit "), r.tracker == tracker, r.planner == "landmarks",
+            r.fault == "none", r.home == world(outdoor: outdoor, seed: seed),
             (1...n).contains(r.battery), seen.insert(.init(seed, r.battery)).inserted
           else {
             print("Unexpected or duplicate result", file.path, seed, r.battery)
@@ -44,7 +47,8 @@ enum Summary {
       }
     }
     print(
-      "Simulated • world  flights  contacts  unlanded  far  first%  final%  coarse%  close%  faces5m%  wire-m  step-ms  RSS-KiB"
+      "Simulated •", tracker ?? "missing model",
+      "• world  flights  contacts  unlanded  far  first%  final%  coarse%  close%  faces5m%  wire-m  step-ms  RSS-KiB"
     )
     for id in groups.keys.sorted() {
       let rows = groups[id]!
@@ -59,7 +63,7 @@ enum Summary {
       let worst = rows.map(\.meanStepMS).max() ?? 0
       func pct(_ value: Double) -> String { String(format: "%.2f", 100 * value) }
       print(
-        id, rows.count, hits, unlanded, far, pct(minimum), pct(final),
+        tracker ?? "missing model", id, rows.count, hits, unlanded, far, pct(minimum), pct(final),
         pct(last.map(\.coarse).min() ?? 0), pct(last.map(\.close).min() ?? 0),
         pct(last.map(\.facesAtFiveMetres).min() ?? 0),
         rows.map(\.invisibleWireMetres).max() ?? 0, String(format: "%.2f", worst),

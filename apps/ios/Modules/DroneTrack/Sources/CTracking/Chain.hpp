@@ -95,6 +95,29 @@ struct Chain {
   std::deque<Observation> recent;
   double length = 0, root = 0, variance = 0;
   V scaleDrift{};
+  // A nuisance component shared by the entire unanchored stretch.
+  // Local matches can constrain motion relative to it but cannot
+  // observe it. Even a return to a local key must retain this floor.
+  double commonVariance = 0, gainDistance = 0, sinceSpin = 0;
+  double growth(double d, double calibrated) const {
+    double increment = d * std::max(.003, .03 * std::exp(-calibrated));
+    return .00012 * d + increment * (2 * gainDistance + increment);
+  }
+  void commit(double time, double sigma, bool anchored) {
+    if (anchored) {
+      sinceSpin = gainDistance = commonVariance = 0;
+    }
+    commonVariance = std::max(commonVariance, sigma * sigma);
+    if (!recent.empty() && recent.back().time == time)
+      for (auto &m : recent.back().points)
+        m.poseSigma = std::max(m.poseSigma, sigma);
+    if (!map.empty() && map.back().view.time == time) {
+      auto &key = map.back();
+      key.variance = std::max(key.variance, commonVariance);
+      for (auto &m : key.view.points)
+        m.poseSigma = std::max(m.poseSigma, sigma);
+    }
+  }
   double unsupported = 0;
   bool connected = false;
   int loops = 0;
@@ -124,7 +147,8 @@ struct Chain {
           m.point = target + q * (m.point - v.pose.p);
         v.pose.q = q * v.pose.q;
         v.pose.p = target;
-        key.variance = key.variance * (1 - f) + fixedVariance * f;
+        // The correction changes the mean, not the capture-time floor.
+        key.variance = std::max(key.variance, fixedVariance * f * f);
       }
       loops++;
     }
@@ -137,6 +161,9 @@ struct Chain {
 
   void step(V delta, double calibrated) {
     double d = norm(delta);
+    commonVariance += growth(d, calibrated);
+    gainDistance += d * std::max(.003, .03 * std::exp(-calibrated));
+    sinceSpin += d;
     // Shared scale error grows linearly. It cannot be divided down
     // by the number of observed rays. Use a wider prior while metric
     // chords are too short to estimate the speed calibration.
@@ -174,6 +201,8 @@ struct Chain {
       return;
     if (map.size() >= 96)
       map.pop_front();
+    for (auto &m : recent.back().points)
+      error = std::max(error, m.poseSigma);
     map.push_back({recent.back(), length, error * error});
   }
 
@@ -186,7 +215,8 @@ struct Chain {
     double best = 1;
     for (auto &key : map) {
       auto &v = key.view;
-      if (time - v.time < 1 || (key.length >= root && bridge(time)) || key.variance > 0.003)
+      if (time - v.time < 1 || (key.length >= root && bridge(time)) ||
+          key.variance > std::max(.003, commonVariance))
         continue;
       double score = norm(v.pose.p - guess.p) + 3 * norm((v.pose.q.inverse() * guess.q).v);
       if (score < best) {
@@ -204,6 +234,7 @@ struct Chain {
         fit.rms > 1.25 || norm(fit.pose.p - guess.p) > 0.11 ||
         norm((fit.pose.q.inverse() * guess.q).v) > 0.035)
       return {};
+    commonVariance = std::max(commonVariance, near->variance);
     close(guess, fit.pose, std::max(root, near->length), near->variance + 0.0004);
     return fit;
   }

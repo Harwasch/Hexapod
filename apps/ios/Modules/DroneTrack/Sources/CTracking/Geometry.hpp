@@ -64,6 +64,7 @@ struct Camera {
 struct Match {
   V point;
   Pixel pixel;
+  double poseSigma = 0;
 };
 using Matches = std::vector<Match>;
 
@@ -126,6 +127,8 @@ struct Fit {
   int cells = 0;
   double rms = 0;
   int bearings = 0;
+  // Set only by direct resection from two verified phone views.
+  double surveyed = -1;
   int support() const { return std::max(bearings, count()); }
   int count() const { return int(inliers.size()); }
 };

@@ -84,12 +84,12 @@ private struct Sensor {
   }
 }
 
-private func runHome(_ id: Int, _ path: String, _ limit: Int) async throws {
-  let world = SimulatedWorld(home: id, seed: UInt64(101 + id))
+func runHome(_ id: Int, _ path: String, _ limit: Int, seed: UInt64? = nil) async throws {
+  let world = SimulatedWorld(home: id, seed: seed ?? UInt64(101 + id))
   let scan = world.spinScan(rgb: false)
   let profile = SimulatedWorld.profile
   let tracker = DroneTracker(cameraOffset: .init(0, 0, -arm))
-  let base = path + "/route-\(id)"
+  let base = path + "/" + (seed.map { "seed-\($0)-\(id)" } ?? "route-\(id)")
   var plan = "xmin,zmin,xmax,zmax,low,high,finish\n"
   for b in world.boxes {
     plan += "\(b.low.x),\(b.low.z),\(b.high.x),\(b.high.z),\(b.low.y),\(b.high.y),\(b.finish)\n"
@@ -104,8 +104,11 @@ private func runHome(_ id: Int, _ path: String, _ limit: Int) async throws {
   defer { try? handle.close() }
   try handle.seekToEnd()
   try await tracker.begin(scan: scan, profile: profile)
+  var audit = BridgeAudit()
+  var speeds = SpeedAudit()
   var offset = 0.0
   var sensor = Sensor()
+  if let seed { sensor.rng = UInt32(truncatingIfNeeded: seed) }
   // Home 6 is also the endurance case. Keep the same tracker over three
   // batteries. No call to begin() at the intervening landings.
   for flight in 0..<(id == 6 && limit == .max ? 3 : 1) {
@@ -124,6 +127,12 @@ private func runHome(_ id: Int, _ path: String, _ limit: Int) async throws {
     var rows = ""
     for (i, s) in frames.prefix(limit).enumerated() {
       let elapsed = s.time - frames[0].time
+      if seed != nil {
+        try #require(
+          world.clearance(
+            at: s.video.body.position,
+            halfExtents: profile.halfExtents) > 0, "Contact at frame \(i)")
+      }
       let picture = sensor.picture(s, elapsed: elapsed)
       let telemetry = sensor.telemetry(s)
       let textured = hasTexture(picture)
@@ -139,8 +148,15 @@ private func runHome(_ id: Int, _ path: String, _ limit: Int) async throws {
       let p = s.video.body.position
       let q = result.body?.position ?? XYZ(repeating: .nan)
       let e = distance(p - q)
+      if seed != nil {
+        speeds.record(i, result, stats.anchored != 0, s.video.velocity, e, s.time - result.time)
+      }
+      if seed != nil { audit.observe(i, picture, telemetry, result, p, depth) }
       if e.isFinite { errors.append(e) }
       if result.usableLock {
+        #expect(
+          e <= result.positionBound(age: s.time - result.time),
+          "Home \(id) seed \(String(describing: seed)) flight \(flight) frame \(i)")
         worst = max(worst, e)
         confident += 1
       }
@@ -161,6 +177,9 @@ private func runHome(_ id: Int, _ path: String, _ limit: Int) async throws {
       "home", id, flight, frames.count, "poses", errors.count, "confident", confident, "worst",
       worst, "return", lastError, "people", sensor.people, "median/p95",
       log.percentile(errors, 0.5), log.percentile(errors, 0.95))
+    if seed != nil {
+      #expect(confident > 0 && lost && regained)
+    }
     if limit == .max {
       #expect(lost && regained)
       #expect(log.percentile(errors, 0.5) < 0.05)
@@ -170,6 +189,8 @@ private func runHome(_ id: Int, _ path: String, _ limit: Int) async throws {
     }
     offset = frames.last!.time + 10
   }
+  try audit.write(base)
+  if seed != nil { try speeds.write(base) }
 }
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["LONG_OUT"] != nil))

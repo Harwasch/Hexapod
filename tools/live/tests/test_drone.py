@@ -101,3 +101,21 @@ def test_site_areas_cover_three_scales() -> None:
         (x, z), _, (x2, z2), _ = areas["mayFly"]["outline"]
         assert (x2 - x) * (z2 - z) == pytest.approx(m2)
         assert areas["found"]["source"] == "found"
+
+
+def test_door_preview_sees_beyond_the_limit_without_crossing() -> None:
+    from sim.drone_sites import outlines
+    from sim.drone_sites import scene as layout
+
+    areas = outlines("door")
+    edge = min(z for x, z in areas["mayFly"]["outline"])
+    assert min(z for x, z in areas["found"]["outline"]) < edge
+    for sequence in range(31):
+        _, eye, _ = layout("door", sequence)
+        assert eye[2] > edge
+    row = picture("sensor", 6, 0, 12345, "door")
+    data = base64.b64decode(row["previewBase64"], validate=True)
+    assert len(json.dumps(row, allow_nan=False)) < 180_000
+    depths = np.frombuffer(data, "<u2", 80 * 60, 24).reshape(60, 80)
+    assert depths[30, 40] > 5000
+    assert 2800 < depths[30, 22] < 4100

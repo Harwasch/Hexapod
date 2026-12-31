@@ -8,6 +8,9 @@ struct Observation {
   Pose pose;
   Matches points;
   double time;
+  // Differential pose error at this endpoint. The spin frame itself
+  // is common and cancels when forming a baseline.
+  double endpoint = 0, angular = 0;
 };
 
 // A point at optical depth z along ray r projects as R*r + t/z.
@@ -106,15 +109,18 @@ inline bool surrounded(const Image &image, Pixel p) {
 // In a wide view check an extended collar for flat gaps. Near the
 // horizon also reject thin slivers by requiring signal inside the
 // match, away from the edge that drove correlation.
-inline bool interior(const Image &image, Pixel p, V direction) {
-  // With only coarse pose support, keep the horizon and silhouettes
-  // for bearings. A ray with less than a quarter of its length down
-  // amplifies height uncertainty by over four on a horizontal plane.
-  // Even a strong stereo peak may come from the foliage around a gap.
-  if (direction.y <= 0.25 * norm(direction))
+inline bool interior(const Image &image, Pixel p, V direction, bool field) {
+  // A sliver of sky between terrain and a far tree can be narrower
+  // than a patch. Limit height-error amplification on horizontal
+  // surfaces to three across the whole texture neighbourhood.
+  if (!field && direction.y > 0.25 * norm(direction))
+    return true;
+  if (field && direction.y <= norm(direction) / 3 + 12 / image.k.fy)
     return false;
-  const bool grazing = direction.y < 0.30 * norm(direction);
-  const int radius = grazing ? 12 : 4;
+  // A wall rim can also contaminate a fully registered view. Check
+  // beyond both sides of the patch wherever the sky could be in view.
+  const bool grazing = direction.y < 0.45 * norm(direction);
+  const int radius = grazing ? 12 : 8;
   if (!image.k.inside(p, radius + 3))
     return false;
   const int w = image.k.w;
@@ -138,8 +144,22 @@ inline bool interior(const Image &image, Pixel p, V direction) {
 struct Window {
   std::deque<Observation> history;
   int nextPhase = 0;
-  double lastDepth = -1e10;
+  double lastDepth = -1e10, lastTracks = -1e10;
   unsigned attempts = 0;
+  // First failed depth gate for recording diagnostics. The optical pose
+  // and the depth measurement have separate acceptance criteria.
+  enum Reason {
+    noLock,
+    cadence,
+    shortBaseline,
+    noOverlap,
+    noSecondView,
+    noMatch,
+    measured,
+    uncertain,
+    flatPatch
+  };
+  Reason reason = noLock;
   void append(const Observation &view, size_t capacity = 12) {
     if (!history.empty() && view.time - history.back().time < 0.12)
       return;
@@ -219,7 +239,23 @@ struct Window {
   double measure(Observation &now, float *out, int width, int height, double spinSigma,
                  double speedNoise = 0, double yawNoise = 0, const Image *raw = nullptr) {
     // Pick two independent baselines with overlapping fields of view.
-    if (now.time - lastDepth < 0.30 - 1e-9)
+    // Broad views have fewer frames with usable parallax. Spend the
+    // dense search budget on each fresh exposure up to 10 Hz.
+    // Do not spend the short moving interval waiting for the normal
+    // 300 ms augmentation cycle. A fresh metric baseline may disappear
+    // again on the next turn. Sampling more often never adds a landmark.
+    bool moving = false;
+    if (!raw) {
+      for (auto it = history.rbegin(); it != history.rend() && now.time - it->time <= .5; ++it)
+        if (norm(now.pose.p - it->pose.p) >= .03) {
+          moving = true;
+          break;
+        }
+    }
+    const bool publish = now.time - lastDepth >= (raw ? 0.10 : moving ? .15 : 0.30) - 1e-9;
+    const bool augment = !raw && now.time - lastTracks >= 0.30 - 1e-9;
+    reason = publish ? shortBaseline : cadence;
+    if (!publish && !augment)
       return 0;
     // Alternate working distances. A long baseline is useful for
     // distant ground, but the same motion can double the apparent
@@ -232,6 +268,8 @@ struct Window {
     double baseline = 0, mid = 0;
     for (auto &ref : history) {
       double d = norm(ref.pose.p - now.pose.p);
+      if (publish && d > .10 && d < limit)
+        reason = noOverlap;
       if (d > 0.10 && d < limit && d > baseline &&
           norm((ref.pose.q.inverse() * now.pose.q).v) < 0.21) {
         baseline = d;
@@ -248,27 +286,66 @@ struct Window {
         near = &ref;
       }
     }
+    if (publish)
+      reason = noSecondView;
     if (!near)
       return 0;
     // Interleave depth sites across updates. Keep the output grid and
     // mark untested sites unknown. Bound cost on dense, close surfaces.
     int phase = nextPhase;
-    nextPhase = (nextPhase + 1) % 2;
+    if (field || augment)
+      nextPhase = (nextPhase + 1) % 2;
 
     const Camera &k = now.image.k;
-    int count = 0;
+    int count = 0, tracked = 0, peaks = 0, consistent = 0;
+    std::vector<int> returns;
     double variance = 0;
     // Two poses carry spin-scale error. Shared calibration bias cannot
     // be divided by the number of successful patch matches.
     const double common = 0.045 + std::sqrt(2.) * spinSigma;
-    const double duration = now.time - far->time;
-    const double translation = speedNoise * std::sqrt(0.1 * duration) / baseline;
-    const double anglePixels = yawNoise * std::sqrt(duration) * k.fx;
-    // On a sparse first pass check the complementary sites too.
-    for (int pass = 0; pass < 2 && count < 16; pass++)
+    // A silhouette can support optical flow even when no voxel can
+    // be cleared. Retry sparse maps on complementary pixels and fresh
+    // exposures, without feeding extra points into pose refinement.
+    for (int pass = 0; pass < 4; pass++) {
+      // On a turning camera a long baseline can strongly foreshorten
+      // a nearby surface. Keep the same disparity, uniqueness and sky
+      // tests on a shorter pair for unfilled pixels only. This pass
+      // never augments the tracker or changes the broad-view baselines.
+      const bool extra = pass >= 2;
+      if (pass == 2) {
+        if (field || !publish || count >= 16 || mid <= .10)
+          break;
+        far = near;
+        near = nullptr;
+        double best = .05;
+        for (auto &ref : history) {
+          double d = norm(ref.pose.p - now.pose.p);
+          if (d > best && d < mid * .78 && norm((ref.pose.q.inverse() * now.pose.q).v) < .18) {
+            best = d;
+            near = &ref;
+          }
+        }
+        if (!near)
+          break;
+      }
+      // Use the actual pair, including when retrying on a shorter
+      // baseline. Scale error is shared by every patch on this pair.
+      const double duration = now.time - far->time;
+      const double separation = norm(now.pose.p - far->pose.p);
+      const double endpoint = std::hypot(now.endpoint, far->endpoint);
+      const double translation =
+          std::hypot(endpoint, speedNoise * std::sqrt(0.1 * duration)) / separation;
+      const double anglePixels =
+          std::hypot(std::hypot(now.angular, far->angular), yawNoise * std::sqrt(duration) * k.fx);
+      const bool addTracks = !extra && augment && tracked < 16;
+      if (!field && !addTracks && (!publish || count >= 16))
+        break;
       for (int y = 0; y < height; y++)
         for (int x = (y + phase + pass) % 2; x < width; x += 2) {
           Pixel p = {(x + 0.5) * k.w / width - 0.5, (y + 0.5) * k.h / height - 0.5};
+          if (extra &&
+              (out[y * width + x] > 0 || !interior(texture, p, now.pose.q * k.ray(p), false)))
+            continue;
           Patch patch(now.image, p);
           if (patch.energy < 3200 || !surrounded(texture, p))
             continue;
@@ -277,6 +354,7 @@ struct Window {
           double rho = a.search(patch);
           if (rho == 0)
             continue;
+          ++peaks;
           double sa = 0, sb = 0;
           double u = a.triangulate(patch, rho, sa);
           if (u == 0 || sa > 0.1)
@@ -287,19 +365,72 @@ struct Window {
           double z = (sa * sa + sb * sb) / (u * sb * sb + v * sa * sa);
           // A common pose component remains even on agreement. Pixel error
           // projects into range in inverse proportion to parallax.
-          double var = common * common + translation * translation +
+          // Motion almost along the ray gives a much smaller effective
+          // baseline. Use the transverse separation for pose noise.
+          const double transverse = norm(cross(a.direction, a.offset)) / norm(a.direction);
+          double relativeMotion = translation * separation / std::max(.001, transverse);
+          double var = common * common + relativeMotion * relativeMotion +
                        (1 + anglePixels * anglePixels) * sa * sa +
                        0.25 * (v - u) * (v - u) / (u * u);
-          if (field && (var > 0.04 || !interior(texture, p, now.pose.q * r)))
+          if (field) {
+            if (var > 0.04)
+              continue;
+            // A silhouette can provide a repeatable 3D landmark but
+            // cannot clear the ray through its centre. Keep these two
+            // uses separate. Never publish such a point in the grid.
+            now.points.push_back({now.pose.world(r * z), p});
+          } else if (addTracks && tracked++ % 2 == 0) {
+            // Preserve the optical observations for the sliding window
+            // independently of whether they can clear a voxel.
+            now.points.push_back({now.pose.world(r * z), p});
+          }
+          // An unresolved ray cannot borrow certainty from the other
+          // pixels in this view. Use the same limit as broad-view stereo.
+          if (!(var < .04))
+            continue;
+          ++consistent;
+          if (!publish || (!extra && !interior(texture, p, now.pose.q * r, field)))
             continue;
           variance += var;
           out[y * width + x] = float(z);
-          if (count % 2 == 0)
-            now.points.push_back({now.pose.world(r * z), p});
+          returns.push_back(y * width + x);
           count++;
         }
+    }
+    if (tracked >= 16)
+      lastTracks = now.time;
+    if (publish)
+      reason = peaks < 16 ? noMatch : consistent < 16 ? uncertain : flatPatch;
     if (count < 16)
       return 0;
+    // Reject an isolated range layer. A spurious correspondence on
+    // the same edge in both references can agree in inverse depth
+    // while looking through the foreground. Require another ray at
+    // a compatible range. Keep the rejected variance in the budget.
+    std::sort(returns.begin(), returns.end(), [&](int i, int j) { return out[i] < out[j]; });
+    int kept = count;
+    bool edge = false;
+    for (int i = 0; i < count; ++i) {
+      double z = out[returns[i]];
+      bool previous = i && z <= out[returns[i - 1]] * 1.25;
+      bool next = i + 1 < count && out[returns[i + 1]] <= z * 1.25;
+      if (!previous && !next) {
+        out[returns[i]] = 0;
+        --kept;
+      }
+      if (i && !previous)
+        edge = true;
+    }
+    if (kept < 16) {
+      reason = uncertain;
+      return 0;
+    }
+    // A split range distribution is evidence for a depth boundary.
+    // Reserve one mixed pixel at a 2:1 foreground/background edge.
+    if (edge)
+      variance += .25;
+    count = kept;
+    reason = measured;
     // Keep the working baseline while it still resolves this surface.
     // A failed measurement advances to the next working distance.
     if (field)

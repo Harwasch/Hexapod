@@ -26,6 +26,8 @@ fi
 args+=(--scratch-path "$scratch/DroneTrack")
 case "$2" in
   suite) TRACK_TUM="$OUT/tum.bin" TRACK_OUT="$R/full" "${args[@]}" ;;
+  wide01|wide23) mkdir -p "$R/wide"; WIDE_OUT="$R/wide" SEEDS="${2:4:1},${2:5:1}" taskset -c 2 "${args[@]}" --filter wideSeeds ;;
+  pad) PAD_OUT="$OUT/r5" "${args[@]}" --filter "ninthPad|padArc" ;;
   outdoor) OUTDOOR_OUT="$R/full" taskset -c 2 "${args[@]}" --filter outdoor ;;
   time) LONG_OUT="$R/timing" LIMIT=700 HOMES=6 taskset -c 2 "${args[@]}" --filter longFlights ;;
   6|125|0347) LONG_OUT="$R/full" HOMES="$2" "${args[@]}" --filter longFlights ;;

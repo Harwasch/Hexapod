@@ -1,0 +1,235 @@
+import DroneKit
+import DroneSimulated
+import Foundation
+
+extension SpinScan {
+  /// C seeds landmarks from fixed spin frames. It receives no per-frame
+  /// handheld drift estimate. Keep the walking pairs for G, which consumes
+  /// their uncertainty when deciding whether a voxel is clear.
+  var padSpin: SpinScan {
+    var fixed = self
+    fixed.keyframes.removeAll { $0.depth.positionBound != 0 }
+    return fixed
+  }
+}
+
+struct Site {
+  let world: SimulatedWorld
+  let passage: Passage?
+  // The spin frame has no geodetic reference. The simulated compass puts the
+  // east-west boundary of the south pasture through the east barn approach.
+  var north: SIMD2<Double> { world.home == 9 ? SIMD2(13, -8) / sqrt(233.0) : [0, -1] }
+  let lot: AreaProposal
+  let avoid: [AreaProposal]
+
+  init(
+    _ name: String, pad: SIMD2<Double> = [20, 32.5], fixture: SimulatedWorld? = nil,
+    seed: UInt64 = 2
+  ) throws {
+    passage = Passage(rawValue: name)
+    switch name {
+    case "glass": world = SimulatedWorld(home: 4, seed: seed)
+    case "home", "doorway", "lowlight": world = SimulatedWorld(home: 1, seed: seed)
+    case "factory-centre": world = SimulatedWorld(site: .factory, seed: seed)
+    case "factory":
+      // Clear aisle facing the first machine within the phone's 5 m range.
+      world = try SimulatedWorld(site: .factory, seed: seed).launching(at: [2, -5])
+    case "ranch":
+      // Start beside the east barn, with a facade in LiDAR range.
+      world = try SimulatedWorld(site: .property, seed: seed).launching(at: pad)
+    default:
+      guard let fixture else { throw DroneFailure.refused("Unknown site") }
+      world = fixture
+    }
+    lot = AreaProposal(
+      id: "lot", name: name.capitalized, source: .parcel,
+      outline: world.space.outline, error: 0.1)
+    avoid = world.boxes.filter { $0.finish == .wire }.map { wire in
+      let x = wire.low.x - 2
+      let z = wire.low.z - 2
+      let u = wire.high.x + 2
+      let v = wire.high.z + 2
+      return AreaProposal(
+        id: "wire", name: "Wire", source: .drawn,
+        outline: [[x, z], [u, z], [u, v], [x, v]], error: 0.2)
+    }
+  }
+
+  /// Both measured lots are rectangles. A segment between any two points
+  /// in a convex lot also stays in it. Do not extend this check to parcels
+  /// with concavities or exclusions.
+  func covers(_ target: [SIMD2<Double>]) -> Bool {
+    let lo = lot.outline[0]
+    let hi = lot.outline[2]
+    return target.count >= 3
+      && target.allSatisfy {
+        $0.x >= lo.x && $0.y >= lo.y && $0.x <= hi.x && $0.y <= hi.y
+      }
+  }
+
+  func spin() -> SpinScan {
+    var world = self.world
+    if passage == .doorway { world.closeDoor() }
+    var scan = world.spinScan(extended: true)
+    if world.home == 9 {
+      // Overlapping handheld pairs looking back across the pad. Use ScanSim's
+      // parallax model only for these phone views. Aircraft depth comes from C.
+      var stereo = Stereo()
+      let start = world.launch.position + P(0, 1, 0)
+      for i in 0..<8 {
+        let yaw = Double(i) * Double.pi / 4
+        let forward = P(sin(yaw), 0, -cos(yaw))
+        let right = P(cos(yaw), 0, sin(yaw))
+        for offset in [-1.5, -0.5, 0.5, 1.5] {
+          let p = start + P(0, 0.97, 0) - forward * 3.5 + offset * right
+          guard
+            !world.boxes.dropFirst().contains(where: {
+              $0.intersects(from: start, to: p - P(0, 1, 0), halfExtents: P(0.32, 1, 0.32))
+            })
+          else { continue }
+          let view = SimulatedWorld.pose(at: p, yaw: yaw, pitch: -0.32)
+          let time = Double(scan.keyframes.count) / 2
+          var frame = world.render(camera: view, time: time)
+          frame.depth = stereo.sample(
+            world, truth: view, estimate: view, bound: 0.04,
+            time: time, handheld: true)
+          scan.keyframes.append(frame)
+        }
+      }
+    }
+    // Lower the simulated phone to the pad before placing the aircraft.
+    // Keep the same LiDAR range limit, even on the open property.
+    for i in 0...5 {
+      let p = world.launch.position + P(0.008, 1.205 - 0.24 * Double(i), 0.008)
+      let view = SimulatedWorld.pose(at: p, yaw: 0)
+      let time = Double(scan.keyframes.count) / 2
+      var frame = world.render(camera: view, time: time)
+      var depth = world.depth(camera: view, width: 96, height: 54, time: time)
+      for j in depth.metres.indices {
+        let x = (Double(j % 96) + 0.5) / 96 - 0.5
+        let y = (Double(j / 96) + 0.5) / 54 - 0.5
+        let r = hypot(x / depth.lens.fx, y / depth.lens.fy)
+        if Double(depth.metres[j]) * hypot(1, r) > 5 { depth.metres[j] = 0 }
+      }
+      depth.relativeError = 0.008
+      depth.positionBound = 0
+      frame.depth = depth
+      scan.keyframes.append(frame)
+    }
+    return scan
+  }
+}
+
+func emit(_ value: some Encodable) throws {
+  var data = try JSONEncoder().encode(value)
+  data.append(10)
+  try FileHandle.standardOutput.write(contentsOf: data)
+}
+
+// Private pipe from fake_neo2. The phone process never receives these records.
+struct Input: Decodable {
+  var dt, pitch: Double
+  var sticks: Sticks
+  var launch, land, image, vehicle, loss: Bool
+}
+
+struct Measurement: Encodable {
+  var time: Double
+  var body, camera: Pose
+  var velocity: P
+  var telemetry: Telemetry
+  var contact: Bool
+  var flight: Telemetry.Flight
+  var landingError: Double
+  var coarse, close, surface: Double
+}
+
+func simulate(_ world: SimulatedWorld) async throws {
+  let air = SimulatedDrone(world: world)
+  _ = await air.connect()
+  var plan = Footprint(world)
+  var walls = world.home < 8 ? Surface(world) : nil
+  let origin = world.launch.position
+  var lastSeen = -1.0
+  var sensor = Sensor()
+  while let line = readLine() {
+    let command = try JSONDecoder().decode(Input.self, from: Data(line.utf8))
+    if command.launch { try await air.takeOff() }
+    if command.vehicle { await air.inject(.vehicle) }
+    if command.land { try await air.land() }
+    if command.loss { await air.inject(.lostLink) }
+    if await air.state().connected {
+      try await air.setGimbal(pitch: command.pitch)
+      // The fixture peer is calibrated at 1 m/s, the physics backend at 3.
+      var s = command.sticks
+      s.right /= 3
+      s.forward /= 3
+      await air.setSticks(s)
+    }
+    let state = await air.advance(by: command.dt)
+    let e = state.truth
+    let p = e.body.position
+    if command.image, state.flight == .flying, e.time - lastSeen >= 0.25 {
+      plan.observe(e)
+      walls?.observe(e)
+      lastSeen = e.time
+    }
+    try emit(
+      Measurement(
+        time: e.time, body: e.body, camera: e.camera, velocity: e.velocity,
+        telemetry: state.telemetry, contact: state.contact, flight: state.flight,
+        landingError: hypot(p.x - origin.x, p.z - origin.z), coarse: plan.coarse, close: plan.close,
+        surface: walls?.coverage ?? 0))
+    if command.image {
+      let picture = e.picture().picture
+      try FileHandle.standardOutput.write(
+        contentsOf: Data(sensor.expose(picture.rgb!, channels: 3)))
+    }
+  }
+}
+
+struct SpinImage: Encodable {
+  let origin: SIMD2<Double>
+  let camera: Pose
+  let width, height: Int
+  let depth: [Float]
+  let rgb: Data
+}
+
+func exportSpin(_ site: Site) throws {
+  for key in site.spin().keyframes {
+    try emit(
+      SpinImage(
+        origin: SIMD2(site.world.launch.position.x, site.world.launch.position.z),
+        camera: key.depth.camera, width: key.depth.width,
+        height: key.depth.height, depth: key.depth.metres, rgb: Data(key.picture.rgb!)))
+  }
+}
+
+// Deferred high-resolution sensor readout. This branch runs after landing.
+// Only the renderer uses the recorded camera transform. It never enters the log.
+func originals(_ world: SimulatedWorld) throws {
+  while let line = readLine() {
+    let camera = try JSONDecoder().decode(Pose.self, from: Data(line.utf8))
+    let frame = world.render(camera: camera, width: 1920, height: 1080).picture
+    guard let rgb = frame.rgb, rgb.count == 1920 * 1080 * 3 else { throw DroneFailure.unsupported }
+    try FileHandle.standardOutput.write(contentsOf: Data(rgb))
+  }
+}
+
+// Same read-noise distribution as DroneTrack/Flights. Apply it at exposure,
+// before compression. Re-delivery of one frame must remain byte-identical.
+struct Sensor {
+  var rng: UInt32 = 502
+  mutating func expose(_ input: [UInt8], channels: Int) -> [UInt8] {
+    var output = input
+    for pixel in stride(from: 0, to: output.count, by: channels) {
+      rng = rng &* 1_664_525 &+ 1_013_904_223
+      let delta = Int(rng >> 29) - 4
+      for i in pixel..<(pixel + channels) {
+        output[i] = UInt8(clamping: Int(input[i]) + delta)
+      }
+    }
+    return output
+  }
+}

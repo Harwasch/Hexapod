@@ -17,6 +17,27 @@ struct Volume: FreeSpace {
   var firstRange: [Key: Point] = [:]
   var support: [Key: Support] = [:]
   var recent = Set<Key>()
+  // A ground reference carries the two errors from the SAME observation.
+  // It can guide a photographic station. It is never a landing permission.
+  struct Precision: Sendable {
+    var capture, relative, scatter: Double
+    func error(height: Double, bound: Double) -> Double {
+      max(bound, capture) + 5 * max(scatter, relative * abs(height))
+    }
+  }
+  var precision = [Key: Precision]()
+  func stationError(at p: Point, currentBound: Double) -> Double {
+    guard p.sane, currentBound.isFinite, currentBound >= 0 else { return .infinity }
+    let column = Key(p).column
+    guard let floor = terrain[column], let local = precision[column], p.y > floor else {
+      return .infinity
+    }
+    return local.error(height: p.y - floor, bound: currentBound)
+  }
+
+  // Short-window diagnostics for the flight recorder. These must not
+  // become a global admission criterion for future stations.
+  var captures = [(time: Double, error: Double)]()
   var rangeError = 0.0
   var captureBound = 0.0
   var observation = -Double.infinity
@@ -264,7 +285,20 @@ struct Volume: FreeSpace {
     guard p.sane, abs(v.length - 1) < 1e-5, h.sane, h.min() >= 0, h.max() <= 10,
       limit > 0, limit <= 100
     else { return 0 }
-    let lift = ground && (p - launch).length < 0.04 && v.y > 0.999999
+    // The guard checks the vertical excursion and also the braking sweep of
+    // each measured velocity, including visual drift on the stationary pad.
+    // For a rising sweep entirely inside the launch radius, prove the whole
+    // enclosing vertical shaft. Still require every pad and obstacle check.
+    let onPad = ground && (p - launch).length < 0.04
+    if onPad && v.y > 0 && v.y <= 0.999999 && (p + v * limit - launch).length < 0.04 {
+      let enclosing = h + Point(abs(v.x), 0, abs(v.z)) * limit
+      let rise = v.y * limit
+      guard rise > 0, permitted(p, p + v * limit, h),
+        freeTravel(from: p, along: Point(0, 1, 0), halfExtents: enclosing, limit: rise) == rise
+      else { return 0 }
+      return limit
+    }
+    let lift = onPad && v.y > 0.999999
     if !lift, let atlas {
       guard p.y - h.y > space.floor,
         max(p.y, p.y + v.y * limit) + h.y < min(space.ceiling, self.limit),
@@ -350,6 +384,7 @@ struct Survey: Sendable {
   var volume: Volume
   var sightings: [Key: Sight] = [:]
   var texture: [Key: Double] = [:]
+  var landmarks = LandmarkField()
   var covered = 0, requested = 0
   var last = -Double.infinity
   var coverage: Double { Double(covered) / Double(max(1, requested)) }
@@ -385,8 +420,11 @@ struct Survey: Sendable {
     }
     if !spin {
       volume.observation = view.time
-      volume.captureBound = max(volume.captureBound, bound)
-      volume.rangeError = max(volume.rangeError, view.relativeError)
+      volume.captures.removeAll { view.time - $0.time > 2 }
+      if volume.captures.count >= 64 { volume.captures.removeFirst() }
+      volume.captures.append((view.time, bound))
+      volume.captureBound = volume.captures.map(\.error).max() ?? bound
+      volume.rangeError = view.relativeError
       volume.recent.removeAll(keepingCapacity: true)
     }
     if view.poles.count > 32 {
@@ -406,6 +444,7 @@ struct Survey: Sendable {
         volume.poles.append(pole)
       }
     }
+    if !spin { landmarks.observe(view) }
     if volume.atlas != nil {
       volume.atlas?.observe(view, spin: spin)
       if !spin && (p - volume.launch).length > 2.5 { return }
@@ -419,7 +458,10 @@ struct Survey: Sendable {
     let axis = view.camera.rotate(.init(0, 0, -1))
     var free = Set<Key>()
     var blocked = Set<Key>()
-    let step = max(1, Int(ceil(sqrt(Double(w * h) / (spin ? 12000 : 4000)))))
+    // Decimation drops the last row of an even-sized nadir image, the
+    // only returns covering the near edge at the mechanical pitch limit.
+    let detailed = spin || (axis.y < -0.94 && (p - volume.launch).length < 2.5)
+    let step = max(1, Int(ceil(sqrt(Double(w * h) / (detailed ? 12000 : 4000)))))
     for y in stride(from: 0, to: h, by: step) {
       let row = axis + dy * (((Double(y) + 0.5) / Double(h) - lens.cy) / lens.fy)
       for x in stride(from: 0, to: w, by: step) {
@@ -445,7 +487,7 @@ struct Survey: Sendable {
         let edge = max(0, distance * (1 - 2 * view.relativeError) - bound)
         let end = p + ray
         let hit = Key(end)
-        if unit.y < -0.55 {
+        if unit.y < -0.55, bound < 0.30 {
           supports[hit.column, default: Support(seen: spin ? -1 : view.time)].add(
             end.y, sigma: view.relativeError * distance)
         }
@@ -499,7 +541,7 @@ struct Survey: Sendable {
       }
     }
     for (k, s) in supports {
-      volume.support[k] = s
+      volume.support[k] = spin ? s : s.paired(with: volume.support[k])
       // Only follow gently connected support out from the launch elevation.
       // A shelf or table must never raise the floor beneath an emergency descent.
       let distance = (k.centre.flat - volume.launch.flat)
@@ -510,9 +552,11 @@ struct Survey: Sendable {
         // drifts downwards as more noisy frames arrive. Never accept
         // a step up from a previously established lower surface.
         let error = max(s.error, (s.high - s.low) / 2)
+        let sample = Volume.Precision(capture: bound, relative: view.relativeError, scatter: error)
         if error < (volume.terrainError[k] ?? .infinity),
           s.height <= (volume.terrain[k] ?? .infinity) + 0.04
         {
+          volume.precision[k] = sample
           volume.terrain[k] = s.height
           volume.terrainError[k] = error
         }

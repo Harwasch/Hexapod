@@ -4,6 +4,9 @@ import DroneSimulated
 import Foundation
 
 struct Result: Codable {
+  var tracker: String
+  var planner: String
+  var pictures = 0, visual = 0, coarseFixes = 0
   let home: Int, seed: UInt64, fault: String
   let contact: Bool, minimumClearance: Double, coverage: Double, reachableM2: Double
   let landed: Bool, duration: Double, landingError: Double
@@ -15,10 +18,13 @@ struct Result: Codable {
   let entered: Bool
   let launch: P
   let battery: Int
+  var motion = MotionCounts()
   let breakdown: Breakdown
 }
 
 struct Scene: Codable {
+  var tracker: String?
+  var planner: String?
   var boxes: [[P]]
   var seed: UInt64
   var cameras: [Pose] = []
@@ -74,29 +80,47 @@ struct Campaign {
 private final class Pilot {
   let world: SimulatedWorld
   let profile: DroneProfile
-  let wide, trackerStress, trace, record: Bool
+  let wide, trace, record: Bool
+  let configuration: Configuration
+  var tracker: any SimTracking
+  let camera: CameraControl?
   var guardCore: FlightGuardCore
   var stereo = Stereo()
   var noise: NoiseModel
   var scene: Scene
   var breakdown = Breakdown()
+  var motion = MotionCounter()
   var timings = [Double]()
   var blocked = 0
   var lastPhase = FlightWish.Phase.hover
+  var launched = false
+  var sampledVideo: Exposure?
+  var sample = PoseEstimate(time: 0, state: .searching)
 
   let controls = MissionControls(aircraftCeiling: 15, legalCeiling: 12, tieError: 0)
 
-  init(world: SimulatedWorld, profile: DroneProfile, trackerStress: Bool, trace: Bool, record: Bool)
-  {
+  init(
+    world: SimulatedWorld, profile: DroneProfile, configuration: Configuration,
+    camera: CameraControl?, trace: Bool,
+    record: Bool
+  ) {
     self.world = world
     self.profile = profile
-    self.trackerStress = trackerStress
+    self.configuration = configuration
+    self.camera = camera
+    if let camera {
+      tracker = camera
+    } else {
+      tracker = ModelTracker(world: world, model: configuration.model)
+    }
     self.trace = trace
     self.record = record
     wide = (world.space.outline[2] - world.space.outline[0]).max() > 20
     guardCore = FlightGuardCore(profile: profile, controls: controls)
     noise = NoiseModel(seed: world.seed)
-    scene = Scene(boxes: world.boxes.map { [$0.low, $0.high] }, seed: world.seed)
+    scene = Scene(
+      tracker: configuration.id, planner: configuration.planner,
+      boxes: world.boxes.map { [$0.low, $0.high] }, seed: world.seed)
   }
 
   func confirm(launches: [P]) throws -> Mission {
@@ -123,8 +147,11 @@ private final class Pilot {
   }
 
   func start(_ explorer: isolated DroneExplorer, checkpoint: Data?) throws {
-    var scan = world.spinScan(rgb: false, extended: true)
-    stereo.sweep(world, scan: &scan)
+    // In the direct arm both consumers must see the same handheld scan.
+    // Synthetic stereo pairs belong only to the fitted simulation.
+    var scan =
+      camera == nil ? world.spinScan(rgb: false, extended: true) : CameraControl.scan(world)
+    if camera == nil { stereo.sweep(world, scan: &scan) }
     breakdown.spin = Double(scan.keyframes.count) * 0.5
     try explorer.begin(scan: scan, space: world.space, profile: profile, resume: checkpoint)
   }
@@ -132,11 +159,19 @@ private final class Pilot {
   func step(
     explorer: isolated DroneExplorer, tick: Int, state: SimulationState, campaign: inout Campaign
   ) -> FlightGuardCore.Decision {
-    let pose = state.estimate(survey: wide, trackerStress: trackerStress)
-    let video = state.video
+    let begin = ProcessInfo.processInfo.systemUptime
+    // The paired experiment tracks at 10 Hz, while the guard and
+    // telemetry run at 20 Hz. Reuse the matching image along with the fix.
+    if tick.isMultiple(of: 2) {
+      sample = tracker.estimate(state)
+      sampledVideo = camera == nil ? state.video : camera?.exposure
+    }
+    let pose = sample
+    let video = sampledVideo
+    let precise = pose.canCapture(at: state.now)
     let integrate =
       tick % 5 == 0 && (state.flight == .flying || state.flight == .landing)
-      && pose.time >= state.now - 0.3
+      && pose.time >= state.now - 0.3 && precise
     if integrate, let video {
       campaign.surface.observe(video)
       campaign.plan.observe(video)
@@ -145,11 +180,20 @@ private final class Pilot {
       scene.cameras.append(state.truth.camera)
       scene.coverage.append(wide ? campaign.plan.coarse : campaign.surface.coverage)
     }
-    let begin = ProcessInfo.processInfo.systemUptime
-    if integrate, let video, let camera = pose.camera {
+    if let camera {
+      if let d = camera.depth {
+        if precise { explorer.observe(d) }
+        camera.depth = nil
+      }
+    } else if integrate, let video, let camera = pose.camera {
       // The map uses the pose at exposure. The guard adds motion age separately.
       let bound = pose.positionBound(age: 0)
-      if wide {
+      // The same transverse pair as on a survey flight can resolve the pad.
+      // Only use matched camera depth. No launch mesh grants a fresh shaft.
+      let inspecting =
+        (camera.position - world.launch.position).norm < 2.4
+        && camera.rotate(P(0, 0, -1)).y < -0.94 && breakdown.returning
+      if wide || inspecting {
         var d = stereo.sample(
           video.world, truth: video.camera, estimate: camera, bound: bound, time: video.time,
           glare: video.glare)
@@ -164,24 +208,33 @@ private final class Pilot {
     let planning = ProcessInfo.processInfo.systemUptime
     let wish = explorer.wish(pose: pose, telemetry: state.telemetry, now: state.now)
     breakdown.planningMS += 1000 * (ProcessInfo.processInfo.systemUptime - planning)
+    if state.flight == .flying {
+      motion.record(
+        wish, goal: explorer.goalPosition, seekingLock: explorer.seekingLock,
+        at: state.truth.body.position, dt: 0.05)
+    }
     let map = explorer.freeSpace()
     let decision = guardCore.step(
       now: state.now, wish: wish, pose: pose, telemetry: state.telemetry,
       pictureAt: video?.time ?? -.infinity, space: map, appAt: state.now,
-      command: tick == 8 ? .takeOff : (.none),
+      command: !launched && tick >= 20 && precise ? .takeOff : .none,
       returnBudget: explorer.currentReturnBudget)
+    explorer.observeGuard(decision.reason, at: state.now, windAllowance: guardCore.windAllowance)
+    if decision.action == .takeOff { launched = true }
     timings.append((ProcessInfo.processInfo.systemUptime - begin) * 1000)
+    breakdown.land(state: state, pose: pose, decision: decision, profile: profile, map: map)
     breakdown.count(
       state: state, pose: pose, wish: wish, decision: decision, profile: profile,
       planner: explorer.speedRule)
     if decision.reason == .blocked { blocked += 1 }
-    if trace, tick == 8 {
+    if trace, decision.action == .takeOff || tick == 200 {
       let bound = pose.sweepBound(
         age: state.now - min(pose.time, state.telemetry.receivedAt), speed: 0, braking: 1.2,
         wind: profile.wind)
       let h = P(0.278, 0.14, 0.278) + bound
       print(
-        "Launch", decision.reason, h,
+        "Launch", decision.reason, "fix", pose.body?.position as Any, "sigma", pose.error,
+        "age", state.now - pose.time, "box", h,
         map.freeTravel(from: world.launch.position, along: P(0, 1, 0), halfExtents: h, limit: 1.32),
         map.freeTravel(
           from: world.launch.position, along: P(0, 1, 0), halfExtents: P(0.318, 0.18, 0.318),
@@ -189,7 +242,8 @@ private final class Pilot {
     }
     if trace && (tick % 100 == 0 || lastPhase != wish.phase || decision.action != .none) {
       print(
-        Int(state.now), wish.phase, decision.reason, decision.action,
+        configuration.id, configuration.planner, Int(state.now), wish.phase, decision.reason,
+        decision.action,
         state.truth.body.position,
         Int((wide ? campaign.plan.coarse : campaign.surface.coverage) * 100), wish.velocity,
         decision.sticks)
@@ -272,7 +326,12 @@ private final class Pilot {
       getrusage(RUSAGE_SELF, &usage)
       let memory = usage.ru_maxrss / 1024
     #endif
+    breakdown.airHoverSeconds = explorer.airHoverSeconds
+    breakdown.padTimeouts = explorer.padTimeouts
+    breakdown.awaitingGuardLanding = explorer.awaitingGuardLanding
     return Result(
+      tracker: configuration.id, planner: configuration.planner, pictures: tracker.pictures,
+      visual: tracker.visual, coarseFixes: tracker.coarse,
       home: world.home, seed: world.seed, fault: fault?.rawValue ?? "none",
       contact: state.contact, minimumClearance: airborne ? state.minimumClearance : 0,
       coverage: wide ? campaign.plan.coarse : campaign.surface.coverage,
@@ -286,21 +345,26 @@ private final class Pilot {
       maxStepMS: timings.last!, peakRSSKiB: memory, blockedTicks: blocked,
       invisibleWireMetres: campaign.surface.wires, maxDistance: maxDistance,
       maxGPSError: maxGPSError, entered: entered, launch: world.launch.position,
-      battery: campaign.battery, breakdown: breakdown)
+      battery: campaign.battery, motion: motion.counts, breakdown: breakdown)
   }
 
 }
 
 func run(
   _ world: SimulatedWorld, fault: SimulationFault?, output: URL?, trace: Bool,
-  campaign: inout Campaign, saving: Bool = false, trackerStress: Bool = false,
-  explorer: isolated DroneExplorer = DroneExplorer()
+  campaign: inout Campaign, saving: Bool = false, configuration: Configuration,
+  real: (any DroneTracking)? = nil, explorer: isolated DroneExplorer
 ) async throws
   -> Result
 {
   let drone = SimulatedDrone(world: world)
+  guard configuration.direct == (real != nil) else {
+    throw DroneFailure.refused("Tracker mismatch")
+  }
+  let camera = real.map { CameraControl($0, seed: world.seed) }
+  if let real { try await real.begin(scan: CameraControl.scan(world), profile: drone.profile) }
   let pilot = Pilot(
-    world: world, profile: drone.profile, trackerStress: trackerStress,
+    world: world, profile: drone.profile, configuration: configuration, camera: camera,
     trace: trace, record: output != nil)
   let wide = pilot.wide
   if wide && output != nil { campaign.plan.marks = [] }
@@ -317,6 +381,11 @@ func run(
       await drone.inject(fault)
       injected = true
       state = await drone.state()
+    }
+    camera?.remember(state.telemetry)
+    if let camera, tick.isMultiple(of: 2), let frame = camera.frame(state) {
+      camera.receive(await camera.tracker.track(frame, telemetry: camera.telemetry))
+      camera.depth = await camera.tracker.takeDepth()
     }
     let decision = pilot.step(
       explorer: explorer, tick: tick, state: state, campaign: &campaign)
@@ -335,11 +404,39 @@ func run(
     }
     state = await drone.advance()
     if state.flight != .grounded { airborne = true }
-    if state.flight == .grounded && (airborne || tick > 8) { break }
+    if state.flight == .grounded && (airborne || tick >= 200) { break }
   }
   return try pilot.finish(
     explorer, state: state, campaign: &campaign, airborne: airborne,
     fault: fault, injected: injected, output: output, saving: saving)
+}
+
+struct Configuration: Sendable {
+  let model: LossModel
+  let id: String
+  let baseline: Bool
+  var planner: String { baseline ? "baseline" : "landmarks" }
+  var direct: Bool { id == "DroneTracker raw" }
+  init(directBaseline: Bool) {
+    model = LossModel()
+    id = "DroneTracker raw"
+    baseline = directBaseline
+  }
+  init(_ args: [String]) throws {
+    guard let i = args.firstIndex(of: "--model"), i + 1 < args.count else {
+      throw DroneFailure.refused("Provide --model FILE")
+    }
+    let data = try Data(contentsOf: URL(fileURLWithPath: args[i + 1]))
+    model = try JSONDecoder().decode(LossModel.self, from: data)
+    guard model.valid, model.validated || args.contains("--diagnostic") else {
+      throw DroneFailure.refused("Model failed held-out validation")
+    }
+    let digest = data.reduce(UInt64(14_695_981_039_346_656_037)) {
+      ($0 ^ UInt64($1)) &* 1_099_511_628_211
+    }
+    id = (model.validated ? "fit " : "provisional ") + String(digest, radix: 16)
+    baseline = args.contains("--baseline")
+  }
 }
 
 @main struct ScanSim {
@@ -370,14 +467,32 @@ func run(
     return try [world] + sites.prefix(batteries - 1).map { try world.launching(at: $0) }
   }
 
-  static func main() async throws {
+  static func main() async {
+    do { try await execute() } catch {
+      FileHandle.standardError.write(Data("ScanSim failed — \(error)\n".utf8))
+      exit(2)
+    }
+  }
+
+  static func execute() async throws {
     let args = CommandLine.arguments
+    if args.dropFirst().first == "--fit" {
+      guard (4...6).contains(args.count) else { exit(64) }
+      if try !Fit.run(
+        root: URL(fileURLWithPath: args[2]), output: URL(fileURLWithPath: args[3]),
+        manifest: args.count >= 5 ? URL(fileURLWithPath: args[4]) : nil,
+        linkedRoot: args.count == 6 ? URL(fileURLWithPath: args[5]) : nil)
+      {
+        exit(1)
+      }
+      return
+    }
     if args.dropFirst().first == "--summary" {
       if try !Summary.run(args) { exit(1) }
       return
     }
     guard args.count >= 3 else {
-      print("ScanSim OUT COUNT [START] [--trace] [--faults]")
+      print("ScanSim OUT COUNT [START] --model FILE [--baseline] [--trace] [--faults]")
       return
     }
     let dir = URL(fileURLWithPath: args[1], isDirectory: true)
@@ -395,6 +510,7 @@ func run(
       }
       return
     }
+    let config = try Configuration(args)
     let count = Int(args[2]) ?? 0
     let start = args.count > 3 ? Int(args[3]) ?? 0 : 0
     guard (0...1000).contains(count), (0...100000).contains(start) else { return }
@@ -423,7 +539,7 @@ func run(
         let result = try await run(
           stages[j % stages.count], fault: nil, output: j == 0 ? output : nil,
           trace: args.contains("--trace"), campaign: &plan, saving: j + 1 < batteries,
-          trackerStress: args.contains("--tracker-stress"))
+          configuration: config, explorer: DroneExplorer(trackerAware: !config.baseline))
         try record(result)
         if result.contact || !result.landed { break }
       }
@@ -440,7 +556,9 @@ func run(
         let world = world(id, seed: UInt64(1001 + i))
         var plan = Campaign(world: world, launches: [world.launch.position])
         try record(
-          await run(world, fault: f, output: nil, trace: args.contains("--trace"), campaign: &plan))
+          await run(
+            world, fault: f, output: nil, trace: args.contains("--trace"), campaign: &plan,
+            configuration: config, explorer: DroneExplorer(trackerAware: !config.baseline)))
       }
     }
   }

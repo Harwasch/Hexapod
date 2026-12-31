@@ -83,7 +83,12 @@ struct Routes {
   /// Score a stratified set of reachable poses by ray marching into the map.
   /// Unknown next to free is a frontier, never a translation target. Existing
   /// surfaces earn gain only for a fresh angle at a usable distance.
-  func best(survey: Survey, visited: [Point], returnPath: [Point], seconds: Double = .infinity)
+  func best(
+    survey: Survey, visited: [Point], returnPath: [Point], seconds: Double = .infinity,
+    infill: Bool = false, lens: Lens? = nil, currentBound: Double = 0,
+    deferred: DeferredDoors = DeferredDoors(), now: Double = 0,
+    overlap: TrackerOverlap? = nil, camera: Pose? = nil
+  )
     -> Viewpoint?
   {
     // First rank reachable neighbourhoods. Charge the checked path both
@@ -130,15 +135,17 @@ struct Routes {
       a = b
     }
     var best: Viewpoint?
-    for (index, k) in nodes.enumerated() where index % max(1, nodes.count / 128) == 0 {
+    for (index, k) in nodes.enumerated()
+    where index % max(1, nodes.count / (infill || survey.coverage > 0.90 ? 512 : 128)) == 0 {
       let p = point(k)
       let distance = visited.reduce(10.0) { min($0, ($1 - p).length) }
       // Keep downward range precision high enough to distinguish the
       // support layer from a low obstacle. Budget three sigma of scatter
       // plus the two-sigma exclusion band that must stay closed.
-      let floor = map.terrain[Key(p).column] ?? map.padHeight
-      guard (p.y - floor) * 5 * map.rangeError + map.captureBound <= 2 * Key.size else { continue }
-      guard shortlist.contains(Key(p).tile) else { continue }
+      guard map.stationError(at: p, currentBound: currentBound) <= 2 * Key.size else { continue }
+      guard !deferred.blocks(from: start, to: p, at: now), shortlist.contains(Key(p).tile) else {
+        continue
+      }
       // Where a full station baseline does not fit, require explicit
       // parallax on a measured, unfinished surface in the view search.
       var measuredParallax = false
@@ -162,7 +169,7 @@ struct Routes {
       var peak = 0.0
       var yaw = 0.0
       var pitch = 0.0
-      for tilt in [0.0, -0.48, 0.48, -1.05, 1.05] {
+      for tilt in [0.0, -0.48, 0.48, PassCamera.wallLimit, 1.05] {
         for sector in 0..<12 {
           let angle = Double(sector) * Double.pi / 6
           let ray = Point(sin(angle) * cos(tilt), sin(tilt), -cos(angle) * cos(tilt))
@@ -193,6 +200,15 @@ struct Routes {
             gain *= min(1, 3 / r)
             break
           }
+          if let lens, gain > 0 {
+            let support = survey.landmarks.visible(from: p, yaw: angle, pitch: tilt, lens: lens)
+            gain *= 0.5 + support.score
+          }
+          if gain > 0, let overlap, let lens, let camera {
+            let next = TrackedView(position: p, yaw: angle, pitch: min(0.35, max(-0.48, tilt)))
+            guard overlap.keeps(TrackedView(camera), next, field: survey.landmarks, lens: lens)
+            else { continue }
+          }
           total += gain
           if gain > peak {
             peak = gain
@@ -201,7 +217,10 @@ struct Routes {
           }
         }
       }
-      guard distance >= 1.05 * scale || (measuredParallax && distance >= Self.spacing * 2) else {
+      guard
+        distance >= 1.05 * scale
+          || (measuredParallax && distance >= Self.spacing * (infill ? 1 : 2))
+      else {
         continue
       }
       // Prefer a useful baseline, and penalize travel and hovering near boundaries.
@@ -221,7 +240,7 @@ struct Routes {
       let score =
         total * paired * high * min(2.2, distance) * comfort * sqrt(areas[area] ?? 0)
         / (1 + 0.055 * cost)
-      if score > (best?.score ?? 0) {
+      if score > 0, score > (best?.score ?? 0) {
         best = .init(position: p, yaw: yaw, pitch: pitch, score: score)
       }
     }
@@ -284,8 +303,9 @@ extension Volume {
   func canSeePassage(from p: Point, through q: Point, home: Point) -> Bool {
     for axis in [0, 2] {
       let other = 2 - axis
-      guard (home[other] - q[other]) * (p[other] - q[other]) < 0,
-        4 * rangeError * abs(p[axis] - q[axis]) > Key.size
+      let offset = abs(p[axis] - q[axis])
+      guard (home[other] - q[other]) * (p[other] - q[other]) < 0, offset > 0,
+        4 * (precision[Key(q).column]?.relative ?? .infinity) * offset > Key.size
       else { continue }
       func wall(_ sign: Double) -> Bool {
         for n in 2...7 {

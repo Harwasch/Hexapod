@@ -54,7 +54,18 @@ export function decode(board: Snapshot) {
   add(map.found, "found");
   add(map.avoid, "avoid");
   const answer = board.answer;
-  if (answer && (answer.leg !== leg || !Object.hasOwn(labels, answer.choice)))
+  const phoneDecided = board.phoneDecided === true;
+  if (
+    (phoneDecided && !answer) ||
+    (answer &&
+      (!answer.questionId ||
+        answer.leg !== leg ||
+        !Object.hasOwn(labels, answer.choice) ||
+        !validOutline(answer.shown) ||
+        answer.shown.source !== "found" ||
+        answer.shown.floor == null ||
+        answer.shown.ceiling == null))
+  )
     throw Error("Invalid receipt");
   let offer: Offer | undefined;
   if (question) {
@@ -92,7 +103,7 @@ export function decode(board: Snapshot) {
       choice: answer?.choice,
     };
   }
-  return { now, zones, leg, sequence, offer, answer };
+  return { now, zones, leg, sequence, offer, answer, phoneDecided };
 }
 
 export async function readMission(scene: string, scan: string, signal: AbortSignal) {
@@ -116,9 +127,10 @@ export async function sendAnswer(
     body: JSON.stringify(body),
   });
   if (!response.ok) throw new SceneError(response.status);
-  const { answer, won } = (await response.json()) as Receipt;
+  const { answer, won, phoneDecided } = (await response.json()) as Receipt;
   if (
     typeof won !== "boolean" ||
+    typeof phoneDecided !== "boolean" ||
     answer.questionId !== questionId ||
     answer.leg !== leg ||
     !same(answer.shown, shown) ||
@@ -126,5 +138,5 @@ export async function sendAnswer(
     (won && answer.choice !== choice)
   )
     throw Error("Invalid answer");
-  return { choice: answer.choice, other: !won };
+  return { choice: answer.choice, phoneDecided };
 }

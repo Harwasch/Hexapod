@@ -1,0 +1,5 @@
+[
+  { "file": "home.jsonl", "world": 1, "seed": 2, "heldOut": false },
+  { "file": "factory-centre.jsonl", "world": 8, "seed": 2, "heldOut": false },
+  { "file": "factory.jsonl", "world": 8, "seed": 2, "heldOut": false }
+]

@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# From repo root, inside the drone compile queue. Keep the optics simulator
+# and reference flight paths entirely outside the phone's dependency graph.
+set -eu
+p=apps/ios/Modules/DroneTrack
+f=tools/drone/e2e/Sources
+scratch="$PWD/.swift-scratch/DroneTrack"
+work=$(mktemp -d "${TMPDIR:?}/doorway.XXXXXXXX")
+trap 'rm -r -- "$work"' EXIT
+swift test --package-path "$p" --jobs 2 --disable-sandbox --no-parallel \
+    --scratch-path "$scratch" -c release --filter opticalDepth
+cat >"$work/module.modulemap" <<MAP
+module COptics { header "$PWD/$f/COptics/include/COptics.h" export * }
+MAP
+clang++ -O2 -std=c++17 -c "$f/COptics/Sensor.cpp" -I "$f/COptics/include" -o "$work/optics.o"
+# Use F's definitions verbatim without linking the command line controller.
+sed -e '/var site: Site/d' -e '/^private struct Control/,$d' "$f/Sortie/Paths.swift" >"$work/Path.swift"
+sed '/^private func replayPad/,$d; /import Testing/d' "$p/Tests/DroneTrackTests/Pad.swift" >"$work/Spin.swift"
+r="$scratch/release"
+swiftc -module-cache-path "$work/cache" -O -j 2 -parse-as-library -I "$work" -I "$r/Modules" -I "$r/CTracking.build" \
+    "$work"/{Path,Spin}.swift "$f/Sortie/Optics.swift" "$p/Benchmarks/Passages.swift" "$p/Benchmarks/TimingReplay.swift" \
+    "$r"/{CTracking,DroneKit,DroneTrack,DroneSimulated}.build/*.o "$work/optics.o" \
+    -Xlinker -lstdc++ -o "$work/passages"
+"$work/passages" "$@"
