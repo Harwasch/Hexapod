@@ -315,7 +315,7 @@ public actor SimulatedDrone: Drone {
     battery = max(0, battery - dt * 100 / profile.flightSeconds)
     if battery <= 10 || (!connected && now - lostAt >= 2) { flight = .landing }
     let ground = world.groundHeight(x: position.x) + profile.halfExtents.y
-    let s = now - changed <= 0.25 && connected ? input : .neutral
+    let s = now - changed < Draught.hold && connected ? input : .neutral
     lag += (SIMD4(s.right, s.up, s.forward, s.turn) - lag) * (dt / 0.075)
     var target = V.zero
     switch flight {

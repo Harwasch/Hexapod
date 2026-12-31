@@ -3,6 +3,8 @@ import Foundation
 /// SI. The wind is a change relative to the air already balanced by the
 /// aircraft. The initial drift therefore enters the initial condition once.
 package enum Draught {
+  package static let hold = 0.15          // three 20 Hz commands
+  package static let reaction = hold + 0.10 // assumed dispatch and delivery
   package static let nominal = 1.0       // assumed s⁻¹, not measured on a Neo 2
   package static let upper = 3.0         // stress envelope, s⁻¹
   package static let airSpeed = 2.0      // assumed m/s on either side of an opening

@@ -62,3 +62,19 @@ import Testing
     #expect(monitor.exceeded)
   }
 }
+
+@Test func shorterSenderDeadlineDoesNotClaimRadioTime() {
+  var p = neoProfile
+  p.rotorDrag = 1
+  let t = Fixture().telemetry
+  let move = Sticks(right: 1, up: 0, forward: 0, turn: 0)
+  let input = StickInput(sticks: move, time: 0)
+  #expect(input.value(at: 0.149, telemetry: t, profile: p, landing: false) == move)
+  #expect(input.value(at: 0.150, telemetry: t, profile: p, landing: false) == .neutral)
+  #expect(input.expiry(p) == 0.15)
+  #expect(Draught.reaction == 0.25)
+  p.simulated = false
+  p.rotorDrag = nil
+  #expect(input.expiry(p) == 0.15)
+  #expect(p.wind >= 0.45)
+}
