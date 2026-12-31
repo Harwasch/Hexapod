@@ -773,6 +773,15 @@ bytes through the **private** bucket under `runs/<run id>/`, using the Modal sec
 `twin-object-storage`. Until the app is deployed, a Lane 2 run should fail at `pose`, its
 first remote stage, on the function lookup (not observed). Lane 1 is unaffected either way.
 
+**A GPU only for photo depth.** The scan mesh stage holds an L4 for about 71 minutes on a
+315-photo scan and uses it for about 6. With `WORKER_MESH_SPLIT=true` on whatever runs the
+builds (the Fly worker, or the Modal secret `twin-builds-env`), the stage runs in
+`run_stage_mesh_split`, a CPU container that calls `run_stage_mesh_depth_l4` for the depth
+maps (`tools/pipeline/mesh_split.py`). Deploy `infra/modal/app.py` first; both functions are
+in it, and an app without them builds the old way. Focus area builds refine on the GPU and
+are never split. Off by default, and not yet run on Modal: build the same scan both ways and
+compare the two meshes before leaving it on. Rolling back is `WORKER_MESH_SPLIT=false`.
+
 ### Deploying it, and proving it
 
 **Full-data release requires Harrison's OK before deployment.** Deploy neither Modal nor

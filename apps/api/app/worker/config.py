@@ -49,6 +49,7 @@ class WorkerConfig:
     #: Preemptions of one stage before it is moved to the next provider in that list.
     preemptions_before_fallback: int = 2
     modal_app: str = ""
+    mesh_split: bool = False
     cloud_poll_s: float = 5.0
     checkpoint_every_s: float = 60.0
     #: A directory both this worker and the machine running the stage can see. Unset,
@@ -131,6 +132,7 @@ class WorkerConfig:
             cloud_providers=tuple(resolved.worker_cloud_providers),
             preemptions_before_fallback=resolved.worker_preemptions_before_fallback,
             modal_app=resolved.worker_modal_app,
+            mesh_split=resolved.worker_mesh_split,
             cloud_poll_s=resolved.worker_cloud_poll_s,
             checkpoint_every_s=resolved.worker_checkpoint_every_s,
             cloud_transfer_dir=(

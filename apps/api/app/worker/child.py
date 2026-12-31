@@ -108,6 +108,7 @@ class ChildSpec:
     cloud_providers: tuple[str, ...] = ()
     preemptions_before_fallback: int = 2
     modal_app: str = ""
+    mesh_split: bool = False
     cloud_poll_s: float = 5.0
     checkpoint_every_s: float = 60.0
     #: Scratch for an adapter that runs a stage on this machine; never the workdir.
@@ -135,6 +136,7 @@ class ChildSpec:
             "cloudProviders": list(self.cloud_providers),
             "preemptionsBeforeFallback": self.preemptions_before_fallback,
             "modalApp": self.modal_app,
+            "meshSplit": self.mesh_split,
             "cloudPollS": self.cloud_poll_s,
             "checkpointEveryS": self.checkpoint_every_s,
             "sandbox": self.sandbox,
@@ -164,6 +166,7 @@ class ChildSpec:
             cloud_providers=tuple(str(n) for n in document.get("cloudProviders", ())),
             preemptions_before_fallback=int(document.get("preemptionsBeforeFallback", 2)),
             modal_app=str(document.get("modalApp", "")),
+            mesh_split=bool(document.get("meshSplit", False)),
             cloud_poll_s=float(document.get("cloudPollS", 5.0)),
             checkpoint_every_s=float(document.get("checkpointEveryS", 60.0)),
             sandbox=document.get("sandbox"),
@@ -250,6 +253,7 @@ def build_runner_set(spec: ChildSpec) -> RunnerSet:
             impl_modules=spec.impl_modules,
             preemptions_before_fallback=spec.preemptions_before_fallback,
             modal_app=spec.modal_app,
+            mesh_split=spec.mesh_split,
             poll_interval_s=spec.cloud_poll_s,
             checkpoint_every_s=spec.checkpoint_every_s,
             transfer_dir=Path(spec.transfer_dir) if spec.transfer_dir else None,

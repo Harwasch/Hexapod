@@ -486,6 +486,7 @@ class JobSupervisor:
             cloud_providers=self._config.cloud_providers,
             preemptions_before_fallback=self._config.preemptions_before_fallback,
             modal_app=self._config.modal_app,
+            mesh_split=self._config.mesh_split,
             cloud_poll_s=self._config.cloud_poll_s,
             checkpoint_every_s=self._config.checkpoint_every_s,
             sandbox=str(self._config.sandbox_for(job.id)),

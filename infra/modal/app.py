@@ -696,6 +696,38 @@ run_stage_mesh_l4 = app.function(
     secrets=[modal.Secret.from_name("twin-object-storage")],
 )(_run)
 
+
+def _run_split(request: dict[str, Any]) -> dict[str, Any]:
+    if PIPELINE_DIR not in sys.path:
+        sys.path.insert(0, PIPELINE_DIR)
+    import mesh_split
+
+    return mesh_split.run(request, _transfer(), run_stage_mesh_depth_l4, _run)
+
+
+# The same stage with the GPU held only for its depth maps (tools/pipeline/mesh_split.py).
+# Used when the worker has WORKER_MESH_SPLIT=true; deployed either way, costing nothing.
+run_stage_mesh_depth_l4 = app.function(
+    image=mesh_image,
+    gpu="L4",
+    cpu=(GPU_CPU_CORES, 8),
+    memory=GPU_MEMORY_MIB,
+    timeout=2 * 3600,
+    retries=RETRIES,
+    name="run_stage_mesh_depth_l4",
+    secrets=[modal.Secret.from_name("twin-object-storage")],
+)(_run)
+
+run_stage_mesh_split = app.function(
+    image=mesh_cpu_image,
+    cpu=(GPU_CPU_CORES, 8),
+    memory=MESH_MEMORY_MIB,
+    timeout=TIMEOUT_S,
+    retries=RETRIES,
+    name="run_stage_mesh_split",
+    secrets=[modal.Secret.from_name("twin-object-storage")],
+)(_run_split)
+
 # The quick build only paints: no GPU, a third of the price (`modal_adapter.QUICK_MESH`).
 MESH_CPU_CORES, MESH_CPU_MEMORY_MIB = 8.0, 16384
 run_stage_mesh_cpu8 = app.function(

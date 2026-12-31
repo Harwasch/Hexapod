@@ -333,6 +333,9 @@ class Poll:
     #: rather than failing at something. `CloudRunner` raises `RemoteTimeoutError` for it,
     #: which the worker does not retry: the next attempt would outrun the same limit.
     timed_out: bool = False
+    #: Dollars beside `billed_s` at `tier`'s rate: a second container the call used, on
+    #: another tier (`mesh_split.py`).
+    extra_usd: float = 0.0
     #: True when `running` is only the benefit of the doubt: the log that would show the
     #: stage's start has not been read. It is no evidence that the stage ever started.
     assumed: bool = False
@@ -2285,7 +2288,7 @@ class CloudRunner(BaseRunner):
             tier=tier,
             state=poll.state,
             billed_s=poll.billed_s,
-            usd=None if rate is None else rate.usd_for(poll.billed_s),
+            usd=None if rate is None else rate.usd_for(poll.billed_s) + poll.extra_usd,
             rate_source="" if rate is None else rate.source,
             detail=poll.detail,
             part=part,

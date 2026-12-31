@@ -351,6 +351,9 @@ class Settings(BaseSettings):
     # deploys under. It defaulted to empty and the adapter then fell back to "twin", which
     # is not the app's name, so the first GPU dispatch would have failed on a lookup.
     worker_modal_app: str = "twin-pipeline"
+    # Build a scan's mesh on a CPU container that uses a GPU only for its photo depth
+    # (tools/pipeline/mesh_split.py). Off: one GPU container for the whole stage.
+    worker_mesh_split: bool = False
     # How often a dispatched stage is polled, and how often the machine running it is
     # asked to sync `checkpoint/` back. The second is the one that decides how much work
     # a preemption throws away.

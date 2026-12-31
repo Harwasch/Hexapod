@@ -149,9 +149,9 @@ def execute(
 def _reap(leftovers: host.Leftovers) -> tuple[int, int]:
     killed, threads = leftovers.reap()
     if killed:
-        _say(f"remote: killed {len(killed)} process(es) the call left running: {killed}")
+        say(f"remote: killed {len(killed)} process(es) the call left running: {killed}")
     if threads:
-        _say(f"remote: {len(threads)} thread(s) the call started are still alive: {threads}")
+        say(f"remote: {len(threads)} thread(s) the call started are still alive: {threads}")
     return len(killed), len(threads)
 
 
@@ -172,7 +172,7 @@ def _execute(
     began = time.monotonic()
     fetched = _fetch(request, transfer, root)
     fetched_at = time.monotonic()
-    _say(f"remote: fetched {fetched} byte(s) of input and checkpoint in {fetched_at - began:.1f} s")
+    say(f"remote: fetched {fetched} byte(s) of input and checkpoint in {fetched_at - began:.1f} s")
 
     stop = threading.Event()
     syncs = SyncStats()
@@ -215,14 +215,14 @@ def _execute(
     synced_at = time.monotonic()
     uploaded = transfer.put(request.outputs_key, root / "out")
     done_at = time.monotonic()
-    _say(
+    say(
         f"remote: final checkpoint sync {final} byte(s) in {synced_at - ran_at:.1f} s; "
         f"uploaded {uploaded} byte(s) of output in {done_at - synced_at:.1f} s; "
         f"{syncs.syncs} sync(s) while the stage ran moved {syncs.bytes} byte(s) in "
         f"{syncs.seconds:.1f} s"
     )
     machine = watch.summary()
-    _say(f"remote: the machine while the stage ran: gpu {watch.gpu or '?'}; {flat(machine)}")
+    say(f"remote: the machine while the stage ran: gpu {watch.gpu or '?'}; {flat(machine)}")
     killed, threads = _reap(leftovers)
     result = _result(root)
     # Where a remote stage's wall time went, beside the stage's own metrics: the part of
@@ -357,7 +357,7 @@ def _sync_quietly(request: StageRequest, transfer: Transfer, checkpoint: Path) -
         return 0
 
 
-def _say(line: str) -> None:
+def say(line: str) -> None:
     """One line of this container's log (stdout, which the provider's tail reads)."""
     sys.stdout.write(line + "\n")
     sys.stdout.flush()

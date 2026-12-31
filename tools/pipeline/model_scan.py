@@ -25,6 +25,8 @@ from contracts import StageContext, StageOutcome
 #: In the work directory while `high.ply` is a surface joined from areas.
 JOINED = "joined-from-areas"
 
+#: An optional input of the mesh stage: OpenMVS depth maps, already estimated.
+DMAPS = "dmaps"
 #: What TextureMesh paints where no photo looked, instead of its bright orange: 0x808080.
 EMPTY_COLOR = "8421504"
 
@@ -79,6 +81,65 @@ def _progress(ctx: StageContext, phase: str, done: int = 0, total: int = 1) -> N
     # Count finished commands within this phase. Only the worker can confirm publication.
     payload = {"phase": phase, "done": done, "total": total, "attempt": ctx.attempt}
     ctx.log(live.MODEL_TAG + json.dumps(payload))
+
+
+def _densify(ctx: StageContext, device: str, scene: str = "scene.mvs") -> list[str]:
+    return [
+        "DensifyPointCloud",
+        scene,
+        "-o",
+        "dense.mvs",
+        "--resolution-level",
+        str(int(ctx.param("densify_resolution_level", 0))),
+        "--cuda-device",
+        device,
+    ]
+
+
+def _undistort(ctx: StageContext, poses: Path) -> list[list[str]]:
+    dense = str(ctx.work_dir)
+    return [
+        [
+            "colmap",
+            "image_undistorter",
+            "--image_path",
+            str(ctx.input("frames")),
+            "--input_path",
+            str(poses),
+            "--output_path",
+            dense,
+            "--output_type",
+            "COLMAP",
+        ],
+        ["InterfaceCOLMAP", "-i", dense, "-o", "scene.mvs"],
+    ]
+
+
+def no_gpu(ctx: StageContext) -> list[str]:
+    """OpenMVS's flag for a container without a GPU: one handed its depth maps."""
+    return ["--cuda-device", "-2"] if ctx.has_input(DMAPS) else []
+
+
+def depth(ctx: StageContext) -> StageOutcome:
+    """Only the depth maps: the part of `openmvs` that needs a GPU (`mesh_split.py`)."""
+    ctx.work_dir.mkdir(exist_ok=True)
+    undistort, interface = _undistort(ctx, ctx.input("poses"))
+    threads = ["--max-threads", str(int(ctx.param("threads", 4)))]
+    estimate = [*_densify(ctx, "0"), "--fusion-mode", "1"]
+    commands = [undistort, [*interface, *threads], [*estimate, *threads]]
+    for index, command in enumerate(commands):
+        _progress(ctx, "mesh", index, len(commands))
+        ctx.run(command)
+        if index == 0:
+            _say_no_points(ctx.work_dir / "sparse")
+    out = ctx.output(DMAPS)
+    out.mkdir(parents=True, exist_ok=True)
+    maps = sorted(ctx.work_dir.glob("depth*.dmap"))
+    if not maps:
+        raise ValueError("DensifyPointCloud wrote no depth maps")
+    for path in maps:
+        path.replace(out / path.name)
+    return StageOutcome(metrics={"depthMaps": len(maps)})
 
 
 def _around(
@@ -141,6 +202,10 @@ def openmvs(
 
     `surface: lidar` is the quick build: no photo depth and no GPU, the surface comes from
     the phone's LiDAR (`lidar_surface.py`) and only the texture is made here.
+
+    With a `dmaps` input the depth maps are already estimated (`depth`, on a GPU) and
+    nothing here uses one. The undistorted photos are made again rather than sent: it takes
+    half a minute and gives the same files.
     """
     # InterfaceCOLMAP resolves images/ relative to the process working directory.
     dense = ctx.work_dir
@@ -149,38 +214,18 @@ def openmvs(
     ceiling = int(ctx.param("surface_triangles", 0))
     refine = bool(ctx.param("refine", True))
     fill = bool(ctx.param("fill_lidar", False)) and ctx.has_input(fill_depth.LIDAR)
+    given = ctx.has_input(DMAPS)
+    if given and (refine or focus is not None):
+        raise ValueError("a focus or RefineMesh needs the GPU: build it in a single container")
     poses, near = ctx.input("poses"), False
     if focus is not None:
         poses, near = _around(ctx, focus, measured)
-    densify = [
-        "DensifyPointCloud",
-        "region.mvs" if near else "scene.mvs",
-        "-o",
-        "dense.mvs",
-        "--resolution-level",
-        str(int(ctx.param("densify_resolution_level", 0))),
-        "--cuda-device",
-        "0",
-    ]
-    mesh = [
-        [
-            "colmap",
-            "image_undistorter",
-            "--image_path",
-            str(ctx.input("frames")),
-            "--input_path",
-            str(poses),
-            "--output_path",
-            str(dense),
-            "--output_type",
-            "COLMAP",
-        ],
-        ["InterfaceCOLMAP", "-i", str(dense), "-o", "scene.mvs"],
-    ]
     quick = ctx.param("surface", "photos") == "lidar"
-    if quick and not ctx.has_input(fill_depth.LIDAR):
-        raise ValueError("a LiDAR surface needs the phone's LiDAR")
+    if quick and (given or not ctx.has_input(fill_depth.LIDAR)):
+        raise ValueError("a LiDAR surface needs the phone's LiDAR, and no depth maps")
     fill = fill and not quick
+    densify = _densify(ctx, "-2" if given else "0", "region.mvs" if near else "scene.mvs")
+    mesh = _undistort(ctx, poses)
     if near and not quick:
         # Importing a region only saves the scene again, so it is a run of its own.
         mesh.append(
@@ -188,8 +233,8 @@ def openmvs(
         )
     estimated = len(mesh)
     if not quick:
-        mesh.append([*densify, "--fusion-mode", "1"] if fill else densify)
-    if fill:
+        mesh.append([*densify, "--fusion-mode", "1"] if fill or given else densify)
+    if fill or given:
         # Saved depth maps are loaded, not estimated again, and must not be filtered a
         # second time: the filter would compare filled pixels with their own neighbours.
         mesh.append([*densify, "--geometric-iters", "0", "--postprocess-dmaps", "0"])
@@ -214,12 +259,21 @@ def openmvs(
             ]
         )
     for index, command in enumerate(mesh):
-        _progress(ctx, "mesh", index, len(mesh))
         if command is surface and areas > 1 and _in_areas(ctx, areas, ceiling):
+            _progress(ctx, "mesh", index, len(mesh))
             continue
-        ctx.run(command if index == 0 else [*command, "--max-threads", threads])
-        if index == 0:
-            _say_no_points(dense / "sparse")
+        if given and index == estimated:
+            maps = sorted(ctx.input(DMAPS).glob("depth*.dmap"))
+            if not maps:
+                raise ValueError("no depth maps to build from")
+            for path in maps:
+                shutil.move(path, dense / path.name)
+        else:
+            # The depth maps came first, so the repeated undistortion is not a step back.
+            _progress(ctx, "mesh", max(index, estimated) if given else index, len(mesh))
+            ctx.run(command if index == 0 else [*command, "--max-threads", threads])
+            if index == 0:
+                _say_no_points(dense / "sparse")
         if fill and index == estimated:
             with np.load(ctx.input(fill_depth.LIDAR)) as lidar:
                 report = fill_depth.fill(
@@ -256,6 +310,7 @@ def openmvs(
             str(int(ctx.param("max_texture_size", 8192))),
             "--empty-color",
             EMPTY_COLOR,
+            *no_gpu(ctx),
             "--max-threads",
             threads,
         ],
@@ -272,6 +327,7 @@ def _surface(ctx: StageContext, target: str, ceiling: int) -> list[str]:
         target,
         *(["--target-face-num", str(ceiling)] if ceiling else []),
         *(["--min-point-distance", str(float(spacing))] if spacing else []),
+        *no_gpu(ctx),
     ]
 
 

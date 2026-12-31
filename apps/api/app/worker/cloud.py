@@ -205,6 +205,7 @@ def adapter_for(
     sandbox: Path,
     impl_modules: tuple[str, ...] = (),
     modal_app: str = "",
+    mesh_split: bool = False,
 ) -> ProviderAdapter:
     """One adapter by name. The names are `WORKER_CLOUD_PROVIDERS`' vocabulary.
 
@@ -224,7 +225,7 @@ def adapter_for(
         return FakeAdapter(transfer, sandbox, rates=rates)
     if name == "modal":
         # Never executed. See tools/pipeline/modal_adapter.py, which says so at length.
-        return ModalAdapter(modal_app or MODAL_APP, rates=rates)
+        return ModalAdapter(modal_app or MODAL_APP, rates=rates, mesh_split=mesh_split)
     raise ValueError(
         f"unknown cloud provider {name!r}. Known: fake, subprocess, modal. A name from "
         f"the price table that has no adapter yet (runpod-*, vast) is a provider this "
@@ -248,6 +249,7 @@ def build_runners(
     impl_modules: tuple[str, ...] = (),
     preemptions_before_fallback: int = 2,
     modal_app: str = "",
+    mesh_split: bool = False,
     poll_interval_s: float = 5.0,
     checkpoint_every_s: float = 60.0,
     transfer_dir: Path | None = None,
@@ -277,6 +279,7 @@ def build_runners(
             sandbox=sandbox / name,
             impl_modules=impl_modules,
             modal_app=modal_app,
+            mesh_split=mesh_split,
         )
         for name in providers
     )

@@ -161,9 +161,9 @@ def test_gpu_functions_reserve_cpu_and_size_their_thread_pools_to_it() -> None:
     assert cores >= 2.0 and memory >= 4096
     source = APP.read_text(encoding="utf-8")
     assert source.count("cpu=GPU_CPU_CORES") == 2
-    assert source.count("cpu=(GPU_CPU_CORES, 8)") == 1
-    assert source.count("memory=GPU_MEMORY_MIB") == 2
-    assert source.count("memory=MESH_MEMORY_MIB") == 1
+    assert source.count("cpu=(GPU_CPU_CORES, 8)") == 3
+    assert source.count("memory=GPU_MEMORY_MIB") == 3
+    assert source.count("memory=MESH_MEMORY_MIB") == 2
     assert "**THREAD_ENV" in source
     for variable in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         assert f'"{variable}": "{int(2 * cores)}"' in source
@@ -384,4 +384,5 @@ def test_only_the_machine_without_a_gpu_gets_the_stand_in_driver() -> None:
     source = APP.read_text()
     assert "run_stage_mesh_cpu8 = app.function(\n    image=mesh_cpu_image," in source
     assert "run_stage_mesh_l4 = app.function(\n    image=mesh_image," in source
-    assert source.count("image=mesh_cpu_image") == 1
+    assert "run_stage_mesh_split = app.function(\n    image=mesh_cpu_image," in source
+    assert source.count("image=mesh_cpu_image") == 2

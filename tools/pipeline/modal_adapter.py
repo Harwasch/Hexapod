@@ -223,6 +223,10 @@ QUICK_MESH = ("cpu8", "quick_mesh_lods")
 #: of a core. Here because the reservation is billed, and `rate` prices it.
 GPU_RESERVATION: tuple[float, int] = (2.0, 16384)
 
+#: What `run_stage_mesh_split`'s own container is priced as: the same reservation as a GPU
+#: function's, without the GPU. Not in `CPU_TIERS`, which is what a recipe can ask for.
+MESH_CPU_TIER = "mesh-cpu"
+
 
 def reservation_rate(tier: str) -> Rate | None:
     """What a GPU tier's CPU and memory reservation costs an hour; None for a CPU tier
@@ -303,6 +307,7 @@ class _Call:
     state: RemoteState = "running"
     tier: str = ""
     billing: str = BILLING_PROXY
+    extra_usd: float = 0.0
     queue_s: float | None = None
     detail: str = ""
     timed_out: bool = False
@@ -353,6 +358,9 @@ class ModalAdapter:
         #: Start any call on the first free GPU of `GPU_FALLBACKS` rather than
         #: only its own tier. Off, every call waits for exactly the tier it asked for.
         part_fallback: bool = True,
+        #: Build a scan mesh in a CPU container that borrows a GPU for its depth maps
+        #: (`mesh_split.py`), rather than holding the GPU for the whole stage.
+        mesh_split: bool = False,
     ) -> None:
         self._app_name = app_name
         self._function_name = function_name
@@ -360,6 +368,7 @@ class ModalAdapter:
         self._timeout_s = timeout_s
         self._environment_name = environment_name
         self._part_fallback = part_fallback
+        self._mesh_split = mesh_split
         self._calls: dict[str, _Call] = {}
 
     # --- the protocol -------------------------------------------------------------
@@ -369,6 +378,12 @@ class ModalAdapter:
         tier, the CPU and memory every GPU function reserves (`reservation_rate`), which
         Modal bills beside the GPU. Unpriced stays unpriced: a GPU with no rate is not
         given one made of its reservation alone."""
+        if tier == MESH_CPU_TIER:
+            cores, memory_mib = GPU_RESERVATION
+            usd = cores * MODAL_CORE_HOUR_USD + memory_mib / 1024 * MODAL_GIB_HOUR_USD
+            return Rate(
+                usd, f"{cores:g} cores + {memory_mib / 1024:g} GiB, {MODAL_RESERVATION_LIST}"
+            )
         supplied = self._rates.get(tier)
         listed = provider(self.name)
         gpu = supplied if supplied is not None else (listed.rate(tier) if listed else None)
@@ -397,7 +412,7 @@ class ModalAdapter:
             if request.tier != "l4" and (request.tier, request.impl) != QUICK_MESH:
                 raise ValueError("the mesh image targets L4, or cpu8 for the quick build")
             chain = (request.tier,)
-            call = self._function(f"mesh_{request.tier}").spawn(request.to_dict())
+            call = self._spawn_mesh(request)
         elif len(chain) > 1:
             try:
                 call = self._function(fallback_tier(request.tier)).spawn(request.to_dict())
@@ -419,6 +434,22 @@ class ModalAdapter:
             chain=chain,
         )
         return handle
+
+    def _spawn_mesh(self, request: StageRequest) -> Any:
+        """The split build when it is on and nothing after the depth maps needs a GPU."""
+        if (
+            self._mesh_split
+            and request.impl == "textured_mesh_lods"
+            and not request.params.get("refine", True)
+            and not request.params.get("focus")
+        ):
+            try:
+                return self._function("mesh_split").spawn(request.to_dict())
+            except Exception as error:
+                # A deployment older than the split function builds as it did before.
+                if type(error).__name__ != "NotFoundError":
+                    raise
+        return self._function(f"mesh_{request.tier}").spawn(request.to_dict())
 
     def reattach(
         self, handle: RemoteHandle, request: StageRequest | None, submitted_at: float
@@ -524,13 +555,20 @@ class ModalAdapter:
             run.billed_s, run.queue_s = figured
             run.billing = BILLING_CONTAINER
         run.tier = self._ran_on(run)
+        if run.tier == MESH_CPU_TIER:
+            gpu = self.rate(str(run.metrics.get("depthTier")))
+            if gpu is not None:
+                run.extra_usd = gpu.usd_for(float(run.metrics.get("depthBilledS") or 0.0))
         return self._result(run)
 
     @staticmethod
     def _ran_on(run: _Call) -> str:
         """The tier the call ran on: its own, unless a fallback list let Modal choose, in
         which case the GPU the container reported (`remoteGpu`). One it cannot place is
-        priced at the dearest of the list, so a cost is never understated."""
+        priced at the dearest of the list, so a cost is never understated. A split mesh
+        build says which tier its own container was."""
+        if run.metrics.get("remoteTier") == MESH_CPU_TIER:
+            return MESH_CPU_TIER
         if len(run.chain) <= 1:
             return (
                 run.chain[0] if run.request is not None and run.chain[0] != run.request.tier else ""
@@ -683,6 +721,7 @@ class ModalAdapter:
             billing=run.billing,
             queue_s=run.queue_s,
             tier=run.tier,
+            extra_usd=run.extra_usd,
             timed_out=run.timed_out,
         )
 

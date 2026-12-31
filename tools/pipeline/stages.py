@@ -4973,6 +4973,18 @@ def textured_mesh(ctx: StageContext) -> StageOutcome:
 
 
 @stage_impl(
+    "mesh_depth",
+    consumes=("frames", "poses"),
+    produces=(ArtifactDecl("dmaps", kind="dir"),),
+    summary="Estimate a scan mesh's depth maps; called by mesh_split.py, not by a recipe",
+)
+def mesh_depth(ctx: StageContext) -> StageOutcome:
+    import model_scan
+
+    return model_scan.depth(ctx)
+
+
+@stage_impl(
     "textured_mesh_lods",
     consumes=("frames", "poses"),
     optional_consumes=("lidar.npz", "frames_meta.json"),

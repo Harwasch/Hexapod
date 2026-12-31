@@ -52,6 +52,9 @@ def test_fallback_undistorts_before_dense_mesh(tmp_path: Path) -> None:
         def log(self, message: str) -> None:
             pass
 
+        def has_input(self, name: str) -> bool:
+            return False
+
         def input(self, name: str) -> Path:
             return tmp_path / name
 
@@ -242,6 +245,9 @@ def test_a_joined_surface_the_texture_step_refuses_is_built_whole(tmp_path: Path
 
         def param(self, _: str, default: Any = None) -> Any:
             return default
+
+        def has_input(self, _: str) -> bool:
+            return False
 
         def run(self, argv: list[str]) -> None:
             steps.append(argv[0])

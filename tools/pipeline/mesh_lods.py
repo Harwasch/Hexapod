@@ -395,6 +395,7 @@ def build(ctx: StageContext, target: str = "real") -> StageOutcome:
                 str(coarse_texture),
                 "--empty-color",
                 model_scan.EMPTY_COLOR,
+                *model_scan.no_gpu(ctx),
                 "--max-threads",
                 str(int(ctx.param("threads", 4))),
             ],
