@@ -1,4 +1,5 @@
 #if os(iOS) && canImport(SwiftUI)
+  import Accessibility
   import DroneKit
   import SwiftUI
   import UniformTypeIdentifiers
