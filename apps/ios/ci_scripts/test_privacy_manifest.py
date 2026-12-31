@@ -112,7 +112,7 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(source("HomeScreen").count("canScan && PhoneAccount.shared.canScan"), 2)
         self.assertIn("!model.recording && !ScanConsent.accepted()", source("CameraScreen"))
         self.assertIn("!model.recording && !PhoneAccount.shared.canScan", source("CameraScreen"))
-        self.assertIn('appendingPathComponent("Accounts/" + AccountKeeper.shared.scope)', source("Support/LaunchMode"))
+        self.assertIn('homes.root(for: AccountKeeper.shared.session)', source("Support/LaunchMode"))
         self.assertIn("CaptureUploadQueue(scoped: true)", source("Support/CaptureUploadQueue"))
         self.assertIn("AccountKeeper.shared.token(for: scope)", source("Support/PieceProviders"))
         self.assertIn("token: { config.writeToken }", source("SharedSessionRecorder"))
@@ -146,3 +146,8 @@ class ManifestTests(unittest.TestCase):
         account = (APP / "Support/PhoneAccount.swift").read_text()
         self.assertIn("RoomActivity.shared.recording || RecordingDirectories.shared.hasActive", account)
         self.assertGreaterEqual(account.count("try checkAdmission(attempt)"), 3)
+
+    def test_migration_precedes_publication(self):
+        account = (APP / "Support/PhoneAccount.swift").read_text()
+        self.assertIn("try homes.activate(previous:", account)
+        self.assertIn("await CaptureUploadQueue.shared.prepareMove()", account)

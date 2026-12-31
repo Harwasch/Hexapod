@@ -39,12 +39,19 @@ struct LaunchMode: Equatable, Sendable {
     emptyGlobe = fixtureName != nil && arguments.contains("-uiTestGlobeEmpty")
   }
 
-  var captureRoot: URL {
+  var homes: RecordingHomes {
     let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
       ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-    let root = isUITest ? support.appendingPathComponent("UITest") :
-      support.appendingPathComponent("Accounts/" + AccountKeeper.shared.scope)
-    return root.appendingPathComponent("Captures")
+    return RecordingHomes(support: isUITest ? support.appendingPathComponent("UITest") : support)
+  }
+
+  var captureRoot: URL {
+    if isUITest { return homes.support.appendingPathComponent("Captures") }
+    do { return try homes.root(for: AccountKeeper.shared.session) }
+    catch {
+      // A locked or full device must never fall through to another person's folder.
+      return homes.support.appendingPathComponent("Accounts/" + AccountKeeper.shared.scope + "/Captures")
+    }
   }
 
   /// The harness may reset its isolated inventory; ordinary captures are never removed.

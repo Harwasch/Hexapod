@@ -36,7 +36,7 @@ import Upload
   var activeRoot: () -> URL = { LaunchMode.current.captureRoot }
   func passRoot(_ requested: URL) -> URL { scoped ? activeRoot() : requested }
   func owns(_ capture: LocalCapture) -> Bool {
-    !scoped || capture.belongs(to: activeRoot())
+    !moving && (!scoped || capture.belongs(to: activeRoot()))
   }
 
   private func boundToken(_ capture: LocalCapture) -> @Sendable () -> String {
@@ -59,6 +59,23 @@ import Upload
     guard scoped, book.serverDelay == true, let deadline = book.nextAttempt else { return }
     #if os(iOS)
       wake.schedule(deadline) { [weak self] in await self?.resumeQueued(models: .shared) }
+    #endif
+  }
+
+  private var moving = false
+  func prepareMove() async {
+    moving = true
+    let active = Array(uploaders.values)
+    let preparing = Array(starts.values)
+    leaveAccount()
+    for upload in active { await upload.abandon() }
+    for task in preparing { await task.value }
+  }
+
+  func finishMove() {
+    moving = false
+    #if os(iOS)
+      Task { await resumeQueued(models: .shared) }
     #endif
   }
 
@@ -465,7 +482,7 @@ import Upload
   #endif
 
   func resumeQueued(root requested: URL = LaunchMode.current.captureRoot, models: ModelQueue) async {
-    guard !Task.isCancelled else { return }
+    guard !moving, !Task.isCancelled else { return }
     // Connectivity or the foreground may return during an offline pass.
     guard !resuming else { resumeAgain = requested; return }
     let root = passRoot(requested)

@@ -46,6 +46,9 @@ struct AccountSession: Codable, Equatable, Sendable {
   }
   var scope: String {
     if let profile { return profile.id.uuidString + "/" + profile.organization.id.uuidString }
+    return legacyScope
+  }
+  var legacyScope: String {
     let key = principal.map { ($0.iss ?? "") + "\n" + $0.sub } ?? email.lowercased()
     return UploadDiff.digest(Data(key.utf8))
   }
@@ -727,6 +730,13 @@ final class AccountKeeper: @unchecked Sendable {
       } else { session.privacy = nil }
     }
     try checkAdmission(attempt)
+    if keeper === AccountKeeper.shared, session.profile != nil, keeper.session?.profile == nil {
+      let homes = LaunchMode.current.homes
+      await CaptureUploadQueue.shared.prepareMove()
+      defer { CaptureUploadQueue.shared.finishMove() }
+      try checkAdmission(attempt)
+      try homes.activate(previous: keeper.session, current: session)
+    }
     try keep(session)
   }
 

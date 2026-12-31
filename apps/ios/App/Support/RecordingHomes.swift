@@ -1,0 +1,117 @@
+import Foundation
+
+/// The release folder is authoritative until the first verified organization profile.
+/// A durable intent precedes every rename. Opening any inventory finishes that intent
+/// with its original destination, even if a different person is now signed in.
+struct RecordingHomes: Sendable {
+  let support: URL
+  private static let lock = NSLock()
+  private var fm: FileManager { .default }
+  private var accounts: URL { support.appendingPathComponent("Accounts") }
+  private var layout: URL { accounts.appendingPathComponent("layout.json") }
+  private var journal: URL { accounts.appendingPathComponent("move.json") }
+
+  private struct Layout: Codable {
+    let principal: String?
+    let home: String
+  }
+  private struct Move: Codable {
+    let sources: [String]
+    let destination: String
+    let layout: Layout?
+  }
+
+  private func base(_ scope: String) throws -> URL {
+    if scope.isEmpty { return support }
+    let parts = scope.components(separatedBy: "/")
+    guard scope == "Guest" || (scope.count == 64 && scope.allSatisfy(\.isHexDigit)) ||
+      (parts.count == 2 && parts.allSatisfy { UUID(uuidString: $0) != nil })
+    else { throw AccountError.unavailable }
+    return accounts.appendingPathComponent(scope)
+  }
+
+  func root(for session: AccountSession?) throws -> URL {
+    try Self.lock.withLock {
+      try recover()
+      let scope: String
+      if let session, session.profile != nil {
+        scope = session.scope
+      } else if fm.fileExists(atPath: layout.path) {
+        let installed = try JSONDecoder().decode(Layout.self, from: Data(contentsOf: layout))
+        if let session, installed.principal == session.scope { scope = installed.home }
+        else { scope = session?.scope ?? "Guest" }
+      } else { scope = "" }
+      return try base(scope).appendingPathComponent("Captures")
+    }
+  }
+
+  func activate(previous: AccountSession?, current: AccountSession,
+    checkpoint: () throws -> Void = {}) throws {
+    guard let profile = current.profile else { return }
+    try Self.lock.withLock {
+      try recover()
+      let home = profile.id.uuidString + "/" + profile.homeOrganizationId.uuidString
+      let same = previous?.principal != nil && previous?.principal == current.principal
+      let former = same ? previous?.legacyScope : current.legacyScope
+      let initial = !fm.fileExists(atPath: layout.path)
+      if initial {
+        // A saved session on upgrade owns the old tree. A signed-out tree needs a choice.
+        let destination = same ? home : previous?.legacyScope ?? "Guest"
+        let installed = Layout(principal: previous?.legacyScope, home: destination)
+        try begin(Move(sources: same ? ["", former] : [""], destination: destination,
+          layout: installed), checkpoint)
+      }
+      if fm.fileExists(atPath: try base(former).path), !(initial && same) {
+        try begin(Move(sources: [former], destination: home, layout: nil), checkpoint)
+      }
+    }
+  }
+
+  private func begin(_ move: Move, _ checkpoint: () throws -> Void) throws {
+    try fm.createDirectory(at: accounts, withIntermediateDirectories: true)
+    try JSONEncoder().encode(move).write(to: journal, options: .atomic)
+    try checkpoint()
+    try recover(checkpoint)
+  }
+
+  private func recover(_ checkpoint: () throws -> Void = {}) throws {
+    guard fm.fileExists(atPath: journal.path) else { return }
+    let move = try JSONDecoder().decode(Move.self, from: Data(contentsOf: journal))
+    let target = try base(move.destination)
+    for scope in move.sources {
+      let source = try base(scope)
+      guard source != target else { throw AccountError.unavailable }
+      // Companions first. The recording is the last rename and never gets copied.
+      for name in ["Uploads", "ScanData", "ScanRecovery", "PhoneResults", "PlaceMaps",
+        "Quarantine", "DiscardedScans", "PhoneHistory.json", "Captures"] {
+        try relocate(source.appendingPathComponent(name), target.appendingPathComponent(name), checkpoint)
+      }
+    }
+    if let state = move.layout {
+      try JSONEncoder().encode(state).write(to: layout, options: .atomic)
+      try checkpoint()
+    }
+    try fm.removeItem(at: journal)
+    try checkpoint()
+  }
+
+  private func relocate(_ source: URL, _ target: URL, _ checkpoint: () throws -> Void) throws {
+    guard fm.fileExists(atPath: source.path) else { return }
+    if fm.fileExists(atPath: target.path) {
+      // Existing caches may be newer. Never replace an existing recording or its journal.
+      if source.lastPathComponent == "PhoneHistory.json" { return }
+      guard try source.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]).isDirectory == true,
+        try source.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true,
+        try target.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
+        throw AccountError.unavailable
+      }
+      for name in try fm.contentsOfDirectory(atPath: source.path) {
+        try relocate(source.appendingPathComponent(name), target.appendingPathComponent(name), checkpoint)
+      }
+      return
+    }
+    try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try fm.moveItem(at: source, to: target)
+    try checkpoint()
+  }
+}

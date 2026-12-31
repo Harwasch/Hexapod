@@ -1,0 +1,80 @@
+import Foundation
+import Testing
+@testable import AppSupport
+
+struct AccountHomesTests {
+  let support = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  let person = UUID(), org = UUID()
+  let fm = FileManager.default
+  var legacy: AccountSession {
+    let claims = Data(#"{"sub":"example","iss":"first","exp":4000000000}"#.utf8).base64EncodedString()
+    return AccountSession(cookies: [:], jwt: "x." + claims + ".x", email: "test@example.com")
+  }
+  var current: AccountSession {
+    var session = legacy
+    session.profile = PhoneProfile(id: person, name: "Example", homeOrganizationId: org,
+      organization: .init(id: org, name: "Demo", role: .owner, suspended: false, plan: "test"))
+    return session
+  }
+  func seed(_ base: URL, id: String) throws {
+    for name in ["Uploads", "ScanData", "ScanRecovery", "PhoneResults", "PlaceMaps", "Captures"] {
+      let folder = base.appendingPathComponent(name + "/" + id)
+      try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+      try Data(id.utf8).write(to: folder.appendingPathComponent("sample"))
+    }
+  }
+  func expectOne(_ id: String, in bases: [URL]) throws {
+    for name in ["Uploads", "ScanData", "ScanRecovery", "PhoneResults", "PlaceMaps", "Captures"] {
+      let files = bases.map { $0.appendingPathComponent(name + "/" + id + "/sample") }
+      let present = files.filter { fm.fileExists(atPath: $0.path) }
+      #expect(present.count == 1)
+      #expect(try Data(contentsOf: #require(present.first)) == Data(id.utf8))
+    }
+  }
+
+  @Test func offKeepsReleasedRootAndQueue() throws {
+    defer { try? fm.removeItem(at: support) }
+    let homes = RecordingHomes(support: support)
+    try seed(support, id: "one")
+    for session in [nil, legacy] {
+      let root = try homes.root(for: session)
+      #expect(root.path == support.appendingPathComponent("Captures").path)
+      let row = LocalCapture(directory: root.appendingPathComponent("one"), upload: nil)
+      #expect(row.uploadDirectory.path == support.appendingPathComponent("Uploads/one").path)
+      #expect(row.belongs(to: root))
+      #expect(try CaptureInventory.list(at: root, forPlaces: true).map(\.id) == ["one"])
+    }
+    #expect(!fm.fileExists(atPath: support.appendingPathComponent("Accounts").path))
+  }
+
+  @Test func restartAtEveryRename() throws {
+    defer { try? fm.removeItem(at: support) }
+    var interrupted = 0
+    for cut in 1...32 {
+      let base = support.appendingPathComponent(String(cut))
+      let homes = RecordingHomes(support: base)
+      let old = base.appendingPathComponent("Accounts/" + legacy.scope)
+      let home = base.appendingPathComponent("Accounts/" + current.scope)
+      try seed(base, id: "released")
+      try seed(old, id: "earlier")
+      var steps = 0
+      do {
+        try homes.activate(previous: legacy, current: current) {
+          steps += 1
+          if cut == steps { throw CancellationError() }
+        }
+      } catch is CancellationError { interrupted += 1 }
+      for id in ["released", "earlier"] { try expectOne(id, in: [base, old, home]) }
+      let restarted = RecordingHomes(support: base)
+      let resumed = try restarted.root(for: legacy)
+      #expect(resumed.path == home.appendingPathComponent("Captures").path)
+      try restarted.activate(previous: legacy, current: current)
+      #expect(try restarted.root(for: current).path == resumed.path)
+      #expect(Set(try CaptureInventory.list(at: resumed, forPlaces: true).map(\.id)) == ["released", "earlier"])
+      for id in ["released", "earlier"] { try expectOne(id, in: [home]) }
+      #expect(try restarted.root(for: nil).path != resumed.path)
+      if steps < cut { break }
+    }
+    #expect(interrupted >= 12)
+  }
+}
