@@ -125,10 +125,10 @@ Run `tests/check_account_rules.py --billing` with these IDs from the API directo
 | F357 | Keep uncertainty visible while reconciliation is pending. | `staff_payments::test_lookup_before_late_delivery` |
 | F358 | Send a stable identifier for provider lookup.             | `staff_payments::test_lookup_before_late_delivery` |
 
-| Rule | ID | Test |
-| --- | --- | --- |
+| Rule                                                                 | ID   | Test                               |
+| -------------------------------------------------------------------- | ---- | ---------------------------------- |
 | Retry completion of the original archive after storage interruption. | F359 | `join_upload::test_archive[False]` |
 | Retry completion of the original segment after storage interruption. | F360 | `join_upload::test_segment[False]` |
-| Retry completion of the original video after storage interruption. | F361 | `join_upload::test_video[False]` |
-| Reuse a completed object after its acknowledgement is lost. | F362 | `join_upload::test_archive[True]` |
-| Return the retry delay to the client. | F363 | `join_upload::test_video[False]` |
+| Retry completion of the original video after storage interruption.   | F361 | `join_upload::test_video[False]`   |
+| Reuse a completed object after its acknowledgement is lost.          | F362 | `join_upload::test_archive[True]`  |
+| Return the retry delay to the client.                                | F363 | `join_upload::test_video[False]`   |

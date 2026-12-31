@@ -96,6 +96,6 @@ Run `tests/check_staff_rules.py` with these IDs from the API directory.
 | W18  | Prevent writing a manager key.                                          | `retires the worlds session manager prompt and stored key in staff mode` |
 | W19  | Ask for sign-in on the change map.                                      | `retires the worlds session manager prompt and stored key in staff mode` |
 
-| Rule | ID | Test |
-| --- | --- | --- |
+| Rule                                                            | ID   | Test                           |
+| --------------------------------------------------------------- | ---- | ------------------------------ |
 | Use the verified hosted identity for administrative retirement. | S136 | `staff::test_retirement_queue` |

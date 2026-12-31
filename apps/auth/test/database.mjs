@@ -24,7 +24,9 @@ export async function database(url) {
   );
   await migrate(role("signin_migrator"));
   await migrate(role("signin_migrator"));
-  await admin.query("GRANT SELECT ON public.staff,public.account_erasures,public.expired_principals TO app_runtime");
+  await admin.query(
+    "GRANT SELECT ON public.staff,public.account_erasures,public.expired_principals TO app_runtime",
+  );
   await admin.query("GRANT INSERT, SELECT ON public.audit_events TO app_runtime");
   await admin.query("GRANT USAGE ON SEQUENCE public.audit_events_id_seq TO app_runtime");
   // Exercise the HTTP gate as an application login with its ordinary table grants.
