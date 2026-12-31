@@ -46,6 +46,8 @@ const rows: ScanRequestRead[] = [
     outlineUnvalidated: false,
     areaM2: 50_342,
     parcelIds: ["ca-parcel/06001/2-51-1"],
+    videoReceivedAt: "2026-10-20T17:15:00Z",
+    videoUrl: "https://storage.example/video.mov",
   },
   {
     id: "2a1f0c9e-0000-4000-8000-000000000001",
@@ -81,6 +83,11 @@ it("lists the requests, newest first, with their land and notes", async () => {
   expect(first).toHaveTextContent("12.4 ac · 5.0 ha");
   expect(first).toHaveTextContent("ca-parcel/06001/2-51-1");
   expect(first).toHaveTextContent("Broom on the north slope.");
+  expect(within(first!).getByRole("link", { name: "Watch" })).toHaveAttribute(
+    "href",
+    "https://storage.example/video.mov",
+  );
+  expect(within(second!).queryByRole("link", { name: "Watch" })).toBeNull();
   expect(second).toHaveTextContent("no outline");
   expect(second).toHaveTextContent("Area (acres): 40");
 });

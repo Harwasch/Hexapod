@@ -93,6 +93,10 @@ PUBLIC = _compile(
         ("POST", V1 + "/places/pairing/browser/poll"),
         ("POST", V1 + "/public/parcels/near"),
         ("POST", V1 + "/scan-requests"),
+        # The private link's token, in the body, is what opens these.
+        ("POST", V1 + "/scan-requests/video"),
+        ("POST", V1 + "/scan-requests/video/finish"),
+        ("POST", V1 + "/scan-requests/video/status"),
         ("POST", V1 + "/reports"),
         ("POST", V1 + "/guest-scans"),
     ]

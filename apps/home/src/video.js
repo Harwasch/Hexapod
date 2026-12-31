@@ -57,11 +57,12 @@ const go = async () => {
   try {
     const started = await ask("start", { type: video.type || "video/mp4", size: video.size });
     const sent = await send(parts(video, started), far);
-    await ask("done", { upload: started.upload, parts: sent });
+    await ask("finish", { parts: sent });
     face("done");
   } catch (e) {
     console.warn(e);
     if (e.status === 404 || e.status === 410) face("gone");
+    else if (e.status === 409) face("done");
     else if (e.status === 413) {
       video = null;
       face("ask", "That video is too long. Please take a shorter one.");
