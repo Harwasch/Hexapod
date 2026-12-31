@@ -41,8 +41,9 @@ private func trace(
     contentsOf: URL(fileURLWithPath: path + "/" + variant + ".gray"), options: .mappedIfSafe)
   let lines = try String(contentsOfFile: path + ".jsonl", encoding: .utf8).split(separator: "\n")
   let size = 480 * 270
-  try #require(bytes.count == size * lines.count && lines.count == (name == "home" ? 1675 : 100))
-  var csv = "n,t,lock,state,error,sigma,bound,ms,cpu,depth,anchored,confidence\n"
+  let optics=ProcessInfo.processInfo.environment["OPTICS"] != nil
+  try #require(bytes.count == size * lines.count && lines.count == (name == "home" ? (optics ? 836:1675) : 100))
+  var csv = "n,t,lock,state,error,sigma,bound,ms,cpu,depth,anchored,confidence,reason,points,relative\n"
   let decoder = JSONDecoder()
   var audit = BridgeAudit()
   var delivered = 0
@@ -67,9 +68,9 @@ private func trace(
     let map = tracker.takeDepth()
     let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
     let duration = cpuTime() - cpu
-    audit.observe(
+    if !optics { audit.observe(
       i, frame, raw ? s.rawTelemetry : s.telemetry, p, s.body.position, map,
-      original: raw ? s.direct.lock : s.fix?.lock)
+      original: raw ? s.direct.lock : s.fix?.lock) }
     delivered += 1
     let locked = p.usableLock
     let e = distance((p.body?.position ?? XYZ(repeating: .nan)) - s.body.position)
@@ -92,10 +93,12 @@ private func trace(
         if !locked { miss += 1 }
       }
     }
+    let count=map?.metres.filter { $0>0 }.count ?? 0
+    let reason=locked ? Int(tracker.mapStats?.depthReason ?? 0) : 0
     csv +=
-      "\(i),\(time),\(locked ? 1:0),\(p.state.rawValue),\(e),\(p.error),\(bound),\(ms),\(duration),\(map == nil ? 0:1),\(tracker.mapStats?.anchored ?? 0),\(p.confidence)\n"
+      "\(i),\(time),\(locked ? 1:0),\(p.state.rawValue),\(e),\(p.error),\(bound),\(ms),\(duration),\(map == nil ? 0:1),\(tracker.mapStats?.anchored ?? 0),\(p.confidence),\(reason),\(count),\(map?.relativeError ?? 0)\n"
   }
-  if name == "home" {
+  if name == "home" && !optics {
     #expect(miss * 100 <= 2 * lines.count)
     #expect(fastLost * 100 <= 2 * fast)
     #expect(locks * 100 >= 95 * lines.count)
@@ -113,7 +116,7 @@ func flightRecording() async throws {
   let env = ProcessInfo.processInfo.environment
   let input = try #require(env["TRACE_IN"])
   let output = try #require(env["TRACE_OUT"])
-  for site in ["factory", "factory-centre", "home"] {
+  for site in (env["OPTICS"] == nil ? ["factory", "factory-centre", "home"]: ["home"]) {
     for raw in [true, false] {
       try await trace(DroneTracker(), site, raw, input, output)
     }

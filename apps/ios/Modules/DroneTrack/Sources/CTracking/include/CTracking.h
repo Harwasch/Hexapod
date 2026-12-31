@@ -38,6 +38,7 @@ typedef struct {
   int keyframes, landmarks, loops, bearings, metric, anchored;
   double path, sigma, speedScale;
   DTVec bias;
+  int depthReason;
 } DTMapStats;
 typedef struct {
   int valid, matches, distant;

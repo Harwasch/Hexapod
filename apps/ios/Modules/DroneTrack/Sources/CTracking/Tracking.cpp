@@ -625,7 +625,7 @@ DTMapStats dt_stats(const DTState *s) {
           c.loops,           s->local.fit.bearings,
           s->local.metric,   int(s->last && s->drift == 0 && !s->mapped),
           c.length - c.root, c.sigma(),
-          s->guide.scale,    s->guide.zero};
+          s->guide.scale,    s->guide.zero,s->window.reason};
 }
 
 DTField dt_field(DTState *s, DTLens l, const uint8_t *y, double time, DTPose pose,

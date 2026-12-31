@@ -143,6 +143,11 @@ struct Window {
   int nextPhase = 0;
   double lastDepth = -1e10, lastTracks = -1e10;
   unsigned attempts = 0;
+  // First failed depth gate for recording diagnostics. The optical pose
+  // and the depth measurement have separate acceptance criteria.
+  enum Reason { noLock, cadence, shortBaseline, noOverlap, noSecondView,
+                noMatch, measured, uncertain, flatPatch };
+  Reason reason = noLock;
   void append(const Observation &view, size_t capacity = 12) {
     if (!history.empty() && view.time - history.back().time < 0.12)
       return;
@@ -226,6 +231,7 @@ struct Window {
     // dense search budget on each fresh exposure up to 10 Hz.
     const bool publish = now.time - lastDepth >= (raw ? 0.10 : 0.30) - 1e-9;
     const bool augment = !raw && now.time - lastTracks >= 0.30 - 1e-9;
+    reason = publish ? shortBaseline : cadence;
     if (!publish && !augment)
       return 0;
     // Alternate working distances. A long baseline is useful for
@@ -239,6 +245,7 @@ struct Window {
     double baseline = 0, mid = 0;
     for (auto &ref : history) {
       double d = norm(ref.pose.p - now.pose.p);
+      if (publish && d > .10 && d < limit) reason=noOverlap;
       if (d > 0.10 && d < limit && d > baseline &&
           norm((ref.pose.q.inverse() * now.pose.q).v) < 0.21) {
         baseline = d;
@@ -255,6 +262,7 @@ struct Window {
         near = &ref;
       }
     }
+    if (publish) reason=noSecondView;
     if (!near)
       return 0;
     // Interleave depth sites across updates. Keep the output grid and
@@ -264,7 +272,7 @@ struct Window {
       nextPhase = (nextPhase + 1) % 2;
 
     const Camera &k = now.image.k;
-    int count = 0, tracked = 0;
+    int count = 0, tracked = 0, peaks = 0, consistent = 0;
     double variance = 0;
     // Two poses carry spin-scale error. Shared calibration bias cannot
     // be divided by the number of successful patch matches.
@@ -314,6 +322,7 @@ struct Window {
           double rho = a.search(patch);
           if (rho == 0)
             continue;
+          ++peaks;
           double sa = 0, sb = 0;
           double u = a.triangulate(patch, rho, sa);
           if (u == 0 || sa > 0.1)
@@ -339,6 +348,7 @@ struct Window {
             // independently of whether they can clear a voxel.
             now.points.push_back({now.pose.world(r * z), p});
           }
+          ++consistent;
           if (!publish || (!extra && !interior(texture, p, now.pose.q * r, field)))
             continue;
           variance += var;
@@ -348,8 +358,10 @@ struct Window {
     }
     if (tracked >= 16)
       lastTracks = now.time;
+    if (publish) reason=peaks<16 ? noMatch : consistent<16 ? uncertain : flatPatch;
     if (count < 16)
       return 0;
+    reason=measured;
     // Keep the working baseline while it still resolves this surface.
     // A failed measurement advances to the next working distance.
     if (field)
