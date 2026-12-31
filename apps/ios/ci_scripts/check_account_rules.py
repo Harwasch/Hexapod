@@ -60,7 +60,12 @@ def main():
         log = root / (label + ".log")
         with log.open("w") as out:
             result = subprocess.run(
-                command, check=False, cwd=copy, stdout=out, stderr=subprocess.STDOUT, timeout=900
+                command,
+                check=False,
+                cwd=copy,
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                timeout=900,
             )
         return result.returncode, log.read_text()
 

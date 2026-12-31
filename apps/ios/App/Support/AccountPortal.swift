@@ -159,7 +159,7 @@ struct AccountPortal: Sendable {
   func cancel() async throws { try await write("privacy/cancel", [:]) }
   func export() async throws { try await write("privacy", ["type": "export"]) }
 
-  func delete(_ teams: [[String: String]], rights: Bool) async throws -> [ExitTeam] {
+  func delete(_ teams: [[String: String]], rights: Bool, reportFreshness: Bool = true) async throws -> [ExitTeam] {
     var request = request(rights ? "privacy" : "me", method: rights ? "POST" : "DELETE")
     if rights || !teams.isEmpty {
       var body: [String: Any] = ["teams": teams]
@@ -178,7 +178,7 @@ struct AccountPortal: Sendable {
         if let teams = problem.teams, !teams.isEmpty { return teams }
       default: break
       }
-    } else if response.statusCode == 403 {
+    } else if response.statusCode == 403, reportFreshness {
       throw AccountError.fresh
     }
     throw AccountError.refused(response.statusCode)

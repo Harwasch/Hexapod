@@ -582,16 +582,17 @@ final class AccountKeeper: @unchecked Sendable {
   }
 
   func deleteAccount() async throws {
-    guard try await remove([]).isEmpty else { throw AccountError.refused(409) }
+    // Keep the status-based contract for callers of the original deletion API.
+    guard try await remove([], reportFreshness: false).isEmpty else { throw AccountError.refused(409) }
   }
 
-  func remove(_ choices: [[String: String]]) async throws -> [ExitTeam] {
+  func remove(_ choices: [[String: String]], reportFreshness: Bool = true) async throws -> [ExitTeam] {
     let attempt = generation
     await refresh()
     guard attempt == generation, let session = keeper.session, !session.founder,
       !session.usableToken.isEmpty else { throw AccountError.unavailable }
     let client = try portal(session, organization: session.profile?.homeOrganizationId)
-    let teams = try await client.delete(choices, rights: session.pending != nil)
+    let teams = try await client.delete(choices, rights: session.pending != nil, reportFreshness: reportFreshness)
     guard attempt == generation else { throw CancellationError() }
     if teams.isEmpty { await signOut() }
     return teams
