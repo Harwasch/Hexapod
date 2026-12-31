@@ -70,9 +70,6 @@ public actor DroneExplorer: DroneExploring {
   public private(set) var awaitingGuardLanding = false
   private var inspectingPad = false
   private var regroup = false
-  private var search = StationSearch()
-  private var searchReason: String?
-  private var returnReason: String?
   private var slowLeg = false
   private var reacquireUntil = 0.0
   private var started: Double?
@@ -231,9 +228,6 @@ public actor DroneExplorer: DroneExploring {
     inspectingPad = false
     slowLeg = false
     regroup = false
-    search = StationSearch()
-    returnReason = nil
-    searchReason = nil
     reacquireUntil = 0
     started = nil
     path = []
@@ -953,8 +947,6 @@ public actor DroneExplorer: DroneExploring {
         return .init(phase: visited.isEmpty ? .turn : .explore, turn: 0.81, gimbalPitch: tilt)
       }
       visited.append(p)
-      search = StationSearch()
-      searchReason = nil
       target = nil
       // The fraction of discovered voxels is optimistic at blind corners.
       // Leave time for measured infill even after reaching the nominal goal.
@@ -996,23 +988,19 @@ public actor DroneExplorer: DroneExploring {
         // If the cruise search is exhausted, try a settling approach on
         // fresh telemetry. Never assume a younger fix than the one in hand.
         // A later, older frame still has to clear the guard's current sweep.
-        let look = FlightWish(phase: .turn, turn: 0.55)
-        if !search.ready(at: now) { return look }
         let age = now - min(pose.time, t.receivedAt)
-        for attempt in 0..<(search.widened ? 3 : 2) {
-          let slow = attempt != 0
+        for slow in [false, true] {
           let settled = pose.sweepBound(
             age: slow ? age : max(0.16, age), speed: slow ? 0.05 : 0.1,
             braking: profile.fullStick?.braking ?? 0, wind: profile.wind)
           guard settled.isFinite else { return hover }
           let station = Point(radius, profile.halfExtents.y, radius) + 0.08 + settled
-          let routes = Routes(
-            map: map, box: station, from: p, home: home, heightOffset: attempt == 2 ? Key.size : 0)
+          let routes = Routes(map: map, box: station, from: p, home: home)
           if let next = routes.best(
             survey: survey, visited: visited, returnPath: routeHome,
             seconds: remaining - returnSeconds, infill: slow,
             lens: trackerAware ? profile.lens : nil, currentBound: pose.positionBound(age: age),
-            deferred: deferred, now: now, search: search)
+            deferred: deferred, now: now)
           {
             path = routes.path(to: next.position)
             if !path.isEmpty {
@@ -1024,22 +1012,15 @@ public actor DroneExplorer: DroneExploring {
           }
           if !path.isEmpty { break }
         }
-        if path.isEmpty {
-          target = nil
-          sinceProgress = now
-          searchReason = "look for shorter baselines and intermediate heights"
-          if !search.missed(at: now) { return look }
-          regroup = remaining > returnSeconds + 100
-          returnReason = "station search exhausted after 30 s or more"
-          headHome()
-        } else if !FlightBudget.canSurvey(
-          remaining: remaining, returnSeconds: returnSeconds,
-          detour: FlightBudget.travel(from: p, path: path))
+        if path.isEmpty && remaining > returnSeconds + 100 && (p - home).length > 0.5 {
+          regroup = true
+        }
+        if path.isEmpty
+          || !FlightBudget.canSurvey(
+            remaining: remaining, returnSeconds: returnSeconds,
+            detour: FlightBudget.travel(from: p, path: path))
         {
-          returnReason = "round trip exceeds budget"
           headHome()
-        } else {
-          searchReason = nil
         }
       }
       if returning { path = routeHome }
