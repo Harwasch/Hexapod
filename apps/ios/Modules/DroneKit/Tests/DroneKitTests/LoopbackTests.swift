@@ -128,6 +128,7 @@ func isolatedNeoFlight() async throws {
   let aircraft = Neo2Drone(loopbackBLE: Socket(), loopbackUDP: radio)
   let controls = MissionControls(aircraftCeiling: 10, legalCeiling: 10, tieError: 0)
   let pilot = FlightGuard(drone: aircraft, controls: controls)
+  #expect(await pilot.readyForTakeOff == false)
   let draft = testDraft()
   let preview = try #require(await pilot.previewMission(draft))
   _ = try #require(await pilot.confirmByPersonPress(preview, current: draft, using: controls))
@@ -136,10 +137,16 @@ func isolatedNeoFlight() async throws {
   let observer = Task { for await event in events { await reports.consume(event, guard: pilot) } }
   let mission = Task { await reports.feed(pilot) }
   defer { observer.cancel(); mission.cancel() }
-  try await reports.until { $0.video != nil && $0.telemetry?.flight == .grounded }
+  // Require actual evidence within the same setup deadline, even on a reordered stream.
+  let deadline = ContinuousClock.now + .seconds(8)
+  while !(await pilot.readyForTakeOff) {
+    guard ContinuousClock.now < deadline else { throw DroneFailure.timedOut }
+    try await Task.sleep(for: .milliseconds(10))
+  }
+  #expect(await reports.video != nil)
+  #expect(await reports.telemetry?.flight == .grounded)
   #expect(await reports.links.contains(.confirmOnDrone))
   #expect(await reports.links.contains(.ready))
-  try await Task.sleep(for: .milliseconds(600))
   try await pilot.takeOff()
   try await reports.until { $0.tookOff && $0.moved && ($0.telemetry?.gimbalPitch ?? 0) < -0.1 }
   await #expect(throws: DroneFailure.self) { try await aircraft.disconnect() }
