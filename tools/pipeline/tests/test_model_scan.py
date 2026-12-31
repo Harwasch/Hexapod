@@ -199,14 +199,17 @@ def test_the_surface_is_built_in_areas_or_whole_when_an_area_fails(
 
     model_scan.openmvs(cast(StageContext, Stub()))
     surfaces = [step for step in steps if step[0] == "ReconstructMesh"]
-    given = [int(step[step.index("--target-face-num") + 1]) for step in surfaces]
-    assert 990 < sum(given[:4]) <= 1000
     parts = [step for step in surfaces if "-p" in step]
-    assert sorted(step[3] for step in parts) == [f"area{n}.mvs" for n in range(4)]
+    given = [int(step[step.index("--target-face-num") + 1]) for step in parts]
+    names = {step[3] for step in parts}
+    if fails:  # An area that had not started when another failed never does.
+        assert "area2.mvs" in names and sum(given) <= 1000
+    else:
+        assert names == {f"area{n}.mvs" for n in range(4)} and 990 < sum(given) <= 1000
     for step in parts:
         assert step[step.index("--max-threads") + 1] == "2"
         assert (tmp_path / step[step.index("--import-roi-file") + 1]).exists()
-    assert len(surfaces) == 4 + fails
+    assert len(surfaces) == len(names) + fails
     assert any("one piece" in line for line in lines) == fails
     assert steps[-1][0] == "TextureMesh"
     assert (tmp_path / "high.ply").exists()
