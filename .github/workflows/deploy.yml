@@ -33,6 +33,7 @@ on:
           - api
           - web
           - globe
+          - new-design
           - home
           - preflight
           - scene-room
@@ -533,12 +534,22 @@ jobs:
   # project's own address. `globe` ships the earlier globe app to the Pages branch `globe`
   # (globe.<project>.pages.dev) and never touches the app; nothing else redeploys it. Deploy
   # an API that has GLOBE_SITE_ORIGIN (fly.toml) before the first one.
+  #
+  # `new-design` ships the app, built the same way, to the Pages branch `new-design`
+  # (new-design.<project>.pages.dev) for trying it out. It uses the live API and real places.
+  # Before the first one: deploy an API that has DESIGN_SITE_ORIGIN (fly.toml), and add the
+  # address to the trusted domains of Neon Auth. Dispatch it on the branch to try.
+  # To take it back:
+  #   1. Delete the preview deployments of branch `new-design` in Cloudflare Pages.
+  #   2. Remove the address from Neon Auth's trusted domains.
+  #   3. Remove it from AllowedOrigins in the CORS rules of both R2 buckets, keeping the rest.
+  #   4. Remove DESIGN_SITE_ORIGIN from fly.toml and deploy the API.
   web:
     name: Web · Cloudflare Pages
     needs: [staging-gate, api]
     env:
       WEB_SITE: ${{ inputs.target == 'globe' && 'globe' || 'app' }}
-    if: always() && !cancelled() && needs.staging-gate.result == 'success' && (inputs.target == 'web' || inputs.target == 'globe' || (inputs.target == 'everything' && needs.api.result == 'success'))
+    if: always() && !cancelled() && needs.staging-gate.result == 'success' && (inputs.target == 'web' || inputs.target == 'globe' || inputs.target == 'new-design' || (inputs.target == 'everything' && needs.api.result == 'success'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -607,6 +618,10 @@ jobs:
       # existed; the cost is this one line, which wrangler.toml also documents.
       - name: Add the Pages headers
         run: cp infra/pages/_headers apps/web/dist/_headers
+      - name: Keep the preview out of search engines
+        if: inputs.target == 'new-design'
+        run: |
+          printf '\n/*\n  X-Robots-Tag: noindex\n' >> apps/web/dist/_headers
       # The iPhone app opens /scan links that carry a code for it (apps/ios/project.yml). iOS
       # asks this file for permission. Team ids are public here on every site that does this.
       - name: Let the iPhone app open scan links
@@ -657,6 +672,17 @@ jobs:
         run: |
           python3 .github/scripts/bucket_cors.py https://twin-web-f57.pages.dev \
             https://globe.twin-web-f57.pages.dev "$BUCKET" "$PUBLIC_BUCKET"
+      - name: The buckets answer the new design's preview too
+        if: inputs.target == 'new-design'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          BUCKET: ${{ vars.R2_BUCKET || 'twin-assets' }}
+          PUBLIC_BUCKET: ${{ vars.R2_PUBLIC_BUCKET || format('{0}-public', vars.R2_BUCKET || 'twin-assets') }}
+        run: |
+          python3 .github/scripts/bucket_cors.py https://twin-web-f57.pages.dev \
+            https://new-design.twin-web-f57.pages.dev "$BUCKET" "$PUBLIC_BUCKET"
       # The ion token can be limited to named websites, in the ion account only. Asked as the
       # globe site would ask, for Cesium World Terrain; a refusal means its map stays blank.
       - name: Cesium ion answers the globe site
@@ -672,9 +698,14 @@ jobs:
           [ "$code" = 200 ] || echo "::warning::Cesium ion refuses the globe site: add it to the token's Allowed URLs."
       # wrangler from npm rather than a third-party action, for the reason flyctl is
       # installed by hand above. `--branch main` marks this a production deployment;
-      # without it wrangler infers a preview from the current branch name.
+      # without it wrangler infers a preview from the current branch name. The branch comes
+      # from a fixed list, and a target that is not on it stops here.
       - name: wrangler pages deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: pnpm dlx wrangler pages deploy --branch ${{ inputs.target == 'globe' && 'globe' || 'main' }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          branch=$(python3 .github/scripts/pages_branch.py "$TARGET")
+          pnpm dlx wrangler pages deploy --branch "$branch"

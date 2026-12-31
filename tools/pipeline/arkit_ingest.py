@@ -10,7 +10,7 @@ import struct
 import subprocess
 import tempfile
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -552,6 +552,9 @@ def _solve(
 #: observations, this many times its pixel error, and be this much further (share of depth)
 #: from the LiDAR, before it is dropped. Measured: 0.96 of them, at 0.98 of the error.
 FEWER, BLURRIER, FURTHER = 0.85, 1.1, 0.01
+# A phone path this far off the LiDAR has the size of the room wrong. Beside it, a path this
+# near is kept with fewer matches: a family room turned on the spot had 0.54 and 0.59 of them.
+WRONG, RIGHT, FEWEST = 0.15, 0.05, 0.4
 
 
 def _photos_say(
@@ -567,11 +570,18 @@ def _photos_say(
     A big moving thing can bend the LiDAR's path. The room's own points then come out at a
     depth the LiDAR denies, or are matched in fewer photos. Both paths are refined first: a
     path right to a few centimetres has fewer matches than the phone's smooth one until then
-    (0.74 of them on two scans whose phone path was 18% and 7% off in depth)."""
+    (0.74 of them on two scans whose phone path was 18% and 7% off in depth).
+
+    The corrected path gets one more try with the phone's headings held when `_worth_holding`.
+    Refining it freely is not repeatable: of two runs that differed only in the random seed
+    one was refused, and that room was built 22% too small on the phone's path. Held, eight
+    runs out of eight were accepted, within half a point of each other."""
     with np.load(ctx.input(fill_depth.LIDAR)) as file:
         lidar = {key: file[key] for key in file.files if not key.startswith("~")}
 
-    def solve(name: str, rows: list[dict[str, Any]]) -> tuple[sfm.Model, dict[str, Any]]:
+    def solve(
+        name: str, rows: list[dict[str, Any]], held: bool = False
+    ) -> tuple[sfm.Model, dict[str, Any]]:
         work = ctx.work_dir / f"path-{name}"
         shutil.rmtree(work, ignore_errors=True)
         (work / "poses").mkdir(parents=True)
@@ -579,34 +589,48 @@ def _photos_say(
         own = work / "arkit.db"
         shutil.copy2(database, own)
         seed_model(own, rows, work / "seed", suffix)
-        return _refined(ctx, rows, work / "poses", suffix, own, work / "seed", work / "refine")
+        return _refined(
+            ctx, rows, work / "poses", suffix, own, work / "seed", work / "refine", held=held
+        )
 
     solved: dict[str, tuple[sfm.Model, dict[str, Any]]] = {}
     said: dict[str, Any] = {}
-    with ThreadPoolExecutor(2) as pool:
-        running = {
-            name: pool.submit(solve, name, rows)
-            for name, rows in (("true", tracked), ("phone", told))
-        }
-    for name, future in running.items():
+
+    def judge(name: str, running: Future[tuple[sfm.Model, dict[str, Any]]]) -> None:
         try:
-            solved[name] = future.result()
-            model, report = solved[name]
+            model, report = running.result()
             said[name] = {
                 "status": report["status"],
                 "error": round(model.mean_reprojection_error, 4),
                 **_against_lidar(ctx.work_dir / f"path-{name}" / "poses", lidar),
             }
+            if report["status"] == "fallback":
+                said[name]["reason"] = report.get("fallbackReason")
+            solved[name] = model, report
         except (ValueError, RuntimeError, subprocess.CalledProcessError) as error:
-            solved.pop(name, None)
             said[name] = {"status": "failed", "reason": str(error)}
+
+    with ThreadPoolExecutor(2) as pool:
+        running = {
+            name: pool.submit(solve, name, rows)
+            for name, rows in (("true", tracked), ("phone", told))
+        }
+        for name, future in running.items():
+            judge(name, future)
+        true, phone = said["true"], said["phone"]
+        chosen = "true" if _borne_out(true, phone) else "phone"
+        if _worth_holding(true, phone):
+            judge("held", pool.submit(solve, "held", tracked, True))
+            if _borne_out(said["held"], phone) and (
+                chosen == "phone" or _nearer(said["held"], true)
+            ):
+                chosen = "held"
     if not solved:
         running["phone"].result()
-    said["corrected"] = _borne_out(said["true"], said["phone"])
+    said["corrected"] = chosen != "phone"
     ctx.log("true path against the photos: " + json.dumps(said))
     if not said["corrected"]:
         tracked[:] = told
-    chosen = "true" if said["corrected"] else "phone"
     shutil.copytree(ctx.work_dir / f"path-{chosen}" / "poses", out, dirs_exist_ok=True)
     model, report = solved[chosen]
     return model, {**report, "truePath": said}
@@ -618,11 +642,30 @@ def _borne_out(true: dict[str, Any], phone: dict[str, Any]) -> bool:
         return bool(true["status"] != "failed")
     if true["status"] not in ("accepted", "disabled"):
         return False
+    sized = true["off"] is not None and true["off"] <= RIGHT and _far_off(phone)
     return bool(
-        true["observations"] >= FEWER * phone["observations"]
+        true["observations"] >= (FEWEST if sized else FEWER) * phone["observations"]
         and true["error"] <= BLURRIER * phone["error"]
         and (true["off"] is None or phone["off"] is None or true["off"] <= phone["off"] + FURTHER)
     )
+
+
+def _worth_holding(true: dict[str, Any], phone: dict[str, Any]) -> bool:
+    """Whether the corrected path may do better with the phone's headings held: refining it
+    was refused, or it lost to a phone path of the wrong size, or it won but is off itself."""
+    if true["status"] != "accepted":
+        return bool(true["status"] == "fallback")
+    if _borne_out(true, phone):
+        return true["off"] is not None and true["off"] > RIGHT
+    return _far_off(phone)
+
+
+def _nearer(held: dict[str, Any], true: dict[str, Any]) -> bool:
+    return None not in (held["off"], true["off"]) and held["off"] + FURTHER <= true["off"]
+
+
+def _far_off(path: dict[str, Any]) -> bool:
+    return path.get("off") is not None and path["off"] >= WRONG
 
 
 def _against_lidar(poses: Path, lidar: true_scale.Lidar) -> dict[str, Any]:
@@ -652,6 +695,8 @@ def _refined(
     database: Path,
     seed: Path,
     work: Path | None = None,
+    *,
+    held: bool = False,
 ) -> tuple[sfm.Model, dict[str, Any]]:
     """The matched photos' points and, when they hold up, the cameras refined with them."""
     threads = int(ctx.param("threads", 4))
@@ -687,6 +732,8 @@ def _refined(
         ]
         if not bool(ctx.param("arkit_shared_lens", True)):
             command.append("--no-lens")
+        if held:
+            command.append("--hold-rotations")
         try:
             ctx.run(command)
             refinement = json.loads(report_path.read_text())

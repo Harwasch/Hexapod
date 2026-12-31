@@ -1122,6 +1122,10 @@ def said(observations: int, off: float | None, error: float = 1.2, status: str =
         (said(60, 0.01), said(100, 0.02), False),  # shaken cameras lose their matches
         (said(100, 0.01, 1.5), said(100, 0.02), False),  # or keep them less sharply
         (said(90, None), said(100, None), True),
+        (said(23_568, 0.03, 1.17), said(42_957, 0.23, 1.13), True),  # the phone's size is wrong
+        (said(23_568, 0.11, 1.17), said(42_957, 0.23, 1.13), False),  # neither is right
+        (said(23_568, 0.03, 1.17), said(42_957, 0.06, 1.13), False),  # both nearly are
+        (said(3_000, 0.03, 1.17), said(42_957, 0.23, 1.13), False),  # hardly anything matched
         (said(100, 0.01, status="fallback"), said(100, 0.12), False),
         (said(100, 0.01), {"status": "failed"}, True),
         ({"status": "failed"}, said(100, 0.12), False),
@@ -1129,6 +1133,23 @@ def said(observations: int, off: float | None, error: float = 1.2, status: str =
 )
 def test_the_photos_can_refuse_a_corrected_path(true: Any, phone: Any, corrected: bool) -> None:
     assert arkit_ingest._borne_out(true, phone) is corrected
+
+
+@pytest.mark.parametrize(
+    ("true", "phone", "again"),
+    [
+        (said(100, 0.01), said(100, 0.26), False),  # it won and is right: nothing more to do
+        (said(100, 0.15), said(100, 0.31), True),  # it won, still 15% off
+        (said(60, 0.11), said(100, 0.25), True),  # it lost to a path of the wrong size
+        (said(60, 0.11), said(100, 0.03), False),  # the phone's own path is good
+        (said(100, 0.40, status="fallback"), said(100, 0.03), True),
+        (said(100, None), said(100, None), False),
+        ({"status": "failed"}, said(100, 0.25), False),
+        (said(100, 0.15, status="disabled"), said(100, 0.31), False),
+    ],
+)
+def test_the_corrected_path_is_held_when_it_may_help(true: Any, phone: Any, again: bool) -> None:
+    assert arkit_ingest._worth_holding(true, phone) is again
 
 
 def test_a_failed_path_correction_leaves_the_phones_path(
@@ -1148,7 +1169,9 @@ def test_a_failed_path_correction_leaves_the_phones_path(
     assert len(meta["arkit"]) == 10 and "phoneTransform" not in meta["arkit"][0]
 
 
-@pytest.mark.parametrize("wrong", [None, "matches", "crash"])
+@pytest.mark.parametrize(
+    "wrong", [None, "matches", "crash", "refused", "refused twice", "size", "won"]
+)
 def test_the_pose_step_refines_both_paths_and_keeps_the_one_the_photos_bear_out(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wrong: str | None
 ) -> None:
@@ -1170,20 +1193,36 @@ def test_the_pose_step_refines_both_paths_and_keeps_the_one_the_photos_bear_out(
     def run(argv: Any) -> None:
         (tmp_path / "arkit.db").touch()
 
-    def refined(ctx: Any, rows: Any, out: Path, *_: Any) -> Any:
+    tries: list[tuple[bool, bool]] = []
+
+    def refined(ctx: Any, rows: Any, out: Path, *_: Any, held: bool = False) -> Any:
         last = rows[-1]["transform"][3]
+        tries.append((last > 2, held))
+        if held:
+            (out / "held").touch()
         if wrong == "crash" and last > 2:
             raise ValueError("no usable points")
         (out / "points3D.bin").write_text(str(last))
         model = SimpleNamespace(
             registered=12, points3d=1, mean_reprojection_error=1.0, cameras=[], images=[]
         )
-        return model, arkit_refine.empty_report("disabled")
+        if wrong in ("size", "won"):
+            return model, arkit_refine.empty_report("accepted")
+        refused = last > 2 and (wrong == "refused twice" or (wrong == "refused" and not held))
+        return model, arkit_refine.empty_report("fallback" if refused else "disabled")
+
+    # By the path, whether the phone's has the wrong size, and whether the headings were held.
+    off = {(True, False, held): 0.01 for held in (False, True)}
+    off |= {(False, False, False): 0.1, (False, True, False): 0.25}
+    off |= {(True, True, False): 0.11, (True, True, True): 0.03}
 
     def against(poses: Path, lidar: Any) -> Any:
         # Which path these cameras stand on; before they are refined, nothing is asked.
         true = float((poses / "points3D.bin").read_text()) > 2
-        return {"observations": 60 if true and wrong else 100, "off": 0.01 if true else 0.1}
+        return {
+            "observations": 60 if true and wrong in ("matches", "size") else 100,
+            "off": off[true, wrong in ("size", "won"), poses.parent.name == "path-held"],
+        }
 
     ctx.run = run
     monkeypatch.setattr("sfm.colmap_exe", lambda: "colmap-stand-in")
@@ -1193,6 +1232,12 @@ def test_the_pose_step_refines_both_paths_and_keeps_the_one_the_photos_bear_out(
     monkeypatch.setattr("sfm.vocab_tree_path", lambda: None)
     outcome = arkit_ingest.pose(ctx)
     path = json.loads(str(outcome.metrics["truePath"]))
-    assert path["corrected"] is (wrong is None)
+    corrected = wrong in (None, "refused", "size", "won")
+    assert path["corrected"] is corrected
+    # Refused, beaten by a path of the wrong size, or off itself: once more, headings held.
+    again = [(True, True)] if wrong in ("refused", "refused twice", "size", "won") else []
+    assert sorted(tries[:2]) == [(False, False), (True, False)] and tries[2:] == again
     kept = float((tmp_path / "poses" / "points3D.bin").read_text())
-    assert kept == pytest.approx(11 * (0.1 if wrong else 0.2))
+    assert kept == pytest.approx(11 * (0.2 if corrected else 0.1))
+    held = wrong in ("refused", "size", "won")
+    assert (tmp_path / "poses" / "held").exists() is held
