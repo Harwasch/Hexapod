@@ -20,7 +20,7 @@ upgrade_quality records the request and upgrade_job_id stays empty.
 
 import json
 import logging
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 from uuid import UUID, uuid4, uuid5
 
 from fastapi import BackgroundTasks
@@ -34,6 +34,7 @@ from app.models.base import utcnow
 from app.models.enums import RunStatus, UploadStatus
 from app.models.scene import Scene, SceneScan
 from app.schemas.job import JobCreate
+from app.schemas.scene import ElementRead
 from app.services import (
     audit,
     capture_bundles,
@@ -284,49 +285,76 @@ def lacks_photos(db: Session, scan: SceneScan) -> bool:
     return timed < (scan.stopped_at - scan.started_at).total_seconds() / PHOTO_EVERY_S
 
 
-def path_corrected(db: Session, capture_id: UUID) -> bool:
-    """Whether the model this scan shows stands on a corrected phone path (tools/pipeline
-    true_path.py), so that the live photos stand on another one. Nothing shown: the newest
-    build's.
+class Surface(NamedTuple):
+    job_id: UUID
+    first: bool
 
-    A build's first step corrects the path, and its camera step may refuse that. The first
-    model is made from the first step's cameras, the final one from the camera step's.
-    """
-    shown = _shown_build(db, capture_id)
+
+def surface_of(job: Job) -> Surface:
+    # The mesh step can finish before publication. Only job completion commits
+    # the final levels, and keptFirst deliberately leaves the quick ones up.
+    final = job.status == RunStatus.COMPLETE and any(
+        step.stage_id == "mesh" and KEPT_FIRST not in step.metrics for step in job.steps
+    )
+    return Surface(job.id, not final)
+
+
+def shown_build(
+    db: Session, capture_id: UUID, elements: list[ElementRead] | None = None
+) -> Surface | None:
+    scan = live_build.scan_of(db, capture_id)
+    if scan is None or scan.sensor_id is None:
+        return None
+    if elements is None:
+        now = utcnow()
+        elements = visible_elements(
+            db,
+            scan.scene_id,
+            now,
+            now,
+            include_unregistered=True,
+            layer=MESH_LAYER,
+            class_name=MESH_CLASS,
+        )
+    for element in elements:
+        if (
+            element.layer == MESH_LAYER
+            and element.class_name == MESH_CLASS
+            and publisher(element.id) == str(scan.sensor_id)
+            and ":focus:" not in element.id
+            and len(element.evidence_refs) >= 3
+        ):
+            try:
+                job = db.get(Job, UUID(element.evidence_refs[2]))
+            except ValueError:
+                return None
+            if job and job.capture_id == capture_id:
+                return surface_of(job)
+    return None
+
+
+def path_corrected(db: Session, capture_id: UUID) -> bool:
+    """Use the visible surface's path. With nothing shown, retain the latest build's answer."""
+    shown = shown_build(db, capture_id)
     steps = db.scalars(
         select(JobStep)
         .join(Job, Job.id == JobStep.job_id)
-        .where(Job.capture_id == capture_id if shown is None else Job.id == shown)
+        .where(Job.capture_id == capture_id if shown is None else Job.id == shown.job_id)
         .order_by(Job.created_at.desc(), Job.id, JobStep.ordinal)
     ).all()
     said = [step for step in steps if "truePath" in step.metrics]
     if not said:
         return False
     build = [step for step in said if step.job_id == said[0].job_id]
-    first = any(KEPT_FIRST in step.metrics for step in steps if step.job_id == said[0].job_id)
+    if shown is None and build[0].stage_id == "normalize":
+        shown = surface_of(build[0].job)
+    first = shown is not None and shown.first
+    if first and build[0].stage_id != "normalize":
+        return False
     try:
         return json.loads(build[0 if first else -1].metrics["truePath"])["corrected"] is True
     except (KeyError, TypeError, ValueError):
         return False
-
-
-def _shown_build(db: Session, capture_id: UUID) -> UUID | None:
-    scan = live_build.scan_of(db, capture_id)
-    if scan is None or scan.sensor_id is None:
-        return None
-    now = utcnow()
-    for element in visible_elements(
-        db,
-        scan.scene_id,
-        now,
-        now,
-        include_unregistered=True,
-        layer=MESH_LAYER,
-        class_name=MESH_CLASS,
-    ):
-        if publisher(element.id) == str(scan.sensor_id) and ":focus:" not in element.id:
-            return UUID(element.evidence_refs[2])
-    return None
 
 
 def active_scan_owner(
@@ -351,7 +379,7 @@ def active_scan_owner(
         )
     )
     if lock:
-        stmt = stmt.with_for_update(of=(Scene, SceneScan))
+        stmt = stmt.with_for_update(of=(Account, Scene, SceneScan, Capture))
     return db.scalar(stmt)
 
 

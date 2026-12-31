@@ -51,3 +51,31 @@ def test_independent_survey():
     assert cm < 2 and deg < 0.5
     cal["pose"][0] = 0.05
     assert compare(frame, survey, cal)[0] > 2
+
+
+async def test_mesh_publishes_only_the_pose_accepted_by_the_api(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock, Mock
+
+    import pytest
+
+    from register import check
+
+    client = MagicMock()
+    monkeypatch.setattr(check.aiohttp, "ClientSession", lambda **_: client)
+    http = client.__aenter__.return_value = MagicMock()
+    http.get.return_value.__aenter__.return_value = Mock(json=AsyncMock(return_value=[]))
+    saved = [1, 2, 3, 0, 0, 0, 1]
+    response = http.put.return_value.__aenter__.return_value = Mock()
+    response.json = AsyncMock(
+        return_value={"registration": "registered", "method": "manual", "pose": saved}
+    )
+    monkeypatch.setattr(check.Mesh, "load", Mock())
+    monkeypatch.setattr(check, "solve", Mock(return_value={"registration": "lost"}))
+    frames = iter((i, np.zeros((10, 10))) for i in range(1, 4))
+    publish = Mock(side_effect=asyncio.CancelledError)
+    with pytest.raises(asyncio.CancelledError):
+        await check.check(
+            "local", "desk", {"baseline": "unused"}, lambda: next(frames), publish, simulated=False
+        )
+    publish.assert_called_once_with(saved)

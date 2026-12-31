@@ -109,14 +109,19 @@ async def test_mount_lifecycle():
     send("frame", b'{"ms":124,"k":[0.9,1.6,0.5,0.5]}')
     place.offer("desk", image, ms())
     await place.tick(writer, roster)
-    assert writer.request.call_args.args[1]["intrinsics"][0] == 576
+    writer.request.assert_not_called()
+    place.offer("desk", cv2.resize(image, (1280, 720)), ms())
+    await place.tick(writer, roster)
+    writer.request.assert_not_called()
+    place.offer("desk", cv2.resize(image, (480, 640)), ms())
+    await place.tick(writer, roster)
+    writer.request.assert_not_called()
     send("budget", b'{"fixed":false}')
     await place.tick(writer, roster)
     assert "desk" not in place.active
-    assert any(
-        len(c.args) > 1 and c.args[1]["reason"] == "Camera moving"
-        for c in writer.request.call_args_list
-    )
+    moved = writer.request.call_args.args[1]
+    assert moved["registration"] == "drift" and moved["reason"] == "Camera moved"
+    assert moved["pose"] == manual["pose"]
     send("budget", b'{"fixed":true}')
     await place.tick(writer, roster)
     place.offer("desk", image, ms())
@@ -230,3 +235,42 @@ async def test_full_window_refines_early_pose_only_once(monkeypatch):
             args = writer.request.call_args.args
             assert args[1]["method"].endswith("/fused") == (i == 29)
             roster[0]["calibration"] = dict(args[1], version=i + 1)
+
+
+async def test_manual_movement_and_new_save():
+    from unittest.mock import AsyncMock, MagicMock
+
+    from link import ms
+    from register.worker import Placement
+
+    place = Placement()
+    writer = MagicMock(request=AsyncMock(return_value=[]), elements=AsyncMock(return_value=[]))
+    manual = {
+        "version": 5,
+        "method": "manual",
+        "registration": "registered",
+        "pose": [1, 2, 3, 0, 0, 0, 1],
+        "quality": 0,
+        "resolution": [1280, 720],
+        "intrinsics": [800, 800, 639.5, 359.5],
+    }
+    roster = [{"kind": "camera", "id": "desk", "calibration": manual}]
+    await place.tick(writer, roster)
+    image = np.random.default_rng(15).integers(0, 255, (360, 640, 3), dtype=np.uint8)
+    shifted = np.roll(image, 30, axis=1)
+    for i, frame in enumerate([image, cv2.resize(image, (1280, 720)), shifted, shifted, shifted]):
+        writer.request.reset_mock()
+        place.offer("desk", frame, ms() + i)
+        await place.tick(writer, roster)
+        if i == 2:
+            url, notice = writer.request.call_args.args
+            assert url.endswith("?expectedVersion=5")
+            assert notice["registration"] == "drift"
+            assert notice["pose"] == manual["pose"]
+            manual.update(version=6, registration="drift")
+        else:
+            writer.request.assert_not_called()
+        if i == 3:
+            manual.update(version=7, registration="registered")
+    assert place.manual["desk"][0] == 7
+    writer.elements.assert_not_called()

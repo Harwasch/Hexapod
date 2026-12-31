@@ -77,7 +77,7 @@ def test_single_organization_head() -> None:
     scope = graph.get_revision("0082_tenant_scope")
     assert scope and scope.down_revision == "0077_organizations"
     head = graph.get_revision("0077_organizations")
-    assert head and head.down_revision == "0090_scan_request_videos"
+    assert head and head.down_revision == "0091_photo_poses"
 
 
 def test_upgrade_from_video_release(alembic_config: Config, engine: Engine) -> None:

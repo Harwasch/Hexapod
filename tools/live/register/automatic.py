@@ -23,11 +23,15 @@ SIZE = (640, 360)
 FX, FY = np.array(SIZE) / (2 * np.tan(np.deg2rad([83.0, 45.0]) / 2))
 
 
+def preview_size(w: int, h: int) -> tuple[int, int]:
+    scale = 640 / max(w, h)
+    return max(1, round(w * scale)), max(1, round(h * scale))
+
+
 def preview(image: np.ndarray) -> np.ndarray:
     """Preserve the sensor aspect ratio, including portrait browser captures."""
     h, w = image.shape[:2]
-    scale = 640 / max(w, h)
-    size = (max(1, round(w * scale)), max(1, round(h * scale)))
+    size = preview_size(w, h)
     return cv2.resize(image, size, interpolation=cv2.INTER_AREA) if size != (w, h) else image
 
 
