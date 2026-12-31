@@ -42,7 +42,7 @@ from buildup.geometry import (
 )
 from buildup.mesh import MeshArchive
 from buildup.pairing import COLUMNS, MATCH, ROWS, TIE_MS, best, decode_print, luma_print
-from buildup.shape import FINE, TOPIC, Shapes
+from buildup.shape import FINE, PATH, TOPIC, Shapes
 from link import join, ms, post, scene_headers
 from protocol import Packet
 
@@ -956,17 +956,18 @@ async def run(
     archive = MeshArchive(builder.writer)
     cameras: dict[str, Camera] = {}
 
-    async def show(data: bytes) -> None:
+    async def show(data: bytes, topic: str = TOPIC, reliable: bool = True) -> None:
         viewers = [i for i in room.remote_participants if i.startswith("viewer:")]
         if not viewers:
             return
         # Who joins later reads the stored blocks.
         with contextlib.suppress(PublishDataError, TimeoutError):
             await room.local_participant.publish_data(
-                data, topic=TOPIC, reliable=True, destination_identities=viewers
+                data, topic=topic, reliable=reliable, destination_identities=viewers
             )
 
-    shapes = Shapes(Fusion, archive, show)
+    # Lossy: the next one, a fifth of a second later, says it all again.
+    shapes = Shapes(Fusion, archive, show, lambda data: show(data, PATH, reliable=False))
     tasks: set[asyncio.Future[None]] = set()
 
     async def add(frame: Frame) -> None:

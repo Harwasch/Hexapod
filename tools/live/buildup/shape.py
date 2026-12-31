@@ -33,6 +33,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 TOPIC = "shape.v1"
+#: Where the phone really is, for what a viewer draws at the phone's own pose.
+PATH = "path.v1"
 #: Finer depth with its own pose and lens, and what the LiDAR is sure of (LiveLink FineDepth.swift).
 FINE = "depth.fine.v1"
 #: While these come, the 80 x 60 preview depths of the same phone are not needed, ms.
@@ -207,6 +209,8 @@ class Shapes:
     make: Callable[[], Volume]
     archive: MeshArchive
     send: Callable[[bytes], Awaitable[None]]
+    # Tells viewers the newest correction of a phone's path.
+    tell: Callable[[bytes], Awaitable[None]] | None = None
     subjects: dict[str, Subject] = field(default_factory=dict)
     # The phone's own batches stored in this scan before its first depth.
     early: dict[str, set[int]] = field(default_factory=dict)
@@ -324,6 +328,8 @@ class Shapes:
             else:
                 parts.pop(block, None)
             subject.changed.setdefault(whole)  # Keeps its turn when it changed before.
+        if frames and self.tell and subject.track.marks:
+            await self.tell(subject.track.marks[-1].message(sensor))
         now = time.monotonic()
         due = [block for block in subject.changed if final or self.rested(subject, block, now)]
         # What is not on screen yet comes first.

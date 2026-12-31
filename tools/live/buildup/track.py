@@ -5,6 +5,7 @@ between where both put it: on any other path it would slide off the surface it s
 
 from __future__ import annotations
 
+import json
 from bisect import bisect_left
 from dataclasses import dataclass, field
 
@@ -31,6 +32,19 @@ class Mark:
 
     def place(self, told: np.ndarray) -> np.ndarray:
         return np.asarray(self.centre + self.factor * (self.swing @ (told - self.told)))
+
+    def message(self, sensor: str) -> bytes:
+        """`path.v1`: a viewer moves the phone's own poses as `place` does."""
+        swing = Rotation.from_matrix(self.swing).as_quat()
+        body = {
+            "sensor": sensor,
+            "ms": self.ms,
+            "told": self.told.round(5).tolist(),
+            "centre": self.centre.round(5).tolist(),
+            "swing": swing.round(6).tolist(),
+            "factor": round(self.factor, 5),
+        }
+        return json.dumps(body, separators=(",", ":")).encode()
 
 
 @dataclass

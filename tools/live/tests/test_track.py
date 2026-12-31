@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 
 from buildup.shape import Shapes
-from buildup.track import FLIP, KEPT, Track
+from buildup.track import FLIP, KEPT, Mark, Track
 from tests.test_live_path import FRAMES, LENS, scan
 from tests.test_shape import camera, depth, pose, shapes
 
@@ -70,3 +72,30 @@ async def test_the_surface_is_built_on_the_corrected_path() -> None:
     fused = volume.frames[-1][0]
     np.testing.assert_allclose(fused, s.place("phone", 1200, np.array([1, 0, 0, 0, 0, 0, 1.0])))
     assert fused[0] > 1.005
+
+
+def test_a_mark_reads_the_same_on_the_website() -> None:
+    """The same numbers as apps/web/src/scene/path.test.ts."""
+    turn = Rotation.from_rotvec([0, np.pi / 2, 0])
+    mark = Mark(5, np.array([1.0, 0, 0]), np.array([2.0, 0, 1]), turn.as_matrix(), 1.1)
+    np.testing.assert_allclose(mark.place(np.array([2, 0.5, 0])), [2, 0.55, -0.1], atol=1e-9)
+    told = json.loads(mark.message("a"))
+    np.testing.assert_allclose(told.pop("swing"), [0, 0.5**0.5, 0, 0.5**0.5], atol=1e-6)
+    assert told == {"sensor": "a", "ms": 5, "told": [1, 0, 0], "centre": [2, 0, 1], "factor": 1.1}
+
+
+async def test_viewers_hear_of_each_correction() -> None:
+    s, _, _ = shapes()
+    heard: list[dict] = []
+
+    async def tell(data: bytes) -> None:
+        heard.append(json.loads(data))
+
+    s.tell = tell
+    cam = camera()
+    for stamp in (1000, 1200):
+        pose(cam, stamp)
+        s.depth("phone", cam, depth(stamp))
+        await s.step("phone", cam)
+        await s.step("phone", cam)  # Nothing new, nothing told.
+    assert [m["ms"] for m in heard] == [1000, 1200]
