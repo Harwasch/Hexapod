@@ -6,6 +6,31 @@ from collections import Counter
 from ctypes import c_float
 from math import hypot
 from pathlib import Path
+from statistics import median
+
+
+def blocks(rows):
+    """Count every refusal once in harness order, then include simultaneous vetoes."""
+    first, all_causes = Counter(), Counter()
+    errors, limits = [], []
+    for row in rows:
+        if row["reason"] != "blocked":
+            continue
+        causes = row.get("causes") or ["unclassified"]
+        first[causes[0]] += 1
+        all_causes.update(set(causes))
+        if "height mismatch" in causes and row.get("bound") is not None:
+            # This probe uses camera fixes. F logs the capture radius at
+            # age zero. Above its 3 cm floor this is three times pose.error.
+            if row["bound"] > 0.03 and row.get("heightError") is not None:
+                errors.append(row["heightError"])
+                limits.append(0.1 + min(0.1, 2 * row["bound"] / 3))
+    return {
+        "first": dict(first), "all": dict(sorted(all_causes.items())),
+        "height_pairs": len(errors),
+        "median_height_limit_m": median(limits) if limits else None,
+        "median_height_error_m": median(errors) if errors else None,
+    }
 
 
 def evaluate(rows):
@@ -41,6 +66,7 @@ def evaluate(rows):
         "pass": not invalid, "errors": dict(invalid), "ticks": len(window),
         "hover": dict(Counter(r["reason"] for r in window[:1200])),
         "legs": dict(Counter(r["reason"] for r in window[1200:])),
+        "blocks": {"hover": blocks(window[:1200]), "legs": blocks(window[1200:])},
         "moves": moves, "moving_ticks": sum(moves),
         "landing_flags": sum(r["landing"] for r in window),
         "actions": dict(Counter(r["action"] for r in window)),

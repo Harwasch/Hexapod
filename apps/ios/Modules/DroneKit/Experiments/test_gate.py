@@ -31,6 +31,21 @@ class GateTests(unittest.TestCase):
         self.assertEqual(result["actions"], {"none": 2400})
         self.assertEqual(result["starts_over_20cm"], 1)
 
+    def test_each_block_has_one_primary_reason_and_all_concurrent_vetoes(self):
+        rows = list(ticks())
+        rows[50].update(reason="blocked", causes=["visual brake"])
+        rows[1200].update(reason="blocked", causes=["height mismatch", "FC direction"],
+                          heightError=0.19, bound=0.09)
+        rows[1201].update(reason="blocked", causes=["visual direction", "FC direction"])
+        rows[1202].update(reason="blocked")
+        result = evaluate(rows)["blocks"]
+        self.assertEqual(result["hover"]["first"], {"visual brake": 1})
+        self.assertEqual(result["legs"]["first"],
+                         {"height mismatch": 1, "visual direction": 1, "unclassified": 1})
+        self.assertEqual(result["legs"]["all"]["FC direction"], 2)
+        self.assertAlmostEqual(result["legs"]["median_height_limit_m"], 0.16)
+        self.assertEqual(result["legs"]["median_height_error_m"], 0.19)
+
     def test_partial_or_false_pass(self):
         rows = list(ticks())
         for prefix in ([], rows[:1200], rows[:-1], rows[:200] + rows[201:] + [rows[-1]]):

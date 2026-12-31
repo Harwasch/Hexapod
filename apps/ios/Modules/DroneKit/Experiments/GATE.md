@@ -52,3 +52,13 @@ Height mismatch also appeared in 262 blocked leg ticks. Reacquisition requires
 landing flag came at 52.70 s. All 225 flags were recoverable stale holds with
 `landingSiteUnverified`. None authorized LAND. The 125 s batch ended in flight
 at 83% battery. The drift exception did not change this probe.
+
+## Reading overlapping refusals
+
+For each window, `blocks.first` counts each blocked tick once in F's
+`Refusal.swift` order. `blocks.all` includes simultaneous causes, so the
+counts can add up to more than the number blocked. Height mismatch takes
+precedence in the harness. The movement limit in metres is
+`0.10 + min(0.10, 2 * pose.error)`. The two medians use just the height
+refusals with a recoverable camera error from the capture radius above
+its 3 cm floor. Check `height_pairs` against the number of height refusals.
