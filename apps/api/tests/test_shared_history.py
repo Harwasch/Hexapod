@@ -244,6 +244,7 @@ def test_browser_recording_requires_visible_camera(
 def test_moved_sensor_visibility(client: TestClient, db: Session, read: str) -> None:
     from sqlalchemy import select
 
+    from app.api.deps import _settings
     from app.api.v1 import scenes
     from app.api.v1.places import baseline
     from tests.test_scene_query_counts import place
@@ -271,7 +272,12 @@ def test_moved_sensor_visibility(client: TestClient, db: Session, read: str) -> 
     async def present() -> list[tuple[UUID, UUID]]:
         return [(source, sensor)]
 
-    client.app.dependency_overrides[scenes.room_sensors] = present  # type: ignore[attr-defined]
+    overrides = client.app.dependency_overrides  # type: ignore[attr-defined]
+    base = client.app.state.settings  # type: ignore[attr-defined]
+    overrides[scenes.room_sensors] = present
+    overrides[_settings] = lambda: base.model_copy(
+        update={"organizations": True, "data_export": True}
+    )
 
     def shown() -> bool:
         if read == "active":
@@ -282,6 +288,45 @@ def test_moved_sensor_visibility(client: TestClient, db: Session, read: str) -> 
     old.deleted_at = utcnow()
     db.commit()
     assert not shown()
+
+
+def test_active_query_with_switches_off(client: TestClient, db: Session) -> None:
+    """With row policies and rights off, the list keeps the released query."""
+    from sqlalchemy import event
+
+    from app.api.deps import _settings
+    from app.api.v1 import scenes
+    from tests.test_scene_query_counts import place
+
+    source = UUID(place(client, db, "First", 1))
+    sensor = db.query(SceneScan.sensor_id).filter(SceneScan.scene_id == source).scalar()
+
+    async def present() -> list[tuple[UUID, UUID]]:
+        return [(source, sensor)]
+
+    overrides = client.app.dependency_overrides  # type: ignore[attr-defined]
+    base = client.app.state.settings  # type: ignore[attr-defined]
+    overrides[scenes.room_sensors] = present
+    off = {"organizations": False, "data_export": False, "tenant_rls": False}
+    overrides[_settings] = lambda: base.model_copy(update=off)
+    statements: list[str] = []
+
+    def record(*args: object) -> None:
+        statements.append(" ".join(str(args[2]).split()))
+
+    engine = db.get_bind()
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        assert client.get(V + "/scenes/active").json() == [str(source)]
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    (query,) = [s for s in statements if "ORDER BY min(scene_sensors.registered_at)" in s]
+    assert (
+        "FROM scene_sensors JOIN scenes ON scenes.id = scene_sensors.scene_id"
+        " LEFT OUTER JOIN scene_scans ON scene_scans.sensor_id = scene_sensors.id"
+        " WHERE scene_scans.deleted_at IS NULL AND" in query
+    )
+    assert "scene_events" not in query
 
 
 def test_model_visibility(api: TestClient, db: Session, sent: list[str]) -> None:
