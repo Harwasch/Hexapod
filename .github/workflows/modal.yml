@@ -135,6 +135,17 @@ jobs:
           for name in ("run_stage_mesh_l4", "run_stage_mesh_cpu8"):
               print(name, modal.Function.from_name("twin-pipeline", name).get_current_stats())
           PY
+          cat > call.py <<'PY'
+          import modal
+
+          call = modal.FunctionCall.from_id("fc-01MB6Y9XTAPWMG2PPVTR4BXGVQ")
+          try:
+              call.get(timeout=0)
+              print("CALL finished")
+          except BaseException as error:
+              print("CALL", type(error).__module__, type(error).__name__, str(error)[:120])
+          PY
+          uv run --no-project --with modal==1.5.5 python call.py
           cat > ping.py <<'PY'
           import modal
 
