@@ -119,6 +119,10 @@ private func exercise(_ state: SimulationState) {
   let spec = LinkedTrace(file: file.lastPathComponent, seed: 2, world: 1, heldOut: true)
   let trace = try Trace(linked: spec, root: file.deletingLastPathComponent())
   #expect(trace.frames.first?.0.codecLoss == 1 && trace.frames.first?.1.residual == nil)
+  try Data(line.replacingOccurrences(of: "0.06", with: "0.050").utf8).write(to: file)
+  #expect(throws: DroneFailure.self) {
+    try Trace(linked: spec, root: file.deletingLastPathComponent())
+  }
   try Data((line + "\n" + line).utf8).write(to: file)
   #expect(throws: DroneFailure.self) {
     try Trace(linked: spec, root: file.deletingLastPathComponent())

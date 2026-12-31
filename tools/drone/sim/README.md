@@ -107,8 +107,14 @@ linked flights before interpreting closed-loop comparisons as forecasts.
 
 ### Simulated home replay with DroneTracker
 
+This exact replay uses the real DroneTracker sources from commit
+`57b394d5f` with the original simulated body. The command needs that
+commit in the local Git history. It checks each recorded pose and loss
+before comparing the explorers. Later trackers can lock on previously
+lost pictures. Use a new linked recording to evaluate those revisions.
+
 ```bash
-SCAN_REPLAY="$PWD/linked" swift test --package-path tools/drone/sim --jobs 2 --disable-sandbox --no-parallel --scratch-path "$PWD/.swift-scratch/sim" -c release --filter recordedHome
+SCAN_REPLAY="$PWD/linked" tools/drone/sim/recorded-home
 ```
 
 Use the matching DroneTracker revision. Reconstruct missing depth with
