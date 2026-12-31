@@ -266,9 +266,8 @@ def delete_me(
     mail: list[tuple[str, UUID]] = []
     if caller.person_id:
         require_fresh_sign_in(caller)
-        org = lock_member(db, caller)
         plan = account_deletion.plan_exit(
-            db, settings, org, caller.person_id, value or schema.DeletePerson()
+            db, settings, account_id, caller.person_id, value or schema.DeletePerson()
         )
         if isinstance(plan, schema.DecisionsRequired):
             return JSONResponse(plan.model_dump(mode="json", by_alias=True), status_code=409)

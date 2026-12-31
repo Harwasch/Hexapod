@@ -507,6 +507,10 @@ def finish_accounts(
     done = 0
     from app.services import place_retention
 
+    if audit.enabled(db):
+        from app.services.account_deletion import schedule_empty_teams
+
+        schedule_empty_teams(db, now)
     personal = Account.principal_id.is_not(None)
     if audit.enabled(db):
         personal &= (Account.deleted_at <= now - place_retention.RETENTION) | ~select(
@@ -608,7 +612,9 @@ def erase_identity(db: Session, person: Person | None, addresses: set[str]) -> N
         from app.services.account_deletion import remove_involuntary
 
         for tenant in db.scalars(
-            select(Membership.account_id).where(Membership.person_id == person.id)
+            select(Membership.account_id)
+            .where(Membership.person_id == person.id)
+            .order_by(Membership.account_id)
         ):
             remove_involuntary(db, tenant, person.id)
         db.flush()

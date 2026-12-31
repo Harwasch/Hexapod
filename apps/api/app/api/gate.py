@@ -855,7 +855,12 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
             return
     if RANK.get(caller.role, 0) < RANK[required]:
         raise ForbiddenError("Insufficient role.")
-    if caller.suspended and operation[0] != "GET" and operation[1] not in _VIEW_POSTS:
+    if (
+        caller.suspended
+        and operation[0] != "GET"
+        and operation[1] not in _VIEW_POSTS
+        and operation != ("DELETE", V1 + "/me")
+    ):
         raise ForbiddenError("Organization suspended.")
 
 
