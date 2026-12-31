@@ -439,3 +439,40 @@ def test_provider_order(paid: TestClient, db: Session, stripe: Stripe, engine: E
     assert stripe.send(paid, stripe.event()) == 204
     list(billing.reconcile(db, state.settings, state.billing_client))
     assert hits.count("/v1/subscriptions") == 2
+
+
+def test_signed_bytes(paid: TestClient, stripe: Stripe, monkeypatch: pytest.MonkeyPatch) -> None:
+    import hmac
+    import json
+    import logging
+    from unittest.mock import Mock
+
+    s = paid.app.state.settings  # type: ignore[attr-defined]
+    event = stripe.event()
+    assert logging.getLogger("httpx").getEffectiveLevel() >= logging.WARNING
+    raw = json.dumps(event, indent=2).encode()
+    ts = str(int(time.time()))
+    digest = hmac.digest(stripe.secret.encode(), ts.encode() + b"." + raw, "sha256").hex()
+    header = f"t={ts},v1=prior,v1={digest}"
+    compare = Mock(wraps=hmac.compare_digest)
+    monkeypatch.setattr(hmac, "compare_digest", compare)
+    assert st.verify(s, raw, header) == (event["id"], stripe.customer)
+    assert compare.call_count == 2
+    with pytest.raises(ValueError):
+        st.verify(s, raw + b" ", header)
+    live = s.model_copy(update={"billing": "live"})
+    assert billing.receipt_id(live, event["id"]) != billing.receipt_id(s, event["id"])
+    with pytest.raises(ValueError):
+        st.verify(live, raw, header)
+
+
+def test_ignore_metadata(paid: TestClient, stripe: Stripe, db: Session) -> None:
+    _, org = customer(paid, db, stripe)
+    event = stripe.event()
+    event["data"]["object"].update(
+        customer="cus_unbound", metadata={"customer": stripe.customer, "account": str(org.id)}
+    )
+    assert stripe.send(paid, event) == 204
+    assert not stripe.calls
+    db.refresh(org)
+    assert org.billing_state == {"test": {"customer": stripe.customer}}

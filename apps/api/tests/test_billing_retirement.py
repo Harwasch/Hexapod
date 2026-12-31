@@ -390,15 +390,24 @@ def test_place_and_scan_deferred(db: Session) -> None:
 def test_personal_renewal(paid: TestClient, db: Session, stripe: Stripe) -> None:
     from uuid import UUID
 
+    from app.services import account_deletion, billing
     from tests.test_organizations import login, profile
 
     h = login(paid, "personal")
+    person = UUID(profile(paid, h)["id"])
     org = db.get_one(Account, UUID(profile(paid, h)["organization"]["id"]))
     org.billing_state = {"test": {"customer": stripe.customer}}
     db.commit()
     assert stripe.send(paid, stripe.event()) == 204
     assert paid.delete(V + "/me", headers=h).status_code == 202
     assert stripe.cancel
+    state = paid.app.state  # type: ignore[attr-defined]
+    db.info.update(billing=state.settings, billing_client=state.billing_client)
+    db.expire_all()
+    account_deletion.cancel_person(db, person)
+    db.commit()
+    billing.after_deletion(db)
+    assert not stripe.cancel
 
 
 def test_renewal_restore_race(paid: TestClient, db: Session, stripe: Stripe) -> None:
@@ -485,3 +494,30 @@ def test_retry_mode_and_schedule(
     monkeypatch.setattr(billing, "retry_renewals", retry)
     retention_schedule.sweep(db, [store], write=True)
     retry.assert_called_once()
+
+
+def test_deleted_offers(paid: TestClient, db: Session, stripe: Stripe) -> None:
+    h, _org = customer(paid, db, stripe)
+    stripe.status = ""
+    assert paid.get(PATH, headers=h).json()["offers"]
+    assert paid.delete(V + "/organization", headers=h).is_success
+    stripe.calls.clear()
+    assert paid.get(PATH, headers=h).json()["offers"] == []
+    response = paid.post(PATH + "/open", headers=h, json={"type": "checkout", "id": "team"})
+    assert response.status_code == 404
+    assert not stripe.calls
+
+
+def test_restore_while_read_only(paid: TestClient, db: Session) -> None:
+    from uuid import UUID
+
+    from tests.test_organizations import login, team
+
+    h = team(paid, login(paid, "member"))
+    org = db.get_one(Account, UUID(h["X-Organization"]))
+    org.billing_state = {"test": {"status": "Past due", "grace_end": 1}}
+    db.commit()
+    assert paid.delete(V + "/organization", headers=h).is_success
+    assert paid.post(V + "/organization/cancel-deletion", headers=h).is_success
+    db.refresh(org)
+    assert org.deleted_at is None
