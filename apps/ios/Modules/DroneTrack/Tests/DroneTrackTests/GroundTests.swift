@@ -1,3 +1,4 @@
+import Foundation
 import DroneKit
 import DroneTrack
 import Testing
@@ -120,4 +121,83 @@ private struct GroundTest {
   changed = f.frame
   changed.time = 2
   #expect(result(changed) == nil)
+}
+
+@Test func blindIntervalNeverCreatesEvidence() throws {
+  var f = GroundTest(shift: 1, seed: 11)
+  f.frame.lens = Lens(fx: 0.55, fy: 0.55 * 16 / 9, cx: 0.5, cy: 0.5, calibrated: true)
+  f.pose.camera?.rotation = [sin(-0.74), 0, 0, cos(-0.74)]
+  let v = try #require(LandingVisibility(frame: f.frame, pose: f.pose, halfWidth: 0.21,
+    verticalError: 0))
+  #expect(v.minimumHeight > 0.5 && v.minimumHeight < 0.6)
+  #expect(v.gap(now: 1, lastClear: nil, height: 0.3, contactHeight: 0.06, descentSpeed: 0.42) == nil)
+  f.pose.camera?.rotation = [sin(-Double.pi / 12), 0, 0, cos(-Double.pi / 12)]
+  #expect(LandingVisibility(frame: f.frame, pose: f.pose, halfWidth: 0.21, verticalError: 0) == nil)
+}
+
+private struct PadMap: FreeSpace {
+  let answer: LandingShaft
+  func landingShaft(at position: SIMD3<Double>, halfExtents: SIMD3<Double>) -> LandingShaft {
+    answer
+  }
+  func freeTravel(from start: SIMD3<Double>, along direction: SIMD3<Double>,
+    halfExtents: SIMD3<Double>, limit: Double) -> Double { 0 }
+}
+
+@Test func groundMapNeedsBothIndependentRangesAndAnOpenShaft() throws {
+  let f = GroundTest(shift: 1, seed: 11)
+  let profile = DroneProfile(model: "Simulated", simulated: true, halfExtents: [0.08, 0.03, 0.08],
+    lens: f.k, gimbalRange: (-Double.pi / 2)...0, fullStick: StickCalibration(right: 1,
+      up: 1, forward: 1, turn: 1, braking: 1, takeOffExcursion: 1), flightSeconds: 500)
+  let t = Telemetry(receivedAt: 1, flight: .flying, gimbalPitch: -Double.pi / 2)
+  let good = LandingShaft.clear(surfaceHeight: 0, seenAt: 0.9)
+  func view(_ key: SpinScan.Keyframe, _ answer: LandingShaft) -> LandingView? {
+    let check = LandingCheck(scan: SpinScan(vertices: [], triangles: [], keyframes: [key],
+      launch: key.depth.camera))
+    return check.assess(f.frame, pose: f.pose, now: 1, telemetry: t, profile: profile,
+      map: PadMap(answer: answer), since: 0.1).view
+  }
+  let match = try #require(view(f.old, good))
+  #expect(match.surface.minimumReturns >= 2 && match.time == 1)
+  #expect(view(f.old, .blocked) == nil)
+  #expect(view(f.old, .unknown) == nil)
+  #expect(view(f.old, .clear(surfaceHeight: 0.15, seenAt: 0.9)) == nil)
+  #expect(view(f.old, .clear(surfaceHeight: 0, seenAt: 0)) == nil)
+  var bad = f.old
+  bad.depth.metres[32 * 64 + 32] = 0
+  #expect(view(bad, good) == nil)
+  bad = f.old
+  bad.depth.positionBound = nil
+  #expect(view(bad, good) == nil)
+  bad.depth.positionBound = 0.03
+  #expect(view(bad, good) == nil)
+}
+
+@Test func padChecksRejectBadTrackingAmbiguityAndEvenOneChangedCode() {
+  let f = GroundTest(shift: 1, seed: 11)
+  let s = LandingSurface(source: .spin, centre: [1.0 / 96, 0, 0], halfWidth: 0.25,
+    error: 0.04, slope: 0, relief: 0, clearThrough: 2, minimumReturns: 3)
+  for i in 0..<12 {
+    var a = f
+    switch i {
+    case 0: a.pose.source = .gps
+    case 1: a.pose.error = 0.04
+    case 2: a.pose.state = .lost
+    case 3: a.frame.lens.calibrated = false
+    case 4: a.old.depth.camera.rotation.x = .nan
+    case 5: a.frame.luma[64 * 128 + 64] += 1
+    case 6: a.frame.luma.removeLast()
+    case 7: a.old.depth.metres.removeLast()
+    case 8: a.old.picture.luma = a.frame.luma
+    case 9: a.old.depth.metres[32 * 64 + 32] = .nan
+    case 10: a.old.depth.relativeError = .infinity
+    default:
+      for k in a.frame.luma.indices {
+        a.frame.luma[k] = (k + k / 128) % 2 == 0 ? 60 : 175
+        a.old.picture.luma[k] = 235 - a.frame.luma[k]
+      }
+    }
+    #expect(LandingCheck.compare(a.frame, pose: a.pose, now: 1, reference: a.old,
+      surface: s, drift: 0.01) == nil)
+  }
 }

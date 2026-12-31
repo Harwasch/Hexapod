@@ -79,6 +79,13 @@ DTSurvey dt_survey(const DTState *);
 int dt_prepare(DTState *, DTPose, DTVec, DTLens);
 DTResult dt_track(DTState *, DTLens, const uint8_t *, double, DTPrior, float *, int, int);
 void dt_reset(DTState *);
+
+typedef struct {
+  int left, top, right, bottom, matched;
+  double offset, rms, worstBlock, peak;
+} DTGround;
+DTGround dt_ground(DTLens, DTPose, const uint8_t *, DTLens, DTPose, const uint8_t *,
+                   DTLens, const float *, double, double, DTVec, double, double, double, uint8_t *);
 #ifdef __cplusplus
 }
 #endif
