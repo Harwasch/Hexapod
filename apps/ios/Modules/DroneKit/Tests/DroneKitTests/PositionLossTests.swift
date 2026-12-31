@@ -244,15 +244,14 @@ import Testing
     f.view = PadImage(time: 1).match()
     #expect((f.step(age, .stop, picture: 0, at: 0).action == .land) == (age < 0.15))
   }
-  for h in [1.19, 1.2, 1.5, 1.51] {
+  for h in [1.19, 1.2, 1.5, 1.51, 2.2, 2.21] {
     var f = Fixture()
     f.prime()
     f.showPad = false
-    _ = f.step(0)
     f.pose.body?.position.y = h - 1
     f.telemetry.height = h
     f.wish.phase = .land
-    #expect((f.step(0.5).gimbalPitch == -1) == (1.2...1.5).contains(h))
+    #expect((f.step(0.5).gimbalPitch == -1) == (1.2...2.2).contains(h))
   }
 }
 

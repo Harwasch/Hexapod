@@ -65,7 +65,7 @@ public struct FlightGuardCore: Sendable {
 
   public let profile: DroneProfile
   public let padPicture: PadPicture
-  private var steepSince: Double?
+  private var looks = PadLooks()
   private var inspectionPitch: Double?
   private var descentProof: DescentProof?
   private var canConfirm = false
@@ -210,7 +210,7 @@ public struct FlightGuardCore: Sendable {
     if profile.simulated && start != nil {
       // A nil pitch leaves the last command running on the aircraft.
       if inspectionPitch == nil { result.gimbalPitch = 0 }
-      else if result.gimbalPitch == nil && steepSince != nil { result.gimbalPitch = 0 }
+      else if result.gimbalPitch == nil && looks.started != nil { result.gimbalPitch = 0 }
       if result.action == .land, firstLand == now, result.helpReason == nil,
         padPicture == .required, let view = landingView, let p = pose.body?.position,
         (0...1.5).contains(p.y - view.surface.centre.y) {
@@ -377,12 +377,16 @@ public struct FlightGuardCore: Sendable {
     let approach = max(profile.gimbalRange.lowerBound, min(profile.gimbalRange.upperBound, -50 * Double.pi / 180))
     if motion, tracked, !coarse, !needsVisualLock {
       inspectionPitch = approach
-      // One assumed one-second look per visit, including the gimbal slew.
-      if profile.simulated, flying, padPicture == .required, fresh(pose.time, 0.15),
-        let h = t.height, (1.2...1.5).contains(h),
-        wish.phase == .land || wish.phase == .done || landing != nil || seeking != nil || command == .stop {
-        steepSince = steepSince ?? time
-        if time - (steepSince ?? time) < 1 { inspectionPitch = profile.gimbalRange.lowerBound }
+      if profile.simulated, flying, let p = pose.body?.position, let home = launch {
+        let overPad = hypot(p.x - home.x, p.z - home.z) <= 0.1
+        let arriving = overPad && wish.phase == .goHome && wish.velocity.length <= 0.03
+          && (wish.gimbalPitch ?? 0) < -55 * .pi / 180
+        let final = wish.phase == .land || wish.phase == .done || landing != nil
+          || seeking != nil || command == .stop || command == .land
+        if fresh(pose.time, 0.15), let h = t.height, (1.2...2.2).contains(h),
+          (arriving || final), looks.request(time: time, position: p, final: final) {
+          inspectionPitch = profile.gimbalRange.lowerBound
+        }
       }
     }
     // Connection mode is fixed for this sortie. Missing pictures cannot downgrade it.
@@ -796,7 +800,7 @@ public struct FlightGuardCore: Sendable {
     let axes = scaled / max(1, scaled.max(), -scaled.min())
     let turn = coarse || seeking != nil || wish.phase == .hover ? 0 : min(1, max(-1, wish.turn / full.turn)) * pose.confidence
     let lower = profile.simulated ? max(profile.gimbalRange.lowerBound, -55 * Double.pi / 180) : profile.gimbalRange.lowerBound
-    let pitch = inspecting ? approach : wish.gimbalPitch.map { min(profile.gimbalRange.upperBound, max(lower, $0)) }
+    let pitch = inspecting ? inspectionPitch : wish.gimbalPitch.map { min(profile.gimbalRange.upperBound, max(lower, $0)) }
     return Decision(reason: seeking ?? .explorer,
       sticks: Sticks(right: axes.x, up: axes.y, forward: -axes.z, turn: turn),
       gimbalPitch: seeking == nil ? pitch : nil, landing: seeking != nil)
@@ -958,6 +962,30 @@ public struct FlightGuardCore: Sendable {
       lastLand = now
     }
     return decision
+  }
+}
+
+/// Three one-second exposures per pad visit, two seconds between looks
+/// for wall tracking. Save two attempts for the final landing request.
+private struct PadLooks: Sendable {
+  private(set) var started: Double?
+  private var origin: SIMD3<Double>?
+  private var count = 0
+
+  mutating func request(time: Double, position: SIMD3<Double>, final: Bool) -> Bool {
+    if let origin, hypot(position.x - origin.x, position.z - origin.z) > 0.4 {
+      self = PadLooks()
+    }
+    if let started {
+      let elapsed = time - started
+      if elapsed < 1 { return true }
+      if elapsed < 3 { return false }
+    }
+    guard count < (final ? 3 : 1) else { return false }
+    origin = origin ?? position
+    count += 1
+    started = time
+    return true
   }
 }
 
