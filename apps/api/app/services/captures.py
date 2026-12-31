@@ -111,6 +111,7 @@ def create_capture(
     scan_id: uuid.UUID | None = None,
     device: str | None = None,
     owner: uuid.UUID = FOUNDER_ACCOUNT_ID,
+    recording_version: str | None = None,
 ) -> Capture:
     """A new capture, awaiting its files.
 
@@ -147,6 +148,19 @@ def create_capture(
         else None,
     )
     db.add(capture)
+    if recording_version:
+        from app.models.privacy import Consent
+        from app.services.consents import RECORDING
+
+        db.flush()
+        db.add(
+            Consent(
+                guest_capture_id=capture.id,
+                document=RECORDING,
+                version=recording_version,
+                surface="phone",
+            )
+        )
     if scan_id is not None:
         # Link the preview and archive in the same transaction, including lost-response retries.
         db.flush()

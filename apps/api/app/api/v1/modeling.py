@@ -90,18 +90,23 @@ def record_step(
     )
 
 
+def active(db: Session, head: Scene) -> bool:
+    settings = db.info.get("rights_settings")
+    return head.agent_enabled and (settings is None or consents.permitted(db, settings, head.id))
+
+
 def status(db: Session, head: Scene, before: int | None = None) -> m.AgentStatus:
     record = db.get(LibraryEntry, (head.id, "agent", "queue", 1))
     data = {k: v for k, v in (record.data if record else {}).items() if k not in ("steps",)}
     state = m.AgentStatus.model_validate(data)
-    state.agent_enabled = head.agent_enabled
+    state.agent_enabled = active(db, head)
     state.steps, state.steps_before = steps(db, head.id, before)
     return state
 
 
 def enabled_scene(db: DbSession, scene_id: UUID) -> Scene:
     head = scene(db, scene_id, lock=True)
-    if not head.agent_enabled:
+    if not active(db, head):
         raise ConflictError("Scan changed or paused", code="agent_disabled")
     return head
 
@@ -176,7 +181,7 @@ def consent(db: Session, scene_id: UUID, enabled: bool) -> m.AgentEnabled:
 
 @router.get("/enabled")
 def get_enabled(scene_id: UUID, db: DbSession) -> m.AgentEnabled:
-    return consent(db, scene_id, scene(db, scene_id).agent_enabled)
+    return consent(db, scene_id, active(db, scene(db, scene_id)))
 
 
 @router.put("/enabled")
@@ -524,7 +529,7 @@ def object_reader(
     if caller_of(request).kind == "place-key":
         grant = require_place_key("place:read")(request)
         head = scene(db, grant.scene_id)
-        if not head.agent_enabled:
+        if not active(db, head):
             raise ConflictError("The modeling agent is off for this place", code="agent_disabled")
         return
     require_scene_operator(request, settings, credentials)

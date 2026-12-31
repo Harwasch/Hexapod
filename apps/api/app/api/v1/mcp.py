@@ -40,7 +40,14 @@ from app.models.base import utcnow
 from app.models.scene import SceneScan
 from app.schemas import agent_run as runs
 from app.schemas import modeling as m
-from app.services import agent_money, agent_runs, model_geometry, model_proposals, place_frames
+from app.services import (
+    agent_money,
+    agent_runs,
+    consents,
+    model_geometry,
+    model_proposals,
+    place_frames,
+)
 from app.services.errors import ConflictError, ForbiddenError, InvalidInputError, NotFoundError
 from app.services.model_judge import Judge, JudgeUnavailableError, get_judge
 from app.services.place_keys import PlaceGrant
@@ -404,7 +411,10 @@ def call_tool(call: Call, name: str, arguments: Any) -> dict[str, Any]:
         raise ToolRefusedError("forbidden", f"This place key lacks {tool.scope}")
     try:
         # Every tool, place_summary too, answers not_found for a deleted place.
-        if not scene(call.db, call.place).agent_enabled and not tool.when_disabled:
+        head = scene(call.db, call.place)
+        if (not head.agent_enabled and not tool.when_disabled) or not consents.permitted(
+            call.db, call.settings, call.place
+        ):
             raise ToolRefusedError(
                 "agent_disabled", "The owner switched the agent off for this place"
             )

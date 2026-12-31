@@ -14,7 +14,8 @@ def upgrade() -> None:
           id uuid PRIMARY KEY,
           person_id uuid REFERENCES people ON DELETE CASCADE,
           guest_id uuid REFERENCES scenes ON DELETE CASCADE,
-          CHECK (num_nonnulls(person_id,guest_id)=1),
+          guest_capture_id uuid REFERENCES captures ON DELETE CASCADE,
+          CHECK (num_nonnulls(person_id,guest_id,guest_capture_id)=1),
           document varchar(64) NOT NULL, version varchar(64) NOT NULL,
           surface varchar(16) NOT NULL, at timestamptz NOT NULL, withdrawn_at timestamptz
         )

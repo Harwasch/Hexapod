@@ -13,6 +13,9 @@ class Consent(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "consents"
     person_id: Mapped[UUID | None] = mapped_column(ForeignKey("people.id", ondelete="CASCADE"))
     guest_id: Mapped[UUID | None] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"))
+    guest_capture_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("captures.id", ondelete="CASCADE")
+    )
     document: Mapped[str] = mapped_column(String(64))
     version: Mapped[str] = mapped_column(String(64))
     surface: Mapped[str] = mapped_column(String(16))

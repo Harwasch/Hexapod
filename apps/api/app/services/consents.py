@@ -85,6 +85,11 @@ def decide(
 def permitted(db: Session, settings: Settings, scene_id: UUID) -> bool:
     if not settings.rights:
         return True
+    actor = db.info.get("audit") or {}
+    if actor.get("actor_kind") == "person" and not current(
+        db, actor["actor_id"], PROVIDER, settings.provider_version
+    ):
+        return False
     return bool(
         settings.provider_version
         and db.scalar(

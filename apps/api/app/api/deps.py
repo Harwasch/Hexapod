@@ -55,6 +55,7 @@ def request_session(request: Request, db: Annotated[Session, Depends(_db)]) -> S
         from app.services import audit
 
         audit.context(db, request)
+        db.info["rights_settings"] = request.app.state.settings
     return db
 
 

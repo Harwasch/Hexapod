@@ -249,7 +249,7 @@ def create(
     ):
         raise NotFoundError("scene", scene_id)
     if not permitted(db, settings, place.id):
-        raise ConflictError("Provider unavailable.")
+        raise ConflictError("Provider unavailable.", code="provider_disabled")
     route = value.route
     if value.client and route != "computer":
         raise InvalidInputError("Only computer accepts a client")
