@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { RotateCcw, ScanLine, Trash2 } from "lucide-react";
 import { daysLeft, trash, UNDO_KEY } from "./trash";
 import { Confirm, Undo } from "./Confirm";
+// Accounts mount. Leave legacy place controls alone with the switch off.
+import { usePlaceAccess } from "../account/places";
 import { PlaceMenu } from "./PlaceMenu";
 import { markVisit, watchStarts } from "./follow";
 import { NewPlace } from "./Pairing";
@@ -183,6 +185,7 @@ function useActive(
 }
 
 export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => void }) {
+  const { edit, catalog } = usePlaceAccess();
   const [scenes, setScenes] = useState(() => remembered.scenes as Scene[] | undefined);
   const [images, setImages] = useState(new Map<string, string>());
   const [simulated, setSimulated] = useState(() => remembered.simulated);
@@ -238,6 +241,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
   const clearUndo = useCallback(() => setUndo(undefined), []);
   useEffect(() => {
     const controller = new AbortController();
+    if (!edit) return;
     void trash
       .deleted<Scene>(controller.signal)
       .then((rows) => {
@@ -247,7 +251,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
       })
       .catch(() => undefined);
     return () => controller.abort();
-  }, [generation]);
+  }, [generation, edit]);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -287,13 +291,14 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
     const { signal } = controller;
     const rows = JSON.parse(roster) as RosterRow[];
     async function details() {
-      void thumbnails(rows, signal)
-        .then((next) => {
-          if (!signal.aborted) setImages(next);
-        })
-        .catch(() => {
-          // The public catalog is optional. Keep the plain tiles.
-        });
+      if (catalog)
+        void thumbnails(rows, signal)
+          .then((next) => {
+            if (!signal.aborted) setImages(next);
+          })
+          .catch(() => {
+            // The public catalog is optional. Keep the plain tiles.
+          });
       // Simulation is recorded per sensor. Bound roster requests independently of room size.
       const queue = rows.values();
       async function rosters() {
@@ -310,10 +315,10 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
       if (!signal.aborted && failure(error) === "token") onFailure("token");
     });
     return () => controller.abort();
-  }, [onFailure, roster]);
+  }, [onFailure, roster, catalog]);
 
   if (!scenes) return <Skeleton />;
-  const extras = (
+  const extras = edit && (
     <>
       {deleting && (
         <Confirm
@@ -367,7 +372,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
           No places
         </h1>
         <ExistingPlaces linked={reload} />
-        <div className="scene-new">{!isBrowserSession() && <NewPlace />}</div>
+        <div className="scene-new">{edit && !isBrowserSession() && <NewPlace />}</div>
         {extras}
       </>
     );
@@ -382,7 +387,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
   });
   return (
     <>
-      <Head>{!isBrowserSession() && <NewPlace />}</Head>
+      <Head>{edit && !isBrowserSession() && <NewPlace />}</Head>
       <ul className="scene-cards">
         {places.map((scene) => {
           const updated = scene.updatedAt ?? scene.createdAt;
@@ -421,7 +426,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
                   )}
                 </div>
               </a>
-              <PlaceMenu name={scene.name} onDelete={() => setDeleting(scene)} />
+              <PlaceMenu name={scene.name} onDelete={edit ? () => setDeleting(scene) : undefined} />
               {archives.has(scene.id) && (
                 <details className="merged-visits">
                   <summary>Merged visits</summary>

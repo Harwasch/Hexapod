@@ -18,6 +18,8 @@ import { useScanProgress } from "./useScanProgress";
 import { ScaleBar } from "./ScaleBar";
 import { useSettings } from "@/state/settings";
 import { NavigationChoice } from "./NavigationChoice";
+// Accounts mount. Leave legacy place controls alone with the switch off.
+import { usePlaceAccess } from "../account/places";
 import { PlaceMenu } from "./PlaceMenu";
 import { useRoomFraming } from "./useRoomFraming";
 import { useDeviceSheet } from "./useDeviceSheet";
@@ -122,6 +124,7 @@ export default function RoomView({
     !!model.scene.stoppedAt,
   );
 
+  const { edit } = usePlaceAccess(model.scene.id);
   const online = model.status === "Online";
   const history = cursor !== null;
   const past = history ? session?.state.store.getState().review?.sensors : null;
@@ -152,7 +155,7 @@ export default function RoomView({
         </span>
         <h1>{model.name}</h1>
         <LiveDot scene={model.scene} active={arriving} online={online} history={history} />
-        <PlaceMenu onDelete={() => setDeleting(true)}>
+        <PlaceMenu onDelete={edit ? () => setDeleting(true) : undefined}>
           {!history && improvement.control}
           <NavigationChoice />
         </PlaceMenu>
@@ -200,7 +203,7 @@ export default function RoomView({
           <Scissors />
           Cutaway
         </button>
-        {deleting && (
+        {edit && deleting && (
           <Confirm
             title={"Delete " + model.name + "?"}
             onClose={() => setDeleting(false)}

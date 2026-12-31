@@ -14,10 +14,10 @@ export function PlaceMenu({
   /** The place's id, for a report about it. */
   place?: string;
   children?: ReactNode;
-  onDelete: () => void;
+  onDelete: (() => void) | undefined;
 }) {
   const { ref, open, setOpen } = usePopover<HTMLDivElement>();
-  const scoped = isBrowserSession();
+  const scoped = isBrowserSession() || !onDelete;
   const links = legalLinks(place);
   if (scoped && !children && !links.length) return null;
   return (

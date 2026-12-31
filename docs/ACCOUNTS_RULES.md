@@ -125,39 +125,44 @@ private scratch directory. The [inventory](../apps/api/tests/join_web_rules.json
 gives each test file and the source change to try on a copy. Each check requires
 a clean baseline and a failure in the named test.
 
-| Rule                                                      | Check | Test beginning                |
-| --------------------------------------------------------- | ----- | ----------------------------- |
-| Enable the adapters only for organizations.               | U01   | `isolates the`                |
-| Enable Security only for hosted sign-in.                  | U02   | `isolates the`                |
-| Enable Plan only for configured billing modes.            | U03   | `isolates the`                |
-| Require organizations for the hosted session.             | U04   | `isolates the`                |
-| Require the hosted sign-in switch for that session.       | U05   | `isolates the`                |
-| Hide company providers without SSO.                       | U06   | `requires configured HTTPS`   |
-| Allow only HTTPS company origins.                         | U07   | `requires configured HTTPS`   |
-| Require an exact company origin without credentials.      | U08   | `requires configured HTTPS`   |
-| Restrict company provider identifiers to safe characters. | U09   | `requires configured HTTPS`   |
-| Refuse a refreshed session for a different person.        | U10   | `holds the hosted bearer`     |
-| Hold a new session until age is confirmed.                | U11   | `holds the hosted bearer`     |
-| Keep read-only teams out of write controls.               | U12   | `keeps plan recovery`         |
-| Match the exact trusted origin for each billing action.   | U13   | `pins plan requests`          |
-| Require nonnegative integer usage counts.                 | U14   | `pins plan requests`          |
-| Reject deletion without a personal organization.          | U15   | `does not accept incomplete`  |
-| Send deletion to the personal organization.               | U16   | `sends deletion decisions`    |
-| Require a nonempty set of ownership decisions.            | U17   | `does not accept incomplete`  |
-| Require valid successor records.                          | U18   | `does not accept incomplete`  |
-| Require a valid erasure date before accepting deletion.   | U19   | `does not accept incomplete`  |
-| Reset stale successor choices on membership changes.      | U20   | `does not submit an inferred` |
-| Offer fresh proof on an expired deletion request.         | U21   | `offers fresh sign-in`        |
-| Keep email changes out of required sign-in recovery.      | U22   | `limits recovery to`          |
-| Offer enrollment only for a two-step requirement.         | U23   | `limits recovery to`          |
-| Reject excess decimal places for the invoice currency.    | U24   | `converts only exact amounts` |
-| Require a positive adjustment.                            | U25   | `converts only exact amounts` |
-| Limit adjustments to the remaining balance.               | U26   | `converts only exact amounts` |
-| Respect the API adjustment limit.                         | U27   | `converts only exact amounts` |
-| Reject unsupported precision.                             | U28   | `converts only exact amounts` |
-| Accept plain decimal input only.                          | U29   | `converts only exact amounts` |
-| Keep social redirects out of fresh proof.                 | U30   | `keeps fresh proof`           |
-| Keep registration out of fresh proof.                     | U31   | `keeps fresh proof`           |
-| Hide token login on the organization sign-in screen.      | U32   | `keeps disabled providers`    |
-| Offer only configured social methods.                     | U33   | `opens only the configured`   |
-| Drop pending team confirmations on renewal.               | U34   | `dismisses a pending team`    |
+| Rule                                                         | Check | Test beginning                |
+| ------------------------------------------------------------ | ----- | ----------------------------- |
+| Enable the adapters only for organizations.                  | U01   | `isolates the`                |
+| Enable Security only for hosted sign-in.                     | U02   | `isolates the`                |
+| Enable Plan only for configured billing modes.               | U03   | `isolates the`                |
+| Require organizations for the hosted session.                | U04   | `isolates the`                |
+| Require the hosted sign-in switch for that session.          | U05   | `isolates the`                |
+| Hide company providers without SSO.                          | U06   | `requires configured HTTPS`   |
+| Allow only HTTPS company origins.                            | U07   | `requires configured HTTPS`   |
+| Require an exact company origin without credentials.         | U08   | `requires configured HTTPS`   |
+| Restrict company provider identifiers to safe characters.    | U09   | `requires configured HTTPS`   |
+| Refuse a refreshed session for a different person.           | U10   | `holds the hosted bearer`     |
+| Hold a new session until age is confirmed.                   | U11   | `holds the hosted bearer`     |
+| Keep read-only teams out of write controls.                  | U12   | `keeps plan recovery`         |
+| Match the exact trusted origin for each billing action.      | U13   | `pins plan requests`          |
+| Require nonnegative integer usage counts.                    | U14   | `pins plan requests`          |
+| Reject deletion without a personal organization.             | U15   | `does not accept incomplete`  |
+| Send deletion to the personal organization.                  | U16   | `sends deletion decisions`    |
+| Require a nonempty set of ownership decisions.               | U17   | `does not accept incomplete`  |
+| Require valid successor records.                             | U18   | `does not accept incomplete`  |
+| Require a valid erasure date before accepting deletion.      | U19   | `does not accept incomplete`  |
+| Reset stale successor choices on membership changes.         | U20   | `does not submit an inferred` |
+| Offer fresh proof on an expired deletion request.            | U21   | `offers fresh sign-in`        |
+| Keep email changes out of required sign-in recovery.         | U22   | `limits recovery to`          |
+| Offer enrollment only for a two-step requirement.            | U23   | `limits recovery to`          |
+| Reject excess decimal places for the invoice currency.       | U24   | `converts only exact amounts` |
+| Require a positive adjustment.                               | U25   | `converts only exact amounts` |
+| Limit adjustments to the remaining balance.                  | U26   | `converts only exact amounts` |
+| Respect the API adjustment limit.                            | U27   | `converts only exact amounts` |
+| Reject unsupported precision.                                | U28   | `converts only exact amounts` |
+| Accept plain decimal input only.                             | U29   | `converts only exact amounts` |
+| Keep social redirects out of fresh proof.                    | U30   | `keeps fresh proof`           |
+| Keep registration out of fresh proof.                        | U31   | `keeps fresh proof`           |
+| Hide token login on the organization sign-in screen.         | U32   | `keeps disabled providers`    |
+| Offer only configured social methods.                        | U33   | `opens only the configured`   |
+| Drop pending team confirmations on renewal.                  | U34   | `dismisses a pending team`    |
+| Keep legacy place menus and requests with organizations off. | U35   | `keeps legacy place menus`    |
+| Withhold trash during suspension.                            | U36   | `only shows trash for owned`  |
+| Withhold trash during billing read-only access.              | U37   | `only shows trash for owned`  |
+| Keep trash restricted to Owners, Admins and Editors.         | U38   | `only shows trash for owned`  |
+| Editing a shared place does not authorize deleting it.       | U39   | `only shows trash for owned`  |
