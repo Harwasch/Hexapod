@@ -215,7 +215,8 @@ struct Chain {
     double best = 1;
     for (auto &key : map) {
       auto &v = key.view;
-      if (time - v.time < 1 || (key.length >= root && bridge(time)) || key.variance > 0.003)
+      if (time - v.time < 1 || (key.length >= root && bridge(time)) ||
+          key.variance > std::max(.003, commonVariance))
         continue;
       double score = norm(v.pose.p - guess.p) + 3 * norm((v.pose.q.inverse() * guess.q).v);
       if (score < best) {

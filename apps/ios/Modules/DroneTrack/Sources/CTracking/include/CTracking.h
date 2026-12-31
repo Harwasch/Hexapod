@@ -20,7 +20,7 @@ typedef struct {
 typedef struct {
   DTVec velocity;
   DTVec offset;
-  double altitude, pitch, gimbal, yaw, lag;
+  double altitude, pitch, gimbal, yaw, lag, sampleTime;
   DTPose hint;
   int hasHint, grounded, landing;
 } DTPrior;
