@@ -76,6 +76,8 @@ private actor Reports {
   var links: [DroneEvent.Link] = []
   var video: VideoUnit?
   var telemetry: Telemetry?
+  private var z = 0.0
+  private var fix: PoseEstimate?
   var moved = false
   var recorded = false
   var critical = false
@@ -86,8 +88,21 @@ private actor Reports {
     switch event {
     case .link(let link): links.append(link)
     case .video(let unit):
-      if unit.keyframe && unit.annexB.count > 100 { video = unit }
+      if unit.keyframe && unit.annexB.count > 100 {
+        video = unit
+        // The replay chart has no visual odometry. Freeze one synthetic answer
+        // per actual picture and follow the straight, zero-yaw simulated flight.
+        if let sample = telemetry {
+          fix = PoseEstimate(time: unit.receivedAt, state: .locked,
+            body: Pose(position: SIMD3(0, sample.height ?? 0, z), rotation: SIMD4(0, 0, 0, 1)),
+            error: 0.02, confidence: 1)
+        }
+      }
     case .telemetry(let sample):
+      if let old = telemetry, let vz = old.velocity?.z,
+        (0...0.5).contains(sample.receivedAt - old.receivedAt) {
+        z += vz * (sample.receivedAt - old.receivedAt)
+      }
       telemetry = sample
       if sample.flight == .flying { tookOff = true }
       if sample.flight == .grounded && tookOff { landed = true }
@@ -113,10 +128,7 @@ private actor Reports {
 
   func feed(_ pilot: FlightGuard) async {
     while !Task.isCancelled {
-      if let sample = telemetry, let video {
-        let pose = PoseEstimate(time: video.receivedAt, state: .locked,
-          body: Pose(position: SIMD3(0, sample.height ?? 0, 0), rotation: SIMD4(0, 0, 0, 1)),
-          error: 0.02, confidence: 1)
+      if let sample = telemetry, let video, let pose = fix {
         let wish = FlightWish(phase: sample.flight == .flying ? .explore : .hover,
           velocity: SIMD3(0, 0, -0.35), gimbalPitch: -Double.pi / 18)
         await pilot.update(wish: wish, pose: pose, pictureAt: video.receivedAt, space: Corridor(seen: video.receivedAt), returnBudget: .seconds(5))
