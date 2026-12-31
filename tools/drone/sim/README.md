@@ -11,7 +11,7 @@ pilot() {
   python3 tools/drone/sim/linked_batch.py "$OUT/$1" "$2" --guard 70fe4e803 --simulator 70fe4e803 --tracker 70fe4e803 --jobs 4 --stall 0.35 --explorer "$3"
 }
 pilot base home:1-8 2db0eaff8
-pilot blocked home:1-8 9059d586a
+pilot blocked home:1-8 3a2f19d82
 python3 tools/drone/sim/paired.py "$OUT/base" "$OUT/blocked"
 ```
 
