@@ -200,12 +200,12 @@ class UITestWorkflowTests(unittest.TestCase):
         self.assertIn('app.descendants(matching: .any)["settings.liveSplat"]', flow)
         self.assertEqual(flow.count('scrollUntilHittable(row)'), 2)
         self.assertIn('XCTAssertEqual(row.label, "Live splat")', flow)
-        self.assertIn('["On", "Off"].contains(original)', flow)
+        self.assertIn('let wasOn = ["On", "1"].contains(original)', flow)
         self.assertIn('tap("settings.back"', flow)
         self.assertEqual(flow.count('row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()'), 1)
         self.assertEqual(flow.count('waitFor(changed, on: row)'), 2)
-        self.assertEqual(flow.count('tapKnob(row, isOn: original == "Off"'), 1)
-        self.assertIn('waitFor(NSPredicate(format: "value == %@", original)', flow)
+        self.assertEqual(flow.count('tapKnob(row, isOn: !wasOn'), 1)
+        self.assertIn('waitFor(switched(wasOn), on: row)', flow)
         self.assertGreaterEqual(flow.count('screenshot('), 2)
         self.assertIn('launchFixture(settings: ["hex.testflight.debugEnabled"])', flow)
 
@@ -215,9 +215,9 @@ class UITestWorkflowTests(unittest.TestCase):
         flow = source[start:swift_group_end(source, source.index('{', start))]
         self.assertIn('app.descendants(matching: .any)["expert.enabled"]', flow)
         self.assertIn('XCTAssertEqual(enabled.label, "Expert")', flow)
-        self.assertIn('XCTAssertEqual(enabled.value as? String, "On")', flow)
+        self.assertIn('waitFor(switched(true), on: enabled)', flow)
         self.assertIn('tapKnob(enabled, isOn: true', flow)
-        self.assertIn('waitFor(NSPredicate(format: "value == %@", "Off"), on: enabled)', flow)
+        self.assertIn('waitFor(switched(false), on: enabled)', flow)
 
     def test_globe_flows_scroll_to_the_link_in_testing_settings(self):
         source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()

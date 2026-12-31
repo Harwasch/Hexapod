@@ -456,6 +456,11 @@ import XCTest
     screenshot("Saved simulated result")
   }
 
+  /// XCTest may report a button with the toggle trait as On and Off or as 1 and 0.
+  private func switched(_ on: Bool) -> NSPredicate {
+    NSPredicate(format: "value IN %@", (on ? ["On", "1"] : ["Off", "0"]) as NSArray)
+  }
+
   /// The knob is centred 12 or 28 points from the trailing edge of the 40 × 24 mark.
   private func tapKnob(_ row: XCUIElement, isOn: Bool, inset: CGFloat) {
     let width = row.frame.width
@@ -469,9 +474,9 @@ import XCTest
     let enabled = app.descendants(matching: .any)["expert.enabled"].firstMatch
     waitUntilReady(enabled)
     XCTAssertEqual(enabled.label, "Expert")
-    XCTAssertEqual(enabled.value as? String, "On")
+    waitFor(switched(true), on: enabled)
     tapKnob(enabled, isOn: true, inset: 2)
-    waitFor(NSPredicate(format: "value == %@", "Off"), on: enabled)
+    waitFor(switched(false), on: enabled)
     tap("place.close", shot: "Simple controls")
   }
 
@@ -753,8 +758,9 @@ import XCTest
     waitUntilReady(row)
     XCTAssertEqual(row.label, "Live splat")
     let original = try XCTUnwrap(row.value as? String)
-    XCTAssertTrue(["On", "Off"].contains(original))
-    let changed = NSPredicate(format: "value == %@", original == "On" ? "Off" : "On")
+    XCTAssertTrue(["On", "1", "Off", "0"].contains(original))
+    let wasOn = ["On", "1"].contains(original)
+    let changed = switched(!wasOn)
     row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
     waitFor(changed, on: row)
     screenshot("Live splat toggled")
@@ -763,8 +769,8 @@ import XCTest
     scrollUntilHittable(row)
     waitUntilReady(row)
     waitFor(changed, on: row)
-    tapKnob(row, isOn: original == "Off", inset: 14)
-    waitFor(NSPredicate(format: "value == %@", original), on: row)
+    tapKnob(row, isOn: !wasOn, inset: 14)
+    waitFor(switched(wasOn), on: row)
     screenshot("Live splat restored")
   }
 
