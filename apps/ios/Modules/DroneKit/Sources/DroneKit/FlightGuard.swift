@@ -39,6 +39,7 @@ public struct FlightGuardCore: Sendable {
     /// Compatibility runs cannot earn pad-picture bench credit.
     public fileprivate(set) var mapOnly = false
     public fileprivate(set) var carriedProof = false
+    public fileprivate(set) var driftEmergency = false
     public var needsHelp: Bool { helpReason != nil }
     public var landed: Bool { reason == .landed && !landing }
   }
@@ -98,6 +99,9 @@ public struct FlightGuardCore: Sendable {
   private var lastCommandSpeed = 0.0
   // A safety demand survives recovery and later Stop presses. It permits only ordinary LAND.
   private var emergency = false
+  private var driftEmergency = false
+  private var driftWatch: DriftWatch?
+  private var currentClear = false
   private var exhaustion = Double.infinity
   private var look: (time: Double, origin: SIMD3<Double>, side: SIMD3<Double>)?
   private var returnOnly = false
@@ -178,6 +182,14 @@ public struct FlightGuardCore: Sendable {
     var result = decide(now: now, wish: wish, pose: pose, telemetry: t, pictureAt: pictureAt,
       space: space, appAt: appAt, command: command, returnSeconds: returnSeconds,
       returnBudget: returnBudget, landingView: landingView, homeRoute: homeRoute)
+    if profile.simulated, start != nil, !emergency,
+      failedHold(result, now: now, telemetry: t, space: space) {
+      driftEmergency = true
+      emergency = true
+      landing = landing ?? .blocked
+      result = descend(now, t, down: false, canPush: true, clear: currentClear)
+    }
+    result.driftEmergency = driftEmergency
     if let full = profile.fullStick {
       lastCommandSpeed = SIMD3(result.sticks.right * full.right, result.sticks.up * full.up,
         result.sticks.forward * full.forward).length
@@ -339,6 +351,7 @@ public struct FlightGuardCore: Sendable {
         clear = abs(y - view.surface.centre.y) <= view.surface.error + view.surface.relief
       }
     } else { clear = false }
+    currentClear = clear
     canConfirm = false
     if var proof = descentProof {
       if tracked, !coarse, motion, !needsVisualLock, let p = pose.body?.position,
@@ -775,6 +788,35 @@ public struct FlightGuardCore: Sendable {
     return command.map { ($0, price) }
   }
 
+  /// A failed neutral hold is a separate simulated emergency. Loss of
+  /// localization, elapsed time or unproved ground alone cannot trigger it.
+  private mutating func failedHold(_ decision: Decision, now: Double, telemetry t: Telemetry,
+    space: any FreeSpace) -> Bool {
+    guard firstLand == nil, decision.sticks == .neutral, decision.action == .none,
+      decision.needsHelp || decision.reason == .blocked || decision.reason == .recovering
+        || (cameraInterrupted && decision.reason == .stale),
+      t == lastMotion, (0...0.2).contains(now - t.receivedAt), t.flight == .flying,
+      t.motorsOn == true, let h = t.height, h.isFinite, let yaw = t.attitude?.y,
+      let offset = headingOffset, let v = t.velocity, v.valid, let proof = holdProof,
+      let sample = DriftWatch(t.receivedAt, velocity: v, yaw: yaw + offset, prior: driftWatch)
+    else { driftWatch = nil; return false }
+    driftWatch = sample
+    guard t.receivedAt - sample.since >= 1 else { return false }
+    if cameraInterrupted {
+      return !proof.fits(now: now, profile: profile, current: space, area: boundary)
+    }
+    // With a position, refuse to wait until the projected descent itself
+    // would intersect a wall or leave the confirmed volume.
+    guard (0...0.5).contains(now - proof.time) else { return false }
+    let horizon = max(0, h) / 0.35 + 0.25 + now - proof.time
+    let distance = (proof.speed + max(0.45, profile.wind)) * horizon
+    let box = SIMD3(repeating: profile.halfExtents.length + 0.08 + proof.error)
+    let end = proof.position + sample.direction * distance
+    return !boundary.allows(proof.position, end, box: box)
+      || space.freeTravel(from: proof.position, along: sample.direction,
+        halfExtents: box, limit: distance) != distance
+  }
+
   private func headingConsistent(_ body: Pose, _ yaw: Double) -> Bool {
     guard let headingOffset else { return true }
     let delta = body.rotation.heading - yaw - headingOffset
@@ -852,6 +894,29 @@ public struct FlightGuardCore: Sendable {
       lastLand = now
     }
     return decision
+  }
+}
+
+/// Continuous motion in one world direction despite neutral sticks.
+/// One reported 0.1 m/s bin exceeds the assumed maximum zero-speed noise.
+private struct DriftWatch: Sendable {
+  let since, last: Double
+  let direction: SIMD3<Double>
+
+  init?(_ time: Double, velocity v: SIMD3<Double>, yaw: Double, prior: DriftWatch?) {
+    let speed = hypot(v.x, v.z)
+    guard speed >= 0.09, yaw.isFinite else { return nil }
+    let c = cos(yaw), s = sin(yaw)
+    let unit = SIMD3(v.x * c - v.z * s, 0, v.x * s + v.z * c) / speed
+    if let prior, (0...0.2).contains(time - prior.last),
+      (unit * prior.direction).sum() >= cos(.pi / 4) {
+      since = prior.since
+      direction = prior.direction
+    } else {
+      since = time
+      direction = unit
+    }
+    last = time
   }
 }
 

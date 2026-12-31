@@ -317,3 +317,50 @@ import Testing
     #expect((d.action == .land) == (h == 1.5))
   }
 }
+
+@Test func sustainedDriftDuringRefusalMustRunOutOfRoomBeforeLanding() {
+  for i in 0...6 {
+    var f = Fixture()
+    f.prime()
+    f.showPad = false
+    f.wish.phase = .hover
+    f.budget = nil
+    _ = f.step(0)
+    var first: Double?
+    for tick in 1...27 {
+      let time = Double(tick) / 20
+      let speed = i == 1 ? 0.03 : i == 2 && tick.isMultiple(of: 2) ? -0.1 : 0.1
+      if i == 3 && (8...13).contains(tick) { continue }
+      f.telemetry.velocity = [speed, 0, 0]
+      f.pose.velocity = f.telemetry.velocity
+      f.pose.body?.position.x = i == 2 ? 0 : speed * time
+      f.space.distance = i == 4 ? 10 : 0.6
+      if i == 5 { f.pose.state = .lost }
+      if i == 6 { f.wish.phase = .explore; f.wish.velocity = [0.1,0,0]; f.budget = 1 }
+      let d = f.step(time)
+      if d.action == .land && first == nil {
+        #expect(d.driftEmergency && d.helpReason == .landingSiteUnverified)
+        first = time
+      }
+    }
+    #expect((first != nil) == (i == 0), "case \(i)")
+    if let first { #expect((1.05...1.15).contains(first)) }
+  }
+}
+
+@Test func failedHoldAfterCameraLossRequiresBothDriftAndExhaustion() {
+  var f = Fixture()
+  f.prime()
+  f.showPad = false
+  f.space.halfWidth = 0.8
+  f.wish.phase = .hover
+  _ = f.step(0)
+  f.pose.state = .lost
+  f.telemetry.velocity = [0.1,0,0]
+  for i in 1...20 { #expect(f.step(Double(i) / 20).action == .none) }
+  let d = f.step(1.1)
+  #expect(d.driftEmergency && d.action == .land && d.sticks == .neutral)
+  f.telemetry.velocity = .zero
+  f.pose.state = .locked
+  #expect(f.step(2.1).action == .land)
+}
