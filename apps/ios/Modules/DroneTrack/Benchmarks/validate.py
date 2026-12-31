@@ -1,6 +1,7 @@
 """Aggregate only usable locks. Count and retain every velocity or position miss."""
 
 import csv
+import math
 from pathlib import Path
 from statistics import median
 import sys
@@ -62,8 +63,9 @@ def summarize(path):
             if band:
                 print(speed, "m/s ±.05", len(band), "median speed bound", round(median(band),4))
         if key[1] == "offset":
-            residuals = [abs(r["estimate"]-r["lag"]) for r in group]
-            outside = sum(e>3*r["sigma"] for e,r in zip(residuals,group,strict=True))
+            observed = [r for r in group if math.isfinite(r["lag"])]
+            residuals = [abs(r["estimate"]-r["lag"]) for r in observed]
+            outside = sum(e>3*r["sigma"] for e,r in zip(residuals,observed,strict=True))
             print("timing median absolute error ms",round(1000*median(residuals),2),"outside 3σ",outside)
     print("position / velocity misses", len(misses))
     for row in misses:

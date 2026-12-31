@@ -147,6 +147,15 @@ extension Doorways {
     var locks = 0
     var far = 0
     var inherited = 0.0
+    var readings = AircraftReadings(world: world, mode: .realistic)
+    var physical = [Double: Double]()
+    for (i, row) in rows.enumerated() {
+      let shift = shifted ? delay.next(i, rows.count) : 0
+      var source = shifted ? packet(rows, i, shift, 0.04) : row.sample.rawTelemetry
+      source.receivedAt = row.sample.time - 0.04
+      physical[source.receivedAt] = source.receivedAt + shift
+      readings.enqueue(source)
+    }
     for (i, row) in rows.prefix(smoke && homeName != nil ? 42 : rows.count).enumerated() {
       let s = row.sample
       if homeName == nil && i >= 30
@@ -157,22 +166,18 @@ extension Doorways {
       }
       let view = world.render(camera: s.camera, time: s.time)
       var frame = homeName == "in" ? view.picture : try sensor.expose(view).0
-      let lag = delay.next(i, rows.count)
-      var original: Telemetry? = s.rawTelemetry
       if let codec {
         frame = try codec.decode(frame)
         guard let time = try s.receiptTime() else { continue }
         frame.time = time
-        original = s.telemetry
       }
-      let late = i % 53 == 37 ? 0.19 : i % 43 == 31 ? 0.09 : 0
-      var info = original
-      if shifted {
-        var reading = packet(rows, i, lag, late)
-        reading.receivedAt = frame.time - late
-        info = reading
-      }
+      let late = shifted ? (i % 53 == 37 ? 0.19 : i % 43 == 31 ? 0.09 : 0) : 0
       if shifted && i % 89 == 61 { continue }
+      let info = readings.receive(at: frame.time - late)
+      // Score relative clock alignment against the actual delivered
+      // packet. This reference never enters the tracker.
+      let sampleTime = readings.packet.flatMap { physical[$0.sampledAt] }
+      let lag = (sampleTime ?? .nan) - s.time + frame.time - info.receivedAt
       let p = tracker.track(frame, telemetry: info)
       _ = tracker.takeDepth()
       let a = tracker.mapStats!
@@ -192,7 +197,7 @@ extension Doorways {
         inherited = bound
       }
       csv +=
-        "\(i),\(region ? 1:0),\(a.anchored),\(p.usableLock ? 1:0),\(error),\(bound),\(row.speed.norm),\(dv),\(vb),\(shifted ? lag:Double.nan),\(offset.offset),\(offset.sigma),\(frame.time-(info?.receivedAt ?? .nan)),\(a.geometry),\(a.quality),\(a.innovation),\(a.precise)\n"
+        "\(i),\(region ? 1:0),\(a.anchored),\(p.usableLock ? 1:0),\(error),\(bound),\(row.speed.norm),\(dv),\(vb),\(shifted ? lag:Double.nan),\(offset.offset),\(offset.sigma),\(frame.time-info.receivedAt),\(a.geometry),\(a.quality),\(a.innovation),\(a.precise)\n"
     }
     print("Simulated", name, locks, "locks", far, "in room", misses, "misses")
     try csv.write(toFile: dir + "/" + name + ".csv", atomically: true, encoding: .utf8)
