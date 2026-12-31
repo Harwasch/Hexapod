@@ -612,6 +612,16 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
         return _link_caller(session(), supplied)
     if customer_auth.enabled(settings) and customer_auth.looks_like_jwt(supplied):
         claims = customer_auth.claims_of(supplied, settings)
+        if (
+            not settings.organizations
+            and not settings.auth_self_hosted
+            and request.url.path not in {V1 + "/privacy/pending", V1 + "/privacy/cancel"}
+        ):
+            customer = customer_auth.account_for(
+                session(), settings, claims, admit=lambda: _admit(request, settings, session())
+            )
+            return Caller("customer", customer.account_id, age_confirmed=customer.age_confirmed)
+
         # A switch rollback cannot reopen a home during its cancellation window.
         db = session()
         selected = request.headers.getlist("x-organization")

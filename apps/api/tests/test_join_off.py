@@ -1,0 +1,31 @@
+from datetime import timedelta
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+from sqlalchemy import Engine
+from sqlalchemy.orm import Session
+
+from app.models.base import utcnow
+from app.models.privacy import ExpiredPrincipal
+from app.services.identity import principal_id
+from tests.test_places import rooms as rooms
+from tests.test_query_counts import counting
+from tests.test_scan_lockdown import ORIGIN, bearer, token
+from tests.test_scan_lockdown import locked as locked
+
+
+def test_signed_in_cost(locked: TestClient, engine: Engine, db: Session) -> None:
+    subject = uuid4().hex
+    h = bearer(token(subject, email="former@example.com"))
+    assert locked.post("/api/v1/me/age", headers=h, json={"confirmed": True}).is_success
+    for route, count in [("me", 4), ("scenes", 6), ("sites", 3)]:
+        with counting(engine) as statements:
+            response = locked.get("/api/v1/" + route, headers=h)
+        assert response.is_success and len(statements) == count
+    db.add(
+        ExpiredPrincipal(
+            principal_id=principal_id(ORIGIN, subject), until_at=utcnow() + timedelta(hours=1)
+        )
+    )
+    db.commit()
+    assert locked.get("/api/v1/me", headers=h).status_code == 401

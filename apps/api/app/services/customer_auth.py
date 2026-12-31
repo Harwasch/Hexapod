@@ -210,10 +210,33 @@ def account_for(
     principal = principal_id(str(claims["iss"]), str(claims["sub"]))
     raw_email = claims.get("email")
     email = raw_email[:320] if isinstance(raw_email, str) and claims.get("emailVerified") else None
+    from app.models.account import Person
+    from app.models.privacy import AccountErasure, ExpiredPrincipal
+
+    retired = (
+        select(ExpiredPrincipal.principal_id)
+        .where(ExpiredPrincipal.principal_id == principal)
+        .exists()
+    )
+    pending = (
+        select(AccountErasure.person_id)
+        .join(Person)
+        .where(Person.principal_id == principal)
+        .exists()
+    )
+    # A live release client may still present a proof during rollback. Check
+    # both markers in the original first lookup, before admitting a new user.
+    known, blocked = db.execute(
+        select(
+            select(Account.id).where(Account.principal_id == principal).scalar_subquery(),
+            retired | pending,
+        )
+    ).one()
+    if blocked:
+        raise UnauthorizedError("Sign in again.")
     if is_founder(settings, principal, email):
         account_id, age_confirmed = FOUNDER_ACCOUNT_ID, True
     else:
-        known = db.scalar(select(Account.id).where(Account.principal_id == principal))
         if known is None:
             if admit is not None:
                 admit()  # sign-up is open: the brakes in services/usage.py
