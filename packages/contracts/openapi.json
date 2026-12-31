@@ -175,6 +175,34 @@
         "title": "ActivitySpan",
         "type": "object"
       },
+      "Advice": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "nothing",
+              "ask",
+              "reorder",
+              "skip"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ids",
+          "action"
+        ],
+        "title": "Advice",
+        "type": "object"
+      },
       "AgeConfirmation": {
         "properties": {
           "confirmed": {
@@ -4195,6 +4223,130 @@
           "score"
         ],
         "title": "CameraSample",
+        "type": "object"
+      },
+      "Candidate": {
+        "additionalProperties": false,
+        "properties": {
+          "batteryPercent": {
+            "default": 0,
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Batterypercent",
+            "type": "number"
+          },
+          "ceiling": {
+            "anyOf": [
+              {
+                "maximum": 1000000.0,
+                "minimum": -1000000.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ceiling"
+          },
+          "coverage": {
+            "default": 0,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Coverage",
+            "type": "number"
+          },
+          "error": {
+            "maximum": 1000000.0,
+            "minimum": 0.0,
+            "title": "Error",
+            "type": "number"
+          },
+          "floor": {
+            "anyOf": [
+              {
+                "maximum": 1000000.0,
+                "minimum": -1000000.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Floor"
+          },
+          "id": {
+            "pattern": "^[a-zA-Z0-9_./:-]{1,96}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "outline": {
+            "items": {
+              "items": {
+                "maximum": 1000000.0,
+                "minimum": -1000000.0,
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "maxItems": 512,
+            "minItems": 3,
+            "title": "Outline",
+            "type": "array"
+          },
+          "planNorth": {
+            "anyOf": [
+              {
+                "items": {
+                  "maximum": 1000000.0,
+                  "minimum": -1000000.0,
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plannorth"
+          },
+          "selected": {
+            "default": false,
+            "title": "Selected",
+            "type": "boolean"
+          },
+          "source": {
+            "enum": [
+              "scan",
+              "parcel",
+              "building",
+              "plan",
+              "spin",
+              "drawn",
+              "walked",
+              "found"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "source",
+          "outline",
+          "error"
+        ],
+        "title": "Candidate",
         "type": "object"
       },
       "CandidateRequest": {
@@ -12345,6 +12497,80 @@
           "expiresAt"
         ],
         "title": "GuestScan",
+        "type": "object"
+      },
+      "GuideRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/Candidate"
+            },
+            "maxItems": 64,
+            "title": "Candidates",
+            "type": "array"
+          },
+          "heightLimit": {
+            "maximum": 1000000.0,
+            "minimum": -1000000.0,
+            "title": "Heightlimit",
+            "type": "number"
+          },
+          "instruction": {
+            "default": "",
+            "maxLength": 800,
+            "title": "Instruction",
+            "type": "string"
+          },
+          "moment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Moment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "phoneNorth": {
+            "anyOf": [
+              {
+                "items": {
+                  "maximum": 1000000.0,
+                  "minimum": -1000000.0,
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phonenorth"
+          },
+          "pictures": {
+            "items": {
+              "maxLength": 180000,
+              "type": "string"
+            },
+            "maxItems": 4,
+            "title": "Pictures",
+            "type": "array"
+          },
+          "scanId": {
+            "format": "uuid",
+            "title": "Scanid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scanId",
+          "candidates",
+          "heightLimit"
+        ],
+        "title": "GuideRequest",
         "type": "object"
       },
       "HealthStatus": {
@@ -21378,6 +21604,93 @@
         "title": "MissingObject",
         "type": "object"
       },
+      "MissionOutline": {
+        "additionalProperties": false,
+        "properties": {
+          "ceiling": {
+            "anyOf": [
+              {
+                "maximum": 1000000.0,
+                "minimum": -1000000.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ceiling"
+          },
+          "error": {
+            "maximum": 1000000.0,
+            "minimum": 0.0,
+            "title": "Error",
+            "type": "number"
+          },
+          "floor": {
+            "anyOf": [
+              {
+                "maximum": 1000000.0,
+                "minimum": -1000000.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Floor"
+          },
+          "id": {
+            "pattern": "^[a-zA-Z0-9_./:-]{1,96}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "outline": {
+            "items": {
+              "items": {
+                "maximum": 1000000.0,
+                "minimum": -1000000.0,
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "maxItems": 512,
+            "minItems": 3,
+            "title": "Outline",
+            "type": "array"
+          },
+          "source": {
+            "enum": [
+              "scan",
+              "parcel",
+              "building",
+              "plan",
+              "spin",
+              "drawn",
+              "walked",
+              "found"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "source",
+          "outline",
+          "error"
+        ],
+        "title": "MissionOutline",
+        "type": "object"
+      },
       "ModelDraft": {
         "additionalProperties": false,
         "properties": {
@@ -21643,6 +21956,80 @@
           "removed"
         ],
         "title": "ModelVersion",
+        "type": "object"
+      },
+      "Moment": {
+        "additionalProperties": false,
+        "properties": {
+          "batteryPercent": {
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Batterypercent",
+            "type": "number"
+          },
+          "canAsk": {
+            "title": "Canask",
+            "type": "boolean"
+          },
+          "event": {
+            "enum": [
+              "adjacent",
+              "finished",
+              "stalled",
+              "blocked",
+              "batteryShort",
+              "spoken"
+            ],
+            "title": "Event",
+            "type": "string"
+          },
+          "obstacle": {
+            "anyOf": [
+              {
+                "enum": [
+                  "closedDoor",
+                  "glass",
+                  "dark"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Obstacle"
+          },
+          "phase": {
+            "enum": [
+              "takingOff",
+              "flying",
+              "landing",
+              "fault",
+              "landed"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "pattern": "^[a-zA-Z0-9_./:-]{1,96}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          }
+        },
+        "required": [
+          "event",
+          "phase",
+          "batteryPercent",
+          "canAsk"
+        ],
+        "title": "Moment",
         "type": "object"
       },
       "MoveScan": {
@@ -25516,6 +25903,71 @@
           "source"
         ],
         "title": "PromptResult",
+        "type": "object"
+      },
+      "Proposal": {
+        "additionalProperties": false,
+        "properties": {
+          "avoid": {
+            "items": {
+              "$ref": "#/components/schemas/MissionOutline"
+            },
+            "title": "Avoid",
+            "type": "array"
+          },
+          "detail": {
+            "enum": [
+              "overview",
+              "standard",
+              "fine"
+            ],
+            "title": "Detail",
+            "type": "string"
+          },
+          "heightLimit": {
+            "maximum": 1000000.0,
+            "minimum": -1000000.0,
+            "title": "Heightlimit",
+            "type": "number"
+          },
+          "order": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Order",
+            "type": "array"
+          },
+          "question": {
+            "anyOf": [
+              {
+                "enum": [
+                  "Which area?",
+                  "Draw or walk the edge?"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question"
+          },
+          "scan": {
+            "items": {
+              "$ref": "#/components/schemas/MissionOutline"
+            },
+            "title": "Scan",
+            "type": "array"
+          }
+        },
+        "required": [
+          "scan",
+          "avoid",
+          "order",
+          "detail",
+          "heightLimit"
+        ],
+        "title": "Proposal",
         "type": "object"
       },
       "ProposedAction": {
@@ -65618,6 +66070,103 @@
           }
         ],
         "summary": "Lod Mesh",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/mission": {
+      "post": {
+        "description": "Use the same server-registered drone scan ID for planning and in-flight advice.",
+        "operationId": "mission_api_v1_scenes__scene_id__mission_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuideRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Proposal"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Advice"
+                    }
+                  ],
+                  "title": "Response Mission Api V1 Scenes  Scene Id  Mission Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Mission",
         "tags": [
           "scenes"
         ]

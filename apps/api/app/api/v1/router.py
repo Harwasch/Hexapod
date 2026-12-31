@@ -18,6 +18,7 @@ from app.api.v1 import (
     captures,
     draw,
     drone,
+    drone_mission,
     imagery,
     ion,
     jobs,
@@ -129,6 +130,7 @@ api_v1.include_router(property_router)
 api_v1.include_router(scenes.router)
 api_v1.include_router(drone.router)
 api_v1.include_router(draw.router)
+api_v1.include_router(drone_mission.router)
 api_v1.include_router(tapo.router)
 api_v1.include_router(scene_library.router)
 api_v1.include_router(modeling.router)
