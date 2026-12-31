@@ -128,13 +128,18 @@ struct Stereo {
   mutating func sweep(_ world: SimulatedWorld, scan: inout SpinScan) {
     let room = min(world.space.outline[2].x, world.space.outline[2].y)
     let radii = room > 14 ? [3.5, 11.0] : [min(3.5, 0.48 * room)]
-    for radius in radii {
+    // Record pad-facing keyframes on the walk where a usable baseline
+    // actually fits. A later return still requires per-pixel matching.
+    let padRadius = min(1.94, room - 0.18)
+    let padViews = room <= 14 && padRadius > 1.35
+    for radius in radii + (padViews ? [padRadius] : []) {
+      let pad = padViews && radius == padRadius
       for i in 0..<8 {
         let yaw = Double(i) * Double.pi / 4
         let forward = P(sin(yaw), 0, -cos(yaw))
         let right = P(cos(yaw), 0, sin(yaw))
-        for pitch in radius > 4 ? [0.0] : [0.0, -0.54, 0.52] {
-          let offsets = radius < 2 ? [-0.45, 0.45] : [-1.5, -0.5, 0.5, 1.5]
+        for pitch in pad ? [-0.81] : radius > 4 ? [0.0] : [0.0, -0.54, 0.52] {
+          let offsets = pad ? [0.0] : radius < 2 ? [-0.45, 0.45] : [-1.5, -0.5, 0.5, 1.5]
           for offset in offsets {
             let p = world.launch.position + P(0, 1.97, 0) - radius * forward + offset * right
             let head = world.launch.position + P(0, 1, 0)
