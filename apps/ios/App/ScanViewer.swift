@@ -11,16 +11,37 @@
   import Upload
   import simd
 
+  /// Keep the actual format with the decoded scene. A failed GLB download
+  /// can fall back to a phone USDZ while the selected layer is still Cloud.
+  @MainActor private struct TexturedModel {
+    let scene: SCNScene
+    let walls: TexturedWalls
+
+    init(_ scene: SCNScene, kind: TexturedWalls.Kind) {
+      self.scene = scene
+      var determinants = [Float]()
+      if kind == .cloudGLB {
+        var nodes = [scene.rootNode]
+        while let node = nodes.popLast() {
+          if node.geometry != nil { determinants.append(node.simdWorldTransform.determinant) }
+          nodes.append(contentsOf: node.childNodes)
+        }
+      }
+      walls = TexturedWalls(kind: kind, determinants: determinants)
+    }
+  }
+
   @MainActor struct HistoricalMesh: View {
     let feed: PlaceFeed
     let version: Int
     let controls: PlaceViewer
-    @State private var mesh: SCNScene?
+    @State private var mesh: TexturedModel?
 
     var body: some View {
       Group {
         if let mesh {
-          TexturedView(scene: mesh, controls: controls).id(controls.focus)
+          TexturedView(scene: mesh.scene, controls: controls,
+            faces: mesh.walls.faces(cutaway: controls.cutaway)).id(controls.focus)
         } else if controls.failed {
           Image(systemName: "cube").accessibilityLabel("Model unavailable")
         } else { ProgressView() }
@@ -29,7 +50,9 @@
         controls.failed = false
         defer { if !Task.isCancelled { controls.loading = false } }
         do {
-          mesh = try await NativeMesh.download(feed: feed, version: version)
+          let scene = try await NativeMesh.download(feed: feed, version: version)
+          mesh = scene.map { TexturedModel($0, kind: .cloudGLB) }
+          controls.canCut = mesh?.walls.canCut == true
           controls.failed = mesh == nil
           controls.rendered = mesh != nil
         } catch { if !Task.isCancelled { controls.failed = true } }
@@ -90,13 +113,14 @@
       return nil
     }
     @Environment(\.dismiss) private var dismiss
-    @State private var textured: SCNScene?
+    @State private var textured: TexturedModel?
     @State private var scene: ViewerScene?
     var body: some View {
       ZStack {
         HexStyle.bg.ignoresSafeArea()
         if let textured {
-          TexturedView(scene: textured, controls: placeViewer)
+          TexturedView(scene: textured.scene, controls: placeViewer,
+            faces: placeViewer.map { textured.walls.faces(cutaway: $0.cutaway) })
             .id(controls.focus).ignoresSafeArea()
         } else if let scene {
           OrbitView(scene: scene, controls: placeViewer, cutaway: controls.cutaway && !scene.room.slabs.isEmpty,
@@ -177,7 +201,7 @@
       }
       .onChange(of: available, initial: true) { _, layers in placeViewer?.choices = layers }
       .onChange(of: shareURL, initial: true) { _, url in placeViewer?.shareURL = url }
-      .onChange(of: textured == nil && scene?.room.slabs.isEmpty == false, initial: true) { _, value in
+      .onChange(of: textured?.walls.canCut ?? (scene?.room.slabs.isEmpty == false), initial: true) { _, value in
         placeViewer?.canCut = value
       }
       .task(id: ViewerLoadKey(url: cloudFile, layer: layer, retry: controls.retry)) {
@@ -185,9 +209,7 @@
         controls.failed = false
         defer { if !Task.isCancelled { controls.loading = false } }
         textured = nil
-        let cloudSplat = layer == .cloud && source?.format == .splat
-        let opening = placeViewer != nil && controls.choice == nil && available.contains(.mesh)
-        let needsMesh = layer == .mesh || cloudSplat || opening
+        let needsMesh = layer.needsMesh(cloudFormat: source?.format)
         if !needsMesh || scene?.isCloud == true { scene = nil }
         let files = ScanSidecars(capture: capture.directory)
         let url = files.meshURL
@@ -198,11 +220,6 @@
           guard !Task.isCancelled else { return }
           scene = local
         }
-        if opening, layer != .mesh,
-          controls.prefersMesh(hasCuts: scene?.room.slabs.isEmpty == false, aligned: cloudSplat) {
-          controls.select(.mesh)
-          return
-        }
         if scene == nil && !capture.quarantined {
           fallback = await CapturePreview.image(directory: capture.directory)
         }
@@ -212,7 +229,7 @@
             let model = files.model
             let loaded = try await Task.detached { try SceneAsset(url: model) }.value
             try Task.checkCancellation()
-            textured = loaded.scene
+            textured = TexturedModel(loaded.scene, kind: .phoneUSDZ)
             return
           }
           if layer == .splat, let result = capture.phoneSplat, !LaunchMode.current.isUITest {
@@ -233,17 +250,15 @@
             let glb = try await source.asset(in: files, refresh: controls.retry > 0)
             let asset = try await NativeMesh.load(glb)
             try Task.checkCancellation()
-            textured = GLTFSCNSceneSource(asset: asset.value).defaultScene
-            if textured == nil { throw LiveSplatError.unavailable }
+            guard let model = GLTFSCNSceneSource(asset: asset.value).defaultScene
+            else { throw LiveSplatError.unavailable }
+            textured = TexturedModel(model, kind: .cloudGLB)
             try? source.rememberModel(in: files)
             return
           }
           let cloud = try await ViewerScene.cloud(source, room: scene?.room, files: files, refresh: controls.retry > 0)
           try Task.checkCancellation()
-          if opening, controls.prefersMesh(hasCuts: scene?.room.slabs.isEmpty == false,
-            aligned: !cloud.room.slabs.isEmpty) {
-            controls.select(.mesh)
-          } else { scene = cloud }
+          scene = cloud
         } catch {
           guard !Task.isCancelled else { return }
           controls.failed = true
@@ -251,7 +266,7 @@
             UploadDiagnostics.record(error, in: capture.uploadDirectory, captureID: capture.id, phase: .refine)
             if phone {
               let local = await Task.detached { try? SceneAsset(url: files.model) }.value
-              if !Task.isCancelled { textured = local?.scene }
+              if !Task.isCancelled, let local { textured = TexturedModel(local.scene, kind: .phoneUSDZ) }
             }
           }
         }
@@ -285,6 +300,8 @@
   @MainActor struct TexturedView: UIViewRepresentable {
     let scene: SCNScene
     let controls: PlaceViewer?
+    // After Stop and standalone viewers keep the imported material settings.
+    var faces: TexturedWalls.Faces? = nil
     var initialOrbit: SplatOrbit? = nil
     var preserveOrbit = false
     func makeCoordinator() -> Controller { Controller() }
@@ -305,7 +322,7 @@
     }
     func updateUIView(_ view: SCNView, context: Context) {
       context.coordinator.controls = controls
-      context.coordinator.configure(view, scene: scene,
+      context.coordinator.configure(view, scene: scene, faces: faces,
         initialOrbit: initialOrbit, preserveOrbit: preserveOrbit)
     }
     static func dismantleUIView(_ view: SCNView, coordinator: Controller) {
@@ -317,9 +334,25 @@
       weak var view: SCNView?
       weak var controls: PlaceViewer?
       private var orbit = SplatOrbit()
-      func configure(_ view: SCNView, scene: SCNScene,
+      private var appliedFaces: TexturedWalls.Faces?
+
+      func configure(_ view: SCNView, scene: SCNScene, faces: TexturedWalls.Faces?,
         initialOrbit: SplatOrbit?, preserveOrbit: Bool) {
         self.view = view
+        if let faces, view.scene !== scene || appliedFaces != faces {
+          var nodes = [scene.rootNode]
+          while let node = nodes.popLast() {
+            nodes.append(contentsOf: node.childNodes)
+            guard let geometry = node.geometry else { continue }
+            if geometry.materials.isEmpty { geometry.materials = [SCNMaterial()] }
+            for material in geometry.materials {
+              material.cullMode = .back
+              material.isDoubleSided = faces == .doubleSided
+            }
+          }
+          appliedFaces = faces
+          view.accessibilityValue = faces == .cullBack ? "Cutaway" : "Full"
+        }
         if view.scene !== scene {
           let previous = preserveOrbit && view.scene != nil ? orbit : initialOrbit
           node.removeFromParentNode()

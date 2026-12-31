@@ -722,8 +722,15 @@ cue still adds their magnitudes and uses 1 px for steady and 3 px for too fast.
 ### Viewer acceptance
 
 In Places → a place, orbit with one finger, pan with two, pinch to
-zoom and double-tap a visible surface. Check that the room opens cut away.
-Turn on More → Expert → View → Walls, then turn it off. Check wall cuts
+zoom and double-tap a visible surface. With a finished model and a local mesh,
+check that the finished result opens first. On a cloud GLB, move the camera,
+turn on More → Expert → View → Walls and turn it off. Check that every material
+changes sides together and the camera stays put. Repeat on a partial wall and
+a past mesh in Activity. Phone USDZ models and mirrored scenes stay whole
+without Walls. Check the standalone viewer and After Stop keep their imported
+materials.
+
+On a classified LiDAR mesh, check wall cuts
 from every side, inside and above, including a room offset from world zero.
 The floor stays visible. The viewer groups classified triangles and takes up
 to 16 outward-facing finite slabs with a 12 cm half-thickness. The floor
@@ -733,9 +740,9 @@ fallback. Complex multi-room geometry can need more precise segmentation.
 The local mesh appears while a ready capture's `captures/{id}/splat.ply`
 downloads to a temporary file. The viewer maps the canonical ENU PLY and
 transforms centres and axes by the inverse of verified
-`metadata.entityPlacement.placement`. Missing or unverified placement keeps the
-cutaway mesh where available. Selecting the unaligned splat explicitly shows it
-upright with cutaway disabled. Test offline fallback, retry and the
+`metadata.entityPlacement.placement`. Missing or unverified placement still
+opens the splat upright. Phone splats and unaligned cloud splats have no Walls
+switch. Test offline fallback, retry and the
 real signed redirect. The download still happens on a cache hit.
 
 ### Large saved scans

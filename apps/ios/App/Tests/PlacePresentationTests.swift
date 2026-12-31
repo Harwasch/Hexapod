@@ -209,11 +209,7 @@ import Testing
 @Test @MainActor func roomOpensCutAwayAndKeepsTheWallChoiceAcrossLayers() {
   let viewer = PlaceViewer()
   #expect(viewer.cutaway)
-  #expect(viewer.prefersMesh(hasCuts: true, aligned: false))
-  #expect(!viewer.prefersMesh(hasCuts: true, aligned: true))
-  #expect(!viewer.prefersMesh(hasCuts: false, aligned: false))
   viewer.select(.cloud)
-  #expect(!viewer.prefersMesh(hasCuts: true, aligned: false))
   viewer.cutaway = false
   viewer.select(.mesh)
   #expect(!viewer.cutaway)
@@ -225,4 +221,41 @@ import Testing
   viewer.cutaway.toggle()
   #expect(room.active(eye: eye, enabled: viewer.cutaway).count == 1)
   #expect(room.active(eye: .zero, enabled: viewer.cutaway).isEmpty)
+}
+
+@Test @MainActor func finishedLayerOpensWithoutLoadingAnUnrelatedMesh() {
+  let viewer = PlaceViewer()
+  for cutaway in [true, false] {
+    viewer.cutaway = cutaway
+    #expect(viewer.layer(available: [.mesh, .phone]) == .phone)
+    #expect(viewer.layer(available: [.mesh, .phone, .splat]) == .splat)
+    #expect(viewer.layer(available: [.mesh, .phone, .cloud]) == .cloud)
+    #expect(viewer.choice == nil)
+  }
+  #expect(!PlaceViewer.Layer.phone.needsMesh(cloudFormat: nil))
+  #expect(!PlaceViewer.Layer.cloud.needsMesh(cloudFormat: .model))
+  #expect(!PlaceViewer.Layer.splat.needsMesh(cloudFormat: .splat))
+  #expect(PlaceViewer.Layer.mesh.needsMesh(cloudFormat: .model))
+  #expect(PlaceViewer.Layer.cloud.needsMesh(cloudFormat: .splat))
+}
+
+@Test @MainActor func texturedWallsRespectWindingAndLeaveTheOrbitAlone() {
+  let viewer = PlaceViewer()
+  viewer.didMove()
+  let cloud = TexturedWalls(kind: .cloudGLB, determinants: [1, 0.125])
+  #expect(cloud.canCut)
+  #expect(cloud.faces(cutaway: viewer.cutaway) == .cullBack)
+  viewer.cutaway = false
+  #expect(cloud.faces(cutaway: viewer.cutaway) == .doubleSided)
+  #expect(viewer.moved && viewer.focus == 0 && viewer.retry == 0)
+  let phone = TexturedWalls(kind: .phoneUSDZ, determinants: [1])
+  #expect(!phone.canCut)
+  #expect(phone.faces(cutaway: true) == .doubleSided)
+  #expect(phone.faces(cutaway: false) == .doubleSided)
+  for values: [Float] in [[], [1, -1], [0], [.nan], [.infinity]] {
+    let unknown = TexturedWalls(kind: .cloudGLB, determinants: values)
+    #expect(!unknown.canCut)
+    #expect(unknown.faces(cutaway: true) == .doubleSided)
+    #expect(unknown.faces(cutaway: false) == .doubleSided)
+  }
 }

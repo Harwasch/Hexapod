@@ -107,11 +107,32 @@ struct PlaceStatus: Equatable {
   }
 }
 
+/// The reconstruction pipeline winds GLB triangles toward free space. Apple's
+/// USDZ exporter makes no such promise. A reflected child can share a material
+/// with an ordinary one, so leave the entire model whole if any part is unsafe.
+struct TexturedWalls {
+  enum Kind { case cloudGLB, phoneUSDZ }
+  enum Faces { case cullBack, doubleSided }
+  let canCut: Bool
+
+  init(kind: Kind, determinants: [Float]) {
+    canCut = kind == .cloudGLB && !determinants.isEmpty && determinants.allSatisfy { $0.isFinite && $0 > 0 }
+  }
+
+  func faces(cutaway: Bool) -> Faces {
+    canCut && cutaway ? .cullBack : .doubleSided
+  }
+}
+
 /// A viewer can be controlled by its own toolbar (globe) or the place sheet.
 /// The scene and GPU resources stay in ScanViewer.
 @MainActor @Observable final class PlaceViewer {
   enum Layer: String {
     case mesh = "Mesh", phone = "Phone", splat = "Phone splat", cloud = "Cloud"
+
+    func needsMesh(cloudFormat: ViewerSource.Format?) -> Bool {
+      self == .mesh || (self == .cloud && cloudFormat == .splat)
+    }
   }
   var choices: [Layer] = []
   private(set) var choice: Layer?
@@ -154,12 +175,6 @@ struct PlaceStatus: Equatable {
   var cutaway: Bool
 
   init(cutaway: Bool = true) { self.cutaway = cutaway }
-
-  /// Keep an open LiDAR view when an automatic layer cannot use its walls.
-  /// An explicit layer selection always wins.
-  func prefersMesh(hasCuts: Bool, aligned: Bool) -> Bool {
-    choice == nil && cutaway && hasCuts && !aligned
-  }
 
   var canCut = false
   var shareURL: URL?

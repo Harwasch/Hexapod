@@ -745,3 +745,30 @@ No plist, entitlement, framework dependency or package change.
   Foundation calls. The globe menu uses a [localized date template](<https://developer.apple.com/documentation/foundation/dateformatter/setlocalizeddateformatfromtemplate(_:)>) (8).
   Linux checks the date and visibility rules. The knob, VoiceOver switch
   behaviour, decoded pictures and Metal output need Apple hardware or a simulator.
+
+## Textured place walls (2026-12-30)
+
+- ScanViewer reads each geometry node's [world transform](https://developer.apple.com/documentation/scenekit/scnnode/simdworldtransform)
+  and its [determinant](https://developer.apple.com/documentation/simd/simd_float4x4/determinant)
+  once at load. The SceneKit node APIs for [children](https://developer.apple.com/documentation/scenekit/scnnode/childnodes),
+  [geometry](https://developer.apple.com/documentation/scenekit/scnnode/geometry)
+  and [materials](https://developer.apple.com/documentation/scenekit/scngeometry/materials)
+  are available from iOS 8. The app already uses SIMD matrices in the scene camera.
+- TexturedView changes [isDoubleSided](https://developer.apple.com/documentation/scenekit/scnmaterial/isdoublesided)
+  and [cullMode](https://developer.apple.com/documentation/scenekit/scnmaterial/cullmode)
+  with [back](https://developer.apple.com/documentation/scenekit/scncullmode/back)
+  (iOS 8, SceneKit deprecated in iOS 26). Scene traversal and material edits stay
+  on the main actor. Only changing the scene sets up the orbit and camera.
+  After Stop and standalone views omit the override.
+- OpenMVS 2.3.0 [marks camera space](https://github.com/cdcseacave/openMVS/blob/v2.3.0/libs/MVS/SceneReconstruct.cpp#L897-L911)
+  and [orients the separating triangles](https://github.com/cdcseacave/openMVS/blob/v2.3.0/libs/MVS/SceneReconstruct.cpp#L1135-L1150)
+  toward it. Its [OBJ writer](https://github.com/cdcseacave/openMVS/blob/v2.3.0/libs/MVS/Mesh.cpp#L1561-L1589)
+  flips texture coordinates and retains vertex order. The LiDAR path in
+  `tools/pipeline/lidar_surface.py` lines 274–284 also winds toward free space.
+  Blender's [Y-up conversion](https://github.com/blender/blender/blob/v4.2.0/scripts/addons_core/io_scene_gltf2/blender/exp/gltf2_blender_gather_primitives_extract.py#L85-L88)
+  maps (x, y, z) to (x, z, −y), preserving handedness. GLTFKit2 0.5.9
+  [passes triangle indices through](https://github.com/warrenm/GLTFKit2/blob/0.5.9/GLTFKit2/GLTFKit2/GLTFSceneKit.m#L164-L228)
+  and [applies the node matrix](https://github.com/warrenm/GLTFKit2/blob/0.5.9/GLTFKit2/GLTFKit2/GLTFSceneKit.m#L920).
+- Phone USDZ output comes from [PhotogrammetrySession.modelFile](<https://developer.apple.com/documentation/realitykit/photogrammetrysession/request/modelfile(url:detail:geometry:)>) (iOS 17).
+  Its documented interface gives no guarantee about room-facing winding.
+  A phone result remains double-sided even when it replaces a failed cloud download.

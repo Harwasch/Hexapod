@@ -163,3 +163,27 @@ import Testing
   #expect(condition.contains("building"))
   #expect(camera.contains("if ready && visible && model.scanRequested"))
 }
+
+@Test func openingAPlaceNeverOverridesTheSelectedLayerForWallCuts() throws {
+  let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+  let viewer = try String(contentsOf: app.appendingPathComponent("ScanViewer.swift"), encoding: .utf8)
+  #expect(!viewer.contains("controls.select(.mesh)"))
+  #expect(viewer.contains("layer.needsMesh(cloudFormat: source?.format)"))
+  #expect(viewer.contains("scene = cloud"))
+  #expect(viewer.contains("alignedRoom: frame.aligned ? room : nil"))
+  #expect(viewer.contains("textured?.walls.canCut"))
+  #expect(viewer.contains("material.cullMode = .back"))
+  #expect(viewer.contains("material.isDoubleSided = faces == .doubleSided"))
+  #expect(viewer.contains("var faces: TexturedWalls.Faces? = nil"))
+  #expect(viewer.contains("faces: placeViewer.map"))
+  #expect(viewer.contains("TexturedModel(local.scene, kind: .phoneUSDZ)"))
+  #expect(viewer.contains("TexturedModel(model, kind: .cloudGLB)"))
+  let change = try #require(viewer.range(of: "if let faces, view.scene !== scene || appliedFaces != faces"))
+  let camera = try #require(viewer[change.upperBound...].range(of: "if view.scene !== scene {"))
+  let materials = viewer[change.upperBound..<camera.lowerBound]
+  #expect(!materials.contains("orbit =") && !materials.contains("view.scene ="))
+  #expect(materials.contains("for material in geometry.materials"))
+  let afterStop = try String(contentsOf: app.appendingPathComponent("AfterStopPreview.swift"), encoding: .utf8)
+  let preview = try #require(afterStop.range(of: "TexturedView(scene: model"))
+  #expect(!afterStop[preview.upperBound...].prefix(while: { $0 != ")" }).contains("faces:"))
+}
