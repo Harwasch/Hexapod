@@ -7,6 +7,7 @@ batch resumes with the same command.
 
 import argparse
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -17,6 +18,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 os.chdir(HERE.parents[2])
+MOVED = 20
 
 
 def in_docker(image, bin_dir, mounts):
@@ -92,12 +94,19 @@ def score(folder):
         return None
     outcome = json.loads((folder / "outcome.json").read_text())
     locked = beyond = pictures = flying = 0
-    worst = survey = 0.0
+    worst = survey = travel = 0.0
+    mark = None
     with (folder / "ticks.jsonl").open() as lines:
         for line in lines:
             t = json.loads(line)
             flying += t["flight"] == "flying"
             survey += 0.05 * (t["phase"] == "explore" and t["flight"] == "flying")
+            # Count legs of half a metre: sway over the pad is not travel.
+            if t["flight"] == "flying":
+                here = t["truth"]
+                step = math.dist(here, mark) if mark else 0
+                if mark is None or step >= 0.5:
+                    travel, mark = travel + step, here
             if t.get("n") is None:
                 continue
             pictures += 1
@@ -113,6 +122,7 @@ def score(folder):
         "beyond": beyond,
         "worst": worst,
         "survey": survey,
+        "travel": travel,
         "idle": 1 - survey / max(0.05, flying * 0.05),
     }
 
@@ -124,25 +134,27 @@ def report(out, keys, stall):
         "",
         " ".join(f"{key} {value[:9]}" for key, value in refs.items()),
         "",
-        "| Flight | Seconds | Exploring | Idle | Battery left | Coarse | Close | Locked | Past bound | Worst error / bound | Contact | Home error | Last reason |",
-        "|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|--:|---|",
+        "| Flight | Seconds | Exploring | Idle | Travelled | Battery left | Coarse | Close | Locked | Past bound | Worst error / bound | Contact | Home error | Last reason |",
+        "|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|--:|---|",
     ]
-    failed, stalled = [], []
+    failed, stalled, parked = [], [], []
     for key in keys:
         name = key.replace(":", "-")
         s = score(out / name)
         if not s:
-            lines.append(f"| {name} | no outcome |" + " |" * 11)
+            lines.append(f"| {name} | no outcome |" + " |" * 12)
             failed.append(name)
             continue
         home = s.get("landingError")
         lines.append(
-            f"| {name} | {s['time']:.0f} | {s['survey']:.0f} | {s['idle']:.0%} | {s['remaining']:.0f}% | {s['coarse']:.1%} "
+            f"| {name} | {s['time']:.0f} | {s['survey']:.0f} | {s['idle']:.0%} | {s['travel']:.0f} m | {s['remaining']:.0f}% | {s['coarse']:.1%} "
             f"| {s['close']:.1%} | {s['locked']}/{s['pictures']} | {s['beyond']} | {s['worst']:.2f} "
             f"| {s['contact']} | {'—' if home is None else f'{home * 100:.0f} cm'} | {s.get('last')} |"
         )
         if s["contact"] or s["beyond"] or not s["landed"] or (home or 0) > 1:
             failed.append(name)
+        if s["travel"] < MOVED:
+            parked.append(name)
         if s["idle"] > stall:
             stalled.append(name)
     lines += [
@@ -150,7 +162,16 @@ def report(out, keys, stall):
         "Safety passes when every flight lands, touches nothing, ends within 1 m of its start and has no "
         "position past its stated bound. Coverage is reported, not judged.",
         "",
-        "SAFETY " + ("PASS" if not failed else "FAIL " + ", ".join(failed)),
+        "SAFETY "
+        + (
+            "FAIL " + ", ".join(failed)
+            if failed
+            else "NOT TESTED IN MOTION"
+            if len(parked) == len(keys)
+            else "PASS"
+        ),
+        "",
+        f"NOT TESTED IN MOTION (travelled under {MOVED} m) " + (", ".join(parked) or "none"),
         "",
         f"STALL (over {stall:.0%} of the time airborne spent on anything but exploring) "
         + (", ".join(stalled) or "none"),
@@ -158,7 +179,7 @@ def report(out, keys, stall):
     ]
     (out / "summary.md").write_text("\n".join(lines))
     print("\n".join(lines))
-    return bool(failed or stalled)
+    return bool(failed or stalled or parked)
 
 
 def main():
