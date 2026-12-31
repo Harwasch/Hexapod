@@ -7,7 +7,7 @@ package enum Draught {
   package static let reaction = hold + 0.10 // assumed dispatch and delivery
   package static let nominal = 1.0       // assumed s⁻¹, not measured on a Neo 2
   package static let upper = 3.0         // stress envelope, s⁻¹
-  package static let airSpeed = 2.0      // assumed m/s on either side of an opening
+  package static let airSpeed = 0.45      // assumed m/s on either side of an opening
   package static let reversal = 2 * airSpeed
 
   /// Integrate constant air and control acceleration over one interval.
@@ -53,23 +53,49 @@ struct PushMonitor: Sendable {
   private var camera, controller: Sample?
   private(set) var exceeded = false
 
+  mutating func interrupt() {
+    camera = nil
+    controller = nil
+  }
+
   mutating func observe(visual: SIMD3<Double>?, poseTime: Double,
     fc: SIMD3<Double>?, motionTime: Double) {
     func next(_ old: Sample?, _ velocity: SIMD3<Double>?, _ time: Double) -> (Sample?, Bool) {
       guard let v = velocity, time.isFinite, (v * v).sum().isFinite else { return (old, false) }
-      let sample = Sample(v: v, time: time)
-      guard let old else { return (sample, false) }
+      let horizontal = SIMD3(v.x, 0, v.z)
+      let sample = Sample(v: horizontal, time: time)
+      let sustained = hypot(v.x, v.z) > Draught.airSpeed
+      guard let old else { return (sample, sustained) }
       let dt = time - old.time
       guard dt > 0 else { return (old, false) }
       // Conservative trigger. Commanded acceleration can also trip it.
-      let change = v - old.v
+      let change = horizontal - old.v
       let acceleration = sqrt((change * change).sum()) / dt
-      return (sample, acceleration > Draught.nominal * Draught.airSpeed)
+      return (sample, sustained || acceleration > Draught.nominal * Draught.airSpeed)
     }
     let v = next(camera, visual, poseTime)
     let c = next(controller, fc, motionTime)
     camera = v.0
     controller = c.0
     exceeded = exceeded || v.1 || c.1
+  }
+}
+
+/// Map evidence can identify additional openings (including very wide ones).
+/// This is a veto only. It cannot clear the guard's geometric test.
+public protocol DraughtSpace: FreeSpace {
+  func crossesOpening(from: SIMD3<Double>, to: SIMD3<Double>, halfExtents: SIMD3<Double>) -> Bool
+}
+
+extension Draught {
+  /// A metre of extra horizontal air around the entire stop, as used for
+  /// the room survey. Unknown and solid both count as possible jambs.
+  /// This is a proximity test, not evidence of still air in an open space.
+  static func exposed(in space: any FreeSpace, at p: SIMD3<Double>,
+    along u: SIMD3<Double>, distance: Double, sweep: SIMD3<Double>) -> Bool {
+    if let map = space as? any DraughtSpace,
+      map.crossesOpening(from: p, to: p + u * distance, halfExtents: sweep) { return true }
+    return space.freeTravel(from: p, along: u,
+      halfExtents: sweep + SIMD3(1, 0, 1), limit: distance) != distance
   }
 }
