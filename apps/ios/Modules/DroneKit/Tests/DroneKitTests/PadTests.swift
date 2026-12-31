@@ -211,3 +211,135 @@ struct PadImage {
   f.wish.phase = .explore
   #expect(f.step(0.2).landing)
 }
+
+private func lateReturn() -> Fixture {
+  var f = Fixture()
+  f.prime()
+  f.space.shaft = .unknown
+  _ = f.step(0)
+  f.telemetry.velocity = [0.5, 0, 0]
+  f.pose.body?.position.x = 0.125
+  _ = f.step(0.5)
+  f.pose.body?.position.x = 0.375
+  _ = f.step(1)
+  f.telemetry.velocity = .zero
+  f.pose.body?.position.x = 0.5
+  f.telemetry.batteryPercent = 40 // 80 s left, reserve 40. Old estimate late by one second.
+  f.budget = 41
+  f.wish = .init(phase: .goHome, velocity: [-0.3,0,0])
+  return f
+}
+
+@Test func aLateEstimateAllowsOnlyTheProvedReturn() {
+  var f = lateReturn()
+  let home = f.step(1.5)
+  #expect(!home.landing && home.sticks.right < 0 && home.sticks.forward == 0)
+  f.budget = 5
+  f.wish = .init(phase: .explore, velocity: [0,0,-1], turn: 1)
+  let constrained = f.step(1.6)
+  #expect(constrained.sticks.forward == 0 && constrained.sticks.turn == 0)
+  var missing = f
+  missing.budget = nil
+  #expect(missing.step(1.7).sticks == .neutral)
+  f.space.distance = 0.4
+  #expect(f.step(1.7).sticks == .neutral)
+  f.space.distance = 10
+  #expect(f.step(1.8).sticks.right < 0)
+  f.telemetry.batteryPercent = 20
+  #expect(f.step(1.9).action == .land)
+}
+
+@Test func lateReturnCannotSpendTouchdownTimeOrCrossUnprovedAir() {
+  let start = lateReturn()
+  for i in 0..<8 {
+    var f = start
+    switch i {
+    case 0: f.telemetry.batteryPercent = 31 // plenty for distance alone
+    case 1: f.space.distance = 0.4 // enough for the first braking sweep only
+    case 2: f.core.withdrawArea("yard")
+    case 3: f.budget = nil
+    case 4: f.telemetry.velocity = [0, 0, 0.4]
+    case 5: f.pose.state = .lost
+    case 6: f.space.ceiling = 0.1
+    default: f.space.speed = 0.01
+    }
+    #expect(f.step(1.5).sticks == .neutral, "case \(i)")
+  }
+  for command: FlightGuardCore.OperatorCommand in [.stop, .land, .landHere] {
+    var f = start
+    #expect(f.step(1.5, command).sticks == .neutral)
+  }
+  var ordered = start
+  ordered.telemetry.landingDemanded = true
+  #expect(ordered.step(1.5).action == .land)
+}
+
+@Test func recheckEveryLegAndRejectStaleOrUnderpricedRoutes() {
+  let start = lateReturn()
+  let path: [SIMD3<Double>] = [[0.5,0,0.2], [0,0,0]]
+  func request(_ points: [SIMD3<Double>], stamp: Double = 2.5, travel: Double = 10,
+    landing: Double = 20, range: Double = 10) -> Sticks {
+    var f = start
+    f.homeRoute = .init(time: stamp, points: points, travelSeconds: travel, landingSeconds: landing)
+    f.space.distance = range
+    return f.step(1.5).sticks
+  }
+  let first = request(path)
+  #expect(first.forward < 0 && first.right == 0)
+  #expect(request(path, range: 0.4) == .neutral) // second leg closed
+  #expect(request(path, stamp: 2.4) == .neutral)
+  #expect(request(path, travel: 20) == .neutral)
+  #expect(request(path, landing: 31) == .neutral)
+  #expect(request(path, travel: -1) == .neutral)
+  #expect(request(path, landing: -1) == .neutral)
+  #expect(request([[0.1,0,0]]) == .neutral)
+  #expect(request([[0,0,0.1]]) == .neutral)
+  #expect(request([[0,-0.5,0]]) == .neutral)
+  #expect(request([[0,1.3,0]]) == .neutral)
+  #expect(request([[0.5,0,3], [0,0,0]], travel: 0, landing: 0) == .neutral)
+}
+
+@Test func padProofRejectsMalformedGeometryAndMismatchedExposure() {
+  func rejects(_ edit: (inout PadImage) -> Void) {
+    var image = PadImage(time: 2)
+    edit(&image)
+    #expect(image.match() == nil)
+  }
+  rejects { $0.relief = -0.01 }
+  rejects { $0.air = .infinity }
+  rejects { $0.width = -0.4 }
+  rejects { $0.drift = -0.01 }
+  rejects { $0.frame.lens.calibrated = false }
+  rejects { $0.frame.lens.fx = -1 }
+  rejects { $0.frame.lens.fy = -1 }
+  rejects { $0.frame.lens.fx = 0.1 }
+  rejects { $0.frame.lens.fy = 0.1 }
+  rejects { $0.camera.position.y = -2 }
+  rejects { $0.centre.z = -0.15 }
+  rejects {
+    $0.camera.rotation = [-0.5,0,0,0.75.squareRoot()]
+    $0.camera.position.z = 0.58
+    $0.frame.lens.fx = 0.6
+    $0.frame.lens.fy = 0.6
+  }
+  for shiftPicture in [true, false] {
+    var f = Fixture()
+    f.prime()
+    f.showPad = false
+    f.view = PadImage(time: shiftPicture ? 1.9 : 2).match()
+    #expect(f.step(1, .stop, at: 0.9).action == .none)
+  }
+}
+
+@Test func padLookAndReturnNeedRoomForMeasuredBraking() {
+  var f = Fixture()
+  f.prime()
+  f.space.shaft = .unknown
+  f.telemetry.gimbalPitch = -1
+  f.wish.phase = .land
+  f.telemetry.velocity = [0.4,0,0]
+  #expect(f.step(0).sticks == .neutral)
+  var late = lateReturn()
+  late.telemetry.velocity = [-1,0,0]
+  #expect(late.step(1.5).sticks == .neutral)
+}

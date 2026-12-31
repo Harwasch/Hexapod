@@ -40,6 +40,7 @@ struct Fixture {
   var offset = 0.0
   var showPad = true
   var view: LandingView?
+  var homeRoute: FlightGuardCore.HomeRoute?
 
   // Relative test clock starts after the stationary lock and explicit operator launch.
   mutating func prime(launch: Bool = true) {
@@ -69,7 +70,7 @@ struct Fixture {
       (0...0.5).contains(now + offset - seen) { match = image.match() }
     return core.step(now: now + offset, wish: wish, pose: pose, telemetry: telemetry,
       pictureAt: (picture ?? now) + offset, space: space, appAt: (app ?? now) + offset,
-      command: command, returnSeconds: budget, landingView: match)
+      command: command, returnSeconds: budget, landingView: match, homeRoute: homeRoute)
   }
 }
 

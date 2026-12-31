@@ -3,6 +3,20 @@ import Foundation
 /// One instance per sortie. Drive this directly on a virtual clock, or use FlightGuard on the phone.
 /// Only the person's slide supplies .takeOff. Neither new wishes nor recovered links clear a landing.
 public struct FlightGuardCore: Sendable {
+  /// Optional fresh candidate from the explorer. Points end directly above
+  /// launch. Costs include manoeuvres and inspection, excluding hard reserve.
+  /// The guard verifies every segment again and can only increase these costs.
+  public struct HomeRoute: Sendable {
+    public let time, travelSeconds, landingSeconds: Double
+    public let points: [SIMD3<Double>]
+    public init(time: Double, points: [SIMD3<Double>], travelSeconds: Double, landingSeconds: Double) {
+      self.time = time
+      self.points = points
+      self.travelSeconds = travelSeconds
+      self.landingSeconds = landingSeconds
+    }
+  }
+
   public enum OperatorCommand: Sendable { case none, takeOff, stop, land, landHere }
   public enum Action: Sendable { case none, takeOff, land, confirmLanding, forceLand }
   public enum Reason: Sendable {
@@ -72,6 +86,7 @@ public struct FlightGuardCore: Sendable {
   private var emergency = false
   private var exhaustion = Double.infinity
   private var look: (time: Double, origin: SIMD3<Double>, side: SIMD3<Double>)?
+  private var returnOnly = false
   private var seeking: Reason?
   private var landing: Reason?
   private var firstLand: Double?
@@ -141,7 +156,7 @@ public struct FlightGuardCore: Sendable {
   public mutating func step(now: Double, wish: FlightWish, pose: PoseEstimate,
     telemetry t: Telemetry, pictureAt: Double, space: any FreeSpace, appAt: Double,
     command: OperatorCommand = .none, returnSeconds: Double? = nil, returnBudget: ReturnBudget = .noKnownWayHome,
-    landingView: LandingView? = nil) -> Decision
+    landingView: LandingView? = nil, homeRoute: HomeRoute? = nil) -> Decision
   {
     let clockOK = now.isFinite && now >= 0 && now >= lastTime
     let time = clockOK ? now : max(0, lastTime)
@@ -452,8 +467,26 @@ public struct FlightGuardCore: Sendable {
     // A missing path revokes motion. Keep counting down the direct return
     // even while the explorer searches for a route.
     let budget = max(routeCost ?? 0, (home - position).length / returnSpeed)
-    if seconds <= reserve + budget {
+    if returnOnly || seconds <= reserve + budget {
       if down { return Decision(reason: .battery) }
+      // Crossing the planning threshold permanently rules out exploring.
+      // It need not strand us at a distant unverified site. Reprove the
+      // entire substitute route on every tick, even if the estimate recovers.
+      returnOnly = true
+      if profile.simulated, flying, seeking == nil,
+        hypot(position.x - home.x, position.z - home.z) > 0.1 {
+        if routeCost != nil, !coarse, tracked, agrees, mapCeiling.isFinite,
+          let sticks = homeward(homeRoute, from: position, home: home, pose: pose,
+            space: space, measured: measured, clearance: box + SIMD3(0, discrepancy, 0),
+            ceiling: ceiling, age: age, spare: seconds - reserve, full: full, brake: brake) {
+          return Decision(reason: .battery, sticks: sticks,
+            gimbalPitch: nearPad ? profile.gimbalRange.lowerBound : nil)
+        }
+        if !clear {
+          return Decision(reason: .battery, gimbalPitch: profile.gimbalRange.lowerBound,
+            helpReason: .landingSiteUnverified)
+        }
+      }
       landing = .battery
       return descend(time, t, down: false, canPush: false, clear: clear)
     }
@@ -552,6 +585,58 @@ public struct FlightGuardCore: Sendable {
     return Decision(reason: seeking ?? .explorer,
       sticks: Sticks(right: axes.x, up: axes.y, forward: -axes.z, turn: turn),
       gimbalPitch: seeking == nil ? pitch : nil, landing: seeking != nil)
+  }
+
+  /// A scalar estimate gives no corridor. Without waypoints the only
+  /// candidate we can independently construct is a level run to the pad.
+  private func homeward(_ route: HomeRoute?, from position: SIMD3<Double>, home: SIMD3<Double>,
+    pose: PoseEstimate, space: any FreeSpace, measured: [SIMD3<Double>],
+    clearance: SIMD3<Double>, ceiling: Double, age: Double, spare: Double,
+    full: StickCalibration, brake: Double) -> Sticks?
+  {
+    let path = route ?? HomeRoute(time: pose.time, points: [[home.x, position.y, home.z]],
+      travelSeconds: 0, landingSeconds: 0)
+    guard path.time == pose.time, (1...32).contains(path.points.count),
+      path.travelSeconds.isFinite, path.travelSeconds >= 0,
+      path.landingSeconds.isFinite, path.landingSeconds >= 0,
+      let end = path.points.last, end.x == home.x, end.z == home.z,
+      (0.65...2.2).contains(end.y - home.y), let body = pose.body else { return nil }
+    // Assumed simulated pad pass (14 s), descent (6 s), and 2 s per bend.
+    let landingTime = max(20, path.landingSeconds)
+    var from = position, travelTime = 0.0
+    var command: Sticks?
+    let reaction = 0.35 + age
+    let momentum = measured.map(\.length).max() ?? 0
+    let stopping = reaction * momentum + momentum * momentum / (2 * brake)
+    for point in path.points {
+      let delta = point - from
+      let distance = delta.length
+      guard point.valid, distance > 0 else { return nil }
+      let direction = delta / distance
+      let local = space.speedLimit(at: from, along: direction)
+      guard local.isFinite, local > 0 else { return nil }
+      let cap = min(0.22, local, profile.speedCap, full.right, full.forward, full.up)
+      let radius = pose.sweepBound(age: age, speed: max(cap, momentum), braking: brake, wind: profile.wind)
+      let speed = pose.motionLimit(age: age, clearance: radius, travel: distance,
+        braking: brake, cap: cap, wind: profile.wind)
+      let spread = hypot(delta.x, delta.z) * sin(0.15 + 0.1 * reaction)
+      let swept = clearance + SIMD3(repeating: radius + stopping) + SIMD3(spread, 0, spread)
+      guard speed > 0, swept.valid, max(from.y, point.y) + swept.y < ceiling,
+        boundary.allows(from, point, box: swept),
+        space.freeTravel(from: from, along: direction, halfExtents: swept, limit: distance) == distance
+      else { return nil }
+      travelTime += distance / speed + 2 + reaction + speed / brake
+      if command == nil {
+        guard stopping <= distance, measured.allSatisfy({ v in
+          v.length <= 0.03 || (v * direction).sum() >= v.length * cos(0.1)
+        }) else { return nil }
+        let v = body.rotation.boundedVelocity(direction, speed: speed)
+        command = Sticks(right: v.x / full.right, up: v.y / full.up, forward: -v.z / full.forward, turn: 0)
+      }
+      from = point
+    }
+    guard spare > max(travelTime, path.travelSeconds) + landingTime else { return nil }
+    return command
   }
 
   private func headingConsistent(_ body: Pose, _ yaw: Double) -> Bool {
@@ -822,6 +907,7 @@ public actor FlightGuard {
   private var space: any FreeSpace = Closed()
   private var returnBudget = ReturnBudget.noKnownWayHome
   private var landingView: LandingView?
+  private var homeRoute: FlightGuardCore.HomeRoute?
   private var running = false
   private var recovery: UnresolvedFlight?
   private var released = false
@@ -923,7 +1009,7 @@ public actor FlightGuard {
 
   public func update(wish: FlightWish, pose: PoseEstimate, pictureAt: Double, space: any FreeSpace,
     returnSeconds: Double? = nil, returnBudget: ReturnBudget = .noKnownWayHome,
-    landingView: LandingView? = nil)
+    landingView: LandingView? = nil, homeRoute: FlightGuardCore.HomeRoute? = nil)
   {
     guard !released else { return }
     permit?.revoke()
@@ -938,6 +1024,7 @@ public actor FlightGuard {
     self.pictureAt = pictureAt
     self.space = space
     self.landingView = landingView
+    self.homeRoute = homeRoute
     self.returnBudget = returnSeconds.map(ReturnBudget.seconds) ?? returnBudget
     appAt = clock()
     if !running && telemetry.flight == .grounded && decision?.landed != true {
@@ -952,7 +1039,7 @@ public actor FlightGuard {
     var probe = core
     return probe.step(now: clock(), wish: wish, pose: pose,
       telemetry: telemetry, pictureAt: pictureAt, space: space, appAt: appAt, command: .takeOff,
-      returnBudget: returnBudget, landingView: landingView).action == .takeOff
+      returnBudget: returnBudget, landingView: landingView, homeRoute: homeRoute).action == .takeOff
   }
 
   @discardableResult
@@ -999,7 +1086,7 @@ public actor FlightGuard {
     permit?.revoke()
     let value = core.step(now: clock(), wish: wish, pose: pose,
       telemetry: telemetry, pictureAt: pictureAt, space: space, appAt: appAt, command: command,
-      returnBudget: returnBudget, landingView: landingView)
+      returnBudget: returnBudget, landingView: landingView, homeRoute: homeRoute)
     decision = value
     return value
   }

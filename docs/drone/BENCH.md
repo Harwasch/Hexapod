@@ -88,3 +88,19 @@ recording the clean reference, introduce a hand, toy, low-contrast object, fine 
 moving shadow separately, including at the footprint edge. Repeat with blur, a frozen frame
 and lost lock. Require refusal on every obstruction or uncertain comparison, including on
 retries. Measure clear-pad availability separately. No bench credit from simulation.
+
+### Simulated pad and return assumptions
+
+The guard caps the home pass within 40 cm horizontally at 0.23 m/s. An uncommitted explorer
+request can take one sideways look, up to 12 cm at 0.10 m/s, turning back after 1.5 s and
+ending at 3 s. It needs a downward camera and measured pitch at or below −1 rad, a complete
+sweep and more than 25 s beyond the return threshold. A matched pad needs speed at most
+0.03 m/s for an explorer landing.
+
+A late return can take an optional `FlightGuardCore.HomeRoute` from the explorer for the same
+pose time, with one to 32 world points ending above launch and separate conservative travel
+and landing times in seconds. Without points only a direct level path is considered. The
+guard rechecks the whole path, including confirmed area and braking, and prices each leg at
+most 0.22 m/s with two seconds plus reaction and braking time. Allow at least 20 s for pad
+inspection and landing. Arrival is within 10 cm horizontally, at 0.65–2.2 m above launch.
+These simulated assumptions earn no bench keys.
