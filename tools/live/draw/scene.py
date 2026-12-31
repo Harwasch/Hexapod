@@ -8,7 +8,7 @@ import time
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import cv2
@@ -18,7 +18,7 @@ from scipy.spatial import cKDTree  # type: ignore[import-untyped]
 from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 
 from change.support import placed_chunk
-from draw.build import scan_grid, surface
+from draw.build import Repeat, scan_grid, surface
 from draw.contract import Camera, render_depth
 from draw.frames import Frame, Row, ScanLens, millis
 from register.mesh import Mesh, checkpoint
@@ -267,15 +267,17 @@ Scene = tuple[list[Frame], Mesh | None, set[str]]
 
 @dataclass
 class SceneCache:
-    """One immutable scan snapshot per place worker. Never cache live or target inputs."""
+    """One immutable scan snapshot and its last automatic selection per place worker."""
 
     budget: int = 256 << 20
     key: tuple = ()
     value: Scene | None = None
     size: int = 0
+    repeat: Repeat = field(default_factory=Repeat)
 
     def clear(self) -> None:
         self.key, self.value, self.size = (), None, 0
+        self.repeat = Repeat()
 
 
 INDEX_PAUSE = 0.004

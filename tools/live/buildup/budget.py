@@ -108,7 +108,16 @@ class Lease:
     #: Settled this long after the last call, so an ended scan frees its place.
     IDLE_S = 8.0
 
-    def __init__(self, budget: Budget, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        budget: Budget,
+        clock: Callable[[], float] = time.monotonic,
+        *,
+        background: bool = False,
+    ) -> None:
+        self.background = background
+        if background:
+            budget.url += "?background=true"
         self.budget, self.clock = budget, clock
         self.granted = 0.0
         self.seconds = 0.0
@@ -131,7 +140,18 @@ class Lease:
                 await self.close()
             if self.budget.reservation is None:
                 began = self.clock()
-                await reserved(self.budget)
+                if self.background:
+                    # Close may cross the grant. Drain that one reply so we
+                    # can return an unused reservation without dispatching.
+                    admission = asyncio.create_task(reserved(self.budget, wait=0))
+                    try:
+                        await asyncio.shield(admission)
+                    except asyncio.CancelledError:
+                        await asyncio.gather(admission, return_exceptions=True)
+                        await self.close()
+                        raise
+                else:
+                    await reserved(self.budget)
                 self.granted = began
             elif self.age() >= self.RENEW_S and self.renewal is None:
                 self.renewal = asyncio.create_task(self.renew())
@@ -142,7 +162,10 @@ class Lease:
     async def __aexit__(self, *_: object) -> None:
         self.calls -= 1
         if not self.calls:
-            self.idle = asyncio.create_task(self.rest())
+            if self.background:
+                await asyncio.shield(self.close())
+            else:
+                self.idle = asyncio.create_task(self.rest())
 
     def spend(self, seconds: float) -> None:
         self.seconds += seconds

@@ -5,13 +5,14 @@ import json
 import struct
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 
 import numpy as np
 from livekit import rtc
 
-from buildup.geometry import full_range_rgb
+from buildup.geometry import decoded_rgb, full_range_rgb
 from buildup.worker import Camera, VideoPairing, yuv_planes
-from draw.frames import Capture, Ring, Row
+from draw.frames import Capture, Ring, Row, Video
 from link import join, ms, post
 from protocol import Packet, offset
 from register.streams import FrameColors, follow_video
@@ -40,6 +41,21 @@ class Room:
             self.clocks.pop(sid, None)
             self.moving.pop(sid, None)
             self.ring.leave(sid)
+
+    def placed_rgb(self) -> set[str]:
+        """Existing roster and live room signals only. No speculative sensor GET."""
+        return {
+            sid
+            for sid, camera in self.cameras.items()
+            if camera.last_frame
+            and (not camera.received or ms() - camera.received < 6000)
+            and not camera.depths
+            and (row := self.roster.get(sid))
+            and row.get("kind") != "phone"
+            and (cal := row.get("calibration"))
+            and cal.get("registration") == "registered"
+            and cal.get("resolution")
+        }
 
     def corrected(self, sid: str, stamp: int) -> int:
         return round(stamp - self.clocks.get(sid, (0, 0))[1])
@@ -82,8 +98,11 @@ class Room:
                         self.ring.add(sid, self.paired(raw, camera, stamp), now)
                 else:
                     camera.last_frame = int(notice["ms"])
+                    camera.received = now
             elif p.topic == "budget":
-                fixed = json.loads(p.data).get("fixed")
+                budget = json.loads(p.data)
+                camera.scanning = budget.get("level") == "Scan"
+                fixed = budget.get("fixed")
                 if isinstance(fixed, bool):
                     self.moving[sid] = not fixed
             elif p.topic in ("pose", "depth"):
@@ -138,16 +157,21 @@ class Room:
                     continue
                 stamp = self.corrected(sid, remote)
                 orientation = None
+                pixels: np.ndarray | Video
                 if phone:
                     orientation = (None, 0 if event.rotation else None)
-                    rgb = full_range_rgb(*(planes or yuv_planes(event.frame)))
+                    pixels = Video(planes or yuv_planes(event.frame), lambda p: full_range_rgb(*p))
+                elif color := self.colors.by_sensor.get(sid):
+                    pixels = Video(
+                        planes or yuv_planes(event.frame), partial(decoded_rgb, color=color)
+                    )
                 else:
-                    rgb = self.colors.rgb(sid, event.frame)
+                    pixels = self.colors.rgb(sid, event.frame)
                 frame = Capture(
-                    stamp, rgb, None, moving, sender_ms=remote, phone_orientation=orientation
+                    stamp, pixels, None, moving, sender_ms=remote, phone_orientation=orientation
                 )
                 self.ring.add(sid, self.paired(frame, camera, remote), ms())
-                del frame, rgb, planes
+                del frame, pixels, planes
         finally:
             await stream.aclose()
 

@@ -488,19 +488,32 @@ def modal_remote(scene: str, *, dense: bool = False) -> Callable[[], Awaitable[R
         # One call at a time from this room: a scan's windows follow each other.
         turn = asyncio.Lock()
 
+        async def invoke(active: Lease, jpegs: list[bytes], metric: bool) -> bytes:
+            began = time.monotonic()
+            try:
+                if dense:
+                    result: bytes = await vision.window.remote.aio(jpegs, metric, False, True)
+                else:
+                    result = await vision.window.remote.aio(jpegs, metric, False)
+            except Exception as error:
+                raise RuntimeError("Vision accelerator unavailable") from error
+            finally:
+                active.spend(meter.finish(began, time.monotonic()))
+            return result
+
         async def remote(jpegs: list[bytes], metric: bool) -> bytes:
+            if dense and not jpegs:
+                # Speculation takes the turn only for the GPU call. A draw
+                # joins that call, never the budget request or settlement.
+                paid = meter.paid_until
+                active = Lease(Budget(scene), background=True)
+                async with active:
+                    if turn.locked() or meter.paid_until != paid:
+                        return b""  # A draw got there first.
+                    async with turn:
+                        return await invoke(active, jpegs, metric)
             async with turn, lease:
-                began = time.monotonic()
-                try:
-                    if dense:
-                        result: bytes = await vision.window.remote.aio(jpegs, metric, False, True)
-                    else:
-                        result = await vision.window.remote.aio(jpegs, metric, False)
-                except Exception as error:
-                    raise RuntimeError("Vision accelerator unavailable") from error
-                finally:
-                    lease.spend(meter.finish(began, time.monotonic()))
-                return result
+                return await invoke(lease, jpegs, metric)
 
         return remote
 

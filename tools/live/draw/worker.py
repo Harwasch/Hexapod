@@ -18,8 +18,8 @@ from PIL import Image, ImageDraw
 from draw.atlas import Atlas
 from draw.build import Estimate, PreparedViews, build, live_inputs, windows
 from draw.contract import TARGET, Adapter, Camera, DrawBundle, DrawError, ErrorCode, Model, Picture
-from draw.depth import metric
-from draw.frames import TOLERANCE_MS, Evidence, Frame, Ring, Row, collect, millis
+from draw.depth import Metric, metric
+from draw.frames import TOLERANCE_MS, Evidence, Frame, Ring, Row, collect, millis, sharpness
 from draw.preload import Preload
 from draw.room import Room
 from draw.scene import SceneCache, original_jpeg, read_scene, scene_rows
@@ -81,6 +81,9 @@ class Client:
         self.preload = Preload(self)
         room.view = self.preload.notice
         self.prepared: PreparedViews = {}
+        self.metric: Metric | None = None
+        self.presence = False  # Legacy viewers do not send open or close.
+        self.filling = False
         self.warm_until = 0
         self.claim_ring: Ring | None = None
         self.renewal: asyncio.Task[None] | None = None
@@ -117,6 +120,60 @@ class Client:
         self.room.roster = {r["id"]: r for r in roster}
         return roster
 
+    def opened(self) -> None:
+        self.presence = True
+        if not self.preload.drawing:
+            if self.renewal is None:
+                self.filling = True
+            self.warm()
+            if (
+                self.metric
+                and self.room.placed_rgb()
+                and not any(camera.scanning for camera in self.room.cameras.values())
+            ):
+                self.metric.warm()
+
+    def closed(self) -> None:
+        if not self.preload.drawing:
+            # A draw already in progress can finish populating this cache
+            # after the viewer closed and the renewal stopped.
+            self.prepared.clear()
+            if self.metric:
+                self.metric.stop()
+        if self.renewal:
+            # A claimed job keeps its own reference to the capture window.
+            self.renewal.cancel()
+            self.reset()
+
+    async def ready(self) -> None:
+        # The warm window ends at claim. Wait *before* claiming for the first
+        # usable exposure, since later pixels cannot be moved into that window.
+        ring = self.room.ring
+        self.filling = False
+        pending = {
+            sid
+            for sid, row in self.room.roster.items()
+            if sid in self.room.cameras
+            and (
+                row.get("kind") == "phone"
+                or (row.get("calibration") or {}).get("registration") == "registered"
+            )
+        }
+        with suppress(TimeoutError):
+            async with asyncio.timeout(2):
+                while pending and ring is self.room.ring:
+                    ring.changed.clear()
+                    pending = {
+                        sid
+                        for sid in pending
+                        if not any(
+                            ms() - 2 * TOLERANCE_MS <= stamp <= ms() and sharpness(raw.rgb) >= 12
+                            for stamp, raw in reversed(ring.frames.get(sid, {}).items())
+                        )
+                    }
+                    if pending:
+                        await ring.changed.wait()
+
     async def renew(self) -> None:
         try:
             while ms() < self.warm_until:
@@ -126,9 +183,12 @@ class Client:
                         await self.room.boost()
                 await asyncio.sleep(min(4, max(0, self.warm_until - ms()) / 1000))
         finally:
-            self.reset()
+            if self.renewal is asyncio.current_task():
+                self.reset()
 
     def warm(self, through: int = 0) -> None:
+        if self.presence and not self.preload.viewers:
+            return
         # Cold startup can itself take over a minute. Keep the prepared
         # windows through this job, then start the ordinary 60 s idle timer.
         self.warm_until = max(through, ms() + WARM_SECONDS * 1000)
@@ -138,13 +198,19 @@ class Client:
         self.room.until = self.warm_until
 
     async def cool(self) -> None:
+        if self.metric and self.metric.starting:
+            task = self.metric.starting
+            self.metric.stop()
+            await asyncio.gather(task, return_exceptions=True)
         if self.renewal:
             self.renewal.cancel()
             await asyncio.gather(self.renewal, return_exceptions=True)
-            self.reset()
+        self.reset()
 
     def reset(self) -> None:
         self.renewal = None
+        self.filling = False
+        self.room.ring.changed.set()
         self.room.until = self.warm_until = 0
         self.room.ring = Ring()
         self.prepared.clear()
@@ -155,6 +221,9 @@ class Client:
         ring = self.claim_ring or self.room.ring
         self.claim_ring = None
         if self.renewal or ring is not self.room.ring:
+            # Older APIs may ignore warm and still choose a future instant.
+            if instant > ms():
+                await asyncio.sleep((instant + TOLERANCE_MS - ms()) / 1000)
             # Freeze this window while reading calibration. Resume video as soon
             # as the selected frames are bound to their capture-time versions.
             self.room.until = 0
@@ -317,8 +386,15 @@ class Job:
             pass
 
     async def capture(
-        self, instant: int, hidden: str | None
+        self, instant: int, hidden: str | None, group: asyncio.TaskGroup
     ) -> tuple[Evidence, Camera, str | None]:
+        # No held calibration to report in Auto. Get the authoritative
+        # target concurrently with the roster and scan snapshot.
+        preparing = (
+            group.create_task(self.send("progress", stage="preparing"))
+            if self.job.get("automatic") and not hidden
+            else None
+        )
         evidence = await self.client.evidence(instant, hidden)
         held = evidence.held
         if hidden and not held:
@@ -337,7 +413,11 @@ class Job:
                 "cx": view.cx,
                 "cy": view.cy,
             }
-        prepared = await self.send("progress", stage="preparing", **extra)
+        prepared = (
+            await preparing
+            if preparing
+            else await self.send("progress", stage="preparing", **extra)
+        )
         if not prepared:
             raise DrawError("rejected", billed=False)
         lens = dict(prepared["camera"])
@@ -373,7 +453,7 @@ class Job:
             async with asyncio.TaskGroup() as group:
                 scan = group.create_task(read())
                 async with step("capture"):
-                    evidence, target, real = await self.capture(instant, hidden)
+                    evidence, target, real = await self.capture(instant, hidden, group)
                     if automatic:
                         self.client.warm(millis(self.job["deadline"]))
                     views = windows(evidence.live)
@@ -426,6 +506,7 @@ class Job:
                     early=early,
                     cache=cache,
                     geometry=self.client.scan_cache.key if self.client.scan_cache.value else None,
+                    repeat=self.client.scan_cache.repeat if automatic else None,
                     original=self.client.original,
                     classify=selected,
                 )
@@ -440,6 +521,8 @@ class Job:
                 raise DrawError("over_limit", billed=False)
             extra = {}
             if isinstance(engine, Atlas):
+                if automatic:
+                    self.resources.callback(engine.encode_ahead(bundle))
                 await self.wait_for_slot()
                 extra["atlasFrames"] = len(bundle.photos)
             allowed = await self.send(
@@ -572,6 +655,8 @@ class Job:
 
 @scene_job
 async def poll(client: Client, estimate: Estimate, simulate: bool) -> bool:
+    if client.filling is True and client.preload.viewers:
+        await client.ready()
     warm = client.warm_until > ms()
     # A poll sent just before cooldown can return just after it.
     client.claim_ring = client.room.ring if warm else None
@@ -596,8 +681,10 @@ async def poll(client: Client, estimate: Estimate, simulate: bool) -> bool:
         with suppress(Exception):
             async with asyncio.timeout(1):
                 await client.room.settled()
-    if claim["job"].get("automatic"):
-        client.warm()
+        if client.preload.viewers or (claim["job"].get("automatic") and not client.presence):
+            client.warm()
+        elif client.presence:
+            client.closed()
     return True
 
 
@@ -634,7 +721,8 @@ async def run(scene: str, simulate: bool = False) -> None:
         client = Client(scene, http, room)
         await client.refresh()
         listener = asyncio.create_task(room.listen(scene))
-        estimate = unknown if simulate else metric(scene)
+        client.metric = None if simulate else metric(scene)
+        estimate = client.metric or unknown
         try:
             if not simulate and os.getenv("WORLDLABS_API_KEY"):
                 await recover(client)
