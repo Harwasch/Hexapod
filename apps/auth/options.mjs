@@ -123,7 +123,12 @@ export function options(env, database, send, providers, path, previous) {
     baseURL: origin,
     basePath: "/auth",
     trustedOrigins,
-    advanced: { cookiePrefix: "teloverse", useSecureCookies: origin.startsWith("https:") },
+    advanced: {
+      cookiePrefix: "teloverse",
+      useSecureCookies: origin.startsWith("https:"),
+      // "uuid" also keeps the library's single-use ids. A function would drop them.
+      database: { generateId: "uuid" },
+    },
     telemetry: { enabled: false },
     logger: { disabled: true },
     rateLimit: { enabled: false },

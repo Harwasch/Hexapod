@@ -7,7 +7,7 @@ import { randomUUID, createHash } from "node:crypto";
 import { URI } from "otpauth";
 import { samlResponse } from "./provider.mjs";
 import { independentTests } from "./independent.mjs";
-export async function tests({ origin, idp, mail, scim, restart, db, breached }) {
+export async function tests({ origin, idp, mail, scim, restart, db, breached, checks }) {
   const base = origin + "/auth",
     pw = randomBytes(18).toString("hex"),
     email = "local@example.com";
@@ -50,6 +50,8 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
       fail++;
     }
   }
+  for (const [name, refused] of checks)
+    await test(name, async () => ensure(!refused, String(refused).replaceAll("\n", "; ")));
   function client(init = {}) {
     const cookies = { ...init },
       scope = {};

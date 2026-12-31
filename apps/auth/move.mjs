@@ -195,7 +195,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
   });
 
 // Run with registrations paused, against both schemas on the same cluster.
-// Require the same subject and person on repeat. Never join by email.
+// Require the same subject and person on repeat. Never join by email. The managed
+// service keys people by uuid or by text, so compare its ids as text. Two steps:
+// close and free every address that changed hands, then write the current ones.
 async function restore(db, old, next, check) {
   const { rows } = await db.query(`SELECT l.subject,l.person_id,l.principal_id,l.revoked,
     p.principal_id AS principal,p.deleted_at,p.legacy_account_id,
@@ -203,128 +205,171 @@ async function restore(db, old, next, check) {
     FROM public.signin_links l LEFT JOIN public.people p ON p.id=l.person_id
     LEFT JOIN auth."user" u ON u.id=l.subject
     WHERE l.hosted ORDER BY l.subject FOR UPDATE OF l`);
-  const issues = [];
-  for (const [index, r] of rows.entries()) {
-    const label = "row " + (index + 1) + ": ";
-    const id = r.subject,
-      key = digest(old + "\0" + id),
-      hosted = digest(next + "\0" + id);
-    await db.query("SAVEPOINT return_row");
-    let reason = "identity collision";
-    try {
-      requireMatch(r.principal_id === hosted);
-      const {
-        rows: [alias],
-      } = await db.query(
-        "SELECT person_id,subject,hosted,revoked FROM public.signin_links WHERE principal_id=$1",
-        [key],
+  const issues = [],
+    linked = new Set(rows.map((r) => r.subject));
+  // The operator's protected output names the subject, never an address.
+  async function each(list, work) {
+    const done = [];
+    for (const r of list) {
+      await db.query("SAVEPOINT return_row");
+      const step = { reason: "identity collision" };
+      try {
+        if (await work(r, step)) done.push(r);
+      } catch {
+        await db.query("ROLLBACK TO SAVEPOINT return_row");
+        issues.push("row " + (rows.indexOf(r) + 1) + ": subject " + r.subject + ": " + step.reason);
+      } finally {
+        await db.query("RELEASE SAVEPOINT return_row");
+      }
+    }
+    return done;
+  }
+  const forget = (address) =>
+    db.query("DELETE FROM neon_auth.verification WHERE strpos(lower(identifier),lower($1))>0", [
+      address,
+    ]);
+  const park = (id) =>
+    db.query(
+      'UPDATE neon_auth."user" SET email=$2,"emailVerified"=false,"updatedAt"=now() WHERE id::text=$1',
+      [id, "parked-" + digest(id) + "@teloverse.invalid"],
+    );
+
+  const living = await each(rows, async (r, step) => {
+    const id = r.subject;
+    r.key = digest(old + "\0" + id);
+    r.hosted = digest(next + "\0" + id);
+    requireMatch(r.principal_id === r.hosted);
+    const {
+      rows: [alias],
+    } = await db.query(
+      "SELECT person_id,subject,hosted,revoked FROM public.signin_links WHERE principal_id=$1",
+      [r.key],
+    );
+    r.alias = alias;
+    requireMatch(
+      !alias || (!alias.hosted && alias.subject === id && alias.person_id === r.person_id),
+    );
+    const {
+      rows: [previous],
+    } = await db.query(
+      'SELECT email,"emailVerified" AS verified FROM neon_auth."user" WHERE id::text=$1 FOR UPDATE',
+      [id],
+    );
+    r.previous = previous;
+    requireMatch(!previous || alias);
+    const deleted = r.deleted_at || (!r.principal && r.revoked);
+    if (check) {
+      requireMatch(
+        !(await db.query('SELECT FROM neon_auth."session" WHERE "userId"::text=$1', [id])).rowCount,
       );
       requireMatch(
-        !alias || (!alias.hosted && alias.subject === id && alias.person_id === r.person_id),
-      );
-      const {
-        rows: [previous],
-      } = await db.query(
-        'SELECT email,"emailVerified" AS verified FROM neon_auth."user" WHERE id=$1 FOR UPDATE',
-        [id],
-      );
-      requireMatch(!previous || alias);
-      const deleted = r.deleted_at || (!r.principal && r.revoked);
-      if (check) {
-        requireMatch(
-          !(await db.query('SELECT FROM neon_auth."session" WHERE "userId"=$1', [id])).rowCount,
-        );
-        requireMatch(
-          !(
-            await db.query(
-              `SELECT FROM neon_auth.account WHERE "userId"=$1 AND "providerId"='credential'`,
-              [id],
-            )
-          ).rowCount,
-        );
-      } else {
-        await db.query('DELETE FROM neon_auth."session" WHERE "userId"=$1', [id]);
-        // An old password or a removed provider must not become active again.
-        await db.query(
-          `DELETE FROM neon_auth.account a WHERE a."userId"=$1 AND
-          ($2 OR a."providerId"<>'google' OR NOT EXISTS
-          (SELECT FROM auth.account b WHERE b."userId"=$1 AND b."providerId"='google' AND b."accountId"=a."accountId"))`,
-          [id, !!deleted],
-        );
-        if (previous)
+        !(
           await db.query(
-            "DELETE FROM neon_auth.verification WHERE strpos(lower(identifier),lower($1))>0",
-            [previous.email],
-          );
-      }
-      if (deleted) {
-        if (check) requireMatch(!previous && r.revoked && (!alias || alias.revoked));
-        else {
-          await db.query('DELETE FROM neon_auth."user" WHERE id=$1', [id]);
-          await db.query("UPDATE public.signin_links SET revoked=true WHERE person_id=$1", [
-            r.person_id,
-          ]);
-        }
-        continue;
-      }
-      requireMatch(
-        !r.revoked && !alias?.revoked && (r.principal === key || r.principal === hosted),
+            `SELECT FROM neon_auth.account WHERE "userId"::text=$1 AND "providerId"='credential'`,
+            [id],
+          )
+        ).rowCount,
       );
-      reason = "missing verified sign-in address";
-      requireMatch(r.email && r.verified);
-      reason = "conflicting destination";
-      if (check) {
-        requireMatch(
-          alias && r.principal === key && previous?.email === r.email && previous.verified,
-        );
-        if (r.legacy_account_id)
-          requireMatch(
-            (
-              await db.query("SELECT FROM public.accounts WHERE id=$1 AND principal_id=$2", [
-                r.legacy_account_id,
-                key,
-              ])
-            ).rowCount === 1,
-          );
-        continue;
-      }
-      if (previous)
-        await db.query(
-          'UPDATE neon_auth."user" SET email=$2,"emailVerified"=true,"updatedAt"=now() WHERE id=$1',
-          [id, r.email],
-        );
-      else
-        await db.query(
-          'INSERT INTO neon_auth."user"(id,email,name,"emailVerified","createdAt","updatedAt") VALUES($1,$2,$3,true,now(),now())',
-          [id, r.email, r.name],
-        );
-      if (!alias)
-        await db.query("INSERT INTO public.signin_links VALUES($1,$2,$3,false,false)", [
-          key,
+    } else {
+      await db.query('DELETE FROM neon_auth."session" WHERE "userId"::text=$1', [id]);
+      // An old password or a removed provider must not become active again.
+      await db.query(
+        `DELETE FROM neon_auth.account a WHERE a."userId"::text=$1 AND
+        ($2 OR a."providerId"<>'google' OR NOT EXISTS
+        (SELECT FROM auth.account b WHERE b."userId"=$1 AND b."providerId"='google' AND b."accountId"=a."accountId"))`,
+        [id, !!deleted],
+      );
+      if (previous) await forget(previous.email);
+    }
+    if (deleted) {
+      if (check) requireMatch(!previous && r.revoked && (!alias || alias.revoked));
+      else {
+        await db.query('DELETE FROM neon_auth."user" WHERE id::text=$1', [id]);
+        await db.query("UPDATE public.signin_links SET revoked=true WHERE person_id=$1", [
           r.person_id,
-          id,
         ]);
-      await db.query("UPDATE public.people SET principal_id=$2,email=$3 WHERE id=$1", [
-        r.person_id,
-        key,
-        r.email,
-      ]);
+      }
+      return false;
+    }
+    requireMatch(!r.revoked && (r.principal === r.key || r.principal === r.hosted));
+    step.reason = "missing verified sign-in address";
+    requireMatch(r.email && r.verified);
+    step.reason = "conflicting destination";
+    if (check) {
+      requireMatch(alias && !alias.revoked && r.principal === r.key);
+      requireMatch(previous?.email === r.email && previous.verified);
       if (r.legacy_account_id)
         requireMatch(
           (
-            await db.query(
-              "UPDATE public.accounts SET principal_id=$2,email=$3 WHERE id=$1 AND principal_id=$4",
-              [r.legacy_account_id, key, r.email, r.principal],
-            )
+            await db.query("SELECT FROM public.accounts WHERE id=$1 AND principal_id=$2", [
+              r.legacy_account_id,
+              r.key,
+            ])
           ).rowCount === 1,
         );
-    } catch {
-      await db.query("ROLLBACK TO SAVEPOINT return_row");
-      issues.push(label + reason);
-    } finally {
-      await db.query("RELEASE SAVEPOINT return_row");
+      return false;
     }
-  }
+    return true;
+  });
+
+  // Free the addresses. Everyone linked gets their own back below. An unverified
+  // leftover proved nothing, so it never keeps an address from its verified owner.
+  const freed = await each(living, async (r, step) => {
+    step.reason = "conflicting destination";
+    if (r.previous && r.previous.email !== r.email) await park(r.subject);
+    const { rows: holders } = await db.query(
+      `SELECT id::text AS id,"emailVerified" AS verified FROM neon_auth."user"
+       WHERE lower(email)=lower($1) AND id::text<>$2 FOR UPDATE`,
+      [r.email, r.subject],
+    );
+    for (const holder of holders) {
+      if (linked.has(holder.id)) continue;
+      requireMatch(!holder.verified);
+      await park(holder.id);
+      for (const table of ['"session"', "account"])
+        await db.query("DELETE FROM neon_auth." + table + ' WHERE "userId"::text=$1', [holder.id]);
+      await forget(r.email);
+    }
+    return true;
+  });
+
+  await each(freed, async (r, step) => {
+    step.reason = "conflicting destination";
+    if (r.previous)
+      await db.query(
+        'UPDATE neon_auth."user" SET email=$2,"emailVerified"=true,"updatedAt"=now() WHERE id::text=$1',
+        [r.subject, r.email],
+      );
+    else
+      await db.query(
+        'INSERT INTO neon_auth."user"(id,email,name,"emailVerified","createdAt","updatedAt") VALUES($1,$2,$3,true,now(),now())',
+        [r.subject, r.email, r.name],
+      );
+    if (!r.alias)
+      await db.query("INSERT INTO public.signin_links VALUES($1,$2,$3,false,false)", [
+        r.key,
+        r.person_id,
+        r.subject,
+      ]);
+    // A security change ended the old link. Its old sessions and passwords are gone now.
+    else if (r.alias.revoked)
+      await db.query("UPDATE public.signin_links SET revoked=false WHERE principal_id=$1", [r.key]);
+    await db.query("UPDATE public.people SET principal_id=$2,email=$3 WHERE id=$1", [
+      r.person_id,
+      r.key,
+      r.email,
+    ]);
+    if (r.legacy_account_id)
+      requireMatch(
+        (
+          await db.query(
+            "UPDATE public.accounts SET principal_id=$2,email=$3 WHERE id=$1 AND principal_id=$4",
+            [r.legacy_account_id, r.key, r.email, r.principal],
+          )
+        ).rowCount === 1,
+      );
+    return true;
+  });
   if (issues.length) throw new Report(issues.join("\n"));
   return rows.length;
 }

@@ -213,4 +213,17 @@ export async function independentTests(kit) {
     ensure((await press("late@example.com")).status === 401, "ended login");
     mail.clear();
   });
+  await test("every new person can go back to a service keyed by uuid", async () => {
+    await byCode("by-code@example.com");
+    await create("by-directory@example.com");
+    ensure((await company("by-company@example.com")).c, "company");
+    await client().ok("/sign-up/email", {
+      email: "by-password@example.com",
+      password: randomUUID(),
+      name: "By",
+    });
+    const { rows } = await db.query(`SELECT id FROM auth."user" WHERE email LIKE 'by-%'`);
+    ensure(rows.length === 4, "people " + rows.length);
+    for (const { id } of rows) ensure(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id), id);
+  });
 }

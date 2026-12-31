@@ -205,6 +205,7 @@ test("providers, passkeys, evidence and delivery defaults", async () => {
   const settings = build("/get-session");
   assert.equal(settings.advanced.useSecureCookies, true);
   assert.equal(settings.advanced.cookiePrefix, "teloverse");
+  assert.equal(settings.advanced.database.generateId, "uuid");
   assert.equal(settings.logger.disabled, true);
   assert.equal(settings.telemetry.enabled, false);
   assert.equal(settings.session.freshAge, 300);
