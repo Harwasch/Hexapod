@@ -181,3 +181,74 @@ extension AccountTransitionTests {
     #expect(a.guestOffer?.ids == ["guest"])
   }
 }
+extension AccountTransitionTests {
+  @Test func approvedIssuerMove() async throws {
+    defer { clean() }
+    _ = try await lapse()
+    let a = app(login("first", issuer: next, hosted: true) + admitted(files.person))
+    try await verify(a)
+    #expect(try ids(keeper.session) == ["mine"])
+    #expect(try homes.guestList().ids.isEmpty)
+  }
+
+  @Test func approvedMoveAfterEarlierFiling() async throws {
+    defer { clean() }
+    _ = try await lapse()
+    let b = app(login("second", issuer: next, hosted: true) + admitted(UUID()) + [(204, "")])
+    try await verify(b)
+    #expect(try ids(keeper.session).isEmpty)
+    await b.signOut()
+    let a = app(login("first", issuer: next, hosted: true) + [(200, pending), (200, ready), (204, "")]
+      + admitted(files.person))
+    try await verify(a)
+    #expect(try ids(keeper.session).isEmpty)
+    try await a.resolvePending()
+    #expect(try ids(keeper.session) == ["mine"])
+  }
+
+  @Test func otherIssuerPairsStaySeparate() async throws {
+    let third = "https://other.example.com"
+    for (before, after, hosted, configured) in [
+      (old, third, true, old), (third, next, true, old), (next, old, false, old),
+      (old, next, false, old), (old, next, true, third), (old, next + "/extra", true, old),
+      (old, next + ":8443", true, old), (old, next + ".example.com", true, old),
+    ] {
+      let flow = AccountTransitionTests()
+      defer { flow.clean() }
+      let previous = try await flow.lapse(issuer: before)
+      let other = flow.app(login("first", issuer: after, hosted: hosted) + admitted(UUID()), configuredOld: configured)
+      try await flow.verify(other)
+      try flow.assertOther(other, previous: previous)
+    }
+  }
+
+  @Test func unacceptedReplacementCannotAdopt() async throws {
+    defer { clean() }
+    let previous = try await lapse()
+    let denied = app(login("first", issuer: next, hosted: true) + [(200, clear), (200, ready), (403, "")])
+    await #expect(throws: AccountError.refused(403)) { try await verify(denied) }
+    #expect(keeper.session == previous)
+    #expect(try homes.root(for: previous).path == files.support.appendingPathComponent("Captures").path)
+    #expect(try ids(previous) == ["mine"])
+    let other = app(login("second", issuer: next, hosted: true) + admitted(UUID()))
+    try await verify(other)
+    try assertOther(other, previous: previous)
+  }
+}
+
+extension AccountTransitionTests {
+  @Test func issuerMoveSurvivesKeychainInterruption() async throws {
+    defer { clean() }
+    let previous = try await lapse()
+    let answers = login("first", issuer: next, hosted: true) + admitted(files.person)
+    let a = app(answers)
+    store.interruptNextWrite()
+    await #expect(throws: CancellationError.self) { try await verify(a) }
+    #expect(try ids(previous) == ["mine"])
+    #expect(try ids(nil).isEmpty)
+    #expect(keeper.session == previous)
+    try await verify(app(answers))
+    #expect(try ids(keeper.session) == ["mine"])
+    #expect(try homes.root(for: previous).path == homes.root(for: keeper.session).path)
+  }
+}

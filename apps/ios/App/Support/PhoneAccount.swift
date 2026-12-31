@@ -39,6 +39,7 @@ struct AccountSession: Codable, Equatable, Sendable {
   struct Principal: Decodable, Equatable {
     let sub: String
     let iss: String?
+    var scope: String { UploadDiff.digest(Data(((iss ?? "") + "\n" + sub).utf8)) }
   }
   var principal: Principal? {
     guard let data = Self.payload(jwt), let claims = try? JSONDecoder().decode(Principal.self, from: data),
@@ -50,8 +51,24 @@ struct AccountSession: Codable, Equatable, Sendable {
     return legacyScope
   }
   var legacyScope: String {
-    let key = principal.map { ($0.iss ?? "") + "\n" + $0.sub } ?? email.lowercased()
-    return UploadDiff.digest(Data(key.utf8))
+    principal?.scope ?? UploadDiff.digest(Data(email.lowercased().utf8))
+  }
+
+  /// The migration imports the same subject under the website origin. Only a
+  /// hosted sign-in accepted by the profile endpoint may open its former folder.
+  func importedScope(auth: URL?, web: URL?) -> String? {
+    func origin(_ url: URL?) -> String? {
+      guard let url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+        parts.scheme == "https", parts.host != nil, parts.user == nil, parts.password == nil else { return nil }
+      parts.path = ""
+      parts.query = nil
+      parts.fragment = nil
+      if parts.port == 443 { parts.port = nil }
+      return parts.string
+    }
+    guard hosted == true, profile != nil, let principal, let old = origin(auth), let next = origin(web),
+      old != next, principal.iss == next else { return nil }
+    return Principal(sub: principal.sub, iss: old).scope
   }
 
   var expires: Date { Self.expiry(jwt) ?? .distantPast }
@@ -412,6 +429,7 @@ final class AccountKeeper: @unchecked Sendable {
   @ObservationIgnored private var generation = UUID()
   @ObservationIgnored private var checkAfterAge = false
   @ObservationIgnored private var challenge: [String: String]?
+  @ObservationIgnored private let previousAuth: URL?
   @ObservationIgnored private let homes: RecordingHomes?
   @ObservationIgnored private let discover: Bool
   @ObservationIgnored private let outbox: KeychainAccountStore?
@@ -432,6 +450,7 @@ final class AccountKeeper: @unchecked Sendable {
     waiting = outbox?.load([Revocation].self) ?? []
     self.keeper = keeper
     self.discover = discover
+    previousAuth = configuration.authBaseURL
     self.homes = homes ?? (keeper === AccountKeeper.shared || LaunchMode.current.isUITest ? LaunchMode.current.homes : nil)
     web = configuration.webBaseURL
     let saved = keeper.session
@@ -782,7 +801,8 @@ final class AccountKeeper: @unchecked Sendable {
       if pending {
         try homes.fileReleased(previous: keeper.session)
       } else if let session {
-        try homes.activate(previous: keeper.session, current: session)
+        let imported = session.importedScope(auth: previousAuth, web: web)
+        try homes.activate(previous: keeper.session, current: session, imported: imported)
       }
       try keep(session)
       return

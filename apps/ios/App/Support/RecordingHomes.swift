@@ -14,6 +14,7 @@ struct RecordingHomes: Sendable {
   private struct Layout: Codable {
     let principal: String?
     let home: String
+    var imported: String?
   }
   private struct Move: Codable {
     let sources: [String]
@@ -39,7 +40,9 @@ struct RecordingHomes: Sendable {
         scope = session.scope
       } else if fm.fileExists(atPath: layout.path) {
         let installed = try JSONDecoder().decode(Layout.self, from: Data(contentsOf: layout))
-        if let session, installed.principal == session.scope { scope = installed.home }
+        if let session, installed.principal == session.scope || installed.imported == session.scope {
+          scope = installed.home
+        }
         else { scope = session?.scope ?? "Guest" }
       } else { scope = "" }
       return try base(scope).appendingPathComponent("Captures")
@@ -60,21 +63,23 @@ struct RecordingHomes: Sendable {
     }
   }
 
-  func activate(previous: AccountSession?, current: AccountSession,
+  func activate(previous: AccountSession?, current: AccountSession, imported: String? = nil,
     checkpoint: () throws -> Void = {}) throws {
     guard let profile = current.profile else { return }
     let same = previous?.principal != nil && previous?.principal == current.principal &&
       previous?.guestAtSignIn != true
+    if let existing = previous?.profile, same || previous?.legacyScope == imported,
+      existing.id != profile.id { throw AccountError.unavailable }
     if !same { try fileReleased(previous: previous, checkpoint: checkpoint) }
     try Self.lock.withLock {
       try recover()
       let home = profile.id.uuidString + "/" + profile.homeOrganizationId.uuidString
       let former = current.legacyScope
       let initial = !fm.fileExists(atPath: layout.path)
-      let sources = initial ? ["", former] : [former]
-      let installed = Layout(principal: former, home: home)
-      let formerRoot = try base(former)
-      if initial || fm.fileExists(atPath: formerRoot.path) {
+      var sources = initial ? ["", former] : [former]
+      if let imported { sources.append(imported) }
+      let installed = Layout(principal: former, home: home, imported: imported)
+      if try sources.contains(where: { fm.fileExists(atPath: try base($0).path) }) || initial {
         try begin(Move(sources: sources, destination: home, layout: installed), checkpoint)
       }
     }
