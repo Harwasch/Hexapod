@@ -270,3 +270,27 @@ extension AccountReviewTests {
     #expect(UploadRetryBook.load(capture.uploadDirectory) == nil)
   }
 }
+
+private struct ShortHold: APITransport {
+  let status: Int
+  func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
+      headerFields: ["Retry-After": "5"])!)
+  }
+}
+
+extension AccountReviewTests {
+  @Test func only503HonorsHeaderAlone() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let request = URLRequest(url: web)
+    let other = AccountUploadTransport(inner: ShortHold(status: 502), directory: directory)
+    #expect(try await other.data(for: request).1.statusCode == 502)
+    #expect(UploadRetryBook.load(directory) == nil)
+    let upload = AccountUploadTransport(inner: ShortHold(status: 503), directory: directory)
+    await #expect(throws: UploadOutage.self) { try await upload.data(for: request) }
+    let book = try #require(UploadRetryBook.load(directory))
+    #expect(book.unavailable == false)
+    #expect(book.nextAttempt == book.started + 5)
+  }
+}

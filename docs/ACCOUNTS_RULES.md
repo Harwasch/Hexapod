@@ -179,3 +179,11 @@ requires the simulator and a signed build.
 | Keep acknowledged or attempted guest uploads with their original queue.           | I165   | `keepRegisteredTransfersWithTheirOriginalIdentity`         |
 | Do not reassign a guest recording already bound to a server place.                | I166   | `keepRegisteredTransfersWithTheirOriginalIdentity`         |
 | Move only the recordings eligible at confirmation.                                | I167   | `keepRegisteredTransfersWithTheirOriginalIdentity`         |
+| Honor a Retry-After header even with an empty problem body.                       | I168   | `only503HonorsHeaderAlone`                                 |
+| Ignore Retry-After on responses other than 503.                                   | I169   | `only503HonorsHeaderAlone`                                 |
+| Do not import two guest recordings under a single identifier.                     | I170   | `preservePriorGuestBindingsDuringRepair`                   |
+| Keep quarantined guest folders on the original recovery path.                     | I171   | `preservePriorGuestBindingsDuringRepair`                   |
+| A guest site assignment applies even during recording repair.                     | I172   | `preservePriorGuestBindingsDuringRepair`                   |
+| Unreadable guest site metadata prevents reassignment.                             | I173   | `preservePriorGuestBindingsDuringRepair`                   |
+| Keep guest uploads awaiting a full archive on the original queue.                 | I174   | `preservePriorGuestBindingsDuringRepair`                   |
+| Retain the original queue for previously rejected guest uploads.                  | I175   | `preservePriorGuestBindingsDuringRepair`                   |

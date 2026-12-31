@@ -221,3 +221,24 @@ extension AccountHomesTests {
     #expect(try CaptureInventory.list(at: personal, forPlaces: true).map(\.id) == ["local"])
   }
 }
+
+extension AccountHomesTests {
+  @Test func preservePriorGuestBindingsDuringRepair() throws {
+    defer { try? fm.removeItem(at: support) }
+    let homes = RecordingHomes(support: support)
+    for id in ["interrupted", "site", "rebuilding", "rejected", "damaged", "duplicate"] {
+      try seed(support, id: id)
+    }
+    try seed(support.appendingPathComponent("Quarantine"), id: "duplicate")
+    try seed(support.appendingPathComponent("Quarantine"), id: "standalone")
+    let info = CaptureDetails(siteID: UUID(), duration: 1)
+    try JSONEncoder().encode(info).write(to: support.appendingPathComponent("Captures/site/capture-info.json"))
+    try Data([1]).write(to: support.appendingPathComponent("Captures/damaged/capture-info.json"))
+    try Data([1]).write(to: support.appendingPathComponent("Uploads/rebuilding/" + FullArchive.marker))
+    try Data([1]).write(to: support.appendingPathComponent("Uploads/rejected/upload.rejected-1.json"))
+    try homes.activate(previous: nil, current: current)
+    let shown = try homes.guestList()
+    #expect(shown.available == ["interrupted"])
+    #expect(shown.recordings.count == 8)
+  }
+}

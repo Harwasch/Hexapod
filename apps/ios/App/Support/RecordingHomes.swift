@@ -149,9 +149,24 @@ extension RecordingHomes {
     let rows = try CaptureInventory.list(at: root, forPlaces: true)
     let retained = (try? JSONDecoder().decode([String].self, from: Data(contentsOf: kept))) ?? []
     // Once the server may have registered a scan, only its original identity may resume it.
+    let grouped = Dictionary(grouping: rows, by: \.id)
     let available = rows.filter { row in
-      !fm.fileExists(atPath: row.uploadDirectory.appendingPathComponent("upload.json").path) &&
-        ScanVisit.read(row.directory)?.sceneID == nil && row.details?.siteID == nil && !row.freed
+      guard grouped[row.id]?.count == 1, row.belongs(to: root), !row.freed,
+        !fm.fileExists(atPath: row.uploadDirectory.appendingPathComponent("upload.json").path),
+        ScanVisit.read(row.directory)?.sceneID == nil else { return false }
+      // Interrupted scans may have a site even when the gallery cannot read a manifest.
+      let info = row.directory.appendingPathComponent("capture-info.json")
+      if fm.fileExists(atPath: info.path) {
+        guard let data = try? ScanMetadata.read(info, limit: 64 << 10),
+          let details = CaptureDetails.read(data), details.siteID == nil else { return false }
+      }
+      let uploads = row.uploadDirectory
+      if fm.fileExists(atPath: uploads.path) {
+        guard let names = try? fm.contentsOfDirectory(atPath: uploads.path),
+          !names.contains(FullArchive.marker),
+          !names.contains(where: { $0.hasPrefix("upload.rejected-") }) else { return false }
+      }
+      return true
     }.map(\.id).sorted()
     return GuestList(recordings: rows, ask: available.contains { !retained.contains($0) }, available: available)
   }
