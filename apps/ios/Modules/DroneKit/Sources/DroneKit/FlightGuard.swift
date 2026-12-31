@@ -1066,6 +1066,8 @@ private struct NetMotion: Sendable {
 }
 
 private struct CameraOutage: Sendable {
+  /// Assumed simulation policy, in seconds after the last proved hold expires.
+  static let graceSeconds: Double = 5
   private(set) var expired: Double?
   private var motion = NetMotion()
 
@@ -1085,7 +1087,7 @@ private struct CameraOutage: Sendable {
         expired = lo
       } else { expired = now }
     }
-    if let expired, now - expired >= 5 { return true }
+    if let expired, now - expired >= Self.graceSeconds { return true }
     return motion.read(telemetry, window: 2) != nil
   }
 }
