@@ -254,9 +254,27 @@ def scan_copies(
         if key
     }
     # Its old place can still hold pictures drawn from it under its previous sensor.
-    sensors = {trace.sensor_id for trace in traces(db, scan)}
+    history = traces(db, scan)
+    sensors = {trace.sensor_id for trace in history}
     if sensors:
-        affected = select(DrawView).where(DrawView.source_sensor_ids.overlap(sorted(sensors)))
+        if audit.enabled(db):
+            affected = select(DrawView).where(
+                or_(
+                    *(
+                        and_(
+                            DrawView.scene_id == trace.scene_id,
+                            or_(
+                                DrawView.source_sensor_ids.overlap([trace.sensor_id]),
+                                DrawView.request["hidden_sensor_id"].astext == str(trace.sensor_id),
+                                DrawView.skipped.contains([{"sensor_id": str(trace.sensor_id)}]),
+                            ),
+                        )
+                        for trace in history
+                    )
+                )
+            )
+        else:
+            affected = select(DrawView).where(DrawView.source_sensor_ids.overlap(sorted(sensors)))
         for row in db.scalars(affected.with_for_update()):
             keys.update(draw.key(row, kind) for kind in ("picture", "real-photo"))
             db.delete(row)

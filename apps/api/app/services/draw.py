@@ -17,7 +17,8 @@ from app.models.scene import Calibration, SceneScan, Sensor
 from app.schemas import draw as s
 from app.schemas.scene import CalibrationCreate
 from app.services import blob_store
-from app.services.errors import ConflictError, InvalidInputError
+from app.services.errors import ConflictError, InvalidInputError, NotFoundError
+from app.services.scene_history import hidden_publishers
 from app.storage import ObjectStorage
 
 CENT = 10_000
@@ -329,6 +330,20 @@ def progress(
         sources = set(value.source_sensor_ids)
         if hidden:
             sources.add(hidden.id)
+        if settings.organizations:
+            referenced = sources | {skipped_item.sensor_id for skipped_item in value.skipped}
+            current = set(
+                db.scalars(
+                    select(Sensor.id).where(
+                        Sensor.scene_id == row.scene_id,
+                        Sensor.id.in_(referenced),
+                        ~Sensor.retired,
+                    )
+                )
+            )
+            hidden_ids = hidden_publishers(db, row.scene_id, include_unregistered=True)
+            if referenced != current or hidden_ids.intersection(map(str, referenced)):
+                raise NotFoundError("draw", row.id)
         if value.atlas_frames is not None:
             if row.request["model"] != "atlas":
                 raise InvalidInputError("Expected an Atlas draw")

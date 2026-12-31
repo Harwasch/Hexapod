@@ -12,12 +12,12 @@ from sqlalchemy.orm import aliased
 from app.api.deps import DbSession, RequireWriteToken, SettingsDep, Storage
 from app.api.gate import caller_of
 from app.api.v1.scenes import SnapshotReader, scene, sensor, snapshot
-from app.models.account import FOUNDER_ACCOUNT_ID
+from app.models.account import FOUNDER_ACCOUNT_ID, Account
 from app.models.base import utcnow
 from app.models.draw import DrawView
-from app.models.scene import Calibration, Sensor
+from app.models.scene import Calibration, Scene, Sensor
 from app.schemas import draw as s
-from app.services import alert_spend, draw, live_wake
+from app.services import alert_spend, audit, draw, live_wake
 from app.services.errors import ConflictError, ForbiddenError, NotFoundError
 from app.services.photo_poses import draw_snapshot
 from app.services.scene_history import deleted_sensors
@@ -50,8 +50,25 @@ worker = [Depends(live)]
 one = "/jobs/{draw_id}"
 
 
+def room_source(db: DbSession, scene_id: UUID) -> None:
+    # Check inside the reader's transaction as well as at route entry.
+    if audit.enabled(db) and not db.scalar(
+        select(Scene.id)
+        .join(Account, Account.id == Scene.owner_id)
+        .where(
+            Scene.id == scene_id,
+            Scene.owner_id == FOUNDER_ACCOUNT_ID,
+            Scene.deleted_at.is_(None),
+            Account.deleted_at.is_(None),
+            Account.suspended_at.is_(None),
+        )
+    ):
+        raise NotFoundError("draw", scene_id)
+
+
 @router.get("/snapshot", dependencies=worker)
 def scan_snapshot(scene_id: UUID, db: SnapshotReader) -> dict[str, Any]:
+    room_source(db, scene_id)
     return draw_snapshot(db, snapshot(scene_id, db))
 
 
@@ -66,6 +83,14 @@ def find(db: DbSession, scene_id: UUID, draw_id: UUID, *, lock: bool = False) ->
 def shown(db: DbSession, scene_id: UUID, rows: Iterable[DrawView]) -> list[DrawView]:
     """Those drawn from no deleted scan. The purge deletes the others with their scan."""
     gone = set(db.scalars(deleted_sensors(scene_id)))
+    if gone and audit.enabled(db):
+        hidden = {str(sensor_id) for sensor_id in gone}
+        rows = (
+            row
+            for row in rows
+            if row.request.get("hidden_sensor_id") not in hidden
+            and not any(entry["sensor_id"] in hidden for entry in row.skipped)
+        )
     return [row for row in rows if not gone.intersection(row.source_sensor_ids)]
 
 
@@ -153,6 +178,12 @@ def request_draw(
     scene_id: UUID, value: s.DrawRequest, settings: SettingsDep, db: DbSession
 ) -> s.DrawJob:
     row = draw.reserve(db, settings, scene_id, value)
+    if settings.organizations:
+        if row in db.new:
+            db.flush()
+            audit.record(db, FOUNDER_ACCOUNT_ID, "draw.requested", row.id)
+        elif not shown(db, scene_id, [row]):
+            raise NotFoundError("draw", row.id)
     db.commit()
     if row.status == "queued":
         live_wake.WAKER.nudge(settings)
@@ -162,7 +193,8 @@ def request_draw(
 @router.post(one + "/cancel", dependencies=owner)
 def cancel_draw(scene_id: UUID, draw_id: UUID, db: DbSession) -> s.DrawJob:
     draw.expire(db, utcnow(), scene_id)
-    row = find(db, scene_id, draw_id, lock=True)
+    lookup = find_shown if audit.enabled(db) else find
+    row = lookup(db, scene_id, draw_id, lock=True)
     # An automatic cancellation can race authorization. Let an authorized
     # worker settle normally even when the viewer has already moved on.
     if row.status == "drawing" and row.request.get("automatic"):
@@ -172,6 +204,7 @@ def cancel_draw(scene_id: UUID, draw_id: UUID, db: DbSession) -> s.DrawJob:
         row.cost_micros = row.reserved_micros if row.status == "drawing" else 0
         row.status = "failed"
         row.error_code = "cancelled"
+        audit.record(db, FOUNDER_ACCOUNT_ID, "draw.cancelled", row.id)
         row.finished_at = utcnow()
     db.commit()
     return draw.job(row)
@@ -205,6 +238,7 @@ def score_draw(scene_id: UUID, draw_id: UUID, value: s.DrawScore, db: DbSession)
     if row.status != "done":
         raise ConflictError("No picture to score")
     row.score = value.score
+    audit.record(db, FOUNDER_ACCOUNT_ID, "draw.scored", row.id)
     db.commit()
     return draw.job(row)
 
@@ -251,6 +285,7 @@ def claim_draw(
 ) -> s.DrawClaim | None:
     now = utcnow()
     draw.expire(db, now, scene_id)
+    room_source(db, scene_id)
     # The one queued row is locked by the winning claim. While it is in
     # flight, another worker can only reclaim that same expired lease.
     other = aliased(DrawView)
@@ -282,7 +317,7 @@ def claim_draw(
         .limit(1)
         .with_for_update(skip_locked=True)
     )
-    if row is None:
+    if row is None or (audit.enabled(db) and not shown(db, scene_id, [row])):
         db.commit()
         return None
     if "diagnostics" in row.request:
@@ -293,6 +328,7 @@ def claim_draw(
     row.status = row.stage = "collecting"
     row.started_at = row.heartbeat = now
     row.real_photo_offset_ms = None
+    audit.record(db, FOUNDER_ACCOUNT_ID, "draw.claimed", row.id)
     db.commit()
     return s.DrawClaim(lease=row.lease, job=draw.job(row))
 
@@ -308,6 +344,7 @@ def draw_heartbeat(scene_id: UUID, draw_id: UUID, value: s.DrawLease, db: DbSess
 
 @router.get("/cleanup", dependencies=worker)
 def open_deletions(scene_id: UUID, db: DbSession) -> list[s.DrawRecovery]:
+    room_source(db, scene_id)
     rows = db.scalars(
         select(DrawView).where(
             DrawView.scene_id == scene_id,
@@ -315,7 +352,7 @@ def open_deletions(scene_id: UUID, db: DbSession) -> list[s.DrawRecovery]:
         )
     )
     result = []
-    for row in rows:
+    for row in shown(db, scene_id, rows) if audit.enabled(db) else rows:
         record = row.request["atlas_cleanup"]
         assert row.lease is not None
         result.append(
@@ -367,6 +404,12 @@ def draw_progress(
             elif record and value.terminal:
                 data["atlas_cleanup"] = dict(record, running=False)
         row.request = data
+        audit.record(
+            db,
+            FOUNDER_ACCOUNT_ID,
+            "draw.operation" if isinstance(value, s.DrawOperation) else "draw.cleanup",
+            row.id,
+        )
         db.commit()
         return draw.job(row)
     row = leased(db, scene_id, draw_id, value.lease)
@@ -374,7 +417,11 @@ def draw_progress(
         raise ConflictError("Picture storage unavailable", code="unavailable")
     sensor_id = row.request["hidden_sensor_id"]
     hidden = sensor(db, scene_id, UUID(sensor_id)) if sensor_id else None
+    if value.stage == "drawing":
+        room_source(db, scene_id)
     draw.progress(db, settings, row, value, hidden)
+    if value.stage == "drawing":
+        audit.record(db, FOUNDER_ACCOUNT_ID, "draw.authorized", row.id)
     db.commit()
     return draw.job(row)
 
@@ -385,8 +432,12 @@ def finish_draw(
 ) -> s.DrawJob:
     scene(db, scene_id, lock=True)
     row = leased(db, scene_id, draw_id, value.lease, settling=True)
+    room_source(db, scene_id)
+    if audit.enabled(db) and not shown(db, scene_id, [row]):
+        raise NotFoundError("draw", row.id)
     if row.status != "done":
         draw.finish(row, value, storage)
+        audit.record(db, FOUNDER_ACCOUNT_ID, "draw.finished", row.id)
     db.commit()
     return draw.job(row)
 
@@ -396,5 +447,6 @@ def fail_draw(scene_id: UUID, draw_id: UUID, value: s.DrawFail, db: DbSession) -
     row = leased(db, scene_id, draw_id, value.lease, settling=True, refused=not value.billed)
     if row.status != "done":
         draw.fail(row, value)
+        audit.record(db, FOUNDER_ACCOUNT_ID, "draw.failed", row.id)
     db.commit()
     return draw.job(row)
