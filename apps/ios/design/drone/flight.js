@@ -3,10 +3,22 @@
 const tau = Math.PI * 2;
 const ease = (t) => t * t * (3 - 2 * t);
 const mix = (a, b, t) => a + (b - a) * t;
-function aircraft({ project, pose, yaw, tilt, scale, phase, state, home, boxOffset }) {
+function aircraft({
+  project,
+  pose,
+  yaw,
+  tilt,
+  scale,
+  phase,
+  state,
+  home,
+  boxOffset,
+  ground = 0,
+  homeY = 0,
+}) {
   const { x, y, z, bearing } = pose;
   const [px, py] = project(x, y, z),
-    [fx, fy] = project(x, 0, z);
+    [fx, fy] = project(x, ground, z);
   const ink = "#f5f4f0",
     warm = "#ffcf87",
     dark = "#101515";
@@ -45,7 +57,7 @@ function aircraft({ project, pose, yaw, tilt, scale, phase, state, home, boxOffs
         ring(scale * 0.235, 1, 'stroke-dasharray="14 4"', state === "blocked" ? warm : ink);
     }
     if (returning) {
-      const end = project(home[0], 0, home[1]);
+      const end = project(home[0], homeY, home[1]);
       art +=
         line(
           [[fx, fy], end],
