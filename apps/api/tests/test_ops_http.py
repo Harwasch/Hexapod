@@ -35,7 +35,9 @@ def test_reports(caplog: pytest.LogCaptureFixture) -> None:
     body = b'{"csp-report":{"document-uri":"https://example.com/personal-data"}}'
     with TestClient(app) as http:
         assert http.get(REPORT).status_code == 404
-        assert http.post(REPORT, content=b"x" * 8193).status_code == 413
+        assert (
+            http.post(REPORT, content=b"x", headers={"Content-Length": "8193"}).status_code == 413
+        )
         assert (
             http.post(REPORT, content=b"x" * 8193, headers={"Content-Length": "8"}).status_code
             == 413
@@ -45,7 +47,10 @@ def test_reports(caplog: pytest.LogCaptureFixture) -> None:
             for _ in range(17):
                 r = http.post(REPORT, content=body)
                 assert r.status_code == 204 and not r.content
-            assert "CSP violation" in caplog.text and "personal-data" not in caplog.text
+            assert "personal-data" not in caplog.text
+            assert [
+                r.getMessage() for r in caplog.records if r.name == "twin.api" and "CSP" in r.msg
+            ] == ["CSP violation"] * 17
         r = http.post(REPORT, content=body)
         assert r.status_code == 429 and int(r.headers["Retry-After"]) > 0
 
@@ -81,8 +86,8 @@ def test_cold_start(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.services.organizations.check_sync", check)
     with TestClient(app) as http:
         assert http.get("/healthz").is_success
-        assert http.get("/api/v1/sites").status_code == 503
-        assert http.get("/api/v1/sites").status_code == 200
+        assert http.get("/api/v1/openapi.json").status_code == 503
+        assert http.get("/api/v1/openapi.json").status_code == 200
         assert check.call_count == 3
 
 
@@ -94,7 +99,7 @@ def test_docs_headers() -> None:
     for mode in ("off", "report", "enforce"):
         settings = Settings(_env_file=None)
         if mode != "off":
-            settings.docs_csp = mode  # type: ignore[assignment]
+            settings.docs_csp = mode
         with TestClient(create_app(settings)) as http:
             for path in ("/api/v1/docs", "/docs/oauth2-redirect"):
                 r = http.get(path)
@@ -111,3 +116,32 @@ def test_docs_headers() -> None:
                 assert "default-src 'none'" in policy and "report-uri /api/v1/csp-report" in policy
                 (script,) = re.findall("<script>(.*?)</script>", r.text, re.S)
                 assert base64.b64encode(hashlib.sha256(script.encode()).digest()).decode() in policy
+
+
+def test_startup_recovery_does_not_queue_probes(monkeypatch: pytest.MonkeyPatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    ready = Event()
+    release = Event()
+    calls = 0
+
+    def check(*args: object) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise TimeoutError()
+        ready.set()
+        release.wait(3)
+
+    monkeypatch.setattr("app.services.organizations.check_sync", check)
+    app = create_app(Settings(_env_file=None, organizations=True, database_outages=True))
+    with TestClient(app) as http, ThreadPoolExecutor(1) as workers:
+        first = workers.submit(http.get, "/api/v1/openapi.json")
+        assert ready.wait(5)
+        try:
+            assert http.get("/api/v1/openapi.json").status_code == 503
+        finally:
+            release.set()
+        assert first.result().status_code == 200
+        assert calls == 2

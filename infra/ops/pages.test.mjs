@@ -212,3 +212,45 @@ print(json.dumps(results))
     await browser.close();
   }
 });
+
+test("outage handling only claims our retryable database response", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const document = {
+    currentScript: { dataset: { api } },
+    body: {
+      append: (node) => {
+        document.dialog = node;
+      },
+    },
+    getElementById: () => document.dialog,
+    createElement: () => ({ setAttribute() {}, append() {}, style: {}, showModal() {} }),
+  };
+  let response;
+  const window = { fetch: async () => response };
+  runInNewContext(readFileSync(new URL("availability.js", import.meta.url), "utf8"), {
+    document,
+    window,
+  });
+  const correct = {
+    status: 503,
+    url: api + "/api/v1/scenes",
+    headers: new Headers({ "content-type": "application/json" }),
+    clone: () => Response.json({ code: "database_unavailable" }),
+  };
+  for (const change of [
+    { status: 500 },
+    { url: "https://other.example.com/api/v1/scenes" },
+    { clone: () => Response.json({ code: "busy" }) },
+    { headers: new Headers() },
+  ]) {
+    response = { ...correct, ...change };
+    assert.equal(await window.fetch("sample"), response);
+    assert(!document.dialog);
+  }
+  response = correct;
+  assert.equal(await window.fetch("sample"), correct);
+  assert.equal(document.dialog.id, "availability");
+  const shown = document.dialog;
+  await window.fetch("sample");
+  assert.equal(document.dialog, shown);
+});

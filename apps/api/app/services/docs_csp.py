@@ -22,7 +22,8 @@ def docs_policy() -> str:
     return (
         "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; "
         "connect-src 'self'; img-src 'self' data: https://fastapi.tiangolo.com; "
-        "style-src 'unsafe-inline' https://cdn.jsdelivr.net; script-src https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/ "
+        "style-src 'unsafe-inline' https://cdn.jsdelivr.net; "
+        "script-src https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/ "
         + " ".join(hashes)
         + "; report-uri /api/v1/csp-report"
     )

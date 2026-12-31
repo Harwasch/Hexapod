@@ -425,6 +425,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             pending = app.state.pending_sync
             if pending and path not in ("/healthz", "/api/v1/health/live"):
+                if pending.locked():
+                    return unavailable()
                 async with pending:
                     if app.state.pending_sync:
                         await asyncio.to_thread(check_database, app)
