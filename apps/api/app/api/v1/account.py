@@ -231,7 +231,19 @@ def require_fresh_sign_in(caller: SignedIn) -> None:
         raise ForbiddenError("Sign in again. A recent sign-in must be verified.")
 
 
-@router.delete(
+legacy_deletion = APIRouter()
+organization_deletion = APIRouter()
+
+
+@legacy_deletion.delete("/me", status_code=202, name="delete_me", response_model=dict[str, str])
+def legacy_delete_me(
+    db: DbSession, caller: SignedIn, request: Request, settings: SettingsDep
+) -> dict[str, str] | Response:
+    """Schedule the signed-in customer's account deletion."""
+    return delete_me(db, caller, request, settings)
+
+
+@organization_deletion.delete(
     "/me",
     status_code=202,
     responses={409: {"model": schema.DecisionsRequired}},

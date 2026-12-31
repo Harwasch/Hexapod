@@ -15,6 +15,7 @@ from app.models.account import (
     OrganizationInvite,
     Person,
     PlaceKey,
+    PlaceShare,
 )
 from app.models.base import utcnow
 from app.services import audit, customer_auth
@@ -370,3 +371,27 @@ def revoke_issued(db: Session, org: UUID, person: UUID) -> None:
         .returning(OrganizationInvite.id)
     ):
         audit.record(db, org, "invite.revoked", key)
+
+
+def remove_grants(db: Session, account_id: UUID, person: Person) -> None:
+    # Pending invitations and direct shares cannot silently undo removal.
+    if person.email:
+        for key in db.scalars(
+            delete(OrganizationInvite)
+            .where(
+                OrganizationInvite.account_id == account_id,
+                OrganizationInvite.email == person.email.lower(),
+            )
+            .returning(OrganizationInvite.id)
+        ):
+            audit.record(db, account_id, "invite.revoked", key)
+    for key in db.scalars(
+        delete(PlaceShare)
+        .where(
+            PlaceShare.account_id == account_id,
+            (PlaceShare.person_id == person.id)
+            | (PlaceShare.email == (person.email or "").lower()),
+        )
+        .returning(PlaceShare.id)
+    ):
+        audit.record(db, account_id, "share.revoked", key)

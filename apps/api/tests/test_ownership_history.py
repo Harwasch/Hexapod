@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.models.account import (
     FOUNDER_ACCOUNT_ID,
+    Account,
     Membership,
     Person,
     PlaceShare,
@@ -136,3 +137,79 @@ def test_cancel_time_bound(api: TestClient, db: Session) -> None:
     db.commit()
     with pytest.raises(GoneError):
         account_deletion.cancel_person(db, person.id)
+
+
+def test_legacy_delete_surface(api: TestClient) -> None:
+    from app.main import create_app
+    from tests.test_organization_rules import signed
+
+    app = create_app(state(api).settings.model_copy(update={"organizations": False}))
+    app.dependency_overrides.update(api.app.dependency_overrides)  # type: ignore[attr-defined]
+    with TestClient(app) as legacy:
+        h = signed("previous")
+        assert legacy.post(V + "/me/age", headers=h, json={"confirmed": True}).is_success
+        spec = app.openapi()["paths"][V + "/me"]["delete"]
+        assert "requestBody" not in spec
+        assert (
+            legacy.request("DELETE", V + "/me", headers=h, json={"unused": True}).status_code == 202
+        )
+
+
+def test_involuntary_direct_grants(api: TestClient, db: Session, sent: list[str]) -> None:
+    from tests.test_organizations import accept
+
+    a = team(api, login(api, "a"))
+    b = join(api, sent, a, "b", "editor")
+    who = UUID(profile(api, b)["id"])
+    p = place(db, a["X-Organization"])
+    direct = {"Authorization": b["Authorization"]}
+    assert api.post(
+        V + f"/places/{p.id}/shares", headers=a, json={"email": "b@example.com", "role": "viewer"}
+    ).is_success
+    issue(api, a, "b")
+    account_deletion.remove_involuntary(db, p.owner_id, who)
+    db.commit()
+    assert api.get(V + f"/scenes/{p.id}", headers=direct).status_code == 404
+    assert accept(api, direct, sent[-1]).status_code == 404
+
+
+def test_bound_address_change(api: TestClient, db: Session) -> None:
+    from uuid import uuid4
+
+    from tests.test_organization_rules import signed
+
+    sub = uuid4().hex
+    a = login(api, "a")
+    b = login(api, "b", subject=sub)
+    p = place(db, profile(api, a)["organization"]["id"])
+    assert api.post(
+        V + f"/places/{p.id}/shares", headers=a, json={"email": "b@example.com", "role": "viewer"}
+    ).is_success
+    assert api.get(V + f"/scenes/{p.id}", headers=b).is_success
+    assert api.get(V + f"/scenes/{p.id}", headers=signed("changed", sub)).status_code == 404
+
+
+def test_protected_founder(api: TestClient) -> None:
+    state(api).settings.founder_emails = "one@example.com"
+    h = login(api, "one")
+    assert api.delete(V + "/me", headers=h).status_code == 403
+
+
+def test_already_closing(api: TestClient, db: Session, sent: list[str]) -> None:
+    a = home(api)
+    t = team(api, a)
+    join(api, sent, t, "b", "admin")
+    org = UUID(t["X-Organization"])
+    assert api.delete(V + "/organization", headers=t).is_success
+    before = db.get_one(Account, org).deleted_at
+    assert api.delete(V + "/me", headers=a).status_code == 202
+    assert db.get_one(Account, org, populate_existing=True).deleted_at == before
+
+
+def test_departure_is_atomic(api: TestClient, db: Session, sent: list[str]) -> None:
+    state(api).settings.founder_emails = "a@example.com"
+    a = login(api, "a")
+    who = UUID(profile(api, a)["id"])
+    join(api, sent, a, "b", "owner")
+    assert api.post(V + "/organization/leave", headers=a).is_success
+    assert db.get_one(Person, who).legacy_account_id not in (FOUNDER_ACCOUNT_ID, None)

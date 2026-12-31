@@ -93,6 +93,7 @@ def remove_involuntary(db: Session, org_id: uuid.UUID, person_id: uuid.UUID) -> 
     db.delete(row)
     audit.record(db, org_id, "membership.removed", person_id)
     person = db.get_one(Person, person_id, with_for_update=True)
+    organizations.remove_grants(db, org_id, person)
     if not org.deleted_at and person.legacy_account_id == org.id:
         org.principal_id = org.email = None
         org.kind = "team"

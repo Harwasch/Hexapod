@@ -292,27 +292,7 @@ def change(
             if person.legacy_account_id is None:
                 teams.new_home(db, person)
         audit.record(db, org.id, "membership.removed", person_id)
-        # Pending invitations and direct shares cannot silently undo removal.
-        if person.email:
-            for key in db.scalars(
-                delete(OrganizationInvite)
-                .where(
-                    OrganizationInvite.account_id == org.id,
-                    OrganizationInvite.email == person.email.lower(),
-                )
-                .returning(OrganizationInvite.id)
-            ):
-                audit.record(db, org.id, "invite.revoked", key)
-        for key in db.scalars(
-            delete(PlaceShare)
-            .where(
-                PlaceShare.account_id == org.id,
-                (PlaceShare.person_id == person_id)
-                | (PlaceShare.email == (person.email or "").lower()),
-            )
-            .returning(PlaceShare.id)
-        ):
-            audit.record(db, org.id, "share.revoked", key)
+        teams.remove_grants(db, org.id, person)
     result = member_read(person, row)
     db.commit()
     return result

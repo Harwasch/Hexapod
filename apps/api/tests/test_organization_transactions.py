@@ -167,7 +167,7 @@ def test_gate_to_write(
     )
 
 
-@pytest.mark.parametrize("kind", ["delivery", "teams", "build", "owner"])
+@pytest.mark.parametrize("kind", ["delivery", "teams", "build", "owner", "signups"])
 def test_budget_lock(api: TestClient, engine: Engine, db: Session, kind: str) -> None:
     a = login(api, "a")
     b = login(api, "b")
@@ -180,6 +180,19 @@ def test_budget_lock(api: TestClient, engine: Engine, db: Session, kind: str) ->
     s.new_teams_per_day = 3
     s.organization_plans = {"single": {"ownedTeams": 2}}
     home = db.get_one(Account, UUID(profile(api, login(api, "c"))["organization"]["id"]))
+    if kind == "signups":
+        from datetime import timedelta
+
+        from sqlalchemy import func, select
+
+        s.customer_new_accounts_per_day = 1 + (
+            db.scalar(
+                select(func.count()).where(
+                    Account.kind == "personal", Account.created_at > utcnow() - timedelta(days=1)
+                )
+            )
+            or 0
+        )
     if kind == "owner":
         from app.models.account import Person
 
@@ -192,6 +205,9 @@ def test_budget_lock(api: TestClient, engine: Engine, db: Session, kind: str) ->
         actor = person if first else other
         if kind == "delivery":
             usage.reserve_delivery(tx, s, org, actor, place_keys.digest("limited@example.com"))
+        elif kind == "signups":
+            usage.admit_new_account(tx, s)
+            tx.add(Account(kind="personal"))
         elif kind == "teams":
             usage.admit_team(tx, s, actor)
             tx.add(Account(kind="team"))
@@ -207,9 +223,8 @@ def test_budget_lock(api: TestClient, engine: Engine, db: Session, kind: str) ->
     spend(db, True)
 
     def compete() -> None:
-        with Session(engine) as tx:
-            with pytest.raises(RateLimited):
-                spend(tx, False)
+        with Session(engine) as tx, pytest.raises(RateLimited):
+            spend(tx, False)
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         pending = pool.submit(compete)
@@ -219,7 +234,8 @@ def test_budget_lock(api: TestClient, engine: Engine, db: Session, kind: str) ->
             while not pending.done() and monotonic() < deadline:
                 if db.scalar(
                     text(
-                        "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))"
+                        "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() "
+                        "AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))"
                     )
                 ):
                     waited = True
@@ -230,3 +246,43 @@ def test_budget_lock(api: TestClient, engine: Engine, db: Session, kind: str) ->
             db.commit()
         pending.result()
     assert waited
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_first_claim(api: TestClient, engine: Engine, db: Session, same: bool) -> None:
+    from threading import Barrier
+
+    from sqlalchemy import event, func, select
+
+    from app.models.account import AuditEvent
+
+    a = login(api, "a")
+    b = login(api, "b")
+    c = b if same else login(api, "b")
+    p = place(db, profile(api, a)["organization"]["id"])
+    r = api.post(
+        V + f"/places/{p.id}/shares", headers=a, json={"email": "b@example.com", "role": "viewer"}
+    )
+    assert r.is_success
+    barrier = Barrier(2)
+
+    def wait(conn: Any, cursor: Any, stmt: str, *args: Any) -> None:
+        if stmt.startswith("UPDATE place_shares"):
+            barrier.wait(timeout=15)
+
+    event.listen(engine, "before_cursor_execute", wait)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(api.get, V + f"/scenes/{p.id}", headers=h) for h in (b, c)]
+            assert sorted(job.result().status_code for job in jobs) == [200, 200 if same else 404]
+    finally:
+        event.remove(engine, "before_cursor_execute", wait)
+    assert barrier.n_waiting == 0
+    assert (
+        db.scalar(
+            select(func.count()).where(
+                AuditEvent.account_id == p.owner_id, AuditEvent.action == "share.claimed"
+            )
+        )
+        == 1
+    )
