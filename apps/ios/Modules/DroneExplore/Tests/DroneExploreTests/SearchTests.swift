@@ -66,3 +66,37 @@ import Testing
   #expect(map.approachRoute(from: far, home: home, box: h).isEmpty)
   #expect(map.alignPad(from: near, home: home, box: h) == nil)
 }
+
+@Test func footprintReasonsDistinguishMissingSparseImpreciseAndOldReturns() {
+  let world = SimulatedWorld()
+  var map = Volume(space: world.space, launch: world.launch.position)
+  map.observation = 3
+  let p = Point(0.08, 1.26, 0.08)
+  let box = Point(repeating: 0.22)
+  #expect(map.checkShaft(at: p, halfExtents: box).reason == "stationary box")
+  for x: Int32 in -2...2 {
+    for z: Int32 in -2...2 {
+      for y: Int32 in 1...12 { map.mark(Key(x, y, z), solid: false) }
+      let k = Key(x, 0, z)
+      map.terrain[k] = 0
+      var support = Support(seen: 3)
+      support.add(0, sigma: 0.02)
+      support.add(0, sigma: 0.02)
+      map.support[k] = support
+    }
+  }
+  let corner = Key(-1, 0, -1)
+  map.support[corner] = nil
+  #expect(map.checkShaft(at: p, halfExtents: box).reason == "missing range")
+  var sample = Support(seen: 2)
+  sample.add(0, sigma: 0.03)
+  map.support[corner] = sample
+  #expect(map.checkShaft(at: p, halfExtents: box).reason == "second range")
+  sample.add(0, sigma: 0.03)
+  map.support[corner] = sample
+  #expect(map.checkShaft(at: p, halfExtents: box).reason == "range older than 0.4 s")
+  sample.error = 0.06
+  map.support[corner] = sample
+  #expect(map.checkShaft(at: p, halfExtents: box).reason == "range error over 5 cm")
+  #expect(map.landingShaft(at: p, halfExtents: box) == .unknown)
+}

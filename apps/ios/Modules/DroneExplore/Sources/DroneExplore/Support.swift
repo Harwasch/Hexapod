@@ -46,9 +46,13 @@ extension Volume {
   /// A landing observation is a downward range image. Require direct returns
   /// everywhere, reject depth discontinuities, and check the intervening map.
   func landingShaft(at p: Point, halfExtents h: Point) -> LandingShaft {
-    guard p.sane, h.sane, h.min() >= 0, h.max() <= 2, fits(p, h, checkBelow: false),
-      let plane = ground(at: p.flat)
-    else { return .unknown }
+    checkShaft(at: p, halfExtents: h).shaft
+  }
+
+  func checkShaft(at p: Point, halfExtents h: Point) -> (shaft: LandingShaft, reason: String?) {
+    guard p.sane, h.sane, h.min() >= 0, h.max() <= 2, fits(p, h, checkBelow: false)
+    else { return (.unknown, "stationary box") }
+    guard let plane = ground(at: p.flat) else { return (.unknown, "ground plane") }
     let lo = Key(p - h)
     let hi = Key(p + h)
     var oldest = plane.seenAt
@@ -57,28 +61,29 @@ extension Volume {
     for x in lo.x...hi.x {
       for z in lo.z...hi.z {
         let col = Key(x, 0, z)
-        guard let s = support[col], s.seen >= 0, s.count >= 2,
-          s.error <= 0.05, observation - s.seen <= 0.4
-        else { return .unknown }
+        guard let s = support[col], s.seen >= 0 else { return (.unknown, "missing range") }
+        guard s.count >= 2 else { return (.unknown, "second range") }
+        guard s.error <= 0.05 else { return (.unknown, "range error over 5 cm") }
+        guard observation - s.seen <= 0.4 else { return (.unknown, "range older than 0.4 s") }
         guard let prior = terrain[col], abs(prior - s.height) <= 0.10,
           s.high - s.low <= 0.18
-        else { return .blocked }
+        else { return (.blocked, "ground discontinuity") }
         oldest = min(oldest, s.seen)
         top = max(top, s.height)
         bottom = min(bottom, s.height)
         let floor = Key(Point(0, s.height + 0.04, 0)).y
-        guard floor < lo.y, hi.y - floor < 128 else { return .unknown }
+        guard floor < lo.y, hi.y - floor < 128 else { return (.unknown, "shaft height") }
         for y in (floor + 1)...hi.y {
           let k = Key(x, y, z)
-          if state(k) == .solid { return .blocked }
-          if !open(k, lifting: false) { return .unknown }
+          if state(k) == .solid { return (.blocked, "solid in shaft") }
+          if !open(k, lifting: false) { return (.unknown, "unknown cell in shaft") }
         }
       }
     }
     guard plane.slope <= 0.14, top - bottom <= 0.10, oldest >= 0,
       permitted(p, Point(p.x, bottom, p.z), h)
-    else { return .blocked }
-    return .clear(surfaceHeight: plane.height, seenAt: oldest)
+    else { return (.blocked, "slope, relief or boundary") }
+    return (.clear(surfaceHeight: plane.height, seenAt: oldest), nil)
   }
 
   func nearestLandingSpot(from p: Point, halfExtents h: Point) -> Point? {

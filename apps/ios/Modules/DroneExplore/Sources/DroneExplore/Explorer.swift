@@ -351,7 +351,8 @@ public actor DroneExplorer: DroneExploring {
     } else if lateral >= 0.10 {
       padWaitReason = "pad alignment"
     } else {
-      switch map.landingShaft(at: p, halfExtents: footprint) {
+      let check = map.checkShaft(at: p, halfExtents: footprint)
+      switch check.shaft {
       case .clear(_, let seen):
         if (0...0.5).contains(now - seen) {
           padPass.finish()
@@ -359,8 +360,7 @@ public actor DroneExplorer: DroneExploring {
           return land()
         }
         padWaitReason = "stale footprint"
-      case .blocked: padWaitReason = "blocked shaft"
-      case .unknown: padWaitReason = "incomplete footprint or shaft"
+      case .blocked, .unknown: padWaitReason = check.reason
       }
     }
     guard padPass.start(at: now, position: p, home: home, yaw: body.yaw, final: true) else {
