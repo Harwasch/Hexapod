@@ -702,3 +702,52 @@ def test_support_boundaries(rights: TestClient, settings: Settings, db: Session)
         ).status_code
         == 404
     )
+
+
+def test_existing_devices(rights: TestClient, db: Session, settings: Settings) -> None:
+    from app.models.privacy import Consent
+
+    settings.livekit_url = "wss://example.com"
+    settings.livekit_api_secret = uuid4().hex
+    settings.livekit_api_key = uuid4().hex
+    settings.browser_camera = "on"
+    headers = bearer(settings.api_write_token or "")
+    payload = {"name": "Room", "scanId": str(uuid4()), "choice": "new"}
+
+    def choices(place: UUID) -> list[str]:
+        return list(
+            db.scalars(
+                select(Consent.version).where(
+                    Consent.guest_id == place, Consent.withdrawn_at.is_(None)
+                )
+            )
+        )
+
+    def consent(version: str) -> dict[str, str]:
+        return headers | {"X-Recording-Consent": version}
+
+    settings.data_export = False
+    started = rights.post(V + "/places/phone", headers=headers, json=payload)
+    assert started.status_code == 201
+    place = UUID(started.json()["sceneId"])
+    assert not choices(place)
+    settings.data_export = True
+    assert rights.post(V + "/places/phone", headers=headers, json=payload).status_code == 403
+    assert rights.post(V + "/places/phone", headers=consent("1"), json=payload).is_success
+    assert choices(place) == ["1"]
+    payload["scanId"] = str(uuid4())
+    another = rights.post(V + "/places/phone", headers=consent("1"), json=payload)
+    assert choices(UUID(another.json()["sceneId"])) == ["1"]
+    scene = Scene(name="Office")
+    db.add(scene)
+    db.commit()
+    camera = V + f"/places/{scene.id}/browser-camera"
+    join = rights.post(camera, headers=consent("1"), json={"device": uuid4().hex})
+    assert join.is_success
+    assert choices(scene.id) == ["1"]
+    upload = camera + "/" + join.json()["sensorId"] + "/recordings"
+    body = {"startedAt": utcnow().isoformat(), "durationS": 4}
+    settings.recording_version = "2"
+    assert rights.post(upload, headers=consent("1"), json=body).status_code == 403
+    assert rights.post(upload, headers=consent("2"), json=body).is_success
+    assert choices(scene.id) == ["2"]
