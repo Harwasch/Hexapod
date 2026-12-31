@@ -1,0 +1,156 @@
+import { accountReady, customerToken } from "../scene/account";
+import type { Schema, Role } from "./access";
+
+const base = (import.meta.env.VITE_API_BASE_URL ?? "") + "/api/v1";
+const valid = /^[A-Za-z0-9_-]{43}$/;
+export function receive() {
+  const match = /^#(invite|share|link)(?:[/=]|$)/.exec(location.hash);
+  if (!match) return null;
+  const value = location.hash.slice(match[0].length);
+  const url = new URL(location.href);
+  url.hash = "";
+  history.replaceState(history.state, "", url);
+  return { kind: match[1], token: valid.test(value) ? value : "" };
+}
+
+export class Refused extends Error {
+  constructor(readonly status: number) {
+    super("Request refused");
+  }
+}
+
+async function request(
+  path: string,
+  headers: Record<string, string>,
+  method = "GET",
+  body?: object,
+) {
+  const response = await fetch(base + path, {
+    headers: body ? { ...headers, "Content-Type": "application/json" } : headers,
+    method,
+    body: body ? JSON.stringify(body) : undefined,
+    cache: "no-store",
+    credentials: "omit",
+    referrerPolicy: "no-referrer",
+    redirect: "error",
+    signal: AbortSignal.timeout(30000),
+  });
+  if (!response.ok) throw new Refused(response.status);
+  return response;
+}
+
+function segment(id: string) {
+  if (!/^[a-zA-Z0-9_-]+$/.test(id)) throw new Refused(404);
+  return id;
+}
+
+/** Pin both the sign-in and the selected tenant, including across asynchronous refresh. */
+export function client(session: string, org?: string) {
+  function check() {
+    if (!session || customerToken() !== session) throw new Refused(401);
+  }
+  async function call<T = void>(
+    path: string,
+    method = "GET",
+    body?: object,
+    tenant = org,
+  ): Promise<T> {
+    await accountReady();
+    check();
+    const headers: Record<string, string> = { Authorization: "Bearer " + session };
+    if (tenant) headers["X-Organization"] = tenant;
+    const response = await request(path, headers, method, body);
+    const value: unknown =
+      response.status === 204
+        ? undefined
+        : path.startsWith("/activity.csv")
+          ? await response.blob()
+          : await response.json();
+    check();
+    return value as T;
+  }
+  const shares = (place: string) => "/places/" + segment(place) + "/shares";
+  return {
+    async profile() {
+      const profile = await call<Schema["MyProfile"]>("/people/me");
+      if (profile.organization.purgeAfter || (org && org !== profile.organization.id))
+        throw new Refused(404);
+      return profile;
+    },
+    rename: (name: string) => call("/people/me", "PATCH", { name }),
+    organizations: () => call<Schema["OrganizationRead"][]>("/organizations"),
+    create: (name: string) => call<Schema["OrganizationRead"]>("/organizations", "POST", { name }),
+    configure: (body: Schema["OrganizationUpdate"]) => call("/organization", "PATCH", body),
+    transfer: (personId: string) =>
+      call<Schema["OrganizationRead"]>("/organization/transfer", "POST", { personId }),
+    deleteOrganization: () => call<Schema["OrganizationDeletion"]>("/organization", "DELETE"),
+    cancelDeletion: (id: string) =>
+      call<Schema["OrganizationRead"]>("/organization/cancel-deletion", "POST", undefined, id),
+    leave: () => call("/organization/leave", "POST"),
+    limits: () => call<Schema["Entitlements"]>("/entitlements"),
+    members: () => call<Schema["OrganizationMember"][]>("/memberships"),
+    role: (id: string, role: Role) => call("/memberships/" + segment(id), "PATCH", { role }),
+    remove: (id: string) => call("/memberships/" + segment(id), "DELETE"),
+    invites: () => call<Schema["OrganizationInviteRead"][]>("/invites"),
+    invite: (email: string, role: Role) => call("/invites", "POST", { email, role }),
+    resend: (id: string) => call("/invites/" + segment(id) + "/resend", "POST"),
+    revoke: (id: string) => call("/invites/" + segment(id), "DELETE"),
+    accept: (token: string) =>
+      call<Schema["OrganizationRead"]>("/invites/accept", "POST", { token }),
+    async places() {
+      return (await call<Schema["SceneRead"][]>("/scenes")).filter(
+        (p) => !p.deletedAt && !p.mergedInto,
+      );
+    },
+    shares: (place: string) => call<Schema["PlaceShareRead"][]>(shares(place)),
+    share: (place: string, email: string, role: "viewer" | "editor") =>
+      call(shares(place), "POST", { email, role }),
+    link: (place: string, days: Schema["OrganizationRead"]["maxLinkDays"]) =>
+      call<Schema["IssuedShareLink"]>("/places/" + segment(place) + "/links", "POST", {
+        days,
+      }),
+    unshare: (place: string, id: string) => call(shares(place) + "/" + segment(id), "DELETE"),
+    async activity(query: string) {
+      const rows = await call<Schema["ActivityRead"][]>("/activity" + query);
+      if (rows.some((row) => row.accountId !== org)) throw new Refused(404);
+      return rows;
+    },
+    csv: (query: string) => call<Blob>("/activity.csv" + query),
+  };
+}
+export type Client = ReturnType<typeof client>;
+
+export function shareUrl(token: string) {
+  if (!valid.test(token)) throw new Refused(404);
+  return location.origin + "/scene.html#link/" + token;
+}
+
+/** No general-purpose authenticated fetch escapes a redeemed link. */
+export async function shared(token: string) {
+  if (!valid.test(token)) throw new Refused(404);
+  const response = await request("/shares/open", {}, "POST", { token });
+  const { sceneId, expiresAt, bearer } = (await response.json()) as Schema["SharedSession"];
+  const path = "/scenes/" + segment(sceneId);
+  function check() {
+    if (!bearer || !(Date.parse(expiresAt) > Date.now())) throw new Refused(404);
+  }
+  check();
+  async function read(suffix: string) {
+    check();
+    return request(path + suffix, { Authorization: "Bearer " + bearer });
+  }
+  return {
+    expiresAt,
+    async scene() {
+      const data = (await (await read("")).json()) as Schema["SceneRead"];
+      check();
+      if (data.id !== sceneId) throw new Refused(404);
+      return data;
+    },
+    async thumbnail(version: number) {
+      const blob = await (await read("/thumbnail/" + segment(String(version)))).blob();
+      check();
+      return blob;
+    },
+  };
+}
