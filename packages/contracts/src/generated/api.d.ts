@@ -9099,7 +9099,7 @@ export interface components {
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
              */
-            type: "provider" | "recording";
+            type: "drawProvider" | "provider" | "recording";
         };
         /** Claim */
         Claim: {
@@ -15885,6 +15885,7 @@ export interface components {
         /** PrivacyRead */
         PrivacyRead: {
             deletion?: components["schemas"]["DeletionImpact"] | null;
+            drawProvider?: components["schemas"]["ProviderChoice"] | null;
             export?: components["schemas"]["ExportStatus"] | null;
             provider?: components["schemas"]["ProviderChoice"] | null;
             /** Recording */

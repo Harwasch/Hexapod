@@ -215,6 +215,7 @@ class Settings(BaseSettings):
     data_export: bool = False
     recording_version: str = Field(default="", max_length=64)
     provider_version: str = Field(default="", max_length=64)
+    draw_provider_version: str = Field(default="", max_length=64)
     apple_client_id: str | None = None
     apple_client_secret: SecretStr | None = Field(default=None, repr=False)
     terms_version: str = Field(default="", max_length=64)

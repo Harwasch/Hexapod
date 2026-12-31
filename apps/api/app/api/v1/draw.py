@@ -18,7 +18,7 @@ from app.models.base import utcnow
 from app.models.draw import DrawView
 from app.models.scene import Calibration, Scene, SceneScan, Sensor
 from app.schemas import draw as s
-from app.services import alert_spend, audit, draw, live_wake
+from app.services import alert_spend, audit, consents, draw, live_wake
 from app.services.errors import ConflictError, ForbiddenError, NotFoundError
 from app.services.photo_poses import draw_snapshot
 from app.services.scene_history import deleted_sensors
@@ -153,7 +153,9 @@ def leased(
 
 
 @router.get("/status", dependencies=owner)
-def draw_status(scene_id: UUID, settings: SettingsDep, db: DbSession) -> s.DrawStatus:
+def draw_status(
+    request: Request, scene_id: UUID, settings: SettingsDep, db: DbSession
+) -> s.DrawStatus:
     now = utcnow()
     phones = draw.placed_phones(db, scene_id)
     sensors = db.execute(
@@ -171,6 +173,14 @@ def draw_status(scene_id: UUID, settings: SettingsDep, db: DbSession) -> s.DrawS
         .order_by(Sensor.name, Sensor.id)
     )
     models = draw.models(settings)
+    if (
+        settings.rights
+        and "atlas" in models
+        and not consents.current(
+            db, caller_of(request).person_id, consents.DRAW_PROVIDER, settings.draw_provider_version
+        )
+    ):
+        models.remove("atlas")
     balances = {m: draw.remaining(db, settings, now, m) / draw.USD for m in models}
     return s.DrawStatus(
         enabled=True,
@@ -191,9 +201,18 @@ def draw_status(scene_id: UUID, settings: SettingsDep, db: DbSession) -> s.DrawS
 
 @router.post("", dependencies=owner, status_code=202)
 def request_draw(
-    scene_id: UUID, value: s.DrawRequest, settings: SettingsDep, db: DbSession
+    request: Request, scene_id: UUID, value: s.DrawRequest, settings: SettingsDep, db: DbSession
 ) -> s.DrawJob:
+    decision = None
+    if settings.rights and value.model == "atlas":
+        decision = consents.current(
+            db, caller_of(request).person_id, consents.DRAW_PROVIDER, settings.draw_provider_version
+        )
+        if not decision:
+            raise ForbiddenError("World Labs consent required.")
     row = draw.reserve(db, settings, scene_id, value)
+    if decision and row in db.new:
+        row.request = {**row.request, "draw_consent": str(decision.id)}
     if settings.organizations:
         if row in db.new:
             db.flush()
@@ -297,7 +316,7 @@ def draw_phones(scene_id: UUID, db: DbSession) -> list[UUID]:
 
 @router.post("/claim", dependencies=worker)
 def claim_draw(
-    scene_id: UUID, db: DbSession, value: s.DrawClaimRequest | None = None
+    settings: SettingsDep, scene_id: UUID, db: DbSession, value: s.DrawClaimRequest | None = None
 ) -> s.DrawClaim | None:
     now = utcnow()
     draw.expire(db, now, scene_id)
@@ -333,7 +352,11 @@ def claim_draw(
         .limit(1)
         .with_for_update(skip_locked=True)
     )
-    if row is None or (audit.enabled(db) and not shown(db, scene_id, [row])):
+    if (
+        row is None
+        or (audit.enabled(db) and not shown(db, scene_id, [row]))
+        or not consents.draw_allowed(db, settings, scene_id, row.request)
+    ):
         db.commit()
         return None
     if "diagnostics" in row.request:
@@ -435,6 +458,8 @@ def draw_progress(
     hidden = sensor(db, scene_id, UUID(sensor_id)) if sensor_id else None
     if value.stage == "drawing":
         room_source(db, scene_id)
+        if not consents.draw_allowed(db, settings, scene_id, row.request):
+            raise ForbiddenError("Draw unavailable.")
     draw.progress(db, settings, row, value, hidden)
     if value.stage == "drawing":
         audit.record(db, FOUNDER_ACCOUNT_ID, "draw.authorized", row.id)

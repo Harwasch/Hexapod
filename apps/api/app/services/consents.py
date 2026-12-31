@@ -15,6 +15,7 @@ from app.services import audit
 from app.services.errors import ConflictError, ForbiddenError
 
 PROVIDER = "Anthropic"
+DRAW_PROVIDER = "World Labs"
 RECORDING = "Recording"
 Purpose = Literal["modeling", "alerts"]
 
@@ -168,3 +169,31 @@ def phone_question(db: Session, settings: Settings, capture: UUID, version: str 
     if not settings.provider_version or version != settings.provider_version:
         raise ForbiddenError("Anthropic consent required.")
     db.add(Consent(guest_capture_id=capture, document=PROVIDER, version=version, surface="phone"))
+
+
+def draw_allowed(
+    db: Session, settings: Settings, scene_id: UUID, request: dict[str, object]
+) -> bool:
+    """Only the original decision can authorize a queued Atlas job."""
+    if not settings.rights or request["model"] != "atlas":
+        return True
+    decision = request.get("draw_consent")
+    if not isinstance(decision, str) or not settings.draw_provider_version:
+        return False
+    return bool(
+        db.scalar(
+            select(Consent.id)
+            .join(Person, Person.id == Consent.person_id)
+            .join(Membership, Membership.person_id == Person.id)
+            .join(Scene, Scene.owner_id == Membership.account_id)
+            .where(
+                Scene.id == scene_id,
+                Membership.role.in_(("owner", "admin", "editor")),
+                Person.deleted_at.is_(None),
+                Consent.id == UUID(decision),
+                Consent.document == DRAW_PROVIDER,
+                Consent.version == settings.draw_provider_version,
+                Consent.withdrawn_at.is_(None),
+            )
+        )
+    )

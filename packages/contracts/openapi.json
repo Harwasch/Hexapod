@@ -6480,7 +6480,8 @@
           "type": {
             "enum": [
               "recording",
-              "provider"
+              "provider",
+              "drawProvider"
             ],
             "title": "Type",
             "type": "string"
@@ -26186,6 +26187,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/DeletionImpact"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "drawProvider": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProviderChoice"
               },
               {
                 "type": "null"
@@ -58783,6 +58794,7 @@
                 "discriminator": {
                   "mapping": {
                     "delete": "#/components/schemas/DeleteAccount",
+                    "drawProvider": "#/components/schemas/Choice",
                     "export": "#/components/schemas/Export",
                     "provider": "#/components/schemas/Choice",
                     "recording": "#/components/schemas/Choice",

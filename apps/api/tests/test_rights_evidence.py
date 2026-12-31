@@ -279,3 +279,126 @@ def test_unlinked_pose_erasure(
         )
     db.rollback()
     assert db.scalar(select(PhotoPose)) and db.get(Capture, capture.id)
+
+
+def test_draw_choice(
+    rights: TestClient,
+    settings: Settings,
+    db: Session,
+    storage: S3Storage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services import live_wake
+    from app.storage import get_storage
+    from tests.test_draw import payload
+    from tests.test_draw_organizations import room
+    from tests.test_organizations import V
+
+    monkeypatch.setattr(live_wake.WAKER, "nudge", lambda _: None)
+    rights.app.dependency_overrides[get_storage] = lambda: storage  # type: ignore[attr-defined]
+    head, scan, _ = mesh_place(db)
+    worker = room(rights)
+    founder = login(rights, "founder")
+    customer = login(rights, "customer")
+    url = f"{V}/scenes/{head.id}/draw"
+
+    def offered() -> list[str]:
+        return list(rights.get(url + "/status", headers=founder).json()["models"])
+
+    settings.data_export = False
+    assert offered() == ["atlas"]
+    settings.data_export = True
+    assert offered() == []
+    assert "drawProvider" not in rights.get(P, headers=founder).json()
+    decision = {"type": "drawProvider", "enabled": True}
+    assert rights.post(P, headers=founder, json=decision).status_code == 409
+    settings.draw_provider_version = "first"
+    assert "drawProvider" not in rights.get(P, headers=customer).json()
+    assert rights.post(P, headers=customer, json=decision).status_code == 403
+    assert rights.post(P, headers=founder, json={"type": "provider", "enabled": True}).is_success
+    assert rights.get(P, headers=founder).json()["drawProvider"] == {
+        "name": "World Labs",
+        "enabled": False,
+    }
+    assert offered() == []
+    value = payload(automatic=True)
+    assert rights.post(url, headers=founder, json=value).status_code == 403
+    assert rights.post(P, headers=founder, json=decision).is_success
+    assert rights.get(P, headers=founder).json()["drawProvider"]["enabled"]
+    assert offered() == ["atlas"]
+    response = rights.post(url, headers=founder, json=value)
+    assert response.status_code == 202
+    key = response.json()["id"]
+    assert rights.post(url, headers=founder, json=value).json()["id"] == key
+    settings.draw_provider_version = "new"
+    assert rights.post(url + "/claim", headers=worker).json() is None
+    settings.draw_provider_version = "first"
+    lease = rights.post(url + "/claim", headers=worker).json()["lease"]
+    progress = url + "/jobs/" + key + "/progress"
+    assert rights.post(
+        progress, headers=worker, json={"lease": lease, "stage": "preparing"}
+    ).is_success
+    body = dict(
+        lease=lease,
+        stage="drawing",
+        estimateUsd=0.04,
+        sourceSensorIds=[str(scan.sensor_id)],
+        atlasFrames=2,
+    )
+    assert rights.post(P, headers=founder, json=decision | {"enabled": False}).is_success
+    assert rights.post(progress, headers=worker, json=body).status_code == 403
+    assert rights.post(P, headers=founder, json=decision).is_success
+    assert rights.post(progress, headers=worker, json=body).status_code == 403
+    assert rights.post(url + "/jobs/" + key + "/cancel", headers=founder).is_success
+    key = rights.post(url, headers=founder, json=payload()).json()["id"]
+    lease = rights.post(url + "/claim", headers=worker).json()["lease"]
+    progress = url + "/jobs/" + key + "/progress"
+    assert rights.post(
+        progress, headers=worker, json={"lease": lease, "stage": "preparing"}
+    ).is_success
+    assert rights.post(progress, headers=worker, json=body | {"lease": lease}).is_success
+
+
+def test_draw_worker(rights: TestClient, db: Session, settings: Settings) -> None:
+    from app.models.account import Membership, Person
+    from app.models.privacy import Consent
+    from app.services import consents
+    from tests.test_organizations import profile
+
+    h = login(rights, "a")
+    org = home(rights, h)
+    person = UUID(profile(rights, h)["id"])
+    member = db.get_one(Membership, (org, person))
+    settings.draw_provider_version = "current"
+    choice = Consent(person_id=person, document="World Labs", version="current", surface="web")
+    place = Scene(name="One", owner_id=org)
+    other = Scene(name="Other", owner_id=home(rights, login(rights, "b")))
+    db.add_all([choice, place, other])
+    db.flush()
+
+    def allowed() -> bool:
+        db.flush()
+        return consents.draw_allowed(
+            db, settings, place.id, {"model": "atlas", "draw_consent": str(choice.id)}
+        )
+
+    assert allowed()
+    assert not consents.draw_allowed(db, settings, place.id, {"model": "atlas"})
+    assert not consents.draw_allowed(
+        db, settings, other.id, {"model": "atlas", "draw_consent": str(choice.id)}
+    )
+    assert consents.draw_allowed(db, settings, other.id, {"model": "worldverse"})
+    settings.draw_provider_version = choice.version = ""
+    assert not allowed()
+    settings.draw_provider_version = choice.version = "current"
+    choice.document = "Anthropic"
+    assert not allowed()
+    choice.document = "World Labs"
+    member.role = "viewer"
+    assert not allowed()
+    member.role = "owner"
+    db.get_one(Person, person).deleted_at = utcnow()
+    assert not allowed()
+    settings.data_export = False
+    assert consents.draw_allowed(db, settings, place.id, {"model": "atlas"})
+    db.rollback()

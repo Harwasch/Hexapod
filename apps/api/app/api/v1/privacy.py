@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import DbSession, SettingsDep, Storage
 from app.api.gate import lock_member
 from app.api.v1.account import SignedIn, own_place, require_fresh_sign_in
-from app.models.account import AccessLog, Account, Person, SupportGrant
+from app.models.account import FOUNDER_ACCOUNT_ID, AccessLog, Account, Person, SupportGrant
 from app.models.base import utcnow
 from app.models.privacy import AccountErasure
 from app.models.scene import Scene
@@ -36,7 +36,7 @@ class Agreement(Model):
 
 
 class Choice(Model):
-    type: Literal["recording", "provider"]
+    type: Literal["recording", "provider", "drawProvider"]
     enabled: StrictBool
     surface: Surface = "web"
 
@@ -122,6 +122,7 @@ class PrivacyRead(Model):
     recording: bool
     retention: Literal[30, 90, 365] | None
     provider: ProviderChoice | None = None
+    draw_provider: ProviderChoice | None = None
     support: PrivacySupport | None = None
     deletion: DeletionImpact | None = None
     export: ExportStatus | None = None
@@ -217,6 +218,13 @@ def privacy(db: DbSession, settings: SettingsDep, caller: SignedIn) -> dict[str,
                 consents.current(db, person, consents.PROVIDER, settings.provider_version)
             ),
         }
+    if org.id == FOUNDER_ACCOUNT_ID and settings.draw_provider_version:
+        result["drawProvider"] = {
+            "name": consents.DRAW_PROVIDER,
+            "enabled": bool(
+                consents.current(db, person, consents.DRAW_PROVIDER, settings.draw_provider_version)
+            ),
+        }
     if caller.role in ("owner", "admin"):
         result["support"] = support(db, org)
     return result
@@ -242,11 +250,13 @@ def change(
     if isinstance(value, Export):
         data_export.request(db, person)
     elif isinstance(value, Choice):
-        name, version = (
-            (consents.RECORDING, settings.recording_version)
-            if value.type == "recording"
-            else (consents.PROVIDER, settings.provider_version)
-        )
+        if value.type == "drawProvider" and org.id != FOUNDER_ACCOUNT_ID:
+            raise ForbiddenError("Draw unavailable.")
+        name, version = {
+            "recording": (consents.RECORDING, settings.recording_version),
+            "provider": (consents.PROVIDER, settings.provider_version),
+            "drawProvider": (consents.DRAW_PROVIDER, settings.draw_provider_version),
+        }[value.type]
         consents.decide(db, org.id, person.id, name, version, value.surface, value.enabled)
     elif isinstance(value, Retention):
         if caller.role != "owner":
