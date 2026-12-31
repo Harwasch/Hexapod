@@ -182,5 +182,7 @@ def test_random_source(
     invite = issue(api, h, "b")
     assert api.post(V + f"/invites/{invite}/resend", headers=h).is_success
     link = api.post(V + f"/places/{p.id}/links", headers=h, json={}).json()
-    assert len(set(created)) == 3
-    assert created == [*sent, link["token"]]
+    assert created == [link["token"]]
+    assert sent[0] == sent[1] and len(sent[0]) == 43
+    issue(api, h, "another")
+    assert len({sent[0], sent[-1], link["token"]}) == 3

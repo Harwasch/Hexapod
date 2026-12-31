@@ -333,3 +333,77 @@ describe("customer sign-in", () => {
     expect(assign).toHaveBeenCalledWith("https://accounts.google.com/o");
   });
 });
+
+describe("Google return", () => {
+  const original = location.href;
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    sessionStorage.clear();
+    history.replaceState(null, "", original);
+  });
+  async function trip(selfHosted: boolean, fragment: string) {
+    vi.stubEnv("VITE_ORGANIZATIONS", "true");
+    vi.stubEnv("VITE_AUTH_SELF_HOSTED", String(selfHosted));
+    history.replaceState(null, "", "/scene.html#" + fragment);
+    const account = await load();
+    const runtime = await import("../account/runtime");
+    const assign = vi.fn();
+    const url = new URL(location.href);
+    callbacks.length = 0;
+    vi.stubGlobal("location", { origin: url.origin, href: url.href, hash: url.hash, assign });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_url: string, init: RequestInit) => {
+        if (typeof init.body !== "string") throw Error();
+        callbacks.push((JSON.parse(init.body) as { callbackURL: string }).callbackURL);
+        return Promise.resolve(Response.json({ url: "https://accounts.google.com/" }));
+      }),
+    );
+    await account.signInGoogle();
+    vi.unstubAllGlobals();
+    expect(assign).toHaveBeenCalledOnce();
+    expect(callbacks).toHaveLength(1);
+    expect(callbacks[0]).not.toContain(fragment.split("=").at(-1));
+    history.replaceState(null, "", callbacks[0]);
+    vi.resetModules();
+    return runtime;
+  }
+  it.each([false, true])("restores a pending invitation once, self-hosted %s", async (hosted) => {
+    const token = "z".repeat(43);
+    await trip(hosted, "invite=" + token);
+    const back = await import("../account/runtime");
+    expect(back.current()).toMatchObject({ kind: "invite", token });
+    expect(location.hash).toBe("");
+    expect(sessionStorage.length).toBe(0);
+    vi.resetModules();
+    expect((await import("../account/runtime")).current()).toBeNull();
+  });
+  it.each([false, true])("opens the emailed place after return, self-hosted %s", async (hosted) => {
+    const place = crypto.randomUUID();
+    await trip(hosted, place);
+    await import("../account/runtime");
+    expect(location.hash).toBe("#" + place);
+    expect(sessionStorage.length).toBe(0);
+  });
+  it("restores the invitation when the self-hosted service returns a challenge", async () => {
+    const token = "z".repeat(43);
+    await trip(true, "invite=" + token);
+    history.replaceState(null, "", "/scene.html");
+    const back = await import("../account/runtime");
+    expect(back.current()).toBeNull();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ required: true })));
+    expect(await back.runtime.services.security!.challenge()).toBe(true);
+    expect(back.current()).toMatchObject({ kind: "invite", token });
+    expect(sessionStorage.length).toBe(0);
+  });
+  it.each(["closed", "expired"])("discards the %s invitation", async (reason) => {
+    const old = await trip(false, "invite=" + "z".repeat(43));
+    expect(sessionStorage.length).toBe(1);
+    if (reason === "closed") old.discard();
+    else vi.spyOn(Date, "now").mockReturnValue(Date.now() + 15 * 60_000);
+    expect((await import("../account/runtime")).current()).toBeNull();
+    expect(sessionStorage.length).toBe(0);
+  });
+});

@@ -431,11 +431,11 @@ def test_invitation(api: TestClient, db: Session, sent: list[str]) -> None:
         == 404
     )
     assert api.post(S + "resend", headers=h, json=value).is_success
-    assert len(sent) == 2 and sent[0] != sent[1]
+    assert len(sent) == 2 and sent[0] == sent[1]
     pending = db.get_one(OrganizationInvite, UUID(invite["id"]))
     assert pending.invited_by == owner
     assert timedelta(days=6) < pending.expires_at - utcnow() <= timedelta(days=7)
-    for secret, code in zip([*sent, sent[1]], [404, 200, 404], strict=True):
+    for secret, code in zip(sent, [200, 404], strict=True):
         assert (
             api.post(V + "/invites/accept", headers=recipient, json={"token": secret}).status_code
             == code

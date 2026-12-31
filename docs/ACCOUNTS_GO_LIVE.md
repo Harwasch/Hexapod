@@ -12,12 +12,12 @@
 
 The pinned script covers the steps through 0082. Before enabling Teams, repeat the return drill with both installers at `0083_shared_guard`. Keep 0083 installed throughout any return. Check that a personal deletion completes, a shared home stays available to its members, and a pending team stays intact through two retention passes. Resume team deletion with the current workers. The return runtime supports personal deletion only. A shared-home deletion is refused by the database and that runtime can report a server error.
 
-Use a private PostgreSQL 18 restore at `0091_photo_poses`. Stop other clients and jobs. Use the joined checkout with its API environment and a separate return checkout at `352d14516`. The script checks the committed API and installer against `f5bbc30db` and the return commit. It ignores working edits.
+Use a private PostgreSQL 18 restore at `0091_photo_poses`. Stop other clients and jobs. Use the joined checkout with its API environment and a separate return checkout at `352d14516`. Set `RELEASE` to the full commit ID approved for release. The joined checkout must be at that commit and include the joined history. Keep both checkouts clean, including untracked files in the paths being rehearsed.
 
 Set `COPY_HOST` and `LIVE_HOST` to the exact direct hostnames. Supply the copy’s PostgreSQL URL in `COPY_DATABASE_URL` or put it alone in a private file with mode 600 and set `COPY_DATABASE_FILE` to its path. Require TLS on remote connections. Set `WAY_BACK` to the return checkout and `STATE` to a new file path in a private directory outside the repository. From the joined checkout run
 
 ```sh
-apps/api/.venv/bin/python -IB scripts/accounts-rehearsal . "$WAY_BACK" "$STATE"
+apps/api/.venv/bin/python -IB scripts/accounts-rehearsal . "$WAY_BACK" "$RELEASE" "$STATE"
 ```
 
 The upgrade stays on the copy. The test places roll back. Cleanup only counts rows. Keep the final JSON line. Proceed only on a pass with no probe errors and both maximum pauses under one second. To continue after an interruption, repeat with `--resume` and the same state file. If the upgrade timing is incomplete, repeat on a fresh restore.
@@ -48,6 +48,8 @@ WHERE p.legacy_account_id = a.id AND p.last_account_id = a.id
 ## Later releases
 
 Approve one row at a time. Rebuild the website for public settings. Keep keys private. Server tests turn on features separately. The full server suite has not run with every feature on. Check sign-in, the browser journey and database isolation together before launch. Each row still needs its real check.
+
+For Teams, set the repository variable `STAGING_VITE_ORGANIZATIONS` to `true` on the test copy, then `VITE_ORGANIZATIONS` to `true` for live after verification. Deploy both the API and website each time. Each workflow uses that one variable for Fly’s `ORGANIZATIONS` and the web build’s `VITE_ORGANIZATIONS`. Leave any separate Fly override unset. Both sites use the sign-in service from `CUSTOMER_AUTH_BASE_URL` in `fly.toml`. Set the mail settings on each API with its own website origin. To turn Teams off, remove the variable and redeploy both.
 
 | Step and what you provide                                                                                                               | Settings                                                                                                         | Evidence and check before continuing                                                                                                  | Way back                                                                 |
 | --------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |

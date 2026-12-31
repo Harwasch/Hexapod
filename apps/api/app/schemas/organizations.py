@@ -111,6 +111,10 @@ class PlaceShareRead(Model):
     expires_at: datetime | None
 
 
+class PlaceShareDelivery(PlaceShareRead):
+    delivery: Literal["sent", "unknown", "unconfigured"] = "unconfigured"
+
+
 class IssuedShareLink(PlaceShareRead):
     token: str
 

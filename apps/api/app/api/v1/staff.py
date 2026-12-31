@@ -5,7 +5,6 @@ import secrets
 from base64 import b64encode
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import timedelta
 from typing import Annotated
 from uuid import UUID
 
@@ -44,7 +43,6 @@ from app.services import (
     entitlements,
     invite_mail,
     organizations,
-    place_keys,
     signin,
     staff,
     staff_billing,
@@ -304,13 +302,7 @@ def resend(op: Op, value: schema.StaffInvite, request: Request, settings: Settin
         raise NotFoundError("invitation", "")
     if row.role == "owner":
         signin.fresh(db, caller_of(request).signin_session, "transfer", team=True)
-    sender = invite_mail.delivery(request)
-    usage.reserve_delivery(db, settings, org.id, op.person, place_keys.digest(row.email))
-    secret = secrets.token_urlsafe(32)
-    row.token_hash = place_keys.digest(secret)
-    row.expires_at = utcnow() + timedelta(days=7)
-    db.flush()
-    sender.send(row.email, secret)
+    invite_mail.send_invitation(request, db, row, row.role, op.person, staff=True)
     op.finish(value, org.id, row.id)
 
 

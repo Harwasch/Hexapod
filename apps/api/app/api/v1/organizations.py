@@ -12,7 +12,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import AwareDatetime
-from sqlalchemy import Select, delete, or_, select
+from sqlalchemy import Select, delete, literal_column, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, SettingsDep
@@ -48,7 +48,7 @@ from app.services.entitlements import limits, plan_for, read_only
 from app.services.errors import ConflictError, ForbiddenError, InvalidInputError, NotFoundError
 from app.services.ratelimit import client_key, limits_of
 
-INVITE_LIFE = timedelta(days=7)
+INVITE_LIFE = invite_mail.INVITE_LIFE
 
 router = APIRouter(tags=["organizations"])
 
@@ -378,23 +378,6 @@ def invites(caller: SignedIn, db: DbSession) -> list[schema.OrganizationInviteRe
     ]
 
 
-def send(request: Request, db: Session, row: OrganizationInvite) -> schema.OrganizationInviteRead:
-    settings = request.app.state.settings
-    actor = request.state.caller.person_id
-    with db.no_autoflush:
-        usage.reserve_delivery(db, settings, row.account_id, actor, place_keys.digest(row.email))
-    row.invited_by = actor
-    sender = invite_mail.delivery(request)
-    secret = secrets.token_urlsafe(32)
-    row.token_hash = place_keys.digest(secret)
-    row.expires_at = utcnow() + INVITE_LIFE
-    db.flush()
-    audit.record(db, row.account_id, "invite.sent", row.id, role=row.role)
-    sender.send(row.email, secret)
-    db.commit()
-    return schema.OrganizationInviteRead.model_validate(row)
-
-
 @router.post("/invites")
 def invite(
     caller: SignedIn, value: schema.InvitationInput, db: DbSession, request: Request
@@ -413,8 +396,9 @@ def invite(
         db.add(row)
     else:
         check_role(caller, row.role)
-    row.role = value.role
-    return send(request, db, row)
+    assert caller.person_id
+    invite_mail.send_invitation(request, db, row, value.role, caller.person_id)
+    return schema.OrganizationInviteRead.model_validate(row)
 
 
 def pending(db: Session, caller: SignedIn, invite_id: UUID) -> OrganizationInvite:
@@ -433,7 +417,9 @@ def resend(
     row = pending(db, caller, invite_id)
     if row.role == "owner":
         signin.fresh(db, caller.signin_session, "transfer", legacy_time=caller.auth_time)
-    return send(request, db, row)
+    assert caller.person_id
+    invite_mail.send_invitation(request, db, row, row.role, caller.person_id)
+    return schema.OrganizationInviteRead.model_validate(row)
 
 
 @router.delete("/invites/{invite_id}", status_code=204)
@@ -511,8 +497,8 @@ def shares(caller: SignedIn, scene_id: UUID, db: DbSession) -> list[schema.Place
 
 @router.post("/places/{scene_id}/shares")
 def share_place(
-    caller: SignedIn, scene_id: UUID, value: schema.ShareByEmail, db: DbSession
-) -> schema.PlaceShareRead:
+    caller: SignedIn, scene_id: UUID, value: schema.ShareByEmail, db: DbSession, request: Request
+) -> schema.PlaceShareDelivery:
     org = lock_member(db, caller)
     own_place(db, caller, scene_id)
     row = db.scalar(
@@ -522,14 +508,50 @@ def share_place(
             PlaceShare.email == value.email,
         )
     )
+    settings = request.app.state.settings
+    sender = getattr(request.app.state, "invite_sender", None)
+    if sender is None and settings.invite_smtp_host and settings.invite_from:
+        sender = invite_mail.delivery(request)
+    notify = getattr(sender, "share", None)
+    if notify:
+        assert caller.person_id
+        usage.reserve_delivery(
+            db, settings, org.id, caller.person_id, place_keys.digest(value.email)
+        )
+    previous = row.role if row else None
     if not row:
         row = PlaceShare(scene_id=scene_id, account_id=org.id, email=value.email)
         db.add(row)
     row.role = value.role
-    db.flush()
+    if not row.id:
+        db.flush()
     audit.record(db, org.id, "share.granted", row.id, role=row.role)
-    db.commit()
-    return schema.PlaceShareRead.model_validate(row)
+    if not notify:
+        db.commit()
+        return schema.PlaceShareDelivery.model_validate(row)
+    version = invite_mail.commit_grant(db, row)
+    result = schema.PlaceShareDelivery.model_validate(row)
+    try:
+        notify(value.email, scene_id)
+        result.delivery = "sent"
+    except invite_mail.DeliveryRefusedError:
+        current = db.scalar(
+            select(PlaceShare)
+            .where(PlaceShare.id == row.id, literal_column("xmin::text") == version)
+            .with_for_update()
+        )
+        if current:
+            if previous:
+                current.role = previous
+                audit.record(db, org.id, "share.granted", row.id, role=previous)
+            else:
+                db.delete(current)
+                audit.record(db, org.id, "share.revoked", row.id)
+        db.commit()
+        raise
+    except (ConflictError, OSError):
+        result.delivery = "unknown"
+    return result
 
 
 @router.post("/places/{scene_id}/links")

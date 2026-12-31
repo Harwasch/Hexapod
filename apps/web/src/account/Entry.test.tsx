@@ -488,3 +488,81 @@ it("keeps pending deletion unavailable after a failed restore", async () => {
   expect(screen.queryByRole("button", { name: /Field Studio/ })).toBeNull();
   expect(props.changed).not.toHaveBeenCalled();
 });
+
+async function personal(role: "owner" | "admin" | "editor" | "viewer", home = "sky", sole = false) {
+  const fake = fixture("personal", role);
+  const selected: (string | null)[] = [];
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const response = await fake.fetch(input, init);
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.endsWith("/people/me")) {
+      selected.push(new Headers(init?.headers).get("X-Organization"));
+      return Response.json({ ...((await response.json()) as object), homeOrganizationId: home });
+    }
+    if (url.endsWith("/memberships") && role === "owner" && !sole) {
+      const rows = (await response.json()) as object[];
+      return Response.json([...rows, { ...rows[0], id: "another" }]);
+    }
+    return response;
+  };
+  Object.assign(runtime, { env: { VITE_ORGANIZATIONS: "true" }, services: {} });
+  vi.stubGlobal("fetch", fetch);
+  render(<AccountEntry {...props} />);
+  click("Account");
+  await screen.findByText("sky@example.com");
+  if (role === "admin" || role === "owner") {
+    expect(screen.queryByText("Leave team")).toBeNull();
+    click("Team");
+    await screen.findByText("Members");
+  }
+  return { fake, selected };
+}
+
+it.each(["home", "sole"])("keeps the %s owner in a personal organization", async (mode) => {
+  await personal("owner", mode === "home" ? "lake" : "sky", mode === "sole");
+  expect(screen.queryByText("Leave team")).toBeNull();
+});
+
+it.each(["viewer", "editor", "admin", "owner"] as const)(
+  "leaves another personal organization as %s and selects home",
+  async (role) => {
+    const { fake, selected } = await personal(role);
+    click("Leave team");
+    expect(fake.writes).toHaveLength(0);
+    click("Leave");
+    await waitFor(() => expect(props.changed).toHaveBeenCalledOnce());
+    expect(fake.writes).toEqual([{ method: "POST", path: "/organization/leave" }]);
+    expect(selected.at(-1)).toBe("sky");
+  },
+);
+
+it.each([
+  ["unconfigured", "Shared · Email off"],
+  ["unknown", "Shared · Email unconfirmed"],
+])("reports %s place mail", async (delivery, message) => {
+  const fake = await open();
+  click("Share place");
+  fireEvent.change(await screen.findByLabelText("Email"), {
+    target: { value: "person@example.com" },
+  });
+  const fetch = vi.fn(fake.fetch);
+  fetch.mockResolvedValueOnce(Response.json({ delivery }));
+  vi.stubGlobal("fetch", fetch);
+  click("Share");
+  await screen.findByText(message);
+});
+
+it.each([
+  ["delivery_unknown", "Email unconfirmed"],
+  ["delivery_refused", "Email not sent"],
+])("reports %s and reloads invitations", async (code, message) => {
+  const fake = await open();
+  click("Team");
+  await screen.findByText("Members");
+  const fetch = vi.fn(fake.fetch);
+  fetch.mockResolvedValueOnce(Response.json({ code }, { status: 409 }));
+  vi.stubGlobal("fetch", fetch);
+  click("Resend to finn@example.com");
+  expect(await screen.findByRole("alert")).toHaveTextContent(message);
+  await screen.findByText("Revoke");
+});
