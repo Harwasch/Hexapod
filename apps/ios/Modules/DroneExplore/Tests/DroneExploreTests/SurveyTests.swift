@@ -57,3 +57,35 @@ private func observation(_ x: Double, _ time: Double, _ error: Double?) -> Depth
   map.atlas?.columns[SurveyGrid.id(10, 0)]?.blocked = 1 << 6
   #expect(!map.preservesClearance(from: p, to: q, halfExtents: h, provedBy: 3))
 }
+
+@Test func wideBeforeDetailAndFreshnessAcrossBattery() throws {
+  let w = SimulatedWorld(site: .factory)
+  let p = AreaProposal(
+    id: "test", name: "site", source: .plan, outline: w.space.outline, error: 0.1)
+  let a = try #require(p.confirmedByPersonPress(shown: p, at: 1))
+  let m = Mission(scan: [a], mayFly: [a], detail: .fine, heightLimit: 6)
+  #expect(m.usesStrips)
+  var pass = WidePass(mission: m, home: .init(0, 1.2, 0), ceiling: 6)
+  pass.choose(from: pass.home, speed: 1)
+  #expect(!pass.near)
+  #expect(pass.lanes.count == 2)
+  #expect(abs(pass.lanes.first!.y) < 0.01)
+  let near = try #require(pass.strips.first { $0.near })
+  pass.lanes = []
+  pass.strips = [near]
+  pass.choose(from: pass.home, speed: 1)
+  #expect(pass.near)
+  #expect(pass.closeHeight < pass.desiredHeight)
+  let strip = Strip(start: .init(0, 0), end: .init(10, 0), width: 2, near: false, area: 0)
+  var seen = Detail()
+  let before = strip.value(from: pass.home, observed: seen, speed: 1)
+  for i in 0...10 {
+    for k in -1...0 {
+      seen.overview[.init(i, k)] = Sight(direction: .init(0, -1, 0), covered: true)
+    }
+  }
+  #expect(before.score > 0)
+  #expect(strip.value(from: pass.home, observed: seen, speed: 1).score == 0)
+  #expect(
+    strip.value(from: .init(12, 1, 0), observed: Detail(), speed: 1).waypoints.first == strip.end)
+}

@@ -11,7 +11,11 @@ struct WidePass {
   var done = false
   var closest = Double.infinity
   var advanced = 0.0
-  var elapsed = 0.0
+  var strips = [Strip]()
+  var observed = Detail()
+  var near = false
+  var closeHeight = 0.0
+  var nextShortcut = 0.0
   var start = 0.0
   var previous = Point.zero
   var length = 0.0
@@ -19,18 +23,27 @@ struct WidePass {
   var remembered = -Double.infinity
   var countdown = 12.0
   var desiredHeight: Double
-  var phase: FlightWish.Phase = .hover
 
   init(mission: Mission, home: Point, ceiling: Double) {
     self.home = home
     breadcrumb = [home]
-    desiredHeight = min(ceiling - 2.8, home.y + 8.5)
+    desiredHeight = home.y
+    replace(with: mission, ceiling: ceiling)
+  }
+
+  mutating func replace(with mission: Mission, ceiling: Double) {
+    lanes = []
+    strips = []
+    near = false
+    closest = .infinity
+    desiredHeight = max(home.y, min(ceiling - 2.8, home.y + 8.5))
+    closeHeight = min(desiredHeight, home.y + (mission.detail == .fine ? 0.8 : 1.5))
     let pitch = max(4, min(15, 1.65 * desiredHeight))
     let sorted = mission.scan.sorted {
       (mission.order.firstIndex(of: $0.id) ?? Int.max)
         < (mission.order.firstIndex(of: $1.id) ?? Int.max)
     }
-    for area in sorted {
+    for (index, area) in sorted.enumerated() {
       let xs = area.outline.map(\.x)
       let zs = area.outline.map(\.y)
       let long = xs.max()! - xs.min()! >= zs.max()! - zs.min()!
@@ -39,33 +52,41 @@ struct WidePass {
       let inset = min(8, (a.max()! - a.min()!) * 0.09)
       let left = a.min()! + inset
       let right = a.max()! - inset
-      let centre = (b.max()! + b.min()!) / 2
-      let count = min(64, max(1, Int(ceil((b.max()! - b.min()!) / pitch))))
-      let spacing = (b.max()! - b.min()!) / Double(count)
+      let lo = b.min()!
+      let hi = b.max()!
       func point(_ x: Double, _ z: Double) -> Flat { long ? Flat(x, z) : Flat(z, x) }
-      // Cross the middle first, then fan out on both sides and bisect
-      // the widest gaps on subsequent passes.
-      let half = count / 2
-      var rows = [centre]
-      for sign in [-1.0, 1.0] {
-        if half > 0 { for k in 1...half { rows.append(centre + sign * Double(k) * spacing) } }
-      }
-      var edge = left
-      for row in rows where row > b.min()! + 1 && row < b.max()! - 1 {
-        if let last = lanes.last {
-          let z = long ? last.y : last.x
-          if abs(z - row) > spacing * 2 {
-            lanes.append(point(0, z))
-            lanes.append(point(0, row))
-          } else {
-            lanes.append(point(edge, row))
-          }
-        } else {
-          lanes.append(point(edge, row))
+      for close in [false, true] {
+        let swath = close ? 3.5 : pitch
+        let count = max(1, min(256, Int(ceil((hi - lo) / swath))))
+        let spacing = (hi - lo) / Double(count)
+        for k in 0..<count {
+          let row = lo + spacing * (0.5 + Double(k))
+          let a = point(left, row)
+          let b = point(right, row)
+          strips.append(Strip(start: a, end: b, width: spacing, near: close, area: index))
         }
-        edge = edge == left ? right : left
-        lanes.append(point(edge, row))
       }
+    }
+  }
+
+  mutating func choose(from p: Point, speed: Double) {
+    // Explicit mission order breaks ties across areas. No close pass
+    // may jump ahead of an outstanding wide pass.
+    while lanes.isEmpty, !strips.isEmpty {
+      near = !strips.contains { !$0.near }
+      let index = strips.first { $0.near == near }!.area
+      var best = -Double.infinity
+      var winner = 0
+      for i in strips.indices where strips[i].near == near && strips[i].area == index {
+        let result = strips[i].value(from: p, observed: observed, speed: speed)
+        if result.score > best {
+          best = result.score
+          winner = i
+          lanes = result.waypoints
+        }
+      }
+      strips.remove(at: winner)
+      if best <= 0 { lanes = [] }
     }
   }
 
@@ -96,10 +117,23 @@ struct WidePass {
     if returning {
       while breadcrumb.count > 1 && (p - breadcrumb.last!).length < 0.8 { breadcrumb.removeLast() }
     }
+    let lowRadius = pose.sweepBound(age: age, speed: 0.1, braking: brake, wind: profile.wind)
+    if !returning && now >= nextShortcut {
+      nextShortcut = now + 1
+      let d = p - home
+      if d.length > 0 && d.length <= 90
+        && map.freeTravel(
+          from: home, along: d / d.length,
+          halfExtents: nominal + lowRadius + 0.18, limit: d.length) == d.length
+      {
+        breadcrumb = [home, p]
+      }
+    }
     let distance = zip(breadcrumb, breadcrumb.dropFirst()).reduce((p - breadcrumb.last!).length) {
       $0 + ($1.0 - $1.1).length
     }
     let pace = min(1.2, max(0.25, length / max(1, now - start)))
+    if !returning && lanes.isEmpty { choose(from: p, speed: pace) }
     countdown = distance / pace + 12 + abs(deltaHome.y) / 0.4 + Double(breadcrumb.count) * 0.5
     if !returning && (remaining < countdown + 32 || lanes.isEmpty || now - advanced > 9) {
       returning = true
@@ -118,7 +152,6 @@ struct WidePass {
 
     // Take the longest independently clear shortcut to a recorded
     // breadcrumb. A blocked corner never grants a straight-line return.
-    let lowRadius = pose.sweepBound(age: age, speed: 0.1, braking: brake, wind: profile.wind)
     if returning && breadcrumb.count > 1 {
       for i in 0..<(breadcrumb.count - 1) {
         let d = breadcrumb[i] - p
@@ -144,7 +177,8 @@ struct WidePass {
         turnUntil = now + 0.5
         return hover
       }
-      goal = Point(lane.x, p.y + min(max(0, desiredHeight - p.y), run * 0.16), lane.y)
+      let wanted = near ? closeHeight : desiredHeight
+      goal = Point(lane.x, p.y + min(max(-run * 0.16, wanted - p.y), run * 0.16), lane.y)
     }
     let delta = goal - p
     let range = delta.length
@@ -190,6 +224,10 @@ struct WidePass {
       }
     }
     if pose.source == .gps {
+      let horizontal = Point(direction.x, 0, direction.z)
+      guard horizontal.length > 0.1 else { return hover }
+      direction = horizontal / horizontal.length
+      speed = limit(direction)
       guard
         map.preservesClearance(
           from: p, to: p + direction * max(0.5, speed), halfExtents: nominal + lowRadius,
@@ -197,7 +235,8 @@ struct WidePass {
       else { return hover }
     }
     let cycle = (now - start).truncatingRemainder(dividingBy: 8)
-    let pitch = returning ? -0.85 : speed < 0.4 || cycle < 3.8 ? -0.08 : -0.91
+    let overview = min(1.24, 0.58 + (p.y - home.y) * 0.09)
+    let pitch = returning ? -0.85 : speed < 0.2 || cycle < 1.8 ? -0.08 : near ? -1.30 : -overview
     let move = min(speed, range * 1.2)
     return .init(
       phase: returning ? .goHome : .explore, velocity: direction * move, gimbalPitch: pitch)

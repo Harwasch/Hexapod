@@ -30,8 +30,8 @@ import Testing
 }
 
 @Test func seedMappingDoesNotRestartAtShardBoundaries() {
-  #expect(Summary.world(outdoor:true,seed:1) == 8)
-  #expect(Summary.world(outdoor:true,seed:98) == 9)
-  #expect(Summary.world(outdoor:true,seed:100) == 11)
-  #expect(Summary.world(outdoor:false,seed:200) == 7)
+  #expect(Summary.world(outdoor: true, seed: 1) == 8)
+  #expect(Summary.world(outdoor: true, seed: 98) == 9)
+  #expect(Summary.world(outdoor: true, seed: 100) == 11)
+  #expect(Summary.world(outdoor: false, seed: 200) == 7)
 }

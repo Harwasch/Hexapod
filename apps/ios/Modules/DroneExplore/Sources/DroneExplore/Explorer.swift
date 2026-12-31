@@ -7,6 +7,7 @@ private struct Checkpoint: Codable {
   let space: ScanSpace
   let sightings: [Key: Sight]
   let visited: [Point]
+  let detail: Detail?
 }
 
 private struct Closed: FreeSpace {
@@ -75,6 +76,11 @@ public actor DroneExplorer: DroneExploring {
       // original parcel until touchdown even if it was a scan-only area.
       next.parcel = plan.parcel
     }
+    if var active = pass, !active.returning {
+      active.replace(
+        with: mission, ceiling: min(next.ceiling, survey?.volume.space.ceiling ?? next.ceiling))
+      pass = active
+    }
     plan = next
     survey?.volume.mission = mission
     survey?.volume.parcel = next.parcel
@@ -106,7 +112,7 @@ public actor DroneExplorer: DroneExploring {
     fresh.volume.limit = plan?.ceiling ?? space.ceiling
     fresh.volume.speedCap = profile.speedCap
     pass = nil
-    if let plan, plan.mission.detail == .overview {
+    if let plan, plan.mission.usesStrips {
       fresh.volume.atlas = SurveyGrid(space)
       pass = WidePass(
         mission: plan.mission, home: scan.launch.position + Point(0, 1.2, 0),
@@ -122,11 +128,13 @@ public actor DroneExplorer: DroneExploring {
         data.launch == scan.launch
           || (plan?.accepts(data.launch.position) == true
             && plan?.mission.launches.isEmpty == false),
-        data.visited.count <= 1024, data.visited.allSatisfy({ $0.sane }),
+        data.detail?.valid != false, data.visited.count <= 1024,
+        data.visited.allSatisfy({ $0.sane }),
         data.sightings.keys.allSatisfy({ $0.centre.sane }),
         data.sightings.values.allSatisfy({ abs($0.direction.length - 1) < 1e-5 })
       else { throw DroneFailure.refused("Resume mismatch") }
       // Never restore old clearance. Rebuild from this battery's observations.
+      pass?.observed = data.detail ?? Detail()
       fresh.sightings = data.sightings
       fresh.recount()
       visited = data.visited
@@ -164,7 +172,7 @@ public actor DroneExplorer: DroneExploring {
     let data = try JSONEncoder().encode(
       Checkpoint(
         version: 1, launch: launch, space: survey.volume.space,
-        sightings: survey.sightings, visited: visited))
+        sightings: survey.sightings, visited: visited, detail: pass?.observed))
     guard data.count <= 24_000_000, visited.count <= 1024
     else { throw DroneFailure.refused("Resume size") }
     return data
@@ -202,7 +210,11 @@ public actor DroneExplorer: DroneExploring {
         rejectedAt == nil
       else { return }
     }
+    let before = survey?.last
     survey?.observe(depth)
+    if pass != nil, let survey, survey.last != before {
+      pass?.observed.observe(depth, map: survey.volume)
+    }
   }
 
   private func headHome() {
@@ -290,6 +302,10 @@ public actor DroneExplorer: DroneExploring {
     if var pass {
       let result = pass.wish(
         map: map, profile: profile, body: body, pose: pose, remaining: remaining, now: now)
+      path =
+        pass.returning
+        ? Array(pass.breadcrumb.reversed())
+        : pass.lanes.map { Point($0.x, pass.desiredHeight, $0.y) }
       self.pass = pass
       returnSeconds = pass.countdown
       routeHome = Array(pass.breadcrumb.reversed())
