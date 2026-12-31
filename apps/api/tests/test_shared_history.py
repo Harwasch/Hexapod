@@ -321,6 +321,8 @@ def test_model_visibility(api: TestClient, db: Session, sent: list[str]) -> None
     path = V + f"/scenes/{p.id}/agent/versions/1"
     r = api.get(path, headers=b)
     assert r.is_success and str(sen.id) not in r.text
+    schema = api.app.openapi()["components"]["schemas"]["VisibleModel"]  # type: ignore[attr-defined]
+    assert all(not schema["properties"][k].get("minItems") for k in ("evidence", "held"))
     scan.deleted_at = None
     db.commit()
     assert ref in api.get(path, headers=b).text

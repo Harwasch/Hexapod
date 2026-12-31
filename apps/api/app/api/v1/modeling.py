@@ -294,7 +294,7 @@ def step(scene_id: UUID, value: m.Step, db: DbSession) -> m.AgentStatus:
 
 
 @router.get("/versions/{version}")
-def visible_model(scene_id: UUID, version: int, db: DbSession) -> m.StoredModel:
+def visible_model(scene_id: UUID, version: int, db: DbSession) -> m.VisibleModel:
     from app.services.scene_history import hidden_publishers, hidden_reference
 
     stored = model(scene_id, version, db)
@@ -302,7 +302,7 @@ def visible_model(scene_id: UUID, version: int, db: DbSession) -> m.StoredModel:
     stored.evidence = [ref for ref in stored.evidence if not hidden_reference(ref, hidden)]
     stored.held = [ref for ref in stored.held if not hidden_reference(ref, hidden)]
     stored.samples = [row for row in stored.samples if not hidden_reference(row.ref, hidden)]
-    return stored
+    return m.VisibleModel.model_validate(stored.model_dump(by_alias=True))
 
 
 def model(scene_id: UUID, version: int, db: DbSession) -> m.StoredModel:
