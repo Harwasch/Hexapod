@@ -13,7 +13,7 @@
 4. Keep original pictures, measured poses and depth together through preview and upload.
    Open the local place in the web client. Use the event log to synchronise the phone
    rehearsal, overhead route, camera and browser recording.
-5. Compare contact, home error and two-view coverage with ScanSim. Count unusable
+5. Compare contact, home error and two-view coverage with ScanSim’s stand-in tracker. Count unusable
    frames and compare each usable fix against truth at exposure and its stated bound.
    Report incomplete scans as such. Simulation earns no bench keys.
 
@@ -64,3 +64,33 @@ language model, LiveKit service or real account is needed.
 - The browser opens the live local place and reloads it after the upload.
   The final view shows the saved scan keyframes. This harness does not run
   cloud reconstruction or train a splat.
+
+## Loss audit before tuning
+
+```sh
+tools/drone/e2e/loss "$HOME/.cache/drone-scan/out/f/baseline"
+```
+
+This separate command uses the Swift toolchain (including clang++), uv and
+the local API Python environment. No server or browser is involved. Run the
+flights separately with `home`, `factory-centre` or `factory`.
+The centre is the default factory pad. The second attempt faces machinery
+from the clear aisle at x = 2 m and z = −5 m. Use `report`
+on the same output directory. A launch refusal or an early landing stays in
+the evidence. Check `outcome.json` for each before interpreting the counts.
+
+- The loss audit and loopback use real DroneTracker estimates. Earlier
+  ScanSim coverage used a stand-in tracker. The audit gives the real
+  explorer the registered spin and only C's subsequent depth. It offers a
+  full-site mission through FlightGuardCore's person press and one full
+  simulated battery. The system itself chooses when to land. The loopback
+  remains a separate protocol check with a short scripted stop.
+- Time advances in 50 ms aircraft steps. The camera samples every second
+  step. Each noisy exposure goes directly to an independent tracker and
+  through HEVC, a seeded radio schedule, decoder and tracker to the guard.
+  Both use the same pad keyframes. Host time cannot change simulated ages.
+  The report states the assumed component timings and classification rules.
+- Read `loss.md` for the trace schema and a link to each loss picture.
+  `home.jsonl` and `factory.jsonl` index paired binary luma planes under
+  the site directories. Replay with the matching source revision. Truth
+  is for scoring, never for registration or route selection.

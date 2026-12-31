@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+out=${1:?usage: loss output-directory [home|factory|factory-centre|all|report]}
+what=${2:-all}
+case $what in home|factory|factory-centre|all|report) ;; *) echo "Unknown mode" >&2; exit 2;; esac
+mkdir -p "$out"
+out=$(realpath "$out")
+here=$PWD/tools/drone/e2e
+export TMPDIR=${TMPDIR:-"$HOME/.cache/drone-scan/tmp"}
+mkdir -p "$TMPDIR"
+export HEAVY_CPUS=4 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 SWIFT_DETERMINISTIC_HASHING=1
+cores=$(python3 -c 'import os; print(*sorted(os.sched_getaffinity(0))[:4], sep=",")')
+slot() {
+  local compile="$HOME/.cache/drone-scan/bin/compile"
+  local -a job=(timeout -k 5 265 taskset -c "$cores" "$@")
+  if [[ -x $compile ]]; then "$compile" "${job[@]}"; else "${job[@]}"; fi
+}
+python=$PWD/apps/api/.venv/bin/python
+if [[ $what != report ]]; then
+  revision=$(git rev-parse HEAD 2>/dev/null || echo "local checkout")
+  if [[ -e $out/source.txt && $(cat "$out/source.txt") != "$revision" ]]; then
+    echo "Cannot combine flights from different revisions" >&2
+    exit 1
+  fi
+  echo "$revision" > "$out/source.txt"
+  slot "$here/build"
+  slot uv sync --project apps/api --frozen --inexact
+  slot uv pip install --python "$python" av==16.0.1
+  for site in home factory-centre factory; do
+    if [[ $what == all || $what == "$site" ]]; then
+      mkdir "$out/$site"
+      slot .swift-scratch/Sortie/release/Sortie loss "$site" "$out/$site" "$python" "$here/codec.py" >"$out/$site/trace.jsonl"
+    fi
+  done
+fi
+if [[ $what == all || $what == report ]]; then
+  c=apps/ios/Modules/DroneTrack/Sources/CTracking
+  slot clang++ -std=c++17 -O3 -I"$c" -I"$c/include" "$here/features.cpp" -o "$out/features"
+  slot "$python" "$here/loss.py" "$out"
+fi
