@@ -134,7 +134,7 @@ struct Routes {
     }
     var best: Viewpoint?
     for (index, k) in nodes.enumerated()
-    where index % max(1, nodes.count / (infill ? 512 : 128)) == 0 {
+    where index % max(1, nodes.count / (infill || survey.coverage > 0.90 ? 512 : 128)) == 0 {
       let p = point(k)
       let distance = visited.reduce(10.0) { min($0, ($1 - p).length) }
       // Keep downward range precision high enough to distinguish the

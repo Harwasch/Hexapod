@@ -496,7 +496,13 @@ public actor DroneExplorer: DroneExploring {
       }
       visited.append(p)
       target = nil
-      if visited.count >= 5 && survey.coverage >= 0.94 { headHome() }
+      // The fraction of discovered voxels is optimistic at blind corners.
+      // Leave time for measured infill even after reaching the nominal goal.
+      if visited.count >= 5 && survey.coverage >= 0.94
+        && remaining <= returnSeconds + 100
+      {
+        headHome()
+      }
     }
 
     if now < rescanUntil {
