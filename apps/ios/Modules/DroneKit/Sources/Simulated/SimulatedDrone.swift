@@ -339,11 +339,7 @@ public actor SimulatedDrone: Drone {
       target += world.wind * (0.012 * sin(now * 0.7))
       target += V(0.006 * sin(now), 0.019 * cos(2.7 * now), 0.007 * sin(now * 0.6))
       target += V(rng.sample(), rng.sample(), rng.sample()) * 0.018
-      for box in world.boxes where box.high.y > 0 {
-        let delta = position - position.clamped(lowerBound: box.low, upperBound: box.high)
-        let d = sqrt((delta * delta).sum())
-        if d > 0 && d < 0.47 { target += delta * ((0.47 - d) * 0.25 / d) }
-      }
+      target += world.obstaclePush(at: position)
     }
     let old = position
     if let draught {
@@ -409,5 +405,25 @@ public actor SimulatedDrone: Drone {
         if let pictures { pictures.yield(first.picture().picture) }
       }
     }
+  }
+}
+
+
+extension SimulatedWorld {
+  // One local flow field. Preserve the resultant direction at a corner
+  // but never multiply the available wash by the number of mesh pieces.
+  func obstaclePush(at point: SIMD3<Double>) -> SIMD3<Double> {
+    var sum = SIMD3<Double>.zero
+    var nearest = 0.47
+    for box in boxes where box.high.y > 0 {
+      let delta = point - point.clamped(lowerBound: box.low, upperBound: box.high)
+      let distance = sqrt((delta * delta).sum())
+      guard distance > 0, distance < 0.47 else { continue }
+      nearest = min(nearest, distance)
+      sum += delta * ((0.47 - distance) * 0.25 / distance)
+    }
+    let length = sqrt((sum * sum).sum())
+    let limit = (0.47 - nearest) * 0.25
+    return length > limit ? sum * (limit / length) : sum
   }
 }
