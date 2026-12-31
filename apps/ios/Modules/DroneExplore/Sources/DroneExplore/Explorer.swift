@@ -71,6 +71,7 @@ public actor DroneExplorer: DroneExploring {
   private var interval = 0.1
   private var camera = PassCamera()
   private var recovery = Recovery()
+  private var drift = DriftControl()
   private var dwelling = 0.0
   private var dwellPicture: Double?
   private var steeringGoal: Point?
@@ -180,6 +181,7 @@ public actor DroneExplorer: DroneExploring {
     guidance = VisualGuidance()
     camera = PassCamera()
     recovery = Recovery()
+    drift = DriftControl()
     dwelling = 0
     dwellPicture = nil
     steeringGoal = nil
@@ -373,7 +375,28 @@ public actor DroneExplorer: DroneExploring {
         wish, survey: survey, body: body, pose: pose, lens: profile.lens,
         box: Point(repeating: profile.halfExtents.length + 0.08 + bound), interval: interval,
         now: now,
-        canDetour: !returning && pass?.returning != true && (budget ?? 0) > returnSeconds + 32)
+        canDetour: !returning && pass?.returning != true && (budget ?? 0) > returnSeconds + 32,
+        crossingSpeed: DriftControl.cruise)
+    }
+    if pose.source == .camera, pose.camera != nil {
+      wish = drift.shape(
+        wish, position: body.position, visual: pose.velocity,
+        controller: t.velocity.map { DriftControl.worldVelocity($0, body: body) },
+        picture: pose.time, telemetry: t.receivedAt, now: now
+      ) { direction, request in
+        DriftControl.speed(
+          direction: direction, request: request, pose: pose, telemetry: t,
+          profile: profile, map: survey.volume, now: now)
+      }
+      if drift.expired {
+        // Do not spend a battery cycling through rejected starts. Recheck
+        // the route home. The landing proof is still independent.
+        if pass != nil { pass?.returning = true } else { headHome() }
+        regroup = false
+        path = []
+      }
+    } else {
+      drift = DriftControl()
     }
     wish.gimbalPitch = nil
     guard pose.confidence >= 0.75, pose.error <= 0.08, pose.source == .camera,
