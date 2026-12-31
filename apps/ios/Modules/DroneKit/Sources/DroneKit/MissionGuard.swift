@@ -35,6 +35,7 @@ public extension Mission {
 struct MissionGuard: Sendable {
   private let controls: MissionControls?
   private var pending: MissionPreview?
+  private var launchDraft: Mission?
   private var acceptedAt = -Double.infinity
   private var lastEvent = -Double.infinity
   private var withdrawn = Set<String>()
@@ -59,8 +60,12 @@ struct MissionGuard: Sendable {
       draft.launches.count <= 256, draft.order.count <= 256,
       draft.launches.allSatisfy({ abs($0.x) <= 1e6 && abs($0.y) <= 1e6 && abs($0.z) <= 1e6 })
     else { return nil }
-    if let mission {
-      guard flying, let added = draft.mayFly.last, added.confirmedAt == nil,
+    if mission != nil && !flying {
+      // Never turn a stored confirmation into a new ticket. The same original,
+      // unconfirmed outline must be displayed and signed again.
+      guard now - acceptedAt > 60, draft == launchDraft else { return nil }
+    } else if let mission {
+      guard let added = draft.mayFly.last, added.confirmedAt == nil,
         added.source != .parcel, draft == mission.proposingAddition(added.proposal)
       else { return nil }
     } else {
@@ -108,6 +113,7 @@ struct MissionGuard: Sendable {
       result.mayFly.count == current.mayFly.count, result.avoid.count == current.avoid.count
     else { return nil }
     if mission == nil {
+      launchDraft = current
       let parcels = (result.mayFly + result.scan).filter { $0.source == .parcel }
       if !parcels.isEmpty {
         parcel = Mission(scan: parcels, mayFly: parcels, heightLimit: result.heightLimit)

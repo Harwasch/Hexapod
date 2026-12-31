@@ -79,8 +79,20 @@ public struct FlightGuardCore: Sendable {
 
   public var mission: Mission? { boundary.mission }
 
+  private func mayApproveOnGround(at now: Double) -> Bool {
+    guard start == nil, !airborne else { return false }
+    // A first outline can be shown before the phone connects. Renewal, however,
+    // needs a fresh grounded observation both at presentation and on the press.
+    if mission == nil && lastMotion == nil { return true }
+    guard let t = lastMotion else { return false }
+    return t.flight == .grounded && t.motorsOn == false && !t.landingDemanded
+      && (0...0.5).contains(now - t.receivedAt) && abs(t.height ?? .infinity) <= 0.1
+      && (t.velocity?.length ?? .infinity) <= 0.1
+  }
+
   public mutating func previewMission(_ draft: Mission, at now: Double) -> MissionPreview? {
-    guard now >= lastTime, landing == nil, seeking == nil else { return nil }
+    guard now >= lastTime, landing == nil, seeking == nil,
+      mayApproveOnGround(at: now) || (start != nil && airborne) else { return nil }
     return boundary.preview(draft, at: now, flying: start != nil && airborne)
   }
 
@@ -88,7 +100,7 @@ public struct FlightGuardCore: Sendable {
     using controls: MissionControls, at now: Double) -> Mission?
   {
     let eligible = now >= lastTime && landing == nil && seeking == nil
-      && (start == nil || (airborne && lastMotion?.flight == .flying && unsafeSince == nil
+      && (mayApproveOnGround(at: now) || (start != nil && airborne && lastMotion?.flight == .flying && unsafeSince == nil
         && outsideAt == nil && now - (lastMotion?.receivedAt ?? -.infinity) <= 0.5))
     // Consume even a rejected answer. A later lock must not resuscitate an old press.
     let result = boundary.confirm(shown, current: current, using: controls, at: eligible ? now : .nan)
