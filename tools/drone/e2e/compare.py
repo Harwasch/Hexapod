@@ -24,6 +24,8 @@ HERE = Path(__file__).resolve().parent
 MODULES = Path("apps/ios/Modules")
 HARNESS = (
     "Loss",
+    "Journey",
+    "Neighbour",
     "Survey",
     "Satellite",
     "Refusal",
@@ -121,6 +123,8 @@ def prepare(work):
         shutil.copy(HERE / f"Sources/Sortie/{name}.swift", dst)
     shutil.copytree(HERE / "Sources/COptics", root / "COptics")
     for package, sub, name in (
+        ("Capture", "CZlib", "CZlib"),
+        ("Capture", "Capture", "Capture"),
         ("DroneKit", "DroneKit", "DroneKit"),
         ("DroneKit", "Simulated", "DroneSimulated"),
         ("DroneMission", "DroneMission", "DroneMission"),

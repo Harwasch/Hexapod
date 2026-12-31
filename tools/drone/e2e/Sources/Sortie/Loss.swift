@@ -257,6 +257,7 @@ final class LossFlight {
   private let direction: DirectionLog?
   private let mode: DeliveryMode
   private var order = PhoneOrder()
+  private let journey: Journey?
 
   init(_ site: Site, directory: String, python: String, script: String) throws {
     guard
@@ -265,6 +266,7 @@ final class LossFlight {
     else {
       throw DroneFailure.refused("Unknown delivery mode")
     }
+    journey = try Journey(directory)
     self.mode = mode
     self.site = site
     self.directory = directory
@@ -283,7 +285,7 @@ final class LossFlight {
 
   private func confirm() throws -> Mission {
     let area = Area(site.lot)
-    let draft = Mission(
+    let draft = try journey?.draft(site) ?? Mission(
       scan: [area], mayFly: [area], avoid: site.avoid.map { Area($0) },
       launches: [site.world.launch.position], detail: site.world.home == 8 ? .overview : .standard,
       heightLimit: site.world.space.ceiling)
@@ -307,6 +309,7 @@ final class LossFlight {
       decoded: decoded != nil,
       direct: nil, rawTelemetry: state.telemetry)
     var frame = link.lost == 0 ? decoded : nil
+    try journey?.picture(tick / 2, state: state, bytes: bytes, delivered: frame != nil)
     frame?.time = state.now + Double(link.received) / 1000
     pending.append(
       Pending(row: row, frame: frame, exposure: exposure, due: tick + (link.complete + 49) / 50))
@@ -360,6 +363,7 @@ final class LossFlight {
       submitted =
         mode == .legacy
         ? result.depth : FlightSample.registeredDepth(result.depth, pose: latest, frame: frame)
+      try journey?.register(item.row.n, frame: frame, pose: latest, telemetry: item.row.telemetry)
       if let submitted { explorer.observe(submitted) }
       if mode == .phone, let telemetry = item.row.telemetry {
         order.update(
@@ -487,6 +491,7 @@ final class LossFlight {
     try await main.begin(scan: scan.padSpin, profile: drone.profile)
     try await explorer.configure(mission: mission, aircraftCeiling: 15, legalCeiling: 12)
     try explorer.begin(scan: scan, space: site.world.space, profile: drone.profile, resume: nil)
+    try journey?.begin(mission, site: site, spin: scan, profile: drone.profile)
     audit.begin(explorer.freeSpace())
     _ = await drone.connect()
     snapshot = await drone.stepSnapshot(0.25)
@@ -518,6 +523,13 @@ final class LossFlight {
       if !done {
         last = String(describing: decision.reason)
         try await drive(decision, at: snapshot.state.now, on: explorer)
+        if let updated = try journey?.update(
+          i, now: snapshot.state.now, telemetry: snapshot.state.telemetry, pose: latest,
+          landing: decision.landing, order: order, explorer: explorer,
+          core: &guardCore, controls: controls)
+        {
+          try await explorer.configure(mission: updated, aircraftCeiling: 15, legalCeiling: 12)
+        }
       } else if pending.isEmpty {
         break
       }

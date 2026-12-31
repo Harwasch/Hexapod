@@ -25,13 +25,16 @@ struct Site {
 
   init(
     _ name: String, pad: SIMD2<Double> = [20, 32.5], fixture: SimulatedWorld? = nil,
-    seed: UInt64 = 2
+    seed: UInt64 = 2, layout: Int = 1
   ) throws {
     passage = Passage(rawValue: name)
     switch name {
     case "straight": world = SimulatedWorld(pastureSeed: seed)
     case "glass": world = SimulatedWorld(home: 4, seed: seed)
-    case "home", "doorway", "lowlight": world = SimulatedWorld(home: 1, seed: seed)
+    case "home":
+      guard (0...7).contains(layout) else { throw DroneFailure.refused("Unknown layout") }
+      world = SimulatedWorld(home: layout, seed: seed)
+    case "doorway", "lowlight": world = SimulatedWorld(home: 1, seed: seed)
     case "factory-centre": world = SimulatedWorld(site: .factory, seed: seed)
     case "factory":
       // Clear aisle facing the first machine within the phone's 5 m range.

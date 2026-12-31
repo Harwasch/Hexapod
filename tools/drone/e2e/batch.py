@@ -64,12 +64,14 @@ def compile_pilot(out, refs, image):
         shutil.copy2(binary, out / "pilot")
 
 
-def fly(out, key, seconds, readings="realistic"):
+def fly(out, key, seconds, readings="realistic", *, story=None, layout=1):
     site, seed = key.split(":")
     if not re.fullmatch(r"[a-z][a-z-]*", site) or not seed.isdecimal():
         raise ValueError("Invalid flight name")
     survey = site in ("survey", "survey-camera", "survey-gps", "straight")
     folder = out / f"{site}-{seed}"
+    if folder.exists() and (story or (folder / "scene.json").exists()):
+        raise ValueError("Use a fresh directory for a recorded flight")
     if (folder / "outcome.json").exists():
         old = json.loads((folder / "outcome.json").read_text())
         if old.get("readings", "perfect-readings") != readings:
@@ -93,7 +95,14 @@ def fly(out, key, seconds, readings="realistic"):
         OMP_NUM_THREADS="1",
         OPENBLAS_NUM_THREADS="1",
     )
-    env.pop("SORTIE_REPLAY", None)
+    for field in ("REPLAY", "STORY", "ARCHIVE", "LAYOUT"):
+        env.pop("SORTIE_" + field, None)
+    if story:
+        env.update(
+            SORTIE_STORY=str(story),
+            SORTIE_LAYOUT=str(layout),
+            SORTIE_ARCHIVE=str(folder / "camera.hevc"),
+        )
     command = (
         ["survey", "straight" if site == "straight" else "ranch"]
         if survey

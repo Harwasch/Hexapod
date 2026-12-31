@@ -195,3 +195,17 @@ private func checkOrders(_ map: any FreeSpace) throws {
   short.observe(region: true, locked: true)
   #expect(short.failures(seed: 2) == 1)
 }
+
+@Test func scriptedOutlineDoesNotConfirmItselfOrRewriteThePermission() throws {
+  let script = Script(instruction: "Do the west half of the parcel", direction: "W", latency: 1.428)
+  let site = try Site("home", seed: 7, layout: 7)
+  let draft = try script.draft(site)
+  #expect(!draft.isConfirmed)
+  #expect(draft.mayFly.map(\.outline) == [site.lot.outline])
+  #expect(draft.scan[0].outline.allSatisfy { $0.x <= 0 })
+  #expect(draft.scan[0].outline.contains { $0.x < 0 })
+  var mismatch = script
+  mismatch.direction = "S"
+  #expect(throws: DroneFailure.self) { try mismatch.draft(site) }
+  #expect(throws: DroneFailure.self) { try Site("home", seed: 7, layout: 8) }
+}

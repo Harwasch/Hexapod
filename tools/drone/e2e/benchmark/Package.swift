@@ -5,6 +5,8 @@ import PackageDescription
 let package = Package(
   name: "Comparison",
   targets: [
+    .systemLibrary(name: "CZlib"),
+    .target(name: "Capture", dependencies: ["CZlib"]),
     .target(name: "DroneKit"),
     .target(name: "DroneSimulated", dependencies: ["DroneKit"]),
     .target(name: "DroneMission", dependencies: ["DroneKit"]),
@@ -13,7 +15,7 @@ let package = Package(
     .target(name: "DroneTrack", dependencies: ["CTracking", "DroneKit"]),
     .target(name: "COptics"),
     .executableTarget(name: "Compare", dependencies: [
-      "COptics", "DroneSimulated", "DroneKit", "DroneExplore", "DroneTrack",
+      "Capture", "DroneMission", "COptics", "DroneSimulated", "DroneKit", "DroneExplore", "DroneTrack",
     ]),
   ],
   cxxLanguageStandard: .cxx17)
