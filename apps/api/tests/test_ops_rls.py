@@ -364,3 +364,21 @@ def test_dedicated_role(engine: Engine) -> None:
             c.execute(text(privilege))
             with pytest.raises(ValueError, match="unprivileged"):
                 install(c)
+
+
+def test_tenant_columns_have_policies(engine: Engine) -> None:
+    from app.scripts.tenant_security import POLICIES
+
+    # Plans can reference a catalog site but belong to the separate land workspace.
+    with engine.connect() as c:
+        tables = c.scalars(
+            text("""
+            SELECT DISTINCT t.relname FROM pg_class t
+              JOIN pg_attribute a ON a.attrelid = t.oid
+            WHERE t.relnamespace = 'public'::regnamespace AND t.relkind IN ('r','p')
+              AND a.attname IN ('owner_id','account_id','organization_id','scene_id',
+                               'site_id','capture_id','place_id','job_id','sensor_id',
+                               'person_id','bundle_id','epoch_id')
+        """)
+        )
+        assert set(tables) - {"plans"} <= set(POLICIES)
