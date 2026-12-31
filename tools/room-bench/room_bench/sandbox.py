@@ -1,8 +1,10 @@
 """Build a fresh namespace for either route. Never fall back to host execution."""
 
 import os
+import shutil
 import sys
 import sysconfig
+from dataclasses import dataclass
 from pathlib import Path
 
 from .inputs import Session
@@ -28,8 +30,38 @@ def intel_render_node() -> Path | None:
     return None
 
 
+@dataclass(frozen=True)
+class Claude:
+    executable: Path
+    credentials: Path
+
+    @classmethod
+    def installed(cls) -> "Claude":
+        # Only check metadata. Neither the host config nor the login is parsed.
+        folder = Path.home() / ".claude"
+        credentials = folder / ".credentials.json"
+        if (
+            folder.is_symlink()
+            or credentials.is_symlink()
+            or not credentials.is_file()
+            or not os.access(credentials, os.R_OK)
+            or not credentials.stat().st_size
+        ):
+            raise ValueError("existing Claude Code login required")
+        executable = shutil.which("claude")
+        if not executable:
+            raise ValueError("Claude Code executable missing")
+        return cls(Path(executable).resolve(strict=True), credentials)
+
+
 def command(
-    job: Session, judge_socket: Path, argv: list[str], *, https_socket: Path | None = None
+    job: Session,
+    judge_socket: Path,
+    argv: list[str],
+    *,
+    https_socket: Path | None = None,
+    claude: Claude | None = None,
+    deadline: float | None = None,
 ) -> list[str]:
     if not argv or job.route not in ("A", "C"):
         raise ValueError("missing command or invalid route")
@@ -117,6 +149,25 @@ def command(
     mount(job.training, "/training")
     mount(job.work, "/room", writable=True)
     mount(judge_socket, "/run/judge.sock")
+    if claude is not None:
+        if https_socket is None or deadline is None:
+            raise ValueError("Claude Code requires an isolated proxy and deadline")
+        # The only persistent file in this fresh tmpfs HOME is read-only.
+        # On Ubuntu /usr/bin/env can be a symlink outside the /usr/bin
+        # mount. Make its shebang interpreter available without the whole tree.
+        env_target = Path("/usr/bin/env").resolve(strict=True)
+        if not env_target.is_relative_to("/usr/bin"):
+            mount(env_target, str(env_target))
+        mount(claude.executable, "/tools/bin/claude")
+        mount(claude.credentials, "/tmp/.claude/.credentials.json")
+        env.update(
+            ROOM_DEADLINE=str(deadline),
+            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+            CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL="1",
+            CLAUDE_CODE_DISABLE_ARTIFACT="1",
+            CLAUDE_CODE_DISABLE_BUNDLED_SKILLS="1",
+            ENABLE_CLAUDEAI_MCP_SERVERS="false",
+        )
     if https_socket is not None:
         mount(https_socket, "/run/https.sock")
         mount(TOOLS / "bridge.py", "/tools/bridge.py")

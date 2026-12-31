@@ -195,7 +195,13 @@ def load_glb(data: bytes, *, final: bool = False, require_metadata: bool = False
 
 
 def write_room(
-    folder: Path, data: bytes, *, seconds: float, log: list[Row], versions: list[Row]
+    folder: Path,
+    data: bytes,
+    *,
+    seconds: float,
+    log: list[Row],
+    versions: list[Row],
+    run: Row | None = None,
 ) -> None:
     """Validate the very bytes being published, keeping UVs and transforms intact."""
     model = load_glb(data, final=True)
@@ -206,6 +212,7 @@ def write_room(
         {
             "simulated": True,
             "objects": model.rows,
+            **({"run": run} if run is not None else {}),
             "seconds": seconds,
             "tools": log,
             "versions": versions,
@@ -217,7 +224,7 @@ def write_room(
         indent=2,
         allow_nan=False,
     )
-    folder.mkdir()
+    folder.mkdir(mode=0o700)
     (folder / "room.glb").write_bytes(data)
     (folder / "room.json").write_text(report + "\n")
 

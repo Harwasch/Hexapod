@@ -23,6 +23,30 @@ def propose(endpoint: Path, data: bytes) -> dict[str, Any]:
     return reply
 
 
+def evaluate(args: argparse.Namespace) -> dict[str, Any]:
+    """Record both common commands in the same timeline as route C edits."""
+    from .scores import check
+
+    log = Path("tools.jsonl")
+    if log.is_symlink() or (log.exists() and not log.is_file()):
+        raise ValueError("expected a local tool log")
+    entry: dict[str, Any] = {"tool": args.tool, "input": str(args.model)}
+    with log.open("a") as stream:
+        try:
+            data = args.model.read_bytes()
+            if args.tool == "check":
+                report = check(TRAINING, data, args.out)
+            else:
+                report = propose(Path("/run/judge.sock"), data)
+            entry["result"] = report
+            return report
+        except Exception:
+            entry["error"] = "evaluation refused"
+            raise
+        finally:
+            print(json.dumps(entry, allow_nan=False), file=stream)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="room-bench")
     tools = parser.add_subparsers(dest="tool", required=True)
@@ -43,10 +67,8 @@ def main() -> int:
                 editor.add_argument("--scale", action="store_true")
     args = parser.parse_args()
     try:
-        if args.tool == "check":
-            from .scores import check
-
-            report = check(TRAINING, args.model.read_bytes(), args.out)
+        if args.tool in ("check", "propose"):
+            report = evaluate(args)
         elif args.tool == "fit":
             from .editing import edit
             from .fit import fit
@@ -83,13 +105,12 @@ def main() -> int:
                 {"fix": args.fix},
                 lambda data, cameras: overlaps(data, cameras, fix=args.fix),
             )
-        elif args.tool == "physics":
+        else:
             from .editing import edit
             from .physics import physics
 
             report = edit(TRAINING, args.model, args.out, "physics", {}, physics)
-        else:
-            report = propose(Path("/run/judge.sock"), args.model.read_bytes())
+
     except (OSError, ValueError, TypeError, KeyError) as exc:
         print(json.dumps({"error": str(exc)}))
         return 1

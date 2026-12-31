@@ -165,3 +165,64 @@ The third adds a touching cabinet and displaces the modelled floor and wall by
 centre and the full 3D rotation error. The tests print both the original median-only
 decision and the guarded decision for the same candidate. Unchanged starts count
 in all statistics. Any increase in either true error counts as a regression.
+
+## Running a simulated build
+
+From `tools/room-bench`, create a new input under the cache and run the routes
+one at a time. These commands start real Claude Code sessions using the current
+Linux user's existing login. The minute limit changes duration only.
+
+```sh
+export UV_LINK_MODE=hardlink
+bench=$(mktemp -d "$HOME/.cache/room-bench.XXXXXX")
+echo "$bench"
+uv sync --locked
+heavy uv run --locked python -m room_bench.simulated "$bench/room"
+heavy ./runner --route A "$bench/room" --minutes 10 --out "$bench/runs"
+heavy ./runner --route C "$bench/room" --minutes 10 --out "$bench/runs"
+```
+
+The generator uses the live simulator's floor, walls, rug and table, adds a
+crate, and renders 16 JPEGs with simulated LiDAR returns and reported poses.
+The scan is unsegmented. C also gets a named draft with a 10 cm crate offset.
+The simulator's table legs penetrate the rug by 9 mm. `--without-drafts`
+selects C's optional ablation.
+
+`./runner --route A|C ROOM_DIR` defaults to 90 minutes and creates a new private
+folder under `runs/`. Use `--out` to change that parent. The launcher expects a
+standalone Linux `claude` executable on PATH, a current login at
+`~/.claude/.credentials.json` and the prerequisites above. The command uses
+`claude -p`, `claude-opus-5-6` and high effort. The two prompts differ only by C's
+extra tools.
+
+The login file is mounted read-only in a fresh tmpfs home. Code in that namespace
+can read this one file. The host's Claude configuration, history, skills, hooks,
+plugins and other session files stay outside. The runner disables customization,
+MCP and session persistence, clears inherited environment variables and discards
+CLI stdout and stderr. Only the existing proxy to `api.anthropic.com:443` is
+available. The session cannot update the host login or use other login endpoints.
+Use a current sign-in before starting a run.
+
+The builder clock starts after input validation and judge startup. It includes
+bubblewrap launch. The bridge sends SIGINT during the last second, reserving at
+most 10% of a short run for cleanup. The host enforces the hard deadline even
+if the child ignores the interrupt. Early completion ends the run. Final validation
+and writing the output happen after the builder clock stops.
+
+The runner prints its output folder and status. It saves the latest judge-accepted
+version, or the builder's valid `/room/room.glb` if none was accepted. If neither
+is available, it preserves the input as a static baseline when needed, reports
+`scan-fallback` and exits unsuccessfully. A builder error also gives a nonzero
+runner exit. A deadline stop (builder code 124) with a valid candidate succeeds.
+The folder contains `room.glb`, `room.json` and any accepted version GLBs.
+`room.json` records builder seconds, the run settings, exit status, selected source,
+objects, package versions, tool calls and judge decisions. For failures, inspect
+`run.failureReason`, `run.exitCode`, `run.signal` and `run.deadline`. A builder killed
+by a signal reports 128 plus the signal number. The reason uses only fixed labels
+and process status. A builder that exits 124 on its own counts as a failure.
+Training files, private judge inputs and other workspace contents are temporary.
+
+`heavy uv run pytest -q -s tests/test_runner.py` uses only fake executables and
+dummy logins. The test inside bubblewrap requires unprivileged namespaces.
+Only the test fake writes a traceback in `/room` for pytest to display on failure.
+It is discarded with the test workspace.

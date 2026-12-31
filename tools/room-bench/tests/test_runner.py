@@ -1,0 +1,390 @@
+"""No real login, service, model or Claude Code invocation in these tests."""
+
+import asyncio
+import base64
+import json
+import signal
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+from conftest import scene_bytes
+from test_sandbox import require_bwrap
+
+from room_bench import runner, sandbox
+from room_bench.inputs import Route, Session, prepare
+from room_bench.judging import judging
+from room_bench.model import load_glb
+from room_bench.simulated import build
+
+
+@pytest.fixture
+def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> sandbox.Claude:
+    home = tmp_path / "user"
+    config = home / ".claude"
+    config.mkdir(parents=True)
+    (config / ".credentials.json").write_text('{"fake":"login-fixture"}')
+    (config / "settings.json").write_text("unrelated settings")
+    (home / ".claude.json").write_text("unrelated sessions")
+    for sub in ("projects/old", "skills", "plugins", "hooks", "memory"):
+        directory = config / sub
+        directory.mkdir(parents=True)
+        (directory / "transcript.jsonl").write_text("unrelated transcript")
+    binary = tmp_path / "bin"
+    binary.mkdir()
+    executable = binary / "claude"
+    executable.touch(mode=0o700)
+    with monkeypatch.context() as patch:
+        patch.setenv("HOME", str(home))
+        patch.setenv("PATH", str(binary))
+        login = sandbox.Claude.installed()
+    assert login == sandbox.Claude(executable, config / ".credentials.json")
+    monkeypatch.setattr(sandbox.Claude, "installed", staticmethod(lambda: login))
+    return login
+
+
+def script(fake: sandbox.Claude, body: str) -> None:
+    payload = base64.b64encode(scene_bytes())
+    fake.executable.write_text(f"""#!/usr/bin/env python3
+import base64,sys,signal,json,os,time,socket,subprocess,traceback
+from pathlib import Path
+def save_traceback(kind, value, tb):
+    with Path("fake-traceback.txt").open("w") as stream:
+        traceback.print_exception(kind, value, tb, file=stream)
+sys.excepthook=save_traceback
+assert sys.argv[1]=="-p"
+assert sys.argv[sys.argv.index("--model")+1]=="claude-opus-5-6"
+assert sys.argv[sys.argv.index("--effort")+1]=="high"
+data=base64.b64decode({payload!r})
+print("private-cli-message",flush=True)
+print("private-cli-diagnostic",file=sys.stderr,flush=True)
+{body}
+""")
+
+
+@pytest.fixture
+def trace_fake(fake: sandbox.Claude, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read only the fake's diagnostic before the temporary /room disappears."""
+    execute = runner.execute
+
+    async def capture(
+        job: Session, login: sandbox.Claude, judge: Path, proxy: Path, minutes: float
+    ) -> tuple[int, float]:
+        assert login == fake
+        code, seconds = await execute(job, login, judge, proxy, minutes)
+        if code:
+            trace = job.work / "fake-traceback.txt"
+            if trace.is_file() and not trace.is_symlink():
+                print(trace.read_text(), file=sys.stderr)
+            else:
+                print(f"Fake exited {code} without a Python traceback", file=sys.stderr)
+        return code, seconds
+
+    monkeypatch.setattr(runner, "execute", capture)
+
+
+def test_prompts() -> None:
+    a, c = (runner.invocation(route, 90) for route in ("A", "C"))
+    assert runner.DEFAULT_MINUTES == 90
+    assert a[:2] == c[:2] == ["claude", "-p"]
+    assert a[3:] == c[3:] and c[2] == a[2] + runner.EXTRA
+    for tool in ("fit NAME", "paint NAME", "overlaps [--fix]", "physics"):
+        assert tool in runner.EXTRA and tool not in a[2]
+    assert "--safe-mode" in a and "--strict-mcp-config" in a and "--no-session-persistence" in a
+    assert json.loads(a[a.index("--mcp-config") + 1]) == {"mcpServers": {}}
+    assert a[a.index("--setting-sources") + 1] == ""
+    assert a[a.index("--disallowedTools") + 1] == "mcp__*"
+    settings = json.loads(a[a.index("--settings") + 1])
+    assert settings == {"disableAllHooks": True, "enabledPlugins": {}}
+
+
+def test_refusals(tmp_path: Path, room: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    with pytest.raises(ValueError, match="directory missing"):
+        asyncio.run(runner.run(tmp_path / "missing", "A"))
+    for minutes in (0, -1, float("inf"), float("nan")):
+        with pytest.raises(ValueError, match="minutes"):
+            asyncio.run(runner.run(room, "A", minutes=minutes))
+    with pytest.raises(ValueError, match="login required"):
+        asyncio.run(runner.run(room, "C"))
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / ".credentials.json").symlink_to(room / "room.json")
+    with pytest.raises(ValueError, match="login required"):
+        asyncio.run(runner.run(room, "A"))
+
+
+def test_mounts_login(room: Path, tmp_path: Path, fake: sandbox.Claude) -> None:
+    job = prepare(room, tmp_path / "job", "A")
+    token = tmp_path / "socket"
+    token.touch()
+    with pytest.raises(ValueError, match="proxy"):
+        sandbox.command(job, token, ["claude"], claude=fake)
+    args = sandbox.command(
+        job, token, runner.invocation("A", 90), claude=fake, https_socket=token, deadline=100.0
+    )
+    mounts = {
+        args[i + 2]: (flag, Path(args[i + 1]))
+        for i, flag in enumerate(args)
+        if flag in ("--ro-bind", "--bind")
+    }
+    # Resolve the shebang through the actual read-only mounts. Some systems
+    # put env outside /usr/bin and only provide a symlink there.
+    target = Path("/usr/bin/env").resolve(strict=True)
+    assert any(
+        target.is_relative_to(src) and Path(dst) / target.relative_to(src) == target
+        for dst, (flag, src) in mounts.items()
+        if flag == "--ro-bind"
+    ), f"missing shebang interpreter {target}"
+    python = mounts["/opt/python"][1]
+    assert (python / "bin/python3").resolve(strict=True).is_relative_to(python)
+    assert mounts["/tools/bin/claude"] == ("--ro-bind", fake.executable)
+    assert mounts["/tmp/.claude/.credentials.json"] == ("--ro-bind", fake.credentials)
+    for _, src in mounts.values():
+        if src != fake.credentials:
+            assert not src.is_relative_to(fake.credentials.parents[1])
+            assert not fake.credentials.is_relative_to(src)
+    assert str(job.judge) not in args and "login-fixture" not in repr(args)
+    assert "--unshare-all" in args and "--clearenv" in args
+    assert args[args.index("ENABLE_CLAUDEAI_MCP_SERVERS") + 1] == "false"
+    assert args[args.index("CLAUDE_CODE_DISABLE_ARTIFACT") + 1] == "1"
+
+
+@pytest.fixture
+def stub(monkeypatch: pytest.MonkeyPatch, fake: sandbox.Claude) -> sandbox.Claude:
+    """Exercise both real watchdogs without needing user namespaces on the test host."""
+
+    @contextmanager
+    def judge(folder: Path) -> Iterator[Path]:
+        yield folder / "unused.sock"
+
+    def launch(
+        job: Session,
+        sock: Path,
+        argv: list[str],
+        *,
+        https_socket: Path,
+        claude: sandbox.Claude,
+        deadline: float,
+    ) -> list[str]:
+        assert claude == fake and argv[0] == "claude" and https_socket.is_socket()
+        assert sock.parent == job.judge or sock.is_socket()
+        code = f"""import sys,asyncio,os
+os.environ["TEST_JUDGE"]={str(sock)!r}
+sys.path.insert(0,{str(sandbox.TOOLS)!r})
+from bridge import supervise
+sys.exit(asyncio.run(supervise(sys.argv[1:],{deadline})))
+"""
+        return [sys.executable, "-c", code, str(fake.executable), *argv[1:]]
+
+    monkeypatch.setattr(runner, "judging", judge)
+    monkeypatch.setattr(sandbox, "command", launch)
+    return fake
+
+
+@pytest.mark.parametrize("route", ["A", "C"])
+def test_deadline(
+    route: Route,
+    room: Path,
+    tmp_path: Path,
+    stub: sandbox.Claude,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    script(
+        stub,
+        """
+def save(*args):
+    Path("room.glb").write_bytes(data)
+    with Path("tools.jsonl").open("a") as stream:
+        stream.write('{"partial":')
+    sys.exit(0)
+signal.signal(signal.SIGINT,save)
+Path("tools.jsonl").write_text('{"tool":"check","result":{"training":4}}\\n')
+signal.pause()
+""",
+    )
+    # Startup counts towards the real budget. Allow nine seconds to install
+    # the handler and up to a full second to save after the bridge interrupts.
+    folder, info = asyncio.run(runner.run(room, route, minutes=10 / 60, out=tmp_path / "runs"))
+    output = capfd.readouterr()
+    assert "private-cli" not in output.out + output.err
+    assert info["deadline"] and info["saved"] == "room.glb"
+    report = json.loads((folder / "room.json").read_text())
+    print(route, "deadline 10 s, stopped after", report["seconds"], "s")
+    assert 9 <= report["seconds"] < 11.1
+    assert info["failureReason"] is None
+    assert report["tools"] == [{"tool": "check", "result": {"training": 4}}]
+    assert report["versions"] == [] and report["run"] == info
+    assert (folder / "room.glb").read_bytes() == scene_bytes()
+    assert set(folder.iterdir()) == {folder / "room.glb", folder / "room.json"}
+
+
+@pytest.mark.parametrize(
+    ("body", "code", "sig", "reason"),
+    [
+        ("sys.exit(1)", 1, None, "builder exited 1 before deadline"),
+        ("sys.exit(124)", 124, None, "builder exited 124 before deadline"),
+        (
+            "os.kill(os.getpid(),signal.SIGTERM)",
+            128 + signal.SIGTERM,
+            signal.SIGTERM,
+            "builder received SIGTERM before deadline",
+        ),
+    ],
+)
+def test_content_free_failure(
+    room: Path,
+    tmp_path: Path,
+    stub: sandbox.Claude,
+    capfd: pytest.CaptureFixture[str],
+    body: str,
+    code: int,
+    sig: int | None,
+    reason: str,
+) -> None:
+    script(stub, body)
+    folder, info = asyncio.run(runner.run(room, "A", out=tmp_path / "runs"))
+    output = capfd.readouterr()
+    saved = (folder / "room.json").read_text()
+    assert "private-cli" not in saved + output.out + output.err
+    assert info == json.loads(saved)["run"]
+    assert info["exitCode"] == code and info["signal"] == sig
+    assert info["failureReason"] == reason
+    assert not info["deadline"] and info["saved"] == "scan-fallback"
+
+
+def test_hard_stop_and_fresh_folder(tmp_path: Path, room: Path, stub: sandbox.Claude) -> None:
+    script(
+        stub,
+        """signal.signal(signal.SIGINT,signal.SIG_IGN)
+Path("room.glb").write_bytes(b"truncated")
+Path("tools.jsonl").write_text('{"tool":"check","result":{"training":4}}\\n')
+signal.pause()
+""",
+    )
+    out = tmp_path / "runs"
+    first, info = asyncio.run(runner.run(room, "A", minutes=0.1, out=out))
+    assert info["deadline"] and info["saved"] == "scan-fallback"
+    report = json.loads((first / "room.json").read_bytes())
+    # Prove the ignoring child really started before the host cutoff.
+    assert report["tools"] == [{"tool": "check", "result": {"training": 4}}]
+    assert info["failureReason"] == "no valid builder checkpoint at deadline"
+    elapsed = report["seconds"]
+    print("ignored SIGINT, hard deadline 6 s, stopped after", elapsed, "s")
+    assert 5.9 < elapsed < 7.5
+    data = (first / "room.glb").read_bytes()
+    load_glb(data, final=True)
+    script(stub, 'Path("room.glb").write_bytes(data)')
+    second, info = asyncio.run(runner.run(room, "A", out=out))
+    assert first != second and (first / "room.glb").read_bytes() == data
+    assert not info["deadline"] and info["exitCode"] == 0 and info["minutes"] == 90
+    assert (second / "room.glb").read_bytes() == scene_bytes()
+
+
+def test_judge_checkpoint(
+    room: Path, tmp_path: Path, stub: sandbox.Claude, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Run the actual host judge even where the namespace test cannot run.
+    monkeypatch.setattr(runner, "judging", judging)
+    script(
+        stub,
+        """
+with socket.socket(socket.AF_UNIX) as connection:
+    connection.connect(os.environ["TEST_JUDGE"])
+    connection.sendall(data)
+    connection.shutdown(socket.SHUT_WR)
+    with connection.makefile("rb") as stream:
+        assert json.load(stream)["kept"]
+Path("room.glb").write_bytes(b"unfinished")
+""",
+    )
+    folder, info = asyncio.run(runner.run(room, "C", minutes=1, out=tmp_path / "runs"))
+    assert info["exitCode"] == 0 and info["saved"] == "version-1.glb", info
+    report = json.loads((folder / "room.json").read_bytes())
+    assert report["versions"][0]["kept"]
+    assert (
+        (folder / "room.glb").read_bytes()
+        == (folder / "version-1.glb").read_bytes()
+        == scene_bytes()
+    )
+
+
+def test_simulated(tmp_path: Path) -> None:
+    folder = tmp_path / "generated"
+    build(folder)
+    with pytest.raises(FileExistsError):
+        build(folder)
+    a = prepare(folder, tmp_path / "a", "A")
+    c = prepare(folder, tmp_path / "c", "C")
+    assert not (a.training / "drafts").exists()
+    assert (c.training / "drafts" / "objects.glb").is_file()
+    assert (a.training / "room.json").read_bytes() == (c.training / "room.json").read_bytes()
+    load_glb(runner.baseline((a.training / "scan.glb").read_bytes()), final=True)
+
+
+def test_fake_traceback(
+    room: Path,
+    tmp_path: Path,
+    stub: sandbox.Claude,
+    trace_fake: None,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    script(stub, 'raise AssertionError("synthetic inner failure")')
+    folder, info = asyncio.run(runner.run(room, "A", out=tmp_path / "runs"))
+    assert info["exitCode"] == 1
+    captured = capfd.readouterr()
+    assert "Traceback" in captured.err and "AssertionError: synthetic inner failure" in captured.err
+    assert "private-cli" not in captured.err + captured.out
+    assert "synthetic inner failure" not in (folder / "room.json").read_text()
+    assert not (folder / "fake-traceback.txt").exists()
+
+
+def test_missing_interpreter(room: Path, tmp_path: Path, stub: sandbox.Claude) -> None:
+    stub.executable.write_text("#!/missing/fake-interpreter\n")
+    _, info = asyncio.run(runner.run(room, "C", out=tmp_path / "runs"))
+    assert info["exitCode"] == 126
+    assert info["failureReason"] == "builder executable failed to start"
+
+
+def test_inside_runner(room: Path, tmp_path: Path, fake: sandbox.Claude, trace_fake: None) -> None:
+    require_bwrap()
+    script(
+        fake,
+        f"""
+home=Path.home()
+assert home==Path("/tmp")
+assert not Path({str(fake.credentials.parents[1])!r}).exists()
+assert not (home/".claude.json").exists()
+assert list((home/".claude").rglob("*"))==[home/".claude"/".credentials.json"]
+assert not list(home.rglob("transcript.jsonl"))
+assert not Path("/judge").exists() and not Path("/home").exists()
+assert not Path("/training/drafts").exists()
+interfaces=socket.if_nameindex()
+assert interfaces==[(1,"lo")],interfaces
+assert Path("/run/judge.sock").is_socket()
+assert os.environ["HTTPS_PROXY"]=="http://127.0.0.1:8080"
+assert "ANTHROPIC_API_KEY" not in os.environ and "CLAUDE_CODE_OAUTH_TOKEN" not in os.environ
+try:
+    (home/".claude"/".credentials.json").open("ab")
+except OSError:
+    pass
+else:
+    raise AssertionError("login is writable")
+Path("room.glb").write_bytes(data)
+proposal=subprocess.run(["propose"],capture_output=True,text=True)
+assert proposal.returncode==0,(proposal.returncode,proposal.stdout,proposal.stderr)
+result=json.loads(proposal.stdout)
+assert result["kept"],result
+Path("room.glb").write_bytes(b"unfinished")
+""",
+    )
+    folder, info = asyncio.run(runner.run(room, "A", minutes=1, out=tmp_path / "runs"))
+    assert info["exitCode"] == 0 and info["saved"] == "version-1.glb", info
+    report = json.loads((folder / "room.json").read_text())
+    assert report["versions"][0]["kept"] and report["tools"][0]["tool"] == "propose"
+    assert (
+        (folder / "room.glb").read_bytes()
+        == (folder / "version-1.glb").read_bytes()
+        == scene_bytes()
+    )

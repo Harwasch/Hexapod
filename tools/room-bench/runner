@@ -1,0 +1,6 @@
+#!/bin/sh
+# Keep the host entry point out of the site-packages mounted in the builder.
+set -eu
+root=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+export UV_LINK_MODE=hardlink PYTHONPATH="$root"
+exec uv run --project "$root" --locked python -P -m room_bench.runner "$@"
