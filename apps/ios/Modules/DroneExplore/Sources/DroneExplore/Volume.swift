@@ -24,6 +24,7 @@ struct Volume: FreeSpace {
   var floorReturns: Set<Key> = []
   var pad: Set<Key> = []
   var padObstacle: Set<Key> = []
+  var padPeaks = [Key: Double]()
   var lintels: Set<Key> = []
   var allowed: [Key: Bool] = [:]
   var ground = true
@@ -90,6 +91,36 @@ struct Volume: FreeSpace {
     }
   }
 
+  // Fit the grade to paired samples on opposite sides of the pad.
+  // A local bump must never define its own reference plane. Keep the
+  // launch height fixed and fall back to flat if the grade is uncertain.
+  mutating func resolvePad() {
+    let centre = Key(launch).column
+    func gradient(_ axis: Key) -> Double {
+      var slopes = [Double]()
+      for i: Int32 in 3...6 {
+        for j: Int32 in -2...2 {
+          let offset = Key(i * axis.x + j * axis.z, 0, i * axis.z + j * axis.x)
+          let other = Key(-offset.x, 0, -offset.z)
+          if let a = terrain[centre + offset], let b = terrain[centre + other] {
+            slopes.append((a - b) / (2 * Double(i) * Key.size))
+          }
+        }
+      }
+      guard slopes.count >= 12 else { return 0 }
+      slopes.sort()
+      guard slopes[slopes.count * 3 / 4] - slopes[slopes.count / 4] < 0.025 else { return 0 }
+      return slopes[slopes.count / 2]
+    }
+    let grade = Flat(gradient(Key(1, 0, 0)), gradient(Key(0, 0, 1)))
+    let gentle = (grade * grade).sum().squareRoot() <= 0.05
+    for (cell, peak) in padPeaks {
+      let d = cell.centre.flat - centre.centre.flat
+      let rise = gentle ? min(0.04, (d * grade).sum()) : 0
+      if peak > padHeight + rise + 0.04 { padObstacle.insert(cell) }
+    }
+  }
+
   mutating func mesh(_ scan: SpinScan) throws {
     guard scan.vertices.count <= 2_000_000, scan.triangles.count <= 6_000_000,
       scan.triangles.count.isMultiple(of: 3)
@@ -97,12 +128,14 @@ struct Volume: FreeSpace {
     for vertex in scan.vertices {
       let p = Point(vertex)
       guard p.sane else { throw DroneFailure.refused("Vertex") }
-      if p.y > padHeight + 0.04 && p.y < padHeight + Key.size + 0.04 {
-        padObstacle.insert(Key(p).column)
+      if p.y > padHeight - 0.04 && p.y < padHeight + Key.size + 0.04 {
+        let col = Key(p).column
+        padPeaks[col] = max(p.y, padPeaks[col] ?? -.infinity)
       }
       overhead(p, uncertainty: 0)
       mark(Key(p), solid: true)
     }
+    resolvePad()
     var budget = 6_000_000
     for i in stride(from: 0, to: scan.triangles.count, by: 3) {
       let t = scan.triangles[i...i + 2]
@@ -134,7 +167,14 @@ struct Volume: FreeSpace {
       return evidence.intact(key.tile) && pad.contains(key.column)
         && !padObstacle.contains(key.column)
     }
-    return evidence[key] == 1
+    if evidence[key] == 1 { return true }
+    if !lifting, let atlas, evidence.intact(key.tile), evidence[key] == 0 {
+      // Fine unknowns can be proved by a complete enclosing coarse
+      // observation. Never override a solid or a lost page.
+      let r = Key.size / 2
+      return atlas.covers(key.centre - r, key.centre + r)
+    }
+    return false
   }
 
   /// Require recent or spin evidence of a level floor in every touchdown
@@ -389,10 +429,11 @@ struct Survey: Sendable {
           volume.floorReturns.insert(hit.column)
           if spin { volume.pad.insert(hit.column) }
         }
-        if volume.ground && end.y > volume.padHeight + 0.04
+        if volume.ground && end.y > volume.padHeight + (spin ? -0.04 : 0.04)
           && end.y < volume.padHeight + Key.size + 0.04
         {
-          volume.padObstacle.insert(hit.column)
+          volume.padPeaks[hit.column] = max(end.y, volume.padPeaks[hit.column] ?? -.infinity)
+          if !spin { volume.padObstacle.insert(hit.column) }
         }
         if !spin && distance >= 0.35 && distance <= 5 && view.relativeError <= 0.10
           && volume.scans(hit.centre)

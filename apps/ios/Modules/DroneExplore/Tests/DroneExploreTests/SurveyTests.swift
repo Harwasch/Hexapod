@@ -89,3 +89,19 @@ private func observation(_ x: Double, _ time: Double, _ error: Double?) -> Depth
   #expect(
     strip.value(from: .init(12, 1, 0), observed: Detail(), speed: 1).waypoints.first == strip.end)
 }
+
+@Test func slopeAtTheEdgeOfTheLiftIsNotAStep() throws {
+  let w = SimulatedWorld(site: .property, seed: 2)
+  let scan = w.spinScan(rgb: false, extended: true)
+  var map = Survey(volume: Volume(space: w.space, launch: w.launch.position))
+  for frame in scan.keyframes { map.observe(frame.depth, spin: true) }
+  try map.volume.mesh(scan)
+  let h = Point(0.668, 0.53, 0.668)
+  let p = w.launch.position
+  let up = Point(0, 1, 0)
+  #expect(map.volume.freeTravel(from: p, along: up, halfExtents: h, limit: 1.32) == 1.32)
+  var obstacle = scan
+  obstacle.vertices.append(.init(0.64, 0.10, 0))
+  try map.volume.mesh(obstacle)
+  #expect(map.volume.freeTravel(from: p, along: up, halfExtents: h, limit: 1.32) == 0)
+}
