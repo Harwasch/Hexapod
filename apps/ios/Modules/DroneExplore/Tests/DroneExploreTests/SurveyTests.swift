@@ -190,8 +190,12 @@ private func observation(_ x: Double, _ time: Double, _ error: Double?) -> Depth
   let w = SimulatedWorld(site: .factory)
   var grid = SurveyGrid(w.space)
   var volume = Volume(space: w.space, launch: w.launch.position)
-  for x in -2...2 {
-    for z in -2...2 {
+  // One complete neighbourhood. The installed outline needs one
+  // 32 cm ring. The original simulated body needed two.
+  let hull = SimulatedWorld.profile.halfExtents
+  let ring = Int(ceil((hypot(hull.x, hull.z) + 0.13) / SurveyGrid.cell))
+  for x in -ring...ring {
+    for z in -ring...ring {
       grid.columns[SurveyGrid.id(x, z)] = SurveyGrid.Column(open: 0x1ff, blocked: 1 << 9)
     }
   }
@@ -235,8 +239,11 @@ private func observation(_ x: Double, _ time: Double, _ error: Double?) -> Depth
   #expect(old > cruise)
   let room = SimulatedWorld()
   var map = Volume(space: room.space, launch: room.launch.position)
-  // The passage fits a short, fresh approach only.
-  for x: Int32 in -5...5 {
+  // The revised age model counts receipt drift once. A 64 cm
+  // half-aisle distinguishes the 63.3 cm stop from the 69.4 cm one.
+  #expect(hypot(0.14, 0.14) + 0.08 + settled < 0.64)
+  #expect(hypot(0.14, 0.14) + 0.08 + cruise > 0.64)
+  for x: Int32 in -4...3 {
     for z: Int32 in -10...5 {
       for y: Int32 in 4...11 { map.mark(Key(x, y, z), solid: false) }
     }

@@ -220,14 +220,15 @@ private func checkDescendingStillRefreshesGuardEvidenceAfterOrdinaryLand(
 @Test func padObservationMustSpanTheActualGuardFootprint() throws {
   let world = SimulatedWorld(home: 0, seed: 9)
   let profile = SimulatedWorld.profile
-  let p = Point(0, 1.26, 0)
+  // Keep the same short-edge failure on the smaller installed hull.
+  let p = Point(0, 1.0, 0)
   let camera = SimulatedWorld.pose(at: p, yaw: 0, pitch: profile.gimbalRange.lowerBound)
   let fix = PoseEstimate(
     time: 2, state: .locked, body: camera, camera: camera,
     velocity: .zero, error: 0.02, confidence: 0.94)
   let half =
     profile.halfExtents.length + 0.08
-    + fix.sweepBound(age: 0.1, speed: 0, braking: 1.2, wind: profile.wind)
+    + fix.sweepBound(age: 0.1, speed: 0, braking: 1.2, wind: profile.wind + 0.12)
   var survey = Survey(volume: Volume(space: world.space, launch: world.launch.position))
   let scan = world.spinScan(rgb: false, extended: true)
   for frame in scan.keyframes { survey.observe(frame.depth, spin: true) }
@@ -245,7 +246,7 @@ private func checkDescendingStillRefreshesGuardEvidenceAfterOrdinaryLand(
     survey.observe(world.depth(camera: view, time: Double(i) * 0.1 + 2))
   }
   // The opposite side can now be seen, but a step always vetoes descent.
-  let edge = Key(Point(0.65, 0.32, 0))
+  let edge = Key(Point(half.nextDown, 0.32, 0))
   survey.volume.mark(edge, solid: true)
   if case .clear = survey.volume.landingShaft(at: higher, halfExtents: h) {
     Issue.record("Landing through an obstacle at the edge of the footprint")
