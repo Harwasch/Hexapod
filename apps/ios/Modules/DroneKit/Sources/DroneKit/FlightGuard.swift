@@ -58,6 +58,9 @@ public struct FlightGuardCore: Sendable {
   private var witness = MotionWitness()
   private var needsVisualLock = false
   private var visualSince: Double?
+  private var bias = BiasWatch()
+  private var launchError = 0.0
+  private let readings: ReadingBounds
   private var headingOffset: Double?
   private var reacquiring: Double?
   private var lockStart: Double?
@@ -79,7 +82,14 @@ public struct FlightGuardCore: Sendable {
   private var progress: Double?
 
   public init(profile: DroneProfile, controls: MissionControls? = nil) {
+    self.init(profile: profile, controls: controls, readings: ReadingBounds())
+  }
+
+  // Explicit sensor calibration for synchronous, noise-free simulation rigs.
+  // Neither sourceOrder nor a zero sample implies a particular resolution.
+  init(profile: DroneProfile, controls: MissionControls?, readings: ReadingBounds) {
     self.profile = profile
+    self.readings = profile.simulated ? readings : ReadingBounds()
     boundary = MissionGuard(controls)
   }
 
@@ -173,19 +183,44 @@ public struct FlightGuardCore: Sendable {
         lockSample = pose
       } else { lockStart = nil; lockSample = nil }
     }
-    let localized = pose.body.map { body in
-      guard let yaw = t.attitude?.y, yaw.isFinite, headingConsistent(body, yaw),
-        let h = t.height, h.isFinite else { return false }
-      return launch.map { abs(body.position.y - $0.y - h + launchHeight) <= 0.2 } ?? true
-    } == true
+    let radioAge = time - t.receivedAt + readings.latency
+    let fixAge = time - pose.time
     let coarse = pose.source == .gps
     let sourceOK = coarse ? (flying && visualProof != nil && pose.velocity?.valid == true)
       : pose.time <= pictureAt
+    let heading = pose.body.map { $0.rotation.heading } ?? .nan
+    let yaw = t.attitude?.y ?? .nan
+    let offset = headingOffset ?? (heading - yaw)
+    let delta = heading - yaw - offset
+    let yawResidual = atan2(sin(delta), cos(delta))
+    // The FC reports height above takeoff. Motors-off ground fixes the
+    // physical origin at zero even if the launch packet read +/- one count.
+    let heightResidual = (pose.body?.position.y ?? .nan) - (launch?.y ?? 0) - (t.height ?? .nan)
+    let verticalError = launchError + pose.positionBound(age: 0) + readings.heightError
+      + readings.climbLimit(profile) * (radioAge + fixAge)
+    let yawError = 2 * readings.angleError + (profile.fullStick?.turn ?? 0) * (radioAge + fixAge)
+    let packet = t.velocity.flatMap { v in
+      v.valid && yaw.isFinite ? PacketSpeed(v, yaw: yaw, bounds: readings,
+        growth: readings.change(radioAge, profile)) : nil
+    }
+    let visual = pose.velocity?.yawed(-offset)
+    let speedError = 3 * pose.velocityError + readings.change(fixAge, profile)
+      + 2 * hypot(visual?.x ?? 0, visual?.z ?? 0) * sin(readings.angleError / 2)
+    let agree = launch == nil || (abs(heightResidual) <= verticalError
+      && abs(yawResidual) <= yawError
+      && (visual.map { packet?.overlaps($0, radius: speedError) == true } ?? true))
+    var localized = agree && yaw.isFinite && t.height?.isFinite == true
+    if flying && !coarse && localized && sourceOK && fresh(pose.time) && fresh(pictureAt)
+      && pictureAt >= lastPicture && pose.usableLock, let packet {
+      localized = bias.accepts(motion: t.receivedAt, fix: pose.time, height: heightResidual,
+        yaw: yawResidual, velocity: visual.map { $0 - packet.centre })
+    }
     let candidate = localized && fresh(pose.time) && fresh(pictureAt) && sourceOK
       && pictureAt >= lastPicture && pose.usableLock && pose.velocity?.valid != false
       && pose.body.map { plausible(pose, $0.position) } == true
     let consistent = flying
-      ? witness.check(pose, telemetry: t, headingOffset: headingOffset, launch: launch, candidate: candidate)
+      ? witness.check(pose, at: t.receivedAt, packet: packet, offset: headingOffset,
+        launch: launch, candidate: candidate, readings: readings, profile: profile)
       : pose.body.map { plausible(pose, $0.position) } == true
     let tracked = candidate && consistent
     if coarse { needsVisualLock = true }
@@ -252,10 +287,10 @@ public struct FlightGuardCore: Sendable {
     guard validFlight, image, fresh(pose.time), sourceOK,
       let battery = t.batteryPercent, (0...100).contains(battery),
       let altitude = t.height, altitude.isFinite, t.velocity?.valid == true, t.attitude?.valid != false,
-      t.gimbalPitch?.isFinite != false, let yaw = t.attitude?.y,
+      t.gimbalPitch?.isFinite != false, localized,
       pose.usableLock, margin.isFinite, pose.velocity?.valid != false,
       let body = pose.body, body.position.valid, body.rotation.unitRotation,
-      consistent, headingConsistent(body, yaw), wish.velocity.valid, wish.turn.isFinite,
+      consistent, wish.velocity.valid, wish.turn.isFinite,
       wish.gimbalPitch?.isFinite != false,
       let full = profile.fullStick, let brake = full.braking, let rise = full.takeOffExcursion
     else {
@@ -328,7 +363,6 @@ public struct FlightGuardCore: Sendable {
     let high = position.y + envelope.y
     let mapCeiling = space.ceiling ?? -.infinity
     let ceiling = min(mapCeiling, boundary.ceiling)
-    let agrees = discrepancy <= 0.1 + min(0.1, 2 * pose.error)
     let requested = launching ? SIMD3(0, 1, 0) : direction
     let local = space.speedLimit(at: position, along: requested)
     let cap = local.isFinite && local > 0 ? min(cruise, local) : 0
@@ -374,7 +408,7 @@ public struct FlightGuardCore: Sendable {
       return lo
     }
     let free = travel(requested, limit)
-    var blocked = !agrees || !mapCeiling.isFinite || cap <= 0 || free <= 0
+    var blocked = !mapCeiling.isFinite || cap <= 0 || free <= 0
     if coarse && (velocity.y < 0 || turning) { blocked = true }
     if launching, let pads = mission?.launches, !pads.isEmpty,
       !pads.contains(where: { ($0 - position).length < 0.05 }) { blocked = true }
@@ -416,7 +450,7 @@ public struct FlightGuardCore: Sendable {
       let recoveryCap = min(0.25, cruise, full.right, full.forward, full.up)
       let recoveryRadius = uncertainty(recoveryCap)
       let recoveryBox = currentBox + SIMD3(repeating: max(0, 0.08 + recoveryRadius - margin))
-      if !coarse, seeking == nil, agrees, mapCeiling.isFinite, recoveryBox.valid,
+      if !coarse, seeking == nil, mapCeiling.isFinite, recoveryBox.valid,
         position.y + recoveryBox.y < ceiling,
         let end = boundary.entry(from: position, box: recoveryBox, previous: inside, space: space) {
         let distance = (end - position).length
@@ -456,6 +490,7 @@ public struct FlightGuardCore: Sendable {
       exhaustion = time + available
       start = time
       headingOffset = body.rotation.heading - yaw
+      launchError = pose.positionBound(age: 0)
       launchHeight = altitude
       launch = position
       return Decision(reason: .takingOff, action: .takeOff)
@@ -475,12 +510,6 @@ public struct FlightGuardCore: Sendable {
     return Decision(reason: seeking ?? .explorer,
       sticks: Sticks(right: axes.x, up: axes.y, forward: -axes.z, turn: turn),
       gimbalPitch: seeking == nil ? pitch : nil, landing: seeking != nil)
-  }
-
-  private func headingConsistent(_ body: Pose, _ yaw: Double) -> Bool {
-    guard let headingOffset else { return true }
-    let delta = body.rotation.heading - yaw - headingOffset
-    return abs(atan2(sin(delta), cos(delta))) <= 0.15
   }
 
   private func plausible(_ pose: PoseEstimate, _ position: SIMD3<Double>) -> Bool {
@@ -561,44 +590,49 @@ private struct MotionWitness: Sendable {
   private var last = -Double.infinity
   private var rejected = false
   private var travelled = 0.0
+  private var radius = 0.0
+  private var integratedError = 0.0
 
-  mutating func check(_ pose: PoseEstimate, telemetry t: Telemetry,
-    headingOffset: Double?, launch: SIMD3<Double>?, candidate: Bool) -> Bool
+  mutating func check(_ pose: PoseEstimate, at time: Double, packet: PacketSpeed?,
+    offset: Double?, launch: SIMD3<Double>?, candidate: Bool,
+    readings: ReadingBounds, profile: DroneProfile) -> Bool
   {
-    guard let offset = headingOffset, let yaw = t.attitude?.y, yaw.isFinite,
-      let v = t.velocity, v.valid, t.receivedAt >= last else { return false }
-    let heading = yaw + offset
-    let c = cos(heading), s = sin(heading)
-    let groundSpeed = SIMD3(v.x * c - v.z * s, 0, v.x * s + v.z * c)
-    let elapsed = t.receivedAt - last
+    guard let offset, let packet, time >= last else { return false }
+    let world = packet.centre.yawed(offset)
+    let groundSpeed = SIMD3(world.x, 0, world.z)
+    let error = packet.horizontalError(angle: readings.angleError)
+    let elapsed = time - last
     let change = (groundSpeed - speed).length
     if reference != nil {
       let displacement = (groundSpeed + speed) * (0.5 * elapsed)
+      // Integrate the interval as well as its signed centre. Either endpoint
+      // can change by at most change(dt) between samples.
+      integratedError += elapsed * ((radius + error) / 2 + readings.change(elapsed, profile))
       position += displacement
       travelled += displacement.length
     }
-    last = t.receivedAt
+    last = time
     speed = groundSpeed
+    radius = error
     guard candidate, let p = pose.body?.position, p.valid,
-      abs(t.receivedAt - pose.time) <= 0.5 else { return false }
+      abs(time - pose.time) <= 0.5 else { return false }
     let aligned = SIMD3(p.x, 0, p.z) + groundSpeed * (last - pose.time)
+    let lag = abs(last - pose.time)
+    let alignmentError = lag * (error + readings.change(lag, profile))
     if let reference {
       let coarse = pose.source == .gps || reference.source == .gps
       let disagreement = (aligned - position).length
-      // Bound registration noise even when the reported sigma is very large. Sparse
-      // camera samples also have a bounded unobserved acceleration interval.
+      let possible = integratedError + alignmentError
+        + reference.positionBound(age: 0) + pose.positionBound(age: 0)
+      // Separately retain the joined guard’s cumulative drift trip. An
+      // ever-growing interval must not let a frozen reference walk away.
       let timing = abs(last - pose.time) + min(0.1, elapsed)
       let sparse = !coarse && !rejected && elapsed > 0.25 && change > 0.03 ? 0.5 : 0
       let tolerance = 0.03 + min(0.25, 3 * (pose.error + reference.error))
         + min(0.2, change * timing) + sparse
-      if disagreement > tolerance || (coarse && elapsed > 0.5) {
+      if disagreement > possible || disagreement > tolerance || (coarse && elapsed > 0.5) {
         rejected = true
         return false
-      }
-      if pose.source == .gps {
-        guard let velocity = pose.velocity, velocity.valid,
-          hypot(velocity.x - speed.x, velocity.z - speed.z) <= 0.35 + min(0.2, change)
-        else { return false }
       }
       // Both sensors must report progress before refreshing the reference.
       // Otherwise slow drift or a frozen camera could reset the check every
@@ -617,6 +651,7 @@ private struct MotionWitness: Sendable {
     }
     self.reference = pose
     travelled = 0
+    integratedError = alignmentError
     anchor = aligned
     position = aligned
     rejected = false
