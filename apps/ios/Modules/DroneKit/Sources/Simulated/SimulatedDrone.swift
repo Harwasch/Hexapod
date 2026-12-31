@@ -75,7 +75,7 @@ public actor SimulatedDrone: Drone {
   private var now = 0.0
   private var world: SimulatedWorld
   private var connected = false
-  private var events: AsyncStream<DroneEvent>.Continuation?
+  private var events: DroneEventBuffer?
   private var pictures: AsyncStream<CameraFrame>.Continuation?
   private var flight = Telemetry.Flight.grounded
   private var battery = 100.0
@@ -115,7 +115,8 @@ public actor SimulatedDrone: Drone {
 
   public func connect() -> AsyncStream<DroneEvent> {
     events?.finish()
-    let (stream, sink) = AsyncStream<DroneEvent>.makeStream(bufferingPolicy: .bufferingNewest(4))
+    let sink = DroneEventBuffer()
+    let stream = sink.stream
     events = sink
     sink.yield(.link(.searching))
     if faults.contains(.lostLink) {

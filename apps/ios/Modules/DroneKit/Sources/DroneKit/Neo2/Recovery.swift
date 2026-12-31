@@ -49,3 +49,9 @@ struct RecoveryJournal: Sendable {
     if let file { try FileManager.default.removeItem(at: file) }
   }
 }
+
+/// An opaque receipt for one unresolved flight. Keep it with the local recovery
+/// screen. It cannot be persisted, reconstructed from aircraft data or reused.
+public final class UnresolvedFlight: Sendable {
+  init() {}
+}
