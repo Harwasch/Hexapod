@@ -46,3 +46,31 @@ before crediting this key. Leave the key absent if trust or firmware behavior ca
 For `sticks`, record conservative braking and maximum take-off excursion in addition to full-scale
 speeds. For `land`, distinguish ordinary acceptance, a current confirmation request and a protected
 hover. Verify that obstruction beneath the entire footprint prevents an unattended override.
+
+## Doorway evidence
+
+These are proposed measurements under existing keys. **All locks stay in force.**
+Use a protected range, guards installed, manual supervision and virtual jambs
+before any physical opening. Survey both jambs. Synchronise calibrated external
+motion capture, video exposure, packet times and stick logs. Include instrument
+error in each worst result. Use independent validation runs at high and low charge.
+
+Counts below are proposed minima per condition and direction at each of
+0.1, 0.2 and 0.3 m/s where applicable. Widths are [one change at a time](DOORS.md#what-could-change)
+at 0.1 m/s, for analysis only. A sample maximum alone cannot prove a bound.
+
+| Existing key                    | Measure on the installed Neo 2                                                                                                                                                                                                       | Result needed for the stated width                                                                                                                                                                                                                                           |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `room`, `sticks`                | Power isolated, measure tip sweep and guards about the tracked origin after 10 refits. Film flex, roll and yaw in 30 interrupted passes with crossflow.                                                                              | Half width, length and height ≤9.05, 8.85 and 3.20 cm give 157 cm. Prove both lateral extremes ≤10.5 cm throughout the allowed attitudes for 152 cm instead.                                                                                                                 |
+| `lens`, `track`                 | 30 approaches each in bright, dim and backlit scenes. Compare signed distances to both jambs with truth. Lose one edge, then both, through rear clearance.                                                                           | Across-door error including frame location ≤3 cm throughout for 144 cm. Reject a lost reference unless independently covered.                                                                                                                                                |
+| `track`, `sticks`               | 30 starts and stops with lateral drift each way, including just below and above 5 cm/s. Compare fused speed with truth at matching times, including stale and rounded packets.                                                       | Validated total speed error ≤5 cm/s for 148 cm. Keep the larger allowance on disagreement.                                                                                                                                                                                   |
+| `sticks`                        | 30 stops after turns each way. Measure heading against the door normal from exposure through rest, including yaw after neutral.                                                                                                      | Total angle ≤0.05 rad for 169 cm. Verify the hull separately.                                                                                                                                                                                                                |
+| `link`, `link-loss`, `sticks`   | 30 interruptions each by Stop, lost video, app suspension and radio loss. Measure exposure to decision, decision to physical neutral, deceleration and peak travel.                                                                  | Require b ≥1.2 m/s² and stops within 4.657, 10.147 and 16.470 cm. A proved 250 ms total after decision gives 156 cm and a 3.657 cm stop at 0.1. Requires a shorter sender deadline. Independently account for exposure lag and prove the two ages coincide for 160 cm alone. |
+| `open-air`, `link-loss`, `room` | 30 sustained 45 cm/s crossflows per onset before, inside and beyond the frame. Compare air at the hover point and opening with calibrated probes. Measure drift, wash and recovery through rest or touchdown with late or lost hold. | **No reduction** from a calm approach. Reject any contact, buffer breach or unbounded drift.                                                                                                                                                                                 |
+
+Keep the wall and corner attack in `DroneKit/Tests/DroneSimulatedTests/BoxTests.swift`
+lines 348–421. Replay k = 1 and 3, 150 ms old pictures, doubled reaction,
+halved brake and absent hold against every proposed reduction. Use simulation
+for failure cases unsafe to stage. The test reproduces contacts today.
+An 85 cm candidate needs every target together, a bounded response even on
+hold loss and a fresh full-sweep check. No row unlocks flight.
