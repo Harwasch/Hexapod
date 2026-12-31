@@ -139,7 +139,8 @@ public struct FlightGuardCore: Sendable {
   /// telemetry. Supply the planner's conservative route time, including detours, when available.
   public mutating func step(now: Double, wish: FlightWish, pose: PoseEstimate,
     telemetry t: Telemetry, pictureAt: Double, space: any FreeSpace, appAt: Double,
-    command: OperatorCommand = .none, returnSeconds: Double? = nil, returnBudget: ReturnBudget = .noKnownWayHome) -> Decision
+    command: OperatorCommand = .none, returnSeconds: Double? = nil, returnBudget: ReturnBudget = .noKnownWayHome,
+    landingView: LandingView? = nil) -> Decision
   {
     let clockOK = now.isFinite && now >= 0 && now >= lastTime
     let time = clockOK ? now : max(0, lastTime)
@@ -212,7 +213,27 @@ public struct FlightGuardCore: Sendable {
     if image { lastPicture = pictureAt }
     let takingOff = start != nil && !flying && !airborne
     let validFlight = flying || ground || (takingOff && motion && t.flight == .takingOff && t.motorsOn == true)
-    let clear = pose.body.map { safeShaft($0.position) } == true
+    // The map can veto a descent. Its timestamp alone cannot show that the
+    // pad is still empty. Never carry a match over to a different exposure.
+    let clear: Bool
+    if profile.simulated, motion, tracked, !needsVisualLock, pose.source == .camera,
+      let start, let p = pose.body?.position, p.valid, footprint.valid,
+      let view = landingView, view.time == pictureAt, pose.time == view.time,
+      view.camera == pose.camera, view.lens == profile.lens,
+      view.covers(p, radius: footprint.x, since: start) {
+      switch space.landingShaft(at: p, halfExtents: footprint) {
+      case .blocked: clear = false
+      case .unknown:
+        // A map without recent depth must still prove the open approach
+        // down to the measured surface uncertainty band.
+        let distance = p.y - view.surface.centre.y - footprint.y
+          - view.surface.error - view.surface.relief - view.drift
+        clear = distance > 0 && space.freeTravel(from: p, along: [0, -1, 0],
+          halfExtents: footprint, limit: distance) == distance
+      case .clear(let y, _):
+        clear = abs(y - view.surface.centre.y) <= view.surface.error + view.surface.relief
+      }
+    } else { clear = false }
     if command == .landHere { landing = .operatorLand }
     if command == .stop { landing = .stopped }
     let mandatory = t.confirmationRequestedAt != nil || t.flight == .landing || t.landingDemanded || t.batteryCritical || t.landingReason != nil
@@ -550,7 +571,10 @@ public struct FlightGuardCore: Sendable {
     }
     // Recheck every attempt, including retries after an ACK. At the return
     // threshold ask for help while time remains. At hard reserve do not wait.
-    guard clear || person || emergency else { return decision }
+    guard clear || person || emergency else {
+      if profile.simulated { decision.gimbalPitch = profile.gimbalRange.lowerBound }
+      return decision
+    }
     if let request = t.confirmationRequestedAt, (0...0.5).contains(now - request),
       canPush, t.flight == .landing, accepted != nil, (clear || person),
       (person || now - lastLand >= 1) {
@@ -694,7 +718,7 @@ private extension SIMD3 where Scalar == Double {
   func cross(_ b: Self) -> Self { Self(y*b.z-z*b.y, z*b.x-x*b.z, x*b.y-y*b.x) }
 }
 
-private extension SIMD4 where Scalar == Double {
+extension SIMD4 where Scalar == Double {
   var heading: Double {
     let nose = rotate(SIMD3(0, 0, -1))
     return atan2(nose.x, -nose.z)
@@ -756,6 +780,7 @@ public actor FlightGuard {
   private var appAt = -Double.infinity
   private var space: any FreeSpace = Closed()
   private var returnBudget = ReturnBudget.noKnownWayHome
+  private var landingView: LandingView?
   private var running = false
   private var recovery: UnresolvedFlight?
   private var released = false
@@ -856,7 +881,8 @@ public actor FlightGuard {
   }
 
   public func update(wish: FlightWish, pose: PoseEstimate, pictureAt: Double, space: any FreeSpace,
-    returnSeconds: Double? = nil, returnBudget: ReturnBudget = .noKnownWayHome)
+    returnSeconds: Double? = nil, returnBudget: ReturnBudget = .noKnownWayHome,
+    landingView: LandingView? = nil)
   {
     guard !released else { return }
     permit?.revoke()
@@ -870,6 +896,7 @@ public actor FlightGuard {
     self.pose = pose
     self.pictureAt = pictureAt
     self.space = space
+    self.landingView = landingView
     self.returnBudget = returnSeconds.map(ReturnBudget.seconds) ?? returnBudget
     appAt = clock()
     if !running && telemetry.flight == .grounded && decision?.landed != true {
@@ -884,7 +911,7 @@ public actor FlightGuard {
     var probe = core
     return probe.step(now: clock(), wish: wish, pose: pose,
       telemetry: telemetry, pictureAt: pictureAt, space: space, appAt: appAt, command: .takeOff,
-      returnBudget: returnBudget).action == .takeOff
+      returnBudget: returnBudget, landingView: landingView).action == .takeOff
   }
 
   @discardableResult
@@ -931,7 +958,7 @@ public actor FlightGuard {
     permit?.revoke()
     let value = core.step(now: clock(), wish: wish, pose: pose,
       telemetry: telemetry, pictureAt: pictureAt, space: space, appAt: appAt, command: command,
-      returnBudget: returnBudget)
+      returnBudget: returnBudget, landingView: landingView)
     decision = value
     return value
   }

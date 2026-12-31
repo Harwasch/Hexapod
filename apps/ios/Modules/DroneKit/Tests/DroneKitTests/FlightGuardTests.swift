@@ -38,6 +38,8 @@ struct Fixture {
   var space = Corridor()
   var budget: Double? = 0
   var offset = 0.0
+  var showPad = true
+  var view: LandingView?
 
   // Relative test clock starts after the stationary lock and explicit operator launch.
   mutating func prime(launch: Bool = true) {
@@ -59,9 +61,15 @@ struct Fixture {
     telemetry.receivedAt = (motion ?? now) + offset
     pose.time = (at ?? now) + offset
     space.seen = pose.time
+    let p = pose.body?.position ?? .zero
+    let image = PadImage(time: pose.time, position: p)
+    pose.camera = image.camera
+    var match = view
+    if showPad, case let .clear(_, seen) = space.landingShaft(at: p, halfExtents: .zero),
+      (0...0.5).contains(now + offset - seen) { match = image.match() }
     return core.step(now: now + offset, wish: wish, pose: pose, telemetry: telemetry,
       pictureAt: (picture ?? now) + offset, space: space, appAt: (app ?? now) + offset,
-      command: command, returnSeconds: budget)
+      command: command, returnSeconds: budget, landingView: match)
   }
 }
 

@@ -46,3 +46,45 @@ before crediting this key. Leave the key absent if trust or firmware behavior ca
 For `sticks`, record conservative braking and maximum take-off excursion in addition to full-scale
 speeds. For `land`, distinguish ordinary acceptance, a current confirmation request and a protected
 hover. Verify that obstruction beneath the entire footprint prevents an unattended override.
+
+## CONTRACT
+
+FlightGuard accepts an optional `landingView` on each `step` or phone `update`. Omission clears the
+evidence. Only simulation consumes it. The guard never infers clearance from bottom sensing,
+a previous LAND, or a recent map alone. The tracker and map must supply all of the following.
+
+- Build a `LandingSurface` for a contiguous square in spin X/Z, in metres, with centre Y at
+  measured support. Use the current spin or registered depth since this takeoff. For depth,
+  stamp the oldest contributing exposure on the guard clock. Discard the surface on a frame
+  reset, a new sortie, conflicting depth or a new obstruction. Supply the minimum number of
+  direct returns in **any** cell, counting holes and unobserved cells as zero. Supply worst
+  slope in radians, total height range and a conservative metric error covering depth,
+  capture pose and registration. Bound verified empty air over the entire square by the
+  lowest proved top Y (`clearThrough`). No extrapolation from neighbouring cells.
+- At every exposure, supply the actual calibrated, undistorted native luma `CameraFrame`,
+  its locked camera-to-world pose and a bound in metres on additional registration drift
+  since the surface measurement. Use the same time as `pictureAt` and `pose.time`. The guard
+  adds the current pose and stopping uncertainty to the body footprint. Return nil when
+  that bound cannot be established, including during GPS-only tracking.
+- Project the original, independently observed ground appearance into this exposure,
+  one optional reference luma per native pixel. Registration must be independently checked
+  over the whole patch. Use nil for occlusions, ambiguous matches and missing samples.
+  Reject blur, poor exposure and uncertain alignment before constructing `LandingView`.
+  Never copy current pixels into the reference or adapt it to an arriving object.
+  Forward only the failable initializer's result. Keep sending pictures while stationary.
+
+### Simulated assumptions and bench test
+
+The comparison assumes a downward optical axis (world Y below −0.9), a projected span of at
+least eight pixels per axis, luma 24–231, local contrast of at least 12 and exact agreement
+at every tested pixel. These are simulated rejection tests. Noise, codec changes and shadows
+can reject a clear pad. A monocular image cannot rule out subpixel wires, camouflage, an
+identical projection, changes after exposure, or motion hidden from view.
+
+With motors disabled, use a supported camera over carpet, plain floor and grass. Repeat in
+dim light and at the edges of the field of view. Record the measured footprint, registration
+error, exposure time, latency, missed hazards and false refusals while stationary. After
+recording the clean reference, introduce a hand, toy, low-contrast object, fine cable and
+moving shadow separately, including at the footprint edge. Repeat with blur, a frozen frame
+and lost lock. Require refusal on every obstruction or uncertain comparison, including on
+retries. Measure clear-pad availability separately. No bench credit from simulation.
