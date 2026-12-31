@@ -1,3 +1,5 @@
+import "../../scripts/test_loopback/network.mjs";
+import { Socket } from "node:net";
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -396,4 +398,9 @@ test("outage handling only claims our retryable database response", async () => 
   assert.equal(shown.children[0].textContent, "Temporarily unavailable");
   await window.fetch("sample");
   assert.equal(document.dialog, shown);
+});
+
+test("operations tests refuse outbound sockets", () => {
+  assert.equal(Socket.prototype.connect.name, "loopbackConnect");
+  assert.throws(() => new Socket().connect({ host: "example.com", port: 443 }), /outside network/);
 });
