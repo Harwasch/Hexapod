@@ -345,7 +345,7 @@ def _work(db: Session, keys: set[str], prefixes: set[str]) -> dict[str, Any] | N
     from app.config import get_settings
 
     settings = db.info.get("billing") or get_settings()
-    if settings.billing == "off":
+    if settings.billing == "off" and not db.info.get("billing_cleanup"):
         return None
     return dict(keys=sorted(keys), prefixes=sorted(prefixes), uploads=[])
 
@@ -417,6 +417,9 @@ def retire_billing(
         except billing.PROVIDER_ERRORS:
             blocked.add(key)
             log.error("Billing erasure pending for organization %s", key)
+    # During rollback a provider-bound account can still be pending. Keep the
+    # rest of this pass on the same commit-before-removal path.
+    db.info["billing_cleanup"] = bool(blocked)
     return blocked
 
 

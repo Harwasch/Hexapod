@@ -124,7 +124,7 @@ def test_resume_recounts(db: Session) -> None:
     with pytest.raises(RateLimited):
         capture_bundles.restart(db, store, c, first, payload)
     first.status = UploadStatus.IN_PROGRESS
-    first.updated_at = utcnow() - timedelta(days=2)
+    first.updated_at = utcnow()
     second.status = UploadStatus.ABORTED
     db.commit()
     store.complete_multipart.side_effect = OSError
@@ -185,7 +185,7 @@ def test_video_retry(db: Session) -> None:
     db.commit()
     with pytest.raises(InvalidInputError):
         videos.finish(db, store, token, ["p"])
-    assert usage.stored_bytes(db, a.id) == 0
+    assert usage.stored_bytes(db, a.id) == 0 and r.video_bytes is None
     r.video_bytes = 10
     r.video_key = "k"
     r.video_upload_id = "retry"
@@ -200,3 +200,89 @@ def test_video_retry(db: Session) -> None:
     store.complete_multipart.return_value.size = 10
     videos.finish(db, store, token, ["p"])
     assert usage.stored_bytes(db, a.id) == 10
+
+
+def test_video_sweep(db: Session) -> None:
+    from app.models.scan_request import ScanRequest
+    from app.services import captures
+    from tests.test_billing_access import storage
+
+    owner = Account()
+    db.add(owner)
+    db.flush()
+    old = utcnow() - timedelta(days=2)
+    for name, received, stamp in (
+        ("done", old, old),
+        ("active", None, utcnow()),
+        ("idle", None, old),
+    ):
+        db.add(
+            ScanRequest(
+                name=name,
+                owner_id=owner.id,
+                email="video@example.com",
+                video_key=name,
+                video_bytes=5,
+                video_upload_id=name if received is None else None,
+                video_received_at=received,
+                updated_at=stamp,
+            )
+        )
+    db.commit()
+    store = storage()
+    assert captures.expire_stale_uploads(db, store) == 0
+    db.info["billing"] = options()
+    assert usage.stored_bytes(db, owner.id) == 10
+    assert captures.expire_stale_uploads(db, store) == 1
+    store.abort_multipart.assert_called_once_with("idle", "idle")
+    assert usage.stored_bytes(db, owner.id) == 10
+
+
+def test_late_parallel(db: Session) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from app.models.scan_request import ScanRequest
+    from app.services import request_videos as videos
+    from tests.test_billing_access import storage
+
+    owner = Account(plan="team")
+    db.add(owner)
+    db.flush()
+    old = utcnow() - timedelta(days=2)
+    links = [uuid4().hex, uuid4().hex]
+    for key in links:
+        db.add(
+            ScanRequest(
+                owner_id=owner.id,
+                name="a",
+                email="a@example.com",
+                video_key="k",
+                video_upload_id="u",
+                video_token_hash=videos.digest(key),
+                video_bytes=6,
+                updated_at=old,
+            )
+        )
+    db.commit()
+    barrier = Barrier(2)
+    engine = db.get_bind()
+
+    def finish(key: str) -> bool:
+        with Session(engine) as tx:
+            tx.info["billing"] = options()
+            store = storage()
+            store.complete_multipart.return_value.size = 6
+            tx.connection()
+            barrier.wait()
+            try:
+                videos.finish(tx, store, key, ["part"])
+                return True
+            except RateLimited:
+                store.abort_multipart.assert_not_called()
+                store.complete_multipart.assert_not_called()
+                return False
+
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(finish, links)) == [False, True]
+    assert usage.stored_bytes(db, owner.id) == 6

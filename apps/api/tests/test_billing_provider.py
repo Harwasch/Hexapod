@@ -372,3 +372,70 @@ def test_purchase_order_preflight(db: Session) -> None:
     with pytest.raises(ConflictError):
         rights.purchase_order(db, s, org.id, "team", staff=uuid4(), client=client)
     client.snapshot.assert_called_once_with("cus_sample")
+
+
+def test_provider_identifiers(paid: TestClient, stripe: Stripe) -> None:
+    client = paid.app.state.billing_client  # type: ignore[attr-defined]
+    customer = stripe.customer
+    assert client.event_customer("wrong") is None
+    with pytest.raises(st.ProviderError):
+        client.renewal(customer, "invalid", True)
+    assert not stripe.calls
+    event = stripe.event()
+    client.transport = httpx.MockTransport(lambda r: httpx.Response(200, json=event))
+    with pytest.raises(st.ProviderError):
+        client.event_customer("evt_other")
+    for changes in (
+        {"id": "sub_other"},
+        {"cancel_at_period_end": False},
+        {"customer": "cus_other"},
+        {"livemode": True},
+    ):
+        payload = dict(
+            customer=customer, id="sub_example", cancel_at_period_end=True, livemode=False
+        )
+        payload.update(changes)
+
+        def respond(r: httpx.Request, data: dict[str, object] = payload) -> httpx.Response:
+            return httpx.Response(200, json=data)
+
+        client.transport = httpx.MockTransport(respond)
+        with pytest.raises(st.ProviderError):
+            client.renewal(customer, "sub_example", True)
+    client.transport = httpx.MockTransport(
+        lambda r: httpx.Response(
+            200,
+            json={
+                "id": "invalid",
+                "customer": customer,
+                "livemode": False,
+                "url": "https://checkout.stripe.com/c/test",
+                "expires_at": stripe.start + 100,
+            },
+        )
+    )
+    with pytest.raises(st.ProviderError):
+        client.checkout(customer, client.settings.billing_plans["team"].offer, "attempt", False)
+
+
+def test_provider_order(paid: TestClient, db: Session, stripe: Stripe, engine: Engine) -> None:
+    from sqlalchemy import text
+
+    h, org = customer(paid, db, stripe)
+    state = paid.app.state  # type: ignore[attr-defined]
+    hits = []
+
+    def check(r: httpx.Request) -> httpx.Response:
+        with engine.connect() as other:
+            assert not other.scalar(
+                text("SELECT pg_try_advisory_xact_lock(hashtextextended(:id,5))"),
+                {"id": "billing/" + str(org.id)},
+            )
+        hits.append(r.url.path)
+        return stripe.respond(r)
+
+    state.billing_client.transport = httpx.MockTransport(check)
+    assert paid.post(PATH + "/open", headers=h, json={"type": "portal"}).is_success
+    assert stripe.send(paid, stripe.event()) == 204
+    list(billing.reconcile(db, state.settings, state.billing_client))
+    assert hits.count("/v1/subscriptions") == 2

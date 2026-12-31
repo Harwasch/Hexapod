@@ -322,3 +322,166 @@ def test_late_subscription(paid: TestClient, db: Session, stripe: Stripe) -> Non
     assert org.billing_state["test"]["cancel_at"]
     assert paid.post(V + "/organization/cancel-deletion", headers=h).is_success
     assert not stripe.cancel
+
+
+def test_off_with_pending_erasure(db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    from app import config
+    from app.models.scan_request import ScanRequest
+    from app.services import full_delete
+    from app.storage.base import ObjectPage
+
+    a, b = two(db)
+    a.billing_state = {"live": {"customer": "cus_sample"}}
+    db.add(
+        ScanRequest(
+            owner_id=b.id, name="a", email="a@example.com", video_key="k", video_upload_id="u"
+        )
+    )
+    db.commit()
+    monkeypatch.setattr(
+        config, "get_settings", lambda: Settings.model_validate({"organizations": True})
+    )
+    alert = Mock()
+    monkeypatch.setattr(full_delete.log, "error", alert)
+    store = Mock()
+    store.list_objects.return_value = ObjectPage(())
+    store.head_object.side_effect = [object(), None]
+    assert full_delete.finish_accounts(db, stores=[store]) == 1
+    alert.assert_called_once_with("Billing erasure pending for organization %s", a.id)
+    store.abort_multipart.assert_not_called()
+    store.delete_object.assert_not_called()
+    db.commit()
+    full_delete.drain_storage(db, [store])
+    store.delete_object.assert_called_once_with("k")
+
+
+def test_place_and_scan_deferred(db: Session) -> None:
+    from unittest.mock import Mock
+
+    from app.models.scene import Scene, SceneScan
+    from app.services import full_delete
+    from app.storage.base import ObjectPage
+    from tests.test_billing_limits import options
+
+    db.info["billing"] = options()
+    a = Account()
+    db.add(a)
+    db.flush()
+    p = Scene(owner_id=a.id, name="place", deleted_at=utcnow())
+    q = Scene(owner_id=a.id, name="visit")
+    db.add_all([p, q])
+    db.flush()
+    visit = SceneScan(scene_id=q.id, deleted_at=utcnow())
+    db.add(visit)
+    db.commit()
+    store = Mock()
+    store.list_objects.return_value = ObjectPage(())
+    place = full_delete.purge_places(db, [p], [store])[0]
+    scan = full_delete.purge_scan_upload(db, visit, [store], a.id)
+    assert place.pending_storage and scan.pending_storage
+    store.list_objects.assert_not_called()
+    db.rollback()
+    full_delete.drain_storage(db, [store])
+    store.list_objects.assert_not_called()
+
+
+def test_personal_renewal(paid: TestClient, db: Session, stripe: Stripe) -> None:
+    from uuid import UUID
+
+    from tests.test_organizations import login, profile
+
+    h = login(paid, "personal")
+    org = db.get_one(Account, UUID(profile(paid, h)["organization"]["id"]))
+    org.billing_state = {"test": {"customer": stripe.customer}}
+    db.commit()
+    assert stripe.send(paid, stripe.event()) == 204
+    assert paid.delete(V + "/me", headers=h).status_code == 202
+    assert stripe.cancel
+
+
+def test_renewal_restore_race(paid: TestClient, db: Session, stripe: Stripe) -> None:
+    from app.services import billing
+
+    h, org = customer(paid, db, stripe)
+    state = paid.app.state  # type: ignore[attr-defined]
+    assert stripe.send(paid, stripe.event()) == 204
+
+    def restore(r: httpx.Request) -> httpx.Response:
+        result = stripe.respond(r)
+        if r.method == "POST" and r.url.path.startswith("/v1/subscriptions/"):
+            db.refresh(org, with_for_update={"nowait": True})
+            org.deleted_at = None
+            billing.queue_renewal(db, org, settings=state.settings)
+            db.commit()
+        return result
+
+    state.billing_client.transport = httpx.MockTransport(restore)
+    assert paid.delete(V + "/organization", headers=h).is_success
+    db.refresh(org)
+    assert org.deleted_at is None and org.billing_state["renewal"]["pending"]
+    state.billing_client.transport = httpx.MockTransport(stripe.respond)
+    billing.retry_renewals(db, state.settings, state.billing_client)
+    assert not stripe.cancel
+
+
+def test_recheck_erasure(db: Session) -> None:
+    from unittest.mock import Mock
+
+    from app.services import full_delete
+    from tests.test_billing_limits import options
+
+    a, b = two(db)
+    a.billing_state = {"test": {"customer": "cus_first"}}
+    db.commit()
+    client = Mock()
+
+    def change(customer: str) -> None:
+        with Session(db.get_bind()) as tx:
+            row = tx.get_one(Account, a.id, with_for_update={"nowait": True})
+            row.billing_state = {"test": {"customer": "cus_second"}}
+            tx.commit()
+
+    client.erase.side_effect = change
+    db.info.update(billing=options(), billing_client=client)
+    assert full_delete.finish_accounts(db) == 1
+    assert b.name == "Deleted" and a.name == "n0"
+    db.refresh(a)
+    assert a.billing_state["test"]["customer"] == "cus_second"
+
+
+def test_retry_mode_and_schedule(
+    db: Session, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from unittest.mock import Mock
+
+    from app.services import billing, retention_schedule
+    from app.storage.base import ObjectPage
+    from tests.test_billing_limits import options
+
+    s = options()
+    account = Account(
+        kind="team",
+        deleted_at=utcnow(),
+        billing_state={"test": {"customer": "cus_test"}, "live": {"customer": "cus_live"}},
+    )
+    db.add(account)
+    db.flush()
+    billing.queue_renewal(db, account, settings=s)
+    db.commit()
+    assert account.billing_state["renewal"]["mode"] == "live"
+    client = Mock()
+    client.snapshot.return_value = {"customer": "cus_test", "invoices": []}
+    billing.retry_renewals(db, s, client)
+    client.snapshot.assert_not_called()
+    assert "renewal pending" in caplog.text.lower()
+    monkeypatch.setattr(retention_schedule, "get_settings", lambda: s)
+    store = Mock()
+    store.bucket = "outputs"
+    store.list_objects.return_value = ObjectPage(())
+    monkeypatch.setattr(retention_schedule, "get_storage", lambda: store)
+    retry = Mock()
+    monkeypatch.setattr(billing, "retry_renewals", retry)
+    retention_schedule.sweep(db, [store], write=True)
+    retry.assert_called_once()

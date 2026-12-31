@@ -822,13 +822,8 @@ def _blocked(operation: tuple[str, str], caller: Caller) -> bool:
     if caller.kind == "service":
         # Completion handlers independently require the accepted job and its lease.
         return method != "GET" and operation not in {
-            *(
-                ("POST", _SCENE + "/draw/jobs/{draw_id}/" + action)
-                for action in ("progress", "heartbeat", "finish", "fail")
-            ),
-            ("POST", _RUN + "/state"),
-            ("POST", _RUN + "/charges"),
-            ("PATCH", _RUN + "/charges/{charge_id}"),
+            ("POST", _SCENE + "/draw/jobs/{draw_id}/" + action)
+            for action in ("progress", "heartbeat", "finish", "fail")
         }
     if method == "GET" or _exit_or_payment(operation):
         return False

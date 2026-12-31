@@ -289,3 +289,17 @@ def test_link_and_support_cleanup(api: TestClient, db: Session) -> None:
     assert api.delete(path + "/shares/" + link["id"], headers=h).is_success
     assert api.get(read, headers=visit).status_code in (401, 404)
     assert api.delete(path + "/support/" + support["id"], headers=h).is_success
+
+
+def test_service_exceptions() -> None:
+    from app.api import gate
+
+    path = V + "/scenes/{scene_id}/agent/runs/{run_id}"
+    for service in ("live", "agent-runner"):
+        caller = gate.Caller("service", None, service=service)
+        for method, suffix in (
+            ("POST", "/state"),
+            ("POST", "/charges"),
+            ("PATCH", "/charges/{charge_id}"),
+        ):
+            assert gate._blocked((method, path + suffix), caller)

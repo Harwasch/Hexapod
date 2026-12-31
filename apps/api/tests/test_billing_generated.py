@@ -88,3 +88,30 @@ def test_retention_measures(db: Session, monkeypatch: "pytest.MonkeyPatch") -> N
     assert store.list_objects.call_count == 3
     store.list_objects.side_effect = OSError
     assert retention_schedule.sweep(db, [store], write=True) is not None
+
+
+def test_measurement_keeps_provider_state(db: Session) -> None:
+    from tests.test_billing_limits import options
+
+    owner = Account(billing_state={"test": {"plan": "default"}})
+    db.add(owner)
+    db.flush()
+    p = place(db, owner.id)
+    db.commit()
+    store = Mock()
+    store.bucket = "pictures"
+
+    def list_objects(prefix: str, continuation_token: str | None = None) -> ObjectPage:
+        if prefix == "scenes/":
+            with Session(db.get_bind()) as tx:
+                copy = tx.get_one(Account, owner.id, with_for_update={"nowait": True})
+                copy.billing_state = {"test": {"plan": "team"}}
+                tx.commit()
+            return ObjectPage((ObjectSummary(f"scenes/{p.id}/output", 12, "tag", utcnow()),))
+        return ObjectPage(())
+
+    store.list_objects.side_effect = list_objects
+    usage.measure_generated(db, options(), [store])
+    db.commit()
+    db.refresh(owner)
+    assert owner.billing_state == {"test": {"plan": "team"}, "generated_bytes": 12}
