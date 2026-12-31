@@ -51,6 +51,8 @@ public actor DroneExplorer: DroneExploring {
   private var aligned = false
   private var returning = false, landing = false
   private var rescanUntil = 0.0
+  private var padHeading: Double?
+  private var padUntil = 0.0
   private var inspectingPad = false
   private var regroup = false
   private var slowLeg = false
@@ -164,6 +166,7 @@ public actor DroneExplorer: DroneExploring {
     returning = false
     landing = false
     rescanUntil = 0
+    padHeading = nil
     inspectingPad = false
     slowLeg = false
     regroup = false
@@ -237,6 +240,57 @@ public actor DroneExplorer: DroneExploring {
     if pass != nil, let survey, survey.last != before {
       pass?.observed.observe(depth, map: survey.volume)
     }
+  }
+
+  /// Use the same stationary footprint and observation deadline as the
+  /// independent guard. A smaller planning box cannot authorize descent.
+  private func inspectPad(
+    _ map: Volume, pose: PoseEstimate, body: Pose, profile: DroneProfile,
+    telemetry: Telemetry, now: Double
+  ) -> FlightWish {
+    let p = body.position
+    let down = profile.gimbalRange.lowerBound
+    let hold = FlightWish(phase: .hover, gimbalPitch: down)
+    let age = now - min(pose.time, telemetry.receivedAt)
+    let margin =
+      0.08
+      + pose.sweepBound(
+        age: age, speed: 0, braking: profile.fullStick?.braking ?? 0, wind: profile.wind)
+    let half = profile.halfExtents.length + margin
+    guard pose.source == .camera, half.isFinite else { return hold }
+    let footprint = Point(repeating: half)
+    if case .clear(_, let seen) = map.landingShaft(at: p, halfExtents: footprint),
+      (0...0.5).contains(now - seen)
+    {
+      return land()
+    }
+
+    // Align the short edge of the photo with the grid. The gimbal may
+    // stop before nadir, so the near edge determines the required height.
+    if padHeading == nil {
+      padHeading = (body.yaw / (.pi / 2)).rounded() * (.pi / 2)
+      padUntil = now + 8
+    } else if now >= padUntil {
+      // Clear persistent shadow cells along the near edge from another
+      // azimuth. Every support observation still expires independently.
+      padHeading = wrapped((padHeading ?? body.yaw) + .pi / 2)
+      padUntil = now + 5
+    }
+    let yaw = wrapped((padHeading ?? body.yaw) - body.yaw)
+    let target = min(
+      2, (half + Key.size / 2) / max(0.1, tan(atan(0.5 / profile.lens.fy) - (.pi / 2 + down))))
+    let above = p.y - map.padHeight
+    if abs(yaw) > 0.012 {
+      return .init(phase: .turn, turn: max(-0.7, min(0.7, yaw * 1.6)), gimbalPitch: down)
+    }
+    if above < target - 0.02 {
+      let up = Point(0, 1, 0)
+      let rise = min(0.08, target - above)
+      if map.freeTravel(from: p, along: up, halfExtents: footprint, limit: rise) == rise {
+        return .init(phase: .goHome, velocity: up * min(0.25, target - above), gimbalPitch: down)
+      }
+    }
+    return hold
   }
 
   private func headHome() {
@@ -386,16 +440,7 @@ public actor DroneExplorer: DroneExploring {
     }
     if returning, (p - home).length < 0.06 || inspectingPad {
       inspectingPad = true
-      if case .clear = map.landingShaft(
-        at: p, halfExtents: Point(repeating: profile.halfExtents.length + 0.08 + 2 * pose.error))
-      {
-        return land()
-      }
-      if now - sinceProgress > 3, map.nearestLandingSpot(from: p, halfExtents: box) != nil {
-        // Request discretionary landing. Guard selects and rechecks any diversion.
-        return land()
-      }
-      return .init(phase: .hover, gimbalPitch: profile.gimbalRange.lowerBound)
+      return inspectPad(map, pose: pose, body: body, profile: profile, telemetry: t, now: now)
     }
     if !returning && !path.isEmpty && now - sinceProgress > 6,
       visited.allSatisfy({ ($0 - p).length > 0.5 }), remaining > returnSeconds + 65
@@ -516,7 +561,6 @@ public actor DroneExplorer: DroneExploring {
       closest = .infinity
       if returning && path.isEmpty && !regroup {
         if (p - home).length < 0.06 {
-          if case .clear = map.landingShaft(at: p, halfExtents: box) { return land() }
           sinceProgress = now
           return .init(phase: .hover, gimbalPitch: -1.48)
         }
