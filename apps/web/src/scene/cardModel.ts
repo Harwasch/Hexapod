@@ -1,4 +1,4 @@
-import { read, sceneBase, sceneHeaders } from "./api";
+import { placeHeaders, read, sceneBase, sceneHeaders } from "./api";
 import { isManifest } from "./lod";
 import { publisher, shownScenes } from "./placeScenes/shown";
 import { modelPrefix, type Element, type Snapshot } from "./store";
@@ -103,7 +103,12 @@ export async function renderCard(id: string, turn: boolean, signal: AbortSignal)
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
   return cardModel(id, deadline, async (source) => {
     deadline.throwIfAborted();
-    const job = { source, base: sceneBase(id), headers: sceneHeaders(), turn };
+    const job = {
+      source,
+      base: sceneBase(id),
+      headers: import.meta.env.VITE_ORGANIZATIONS === "true" ? placeHeaders(id) : sceneHeaders(),
+      turn,
+    };
     if (useWorker) {
       const result = await offscreen(job, deadline).catch(() => "page" as const);
       if (result !== "page") return result;

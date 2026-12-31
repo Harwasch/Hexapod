@@ -858,6 +858,13 @@ PRIVACY_ROUTES = {
     ("GET", V1 + "/privacy/pending"): "viewer",
     ("POST", V1 + "/privacy/agree"): "viewer",
 }
+# These upload operations require an existing parent before checking the upload token.
+_EXISTING_UPLOADS = {
+    ("POST", V1 + "/captures/{capture_id}/upload-progress"),
+    ("POST", V1 + "/captures/{capture_id}/files/{file_id}/abort"),
+    ("POST", V1 + "/captures/bundles/{bundle_id}/segments/{segment_id}/complete"),
+}
+
 _RECORDING = _compile(
     [
         ("POST", V1 + "/guest-scans/import"),
@@ -1040,7 +1047,9 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
         owner = getattr(request.state, "scene_owner", None) or db.scalar(
             select(Scene.owner_id).where(Scene.id == place)
         )
-        if owner is not None and owner != caller.owner_id:
+        if owner is None:
+            raise NotFoundError("place", place)
+        if owner != caller.owner_id:
             share_role = SHARED_ROUTES.get(operation)
             if not share_role or not caller.email or "x-organization" in request.headers:
                 raise NotFoundError("place", place)
@@ -1110,6 +1119,12 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
             caller.shared_place, caller.owner_id = place, owner
             return
     if RANK.get(caller.role, 0) < RANK[required]:
+        if (
+            place
+            and (scan := _uuid(params.get("scan_id")))
+            and lazy().scalar(select(SceneScan.scene_id).where(SceneScan.id == scan)) != place
+        ):
+            raise NotFoundError("scan", scan)
         raise ForbiddenError("Insufficient role.")
     if operation[1] in (V1 + "/activity", V1 + "/activity.csv") and not caller.activity_log:
         raise ForbiddenError("Activity unavailable.")
@@ -1331,6 +1346,7 @@ def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
             params,
             method,
             path,
+            require_upload=settings.organizations and operation in _EXISTING_UPLOADS,
             allow_support=not (settings.staff_login or owner_only or placement),
         )
     # The founder's own sign-in builds without a cap, like the founder's keys.
@@ -1384,8 +1400,13 @@ def _check_owners(
     path: str,
     *,
     allow_support: bool = True,
+    require_upload: bool = False,
 ) -> None:
-    for slot, value, owner in owners_of(db, params):
+    rows = owners_of(db, params)
+    if require_upload and not rows:
+        slot = "bundle_id" if "bundle_id" in params else "capture_id"
+        raise NotFoundError(slot.removesuffix("_id"), params[slot])
+    for slot, value, owner in rows:
         if owner == caller.owner_id:
             continue
         # The modeling worker runs on our personal plans: a support grant is not for it.

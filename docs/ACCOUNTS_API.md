@@ -20,6 +20,12 @@ match. Phone history and storage checks can also include explicitly submitted
 scan and capture IDs the person and installation may access. An installation
 alone lists only home visits.
 
+If the selected team returns 404 when opening a place, the website retries the
+read once without the header. A successful direct read scopes subsequent requests
+for that place, including room grants, media, edits and uploads. The list keeps
+its team selection. Opening another place starts with its own lookup. Writes are
+never retried under a different selection.
+
 ## People and teams
 
 - `GET /people/me` returns MyProfile with the current organization.

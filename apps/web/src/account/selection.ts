@@ -9,6 +9,10 @@ let current: Choice | undefined;
 let revision = 0;
 export const selected = () => current?.id;
 
+// A card can be loading while another place is open. Keep successful direct
+// reads separate from the tab's organization and discard them on a switch.
+export const directPlaces = new Set<string>();
+
 function stored(): Choice | undefined {
   try {
     const value = JSON.parse(sessionStorage.getItem(key) ?? "null") as Choice | null;
@@ -19,6 +23,7 @@ function stored(): Choice | undefined {
 }
 
 export function choose(profile?: Schema["MyProfile"]) {
+  directPlaces.clear();
   revision++;
   current =
     profile && profile.organization.id !== profile.homeOrganizationId

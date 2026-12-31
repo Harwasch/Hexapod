@@ -17,7 +17,8 @@ behind its own switch, off by default, and is released separately.
   belongs to one person in one tab. A request without a selection uses the person's home
   for lists and new places. For an existing object the API checks the caller's role in
   its organization. A mismatched selection or missing membership returns 404, subject
-  to the separate single-place grants below.
+  to the separate single-place grants below. A place link can open through a direct
+  membership or email grant while the list stays on the selected team.
 - The home is `homeOrganizationId`, the person's legacy account or the founder account
   for a founder with no separate binding. When a shared home becomes a team the departing
   principal receives a new personal home. The team's places stay together.

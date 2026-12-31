@@ -25,7 +25,7 @@ from app.models import scene as s
 from app.models.account import Account, Person, Staff
 from app.models.base import utcnow
 from app.schemas.site import SiteCreate
-from app.services import customer_auth, sites
+from app.services import customer_auth, recent_signin, sites
 from app.services.ratelimit import RateLimits
 from app.storage import S3Storage, get_storage
 from app.worker import sim_scene
@@ -39,6 +39,12 @@ from tests.test_scan_lockdown import _Jwks, bearer
 from tests.test_scene_query_counts import keyframe
 from tests.test_sim_scenes import FakeConverter
 from tests.test_team_exit import join, state
+
+OTP = f"{secrets.randbelow(1_000_000):06d}"
+
+
+def confirm(settings: Settings, email: str, subject: str, otp: str) -> None:
+    assert settings.organizations and email and subject and otp == OTP
 
 
 def owned_tables() -> set[str]:
@@ -274,6 +280,7 @@ def world(engine: Engine) -> Iterator[World]:
 
     with pytest.MonkeyPatch.context() as patch, engine.connect() as conn, mock_aws():
         local_network(patch)
+        patch.setattr(recent_signin, "confirm", confirm)
         patch.setattr(customer_auth, "_jwks", lambda url: _Jwks())
         boto3.client("s3", region_name="us-east-1").create_bucket(Bucket=WORKER_BUCKET)
         storage = S3Storage(

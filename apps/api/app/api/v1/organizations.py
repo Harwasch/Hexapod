@@ -337,6 +337,8 @@ def change(
             person.founder_granted = False
             if person.legacy_account_id is None:
                 teams.new_home(db, person)
+        if person.last_account_id == org.id:
+            person.last_account_id = person.legacy_account_id or FOUNDER_ACCOUNT_ID
         audit.record(db, org.id, "membership.removed", person_id)
         teams.remove_grants(db, org.id, person)
         account_deletion.settle_team(db, org, involuntary=bool(org.suspended_at))

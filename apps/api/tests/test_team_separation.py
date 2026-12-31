@@ -17,12 +17,12 @@ from starlette.routing import Mount, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 
 from app.models import BundleSegment, CaptureFile, ScanRequest
-from app.models.account import Account
+from app.models.account import Account, Person
 from app.models.base import utcnow
 from app.models.scene import Scene, SceneScan
 from app.services.ratelimit import RateLimits
 from app.worker.claim import claim_next
-from tests.team_data import SEGMENT, UPLOAD, Team, World, frame, owned_tables, snapshot
+from tests.team_data import OTP, SEGMENT, UPLOAD, Team, World, frame, owned_tables, snapshot
 from tests.team_data import world as world
 from tests.test_bundle_segments import DEPTH, ustar
 from tests.test_customer_scanning import BUNDLE
@@ -111,7 +111,7 @@ def test_inventory(world: World) -> None:
     served = set(operations(app.routes))
     roles = policy()
     assert served == set(roles) | MOUNTS
-    assert len(served) == 500
+    assert len(served) == 501
     assert set(reasons()) <= {short(op) for op in served}
     assert set(roles.values()) == {"viewer", "editor", "admin", "owner", "public", "docs", "deny"}
     missing = {}
@@ -145,6 +145,7 @@ def fillers(data: Team) -> dict[str, Any]:
     cid = ids["capture_id"]
     when = utcnow().isoformat()
     body: dict[str, Any] = {
+        "POST /me/verify": {"action": "new_team", "otp": OTP},
         "POST /invites": {"email": name + "new@example.com", "role": "viewer"},
         "POST /invites/accept": {"token": ids["invite_token"]},
         "PATCH /memberships/{person_id}": {"role": "editor"},
@@ -343,9 +344,11 @@ def prepare(world: World, data: Team, op: str, body: Any) -> Any:
             elif op.endswith(("/build", "/{scan_id}")):
                 db.get_one(SceneScan, UUID(ids["scan_id"])).stopped_at = utcnow()
             elif op.endswith("/cancel-deletion"):
-                db.get_one(
-                    Account, UUID(data.members["owner"]["X-Organization"])
-                ).deleted_at = utcnow()
+                from app.services.account_deletion import authorize_team_deletion
+
+                team = UUID(data.members["owner"]["X-Organization"])
+                authorize_team_deletion(db, team)
+                db.get_one(Account, team).deleted_at = utcnow()
             elif "/scans/" in op:
                 db.get_one(SceneScan, UUID(ids["scan_id"])).deleted_at = utcnow()
             else:
@@ -390,7 +393,9 @@ def query(op: str, ids: dict[str, str]) -> dict[str, str]:
     return params
 
 
-def control(world: World, data: Team, operation: str, h: Headers, body: Any) -> None:
+def control(
+    world: World, data: Team, operation: str, h: Headers, body: Any, implicit: bool
+) -> None:
     api = world.api
     state(api).rate_limits = RateLimits()
     op = short(operation)
@@ -400,6 +405,20 @@ def control(world: World, data: Team, operation: str, h: Headers, body: Any) -> 
     params = query(op, ids)
     save = world.conn.begin_nested()
     try:
+        # An unnamed list or organization operation acts on a shared home.
+        # Object controls also exercise membership outside the caller's home.
+        if implicit and (
+            group(operation) == "account" or op in {"GET /scenes", "GET /scenes/active"}
+        ):
+            me = profile(api, h)
+            assert me["organization"]["id"] == me["homeOrganizationId"]
+            with Session(world.conn, join_transaction_mode="create_savepoint") as db:
+                member = db.get_one(Person, UUID(me["id"]))
+                db.get_one(Account, UUID(me["homeOrganizationId"])).principal_id = None
+                db.flush()
+                member.legacy_account_id = UUID(data.members["owner"]["X-Organization"])
+                db.get_one(Account, member.legacy_account_id).principal_id = member.principal_id
+                db.commit()
         payload = prepare(world, data, op, body)
         r = api.request(
             method,
@@ -429,6 +448,8 @@ def control(world: World, data: Team, operation: str, h: Headers, body: Any) -> 
             assert ids["scene_id"] in r.text
         elif op == "GET /sites":
             assert ids["site_id"] in r.text
+        elif op == "POST /me/verify":
+            assert r.json()["proof"]
         elif op == "GET /people/me":
             assert r.json()["organization"]["id"] == data.members["owner"]["X-Organization"]
         elif op == "GET /scenes/{scene_id}":
@@ -518,7 +539,9 @@ def test_controls(world: World, section: str) -> None:
             assert callers, op
             for label, headers in callers:
                 try:
-                    control(world, data, op, headers, bodies[short(op)])
+                    control(
+                        world, data, op, headers, bodies[short(op)], label.endswith(" implicit")
+                    )
                 except Exception as exc:
                     raise AssertionError(f"{section} {data.name} {label} {op}") from exc
                 counts[data.name + " " + label] += 1
