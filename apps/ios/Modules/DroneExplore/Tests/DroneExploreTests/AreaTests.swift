@@ -39,7 +39,7 @@ private func looked(_ home: Int) throws -> (SimulatedWorld, [FoundArea]) {
 /// Measured: these two rooms take 350–430 s from take-off to touchdown in the simulator.
 @Test(arguments: [0, 4]) func aRoomCostsAboutWhatItsFlightTakes(home: Int) throws {
   let (_, areas) = try looked(home)
-  let total = areas.map(\.batteryPercent).reduce(0, +)
+  let total = areas.flightPercent
   #expect(total > 25 && total < 65)
 }
 

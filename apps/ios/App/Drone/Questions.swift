@@ -38,7 +38,8 @@ actor AreaWatch {
       }
       return FoundArea(
         area: target, kind: .room, coverage: count > 0 ? min(1, max(0, seen / count)) : 0,
-        batteryPercent: min(100, max(0, count > 0 ? cost + travel : 0)))
+        batteryPercent: min(100, max(0, count > 0 ? cost + travel : 0)),
+        travelPercent: count > 0 ? min(100, max(0, travel)) : 0)
     }
     let known = Set(scan.map(\.id))
     return planned + cutter.discover(map, mission: mission, halfExtents: halfExtents).filter { !known.contains($0.id) }
