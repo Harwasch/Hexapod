@@ -213,3 +213,16 @@ private struct Rng { var s: UInt64
   let spread = (map.first?.x ?? 0) - fixed.x - 0.08 - proof
   #expect(spread >= stop * sin(0.15 + 0.085 + 0.35 + 0.075 + 0.12) - 1e-10)
 }
+
+@Test func anUnarrestedDriftCallsForHelpInsteadOfAReversal() {
+  var f = Fixture(core: testCore(prof()))
+  f.prime()
+  f.pose.velocityError = 0.01
+  f.pose.velocity = [0.15, 0, 0]
+  f.telemetry.velocity = f.pose.velocity
+  f.wish = .init(phase: .explore, velocity: [-0.5, 0, 0])
+  var room = TransitionRoom()
+  room.high.x = 1.5
+  let result = issueTransition(f, room: room)
+  #expect(result.sticks == .neutral && result.helpReason == .uncontrolledDrift)
+}

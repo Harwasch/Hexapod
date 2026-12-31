@@ -14,7 +14,7 @@ public struct FlightGuardCore: Sendable {
   }
   /// Why the pilot needs help now, independent of what initiated the landing.
   public enum HelpReason: Sendable, Equatable {
-    case landingSiteUnverified, noSafeDiversion, reentryBlocked
+    case landingSiteUnverified, noSafeDiversion, reentryBlocked, uncontrolledDrift
     case landingUnacknowledged, descentStalled, confirmationRequested
   }
   public struct Decision: Sendable, Equatable {
@@ -542,8 +542,16 @@ public struct FlightGuardCore: Sendable {
         return Decision(reason: seeking, landing: true, helpReason: .noSafeDiversion)
       }
     }
-    if flying && push.exceeded { return Decision(reason: .strongDraught) }
-    if blocked { return Decision(reason: draughtBlocked ? .noDraughtStop : .blocked) }
+    // Neutral cannot promise station keeping against a lasting residual.
+    // Ask for intervention when already drifting and unable to translate.
+    let drifting = flying && profile.requiresDraughtProof && measured.contains { hypot($0.x, $0.z) > 0.03 }
+    if flying && push.exceeded {
+      return Decision(reason: .strongDraught, helpReason: drifting ? .uncontrolledDrift : nil)
+    }
+    if blocked {
+      return Decision(reason: draughtBlocked ? .noDraughtStop : .blocked,
+        helpReason: drifting ? .uncontrolledDrift : nil)
+    }
     if launching {
       guard let lockStart, pose.time - lockStart >= 0.2 else { return Decision(reason: .locked) }
       exhaustion = time + available
