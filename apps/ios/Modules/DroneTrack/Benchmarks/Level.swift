@@ -94,6 +94,13 @@ extension Doorways {
         "\(i),\(west),\(link.lost == 0 ? 1:0),\(lock ? 1:0),\(stats.anchored),\(error),\(bound),\(pose?.error ?? .nan)\n"
     }
     try csv.write(toFile: dir + "/level-\(seed).csv", atomically: true, encoding: .utf8)
+    if steps != 1040 {
+      print(
+        "Simulated 5 m AGL prefix", seed, "usable outbound", safe, "/", steps - 150,
+        "first gap m", firstGap as Any, "first metre limit m", firstLimit as Any,
+        "no return attempted, misses", failures)
+      return failures == 0 && safe * 10 >= 9 * (steps - 150)
+    }
     print(
       "Simulated 5 m AGL", seed, "usable outbound", safe, "/361 first gap m", firstGap as Any,
       "first metre limit m", firstLimit as Any, "home", home, "misses", failures)

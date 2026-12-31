@@ -132,12 +132,13 @@ enum Doorways {
   static func main() async throws {
     print("Simulated · real DroneTracker", AircraftReadings.Mode.selected.rawValue)
     let path = CommandLine.arguments[1]
-    if path == "--level" {
+    if path == "--level" || path == "--level-prefix" {
       let dir = CommandLine.arguments[2]
       try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: false)
       var ok = true
       for i in 1...Int(CommandLine.arguments[3])! {
-        let pass = try await level(DroneTracker(), seed: UInt64(i), dir: dir, steps: 1040)
+        let pass = try await level(
+          DroneTracker(), seed: UInt64(i), dir: dir, steps: path == "--level" ? 1040 : 300)
         ok = ok && pass
       }
       if !ok { exit(1) }
