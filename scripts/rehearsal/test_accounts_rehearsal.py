@@ -13,6 +13,7 @@ import pytest
 from psycopg import sql
 
 ROOT = Path(__file__).resolve().parents[2]
+PIN = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
 SCRIPT = ROOT / "scripts/accounts-rehearsal"
 PASSWORD = "Example-canary!%29"
 MARKS = [
@@ -113,7 +114,7 @@ def direct(tmp_path):
     ids=lambda d: next(iter(d)),
 )
 def test_refusal(tmp_path, direct, change):
-    result = run(direct | change, ROOT, ROOT, tmp_path / "receipt")
+    result = run(direct | change, ROOT, ROOT, PIN, tmp_path / "receipt")
     assert result["checks"]["address"] is False
     assert "connect" not in result["steps"]
 
@@ -123,14 +124,16 @@ def test_file_and_source(tmp_path, direct):
     f.write_text(direct.pop("COPY_DATABASE_URL"))
     direct["COPY_DATABASE_FILE"] = str(f)
     f.chmod(0o644)
-    assert not run(direct, ROOT, ROOT, tmp_path / "state")["checks"]["address"]
+    assert not run(direct, ROOT, ROOT, PIN, tmp_path / "state")["checks"]["address"]
     f.chmod(0o600)
-    assert not run(direct, ROOT, ROOT, tmp_path / "state")["checks"]["sources"]
-    assert not run(direct, ROOT, ROOT, tmp_path / "state", "private-failure")["passed"]
+    assert not run(direct, ROOT, ROOT, PIN, tmp_path / "state")["checks"]["sources"]
+    assert not run(direct, ROOT, ROOT, PIN, tmp_path / "state", "private-failure")[
+        "passed"
+    ]
     alias = tmp_path / "alias"
     alias.symlink_to(f)
     direct["COPY_DATABASE_FILE"] = str(alias)
-    assert not run(direct, ROOT, ROOT, tmp_path / "state")["checks"]["address"]
+    assert not run(direct, ROOT, ROOT, PIN, tmp_path / "state")["checks"]["address"]
 
 
 def git_source(path, ref):
@@ -145,6 +148,59 @@ def git_source(path, ref):
     (path / ".git/HEAD").write_text(
         subprocess.check_output(["git", "rev-parse", ref], cwd=ROOT, text=True)
     )
+
+    subprocess.run(
+        [
+            "git",
+            "restore",
+            "--source=HEAD",
+            "--staged",
+            "--worktree",
+            "--",
+            "apps/api/app",
+            "apps/api/alembic",
+            "apps/api/alembic.ini",
+            "tools/pipeline",
+            "tools/captures",
+            *(
+                ["scripts/test_loopback", "scripts/accounts-rehearsal"]
+                if ref == PIN
+                else []
+            ),
+        ],
+        cwd=path,
+        check=True,
+    )
+
+
+def test_release_sources(tmp_path, direct, copy_db):
+    joined = tmp_path / "joined"
+    old = tmp_path / "previous"
+    git_source(joined, PIN)
+    git_source(old, "352d14516")
+    state = tmp_path / "receipt"
+    args = (joined, old, PIN, state)
+    assert not run(direct, *args)["checks"]["revision"]
+    assert not run(direct, joined, old, state)["passed"]
+    for pin in (
+        PIN[:10],
+        "0" * 40,
+        "HEAD",
+        old.joinpath(".git/HEAD").read_text().strip(),
+    ):
+        assert not run(direct, joined, old, pin, state)["checks"]["sources"]
+    back = old.joinpath(".git/HEAD").read_text().strip()
+    assert not run(direct, old, old, back, state)["checks"]["sources"]
+    assert not run(direct, joined, joined, PIN, state)["checks"]["sources"]
+    extra = joined / "apps/api/app/extra.py"
+    extra.touch()
+    assert not run(direct, *args)["checks"]["sources"]
+    extra.unlink()
+    tracked = joined / "apps/api/alembic.ini"
+    tracked.write_text("")
+    assert not run(direct, *args)["checks"]["sources"]
+    subprocess.run(["git", "add", str(tracked)], cwd=joined, check=True)
+    assert not run(direct, *args)["checks"]["sources"]
 
 
 @pytest.fixture
@@ -167,7 +223,9 @@ def test_copy(tmp_path, direct, copy_db, interrupted):
     old = tmp_path / "previous"
     git_source(old, "352d14516")
     state = tmp_path / "receipt"
-    args = (ROOT, old, state)
+    joined = tmp_path / "joined"
+    git_source(joined, PIN)
+    args = (joined, old, PIN, state)
     assert not run(direct, *args)["checks"]["revision"]
     env = {
         "PYTHONPATH": str(ROOT / "scripts/test_loopback"),
@@ -213,7 +271,7 @@ def test_copy(tmp_path, direct, copy_db, interrupted):
         f.touch(mode=0o600)
         f.write_text(direct.pop("COPY_DATABASE_URL") + "\n")
         direct["COPY_DATABASE_FILE"] = str(f)
-        assert not run(direct, old, old, state)["checks"]["sources"]
+        assert not run(direct, old, old, PIN, state)["checks"]["sources"]
         result = run(direct, *args, passed=True)
         assert all(step["ok"] for step in result["steps"].values())
         assert result["tables"]["public.scenes"]["owned"] == 2
@@ -238,8 +296,8 @@ m['main'](sys.argv[2:])"""
     assert status.returncode == 77, "interruption point not reached"
     assert state.stat().st_mode & 0o777 == 0o600
     assert not any(mark in state.read_text() for mark in MARKS)
-    assert not run(direct, ROOT, old, tmp_path / "fresh")["checks"]["revision"]
-    assert not run(direct, ROOT, old, tmp_path / "absent", "--resume")["passed"]
+    assert not run(direct, joined, old, PIN, tmp_path / "fresh")["checks"]["revision"]
+    assert not run(direct, joined, old, PIN, tmp_path / "absent", "--resume")["passed"]
     assert not run(direct, *args)["passed"]
     original = state.read_bytes()
     damaged = json.loads(original)
