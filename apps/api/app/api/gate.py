@@ -586,6 +586,10 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
         return Caller("anonymous", None)
     token = settings.api_write_token
     if token and hmac.compare_digest(supplied.encode(), token.encode()):
+        if settings.staff_login and (
+            "origin" in request.headers or "sec-fetch-mode" in request.headers
+        ):
+            raise ForbiddenError("Use staff sign-in.")
         return Caller("operator", FOUNDER_ACCOUNT_ID)
     service = service_of(settings, supplied)
     if service is not None:
@@ -923,6 +927,19 @@ def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
     if path.startswith("/v1/"):  # the unpublished alias of the same handlers (main.py)
         path = "/api" + path
     operation = (method, path)
+    if settings.staff_login and path.startswith(V1 + "/staff/"):
+        # Only the hosted issuer can supply a signed sid. resolve() binds
+        # that subject and session to the live method and person.
+        if (
+            not settings.auth_self_hosted
+            or not caller.person_id
+            or not caller.age_confirmed
+            or not caller.email
+            or not caller.signin_session
+            or caller.signin_method.partition(":")[0] not in {"totp", "backup"}
+        ):
+            raise ForbiddenError("Two-step staff sign-in required.")
+        return
     if settings.organizations:
         # Use the matched route template. A literal child must never inherit the
         # permissions of a path parameter that would match the same text.
@@ -989,7 +1006,12 @@ def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
         if settings.organizations and caller.founder:
             audit.context(lazy(), request)
         _check_owners(
-            lazy(), caller, params, method, path, allow_support=not (owner_only or placement)
+            lazy(),
+            caller,
+            params,
+            method,
+            path,
+            allow_support=not (settings.staff_login or owner_only or placement),
         )
     # The founder's own sign-in builds without a cap, like the founder's keys.
     exempt = caller.owner_id == FOUNDER_ACCOUNT_ID and (
@@ -1094,7 +1116,9 @@ def visible_owners(request: Request, db: Session) -> tuple[list[uuid.UUID], list
         return [], list(_all_live_places(db))
     if caller.owner_id is None:
         return [], []
-    if not caller.founder or caller.kind == "agent":  # an anonymous reader is never the founder
+    if (
+        request.app.state.settings.staff_login or not caller.founder or caller.kind == "agent"
+    ):  # an anonymous reader is never the founder
         return [caller.owner_id], []
     now = utcnow()
     granted = list(

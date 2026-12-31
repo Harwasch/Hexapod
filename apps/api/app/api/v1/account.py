@@ -161,7 +161,7 @@ def me(db: DbSession, settings: SettingsDep, caller: SignedIn) -> Me:
 def link_founder(value: FounderLink, db: DbSession, settings: SettingsDep, caller: SignedIn) -> Me:
     """Tie this sign-in to the founder account, for someone who also holds the operator
     token: the places made before sign-in then open on any device they sign in on."""
-    expected = settings.api_write_token
+    expected = None if settings.staff_login else settings.api_write_token
     if (
         caller.kind != "customer"
         or not expected
@@ -279,6 +279,10 @@ def delete_me(
     account_id = caller.owner_id
     mail: list[tuple[str, UUID]] = []
     if caller.person_id:
+        if settings.staff_login:
+            from app.services.staff import require_customer
+
+            require_customer(db, caller.person_id)
         require_fresh_sign_in(caller, db, request)
         org = lock_member(db, caller)
         plan = account_deletion.plan_exit(

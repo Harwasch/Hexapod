@@ -542,6 +542,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         from app.api.v1.organizations import router as organizations_router
 
         app.include_router(organizations_router, prefix=api_v1.prefix)
+    if settings.staff_login:
+        from app.api.v1.staff import router as staff_router
+
+        app.include_router(staff_router, prefix=api_v1.prefix)
     app.include_router(scenes_router, prefix="/v1", include_in_schema=False)
     app.include_router(places_router, prefix="/v1", include_in_schema=False)
     app.include_router(ask_router, prefix="/v1", include_in_schema=False)
