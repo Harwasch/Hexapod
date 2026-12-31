@@ -402,3 +402,15 @@ private func lateReturn() -> Fixture {
     #expect(d.reason == .recovering && d.sticks.right < 0 && d.action == .none)
   }
 }
+
+@Test func roundedBlockCannotEraseReturnThreshold() {
+  var f = lateReturn()
+  f.telemetry.height = 1.13 // overlapping packet, outside the 12 cm movement tolerance
+  let blocked = f.step(1.5)
+  #expect(blocked.sticks == .neutral && blocked.reason == .blocked)
+  f.telemetry.height = 1
+  f.budget = 1
+  f.wish = .init(phase: .explore, velocity: [0.2,0,0])
+  let recovered = f.step(1.6)
+  #expect(recovered.reason == .battery && Float(recovered.sticks.right) < 0)
+}

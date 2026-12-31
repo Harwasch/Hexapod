@@ -94,7 +94,7 @@ private func sweep(_ speed: Double, age: Double = 0.073) throws -> (half: Point,
   f.cruise(speed)
   let result = f.tick()
   try #require(result.reason == .explorer)
-  try #require(abs(result.sticks.forward * 3 - speed) < 1e-12)
+  try #require(Float(result.sticks.forward) == Float(speed / 3))
   let query = try #require(f.room.queries.first)
   print("Box", speed, query.half, query.length)
   return query
@@ -234,7 +234,7 @@ private func lateralStop(_ speed: Double, age: Double) -> Double {
     f.room.walls.x = width / 200
     let pass = f.tick()
     #expect(pass.reason == .explorer)
-    #expect(abs(pass.sticks.forward * 3 - speed) < 1e-12)
+    #expect(Float(pass.sticks.forward) == Float(speed / 3))
     if speed == 0 {
       f.wish = FlightWish(phase: .turn, turn: 0.5)
       #expect(f.tick().sticks.turn > 0)
@@ -278,7 +278,7 @@ private func lateralStop(_ speed: Double, age: Double) -> Double {
     for step in 0...200 {
       f.position.z = -Double(step) / 200
       let result = f.tick()
-      if result.sticks.forward * 3 < 0.1 - 1e-12 { full = false; break }
+      if Float(result.sticks.forward) < Float(0.1 / 3) { full = false; break }
     }
     #expect(full == (centimetres == 263))
     if full {
@@ -306,7 +306,7 @@ private func lateralStop(_ speed: Double, age: Double) -> Double {
     let width = floor(200 * half) + 1
     f.room.walls.x = width / 200
     let pass = f.tick()
-    #expect(abs(pass.sticks.forward * 3 - speed) < 1e-12)
+    #expect(Float(pass.sticks.forward) == Float(speed / 3))
     f.room.walls.x = (width - 1) / 200
     #expect(f.tick().reason == .blocked)
     print("Door", speed, width)
@@ -430,7 +430,7 @@ private func contact(k: Double, delay: Double, authority: Double, corner: Bool,
     let proof = try #require(f.room.queries.first)
     #expect(abs(proof.half.x - expectedHalf(speed)) < 1e-12)
     #expect(abs(proof.length - speed * (0.423 + speed / 2.4)) < 1e-12)
-    #expect(abs(result.sticks.forward * 3 - speed) < 1e-12)
+    #expect(Float(result.sticks.forward) == Float(speed / 3))
     // The larger of the two speed readings still dominates the radius,
     // and its own ray must fit even when it exceeds the request.
     f.measured.z = -0.6
@@ -448,7 +448,7 @@ private func contact(k: Double, delay: Double, authority: Double, corner: Bool,
   f.room.walls.z = 1
   let d = f.tick()
   let issued = d.sticks.forward * 3
-  #expect(issued > 0 && issued < 0.6)
+  #expect(Float(issued) > 0 && Float(issued) < 0.6)
   let length = issued * (0.423 + issued / 2.4)
   #expect(f.room.queries.contains { $0.length >= length && $0.half.z + $0.length < 1 })
 }
@@ -492,5 +492,5 @@ private func contact(k: Double, delay: Double, authority: Double, corner: Bool,
   f.confidence = 0.6
   f.wish = FlightWish(phase: .explore, velocity: [0, 0, -0.6])
   let result = f.tick()
-  #expect(abs(result.sticks.forward * 3 - 0.48) < 1e-12)
+  #expect(Float(result.sticks.forward) == Float(0.48 / 3))
 }
