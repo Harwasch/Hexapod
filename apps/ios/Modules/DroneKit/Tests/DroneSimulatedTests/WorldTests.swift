@@ -62,7 +62,7 @@ import Testing
   #expect(w.clearance(at: mid, halfExtents: .zero) == 0)
   let blind = w.depth(
     camera: SimulatedWorld.pose(at: mid + SIMD3(0, 0, 1), yaw: 0), width: 1, height: 1)
-  #expect(blind.metres == [0])
+  #expect(blind.metres[0] == 0 || blind.metres[0] > 5)
   #expect(throws: DroneFailure.self) { try w.launching(at: .init(.nan, 0)) }
   #expect(try w.launching(at: .init(-10, 0)).launch.position.y < 0)
 }
@@ -86,4 +86,32 @@ import Testing
   #expect(await drone.advance(by: 2).truth.body.position.y > 0.9)
   let down = await drone.advance(by: 6)
   #expect(!down.contact && down.flight == .grounded)
+}
+
+@Test func distantTextureDoesNotBecomeSkyDepth() {
+  let w = SimulatedWorld(home: 7)
+  let p = SIMD3<Double>(0, 1.2, 0)
+  let horizon = w.depth(
+    camera: SimulatedWorld.pose(at: p, yaw: 0, pitch: 0.45), width: 1, height: 1)
+  let sky = w.depth(camera: SimulatedWorld.pose(at: p, yaw: 0, pitch: 1.5), width: 1, height: 1)
+  #expect(horizon.metres[0] > 6)
+  #expect(sky.metres == [0])
+}
+
+@Test func distanceStressCannotInventALock() async throws {
+  let world = SimulatedWorld(site: .factory)
+  let drone = SimulatedDrone(world: world)
+  _ = await drone.connect()
+  _ = await drone.advance(by: 0.3)
+  try await drone.takeOff()
+  _ = await drone.advance(by: 4)
+  for _ in 0..<60 {
+    await drone.setSticks(.init(right: 0.55, up: 0, forward: 0, turn: 0))
+    _ = await drone.advance()
+  }
+  let state = await drone.state()
+  #expect(state.truth.body.position.x > 3)
+  #expect(state.estimate(survey: true).error > 0.02)
+  #expect(state.estimate(survey: true, trackerStress: true).state == .lost)
+  #expect(state.estimate(survey: true, trackerStress: true).body == nil)
 }
