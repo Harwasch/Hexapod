@@ -314,6 +314,9 @@ def test_transport_and_auth_errors(
     )  # the owner's token is not a place key
     assert agent.post(ping).status_code == 200
     assert agent.post(ping, Origin="https://evil.example").status_code == 403
+    # A preview of the web app may call the API, but not the agent tools.
+    monkeypatch.setattr(get_settings(), "design_site_origin", "https://preview.example")
+    assert agent.post(ping, Origin="https://preview.example").status_code == 403
     assert agent.post(ping, **{"MCP-Protocol-Version": "1999-01-01"}).status_code == 400
     assert agent.post([ping]).status_code == 400
     broken = client.post(
