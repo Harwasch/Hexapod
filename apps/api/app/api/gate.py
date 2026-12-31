@@ -916,7 +916,12 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
         caller.allow_suspended = _exit_or_payment(operation)
         if caller.read_only and _blocked(operation, caller):
             raise ForbiddenError("Organization is read only.")
-    elif caller.suspended and operation[0] != "GET" and operation[1] not in _VIEW_POSTS:
+    elif (
+        caller.suspended
+        and operation[0] != "GET"
+        and operation[1] not in _VIEW_POSTS
+        and operation != ("DELETE", V1 + "/me")
+    ):
         raise ForbiddenError("Organization suspended.")
 
 

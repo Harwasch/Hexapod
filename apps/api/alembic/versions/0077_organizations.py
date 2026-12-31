@@ -42,6 +42,7 @@ def upgrade() -> None:
             person_id uuid REFERENCES people ON DELETE CASCADE,
             role varchar(16) NOT NULL CHECK (role IN ('owner','admin','editor','viewer')),
             joined_at timestamptz NOT NULL,
+            ownership_notice_id uuid,
             PRIMARY KEY (account_id,person_id)
         )
     """)

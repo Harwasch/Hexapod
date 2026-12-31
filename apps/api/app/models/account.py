@@ -211,6 +211,7 @@ class Membership(Base):
     )
     role: Mapped[str] = mapped_column(String(16))
     joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    ownership_notice_id: Mapped[uuid.UUID | None]
 
 
 class OrganizationInvite(UUIDPrimaryKeyMixin, Base):

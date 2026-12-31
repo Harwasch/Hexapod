@@ -18,7 +18,11 @@ insufficient role, 404 for unavailable resources, 409 for conflicts and 429 for 
 - Owners and Admins use `GET /memberships`, `PATCH /memberships/{person_id}`
   with `{role}`, or DELETE that path. Only Owners can change or grant ownership.
   `POST /organization/leave` leaves a team. The last Owner must stay unless the
-  team is suspended. Involuntary loss of a last Owner marks the team for staff.
+  team is suspended. A suspended principal cannot leave their own home.
+  The last founder Owner must transfer first. A team losing its last Owner
+  involuntarily or during suspension is flagged for staff if live members remain.
+  An empty team enters its seven-day deletion window, including when discovered
+  by the nightly retention pass.
   A departing or demoted personal principal keeps a separate home, and the
   original organization becomes a team without moving its places.
 - Owners and Admins use `GET /invites`, `POST /invites` with `{email, role}`,
@@ -42,9 +46,14 @@ insufficient role, 404 for unavailable resources, 409 for conflicts and 429 for 
   nullable `email` and `role` (Admins first). Retry with `{teams: [...]}` and one
   `{organizationId, action: "delete"}` or
   `{organizationId, action: "transfer", personId}` per team. The new Owner
-  receives mail. Cancellation returns the former Owner as a Viewer.
-  Teams with no other members enter their own seven-day deletion window.
-  Existing deletion schedules do not block this request.
+  must be another live member with an email address. The API commits the change
+  before attempting to send mail. Delivery failure leaves the transfer in effect.
+  A concurrent membership change can return 409. Refresh the list before retrying.
+  Existing team deletion schedules do not block this request.
+- A suspended customer can still delete their account. Cancelling within seven
+  days restores the personal home with its suspension intact and only the places
+  deleted with it. In other organizations, returning Viewers, Editors and Admins
+  keep their roles. Former Owners return as Viewers. Transfers stand.
 
 ## Places
 
@@ -109,13 +118,24 @@ writes before the last sync. Run `uv run python -m app.scripts.sync_organization
 then `--apply`, and repeat the dry run. Startup with organizations enabled
 requires zero pending identity bindings. Founder configuration is reconciled
 by sync and on sign-in. Sync binds earlier place keys to an eligible principal
-or unique founder Owner and retires unresolved ones. Guest keys remain separate.
+or unique founder Owner. While organizations are off, sync reports unbound keys
+and leaves them usable. After activation they cannot authenticate. An enabled
+sync retires unresolved keys. Guest keys remain separate. Off preserves legacy
+account erasure at the next eligible purge. On gives people seven days.
 
 Configure `INVITE_SMTP_HOST`, `INVITE_SMTP_PORT`, `INVITE_FROM` and an HTTPS
 `PUBLIC_WEB_BASE` for a trusted SMTP relay with implicit TLS. Development uses
 a console sender when unconfigured. Delivery budgets per rolling day are
 `INVITE_ORGANIZATION_PER_DAY` (100), `INVITE_SENDER_PER_DAY` (30) and
 `INVITE_ADDRESS_PER_DAY` (10), including resends.
+
+Ownership notices use the same sender. A pending notice is a random ID on the
+membership. The delivery worker can retry with
+`invite_mail.retry_ownership(db, settings, invite_mail.configured(settings))`
+in a dedicated session. It uses the current address of a live Owner. Use one
+retry worker. A failed acknowledgement can cause a repeated notice.
+Staff deletion uses `account_deletion.request_involuntary` with the authenticated
+staff ID and a reason of `scim`, `suspension` or `customer_request`.
 
 ## Draw and release corrections
 

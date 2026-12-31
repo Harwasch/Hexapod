@@ -22,8 +22,46 @@ def mutate(rule: dict[str, Any], source: str) -> str:
     return old.join(parts[:n]) + str(rule["new"]) + old.join(parts[n:])
 
 
+class Baseline:
+    def __init__(self) -> None:
+        self.passed: set[str] = set()
+
+    def pytest_runtest_logreport(self, report: Any) -> None:
+        if report.when == "call" and report.passed:
+            self.passed.add(report.nodeid)
+
+    def complete(self, nodes: set[str]) -> bool:
+        return self.passed == nodes
+
+
+def check_clean(nodes: set[str], copy: Path, log: Path) -> None:
+    """A missing, skipped or already failing case invalidates the batch."""
+    import pytest
+
+    pid = os.fork()
+    if not pid:
+        with log.open("w") as out:
+            os.dup2(out.fileno(), 1)
+            os.dup2(out.fileno(), 2)
+            import app
+
+            assert app.__file__ and Path(app.__file__).parent == copy / "app"
+            baseline = Baseline()
+            result = pytest.main(
+                ["-q", "--tb=short", "-p", "no:cacheprovider", *sorted(nodes)],
+                plugins=[baseline],
+            )
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(0 if result == 0 and baseline.complete(nodes) else 1)
+    if os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]):
+        raise SystemExit(f"Clean run failed. See {log.name}")
+    sys.stdout.write(f"Baseline passed {len(nodes)} tests\n")
+    sys.stdout.flush()
+
+
 class First:
-    """Fail fast on the named test, then check the rest of the account files."""
+    """Collect the account files and require a call failure in the named case."""
 
     def __init__(self, node: str) -> None:
         self.node = node
@@ -37,6 +75,11 @@ class First:
     def pytest_runtest_logreport(self, report: Any) -> None:
         if report.failed and report.when == "call":
             self.failed = report.nodeid
+
+    def pytest_runtest_teardown(self, item: Any) -> None:
+        # No other failure can substitute for a failure of this exact case.
+        if item.nodeid == self.node and not self.failed:
+            item.session.shouldstop = "Named test did not detect the change"
 
 
 def run() -> None:
@@ -87,10 +130,11 @@ def run() -> None:
         shutil.copytree("app", copy / "app", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copytree("alembic", copy / "alembic", ignore=shutil.ignore_patterns("__pycache__"))
         sys.path[:0] = [folder, str(Path.cwd())]
-        for rule in listing:
+        selected = [r for r in listing if len(sys.argv) == 1 or r["id"] in sys.argv[1:]]
+        nodes = {"tests/test_" + r["test"].replace("::", ".py::") for r in selected}
+        check_clean(nodes, copy, root / f"clean-{selected[0]['id']}.log")
+        for rule in selected:
             key = rule["id"]
-            if len(sys.argv) > 1 and key not in sys.argv[1:]:
-                continue
             path = Path(rule["path"])
             src = path.read_text()
             target = copy / path

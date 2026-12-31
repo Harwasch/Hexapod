@@ -521,3 +521,13 @@ def test_restore_while_read_only(paid: TestClient, db: Session) -> None:
     assert paid.post(V + "/organization/cancel-deletion", headers=h).is_success
     db.refresh(org)
     assert org.deleted_at is None
+
+
+def test_last_departure(paid: TestClient, db: Session, stripe: Stripe) -> None:
+    h, org = customer(paid, db, stripe)
+    org.suspended_at = utcnow()
+    db.commit()
+    assert stripe.send(paid, stripe.event()) == 204
+    assert paid.post(V + "/organization/leave", headers=h).status_code == 204
+    db.refresh(org)
+    assert org.deleted_at and stripe.cancel
