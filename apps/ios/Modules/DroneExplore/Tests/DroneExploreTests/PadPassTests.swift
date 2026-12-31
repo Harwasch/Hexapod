@@ -151,7 +151,7 @@ private func weakFloor(_ explorer: isolated DroneExplorer) throws {
     time: 1, state: .locked, body: body, camera: body, velocity: .zero,
     error: 0.02, confidence: 0.9)
   func allowed(_ extra: Double = 110) -> Bool {
-    looks.take(pose: pose, home: home, map: map, box: box, spare: extra)
+    looks.take(pose: pose, now: 1, home: home, map: map, box: box, spare: extra)
   }
   #expect(!allowed())
   for x: Int32 in -4...5 {

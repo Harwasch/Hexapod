@@ -122,10 +122,10 @@ struct ReturnLooks {
   private var sectors = 0
 
   mutating func take(
-    pose: PoseEstimate, home: Point, map: Volume, box: Point, spare: Double
+    pose: PoseEstimate, now: Double, home: Point, map: Volume, box: Point, spare: Double
   ) -> Bool {
-    guard sectors < 4, spare.isFinite, spare > 100, pose.source == .camera, pose.usableLock,
-      pose.camera?.sane == true, pose.confidence >= 0.75, pose.error <= 0.08,
+    guard sectors < 4, spare.isFinite, spare > 100, pose.forApproach(at: now),
+      pose.camera?.sane == true,
       let p = pose.body?.position, (p - home).length < 0.8,
       map.clear(p, home, box), map.clear(home, p, box)
     else { return false }

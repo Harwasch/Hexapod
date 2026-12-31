@@ -167,7 +167,9 @@ struct WidePass {
     let p = body.position
     let age = now - pose.time
     let hover = FlightWish(phase: .hover, gimbalPitch: -0.1)
-    guard let brake = profile.fullStick?.braking, brake > 0 else { return hover }
+    guard let brake = profile.fullStick?.braking, brake > 0,
+      map.allowsTransit(pose, at: now, profile: profile)
+    else { return hover }
     let nominal =
       Point(
         hypot(profile.halfExtents.x, profile.halfExtents.z), profile.halfExtents.y,
@@ -234,7 +236,7 @@ struct WidePass {
       closest = .infinity
     }
     if returning && deltaHome.length < 0.12 {
-      if pose.source == .camera,
+      if pose.forApproach(at: now),
         case .clear = map.landingShaft(at: p, halfExtents: nominal + pose.positionBound(age: age))
       {
         done = true

@@ -324,7 +324,7 @@ public actor DroneExplorer: DroneExploring {
       profile.halfExtents.length + 0.08
       + proof.sweepBound(
         age: age, speed: 0, braking: profile.fullStick?.braking ?? 0, wind: profile.wind + 0.12)
-    guard pose.source == .camera, half.isFinite else { return hold }
+    guard pose.forApproach(at: now), half.isFinite else { return hold }
     let footprint = Point(repeating: half)
     let lateral = (Point(home.x, p.y, home.z) - p).length
     if lateral < 0.10, case .clear(_, let seen) = map.landingShaft(at: p, halfExtents: footprint),
@@ -506,8 +506,7 @@ public actor DroneExplorer: DroneExploring {
     else { return wish }
     if let previous, pose.time > previous { interval = pose.time - previous }
     if transit != nil
-      && (pose.source != .camera || pose.camera == nil || pose.confidence < 0.75
-        || pose.error > 0.08)
+      && (pose.camera == nil || !pose.forApproach(at: now))
     {
       return .init(phase: .hover)
     }
@@ -536,7 +535,7 @@ public actor DroneExplorer: DroneExploring {
         box: Point(repeating: profile.halfExtents.length + 0.08 + bound), interval: interval,
         now: now,
         canDetour: !returning && pass?.returning != true && (budget ?? 0) > returnSeconds + 32,
-        crossingSpeed: DriftControl.cruise)
+        crossingSpeed: DriftControl.cruise, profile: pass == nil ? nil : profile)
     }
     if pose.source == .camera, pose.camera != nil {
       let requested = wish
@@ -550,7 +549,7 @@ public actor DroneExplorer: DroneExploring {
         requested, position: body.position, visual: pose.velocity, controller: controller,
         picture: pose.time, telemetry: t.receivedAt, now: now, prove: prove)
       if wish.phase == .hover, transit == nil, !padPass.active, !positioning,
-        profile.simulated, pose.confidence >= 0.75, pose.error <= 0.08,
+        profile.simulated, pose.forApproach(at: now),
         let alternative = response.transition(
           requested, waited: drift.waited(at: now),
           visual: pose.velocity, controller: controller, sigma: pose.velocityError, now: now,
@@ -581,7 +580,7 @@ public actor DroneExplorer: DroneExploring {
     }
     sentMove = wish.velocity.length > 0
     wish.gimbalPitch = nil
-    guard transit?.straight != true, pose.confidence >= 0.75, pose.error <= 0.08,
+    guard transit?.straight != true, pose.forApproach(at: now),
       pose.source == .camera,
       let optical = pose.camera, optical.sane, let stage
     else { return wish }
@@ -619,7 +618,7 @@ public actor DroneExplorer: DroneExploring {
     if landing {
       // Keep validating descent images even after LAND. The guard may
       // need several seconds of fresh shaft evidence while stationary.
-      if now.isFinite, now >= lastTime, pose.usableLock, pose.error <= 0.12,
+      if now.isFinite, now >= lastTime, pose.forRecovery(at: now),
         (0...0.5).contains(now - pose.time), let body = pose.body, body.sane,
         let previous = lastPose, let old = previous.body, pose.time > previous.time,
         (body.position - old.position).length <= 2 * min(0.5, pose.time - previous.time)
@@ -647,7 +646,7 @@ public actor DroneExplorer: DroneExploring {
     guard let survey, let percent = t.batteryPercent, (0...100).contains(percent),
       (0...0.5).contains(now - pose.time), pose.usableLock,
       (0.5...1).contains(pose.confidence),
-      pass != nil || (pose.source == .camera && (0...0.12).contains(pose.error)),
+      pass != nil || pose.forRecovery(at: now),
       let body = pose.body, body.sane,
       pose.velocity?.sane != false,
       !trackerAware || pose.camera?.sane != false
@@ -677,7 +676,10 @@ public actor DroneExplorer: DroneExploring {
     rejectedAt = nil
     lastPose = pose
     let radius = hypot(profile.halfExtents.x, profile.halfExtents.z)
-    let box = Point(radius, profile.halfExtents.y, radius) + Point(repeating: 0.13 + 2 * pose.error)
+    let position = pose.positionBound(age: now - pose.time)
+    let box =
+      Point(radius, profile.halfExtents.y, radius)
+      + Point(repeating: max(0.13 + 2 * pose.error, 0.08 + position))
     let map = survey.volume
     if started == nil {
       started = now
@@ -689,7 +691,10 @@ public actor DroneExplorer: DroneExploring {
     let remaining = exhaustion - now - reserve - passageReserve
     budget = max(0, remaining)
     if trackerAware, pose.source == .camera, pose.camera != nil, remaining > returnSeconds + 32 {
-      let strong = pose.confidence >= 0.75 && pose.error <= 0.08
+      let strong =
+        pose.forApproach(at: now)
+        || (pass != nil && pose.confidence >= 0.75
+          && map.allowsTransit(pose, at: now, profile: profile))
       let action = recovery.action(strong: strong, picture: pose.time, now: now)
       // A floor view can lose the horizon. Finish the sample, then
       // recover the known level bearing without turning or translating.
@@ -731,7 +736,7 @@ public actor DroneExplorer: DroneExploring {
       if !returning, !padPass.active, remaining > returnSeconds + 70,
         profile.simulated, profile.wind == 0.45, pose.source == .camera,
         pose.camera != nil, pose.velocity != nil, t.velocity != nil,
-        pose.confidence >= 0.75, pose.error <= 0.08,
+        pose.forApproach(at: now),
         (p - home).length <= 0.4, map.clear(p, home, box),
         let request = air.request(
           at: p, box: box, map: map, now: now,
@@ -797,9 +802,9 @@ public actor DroneExplorer: DroneExploring {
     if inspectingPad && padPass.expired(at: now) {
       return inspectPad(map, pose: pose, body: body, profile: profile, telemetry: t, now: now)
     }
-    if trackerAware && pose.camera != nil && (pose.confidence < 0.75 || pose.error > 0.08) {
+    if trackerAware && pose.camera != nil && !pose.forApproach(at: now) {
       headHome()
-    } else if pose.confidence < 0.75 || pose.error > 0.08 {
+    } else if !pose.forApproach(at: now) {
       if reacquireUntil == 0 { reacquireUntil = now + 1.5 }
       if now < reacquireUntil {
         let familiar = visited.last ?? home
@@ -819,7 +824,7 @@ public actor DroneExplorer: DroneExploring {
     // return, or spend the reserve on a second look.
     if returning && regroup && (p - home).length < 0.10 && !inspectingPad {
       regroup = false
-      if remaining > returnSeconds + 100 && pose.confidence >= 0.75 && pose.error <= 0.08 {
+      if remaining > returnSeconds + 100 && pose.forApproach(at: now) {
         path = []
         routeHome = [home]
         returning = false
@@ -872,7 +877,7 @@ public actor DroneExplorer: DroneExploring {
         }
         if trackerAware, crossed.isEmpty, !inspectingPad,
           returnLooks.take(
-            pose: pose, home: home, map: map, box: box, spare: remaining - returnSeconds)
+            pose: pose, now: now, home: home, map: map, box: box, spare: remaining - returnSeconds)
         {
           drift = DriftControl()
           routeHome = [home]

@@ -61,7 +61,7 @@ struct DoorTransit {
     map: Volume, pose: PoseEstimate, telemetry t: Telemetry,
     profile: DroneProfile, now: Double, backing: Bool
   ) -> Double {
-    guard pose.usableLock, pose.source == .camera, let body = pose.body,
+    guard pose.forApproach(at: now), let body = pose.body,
       let visual = pose.velocity, let fc = t.velocity, fc.sane, visual.sane,
       let brake = profile.fullStick?.braking, brake > 0, brake.isFinite,
       (0...0.5).contains(now - pose.time), (0...0.5).contains(now - t.receivedAt)
@@ -99,7 +99,7 @@ struct DoorTransit {
   ) -> FlightWish {
     let hold = FlightWish(phase: .hover)
     guard now.isFinite, now >= last, pose.usableLock, pose.source == .camera,
-      let body = pose.body, body.sane, pose.confidence >= 0.75, pose.error <= 0.08,
+      let body = pose.body, body.sane, pose.forApproach(at: now),
       (0...0.5).contains(now - pose.time), (0...0.5).contains(now - t.receivedAt)
     else { return hold }
     let previous = last

@@ -165,7 +165,8 @@ struct DriftControl {
     direction v: Point, request: Double, pose: PoseEstimate, telemetry: Telemetry,
     profile: DroneProfile, map: Volume, now: Double
   ) -> Double {
-    guard let p = pose.body?.position, pose.usableLock, pose.source == .camera,
+    guard let p = pose.body?.position, pose.source == .camera,
+      pose.forRecovery(at: now) || map.allowsTransit(pose, at: now, profile: profile),
       let brake = profile.fullStick?.braking, brake > 0, request.isFinite, request > 0
     else { return 0 }
     let age = now - min(pose.time, telemetry.receivedAt)

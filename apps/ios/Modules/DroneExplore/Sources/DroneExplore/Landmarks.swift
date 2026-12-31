@@ -234,7 +234,7 @@ struct VisualGuidance {
   mutating func guide(
     _ wish: FlightWish, survey: Survey, body: Pose, pose: PoseEstimate,
     lens: Lens, box: Point, interval: Double, now: Double, canDetour: Bool,
-    crossingSpeed: Double = 0.16
+    crossingSpeed: Double = 0.16, profile: DroneProfile? = nil
   ) -> FlightWish {
     guard pose.source == .camera, pose.usableLock, let camera = pose.camera, camera.sane,
       (0...0.5).contains(now - pose.time), box.sane, box.min() > 0,
@@ -245,9 +245,13 @@ struct VisualGuidance {
     let pitch = asin(max(-1, min(1, camera.rotate(Point(0, 0, -1)).y)))
     let field = survey.landmarks
     let here = field.visible(from: p, yaw: yaw, pitch: pitch, lens: lens)
-    if pose.confidence >= 0.75, pose.error <= 0.08, here.established {
+    let supported =
+      pose.forApproach(at: now)
+      || (pose.confidence >= 0.75
+        && profile.map { survey.volume.allowsTransit(pose, at: now, profile: $0) } == true)
+    if supported, here.established {
       fix = Fix(position: p, yaw: yaw)
-    } else if canDetour, pose.confidence < 0.75 || pose.error > 0.08 {
+    } else if canDetour, !supported {
       if var back = retreat(from: p, yaw: yaw, map: survey.volume, box: box) {
         let cap = Self.rate(
           lens: lens, interval: interval, lateral: back.velocity.length, depth: here.range)
