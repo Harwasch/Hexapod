@@ -20,7 +20,7 @@ import Testing
     if i >= 40 { t.velocity = i == 50 ? [0, -0.5, 0] : .zero }
     if i >= 55 { t.height = i == 60 ? .nan : 1 }
     events.yield(.telemetry(t))
-    events.yield(.video(.init(codec: .hevc, annexB: Data([1]), receivedAt: t.receivedAt, keyframe: true)))
+    events.yield(.video(.init(codec: .hevc, receivedAt: t.receivedAt, keyframe: true, annexB: Data([1]))))
   }
   events.finish()
   var links = [DroneEvent.Link](), times = [Double](), pictures = [Double]()
