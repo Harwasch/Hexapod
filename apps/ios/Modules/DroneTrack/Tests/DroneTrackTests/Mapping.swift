@@ -40,11 +40,15 @@ import Testing
 }
 
 @Test func chainBeyondTheFirstView() async throws {
-  let tracker = DroneTracker()
-  try await tracker.begin(scan: Room.scan([Room.view(Room.pose(), 0)]), profile: Room.profile)
+  try await chainBeyondTheFirstView(DroneTracker())
+}
+
+private func chainBeyondTheFirstView(_ tracker: isolated DroneTracker) throws {
+  try tracker.begin(scan: Room.scan([Room.view(Room.pose(), 0)]), profile: Room.profile)
   var locks = 0
   var mapped = 0
   var observed = 0
+  var discovered = 0
   // Fly past the front panel and look directly at the previously unseen
   // rear wall. Return along the same arc to close on the original image.
   for i in 0...140 {
@@ -58,10 +62,22 @@ import Testing
       receivedAt: t, flight: .flying, height: 1.3,
       velocity: XYZ(speed * sin(yaw), 0, speed * cos(yaw)), attitude: XYZ(0, yaw + 0.47, 0),
       gimbalPitch: 0)
-    let result = await tracker.track(view.picture, telemetry: info)
-    let stats = try #require(await tracker.mapStats)
+    let result = tracker.track(view.picture, telemetry: info)
+    let snapshot = tracker.mapStats
+    let stats = try #require(snapshot)
     if s > 4.2 {
       #expect(stats.anchored == 0)
+      let viewMap = tracker.forecast(camera: view.depth.camera, lens: Room.lens)
+      if viewMap.likelyToHold {
+        #expect(viewMap.regions >= 6)
+        discovered += viewMap.landmarks.filter { !$0.fixed }.count
+      }
+      #expect(viewMap.landmarks.count <= 576)
+      for m in viewMap.landmarks {
+        #expect(m.viewRange.contains(distance(view.depth.camera.position - m.position)))
+        #expect(m.quality > 0 && m.quality <= 1 && m.poseError.isFinite)
+        if !m.fixed { #expect(m.poseError >= 0.008) }
+      }
       observed += 1
       if stats.metric >= 15 { mapped += 1 }
       if result.usableLock { locks += 1 }
@@ -71,9 +87,11 @@ import Testing
       #expect(distance(body.position - view.depth.camera.position) < 0.2)
     }
   }
-  let stats = try #require(await tracker.mapStats)
+  let snapshot = tracker.mapStats
+  let stats = try #require(snapshot)
   #expect(stats.keyframes > 4 && stats.keyframes <= 96)
   #expect(stats.loops > 0)
+  #expect(discovered > 0)
   #expect(mapped > observed / 3)
   #expect(locks > observed / 2)
 }
@@ -163,4 +181,44 @@ private func verifyOpening(_ tracker: isolated DroneTracker, sky: Bool, range: D
     let value = await tracker.track(frame, telemetry: info)
     #expect(value.state == .searching && !value.usableLock && value.camera == nil)
   }
+}
+
+@Test func proposedCamera() async throws {
+  try await proposedCamera(DroneTracker())
+}
+
+private func proposedCamera(_ tracker: isolated DroneTracker) throws {
+  var key = Room.view(Room.pose(), 0)
+  key.depth.positionBound = 0.03
+  let empty = tracker.forecast(camera: Room.pose(), lens: Room.lens)
+  #expect(!empty.likelyToHold)
+  try tracker.begin(scan: Room.scan([key]), profile: Room.profile)
+  let front = tracker.forecast(camera: Room.pose(), lens: Room.lens)
+  #expect(front.likelyToHold)
+  #expect(front.landmarks.allSatisfy { $0.fixed && $0.poseError >= 0.01 })
+  for invalid in [Room.pose(yaw: .pi), Room.pose(.nan), Room.pose(50)] {
+    let view = tracker.forecast(camera: invalid, lens: Room.lens)
+    #expect(!view.likelyToHold && view.landmarks.isEmpty)
+  }
+  var bad = Room.lens
+  bad.fx = .nan
+  #expect(!(tracker.forecast(camera: Room.pose(), lens: bad)).likelyToHold)
+
+  #expect(tracker.forecast(path: [Room.pose()], lens: Room.lens) == nil)
+  let measurement = tracker.track(key.picture, telemetry: nil)
+  try #require(measurement.usableLock)
+  let path = [Room.pose(), Room.pose(0, -1, yaw: .pi), Room.pose()]
+  let prediction = tracker.forecast(path: path, lens: Room.lens)
+  let steps = try #require(prediction)
+  #expect(steps.map { $0.spinVisible } == [true, false, true])
+  #expect(steps[1].positionBound > steps[0].positionBound)
+  #expect(steps[2].positionBound > steps[1].positionBound)
+  #expect(steps[0].likelyToHold && !steps[1].likelyToHold)
+  #expect(tracker.forecast(path: [Room.pose(.nan)], lens: Room.lens) == nil)
+  #expect(tracker.forecast(path: path, lens: bad) == nil)
+  #expect(
+    tracker.forecast(path: Array(repeating: Room.pose(), count: 33), lens: Room.lens) == nil)
+  let invalid = tracker.track(key.picture, telemetry: nil)
+  #expect(!invalid.usableLock)
+  #expect(tracker.forecast(path: path, lens: Room.lens) == nil)
 }
