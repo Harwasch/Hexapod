@@ -9,6 +9,7 @@ enum HexStyle {
   static let mute = rgb(0xa7aca8)
   static let live = rgb(0x3fd0c9)
   static let rec = rgb(0xff4d4d)
+  static let caution = rgb(0xffcf87)
   static let glass = rgb(0x1c1e1e).opacity(0.88)
 
   private static func rgb(_ value: Int) -> Color {

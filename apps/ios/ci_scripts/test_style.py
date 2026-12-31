@@ -34,3 +34,18 @@ class StyleTests(unittest.TestCase):
         self.assertIn("fill(HexStyle.rec)", stop)
         self.assertIn("Circle().fill(HexStyle.ink)", idle)
         self.assertNotIn("HexStyle.rec", idle)
+
+    def test_drone_uses_shared_controls_without_launching_at_startup(self):
+        apple = APP / "Drone/Apple"
+        self.assertFalse((apple / "DebugEntry.m").exists())
+        self.assertEqual(sorted(APP.rglob("*.ttf")), sorted((APP / "Fonts").glob("*.ttf")))
+        camera = (APP / "CameraScreen.swift").read_text()
+        self.assertEqual(camera.count('accessibilityIdentifier("home.drone")'), 1)
+        self.assertIn('DroneEntry.cameraAction(available: { idleForDrone }, open: openDrone)', camera)
+        self.assertIn('Button(action: open) { TextPill(title: "Drone", solid: false) }', camera)
+        for name in ("DroneScreen", "MissionPreview"):
+            screen = (apple / f"{name}.swift").read_text()
+            for component in ("SimulatedTag()", "FlightReadout(", "FlightStopLabel()"):
+                self.assertIn(component, screen)
+        for name in ("MissionLive", "MissionQuestion"):
+            self.assertIn("FlightQuestionCard(", (apple / f"{name}.swift").read_text())

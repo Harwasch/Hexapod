@@ -22,8 +22,8 @@
     let floor: Double
     let camera: RoomViewpoint
     var pins = true
-    private let ink = MissionInk.ink
-    private let warm = MissionInk.warm
+    private let ink = HexStyle.ink
+    private let warm = HexStyle.caution
 
     var body: some View {
       Canvas { context, _ in draw(&context) }.allowsHitTesting(false)
@@ -41,7 +41,8 @@
     private func draw(_ ctx: inout GraphicsContext) {
       for area in mayFly {
         ctx.stroke(
-          path(area), with: .color(ink.opacity(0.8)), style: StrokeStyle(lineWidth: 1, dash: [3, 3])
+          path(area), with: .color(ink.opacity(0.8)),
+          style: StrokeStyle(lineWidth: 1, dash: [3, 3])
         )
       }
       for (i, area) in (scan + avoid).enumerated() {
@@ -70,8 +71,9 @@
           ctx.fill(disk, with: .color(.black.opacity(0.88)))
           ctx.stroke(disk, with: .color(color), lineWidth: 1.5)
           ctx.draw(
-            Text(avoided ? "×" : String(i + 1)).font(MissionInk.face(15, true)).foregroundColor(
-              color), at: p)
+            Text(avoided ? "×" : String(i + 1)).font(.instrument(.body, strong: true))
+              .foregroundColor(
+                color), at: p)
         }
       }
       ctx.stroke(Path { $0.addLines(walked.map(point)) }, with: .color(ink), lineWidth: 3)
@@ -128,7 +130,7 @@
           let length = max(1, hypot(b.x - a.x, b.y - a.y))
           let sign = turn > 0 ? 1.0 : -1.0
           let out = CGPoint(x: sign * (b.y - a.y) / length, y: -sign * (b.x - a.x) / length)
-          Capsule().fill(MissionInk.ink).frame(width: 32, height: 7).shadow(radius: 3)
+          Capsule().fill(HexStyle.ink).frame(width: 32, height: 7).shadow(radius: 3)
             .rotationEffect(.radians(atan2(b.y - a.y, b.x - a.x)))
             .frame(width: 44, height: 44).contentShape(Rectangle())
             .gesture(
@@ -158,7 +160,6 @@
     let floor: Double
     let small: Bool
     @Environment(\.accessibilityReduceMotion) private var reduce
-    private typealias Ink = MissionInk
 
     var body: some View {
       if let desk = console.desk {
@@ -177,11 +178,6 @@
       selected = 0
       console.desk?.finish()
     }
-    private func round(_ symbol: String, dark: Bool = false) -> some View {
-      let width: CGFloat = small ? 46 : 52
-      return Image(systemName: symbol).frame(width: width, height: width)
-        .foregroundStyle(dark ? Ink.ink : Ink.bg).background(dark ? Ink.line : Ink.ink, in: Circle())
-    }
     private func entry(_ desk: PlanDesk) -> some View {
       HStack(spacing: 8) {
         if desk.step == .listening {
@@ -189,13 +185,13 @@
           Button {
             console.heard()
           } label: {
-            round("stop.fill")
+            MissionInputIcon(symbol: "stop.fill", small: small)
           }.accessibilityLabel("Finish speaking")
         } else {
           TextField(
             "Scan request",
             text: Binding(get: { desk.words }, set: { console.desk?.words = $0 }),
-            prompt: Text("Scan the room").foregroundColor(Ink.mute), axis: .vertical
+            prompt: Text("Scan the room").foregroundColor(HexStyle.mute), axis: .vertical
           )
           .lineLimit(1...4).submitLabel(.send).onSubmit { console.submit() }
           .disabled(desk.step == .thinking)
@@ -205,29 +201,32 @@
             Button {
               console.listen()
             } label: {
-              round("mic", dark: !desk.words.isEmpty)
+              MissionInputIcon(symbol: "mic", emphasized: desk.words.isEmpty, small: small)
             }.accessibilityLabel("Speak mission")
             if !desk.words.isEmpty {
               Button {
                 console.submit()
               } label: {
-                round("arrow.up")
+                MissionInputIcon(symbol: "arrow.up", small: small)
               }.accessibilityLabel("Review request")
             }
           }
         }
-      }.font(Ink.face(small ? 15 : 17)).padding(.leading, small ? 12 : 19).padding(.trailing, 10)
-        .padding(.vertical, small ? 7 : 11)
-        .background(Ink.panel, in: RoundedRectangle(cornerRadius: 20)).overlay(
-          RoundedRectangle(cornerRadius: 20).strokeBorder(Ink.ink.opacity(0.22)))
+      }.font(.instrument(small ? .body : .label)).padding(.leading, small ? 12 : 19).padding(
+        .trailing, 10
+      )
+      .padding(.vertical, small ? 7 : 11)
+      .background(HexStyle.up, in: RoundedRectangle(cornerRadius: HexStyle.large)).overlay(
+        RoundedRectangle(cornerRadius: HexStyle.large).strokeBorder(HexStyle.ink.opacity(0.22)))
     }
     private func adjust(_ step: Double, _ plan: FlightPlan) -> some View {
       Button {
         guard plan.height + step - floor >= 0.5 else { return }
         console.desk?.plan.raise(step)
       } label: {
-        Text(step < 0 ? "−" : "+").font(Ink.face(24)).frame(width: 44, height: 44).background(
-          Ink.panel, in: Circle())
+        Text(step < 0 ? "−" : "+").font(.instrument(.title)).frame(width: 44, height: 44)
+          .background(
+            HexStyle.up, in: Circle())
       }.disabled(step < 0 ? plan.height + step - floor < 0.5 : plan.height >= plan.site.ceiling)
         .accessibilityLabel(step < 0 ? "Lower height limit" : "Raise height limit")
     }
@@ -241,19 +240,22 @@
               selected = i
             } label: {
               HStack(spacing: 5) {
-                Text(avoided ? "×" : String(i + 1)).font(Ink.face(13)).frame(width: 19, height: 19)
-                  .overlay(Circle().stroke())
+                Text(avoided ? "×" : String(i + 1)).font(.instrument(.caption)).frame(
+                  width: 19, height: 19
+                )
+                .overlay(Circle().stroke())
                 Text(all[i].name)
               }.padding(.vertical, 4).padding(.horizontal, 12).frame(minHeight: 46).background(
-                Ink.panel, in: RoundedRectangle(cornerRadius: 12)
+                HexStyle.up, in: RoundedRectangle(cornerRadius: HexStyle.small)
               )
               .overlay(
-                RoundedRectangle(cornerRadius: 12).strokeBorder(lineWidth: i == selected ? 1.5 : 0))
-            }.foregroundStyle(avoided ? Ink.warm : Ink.ink)
+                RoundedRectangle(cornerRadius: HexStyle.small).strokeBorder(
+                  lineWidth: i == selected ? 1.5 : 0))
+            }.foregroundStyle(avoided ? HexStyle.caution : HexStyle.ink)
               .accessibilityLabel((avoided ? "Avoid " : "Scan ") + all[i].name)
               .accessibilityAddTraits(i == selected ? .isSelected : [])
           }
-        }.font(Ink.face(small ? 13 : 15))
+        }.font(.instrument(small ? .caption : .body))
       }
       HStack(spacing: 3) {
         adjust(-0.1, plan)
@@ -265,9 +267,9 @@
         if all.indices.contains(selected) {
           Spacer()
           Text("±\(all[selected].error, format: .number.precision(.fractionLength(0...2))) m")
-            .foregroundStyle(Ink.mute)
+            .foregroundStyle(HexStyle.mute)
         }
-      }.font(Ink.face(small ? 13 : 15))
+      }.font(.instrument(small ? .caption : .body))
       Button("Confirm") { console.confirmPlan() }.buttonStyle(MissionButton())
     }
   }
@@ -277,52 +279,22 @@
     let console: DroneConsole
     let offer: FlightOffer
     let small: Bool
-    private typealias Ink = MissionInk
     private var area: AreaProposal { offer.question.target.area }
     private var cost: Int { Int(offer.question.target.batteryPercent.rounded(.up)) }
 
     var body: some View {
-      VStack(spacing: 0) {
-        HStack {
-          Text(offer.question.text).font(Ink.face(17, true)).lineLimit(2).minimumScaleFactor(0.85)
-          Spacer()
-          MissionWave(small: true)
-        }.frame(minHeight: 30)
-        HStack(spacing: 5) {
-          map
-          if let picture = offer.picture?.cgImage {
-            Color.clear.overlay {
-              Image(decorative: picture, scale: 1).resizable().scaledToFill()
-            }.clipped()
-          }
-        }.frame(height: small ? 48 : 76).clipShape(RoundedRectangle(cornerRadius: 12)).padding(
-          .top, small ? 2 : 7)
-        HStack {
-          Text(area.name)
-          Spacer()
-          Text("\(cost)% battery").foregroundStyle(Ink.mute)
-        }.padding(.top, small ? 4 : 9).padding(.bottom, small ? 7 : 12)
-        HStack(spacing: 10) {
-          Button("Not now") { console.answer(.notNow, offer) }.buttonStyle(
-            MissionButton(primary: false, height: small ? 44 : 50)
-          )
-          .accessibilityInputLabels(["Not now", "No"])
-          Button("Scan it too") { console.answer(.scan, offer) }.buttonStyle(
-            MissionButton(height: small ? 44 : 50)
-          )
-          .accessibilityInputLabels(["Scan it too", "Yes"])
+      FlightQuestionCard(
+        title: offer.question.text, name: area.name, cost: cost, small: small,
+        no: { console.answer(.notNow, offer) }, yes: { console.answer(.scan, offer) },
+        mute: { console.answer(.dontAsk, offer) }
+      ) {
+        map
+        if let picture = offer.picture?.cgImage {
+          Color.clear.overlay {
+            Image(decorative: picture, scale: 1).resizable().scaledToFill()
+          }.clipped()
         }
-        Button("Don’t ask") { console.answer(.dontAsk, offer) }.frame(minHeight: 44)
-          .foregroundStyle(Ink.mute)
-      }.font(Ink.face()).padding(.horizontal, small ? 10 : 14).padding(.top, small ? 6 : 12)
-        .background(Ink.panel.opacity(0.96), in: RoundedRectangle(cornerRadius: 20))
-        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.14)))
-        .accessibilityElement(children: .contain)
-        .onAppear {
-          UIAccessibility.post(
-            notification: .announcement,
-            argument: "\(offer.question.text) \(area.name), \(cost) percent battery.")
-        }
+      }
     }
     private var map: some View {
       GeometryReader { proxy in

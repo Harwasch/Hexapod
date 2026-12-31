@@ -31,12 +31,12 @@
         MissionSurface(place: place, camera: camera)
         LinearGradient(
           stops: [
-            .init(color: MissionInk.bg.opacity(0.94), location: 0),
-            .init(color: MissionInk.bg.opacity(0.58), location: 0.24),
-            .init(color: MissionInk.bg.opacity(0.08), location: 0.42),
-            .init(color: MissionInk.bg.opacity(0.13), location: 0.6),
-            .init(color: MissionInk.bg.opacity(0.84), location: 0.83),
-            .init(color: MissionInk.bg.opacity(0.98), location: 1),
+            .init(color: HexStyle.bg.opacity(0.94), location: 0),
+            .init(color: HexStyle.bg.opacity(0.58), location: 0.24),
+            .init(color: HexStyle.bg.opacity(0.08), location: 0.42),
+            .init(color: HexStyle.bg.opacity(0.13), location: 0.6),
+            .init(color: HexStyle.bg.opacity(0.84), location: 0.83),
+            .init(color: HexStyle.bg.opacity(0.98), location: 1),
           ], startPoint: .top, endPoint: .bottom)
         FlightArtwork(
           camera: camera, aircraft: aircraft, floor: floor, home: home, stage: .explore,
@@ -58,17 +58,12 @@
         size: tile, sampleScale: width * 0.625, yaw: aircraft.bearing,
         overhead: false, fraction: 1, eye: aircraft.point, pitch: 0.26)
       return MissionSurface(place: plan.place, camera: camera)
-        .background(MissionInk.panel)
+        .background(HexStyle.up)
         .overlay(alignment: .topLeading) {
-          HStack(spacing: 5) {
-            Circle().fill(MissionInk.rgb(0x3fd0c9)).frame(width: 7, height: 7)
-            Text("Live").font(MissionInk.face(13, true))
-          }.padding(.vertical, 3).padding(.horizontal, 7).background(
-            MissionInk.glass, in: Capsule()
-          ).padding(6)
+          LiveBadge().padding(6)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.25)))
+        .clipShape(RoundedRectangle(cornerRadius: HexStyle.small))
+        .overlay(RoundedRectangle(cornerRadius: HexStyle.small).strokeBorder(.white.opacity(0.25)))
         .position(
           x: size.width - 20 - width / 2, y: size.height * (small ? 0.71 : 0.73) - tile.height / 2)
     }
@@ -76,21 +71,66 @@
 
   private struct QuestionAnswerStyle: ButtonStyle {
     var small: Bool
-    @ScaledMetric(relativeTo: .body) private var labelSize: CGFloat = 17
-
-    init(small: Bool) { self.small = small }
-
     func makeBody(configuration: Configuration) -> some View {
-      let shape = RoundedRectangle(cornerRadius: 14)
+      let shape = RoundedRectangle(cornerRadius: HexStyle.small)
       configuration.label
-        .font(.custom("InstrumentSans-SemiBold", fixedSize: min(labelSize, small ? 21 : 25)))
+        .font(.instrument(.label, strong: true))
         .lineLimit(1).minimumScaleFactor(0.85)
-        .foregroundStyle(MissionInk.ink)
+        .foregroundStyle(HexStyle.ink)
         .padding(.horizontal, small ? 2 : 7)
         .frame(maxWidth: .infinity, minHeight: small ? 44 : 50)
-        .background(MissionInk.rgb(0x373b3a), in: shape)
-        .overlay(shape.strokeBorder(MissionInk.rgb(0x868987)))
+        .background(HexStyle.line, in: shape)
+        .overlay(shape.strokeBorder(HexStyle.ink.opacity(0.35)))
         .opacity(configuration.isPressed ? 0.74 : 1)
+    }
+  }
+
+  struct FlightQuestionCard<Images: View>: View {
+    let title: String
+    let name: String
+    let cost: Int
+    let small: Bool
+    let no, yes, mute: () -> Void
+    @ViewBuilder var images: () -> Images
+
+    var body: some View {
+      VStack(spacing: 0) {
+        HStack {
+          Text(title).font(.instrument(.label, strong: true)).lineLimit(2).minimumScaleFactor(0.8)
+          Spacer()
+          MissionWave(small: true)
+        }.frame(minHeight: 30)
+        HStack(spacing: 5) {
+          images()
+        }.frame(height: small ? 48 : 76).clipShape(RoundedRectangle(cornerRadius: HexStyle.small))
+          .padding(
+            .top, small ? 2 : 7)
+        HStack {
+          Text(name)
+          Spacer()
+          Text("\(cost)% battery").foregroundStyle(HexStyle.mute)
+        }.lineLimit(1).minimumScaleFactor(0.75).padding(.top, small ? 4 : 9).padding(
+          .bottom, small ? 7 : 12)
+        HStack(spacing: 10) {
+          Button("Not now") { no() }
+            .accessibilityInputLabels(["Not now", "No"])
+          Button("Scan it too") { yes() }
+            .accessibilityInputLabels(["Scan it too", "Yes"])
+        }.buttonStyle(QuestionAnswerStyle(small: small))
+        Button("Don’t ask") { mute() }.frame(minHeight: 44).foregroundStyle(HexStyle.mute)
+      }.font(.instrument(.body)).padding(.horizontal, small ? 10 : 14).padding(.top, small ? 6 : 12)
+        .background(HexStyle.up.opacity(0.96), in: RoundedRectangle(cornerRadius: HexStyle.large))
+        .overlay(
+          RoundedRectangle(cornerRadius: HexStyle.large).strokeBorder(HexStyle.ink.opacity(0.14))
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(named: "Yes") { yes() }
+        .accessibilityAction(named: "No") { no() }
+        .onAppear {
+          UIAccessibility.post(
+            notification: .announcement,
+            argument: "\(title) \(name), \(cost) percent battery. Listening for yes or no.")
+        }
     }
   }
 
@@ -98,45 +138,16 @@
     var place: MissionPlace
     var small: Bool
     var reply: (QuestionChoice) -> Void
-    typealias Ink = MissionInk
     var body: some View {
-      VStack(spacing: 0) {
-        HStack {
-          Text("Scan this area too?").font(Ink.face(17, true)).lineLimit(1).minimumScaleFactor(0.8)
-          Spacer()
-          MissionWave(small: true)
-        }.frame(minHeight: 30)
-        HStack(spacing: 5) {
-          tile(true)
-          tile(false)
-        }.frame(height: small ? 48 : 76).clipShape(RoundedRectangle(cornerRadius: 12)).padding(
-          .top, small ? 2 : 7)
-        HStack {
-          Text(place.extra.name)
-          Spacer()
-          Text("\(place.cost)% battery").foregroundStyle(Ink.mute)
-        }.padding(.top, small ? 4 : 9).padding(.bottom, small ? 7 : 12)
-        HStack(spacing: 10) {
-          Button("Not now") { reply(.no) }
-            .accessibilityInputLabels(["Not now", "No"])
-          Button("Scan it too") { reply(.yes) }
-            .accessibilityInputLabels(["Scan it too", "Yes"])
-        }.buttonStyle(QuestionAnswerStyle(small: small))
-        Button("Don’t ask") { reply(.mute) }.frame(minHeight: 44).foregroundStyle(Ink.mute)
-      }.padding(.horizontal, small ? 10 : 14).padding(.top, small ? 6 : 12)
-        .background(Ink.panel.opacity(0.96), in: RoundedRectangle(cornerRadius: 20))
-        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.14)))
-        .accessibilityElement(children: .contain)
-        .accessibilityAction(named: "Yes") { reply(.yes) }
-        .accessibilityAction(named: "No") { reply(.no) }
-        .onAppear {
-          UIAccessibility.post(
-            notification: .announcement,
-            argument:
-              "Scan this area too? \(place.extra.name), \(place.cost) percent battery. Listening for yes or no."
-          )
-        }
+      FlightQuestionCard(
+        title: "Scan this area too?", name: place.extra.name, cost: place.cost, small: small,
+        no: { reply(.no) }, yes: { reply(.yes) }, mute: { reply(.mute) }
+      ) {
+        tile(true)
+        tile(false)
+      }
     }
+
     private func tile(_ map: Bool) -> some View {
       GeometryReader { proxy in
         let size = proxy.size
@@ -157,7 +168,7 @@
               p.closeSubpath()
             }
             outline.fill(.white.opacity(0.4))
-            outline.stroke(Ink.ink, lineWidth: 2)
+            outline.stroke(HexStyle.ink, lineWidth: 2)
           }
         }.clipped()
       }.accessibilityElement().accessibilityLabel(
