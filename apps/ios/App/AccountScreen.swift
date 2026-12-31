@@ -45,13 +45,13 @@ import SwiftUI
           } label: {
             Image(systemName: page == .account ? "xmark" : "chevron.left").frame(width: 44, height: 44)
           }
-          .accessibilityLabel(page == .account ? "Close" : "Back").accessibilityIdentifier("account.back")
+          .accessibilityLabel(page == .account ? "Close" : "Back").accessibilityIdentifier("account.back").disabled(busy)
         }
         Text(destination.rawValue).font(.instrument(.title, strong: true))
           .accessibilityAddTraits(.isHeader).accessibilityIdentifier("account.title." + destination.rawValue)
         if busy { ProgressView().accessibilityLabel("Loading") }
         if account.signOutFailed { Text("Couldn’t sign out") }
-      if let failure {
+        if let failure {
           Text(failure).accessibilityIdentifier("account.error")
           if fresh { row("Sign in again") { run { await account.signOut() } } }
           else { row("Retry") { run { try await load() } } }

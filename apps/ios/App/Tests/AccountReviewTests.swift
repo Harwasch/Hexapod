@@ -94,3 +94,12 @@ extension AccountReviewTests {
     #expect(keeper.session != nil)
   }
 }
+
+extension AccountReviewTests {
+  @Test func deletionWithoutFreshnessCode() async throws {
+    let server = PhoneServer([(403, "{}"), (403, #"{"code":"denied"}"#)])
+    let api = AccountPortal(api: web, jwt: "fixture", organization: org, transport: server)
+    await #expect(throws: AccountError.fresh) { try await api.delete([], rights: false) }
+    await #expect(throws: AccountError.refused(403)) { try await api.delete([], rights: false) }
+  }
+}

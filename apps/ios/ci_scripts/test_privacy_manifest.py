@@ -121,3 +121,11 @@ class ManifestTests(unittest.TestCase):
         self.assertIn(".id(PhoneAccount.shared.scope)", source("HexApp"))
         self.assertIn("control: AccountUploadTransport(inner: PhoneHistory.UploadTransport()", source("SharedSessionRecorder"))
         self.assertIn("binding: config.scope", source("SharedSessionRecorder"))
+
+    def test_account_transitions(self):
+        screen = (APP / "AccountScreen.swift").read_text()
+        self.assertIn(".disabled(busy)", screen.split("account.back")[1].split("Text(destination")[0])
+        self.assertIn("account.signOutFailed", screen)
+        self.assertIn("account.signOutFailed", (APP / "AccountSection.swift").read_text())
+        account = (APP / "Support/PhoneAccount.swift").read_text()
+        self.assertIn("AccountCache.clearPlaces()", account)

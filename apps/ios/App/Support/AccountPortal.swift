@@ -175,6 +175,8 @@ struct AccountPortal: Sendable {
         if let teams = problem.teams, !teams.isEmpty { return teams }
       default: break
       }
+    } else if response.statusCode == 403 {
+      throw AccountError.fresh
     }
     throw AccountError.refused(response.statusCode)
   }
