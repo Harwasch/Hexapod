@@ -178,3 +178,9 @@ private func checkOrders(_ map: any FreeSpace) throws {
   #expect(audit.evidence != "proved shaft" && !audit.applied)
   #expect(input.replay(wish) == decision)
 }
+
+@Test func homesExerciseEveryLayoutWithoutChangingSeedOnlyBatches() throws {
+  let layouts = try (1...8).map { try Site("homes", seed: UInt64($0)).world.home }
+  #expect(Set(layouts) == Set(0..<8))
+  #expect(try Site("home", seed: 3).world.home == 1)
+}
