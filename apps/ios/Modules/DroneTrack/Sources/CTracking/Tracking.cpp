@@ -257,13 +257,13 @@ Fit descent(const DTState &s, const Image &frame, Pose seed, double &error) {
 // a second spin camera often sees the same ground nearly head-on.
 // Gather both foreshortened ground and ordinary patches across bearings.
 // Deduplicate in the live image so one patch never votes twice.
-Fit terrain(DTState &s, const Image &frame, Pose seed, double &error) {
+Fit terrain(DTState &s, const Image &frame, Pose seed, Pose prediction, double &error) {
   bool used[60 * 34] = {};
   Matches m;
   int budget = 640;
   double common = 0, scaleError = 0;
   for (const auto &r : s.spin) {
-    if (norm((r.pose.q.inverse() * seed.q).v) > .60)
+    if (!std::isfinite(r.bound) || norm((r.pose.q.inverse() * seed.q).v) > .60)
       continue;
     for (const auto &f : r.points) {
       V q = seed.local(f.point);
@@ -295,7 +295,9 @@ Fit terrain(DTState &s, const Image &frame, Pose seed, double &error) {
   auto f = consensus(frame.k, m, seed, false);
   if (f.count() < 24 || f.cells < 5 || f.count() * 4 < 3 * int(m.size()) ||
       f.rms > 1.25 || norm(f.pose.p - seed.p) > .07 ||
-      norm((f.pose.q.inverse() * seed.q).v) > .035)
+      norm((f.pose.q.inverse() * seed.q).v) > .035 ||
+      norm(f.pose.p - prediction.p) > .07 ||
+      norm((f.pose.q.inverse() * prediction.q).v) > .035)
     return {};
   // Retention against the fixed map when the last frame has rotated
   // away. Retain the complete shared survey pose uncertainty.
@@ -487,13 +489,23 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
     auto fixed =
         lock(flow.count() ? flow.pose : (s.local.fit.support() ? s.local.fit.pose : guess.camera),
              flow.count() ? 4 : 10);
-    if (fixed.count())
+    if (fixed.count()) {
+      // A bearings-only predecessor has no metric tracks to retain.
+      // Check the recovered control against all overlapping spin views
+      // before accepting its support, even if two keys already solved it.
+      if (guess.valid && s.retention < .25 && s.pad.launch.p.y - fixed.pose.p.y > 1.35 &&
+          norm(fixed.pose.p - s.pad.launch.p) < 6 && norm(fixed.pose.p - guess.camera.p) < .07) {
+        auto confirmed = terrain(s, frame, fixed.pose, guess.camera, error);
+        if (confirmed.count())
+          return confirmed;
+      }
       return fixed;
+    }
   }
   if (guess.valid && s.chain.connected) {
     if (s.local.metric < 35 && s.pad.launch.p.y - guess.camera.p.y > 1.35 &&
         norm(s.pad.launch.p - guess.camera.p) < 6) {
-      auto fixed = terrain(s, frame, guess.camera, error);
+      auto fixed = terrain(s, frame, guess.camera, guess.camera, error);
       if (fixed.count())
         return fixed;
     }
