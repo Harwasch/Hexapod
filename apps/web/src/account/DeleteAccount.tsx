@@ -55,7 +55,12 @@ export function DeleteAccount({ workspace, signIn }: { workspace: Workspace; sig
       {teams.map((team) => (
         <label key={team.organizationId}>
           {team.name}
-          <select name={team.organizationId} required defaultValue="">
+          <select
+            key={team.members.map((m) => m.personId).join(",")}
+            name={team.organizationId}
+            required
+            defaultValue=""
+          >
             <option value="">Choose new Owner</option>
             {team.members.map((m) => (
               <option key={m.personId} value={m.personId}>

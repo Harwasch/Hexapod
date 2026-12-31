@@ -164,7 +164,7 @@ export function Page({
       .catch((error: unknown) => {
         if (!active.current) return;
         const stale = error instanceof Refused && [401, 403, 404, 409].includes(error.status);
-        if (error instanceof Refused && error.status === 403 && action.signIn) {
+        if (error instanceof Refused && [401, 403].includes(error.status) && action.signIn) {
           offer(() => action.signIn);
           setStatus("Sign in again");
           setFailed(true);
