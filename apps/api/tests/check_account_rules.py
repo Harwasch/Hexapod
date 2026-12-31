@@ -159,10 +159,16 @@ def run() -> None:
                     loaded = module and module.__file__ == str(target)
                     if path.parts[0] == "alembic":
                         # test_tenant_upgrade opens this copy relative to the application package.
-                        loaded = (
-                            node == "tests/test_account_contract.py::test_tenant_upgrade"
-                            and target.is_file()
-                        )
+                        loaded = (node, path.name) in {
+                            (
+                                "tests/test_account_contract.py::test_tenant_upgrade",
+                                "0077_organizations.py",
+                            ),
+                            (
+                                "tests/test_rights_recovery.py::test_redaction_upgrade",
+                                "0079_data_rights.py",
+                            ),
+                        } and target.is_file()
                     os._exit(0 if loaded and result == 1 and first.failed == node else 1)
             status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
             target.write_text(src)

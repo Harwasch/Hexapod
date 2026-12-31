@@ -27,25 +27,25 @@
 {"id": "R26", "rule": "support hours", "path": "app/api/v1/privacy.py", "old": "Literal[24, 72]", "new": "int", "test": "privacy::test_grants_and_policy", "nth": 1}
 {"id": "R27", "rule": "retention options", "path": "app/api/v1/privacy.py", "old": "Literal[30, 90, 365]", "new": "int", "test": "privacy::test_grants_and_policy", "nth": 1}
 {"id": "R28", "rule": "support names", "path": "app/api/v1/privacy.py", "old": "Scene.owner_id == org.id, ", "new": "", "test": "privacy::test_grants_and_policy", "nth": 1}
-{"id": "R29", "rule": "fresh deletion", "path": "app/api/v1/privacy.py", "old": "require_fresh_sign_in(caller)", "new": "", "test": "rights_deletion::test_freshness", "nth": 1}
+{"id": "R29", "rule": "fresh deletion", "path": "app/api/v1/account.py", "old": "require_fresh_sign_in(caller)", "new": "", "test": "rights_deletion::test_freshness", "nth": 1}
 {"id": "R30", "rule": "legacy fresh", "path": "app/api/v1/account.py", "old": "require_fresh_sign_in(caller)", "new": "", "test": "rights_deletion::test_freshness", "nth": 1}
 {"id": "R31", "rule": "pending only", "path": "app/api/gate.py", "old": "pending", "new": "False", "test": "rights_deletion::test_delete_permission", "nth": 2}
-{"id": "R32", "rule": "pending org", "path": "app/api/gate.py", "old": "if selected and _uuid(selected[0]) != pending.account_id:\n                        raise NotFoundError(\"organization\", \"\")", "new": "", "test": "rights_deletion::test_delete_permission", "nth": 1}
+{"id": "R32", "rule": "pending org", "path": "app/api/gate.py", "old": "len(selected) > 1 or (selected and _uuid(selected[0]) != pending.account_id)", "new": "False", "test": "rights_deletion::test_delete_permission", "nth": 1}
 {"id": "R33", "rule": "pending cancel deadline", "path": "app/services/account_deletion.py", "old": "now >= ticket.requested_at + place_retention.RETENTION", "new": "False", "test": "rights_deletion::test_exact_deadline", "nth": 1}
 {"id": "R34", "rule": "restore only own deletion", "path": "app/services/account_deletion.py", "old": ", Scene.deleted_at == home.deleted_at", "new": "", "test": "rights_deletion::test_delete_permission", "nth": 1}
-{"id": "R35", "rule": "team last owner", "path": "app/services/account_deletion.py", "old": "elif not db.scalar(", "new": "elif False and not db.scalar(", "test": "rights_deletion::test_delete_permission", "nth": 1}
-{"id": "R36", "rule": "eligibility recheck", "path": "app/services/account_deletion.py", "old": "not org or person.deleted_at or org.principal_id != person.principal_id", "new": "False", "test": "rights_deletion::test_personal_only", "nth": 1}
-{"id": "R37", "rule": "active coowner", "path": "app/services/account_deletion.py", "old": "Person.deleted_at.is_(None),", "new": "", "test": "rights_deletion::test_last_owner", "nth": 1}
+{"id": "R35", "rule": "team last owner", "path": "app/services/account_deletion.py", "old": "set(choices) != {d.organization_id for d in decisions}", "new": "False", "test": "rights_deletion::test_delete_permission", "nth": 1}
+{"id": "R36", "rule": "eligibility recheck", "path": "app/services/account_deletion.py", "old": "settings.rights and org.id == FOUNDER_ACCOUNT_ID and row.role == \"owner\"", "new": "False", "test": "rights_deletion::test_personal_only", "nth": 1}
+{"id": "R37", "rule": "empty team scheduled", "path": "app/services/account_deletion.py", "old": "if not roles:", "new": "if False:", "test": "rights_deletion::test_last_owner", "nth": 1}
 {"id": "R38", "rule": "pending member protected", "path": "app/api/v1/organizations.py", "old": "person.deleted_at", "new": "False", "test": "rights_deletion::test_last_owner", "nth": 2}
 {"id": "R39", "rule": "pending owner excluded", "path": "app/api/v1/organizations.py", "old": "Person.deleted_at.is_(None),", "new": "", "test": "rights_deletion::test_last_owner", "nth": 2}
-{"id": "R40", "rule": "request notice", "path": "app/services/account_deletion.py", "old": "email", "new": "False", "test": "rights_deletion::test_delete_permission", "nth": 12}
+{"id": "R40", "rule": "request notice", "path": "app/services/account_deletion.py", "old": "if email:\n        db.add(Notice", "new": "if False:\n        db.add(Notice", "test": "rights_deletion::test_delete_permission", "nth": 1}
 {"id": "R41", "rule": "cancel notice", "path": "app/services/account_deletion.py", "old": "ticket.email", "new": "False", "test": "rights_deletion::test_delete_permission", "nth": 1}
-{"id": "R42", "rule": "done notice", "path": "app/services/full_delete.py", "old": "ticket.email", "new": "False", "test": "rights_deletion::test_erase", "nth": 1}
+{"id": "R42", "rule": "done notice", "path": "app/services/full_delete.py", "old": "if ticket.email:\n            db.add(Notice", "new": "if False:\n            db.add(Notice", "test": "rights_deletion::test_erase", "nth": 1}
 {"id": "R43", "rule": "notice switch", "path": "app/services/account_deletion.py", "old": "not settings.rights", "new": "False", "test": "rights_deletion::test_notices", "nth": 1}
-{"id": "R44", "rule": "purge switch", "path": "app/services/full_delete.py", "old": "not settings.rights", "new": "False", "test": "rights_deletion::test_expired_or_unverified", "nth": 2}
+{"id": "R44", "rule": "existing tickets survive rollback", "path": "app/services/full_delete.py", "old": "if ticket and (\n", "new": "if ticket and (not settings.rights or ", "test": "rights_deletion::test_expired_or_unverified", "nth": 1}
 {"id": "R45", "rule": "purge seven days", "path": "app/services/full_delete.py", "old": "now < ticket.requested_at + place_retention.RETENTION", "new": "False", "test": "rights_deletion::test_expired_or_unverified", "nth": 1}
 {"id": "R46", "rule": "erase sign ins", "path": "app/services/full_delete.py", "old": "eraser.erase(db, ticket.subject)", "new": "0", "test": "rights_deletion::test_erase", "nth": 1}
-{"id": "R47", "rule": "revoke Apple", "path": "app/services/sign_in_erasure.py", "old": "self.revoke(refresh or access, \"refresh_token\" if refresh else \"access_token\")", "new": "", "test": "rights_deletion::test_neon_adapter", "nth": 1}
+{"id": "R47", "rule": "revoke Apple", "path": "app/services/sign_in_erasure.py", "old": "self.revoke(refresh or access, \"refresh_token\" if refresh else \"access_token\")", "new": "pass", "test": "rights_deletion::test_neon_adapter", "nth": 1}
 {"id": "R48", "rule": "delete session", "path": "app/services/sign_in_erasure.py", "old": "DELETE FROM neon_auth.session WHERE", "new": "DELETE FROM neon_auth.session WHERE false AND", "test": "rights_deletion::test_neon_adapter", "nth": 1}
 {"id": "R49", "rule": "delete account", "path": "app/services/sign_in_erasure.py", "old": "DELETE FROM neon_auth.account WHERE", "new": "DELETE FROM neon_auth.account WHERE false AND", "test": "rights_deletion::test_neon_adapter", "nth": 1}
 {"id": "R50", "rule": "delete \"user\"", "path": "app/services/sign_in_erasure.py", "old": "DELETE FROM neon_auth.\"user\" WHERE", "new": "DELETE FROM neon_auth.\"user\" WHERE false AND", "test": "rights_deletion::test_neon_adapter", "nth": 1}
@@ -65,7 +65,7 @@
 {"id": "R64", "rule": "staff request video", "path": "app/services/privacy_records.py", "old": "yield row.video_key", "new": "yield from ()", "test": "rights_records::test_staff_records", "nth": 1}
 {"id": "R65", "rule": "multipart verification", "path": "app/services/full_delete.py", "old": "multipart and any(not store.abort_under(prefix) for prefix in prefixes)", "new": "False", "test": "rights_records::test_multipart_request", "nth": 1}
 {"id": "R66", "rule": "verify empty", "path": "app/services/full_delete.py", "old": "left", "new": "False", "test": "rights_records::test_staff_records", "nth": 11}
-{"id": "R67", "rule": "receipts", "path": "app/services/full_delete.py", "old": "receipts", "new": "False", "test": "rights_records::test_staff_records", "nth": 12}
+{"id": "R67", "rule": "receipts", "path": "app/services/full_delete.py", "old": "if receipts:\n            receipt(", "new": "if False:\n            receipt(", "test": "rights_records::test_staff_records", "nth": 1}
 {"id": "R68", "rule": "provider bind", "path": "app/services/consents.py", "old": "not consent", "new": "False", "test": "privacy::test_provider", "nth": 1}
 {"id": "R69", "rule": "permission version", "path": "app/services/consents.py", "old": "Consent.version == settings.provider_version,", "new": "", "test": "privacy::test_provider", "nth": 1}
 {"id": "R70", "rule": "provider role", "path": "app/services/consents.py", "old": "Membership.role.in_((\"owner\", \"admin\", \"editor\")),", "new": "", "test": "privacy::test_provider_scope", "nth": 1}
@@ -77,7 +77,7 @@
 {"id": "R76", "rule": "provider withdrawal", "path": "app/services/consents.py", "old": "document == PROVIDER", "new": "False", "test": "privacy::test_provider", "nth": 1}
 {"id": "R77", "rule": "worker switch", "path": "app/services/data_export.py", "old": "not settings.rights", "new": "False", "test": "rights_export::test_export_rechecks_authority", "nth": 1}
 {"id": "R78", "rule": "export role", "path": "app/services/data_export.py", "old": "Membership.role == \"owner\",", "new": "", "test": "rights_export::test_export_rechecks_authority", "nth": 1}
-{"id": "R79", "rule": "export suspension", "path": "app/services/data_export.py", "old": "Account.suspended_at.is_(None),", "new": "", "test": "rights_export::test_export_rechecks_authority", "nth": 1}
+{"id": "R79", "rule": "exclude team from personal archive", "path": "app/services/data_export.py", "old": "Account.kind == \"personal\",", "new": "", "test": "rights_export::test_export_rechecks_authority", "nth": 1}
 {"id": "R80", "rule": "export owner", "path": "app/services/data_export.py", "old": "DataExport.person_id == person,", "new": "", "test": "rights_export::test_export_requester_binding", "nth": 1}
 {"id": "R81", "rule": "download expiration", "path": "app/services/data_export.py", "old": "DataExport.expires_at > utcnow(),", "new": "", "test": "rights_export::test_export", "nth": 1}
 {"id": "R82", "rule": "download part", "path": "app/services/data_export.py", "old": "DataExport.parts.contains([part]),", "new": "", "test": "rights_export::test_export", "nth": 1}
@@ -111,14 +111,14 @@
 {"id": "R110", "rule": "request storage", "path": "app/services/full_delete.py", "old": "not stores", "new": "False", "test": "rights_records::test_video_scope", "nth": 1}
 {"id": "R111", "rule": "raw upload prefix", "path": "app/services/full_delete.py", "old": "any(not k.startswith(f\"captures/{capture.id}/\") for k in keys)", "new": "False", "test": "rights_records::test_raw_safety", "nth": 1}
 {"id": "R112", "rule": "raw date", "path": "app/services/full_delete.py", "old": "Capture.created_at <= cutoff,", "new": "", "test": "rights_records::test_raw_safety", "nth": 1}
-{"id": "R113", "rule": "raw new file", "path": "app/services/full_delete.py", "old": "f.created_at > cutoff", "new": "False", "test": "rights_records::test_raw_safety", "nth": 1}
-{"id": "R114", "rule": "raw incomplete", "path": "app/services/full_delete.py", "old": "f.status != UploadStatus.COMPLETE", "new": "False", "test": "rights_records::test_raw_safety", "nth": 1}
+{"id": "R113", "rule": "raw new file", "path": "app/services/full_delete.py", "old": "CaptureFile.created_at > cutoff", "new": "False", "test": "rights_records::test_raw_safety", "nth": 1}
+{"id": "R114", "rule": "raw incomplete", "path": "app/services/full_delete.py", "old": "CaptureFile.status != UploadStatus.COMPLETE,", "new": "", "test": "rights_recovery::test_filter_before_lock", "nth": 1}
 {"id": "R115", "rule": "raw verification", "path": "app/services/full_delete.py", "old": "_sweep(store, keys, prefixes, multipart=True)[1]", "new": "False", "test": "rights_records::test_raw_safety", "nth": 1}
-{"id": "R116", "rule": "home storage verified", "path": "app/services/full_delete.py", "old": "counts[\"objectsRemaining\"]", "new": "False", "test": "rights_deletion::test_incomplete_purge", "nth": 4}
+{"id": "R116", "rule": "home storage verified", "path": "app/services/full_delete.py", "old": "if counts[\"objectsRemaining\"]:", "new": "if False:", "test": "rights_deletion::test_incomplete_purge", "nth": 1}
 {"id": "R117", "rule": "place storage verified", "path": "app/services/place_retention.py", "old": "settings.rights and counts.get(\"objectsRemaining\")", "new": "False", "test": "rights_deletion::test_place_storage", "nth": 1}
-{"id": "R118", "rule": "hold places", "path": "app/services/place_retention.py", "old": "not settings.rights or not stores", "new": "False", "test": "rights_deletion::test_incomplete_purge", "nth": 1}
-{"id": "R119", "rule": "hold visits", "path": "app/services/place_retention.py", "old": "not settings.rights or not stores", "new": "False", "test": "rights_deletion::test_incomplete_purge", "nth": 2}
-{"id": "R120", "rule": "hold account", "path": "app/services/full_delete.py", "old": "not stores", "new": "False", "test": "rights_deletion::test_expired_or_unverified", "nth": 3}
+{"id": "R118", "rule": "hold places", "path": "app/services/place_retention.py", "old": "if not stores:", "new": "if False:", "test": "rights_deletion::test_incomplete_purge", "nth": 1}
+{"id": "R119", "rule": "hold visits", "path": "app/services/place_retention.py", "old": "if not stores:", "new": "if False:", "test": "rights_deletion::test_incomplete_purge", "nth": 2}
+{"id": "R120", "rule": "hold account", "path": "app/services/full_delete.py", "old": "if sweeping and not stores:", "new": "if False:", "test": "rights_deletion::test_expired_or_unverified", "nth": 1}
 {"id": "R121", "rule": "archive size", "path": "app/services/data_export.py", "old": "size <= 0", "new": "False", "test": "rights_export::test_archive_paths", "nth": 1}
 {"id": "R122", "rule": "archive entries", "path": "app/services/data_export.py", "old": "len(self.files) >= 1024", "new": "False", "test": "rights_export::test_archive_paths", "nth": 1}
 {"id": "R123", "rule": "path traversal", "path": "app/services/data_export.py", "old": "any(part in (\"\", \".\", \"..\") for part in name.split(\"/\"))", "new": "False", "test": "rights_export::test_archive_paths", "nth": 1}
@@ -137,7 +137,7 @@
 {"id": "R136", "rule": "guest withdraw", "path": "app/services/consents.py", "old": "previous.withdrawn_at = utcnow()", "new": "", "test": "privacy::test_guest_refresh", "nth": 2}
 {"id": "R137", "rule": "worker default", "path": "app/services/retention_schedule.py", "old": "not settings.rights", "new": "False", "test": "privacy::test_switched_off", "nth": 1}
 {"id": "R138", "rule": "worker production", "path": "app/services/retention_schedule.py", "old": "not settings.is_production", "new": "False", "test": "rights_export::test_routes", "nth": 2}
-{"id": "R139", "rule": "disable routes", "path": "app/api/gate.py", "old": "if settings.rights:", "new": "if True:", "test": "privacy::test_switched_off", "nth": 2}
+{"id": "R139", "rule": "disable routes", "path": "app/api/gate.py", "old": "if settings.rights:", "new": "if True:", "test": "privacy::test_switched_off", "nth": 1}
 {"id": "R140", "rule": "support hours off", "path": "app/api/v1/account.py", "old": "if settings.rights and value.hours", "new": "if value.hours", "test": "privacy::test_switched_off", "nth": 1}
 {"id": "R141", "rule": "delete off", "path": "app/api/v1/account.py", "old": "if settings.rights and caller.person_id:", "new": "if caller.person_id:", "test": "privacy::test_switched_off", "nth": 1}
 {"id": "R142", "rule": "enable modeling off", "path": "app/api/v1/modeling.py", "old": "if settings.rights and value.enabled:", "new": "if value.enabled:", "test": "privacy::test_switched_off", "nth": 1}
@@ -169,17 +169,17 @@
 {"id": "R168", "rule": "browser join consent", "path": "app/api/v1/browser_camera.py", "old": "not caller.person_id", "new": "False", "test": "privacy::test_existing_devices", "nth": 1}
 {"id": "R169", "rule": "browser renewed consent", "path": "app/api/v1/browser_camera.py", "old": "settings.rights", "new": "False", "test": "privacy::test_existing_devices", "nth": 1}
 {"id": "R170", "rule": "provider updated alert", "path": "app/api/v1/alerts.py", "old": "settings.rights", "new": "False", "test": "privacy::test_alert_permission", "nth": 4}
-{"id": "R171", "rule": "old principal denied gate", "path": "app/api/gate.py", "old": "if db.get(ExpiredPrincipal, principal):\n                    raise UnauthorizedError(\"Sign in again.\")", "new": "", "test": "rights_deletion::test_reconcile_stale", "nth": 1}
+{"id": "R171", "rule": "old principal denied gate", "path": "app/api/gate.py", "old": "if db.get(ExpiredPrincipal, principal):", "new": "if False:", "test": "rights_deletion::test_reconcile_stale", "nth": 1}
 {"id": "R172", "rule": "no principal recreation", "path": "app/services/organizations.py", "old": "settings.rights", "new": "False", "test": "rights_deletion::test_reconcile_stale", "nth": 1}
 {"id": "R173", "rule": "expire principal", "path": "app/services/full_delete.py", "old": "db.execute(delete(ExpiredPrincipal).where(ExpiredPrincipal.until_at <= now))", "new": "pass", "test": "rights_deletion::test_reconcile_stale", "nth": 1}
-{"id": "R174", "rule": "founder excluded", "path": "app/services/account_deletion.py", "old": "org.id == FOUNDER_ACCOUNT_ID", "new": "False", "test": "rights_deletion::test_personal_only", "nth": 4}
+{"id": "R174", "rule": "founder excluded", "path": "app/services/account_deletion.py", "old": "if org.id == FOUNDER_ACCOUNT_ID:", "new": "if False:", "test": "rights_deletion::test_personal_only", "nth": 3}
 {"id": "R175", "rule": "personal sharing", "path": "app/services/account_deletion.py", "old": "if db.scalar(", "new": "if False and db.scalar(", "test": "rights_deletion::test_personal_only", "nth": 1}
-{"id": "R176", "rule": "relay order", "path": "app/services/account_deletion.py", "old": ".where(~waiting)", "new": "", "test": "rights_deletion::test_notice_order", "nth": 1}
-{"id": "R177", "rule": "wait for active writer", "path": "app/services/full_delete.py", "old": "db.scalar(select(DataExport.id).where(DataExport.person_id == person.id).with_for_update())", "new": "", "test": "rights_deletion::test_erase_waits_for_export", "nth": 1}
+{"id": "R176", "rule": "relay order", "path": "app/services/account_deletion.py", "old": "~waiting, Notice.next_try", "new": "Notice.next_try", "test": "rights_deletion::test_notice_order", "nth": 1}
+{"id": "R177", "rule": "wait for active writer", "path": "app/services/full_delete.py", "old": ".where(DataExport.person_id == person.id).with_for_update()", "new": ".where(DataExport.person_id == person.id)", "test": "rights_deletion::test_erase_waits_for_export", "nth": 1}
 {"id": "R178", "rule": "export old account", "path": "app/services/data_export.py", "old": ".join(Account, Account.id == DataExport.account_id)", "new": "", "test": "rights_export::test_changed_home_cleanup", "nth": 1}
 {"id": "R179", "rule": "single writer", "path": "app/services/data_export.py", "old": ".with_for_update(skip_locked=True)", "new": "", "test": "rights_export::test_single_worker", "nth": 1}
 {"id": "R180", "rule": "preview key validation", "path": "app/services/data_export.py", "old": "not key.startswith(f\"places/{sid}/previews/\")", "new": "False", "test": "rights_export::test_inconsistent_preview", "nth": 1}
-{"id": "R181", "rule": "hidden browser", "path": "app/services/data_export.py", "old": "hidden", "new": "False", "test": "rights_export::test_hidden_sources", "nth": 16}
+{"id": "R181", "rule": "hidden browser", "path": "app/services/data_export.py", "old": "if hidden:", "new": "if False:", "test": "rights_export::test_hidden_sources", "nth": 1}
 {"id": "R182", "rule": "blocked raw ID", "path": "app/services/data_export.py", "old": "blocked.add(scan.capture_id)", "new": "pass", "test": "rights_export::test_hidden_sources", "nth": 1}
 {"id": "R183", "rule": "hidden raw slug", "path": "app/services/data_export.py", "old": "or capture.slug in blocked_slugs", "new": "", "test": "rights_export::test_hidden_sources", "nth": 1}
 {"id": "R184", "rule": "deleted browser source", "path": "app/services/data_export.py", "old": "blocked.update(c.id for c in db.scalars(browser_scan.recordings_of(place.id)))", "new": "pass", "test": "rights_export::test_hidden_sources", "nth": 1}
@@ -195,7 +195,7 @@
 {"id": "R194", "rule": "audit support.granted", "path": "app/services/audit.py", "old": "if not enabled(db):", "new": "if action=='support.granted' or not enabled(db):", "test": "privacy::test_grants_and_policy", "nth": 1}
 {"id": "R195", "rule": "audit support.revoked", "path": "app/services/audit.py", "old": "if not enabled(db):", "new": "if action=='support.revoked' or not enabled(db):", "test": "privacy::test_grants_and_policy", "nth": 1}
 {"id": "R196", "rule": "audit retention.changed", "path": "app/services/audit.py", "old": "if not enabled(db):", "new": "if action=='retention.changed' or not enabled(db):", "test": "privacy::test_grants_and_policy", "nth": 1}
-{"id": "R197", "rule": "active job", "path": "app/services/full_delete.py", "old": "~Capture.jobs.any(Job.status.in_(jobs.ACTIVE_STATUSES)),", "new": "", "test": "rights_records::test_raw_safety", "nth": 1}
+{"id": "R197", "rule": "active job", "path": "app/services/full_delete.py", "old": "~Capture.jobs.any(Job.status.in_(jobs.ACTIVE_STATUSES)),", "new": "", "test": "rights_recovery::test_filter_before_lock", "nth": 1}
 {"id": "R198", "rule": "active account", "path": "app/services/full_delete.py", "old": "Account.deleted_at.is_(None),", "new": "", "test": "rights_records::test_raw_safety", "nth": 1}
 {"id": "R199", "rule": "in progress", "path": "app/services/full_delete.py", "old": "Capture.status.in_(\n                    (CaptureStatus.COMPLETE, CaptureStatus.ERROR, CaptureStatus.NOT_STARTED)\n                ),", "new": "", "test": "rights_records::test_raw_safety", "nth": 1}
 {"id": "R200", "rule": "phone live opt in", "path": "app/api/v1/ask.py", "old": "external", "new": "False", "test": "privacy::test_phone_question", "nth": 3}
@@ -216,8 +216,8 @@
 {"id": "R215", "rule": "match personal deletion time", "path": "app/services/account_deletion.py", "old": "person.deleted_at != ticket.requested_at", "new": "False", "test": "rights_deletion::test_changed_ticket[person]", "nth": 1}
 {"id": "R216", "rule": "cancel the pending record", "path": "app/services/account_deletion.py", "old": "db.delete(ticket)", "new": "", "test": "rights_deletion::test_delete_permission", "nth": 1}
 {"id": "R217", "rule": "restore through the shared departure logic", "path": "app/services/account_deletion.py", "old": "cancel_person(db, person_id)", "new": "", "test": "rights_deletion::test_handover_and_erasure", "nth": 1}
-{"id": "R218", "rule": "draw place owner", "path": "app/services/data_export.py", "old": "Scene.owner_id == org, ", "new": "", "test": "rights_evidence::test_source_visibility", "nth": 3}
-{"id": "R219", "rule": "draw deleted place", "path": "app/services/data_export.py", "old": ", Scene.deleted_at.is_(None)", "new": "", "test": "rights_evidence::test_source_visibility", "nth": 1}
+{"id": "R218", "rule": "draw place owner", "path": "app/services/data_export.py", "old": "Scene.id == sid, Scene.owner_id == org,", "new": "Scene.id == sid,", "test": "rights_evidence::test_source_visibility", "nth": 1}
+{"id": "R219", "rule": "draw deleted place", "path": "app/services/data_export.py", "old": "Scene.id == sid, Scene.owner_id == org, Scene.deleted_at.is_(None)", "new": "Scene.id == sid, Scene.owner_id == org", "test": "rights_evidence::test_source_visibility", "nth": 1}
 {"id": "R220", "rule": "draw requires sources", "path": "app/services/data_export.py", "old": "row.status == \"done\" and not sources", "new": "False", "test": "rights_evidence::test_source_visibility", "nth": 1}
 {"id": "R221", "rule": "draw hidden camera", "path": "app/services/data_export.py", "old": "sources.add(UUID(camera))", "new": "pass", "test": "rights_evidence::test_draw_and_poses", "nth": 1}
 {"id": "R222", "rule": "draw skipped cameras", "path": "app/services/data_export.py", "old": "sources.update(UUID(item[\"sensor_id\"]) for item in row.skipped)", "new": "", "test": "rights_evidence::test_draw_and_poses", "nth": 1}
@@ -266,7 +266,7 @@
 {"id": "R265", "rule": "exclude key activity", "path": "app/services/data_export.py", "old": ", AuditEvent.actor_kind == \"person\"", "new": "", "test": "rights_activity::test_archive_subject", "nth": 1}
 {"id": "R266", "rule": "show recovery deadline", "path": "app/services/account_deletion.py", "old": "utcnow() + place_retention.RETENTION", "new": "utcnow()", "test": "rights_deletion::test_impact_and_lock", "nth": 1}
 {"id": "R267", "rule": "count only personal data", "path": "app/services/account_deletion.py", "old": ".where(model.owner_id == org.id)", "new": "", "test": "rights_deletion::test_impact_and_lock", "nth": 1}
-{"id": "R268", "rule": "serialize erase and cancel", "path": "app/services/full_delete.py", "old": ".with_for_update()", "new": "", "test": "rights_deletion::test_impact_and_lock", "nth": 10}
+{"id": "R268", "rule": "serialize erase and cancel", "path": "app/services/full_delete.py", "old": "order_by(AccountErasure.account_id).with_for_update()", "new": "order_by(AccountErasure.account_id)", "test": "rights_deletion::test_impact_and_lock", "nth": 1}
 {"id": "R269", "rule": "require a directory", "path": "app/storage/s3.py", "old": "not prefix or not prefix.endswith(\"/\")", "new": "False", "test": "rights_records::test_upload_listing", "nth": 1}
 {"id": "R270", "rule": "reject truncated listings", "path": "app/storage/s3.py", "old": "return not page.get(\"IsTruncated\", False)", "new": "return True", "test": "rights_records::test_upload_listing", "nth": 1}
 {"id": "R271", "rule": "detect failed upload cancellation", "path": "app/storage/s3.py", "old": "last == first", "new": "False", "test": "rights_records::test_upload_listing", "nth": 1}
@@ -277,7 +277,7 @@
 {"id": "R276", "rule": "limit World Labs changes to the founder", "path": "app/api/v1/privacy.py", "old": "org.id != FOUNDER_ACCOUNT_ID", "new": "False", "test": "rights_evidence::test_draw_choice", "nth": 1}
 {"id": "R277", "rule": "World Labs only", "path": "app/services/consents.py", "old": "DRAW_PROVIDER = \"World Labs\"", "new": "DRAW_PROVIDER = \"Anthropic\"", "test": "rights_evidence::test_draw_choice", "nth": 1}
 {"id": "R278", "rule": "suppress unavailable Atlas", "path": "app/api/v1/draw.py", "old": "settings.rights", "new": "False", "test": "rights_evidence::test_draw_choice", "nth": 1}
-{"id": "R279", "rule": "require Atlas consent on booking", "path": "app/api/v1/draw.py", "old": "settings.rights", "new": "False", "test": "rights_evidence::test_draw_choice", "nth": 2}
+{"id": "R279", "rule": "require Atlas consent on booking", "path": "app/api/v1/draw.py", "old": "settings.rights and value.model == \"atlas\"", "new": "False", "test": "rights_evidence::test_draw_choice", "nth": 1}
 {"id": "R280", "rule": "record original World Labs decision", "path": "app/api/v1/draw.py", "old": "str(decision.id)", "new": "None", "test": "rights_evidence::test_draw_choice", "nth": 1}
 {"id": "R281", "rule": "allow Atlas claims only while authorized", "path": "app/api/v1/draw.py", "old": "not consents.draw_allowed(db, settings, scene_id, row.request)", "new": "False", "test": "rights_evidence::test_draw_choice", "nth": 1}
 {"id": "R282", "rule": "require current Atlas permission before dispatch", "path": "app/api/v1/draw.py", "old": "not consents.draw_allowed(db, settings, scene_id, row.request)", "new": "False", "test": "rights_evidence::test_draw_choice", "nth": 2}
@@ -306,6 +306,102 @@
 {"id": "R305", "rule": "clear expired live files", "path": "app/services/full_delete.py", "old": "prefixes.add(root)", "new": "", "test": "rights_records::test_raw_bundle", "nth": 1}
 {"id": "R306", "rule": "clear expired segments", "path": "app/services/full_delete.py", "old": "db.execute(delete(BundleSegment).where(BundleSegment.bundle_id == bundle))", "new": "pass", "test": "rights_records::test_raw_bundle", "nth": 1}
 {"id": "R307", "rule": "bound erasure keys", "path": "app/services/full_delete.py", "old": "not key.startswith(roots)", "new": "False", "test": "rights_records::test_capture_path[account]", "nth": 1}
-{"id": "R308", "rule": "verify place files", "path": "app/services/full_delete.py", "old": "multipart", "new": "False", "test": "rights_records::test_capture_path[place]", "nth": 5}
-{"id": "R309", "rule": "verify visit files", "path": "app/services/full_delete.py", "old": "multipart", "new": "False", "test": "rights_records::test_capture_path[scan]", "nth": 9}
-{"id": "R310", "rule": "verify account files", "path": "app/services/full_delete.py", "old": "True", "new": "False", "test": "rights_records::test_capture_path[account]", "nth": 8}
+{"id": "R308", "rule": "verify place files", "path": "app/services/full_delete.py", "old": "verify=multipart", "new": "verify=False", "test": "rights_records::test_capture_path[place]", "nth": 1}
+{"id": "R309", "rule": "verify visit files", "path": "app/services/full_delete.py", "old": "verify=multipart", "new": "verify=False", "test": "rights_records::test_capture_path[scan]", "nth": 2}
+{"id": "R310", "rule": "verify account files", "path": "app/services/full_delete.py", "old": "verify=True", "new": "verify=False", "test": "rights_records::test_capture_path[account]", "nth": 2}
+{"id": "R311", "rule": "place savepoint", "path": "app/services/place_retention.py", "old": "if not isolated:", "new": "if True:", "test": "rights_recovery::test_independent_erasure", "nth": 1}
+{"id": "R312", "rule": "count failed places", "path": "app/services/place_retention.py", "old": "counts[failure] = counts.get(failure, 0) + 1", "new": "pass", "test": "rights_recovery::test_independent_erasure", "nth": 1}
+{"id": "R313", "rule": "account savepoint", "path": "app/services/full_delete.py", "old": "if failures is None:", "new": "if True:", "test": "rights_recovery::test_account_retry", "nth": 2}
+{"id": "R314", "rule": "recording savepoint", "path": "app/services/full_delete.py", "old": "result[\"failedRecordings\"] = result.get(\"failedRecordings\", 0) + 1", "new": "pass", "test": "rights_recovery::test_raw_derivatives", "nth": 1}
+{"id": "R315", "rule": "round savepoint", "path": "app/services/full_delete.py", "old": "failures[\"failedRounds\"] = failures.get(\"failedRounds\", 0) + 1", "new": "pass", "test": "rights_recovery::test_rounds_are_independent", "nth": 1}
+{"id": "R316", "rule": "unavailable token", "path": "app/services/sign_in_erasure.py", "old": "not (refresh or access)", "new": "False", "test": "rights_recovery::test_managed_erase[missing]", "nth": 1}
+{"id": "R317", "rule": "Apple retries", "path": "app/services/sign_in_erasure.py", "old": "raise AppleUnavailableError() from None", "new": "pass", "test": "rights_recovery::test_managed_erase[outage]", "nth": 1}
+{"id": "R318", "rule": "Apple cooldown", "path": "app/services/full_delete.py", "old": "ticket.next_try and now < ticket.next_try", "new": "False", "test": "rights_recovery::test_managed_erase[outage]", "nth": 1}
+{"id": "R319", "rule": "growing pause", "path": "app/services/full_delete.py", "old": "2 ** min(ticket.attempts - 1, 5)", "new": "1", "test": "rights_recovery::test_managed_erase[outage]", "nth": 1}
+{"id": "R320", "rule": "seven day deadline", "path": "app/services/full_delete.py", "old": "ticket.first_failure and now >= ticket.first_failure + timedelta(days=7)", "new": "False", "test": "rights_recovery::test_managed_erase[outage]", "nth": 1}
+{"id": "R321", "rule": "Apple note", "path": "app/services/full_delete.py", "old": "counts[\"appleRevocationUnavailable\"] = 1", "new": "pass", "test": "rights_recovery::test_managed_erase[missing]", "nth": 1}
+{"id": "R322", "rule": "team sweep admin", "path": "app/services/full_delete.py", "old": "settings.rights and account.kind == \"team\"", "new": "False", "test": "rights_recovery::test_team_files[admin]", "nth": 1}
+{"id": "R323", "rule": "team sweep last", "path": "app/services/full_delete.py", "old": "settings.rights and account.kind == \"team\"", "new": "False", "test": "rights_recovery::test_team_files[last]", "nth": 1}
+{"id": "R324", "rule": "team site files", "path": "app/services/full_delete.py", "old": "prefixes.update(f\"sites/{site}/\" for site in sites)", "new": "pass", "test": "rights_recovery::test_team_files[admin]", "nth": 1}
+{"id": "R325", "rule": "team site rows", "path": "app/services/full_delete.py", "old": "db.execute(delete(Site).where(Site.owner_id == account.id))", "new": "pass", "test": "rights_recovery::test_team_files[last]", "nth": 1}
+{"id": "R326", "rule": "named choice", "path": "app/api/v1/privacy.py", "old": "if settings.openai_version:", "new": "if False:", "test": "rights_followup::test_second_stage", "nth": 1}
+{"id": "R327", "rule": "independent choice", "path": "app/api/v1/privacy.py", "old": "(consents.OPENAI, settings.openai_version)", "new": "(consents.PROVIDER, settings.provider_version)", "test": "rights_followup::test_second_stage", "nth": 1}
+{"id": "R328", "rule": "legacy provider behavior", "path": "app/services/consents.py", "old": "if not settings.rights:", "new": "if False:", "test": "rights_followup::test_second_stage", "nth": 3}
+{"id": "R329", "rule": "version", "path": "app/services/consents.py", "old": "Consent.version == settings.openai_version,", "new": "", "test": "rights_followup::test_second_stage", "nth": 1}
+{"id": "R330", "rule": "withdrawn choice", "path": "app/services/consents.py", "old": "Consent.withdrawn_at.is_(None),", "new": "", "test": "rights_followup::test_second_stage", "nth": 5}
+{"id": "R331", "rule": "role", "path": "app/services/consents.py", "old": "Membership.role.in_((\"owner\", \"admin\", \"editor\")),", "new": "", "test": "rights_followup::test_second_stage", "nth": 3}
+{"id": "R332", "rule": "active account", "path": "app/services/consents.py", "old": "Account.suspended_at.is_(None),", "new": "", "test": "rights_followup::test_bind_finishing_stage", "nth": 2}
+{"id": "R333", "rule": "active place", "path": "app/services/consents.py", "old": "Scene.deleted_at.is_(None),", "new": "", "test": "rights_followup::test_bind_finishing_stage", "nth": 2}
+{"id": "R334", "rule": "bind initiator", "path": "app/services/agent_runs.py", "old": "authorize_stage(db, settings, run, actor.get(\"actor_id\"))", "new": "pass", "test": "rights_followup::test_bind_finishing_stage", "nth": 1}
+{"id": "R335", "rule": "runner version", "path": "app/api/v1/agent_runs.py", "old": "request.headers.get(\"X-Provider-Checks\") != \"1\"", "new": "False", "test": "rights_followup::test_provider_protocol", "nth": 1}
+{"id": "R336", "rule": "runner acknowledgement", "path": "app/api/v1/agent_runs.py", "old": "response.headers[\"X-Provider-Checks\"] = \"1\"", "new": "pass", "test": "rights_followup::test_provider_protocol", "nth": 1}
+{"id": "R337", "rule": "heartbeat choice", "path": "app/api/v1/agent_runs.py", "old": "\"1\" if consents.openai_allowed(db, settings, run) else \"0\"", "new": "\"1\"", "test": "rights_followup::test_provider_protocol", "nth": 1}
+{"id": "R338", "rule": "OpenAI reservation", "path": "app/services/agent_runs.py", "old": "request.provider == \"openai\" and not openai_allowed(db, settings, run)", "new": "False", "test": "rights_followup::test_provider_protocol", "nth": 1}
+{"id": "R339", "rule": "committed lease", "path": "app/services/data_export.py", "old": "job.lease_until = lease", "new": "pass", "test": "rights_followup::test_export_lease", "nth": 1}
+{"id": "R340", "rule": "release after completion", "path": "app/services/data_export.py", "old": "job.lease_until = None", "new": "pass", "test": "rights_followup::test_export_lease", "nth": 1}
+{"id": "R341", "rule": "lease expiry", "path": "app/services/data_export.py", "old": "or_(DataExport.lease_until.is_(None), DataExport.lease_until <= utcnow()),", "new": "", "test": "rights_export::test_killed_export", "nth": 1}
+{"id": "R342", "rule": "advisory writer fence", "path": "app/services/data_export.py", "old": "if not claim_writer(db, job_id):", "new": "if False:", "test": "rights_followup::test_busy_writer_skipped", "nth": 1}
+{"id": "R343", "rule": "erasure waits for active writer", "path": "app/services/full_delete.py", "old": "if job and not data_export.claim_writer(db, job):", "new": "if False:", "test": "rights_followup::test_lease_overrun", "nth": 1}
+{"id": "R344", "rule": "legal exception (\"GET\", V1 + \"/privacy\")", "path": "app/api/gate.py", "old": "(\"GET\", V1 + \"/privacy\"),", "new": "", "test": "rights_followup::test_access[terms]", "nth": 1}
+{"id": "R345", "rule": "legal exception (\"POST\", V1 + \"/privacy\")", "path": "app/api/gate.py", "old": "(\"POST\", V1 + \"/privacy\"),", "new": "", "test": "rights_followup::test_access[terms]", "nth": 1}
+{"id": "R346", "rule": "legal exception (\"GET\", V1 + \"/privacy/export/{part}\")", "path": "app/api/gate.py", "old": "(\"GET\", V1 + \"/privacy/export/{part}\"),", "new": "", "test": "rights_followup::test_access[terms]", "nth": 1}
+{"id": "R347", "rule": "legal exception (\"DELETE\", V1 + \"/me\")", "path": "app/api/gate.py", "old": "(\"DELETE\", V1 + \"/me\"),", "new": "", "test": "rights_followup::test_access[terms]", "nth": 3}
+{"id": "R348", "rule": "other agreement changes", "path": "app/api/v1/privacy.py", "old": "not leaving and consents.pending(db, settings, person.id)", "new": "False", "test": "rights_followup::test_access[terms]", "nth": 1}
+{"id": "R349", "rule": "suspension exception", "path": "app/api/v1/privacy.py", "old": "leaving=leaving", "new": "leaving=False", "test": "rights_followup::test_access[suspended]", "nth": 1}
+{"id": "R350", "rule": "suspended export", "path": "app/services/data_export.py", "old": "Account.id == person.legacy_account_id,", "new": "Account.suspended_at.is_(None),", "test": "rights_followup::test_access[suspended]", "nth": 1}
+{"id": "R351", "rule": "hidden targets", "path": "app/services/data_export.py", "old": "if hidden else {\"at\": e.at, \"target\": e.target_id}", "new": "if False else {\"at\": e.at, \"target\": e.target_id}", "test": "rights_followup::test_hidden_events", "nth": 1}
+{"id": "R352", "rule": "hidden times", "path": "app/services/data_export.py", "old": "e.at.date()", "new": "e.at", "test": "rights_followup::test_hidden_events", "nth": 1}
+{"id": "R353", "rule": "count shared models", "path": "app/services/data_export.py", "old": "result[\"sharedModels\"] = shared", "new": "pass", "test": "rights_followup::test_hidden_events", "nth": 1}
+{"id": "R354", "rule": "reason for omissions", "path": "app/services/data_export.py", "old": "result[\"reason\"] = \"Shared models may include omitted scans.\"", "new": "pass", "test": "rights_followup::test_hidden_events", "nth": 1}
+{"id": "R355", "rule": "preserve team ownership", "path": "app/services/full_delete.py", "old": "made &= ScanRequest.owner_id.is_(None)", "new": "pass", "test": "rights_recovery::test_team_request", "nth": 1}
+{"id": "R356", "rule": "clear personal contact", "path": "app/services/full_delete.py", "old": "requested_by=None, email=\"\", name=\"\", video_token_hash=None", "new": "requested_by=None", "test": "rights_recovery::test_team_request", "nth": 1}
+{"id": "R357", "rule": "partial object counts", "path": "app/services/full_delete.py", "old": "counts[\"objectsAtLeast\"] = 1", "new": "pass", "test": "rights_recovery::test_account_retry", "nth": 1}
+{"id": "R358", "rule": "require a completed source", "path": "app/services/full_delete.py", "old": "Capture.files.any(CaptureFile.status == UploadStatus.COMPLETE),", "new": "", "test": "rights_recovery::test_filter_before_lock", "nth": 1}
+{"id": "R359", "rule": "ignore aborted files", "path": "app/services/full_delete.py", "old": "CaptureFile.status != UploadStatus.ABORTED,", "new": "", "test": "rights_recovery::test_raw_derivatives", "nth": 1}
+{"id": "R360", "rule": "remove frame copies", "path": "app/services/full_delete.py", "old": "if _frame(k)", "new": "if False", "test": "rights_recovery::test_raw_derivatives", "nth": 1}
+{"id": "R361", "rule": "preserve 3D models", "path": "app/services/full_delete.py", "old": "if _frame(k)", "new": "if True", "test": "rights_recovery::test_raw_derivatives", "nth": 1}
+{"id": "R362", "rule": "remove visible keyframes", "path": "app/services/full_delete.py", "old": "Revision.element_id.like(f\"kf:{sensor}:%\")", "new": "False", "test": "rights_recovery::test_raw_derivatives", "nth": 1}
+{"id": "R363", "rule": "expiry state", "path": "app/services/full_delete.py", "old": "source.recording_expired_at = now", "new": "pass", "test": "rights_recovery::test_raw_derivatives", "nth": 1}
+{"id": "R364", "rule": "block expired retry", "path": "app/services/jobs.py", "old": "require_source(db, job.capture_id)", "new": "pass", "test": "rights_recovery::test_raw_derivatives", "nth": 1}
+{"id": "R365", "rule": "worker scratch deletion", "path": "app/worker/disk.py", "old": ", Capture.recording_expired_at.is_(None)", "new": "", "test": "rights_recovery::test_raw_derivatives", "nth": 1}
+{"id": "R366", "rule": "do not block other recipients", "path": "app/services/account_deletion.py", "old": "Notice.next_try.is_(None) | (Notice.next_try <= utcnow())", "new": "True", "test": "rights_recovery::test_retry_mail", "nth": 1}
+{"id": "R367", "rule": "eight attempts", "path": "app/services/account_deletion.py", "old": "row.attempts >= 8", "new": "False", "test": "rights_recovery::test_retry_mail", "nth": 1}
+{"id": "R368", "rule": "count attempts", "path": "app/services/account_deletion.py", "old": "row.attempts += 1", "new": "pass", "test": "rights_recovery::test_retry_mail", "nth": 1}
+{"id": "R369", "rule": "verification rows", "path": "app/services/sign_in_erasure.py", "old": "if self.email and db.scalar(", "new": "if False and db.scalar(", "test": "rights_recovery::test_managed_erase[success]", "nth": 1}
+{"id": "R370", "rule": "verification purpose", "path": "app/services/sign_in_erasure.py", "old": "\"sign-in-otp-\"", "new": "\"other-\"", "test": "rights_recovery::test_managed_erase[success]", "nth": 1}
+{"id": "R371", "rule": "disclose retained data", "path": "app/services/account_deletion.py", "old": "\"Deletion receipts and de-identified activity stay\",", "new": "", "test": "rights_recovery::test_redaction", "nth": 1}
+{"id": "R372", "rule": "redact actor_id", "path": "alembic/versions/0079_data_rights.py", "old": "actor_id=NULL", "new": "actor_id=actor_id", "test": "rights_recovery::test_redaction_upgrade", "nth": 1}
+{"id": "R373", "rule": "redact ip", "path": "alembic/versions/0079_data_rights.py", "old": "ip=NULL", "new": "ip=ip", "test": "rights_recovery::test_redaction_upgrade", "nth": 1}
+{"id": "R374", "rule": "redact user_agent", "path": "alembic/versions/0079_data_rights.py", "old": "user_agent=NULL", "new": "user_agent=user_agent", "test": "rights_recovery::test_redaction_upgrade", "nth": 1}
+{"id": "R375", "rule": "redact target_id", "path": "alembic/versions/0079_data_rights.py", "old": "target_id=NULL", "new": "target_id=target_id", "test": "rights_recovery::test_redaction_upgrade", "nth": 1}
+{"id": "R376", "rule": "activity switch", "path": "app/services/audit.py", "old": "not settings.rights or ", "new": "", "test": "rights_recovery::test_audit_limits", "nth": 1}
+{"id": "R377", "rule": "event expiry", "path": "app/services/audit.py", "old": "if settings.activity_days:", "new": "if False:", "test": "rights_recovery::test_audit_limits", "nth": 1}
+{"id": "R378", "rule": "address expiry", "path": "app/services/audit.py", "old": "if settings.activity_address_days:", "new": "if False:", "test": "rights_recovery::test_audit_limits", "nth": 1}
+{"id": "R379", "rule": "keep fresh records", "path": "app/services/audit.py", "old": "AuditEvent.at <= now - timedelta(days=settings.activity_address_days)", "new": "True", "test": "rights_recovery::test_audit_limits", "nth": 1}
+{"id": "R380", "rule": "ticket recovery routes", "path": "app/main.py", "old": "if not settings.rights:", "new": "if False:", "test": "rights_recovery::test_rollback_pending", "nth": 1}
+{"id": "R381", "rule": "rollback session isolation", "path": "app/api/gate.py", "old": "if pending:", "new": "if pending and settings.rights:", "test": "rights_recovery::test_rollback_pending", "nth": 1}
+{"id": "R382", "rule": "restore after rollback", "path": "app/api/v1/privacy.py", "old": "cancel(db, caller)", "new": "pass", "test": "rights_recovery::test_rollback_pending", "nth": 1}
+{"id": "R383", "rule": "Atlas cleanup pending", "path": "app/services/place_retention.py", "old": "if full_delete.cleanup_pending(db, scenes):", "new": "if False:", "test": "rights_recovery::test_deferred_draw", "nth": 1}
+{"id": "R384", "rule": "post-deletion settlement", "path": "app/api/v1/draw.py", "old": "and request.scope.get(\"endpoint\") in (open_deletions, draw_progress)", "new": "and False", "test": "rights_recovery::test_provider_settlement", "nth": 1}
+{"id": "R385", "rule": "verified subject", "path": "app/services/account_deletion.py", "old": "not subject or identity.principal_id(issuer, subject) != person.principal_id", "new": "False", "test": "rights_recovery::test_staff_ticket", "nth": 1}
+{"id": "R386", "rule": "staff ticket", "path": "app/services/account_deletion.py", "old": "if settings.rights and subject:", "new": "if False:", "test": "rights_recovery::test_staff_ticket", "nth": 1}
+{"id": "R387", "rule": "page size", "path": "app/api/v1/privacy.py", "old": "visits[:50]", "new": "visits", "test": "rights_followup::test_support_pages", "nth": 1}
+{"id": "R388", "rule": "cursor", "path": "app/api/v1/privacy.py", "old": "AccessLog.id < before", "new": "True", "test": "rights_followup::test_support_pages", "nth": 1}
+{"id": "R389", "rule": "tenant isolation", "path": "app/api/v1/privacy.py", "old": "AccessLog.owner_id == org.id", "new": "True", "test": "rights_followup::test_support_pages", "nth": 1}
+{"id": "R390", "rule": "honor team decisions", "path": "app/api/v1/privacy.py", "old": "replace(caller, owner_id=home), request, settings, value", "new": "replace(caller, owner_id=home), request, settings, None", "test": "rights_followup::test_privacy_succession", "nth": 1}
+{"id": "R391", "rule": "prompt for decisions", "path": "app/api/v1/privacy.py", "old": "return response if isinstance(response, Response) else Response(status_code=204)", "new": "return Response(status_code=204)", "test": "rights_followup::test_privacy_succession", "nth": 1}
+{"id": "R392", "rule": "bound run", "path": "app/services/consents.py", "old": "RunPermission.run_id == run.id,", "new": "", "test": "rights_followup::test_second_stage", "nth": 1}
+{"id": "R393", "rule": "provider document", "path": "app/services/consents.py", "old": "Consent.document == OPENAI,", "new": "", "test": "rights_followup::test_second_stage", "nth": 1}
+{"id": "R394", "rule": "active person", "path": "app/services/consents.py", "old": "Person.deleted_at.is_(None),", "new": "", "test": "rights_followup::test_second_stage", "nth": 3}
+{"id": "R395", "rule": "run owner", "path": "app/services/consents.py", "old": "Account.id == run.owner_id,", "new": "", "test": "rights_followup::test_second_stage", "nth": 1}
+{"id": "R396", "rule": "run place", "path": "app/services/consents.py", "old": "Scene.id == run.scene_id,", "new": "", "test": "rights_followup::test_second_stage", "nth": 1}
+{"id": "R397", "rule": "account deletion", "path": "app/services/consents.py", "old": "Account.deleted_at.is_(None),", "new": "", "test": "rights_followup::test_second_stage", "nth": 2}
+{"id": "R398", "rule": "team visits", "path": "app/services/full_delete.py", "old": "db.execute(delete(AccessLog).where(AccessLog.owner_id == account.id))", "new": "pass", "test": "rights_recovery::test_team_files[admin]", "nth": 1}
+{"id": "R399", "rule": "effective policy for open tickets", "path": "app/services/place_retention.py", "old": "if owner in tickets and not settings.rights:", "new": "if False:", "test": "rights_recovery::test_rollback_pending", "nth": 1}
+{"id": "R400", "rule": "place after purge", "path": "app/services/data_export.py", "old": "AuditEvent.action.like(\"place.%\")", "new": "False", "test": "rights_followup::test_hidden_after_purge[place.deleted]", "nth": 1}
+{"id": "R401", "rule": "scan after purge", "path": "app/services/data_export.py", "old": "AuditEvent.action.like(\"scan.%\")", "new": "False", "test": "rights_followup::test_hidden_after_purge[scan.deleted]", "nth": 1}
+{"id": "R402", "rule": "exact recovery routes", "path": "app/api/v1/privacy.py", "old": "return Match.NONE, {}", "new": "pass", "test": "rights_followup::test_rollback_no_ticket", "nth": 1}
+{"id": "R403", "rule": "retain team deletion references", "path": "app/services/place_retention.py", "old": "write and settings.rights and not stores", "new": "False", "test": "rights_recovery::test_team_waits_for_storage", "nth": 1}
+{"id": "R404", "rule": "another writer can continue", "path": "app/services/data_export.py", "old": "busy.append(job_id)", "new": "return False", "test": "rights_followup::test_busy_writer_skipped", "nth": 1}
+{"id": "R405", "rule": "acquire writer after committing", "path": "app/services/data_export.py", "old": "if not claim_writer(db, job_id):", "new": "if False:", "test": "rights_followup::test_writer_rechecks_lease[busy]", "nth": 2}
+{"id": "R406", "rule": "verify lease after committing", "path": "app/services/data_export.py", "old": "claimed.lease_until != lease", "new": "False", "test": "rights_followup::test_writer_rechecks_lease[replaced]", "nth": 1}
