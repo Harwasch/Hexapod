@@ -1,9 +1,10 @@
-"""Render the recorded poses, with the flight trace and independent surface score."""
+"""Overhead plan and camera replay from ScanSim's recorded exposures."""
 
 import argparse
 import json
 import math
 import subprocess
+from functools import lru_cache
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -12,40 +13,72 @@ INK = "#f5f4f0"
 MUTE = "#a7aca8"
 TEAL = "#3fd0c9"
 W, H = 1280, 720
+TITLES = [
+    "Studio", "Hall", "Apartment", "Closed door", "Glass room", "Gallery",
+    "Split level", "Garden", "Factory", "Orchard", "Barn", "Courtyard",
+]
 
 
+@lru_cache
 def font(size, name="Ubuntu-M"):
     return ImageFont.truetype(f"/usr/share/fonts/truetype/ubuntu/{name}.ttf", size)
 
 
 class Replay:
-    def __init__(self, scene):
+    def __init__(self, scene, index):
         self.poses = scene["cameras"]
         self.score = scene["coverage"]
         boxes = scene["boxes"]
         (left, _, top), (right, _, bottom) = boxes[0]
-        self.scale = min(560 / (right - left), 570 / (bottom - top))
-        self.cx = 356 - self.scale * (left + right) / 2
-        self.cy = 361 - self.scale * (top + bottom) / 2
+        self.scale = min(590 / (right - left), 536 / (bottom - top))
+        self.cx = 351 - self.scale * (left + right) / 2
+        self.cy = 356 - self.scale * (top + bottom) / 2
         self.path = [self.project(p["position"]) for p in self.poses]
         base = Image.new("RGB", (W, H), "#0e0f0f")
         pen = ImageDraw.Draw(base)
-        for y in range(12, H, 24):
-            for x in range(12, 705, 24):
-                pen.point((x, y), "#474c4a")
-        for a, b in sorted(boxes, key=lambda box: box[1][1]):
+        pen.rounded_rectangle((24, 24, 678, 696), 26, fill="#161a1a")
+        for y in range(48, H-40, 18):
+            for x in range(48, 665, 18):
+                pen.point((x, y), "#454f4b")
+        pen.rectangle([self.project(p) for p in boxes[0]], fill="#242e30")
+        if index in (7, 9, 10, 11):
+            pen.rectangle([self.project(p) for p in boxes[0]], fill="#29372e")
+        if index == 9:
+            for x in range(-40, 44, 10):
+                pen.line([self.project((x, 0, top)), self.project((x, 0, bottom))], "#394734")
+        if index == 8:
+            for z in [-18, -5, 5, 18]:
+                for x in range(-53, 53, 3):
+                    pen.line([self.project((x, 0, z)), self.project((x+2, 0, z))], "#967d43")
+        for a, b in sorted(boxes[1:], key=lambda box: box[1][1]):
+            if index == 9 and b[1] - a[1] < 0.01:
+                pen.line([self.project(a), self.project(b)], "#ffb562", width=2)
+                continue
+            if index == 9 and a[1] >= 1.3 and b[1] > 2 and a[0] < -28:
+                pen.ellipse([self.project(a), self.project(b)], "#52755a", "#749672")
+                continue
             if a[1] > 2.25 or (b[1] - a[1] < 0.06 and a[1] > 1.85):
                 continue
             wall = b[1] - a[1] > 1.6
-            color = "#abada6" if wall else "#474e4e" if b[1] > 0 else "#212727"
-            edge = "#d1cfc4" if wall else "#717875"
-            pen.rectangle([self.project(a), self.project(b)], fill=color, outline=edge)
-        pen.rounded_rectangle((733, 208, 1213, 478), 18, fill="#181e1e")
-        pen.rounded_rectangle((733, 130, 866, 171), 21, fill="#232727")
-        pen.text((799, 150), "Simulated", font=font(20), fill=INK, anchor="mm")
-        home = self.path[0]
-        self.ring(pen, home, 12, "#121616", INK)
-        self.ring(pen, home, 5, INK, INK)
+            color = "#b9b7aa" if wall else "#545c59"
+            edge = "#e4decc" if wall else "#818984"
+            if index == 8 and b[0] - a[0] > 2:
+                color, edge = ("#934f38", "#c67759") if a[2] > 0 else ("#396668", "#729993")
+            lo, hi = self.project(a), self.project(b)
+            pen.rectangle([(lo[0]+2, lo[1]+3), (hi[0]+2, hi[1]+3)], "#101615")
+            pen.rectangle([lo, hi], fill=color, outline=edge)
+        step = next(v for v in (0.5, 1, 2, 5, 10, 20) if self.scale*v >= 48)
+        length = self.scale * step
+        pen.line((58, 657, 58+length, 657), INK, 2)
+        for x in (58, 58+length):
+            pen.line((x, 653, x, 661), INK, 2)
+        pen.text((71+length, 656), f"{step:g} m", font=font(17), fill=MUTE, anchor="lm")
+        pen.text((638, 655), f"{right-left:.1f} × {bottom-top:.1f} m",
+                 font=font(18, "UbuntuMono-R"), fill=MUTE, anchor="rm")
+        pen.rounded_rectangle((733, 76, 857, 113), 19, fill="#25302e")
+        pen.text((795, 94), "Simulated", font=font(18), fill=INK, anchor="mm")
+        pen.text((730, 163), TITLES[index], font=font(44), fill=INK, anchor="lm")
+        pen.line((733, 591, 1213, 591), "#2d3030", 1)
         self.base = base
         self.mask = Image.new("L", (480, 270))
         ImageDraw.Draw(self.mask).rounded_rectangle((0, 0, 479, 269), 18, fill=255)
@@ -64,27 +97,31 @@ class Replay:
         pen = ImageDraw.Draw(frame, "RGBA")
         x, y = self.path[i]
         a, b, c, d = self.poses[i]["rotation"]
-        angle = math.atan2(-2 * (a * c + b * d), 1 - 2 * (a * a + b * b))
-        for r in range(100, 0, -5):
-            pen.pieslice((x - r, y - r, x + r, y + r),
-                         math.degrees(angle) - 132, math.degrees(angle) - 48,
-                         fill=(63, 208, 201, 5))
+        angle = math.atan2(-2 * (a*c + b*d), 1 - 2*(a*a + b*b))
+        for r in range(94, 0, -5):
+            pen.pieslice((x-r, y-r, x+r, y+r), math.degrees(angle)-132,
+                         math.degrees(angle)-48, fill=(63, 208, 201, 6))
+        small = self.scale < 10
         if i:
-            pen.line(self.path[:i+1], fill="#3fd0c9", width=3, joint="curve")
-        self.ring(pen, (x, y), 9, TEAL, INK)
-        frame.paste(picture, (733, 208), self.mask)
+            pen.line(self.path[:i+1], fill="#101515", width=4 if small else 6, joint="curve")
+            pen.line(self.path[:i+1], fill=TEAL, width=2 if small else 3, joint="curve")
+        self.ring(pen, self.path[0], 4 if small else 10, "#121616", INK)
+        self.ring(pen, (x, y), 3 if small else 6, TEAL, INK)
+        frame.paste(picture, (733, 211), self.mask)
         elapsed = int(0.25 + i * 0.7)
-        pen.text((1213, 150), f"{elapsed//60:02}:{elapsed%60:02}",
-                 font=font(26, "UbuntuMono-R"), fill=MUTE, anchor="rm")
-        pen.text((733, 556), f"{100*self.score[i]:.1f}%", font=font(52),
-                 fill=INK, anchor="lm")
-        pen.rounded_rectangle((935, 550, 1213, 557), 4, fill="#2d3030")
-        pen.rounded_rectangle((935, 550, 935 + 278*self.score[i], 557), 4, fill=TEAL)
+        pen.text((1213, 94), f"{elapsed//60:02}:{elapsed%60:02}",
+                 font=font(25, "UbuntuMono-R"), fill=MUTE, anchor="rm")
+        pen.text((731, 539), f"{100*self.score[i]:.2f}%", font=font(38), fill=INK, anchor="lm")
+        pen.rounded_rectangle((904, 534, 1213, 541), 4, fill="#2d3030")
+        pen.rounded_rectangle((904, 534, 904 + 309*self.score[i], 541), 4, fill=TEAL)
+        height = self.poses[i]["position"][1] - self.poses[0]["position"][1]
+        pen.text((733, 629), "Height", font=font(19), fill=MUTE, anchor="lm")
+        pen.text((1213, 629), f"{height:.2f} m", font=font(24,"UbuntuMono-R"), fill=INK, anchor="rm")
         return frame
 
 
 def render(out, binary, index, video):
-    view = Replay(json.loads((out / f"run-{index}.json").read_text()))
+    view = Replay(json.loads((out / f"run-{index}.json").read_text()), index)
     camera = subprocess.Popen([binary, out, "--replay", str(index)], stdout=subprocess.PIPE)
     if video:
         ffmpeg = next((Path.home() / ".cache/ms-playwright").glob("ffmpeg-*/ffmpeg-linux"))
@@ -94,15 +131,24 @@ def render(out, binary, index, video):
             "-c:v", "libvpx", "-deadline", "realtime", "-b:v", "3M",
             "-pix_fmt", "yuv420p", out / f"flight-{index}.webm",
         ], stdin=subprocess.PIPE)
-    for i in range(len(view.poses)):
+    best = -1
+    for i, pose in enumerate(view.poses):
         rgb = camera.stdout.read(480 * 270 * 3)
-        if video or i == len(view.poses) - 1:
-            frame = view.draw(i, Image.frombytes("RGB", (480, 270), rgb))
-            if video:
-                frame.save(writer.stdin, "JPEG", quality=92)
+        picture = Image.frombytes("RGB", (480, 270), rgb)
+        a, b, c, d = pose["rotation"]
+        pitch = abs(2 * (a*d - b*c))
+        if video:
+            frame = view.draw(i, picture)
+            frame.save(writer.stdin, "JPEG", quality=92)
+            if i in (len(view.poses)//4, len(view.poses)//2):
+                frame.save(out / f"sample-{index}-{i}.png")
+        if pitch < 0.5 and pose["position"][1] > 0.8:
+            detail = sum(picture.convert("L").resize((80, 45)).histogram()[40:185])
+            if detail > best:
+                best, still = detail, picture
     if camera.wait():
         raise RuntimeError("camera replay failed")
-    frame.save(out / f"home-{index}.png")
+    view.draw(len(view.poses)-1, still if best >= 0 else picture).save(out / f"home-{index}.png")
     if video:
         writer.stdin.close()
         if writer.wait():
@@ -113,8 +159,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("out", type=Path)
     parser.add_argument("--binary", type=Path, default=Path(".swift-scratch/sim/release/ScanSim"))
-    parser.add_argument("--video", type=int, default=1)
+    parser.add_argument("--video", type=int, action="append")
+    parser.add_argument("--only", type=int, action="append")
     options = parser.parse_args()
-    for home in range(8):
+    for home in options.only or range(12):
         if (options.out / f"run-{home}.json").exists():
-            render(options.out, options.binary, home, home == options.video)
+            render(options.out, options.binary, home, home in (options.video or [8, 10]))
