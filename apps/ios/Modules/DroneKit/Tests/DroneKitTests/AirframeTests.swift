@@ -57,3 +57,31 @@ var neoProfile: DroneProfile {
   #expect(issueTransition(turning, room: room).sticks == .neutral)
   #expect(issueTransition(f, room: room, age: 0.35).sticks == .neutral)
 }
+
+@Test func centredDoorAndRoomRequireStrictClearanceEvenAtCrawl() {
+  var f = Fixture(core: testCore(neoProfile))
+  f.prime()
+  f.pose.velocity = .zero
+  f.pose.velocityError = 0.01
+  f.wish.velocity = [0,0,-0.001]
+  for width in [80, 86, 87] {
+    var door = TransitionRoom()
+    door.high.x = Double(width) / 200
+    door.low.x = -door.high.x
+    let pass = issueTransition(f, room: door).sticks.forward > 0
+    #expect(pass == (width == 87))
+  }
+  // Express each endpoint in local coordinates. A convex square also
+  // contains every intervening box. Move along the longer hull dimension.
+  for width in [136, 137] {
+    for offset in [-0.25, 0.25] {
+      var room = TransitionRoom()
+      let half = Double(width) / 200
+      room.low = [-half - offset, -1.35, -half]
+      room.high = [half - offset, 1.35, half]
+      f.wish.velocity = [0.001,0,0]
+      let pass = issueTransition(f, room: room).sticks.right > 0
+      #expect(pass == (width == 137))
+    }
+  }
+}

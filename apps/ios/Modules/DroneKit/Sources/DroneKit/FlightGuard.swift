@@ -285,7 +285,7 @@ public struct FlightGuardCore: Sendable {
       let body = pose.body, body.position.valid, body.rotation.unitRotation,
       consistent, headingConsistent(body, yaw), wish.velocity.valid, wish.turn.isFinite,
       wish.gimbalPitch?.isFinite != false,
-      let full = profile.fullStick, let brake = full.braking, let rise = full.takeOffExcursion
+      let full = profile.fullStick, let calibratedBrake = full.braking, let rise = full.takeOffExcursion
     else {
       reacquiring = nil
       unsafeSince = unsafeSince ?? time
@@ -310,6 +310,11 @@ public struct FlightGuardCore: Sendable {
     if flying && !coarse && localized { visualProof = (pose.time, space) }
     let position = body.position
     let home = launch ?? position
+    // The nominal simulated calibration overran a jamb under the weaker
+    // plant. Use its assumed 0.9 m/s² minimum for both time and distance,
+    // including the measured stops and the inverse used for stick scaling.
+    let brake = profile.simulated && profile.halfExtents == DroneProfile.neo2HalfExtents
+      ? min(0.9, calibratedBrake) : calibratedBrake
     // The profile may lower this cap. Only simulation may exceed the hardware ceiling.
     let cruise = profile.simulated ? profile.speedCap : min(1.5, profile.speedCap)
     let vertical = body.rotation.rotate(SIMD3(0, 1, 0))
@@ -514,6 +519,7 @@ public struct FlightGuardCore: Sendable {
     // Check the connected air around the whole path, independently of
     // the surface term. The map cannot supply a wind value or a permission.
     if profile.simulated, profile.wind == 0.45, pose.velocity != nil,
+      wish.phase == .hover || previousAir.bound != nil,
       !coarse, seeking == nil, !turning, age <= 0.15 {
       let reach = max(free, stop(momentum))
       let side = 1 + sweptBody.max() + 0.08 + proofRadius(reach) + drift

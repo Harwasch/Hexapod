@@ -199,3 +199,141 @@ private func length(_ v: Vector) -> Double { (v*v).sum().squareRoot() }
   #expect(vetoed >= 150_000)
   print("Simulated old direction vetoes retained", vetoed)
 }
+
+/// Independent face-normal integration of a tangential doorway crossing.
+/// The jamb extends through the complete passage. For horizontal faces we
+/// turn towards it at the worst allowed heading. For vertical faces all
+/// drift acts up (or down). Other faces are at least ten metres away.
+private struct Passage {
+  let face: Limit
+  let age, sigma, position, rate, error, requested, yaw, jitter: Double
+  let mode: Int
+  let along: Vector
+
+  init(_ i: Int, _ dice: inout Dice) {
+    face = Limit.allCases[i % 8]
+    mode = Int(dice.next() * 5)
+    age = dice.next() * 0.24
+    sigma = 0.01 + 0.08 * dice.next()
+    position = 0.03 + 0.10 * dice.next()
+    rate = mode < 2 ? dice.next() * 0.029 : 0.04 + dice.next() * 0.33
+    error = mode < 2 ? rate : (mode == 2 ? 0.029 : mode == 3 ? 0.015 : 0)
+    requested = 0.05 + dice.next() * 0.45
+    yaw = dice.next() * 0.1
+    jitter = dice.next() * 0.12 - 0.035
+    along = face.toward.z == 0 ? [0,0,-1] : [1,0,0]
+  }
+
+  var distance: Double {
+    let obstacle = face == .wall || face == .unknown || face == .floor || face == .roof
+    let growth = (3 * sigma + 0.45 + (obstacle ? 0.12 : 0)) * (age + 0.35 + rate / 1.2)
+    let lateral = (rate * (0.35 + age) + rate * rate / 2.4) * sin(0.15 + 0.1 * (0.35 + age))
+    let base = position + growth + 0.08
+    switch face {
+    case .outline, .exclusion: return max(0.79, sqrt(2) * (base + 0.115 + lateral) + jitter)
+    case .wall, .unknown: return base + 0.115 + lateral + jitter
+    case .heightLimit: return max(0.89, base + 0.058 + jitter)
+    default: return base + 0.058 + jitter
+    }
+  }
+
+  func issue(_ base: Fixture, distance d: Double) -> FlightGuardCore.Decision {
+    var f = base
+    var room = TransitionRoom()
+    var draft: Mission?
+    switch face {
+    case .wall: room.high.x = d
+    case .unknown: room.low.z = -d
+    case .floor: room.low.y = -d
+    case .roof: room.high.y = d
+    case .ceiling: room.ceiling = d
+    case .heightLimit: draft = testDraft(height: d)
+    case .outline: draft = testDraft(rectangle(x: -10...d))
+    case .exclusion: draft = testDraft(avoid: [rectangle("avoid", z: -9 ... -d)])
+    }
+    if let draft {
+      f = Fixture(core: testCore(neoProfile, draft: draft))
+      f.pose.velocity = .zero
+      f.pose.velocityError = 0.01
+      f.prime()
+    }
+    f.pose.velocity = along * (mode == 0 ? 0 : rate)
+    f.telemetry.velocity = along * (mode == 0 ? rate : rate - error)
+    f.pose.velocityError = sigma
+    f.pose.error = position / 3
+    f.wish = .init(phase: mode == 4 ? .goHome : .explore, velocity: along * requested, turn: yaw)
+    return issueTransition(f, room: room, age: age)
+  }
+
+  func remaining(_ sticks: Sticks) -> Double {
+    let wanted = hypot(3 * sticks.right, 3 * sticks.forward)
+    let nearSurface = face == .wall || face == .unknown || face == .floor || face == .roof
+    let wash = nearSurface ? 0.12 : 0.0
+    let horizontal = face.toward.y == 0
+    let radius = hypot(0.0905, 0.0885)
+    let body = horizontal ? hypot(radius, 0.032) : 0.032 + radius * sin(0.2)
+    let projection = horizontal ? sin(0.15 + yaw * (age + 0.35)) : 0
+    // Three independent starts of the full draft, including a completely
+    // calm approach and a sudden step halfway through the door. Use a
+    // 220 ms speed response and 0.9 m/s² brakes. Errors act with the wind.
+    var closest = distance
+    for onset in [0.0, age + 0.10, age + 0.225] {
+      var p = position
+      var v = rate
+      var t = 0.0
+      let neutral = age + 0.35
+      while t < neutral {
+        let dt = min(0.01, neutral - t)
+        let next = t + dt
+        let old = v
+        if next > age + 0.10 { v += (wanted - v) * (dt / 0.22) }
+        p += (max(v, old) * projection + 3 * sigma + wash) * dt
+        p += max(0, next - max(t, onset)) * 0.45
+        t = next
+      }
+      // Every term points at the face. The continuous-time maximum is at rest.
+      let braking = v / 0.9
+      p += braking * (v * projection / 2 + 3 * sigma + 0.45 + wash)
+      closest = min(closest, distance - p - body)
+    }
+    return closest
+  }
+}
+
+@Test func fullDraftHalfwayThroughPassage() {
+  var base = Fixture(core: testCore(neoProfile))
+  base.prime()
+  var dice = Dice(state: 0xA7_2026)
+  var allowed = 0, near = 0, nearAllowed = 0
+  var closest = Double.infinity
+  var failures = 0
+  var counts = [Int](repeating: 0, count: 5)
+  // Keep the original failing corpus as a prefix. Extend it so that the
+  // stricter stop still exercises at least 100,000 actual permissions.
+  for i in 0..<240_000 {
+    if i == 160_000 {
+      print("Original passage corpus", i, "accepted", allowed, "near", near, "contacts", failures)
+    }
+    let x = Passage(i, &dice)
+    let result = x.issue(base, distance: x.distance)
+    let moving = result.sticks != .neutral
+    // A real flip in the decision within 10 cm, not proximity to a guessed threshold.
+    let other = x.issue(base, distance: x.distance + (moving ? -0.10 : 0.10))
+    if (other.sticks == .neutral) == moving {
+      near += 1
+      if moving { nearAllowed += 1 }
+    }
+    guard moving else { continue }
+    allowed += 1
+    counts[x.mode] += 1
+    let left = x.remaining(result.sticks)
+    closest = min(closest, left)
+    if !(left > 0) {
+      if failures == 0 { Issue.record("contact at \(i), \(x), \(result), \(left)") }
+      failures += 1
+    }
+  }
+  print("Simulated passage 240000, accepted", allowed, "near", near, "near accepted", nearAllowed,
+    "min reserve", closest, "contacts", failures, "modes", counts)
+  #expect(failures == 0 && allowed >= 100_000 && near >= 100_000 && counts.min()! > 10000)
+}
