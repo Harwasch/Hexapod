@@ -148,6 +148,7 @@ GUIDANCE = """Work with the tools on this build:
 - Before your last proposal, run overlaps --fix and physics on the whole room and repair what they report.
 - Write each choice to /room/choices.jsonl: object, draft kept, fitted or rebuilt, painted or not, and the reason in one line.
 Leave at least 20 minutes for the whole-room steps.
+This machine has little memory: keep all your running scripts together under 5 GB, or they will be stopped.
 """
 REMINDER = (
     " Before your last proposal, run overlaps --fix and physics on the whole room."
