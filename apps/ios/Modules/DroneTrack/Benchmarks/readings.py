@@ -21,6 +21,8 @@ def report(directory):
           "position/velocity misses, maps")
     empty = False
     for site, count in SITES.items():
+        camera = {r["i"]:r for r in read(directory / f"{site}-camera.csv")
+                  if r["lock"] and r["anchor"]}
         for mode in MODES:
             name = f"{site}-{mode}"
             rows = read(directory / f"{name}.csv")
@@ -42,6 +44,14 @@ def report(directory):
                 times = sorted(r["ms"] for r in rows)
                 print("Simulated", site, "p95/max ms, >25", round(times[int(.95*len(times))], 2),
                       round(times[-1], 2), sum(t > 25 for t in times))
+            if site != "ranch" and mode != "camera":
+                compared = [r for r in locks if r["anchor"] and r["i"] in camera]
+                excess = [r["bound"] - camera[r["i"]]["bound"] for r in compared]
+                unavailable = camera.keys() - {r["i"] for r in locks}
+                if excess:
+                    print("paired scanned", name, "wider", sum(v > 0 for v in excess),
+                          "of", len(excess), "median delta cm", round(100*median(excess), 3),
+                          "lost", len(unavailable))
             misses = [0, 0]
             for r in locks:
                 for i, (err, bound) in enumerate([("error", "bound"), ("dv", "velocityBound")]):

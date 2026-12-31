@@ -144,6 +144,7 @@ struct Fit {
   int bearings = 0;
   // Set only by direct resection from two verified phone views.
   double surveyed = -1;
+  double separation = 0;
   int support() const { return std::max(bearings, count()); }
   int count() const { return int(inliers.size()); }
 };

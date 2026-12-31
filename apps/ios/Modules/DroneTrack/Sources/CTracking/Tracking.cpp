@@ -37,7 +37,7 @@ struct DTState {
   bool ephemeral = false;
   double disagreement = 0, triangulatedSigma = 0;
   double lastSearch = -1e10;
-  double geometry = 0, qualityPenalty = 0;
+  double geometry = 0, qualityPenalty = 0, differential = 0;
   bool precise = false;
   int consecutive = 0;
   std::optional<Observation> pair;
@@ -208,6 +208,7 @@ Fit anchor(const DTState &s, const Image &frame, Pose seed, double &error, int r
     // A scale perturbation about the key leaves its pixel unchanged.
     // It shifts this camera by baseline * scale, not range * scale.
     // Keep the larger full shared term, even for hundreds of inliers.
+    fit.separation = std::max(fit.separation, separation);
     double scale = norm(key.pose.p - fit.pose.p) * key.uncertainty;
     common = std::max(common, key.bound / 3 + scale + separation);
   }
@@ -275,8 +276,7 @@ Fit terrain(DTState &s, const Image &frame, Pose seed, Pose prediction, double &
       if (--budget < 0)
         break;
       double scale = r.image.k.fx * q.z / (frame.k.fx * r.pose.local(f.point).z);
-      bool ok = scale > .4 && scale < 2.5 &&
-                Patch(r.image, f.pixel, scale).find(frame, u, 4, .80);
+      bool ok = scale > .4 && scale < 2.5 && Patch(r.image, f.pixel, scale).find(frame, u, 4, .80);
       if (!ok && f.point.y - seed.p.y > .5)
         ok = planePatch(r, f.point, seed, frame.k, u).find(frame, u, 4, .80);
       if (!ok)
@@ -293,11 +293,9 @@ Fit terrain(DTState &s, const Image &frame, Pose seed, Pose prediction, double &
       break;
   }
   auto f = consensus(frame.k, m, seed, false);
-  if (f.count() < 24 || f.cells < 5 || f.count() * 4 < 3 * int(m.size()) ||
-      f.rms > 1.25 || norm(f.pose.p - seed.p) > .07 ||
-      norm((f.pose.q.inverse() * seed.q).v) > .035 ||
-      norm(f.pose.p - prediction.p) > .07 ||
-      norm((f.pose.q.inverse() * prediction.q).v) > .035)
+  if (f.count() < 24 || f.cells < 5 || f.count() * 4 < 3 * int(m.size()) || f.rms > 1.25 ||
+      norm(f.pose.p - seed.p) > .07 || norm((f.pose.q.inverse() * seed.q).v) > .035 ||
+      norm(f.pose.p - prediction.p) > .07 || norm((f.pose.q.inverse() * prediction.q).v) > .035)
     return {};
   // Retention against the fixed map when the last frame has rotated
   // away. Retain the complete shared survey pose uncertainty.
@@ -929,6 +927,10 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
       direct = std::hypot(direct, std::hypot(s->qualityPenalty, s->disagreement));
       // The phone pose and scale can require a larger bound too.
       error = direct;
+      // The endpoint check uses the two independent resections and
+      // pixel uncertainty. Shared range scale is charged on the chord
+      // instead of pretending it is two unrelated position errors.
+      s->differential = std::hypot(fit.separation, angular);
       s->precise = true;
     }
   } else
@@ -1104,17 +1106,33 @@ double dt_projected_bound(const DTState *s, double base, double distance) {
                        s->chain.growth(distance, 0));
 }
 
+double dt_endpoint(const DTState *s) { return s->precise ? s->differential : INFINITY; }
+
 DTMapStats dt_stats(const DTState *s) {
   const auto &c = s->chain;
   const auto &b = s->window.budget;
-  return {int(c.map.size()), int(s->local.landmarks.size()),
-          c.loops,           s->local.fit.bearings,
-          s->local.metric,   int(s->last && s->drift == 0 && !s->mapped),
-          c.sinceSpin,       std::max(c.sigma(), std::sqrt(c.commonVariance)),
-          s->guide.scale,    s->guide.zero,
-          s->window.reason,  s->geometry,
-          s->qualityPenalty, s->disagreement,
-          int(s->precise), s->local.fit.cells, s->local.fit.rms, b.common, b.motion, b.stereo, b.edge, b.footprint};
+  return {int(c.map.size()),
+          int(s->local.landmarks.size()),
+          c.loops,
+          s->local.fit.bearings,
+          s->local.metric,
+          int(s->last && s->drift == 0 && !s->mapped),
+          c.sinceSpin,
+          std::max(c.sigma(), std::sqrt(c.commonVariance)),
+          s->guide.scale,
+          s->guide.zero,
+          s->window.reason,
+          s->geometry,
+          s->qualityPenalty,
+          s->disagreement,
+          int(s->precise),
+          s->local.fit.cells,
+          s->local.fit.rms,
+          b.common,
+          b.motion,
+          b.stereo,
+          b.edge,
+          b.footprint};
 }
 
 DTField dt_field(DTState *s, DTLens l, const uint8_t *y, double time, DTPose pose,

@@ -66,6 +66,7 @@ typedef struct {
   int fixed;
 } DTLandmark;
 int dt_forecast(const DTState *, DTPose, DTLens, DTLandmark *, int, int *, int *);
+double dt_endpoint(const DTState *);
 DTMapStats dt_stats(const DTState *);
 DTState *dt_create(void);
 void dt_free(DTState *);

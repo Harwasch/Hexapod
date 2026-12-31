@@ -73,6 +73,7 @@ public actor DroneTracker: DroneTracking {
   private var speedCheck = SpeedCheck()
   private var visualSpeed = VisualSpeed()
   private var readings = VelocityGate()
+  private var association: PoseEstimate?
   private var speedEnvelope = 3.5
   private var clock = ExposureClock()
   private var packetTime = -Double.infinity
@@ -128,6 +129,7 @@ public actor DroneTracker: DroneTracking {
     speedCheck = SpeedCheck()
     visualSpeed = VisualSpeed()
     readings = VelocityGate()
+    association = nil
     guard profile.speedCap.isFinite, profile.speedCap > 0, profile.wind.isFinite,
       profile.wind >= 0, (profile.speedCap + profile.wind).isFinite
     else { throw DroneFailure.refused("Invalid motion envelope") }
@@ -226,7 +228,7 @@ public actor DroneTracker: DroneTracking {
     // of rest. Losing the receiver never grants take-off.
     let rawSpeed = telemetry?.velocity
     if telemetry?.flight != .grounded, let v = rawSpeed,
-      !readings.permits(v, previous: lastAccepted, time: t)
+      !readings.permits(v, previous: association, time: t)
     {
       telemetry?.velocity = nil
     }
@@ -412,15 +414,6 @@ public actor DroneTracker: DroneTracking {
       result.error = hypot(result.error, speedSigma * 0.08 / sqrt(3))
     }
     result.velocityError = speedSigma
-    let stats = dt_stats(engine.handle)
-    if let visual = visualSpeed.measure(
-      time: t, position: body.position, optical: velocity, packet: packet,
-      fixed: fixed && stats.precise != 0, differential: max(stats.innovation, stats.geometry)),
-      visual.radius < 3 * speedSigma
-    {
-      result.velocity = visual.velocity
-      result.velocityError = visual.radius / 3
-    }
     // Use the second moment of the actual fused velocity. A short
     // exposure interval can make the raw inter-frame estimate too slow.
     // A fresh registration has no visual derivative. Its timestamp
@@ -455,6 +448,22 @@ public actor DroneTracker: DroneTracking {
         time: t, width: w, height: h, metres: map, lens: frame.lens, camera: camera,
         relativeError: fit.relative)
       pending?.texture = fit.texture
+    }
+    // Keep the endpoint fit out of the association loop. Its velocity
+    // and bound describe motion now. Replacing the motion used to
+    // align earlier packets feeds the same derivative into the next fit.
+    if result.usableLock {
+      association = result
+      let stats = dt_stats(engine.handle)
+      if let visual = visualSpeed.measure(
+        time: t, position: body.position, optical: velocity, packet: packet,
+        fixed: fixed && stats.precise != 0,
+        differential: max(stats.innovation, dt_endpoint(engine.handle))),
+        visual.radius < 3 * speedSigma
+      {
+        result.velocity = visual.velocity
+        result.velocityError = visual.radius / 3
+      }
     }
     acquired = true
     return result
