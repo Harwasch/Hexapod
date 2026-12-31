@@ -1,0 +1,47 @@
+import DroneKit
+import Foundation
+import Testing
+
+@testable import DroneSupport
+
+@Test func previewCannotCatchUp() {
+  var budget = PreviewBudget()
+  func accepts(_ time: Double, _ bytes: Int = 150_000, weak: Bool = false) -> Bool {
+    budget.reserve(bytes: bytes, frame: time, now: time, weak: weak)
+  }
+  #expect(!accepts(.nan))
+  #expect(accepts(0))
+  #expect(!accepts(0.999))
+  #expect(!accepts(1, 150_001))
+  #expect(accepts(1))
+  #expect(!accepts(1))
+  #expect(!accepts(3, 50_000, weak: true))
+  #expect(accepts(4, 75_000, weak: true))
+  #expect(!accepts(5, 75_001))
+  #expect(!accepts(2, 1))
+  #expect(!accepts(6, 1))
+  #expect(accepts(7))
+  #expect(budget.reserve(bytes: 1, frame: 8, now: 9, weak: false) == false)
+}
+
+@Test func previewMatchesReceiver() throws {
+  let frame = CameraFrame(time: 1, width: 2, height: 2, luma: [1, 2, 3, 4], lens: testLens)
+  var depth = DepthView(
+    time: 1, width: 2, height: 2, metres: [1, .nan, .infinity, -1], lens: testLens,
+    camera: testPose, relativeError: 0.02)
+  func packet(_ time: Double = 1) -> Data? {
+    PreviewPacket.make(
+      sensorID: UUID(), sequence: 1, leg: 1, epoch: 100, frame: frame, telemetry: sample(time),
+      pose: estimate(1), depth: depth, jpeg: Data([255, 216, 255, 217]), weak: false)
+  }
+  let data = try #require(packet())
+  let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+  let b64 = try #require(json["previewBase64"] as? String)
+  let patch = try #require(Data(base64Encoded: b64))
+  #expect(patch.prefix(4) == Data("T2KF".utf8))
+  #expect(Array(patch[24...31]) == [232, 3, 0, 0, 0, 0, 0, 0])
+  #expect(json["deviceMs"] as? Int == 1000)
+  #expect(packet(.nan) == nil)
+  depth.time = 0
+  #expect(packet() == nil)
+}

@@ -6,7 +6,8 @@
     platforms: [.iOS("26.0"), .macOS(.v15)],
     products: [.library(name: "AppSupport", targets: ["AppSupport"])],
     dependencies: [
-      .package(path: "../Modules/Networking"),
+      .package(path: "../Modules/Networking"), .package(path: "../Modules/DroneKit"),
+      .package(path: "../Modules/DroneMission"),
       .package(path: "../Modules/LiveLink"), .package(path: "../Modules/EntitySchema"),
       .package(path: "../Modules/Capture"), .package(path: "../Modules/Voice"),
       .package(path: "../Modules/Router"), .package(path: "../Modules/Perception"),
@@ -15,6 +16,12 @@
       .package(path: "../Modules/Upload"), .package(path: "../Modules/PhoneTrain"),
     ],
     targets: [
+      .target(
+        name: "DroneSupport", dependencies: ["DroneKit", "DroneMission", "Capture", "LiveSplat", "LiveLink", "Upload"],
+        path: "Drone", exclude: ["Fonts", "Apple"]),
+      .testTarget(
+        name: "DroneSupportTests", dependencies: ["DroneSupport", "DroneKit", "DroneMission", "Capture", "LiveSplat"],
+        path: "DroneTests"),
       .target(
         name: "AppSupport",
         dependencies: [

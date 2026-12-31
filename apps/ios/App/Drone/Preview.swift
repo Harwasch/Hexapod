@@ -1,0 +1,168 @@
+import DroneKit
+import Foundation
+import LiveLink
+
+struct PreviewBudget: Sendable {
+  private var previous = -Double.infinity
+  private var lastFrame = -Double.infinity
+  private var weakUntil = -Double.infinity
+
+  // Count the whole JSON message, including base64 expansion. Never bank unused seconds.
+  mutating func reserve(bytes: Int, frame: Double, now: Double, weak: Bool) -> Bool {
+    guard now >= previous, DroneFlow.fresh(frame, at: now), frame > lastFrame else { return false }
+    if weak { weakUntil = now + 3 }
+    let slow = now < weakUntil
+    guard (1...(slow ? 75_000 : 150_000)).contains(bytes), now - previous >= (slow ? 3 : 1)
+    else { return false }
+    previous = now
+    lastFrame = frame
+    return true
+  }
+}
+
+struct PreviewStart: Encodable, Sendable {
+  let scanId: UUID
+  let spinScanId: UUID?
+  let name: String
+  let simulated: Bool
+}
+
+struct PreviewPacket: Encodable, Sendable {
+  let sensorId: UUID
+  let sequence, leg, capturedMs, deviceMs: Int
+  let batteryPercent: Double?
+  let flight: Telemetry.Flight
+  let tracking: PoseEstimate.State
+  var body, camera: [Double]?
+  var previewBase64: Data?
+
+  static func make(
+    sensorID: UUID, sequence: Int, leg: Int, epoch: Double,
+    frame: CameraFrame, telemetry: Telemetry, pose: PoseEstimate, depth: DepthView?,
+    jpeg: Data?, weak: Bool
+  ) -> Data? {
+    guard (0...255).contains(leg), (0...Int(Int32.max)).contains(sequence),
+      (0...9e12).contains(epoch), (0...9e12).contains(frame.time), frame.usable,
+      pose.time == frame.time, abs(telemetry.receivedAt - frame.time) <= 0.5,
+      telemetry.batteryPercent.map({ (0...100).contains($0) }) ?? true
+    else { return nil }
+    let ms = Int(frame.time * 1000)
+    var packet = Self(
+      sensorId: sensorID, sequence: sequence, leg: leg, capturedMs: Int(epoch * 1000),
+      deviceMs: ms, batteryPercent: telemetry.batteryPercent, flight: telemetry.flight,
+      tracking: pose.state)
+    if pose.state == .locked {
+      guard let body = pose.body, let camera = pose.camera, body.sound, camera.sound,
+        let d = depth, d.usable, d.time == frame.time, d.camera == camera, d.lens == frame.lens,
+        let jpeg, jpeg.count <= 110_000, jpeg.starts(with: [255, 216]),
+        jpeg.suffix(2) == Data([255, 217])
+      else { return nil }
+      let stride = max(1, max((d.width + 159) / 160, (d.height + 119) / 120) * (weak ? 2 : 1))
+      var grid = Packet(.depth, ms: UInt64(ms))
+      let width = max(1, d.width / stride)
+      let height = max(1, d.height / stride)
+      grid.width = UInt16(width)
+      grid.height = UInt16(height)
+      for y in 0..<height {
+        let row = (2 * y + 1) * d.height / (2 * height) * d.width
+        for x in 0..<width {
+          let metres = d.metres[row + (2 * x + 1) * d.width / (2 * width)]
+          grid.indices.append((0.15...10).contains(metres) ? UInt16((metres * 1000).rounded()) : 0)
+        }
+      }
+      let k = frame.lens
+      let timing = PreviewTiming(
+        ms: UInt64(ms), fx: Float(k.fx), fy: Float(k.fy),
+        cx: Float(k.cx), cy: Float(k.cy), width: 1, height: 1)
+      func rigid(_ p: Pose) -> [Double] {
+        [
+          p.position.x, p.position.y, p.position.z, p.rotation.x, p.rotation.y, p.rotation.z,
+          p.rotation.w,
+        ]
+      }
+      packet.body = rigid(body)
+      packet.camera = rigid(camera)
+      guard
+        let patch = PlaceFrame(
+          pose: rigid(camera).map(Float.init), timing: timing, depth: grid, jpeg: jpeg)
+      else { return nil }
+      packet.previewBase64 = patch.patch
+    }
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .withoutEscapingSlashes
+    return try? encoder.encode(packet)
+  }
+}
+
+/// Retain across swaps. A slow or failed post loses its picture, never stalls piloting.
+actor PreviewSender: DronePreview {
+  typealias JPEG = @Sendable (CameraFrame, Int) -> Data?
+  private let start: PreviewStart
+  private let transport: any MissionWire
+  private let jpeg: JPEG
+  private let weak: @Sendable () -> Bool
+  private var budget = PreviewBudget()
+  private var sensorID: UUID?
+  private var sequence = 0
+  private var busy = false
+  private var slowUntil = 0.0
+  private var published: FlightBoard?
+  init(
+    start: PreviewStart, transport: any MissionWire,
+    weak: @escaping @Sendable () -> Bool, jpeg: @escaping JPEG
+  ) {
+    self.start = start
+    self.transport = transport
+    self.weak = weak
+    self.jpeg = jpeg
+  }
+  func send(
+    frame: CameraFrame, depth: DepthView?, pose: PoseEstimate, telemetry: Telemetry, leg: Int,
+    board: FlightBoard?
+  ) async -> WebAnswer? {
+    guard !busy else { return nil }
+    busy = true
+    defer { busy = false }
+    let begin = ProcessInfo.processInfo.systemUptime
+    guard DroneFlow.fresh(frame.time, at: begin) else { return nil }
+    do {
+      if sensorID == nil {
+        struct Reply: Decodable { let sensorId: UUID }
+        let response = try await transport.send(
+          "POST", path: "/drone", body: JSONEncoder().encode(start), seconds: 3)
+        sensorID = try JSONDecoder().decode(Reply.self, from: response).sensorId
+      }
+      let slow = weak() || begin < slowUntil
+      let image = pose.state == .locked ? jpeg(frame, slow ? 40_000 : 72_000) : nil
+      let now = ProcessInfo.processInfo.systemUptime
+      guard let sensorID,
+        let body = PreviewPacket.make(
+          sensorID: sensorID, sequence: sequence, leg: leg,
+          epoch: Date().timeIntervalSince1970 - (now - frame.time), frame: frame,
+          telemetry: telemetry,
+          pose: pose, depth: depth, jpeg: image, weak: slow),
+        budget.reserve(bytes: body.count, frame: frame.time, now: now, weak: slow)
+      else { return nil }
+      sequence += 1
+      _ = try await transport.send("POST", path: "/drone/versions", body: body, seconds: 3)
+      if ProcessInfo.processInfo.systemUptime - begin > 1 { slowUntil = now + 10 }
+    } catch {
+      slowUntil = begin + 10
+      return nil
+    }
+    // The server ties the map to the picture it just took. Its reply carries a tap from the web.
+    guard var board, pose.state == .locked, telemetry.flight == .flying,
+      board.question != nil || board != published
+    else { return nil }
+    let plain = board
+    board.leg = leg
+    board.sequence = sequence - 1
+    guard let body = try? JSONEncoder().encode(board),
+      let data = try? await transport.send(
+        "PUT", path: "/mission/" + start.scanId.uuidString.lowercased(), body: body, seconds: 3)
+    else { return nil }
+    published = plain
+    let answer = try? JSONDecoder().decode(WebAnswer.Board.self, from: data).answer
+    return answer?.leg == leg ? answer : nil
+  }
+}
