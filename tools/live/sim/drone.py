@@ -78,6 +78,8 @@ async def send(
                 # Sleep after the response: no catch-up burst after congestion.
                 await asyncio.sleep(9 if n == pause_at else 1)
             data = picture(scan["sensorId"], n, 0, time.monotonic_ns() // 1_000_000, site)
+            if site == "door" and n >= count - 3:
+                data["flight"] = "landing" if n == count - 3 else "grounded"
             await post(url + "/versions", data)
             if question and n in (0, 6):
                 areas = outlines(site)
@@ -97,6 +99,8 @@ async def send(
                         "batteryPercent": 4,
                         "expiresAt": (datetime.now(UTC) + timedelta(seconds=30)).isoformat(),
                     }
+                    if site == "door":
+                        value["question"].update(opening="door", pictureMs=data["deviceMs"])
                 board = origin + "/" + scene["id"] + "/mission/" + scan["id"]
                 async with client.put(board, json=value, allow_redirects=False) as response:
                     response.raise_for_status()

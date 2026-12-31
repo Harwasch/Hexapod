@@ -7,13 +7,39 @@ from typing import Any
 
 from sim.room import BASE, Box
 
-SITES = {"studio": "Studio", "property": "Two acres", "factory": "Factory"}
+SITES = {"door": "Studio", "studio": "Studio", "property": "Two acres", "factory": "Factory"}
 
 
 def scene(
     site: str, sequence: int
 ) -> tuple[list[Box], tuple[float, float, float], tuple[float, float, float]]:
     angle = -1.45 + sequence * 0.18
+    if site == "door":
+        boxes = [
+            b
+            for b in BASE
+            if b.name != "shelf"
+            and not (b.name == "book" and b.center[0] > 0)
+            and not (b.name == "wall" and b.center[2] < -2)
+        ]
+        boxes.extend(
+            [
+                Box("wall", (-1.15, 1.45, -2.8), (4.7, 2.9, 0.12), 0xE2DACE),
+                Box("wall", (2.85, 1.45, -2.8), (1.3, 2.9, 0.12), 0xE2DACE),
+                Box("wall", (1.7, 2.55, -2.8), (1, 0.7, 0.12), 0xE2DACE),
+                Box("trim", (1.7, 2.22, -2.72), (1.18, 0.1, 0.14), 0x986038),
+                Box("floor", (1.7, -0.06, -4.3), (4, 0.12, 3), 0xB38756),
+                Box("wall", (1.7, 1.45, -5.8), (4, 2.9, 0.1), 0x517D80),
+                Box("art", (1.65, 1.5, -5.7), (0.9, 1.1, 0.1), 0xF2BC64),
+                Box("bench", (1.7, 0.3, -5.3), (2.4, 0.6, 0.8), 0xF2DFBC),
+            ]
+        )
+        for x in [1.15, 2.25]:
+            boxes.append(Box("trim", (x, 1.1, -2.72), (0.1, 2.2, 0.14), 0x986038))
+        # Remain on the studio side, continuing the sweep while the card is open.
+        slide = math.sin((sequence - 6) * 0.21)
+        eye = (0.8 + 1.35 * slide, 1.39, 0.55 + 0.4 * slide)
+        return boxes, eye, (1.7 - 2 * abs(slide), 1.08, -2.8)
     if site == "studio":
         eye = (2.05 * math.sin(angle), 1.62 + 0.26 * math.cos(angle), 1.36 + 0.84 * math.cos(angle))
         return BASE, eye, (0.36 * eye[0], 0.89, -1.04)
@@ -59,6 +85,13 @@ def outlines(site: str) -> dict[str, dict[str, Any]]:
             "outline": [[x1, z1], [x2, z1], [x2, z2], [x1, z2]],
         }
 
+    if site == "door":
+        areas = outlines("studio")
+        areas["found"] = area("extra", "Room 2", 0.07, 1.24, -4, 2.16, -1.2) | {
+            "floor": 0,
+            "ceiling": 2.1,
+        }
+        return areas
     if site == "studio":
         return {
             "mayFly": area("room", "Studio", 0.03, -3.5, -2.8, 3.5, 2.8),
