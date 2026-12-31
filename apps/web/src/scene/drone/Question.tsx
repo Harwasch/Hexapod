@@ -1,4 +1,5 @@
 import { BatteryMedium, Check, Timer } from "lucide-react";
+import { useState } from "react";
 import { uncertainty, type Zone } from "./areas";
 
 import { labels, type Choice } from "./decision";
@@ -47,6 +48,7 @@ export function Question({
   refocus?: () => void;
   answer: (choice: Choice) => void;
 }) {
+  const [open, setOpen] = useState(false);
   const disabled = !!status || seconds <= 0;
   return (
     <section
@@ -71,28 +73,39 @@ export function Question({
             <span aria-label="Battery cost">
               <BatteryMedium />−{Math.ceil(cost)}%
             </span>
-            <span>{uncertainty(area.error)}</span>
-            {area.floor != null && area.ceiling != null && (
-              <span>
-                {area.floor}–{area.ceiling} m
-              </span>
-            )}
+            <span role="timer">
+              <Timer />
+              {seconds}s
+            </span>
           </div>
         </div>
-        <div className="mission-side">
+        <button
+          type="button"
+          className="mission-outline"
+          aria-label="Outline"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        >
           <Footprint area={area} />
-          <span role="timer">
-            <Timer />
-            {seconds}s
-          </span>
-        </div>
+          Outline
+        </button>
       </div>
+      {open && (
+        <div className="mission-bounds">
+          <span>{uncertainty(area.error)}</span>
+          {area.floor != null && area.ceiling != null && (
+            <span>
+              {area.floor}–{area.ceiling} m
+            </span>
+          )}
+        </div>
+      )}
       <div className="mission-actions">
-        {(["scan", "notNow", "dontAsk"] as const).map((choice) => (
+        {(["notNow", "scan", "dontAsk"] as const).map((choice) => (
           <button
             type="button"
             key={choice}
-            className={choice === "scan" ? "primary" : undefined}
+            className={choice === "dontAsk" ? undefined : "mission-answer"}
             disabled={disabled}
             onClick={() => (choice === "scan" && refocus ? refocus() : answer(choice))}
           >

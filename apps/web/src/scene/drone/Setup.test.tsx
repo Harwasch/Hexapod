@@ -41,6 +41,7 @@ it("keeps the cab8a80df camera picker unchanged without a drone offer", () => {
   fireEvent.click(screen.getByRole("button", { name: "Camera" }));
   const picker = container.querySelector("dialog");
   if (!picker) throw Error("No picker");
+  expect(picker).not.toHaveAttribute("data-drones");
   expect([...picker.querySelectorAll("button")].map((b) => b.ariaLabel ?? b.textContent)).toEqual([
     "Camera",
     "Close",
@@ -113,6 +114,10 @@ it.each(["confirmed", "changed", "invalid"])(
       ),
     ).toBeVisible();
     expect(close).not.toHaveBeenCalled();
+    if (outcome === "confirmed") {
+      fireEvent.click(screen.getByRole("button", { name: "View place" }));
+      expect(close).toHaveBeenCalledOnce();
+    }
   },
 );
 
@@ -125,6 +130,7 @@ it("reuses the camera dialog while the phone registers and supplies its outlines
   const view = render(<AddDevice id="studio" paired={false} camera drones={[]} />);
   fireEvent.click(screen.getByText("Camera"));
   screen.getByRole("dialog", { hidden: true }).setAttribute("open", "");
+  expect(screen.getByRole("dialog")).toHaveAttribute("data-drones");
   fireEvent.click(screen.getByText("Drone"));
   expect(await screen.findByText("Waiting for drone")).toBeVisible();
   expect(request).not.toHaveBeenCalled();

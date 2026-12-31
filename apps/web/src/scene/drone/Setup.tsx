@@ -188,7 +188,7 @@ function Plan({
                   <Check /> Confirmed
                 </span>
                 <button className="primary" onClick={close}>
-                  Done
+                  View place
                 </button>
               </footer>
             ) : (

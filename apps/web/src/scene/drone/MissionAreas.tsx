@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useRef } from "react";
 import { Group, Matrix4, type Vector3 } from "three";
 import type { join } from "../room";
-import { kinds, project, uncertainty, type place } from "./areas";
+import { kinds, project, type place } from "./areas";
 import { badge, type Label } from "./badges";
 import type { framing } from "./framing";
 
@@ -126,8 +126,7 @@ export function Areas({
       })}
       {rows.map(({ zone: a }) => {
         const { label, color } = kinds[a.kind];
-        const error = uncertainty(a.error);
-        const width = 27 + label.length * 7.4 + error.length * 6.8;
+        const width = 20 + label.length * 7.4;
         return (
           <g key={a.kind + a.id} data-badge={a.kind}>
             <rect
@@ -142,9 +141,6 @@ export function Areas({
             />
             <text textAnchor="middle" y="4" fill={color}>
               {label}
-              <tspan dx="7" fill="var(--mute)">
-                {error}
-              </tspan>
             </text>
           </g>
         );

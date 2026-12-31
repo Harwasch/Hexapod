@@ -3,7 +3,7 @@ import { Quaternion, Vector3, type PerspectiveCamera } from "three";
 export const kinds = {
   mayFly: { label: "May fly", color: "var(--mute)", dash: "8 5" },
   scan: { label: "To scan", color: "var(--ink)", dash: "" },
-  done: { label: "Done", color: "var(--live)", dash: "" },
+  done: { label: "Scanned", color: "var(--live)", dash: "" },
   found: { label: "Found", color: "var(--live)", dash: "3 5" },
   avoid: { label: "Avoid", color: "var(--recording)", dash: "" },
 };

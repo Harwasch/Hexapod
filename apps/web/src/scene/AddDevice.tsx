@@ -155,6 +155,7 @@ export function AddDevice({
       {open && (
         <dialog
           className="scene-confirm add-visit"
+          data-drones={drones ? true : undefined}
           aria-label="Add device"
           ref={dialog}
           onCancel={close}

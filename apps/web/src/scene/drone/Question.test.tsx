@@ -18,16 +18,26 @@ const area: Zone = {
   kind: "found",
 };
 const props = { area, simulated: true, cost: 7, seconds: 25 };
-it("keeps an exact concave outline, error and bounds alongside the three decisions", () => {
+it("offers equal answers and shows measurements only inside the exact outline", () => {
   const answer = vi.fn();
   const { container } = render(<Question {...props} answer={answer} />);
+  expect(screen.queryByText("±15 cm")).toBeNull();
+  expect(screen.queryByText("2–4 m")).toBeNull();
+  const toggle = screen.getByRole("button", { name: "Outline", expanded: false });
+  fireEvent.click(toggle);
   expect(container.querySelector("polygon")).toHaveAttribute("points", "-5,1 13,1 5,3 -5,7");
   expect(screen.getByText("Simulated")).toBeVisible();
   expect(screen.getByText("±15 cm")).toBeVisible();
   expect(screen.getByText("2–4 m")).toBeVisible();
   expect(screen.getByLabelText("Battery cost")).toHaveTextContent("−7%");
   expect(screen.getByText(area.name)).toBeVisible();
-  expect(screen.getAllByRole("button")).toHaveLength(3);
+  fireEvent.click(toggle);
+  expect(screen.queryByText("±15 cm")).toBeNull();
+  const [, no, yes, quiet] = screen.getAllByRole("button");
+  expect(no).toHaveTextContent("Not now");
+  expect(yes).toHaveTextContent("Scan it too");
+  expect(no?.className).toBe(yes?.className);
+  expect(quiet?.className).not.toBe(yes?.className);
   for (const name of ["Scan it too", "Not now", "Don't ask"])
     fireEvent.click(screen.getByRole("button", { name }));
   expect(answer.mock.calls).toEqual([["scan"], ["notNow"], ["dontAsk"]]);
