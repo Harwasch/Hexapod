@@ -26,7 +26,7 @@
         <a class="logo" href="#home"
           ><svg width="30" height="30" viewBox="0 0 64 64" aria-hidden="true">
             <g transform="translate(41 20.5) rotate(17)">
-              <path fill="#1b63df" d="M-16 12A20 20 0 1 1 16 12A16 1.6 0 0 0 -16 12Z" />
+              <path fill="#1b63df" d="M-16 12A20 20 0 1 1 16 12A81 81 0 0 0 -16 12Z" />
               <path
                 fill="#749347"
                 d="M-20 0A20 20 0 0 1 -6 -19.079Q-6 -15 -1 -11C5 -4 -4 -5 -5 0Q-9 8 -16 5Q-20 3 -20 0Z M12 -16A20 20 0 0 1 16 12Q14 6 8 4Q2 1 7 -5Q10 -8 12 -16Z"
@@ -505,7 +505,29 @@
         <div id="paid" hidden>
           <h1 tabindex="-1" id="done">Your spot is reserved</h1>
           <p class="terms" id="unpaid" hidden></p>
-          <a class="pill big" href="#home">Done</a>
+          <div id="show-us" hidden>
+            <h2>Show us your space</h2>
+            <div id="to-phone">
+              <span
+                id="film-code"
+                role="img"
+                aria-label="QR code that opens the link on your phone"
+              ></span>
+              <div>
+                <p>Open this link on your phone and take a quick video.</p>
+                <button type="button" id="film-link" aria-label="Copy the link">
+                  <span></span><b>Copy</b>
+                </button>
+              </div>
+            </div>
+            <a class="pill big" id="film-here">Take a quick video</a>
+            <p class="kept">We keep the video with your request.</p>
+          </div>
+          <p id="got-film" role="status" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg>We
+            have your video
+          </p>
+          <a class="pill big" id="leave" href="#home">Done</a>
         </div>
       </form>
     </main>

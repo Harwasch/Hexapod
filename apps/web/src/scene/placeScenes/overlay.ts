@@ -17,6 +17,8 @@ import {
 
 /** How faint an approximately placed scene draws. */
 export const FAINT = 0.42;
+/** GPS alone is 15 m off: a ring that size leaves the room, and takes the turn handle along. */
+const RING_M = 1.5;
 /** The last `gl_FragColor = vec4(…, 1.0);` of a fragment shader. */
 const OPAQUE = /(gl_FragColor\s*=\s*vec4\([^;]*,\s*)1\.0\);/;
 /** Old surfaces of a moved scan are kept on the new pose until the layer replaces them. */
@@ -122,7 +124,7 @@ export function placeOverlay(
   const floor = () => Number(canvas.parentElement?.dataset.floor ?? -0.14);
 
   function ring(scene: PlaceScene) {
-    const radius = Math.max(0.05, scene.uncertaintyM ?? 0.3);
+    const radius = Math.min(RING_M, Math.max(0.05, scene.uncertaintyM ?? 0.3));
     const color = COLORS[scene.placement];
     let item = rings.get(scene.sceneGroup);
     if (item && (item.radius !== radius || item.color !== color)) {
@@ -172,7 +174,7 @@ export function placeOverlay(
     const pose = scene && anchorPose(scene, now);
     if (!scene || !pose) return null;
     const g = groundAt(pose);
-    const reach = Math.max(0.6, (scene.uncertaintyM ?? 0.3) + 0.25);
+    const reach = Math.max(0.6, Math.min(RING_M, scene.uncertaintyM ?? 0.3) + 0.25);
     const y = floor();
     return {
       center: project(new T.Vector3(g.x, y, g.z)),

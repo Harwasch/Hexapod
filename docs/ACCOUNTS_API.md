@@ -16,7 +16,10 @@ insufficient role, 404 for unavailable resources, 409 for conflicts and 429 for 
   Owners can `PATCH /organization` with `{name?, linksAllowed?, maxLinkDays?}`.
 - Owners and Admins use `GET /memberships`, `PATCH /memberships/{person_id}`
   with `{role}`, or DELETE that path. Only Owners can change or grant ownership.
-  `POST /organization/leave` leaves a team. At least one Owner must remain.
+  `POST /organization/leave` leaves a team. The last Owner must stay unless the
+  team is suspended. Involuntary loss of a last Owner marks the team for staff.
+  A departing or demoted personal principal keeps a separate home, and the
+  original organization becomes a team without moving its places.
 - Owners and Admins use `GET /invites`, `POST /invites` with `{email, role}`,
   `POST /invites/{invite_id}/resend` or `DELETE /invites/{invite_id}`.
   A resend replaces the seven-day invitation. Read `#invite=<token>` once,
@@ -33,7 +36,15 @@ insufficient role, 404 for unavailable resources, 409 for conflicts and 429 for 
   membership to find pending teams as Owner. Send the pending team's header to
   `POST /organization/cancel-deletion` within seven days. This restores the places
   deleted with the team. Keys and support grants stay revoked. Personal account
-  deletion still uses `DELETE /me`.
+  deletion uses `DELETE /me` with the personal home selected. The response
+  `409 ownership_required` lists teams where a decision is required. Each
+  `teams[]` has `organizationId`, `name` and `members[]` with `personId`, `name`,
+  nullable `email` and `role` (Admins first). Retry with `{teams: [...]}` and one
+  `{organizationId, action: "delete"}` or
+  `{organizationId, action: "transfer", personId}` per team. The new Owner
+  receives mail. Cancellation returns the former Owner as a Viewer.
+  Teams with no other members enter their own seven-day deletion window.
+  Existing deletion schedules do not block this request.
 
 ## Places
 
@@ -57,6 +68,20 @@ insufficient role, 404 for unavailable resources, 409 for conflicts and 429 for 
 - Scene history and agent model reads omit deleted scan references.
   `VisibleModel` can have empty evidence, held and samples arrays.
 
+## Scan requests
+
+Editors and above can submit `POST /scan-requests` and use
+`POST /scan-requests/video` and `POST /scan-requests/video/finish`.
+Viewers can also call `POST /scan-requests/video/status`. Send the original
+video token in the body for all three video operations. Signed-in requests
+must use the submitting organization. The visitor form and the private
+phone upload link still work without sign-in. Only the operator can list
+requests. Suspended or deleted organizations' requests are unavailable.
+
+At final erasure, requests follow the submitting organization or person.
+Unbound visitor requests match the person's email. The purge ends unfinished
+uploads and deletes the stored video before issuing the receipt.
+
 ## Activity and limits
 
 Owners and Admins use `GET /activity` (newest 100, pass last id as `before`)
@@ -69,13 +94,22 @@ family. Visitors sharing those attributes can count as one.
 Null means uncapped. Team ownership uses the person's home plan (`ownedTeams`,
 default 3). Builds count against both personal and organization budgets.
 
+Staff handle reports and scan requests under data rights. Account erasure
+also removes the associated requests and uploads described above.
+
 ## Activation
 
-From `apps/api`, migrate through 0077 and follow the
+Team creation requires verified integer `auth_time` within five minutes. Until the
+sign-in service supplies it, creation, transfer and deletion return 403.
+Allow up to ten seconds of forward clock skew.
+
+From `apps/api`, migrate from 0090 to 0077 and follow the
 [activity role setup](../apps/api/scripts/audit_roles.md). Stop legacy identity
 writes before the last sync. Run `uv run python -m app.scripts.sync_organizations --dry-run`,
 then `--apply`, and repeat the dry run. Startup with organizations enabled
-requires zero pending bindings.
+requires zero pending identity bindings. Founder configuration is reconciled
+by sync and on sign-in. Sync binds earlier place keys to an eligible principal
+or unique founder Owner and retires unresolved ones. Guest keys remain separate.
 
 Configure `INVITE_SMTP_HOST`, `INVITE_SMTP_PORT`, `INVITE_FROM` and an HTTPS
 `PUBLIC_WEB_BASE` for a trusted SMTP relay with implicit TLS. Development uses

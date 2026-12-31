@@ -12,6 +12,7 @@ import base64
 import gzip
 import io
 import json
+import shutil
 import struct
 import sys
 from datetime import UTC, datetime, timedelta
@@ -29,7 +30,7 @@ from sqlalchemy.orm import Session, sessionmaker
 import app.worker.pipeline_bridge  # noqa: F401 - puts tools/pipeline on sys.path
 from app.api.v1.scenes import append, revise
 from app.config import get_settings
-from app.models import Capture, CaptureFile, Job
+from app.models import Capture, CaptureFile, Job, JobStep
 from app.models.enums import CaptureKind, RunStatus, UploadStatus
 from app.models.scene import Revision, Scene, ScenePreview, SceneScan, Sensor
 from app.schemas import scene as s
@@ -274,6 +275,150 @@ def test_a_scan_with_no_live_photos_uses_its_pose(
     assert summary["alignment"] == "scan-pose" and summary["removed"] == 0
     kf = next(e for e in current(db, head).values() if e.source == "capture")
     assert kf.device_ms is None
+
+
+def lost(db: Session, head: Scene, scan: SceneScan, keep: int) -> None:
+    """An automatic scan whose live photos stopped after the first `keep`."""
+    live = sorted(k for k in current(db, head) if k.startswith(f"kf:{scan.sensor_id}:1"))
+    for key in live[keep:]:
+        version = current(db, head)[key].version
+        gone = s.RevisionCreate(op="remove", id=key, expected_version=version)
+        append(db, head, gone, STARTED + timedelta(seconds=40))
+        db.flush()
+    scan.quality = "auto"
+    db.commit()
+
+
+def test_an_automatic_scan_only_gains_the_photos_it_lacks(
+    db: Session, scan_files: tuple[Path, Path, list[dict[str, Any]]]
+) -> None:
+    _, out, frames = scan_files
+    head, scan = place(db, frames)
+    lost(db, head, scan, keep=1)
+    before = current(db, head)
+    summary = photo.publish(db, scan.capture_id, out)  # type: ignore[arg-type]
+    db.commit()
+    assert summary["alignment"] == "scan-pose"
+    assert summary["removed"] == summary["tiles"] == 0
+    after = current(db, head)
+    assert before.items() <= after.items()  # what the live scan saved stays
+    added = [after[k] for k in after.keys() - before.keys()]
+    assert len(added) == summary["keyframes"] >= 5
+    assert {e.class_name for e in added} == {"keyframe"}
+    # In the place frame, where the phone was.
+    by_index = {int(f["index"]): f for f in frames}
+    for e in added:
+        truth = PLACE @ arkit(by_index[int(e.id[-5:])])
+        assert np.allclose(matrix(e.pose), truth, atol=1e-6)
+    again = photo.publish(db, scan.capture_id, out)  # type: ignore[arg-type]
+    assert again["alignment"] == "previous"
+
+
+def test_photos_on_a_corrected_path_replace_the_live_ones(
+    db: Session, scan_files: tuple[Path, Path, list[dict[str, Any]]], tmp_path: Path
+) -> None:
+    _, out, frames = scan_files
+    corrected = tmp_path / "corrected"
+    shutil.copytree(out, corrected)
+    document = json.loads((corrected / "photo.json").read_text())
+    document["truePath"] = {"corrected": True}
+    (corrected / "photo.json").write_text(json.dumps(document))
+    head, scan = place(db, frames)
+    scan.quality = "auto"
+    db.commit()
+    sensor = str(scan.sensor_id)
+    summary = photo.publish(db, scan.capture_id, corrected)  # type: ignore[arg-type]
+    after = current(db, head)
+    assert summary["removed"] >= 4 and summary["tiles"] == 0
+    assert not [k for k in after if k.startswith(f"kf:{sensor}:1")]
+    assert f"kf:{sensor}:start0" in after  # where the scan began, right on either path
+    assert f"mesh:{sensor}:1" in after
+
+
+@pytest.mark.parametrize(
+    ("reports", "queued"),
+    [([True], True), ([False], False), ([True, False], False), ([True, True], True)],
+)
+def test_a_corrected_path_asks_for_photos_of_its_own(
+    db: Session,
+    scan_files: tuple[Path, Path, list[dict[str, Any]]],
+    reports: list[bool],
+    queued: bool,
+) -> None:
+    from app.services import scan_build
+
+    _, _, frames = scan_files
+    _, scan = place(db, frames)
+    scan.quality = "auto"
+    scan.stopped_at = STARTED + timedelta(seconds=20)
+    assert scan.capture_id and not scan_build.lacks_photos(db, scan)
+    job = Job(
+        id=uuid4(),
+        capture_id=scan.capture_id,
+        recipe="photo-mesh",
+        recipe_version="1",
+        params={},
+        status=RunStatus.COMPLETE,
+    )
+    db.add(job)
+    db.flush()
+    for ordinal, corrected in enumerate(reports):
+        db.add(
+            JobStep(
+                job_id=job.id,
+                stage_id=f"step{ordinal}",
+                impl="any",
+                ordinal=ordinal,
+                metrics={"truePath": json.dumps({"corrected": corrected})},
+            )
+        )
+    db.commit()
+    assert scan_build.needs_photos(db, scan) is queued
+
+
+def test_only_a_scan_that_lacks_photos_queues_them(
+    db: Session,
+    scan_files: tuple[Path, Path, list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from app.scripts import fill_photos as script
+    from app.services import scan_build
+
+    _, _, frames = scan_files
+    capture = Capture(slug=f"hex-{uuid4()}", name="Office", kind=CaptureKind.VIDEO)
+    capture.files = [
+        CaptureFile(
+            filename="capture.hexcap",
+            content_type="application/x-hex-capture",
+            storage_key=f"captures/{uuid4()}/capture.hexcap",
+            status=UploadStatus.COMPLETE,
+        )
+    ]
+    capture.metadata_ = {"bundleFormat": "hex-capture-v2"}
+    head, scan = place(db, frames, capture=capture)
+    assert scan.capture_id
+    assert not scan_build.fill_photos(db, scan.capture_id)  # a Fast scan has its own pass
+    scan.quality = "auto"
+    scan.stopped_at = STARTED + timedelta(seconds=20)
+    db.commit()
+    assert not scan_build.fill_photos(db, scan.capture_id)
+    lost(db, head, scan, keep=1)
+    assert not scan_build.fill_photos(db, scan.capture_id)  # photos only, no video to read
+    capture.metadata_ = {"bundleFormat": "hex-capture-v1"}
+    db.commit()
+    monkeypatch.setattr(script, "get_session_factory", lambda: lambda: db)
+    monkeypatch.setattr("app.services.worker_wake.after_enqueue", lambda: None)
+    key, upload = str(scan.id), str(scan.capture_id)
+    script.main(["--scan", key])  # a dry run queues nothing
+    assert not db.scalars(select(Job).where(Job.capture_id == scan.capture_id)).all()
+    script.main(["--scan", key, "--apply"])
+    out = capsys.readouterr().out
+    assert out.endswith(f"{key}: queued\n{script.DONE}\n")
+    assert upload not in out  # the log is public
+    jobs = db.scalars(select(Job).where(Job.capture_id == capture.id)).all()
+    assert [j.recipe for j in jobs] == ["photo-fullres"]
+    assert not scan_build.fill_photos(db, scan.capture_id)  # once
 
 
 def test_the_worker_runs_the_recipe_and_publishes(

@@ -1,6 +1,7 @@
 // Reserving a drone scan: a refundable deposit by Apple Pay, Google Pay or card, all through Stripe.
 // First a few questions, sent to us through functions/request.js. While no Stripe account is connected
 // the pay buttons only end on a page that says the deposit is still to come.
+import { renderSVG } from "uqr";
 import { DEPOSIT } from "../functions/price.js";
 
 const $ = (id) => document.getElementById(id);
@@ -33,6 +34,8 @@ export function checkout(film) {
   let pay = null; // how the card form pays
   let opened = null;
   let sent = ""; // the request that last went off, so going back and on doesn't send it twice
+  let link = ""; // where their phone sends a video of the space, once we have the request
+  let watch = 0;
   const form = $("order");
   const say = (text) => {
     $("trouble").textContent = text;
@@ -61,11 +64,60 @@ export function checkout(film) {
     face(2);
     $("done").textContent = paid ? "Your spot is reserved" : "Request sent";
     $("unpaid").hidden = paid;
+    invite();
     form.reset();
     offer();
     sent = "";
     scrollTo({ top: 0, behavior: "instant" });
     $("done").focus({ preventScroll: true });
+  };
+
+  // Asked for only now, so it can never stand between someone and their spot.
+  const phone = matchMedia("(pointer: coarse) and (hover: none)");
+  const invite = () => {
+    clearTimeout(watch);
+    $("show-us").hidden = !link;
+    $("got-film").hidden = true;
+    $("leave").classList.toggle("quiet", !!link);
+    $("leave").textContent = link ? "Skip" : "Done";
+    if (!link) return;
+    $("to-phone").hidden = phone.matches;
+    $("film-here").hidden = !phone.matches;
+    $("film-here").href = link;
+    $("film-link").firstElementChild.textContent = link.replace(/^https?:\/\//, "");
+    $("film-link").lastElementChild.textContent = "Copy";
+    $("film-code").innerHTML = renderSVG(link, { border: 0 });
+    look(link.split("#")[1], 0);
+  };
+  $("film-link").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(link);
+      $("film-link").lastElementChild.textContent = "Copied";
+    } catch {
+      getSelection().selectAllChildren($("film-link").firstElementChild);
+    }
+  };
+  // The computer says so when the phone's video is in. Asks less and less often, for half an hour.
+  const look = (token, n) => {
+    watch = setTimeout(
+      async () => {
+        if (link.split("#")[1] !== token || $("paid").hidden) return;
+        const r = document.hidden
+          ? null
+          : await fetch("/video-link", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ token, step: "status" }),
+            }).catch(() => null);
+        if (r?.ok && (await r.json().catch(() => ({}))).received) {
+          $("show-us").hidden = true;
+          $("got-film").hidden = false;
+          $("leave").classList.remove("quiet");
+          $("leave").textContent = "Done";
+        } else if (n < 120) look(token, n + 1);
+      },
+      n < 40 ? 5000 : 20000,
+    );
   };
 
   const choose = (name, all) => {
@@ -121,6 +173,8 @@ export function checkout(film) {
         if (r.status === 400) return say("Please check your email address.");
         if (!r.ok) throw new Error(`request: ${r.status}`);
         sent = body;
+        const { video } = await r.json().catch(() => ({}));
+        link = video ? `${location.origin}/video#${video}` : "";
       }
       face(1);
       $("edit").firstElementChild.textContent = `${all.kind} · ${all.size}`;

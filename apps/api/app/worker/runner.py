@@ -1009,9 +1009,16 @@ class JobSupervisor:
             # commit as the job's completion below (app/worker/mesh_publish.py).
             if not self._still_ours(db, job):
                 return "lost"
+            kept = mesh_publish.lost_too_much(db, job.capture_id, job.id)
+            if kept is not None:
+                mesh_publish.hold_back(db, job.id, kept)
             try:
-                summary = mesh_publish.publish(
-                    db, job.capture_id, job.id, self._config.workdir_for(job.id) / levels.path
+                summary = (
+                    {"kept": kept}
+                    if kept is not None
+                    else mesh_publish.publish(
+                        db, job.capture_id, job.id, self._config.workdir_for(job.id) / levels.path
+                    )
                 )
             except mesh_publish.MeshRefusedError as error:
                 db.rollback()
@@ -1138,9 +1145,22 @@ class JobSupervisor:
             # The Fast photo pass or the photo-mesh levels: both are the scan's own
             # capture-sourced layers, so its place's scenes can be re-settled on them.
             self._realign(db, job)
+        if levels is not None:
+            self._fill_photos(db, job)
         if self._config.tidy_finished_runs:
             self._tidy(self._config.workdir_for(job.id))
         return "complete"
+
+    def _fill_photos(self, db: Session, job: Job) -> None:
+        """Photos the live scan lost come from its upload; the line-up then runs again."""
+        from app.services import scan_build
+
+        try:
+            if scan_build.fill_photos(db, job.capture_id):
+                log.info("worker: job %s: its scan lacks photos, queued them", job.id)
+        except Exception:
+            db.rollback()
+            log.exception("worker: job %s: queueing its scan's photos failed", job.id)
 
     def _realign(self, db: Session, job: Job) -> None:
         """After a scan's photo pass or mesh build: compare all its keyframes with its whole place and
@@ -1161,6 +1181,8 @@ class JobSupervisor:
             log.exception("worker: job %s: scene re-align failed", job.id)
             return
         if summary is not None:
+            for one in summary.get("compared", ()):
+                log.info("worker: job %s compared its scan: %s", job.id, json.dumps(one))
             log.info(
                 "worker: job %s re-aligned its scan: %s moves, %s merges",
                 job.id,

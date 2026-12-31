@@ -5,8 +5,9 @@ import json
 import struct
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
+import aiohttp
 import cv2
 import numpy as np
 import pytest
@@ -232,6 +233,34 @@ def element(sensor, version=1, layer="photo", kind="keyframe"):
     }
 
 
+def snapshot(*rows, scans=()):
+    return {"scans": list(scans), "elements": list(rows)}
+
+
+@pytest.mark.parametrize("placement", ["locked", "relocalized", "hand", "approximate"])
+async def test_scan_without_a_measured_place_is_never_read(placement):
+    task = job()
+    task.simulate = True
+    task.client.get.return_value = snapshot(
+        element("s"),
+        element("scan:loose", 7),
+        element("loose", 8, "real", "mesh-lod"),
+        element("loose", 9, "mesh", "chunk"),
+        scans=[
+            {"sensorId": "s", "placement": "locked"},
+            {"sensorId": None, "placement": "approximate"},
+            {"sensorId": "loose", "placement": placement},
+        ],
+    )
+    rows = worker.placed_rows(task.client.get.return_value)
+    assert [e["version"] for e in rows] == ([1] if placement == "approximate" else [1, 7, 8, 9])
+    if placement == "approximate":
+        await task.run()
+        assert [c.args for c in task.client.thumbnail.await_args_list] == [(1,)]
+        assert {c.args[0] for c in task.client.preview.await_args_list} <= {1}
+        assert task.client.post.await_args.args[0].endswith("/finish")
+
+
 async def test_keyframes_fused_surface_and_hidden_filtered_before_reads():
     packet = Packet("add", 0, (-3, -3, -2, 3, -3, -2, 0, 3, -2), indices=(0, 1, 2), color=0x123456)
     read = AsyncMock(side_effect={1: patch_data(), 2: packet.encode()}.__getitem__)
@@ -302,7 +331,7 @@ def job(simulated=()):
             "deadline": deadline,
         },
     }
-    client.get.return_value = [element("held", 2), element("s")]
+    client.get.return_value = snapshot(element("held", 2), element("s"))
     client.scan_cache = SceneCache()
     client.thumbnail.return_value = patch_data()
     client.original.return_value = original_jpeg(patch_data())
@@ -332,10 +361,10 @@ async def test_atlas_checks_live_scan_and_geometry_before_remote_depth(monkeypat
     monkeypatch.setenv("ATLAS_USD_PER_PICTURE", "0.04")
     monkeypatch.delenv("ATLAS_REAL_PHOTOS", raising=False)
     task = job({"held", "other", "s", "s2"} - {real})
-    task.client.get.return_value = [element("s"), element("s2", 2)]
+    task.client.get.return_value = snapshot(element("s"), element("s2", 2))
     if real == "mesh":
         # A missing sensor in the roster must fail closed even for geometry alone.
-        task.client.get.return_value.append(element("unknown", 3, "mesh", "chunk"))
+        task.client.get.return_value["elements"].append(element("unknown", 3, "mesh", "chunk"))
         packet = Packet("add", 0, (-3, -3, -2, 3, -3, -2, 0, 3, -2), indices=(0, 1, 2))
         task.client.preview.side_effect = lambda v: packet.encode() if v == 3 else patch_data()
     draw = AsyncMock(side_effect=DrawError("provider_error", billed=False))
@@ -1037,7 +1066,7 @@ async def test_parallel_read_capture_and_approved_depth(monkeypatch):
 async def test_read_failure_drains_downloads_and_capture():
     task = job()
     task.simulate = True
-    task.client.get.return_value = [element("s", i) for i in range(40)]
+    task.client.get.return_value = snapshot(*(element("s", i) for i in range(40)))
     active = 0
     full = asyncio.Event()
     cancelled = asyncio.Event()
@@ -1117,3 +1146,24 @@ async def test_legacy_api_rejects_diagnostics_only():
         c.args[0].endswith("/heartbeat") and c.args[1] == {"lease": "lease"}
         for c in task.client.post.await_args_list
     )
+
+
+@pytest.mark.parametrize("broken", [False, True])
+async def test_idle_asks_for_work_alone_and_a_claim_reads_who_is_there(monkeypatch, broken):
+    calls = []
+
+    async def step(name, result=None, error=None):
+        calls.append(name)
+        if error:
+            raise error
+        return result
+
+    client = Mock()
+    client.post = lambda path, body: step("claim", claims.pop(0))
+    client.refresh = lambda: step("roster", error=aiohttp.ClientError() if broken else None)
+    monkeypatch.setattr(worker, "Job", lambda *a: Mock(run=lambda: step("job")))
+    claims = [None, None, {"lease": "l", "job": {}}]
+    for _ in range(3):
+        await worker.poll(client, AsyncMock(), False)
+    assert calls == ["claim", "claim", "claim", "roster", "job"]
+    assert worker.CLAIM_EVERY_S >= 4

@@ -2276,8 +2276,7 @@ export interface paths {
         post?: never;
         /**
          * Delete Me
-         * @description Delete the account: every place goes at once, files and rows are purged after the
-         *     restore window, and a receipt records it (services/account_deletion.py).
+         * @description Resolve any last-Owner decisions and schedule deletion in one transaction.
          */
         delete: operations["delete_me_api_v1_me_delete"];
         options?: never;
@@ -3775,6 +3774,66 @@ export interface paths {
          * @description Request a site scan. No token. Answered `received` whether stored or not.
          */
         post: operations["create_api_v1_scan_requests_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/scan-requests/video": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Video
+         * @description Where to send a video of the space. The private link's token is the only credential.
+         */
+        post: operations["start_video_api_v1_scan_requests_video_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/scan-requests/video/finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Finish Video
+         * @description The parts are in: keep the video with its request.
+         */
+        post: operations["finish_video_api_v1_scan_requests_video_finish_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/scan-requests/video/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Video Status
+         * @description Whether the video is in: what the computer waits for while the phone sends it.
+         */
+        post: operations["video_status_api_v1_scan_requests_video_status_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -8938,6 +8997,19 @@ export interface components {
             /** Value */
             value: string;
         };
+        /** CloseTeam */
+        CloseTeam: {
+            /**
+             * Action
+             * @constant
+             */
+            action: "delete";
+            /**
+             * Organizationid
+             * Format: uuid
+             */
+            organizationId: string;
+        };
         /** CoarseLocation */
         CoarseLocation: {
             /** Headingaccuracydeg */
@@ -9325,11 +9397,27 @@ export interface components {
              */
             wordMatches?: boolean;
         };
+        /** DecisionsRequired */
+        DecisionsRequired: {
+            /**
+             * Code
+             * @default ownership_required
+             * @constant
+             */
+            code?: "ownership_required";
+            /** Teams */
+            teams: components["schemas"]["TeamDecision"][];
+        };
         /** DedupeRequest */
         DedupeRequest: {
             /** Candidates */
             candidates: components["schemas"]["Observation"][];
             observation: components["schemas"]["Observation"];
+        };
+        /** DeletePerson */
+        DeletePerson: {
+            /** Teams */
+            teams?: (components["schemas"]["HandOver"] | components["schemas"]["CloseTeam"])[];
         };
         /** Deletion */
         Deletion: {
@@ -10887,6 +10975,24 @@ export interface components {
              * Format: uuid
              */
             placeId: string;
+        };
+        /** HandOver */
+        HandOver: {
+            /**
+             * Action
+             * @constant
+             */
+            action: "transfer";
+            /**
+             * Organizationid
+             * Format: uuid
+             */
+            organizationId: string;
+            /**
+             * Personid
+             * Format: uuid
+             */
+            personId: string;
         };
         /** HealthStatus */
         HealthStatus: {
@@ -16767,6 +16873,10 @@ export interface components {
             outlineUnvalidated?: boolean;
             /** Parcelids */
             parcelIds: string[];
+            /** Videoreceivedat */
+            videoReceivedAt?: string | null;
+            /** Videourl */
+            videoUrl?: string | null;
         };
         /**
          * ScanRequestReceived
@@ -16779,6 +16889,8 @@ export interface components {
              * @constant
              */
             status?: "received";
+            /** Video */
+            video: string;
         };
         /** ScanStop */
         ScanStop: {
@@ -18459,6 +18571,23 @@ export interface components {
             /** Captureids */
             captureIds: string[];
         };
+        /** Successor */
+        Successor: {
+            /** Email */
+            email: string | null;
+            /** Name */
+            name: string;
+            /**
+             * Personid
+             * Format: uuid
+             */
+            personId: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "owner" | "admin" | "editor" | "viewer";
+        };
         /**
          * Suggestion
          * @description A weak or ambiguous match. The phone shows it and asks Join or New.
@@ -18777,6 +18906,18 @@ export interface components {
             /** Scientificname */
             scientificName: string;
         };
+        /** TeamDecision */
+        TeamDecision: {
+            /** Members */
+            members: components["schemas"]["Successor"][];
+            /** Name */
+            name: string;
+            /**
+             * Organizationid
+             * Format: uuid
+             */
+            organizationId: string;
+        };
         /** TemporalExtent */
         TemporalExtent: {
             /** End */
@@ -19025,6 +19166,45 @@ export interface components {
             id: string;
             /** Revision */
             revision: number;
+        };
+        /** VideoFinish */
+        VideoFinish: {
+            /** Parts */
+            parts: string[];
+            /** Token */
+            token: string;
+        };
+        /** VideoLink */
+        VideoLink: {
+            /** Token */
+            token: string;
+        };
+        /** VideoStart */
+        VideoStart: {
+            /** Size */
+            size: number;
+            /** Token */
+            token: string;
+            /**
+             * Type
+             * @default video/mp4
+             */
+            type?: string;
+        };
+        /** VideoStatus */
+        VideoStatus: {
+            /** Received */
+            received: boolean;
+        };
+        /**
+         * VideoUpload
+         * @description Where each part of the video goes: `size` bytes each, the last one what is left.
+         */
+        VideoUpload: {
+            /** Size */
+            size: number;
+            /** Urls */
+            urls: string[];
         };
         /**
          * VisibleModel
@@ -19629,6 +19809,7 @@ export type SchemaClaim = components['schemas']['Claim'];
 export type SchemaClaimedPlace = components['schemas']['ClaimedPlace'];
 export type SchemaClarification = components['schemas']['Clarification'];
 export type SchemaClarificationOption = components['schemas']['ClarificationOption'];
+export type SchemaCloseTeam = components['schemas']['CloseTeam'];
 export type SchemaCoarseLocation = components['schemas']['CoarseLocation'];
 export type SchemaCommandRequest = components['schemas']['CommandRequest'];
 export type SchemaCommandResult = components['schemas']['CommandResult'];
@@ -19653,7 +19834,9 @@ export type SchemaDatedImagerySource = components['schemas']['DatedImagerySource
 export type SchemaDatedImageryTiles = components['schemas']['DatedImageryTiles'];
 export type SchemaDatumShift = components['schemas']['DatumShift'];
 export type SchemaDecision = components['schemas']['Decision'];
+export type SchemaDecisionsRequired = components['schemas']['DecisionsRequired'];
 export type SchemaDedupeRequest = components['schemas']['DedupeRequest'];
+export type SchemaDeletePerson = components['schemas']['DeletePerson'];
 export type SchemaDeletion = components['schemas']['Deletion'];
 export type SchemaDirectorRequest = components['schemas']['DirectorRequest'];
 export type SchemaDirectorResult = components['schemas']['DirectorResult'];
@@ -19729,6 +19912,7 @@ export type SchemaGrantRequest = components['schemas']['GrantRequest'];
 export type SchemaGroundSample = components['schemas']['GroundSample'];
 export type SchemaGuestClaim = components['schemas']['GuestClaim'];
 export type SchemaGuestScan = components['schemas']['GuestScan'];
+export type SchemaHandOver = components['schemas']['HandOver'];
 export type SchemaHealthStatus = components['schemas']['HealthStatus'];
 export type SchemaHeartbeat = components['schemas']['Heartbeat'];
 export type SchemaHeightDatum = components['schemas']['HeightDatum'];
@@ -20112,6 +20296,7 @@ export type SchemaStorageReconciliation = components['schemas']['StorageReconcil
 export type SchemaStoredCapture = components['schemas']['StoredCapture'];
 export type SchemaStoredCaptures = components['schemas']['StoredCaptures'];
 export type SchemaStoredQuery = components['schemas']['StoredQuery'];
+export type SchemaSuccessor = components['schemas']['Successor'];
 export type SchemaSuggestion = components['schemas']['Suggestion'];
 export type SchemaSupportRead = components['schemas']['SupportRead'];
 export type SchemaSupportRequest = components['schemas']['SupportRequest'];
@@ -20127,6 +20312,7 @@ export type SchemaTableColumn = components['schemas']['TableColumn'];
 export type SchemaTableOutput = components['schemas']['TableOutput'];
 export type SchemaTask = components['schemas']['Task'];
 export type SchemaTaxonQuery = components['schemas']['TaxonQuery'];
+export type SchemaTeamDecision = components['schemas']['TeamDecision'];
 export type SchemaTemporalExtent = components['schemas']['TemporalExtent'];
 export type SchemaTerminalLink = components['schemas']['TerminalLink'];
 export type SchemaTextEmbedding = components['schemas']['TextEmbedding'];
@@ -20147,6 +20333,11 @@ export type SchemaVegetationPeriod = components['schemas']['VegetationPeriod'];
 export type SchemaVegetationTimeline = components['schemas']['VegetationTimeline'];
 export type SchemaVersionCompare = components['schemas']['VersionCompare'];
 export type SchemaVersionReference = components['schemas']['VersionReference'];
+export type SchemaVideoFinish = components['schemas']['VideoFinish'];
+export type SchemaVideoLink = components['schemas']['VideoLink'];
+export type SchemaVideoStart = components['schemas']['VideoStart'];
+export type SchemaVideoStatus = components['schemas']['VideoStatus'];
+export type SchemaVideoUpload = components['schemas']['VideoUpload'];
 export type SchemaVisibleModel = components['schemas']['VisibleModel'];
 export type SchemaWaiting = components['schemas']['Waiting'];
 export type SchemaWeakArea = components['schemas']['WeakArea'];
@@ -29784,7 +29975,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DeletePerson"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             202: {
@@ -29821,7 +30016,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Problem"];
+                    "application/json": components["schemas"]["DecisionsRequired"];
                 };
             };
             /** @description Validation error */
@@ -35233,6 +35428,186 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    start_video_api_v1_scan_requests_video_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VideoStart"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VideoUpload"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    finish_video_api_v1_scan_requests_video_finish_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VideoFinish"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VideoStatus"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    video_status_api_v1_scan_requests_video_status_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VideoLink"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VideoStatus"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
             };
         };
     };

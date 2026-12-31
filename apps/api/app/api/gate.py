@@ -32,7 +32,7 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, Request
 from fastapi.security.utils import get_authorization_scheme_param
-from sqlalchemy import func, literal, select
+from sqlalchemy import func, literal, select, update
 from sqlalchemy.orm import Session
 from starlette.routing import compile_path
 
@@ -44,6 +44,7 @@ from app.models.account import (
     AccessLog,
     Account,
     Membership,
+    Person,
     PlaceShare,
     ShareSession,
     SupportGrant,
@@ -118,6 +119,10 @@ PUBLIC = _compile(
         ("POST", V1 + "/places/pairing/browser/poll"),
         ("POST", V1 + "/public/parcels/near"),
         ("POST", V1 + "/scan-requests"),
+        # The private link's token, in the body, is what opens these.
+        ("POST", V1 + "/scan-requests/video"),
+        ("POST", V1 + "/scan-requests/video/finish"),
+        ("POST", V1 + "/scan-requests/video/status"),
         ("POST", V1 + "/reports"),
         ("POST", V1 + "/guest-scans"),
     ]
@@ -706,8 +711,16 @@ ORGANIZATION_ROUTES = {
     ("GET", V1 + "/activity.csv"): "admin",
     ("GET", V1 + "/entitlements"): "viewer",
 }
-CUSTOMER_ROUTES = [*_LEGACY_CUSTOMER_ROUTES, *ORGANIZATION_ROUTES]
+# Also public for visitors and the phone holding the separate upload link.
+_REQUEST_ROLES = {
+    ("POST", V1 + "/scan-requests"): "editor",
+    ("POST", V1 + "/scan-requests/video"): "editor",
+    ("POST", V1 + "/scan-requests/video/finish"): "editor",
+    ("POST", V1 + "/scan-requests/video/status"): "viewer",
+}
+CUSTOMER_ROUTES = [*_LEGACY_CUSTOMER_ROUTES, *ORGANIZATION_ROUTES, *_REQUEST_ROLES]
 _VIEW_POSTS = {
+    V1 + "/organization/leave",
     _SCENE + "/token",
     V1 + "/me/age",
     V1 + "/live/wake",
@@ -721,6 +734,7 @@ ROLE_TABLE = {
 ROLE_TABLE.update(
     {
         **ORGANIZATION_ROUTES,
+        **_REQUEST_ROLES,
         ("DELETE", V1 + "/me"): "owner",
         ("POST", V1 + "/me/founder"): "owner",
         ("GET", _PLACE + "/keys"): "editor",
@@ -808,7 +822,6 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
                     Scene.deleted_at.is_(None),
                     PlaceShare.email == caller.email,
                 )
-                .with_for_update(of=PlaceShare)
             ).first()
             if not match:
                 raise NotFoundError("place", place)
@@ -823,9 +836,32 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
             if not allowed:
                 raise ForbiddenError("Use your organization's sign-in method.")
             if grant.person_id is None:
-                grant.person_id = caller.person_id
+                claimed = db.scalar(
+                    update(PlaceShare)
+                    .where(
+                        PlaceShare.id == grant.id,
+                        PlaceShare.person_id.is_(None),
+                        PlaceShare.email == caller.email,
+                        PlaceShare.role == grant.role,
+                    )
+                    .values(person_id=caller.person_id)
+                    .returning(PlaceShare.id)
+                )
+                if (
+                    not claimed
+                    and db.scalar(
+                        select(PlaceShare.person_id).where(
+                            PlaceShare.id == grant.id,
+                            PlaceShare.email == caller.email,
+                            PlaceShare.role == grant.role,
+                        )
+                    )
+                    != caller.person_id
+                ):
+                    raise NotFoundError("place", place)
                 audit.context(db, request)
-                audit.record(db, owner, "share.claimed", grant.id)
+                if claimed:
+                    audit.record(db, owner, "share.claimed", grant.id)
                 db.commit()
             caller.shared_place, caller.owner_id = place, owner
             return
@@ -835,11 +871,20 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
         raise ForbiddenError("Organization suspended.")
 
 
-def lock_member(db: Session, caller: Caller) -> Account:
+def lock_member(db: Session, caller: Caller, *, leaving: bool = False) -> Account:
     """Serialize changes per tenant and fail if authority changed after the gate."""
     assert caller.owner_id and caller.person_id
-    org = organizations.locked(db, caller.owner_id)
-    member = db.get(Membership, (org.id, caller.person_id), populate_existing=True)
+    org = organizations.locked(db, caller.owner_id, leaving=leaving)
+    member = db.scalar(
+        select(Membership)
+        .join(Person)
+        .where(
+            Membership.account_id == org.id,
+            Membership.person_id == caller.person_id,
+            Person.deleted_at.is_(None),
+        )
+        .execution_options(populate_existing=True)
+    )
     if member is None or member.role != caller.role:
         raise NotFoundError("membership", "")
     return org
