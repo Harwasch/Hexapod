@@ -15,6 +15,8 @@ struct GuardInputs {
   let command: FlightGuardCore.OperatorCommand
   let budget: ReturnBudget
   let profile: DroneProfile
+  var groundCheck: String?
+  var minimumHeight, lastClearAge: Double?
   #if !SORTIE_NO_GROUND
     var landingView: LandingView? = nil
     var hasView: Bool { landingView != nil }
@@ -30,9 +32,9 @@ struct GuardInputs {
         space: recording ?? map, appAt: appAt, command: command, returnBudget: budget,
         landingView: landingView)
     #else
-    return copy.step(
-      now: now, wish: wish, pose: pose, telemetry: telemetry, pictureAt: pose.time,
-      space: recording ?? map, appAt: appAt, command: command, returnBudget: budget)
+      return copy.step(
+        now: now, wish: wish, pose: pose, telemetry: telemetry, pictureAt: pose.time,
+        space: recording ?? map, appAt: appAt, command: command, returnBudget: budget)
     #endif
   }
 }

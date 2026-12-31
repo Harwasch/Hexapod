@@ -79,6 +79,8 @@ final class DirectionLog {
     let pictureFlight: Telemetry.Flight?
     let pictureSpeed, clearance: Double?
     let cameraLock: Bool
+    let groundCheck: String?
+    let minimumHeight, lastClearAge: Double?
   }
   // Mirror only inside explorer isolation. The comparison must also compile
   // against the pre-settling explorer. Absence of drift state is explicit.
@@ -165,7 +167,8 @@ final class DirectionLog {
       completedViews: view.descendant("viewpoints") as? Int, pictureFlight: pictureFlight,
       pictureSpeed: exposure.map { hypot($0.velocity.x, $0.velocity.z) },
       clearance: exposure.map { $0.world.clearance(at: $0.body.position, halfExtents: .zero) },
-      cameraLock: estimate?.source == .camera && estimate?.camera != nil)
+      cameraLock: estimate?.source == .camera && estimate?.camera != nil,
+      groundCheck: input.groundCheck, minimumHeight: input.minimumHeight, lastClearAge: input.lastClearAge)
     var data = try encoder.encode(sample)
     data.append(10)
     try file.write(contentsOf: data)

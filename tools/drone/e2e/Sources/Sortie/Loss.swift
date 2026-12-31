@@ -259,6 +259,7 @@ final class LossFlight {
   private var order = PhoneOrder()
   #if !SORTIE_NO_GROUND
     private var ground: LandingCheck?
+    private var lastClearTime: Double?
   #endif
 
   init(_ site: Site, directory: String, python: String, script: String) throws {
@@ -392,23 +393,28 @@ final class LossFlight {
         if let submitted, let paired = arriving?.row.telemetry {
           ground?.learn(frame, depth: submitted, pose: latest, telemetry: paired, since: launch)
         }
-        if wish.phase == .land || wish.phase == .goHome || state.telemetry.flight == .landing
+        if wish.phase == .land || wish.phase == .done || wish.phase == .goHome
+          || state.telemetry.flight == .landing || (state.telemetry.gimbalPitch ?? 0) <= -1.45
           || (wish.gimbalPitch ?? 0) <= -1.4
         {
-          input.landingView = ground?.view(frame, pose: latest, now: state.now,
+          let assessment = ground?.assess(frame, pose: latest, now: state.now,
             telemetry: state.telemetry, profile: drone.profile, map: map, since: launch)
+          input.landingView = assessment?.view
+          input.groundCheck = assessment?.status.rawValue
+          input.minimumHeight = assessment?.minimumHeight
+          if let view = input.landingView { lastClearTime = view.time }
         }
       }
+      input.lastClearAge = lastClearTime.map { state.now - $0 }
       let decision = guardCore.step(
         now: state.now, wish: wish, pose: latest, telemetry: state.telemetry,
         pictureAt: latest.time, space: map, appAt: order.appAt, command: command,
         returnBudget: order.budget, landingView: input.landingView)
     #else
-    let decision = guardCore.step(
-      now: state.now, wish: wish, pose: latest, telemetry: state.telemetry,
-      pictureAt: latest.time, space: map, appAt: order.appAt,
-      command: command,
-      returnBudget: order.budget)
+      let decision = guardCore.step(
+        now: state.now, wish: wish, pose: latest, telemetry: state.telemetry,
+        pictureAt: latest.time, space: map, appAt: order.appAt,
+        command: command, returnBudget: order.budget)
     #endif
     // Match ScanSim. Only the live decision can acknowledge this wish.
     // Guard replays below must never advance the explorer's brake state.
