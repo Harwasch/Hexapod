@@ -17,7 +17,7 @@ import pytest
 from conftest import scene_bytes
 from test_sandbox import require_bwrap
 
-from room_bench import runner, sandbox
+from room_bench import bridge, runner, sandbox
 from room_bench.inputs import Route, Session, prepare
 from room_bench.judging import judging
 from room_bench.model import binary_chunk, load_glb
@@ -58,7 +58,7 @@ def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> sandbox.Claude:
     return login
 
 
-def script(fake: sandbox.Claude, body: str) -> None:
+def script(fake: sandbox.Claude, body: str, *, persist: bool = True) -> None:
     payload = base64.b64encode(scene_bytes())
     fake.executable.write_text(f"""#!/usr/bin/env python3
 import base64,sys,signal,json,os,time,socket,subprocess,traceback
@@ -73,6 +73,14 @@ assert sys.argv[sys.argv.index("--effort")+1]=="high"
 data=base64.b64decode({payload!r})
 print("private-cli-message",flush=True)
 print("private-cli-diagnostic",file=sys.stderr,flush=True)
+if "TEST_JUDGE" in os.environ and {persist!r}:
+    session=Path.home()/".claude/projects/-room/fake.jsonl"
+    if "--continue" in sys.argv:
+        assert session.read_text()=="private-session"
+    else:
+        assert not session.exists()
+        session.parent.mkdir(parents=True)
+        session.write_text("private-session")
 {body}
 """)
 
@@ -84,16 +92,16 @@ def trace_fake(fake: sandbox.Claude, monkeypatch: pytest.MonkeyPatch) -> None:
 
     async def capture(
         job: Session, login: sandbox.Claude, judge: Path, proxy: Path, minutes: float
-    ) -> tuple[int, float]:
+    ) -> tuple[int, float, runner.Progress]:
         assert login == fake
-        code, seconds = await execute(job, login, judge, proxy, minutes)
-        if code:
+        code, seconds, progress = await execute(job, login, judge, proxy, minutes)
+        if code or any(r["exitCode"] for r in progress.rounds):
             trace = job.work / "fake-traceback.txt"
             if trace.is_file() and not trace.is_symlink():
                 print(trace.read_text(), file=sys.stderr)
             else:
                 print(f"Fake exited {code} without a Python traceback", file=sys.stderr)
-        return code, seconds
+        return code, seconds, progress
 
     monkeypatch.setattr(runner, "execute", capture)
 
@@ -105,7 +113,15 @@ def test_prompts() -> None:
     assert a[3:] == c[3:] and c[2] == a[2] + runner.EXTRA
     for tool in ("fit NAME", "paint NAME", "overlaps [--fix]", "physics"):
         assert tool in runner.EXTRA and tool not in a[2]
-    assert "--safe-mode" in a and "--strict-mcp-config" in a and "--no-session-persistence" in a
+    assert "--safe-mode" in a and "--strict-mcp-config" in a and "--no-session-persistence" not in a
+    assert "draft" not in a[2].lower()
+    assert "/training/drafts" in runner.EXTRA
+    assert "optional" in runner.EXTRA and "real photos" in runner.EXTRA
+    ablation = runner.invocation("C", 90, without_drafts=True)
+    assert ablation[2].startswith(a[2]) and "draft" not in ablation[2].lower()
+    assert all(tool in ablation[2] for tool in ("fit NAME", "paint NAME", "overlaps", "physics"))
+    assert bridge.follow_up(a, 440, resume=True) == bridge.follow_up(c, 440, resume=True)
+    assert "draft" not in bridge.follow_up(ablation, 440, resume=False)[2].lower()
     assert json.loads(a[a.index("--mcp-config") + 1]) == {"mcpServers": {}}
     assert a[a.index("--setting-sources") + 1] == ""
     assert a[a.index("--disallowedTools") + 1] == "mcp__*"
@@ -292,8 +308,12 @@ def stub(monkeypatch: pytest.MonkeyPatch, fake: sandbox.Claude) -> sandbox.Claud
         assert sock.parent == job.judge or sock.is_socket()
         code = f"""import sys,asyncio,os
 os.environ["TEST_JUDGE"]={str(sock)!r}
+os.environ["HOME"]={str(job.work.parent / "private-home")!r}
 sys.path.insert(0,{str(sandbox.TOOLS)!r})
 import bridge
+async def skip_delay(seconds):
+    assert seconds == 60
+bridge.sleep=skip_delay
 {getattr(launch, "timer", "")}
 sys.exit(asyncio.run(bridge.supervise(sys.argv[1:],{deadline})))
 """
@@ -317,16 +337,20 @@ now=100.0
 bridge.time=SimpleNamespace(monotonic=lambda:now)
 async def timed_wait(task, seconds):
     global now
-    if seconds>100:
+    if seconds>600:
         return await task
-    if now==100.0:
-        # Either a 10 second graceful case or a 6 second hard stop.
-        assert round(seconds,6) in (9.0,5.4)
+    if seconds==599:
+        status = await task
+        now+=120
+        return status
+    if seconds in (479,359):
+        # Interrupt the second round of the ten-minute run, or the
+        # first round of the six-minute run, with one second to flush.
         while not Path("ready").exists():
             await asyncio.sleep(0.01)
         now+=seconds
         return await asyncio.wait_for(task,0)
-    assert round(seconds,6) in (1.0,0.6)
+    assert seconds == 1
     Path({str(interrupted)!r}).touch()
     return await task
 bridge.wait_for=timed_wait
@@ -339,12 +363,12 @@ bridge.wait_for=timed_wait
         nonlocal now
         if seconds == 5400:
             return await task
-        assert seconds in (6, 10)
+        assert seconds in (360, 600)
         async with asyncio.timeout(180):
-            if seconds == 10:
+            if seconds == 600:
                 status = await task
                 assert interrupted.exists()
-                now += 9
+                now += 599
                 return status
             # The bridge sent SIGINT to a child that ignores it. Trigger the
             # real supervisor's TimeoutError and process-group kill path.
@@ -368,6 +392,11 @@ def test_deadline(
     script(
         controlled_clock,
         """
+if "--continue" not in sys.argv:
+    Path("started").touch()
+    sys.exit(0)
+assert Path("started").exists()
+assert "8.00 minutes remain" in sys.argv[2]
 def save(*args):
     Path("room.glb").write_bytes(data)
     with Path("tools.jsonl").open("a") as stream:
@@ -379,17 +408,21 @@ Path("ready").touch()
 signal.pause()
 """,
     )
-    folder, info = asyncio.run(runner.run(room, route, minutes=10 / 60, out=tmp_path / "runs"))
+    folder, info = asyncio.run(runner.run(room, route, minutes=10, out=tmp_path / "runs"))
     output = capfd.readouterr()
     assert "private-cli" not in output.out + output.err
     assert info["deadline"] and info["saved"] == "room.glb"
     report = json.loads((folder / "room.json").read_text())
-    assert report["seconds"] == 9
+    assert report["seconds"] == 599
+    assert info["stopReason"] == "deadline"
+    assert info["rounds"] == [{"exitCode": 0, "seconds": 120}, {"exitCode": 0, "seconds": 479}]
     assert info["failureReason"] is None
     assert report["tools"] == [{"tool": "check", "result": {"training": 4}}]
     assert report["versions"] == [] and report["run"] == info
     assert (folder / "room.glb").read_bytes() == scene_bytes()
-    assert set(folder.iterdir()) == {folder / "room.glb", folder / "room.json"}
+    assert set(folder.iterdir()) == {folder / "room.glb", folder / "room.json", folder / "last.glb"}
+    assert info["lastValid"] and info["lastIdentical"]
+    assert (folder / "last.glb").read_bytes() == scene_bytes()
 
 
 @pytest.mark.parametrize(
@@ -424,6 +457,7 @@ def test_content_free_failure(
     assert info["exitCode"] == code and info["signal"] == sig
     assert info["failureReason"] == reason
     assert not info["deadline"] and info["saved"] == "scan-fallback"
+    assert all(r["exitCode"] == code for r in info["rounds"])
 
 
 def test_hard_stop_and_fresh_folder(
@@ -439,13 +473,16 @@ signal.pause()
 """,
     )
     out = tmp_path / "runs"
-    first, info = asyncio.run(runner.run(room, "A", minutes=0.1, out=out))
+    first, info = asyncio.run(runner.run(room, "A", minutes=6, out=out))
     assert info["deadline"] and info["saved"] == "scan-fallback"
     report = json.loads((first / "room.json").read_bytes())
     # Prove the ignoring child really started before the host cutoff.
     assert report["tools"] == [{"tool": "check", "result": {"training": 4}}]
     assert info["failureReason"] == "no valid builder checkpoint at deadline"
-    assert report["seconds"] == 6
+    assert report["seconds"] == 360
+    assert info["rounds"] == [{"exitCode": 124, "seconds": 360}]
+    assert not info["lastValid"] and info["lastIdentical"] is None
+    assert not (first / "last.glb").exists()
     data = (first / "room.glb").read_bytes()
     load_glb(data, final=True)
     script(controlled_clock, 'Path("room.glb").write_bytes(data)')
@@ -463,6 +500,9 @@ def test_judge_checkpoint(
     script(
         stub,
         """
+if "--continue" in sys.argv:
+    Path("room.glb").write_bytes(base64.b64decode("UPDATED"))
+    sys.exit(0)
 with socket.socket(socket.AF_UNIX) as connection:
     connection.connect(os.environ["TEST_JUDGE"])
     connection.sendall(data)
@@ -470,12 +510,14 @@ with socket.socket(socket.AF_UNIX) as connection:
     with connection.makefile("rb") as stream:
         assert json.load(stream)["kept"]
 Path("room.glb").write_bytes(b"unfinished")
-""",
+""".replace("UPDATED", base64.b64encode(scene_bytes(delta=0.04)).decode()),
     )
     folder, info = asyncio.run(runner.run(room, "C", out=tmp_path / "runs"))
     assert info["exitCode"] == 0 and info["saved"] == "version-1.glb", info
     report = json.loads((folder / "room.json").read_bytes())
     assert report["versions"][0]["kept"]
+    assert info["lastValid"] and not info["lastIdentical"]
+    assert (folder / "last.glb").read_bytes() == scene_bytes(delta=0.04)
     assert (
         (folder / "room.glb").read_bytes()
         == (folder / "version-1.glb").read_bytes()
@@ -529,7 +571,14 @@ home=Path.home()
 assert home==Path("/tmp")
 assert not Path({str(fake.credentials.parents[1])!r}).exists()
 assert not (home/".claude.json").exists()
+session=home/".claude/projects/-room/run.jsonl"
+if "--continue" in sys.argv:
+    assert session.read_text()=="private-session"
+    assert Path("room.glb").read_bytes()==b"unfinished"
+    sys.exit(0)
 assert list((home/".claude").rglob("*"))==[home/".claude"/".credentials.json"]
+session.parent.mkdir(parents=True)
+session.write_text("private-session")
 assert not list(home.rglob("transcript.jsonl"))
 assert not Path("/judge").exists() and not Path("/home").exists()
 assert not Path("/training/drafts").exists()
@@ -556,6 +605,13 @@ Path("room.glb").write_bytes(b"unfinished")
     assert info["exitCode"] == 0 and info["saved"] == "version-1.glb", info
     report = json.loads((folder / "room.json").read_text())
     assert report["versions"][0]["kept"] and report["tools"][0]["tool"] == "propose"
+    assert len(info["rounds"]) >= 3 and info["stopReason"] == "short-rounds"
+    assert all(r["exitCode"] == 0 for r in info["rounds"])
+    assert not info["lastValid"] and info["lastIdentical"] is None
+    assert {f.name for f in folder.iterdir()} == {"room.glb", "room.json", "version-1.glb"}
+    assert "private-session" not in json.dumps(report)
+    assert "login-fixture" not in json.dumps(report)
+    assert not (fake.credentials.parent / "projects/-room/run.jsonl").exists()
     assert (
         (folder / "room.glb").read_bytes()
         == (folder / "version-1.glb").read_bytes()
@@ -587,3 +643,144 @@ def test_large_geometry_at_small_scale(tmp_path: Path, monkeypatch: pytest.Monke
     assert surface.texture is not None and len(surface.faces) == 36 * 4**2 + 96
     draft = load_glb((folder / "drafts/objects.glb").read_bytes())
     assert len(draft.meshes["shell"].faces) == 36 * 4**2
+
+
+def scripted_clock(monkeypatch: pytest.MonkeyPatch, durations: list[int]) -> None:
+    """Run the real bridge and fake CLI. Charge deterministic durations and delays."""
+    monkeypatch.setattr(runner, "time", SimpleNamespace(monotonic=lambda: 100.0))
+    timer = f"""
+from types import SimpleNamespace
+now=100.0
+durations=iter({durations!r})
+bridge.time=SimpleNamespace(monotonic=lambda:now)
+async def timed_wait(task, seconds):
+    global now
+    status=await task
+    now+=next(durations)
+    return status
+async def delay(seconds):
+    global now
+    assert seconds==60
+    now+=seconds
+bridge.wait_for=timed_wait
+bridge.sleep=delay
+"""
+    monkeypatch.setattr(sandbox.command, "timer", timer, raising=False)
+
+
+@pytest.mark.parametrize(("route", "without_drafts"), [("A", False), ("C", False), ("C", True)])
+def test_continue_short_rounds(
+    room: Path,
+    tmp_path: Path,
+    stub: sandbox.Claude,
+    monkeypatch: pytest.MonkeyPatch,
+    route: Route,
+    without_drafts: bool,
+) -> None:
+    durations = [59, 60, 1, 2, 3]
+    scripted_clock(monkeypatch, durations)
+    script(
+        stub,
+        f"""
+model=Path("room.glb")
+if model.exists():
+    assert model.read_bytes()==data
+    assert "--continue" in sys.argv
+    assert "training photos" in sys.argv[2] and "worst" in sys.argv[2]
+    assert "improve" in sys.argv[2] and "room.glb valid" in sys.argv[2]
+    assert "/training/drafts" not in sys.argv[2]
+else:
+    assert "--continue" not in sys.argv
+    assert ("draft" in sys.argv[2].lower())=={route == "C" and not without_drafts!r}
+    model.write_bytes(data)
+""",
+    )
+    login = stub.credentials.read_bytes()
+    folder, info = asyncio.run(
+        runner.run(room, route, minutes=10, out=tmp_path / "runs", without_drafts=without_drafts)
+    )
+    assert info["stopReason"] == "short-rounds" and info["exitCode"] == 0
+    assert info["rounds"] == [{"seconds": n, "exitCode": 0} for n in durations]
+    assert stub.credentials.read_bytes() == login
+    assert not (stub.credentials.parent / "projects/-room").exists()
+    saved = (folder / "room.json").read_text()
+    assert json.loads(saved)["run"] == info
+    assert not any(
+        key in saved
+        for key in ("private-session", "login-fixture", "private-cli", "Compare the current model")
+    )
+    assert {p.name for p in folder.iterdir()} == {"room.glb", "room.json", "last.glb"}
+
+
+def test_no_session_fallback(
+    room: Path, tmp_path: Path, stub: sandbox.Claude, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scripted_clock(monkeypatch, [120, 1])
+    script(
+        stub,
+        """
+assert "--continue" not in sys.argv and "draft" not in sys.argv[2].lower()
+if Path("room.glb").exists():
+    assert "3.00 minutes remain" in sys.argv[2]
+    assert "Continue from the files in /room" in sys.argv[2]
+    assert "paint NAME" in sys.argv[2]
+Path("room.glb").write_bytes(data)
+""",
+        persist=False,
+    )
+    _, info = asyncio.run(
+        runner.run(room, "C", minutes=5, out=tmp_path / "runs", without_drafts=True)
+    )
+    assert info["rounds"] == [{"seconds": 120, "exitCode": 0}, {"seconds": 1, "exitCode": 0}]
+    assert info["stopReason"] == "insufficient-time" and info["failureReason"] is None
+
+
+def test_no_first_round(
+    room: Path, tmp_path: Path, stub: sandbox.Claude, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sandbox, "command", lambda *a, **kw: pytest.fail("launched a builder"))
+    folder, info = asyncio.run(runner.run(room, "A", minutes=2, out=tmp_path / "runs"))
+    assert info["rounds"] == [] and info["stopReason"] == "insufficient-time"
+    assert info["saved"] == "scan-fallback" and not info["lastValid"]
+    load_glb((folder / "room.glb").read_bytes(), final=True)
+
+
+@pytest.mark.parametrize(
+    ("codes", "minutes", "reason"),
+    [
+        ([7, 7, 7, 7], 10, "retry-limit"),
+        ([7, 7, 7, 0, 7, 7, 7, 7], 20, "retry-limit"),
+        ([7, 0], 5, "insufficient-time"),
+        ([7], 4, "insufficient-time"),
+    ],
+)
+def test_retry_budget(
+    room: Path,
+    tmp_path: Path,
+    stub: sandbox.Claude,
+    monkeypatch: pytest.MonkeyPatch,
+    codes: list[int],
+    minutes: int,
+    reason: str,
+) -> None:
+    scripted_clock(monkeypatch, [60] * len(codes))
+    script(
+        stub,
+        f"""
+codes={codes!r}
+step=Path("step")
+i=int(step.read_text()) if step.exists() else 0
+if i:
+    remaining={minutes}-i-codes[:i].count(7)
+    assert f"{{remaining:.2f}} minutes remain" in sys.argv[2]
+    assert "--continue" in sys.argv
+step.write_text(str(i+1))
+Path("room.glb").write_bytes(data)
+sys.exit(codes[i])
+""",
+    )
+    folder, info = asyncio.run(runner.run(room, "A", minutes=minutes, out=tmp_path / "runs"))
+    assert info["rounds"] == [{"seconds": 60, "exitCode": c} for c in codes]
+    assert info["stopReason"] == reason and info["exitCode"] == codes[-1]
+    assert info["failureReason"] == ("builder exited 7 before deadline" if codes[-1] else None)
+    assert (folder / "last.glb").read_bytes() == scene_bytes()

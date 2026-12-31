@@ -181,7 +181,7 @@ in all statistics. Any increase in either true error counts as a regression.
 
 From `tools/room-bench`, create a new input under the cache and run the routes
 one at a time. These commands start real Claude Code sessions using the current
-Linux user's existing login. The minute limit changes duration only.
+Linux user's existing login. Allow at least three minutes for a round plus launch time.
 
 ```sh
 export UV_LINK_MODE=hardlink
@@ -210,31 +210,58 @@ folder under `runs/`. Use `--out` to change that parent. The launcher expects a
 standalone Linux `claude` executable on PATH, a current login at
 `~/.claude/.credentials.json` and the prerequisites above. The command uses
 `claude -p`, `claude-opus-5-6` and high effort. The two prompts differ only by C's
-extra tools. The builder gets a frame-only manifest with local view IDs.
+optional tool list. It describes what the shapes in `/training/drafts` are for
+when supplied. With `--without-drafts`, C gets the same four tools and no mention
+of drafts. The builder gets a frame-only manifest with local view IDs.
 
 The login file is mounted read-only in a fresh tmpfs home. Code in that namespace
 can read this one file. The host's Claude configuration, history, skills, hooks,
-plugins and other session files stay outside. The runner disables customization,
-MCP and session persistence, clears inherited environment variables and discards
-CLI stdout and stderr. Only the existing proxy to `api.anthropic.com:443` is
+plugins and other session files stay outside. The runner disables customization
+and MCP, clears inherited environment variables and discards CLI stdout and
+stderr. All rounds share one sandbox. Claude Code can keep its own session files
+in the private tmpfs home until the sandbox exits. The host receives only timing,
+status and stop events from the bridge. The runner never exports session files
+or chat content. Only the existing proxy to `api.anthropic.com:443` is
 available. The session cannot update the host login or use other login endpoints.
 The runner checks only the login expiry before staging and again at launch.
 The login must cover the run plus 30 minutes, so a default run needs two hours
 remaining and a 10-minute dry run needs 40 minutes. Missing or malformed expiry
 data stops the run.
 
-The builder clock starts after input validation and judge startup. It includes
-bubblewrap launch. The bridge sends SIGINT during the last second, reserving at
-most 10% of a short run for cleanup. The host enforces the hard deadline even
-if the child ignores the interrupt. Early completion ends the run. Final validation
-and writing the output happen after the builder clock stops.
+The builder clock starts after input validation and judge startup. Bubblewrap
+launch, every round and any retry delays count toward the same deadline.
+
+- After a successful exit, the bridge uses `--continue` if the sandbox has a
+  session transcript. Otherwise it starts fresh in the same `/room` with the
+  original instructions. Both routes get the same follow-up request to compare
+  against the training photos and improve the worst mismatch in the time left.
+- A round needs at least three minutes remaining, including the first round.
+  A shorter request saves the scan fallback and reports insufficient time.
+  Three consecutive rounds shorter than 60 seconds each stop the build.
+- A nonzero exit allows up to three consecutive retries, each after a 60-second
+  delay. A success resets the retry count. The short-round and time limits still
+  apply. If waiting would leave less than three minutes, the build stops immediately.
+- The bridge sends SIGINT one second before the deadline. The host enforces the
+  cutoff even if the child ignores the interrupt. Final validation and writing
+  the output happen after the builder clock stops.
 
 The runner prints its output folder and status. It saves the latest judge-accepted
 version, or the builder's valid `/room/room.glb` if none was accepted. If neither
 is available, it preserves the input as a static baseline when needed, reports
-`scan-fallback` and exits unsuccessfully. A builder error also gives a nonzero
-runner exit. A deadline stop (builder code 124) with a valid candidate succeeds.
+`scan-fallback` and exits unsuccessfully. An unrecovered builder error also gives a
+nonzero runner exit. A deadline stop (builder code 124) with a valid candidate succeeds.
 The folder contains `room.glb`, `room.json` and any accepted version GLBs.
+When the builder's final file validates, `last.glb` holds its exact bytes, even
+if identical to `room.glb`. Check `run.lastValid` and `run.lastIdentical`. The
+latter is null when the file was missing or invalid and no `last.glb` was saved.
+
+`run.rounds` records seconds and exit code per invocation. Delay time counts
+toward total elapsed seconds only. A child can exit successfully on SIGINT while
+the overall build records deadline status 124. If the host has to kill the
+sandbox, an unfinished round gets code 124. `run.stopReason` distinguishes
+`deadline`, `insufficient-time`, `short-rounds`, `retry-limit`, `launch-failed`
+and `sandbox-failure`.
+
 `room.json` records builder seconds, the run settings, exit status, selected source,
 objects, package versions, tool calls and judge decisions. For failures, inspect
 `run.failureReason`, `run.exitCode`, `run.signal` and `run.deadline`. A builder killed

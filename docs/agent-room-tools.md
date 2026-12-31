@@ -10,7 +10,17 @@ The thread "Learn from SpAItial's 3D reconstruction" prepares the scan, runs B a
 | C     | same, plus FIRE3D drafts             | same as A             | `fit`, `paint`, `overlaps`, `physics` |
 
 A and C get the same photos, 90 minutes, model, effort, Blender, Python packages and starting prompt. C's prompt adds only
-the list of its tools. Two builds each. Then, if time allows, C without the drafts.
+a short list of its optional tools and what they do. Run two builds per route. If time allows, also run C without
+the drafts and omit any mention of them from the prompt.
+
+## Builder rounds
+
+Both routes use one sandbox and one deadline. After a successful exit, continue the conversation with the time
+remaining and ask the builder to compare against training photos, improve the worst mismatch and keep `room.glb`
+valid. Session files live only in the sandbox's temporary home. If there is no saved session, start fresh on the
+same workspace. After a nonzero exit, wait 60 seconds and retry up to three times in a row. A success resets the
+retry count. Start no round with less than three minutes left. Stop after three consecutive rounds under 60 seconds
+each. These limits apply to retries too.
 
 ## Rules
 
@@ -31,7 +41,12 @@ by more than 10 cm at the median, because that means the axes are wrong.
 
 `room.glb`: one node per object, named, plus one shell. Node extras: `class`, `movable`, `material`, `massKg`,
 `massSource` (`estimated` unless measured) and `collision` (names of convex child nodes, or `static`). `room.json` beside
-it repeats these with the time used, tool log and versions.
+it repeats these with the time used, tool log and versions. Its `run` block gives each round's duration and exit code,
+the stop reason and the status of the last file. Chat content stays out of the report.
+
+Keep the latest judge-accepted version as `room.glb`, falling back to the builder's valid final file or the static
+scan. Separately save the builder's final file as `last.glb` if valid and report whether it matches `room.glb`
+byte for byte. Missing or invalid final files are reported and skipped.
 
 ## Tools for both routes
 

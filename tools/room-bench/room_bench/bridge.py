@@ -5,7 +5,8 @@ import os
 import signal
 import sys
 import time
-from asyncio import wait_for
+from asyncio import sleep, wait_for
+from enum import StrEnum
 from pathlib import Path
 
 Peer = tuple[asyncio.StreamReader, asyncio.StreamWriter]
@@ -33,34 +34,101 @@ async def forward(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) ->
     await tunnel((reader, writer), await asyncio.open_unix_connection("/run/https.sock"))
 
 
+MIN_ROUND = 180
+RETRY_DELAY = 60
+MAX_RETRIES = 3
+
+
+class Stop(StrEnum):
+    DEADLINE = "deadline"
+    TOO_LITTLE_TIME = "insufficient-time"
+    SHORT = "short-rounds"
+    RETRIES = "retry-limit"
+    LAUNCH = "launch-failed"
+    SANDBOX = "sandbox-failure"
+
+
+def finish(reason: Stop, code: int) -> int:
+    print("stop", reason, flush=True)
+    return 128 - code if code < 0 else code
+
+
+def follow_up(command: list[str], remaining: float, *, resume: bool) -> list[str]:
+    prompt = (
+        f"{remaining / 60:.2f} minutes remain. Compare the current model with the training "
+        "photos, find the worst mismatch, and improve it. Keep /room/room.glb valid."
+    )
+    args = command.copy()
+    index = args.index("-p") + 1
+    if resume:
+        args[index] = prompt
+        args.append("--continue")
+    else:
+        # Safe mode may leave no conversation to resume. Supply the original
+        # constraints and tool descriptions along with the current time budget.
+        args[index] += "\nContinue from the files in /room. " + prompt
+    return args
+
+
 async def supervise(command: list[str], deadline: float) -> int:
-    """Interrupt Claude just before the hard stop so it can flush its last write."""
-    if time.monotonic() >= deadline:
-        return 124
-    try:
-        child = await asyncio.create_subprocess_exec(*command)
-    except OSError:
-        return 126
-    remaining = deadline - time.monotonic()
-    try:
-        code = await wait_for(child.wait(), remaining - min(1.0, remaining / 10))
-    except TimeoutError:
-        if child.returncode is None:
-            child.send_signal(signal.SIGINT)
+    """Run all rounds inside this namespace, with one monotonic cutoff."""
+    short = failures = 0
+    code = 0
+    first = True
+    while True:
+        start = time.monotonic()
+        remaining = deadline - start
+        if remaining <= 0:
+            return finish(Stop.DEADLINE, 124)
+        if remaining < MIN_ROUND:
+            return finish(Stop.TOO_LITTLE_TIME, code)
+        args = command
+        if not first:
+            # Look only for a session file in this sandbox's private home.
+            # No transcript contents or filenames enter the host status pipe.
+            projects = Path.home() / ".claude/projects"
+            resume = any(projects.glob("*/*.jsonl"))
+            args = follow_up(command, remaining, resume=resume)
+        first = False
         try:
-            await wait_for(child.wait(), deadline - time.monotonic())
+            # Only the bridge writes status to the host. Never pipe Claude's
+            # stdout or stderr, even for a failed launch or a resumed session.
+            child = await asyncio.create_subprocess_exec(
+                *args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
+            )
+        except OSError:
+            return finish(Stop.LAUNCH, 126)
+        print("start", start, flush=True)
+        timed_out = False
+        try:
+            code = await wait_for(child.wait(), deadline - time.monotonic() - 1)
         except TimeoutError:
-            child.kill()
-            await child.wait()
-        return 124
-    # Preserve wait status across the unsigned process-exit boundary. Markers
-    # contain no session content and disappear with the scratch workspace.
-    if code < 0:
-        Path(".builder-signal").touch(exist_ok=False)
-        return 128 - code
-    if code:
-        Path(".builder-exit").touch(exist_ok=False)
-    return code
+            timed_out = True
+            if child.returncode is None:
+                child.send_signal(signal.SIGINT)
+            try:
+                code = await wait_for(child.wait(), deadline - time.monotonic())
+            except TimeoutError:
+                child.kill()
+                code = await child.wait()
+        end = time.monotonic()
+        seconds = end - start
+        print("end", seconds, code, flush=True)
+        if timed_out or end >= deadline:
+            return finish(Stop.DEADLINE, 124)
+        short = short + 1 if seconds < 60 else 0
+        if short == 3:
+            return finish(Stop.SHORT, code)
+        if code == 0:
+            failures = 0
+            continue
+
+        failures += 1
+        if failures > MAX_RETRIES:
+            return finish(Stop.RETRIES, code)
+        if deadline - end < RETRY_DELAY + MIN_ROUND:
+            return finish(Stop.TOO_LITTLE_TIME, code)
+        await sleep(RETRY_DELAY)
 
 
 async def launch(command: list[str]) -> int:

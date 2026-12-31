@@ -10,12 +10,14 @@ import sys
 import time
 import uuid
 from asyncio import wait_for
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import trimesh
 
 from . import egress, sandbox
+from .bridge import MIN_ROUND, Stop
 from .inputs import Route, Session, local, prepare
 from .judging import judging
 from .model import Model, Row, binary_chunk, header, load_glb, pack_glb, write_room
@@ -23,22 +25,25 @@ from .model import Model, Row, binary_chunk, header, load_glb, pack_glb, write_r
 MODEL = "claude-opus-5-6"
 DEFAULT_MINUTES = 90.0
 TOOLS = "Bash,Read,Write,Edit,Glob,Grep"
-EXTRA = """
-Additional tools
-- fit NAME [--scale] aligns an object to depth.
-- paint NAME bakes a texture and records unseen texels.
+DRAFTS = """/training/drafts holds object shapes with approximate textures. They may be slightly misplaced.
+Both fit and paint work on these shapes or on objects you make yourself.
+"""
+EXTRA = f"""
+Additional tools (all four are optional)
+{DRAFTS}- fit NAME [--scale] moves and turns a named object to match measured depth, optionally adjusting its size.
+- paint NAME bakes the real photos onto a named object and records unseen texels.
 - overlaps [--fix] checks or repairs penetrations.
 - physics builds convex collision children and runs gravity for three seconds.
 All four accept --model INPUT.glb and --out NEW.glb.
 """
 
 
-def invocation(route: Route, minutes: float) -> list[str]:
+def invocation(route: Route, minutes: float, *, without_drafts: bool = False) -> list[str]:
     prompt = f"""Rebuild this room as a physically accurate 3D scene.
-You have {minutes:g} minutes from launch. Work in /room. Save a valid room.glb early,
-then update it atomically as you improve it. The session stops at the deadline.
-Use only /training/room.json, its listed JPEGs and axial uint16 mm depth (zero missing),
-/training/scan.glb and any supplied drafts in /training/drafts. Poses are camera-to-world
+You have {minutes:g} minutes across all rounds. Work in /room. Save a valid room.glb
+early, then update it atomically as you improve it. The session stops at the deadline.
+Use only the supplied room data in /training. This includes room.json, its listed JPEGs,
+axial uint16 mm depth (zero missing), and scan.glb. Poses are camera-to-world
 [x,y,z,qx,qy,qz,qw]. Stay in scan coordinates, metres, +Y up. Python, trimesh and Blender
 are available. Do not access login files, network services or other sessions.
 Match the visible geometry, colours and physical supports. Write a self-contained GLB
@@ -49,10 +54,10 @@ You can use room_bench.model.Model(meshes, rows).encode() on world-space trimesh
 Validate with room_bench.model.load_glb(data, final=True). The host writes room.json.
 Use check [model.glb] --out NEW_DIRECTORY for training scores and comparisons.
 Use propose [model.glb] to submit valid candidates. The host saves the latest accepted
-proposal, otherwise your final room.glb. Keep improving until done or time expires.
+proposal, otherwise your final room.glb. Keep improving until time expires.
 """
     if route == "C":
-        prompt += EXTRA
+        prompt += EXTRA.replace(DRAFTS, "") if without_drafts else EXTRA
     return [
         "claude",
         "-p",
@@ -62,7 +67,6 @@ proposal, otherwise your final room.glb. Keep improving until done or time expir
         "--effort",
         "high",
         "--safe-mode",
-        "--no-session-persistence",
         "--no-chrome",
         "--add-dir",
         "/training",
@@ -136,45 +140,77 @@ def records(path: Path) -> list[Row]:
     return result
 
 
-def select(job: Session, versions: list[Row], fallback: bytes) -> tuple[bytes, str]:
+def select(job: Session, versions: list[Row], fallback: bytes) -> tuple[bytes, str, bytes | None]:
+    last: bytes | None
+    try:
+        last = local(job.work, "room.glb").read_bytes()
+        load_glb(last, final=True).geometry()
+    except Exception:  # noqa: BLE001 - an interrupted GLB may fail in any decoder.
+        last = None
     for row in reversed(versions):
         if row["kept"]:
-            return local(job.judge, row["file"]).read_bytes(), row["file"]
-    try:
-        data = local(job.work, "room.glb").read_bytes()
-        load_glb(data, final=True).geometry()
-        return data, "room.glb"
-    except Exception:  # noqa: BLE001 - an interrupted GLB may fail in any decoder.
-        return fallback, "scan-fallback"
+            return local(job.judge, row["file"]).read_bytes(), row["file"], last
+    if last is not None:
+        return last, "room.glb", last
+    return fallback, "scan-fallback", None
+
+
+@dataclass
+class Progress:
+    """Accept only typed status events, including an interrupted final round."""
+
+    rounds: list[Row] = field(default_factory=list)
+    stop: Stop = Stop.SANDBOX
+    started: float | None = None
+    sig: int | None = None
+
+    async def read(self, stream: asyncio.StreamReader) -> None:
+        async for line in stream:
+            match line.split():
+                case [b"start", when]:
+                    self.started = float(when)
+                case [b"end", duration, raw]:
+                    code = int(raw)
+                    self.sig = -code if code < 0 else None
+                    self.rounds.append(
+                        {"seconds": float(duration), "exitCode": 128 - code if code < 0 else code}
+                    )
+                    self.started = None
+                case [b"stop", reason]:
+                    self.stop = Stop(reason.decode("ascii"))
 
 
 async def execute(
     job: Session, login: sandbox.Claude, judge: Path, proxy: Path, minutes: float
-) -> tuple[int, float]:
+) -> tuple[int, float, Progress]:
     start = time.monotonic()
     deadline = start + minutes * 60
     command = sandbox.command(
         job,
         judge,
-        invocation(job.route, minutes),
+        invocation(job.route, minutes, without_drafts=not (job.training / "drafts").is_dir()),
         https_socket=proxy,
         claude=login,
         deadline=deadline,
     )
-    # Only the builder tool protocol is persisted. Never forward CLI diagnostics,
-    # shell environment, chat content or login material to the host's logs.
+    # Only the bridge writes to this pipe. Claude stdout and stderr go to /dev/null.
     child = await asyncio.create_subprocess_exec(
         *command,
         cwd=job.work,
         env={},
         start_new_session=True,
         stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
     )
+    assert child.stdout is not None
+    progress = Progress()
+    reader = asyncio.create_task(progress.read(child.stdout))
+    hard_stop = False
     try:
         code = await wait_for(child.wait(), deadline - time.monotonic())
     except TimeoutError:
+        hard_stop = True
         code = 124
     finally:
         if child.returncode is None:
@@ -185,21 +221,21 @@ async def execute(
             except ProcessLookupError:
                 pass
             await child.wait()
-    return code, time.monotonic() - start
+        await reader
+    end = time.monotonic()
+    if hard_stop:
+        progress.stop = Stop.DEADLINE
+        if progress.started is not None:
+            progress.rounds.append({"seconds": deadline - progress.started, "exitCode": 124})
+    return code, end - start, progress
 
 
-def outcome(work: Path, code: int, source: str) -> Row:
+def outcome(progress: Progress, code: int, source: str) -> Row:
     """Only process status and fixed labels cross into the public report."""
-
-    def marked(name: str) -> bool:
-        path = work / name
-        return not path.is_symlink() and path.is_file()
-
-    exited = marked(".builder-exit")
-    deadline = code == 124 and not exited
+    deadline = progress.stop == Stop.DEADLINE
     sig = None
     reason = None
-    if code < 0 or (code > 128 and marked(".builder-signal")):
+    if code < 0 or (not deadline and progress.sig and code == 128 + progress.sig):
         sig = -code if code < 0 else code - 128
         phase = "sandbox" if code < 0 else "builder"
         try:
@@ -207,19 +243,28 @@ def outcome(work: Path, code: int, source: str) -> Row:
         except ValueError:  # Real-time signals may have no Python enum name.
             name = f"signal {sig}"
         reason = f"{phase} received {name} before deadline"
-    elif code and exited:
+    elif code and progress.stop in (Stop.SHORT, Stop.RETRIES, Stop.TOO_LITTLE_TIME):
         reason = f"builder exited {code} before deadline"
     elif code == 126:
         reason = "builder executable failed to start"
     elif code and not deadline:
         reason = f"sandbox startup exited {code} before builder launch"
+    elif not progress.rounds and progress.stop == Stop.TOO_LITTLE_TIME:
+        reason = "less than three minutes available for the first round"
     elif source == "scan-fallback":
         reason = (
             "no valid builder checkpoint at deadline"
             if deadline
             else "no valid builder checkpoint on exit"
         )
-    return {"exitCode": code, "signal": sig, "deadline": deadline, "failureReason": reason}
+    return {
+        "exitCode": code,
+        "signal": sig,
+        "deadline": deadline,
+        "failureReason": reason,
+        "rounds": progress.rounds,
+        "stopReason": progress.stop.value,
+    }
 
 
 async def run(
@@ -242,24 +287,32 @@ async def run(
         load_glb(backup, final=True).geometry()
         out.mkdir(parents=True, exist_ok=True)
         folder = out / f"{route}-{uuid.uuid4().hex}"
-        with judging(job.judge) as endpoint:
-            async with egress.proxy() as proxy:
-                # Staging and judge startup are outside the builder clock.
-                login.require_lifetime(minutes)
-                code, seconds = await execute(job, login, endpoint, proxy, minutes)
+        if minutes * 60 < MIN_ROUND:
+            code, seconds, progress = 0, 0.0, Progress(stop=Stop.TOO_LITTLE_TIME)
+        else:
+            with judging(job.judge) as endpoint:
+                async with egress.proxy() as proxy:
+                    # Staging and judge startup are outside the builder clock.
+                    login.require_lifetime(minutes)
+                    code, seconds, progress = await execute(job, login, endpoint, proxy, minutes)
         versions = records(job.judge / "versions.jsonl")
         logs = records(job.work / "tools.jsonl")
-        data, source = select(job, versions, backup)
+        data, source, last = select(job, versions, backup)
         info: Row = {
             "route": route,
             "model": MODEL,
             "effort": "high",
             "minutes": minutes,
             "withoutDrafts": without_drafts,
-            **outcome(job.work, code, source),
+            **outcome(progress, code, source),
+            "lastValid": last is not None,
+            "lastIdentical": last == data if last is not None else None,
             "saved": source,
         }
         write_room(folder, data, seconds=seconds, log=logs, versions=versions, run=info)
+        if last is not None:
+            with (folder / "last.glb").open("xb") as target:
+                target.write(last)
         for row in versions:
             if row["kept"]:
                 path = local(job.judge, row["file"])
