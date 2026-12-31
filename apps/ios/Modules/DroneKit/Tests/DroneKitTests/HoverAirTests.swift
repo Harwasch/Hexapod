@@ -73,7 +73,9 @@ private func measure(_ sigma: Double = 0.01) -> Fixture {
     f.telemetry.receivedAt = now
     let result = f.core.step(now: now, wish: f.wish, pose: f.pose, telemetry: f.telemetry,
       pictureAt: now, space: room, appAt: now, returnSeconds: 1)
-    #expect(result.sticks.forward > 0)
+    if face == 0 || face == 2 || face == 3 || face == 5 {
+      #expect(result.sticks == .neutral && result.reason == .noDraughtStop)
+    } else { #expect(result.sticks.forward > 0) }
     #expect(f.core.windAllowance == (face == 6 ? 0.20 : 0.45))
   }
   var f = ready
@@ -122,7 +124,7 @@ private struct Partition: AirflowSpace {
   #expect(f.core.windAllowance == 0.20)
   f.wish = .init(phase: .explore, velocity: [0,0,-0.1])
   tick(129, Partition())
-  #expect(f.core.windAllowance == 0.20 && f.core.rotorWashAllowance == 0.12)
+  #expect(f.core.windAllowance == 0.45 && f.core.rotorWashAllowance == 0.12)
   tick(130, outside)
   #expect(f.core.windAllowance == 0.45)
   var air = HoverAir()

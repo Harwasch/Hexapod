@@ -9,6 +9,8 @@ private struct Jambs: FreeSpace {
   func speedLimit(at: SIMD3<Double>, along: SIMD3<Double>) -> Double { speed }
   func freeTravel(from p: SIMD3<Double>, along u: SIMD3<Double>,
     halfExtents h: SIMD3<Double>, limit: Double) -> Double {
+    // Decline a separate surface survey. Keep full 0.12 m/s wash.
+    if u.x == 1 && limit == 0.001 { return 0 }
     let q = p + u * limit
     guard max(abs(p.x), abs(q.x)) + h.x < halfWidth,
       max(abs(p.y), abs(q.y)) + h.y < 1.12 else { return 0 }
@@ -40,7 +42,7 @@ private struct PassageBudget {
     body + spread + 0.08 + max(capture, 0.03) + (roomAir + 0.12) * windTime + rateError * elapsed
   }
 
-  func moving(halfWidth: Double) -> Bool {
+  func moving(halfWidth: Double, halo: Double = 0) -> Bool {
     var profile = neoProfile
     profile.wind = roomAir
     var f = Fixture(core: testCore(profile))
@@ -54,19 +56,20 @@ private struct PassageBudget {
     f.pose.time = now - age
     f.telemetry.receivedAt = now
     let decision = f.core.step(now: now, wish: f.wish, pose: f.pose, telemetry: f.telemetry,
-      pictureAt: f.pose.time, space: Jambs(halfWidth: halfWidth, speed: speed), appAt: now,
+      pictureAt: f.pose.time, space: Jambs(halfWidth: halfWidth + halo, speed: speed), appAt: now,
       returnSeconds: 1)
     // With the local cap set to the intended speed, shortening would leave
     // insufficient room for the measured stop. Never count creeping as a pass.
     return decision.sticks.forward == speed / 3
   }
 
-  // Solve the behavioural threshold without using any model formula.
+  // Isolate the radial budget outside the metre exclusion. Actual
+  // unexpanded doorway trials below must all be refused.
   func measuredHalf() -> Double {
     var lo = 0.0, hi = 1.3
     for _ in 0..<36 {
       let mid = (lo + hi) / 2
-      if moving(halfWidth: mid) { hi = mid } else { lo = mid }
+      if moving(halfWidth: mid, halo: 1) { hi = mid } else { lo = mid }
     }
     return hi
   }
@@ -107,8 +110,8 @@ private struct PassageBudget {
 @Test func neutralDeadlineAndDeliveryAreOneReactionInterval() {
   let input = StickInput(sticks: Sticks(right: 0, up: 0, forward: 0.1, turn: 0), time: 0)
   let t = Fixture().telemetry
-  #expect(input.value(at: 0.249, telemetry: t, profile: neoProfile, landing: false) != .neutral)
-  #expect(input.value(at: 0.250, telemetry: t, profile: neoProfile, landing: false) == .neutral)
+  #expect(input.value(at: 0.249, telemetry: t, profile: testProfile, landing: false) != .neutral)
+  #expect(input.value(at: 0.250, telemetry: t, profile: testProfile, landing: false) == .neutral)
   // A last moving packet may still be in transit at 249 ms. Expiry at
   // the sender does not establish that the aircraft has received neutral.
   for age in [0.0, 0.074, 0.091] {
@@ -119,7 +122,7 @@ private struct PassageBudget {
   }
 }
 
-@Test func deliberateDoorPassagesFitAtTheFirstWholeCentimetre() {
+@Test func deliberateDoorPassagesCloseEvenWhenTheFiniteEnvelopeFits() {
   // F's original real-tracker doorway and home samples. Hold the median
   // capture bound fixed while varying age, then pair both marginal P95s.
   for (age, capture) in [(0.074, 0.1604), (0.091, 0.1604), (0.091, 0.2079),
@@ -128,7 +131,9 @@ private struct PassageBudget {
       for error in [0.24, 0.10, 0.05, 0.03] {
         let p = PassageBudget(speed: speed, age: age, capture: capture, rateError: error)
         let cm = Int(200 * p.half) + 1
-        #expect(p.moving(halfWidth: Double(cm) / 200))
+        #expect(!p.moving(halfWidth: Double(cm) / 200))
+        #expect(p.moving(halfWidth: Double(cm) / 200, halo: 1))
+        #expect(!p.moving(halfWidth: Double(cm - 1) / 200, halo: 1))
         #expect(!p.moving(halfWidth: Double(cm - 1) / 200))
         #expect(abs(p.measuredHalf() - p.half) < 1e-9)
         print("Passage", age, capture, speed, error, cm, p.half, p.stop, p.elapsed, p.spread)
