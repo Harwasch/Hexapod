@@ -334,7 +334,7 @@ struct WidePass {
       let up = Point(0, 1, 0)
       let box = nominal + lowRadius
       if now >= descendUntil,
-        map.freeTravel(from: p, along: up, halfExtents: box, limit: 1.45) < 0.96,
+        map.freeTravel(from: p, along: up, halfExtents: box, limit: 1.5) < 1.44,
         map.freeTravel(from: p, along: -up, halfExtents: box, limit: 2) >= 1.92
       {
         descendUntil = now + 1.8
@@ -384,6 +384,21 @@ struct WidePass {
           speed = curved
           direction = unit
         }
+      }
+    }
+    // A projected corner can be closed at cruise height even when
+    // there is a full lower corridor. Move vertically first in that
+    // case, then retry the same long leg.
+    if !returning && !near && pose.source == .camera && speed < 0.32 && p.y > home.y + 1.5,
+      map.freeTravel(
+        from: p, along: Point(0, -1, 0), halfExtents: nominal + lowRadius + 0.25, limit: 1.5) == 1.5
+    {
+      let down = Point(0, -1, 0)
+      let descent = min(0.5, limit(down))
+      if descent > speed {
+        speed = descent
+        direction = down
+        descendUntil = now + 1.8
       }
     }
     if !returning && pinched && speed == 0 && (legStart - p).length > 4 && lanes.count == 1 {
@@ -444,7 +459,7 @@ struct WidePass {
         gimbalPitch: !returning && searching < 0.35 && speed > 0.35 ? -1.1 : -0.14)
     }
     let cycle = (now - start).truncatingRemainder(dividingBy: 8)
-    let overview = now < horizonUntil ? 0.56 : min(1.24, 0.58 + (p.y - home.y) * 0.09)
+    let overview = now < horizonUntil ? 0.43 : min(1.24, 0.58 + (p.y - home.y) * 0.09)
     let homePitch = deltaHome.length < 4 ? profile.gimbalRange.lowerBound : -0.85
     let pitch: Double
     if returning {
@@ -454,7 +469,14 @@ struct WidePass {
     } else if broadside && now >= horizonUntil {
       pitch = -0.82
     } else {
-      pitch = cycle < 1.8 ? -0.08 : near ? -1.30 : -overview
+      // Only lift the camera for another forward depth pair where
+      // the next few seconds of transit are not already mapped.
+      let probe =
+        cycle < 1.8
+        && map.freeTravel(
+          from: p, along: direction, halfExtents: nominal + lowRadius,
+          limit: 4) < 4
+      pitch = probe ? -0.08 : near ? -1.30 : -overview
     }
     let move = min(speed, range * 1.2)
     speedRule = move < speed ? "standoff" : "clearance"
