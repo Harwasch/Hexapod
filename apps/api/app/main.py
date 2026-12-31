@@ -419,10 +419,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return response
 
     @app.exception_handler(NotFoundError)
-    async def not_found_handler(_: Request, exc: NotFoundError) -> JSONResponse:
-        if (
-            settings.organizations
-            and getattr(getattr(_.state, "caller", None), "kind", None) == "customer"
+    async def not_found_handler(request: Request, exc: NotFoundError) -> JSONResponse:
+        if settings.organizations and (
+            getattr(request.state, "customer_sign_in", False)
+            or getattr(getattr(request.state, "caller", None), "kind", None) == "customer"
+            or request.url.path == "/api/v1/shares/open"
         ):
             return _problem(status.HTTP_404_NOT_FOUND, "Not found", "Not found")
         return _problem(status.HTTP_404_NOT_FOUND, "Not found", str(exc), code=exc.code)

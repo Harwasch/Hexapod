@@ -592,6 +592,8 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
         if settings.organizations:
             db = session()
             audit.context(db, request)
+            # Identity is verified before resolving the selected membership.
+            request.state.customer_sign_in = True
             selected = request.headers.getlist("x-organization")
             if len(selected) > 1:
                 raise NotFoundError("organization", "")
@@ -881,15 +883,13 @@ def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
         # Reads the founder's places as before; never a customer's, and never by a grant.
         caller.owner_id = FOUNDER_ACCOUNT_ID
     if caller.kind == "customer":
-        if settings.organizations:
-            if not caller.age_confirmed and not _matches(_BEFORE_AGE, method, path):
-                raise ForbiddenError("Confirm your age to continue.")
-            _authorize(request, caller, operation, lazy)
-        elif not _matches(_CUSTOMER, method, path):
+        if not settings.organizations and not _matches(_CUSTOMER, method, path):
             raise ForbiddenError("Not available to your account.")
-        caller.customer_route = True
         if not caller.age_confirmed and not _matches(_BEFORE_AGE, method, path):
             raise ForbiddenError("Confirm your age to continue.")
+        if settings.organizations:
+            _authorize(request, caller, operation, lazy)
+        caller.customer_route = True
     if caller.kind == "place-key":
         assert caller.place_key is not None
         place_keys.allow(caller.place_key, method, path, request.path_params)

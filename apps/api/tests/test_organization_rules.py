@@ -146,6 +146,12 @@ def test_sync_preflight(api: TestClient, db: Session) -> None:
     settings.organizations = True
     with pytest.raises(RuntimeError, match="sync"):
         organizations.check_sync(db, settings)
+    from app.main import create_app
+
+    candidate = create_app(settings)
+    candidate.dependency_overrides.update(api.app.dependency_overrides)  # type: ignore[attr-defined]
+    with pytest.raises(RuntimeError, match="sync"), TestClient(candidate):
+        pytest.fail("Startup must check legacy state before serving requests")
     assert organizations.sync(db, settings, write=False) > 0
     assert not db.scalar(select(Membership).where(Membership.account_id == home))
     assert organizations.sync(db, settings, write=True) > 0
@@ -851,7 +857,14 @@ def test_replacement_signs_in_first(api: TestClient, db: Session) -> None:
     new = login(api, "new")
     payload = {"operatorToken": settings.api_write_token}
     assert api.post(V + "/me/founder", headers=old, json=payload).is_success
-    assert "founder.linked" in actions(db, FOUNDER_ACCOUNT_ID)
+    assert db.scalar(
+        select(AuditEvent.id).where(
+            AuditEvent.account_id == FOUNDER_ACCOUNT_ID,
+            AuditEvent.action == "founder.linked",
+            AuditEvent.target_id == previous,
+            AuditEvent.actor_id == previous,
+        )
+    )
     settings.organizations = False
     assert api.post(V + "/me/founder", headers=new, json=payload).is_success
     settings.organizations = True
@@ -886,3 +899,16 @@ def test_claimed_key_and_recording(api: TestClient, db: Session, sent: list[str]
     assert api.get(V + f"/scenes/{p.id}", headers=bearer(key)).is_success
     assert api.delete(V + f"/memberships/{who}", headers=a).is_success
     assert api.get(V + f"/scenes/{p.id}", headers=bearer(key)).status_code == 401
+
+
+def test_missing_resource_wording(api: TestClient) -> None:
+    h = login(api, "member")
+    missing = api.get(V + f"/scenes/{uuid4()}", headers=h)
+    assert missing.status_code == 404
+    for response in (
+        api.get(V + "/me", headers=h | {"X-Organization": str(uuid4())}),
+        api.get(V + "/memberships", headers=h | {"X-Organization": "invalid"}),
+        api.post(V + "/shares/open", json={"token": "x" * 43}),
+    ):
+        assert response.status_code == 404
+        assert response.json() == missing.json()
