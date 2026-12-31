@@ -126,7 +126,7 @@ func recordedHome() async throws {
   let tape = try await load(DroneTracker(), folder: folder)
   let depths = tape.rows.filter { $0.2 != nil }.count
   print("DroneTracker replay", tape.rows.count, "pictures", depths, "depth frames")
-  #expect(tape.rows.count == 1675)
+  #expect(tape.rows.count == 1675 && depths == 8)
   var scores = [MotionCounts]()
   for baseline in [true, false] {
     let explorer = DroneExplorer(trackerAware: !baseline)
@@ -136,7 +136,10 @@ func recordedHome() async throws {
     scores.append(counts)
   }
   #expect(scores[0].flown == scores[1].flown)
-  #expect(scores[0].turns == 1022)
+  #expect(scores[0].turns == 1022 && scores[0].goalChanges == 294 && scores[0].reversals == 292)
+  #expect(scores[1].turns < scores[0].turns && scores[1].goalChanges < scores[0].goalChanges)
+  #expect(scores[1].reversals < scores[0].reversals)
+  #expect(scores[1].requested > 0)
 }
 
 @Test func translationWhileTurningIsOneActionEvenAcrossAChangeOfGoal() {
