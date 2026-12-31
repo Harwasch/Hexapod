@@ -15,6 +15,12 @@ from fullres_photo import pose7
 
 FILE = "photo-poses.json.gz"
 
+# LR1, 2026-12-30. Held-out turn error (median/p90 degrees) in successive
+# 1 s gap bins, starting at 0 s. Uncorrected 1.46/2.57.
+# All 176 registered frames: 0.22/1.57, 0.37/1.93, 0.52/1.92.
+# At least 20 matches (148): 0.12/0.36, 0.18/0.58, 0.32/0.74, 0.49/1.01, 0.59/1.11.
+MIN_MATCHED_POINTS = 20
+
 
 def track(frames: list[dict[str, Any]], first: int, started: str) -> dict[str, Any]:
     # Same clock and unmodified trajectory as photo.json. The solver's frame log
@@ -61,6 +67,9 @@ def document(
             )
         else:
             image = images[name]
+            if image.get("points3D", 0) < MIN_MATCHED_POINTS:
+                # Leave this time in the raw track for estimation, just like an unchosen frame.
+                continue
             pose = bundle.camera_to_world(
                 sfm.quat_to_matrix(image["qvec"]), np.array(image["tvec"])
             )

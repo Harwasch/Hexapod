@@ -219,7 +219,7 @@ def test_every_level_is_resized_by_the_lidar(
         height=240,
         params=dict(fx=500, fy=510, cx=159, cy=121, k1=0.1, k2=-0.02, p1=0.001, p2=0.002),
     )
-    image = dict(name="a.jpg", cameraId=1, qvec=[0, 1, 0, 0], tvec=[-1, 0, 0])
+    image = dict(name="a.jpg", cameraId=1, points3D=20, qvec=[0, 1, 0, 0], tvec=[-1, 0, 0])
     (ctx.input("poses") / "poses.json").write_text(
         json.dumps(dict(images=[image], cameras=[lens], refinement={}))
     )

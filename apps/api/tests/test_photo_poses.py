@@ -75,9 +75,16 @@ def inputs(frames: list[dict[str, Any]], root: Path) -> tuple[Path, Path]:
             dict(row, phoneTransform=row["transform"], transform=normalized.ravel().tolist())
         )
         if i != 18:
-            r, t = bundle.world_to_camera(SHIFT @ raw)
+            # A poorly constrained camera should not displace itself or frame 6.
+            r, t = bundle.world_to_camera(raw if i == 12 else SHIFT @ raw)
             images.append(
-                dict(name=name, cameraId=1, qvec=bundle.quaternion(r).tolist(), tvec=t.tolist())
+                dict(
+                    name=name,
+                    cameraId=1,
+                    qvec=bundle.quaternion(r).tolist(),
+                    tvec=t.tolist(),
+                    points3D=19 if i == 12 else 20,
+                )
             )
     lens = dict(
         id=1, model="PINHOLE", width=1280, height=720, params=dict(fx=1000, fy=1000, cx=640, cy=360)
@@ -113,7 +120,9 @@ def test_room_projection_and_replacement(
     pipeline.write(out, meta, poses, SIZE)
     mesh_publish.publish(db, scan.capture_id, job.id, out)
     rows = {r.frame_index: r for r in db.scalars(select(PhotoPose))}
-    assert rows[6].status == "estimated" and rows[18].status == "rejected"
+    assert rows[0].status == rows[24].status == "solved"
+    assert rows[6].status == rows[12].status == "estimated"
+    assert rows[18].status == "rejected"
     before = {e.id: e for e in snapshot(head.id, db).elements}
     after = {e["id"]: e for e in scan_snapshot(head.id, db)["elements"]}
     assert rows[18].element_id not in after
@@ -193,6 +202,9 @@ def test_surface_choice_and_failure(
     def first_pose() -> list[float]:
         return next(e["pose"] for e in scan_snapshot(head.id, db)["elements"] if "lens" in e)
 
+    # Quick cameras are the phone's, even for weak or dropped solve frames.
+    quick_rows = {r.frame_index: r.status for r in db.scalars(select(PhotoPose))}
+    assert quick_rows[12] == quick_rows[18] == "solved"
     expected = arkit(frames[0])
     expected[1, 3] = 0.09 * 0.96
     assert first_pose() == pytest.approx(pose_of(PLACE @ expected))
@@ -233,12 +245,39 @@ def test_recover_saved_solve(db: Session, tmp_path: Path, scan_files: Files) -> 
 
 def test_gap() -> None:
     a = PhotoPose(frame_us=0, delta=[1, 0, 0, 0, 0, 0, 0, 1])
-    b = PhotoPose(frame_us=photo_poses.MAX_GAP_US, delta=[1, 2, 0, 0, 0, 0, 1, 0])
+    b = PhotoPose(frame_us=3_000_000, delta=[1, 2, 0, 0, 0, 0, 1, 0])
     raw = [1.0, 0, 0, 0, 0, 0, 1]
     mid = photo_poses.estimate([a, b], b.frame_us // 2, raw, 1)
     assert mid and mid.pose and mid.pose[:3] == pytest.approx([1, 1, 0])
     b.frame_us += 1
-    assert photo_poses.estimate([a, b], 1, raw, 1) is None
+    assert photo_poses.estimate([a, b], b.frame_us // 2, raw, 1) is None
+
+
+def test_hold_the_nearest_correction_at_ends_and_inside_long_gaps() -> None:
+    a = PhotoPose(frame_us=2_000_000, delta=[2, 1, 0, 0, 0, 0, 0, 1], lens={"fx": 100})
+    b = PhotoPose(frame_us=6_000_000, delta=[1, 0, 2, 0, 0, 0, 1, 0], lens={"fx": 200})
+    raw = [1.0, 0, 0, 0, 0, 0, 1]
+    for us in (1_000_000, 3_000_000, 5_000_000, 7_000_000):
+        row = photo_poses.estimate([a, b], us, raw, 1)
+        assert row and row.status == "estimated"
+        if us < 4_000_000:
+            assert row.lens == a.lens and row.pose == pytest.approx([3, 0, 0, 0, 0, 0, 1])
+        else:
+            assert row.lens == b.lens and row.pose == pytest.approx([-1, 2, 0, 0, 0, 1, 0])
+    for us in (999_999, 3_000_001, 4_999_999, 7_000_001):
+        assert photo_poses.estimate([a, b], us, raw, 1) is None
+    assert photo_poses.estimate([a], 1_500_000, raw, 1)
+    assert photo_poses.estimate([], 1_500_000, raw, 1) is None
+
+
+def test_quick_keeps_its_original_interpolation_without_holds() -> None:
+    a = PhotoPose(first=True, frame_us=500_000, delta=[1, 0, 0, 0, 0, 0, 0, 1])
+    b = PhotoPose(first=True, frame_us=2_500_000, delta=a.delta)
+    raw = [1.0, 0, 0, 0, 0, 0, 1]
+    assert photo_poses.estimate([a, b], 1_000_000, raw, 1)
+    assert photo_poses.estimate([a, b], 0, raw, 1) is None
+    b.frame_us += 1
+    assert photo_poses.estimate([a, b], 1_000_000, raw, 1) is None
 
 
 def test_carry_the_path_on_synthetic_walks() -> None:

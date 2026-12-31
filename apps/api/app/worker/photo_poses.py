@@ -24,11 +24,14 @@ from app.worker import photo
 
 log = logging.getLogger(__name__)
 FILE = "photo-poses.json.gz"
-# 2026-12-30, LR1, leave each of 176 solved cameras out between its neighbours
-# before mesh scaling. At gaps <= 2 s (161 predictions), median/p90 errors fell
-# from 12.52/18.80 to 3.71/14.50 mm and from 1.46/2.61 to 0.12/0.85 degrees.
-# At 2-3 s (8 predictions) p90 rotation got worse, 2.67 to 3.48 degrees.
-MAX_GAP_US = 2_000_000
+# LR1, 2026-12-30. Held-out turn error (median/p90 degrees) with 148 anchors
+# of 176 frames, raw 1.46/2.57. In 1 s gap bins from 0 to 5 s the errors were
+# 0.12/0.36, 0.18/0.58, 0.32/0.74, 0.49/1.01, 0.59/1.11.
+MAX_GAP_US = 3_000_000
+# Holding one correction gave 0.20/0.51 at 0-0.5 s and 0.34/0.75 at 0.5-1 s.
+MAX_HOLD_US = 1_000_000
+# Quick surfaces still use the phone path, without a refined solve.
+QUICK_GAP_US = 2_000_000
 
 
 def _validate(row: dict[str, Any]) -> None:
@@ -63,29 +66,37 @@ def _validate(row: dict[str, Any]) -> None:
 def estimate(anchors: list[PhotoPose], us: int, raw: list[float], index: int) -> PhotoPose | None:
     from scipy.spatial.transform import Rotation, Slerp  # type: ignore[import-untyped]
 
+    if not anchors:
+        return None
     i = bisect_left(anchors, us, key=lambda a: a.frame_us)
-    if not 0 < i < len(anchors):
-        return None
-    a, b = anchors[i - 1 : i + 1]
-    gap = b.frame_us - a.frame_us
-    if gap > MAX_GAP_US:
-        return None
-    u = (us - a.frame_us) / gap
-    assert a.delta and b.delta
-    x, y = np.array(a.delta), np.array(b.delta)
-    turn = Slerp([0, 1], Rotation.from_quat([x[4:], y[4:]]))(u)
-    scale, *shift = (1 - u) * x[:4] + u * y[:4]
+    neighbours = anchors[max(0, i - 1) : i + 1]
+    nearest = min(neighbours, key=lambda a: abs(us - a.frame_us))
+    gap = neighbours[-1].frame_us - neighbours[0].frame_us
+    limit = QUICK_GAP_US if nearest.first else MAX_GAP_US
+    if 0 < gap <= limit:
+        a, b = neighbours
+        u = (us - a.frame_us) / gap
+        assert a.delta and b.delta
+        x, y = np.array(a.delta), np.array(b.delta)
+        turn = Slerp([0, 1], Rotation.from_quat([x[4:], y[4:]]))(u)
+        scale, *shift = (1 - u) * x[:4] + u * y[:4]
+    else:
+        if nearest.first or abs(us - nearest.frame_us) > MAX_HOLD_US:
+            return None
+        assert nearest.delta
+        scale, *shift = nearest.delta[:4]
+        turn = Rotation.from_quat(nearest.delta[4:])
     centre = scale * turn.apply(raw[:3]) + shift
     rotation = turn * Rotation.from_quat(raw[3:])
     return PhotoPose(
-        job_id=a.job_id,
-        capture_id=a.capture_id,
-        first=a.first,
+        job_id=nearest.job_id,
+        capture_id=nearest.capture_id,
+        first=nearest.first,
         frame_us=us,
         frame_index=index,
         status="estimated",
         pose=[*centre.tolist(), *rotation.as_quat().tolist()],
-        lens=a.lens if u <= 0.5 else b.lens,
+        lens=nearest.lens,
     )
 
 
