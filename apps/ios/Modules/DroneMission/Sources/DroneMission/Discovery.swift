@@ -12,12 +12,17 @@ public protocol MissionMap {
 public struct MissionCell: Sendable {
   public enum Passage: String, Sendable { case doorway, gate, gap }
   public let x, z, level: Int
+  /// What scanning this one cell takes. The cells of an area add up.
   public let lower, upper, coverage, batteryPercent: Double
+  /// Flying here and back, which an area pays only once.
+  public let travelPercent: Double
   public let roof: Bool
   public let passage: Passage?
   public init(x: Int, z: Int, level: Int = 0, lower: Double, upper: Double,
-    roof: Bool, coverage: Double, batteryPercent: Double, passage: Passage? = nil)
+    roof: Bool, coverage: Double, batteryPercent: Double, passage: Passage? = nil,
+    travelPercent: Double = 0)
   {
+    self.travelPercent = travelPercent
     (self.x, self.z, self.level, self.lower, self.upper) = (x, z, level, lower, upper)
     (self.roof, self.coverage, self.batteryPercent, self.passage) = (roof, coverage, batteryPercent, passage)
   }
@@ -33,7 +38,11 @@ public struct AreaDiscovery: Sendable {
   private var scale: Double?
   public init() {}
 
-  public mutating func discover(_ map: some MissionMap) -> [FoundArea] {
+  /// With a mission, ground beyond its outlines becomes areas of its own. Their outline is one the
+  /// drone can fly in, from ground it is already allowed on through the passage that leads there.
+  public mutating func discover(_ map: some MissionMap, mission: Mission? = nil,
+    halfExtents: SIMD3<Double> = .zero) -> [FoundArea]
+  {
     let step = map.step
     guard step.isFinite, step > 0, scale == nil || step == scale else { return [] }
     var grid = [Grid: MissionCell]()
@@ -42,6 +51,7 @@ public struct AreaDiscovery: Sendable {
       guard (-1_000_000...1_000_000).contains(p.x), (-1_000_000...1_000_000).contains(p.z),
         cell.lower.isFinite, cell.upper.isFinite, cell.lower < cell.upper,
         (0...1).contains(cell.coverage), (0...100).contains(cell.batteryPercent),
+        cell.travelPercent.isFinite, cell.travelPercent >= 0,
         grid.updateValue(cell, forKey: p) == nil else { return [] }
     }
     scale = step
@@ -62,6 +72,16 @@ public struct AreaDiscovery: Sendable {
       }
     }
 
+    let allowed = mission?.mayFly.map(\.proposal) ?? []
+    let beyond = mission == nil ? [] : Set(grid.keys.filter { p in
+      !allowed.contains { area in
+        // The whole cell, so that no area reaches past an outline by half of one.
+        [[-1.0, -1], [1, -1], [1, 1], [-1, 1]].allSatisfy {
+          area.contains(centre(p, step) + $0 * (step / 2 - 1e-6))
+        } && grid[p]!.lower < area.ceiling ?? .infinity
+          && grid[p]!.upper > area.floor ?? -.infinity
+      }
+    })
     var remaining = Set(grid.keys).subtracting(portals.keys)
     var parts: [[Grid]] = []
     for start in remaining.sorted(by: before) where remaining.remove(start) != nil {
@@ -71,34 +91,43 @@ public struct AreaDiscovery: Sendable {
         index += 1
         for d in offsets {
           let n = p &+ d
-          if let next = grid[n], next.roof == cell.roof,
+          if let next = grid[n], next.roof == cell.roof, beyond.contains(n) == beyond.contains(p),
             next.lower < cell.upper, cell.lower < next.upper, remaining.remove(n) != nil
           { queue.append(n) }
         }
       }
       let lower = queue.map { grid[$0]!.lower }.max()!
       let upper = queue.map { grid[$0]!.upper }.min()!
-      if lower < upper, let ring = contour(Set(queue), step: step), ring.count <= 512 {
+      if lower < upper || beyond.contains(start), let ring = contour(Set(queue), step: step), ring.count <= 512 {
         parts.append(queue)
       } else {
         parts.append(contentsOf: rectangles(queue, grid))
       }
     }
     var next: [Grid: String] = [:], used = Set<String>(), result: [FoundArea] = []
+    // Too small to ask about, or not seen well enough yet: it can only be a way to something.
+    var ways = Set(portals.keys)
+    for part in parts where beyond.contains(part[0]) && Double(part.count) * step * step < 1 {
+      ways.formUnion(part)
+    }
+    let taken = Set(mission.map { ($0.scan + $0.mayFly).map(\.id) } ?? [])
     parts.sort { $0.count == $1.count ? before($0[0], $1[0]) : $0.count > $1.count }
     for part in parts {
-      let start = part[0], roof = grid[start]!.roof
+      let start = part[0], roof = grid[start]!.roof, outside = beyond.contains(start)
       var matches = [String: Int]()
       var kinds = Set<MissionCell.Passage>()
       var exterior = false
       var lower = -Double.infinity, upper = Double.infinity, cost = 0.0, coverage = 0.0
+      var travel = Double.infinity
       for p in part {
         let cell = grid[p]!
         lower = max(lower, cell.lower)
         upper = min(upper, cell.upper)
         cost += cell.batteryPercent
+        travel = min(travel, cell.travelPercent)
         coverage += cell.coverage
-        if let id = previous[p], !used.contains(id) { matches[id, default: 0] += 1 }
+        // What turns up behind an area someone added is new ground, not more of what they saw.
+        if let id = previous[p], !used.contains(id), !outside || !taken.contains(id) { matches[id, default: 0] += 1 }
         for d in offsets {
           let n = p &+ d
           if let portal = portals[n] { kinds.insert(portal) }
@@ -119,16 +148,76 @@ public struct AreaDiscovery: Sendable {
       else if kinds.contains(.doorway) { kind = .doorway }
       else if kinds.contains(.gap) { kind = .gap }
       else { kind = roof ? .room : .ground }
+      if outside { (lower, upper) = Self.span(part.map { grid[$0]! }) }
       guard lower < upper, let outline = contour(Set(part), step: step) else { continue }
-      let area = AreaProposal(id: id, name: kind.rawValue.capitalized, source: .found,
+      var area = AreaProposal(id: id, name: kind.rawValue.capitalized, source: .found,
         outline: outline, error: step / 2, floor: lower, ceiling: upper)
+      // A first glimpse through a doorway isn't worth a question yet.
+      if outside, let mission, Double(part.count) * step * step >= 1,
+        let way = flyable(part, grid, beyond, ways, mission, halfExtents, step, like: area)
+      { area = way }
       if area.isValid {
         result.append(FoundArea(area: area, kind: kind, coverage: coverage / Double(part.count),
-          batteryPercent: min(100, cost)))
+          batteryPercent: min(100, cost + travel)))
       }
     }
     previous = next
     return result
+  }
+
+  /// All the heights the drone fits at. Through a doorway it sees no height in every cell of the room
+  /// behind, and one height for all of them would hide the room. Like the room it starts in, the
+  /// outline only bounds it: each move still needs air the guard has seen free.
+  private static func span(_ cells: [MissionCell]) -> (Double, Double) {
+    (cells.map(\.lower).min()!, cells.map(\.upper).max()!)
+  }
+
+  private func centre(_ p: Grid, _ step: Double) -> SIMD2<Double> {
+    [(Double(p.x) + 0.5) * step, (Double(p.z) + 0.5) * step]
+  }
+
+  /// Cells say where the middle of the drone fits. A permission has to hold all of it, so the outline
+  /// is wider by exactly that. It starts at the nearest cell the drone may already be in, and never
+  /// takes in other unconfirmed ground on the way except a passage or a scrap of floor.
+  private func flyable(_ part: [Grid], _ grid: [Grid: MissionCell], _ beyond: Set<Grid>,
+    _ ways: Set<Grid>, _ mission: Mission, _ halfExtents: SIMD3<Double>,
+    _ step: Double, like area: AreaProposal) -> AreaProposal?
+  {
+    let box = Mission.swept(halfExtents)
+    var queue = part.sorted(by: before), from: [Grid: Grid] = [:], index = 0
+    var seen = Set(part)
+    var way: [Grid]?
+    while way == nil, index < queue.count {
+      let p = queue[index], cell = grid[p]!
+      index += 1
+      if !beyond.contains(p), mission.allows([(Double(p.x) + 0.5) * step,
+        (cell.lower + cell.upper) / 2, (Double(p.z) + 0.5) * step], halfExtents: box)
+      {
+        var path = [p]
+        while let last = from[path.last!] { path.append(last) }
+        way = path
+      }
+      for d in Self.offsets {
+        let n = p &+ d
+        guard let next = grid[n], next.lower < cell.upper, cell.lower < next.upper,
+          !beyond.contains(n) || ways.contains(n), seen.insert(n).inserted else { continue }
+        from[n] = p
+        queue.append(n)
+      }
+    }
+    guard let way else { return nil }
+    let core = Set(part).union(way)
+    let (lower, upper) = Self.span(core.map { grid[$0]! })
+    let reach = Int(max(1, ((hypot(box.x, box.z) + area.error) / step - 0.5).rounded(.up)))
+    var ground = Set<Grid>()
+    for p in core {
+      for x in -reach...reach { for z in -reach...reach { ground.insert(p &+ [x, 0, z]) } }
+    }
+    guard let outline = contour(ground, step: step), outline.count <= 512 else { return nil }
+    let height = box.y + area.error
+    let result = AreaProposal(id: area.id, name: area.name, source: .found, outline: outline,
+      error: area.error, floor: lower - height, ceiling: min(upper + height, mission.heightLimit))
+    return result.isValid ? result : nil
   }
 
   private func before(_ a: Grid, _ b: Grid) -> Bool { (a.y,a.z,a.x) < (b.y,b.z,b.x) }
@@ -214,7 +303,7 @@ public struct MissionEvents: Sendable {
     var events: [MissionEvent] = [], cost = 0.0
     for a in areas {
       if !mission.scan.contains(where: { $0.id == a.id }) {
-        if !adjacent.contains(a.id), isAdjacent(a.area, to: mission.scan) {
+        if !adjacent.contains(a.id), isAdjacent(a.area, to: mission) {
           adjacent.insert(a.id)
           events.append(.adjacent(a.id))
         }
@@ -244,9 +333,10 @@ public struct MissionEvents: Sendable {
 
   private enum Relation { case covered, adjacent, separate }
 
-  private func isAdjacent(_ a: AreaProposal, to scan: [Area]) -> Bool {
-    var touches = false
-    for area in scan {
+  private func isAdjacent(_ a: AreaProposal, to mission: Mission) -> Bool {
+    // Reaching past where the drone may fly is new ground, wherever the scan itself is.
+    var touches = mission.mayFly.contains { relation(a, $0) == .adjacent }
+    for area in mission.scan {
       switch relation(a, area) {
       case .covered: return false
       case .adjacent: touches = true
