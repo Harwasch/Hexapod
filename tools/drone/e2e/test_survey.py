@@ -11,6 +11,11 @@ def picture(i):
         "n": i,
         "leg": 0,
         "delivered": True,
+        "source": "camera",
+        "cameraLock": True,
+        "clearance": 1,
+        "ground": [0, 0, 0],
+        "anchored": True,
         "body": {"position": [0, 1, -i * 0.1], "rotation": [0, 0, 0, 1]},
         "estimate": {
             "position": [0.04, 1.02, -i * 0.101 - 0.01],

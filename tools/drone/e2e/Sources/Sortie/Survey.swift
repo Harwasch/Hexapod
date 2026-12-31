@@ -1,7 +1,8 @@
 import DroneKit
 import DroneSimulated
-import DroneTrack
 import Foundation
+
+@testable import DroneTrack
 
 /// Kinematic camera fixture. No wishes, commands, or feedback from the estimator.
 /// Times are relative to the first exposure. Positions use metres, +Y up.
@@ -106,6 +107,22 @@ private struct SurveyFrame: Encodable {
   let estimate: Pose?
   let bound: Double?
   let sensor: SensorReading
+  let clearance: Double
+  let ground: P?
+  let anchored, cameraLock: Bool
+  let loops: Int?
+
+  // Scoring only. Reconstruct the actual centre pixel, distinguishing
+  // ground from nearer occluders in the rendered view.
+  static func patch(_ view: DepthView, _ world: SimulatedWorld) -> P? {
+    let x = view.width / 2
+    let y = view.height / 2
+    let u = ((Double(x) + 0.5) / Double(view.width) - view.lens.cx) / view.lens.fx
+    let v = ((Double(y) + 0.5) / Double(view.height) - view.lens.cy) / view.lens.fy
+    let depth = Double(view.metres[y * view.width + x])
+    let hit = view.camera.position + view.camera.rotate(P(u, -v, -1)) * depth
+    return depth > 0 && abs(hit.y - world.groundHeight(x: hit.x)) < 0.01 ? hit : nil
+  }
 }
 
 private struct SurveyResult: Encodable {
@@ -207,13 +224,18 @@ private func flySurvey(
       _ = tracker.takeDepth()
     }
     let lock = pose?.usableLock == true
+    let stats = tracker.mapStats
     let row = SurveyFrame(
       n: i, leg: route.point(time).leg, time: sample.time, body: sample.body, camera: sample.camera,
       telemetry: sample.telemetry, satellite: packet, source: lock ? pose?.source : nil,
-      gpsResidual: fix.flatMap(receiver.tie.locate).map { $0.position - p },
+      gpsResidual: packet?.measurement.flatMap(receiver.tie.locate).map { $0.position - p },
       link: sample.link ?? link, delivered: pose != nil,
       estimate: lock ? pose?.body : nil,
-      bound: lock ? pose?.positionBound(age: 0) : nil, sensor: sensor)
+      bound: lock ? pose?.positionBound(age: 0) : nil, sensor: sensor,
+      clearance: site.world.clearance(at: p, halfExtents: .zero),
+      ground: SurveyFrame.patch(frame.depth, site.world),
+      anchored: lock && (stats?.anchored ?? 0) != 0,
+      cameraLock: pose?.camera != nil, loops: stats.map { Int($0.loops) })
     var data = try encoder.encode(row)
     data.append(10)
     try file.write(contentsOf: data)

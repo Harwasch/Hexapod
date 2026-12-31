@@ -70,6 +70,11 @@ final class DirectionLog {
     let shaft: PadAudit?
     let search: [SearchAudit]?
     let error, allowance: Double?
+    let coarse, close, surface: Double
+    let completedViews: Int?
+    let pictureFlight: Telemetry.Flight?
+    let pictureSpeed, clearance: Double?
+    let cameraLock: Bool
   }
   // Mirror only inside explorer isolation. The comparison must also compile
   // against the pre-settling explorer. Absence of drift state is explicit.
@@ -79,7 +84,8 @@ final class DirectionLog {
   func append(
     _ input: GuardInputs, i: Int, n: Int?, state: SimulationState, wish: FlightWish,
     decision: FlightGuardCore.Decision, refusal: Refusal?, explorer: isolated DroneExplorer,
-    paired: Telemetry?, exposure: Exposure?, estimate: PoseEstimate?
+    paired: Telemetry?, exposure: Exposure?, estimate: PoseEstimate?,
+    pictureFlight: Telemetry.Flight?, coarse: Double, close: Double, surface: Double
   ) throws {
     let view = Mirror(reflecting: explorer)
     let drift = view.descendant("drift").map { Mirror(reflecting: $0) }
@@ -143,7 +149,12 @@ final class DirectionLog {
         ? PadAudit(input, paired: paired) : nil,
       search: search,
       error: exposure.flatMap { e in estimate?.body.map { ($0.position - e.body.position).norm } },
-      allowance: estimate.flatMap { $0.usableLock ? $0.positionBound(age: 0) : nil })
+      allowance: estimate.flatMap { $0.usableLock ? $0.positionBound(age: 0) : nil },
+      coarse: coarse, close: close, surface: surface,
+      completedViews: view.descendant("viewpoints") as? Int, pictureFlight: pictureFlight,
+      pictureSpeed: exposure.map { hypot($0.velocity.x, $0.velocity.z) },
+      clearance: exposure.map { $0.world.clearance(at: $0.body.position, halfExtents: .zero) },
+      cameraLock: estimate?.source == .camera && estimate?.camera != nil)
     var data = try encoder.encode(sample)
     data.append(10)
     try file.write(contentsOf: data)

@@ -406,7 +406,9 @@ final class LossFlight {
       try direction.append(
         input, i: i, n: arriving?.row.n, state: state, wish: wish, decision: decision,
         refusal: refusal, explorer: explorer, paired: arriving?.row.telemetry,
-        exposure: arriving?.exposure, estimate: result?.pose)
+        exposure: arriving?.exposure, estimate: result?.pose,
+        pictureFlight: arriving?.row.flight, coarse: plan.coarse, close: plan.close,
+        surface: surface?.coverage ?? 0)
       return decision
     }
     try metre?.append(

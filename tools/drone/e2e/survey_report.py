@@ -2,6 +2,7 @@
 
 import json
 import math
+import precision
 from itertools import groupby
 from statistics import fmean, median
 
@@ -43,6 +44,9 @@ def error_rows(data):
             "distance": distance,
             "leg": t["leg"],
             "lock": q is not None,
+            "cruise": 80 <= n < 6960,
+            "clearance": t.get("clearance", 0),
+            "camera": t.get("source") == "camera" and t.get("cameraLock", False),
         }
         if q is None:
             if "bound" in t:
@@ -75,6 +79,7 @@ def error_rows(data):
                 base = math.dist(p, a)
                 if c is not None and base >= 2:
                     row["scale"] = 100 * (math.dist(q, c) / base - 1)
+        row["moving"] = "along" in row
         yield row
 
 
@@ -166,6 +171,8 @@ def score(folder, pairing=None):
     ):
         raise ValueError("Missing survey, wind or tracker")
     rows = list(error_rows(data))
+    measures = precision.precision(rows)
+    revisits, supported = precision.recovery(data, rows)
     with (folder / "errors.jsonl").open("w") as file:
         for r in rows:
             print(json.dumps(r, allow_nan=False), file=file)
@@ -189,6 +196,8 @@ def score(folder, pairing=None):
         if past
         else "INCOMPLETE"
         if not complete or travel < 20 or d < 20
+        else "FAIL"
+        if measures["availability"] < 0.9 or measures["useful"] < 0.9 or not supported
         else "PASS"
     )
     detail = [
@@ -224,6 +233,9 @@ def score(folder, pairing=None):
         f"{d:.1f}",
         moved,
         *total,
+        outcome.get("readings", "perfect-readings"),
+        *measures["values"],
+        revisits,
         status,
     ]
     if pairing is not None and cue in ("gps", "camera"):
@@ -254,7 +266,7 @@ def report(out, keys):
             if status != "PASS":
                 failed.append(folder.name)
         except (OSError, ValueError, KeyError, TypeError) as err:
-            rows.append(line([folder.name, "invalid", *(["—"] * 15), "FAIL"]))
+            rows.append(line([folder.name, "invalid", *(["—"] * 24), "FAIL"]))
             print(folder, err)
             failed.append(folder.name)
     refs = json.loads((out / "refs.json").read_text())
@@ -265,9 +277,15 @@ def report(out, keys):
         "",
         "| Survey | Route | Seconds | Path m | Moving locks | "
         + HEADER
-        + " | Result |",
-        "|---|---|" + "---:|" * 16,
+        + " | Readings | "
+        + precision.HEADER
+        + " | Ground ↓ / supported / repeat | Result |",
+        "|---|---|" + "---:|" * 25,
         *rows,
+        "",
+        precision.NOTE,
+        "",
+        "Cruise excludes the scripted launch and descent. Ground counts drops from the previous locked bound / tight camera locks with a tracker anchor or loop closure / centre pixels returning to a delivered 1 m ground cell after ≥20 s and ≥20 m. At least one supported revisit is required, with a drop if cruise ever exceeded its target. This is evidence of coincident recovery, not proof of which landmarks C used.",
         "",
         "Any usable position outside its stated exposure bound fails the flight. A short window, under 20 m of travel ending in moving locks, or missing return cannot pass. This tests localization only. Click a seed for 30 s and 50 m intervals. Component errors are RMS. Worst gives the maximum ratio and its zero-based picture. The median bound covers all locks. Moving <30 cm counts moving locks strictly inside the camera precision threshold by stated radius alone. It cannot prove camera availability, mapping or clearance. Locks include every usable pose, including hover and outliers. Along and rightward errors use the horizontal path tangent above 0.10 m/s. Scale is signed chord length error relative to truth over five seconds on the same leg, with two locked endpoints at least 2 m apart. Gaps remain missing. Errors per picture are signed in errors.jsonl.",
         "",
