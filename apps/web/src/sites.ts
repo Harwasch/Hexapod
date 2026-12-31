@@ -38,10 +38,14 @@ export function siteFrom(value: string | undefined): Site | null {
 /** The site's Pages `_redirects`: each page that lives on the other site, by both its names. */
 export function redirects(site: Site): string {
   const other: Site = site === "app" ? "globe" : "app";
-  return SITE_PAGES[other]
+  // The globe's workspace sign-in comes back to an address with no file of its own
+  // (features/land/identity.ts). With a 404.html, Pages no longer answers it with the root.
+  const own = site === "globe" ? "/auth/land/callback / 200\n" : "";
+  const moved = SITE_PAGES[other]
     .filter((page) => page !== "index" && page !== "globe-embed")
     .flatMap((page) =>
       [`/${page}`, `/${page}.html`].map((from) => `${from} ${SITE_ORIGINS[other]}/${page} 302\n`),
     )
     .join("");
+  return own + moved;
 }

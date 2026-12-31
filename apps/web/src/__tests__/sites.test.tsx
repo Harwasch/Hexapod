@@ -22,6 +22,8 @@ describe("the app and the globe sites", () => {
     // What the iPhone app shares, and what the API's upload QR code opens.
     expect(lines).toContain("/view.html https://globe.twin-web-f57.pages.dev/view 302");
     expect(lines).toContain("/upload.html https://globe.twin-web-f57.pages.dev/upload 302");
+    expect(redirects("globe")).toContain("/auth/land/callback / 200\n");
+    expect(redirects("app")).not.toContain("/auth/");
     expect(redirects("globe")).toContain("/scene.html https://twin-web-f57.pages.dev/scene 302\n");
   });
 
