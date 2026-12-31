@@ -26,7 +26,18 @@ class ActivityTests(unittest.TestCase):
         from linked_batch import refusal_table
 
         row = dict(flight="flying", phase="turn", n=2, lock=True, reason="blocked",
-                   causes=["FC direction", "visual brake"], request="turn+tilt")
-        blocked, turns, pics, views = refusal_table([json.dumps(row)])
-        self.assertEqual((turns, pics, views), (1, 1, 0))
+                   causes=["FC direction", "visual brake"], request="turn+tilt", coarseAtTick=0.01)
+        end = dict(row, phase="hover", visited=1, reason="explorer", coarseAtTick=0.03)
+        blocked, turns, pics, views, gain = refusal_table(map(json.dumps, [row, end]))
+        self.assertAlmostEqual(gain, 0.02)
+        self.assertEqual((turns, pics, views), (1, 1, 1))
         self.assertEqual(blocked, {("FC direction", "turn+tilt"): 1})
+
+    def test_one_safety_failure_is_visible_even_when_median_improves(self):
+        from paired import compare
+
+        base = [(10, True)] * 8
+        metrics, delta, failures = compare(base, [(11, True)] * 7 + [(3, False)])
+        self.assertEqual(metrics, [10, 11, 10, 3])
+        self.assertEqual(delta, [1] * 7 + [-7])
+        self.assertEqual(failures, [8])

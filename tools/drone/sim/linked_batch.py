@@ -50,20 +50,27 @@ def refusal_table(lines):
     blocked = Counter()
     turns = pictures = sweeps = 0
     previous = 0
+    gain = last = 0.0
+    turning = False
     for line in lines:
         tick = json.loads(line)
         if tick["flight"] != "flying":
             continue
         visited = tick.get("visited", 0)
+        score = tick["coarseAtTick"]
+        if turning:
+            gain += score - last
+            sweeps += max(0, visited - previous)
+        last = score
+        turning = tick["phase"] == "turn"
         if tick["phase"] == "turn":
             turns += 1
             pictures += int(tick.get("n") is not None and tick["lock"])
-            sweeps += max(0, visited - previous)
         previous = visited
         if tick["reason"] == "blocked":
             cause = (tick["causes"] or ["unclassified"])[0]
             blocked[(cause, tick["request"])] += 1
-    return blocked, turns, pictures, sweeps
+    return blocked, turns, pictures, sweeps, gain
 
 
 def instrument(work):
@@ -75,6 +82,7 @@ def instrument(work):
         "let visited, routeCount: Int?",
         """let visited, routeCount: Int?
     let request: String
+    let coarseAtTick: Double
     let viewpoints: Int?
     let settlingSeconds: Double?
     let returnReason, padWaitReason, searchReason, routeIssue: String?""",
@@ -83,6 +91,7 @@ def instrument(work):
     text = text.replace(
         "visited: (view.",
         """request: Refusal.request(wish, input.telemetry),
+      coarseAtTick: coarseAtTick,
       viewpoints: (view.descendant("viewpoints") as? Int) ?? (view.descendant("visited") as? [P])?.count,
       settlingSeconds: view.descendant("settlingSeconds") as? Double,
       returnReason: view.descendant("returnReason") as? String,
@@ -92,12 +101,21 @@ def instrument(work):
       visited: (view.""",
         1,
     )
-    path.write_text(text)
+    # Sample the existing scorer before the current wish can affect motion.
+    loss = path.with_name("Loss.swift")
+    code = loss.read_text()
+    pattern = "input, i: i, n: arriving?.row.n, state: state, wish: wish,"
+    if code.count(pattern) != 1 or text.count("state: SimulationState, wish: FlightWish,") != 1:
+        raise ValueError("Unexpected pilot signature")
+    loss.write_text(code.replace(pattern, pattern + " coarseAtTick: plan.coarse,"))
+    path.write_text(text.replace("state: SimulationState, wish: FlightWish,",
+                                 "state: SimulationState, wish: FlightWish, coarseAtTick: Double,"))
 
 
 def activity(lines):
     seconds = changes = 0
     previous = views = settling = reason = None
+    waiting = 0
     waits = Counter()
     issues = Counter()
     for line in lines:
@@ -106,6 +124,9 @@ def activity(lines):
             previous = None
             continue
         seconds += 0.05
+        if "waiting" in tick:
+            waiting += tick["waiting"] and tick["phase"] == "hover"
+            settling = waiting * 0.05
         phase = tick["phase"]
         changes += {previous, phase} == {"hover", "explore"}
         previous = phase
@@ -144,8 +165,8 @@ def append_report(out, keys):
             with ticks.open() as stream:
                 lines.append("| " + " | ".join([name, *activity(stream)]) + " |")
     lines.extend(["", "Real tracker · F realistic controller readings " + READINGS,
-        "", "| Flight | Turning s | Locked turn pictures | Views completed on turn ticks |",
-        "|---|--:|--:|--:|"])
+        "", "| Flight | Turning s | Locked turn pictures | Views ending a turn | Coarse gain during turns, pp (real tracker) |",
+        "|---|--:|--:|--:|--:|"])
     refusals = []
     for key in keys:
         name = key.replace(":", "-")
@@ -153,8 +174,8 @@ def append_report(out, keys):
         if not ticks.exists():
             continue
         with ticks.open() as stream:
-            blocked, turns, pictures, sweeps = refusal_table(stream)
-        lines.append(f"| {name} | {turns * .05:.2f} | {pictures} | {sweeps} |")
+            blocked, turns, pictures, sweeps, gain = refusal_table(stream)
+        lines.append(f"| {name} | {turns * .05:.2f} | {pictures} | {sweeps} | {100 * gain:.3f} |")
         for (cause, wish), n in blocked.most_common():
             refusals.append(f"| {name} | {cause} | {wish} | {n * .05:.2f} |")
     lines.extend(["", "| Flight | First blocked condition | Wish | Seconds |",
