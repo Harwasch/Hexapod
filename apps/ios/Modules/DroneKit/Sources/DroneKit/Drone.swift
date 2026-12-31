@@ -131,12 +131,33 @@ public struct DroneProfile: Sendable, Equatable, Codable {
   /// Optical centre relative to airframe centre in body metres.
   public var cameraOffset: SIMD3<Double>
   public var flightSeconds: Double
+  // Optional storage keeps previously encoded profiles readable.
+  private var configuredSpeed, residualWind: Double?
+  /// Commanded vector speed in m/s. Real flight cannot opt into simulated rates.
+  public var speedCap: Double {
+    get {
+      let speed = configuredSpeed ?? 1.5
+      return simulated || !speed.isFinite ? speed : min(1.5, speed)
+    }
+    set { configuredSpeed = newValue }
+  }
+  /// Bound on residual wind speed after station keeping, in any direction (m/s).
+  public var wind: Double {
+    get {
+      let value = residualWind ?? 0
+      return simulated || !value.isFinite || value < 0 ? value : max(0.45, value)
+    }
+    set { residualWind = newValue }
+  }
   /// Every item on docs/drone/BENCH.md this airframe has passed. Autonomy needs them all.
   public var proven: Set<String>
   public init(model: String, simulated: Bool, halfExtents: SIMD3<Double>, lens: Lens,
     gimbalRange: ClosedRange<Double>, fullStick: StickCalibration?, flightSeconds: Double,
-    proven: Set<String> = [], cameraOffset: SIMD3<Double> = .zero)
+    proven: Set<String> = [], cameraOffset: SIMD3<Double> = .zero,
+    speedCap: Double? = nil, wind: Double? = nil)
   {
+    configuredSpeed = speedCap
+    residualWind = wind
     self.cameraOffset = cameraOffset
     self.model = model
     self.simulated = simulated
