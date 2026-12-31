@@ -30,22 +30,29 @@ def cast(centre: np.ndarray, rays: np.ndarray) -> np.ndarray:
     return np.asarray(hit.min(0))
 
 
-def scan(short: np.ndarray, seed: int = 1, creep: float = 0.0):  # type: ignore[no-untyped-def]
+def scan(  # type: ignore[no-untyped-def]
+    short: np.ndarray, seed: int = 1, creep: float = 0.0, still: int = 0, wobble: float = 0.0
+):
     """True places, the phone's shorter ones, its turns and its LiDAR; `creep`: how many
-    degrees the phone's heading has gone wrong by the end."""
+    degrees the phone's heading has gone wrong by the end. `still`: how many frames first
+    cover only 20 cm; `wobble`: the share by which a whole LiDAR frame reads near or far."""
     rng = np.random.default_rng(seed)
     x, y = np.meshgrid(np.arange(128) + 0.5, np.arange(96) + 0.5)
     rays = np.dstack([(x - LENS[2]) / LENS[0], (y - LENS[3]) / LENS[1], np.ones_like(x)])
     true, turns, depths = [], [], []
     for n in range(FRAMES):
         t = 4 * np.pi * n / FRAMES
+        if still:
+            t = 0.25 * min(n / still, 1) + 4 * np.pi * max(n - still, 0) / FRAMES
         centre = np.array([1.0 * np.cos(t), 0.15 * np.sin(1.5 * t), 0.8 * np.sin(t)])
+        centre += rng.normal(0, 0.003, 3) if still else 0
         z = np.array([-np.cos(t + 0.6), 0.3 * np.sin(0.7 * t), -np.sin(t + 0.6)])
         z /= np.linalg.norm(z)
         side = np.cross(z, [0.0, 1.0, 0.0])
         side /= np.linalg.norm(side)
         turn = np.column_stack([side, np.cross(z, side), z])
         depth = cast(centre, rays @ turn.T) * (1 + rng.normal(0, 0.004, x.shape))
+        depth *= 1 + (rng.normal(0, wobble) if wobble else 0)
         # The phone is unsure of patches, not of single pixels.
         depth[np.kron(rng.random((12, 16)) < 0.2, np.ones((8, 8), bool))] = 0
         true.append(centre)
@@ -132,3 +139,15 @@ def test_a_creeping_heading_is_put_right_too() -> None:
     ]
     assert max(off) < 0.5
     assert np.linalg.norm(np.array([c for _, c in placed]) - true, axis=1).max() < 0.03
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_a_nearly_still_start_does_not_sway_the_factor(seed: int) -> None:
+    true, told, turns, depths = scan(parts(1 / 1.15), seed, still=60, wobble=0.006)
+    path, factors, placed = LivePath(), [], []
+    for d, t, c in zip(depths, turns, told, strict=True):
+        placed.append(path.add(d, LENS, t, c)[1])
+        factors.append(path.factor)
+    assert 0.8 < min(factors[:60]) and max(factors[:60]) < 1.5
+    assert abs(np.median(factors[100:]) - 1.15) < 0.04
+    assert np.linalg.norm(np.array(placed) - true, axis=1).max() < 0.08
