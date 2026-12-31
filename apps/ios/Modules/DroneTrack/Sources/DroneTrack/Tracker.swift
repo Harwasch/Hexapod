@@ -69,6 +69,12 @@ public actor DroneTracker: DroneTracking {
   private var gps = GPSStream()
   private let motionNoise: MotionNoise?
   private var navigation = Navigation()
+  private var clock = ExposureClock()
+  private var packetTime = -Double.infinity
+  private var sourceOrder: UInt64?
+  /// Seconds by which simultaneous receipts sample speed later than
+  /// the picture. Includes jitter in the next sample, not absolute latency.
+  public var speedTiming: (offset: Double, sigma: Double) { (clock.offset, clock.sigma) }
   private(set) var evidence = Navigation.Evidence.none
   var distantBearings: Int { navigation.distant }
   var fieldBearings: Int { navigation.bearings }
@@ -106,6 +112,9 @@ public actor DroneTracker: DroneTracking {
     acquired = false
     lastAccepted = nil
     gps = GPSStream()
+    clock = ExposureClock()
+    packetTime = -.infinity
+    sourceOrder = nil
     navigation = Navigation()
     lastTime = -.infinity
     calibrated = profile.lens.calibrated
@@ -174,13 +183,28 @@ public actor DroneTracker: DroneTracking {
       dt_reset(engine.handle)
       return failure
     }
+    clock.advance(to: t)
+    var telemetry = telemetry
+    if let sample = telemetry {
+      let ordered = sourceOrder.map { (sample.sourceOrder ?? 0) > $0 } ?? true
+      if ordered && sample.receivedAt > packetTime && (0...0.15).contains(t - sample.receivedAt) {
+        packetTime = sample.receivedAt
+        sourceOrder = sample.sourceOrder
+      } else {
+        // Keep the flight phase for the landing and pad vetoes.
+        telemetry?.velocity = nil
+        telemetry?.attitude = nil
+        telemetry?.height = nil
+        telemetry?.gimbalPitch = nil
+      }
+    }
     let fixTime = gps.pending?.time
     let gpsFix = gps.take(at: t, tie: globeTie)
     lastTime = t
     var calibratedNoise: MotionNoise?
     if let noise = motionNoise, globeTie != nil, calibrated, frame.lens.calibrated,
       let pitch = telemetry?.gimbalPitch, gimbalRange.contains(pitch),
-      navigation.advance(telemetry, at: t, launch: launchHeight, noise: noise)
+      navigation.advance(telemetry, at: t, launch: launchHeight, noise: noise, clock: clock)
     {
       calibratedNoise = noise
     } else {
@@ -240,14 +264,15 @@ public actor DroneTracker: DroneTracking {
     var prior = DTPrior(
       velocity: DTVec(x: .nan, y: .nan, z: .nan),
       offset: DTVec(x: cameraOffset.x, y: cameraOffset.y, z: cameraOffset.z), altitude: .nan,
-      pitch: .nan, gimbal: .nan, yaw: .nan, hint: DTPose(), hasHint: 0,
+      pitch: .nan, gimbal: .nan, yaw: .nan, lag: clock.offset, hint: DTPose(), hasHint: 0,
       grounded: telemetry?.flight == .grounded ? 1 : 0,
       landing: telemetry?.flight == .landing ? 1 : 0)
     if let hint = navigation.camera(offset: cameraOffset)?.checked {
       prior.hint = hint
       prior.hasHint = 1
     }
-    if let info = telemetry, abs(info.receivedAt - t) <= 0.15 {
+    if let info = telemetry, (0...0.15).contains(t - info.receivedAt) {
+      prior.lag -= t - info.receivedAt
       if let v = info.velocity, (v * v).sum() <= 9 {
         prior.velocity = DTVec(x: v.x, y: v.y, z: v.z)
       }
@@ -322,20 +347,22 @@ public actor DroneTracker: DroneTracking {
       result.camera = camera
       result.error = sqrt(fit.error * fit.error + (d * d).sum())
     }
-    // Arrival time is known, exposure time is not. Propagate a bounded
-    // ±80 ms residual delay as a uniform random variable. Neighbouring
-    // features share this error even when reprojection RMS is tiny.
+    // Rotate the raw speed independently of the visual velocity. Only
+    // accepted, spin-anchored metric chords may teach the relative clock.
+    var packet: SIMD3<Double>?
+    if let info = telemetry, let v = info.velocity,
+      (0...0.15).contains(t - info.receivedAt), (v * v).sum() <= 9
+    {
+      let q = body.rotation
+      let u = SIMD3(q.x, q.y, q.z)
+      func cross(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> SIMD3<Double> {
+        SIMD3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+      }
+      packet = v + cross(u, v * q.w + cross(u, v)) * 2
+    }
     if let velocity {
       result.velocityError = 0.05
-      if let info = telemetry, let v = info.velocity,
-        (0...0.15).contains(t - info.receivedAt), (v * v).sum() <= 9
-      {
-        let q = body.rotation
-        let u = SIMD3(q.x, q.y, q.z)
-        func cross(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> SIMD3<Double> {
-          SIMD3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
-        }
-        let measured = v + cross(u, v * q.w + cross(u, v)) * 2
+      if let measured = packet {
         let delta = measured - velocity
         let residual = sqrt((delta * delta).sum())
         if residual < 0.5 {
@@ -352,7 +379,11 @@ public actor DroneTracker: DroneTracking {
     // exposure interval can make the raw inter-frame estimate too slow.
     if let fused = result.velocity {
       let rmsSpeed = hypot(sqrt((fused * fused).sum()), result.velocityError)
-      result.error = hypot(result.error, rmsSpeed * 0.08 / sqrt(3))
+      // Common residual video jitter and uncertainty in aligning the
+      // motion integral are distinct. Without speed there is no offset
+      // correction, but absolute exposure uncertainty still remains.
+      let motion = packet == nil ? 0 : sqrt((fused * fused).sum()) * clock.sigma
+      result.error = hypot(result.error, hypot(rmsSpeed * 0.08 / sqrt(3), motion))
     }
     // Compare complete capture errors after timing compensation. Adding
     // timing again to the inherited term on every picture would charge
@@ -360,6 +391,11 @@ public actor DroneTracker: DroneTracking {
     result.error = max(result.error, dt_floor(engine.handle))
     result.confidence = min(result.confidence, 0.05 / result.error)
     if result.confidence <= 0.5 { result.state = .weak }
+    if let packet {
+      clock.observe(
+        time: t, position: [b.p.x, b.p.y, b.p.z], speed: packet, age: t - packetTime,
+        fixed: result.usableLock && dt_stats(engine.handle).anchored != 0)
+    }
     dt_commit(engine.handle, t, result.error, result.usableLock ? 1 : 0)
     if !result.usableLock {
       pending = nil

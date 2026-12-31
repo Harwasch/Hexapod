@@ -30,6 +30,8 @@ struct DTState {
   bool ephemeral = false;
   double disagreement = 0, triangulatedSigma = 0;
   double lastSearch = -1e10;
+  double geometry = 0, qualityPenalty = 0;
+  bool precise = false;
   std::optional<Observation> pair;
   double interval = 0, drift = 0, retention = 1, spinError = 0;
 };
@@ -456,6 +458,8 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
     s->depthCredit = std::clamp(s->depthCredit + 3 * (time - s->creditTime), 0., 6.);
   s->creditTime = time;
   s->usablePicture = false;
+  s->geometry = s->qualityPenalty = 0;
+  s->precise = false;
   Image frame(l, y);
   if (s->last && (time - s->last->time > 0.4 || time - s->last->time < 0.001))
     loseTracks(s);
@@ -586,7 +590,9 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
     s->disagreement = std::max(0.8 * s->disagreement, std::min(0.15, innovation));
   } else if (!guess.valid)
     s->disagreement = 0;
-  error = 0.008 + geometry + s->drift + 0.025 * (1 - quality);
+  s->geometry = geometry;
+  s->qualityPenalty = 0.025 * (1 - quality);
+  error = 0.008 + geometry + s->drift + s->qualityPenalty;
   if (s->mapped) {
     double local = 0.02 + 0.012 * fit.rms + 0.015 * (1 - quality);
     error = std::hypot(local, s->drift);
@@ -626,6 +632,12 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   if (s->ephemeral)
     fit.inliers.clear();
   s->last = Observation{std::move(frame), fit.pose, std::move(fit.inliers), time};
+  // Different landmarks enter each fit. Differential uncertainty
+  // follows their range and the number of independent image regions,
+  // not the number of depth pixels the map will contain.
+  const double regions = std::sqrt(std::max(1., fit.cells / 2.));
+  s->last->angular = fit.rms / regions;
+  s->last->endpoint = range * std::hypot(spinSigma, fit.rms / s->last->image.k.fx) / regions;
   auto &landmarks = s->local.landmarks;
   if (!s->mapped && s->drift == 0)
     landmarks = s->last->points;
@@ -710,7 +722,7 @@ DTMapStats dt_stats(const DTState *s) {
           s->local.metric,   int(s->last && s->drift == 0 && !s->mapped),
           c.sinceSpin,       std::max(c.sigma(), std::sqrt(c.commonVariance)),
           s->guide.scale,    s->guide.zero,
-          s->window.reason};
+          s->window.reason, s->geometry, s->qualityPenalty, s->disagreement, int(s->precise)};
 }
 
 DTField dt_field(DTState *s, DTLens l, const uint8_t *y, double time, DTPose pose,

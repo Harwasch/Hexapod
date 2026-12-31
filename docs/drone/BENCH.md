@@ -127,3 +127,25 @@ The clearance stress plant had 220 ms velocity response and 0.9 m/s² brakes. Re
 1.2 m/s² alone allowed contact. The simulated Neo 2 guard now limits braking credit to
 0.9 m/s² in both stop distance and time. Both values are assumed. Hardware needs measured
 lower bounds under the simultaneous load, airflow and latency tests above.
+
+## Picture and speed timing for the link and track checks
+
+Record per unit, firmware, stream mode and cold start. Use a flashing time
+code in the camera view and an external timestamped pose reference sharing
+that clock. Map both clocks to the phone monotonic clock with sync pulses at
+the start and end. Save clock fit residuals, exposure midpoint, image arrival
+before decoding, tracker delivery, speed packet order, arrival and values.
+Measure exposure-to-arrival separately from the relative speed offset.
+
+Use the supervised marked loop above with distinct starts, stops, climbs
+and changes of direction. Fit the time shift of the body speed against
+reference velocity, accounting for any averaging interval. Fit gain and
+bias separately. Positive offset means speed samples later than the image
+for equal arrival stamps. Report repeatability, drift, jitter, dropouts and
+tails by unit and flight, including poor links. Hover alone cannot identify it.
+
+Compare the online estimate and three-sigma interval against independent
+runs, including the uncalibrated start. Check the exposure-time position
+and velocity bounds on every usable picture. Retain the raw logs and
+worst misses. Leave autonomy locked if reference uncertainty prevents
+verification, a timing assumption fails or a bound is exceeded.
