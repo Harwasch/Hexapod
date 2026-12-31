@@ -318,6 +318,20 @@ public actor DroneExplorer: DroneExploring {
     return .init(phase: .land)
   }
 
+  /// A short hold keeps the survey goal. An active attempt to look back
+  /// or retrace the route has a different photographic objective.
+  public var seekingLock: Bool { reacquireUntil > 0 && !returning && pass?.returning != true }
+
+  /// Diagnostic station identity. Path bends and recovery holds are not new goals.
+  public var goalPosition: SIMD3<Double>? {
+    if returning || pass?.returning == true { return home }
+    if let pass {
+      guard let end = pass.lanes.first else { return nil }
+      return Point(end.x, pass.near ? pass.closeHeight : pass.desiredHeight, end.y)
+    }
+    return target?.position
+  }
+
   public func wish(pose: PoseEstimate, telemetry t: Telemetry, now: Double) -> FlightWish {
     let previous = lastPose?.time
     let wish = navigate(pose: pose, telemetry: t, now: now)

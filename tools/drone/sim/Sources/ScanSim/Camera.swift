@@ -43,6 +43,8 @@ final class CameraControl: SimTracking {
         let v = ((Double(i / 96) + 0.5) / 54 - lens.cy) / lens.fy
         if Double(d.metres[i]) * sqrt(1 + u * u + v * v) > 5 { d.metres[i] = 0 }
       }
+      d.relativeError = 0.008
+      d.positionBound = 0
       key.depth = d
       scan.keyframes.append(key)
     }

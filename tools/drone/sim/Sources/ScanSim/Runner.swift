@@ -18,6 +18,7 @@ struct Result: Codable {
   let entered: Bool
   let launch: P
   let battery: Int
+  var motion = MotionCounts()
   let breakdown: Breakdown
 }
 
@@ -88,6 +89,7 @@ private final class Pilot {
   var noise: NoiseModel
   var scene: Scene
   var breakdown = Breakdown()
+  var motion = MotionCounter()
   var timings = [Double]()
   var blocked = 0
   var lastPhase = FlightWish.Phase.hover
@@ -203,6 +205,11 @@ private final class Pilot {
     let planning = ProcessInfo.processInfo.systemUptime
     let wish = explorer.wish(pose: pose, telemetry: state.telemetry, now: state.now)
     breakdown.planningMS += 1000 * (ProcessInfo.processInfo.systemUptime - planning)
+    if state.flight == .flying {
+      motion.record(
+        wish, goal: explorer.goalPosition, seekingLock: explorer.seekingLock,
+        at: state.truth.body.position, dt: 0.05)
+    }
     let map = explorer.freeSpace()
     let decision = guardCore.step(
       now: state.now, wish: wish, pose: pose, telemetry: state.telemetry,
@@ -330,7 +337,7 @@ private final class Pilot {
       maxStepMS: timings.last!, peakRSSKiB: memory, blockedTicks: blocked,
       invisibleWireMetres: campaign.surface.wires, maxDistance: maxDistance,
       maxGPSError: maxGPSError, entered: entered, launch: world.launch.position,
-      battery: campaign.battery, breakdown: breakdown)
+      battery: campaign.battery, motion: motion.counts, breakdown: breakdown)
   }
 
 }
