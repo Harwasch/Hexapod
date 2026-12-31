@@ -1,0 +1,1 @@
+Run `~/.cache/drone-scan/bin/compile tools/drone/check-frames.sh` before merging Swift changes. The gate checks all five drone packages and their tests for undersized async frames in debug and release IR. It also lowers release coroutines before LLVM can erase frame types, using Linux and a model of the phone’s arm64 layout.
