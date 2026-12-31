@@ -8,6 +8,7 @@ customer's place while looking at it under their grant.
 from __future__ import annotations
 
 import hmac
+from contextlib import closing
 from datetime import timedelta
 from typing import Annotated, Any
 from uuid import UUID
@@ -20,7 +21,7 @@ from pydantic.alias_generators import to_camel
 from sqlalchemy import CursorResult, select, text, update
 
 from app.api.deps import DbSession, SettingsDep, limit_pairing
-from app.api.gate import Caller, caller_of, lock_member
+from app.api.gate import Caller, LazyDb, caller_of, lock_member
 from app.models.account import (
     FOUNDER_ACCOUNT_ID,
     Account,
@@ -255,13 +256,16 @@ def require_recent_login(caller: SignedIn, db: DbSession, request: Request) -> N
         return require_fresh_sign_in(caller)
     personal = request.url.path.endswith(("/me", "/privacy"))
     action = "delete" if personal or request.method == "DELETE" else "transfer"
-    signin.fresh(
-        db,
-        caller.signin_session,
-        action,
-        team=not personal,
-        legacy_time=caller.auth_time,
-    )
+    # Hosted sessions are private to the identity service. Query them before
+    # the scoped handler checks out a connection, then release the identity session.
+    with closing(LazyDb(request)) as identity:
+        signin.fresh(
+            identity() if "tenant_scope" in db.info else db,
+            caller.signin_session,
+            action,
+            team=not personal,
+            legacy_time=caller.auth_time,
+        )
 
 
 legacy_deletion = APIRouter()

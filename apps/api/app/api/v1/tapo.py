@@ -214,6 +214,8 @@ def preview(
     value: Ticket, db: DbSession, response: Response, request: Request, settings: SettingsDep
 ) -> Match:
     response.headers["Cache-Control"] = "no-store"
+    if settings.tenant_rls:
+        db.info["bridge_request"] = digest(value.request_id)
     row = pending(db, value)
     assert row.computer and row.word
     return Match(
@@ -228,6 +230,8 @@ def preview(
 def decide(
     scene_id: UUID, value: Decision, db: DbSession, request: Request, settings: SettingsDep
 ) -> None:
+    if settings.tenant_rls:
+        db.info["bridge_request"] = digest(value.request_id)
     cleanup(db)
     scene(db, scene_id, lock=True)
     row = pending(db, value)

@@ -40,6 +40,10 @@ POLICIES = {
     "consents": f"""(person_id={PERSON} AND person_id IN (SELECT person_id FROM public.memberships))
                     OR guest_id IN (SELECT id FROM public.scenes)
                     OR guest_capture_id IN (SELECT id FROM public.captures)""",  # noqa: S608 - static policy fragments
+    # Before approval a bridge has no place. Its random request ticket is the
+    # only lookup authority. Once attached, only the place policy applies.
+    "place_pairings": f"""{SCENE} OR (scene_id IS NULL AND {PLACE} IS NULL
+        AND request_hash=nullif(current_setting('teloverse.bridge',true),''))""",
     "agent_permissions": SCENE,
     "run_permissions": "run_id IN (SELECT id FROM public.agent_runs)",
     "captures": f"""{OWNER} AND ({PLACE} IS NULL OR metadata->>'sceneId'={PLACE}::text
@@ -84,7 +88,6 @@ POLICIES = {
             "scene_elements",
             "scene_events",
             "scene_previews",
-            "place_pairings",
             "tapo_bridges",
             "phone_places",
             "place_links",

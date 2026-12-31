@@ -55,6 +55,7 @@ def bind(db: Session, tenant: UUID, place: UUID | None, *, snapshot: bool = Fals
                         set_config('teloverse.run_key',:run_key,true),
                         set_config('teloverse.person',:person,true),
                         set_config('teloverse.camera',:camera,true),
+                        set_config('teloverse.bridge',:bridge,true),
                         set_config('teloverse.billing',:billing,true)"""),
                 {
                     "tenant": tenant,
@@ -62,6 +63,7 @@ def bind(db: Session, tenant: UUID, place: UUID | None, *, snapshot: bool = Fals
                     "person": person,
                     "run_key": run_key,
                     "camera": camera,
+                    "bridge": db.info.get("bridge_request", ""),
                     "billing": getattr(db.info.get("billing"), "billing", "off"),
                 },
             )

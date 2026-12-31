@@ -85,3 +85,13 @@ The [removal script](../apps/api/tests/check_ops_rules.py) uses the account runn
 | A pinned device follows suspension without reading the account row.  | O439 | `ops_pinned::test_device_availability` |
 | Check the effective plan inside a place-scoped transaction.          | O440 | `join_rls::test_pinned_limit`          |
 | Lock the account before counting places in a restore.                | O441 | `join_rls::test_pinned_limit`          |
+| An attached bridge follows its place.                                | O442 | `join_rls::test_ticket_scope`          |
+| An empty scope cannot open a pairing request.                        | O443 | `join_rls::test_ticket_scope`          |
+| A place grant cannot preview an unattached bridge.                   | O444 | `join_rls::test_ticket_scope`          |
+| The request digest must match.                                       | O445 | `join_rls::test_ticket_scope`          |
+| Bind the bridge ticket in the scope statement.                       | O446 | `join_rls::test_ticket_scope`          |
+| Apply the ticket to bridge preview.                                  | O447 | `join_rls::test_ticket_scope`          |
+| Apply the ticket to bridge approval.                                 | O448 | `join_rls::test_ticket_scope`          |
+| Check recent sign-in in an identity session before scoped deletion.  | O449 | `join_rls::test_owner_login`           |
+| Refuse a stale sign-in before deleting a team.                       | O450 | `join_rls::test_owner_login`           |
+| Keep team deletion scoped to its organization.                       | O451 | `join_rls::test_owner_login`           |

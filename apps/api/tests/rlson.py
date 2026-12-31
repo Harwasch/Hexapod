@@ -130,7 +130,6 @@ def schema_policy_lifecycle(request: pytest.FixtureRequest) -> Iterator[None]:
         return
 
     from alembic import command
-
     from app.scripts.tenant_security import install, uninstall
 
     engine = request.getfixturevalue("engine")

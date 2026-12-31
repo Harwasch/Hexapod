@@ -1,5 +1,6 @@
 import base64
 import io
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Barrier
@@ -104,7 +105,18 @@ def test_gate_without_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
     db.scalar.side_effect = lambda stmt: (
         db.get.return_value.owner_id if "scenes.owner_id" in str(stmt) else 0
     )
-    app.dependency_overrides[_db] = lambda: db
+
+    # Gate and handler have independent SQLAlchemy state, including transaction events.
+    # Only the queries themselves are doubles. No connection is opened.
+    def sessions() -> Iterator[Session]:
+        with Session() as session:
+            monkeypatch.setattr(session, "get", db.get)
+            monkeypatch.setattr(session, "scalar", db.scalar)
+            monkeypatch.setattr(session, "scalars", db.scalars)
+            monkeypatch.setattr(session, "execute", db.execute)
+            yield session
+
+    app.dependency_overrides[_db] = sessions
     url = f"/api/v1/scenes/{scene_id}/draw"
     with TestClient(app) as client:
         assert client.get(url + "/status", headers=OPERATOR).status_code == 404
