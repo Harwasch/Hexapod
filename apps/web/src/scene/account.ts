@@ -102,7 +102,7 @@ export function accountReady(): Promise<unknown> | undefined {
 const meUrl = (import.meta.env.VITE_API_BASE_URL ?? "") + "/api/v1/me";
 
 interface Me {
-  ageConfirmed: boolean;
+  ageConfirmed: unknown;
   email?: string;
   accountId?: string;
   minAge: number;

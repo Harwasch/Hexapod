@@ -1,24 +1,25 @@
+import type * as Hosted from "./hosted";
 import { act, render, screen, fireEvent } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { fixture } from "./testing/fake";
 import { AccountEntry } from "./index";
 import { runtime } from "./runtime";
 
-const session = vi.hoisted(() => ({ key: "first", notify: () => {} }));
+const session = vi.hoisted(() => ({ key: "first", notify: (): void => undefined }));
 vi.mock("../scene/account", () => ({
   customerToken: () => session.key,
   customerSignIn: true,
   accountReady: () => undefined,
   onAccountChange: (fn: () => void) => {
     session.notify = fn;
-    return () => {};
+    return () => undefined;
   },
   accountEmail: () => "sky@example.com",
   ownsFounder: () => false,
   signOut: vi.fn(),
 }));
 vi.mock("./hosted", async (original) => ({
-  ...(await original<typeof import("./hosted")>()),
+  ...(await original<typeof Hosted>()),
   hosted: true,
 }));
 

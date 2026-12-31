@@ -13,13 +13,15 @@ it.each(["two_step_required", "company_login_required"])(
     HTMLDialogElement.prototype.close = function () {
       this.open = false;
     };
-    const read = vi.fn(async () => ({
-      missing,
-      provider: "acme",
-      passkeys: [],
-      sessions: [],
-      twoStep: false,
-    }));
+    const read = vi.fn(() =>
+      Promise.resolve({
+        missing,
+        provider: "acme",
+        passkeys: [],
+        sessions: [],
+        twoStep: false,
+      }),
+    );
     const service = { read, link: vi.fn() } as unknown as Security;
     render(
       <Recovery

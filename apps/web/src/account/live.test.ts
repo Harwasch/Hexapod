@@ -1,4 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
+import type { Organization } from "./access";
+type RequestCall = (
+  url: string,
+  init: { headers: Record<string, string>; body: string },
+) => Promise<Response>;
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -11,7 +16,7 @@ function enable() {
   vi.stubEnv("VITE_BILLING", "test");
 }
 it("leaves production adapters absent with switches off", async () => {
-  const send = vi.fn();
+  const send = vi.fn<RequestCall>();
   vi.stubGlobal("fetch", send);
   const { runtime } = await import("./runtime");
   expect(runtime.services).toEqual({});
@@ -63,7 +68,7 @@ it("pins plan requests and refuses malformed data or another checkout origin", a
     customerToken: () => "jwt",
     accountReady: () => undefined,
   }));
-  const send = vi.fn();
+  const send = vi.fn<RequestCall>();
   vi.stubGlobal("fetch", send);
   const { runtime } = await import("./runtime");
   const plan = runtime.services.plan!;
@@ -92,7 +97,7 @@ it("pins plan requests and refuses malformed data or another checkout origin", a
 });
 it("sends deletion decisions only to the personal home", async () => {
   const send = vi
-    .fn()
+    .fn<RequestCall>()
     .mockResolvedValueOnce(
       Response.json(
         {
@@ -113,7 +118,7 @@ it("sends deletion decisions only to the personal home", async () => {
   const teams = [{ organizationId: "team", action: "delete" as const }];
   expect(await api.deletePerson("home", teams)).toBeNull();
   for (const [, init] of send.mock.calls) expect(init.headers["X-Organization"]).toBe("home");
-  expect(JSON.parse(send.mock.calls[1]?.[1].body)).toEqual({ teams });
+  expect(JSON.parse(send.mock.calls[1]![1].body)).toEqual({ teams });
   vi.doUnmock("../scene/account");
 });
 it("keeps plan recovery available without offering paid-team writes in read-only", async () => {
@@ -123,7 +128,7 @@ it("keeps plan recovery available without offering paid-team writes in read-only
     suspended: false,
     readOnly: true,
     linksAllowed: true,
-  } as import("./access").Organization;
+  } as Organization;
   expect(access(org, { activityLog: true, sso: true })).toMatchObject({
     plan: true,
     write: false,
@@ -166,7 +171,7 @@ it("requires configured HTTPS company origins and the SSO switch", async () => {
   expect(companyProviders().map((p) => p.id)).toEqual(["ok"]);
 });
 it("does not accept incomplete ownership decisions or send a deletion without a home", async () => {
-  const send = vi.fn();
+  const send = vi.fn<RequestCall>();
   vi.stubGlobal("fetch", send);
   vi.doMock("../scene/account", () => ({
     customerToken: () => "jwt",

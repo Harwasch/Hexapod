@@ -82,7 +82,9 @@ export function SecondStep({ done, back }: { done: () => void; back: () => void 
         key={label}
         onSubmit={(event) => {
           event.preventDefault();
-          const code = String(new FormData(event.currentTarget).get("code") ?? "").trim();
+          const value = new FormData(event.currentTarget).get("code");
+          if (typeof value !== "string") return;
+          const code = value.trim();
           run(async () => {
             await security.verify(code, backup);
             done();

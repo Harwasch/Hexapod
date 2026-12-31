@@ -39,7 +39,7 @@ export function connection(org = "", password?: string) {
       person: expected,
       org,
       awaitingAge: () => pending,
-      ...(password ? { password: async () => password } : {}),
+      ...(password ? { password: () => Promise.resolve(password) } : {}),
       async restore(jwt) {
         if (!install || person !== expected) throw Error();
         const id = await install(jwt, expected);

@@ -109,7 +109,7 @@ export function SecurityPage({
     <Load read={() => service.read(org)}>
       {(data) => {
         const policy = data.policy;
-        const link = service.link;
+        const link = service.link?.bind(service);
         return (
           <>
             {!data.missing && allowed.write && (
