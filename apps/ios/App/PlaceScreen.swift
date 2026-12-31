@@ -28,6 +28,9 @@ import SwiftUI
   private var viewer: PlaceViewer { datedViewer ?? presentViewer }
   /// The whole place, except while one of its earlier scans is chosen in the list.
   private var models: PlaceModels? {
+    #if DEBUG
+      if let board = PlaceBoards.models(place.id) { return board }
+    #endif
     guard let feed, route.scanID == nil || route.scanID == place.latest?.id,
       let parts = snapshot?.models ?? savedModels, !parts.isEmpty else { return nil }
     return PlaceModels(feed: feed, parts: parts)

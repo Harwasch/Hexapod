@@ -8,12 +8,6 @@
   import UIKit
   import simd
 
-  /// What a place page needs to draw its textured model.
-  struct PlaceModels: Sendable {
-    let feed: PlaceFeed
-    let parts: [PlaceModelPart]
-  }
-
   /// All finished scans of one place in one scene. The photos already hold the room's
   /// light, so the surfaces are drawn as photographed.
   struct PlaceModelScene: @unchecked Sendable {

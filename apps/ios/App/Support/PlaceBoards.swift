@@ -82,7 +82,7 @@
         }
         rooms.append(ScanPlace(id: .scene(scene), scans: scans))
       }
-      let cloud = PhoneScan(scanId: UUID(), placeId: UUID(), name: "Library",
+      let cloud = PhoneScan(scanId: UUID(), placeId: library, name: "Library",
         startedAt: LaunchMode.current.date(), simulated: true)
       return rooms + ScanPlace.grouped([], history: [cloud])
     }

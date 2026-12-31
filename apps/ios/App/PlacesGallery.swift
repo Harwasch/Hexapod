@@ -108,7 +108,12 @@ import UIKit
   }
 
   private var modelLoad: ModelLoad {
-    let wanted = phase == .active && !LaunchMode.current.isUITest
+    #if DEBUG
+      let allowed = !LaunchMode.current.isUITest || PlaceBoards.enabled
+    #else
+      let allowed = true
+    #endif
+    let wanted = phase == .active && allowed
       ? places.map(\.id).filter { $0 == places.first?.id || visibleIDs.contains($0) } : []
     return ModelLoad(places: wanted, canDraw: ModelQueue.shared.active == nil, offline: offline)
   }
@@ -117,6 +122,17 @@ import UIKit
   /// again every minute while Places is open.
   private func loadModels(_ load: ModelLoad) async {
     let store = PlaceModelStore.shared
+    #if DEBUG
+      if PlaceBoards.enabled {
+        for id in load.places where models[id] == nil {
+          guard load.canDraw, let board = PlaceBoards.models(id),
+            let files = try? await store.files(board.feed, board.parts),
+            let picture = await PlaceModelScene.picture(files) else { continue }
+          models[id] = UIImage(data: picture)
+        }
+        return
+      }
+    #endif
     let feeds = load.places.compactMap { id in
       PlaceFeed(place: id, configuration: registry.configuration).map { (id, $0) }
     }

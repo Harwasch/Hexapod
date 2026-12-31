@@ -257,3 +257,23 @@ private func wall(_ from: SIMD3<Float>, _ u: SIMD3<Float>, _ v: SIMD3<Float>, _ 
     + wall(SIMD3(0, 0, 4), SIMD3(0, 0, -4), SIMD3(0, 2.5, 0))
   #expect(GalleryCamera.view(toward, cut: true).orbit.yaw == 0.45)
 }
+
+#if DEBUG
+  @Test func aModelPackedLikeRealScansIsReadAndSeenIntoFromAnyCorner() throws {
+    let cache = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: cache) }
+    #expect(PlaceBoards.seeded(.scene(UUID()), cache: cache) == nil)
+    let models = try #require(PlaceBoards.seeded(.scene(PlaceBoards.library), cache: cache))
+    #expect(models.parts.map(\.version) == [1])
+    let glb = try Data(contentsOf: cache.appendingPathComponent("\(PlaceModelStore.folder)/\(PlaceBoards.library)/1.glb"))
+    let corners = try #require(PlaceModelGeometry.corners(glb))
+    for (axis, size) in [Float(4), 2.6, 3].enumerated() {
+      let along = corners.map { $0[axis] }
+      #expect(abs((along.max() ?? 0) - size) < 0.01 && abs(along.min() ?? 1) < 0.01)
+    }
+    // Back faces cut, the room is open towards the camera and fills a good part of the picture.
+    let view = GalleryCamera.view(corners, cut: true)
+    let inside = GalleryCamera.covered(corners, view, cut: true)
+    #expect(inside > GalleryCamera.cells * GalleryCamera.cells * 3 / 10)
+  }
+#endif

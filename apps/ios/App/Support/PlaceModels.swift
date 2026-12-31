@@ -58,6 +58,12 @@ extension PlaceSnapshot.Scan {
   var group: UUID { sceneGroup ?? id }
 }
 
+/// What a place page needs to draw its textured model.
+struct PlaceModels: Sendable {
+  let feed: PlaceFeed
+  let parts: [PlaceModelPart]
+}
+
 struct PlaceModelFile: Sendable {
   let url: URL
   let pose: [Double]?
