@@ -17,6 +17,7 @@ from typing import Any
 
 import imageio_ffmpeg
 import numpy as np
+import numpy.typing as npt
 from PIL import Image
 
 import arkit_refine
@@ -299,6 +300,14 @@ def _video(ctx: StageContext, capture: bundle.Bundle, frames: Path) -> tuple[lis
             focus=focus_of(ctx.param("focus")),
             reach_m=float(ctx.param("focus_reach_m", FOCUS_REACH_M)),
         )
+        even, chosen = chosen, steadiest(capture.frames, chosen, float(ctx.param("steady_s", 0.0)))
+        swapped = sum(a != b for a, b in zip(even, chosen, strict=True))
+        if swapped:
+            blur = blur_pixels(capture.frames)
+            ctx.log(
+                f"normalize: {swapped} of {len(chosen)} frames swapped for a steadier one, "
+                f"blur from motion {np.median(blur[even]):.1f} to {np.median(blur[chosen]):.1f} px"
+            )
     ctx.run(
         [
             imageio_ffmpeg.get_ffmpeg_exe(),
@@ -402,6 +411,54 @@ def select_frames(
         picks = np.unique(np.round(np.linspace(0, len(indices) - 1, limit)).astype(int))
         indices = [indices[int(p)] for p in picks]
     return indices
+
+
+#: Distance (m) at which the phone's sideways movement is turned into pixels of blur.
+BLUR_DEPTH_M = 2.0
+#: A neighbour is taken only when its blur is this much smaller; otherwise spacing wins.
+STEADIER = 0.8
+
+
+def blur_pixels(frames: list[dict[str, Any]]) -> npt.NDArray[np.float64]:
+    """How far the picture slid while each frame's shutter was open, in pixels.
+
+    From the phone's own path and exposure log, so no video has to be decoded. A frame
+    without a logged exposure counts as 1/60 s. It ranks frames of one scan; focus and
+    things moving in the room are not seen."""
+    poses = np.array([bundle.matrix(f["transform"], 4) for f in frames])
+    times = np.array([float(f["timestamp"]) for f in frames])
+    before = np.maximum(np.arange(len(frames)) - 1, 0)
+    after = np.minimum(np.arange(len(frames)) + 1, len(frames) - 1)
+    span = np.maximum(times[after] - times[before], 1e-6)
+    turn = np.einsum("nji,njk->nik", poses[before, :3, :3], poses[after, :3, :3])
+    angle = np.arccos(np.clip((np.trace(turn, axis1=1, axis2=2) - 1) / 2, -1, 1))
+    moved = np.linalg.norm(poses[after, :3, 3] - poses[before, :3, 3], axis=1)
+    focal = np.array([float(f["intrinsics"][0]) for f in frames])
+    shutter = np.array([float(f.get("exposureDurationS") or 1 / 60) for f in frames])
+    return np.asarray((angle + moved / BLUR_DEPTH_M) / span * focal * shutter)
+
+
+def steadiest(frames: list[dict[str, Any]], indices: list[int], within_s: float) -> list[int]:
+    """`indices` with each frame swapped for a steadier one at most `within_s` away.
+
+    A frame may only move halfway to its kept neighbours, so order and spread stay."""
+    if within_s <= 0 or not indices:
+        return indices
+    blur = blur_pixels(frames)
+    times = [float(f["timestamp"]) for f in frames]
+    out = []
+    for n, index in enumerate(indices):
+        low = (indices[n - 1] + index) // 2 + 1 if n else 0
+        high = (index + indices[n + 1]) // 2 if n + 1 < len(indices) else len(frames) - 1
+        near = [
+            i
+            for i in range(low, high + 1)
+            if abs(times[i] - times[index]) <= within_s
+            and frames[i].get("trackingState") == "normal"
+        ]
+        best = min(near, key=lambda i: (blur[i], abs(i - index)), default=index)
+        out.append(best if blur[best] < STEADIER * blur[index] else index)
+    return out
 
 
 def select_filter(indices: list[int]) -> str:

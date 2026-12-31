@@ -537,6 +537,45 @@ def test_mesh_selection_gates_motion_then_thins_evenly() -> None:
         arkit_ingest.select_frames(records, 3)
 
 
+def shaky(steps: list[float]) -> list[dict[str, Any]]:
+    """A turn at 15 frames a second whose speed is `steps` degrees a frame."""
+    yaw = np.concatenate([[0.0], np.cumsum(steps)])
+    rows = [moving(i, 0.0, float(angle)) for i, angle in enumerate(yaw)]
+    for i, row in enumerate(rows):
+        row["timestamp"] = i / 15
+    return rows
+
+
+def test_a_frame_shot_while_turning_fast_is_swapped_for_a_steady_neighbour() -> None:
+    # Fast for ten frames, then nearly still for ten, over and over.
+    records = shaky(([3.0] * 10 + [0.1] * 10) * 3)
+    even = [5, 25, 45]
+    steady = arkit_ingest.steadiest(records, even, 0.5)
+    blur = arkit_ingest.blur_pixels(records)
+    assert steady != even and steady == sorted(set(steady))
+    assert max(blur[steady]) < 0.1 * min(blur[even])
+    # Too far away, or switched off: the even spread stays.
+    assert arkit_ingest.steadiest(records, even, 0.1) == even
+    assert arkit_ingest.steadiest(records, even, 0.0) == even
+
+
+def test_a_steadier_frame_is_never_one_the_phone_lost_track_in_or_a_marginal_gain() -> None:
+    records = shaky([3.0] * 5 + [0.1] * 5)
+    for row in records[5:]:
+        row["trackingState"] = "limited:excessiveMotion"
+    assert arkit_ingest.steadiest(records, [4], 1.0) == [4]
+    even_turn = shaky([1.0] * 10)
+    assert arkit_ingest.steadiest(even_turn, [2, 6], 1.0) == [2, 6]
+
+
+def test_a_longer_shutter_blurs_more() -> None:
+    records = shaky([1.0] * 4)
+    records[2]["exposureDurationS"] = 1 / 30
+    records[3]["exposureDurationS"] = 1 / 120
+    blur = arkit_ingest.blur_pixels(records)
+    assert blur[2] == pytest.approx(4 * blur[3], rel=1e-6)
+
+
 def test_mesh_selection_keeps_cameras_that_see_the_focus() -> None:
     # Cameras on the x axis looking down -Z; the focus sits 1 m in front of x = 2.
     records = [moving(i, 0.1 * i) for i in range(60)]
