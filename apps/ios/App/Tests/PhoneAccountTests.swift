@@ -132,7 +132,7 @@ private func signIn(_ token: String) -> [String: [Script.Answer]] {
   }
 
   @Test func aTokenNearItsEndIsRenewedAndTheFounderFlagKept() async {
-    let fresh = jwt(900, "b")
+    let fresh = jwt(900)
     let f = Fixture(neon: ["GET get-session": [.init(body: user, headers: [
       "set-auth-jwt": fresh, "Set-Cookie": "\(cookie)=s2; Path=/",
     ])]], session: .init(cookies: [cookie: "s1"], jwt: jwt(60), email: "a@example.com", founder: true))

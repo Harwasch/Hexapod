@@ -35,11 +35,18 @@ struct AccountSession: Codable, Equatable, Sendable {
     !usableToken.isEmpty && (pending == nil || privacy?.provider?.enabled == true)
   }
 
+  struct Principal: Decodable, Equatable {
+    let sub: String
+    let iss: String?
+  }
+  var principal: Principal? {
+    guard let data = Self.payload(jwt), let claims = try? JSONDecoder().decode(Principal.self, from: data),
+      !claims.sub.isEmpty else { return nil }
+    return claims
+  }
   var scope: String {
     if let profile { return profile.id.uuidString + "/" + profile.organization.id.uuidString }
-    struct Principal: Decodable { let sub: String; let iss: String? }
-    let claims = Self.payload(jwt).flatMap { try? JSONDecoder().decode(Principal.self, from: $0) }
-    let key = claims.map { ($0.iss ?? "") + "\n" + $0.sub } ?? email.lowercased()
+    let key = principal.map { ($0.iss ?? "") + "\n" + $0.sub } ?? email.lowercased()
     return UploadDiff.digest(Data(key.utf8))
   }
 
@@ -583,13 +590,16 @@ final class AccountKeeper: @unchecked Sendable {
       do { answer = try await auth.session(session.cookies) } catch { return }
       // A sign-out or another sign-in meanwhile wins.
       guard self.keeper.session == session else { return }
-      var next = answer ?? session
-      if session.profile != nil, let answer, answer.email != session.email { return }
+      var next = session
+      if let answer, let identity = session.principal, answer.principal == identity {
+        next = answer
+      } else {
+        next.lapsed = true
+      }
       next.profile = session.profile
       next.pending = session.pending
       next.privacy = session.privacy
       next.founder = session.founder
-      next.lapsed = answer == nil
       try? self.keep(next)
     }
     refreshing = work

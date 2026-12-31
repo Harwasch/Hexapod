@@ -1,0 +1,54 @@
+import Foundation
+import Networking
+import Testing
+import Upload
+@testable import AppSupport
+#if canImport(FoundationNetworking)
+  import FoundationNetworking
+#endif
+
+private struct ReviewStore: AccountSessionStore {
+  var refuseDelete = false
+  func read() -> AccountSession? { nil }
+  func write(_ session: AccountSession?) throws {
+    if refuseDelete && session == nil { throw AccountError.unavailable }
+  }
+}
+
+@MainActor struct AccountReviewTests {
+  let web = URL(string: "https://example.com")!
+  let person = UUID(), org = UUID()
+  var profile: PhoneProfile {
+    PhoneProfile(id: person, name: "Example", homeOrganizationId: org,
+      organization: .init(id: org, name: "Example", role: .owner, suspended: false, plan: "Test"))
+  }
+  func jwt(_ seconds: Int, _ sub: String = "one", _ issuer: String = "first") -> String {
+    let claims = #"{"sub":"\#(sub)","iss":"\#(issuer)","exp":\#(seconds)}"#
+    return "x." + Data(claims.utf8).base64EncodedString() + ".x"
+  }
+  func fixture(_ server: PhoneServer, refuseDelete: Bool = false) throws -> (PhoneAccount, AccountKeeper) {
+    let keeper = AccountKeeper(store: ReviewStore(refuseDelete: refuseDelete))
+    var session = AccountSession(cookies: ["previous": "first"], jwt: jwt(100), email: "old@example.com", hosted: true)
+    session.profile = profile
+    try keeper.set(session)
+    let service = NeonAuth(base: web, origin: web.absoluteString, transport: server, hosted: true)
+    return (PhoneAccount(keeper: keeper, configuration: .init(baseURL: web, webBaseURL: web),
+      auth: service, transport: server), keeper)
+  }
+
+  @Test func renewByPrincipal() async throws {
+    for (sub, issuer) in [("one", "first"), ("other", "first"), ("one", "other")] {
+      let token = jwt(4_000_000_000, sub, issuer)
+      let same = sub == "one" && issuer == "first"
+      let email = same ? "new@example.com" : "old@example.com"
+      let body = #"{"session":{"token":"\#(token)"},"user":{"email":"\#(email)"}}"#
+      let (account, keeper) = try fixture(PhoneServer([(200, body)]))
+      let original = keeper.scope
+      await account.refresh()
+      #expect(keeper.scope == original)
+      #expect(keeper.session?.usableToken == (same ? token : ""))
+      #expect(keeper.session?.email == email)
+      #expect(keeper.session?.lapsed == !same)
+    }
+  }
+}
