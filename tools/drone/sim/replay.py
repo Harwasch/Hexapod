@@ -57,9 +57,27 @@ class Replay:
             if index == 9 and b[1] - a[1] < 0.01:
                 pen.line([self.project(a), self.project(b)], "#ffb562", width=2)
                 continue
-            if index == 9 and a[1] >= 1.3 and b[1] > 2 and a[0] < -28:
-                pen.ellipse([self.project(a), self.project(b)], "#52755a", "#749672")
-                continue
+            if index == 9:
+                # Classify by footprint and thickness. A tree's crown
+                # height varies with grade, as do the two barn roofs.
+                dx, dy, dz = (hi-lo for lo, hi in zip(a, b))
+                (x, y), (u, v) = self.project(a), self.project(b)
+                if 2 < dx < 5 and 2 < dz < 5 and dy > 2:
+                    pen.ellipse((x+2, y+3, u+2, v+3), "#14241d")
+                    pen.ellipse((x, y, u, v), "#486a4f", "#80a076")
+                    pen.ellipse((x+3, y+2, u-5, v-6), "#5a825a")
+                    continue
+                if dx > 8 and dz > 8 and dy <= 0.55:
+                    if dy < 0.3:
+                        roof, ridge = ("#904e3b", "#d38459") if x < self.cx else ("#38676b", "#70a49b")
+                    else:
+                        roof, ridge = "#9a9686", "#e1d9ba"
+                    pen.rectangle((x+3, y+4, u+3, v+4), "#101b16")
+                    pen.rectangle((x, y, u, v), roof, ridge)
+                    pen.line(((x+u)/2, y, (x+u)/2, v), ridge, 2)
+                    for j in range(int(y)+6, int(v)-2, 6):
+                        pen.line((x+2, j, u-2, j), ridge)
+                    continue
             if a[1] > 2.25 or (b[1] - a[1] < 0.06 and a[1] > 1.85):
                 continue
             wall = b[1] - a[1] > 1.6
@@ -153,6 +171,8 @@ class Replay:
         pen.rounded_rectangle((904, 534, 1213, 541), 4, fill="#2d3030")
         pen.rounded_rectangle((904, 534, 904 + 309*self.score[i], 541), 4, fill=TEAL)
         height = self.poses[i]["position"][1] - self.poses[0]["position"][1]
+        if abs(height) < 0.005:
+            height = 0.0
         pen.text((733, 629), "Height", font=font(19), fill=MUTE, anchor="lm")
         pen.text((1213, 629), f"{height:.2f} m", font=font(24,"UbuntuMono-R"), fill=INK, anchor="rm")
         return frame
