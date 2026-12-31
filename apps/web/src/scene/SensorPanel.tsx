@@ -7,7 +7,17 @@ import {
   useState,
   type CSSProperties,
 } from "react";
-import { Aperture, Pin, SlidersHorizontal, Smartphone, Video, Wifi } from "lucide-react";
+import { usePhoto } from "./usePhoto";
+import {
+  Aperture,
+  BatteryMedium,
+  Drone,
+  Pin,
+  SlidersHorizontal,
+  Smartphone,
+  Video,
+  Wifi,
+} from "lucide-react";
 import { presets, type Level } from "@twin/live";
 import type { join, Sensor } from "./room";
 import { display } from "./orientation";
@@ -61,8 +71,21 @@ export function SensorPanel({
   const size = frame && s.track && frame.track === s.track ? frame : { width: 0, height: 0 };
   const rotation = display(s.rotation, size.width, size.height);
   const sideways = rotation === 90 || rotation === 270;
-  const aspect =
-    size.width && size.height && cursor === null
+  const drone = s.drone;
+  const latest = drone?.frame;
+  const telemetry = latest?.drone;
+  const version =
+    latest?.class === "keyframe" && cursor === null && !hidden ? latest.version : undefined;
+  const decoded = usePhoto(session, version, telemetry?.leg, telemetry?.capturedMs);
+  const photo =
+    decoded && decoded.leg === telemetry?.leg && version !== undefined && decoded.version <= version
+      ? decoded
+      : undefined;
+  const delayed =
+    photo?.capturedMs !== undefined && telemetry && telemetry.capturedMs - photo.capturedMs >= 3000;
+  const aspect = photo
+    ? photo.aspect
+    : size.width && size.height && cursor === null
       ? sideways
         ? size.height / size.width
         : size.width / size.height
@@ -147,8 +170,8 @@ export function SensorPanel({
     expanded && !editing && cursor === null && calibrated(calibration) ? calibration : null;
   const fly = useEffectEvent(() => (visit ? session.view.visit(visit.pose) : undefined));
   useEffect(() => fly(), [visit?.version, session, s.id]);
-  const fresh = s.fresh;
-  const offline = !fresh && cursor === null;
+  const fresh = s.fresh && !delayed;
+  const offline = !fresh && !photo && cursor === null;
   const seen = Math.max(
     ...members.map((m) => m.lastSeen ?? 0),
     ...session.state.store
@@ -159,7 +182,7 @@ export function SensorPanel({
   const last = seen ? new Date(seen) : undefined;
   const phone = s.color === 0xffb400;
   const enlarged = expanded && !editing && !details && !offline && (!!aspect || available);
-  if (s.drone) return hidden || cursor !== null ? null : s.drone();
+  if (drone && cursor !== null) return null;
 
   return (
     <article
@@ -168,6 +191,7 @@ export function SensorPanel({
       data-expanded={expanded}
       data-enlarged={enlarged || undefined}
       hidden={hidden || (cursor !== null && !available)}
+      data-signal={delayed && s.fresh ? "stale" : drone?.signal}
       data-level={s.level}
       data-sensor={s.name}
     >
@@ -186,12 +210,23 @@ export function SensorPanel({
         )}
         {expanded &&
           !enlarged &&
-          (phone ? <Smartphone color={`var(${tint})`} /> : <Video color={`var(${tint})`} />)}
+          (drone ? (
+            <Drone />
+          ) : phone ? (
+            <Smartphone color={`var(${tint})`} />
+          ) : (
+            <Video color={`var(${tint})`} />
+          ))}
         <span className="device-name" title={s.name}>
           {s.name}
         </span>
         {s.simulated && <small>Simulated</small>}
-        {expanded && cursor === null && (
+        {drone && (
+          <span className="flight-state" role="status">
+            {delayed && s.fresh ? "Stale" : drone.label}
+          </span>
+        )}
+        {expanded && !drone && cursor === null && (
           <button
             className="sensor-toggle"
             title="Sensor details"
@@ -205,7 +240,7 @@ export function SensorPanel({
       </h3>
       <div
         className="preview"
-        hidden={offline || (cursor === null && !size.width)}
+        hidden={offline || (cursor === null && !size.width && !photo)}
         data-rotation={rotation}
         style={aspect ? ({ "--aspect": aspect } as CSSProperties) : undefined}
         data-portrait={!!aspect && aspect < 1}
@@ -213,13 +248,25 @@ export function SensorPanel({
         {expanded && (
           <button className="close-preview" aria-label="Close picture" onClick={dismiss} />
         )}
-        <video
-          ref={ref}
-          muted
-          playsInline
-          autoPlay
-          style={{ visibility: cursor === null ? "visible" : "hidden" }}
-        />
+        {drone ? (
+          <>
+            {photo && <img src={photo.src} alt={s.name} />}
+            {telemetry?.batteryPercent != null && (
+              <span className="flight-battery">
+                <BatteryMedium />
+                {Math.round(telemetry.batteryPercent)}%
+              </span>
+            )}
+          </>
+        ) : (
+          <video
+            ref={ref}
+            muted
+            playsInline
+            autoPlay
+            style={{ visibility: cursor === null ? "visible" : "hidden" }}
+          />
+        )}
         {cursor !== null && (
           <canvas
             aria-label={available ? "Replay" : undefined}
@@ -244,7 +291,7 @@ export function SensorPanel({
       {!offline && cursor === null && !!s.track && !size.width && (
         <Busy label="Waiting for video" className="preview-wait" />
       )}
-      {cursor === null && (
+      {!drone && cursor === null && (
         <div className="last-seen" hidden={enlarged || (!expanded && !offline)}>
           <i aria-label={fresh ? "Online" : "Offline"} className={fresh ? "online" : ""} />
           <time title={last && stamp(last.getTime())} aria-label="Last seen">
@@ -252,7 +299,7 @@ export function SensorPanel({
           </time>
         </div>
       )}
-      {!phone && cursor === null && (
+      {!drone && !phone && cursor === null && (
         <div className="placement-status" hidden={!expanded || enlarged}>
           <Registration sensor={s} />
           {!hidden &&
@@ -281,7 +328,7 @@ export function SensorPanel({
             ))}
         </div>
       )}
-      {expanded && cursor === null && (
+      {!drone && expanded && cursor === null && (
         <div className="sensor-detail" hidden={!details}>
           <div className="rate">
             <Wifi />

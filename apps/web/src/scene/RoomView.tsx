@@ -11,7 +11,7 @@ import {
   ChevronRight,
   Grid2X2,
 } from "lucide-react";
-import { join, type Sensor } from "./drone/room";
+import { join, type Sensor } from "./room";
 import type { LayerName } from "./stage";
 import type { Snapshot } from "./store";
 import { Timeline } from "./timeline/Timeline";
@@ -74,9 +74,11 @@ function afterPaint(run: () => void) {
 }
 export default function RoomView({
   initial,
+  connect = join,
   onFailure,
 }: {
   initial: Snapshot;
+  connect?: typeof join;
   onFailure: (failure: Failure) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
@@ -97,7 +99,7 @@ export default function RoomView({
   const clearUndo = useCallback(() => setUndo(undefined), []);
   useEffect(() => {
     if (!host.current) return;
-    const session = join(
+    const session = connect(
       host.current,
       initial,
       (name, sensors, status, scene) => {
@@ -128,7 +130,7 @@ export default function RoomView({
       if (import.meta.env.DEV) Reflect.deleteProperty(window, "sceneBench");
       afterPaint(() => session.dispose());
     };
-  }, [initial, onFailure]);
+  }, [initial, onFailure, connect]);
   const navigation = useSettings((s) => s.navigation);
   useEffect(() => session?.view.navigation(navigation), [session, navigation]);
   const improvement = useImprovement(model.scene, session);
@@ -221,7 +223,13 @@ export default function RoomView({
   useEffect(() => {
     session?.view.poseGuides(tools.expert || !!placing);
   }, [session, tools.expert, placing]);
-  const add = { id: model.scene.id, paired: model.sensors.some((s) => s.bridge), arriving };
+  const drone = model.sensors.find((s) => s.drone?.primary);
+  const add = {
+    id: model.scene.id,
+    paired: model.sensors.some((s) => s.bridge),
+    arriving,
+    drones: initial.droneScans === true && owner ? model.sensors.filter((s) => s.drone) : undefined,
+  };
   const job = progress && current(progress);
   const busy = !!job && !finished(job);
   useScanTrace(
@@ -236,6 +244,7 @@ export default function RoomView({
       history={history}
       recording={recording}
       arriving={arriving}
+      drone={!!drone}
       empty={empty}
       progress={progress}
     />
@@ -392,6 +401,12 @@ export default function RoomView({
             resume={() => open("draw")}
           />
         )}
+        {!history &&
+          !simulator &&
+          on.includes("Live") &&
+          !camera &&
+          panel !== "draw" &&
+          drone?.drone?.mission?.()}
         {(!more || mobile) && status}
         {model.status === "Offline" ? (
           <Offline onRetry={() => location.reload()} />

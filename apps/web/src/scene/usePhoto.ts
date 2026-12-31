@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { keyframe } from "../layers/patch";
-import type { join } from "../room";
+import { keyframe } from "./layers/patch";
+import type { join } from "./room";
 
 export function usePhoto(
   session: ReturnType<typeof join>,
@@ -10,6 +10,7 @@ export function usePhoto(
 ) {
   const [picture, setPicture] = useState<{
     src: string;
+    aspect: number;
     version: number;
     leg: number;
     capturedMs?: number;
@@ -29,7 +30,13 @@ export function usePhoto(
         try {
           await next.decode();
           if (!controller.signal.aborted) {
-            setPicture({ src, version, leg, capturedMs });
+            setPicture({
+              src,
+              aspect: next.naturalWidth / next.naturalHeight,
+              version,
+              leg,
+              capturedMs,
+            });
             return;
           }
         } catch {

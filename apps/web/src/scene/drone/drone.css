@@ -1,188 +1,106 @@
-.flight-panel {
-  --flight: #a7aca8;
-  color: #f5f4f0;
-}
-.flight-panel[data-signal="live"] {
-  --flight: #3fd0c9;
-}
-.flight-panel h3 > svg {
-  color: var(--flight);
-  width: 20px;
-  height: 20px;
-}
-.flight-panel h3 small {
-  margin-left: auto;
-}
-.flight-panel .preview,
-.flight-panel dialog {
-  background: #0e0f0f;
-  border-radius: 12px;
-  border: 1px solid #2d3030;
-  overflow: hidden;
-}
-.flight-panel .preview,
-.flight-panel dialog[open] {
+.flight-plan,
+.flight-devices {
+  margin: 16px 0 0;
+  padding: 0;
+  width: 100%;
+  max-width: 100%;
   display: grid;
-  place-items: center;
+  gap: 16px;
 }
-.flight-panel img {
+.flight-device,
+.plan-areas > div,
+.flight-plan footer span {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.flight-device > svg:last-child,
+.plan-areas span {
+  margin-left: auto;
+  flex: none;
+  color: var(--mute);
+}
+.flight-plan footer span {
+  margin-right: auto;
+}
+.scene-confirm .flight-plan button {
+  border-radius: var(--round);
+}
+.flight-plan .primary {
+  color: var(--ground);
+}
+.flight-plan .plan-map {
+  width: 100%;
+  height: clamp(130px, 24dvh, 230px);
+  padding: 18px;
+  border-radius: var(--radius);
+  background: var(--stage);
+  fill: var(--veil);
+  stroke: var(--mute);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+.plan-map [data-kind="scan"] {
+  fill: color-mix(in srgb, var(--live) 32%, transparent);
+  stroke: var(--live);
+  stroke-width: 2;
+}
+.plan-map [data-kind="avoid"] {
+  fill: var(--shade);
+  stroke: var(--recording);
+  stroke-dasharray: 4 4;
+}
+.plan-areas {
+  display: grid;
+  gap: 8px;
+  font-size: var(--type-small);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 480px) {
+  .add-visit .segments:has(button:nth-child(3)) svg {
+    display: none;
+  }
+  .add-visit .segments:has(button:nth-child(3)) button {
+    padding-inline: 7px;
+    font-size: var(--type-small);
+  }
+}
+
+.camera-list .preview img {
   display: block;
   width: 100%;
   height: 100%;
+  object-fit: cover;
+}
+.camera-list [data-expanded="true"] .preview img {
   object-fit: contain;
 }
-.flight-panel:is([data-signal="stale"], [data-signal="lost"]) img {
+.camera-list :is([data-signal="stale"], [data-signal="lost"]) img {
   opacity: 0.42;
   filter: grayscale(0.85);
 }
-#root .flight-panel .drone-expand {
-  width: 100%;
-  height: 100%;
-  padding: 8px;
-  position: absolute;
-  inset: 0;
-  justify-content: flex-end;
-  align-items: flex-end;
-  color: white;
-  background: linear-gradient(145deg, transparent 70%, #0008);
-}
-#root .flight-panel .drone-expand:hover {
-  background: #ffffff0a;
-}
-.drone-readout,
-.flight-panel .drone-battery,
-.flight-panel .drone-readout strong {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  font-weight: 600;
-}
-.drone-readout {
-  margin-top: 12px;
-  width: 100%;
-}
-.drone-readout strong::before {
-  content: "";
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--flight);
-}
-.flight-panel .drone-battery {
+.flight-state {
   margin-left: auto;
-  font-variant-numeric: tabular-nums;
-  position: static;
-  background: none;
-  padding: 0;
+  font-size: var(--type-small);
 }
-.drone-battery i {
-  background: transparent;
-  display: flex;
-  position: relative;
-  width: 22px;
-  height: 12px;
-  border: 1px solid;
-  border-radius: 3px;
-  padding: 1px;
+.preview .flight-battery {
+  left: auto;
+  right: 6px;
+  top: 6px;
+  gap: 4px;
+  padding: 1px 5px;
+  border-radius: var(--radius);
+  background: var(--shade);
+  font-weight: 500;
 }
-.drone-battery i::after {
-  content: "";
-  position: absolute;
-  top: 3px;
-  left: 100%;
-  margin-left: 2px;
-  width: 2px;
-  height: 4px;
-  border-radius: 1px;
-  background: currentColor;
+[data-enlarged] .preview .flight-battery {
+  right: auto;
+  top: 18px;
+  left: 18px;
 }
-.drone-battery b {
-  background: currentColor;
-  border-radius: 1px;
-  padding: 0;
-  color: inherit;
-}
-.flight-panel dialog {
-  padding: 0;
-  width: min(92vw, 980px);
-  border-radius: 20px;
-  color: inherit;
-}
-.flight-panel dialog img {
-  max-height: 72dvh;
-}
-.flight-panel dialog::backdrop {
-  background: #0e0f0fc9;
-}
-.flight-panel dialog .drone-readout {
-  padding: 8px 14px;
-  margin: 0;
-  background: #191b1b;
-}
-.drone-compact {
-  display: none;
-}
-@media (max-width: 1000px) {
-  .device-sheet:not([role]) .flight-panel .drone-compact {
-    display: flex;
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    background: linear-gradient(#000a, transparent);
-    padding: 5px 7px 12px;
-  }
-  .drone-compact small,
-  .drone-compact .drone-battery {
-    font-size: 11px;
-    background: none;
-    margin-left: 0;
-    color: white;
-    padding: 0;
-  }
-  .drone-compact .drone-battery {
-    margin-left: auto;
-  }
-  .drone-compact .drone-battery i {
+@media (max-width: 700px) {
+  [data-expanded="false"] .flight-battery svg {
     display: none;
-  }
-  .device-sheet:not([role]) article.flight-panel[data-picture] > .drone-readout {
-    display: flex;
-    margin: 0;
-    padding: 5px 8px;
-    background: #191b1b;
-  }
-  .device-sheet:not([role]) .drone-readout > .drone-battery {
-    display: none;
-  }
-  .device-sheet:not([role]) article.flight-panel > dialog[open] {
-    display: grid;
-  }
-}
-
-body:has(.flight-panel) .scan-status[data-step="waiting"] {
-  display: none;
-}
-.flight-panel .drone-readout strong {
-  background: transparent;
-  padding: 0;
-}
-
-#root:has(.flight-panel[data-signal="live"]) :is(.room-head, .scan-status[data-step="live"]) i.red {
-  background: #3fd0c9;
-  box-shadow: 0 0 0 3px #3fd0c925;
-}
-
-#root:has(.flight-panel[data-signal="live"]) .scan-status[data-step="live"] i.pulse {
-  animation-name: drone-live;
-}
-@keyframes drone-live {
-  from {
-    box-shadow: 0 0 0 0 #3fd0c990;
-  }
-  to {
-    box-shadow: 0 0 0 7px #3fd0c900;
   }
 }
 
@@ -198,10 +116,10 @@ body:has(.flight-panel) .scan-status[data-step="waiting"] {
   font-variant-numeric: tabular-nums;
 }
 .mission-areas polygon {
-  filter: drop-shadow(0 1px 1px #0e0f0fad);
+  filter: drop-shadow(0 1px 1px var(--shade));
 }
 .mission-areas [data-lit] {
-  filter: drop-shadow(0 0 6px #ffb44385);
+  filter: drop-shadow(0 0 6px var(--live));
 }
 .mission-areas tspan {
   font-weight: 450;
@@ -219,18 +137,15 @@ body:has(.flight-panel) .scan-status[data-step="waiting"] {
   bottom: 20px;
   left: 50%;
   transform: translateX(-50%);
-  border: 1px solid #ffffff26;
-  box-shadow:
-    0 12px 42px #06090d66,
-    inset 0 1px #ffffff08;
-  border-radius: 20px;
-  background: linear-gradient(120deg, #232a31f7, #15191ef7 55%);
-  color: #f5f4f0;
-  padding: 13px;
-  width: min(430px, calc(100% - 26px));
-  font-size: 13px;
-  font-weight: 550;
-  z-index: 3;
+  border: 1px solid var(--veil);
+  box-shadow: var(--shadow);
+  border-radius: var(--radius-lg);
+  background: var(--raised);
+  color: var(--ink);
+  padding: 16px;
+  width: min(440px, calc(100% - 2 * var(--edge)));
+  font-size: var(--type-small);
+  z-index: 5;
 }
 .mission-receipt {
   width: max-content;
@@ -241,7 +156,7 @@ body:has(.flight-panel) .scan-status[data-step="waiting"] {
   padding: 10px 16px;
 }
 .mission-receipt svg {
-  color: #98e6ad;
+  color: var(--live);
 }
 .mission-summary {
   display: grid;
@@ -257,8 +172,8 @@ body:has(.flight-panel) .scan-status[data-step="waiting"] {
   position: relative;
   height: 76px;
   overflow: hidden;
-  border-radius: 12px;
-  background: #0e0f0f;
+  border-radius: var(--radius);
+  background: var(--ground);
 }
 .mission-photo img {
   width: 100%;
@@ -271,15 +186,15 @@ body:has(.flight-panel) .scan-status[data-step="waiting"] {
   left: 3px;
   border-radius: 6px;
   font-size: 11px;
-  color: white;
-  background: #0e0f0fbd;
+  color: var(--ink);
+  background: var(--shade);
   padding: 2px 5px;
 }
 .mission-summary > div {
   min-width: 0;
 }
 .mission-title {
-  font-size: 17px;
+  font-size: var(--type-label);
   font-weight: 650;
   letter-spacing: -0.35px;
   line-height: 1.2;
@@ -287,7 +202,7 @@ body:has(.flight-panel) .scan-status[data-step="waiting"] {
 .mission-name {
   display: flex;
   align-items: center;
-  color: #ffd183;
+  color: var(--live);
   gap: 8px;
   margin: 4px 0 6px;
 }
@@ -304,7 +219,7 @@ body:has(.flight-panel) .scan-status[data-step="waiting"] {
   gap: 8px;
   flex-wrap: wrap;
   font-variant-numeric: tabular-nums;
-  color: #cbd0d6;
+  color: var(--mute);
   font-weight: 500;
 }
 .mission-summary span {
@@ -315,7 +230,7 @@ body:has(.flight-panel) .scan-status[data-step="waiting"] {
   min-width: 42px;
 }
 .mission-summary .mission-shape {
-  color: #ffd183;
+  color: var(--live);
   width: 42px;
   height: 38px;
   overflow: visible;
@@ -329,47 +244,27 @@ body:has(.flight-panel) .scan-status[data-step="waiting"] {
   grid-template-columns: 1.32fr 1fr 1fr;
   gap: 7px;
 }
-#root .mission-actions button {
-  min-height: 44px;
-  border-radius: 12px;
-  font-size: 15px;
-  font-weight: 650;
-  color: #f5f4f0;
-  background: #ffffff14;
-  padding: 0 4px;
+.mission-actions button {
+  border-radius: var(--round);
   justify-content: center;
+  padding: 0 5px;
 }
-#root .mission-actions button:first-child {
-  background: #ffd183;
-  color: #211a10;
+.mission-actions button:nth-child(2) {
+  border: 1px solid var(--veil);
+  color: var(--ink);
 }
-#root .mission-actions button:last-child {
-  color: #cbd0d6;
-  background: transparent;
-  font-weight: 550;
-}
-#root .mission-actions button:enabled:hover {
-  filter: brightness(1.12);
-  box-shadow: inset 0 0 0 1px #ffffff35;
-}
-#root .mission-actions button:disabled {
-  opacity: 0.34;
+:is(.mission-actions, .flight-plan) button:disabled {
+  opacity: 0.5;
   cursor: default;
 }
 .mission-note {
   text-align: center;
-  color: #ffd183;
+  color: var(--live);
   padding-top: 7px;
 }
 .stage[data-context-lost] :is(.mission-question, .mission-receipt),
 .stage:has(.mission-areas:not([data-active="true"])) :is(.mission-question, .mission-receipt) {
   display: none;
-}
-@media (max-width: 1000px) {
-  .mission-question,
-  .mission-receipt {
-    bottom: calc(var(--tools) + 58px);
-  }
 }
 @media (max-width: 480px) {
   .mission-summary {
@@ -387,8 +282,8 @@ body:has(.flight-panel) .scan-status[data-step="waiting"] {
     width: 34px;
     height: 32px;
   }
-  #root .mission-actions button {
-    font-size: 14px;
+  .mission-actions button {
+    font-size: var(--type-small);
   }
 }
 @media (max-height: 520px) {
@@ -398,5 +293,13 @@ body:has(.flight-panel) .scan-status[data-step="waiting"] {
     left: 8px;
     transform: none;
     width: min(350px, 54%);
+  }
+}
+.flight-progress {
+  top: 6px;
+}
+@media (max-width: 1000px) {
+  .flight-progress {
+    top: calc(var(--top) + 52px);
   }
 }

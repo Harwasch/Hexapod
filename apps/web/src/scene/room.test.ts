@@ -592,3 +592,62 @@ test.each(["before", "after"])(
     session.dispose();
   },
 );
+
+test("a disabled place ignores a cached flight and makes exactly the original room requests", async () => {
+  const phone = { id: "p", name: "iPhone", kind: "phone", simulated: true, calibration: null };
+  const drone = { ...phone, id: "d", name: "Neo 2", kind: "drone" };
+  async function open(cached: boolean) {
+    const sensors = cached ? [phone, drone] : [phone];
+    const request = serve(scene, sensors);
+    const initial = {
+      ...snapshot,
+      sensors,
+      elements: cached ? [{ class: "keyframe", id: "kf:d:d1", drone: { sequence: 1 } }] : [],
+    } as Snapshot;
+    let rows: Sensor[] = [];
+    const session = join(
+      document.createElement("div"),
+      initial,
+      (_, next) => {
+        rows = next;
+      },
+      vi.fn(),
+    );
+    try {
+      await vi.waitFor(() => expect(reads(request, "/sensors")).toBe(1));
+      return {
+        names: rows.map((s) => s.name),
+        elements: session.state.store.getState().elements,
+        paths: request.mock.calls.map(([url]) => url).sort(),
+      };
+    } finally {
+      session.dispose();
+    }
+  }
+  const baseline = await open(false);
+  expect(baseline.names).toEqual(["iPhone"]);
+  expect(baseline.paths.join(",")).not.toMatch(/drone|mission|previews/);
+  expect(await open(true)).toEqual(baseline);
+});
+
+test("cached timeline frames cannot reintroduce a disabled drone", async () => {
+  const request = serve(scene);
+  const session = join(document.createElement("div"), snapshot, vi.fn(), vi.fn());
+  try {
+    await vi.waitFor(() => expect(reads(request, "/sensors")).toBe(1));
+    const at = Date.parse(scene.createdAt);
+    request.mockResolvedValueOnce(
+      Response.json({
+        start: null,
+        end: scene.createdAt,
+        elements: [{ id: "kf:d:d1", drone: { sequence: 1 } }],
+        sensors: [{ id: "d", kind: "drone", registeredAt: scene.createdAt, calibrations: [] }],
+      }),
+    );
+    const { snapshot: review } = await session.instant(at, new AbortController().signal);
+    expect(review.elements).toEqual([]);
+    expect(review.sensors).toEqual([]);
+  } finally {
+    session.dispose();
+  }
+});

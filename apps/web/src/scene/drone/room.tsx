@@ -1,19 +1,38 @@
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { read, sceneBase, SceneError } from "../api";
-import { join as connect, type Sensor } from "../room";
-import { Flight, type Log } from "./flight";
+import { join as connect } from "../room";
+import { Flight, type Frame, type Signal, type Log } from "./flight";
 import { marker } from "./marker";
 import { framing } from "./framing";
 import { Mission } from "./Mission";
-import { Panel } from "./Panel";
+import RoomView from "../RoomView";
+import "./drone.css";
 
-export type { Sensor };
+export default function FlightRoom(props: ComponentProps<typeof RoomView>) {
+  return <RoomView {...props} connect={join} />;
+}
+
 declare module "../room" {
   interface Sensor {
-    drone?: () => ReactNode;
+    drone?: {
+      frame?: Frame;
+      signal: Signal;
+      label: string;
+      scan?: string;
+      primary: boolean;
+      mission?: () => ReactNode;
+    };
   }
 }
 
+const names = {
+  grounded: "Grounded",
+  takingOff: "Taking off",
+  flying: "Flying",
+  landing: "Landing",
+  unknown: "Unknown",
+};
+const states = { stale: "Stale", lost: "Lost", waiting: "Waiting", ended: "Ended" };
 type Session = ReturnType<typeof connect>;
 function follow(session: Session, scene: string, id: string, changed: () => void) {
   const flight = new Flight(id);
@@ -95,7 +114,7 @@ function follow(session: Session, scene: string, id: string, changed: () => void
 }
 
 /** LiveKit carries the other cameras. A drone reports through HTTPS only. */
-export function join(...[host, initial, update, failed]: Parameters<typeof connect>): Session {
+function join(...[host, initial, update, failed]: Parameters<typeof connect>): Session {
   const following = new Map<string, ReturnType<typeof follow>>();
   let fit: ReturnType<typeof framing> | undefined;
   let last: Parameters<typeof update> | undefined;
@@ -105,9 +124,14 @@ export function join(...[host, initial, update, failed]: Parameters<typeof conne
     const [name, sensors, status, scene] = last;
     const primary = [...following.values()]
       .map(({ flight }) => flight)
-      .filter((f) => f.latest && !f.stopped)
+      .filter((f) => !f.stopped)
       .sort((a, b) => (b.latest?.version ?? 0) - (a.latest?.version ?? 0))[0];
-    const compact = sensors.some((s) => s.fresh && s.track) ? undefined : primary;
+    if (primary && !fit) fit = framing(host, session);
+    if (!primary && fit) {
+      fit.dispose();
+      fit = undefined;
+    }
+    const framingView = fit;
     const rows = sensors.map((s) => {
       const live = following.get(s.id);
       if (!live) return s;
@@ -115,33 +139,44 @@ export function join(...[host, initial, update, failed]: Parameters<typeof conne
       const signal = flight.signal(performance.now());
       const latest = flight.latest;
       const fresh = signal === "live";
+      const state = latest?.drone;
+      const scan = session.state.store.getState().scans.find((row) => row.sensorId === s.id);
+      const label = !fresh
+        ? states[signal]
+        : !state
+          ? "Waiting"
+          : state.tracking === "locked"
+            ? names[state.flight]
+            : state.tracking === "weak"
+              ? "Weak"
+              : "Searching";
       return {
         ...s,
         fresh,
         replayable: false,
         lastSeen: latest?.drone.capturedMs,
-        drone: () => (
-          <>
-            <Panel
-              compact={compact === flight}
-              sensor={s}
-              session={session}
-              frame={latest}
-              signal={signal}
-            />
-            {fit && flight === primary && (
-              <Mission
-                host={host}
-                scene={initial.scene.id}
-                session={session}
-                fit={fit}
-                position={live.position}
-                flight={flight}
-                simulated={s.simulated}
-              />
-            )}
-          </>
-        ),
+        drone: {
+          frame: latest,
+          signal,
+          label,
+          scan: !scan?.stoppedAt && !flight.stopped ? scan?.id : undefined,
+          primary: flight === primary,
+          mission:
+            framingView && flight === primary && latest
+              ? () => (
+                  <Mission
+                    key={s.id}
+                    host={host}
+                    scene={initial.scene.id}
+                    session={session}
+                    fit={framingView}
+                    position={live.position}
+                    flight={flight}
+                    simulated={s.simulated}
+                  />
+                )
+              : undefined,
+        },
       };
     });
     const http =
@@ -151,11 +186,6 @@ export function join(...[host, initial, update, failed]: Parameters<typeof conne
   function roster() {
     if (closed || !last) return;
     const drones = last[1].filter((s) => s.kind === "drone");
-    if (drones.length && !fit) fit = framing(host, session);
-    if (!drones.length && fit) {
-      fit.dispose();
-      fit = undefined;
-    }
     for (const [id, live] of following)
       if (!drones.some((s) => s.id === id)) {
         live.dispose();

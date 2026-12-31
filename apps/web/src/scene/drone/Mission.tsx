@@ -6,7 +6,7 @@ import type { Flight } from "./flight";
 import type { framing } from "./framing";
 import { Areas } from "./MissionAreas";
 import { place } from "./areas";
-import { usePhoto } from "./usePhoto";
+import { usePhoto } from "../usePhoto";
 import { Question, Receipt } from "./Question";
 import { watch, type Board } from "./watch";
 
@@ -44,9 +44,25 @@ export function Mission({
   );
   const q = board?.question;
   const picture = usePhoto(session, q?.version, flight.latest?.drone.leg);
-  if (!board || board.scan !== id || !rows.length) return null;
+  if (!board || board.scan !== id || !rows.length)
+    return simulated
+      ? createPortal(<div className="scan-status flight-progress">Simulated</div>, host)
+      : null;
+  const completed = board.zones.filter((a) => a.kind === "done").length;
+  const total = completed + board.zones.filter((a) => a.kind === "scan").length;
   return createPortal(
     <>
+      {(total > 0 || simulated) && (
+        <div className="scan-status flight-progress" role="status">
+          {simulated && <small>Simulated</small>}
+          {total > 0 && (completed === total ? "Done" : `${completed} of ${total} areas`)}
+          {total > 0 && (
+            <span className="scan-meter" aria-hidden>
+              <i style={{ transform: `scaleX(${completed / total})` }} />
+            </span>
+          )}
+        </div>
+      )}
       <Areas
         position={position}
         rows={rows}

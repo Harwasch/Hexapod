@@ -10,6 +10,7 @@ export function ScanStatus({
   online,
   history,
   recording,
+  drone,
   arriving,
   empty,
   progress,
@@ -18,6 +19,7 @@ export function ScanStatus({
   history: boolean;
   /** A scan has started and not stopped. */
   recording: boolean;
+  drone?: boolean;
   /** Data is coming from a sensor now. */
   arriving: boolean;
   /** No sensor and nothing committed yet. */
@@ -94,7 +96,7 @@ export function ScanStatus({
       </>
     );
   }
-  if (recording && arriving) return null;
+  if (drone || (recording && arriving)) return null;
   if (recording || empty)
     return (
       <div role="status" className="scan-status" data-step="waiting">

@@ -50,6 +50,7 @@ function PlacesHeader({ children, place }: { children?: ReactNode; place: string
 }
 
 const RoomView = lazy(loadRoomView);
+const FlightRoom = lazy(() => import("./drone/room"));
 const GuestView = lazy(() => import("./GuestView"));
 
 /** The saved session couldn't be checked, so whether this person is signed in is unknown. */
@@ -133,6 +134,8 @@ function Route({ id, retry, requestId }: { id: string; retry: () => void; reques
         <Suspense fallback={<Busy label="Connecting" />}>
           {guest ? (
             <GuestView initial={snapshot} guest={guest} onFailure={lost} />
+          ) : snapshot.droneScans === true ? (
+            <FlightRoom initial={snapshot} onFailure={setError} />
           ) : (
             <RoomView initial={snapshot} onFailure={setError} />
           )}

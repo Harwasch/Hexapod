@@ -92,6 +92,7 @@ export function Question({
           <button
             type="button"
             key={choice}
+            className={choice === "scan" ? "primary" : undefined}
             disabled={disabled}
             onClick={() => (choice === "scan" && refocus ? refocus() : answer(choice))}
           >

@@ -257,9 +257,22 @@ export function join(
     }
     return s;
   }
+  // Old snapshots and later roster polls can outlive a rollout. Keep such
+  // keyframes out of the layer store before it can request their previews.
+  function visibleSnapshot(data: Snapshot) {
+    if (initial.droneScans === true && data.droneScans === true) return data;
+    const hidden = new Set(data.sensors.filter((s) => s.kind === "drone").map((s) => s.id));
+    if (!hidden.size && !data.elements.some((e) => e.drone)) return data;
+    return {
+      ...data,
+      sensors: data.sensors.filter((s) => !hidden.has(s.id)),
+      scans: data.scans?.filter((s) => !s.sensorId || !hidden.has(s.sensorId)),
+      elements: data.elements.filter((e) => !e.drone),
+    };
+  }
   /** Replace local memory even if the revision did not advance (a delete or restore). */
   async function reload() {
-    const data = await api<Snapshot>("/snapshot");
+    const data = visibleSnapshot(await api<Snapshot>("/snapshot"));
     if (closed) return;
     generation++;
     history.clear();
@@ -275,6 +288,7 @@ export function join(
   }
   function load(data: Snapshot) {
     if (closed || data.scene.version < scene.version) return;
+    data = visibleSnapshot(data);
     scene = data.scene;
     name = data.scene.name;
     state.load(data);
@@ -322,6 +336,7 @@ export function join(
     });
   }
   function updateSensors(list: Snapshot["sensors"]) {
+    if (initial.droneScans !== true) list = list.filter((s) => s.kind !== "drone");
     list = expandRoster(list);
     const current = new Set(list.map((info) => info.id));
     for (const id of sensors.keys()) {
@@ -382,7 +397,12 @@ export function join(
       headers: sceneHeaders(),
     });
     if (!response.ok) throw new SceneError(response.status);
-    return (await response.json()) as History;
+    const data = (await response.json()) as History;
+    if (initial.droneScans !== true) {
+      data.elements = data.elements.filter((e) => !e.drone);
+      data.sensors = data.sensors.filter((s) => s.kind !== "drone");
+    }
+    return data;
   });
   function showPast(t: number, data: History) {
     const review = snapshotAt(data, t, scene, state.store.getState());
@@ -414,9 +434,9 @@ export function join(
       const query = new URLSearchParams({ at: new Date(t).toISOString() });
       const review = request.signal.aborted
         ? null
-        : await api<Snapshot>("/snapshot?" + query.toString(), undefined, request.signal).catch(
-            () => null,
-          );
+        : await api<Snapshot>("/snapshot?" + query.toString(), undefined, request.signal)
+            .then(visibleSnapshot)
+            .catch(() => null);
       if (request.signal.aborted || closed) return;
       state.store.setState({ review });
       view.seek(t, review?.sensors);
@@ -845,7 +865,9 @@ export function join(
         const query = new URLSearchParams({ at: new Date(t).toISOString() });
         return {
           t,
-          snapshot: await api<Snapshot>("/snapshot?" + query.toString(), undefined, signal),
+          snapshot: visibleSnapshot(
+            await api<Snapshot>("/snapshot?" + query.toString(), undefined, signal),
+          ),
         };
       }
     },

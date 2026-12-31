@@ -155,7 +155,7 @@ export function marker(
     group,
     position: craft.position,
     frame(head: number) {
-      group.visible = head === Infinity && surfaces().some((o) => o.visible);
+      group.visible = !flight.stopped && head === Infinity && surfaces().some((o) => o.visible);
       if (!group.visible) return;
       const now = performance.now();
       refresh(now);

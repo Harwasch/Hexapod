@@ -41,8 +41,18 @@ async function flight(page, args, check) {
 
 test("Simulated drone paints the room, goes quiet and recovers", async ({ page }) => {
   await flight(page, ["--frames", "28", "--pause-at", "22"], async () => {
-    const panel = page.locator(".flight-panel");
+    const panel = page.locator("article[data-signal]");
     await expect(panel.getByRole("status")).toHaveText("Flying");
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            document
+              .getAnimations()
+              .filter((a) => a.effect?.getComputedTiming().iterations === Infinity).length,
+        ),
+      )
+      .toBe(0);
     await expect(panel.locator("h3 small")).toHaveText("Simulated");
     const stage = page.locator(".stage");
     await expect
@@ -52,9 +62,9 @@ test("Simulated drone paints the room, goes quiet and recovers", async ({ page }
     await paints(page);
     await expect(panel.locator(".preview img")).toBeVisible();
     await panel.getByRole("button", { name: "Enlarge Neo 2" }).click();
-    await expect(panel.getByRole("dialog")).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Camera", exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
-    await expect(panel.getByRole("dialog")).toBeHidden();
+    await expect(page.getByRole("dialog", { name: "Camera", exact: true })).toBeHidden();
     if (out) await page.screenshot({ path: out + "/flight.png" });
     await expect(panel.getByRole("status")).toHaveText("Flying");
     await paints(page);
@@ -139,13 +149,16 @@ for (const phone of [false, true]) {
     if (phone)
       test("framing before a mission", async ({ page }) => {
         await flight(page, ["--frames", "19"], async () => {
-          await expect(page.locator(".drone-compact small")).toBeVisible();
-          await expect(page.locator(".flight-panel .preview img")).toBeVisible();
+          await page.getByRole("button", { name: "Cameras, 1" }).click();
+          await expect(page.locator("article[data-signal] small")).toBeVisible();
+          await expect(page.locator("article[data-signal] .preview img")).toBeVisible();
           await expect
             .poll(async () => Number(await page.locator(".stage").getAttribute("data-keyframes")))
             .toBeGreaterThanOrEqual(6);
           await paints(page);
-          await expect(page.locator(".flight-panel").getByRole("status")).toHaveText("Flying");
+          await expect(page.locator("article[data-signal]").getByRole("status")).toHaveText(
+            "Flying",
+          );
           if (out) await page.screenshot({ path: out + "/mobile.png" });
         });
       });
@@ -179,8 +192,10 @@ for (const phone of [false, true]) {
             expect(right).toBeGreaterThanOrEqual(0);
             expect(bottom).toBeGreaterThan(0);
           }
-          await expect(page.locator(".flight-panel .preview img")).toBeVisible();
-          await expect(page.locator(".flight-panel").getByRole("status")).toHaveText("Flying");
+          const tile = page.locator("article[data-signal]");
+          await expect(tile.locator(".preview img")).toHaveCount(1);
+          await expect(tile.getByRole("status", { includeHidden: true })).toHaveText("Flying");
+          if (!phone) await expect(tile).toBeVisible();
           await expect(pick).toBeEnabled();
           if (out)
             await page.screenshot({ path: out + "/" + site + (phone ? "-phone" : "") + ".png" });

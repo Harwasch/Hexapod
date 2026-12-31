@@ -47,7 +47,11 @@ export function useRoomFraming(
       cancelAnimationFrame(animation);
     };
     const takeOver = (event: Event) => {
-      if (event.target instanceof HTMLInputElement) return;
+      if (
+        event.target instanceof HTMLInputElement ||
+        (event.target instanceof Element && event.target.closest(".mission-question"))
+      )
+        return;
       if (event.type === "keydown" && !event.defaultPrevented) return;
       if (event instanceof PointerEvent && event.type === "pointermove" && !event.buttons) return;
       if (event.type !== "pointerdown")

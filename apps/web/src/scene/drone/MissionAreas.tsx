@@ -98,8 +98,8 @@ export function Areas({
           patternUnits="userSpaceOnUse"
           patternTransform="rotate(35)"
         >
-          <rect width="9" height="9" fill="#ff927e" fillOpacity=".1" />
-          <path d="M0 0V9" stroke="#ff927e" strokeWidth="3" opacity=".65" />
+          <rect width="9" height="9" fill="var(--recording)" fillOpacity=".1" />
+          <path d="M0 0V9" stroke="var(--recording)" strokeWidth="3" opacity=".65" />
         </pattern>
       </defs>
       {rows.map(({ zone: a }) => {
@@ -136,13 +136,13 @@ export function Areas({
               width={width}
               height="24"
               rx="9"
-              fill="#10161cf5"
+              fill="var(--glass)"
               stroke={color}
               strokeOpacity=".5"
             />
             <text textAnchor="middle" y="4" fill={color}>
               {label}
-              <tspan dx="7" fill="#e3e6e8">
+              <tspan dx="7" fill="var(--mute)">
                 {error}
               </tspan>
             </text>

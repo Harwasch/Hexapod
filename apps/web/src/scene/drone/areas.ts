@@ -1,11 +1,11 @@
 import { Quaternion, Vector3, type PerspectiveCamera } from "three";
 
 export const kinds = {
-  mayFly: { label: "May fly", color: "#c6baff", dash: "8 5" },
-  scan: { label: "To scan", color: "#87c2ff", dash: "" },
-  done: { label: "Done", color: "#98e6ad", dash: "" },
-  found: { label: "Found", color: "#ffd183", dash: "3 5" },
-  avoid: { label: "Avoid", color: "#ff927e", dash: "" },
+  mayFly: { label: "May fly", color: "var(--mute)", dash: "8 5" },
+  scan: { label: "To scan", color: "var(--ink)", dash: "" },
+  done: { label: "Done", color: "var(--live)", dash: "" },
+  found: { label: "Found", color: "var(--live)", dash: "3 5" },
+  avoid: { label: "Avoid", color: "var(--recording)", dash: "" },
 };
 export interface Outline {
   id: string;

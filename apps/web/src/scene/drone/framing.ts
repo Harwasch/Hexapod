@@ -67,9 +67,18 @@ export function framing(host: HTMLElement, session: Session) {
   const normal = camera.far;
   const limit = session.view.orbitLimits.maxDistance;
   function fit() {
-    if (manual || session.state.store.getState().review) return;
+    if (!mission.length) {
+      delete host.dataset.droneFit;
+      return;
+    }
+    if (
+      manual ||
+      session.state.store.getState().review ||
+      host.closest('.room:is([data-panel="camera"],[data-panel="draw"],[data-sim="true"])')
+    )
+      return;
     const compact = matchMedia("(max-width: 1000px)").matches;
-    if (!compact && !mission.length) return;
+    host.dataset.droneFit = "true";
     const points = [...mission];
     // The map lies on the floor. Include the measured walls and shelves too,
     // so an overhead boundary cannot push their tops behind the preview.
@@ -108,7 +117,6 @@ export function framing(host: HTMLElement, session: Session) {
     resetStage();
     reset();
   };
-  host.dataset.droneFit = "true";
   const observer = new ResizeObserver(fit);
   observer.observe(host);
   const stop = (event: Event) => {
