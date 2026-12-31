@@ -295,6 +295,16 @@ jobs:
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: flyctl scale count app=1 --yes
+      # Who is told of a new scan request (app/services/request_alerts.py). Without the
+      # repository secret the server keeps what it has, which may be nobody.
+      - name: Where scan request alerts go
+        if: inputs.target != 'preflight'
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          ALERT_URL: ${{ secrets.SCAN_REQUEST_ALERT_URL }}
+        run: |
+          [ -n "$ALERT_URL" ] || exit 0
+          printf 'SCAN_REQUEST_ALERT_URL=%s\n' "$ALERT_URL" | flyctl secrets import --stage > /dev/null
       # `--remote-only` builds on Fly's builder, so the 500 MB+ image is never pulled
       # through the runner. The build context is the repository root because that is
       # where fly.toml is: infra/api.Dockerfile copies tools/pipeline and tools/captures
@@ -446,6 +456,24 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile --filter @twin/home
       - run: pnpm --filter @twin/home build
+      # The page asks the API itself, from the visitor's browser, so each visitor has their own limit.
+      # Checked before publishing: without it, every request from the page would fail.
+      - name: The API takes scan requests from this page
+        run: |
+          site=https://home.twin-web-f57.pages.dev
+          api=https://twin-api.fly.dev/api/v1/scan-requests
+          curl -sf -o /dev/null -D - -X OPTIONS "$api" -H "Origin: $site" \
+            -H 'Access-Control-Request-Method: POST' -H 'Access-Control-Request-Headers: content-type' |
+            tr -d '\r' | grep -ix "access-control-allow-origin: $site"
+          # Fills in the field only bots see, so the API answers as usual and keeps nothing.
+          curl -sf "$api" -H "Origin: $site" \
+            --json '{"name":"check","email":"check@example.com","notes":"check","website":"check"}' |
+            jq -e '.status == "received"'
+          # A link nobody has: the API must be the one to say so.
+          code=$(curl -s -o /dev/null -w '%{http_code}' "$api/video/status" -H "Origin: $site" \
+            --json '{"token":"nobody-has-this-link-000"}')
+          echo "$code"
+          [ "$code" = 404 ]
       # A phone sends a video of the space straight to the private bucket (/video).
       - name: The bucket answers the home page too
         env:
@@ -491,6 +519,8 @@ jobs:
           mesh=$(cd "$RUNNER_TEMP/home" && ls assets/*.mesh | head -1)
           curl -sf "$site/$mesh" | cmp - "$RUNNER_TEMP/home/$mesh"
           curl -sfL "$site/video" | grep -q 'id="film"'
+          curl -sfI "$site/share.jpg" | grep -i '^content-type: image/jpeg'
+          [ "$(curl -s -o /dev/null -w '%{http_code}' "$site/no-such-page")" = 404 ]
       - name: The drone deposit answers
         env:
           WANT: ${{ vars.STRIPE_PUBLISHABLE_KEY }}
@@ -498,20 +528,6 @@ jobs:
           got=$(curl -sf https://home.twin-web-f57.pages.dev/deposit)
           echo "$got" # the public key, or null
           echo "$got" | jq -e --arg want "$WANT" '.key == (if $want == "" then null else $want end)'
-      - name: A scan request reaches the API
-        run: |
-          # Fills in the field only bots see, so the API answers as usual and keeps nothing.
-          curl -sf https://home.twin-web-f57.pages.dev/request -H 'Origin: https://home.twin-web-f57.pages.dev' \
-            --json '{"where":"Inside","kind":"Other","size":"check","place":"check","name":"check","email":"check@example.com","website":"check"}' |
-            jq -e '.status == "received"'
-      - name: The video link reaches the API
-        run: |
-          # A link nobody has: the API must be the one to say so.
-          code=$(curl -s -o /dev/null -w '%{http_code}' https://home.twin-web-f57.pages.dev/video-link \
-            -H 'Origin: https://home.twin-web-f57.pages.dev' \
-            --json '{"step":"status","token":"nobody-has-this-link-000"}')
-          echo "$code"
-          [ "$code" = 404 ]
 
   # Two websites from apps/web (apps/web/src/sites.ts). `web` and `everything` ship the app to the
   # project's own address. `globe` ships the earlier globe app to the Pages branch `globe`

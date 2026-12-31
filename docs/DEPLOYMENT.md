@@ -79,10 +79,15 @@ The write token is kept per address, so it is entered once on each. `globe-embed
 with the app because installed iPhone builds load it from there and refuse any other origin.
 
 The public home page (`apps/home`) is a third site, `https://home.twin-web-f57.pages.dev`, on the
-Pages branch `home`. Only target `home` deploys it, and it calls no API. Its one function,
-`/deposit`, takes the refundable drone deposit through Stripe once `STRIPE_PUBLISHABLE_KEY` and
+Pages branch `home`. Only target `home` deploys it. It sends scan requests and their
+videos to the same API from the visitor's browser (`HOME_SITE_ORIGIN` in `fly.toml`; deploy an API that
+has it first). Its one function, `/deposit`, takes the refundable drone deposit through Stripe once `STRIPE_PUBLISHABLE_KEY` and
 `STRIPE_SECRET_KEY` are set; the amount is in `apps/home/functions/price.js`. It says `noindex` in two
 places (`apps/home/index.html`, `infra/home/_headers`); take both out when it is promoted.
+
+To be told of each new scan request, save a Slack incoming webhook or a private `https://ntfy.sh/<topic>`
+address as the repository secret `SCAN_REQUEST_ALERT_URL` and deploy `api`. The message says only that a
+request came in.
 
 It is a **Direct Upload** Pages project, not a Git-integrated one: the build happens in the
 workflow, where the `VITE_*` values live as repository secrets and variables. There is
@@ -1962,6 +1967,9 @@ the corrected positions of their photos, from the files the build kept and two s
 out of the scan's archive. It prints counts only. A build that already has rows is left alone.
 **Rollback:** the same run with `undo` ticked removes all of that build's rows, and its photos
 use the phone's own positions again.
+
+`delete-request` (`ids`: one scan request) deletes that request and its video for good, when the
+person who sent it asks. Daily database backups hold the row until they age out.
 
 ### Re-queue uploaded iPhone bundles after the pose fix
 

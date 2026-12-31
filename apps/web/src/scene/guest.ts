@@ -6,6 +6,7 @@
  */
 import type { components } from "@twin/contracts";
 
+import { accountReady } from "./account";
 import { accountHeaders, apiBase, SceneError } from "./api";
 
 export interface Guest {
@@ -68,6 +69,22 @@ export async function startGuest(signal?: AbortSignal): Promise<Guest> {
 
 /** Give the scan to whoever is signed in here. Its detailed build starts. */
 export async function claimGuest(guest: Guest): Promise<void> {
+  await accountReady();
   await post("/guest-scans/claim", { key: guest.key }, accountHeaders());
   forgetGuest();
+}
+
+/** Whether the key still opens the scan. A refused save alone can't say: the server answers
+ * 401 for an expired sign-in as well as for a key another screen has used up. Only a clear
+ * no counts, because the key is all that keeps an unsaved scan from being erased. */
+export async function guestUsable(guest: Guest): Promise<boolean> {
+  try {
+    const { status } = await fetch(
+      apiBase + "/scenes/" + encodeURIComponent(guest.placeId) + "/snapshot",
+      { cache: "no-store", headers: { Authorization: "Bearer " + guest.key } },
+    );
+    return ![401, 403, 404].includes(status);
+  } catch {
+    return true;
+  }
 }

@@ -3,7 +3,7 @@ import { Check, CloudOff, Focus, LoaderCircle, Smartphone, X } from "lucide-reac
 import { join, type Sensor } from "./room";
 import { accountHeaders, SceneError, type Failure } from "./api";
 import { eye, framing } from "./framing";
-import { claimGuest, forgetGuest, keepGuest, type Guest } from "./guest";
+import { claimGuest, forgetGuest, guestUsable, keepGuest, type Guest } from "./guest";
 import { fractionOf, label, type ScanProgress } from "./progress";
 import { useScanProgress } from "./useScanProgress";
 import { PhoneCode } from "./PhoneCode";
@@ -190,13 +190,18 @@ export default function GuestView({
       await finish?.();
       await claimGuest(guest);
     } catch (reason) {
-      // Already saved, from the other screen: it opens for whoever is signed in.
-      const gone = reason instanceof SceneError && [401, 403, 404].includes(reason.status);
-      if (!gone) {
+      const code = reason instanceof SceneError ? reason.status : 0;
+      // The account was refused, not the scan: it stays this visitor's until they sign in.
+      if ((code === 401 || code === 403) && (await guestUsable(guest))) {
+        setStep("sign");
+        return;
+      }
+      if (![401, 403, 404].includes(code)) {
         setError(refused(reason));
         setStep("look");
         return;
       }
+      // Already saved, from the other screen: it opens for whoever is signed in.
       forgetGuest();
     }
     if (location.pathname.startsWith("/scene")) location.reload();

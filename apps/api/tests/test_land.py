@@ -213,11 +213,12 @@ def test_cross_origin_boundary_revision_preflight() -> None:
         assert response.headers["access-control-allow-origin"] == "https://world.example"
 
 
-def test_the_globe_site_may_call_the_api_beside_the_app() -> None:
+def test_the_globe_and_home_sites_may_call_the_api_beside_the_app() -> None:
     app = create_app(
         Settings(
             api_cors_origins=["https://world.example"],
             globe_site_origin="https://globe.world.example/",
+            home_site_origin="https://home.world.example",
         )
     )
 
@@ -233,7 +234,11 @@ def test_the_globe_site_may_call_the_api_beside_the_app() -> None:
             )
         return response.headers.get("access-control-allow-origin")
 
-    for origin in ("https://world.example", "https://globe.world.example"):
+    for origin in (
+        "https://world.example",
+        "https://globe.world.example",
+        "https://home.world.example",
+    ):
         assert allowed(origin) == origin
     assert allowed("https://other.world.example") is None
 

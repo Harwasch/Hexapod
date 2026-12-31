@@ -70,4 +70,28 @@ describe("Cloudflare Pages headers", () => {
       expect(headersFor(path).get("x-frame-options")).toBe("DENY");
     },
   );
+
+  it.each(["/", "/scan", "/scene", "/report", "/globe-embed.html"])(
+    "keep %s out of search results",
+    (path) => {
+      expect(headersFor(path).get("x-robots-tag")).toBe("noindex");
+    },
+  );
+});
+
+describe("an address the site doesn't have", () => {
+  // Pages sends 404.html from the root of the build; without one it sends the first page, 200.
+  const page = readFileSync(resolve(__dirname, "../../public/404.html"), "utf8");
+  it("gets a page that works at any depth", () => {
+    expect(page).toContain("Page not found");
+    const links = [...page.matchAll(/(?:href|src)="([^"]*)"/g)].map((found) => found[1]);
+    expect(links).toContain("/");
+    for (const link of links) expect(link).toMatch(/^\//);
+  });
+});
+
+it("serves the licences of the bundled packages", () => {
+  // The minifier drops their notices, and MIT, BSD and Apache ask for them in every copy.
+  const config = readFileSync(resolve(__dirname, "../../vite.config.ts"), "utf8");
+  expect(config).toContain('license: { fileName: "licences.txt" }');
 });

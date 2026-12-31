@@ -370,7 +370,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         CORSMiddleware,
         allow_origins=[
             *settings.api_cors_origins,
-            *filter(None, [settings.globe_site_origin.strip().rstrip("/")]),
+            *(
+                origin
+                for site in (settings.globe_site_origin, settings.home_site_origin)
+                if (origin := site.strip().rstrip("/"))
+            ),
         ],
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],

@@ -91,6 +91,9 @@ class Settings(BaseSettings):
     # API_CORS_ORIGINS. Apart from it because that one is a deployment secret, and because
     # the agent tools (app/api/v1/mcp.py) accept a browser from those origins only.
     globe_site_origin: str = ""
+    # The public home page (apps/home). It sends scan requests and their videos from the browser,
+    # so that each visitor has a rate limit of their own.
+    home_site_origin: str = ""
     # When false, user-supplied URLs that resolve to loopback/private hosts are rejected.
     allow_private_urls: bool = True
 
@@ -192,6 +195,9 @@ class Settings(BaseSettings):
     #: later: a cap the per-process rate limits cannot give, and a bound on how fast the table
     #: can grow (app/services/scan_requests.py).
     scan_requests_daily_cap: int = Field(default=200, ge=1)
+    #: Told of every new scan request (app/services/request_alerts.py): a Slack incoming webhook,
+    #: or an ntfy.sh topic. A secret, since whoever has it can post there. Empty: nobody is told.
+    scan_request_alert_url: str = ""
     #: Reports stored in any 24 hours, across all clients (app/services/reports.py).
     reports_daily_cap: int = Field(default=500, ge=1)
     #: How long dissolving a request's outline in PostGIS may take (ms) before it is refused.

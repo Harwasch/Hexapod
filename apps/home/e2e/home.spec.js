@@ -293,13 +293,17 @@ test("the scan button opens the real scanner in this tab, on every device", asyn
   page.faults = page.faults.filter((f) => f !== scanner);
 });
 
-// Answers every question on the reservation page. `asked` collects what reaches /request.
+// Answers every question on the reservation page. `asked` collects what reaches our API.
+const TOKEN = "q3VtN8sYw1Zr5KdLx7Bm2AqW9eRt4uYp";
 const listen = async (page, status = 202) => {
   const asked = [];
-  await page.route("**/request", (r) => {
+  await page.route("**/v1/scan-requests", (r) => {
     asked.push(r.request().postDataJSON());
-    return r.fulfill({ status, json: {} });
+    return r.fulfill({ status, json: { status: "received", video: TOKEN } });
   });
+  await page.route("**/scan-requests/video/status", (r) =>
+    r.fulfill({ json: { received: false } }),
+  );
   return asked;
 };
 const fill = async (page) => {
@@ -311,12 +315,9 @@ const fill = async (page) => {
   await page.getByLabel("Email").fill("a@example.com");
 };
 const ANSWERS = {
-  where: "Inside",
-  kind: "Warehouse",
-  size: "Over 10,000 sq ft",
-  place: "1 Main St, Springfield",
   name: "Ada",
   email: "a@example.com",
+  notes: "Drone scan\nInside: Warehouse, Over 10,000 sq ft\n1 Main St, Springfield",
   website: "",
 };
 
@@ -344,14 +345,20 @@ test("asks what to scan, and claims no payment while none can be taken", async (
 });
 
 test("a request that fails says so and keeps the answers", async ({ page }) => {
-  await listen(page, 502);
   await page.goto("/#drone-scan");
   await fill(page);
-  await page.locator("#send").click();
-  await expect(page.locator("#trouble")).toContainText("Please try again");
-  await expect(page.locator("#paid")).toBeHidden();
-  await expect(page.getByLabel("Email")).toHaveValue("a@example.com");
-  page.faults = page.faults.filter((f) => !/request|502/.test(f));
+  for (const [status, words] of [
+    [502, "Please try again"],
+    [429, "Please wait a minute"],
+    [422, "check your email"],
+  ]) {
+    await listen(page, status);
+    await page.locator("#send").click();
+    await expect(page.locator("#trouble")).toContainText(words);
+    await expect(page.locator("#paid")).toBeHidden();
+    await expect(page.getByLabel("Email")).toHaveValue("a@example.com");
+  }
+  page.faults = page.faults.filter((f) => !/request|502|429|422/.test(f));
 });
 
 test("a test key never tells the public they have paid", async ({ page }) => {
@@ -389,7 +396,7 @@ const STRIPE = `window.Stripe = (key) => {
       },
     }),
     confirmPayment: async (p) => {
-      log.confirmed.push([p.elements.o.amount, p.clientSecret]);
+      log.confirmed.push([p.elements.o.amount, p.clientSecret, p.confirmParams.receipt_email]);
       return window.decline ? { error: { message: "Your card was declined." } } : {};
     },
   };
@@ -402,13 +409,13 @@ const connect = async (page, key) => {
   await page.route("**/deposit", (r) => {
     if (r.request().method() === "GET") return r.fulfill({ json: { key } });
     sent.push(r.request().postDataJSON());
-    return r.fulfill({ json: { secret: `cs_${sent.length}` } });
+    return r.fulfill({ json: { secret: "cs_1" } }); // one payment for one request
   });
   return sent;
 };
 // These do send a request, and two reach for Stripe and the deposit; nothing else may go wrong.
 const expected = (page) => {
-  page.faults = page.faults.filter((f) => !/js\.stripe\.com|^POST .*\/(deposit|request)$/.test(f));
+  page.faults = page.faults.filter((f) => !/js\.stripe\.com|\/scan-requests|\/deposit$/.test(f));
 };
 
 test("takes the deposit by Apple Pay or Google Pay", async ({ page }) => {
@@ -422,10 +429,10 @@ test("takes the deposit by Apple Pay or Google Pay", async ({ page }) => {
   await expect(page.locator("#done")).toHaveText("Your spot is reserved");
   await expect(page.locator("#unpaid")).toBeHidden();
   expect(asked).toEqual([ANSWERS]);
-  expect(sent).toEqual([{ email: "wallet@example.com" }]);
+  expect(sent).toEqual([{ token: TOKEN }]);
   expect(await page.evaluate(() => window.asked)).toEqual({
     key: "pk_live_x",
-    confirmed: [[10000, "cs_1"]],
+    confirmed: [[10000, "cs_1", "wallet@example.com"]],
   });
   expected(page);
 });
@@ -445,7 +452,7 @@ test("a declined card says so, and trying again reuses the same payment", async 
   await page.evaluate(() => (window.decline = false));
   await page.locator("#next").click();
   await expect(page.locator("#paid")).toBeVisible();
-  expect(sent).toEqual([{ email: "a@example.com" }]);
+  expect(sent).toEqual([{ token: TOKEN }, { token: TOKEN }]);
   expect(asked).toHaveLength(1); // going back and on again doesn't ask twice
   expect(await page.evaluate(() => window.asked.confirmed.length)).toBe(2);
   expected(page);
@@ -529,4 +536,33 @@ test("the first scan is a drone's and a person's together, with nothing to choos
     return { calls, part: pair.part, over: pair.over };
   });
   expect(both).toEqual({ calls: ["drone", "hand"], part: 0.4, over: 0 });
+});
+
+test("a shared link has its picture, and an unknown address its own page", async ({ page }) => {
+  await page.goto("/");
+  const picture = await page.locator('meta[property="og:image"]').getAttribute("content");
+  const got = await page.request.get(new URL(picture).pathname);
+  expect(got.headers()["content-type"]).toBe("image/jpeg");
+  const said = (side) => page.locator(`meta[property="og:image:${side}"]`).getAttribute("content");
+  const size = [await said("width"), await said("height")];
+  await page.goto(new URL(picture).pathname);
+  expect(
+    await page.locator("img").evaluate((i) => [`${i.naturalWidth}`, `${i.naturalHeight}`]),
+  ).toEqual(size);
+  await page.goto("/404");
+  await expect(page.locator("h1")).toHaveText("Page not found");
+  await page.getByRole("link", { name: "Home" }).click();
+  await expect(page.locator("#c-hero")).toBeVisible();
+  expect(await (await page.request.get("/robots.txt")).text()).toContain("Allow: /");
+});
+
+test("the smallest phone never scrolls sideways", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto("/");
+  await drawn(page, "c-hero");
+  for (const word of await page.locator(".vs h3").all())
+    expect(await word.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
+  expect(await sideways(page)).toBeLessThanOrEqual(0);
+  const right = (at) => page.locator(at).evaluate((e) => e.getBoundingClientRect());
+  expect((await right("nav [data-scan]")).left - (await right(".logo")).right).toBeGreaterThan(4);
 });

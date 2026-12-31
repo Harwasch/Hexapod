@@ -178,6 +178,16 @@ body,
   font: inherit;
   font-weight: 600;
 }
+.cap-link {
+  width: min(80vw, 360px);
+  min-height: 48px;
+  padding: 0 14px;
+  border: 1px solid #555;
+  border-radius: 12px;
+  background: #111;
+  color: #fff;
+  font-size: 16px;
+}
 .cap-legal {
   position: absolute;
   right: 20px;

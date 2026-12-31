@@ -676,3 +676,66 @@ async def test_a_changing_chunk_is_rewritten_no_more_often_than_the_old_tick() -
     assert first[0] == "mesh:phone:7"
     assert len(writer.writes) <= 1 + (asyncio.get_running_loop().time() - start) / 0.3 + 1
     assert writer.writes[-1][2] == chunk(7, 39, "update")
+
+
+@pytest.mark.asyncio
+async def test_a_slow_surface_save_does_not_hold_up_photos() -> None:
+    from unittest.mock import MagicMock
+
+    from aiohttp import web
+
+    from buildup.worker import PHOTO_SAVES, Writer
+
+    slow = asyncio.Event()
+    open_now = most = 0
+    row = {"version": 5, "createdAt": "2026-12-30T22:56:00+00:00"}
+
+    async def batch(request: web.Request) -> web.Response:
+        values = await request.json()
+        await slow.wait()
+        return web.json_response([row for _ in values])
+
+    async def single(request: web.Request) -> web.Response:
+        nonlocal open_now, most
+        await request.json()
+        open_now += 1
+        most = max(most, open_now)
+        await asyncio.sleep(0.05)
+        open_now -= 1
+        return web.json_response(row)
+
+    app = web.Application()
+    app.router.add_post("/scene/versions", single)
+    app.router.add_post("/scene/versions/batch", batch)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+    room = MagicMock()
+    room.isconnected.return_value = False
+    writer = Writer(f"http://127.0.0.1:{port}/scene", room)
+    surface = asyncio.create_task(writer.batch([{"op": "remove", "id": "mesh:phone:1"}]))
+    try:
+        await asyncio.sleep(0.05)
+        photos = [
+            writer.commit({"id": f"kf:phone:{i}", "evidenceRefs": ["phone"]}, b"a")
+            for i in range(3 * PHOTO_SAVES)
+        ]
+        async with asyncio.timeout(3):
+            await asyncio.gather(*photos)
+        assert not surface.done()
+        # A few at once, never all of them.
+        assert most == PHOTO_SAVES
+        # The surface keeps its own order: a single write of it waits for the batch.
+        late = asyncio.create_task(writer.commit({"id": "mesh:phone:2", "evidenceRefs": []}, b"b"))
+        await asyncio.sleep(0.1)
+        assert not late.done()
+        slow.set()
+        async with asyncio.timeout(3):
+            await asyncio.gather(surface, late)
+    finally:
+        slow.set()
+        await asyncio.gather(surface, return_exceptions=True)
+        await writer.close()
+        await runner.cleanup()

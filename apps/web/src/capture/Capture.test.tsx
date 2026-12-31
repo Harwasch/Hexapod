@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { Capture } from "./Capture";
 import { Stillness } from "./still";
@@ -54,4 +54,20 @@ test.each([true, false])("ten minutes idle with a fixed camera = %s", async (fix
   expect(close).toHaveBeenCalledOnce();
   expect(stop).toHaveBeenCalledOnce();
   expect(screen.getByLabelText("Continue")).toBeVisible();
+});
+
+test("inside another app with no camera, the page offers its link", async () => {
+  still = new Stillness(Date.now(), false);
+  const writeText = vi.fn(() => Promise.resolve());
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  render(<Capture />);
+  fireEvent.click(await screen.findByRole("button", { name: "Copy link" }));
+  expect(await screen.findByRole("button", { name: "Link copied" })).toBeVisible();
+  expect(writeText).toHaveBeenCalledWith(expect.stringMatching(/\/scan#[0-9a-f-]{36}$/));
+  // Nowhere to paste from: the link is on the page instead.
+  Reflect.deleteProperty(navigator, "clipboard");
+  fireEvent.click(screen.getByRole("button", { name: "Link copied" }));
+  expect(await screen.findByLabelText("Link")).toHaveValue(
+    (writeText.mock.calls as unknown as string[][])[0]?.[0],
+  );
 });

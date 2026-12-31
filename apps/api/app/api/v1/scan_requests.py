@@ -16,7 +16,7 @@ from __future__ import annotations
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials
 
 from app.api.deps import DbSession, SettingsDep, Storage, require_write_token, write_token_scheme
@@ -31,7 +31,7 @@ from app.schemas.scan_request import (
     VideoStatus,
     VideoUpload,
 )
-from app.services import request_videos, scan_requests
+from app.services import request_alerts, request_videos, scan_requests
 
 router = APIRouter(prefix="/scan-requests", tags=["scan-requests"])
 
@@ -70,7 +70,11 @@ def require_list_token(
     },
 )
 def create(
-    request: Request, payload: ScanRequestCreate, db: DbSession, settings: SettingsDep
+    request: Request,
+    payload: ScanRequestCreate,
+    db: DbSession,
+    settings: SettingsDep,
+    background: BackgroundTasks,
 ) -> ScanRequestReceived:
     """Request a site scan. No token. Answered `received` whether stored or not."""
     try:
@@ -87,6 +91,8 @@ def create(
             detail="We cannot take more requests right now. Please try again later.",
             headers={"Retry-After": str(DAILY_CAP_RETRY_S)},
         ) from capped
+    if settings.scan_request_alert_url and not payload.website.strip():
+        background.add_task(request_alerts.send, settings.scan_request_alert_url)
     return ScanRequestReceived(video=token)
 
 
