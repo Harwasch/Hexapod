@@ -30,6 +30,7 @@ export function watch(
   let last = -Infinity;
   let sequence = -1;
   let reached = -Infinity;
+  let closedUntil = -Infinity;
   let next = 0;
   let busy = false;
   let offline = false;
@@ -62,6 +63,7 @@ export function watch(
         };
     } else if (!online()) board.status = "Offline";
     else if (now - reached >= 3000) board.status = "Stale";
+    else if (now < closedUntil) board.status = "Closed";
     const key = JSON.stringify([
       d?.id,
       board.question?.status,
@@ -133,10 +135,17 @@ export function watch(
         decision &&
         state.answer?.questionId === decision.id &&
         offer &&
+        state.answer.leg === offer.leg &&
         same(state.answer.shown, offer.shown)
       ) {
         if (sending !== decision) decision.settle(state.answer.choice, true, performance.now());
       } else if (q?.id !== decision?.id || q?.leg !== offer?.leg) {
+        // A withdrawal can also mean a changed map or a landing. Without
+        // a receipt we cannot say whether someone chose to scan.
+        closedUntil =
+          !q && offer && offer.leg === state.leg && state.now < offer.expires
+            ? performance.now() + 2200
+            : -Infinity;
         decision = q ? new Decision(q.id, q.identity) : undefined;
         offer = q;
         disputed = false;
