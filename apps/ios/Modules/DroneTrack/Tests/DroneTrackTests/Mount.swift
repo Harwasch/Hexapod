@@ -17,11 +17,12 @@ private func tiltedView(_ angle: Double, _ pitch: Double, _ time: Double) -> Spi
     tiltedView(0.07 * Double($0), -0.32 + Double($0) * 0.03, 0.1 * Double($0))
   }
   try await tracker.begin(scan: Room.scan(views), profile: SimulatedWorld.profile)
+  var readings = AircraftReadings(seed: 2)
   for (i, v) in views.enumerated() {
     let t = Telemetry(
       receivedAt: v.picture.time, flight: .flying, height: 1.3, velocity: .zero, attitude: .zero,
       gimbalPitch: -0.32 + Double(i) * 0.03)
-    let result = await tracker.track(v.picture, telemetry: t)
+    let result = await tracker.track(v.picture, telemetry: readings.sample(t))
     let body = try #require(result.body)
     let camera = try #require(result.camera)
     #expect(distance(body.position - [0, 1.3, 0]) < 0.025)
@@ -95,6 +96,7 @@ private func checkBlackoutDoesNotEraseTheRoom(_ tracker: isolated DroneTracker) 
   var distant = SimulatedWorld().render(camera: Room.pose(), time: 0, rgb: false)
   distant.depth.camera.position.x += 4
   try tracker.begin(scan: Room.scan([local, distant]), profile: Room.profile)
+  var readings = AircraftReadings(seed: 2)
   for i in 0...42 {
     let time = Double(i) * 0.1
     let telemetry = Telemetry(
@@ -105,7 +107,7 @@ private func checkBlackoutDoesNotEraseTheRoom(_ tracker: isolated DroneTracker) 
     if (1...40).contains(i) {
       frame.luma = Array(repeating: 10, count: frame.luma.count)
     }
-    let value = tracker.track(frame, telemetry: telemetry)
+    let value = tracker.track(frame, telemetry: readings.sample(telemetry))
     if (1...41).contains(i) {
       #expect(value.state == .lost && value.body == nil)
     } else {

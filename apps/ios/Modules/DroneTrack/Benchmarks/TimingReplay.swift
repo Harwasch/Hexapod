@@ -128,7 +128,7 @@ extension Doorways {
     var initial = world
     if homeName == nil { initial.closeDoor() }
     var scan = ninthSpin(initial)
-    scan.keyframes.removeAll { $0.depth.positionBound != 0 }
+    scan.keyframes.removeAll { $0.depth.positionBound == 0.06 }
     try tracker.begin(scan: scan, profile: SimulatedWorld.profile)
     var sensor = try VirtualCamera(seed: seed)
     var delay = Delay(seed: seed + UInt64(route))

@@ -9,6 +9,7 @@ let package = Package(
   targets: [
     .target(name: "DroneKit"),
     .target(name: "DroneSimulated", dependencies: ["DroneKit"], path: "Sources/Simulated"),
+    .executableTarget(name: "ControllerPackets", dependencies: ["DroneKit", "DroneSimulated"]),
     .testTarget(name: "DroneSimulatedTests", dependencies: ["DroneSimulated"]),
     .testTarget(name: "DroneKitTests", dependencies: ["DroneKit"]),
   ])

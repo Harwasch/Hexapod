@@ -21,14 +21,8 @@ func ninthSpin(_ world: SimulatedWorld, arc: Bool = false) -> SpinScan {
   func add(_ camera: Pose, bound: Double) {
     let t = Double(scan.keyframes.count) / 2
     var key = world.render(camera: camera, time: t, rgb: false)
-    var d = world.depth(camera: camera, width: 96, height: 54, time: t)
-    for j in d.metres.indices {
-      let u = ((Double(j % 96) + 0.5) / 96 - 0.5) / d.lens.fx
-      let v = ((Double(j / 96) + 0.5) / 54 - 0.5) / d.lens.fy
-      if Double(d.metres[j]) * hypot(1, hypot(u, v)) > 5 { d.metres[j] = 0 }
-    }
-    d.relativeError = 0.008
-    d.positionBound = bound
+    var d = world.phoneDepth(camera: camera, time: t)
+    if bound > 0 { d.positionBound = 0.06 }
     key.depth = d
     scan.keyframes.append(key)
   }
@@ -75,7 +69,7 @@ private func replayPad(_ tracker: isolated DroneTracker, _ path: String) throws 
   try #require(frames.count == 135 && bytes.count == frames.count * size)
   for pass in 0..<3 {
     if pass == 2 { scan = ninthSpin(world, arc: true) }
-    if pass == 1 { scan.keyframes.removeAll { $0.depth.positionBound != 0 } }
+    if pass == 1 { scan.keyframes.removeAll { $0.depth.positionBound == 0.06 } }
     try tracker.begin(scan: scan, profile: SimulatedWorld.profile)
     print(scan.keyframes.count, tracker.startCheck)
     var lockStart: Double?
@@ -83,11 +77,12 @@ private func replayPad(_ tracker: isolated DroneTracker, _ path: String) throws 
     var longest = 0.0
     var locked = 0
     var worst = 0.0
+    var readings = AircraftReadings(world: world)
     for (i, s) in frames.enumerated() {
       let luma = Array(bytes[i * size..<(i + 1) * size])
       let frame = CameraFrame(
         time: s.time, width: 480, height: 270, luma: luma, lens: SimulatedWorld.lens)
-      let pose = tracker.track(frame, telemetry: s.telemetry)
+      let pose = tracker.track(frame, telemetry: readings.sample(s.telemetry))
       guard pose.usableLock, let body = pose.body else {
         lockStart = nil
         continue
@@ -130,9 +125,13 @@ private func walk(_ tracker: isolated DroneTracker) throws {
   let profile = SimulatedWorld.profile
   try tracker.begin(scan: scan, profile: profile)
   #expect(tracker.startCheck.goodEnough)
-  let t = Telemetry(
-    receivedAt: 1, flight: .grounded, motorsOn: false, height: 0, velocity: .zero, attitude: .zero,
-    gimbalPitch: 0)
+  var receiver = AircraftReadings(world: world)
+  receiver.enqueue(
+    Telemetry(
+      receivedAt: 0.90, flight: .grounded, motorsOn: false, height: 0, velocity: .zero,
+      attitude: .zero,
+      gimbalPitch: 0))
+  let t = receiver.receive(at: 1)
   var picture = world.render(camera: world.launch, time: 1, rgb: false).picture
   let pose = tracker.track(picture, telemetry: t)
   #expect(pose.usableLock)

@@ -122,7 +122,7 @@ def paired_inputs(folder, data):
                 continue
             packet = t["satellite"]
             if (
-                packet["time"] != t["telemetry"]["receivedAt"]
+                packet["time"] < t["telemetry"]["receivedAt"]
                 or packet["time"] != t["time"]
             ):
                 raise ValueError("Wrong satellite timestamp")

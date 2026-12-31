@@ -280,7 +280,7 @@ struct ModelTracker: SimTracking {
     camera.position += offset
     latest = PoseEstimate(
       time: v.time, state: .locked, body: body, camera: fix.camera ? camera : nil,
-      velocity: v.velocity, error: r.sigma, confidence: r.confidence,
+      velocity: state.measuredVelocity, error: r.sigma, confidence: r.confidence,
       source: fix.camera ? .camera : .gps,
       velocityError: r.velocityError)
     return latest

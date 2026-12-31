@@ -72,7 +72,7 @@ extension Doorways {
       var start = world
       if site == "door" { start.closeDoor() }
       var spin = ninthSpin(start)
-      spin.keyframes.removeAll { $0.depth.positionBound != 0 }
+      spin.keyframes.removeAll { $0.depth.positionBound == 0.06 }
       let rows: [PathSample]
       if site == "door" {
         rows = (0..<150).map { sample(world, $0, 0) }

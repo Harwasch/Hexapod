@@ -58,23 +58,24 @@ def compile_pilot(out, refs, image):
         shutil.copy2(binary, out / "pilot")
 
 
-def fly(out, key, seconds):
+def fly(out, key, seconds, readings="realistic"):
     site, seed = key.split(":")
     if not re.fullmatch(r"[a-z][a-z-]*", site) or not seed.isdecimal():
         raise ValueError("Invalid flight name")
     survey = site in ("survey", "survey-camera", "survey-gps")
     folder = out / f"{site}-{seed}"
     if (folder / "outcome.json").exists():
-        if (
-            survey
-            and json.loads((folder / "outcome.json").read_text())["seconds"] != seconds
-        ):
+        old = json.loads((folder / "outcome.json").read_text())
+        if old.get("readings", "perfect-readings") != readings:
+            raise ValueError("Use a fresh directory for different readings")
+        if old.get("seconds" if survey else "requestedSeconds") != seconds:
             raise ValueError("Use a fresh directory for a different duration")
         return folder
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir()
     env = dict(
         os.environ,
+        DRONE_READINGS=readings,
         SORTIE_DIRECTION="1",
         SORTIE_CUE=site.partition("-")[2] if site.startswith("survey-") else "none",
         SORTIE_SECONDS=str(seconds),
@@ -226,6 +227,11 @@ def main():
         action="store_true",
         help="pair each survey with and without simulated GPS",
     )
+    parser.add_argument(
+        "--readings",
+        choices=["realistic", "missing", "zero", "wrong", "perfect-readings"],
+        default="realistic",
+    )
     args = parser.parse_args()
     keys = []
     for item in args.flights:
@@ -259,7 +265,7 @@ def main():
     out = args.out.resolve()
     compile_pilot(out, {key: getattr(args, key) for key in "ACGS"}, args.docker)
     with ThreadPoolExecutor(args.jobs) as pool:
-        list(pool.map(lambda key: fly(out, key, args.seconds), keys))
+        list(pool.map(lambda key: fly(out, key, args.seconds, args.readings), keys))
     sys.exit(report(out, keys, args.stall))
 
 

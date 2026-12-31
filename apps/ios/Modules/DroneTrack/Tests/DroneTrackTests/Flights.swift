@@ -75,6 +75,7 @@ func simulatedFlights() async throws {
     try await tracker.begin(scan: world.spinScan(rgb: false), profile: SimulatedWorld.profile)
     var log = FlightLog()
     var rng = UInt32(500 + id)
+    var readings = AircraftReadings(world: world)
     for i in 0...150 {
       let t = Double(i) / 15
       let a = t * .pi / 5
@@ -96,7 +97,7 @@ func simulatedFlights() async throws {
       let telemetry = Telemetry(
         receivedAt: t, flight: .flying, height: pose.position.y - 0.06 + 0.03 * cos(a),
         gimbalPitch: -0.08 * sin(a))
-      await log.run(tracker, view, telemetry)
+      await log.run(tracker, view, readings.sample(telemetry))
     }
     try log.report("home-\(id)")
     #expect(log.confident > 75)

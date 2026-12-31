@@ -104,3 +104,16 @@ private func truth(_ time: Double) -> Telemetry {
     state.telemetry.height != state.truth.body.position.y - state.truth.world.launch.position.y)
   #expect(state.telemetry.attitude?.y != 0)
 }
+
+@Test func phoneSpinDoesNotRegisterOrMeasureAtTruth() throws {
+  let w = SimulatedWorld(home: 1, seed: 5)
+  let p = SimulatedWorld.pose(at: [0, 1, 0], yaw: 0)
+  let d = w.phoneDepth(camera: p, time: 2)
+  #expect(d.camera.position != p.position && d.camera.rotation != p.rotation)
+  let delta = d.camera.position - p.position
+  let bound = try #require(d.positionBound)
+  #expect((delta * delta).sum() < bound * bound)
+  let original = w.depth(camera: p, width: 96, height: 54, time: 2)
+  #expect(zip(d.metres, original.metres).contains { $0 > 0 && $0 != $1 })
+  #expect(w.spinScan().keyframes.allSatisfy { ($0.depth.positionBound ?? 0) > 0 })
+}

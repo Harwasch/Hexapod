@@ -19,6 +19,7 @@ private func checkAgreement(_ tracker: isolated DroneTracker, stamped: Bool) thr
   try tracker.begin(scan: Room.scan(keys), profile: Room.profile)
   var precise = 0
   var locked = 0
+  var readings = AircraftReadings(seed: 2)
   for i in 0..<20 {
     let t = Double(i) / 10
     let x = 0.03 * sin(t * 3)
@@ -26,7 +27,7 @@ private func checkAgreement(_ tracker: isolated DroneTracker, stamped: Bool) thr
     let info = Telemetry(
       receivedAt: t, flight: .flying, height: 1.3, velocity: v, attitude: .zero, gimbalPitch: 0)
     let view = Room.view(Room.pose(x), t)
-    let p = tracker.track(view.picture, telemetry: info)
+    let p = tracker.track(view.picture, telemetry: readings.sample(info))
     guard p.usableLock else { continue }
     locked += 1
     let a = tracker.mapStats!
@@ -81,6 +82,7 @@ private func traverse(_ tracker: isolated DroneTracker, speed: Double) throws {
   try tracker.begin(scan: Room.scan(keys), profile: Room.profile)
   var bounds = [Double]()
   var worst = 0.0
+  var readings = AircraftReadings(seed: 2)
   for i in 0...23 where i != 17 {
     let t = Double(i) / 10
     // A smooth 12 cm gust. A deliberately delayed speed reading misses
@@ -97,7 +99,7 @@ private func traverse(_ tracker: isolated DroneTracker, speed: Double) throws {
     let info = Telemetry(
       receivedAt: t, flight: .flying, height: 1.3, velocity: [measured * 1.02 + 0.01, 0, 0],
       attitude: .zero, gimbalPitch: 0)
-    let p = tracker.track(view.picture, telemetry: info)
+    let p = tracker.track(view.picture, telemetry: readings.sample(info))
     guard p.usableLock else { continue }
     let bound = 3 * max(0.01, p.velocityError)
     let error = distance((p.velocity ?? .zero) - XYZ(v, 0, 0))

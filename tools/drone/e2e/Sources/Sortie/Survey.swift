@@ -72,22 +72,22 @@ struct SurveyRoute {
     return Point(position: base + drift * airborne, yaw: yaw, pitch: pitch, leg: segment)
   }
 
-  func sample(_ i: Int) -> PathSample {
+  func sample(_ i: Int, readings: inout ScriptClock) -> PathSample {
     let t = Double(i) / 10
     let p = point(t)
-    // Match the phone's 50 ms motion snapshot. Controller samples lag
-    // receipt by 40 ms and supply relative height and body rates only.
-    let m = point(t - 0.04)
-    let v = (m.position - point(t - 0.09).position) / 0.05
-    let speed = P(v.x * cos(m.yaw) + v.z * sin(m.yaw), v.y, -v.x * sin(m.yaw) + v.z * cos(m.yaw))
-    let phase: Telemetry.Flight =
-      t < 1 || t >= 719 ? .grounded : t < 8 ? .takingOff : t < 696 ? .flying : .landing
-    let info = Telemetry(
-      receivedAt: t + 0.25, flight: phase, motorsOn: phase != .grounded,
-      batteryPercent: 100 - t / 7.2, batteryCritical: t >= 648,
-      height: m.position.y - world.launch.position.y,
-      velocity: speed, attitude: [0, atan2(sin(m.yaw), cos(m.yaw)), 0], gimbalPitch: m.pitch,
-      sourceOrder: UInt64(i + 1), landingDemanded: t >= 648)
+    let info = readings.at(i * 2) { t in
+      let m = point(t)
+      let v = (m.position - point(t - 0.05).position) / 0.05
+      let speed = P(v.x * cos(m.yaw) + v.z * sin(m.yaw), v.y, -v.x * sin(m.yaw) + v.z * cos(m.yaw))
+      let phase: Telemetry.Flight =
+        t < 1 || t >= 719 ? .grounded : t < 8 ? .takingOff : t < 696 ? .flying : .landing
+      return Telemetry(
+        receivedAt: t + 0.25, flight: phase, motorsOn: phase != .grounded,
+        batteryPercent: 100 - max(0, t) / 7.2, batteryCritical: t >= 648,
+        height: m.position.y - world.launch.position.y,
+        velocity: speed, attitude: [0, atan2(sin(m.yaw), cos(m.yaw)), 0], gimbalPitch: m.pitch,
+        landingDemanded: t >= 648)
+    }
     return PathSample(
       n: i, time: t + 0.25, body: p.body, camera: p.camera, rawTelemetry: info, telemetry: info)
   }
@@ -110,6 +110,7 @@ private struct SurveyFrame: Encodable {
 
 private struct SurveyResult: Encodable {
   let tracker = "DroneTracker"
+  let readings = AircraftReadings.Mode.selected.rawValue
   let seed: UInt64
   let shape: String
   let seconds: Int
@@ -154,6 +155,7 @@ private func flySurvey(
   } else {
     replay = nil
   }
+  var readings = ScriptClock(site.world)
   var receiver = receiver
   var optics = try VirtualCamera(seed: site.world.seed)
   var seed = site.world.seed
@@ -168,9 +170,9 @@ private func flySurvey(
   encoder.outputFormatting = .sortedKeys
   var last = site.world.launch.position
   for i in 0..<(seconds * 10) {
-    let sample = replay?[i] ?? route.sample(i)
+    let sample = replay?[i] ?? route.sample(i, readings: &readings)
     let time = Double(i) / 10
-    guard sample.n == i, abs(sample.time - time - 0.25) < 1e-6 else {
+    guard sample.validMode, sample.n == i, abs(sample.time - time - 0.25) < 1e-6 else {
       throw DroneFailure.refused("Reordered survey")
     }
     let p = sample.body.position

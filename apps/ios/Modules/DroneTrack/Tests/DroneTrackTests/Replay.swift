@@ -14,6 +14,7 @@ private struct Exposure: Decodable {
   let n: Int
   let time: Double
   let fix: Receipt?
+  let readings: String?
   let rawTelemetry: Telemetry
   let telemetry: Telemetry?
   let body: Pose
@@ -33,7 +34,7 @@ private func trace(
     world = name == "factory" ? try factory.launching(at: [2, -5]) : factory
   }
   var scan = ninthSpin(world)
-  scan.keyframes.removeAll { $0.depth.positionBound != 0 }
+  scan.keyframes.removeAll { $0.depth.positionBound == 0.06 }
   try tracker.begin(scan: scan, profile: SimulatedWorld.profile)
   let variant = raw ? "raw" : "decoded"
   let path = input + "/" + name
@@ -58,6 +59,7 @@ private func trace(
   var pivots = 0
   var miss = 0
   var worst = 0.0
+  var readings = AircraftReadings(world: world)
   for (i, line) in lines.enumerated() {
     let s = try decoder.decode(Exposure.self, from: Data(line.utf8))
     try #require(i == s.n)
@@ -67,13 +69,16 @@ private func trace(
       lens: SimulatedWorld.lens)
     let cpu = cpuTime()
     let start = DispatchTime.now().uptimeNanoseconds
-    let p = tracker.track(frame, telemetry: raw ? s.rawTelemetry : s.telemetry)
+    let packet = raw ? s.rawTelemetry : s.telemetry
+    let current = (s.readings ?? "perfect-readings") == readings.mode.rawValue
+    let info = current ? packet : packet.map { readings.sample($0) }
+    let p = tracker.track(frame, telemetry: info)
     let map = tracker.takeDepth()
     let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
     let duration = cpuTime() - cpu
     if !optics {
       audit.observe(
-        i, frame, raw ? s.rawTelemetry : s.telemetry, p, s.body.position, map,
+        i, frame, info, p, s.body.position, map,
         original: raw ? s.direct.lock : s.fix?.lock)
     }
     delivered += 1
