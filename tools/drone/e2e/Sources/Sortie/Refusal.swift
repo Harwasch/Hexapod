@@ -32,6 +32,7 @@ struct Sweep: Encodable {
 final class Recorder: FreeSpace {
   struct Calls: Sendable {
     var tracked = false
+    var shaft: LandingShaft?
     var limit: Double?
     var sweeps = [Sweep]()
   }
@@ -50,8 +51,12 @@ final class Recorder: FreeSpace {
     return result
   }
   func landingShaft(at p: P, halfExtents h: P) -> LandingShaft {
-    calls.withLock { $0.tracked = true }
-    return base.landingShaft(at: p, halfExtents: h)
+    let result = base.landingShaft(at: p, halfExtents: h)
+    calls.withLock {
+      $0.tracked = true
+      if $0.shaft == nil { $0.shaft = result }
+    }
+    return result
   }
   func nearestLandingSpot(from p: P, halfExtents h: P) -> P? {
     base.nearestLandingSpot(from: p, halfExtents: h)
@@ -209,6 +214,7 @@ struct Refusal: Encodable {
   var angle = [Double?]()
   var launchRequested: Bool
   var conditions = [String]()
+  var shaftAge: Double?
   var sweeps = [Sweep]()
   var options: OptionsAudit?
   var yawError, altitudeError, padDistance: Double?
@@ -255,6 +261,11 @@ struct Refusal: Encodable {
       }
     }
     let calls = tap.calls.withLock { $0 }
+    if case .clear(let y, let seen) = calls.shaft, seen.isFinite, seen >= 0,
+      y.isFinite, y <= body.position.y, y >= body.position.y - 100
+    {
+      shaftAge = input.now - seen
+    }
     sweeps = calls.sweeps
     queriedSpeedLimit = calls.limit
     if let heights, let altitude = t.height {

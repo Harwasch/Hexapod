@@ -17,6 +17,8 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import activity
+import ends
 import precision
 
 HERE = Path(__file__).resolve().parent
@@ -39,9 +41,11 @@ def in_docker(image, bin_dir, mounts):
 
 
 def compile_pilot(out, refs, image):
-    from compare import build, prepare, revision, sources
+    from compare import build, prepare, revision, simulator_ref, sources
 
     refs = {key: revision(value) for key, value in refs.items()}
+    refs["F"] = revision("HEAD")
+    refs["S"] = simulator_ref(refs["A"], refs["S"])
     old = out / "refs.json"
     if (out / "pilot").exists():
         if json.loads(old.read_text()) != refs:
@@ -117,13 +121,16 @@ def score(folder):
     survey = 0
     mark = None
     rows, progress = [], []
-    views = None
+    actions = activity.Activity()
+    ending = ends.Ending()
     last_gain = -math.inf
     no_gain = 0
     previous = (0.0, 0.0, 0.0)
     with (folder / "ticks.jsonl").open() as lines:
         for line in lines:
             t = json.loads(line)
+            ending.observe(t)
+            actions.observe(t)
             flying += t["flight"] == "flying"
             survey += t["phase"] == "explore" and t["flight"] == "flying"
             # Count legs of half a metre: sway over the pad is not travel.
@@ -146,11 +153,6 @@ def score(folder):
                     )
                 no_gain += flying - last_gain >= 100
                 previous = coverage
-                count = t.get("completedViews")
-                if count is None:
-                    count = t.get("viewpoints", t.get("visited"))
-                if count is not None:
-                    views = max(views or 0, count)
                 here = t["truth"]
                 step = math.dist(here, mark) if mark else 0
                 if mark is None or step >= 0.5:
@@ -171,6 +173,8 @@ def score(folder):
                 }
             )
             if t.get("allowance") is not None and t.get("error") is not None:
+                if not 0 < t["allowance"] < math.inf:
+                    raise ValueError("Invalid position bound")
                 locked += 1
                 ratio = t["error"] / t["allowance"]
                 worst = max(worst, ratio)
@@ -182,7 +186,11 @@ def score(folder):
         **outcome,
         **precision.precision(rows, home=not folder.name.startswith("ranch-")),
         "no_gain": no_gain / flying if flying else 1,
-        "views": views * 1200 / flying if views is not None and flying else None,
+        "activity": actions,
+        "end": ending.finish(outcome),
+        "views": actions.views * 1200 / flying
+        if actions.views is not None and flying
+        else None,
         "pictures": pictures,
         "locked": locked,
         "beyond": beyond,
@@ -211,12 +219,15 @@ def report(out, keys, stall):
         "|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|--:|---|",
     ]
     failed, stalled, parked, slow, inaccurate = [], [], [], [], []
+    actions = {}
+    endings = {}
     quality = [
         "| Flight | Readings | No gain | Views/min | " + precision.HEADER + " |",
         "|---|---|" + "---:|" * 9,
     ]
     for key in keys:
         name = key.replace(":", "-")
+        endings[name] = ends.Ending()
         try:
             s = score(out / name)
         except (OSError, ValueError, KeyError, TypeError) as error:
@@ -226,6 +237,8 @@ def report(out, keys, stall):
             lines.append(f"| {name} | no outcome |" + " |" * 12)
             failed.append(name)
             continue
+        endings[name] = s["end"]
+        actions[name] = s["activity"]
         home = s.get("landingError") if s["landed"] else None
         rate = "—" if s["views"] is None else f"{s['views']:.2f}"
         quality.append(
@@ -244,7 +257,13 @@ def report(out, keys, stall):
             f"| {s['close']:.1%} | {s['locked']}/{s['pictures']} | {s['beyond']} | {s['worst']:.2f} "
             f"| {s['contact']} | {'—' if home is None else f'{home * 100:.0f} cm'} | {s.get('last')} |"
         )
-        if s["contact"] or s["beyond"] or not s["landed"] or (home or 0) > 1:
+        if (
+            s["contact"]
+            or s["beyond"]
+            or s["end"].status != "landed"
+            or home is None
+            or not 0 <= home <= 1
+        ):
             failed.append(name)
         if s["travel"] < MOVED:
             parked.append(name)
@@ -252,8 +271,10 @@ def report(out, keys, stall):
             stalled.append(name)
     lines += [
         "",
+        *ends.tables(endings),
         *quality,
         "",
+        *activity.tables(actions),
         precision.NOTE,
         "",
         "Cruise is the flying phase at exposure. Links give cumulative real-tracker coverage whenever coarse, close or two-angle surface increases. No gain counts flying time with no such increase in the last 5 flying seconds. Views use the explorer counter per flying minute, falling back to completed visits in older G.",
@@ -268,7 +289,7 @@ def report(out, keys, stall):
         "",
         (
             "Safety passes when every flight lands, touches nothing, ends within 1 m of its start and has no "
-            "position past its stated bound. Coverage is reported, not judged."
+            "position past its stated bound. The report also shows real-tracker coverage."
         ),
         "",
         "SAFETY "

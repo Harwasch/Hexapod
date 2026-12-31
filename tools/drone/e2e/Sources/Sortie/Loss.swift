@@ -345,7 +345,7 @@ final class LossFlight {
   }
 
   @inline(never)
-  private func tick(_ i: Int, result: Observation?, explorer: isolated DroneExplorer)
+  private func tick(_ i: Int, result: Observation?, applied: Bool, explorer: isolated DroneExplorer)
     throws -> FlightGuardCore.Decision
   {
     let state = snapshot.state
@@ -405,7 +405,11 @@ final class LossFlight {
     if let direction {
       try direction.append(
         input, i: i, n: arriving?.row.n, state: state, wish: wish, decision: decision,
-        refusal: refusal, explorer: explorer, paired: arriving?.row.telemetry,
+        refusal: refusal, explorer: explorer,
+        descent: LandingAudit(
+          input, after: guardCore, decision: decision, shaftAge: refusal?.shaftAge,
+          applied: applied),
+        paired: arriving?.row.telemetry,
         exposure: arriving?.exposure, estimate: result?.pose,
         pictureFlight: arriving?.row.flight, coarse: plan.coarse, close: plan.close,
         surface: surface?.coverage ?? 0)
@@ -510,7 +514,7 @@ final class LossFlight {
       }
       var result: Observation?
       if let input = delivery(i) { result = await main.observe(input) }
-      let decision = try tick(i, result: result, explorer: explorer)
+      let decision = try tick(i, result: result, applied: !done, explorer: explorer)
       if !done {
         last = String(describing: decision.reason)
         try await drive(decision, at: snapshot.state.now, on: explorer)
