@@ -62,9 +62,7 @@ struct Registration {
     }
     return cursor >= 2 * spin.size();
   }
-  bool blocked() const {
-    return support >= 40 && 2 * reflected >= support;
-  }
+  bool blocked() const { return support >= 40 && 2 * reflected >= support; }
   Fit finish(const std::vector<Reference> &spin, const Image &frame, DTPrior packet,
              double now) const {
     if (winner < 0 || support < 14 || fits[winner].cells < 5 || reflected * 2 >= support)
@@ -151,6 +149,17 @@ struct Registration {
     if (check.count() >= 24 && check.cells >= 6 && check.count() * 2 >= int(rays.size()) &&
         norm(check.pose.p - seed.p) < .10 && norm((check.pose.q.inverse() * seed.q).v) < .05)
       return check;
+    // During the first accelerating yaw, an arrival-time compass
+    // can miss the new exposure by more than the flow search radius.
+    // If the original query passed the full ambiguity and mirror scan,
+    // solve again with fresh descriptors and check the measured turn.
+    if (dt <= .6 && std::isfinite(packet.yaw) && std::isfinite(prior.yaw)) {
+      auto fresh = associate(ref, frame.corners());
+      auto pose = consensus(frame.k, fresh, ref.pose, true);
+      if (pose.count() >= 24 && pose.cells >= 6 && pose.count() * 2 >= int(fresh.size()) &&
+          norm(pose.pose.p - seed.p) < .10 && norm((pose.pose.q.inverse() * seed.q).v) < .05)
+        return pose;
+    }
     return {};
   }
 };

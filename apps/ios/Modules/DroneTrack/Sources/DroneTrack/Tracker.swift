@@ -3,7 +3,7 @@ import DroneKit
 import Foundation
 
 extension Lens {
-  fileprivate func checked(_ w: Int, _ h: Int, count: Int) -> DTLens? {
+  func checked(_ w: Int, _ h: Int, count: Int) -> DTLens? {
     guard (16...4096).contains(w), (16...4096).contains(h), count == w * h,
       (0.1...8).contains(fx), (0.1...8).contains(fy),
       (0...1).contains(cx), (0...1).contains(cy)
@@ -28,13 +28,41 @@ private final class Engine {
 }
 
 public actor DroneTracker: DroneTracking {
+  /// Read after begin, including a refused spin. Only assesses visual
+  /// coverage at the measured pad with a level gimbal. FlightGuard must
+  /// still observe a live stationary lock and prove take-off clearance.
+  public enum StartCheck: String, Sendable {
+    case invalid = "Check scan"
+    case calibration = "Calibrate camera"
+    case uncertainty = "Check scan accuracy"
+    case texture = "Face nearby texture"
+    case baseline = "Walk a wider arc"
+    case agreement = "Rescan from another angle"
+    case ready = "Ready"
+
+    public var goodEnough: Bool { self == .ready }
+    public var reason: String { rawValue }
+  }
+  public private(set) var startCheck = StartCheck.invalid
+
+  /// Whether a wider baseline could supply missing launch-facing ranges.
+  /// This never authorizes takeoff. Check startCheck and the live lock too.
+  public enum SpinStep: String, Sendable {
+    case left = "Step left"
+    case right = "Step right"
+    case relocate = "Move pad"
+  }
+  public private(set) var spinStep: SpinStep?
+  private(set) var survey = DTSurvey()
   private var engine: Engine?
+  private var bridge = HoverBridge()
   private var pending: DepthView?
   private var lastTime = -Double.infinity
   private var acquired = false
   private var lastAccepted: PoseEstimate?
   private var calibrated = false
-  private var launchHeight = 0.0
+  private var launch = SIMD3<Double>.zero
+  private var launchHeight: Double { launch.y }
   private var gimbalRange = 0.0...0.0
 
   public nonisolated let globeTie: GlobeTie?
@@ -44,6 +72,8 @@ public actor DroneTracker: DroneTracking {
   private(set) var evidence = Navigation.Evidence.none
   var distantBearings: Int { navigation.distant }
   var fieldBearings: Int { navigation.bearings }
+  private(set) var stereoPoints = 0
+  private(set) var stereoInliers = 0
   private let cameraOffset: SIMD3<Double>
 
   /// Vector from airframe centre to optical centre, in metres, in the
@@ -67,20 +97,25 @@ public actor DroneTracker: DroneTracking {
   }
 
   public func begin(scan: SpinScan, profile: DroneProfile) throws {
+    startCheck = .invalid
+    spinStep = nil
+    survey = DTSurvey()
     engine = nil
     pending = nil
+    bridge = HoverBridge()
     acquired = false
     lastAccepted = nil
     gps = GPSStream()
     navigation = Navigation()
     lastTime = -.infinity
     calibrated = profile.lens.calibrated
-    guard (cameraOffset * cameraOffset).sum() <= 1, scan.launch.checked != nil,
+    guard (cameraOffset * cameraOffset).sum() <= 1, let pad = scan.launch.checked,
       !scan.keyframes.isEmpty, scan.keyframes.count <= 512
     else { throw DroneFailure.refused("Invalid spin scan") }
-    launchHeight = scan.launch.position.y
+    launch = scan.launch.position
     gimbalRange = profile.gimbalRange
     let next = Engine()
+    startCheck = .texture
     var usable = 0
     for key in scan.keyframes {
       let f = key.picture
@@ -88,16 +123,44 @@ public actor DroneTracker: DroneTracking {
       guard let lens = f.lens.checked(f.width, f.height, count: f.luma.count),
         let depth = d.lens.checked(d.width, d.height, count: d.metres.count),
         let pose = d.camera.checked, abs(f.time - d.time) < 0.1,
-        (0...0.1).contains(d.relativeError)
+        (0...0.1).contains(d.relativeError), (0...1).contains(d.positionBound ?? 0)
       else { continue }
-      usable += Int(dt_add(next.handle, lens, f.luma, depth, d.metres, pose, d.relativeError))
+      usable += Int(
+        dt_add(
+          next.handle, lens, f.luma, depth, d.metres, pose, d.relativeError,
+          d.positionBound ?? .infinity, f.lens.calibrated ? f.time : .nan))
     }
-    guard usable > 0 else { throw DroneFailure.refused("No usable spin landmarks") }
+    if calibrated, let lens = profile.lens.checked(480, 270, count: 480 * 270) {
+      let arm = DTVec(x: cameraOffset.x, y: cameraOffset.y, z: cameraOffset.z)
+      switch dt_prepare(next.handle, pad, arm, lens) {
+      case 0: startCheck = .ready
+      case 1: startCheck = .uncertainty
+      case 2: startCheck = .texture
+      case 3: startCheck = .baseline
+      default: startCheck = .agreement
+      }
+    } else {
+      startCheck = .calibration
+    }
+    survey = dt_survey(next.handle)
+    if !startCheck.goodEnough {
+      switch survey.step {
+      case -1: spinStep = .left
+      case 1: spinStep = .right
+      case 2: spinStep = .relocate
+      default: break
+      }
+    }
+    guard usable > 0 || startCheck.goodEnough else {
+      throw DroneFailure.refused("No usable spin landmarks")
+    }
     engine = next
   }
 
   public func track(_ frame: CameraFrame, telemetry: Telemetry?) -> PoseEstimate {
     evidence = .none
+    stereoPoints = 0
+    stereoInliers = 0
     let t = frame.time
     if let depth = pending, !(0...0.25).contains(t - depth.time) { pending = nil }
     let failure = PoseEstimate(time: t.isFinite ? t : 0, state: acquired ? .lost : .searching)
@@ -107,6 +170,7 @@ public actor DroneTracker: DroneTracking {
     else {
       pending = nil
       navigation = Navigation()
+      bridge = HoverBridge()
       dt_reset(engine.handle)
       return failure
     }
@@ -124,6 +188,15 @@ public actor DroneTracker: DroneTracking {
     }
     var estimate = visual(
       frame, telemetry: telemetry, engine: engine, lens: lens, gpsFix: gpsFix, failure: failure)
+    if let weak = bridge.update(
+      frame, telemetry, estimate,
+      allowed: calibratedNoise == nil && calibrated && frame.lens.calibrated
+        && gimbalRange.contains(telemetry?.gimbalPitch ?? .nan))
+    {
+      pending = nil
+      dt_drop_bridge(engine.handle, t)
+      return weak
+    }
     if let noise = calibratedNoise {
       let anchored = dt_stats(engine.handle).anchored != 0
       let seen =
@@ -139,7 +212,9 @@ public actor DroneTracker: DroneTracking {
         guard field.valid >= 0, let coarse = navigation.coast(field, noise: noise) else {
           return failure
         }
-        estimate = coarse
+        stereoPoints = Int(field.landmarks)
+        stereoInliers = Int(field.inliers)
+        estimate = navigation.resection(field, prior: coarse, offset: cameraOffset) ?? coarse
         if field.valid > 0, field.relative > 0, coarse.usableLock {
           pending = DepthView(
             time: t, width: 64, height: 36, metres: map, lens: frame.lens,
@@ -165,7 +240,8 @@ public actor DroneTracker: DroneTracking {
     var prior = DTPrior(
       velocity: DTVec(x: .nan, y: .nan, z: .nan),
       offset: DTVec(x: cameraOffset.x, y: cameraOffset.y, z: cameraOffset.z), altitude: .nan,
-      pitch: .nan, gimbal: .nan, yaw: .nan, hint: DTPose(), hasHint: 0)
+      pitch: .nan, gimbal: .nan, yaw: .nan, hint: DTPose(), hasHint: 0,
+      grounded: telemetry?.flight == .grounded ? 1 : 0)
     if let hint = navigation.camera(offset: cameraOffset)?.checked {
       prior.hint = hint
       prior.hasHint = 1
@@ -191,8 +267,30 @@ public actor DroneTracker: DroneTracking {
       pending = nil
       return failure
     }
+    // Constant descent can look like scale change against an unanchored
+    // floor. Require fixed spin support before claiming a landing pose.
+    if telemetry?.flight == .landing && dt_stats(engine.handle).anchored == 0 {
+      pending = nil
+      return failure
+    }
     let b = fit.body
     var body = Pose(position: [b.p.x, b.p.y, b.p.z], rotation: [b.x, b.y, b.z, b.w])
+    // A shallow view of one facade can exchange pitch for height even
+    // with dozens of inliers. Check the independent surveyed pad before
+    // accepting a stationary solution or propagating any of its landmarks.
+    if let info = telemetry, info.flight == .grounded {
+      let delta = body.position - launch
+      guard info.motorsOn == false, abs(t - info.receivedAt) <= 0.15,
+        abs(info.height ?? .infinity) <= 0.1, let speed = info.velocity,
+        (speed * speed).sum() <= 0.01, (delta * delta).sum() <= 0.0025
+      else {
+        pending = nil
+        navigation = Navigation()
+        bridge = HoverBridge()
+        dt_reset(engine.handle)
+        return failure
+      }
+    }
     // Preserve the last physically possible position across resets. After
     // a blackout, even a geometrically excellent match cannot move the
     // aircraft farther than the intervening time permits.
@@ -202,6 +300,7 @@ public actor DroneTracker: DroneTracking {
       if (delta * delta).sum() > reachable * reachable {
         pending = nil
         navigation = Navigation()
+        bridge = HoverBridge()
         dt_reset(engine.handle)
         return failure
       }
@@ -214,7 +313,7 @@ public actor DroneTracker: DroneTracking {
       velocity: velocity, error: fit.error, confidence: confidence)
     // Fuse only after the independent visual lock gate. This correction
     // cannot seed recognition, populate the landmark map or raise confidence.
-    if result.usableLock, let gpsFix {
+    if result.usableLock, telemetry?.flight != .grounded, let gpsFix {
       let d = gpsFix.correction(from: body.position, error: fit.error)
       body.position += d
       camera.position += d

@@ -21,6 +21,32 @@ Keep the video arrival time on the picture. Pass the estimate, including any
 loss, to the guard. The guard must also enforce its own freshness deadline
 when pictures stop entirely. This actor runs only when called.
 
+## Ground start
+
+Read `let check = await tracker.startCheck` after `begin`, including on
+failure. Show `check.reason` if `!check.goodEnough`. This tests the spin for
+visual start coverage. FlightGuard still needs a stationary live camera
+lock and its own proof of take-off clearance.
+
+For the simulated ranch pad, face a textured facade 2.5 m ahead. With
+the gimbal level, walk a 1.32 m arc one metre behind the pad, phone lens
+about 0.9 m above the aircraft camera. Take seven views looking about 10°
+down towards the same surface. Include measured camera poses, optical
+depth and a position bound per view. These are the limits used for start.
+
+- At least three camera centres, 12 cm apart, spanning 35 cm across or
+  vertically in the launch view. Within 2 m horizontally and 0.15–1.7 m
+  above the aircraft camera. A pure turn is insufficient.
+- Pose bound at most 5 cm and relative depth error at most 3%. An
+  unstamped pose cannot establish pad coverage. Each view needs at least
+  24 textured landmarks across five of twelve launch image regions, no
+  farther than 5 m from either lens. Check their projections against a
+  second phone picture at least 18 cm away.
+- Live registration uses the launch pose to centre a patch search.
+  At least two views must support the independent six-axis solution. The
+  aircraft must be within 5 cm of its measured pad. A position discrepancy
+  and the phone pose error are shared across points on the same wall.
+
 ## Inputs and failure modes
 
 - Pictures and depth share an optical centre and orientation. Supply
@@ -104,7 +130,17 @@ consistent changes in GPS position can contribute until absolute fixes
 agree again. The filter keeps the original datum. Distant patch motion
 constrains rotation. It cannot establish a new absolute position.
 
-Pass the resulting `PoseEstimate` to the round 4 FlightGuard. Both
+Outside spin coverage, a separate local camera fit projects landmarks
+triangulated from earlier images into the new exposure. It requires at
+least 24 unique matches across five image regions, at least half of
+matches in consensus, reprojection RMS at most 1.48 px and agreement with
+motion within 7 cm. A fresh six-axis PnP solution can produce `.camera`.
+The output carries the inherited GPS allowance plus the observed
+disagreement. It cannot reset the navigation filter. The CSV records
+`stereoInliers` separately. A depth map or rotation estimate alone can
+only corroborate motion.
+
+Pass the resulting `PoseEstimate` to FlightGuard. Both
 coasting and GPS-only fixes use `.gps` with a nil camera. The timestamp
 is the last contributing fix or picture. Prediction cannot renew it.
 Only the guard can authorize motion, using `positionBound(age:)`,
@@ -117,10 +153,11 @@ range uncertainty. The coarse window keeps up to 24 views. A pair of
 baselines must resolve at least ten pixels on the longer one and seven
 on the shorter one. For a side step B and focal length f in pixels, the
 first condition gives an approximate limit of fB/10 metres. A forward
-step provides little parallax at image centre. In coarse transit, rays
-less than a quarter of their length below the camera contribute bearings
-only. This rejects ambiguous sky gaps and caps the amplification of
-height error on horizontal surfaces at four. No depth means unknown.
+step provides little parallax at image centre. In coarse transit the
+downward component must exceed one third of ray length plus a 12-pixel
+vertical margin in normalized coordinates before a patch can contribute
+to the voxel grid. Near a skyline the whole neighbourhood must also show
+texture. No depth means unknown.
 
 ## Replays
 
@@ -214,6 +251,52 @@ starts at the first textured frame within 2 m horizontally on final approach.
 Unknown sky supplies no free-space evidence. This replay does not establish
 wire detection or certify open-air flight.
 
+### Reading the camera counts
+
+The previous ranch figure of **99.15%** meant 1,874 of 1,890 pictures
+passed the earlier offline braking calculation with exact clearance.
+Only **110 (5.82%)** supplied camera fixes. There were 1,673 coasting,
+91 GPS-only and 16 unavailable. The guard now reserves at least 1.5 m
+for GPS and charges motion uncertainty and wind during braking.
+
+- **Ranch, 10 m** — 463 camera fixes in 1,890 pictures (24.50%, including
+  344 local stereo fits), 1,321 coasting, 90 GPS-only and 16 unavailable.
+- **Factory, 3 m** — 1,192 camera fixes in 1,983 pictures (60.11%, including
+  845 local stereo fits), 767 coasting, 8 GPS-only and 16 unavailable.
+
+Each camera count includes local visual tracking and spin registration.
+A new local fit still shares the uncertainty of its map. For example,
+at 10 m under a 12 m ceiling the replay reserves 0.207 m hull radius,
+0.08 m margin and 0.025 m sample allowance. That leaves 1.688 m before
+any ascent. At zero age and 0.03 m/s velocity error, a GPS fix needs at
+least 1.5 + (0.36 + 3 × 0.03) × 0.35 = 1.6575 m even before braking.
+A 0.1 s delay consumes that remaining margin. See `calibration.py` for
+availability, maximum time, approach delay and the longest camera gap.
+
+### Pad and seed regressions
+
+For the F ninth recording, use Python with PyAV 16 and NumPy. The decoder
+checks the SHA-256 of each delivered packet against the phone log, then
+exports the luma, telemetry, arrival time and scoring truth outside git.
+Run from the worktree root through the shared queue.
+
+```bash
+base="$HOME/.cache/drone-scan"
+p=apps/ios/Modules/DroneTrack/Benchmarks
+"$base/bin/compile" timeout 270 python3 "$p/decode-pad.py" \
+  "$base/jail-out/codex-feat-drone-f/ninth/0" "$base/out/c/r5"
+bash "$p/run.sh" pad wide01 wide23
+```
+
+The forty additional replays use four deterministic seeds per world.
+Each repeats the first 36 s for homes 0–6 and the yard, or 70 s of
+the high ranch and factory passes. They reuse flight paths and vary
+the rendered world and spin. Home sensor noise also varies with seed.
+They exercise acquisition and the injected freeze in the home runs.
+They do not replace the full returns above. After all batches,
+`calibration.py` includes these CSVs from `replay/wide` and writes
+`confident-misses.csv` with every usable pose outside its guard bound.
+
 ### Recorded pictures
 
 The optional real replay uses J. Sturm et al.,
@@ -229,3 +312,10 @@ initializes from six keyframes among the first 30 pictures and withholds all
 subsequent poses and depths from the tracker.
 The handheld Kinect points down at a desk. The replay assumes a fixed −45°
 camera mount. There are no speed, altitude or attitude inputs in this replay.
+
+Round 5 follow-up remains open for the two short indoor depth runs.
+After stricter skyline checks, the 10-second home 4 and yard replays
+produced 9 and 4 maps against the minimum of 10. Retrying on a second
+baseline recovered the short suite once. Repeatability remains open.
+All percentages above describe tracking or offline clearance. Earlier
+ScanSim surface coverage results used a stand-in tracker.
