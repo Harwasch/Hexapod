@@ -60,7 +60,26 @@ struct Sample: Encodable {
   let width, height: Int?
 }
 
+struct RecordingWindow {
+  private var start: Double?
+
+  mutating func observe(_ sample: Telemetry) {
+    if sample.recording == true {
+      start = start ?? sample.receivedAt
+    } else {
+      start = nil
+    }
+  }
+
+  func includes(_ time: Double) -> Bool {
+    guard let start else { return false }
+    return time.isFinite && start <= time
+  }
+}
+
 actor Receiver {
+  private var window = RecordingWindow()
+  func recorded(_ time: Double) -> Bool { window.includes(time) }
   var telemetry: Telemetry?
   var unit: VideoUnit?
   var ready = false
@@ -94,6 +113,7 @@ actor Receiver {
       print(link)
     case .telemetry(let sample):
       flow.receive(sample, now: now())
+      window.observe(sample)
       telemetry = sample
       await guardrail.observe(sample)
     case .video(let unit): self.unit = unit
@@ -253,7 +273,9 @@ func fly(_ site: Site, directory dir: URL, duration: Double) async throws {
         recording = true
         finish = now() + duration
       }
-      if !checked {
+      // A delayed video packet can precede the first recording status even
+      // when the latest telemetry says recording. Don't offer that picture.
+      if !checked, await feed.recorded(frame.time) {
         checked = true
         let map = await explorer.missionMap()
         let areas = Neighbour.nearby(map, launch: scan.launch.position, leg: leg)

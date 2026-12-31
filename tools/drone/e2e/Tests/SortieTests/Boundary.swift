@@ -160,3 +160,14 @@ func editedTargetStaysInTheDisplayedParcel(name: String) throws {
     }
   }
 }
+
+@Test func queuedVideoCannotBorrowALaterRecordingStatus() {
+  var window = RecordingWindow()
+  #expect(!window.includes(1))
+  window.observe(Telemetry(receivedAt: 2, flight: .flying, motorsOn: true, recording: true))
+  #expect(!window.includes(1))
+  #expect(!window.includes(.nan))
+  #expect(window.includes(2.1))
+  window.observe(Telemetry(receivedAt: 3, flight: .flying, motorsOn: true, recording: false))
+  #expect(!window.includes(3.1))
+}
