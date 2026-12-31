@@ -519,6 +519,7 @@ public struct FlightGuardCore: Sendable {
     // Check the connected air around the whole path, independently of
     // the surface term. The map cannot supply a wind value or a permission.
     if profile.simulated, profile.wind == 0.45, pose.velocity != nil,
+      wish.phase == .hover || previousAir.bound != nil,
       !coarse, seeking == nil, !turning, age <= 0.15 {
       let reach = max(free, stop(momentum))
       let side = 1 + sweptBody.max() + 0.08 + proofRadius(reach) + drift
