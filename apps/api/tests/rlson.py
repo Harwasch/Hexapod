@@ -7,7 +7,7 @@ Role lifecycle tests exercise both switch positions and manage their own policie
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 
 import pytest
 from sqlalchemy import Engine
@@ -106,3 +106,75 @@ def read_scope_cost(statements: list[str]) -> int:
     scopes = sum(sql.startswith("SELECT public.teloverse_scope(") for sql in statements)
     assert scopes <= int(os.getenv("TENANT_RLS") == "true")
     return scopes
+
+
+# Direct DDL tests run migrations on their own connection and roll it back.
+_DIRECT_DDL = {
+    "test_staff_upgrade",
+    "test_place_round_trip",
+    "test_bridge_round_trip_preserves_only_phone_codes",
+    "test_device_request_upgrade_with_existing_codes",
+    "test_tenant_upgrade",
+    "test_billing_schema",
+    "test_redaction_upgrade",
+    "test_upgrade_keeps_owners_and_backfills_people",
+    "test_additive_billing",
+}
+
+
+@pytest.fixture(autouse=True)
+def schema_policy_lifecycle(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Follow the rollback procedure for DDL only. Reinstall at the joined head."""
+    if not request.config.getoption("--tenant-rls") or request.path.stem in LIFECYCLE:
+        yield
+        return
+
+    from alembic import command
+
+    from app.scripts.tenant_security import install, uninstall
+
+    engine = request.getfixturevalue("engine")
+    installed = True
+
+    def remove() -> None:
+        nonlocal installed
+        if installed:
+            with engine.begin() as c:
+                uninstall(c)
+            installed = False
+
+    def restore() -> None:
+        nonlocal installed
+        if installed:
+            return
+        with engine.begin() as c:
+            version = c.exec_driver_sql("SELECT version_num FROM alembic_version").scalar()
+            if version == "0082_tenant_scope":
+                install(c)
+                installed = True
+
+    down, up = command.downgrade, command.upgrade
+
+    def downgrade(*args: Any, **kwargs: Any) -> None:
+        remove()
+        try:
+            down(*args, **kwargs)
+        finally:
+            restore()
+
+    def upgrade(*args: Any, **kwargs: Any) -> None:
+        try:
+            up(*args, **kwargs)
+        finally:
+            restore()
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(command, "downgrade", downgrade)
+        patch.setattr(command, "upgrade", upgrade)
+        if request.node.name.split("[", 1)[0] in _DIRECT_DDL:
+            remove()
+        try:
+            yield
+        finally:
+            restore()
+            assert installed, "A migration test did not restore the joined schema"

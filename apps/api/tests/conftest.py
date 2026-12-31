@@ -12,6 +12,7 @@ from collections.abc import Generator, Iterator
 import boto3
 import pytest
 from alembic.config import Config
+from fastapi import Request
 from fastapi.testclient import TestClient
 from moto import mock_aws
 from sqlalchemy import Engine, text
@@ -206,8 +207,18 @@ def storage() -> Iterator[S3Storage]:
 def client(db: Session) -> Generator[TestClient, None, None]:
     app = create_app()
 
-    def override_db() -> Iterator[Session]:
-        yield db
+    def override_db(request: Request = None) -> Iterator[Session]:  # type: ignore[assignment]
+        # LazyDb calls the factory directly. FastAPI supplies the request to
+        # the handler. Keep the gate and each scoped transaction independent,
+        # just like production, even across multiple calls from one test.
+        caller = getattr(request.state, "caller", None) if request is not None else None
+        if app.state.settings.tenant_rls and (
+            request is None or getattr(caller, "kind", None) in {"customer", "place-key"}
+        ):
+            with Session(db.get_bind(), expire_on_commit=False) as scoped:
+                yield scoped
+        else:
+            yield db
 
     app.dependency_overrides[_db] = override_db
     with TestClient(app) as test_client:
