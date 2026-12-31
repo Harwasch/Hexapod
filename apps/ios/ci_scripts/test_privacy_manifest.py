@@ -89,13 +89,13 @@ class ManifestTests(unittest.TestCase):
     def test_customer_controls(self):
         settings = (APP / "AccountScreen.swift").read_text()
         self.assertIn("if team.managesPeople", settings)
-        self.assertIn("team.canInvite", settings)
+        self.assertIn("PhoneRole.allCases.filter { team.canInvite($0) }", settings)
         self.assertIn("if account.auth?.hosted == true", settings)
         self.assertIn("if let privacy = account.privacy", settings)
-        self.assertIn("choice.name", settings)
+        self.assertIn("Toggle(choice.name,", settings)
         self.assertIn("impact.eraseAt", settings)
         self.assertIn("ExitTeam.decisions", settings)
-        self.assertIn("account.resolvePending()", settings)
+        self.assertEqual(settings.count("account.resolvePending()"), 2)
         self.assertIn("account.webDeletion", settings)
         self.assertNotRegex(settings.lower(), r"checkout|purchase|upgrade|\bprice\b|billing/open")
         legacy = (APP / "AccountSection.swift").read_text()
@@ -104,3 +104,20 @@ class ManifestTests(unittest.TestCase):
         self.assertIn("account.profile != nil", legacy)
         self.assertIn("account.remove(", legacy)
         self.assertIn("PhoneAccount.shared.pending", (APP / "HexApp.swift").read_text())
+
+    def test_role_and_credential_binding_at_entry_points(self):
+        def source(name):
+            return (APP / (name + ".swift")).read_text()
+
+        self.assertEqual(source("HomeScreen").count("canScan && PhoneAccount.shared.canScan"), 2)
+        self.assertIn("!model.recording && !ScanConsent.accepted()", source("CameraScreen"))
+        self.assertIn("!model.recording && !PhoneAccount.shared.canScan", source("CameraScreen"))
+        self.assertIn('appendingPathComponent("Accounts/" + AccountKeeper.shared.scope)', source("Support/LaunchMode"))
+        self.assertIn("CaptureUploadQueue(scoped: true)", source("Support/CaptureUploadQueue"))
+        self.assertIn("AccountKeeper.shared.token(for: scope)", source("Support/PieceProviders"))
+        self.assertIn("token: { config.writeToken }", source("SharedSessionRecorder"))
+        self.assertIn('clean.setValue(nil, forHTTPHeaderField: "X-Organization")', source("Support/PhoneReads"))
+        self.assertIn("AccountCache.clear(base:", source("Support/PhoneAccount"))
+        self.assertIn(".id(PhoneAccount.shared.scope)", source("HexApp"))
+        self.assertIn("control: AccountUploadTransport(inner: PhoneHistory.UploadTransport()", source("SharedSessionRecorder"))
+        self.assertIn("binding: config.scope", source("SharedSessionRecorder"))
