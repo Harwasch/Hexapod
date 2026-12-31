@@ -93,6 +93,7 @@ final class DirectionLog {
     let pictureSpeed, clearance: Double?
     let cameraLock: Bool
     // Scoring only, after the live decision. The pilot never reads this log.
+    let cameraPitch: Double?
     let cameraResidual: P?
     let exposureRotation, trackedRotation: SIMD4<Double>?
     let mapOnly, carriedProof: Bool?
@@ -142,6 +143,12 @@ final class DirectionLog {
       }
     }
     alreadyReturning = flag(view, "returning")
+    #if SORTIE_ROUTE || SORTIE_GROUND || SORTIE_OPENINGS
+      let opticalPitch: Double? = asin(min(1, max(-1, state.truth.camera.worldRate([0, 0, -1]).y)))
+    #else
+      // Keep the pre-wiring control trace byte-identical.
+      let opticalPitch: Double? = nil
+    #endif
     let sample = Tick(
       i: i, n: n, flight: state.flight, truth: p, rate: state.truth.velocity,
       gap: state.truth.world.clearance(at: p, halfExtents: input.profile.halfExtents),
@@ -191,6 +198,7 @@ final class DirectionLog {
       pictureSpeed: exposure.map { hypot($0.velocity.x, $0.velocity.z) },
       clearance: exposure.map { $0.world.clearance(at: $0.body.position, halfExtents: .zero) },
       cameraLock: estimate?.source == .camera && estimate?.camera != nil,
+      cameraPitch: opticalPitch,
       cameraResidual: input.mapOnly == nil
         ? nil : exposure.flatMap { e in estimate?.camera.map { $0.position - e.camera.position } },
       exposureRotation: input.mapOnly == nil ? nil : exposure?.camera.rotation,

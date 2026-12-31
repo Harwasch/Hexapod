@@ -23,6 +23,18 @@ def vector(p):
     return [number(v) for v in p]
 
 
+def optical_pitch(t):
+    if "cameraPitch" in t:
+        return math.degrees(number(t["cameraPitch"]))
+    if "body" in t and "camera" in t:
+        x, y, z, w = map(number, t["camera"]["rotation"])
+        norm = x * x + y * y + z * z + w * w
+        if not 0.999 <= norm <= 1.001:
+            raise ValueError("Invalid camera rotation")
+        return math.degrees(math.asin(max(-1, min(1, 2 * (w * x - y * z) / norm))))
+    return None
+
+
 def room_boundary(layout, seed):
     """World.swift at 70fe4e803. Home depth uses the second SplitMix64 draw."""
     if layout not in (1, 2, 3, 5, 6):
@@ -188,9 +200,12 @@ def analyze(folder, *, required=False):
                     active["found"] = airborne and lock
                     active = None
             if airborne and not lock and active is None:
+                angle = optical_pitch(t)
                 active = {
                     "start": now,
-                    "pitch": pitch,
+                    "pitch": angle if angle is not None else pitch,
+                    "reportedPitch": pitch,
+                    "optical": angle is not None,
                     "origin": point,
                     "room": "survey" if survey else where(layout, edge, point),
                     "drift": 0.0,
@@ -273,6 +288,8 @@ def tables(results):
             spells.append(f"| {name} | 0 | — | — | — | — | — | — | — |")
         for loss in d.spells:
             pitch = "—" if loss["pitch"] is None else f"{loss['pitch']:.1f}"
+            if not loss["optical"] and loss["pitch"] is not None:
+                pitch += " FC"
             recovered = f"{loss['duration']:.2f}" if loss["found"] else "no"
             xyz = ", ".join(f"{x:.2f}" for x in loss["origin"])
             spells.append(
@@ -290,7 +307,7 @@ def tables(results):
             pad.append(
                 f"| {name} | {g['ticks']} | {g['views']} | {g['carried']} | {g['routes']} |"
             )
-    note = "Guarded loss is consecutive airborne time without a usable position at 20 Hz, including take-off and descent. Surveys count missing fixes at 10 Hz. Pitch is the reported gimbal angle. Room identifies the side of the launch room boundary at loss. Drift is maximum true 3D displacement from onset through recovery or the final observed point. Unrecovered durations end at touchdown or cutoff."
+    note = "Guarded loss is consecutive airborne time without a usable position at 20 Hz, including take-off and descent. Surveys count missing fixes at 10 Hz. Pitch is the true optical axis when recorded. FC marks a delayed gimbal reading instead. Room identifies the side of the launch room boundary at loss. Drift is maximum true 3D displacement from onset through recovery or the final observed point. Unrecovered durations end at touchdown or cutoff."
     return [
         *doors.tables(results),
         *spells,

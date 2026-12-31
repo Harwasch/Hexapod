@@ -171,3 +171,20 @@ def test_recorded_layout_supersedes_historical_geometry(tmp_path):
     folder = home(tmp_path, [tick(0, lock=False, z=-2)])
     (folder / "site.json").write_text('{"layout":2,"thresholdZ":-1.9}')
     assert analyze(folder).spells[0]["room"] == "next room"
+
+
+def test_optical_pitch_is_not_the_delayed_controller_pitch(tmp_path):
+    folder = home(tmp_path, [tick(0, lock=False, cameraPitch=-math.pi / 3)])
+    loss = analyze(folder).spells[0]
+    assert loss["pitch"] == pytest.approx(-60)
+    assert loss["reportedPitch"] == -45 and loss["optical"]
+    survey = {
+        "n": 0,
+        "time": 0.25,
+        "body": {"position": [0, 1, 0]},
+        "camera": {"rotation": [-0.5, 0, 0, math.sqrt(0.75)]},
+    }
+    (folder / "ticks.jsonl").write_text(json.dumps(survey))
+    loss = analyze(folder).spells[0]
+    assert loss["pitch"] == pytest.approx(-60)
+    assert loss["reportedPitch"] is None and loss["optical"]
