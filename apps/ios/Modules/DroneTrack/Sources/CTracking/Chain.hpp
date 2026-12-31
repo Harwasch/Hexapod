@@ -32,8 +32,7 @@ inline RayMatch trace(const Observation &view, Pose pose, V ray, const Patch &pa
   int budget = wide ? 112 : 70;
   if (wide)
     step = 1 / std::max(pixels, 1.);
-  for (double inv = wide ? 3 * step : .025; inv < 3.3 && budget-- > 0;
-       inv += step) {
+  for (double inv = wide ? 3 * step : .025; inv < 3.3 && budget-- > 0; inv += step) {
     V q = d + t * inv;
     if (q.z < 0.4)
       continue;
@@ -100,6 +99,7 @@ struct Link {
   Observation view;
   double length;
   double variance;
+  Thumbnail small{view.image};
 };
 
 struct Chain {

@@ -12,11 +12,11 @@ struct FlightLog {
   var confident = 0, worst = 0.0, worstFrame = 0, maps = 0
   var csv = "i,x,y,z,px,py,pz,confidence,error,ms\n"
   mutating func run(
-    _ tracker: DroneTracker, _ view: SpinScan.Keyframe, _ telemetry: Telemetry? = nil
-  ) async {
+    _ tracker: isolated DroneTracker, _ view: SpinScan.Keyframe, _ telemetry: Telemetry? = nil
+  ) {
     let t = DispatchTime.now().uptimeNanoseconds
-    let result = await tracker.track(view.picture, telemetry: telemetry)
-    let map = await tracker.takeDepth()
+    let result = tracker.track(view.picture, telemetry: telemetry)
+    let map = tracker.takeDepth()
     ms.append(Double(DispatchTime.now().uptimeNanoseconds - t) / 1e6)
     let p = view.depth.camera.position
     let q = result.camera?.position ?? SIMD3<Double>(repeating: .nan)

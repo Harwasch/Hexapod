@@ -1,6 +1,7 @@
 // Simulated. A metric wall seen again after a long circuit. The pose
 // predictor is off by 2 cm, the unanchored radius is already 5.52 m.
 #include "Chain.hpp"
+#include "Place.hpp"
 #include <cstdio>
 #include <random>
 using namespace vision;
@@ -117,7 +118,60 @@ static bool stereoWindow() {
   return good >= 60 && c.commonVariance >= inherited + .03 * (.24 + .03);
 }
 
+// No usable prediction. All earlier keys remain competitors, including
+// one at a very different position with the same appearance.
+static bool placeRecognition() {
+  std::mt19937 rng(159);
+  std::vector<uint8_t> pixels(480 * 270);
+  for (int y = 0; y < 270; ++y)
+    for (int x = 0; x < 480; ++x)
+      pixels[480 * y + x] = std::clamp(55 + int(rng() % 80) + ((x / 52 + y / 39) % 3) * 48, 0, 255);
+  Image wall({480, 270, .625, 300. / 270, .5, .5}, pixels.data());
+  Matches points;
+  for (int y = 20; y < 250; y += 25)
+    for (int x = 20; x < 460; x += 25) {
+      Pixel p{double(x), double(y)};
+      points.push_back({wall.k.ray(p) * 3, p, .09, .04, 1});
+    }
+  Chain c;
+  c.map.push_back({{wall, {}, points, 1}, 0, .09 * .09});
+  auto test = [&](bool accept, bool fixed, Image a) {
+    PlaceSearch place;
+    for (int i = 0; i < 3; ++i) {
+      auto picture = a;
+      for (auto &v : picture.pixels)
+        v = std::clamp(int(v) + int(rng() % 7) - 3, 0, 255);
+      auto fit = place.find(c, {}, picture, 7 + i * .1);
+      if (fit.count()) {
+        if (i == 0 || !accept || fit.count() < 32 || place.surveyed != fixed ||
+            place.inherited < .09 || norm(fit.pose.p) > .01)
+          return false;
+        return true;
+      }
+    }
+    return !accept;
+  };
+  if (!test(true, false, wall))
+    return false;
+  auto mirror = wall;
+  for (int y = 0; y < 270; ++y)
+    std::reverse(mirror.pixels.begin() + y * 480, mirror.pixels.begin() + y * 480 + 480);
+  if (!test(false, false, mirror))
+    return false;
+  c.controls = c.map;
+  if (!test(true, true, wall))
+    return false;
+  auto twin = c.map.front();
+  twin.view.pose.p.x += 7;
+  for (auto &m : twin.view.points)
+    m.point.x += 7;
+  c.map.push_back(twin);
+  return test(false, false, wall);
+}
+
 int main() {
+  if (!placeRecognition())
+    return 1;
   if (!stereoWindow())
     return 1;
   bool local = circuit(false);

@@ -134,12 +134,111 @@ struct Image {
   }
 };
 
+// Zero-mean, unit-length luma thumbnails. With a fixed image budget,
+// comparison cost is independent of flight duration or camera resolution.
+struct Thumbnail {
+  static constexpr int width = 24, height = 14;
+  static constexpr int n = (width - 4) * (height - 4);
+  bool valid = false;
+  float data[width * height] = {};
+  Thumbnail() = default;
+  explicit Thumbnail(const Image &image) {
+    if (image.k.w < width || image.k.h < height)
+      return;
+    for (int y = 0; y < height; ++y)
+      for (int x = 0; x < width; ++x) {
+        int sum = 0;
+        for (int j = 0; j < 6; ++j) {
+          int v = (12 * y + 2 * j + 1) * image.k.h / (12 * height);
+          for (int i = 0; i < 6; ++i) {
+            int u = (12 * x + 2 * i + 1) * image.k.w / (12 * width);
+            sum += image.pixels[image.k.w * v + u];
+          }
+        }
+        data[y * width + x] = sum / 36.f;
+      }
+    valid = true;
+  }
+  struct Warp {
+    int dx, dy;
+    double scale;
+    std::array<float, n> values;
+  };
+  static bool normalize(std::array<float, n> &x) {
+    float sum = 0, norm = 0;
+    for (float q : x)
+      sum += q;
+    for (float &q : x) {
+      q -= sum / n;
+      norm += q * q;
+    }
+    if (norm < 4 * n)
+      return false;
+    float factor = 1 / std::sqrt(norm);
+    for (float &q : x)
+      q *= factor;
+    return true;
+  }
+  std::vector<Warp> variants() const {
+    std::vector<Warp> warps;
+    if (!valid)
+      return warps;
+    for (double scale : {1., .88, 1.12})
+      for (int j = -1; j <= 1; ++j)
+        for (int i = -1; i <= 1; ++i) {
+          Warp a{i, j, scale, {}};
+          int k = 0;
+          for (int y = 2; y < height - 2; ++y)
+            for (int x = 2; x < width - 2; ++x) {
+              double u = std::clamp((x - 11.5) * scale + 11.5 + i, 0., width - 1.001);
+              double v = (y - 6.5) * scale + 6.5 + j;
+              auto p = data + int(v) * width + int(u);
+              double f = u - int(u), g = v - int(v);
+              a.values[k++] = (1 - g) * ((1 - f) * p[0] + f * p[1]) +
+                              g * ((1 - f) * p[width] + f * p[width + 1]);
+            }
+          if (normalize(a.values))
+            warps.push_back(a);
+        }
+    return warps;
+  }
+  std::pair<double, double> compare(const std::vector<Warp> &warps, int &dx, int &dy,
+                                    double &scale) const {
+    std::array<float, n> direct, mirror;
+    int k = 0;
+    for (int y = 2; y < height - 2; ++y)
+      for (int x = 2; x < width - 2; ++x) {
+        mirror[k] = data[y * width + width - 1 - x];
+        direct[k++] = data[y * width + x];
+      }
+    if (!normalize(direct) || !normalize(mirror))
+      return {};
+    float best = 0, rival = 0;
+    for (auto &w : warps) {
+      float normal = 0, flipped = 0;
+      for (int i = 0; i < n; ++i) {
+        normal += w.values[i] * direct[i];
+        flipped += w.values[i] * mirror[i];
+      }
+      if (normal > best) {
+        best = normal;
+        dx = w.dx;
+        dy = w.dy;
+        scale = w.scale;
+      }
+      rival = std::max(flipped, rival);
+    }
+    return {best, rival};
+  }
+};
+
 struct Reference {
   Pose pose;
   Features points;
   double uncertainty;
   Image image;
   double bound = 0;
+  Thumbnail small{image};
 };
 
 inline Features lift(const Features &features, Camera k, Camera dk, const float *depth, Pose pose) {

@@ -76,7 +76,7 @@ private func surveyPrefix(_ tracker: isolated DroneTracker) throws {
     if ProcessInfo.processInfo.environment["TRACK_DIAGNOSTICS"] != nil, let a = tracker.mapStats {
       print(
         "grass", i, fix.state.rawValue, fix.error, fix.confidence, a.anchored, a.metric, a.bearings,
-        a.keyframes, a.path)
+        a.keyframes, a.path, tracker.audit?.place ?? -1, tracker.audit?.verified ?? -1)
     }
     let z = tracker.takeDepth()
     if (101...107).contains(i) { #expect(!fix.usableLock && z == nil) }

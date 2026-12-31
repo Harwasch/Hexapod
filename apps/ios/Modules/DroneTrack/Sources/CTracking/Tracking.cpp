@@ -2,6 +2,7 @@
 #include "Field.hpp"
 #include "Pad.hpp"
 #include "Pivot.hpp"
+#include "Place.hpp"
 #include "Search.hpp"
 #include "Survey.hpp"
 using namespace vision;
@@ -29,6 +30,7 @@ struct DTState {
   Pose proposal;
   V candidateCorrection{};
   Chain chain;
+  PlaceSearch place;
   std::optional<Registration> search;
   Local local;
   bool retry = false;
@@ -71,6 +73,7 @@ void dt_reset(DTState *s) {
   s->field = {};
   s->retry = false;
   s->chain = {};
+  s->place = {};
   s->search.reset();
   s->pair.reset();
   s->disagreement = 0;
@@ -107,6 +110,34 @@ int dt_prepare(DTState *s, DTPose launch, DTVec offset, DTLens lens) {
 namespace {
 bool incompatible(Pose a, Pose b) {
   return norm(a.p - b.p) > 0.15 || norm((a.q.inverse() * b.q).v) > 0.08;
+}
+
+// If a direct spin fit recovers the *same* previously verified view,
+// also resect two disjoint sets of surveyed features. No nearby motion
+// prior or archived flight point may stand in for either solution.
+bool sameControl(const Image &frame, const Fit &fit, Pose trusted) {
+  if (fit.count() < 64 || norm(fit.pose.p - trusted.p) > .035 ||
+      norm((fit.pose.q.inverse() * trusted.q).v) > .025)
+    return false;
+  Matches groups[2];
+  bool used[48 * 27] = {};
+  for (const auto &m : fit.inliers) {
+    if (m.scaleSigma > 0 || m.birth >= 0 || !frame.k.inside(m.pixel, 1))
+      continue;
+    int x = int(48 * m.pixel.x / frame.k.w), y = int(27 * m.pixel.y / frame.k.h);
+    if (!used[x + 48 * y]) {
+      groups[(x + y) % 2].push_back(m);
+      used[x + 48 * y] = true;
+    }
+  }
+  for (auto &group : groups) {
+    auto check = consensus(frame.k, group, trusted, false);
+    if (check.count() < 32 || check.cells < 6 || check.rms > 1.25 ||
+        check.count() * 4 < 3 * int(group.size()) || norm(check.pose.p - fit.pose.p) > .015 ||
+        norm((check.pose.q.inverse() * fit.pose.q).v) > .005)
+      return false;
+  }
+  return true;
 }
 
 Fit localize(DTState &s, const Image &frame, double time) {
@@ -317,7 +348,8 @@ Fit terrain(DTState &s, const Image &frame, Pose seed, Pose prediction, double &
 // Under quick yaw constant image velocity is a poor seed. Relative heading
 // and body speed predict the approximate flow. The same PnP consensus is
 // required whether or not the prediction is available.
-Fit update(DTState &s, const Image &frame, double time, double &error, Prediction guess) {
+Fit update(DTState &s, const Image &frame, double time, double &error, Prediction &input) {
+  auto guess = input;
   Fit flow;
   s.retention = 1;
   s.ephemeral = false;
@@ -346,6 +378,38 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
     auto fix = s.pad.solve(s.spin, frame, s.guide.previous, error);
     s.spinError = error;
     return fix;
+  }
+  // Unlike local flow, retrieval must run even without a guide, and
+  // when a stale packet predicts a different part of the map.
+  if (s.trusted && (!s.last || s.recovering)) {
+    auto match = s.place.find(s.chain, s.spin, frame, time);
+    if (match.count() && (!s.last || !incompatible(s.last->pose, match.pose))) {
+      s.control = s.place.surveyed;
+      s.mapped = !s.control;
+      if (s.control) {
+        s.triangulatedSigma = s.place.inherited;
+        s.spinError = error = s.place.uncertainty;
+        s.drift = 0;
+      } else {
+        s.drift = std::max(s.place.inherited, std::sqrt(s.chain.commonVariance));
+        s.local.landmarks = match.inliers;
+        s.local.metric = match.count();
+        for (auto &m : match.inliers)
+          s.local.scale += m.scaleSigma * m.scaleSigma;
+        s.local.scale = std::sqrt(s.local.scale / match.count());
+      }
+      // Do not apply the stale integrated prediction as a correction
+      // to the map. Physical continuity is still checked on publication.
+      if (!s.last) {
+        input.valid = false;
+        s.guide.valid = false;
+        s.guide.calibration.active = false;
+        s.guide.learned = {};
+      }
+      return match;
+    }
+  } else {
+    s.place.stamp = -1e10;
   }
   if (s.guide.previous.landing && guess.valid && (guess.camera.q * V{0, 0, 1}).y > .8) {
     auto fit = descent(s, frame, guess.camera, error);
@@ -552,7 +616,9 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
         }
       }
     }
-    auto loop = s.chain.revisit(frame, guess.camera, time);
+    // After a gap the nearby key needs the same global ambiguity
+    // and two-view checks as a distant place.
+    auto loop = s.last || s.chain.bridge(time) ? s.chain.revisit(frame, guess.camera, time) : Fit{};
     if (loop.count() && loop.surveyed >= 0) {
       s.control = true;
       s.triangulatedSigma = loop.surveyed;
@@ -709,6 +775,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
       (comparable && change * 4 < frame.pixels.size())) {
     loseTracks(s);
     s->pair.reset();
+    s->place.stamp = -1e10;
     s->search.reset();
     return {};
   }
@@ -731,8 +798,9 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   // budget. Hold it privately until a second strong exposure agrees.
   // Check physical continuity again at publication in Tracker.swift.
   bool distant = !s->last && s->trusted && norm(fit.pose.p - s->trusted->p) > .15;
+  bool lost = !s->last && s->trusted && !s->chain.bridge(time);
   if (!s->control && !s->mapped && !prior.grounded && fit.support() &&
-      (distant || (s->chain.commonVariance >= .01 && s->drift == 0))) {
+      (lost || distant || (s->chain.commonVariance >= .01 && s->drift == 0))) {
     V correction = fit.pose.p - guess.camera.p;
     bool predicted = guess.valid && !incompatible(fit.pose, guess.camera);
     double dt = time - s->proposedTime;
@@ -748,7 +816,10 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
       s->candidateCorrection = correction;
       s->proposedTime = time;
       s->proposal = fit.pose;
-      if (!predicted && !continuous) {
+      if (lost && !distant && s->drift == 0 && !s->ephemeral &&
+          sameControl(frame, fit, *s->trusted))
+        continuous = true;
+      if ((lost || !predicted) && !continuous) {
         fit = {};
       } else if (!repeated && !continuous && s->chain.commonVariance >= .01) {
         s->mapped = true;
@@ -761,7 +832,10 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
     if (s->last && fit.support()) {
       auto &prev = s->last->pose;
       change = fit.pose.p - prev.p - (fit.pose.q * armOffset - prev.q * armOffset);
-    } else if (guess.valid)
+    } else if (guess.valid && s->chain.bridge(time))
+      // Charge a short prediction gap. Once disconnected there is
+      // no odometry. A future place match inherits the entire floor
+      // at disconnect, never an integral of stale speed packets.
       change = guess.camera.p - guess.camera.q * armOffset - oldCentre;
     // Visual scale uncertainty is not calibrated away by agreeing
     // velocity packets. A reversal cannot erase a correlated bias.

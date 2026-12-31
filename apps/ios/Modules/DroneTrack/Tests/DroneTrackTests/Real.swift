@@ -8,6 +8,12 @@ import Testing
 // Subsequent depth and ground truth are withheld from the tracker.
 @Test(.enabled(if: ProcessInfo.processInfo.environment["TRACK_TUM"] != nil))
 func freiburgXYZ() async throws {
+  try await replayRGBD(DroneTracker())
+}
+
+// Keep the RGB-D arrays and SIMD ground truth on the synchronous
+// stack. Only the small entry point crosses the actor boundary.
+private func replayRGBD(_ tracker: isolated DroneTracker) throws {
   let file = try FileHandle(
     forReadingFrom: URL(fileURLWithPath: ProcessInfo.processInfo.environment["TRACK_TUM"]!))
   defer { try? file.close() }
@@ -16,7 +22,6 @@ func freiburgXYZ() async throws {
   let n = 480 * 360
   var index = 0
   var keys = [SpinScan.Keyframe]()
-  let tracker = DroneTracker()
   var log = FlightLog()
   let trainingOnly = ProcessInfo.processInfo.environment["TRAIN_ONLY"] != nil
   var training = DepthScore()
@@ -44,16 +49,16 @@ func freiburgXYZ() async throws {
       if index == 30 {
         var profile = Room.profile
         profile.lens = lens
-        try await tracker.begin(scan: Room.scan(keys), profile: profile)
+        try tracker.begin(scan: Room.scan(keys), profile: profile)
       }
       // The handheld sensor looks down at a desk. Model a fixed 45° mount
       // so a tilted camera does not imply an inverted aircraft.
       let mount = Telemetry(receivedAt: f.time, flight: .unknown, gimbalPitch: -Double.pi / 4)
       let start = log.depths.count
       let previous = log.maps
-      await log.run(tracker, view, mount)
+      log.run(tracker, view, mount)
       if log.maps > previous {
-        let stats = await tracker.mapStats
+        let stats = tracker.mapStats
         let a = try #require(stats)
         let budget = [
           a.commonVariance, a.motionVariance, a.stereoVariance, a.edgeVariance, a.footprintVariance,
