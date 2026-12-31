@@ -323,3 +323,65 @@ class StripeClient:
         if sub.get("cancel_at") or sub["cancel_at_period_end"]:
             result["cancel_at"] = int(sub.get("cancel_at") or item["current_period_end"])
         return result
+
+    def payments(self, customer: str) -> list[Data]:
+        rows = self._request(
+            "invoices", params={"customer": customer, "status": "paid", "limit": 100}
+        )["data"]
+        result = []
+        for row in rows:
+            self._check(row, customer)
+            if row["status"] != "paid" or not re.fullmatch("in_[A-Za-z0-9]+", row["id"]):
+                continue
+            currency = row["currency"]
+            if not re.fullmatch("[a-z]{3}", currency):
+                raise ProviderError
+            if any(
+                type(row[k]) is not int or row[k] < 0
+                for k in ("amount_paid", "post_payment_credit_notes_amount")
+            ):
+                raise ProviderError
+            zero = [
+                "bif",
+                "clp",
+                "djf",
+                "gnf",
+                "jpy",
+                "kmf",
+                "krw",
+                "mga",
+                "pyg",
+                "rwf",
+                "ugx",
+                "vnd",
+                "vuv",
+                "xaf",
+                "xof",
+                "xpf",
+                "isk",
+            ]
+            three = ["bhd", "jod", "kwd", "omr", "tnd"]
+            decimals = 0 if currency in zero else 3 if currency in three else 2
+            if currency in {"isk", "ugx"}:
+                for key in ("amount_paid", "post_payment_credit_notes_amount"):
+                    if row[key] % 100:
+                        raise ProviderError
+                    row[key] //= 100
+            result.append(dict(row, decimals=decimals))
+        return result
+
+    def credit_note(self, job: Data) -> None:
+        amount = job["amount"] * (100 if job["currency"] in {"isk", "ugx"} else 1)
+        note = self._request(
+            "credit_notes",
+            form={"invoice": job["invoice"], "amount": amount, job["action"] + "_amount": amount},
+            key="staff-" + job["request"],
+        )
+        self._check(note, job["customer"])
+        if (
+            note["invoice"] != job["invoice"]
+            or note["amount"] != amount
+            or note["currency"] != job["currency"]
+            or note["status"] != "issued"
+        ):
+            raise ProviderError

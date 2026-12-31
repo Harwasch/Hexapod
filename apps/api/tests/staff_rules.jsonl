@@ -74,7 +74,7 @@
 {"id": "S73", "rule": "Visit visibility", "path": "app/api/v1/staff.py", "old": "\"support.visit\" if self.action == \"visit\"", "new": "\"staff.open\" if self.action == \"visit\"", "nth": 1, "test": "staff::test_visits[operator]"}
 {"id": "S74", "rule": "Suspension", "path": "app/api/v1/staff.py", "old": "org.suspended_at = utcnow() if suspend else None", "new": "pass", "nth": 1, "test": "staff::test_suspend"}
 {"id": "S75", "rule": "No repeated transition", "path": "app/api/v1/staff.py", "old": "if bool(org.suspended_at) == suspend:", "new": "if False:", "nth": 1, "test": "staff::test_suspend"}
-{"id": "S76", "rule": "Deny suspended access", "path": "app/api/v1/staff.py", "old": "leaving=op.action in {\"restore\", \"suspend\"}", "new": "leaving=True", "nth": 1, "test": "staff::test_scope"}
+{"id": "S76", "rule": "Deny suspended access", "path": "app/api/v1/staff.py", "old": "allow_suspended=op.action in {\"restore\", \"suspend\"}", "new": "allow_suspended=True", "nth": 1, "test": "staff::test_scope"}
 {"id": "S77", "rule": "Assign self", "path": "app/api/v1/staff.py", "old": "if who == op.person:", "new": "if False:", "nth": 1, "test": "staff::test_recovery"}
 {"id": "S78", "rule": "Membership scope", "path": "app/api/v1/staff.py", "old": "if not op.db.get(Membership, (org.id, who)):", "new": "if False:", "nth": 1, "test": "staff::test_recovery"}
 {"id": "S79", "rule": "Recovery method", "path": "app/api/v1/staff.py", "old": "signin.check_recovery(op.db, org.id, who)", "new": "pass", "nth": 1, "test": "staff::test_recovery_guards"}

@@ -31,6 +31,11 @@ def adapter(request: Request) -> Billing | None:
     if request.app.state.settings.billing == "off":
         return None
     provider: Billing | None = getattr(request.app.state, "staff_billing", None)
+    from app.services.adjustments import Adjustments
+
+    settings = request.app.state.settings
+    if provider is None and settings.stripe_secret_key and settings.staff_login:
+        return Adjustments(settings, request.app.state.billing_client)
     return provider
 
 

@@ -108,6 +108,10 @@ def sweep(
     if settings.billing != "off":
         db.info["billing"] = settings
         billing.retry_renewals(db, settings, StripeClient(settings))
+        if settings.staff_login:
+            from app.services import adjustments
+
+            adjustments.retry(db, settings, StripeClient(settings))
     if counts.get("waiting") or counts.get("builds"):
         # It cancels the remote calls of a stopped build, and drops a deleted one's files.
         worker_wake.after_purge()

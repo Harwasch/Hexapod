@@ -39,7 +39,9 @@ from app.schemas.organizations import OrganizationInviteRead
 from app.schemas.report import ReportRead
 from app.services import (
     account_deletion,
+    adjustments,
     audit,
+    entitlements,
     invite_mail,
     organizations,
     place_keys,
@@ -137,7 +139,7 @@ def organization(op: Op, value: schema.StaffOrganization) -> Account:
             raise NotFoundError("organization", "")
         return org
     return organizations.locked(
-        op.db, value.organization_id, leaving=op.action in {"restore", "suspend"}
+        op.db, value.organization_id, allow_suspended=op.action in {"restore", "suspend"}
     )
 
 
@@ -201,7 +203,10 @@ def customer(op: Op, value: schema.StaffOrganization, request: Request) -> schem
         daily_scans=counts.get("scan", 0),
         storage_bytes=staff_billing.stored_bytes(db, org.id),
         generated_bytes=staff_billing.generated_bytes(request, org),
-        adjustments=billing is not None,
+        adjustments=billing is not None and op.role == "admin",
+        payments=billing.choices(org)
+        if op.role == "admin" and isinstance(billing, adjustments.Adjustments)
+        else [],
     )
     op.finish(value, org.id, org.id)
     return result
@@ -326,7 +331,13 @@ def adjust(op: Op, value: schema.StaffAdjustment, request: Request) -> None:
     billing = staff_billing.adapter(request)
     if not billing:
         raise ConflictError("Billing unavailable.")
-    org = organization(op, value)
+    if isinstance(billing, adjustments.Adjustments):
+        entitlements.serialize(op.db, value.organization_id)
+        org = organizations.locked(op.db, value.organization_id, for_update=False)
+        if org.id in (FOUNDER_ACCOUNT_ID, GUEST_ACCOUNT_ID):
+            raise NotFoundError("organization", "")
+    else:
+        org = organization(op, value)
     if op.db.scalar(
         select(AuditEvent.id)
         .where(
@@ -339,6 +350,8 @@ def adjust(op: Op, value: schema.StaffAdjustment, request: Request) -> None:
         raise ConflictError("Adjustment already requested.")
     billing.adjust(op.db, org, op.action, value.amount, value.reference, op.person)
     op.finish(value, org.id, value.reference)
+    if isinstance(billing, adjustments.Adjustments):
+        adjustments.retry(op.db, billing.settings, billing.client, value.organization_id)
 
 
 @router.post("/reports")

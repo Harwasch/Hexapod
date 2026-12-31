@@ -92,6 +92,14 @@ class StaffBuild(Model):
     cost_usd: float | None
 
 
+class StaffPayment(Model):
+    reference: UUID
+    name: str
+    currency: str
+    decimals: int
+    available: int
+
+
 class StaffCustomer(StaffSummary):
     people: list[StaffPerson]
     invites: list[OrganizationInviteRead]
@@ -103,6 +111,7 @@ class StaffCustomer(StaffSummary):
     generated_bytes: int | None
     builds: list[StaffBuild]
     adjustments: bool
+    payments: list[StaffPayment] = Field(default_factory=list)
 
 
 class StaffPlace(Model):

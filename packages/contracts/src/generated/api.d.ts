@@ -18934,6 +18934,8 @@ export interface components {
             name: string;
             /** Ownerrequired */
             ownerRequired: boolean;
+            /** Payments */
+            payments?: components["schemas"]["StaffPayment"][];
             /** People */
             people: components["schemas"]["StaffPerson"][];
             /** Places */
@@ -19006,6 +19008,22 @@ export interface components {
              * @enum {string}
              */
             reason: "support" | "billing" | "abuse" | "recovery" | "scim" | "suspension" | "privacy" | "access" | "customer_request";
+        };
+        /** StaffPayment */
+        StaffPayment: {
+            /** Available */
+            available: number;
+            /** Currency */
+            currency: string;
+            /** Decimals */
+            decimals: number;
+            /** Name */
+            name: string;
+            /**
+             * Reference
+             * Format: uuid
+             */
+            reference: string;
         };
         /** StaffPerson */
         StaffPerson: {
@@ -21059,6 +21077,7 @@ export type SchemaStaffInvite = components['schemas']['StaffInvite'];
 export type SchemaStaffMember = components['schemas']['StaffMember'];
 export type SchemaStaffOrganization = components['schemas']['StaffOrganization'];
 export type SchemaStaffPage = components['schemas']['StaffPage'];
+export type SchemaStaffPayment = components['schemas']['StaffPayment'];
 export type SchemaStaffPerson = components['schemas']['StaffPerson'];
 export type SchemaStaffPlace = components['schemas']['StaffPlace'];
 export type SchemaStaffReason = components['schemas']['StaffReason'];

@@ -34581,6 +34581,13 @@
             "title": "Ownerrequired",
             "type": "boolean"
           },
+          "payments": {
+            "items": {
+              "$ref": "#/components/schemas/StaffPayment"
+            },
+            "title": "Payments",
+            "type": "array"
+          },
           "people": {
             "items": {
               "$ref": "#/components/schemas/StaffPerson"
@@ -34773,6 +34780,41 @@
           "reason"
         ],
         "title": "StaffPage",
+        "type": "object"
+      },
+      "StaffPayment": {
+        "additionalProperties": false,
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "integer"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "decimals": {
+            "title": "Decimals",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "reference": {
+            "format": "uuid",
+            "title": "Reference",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reference",
+          "name",
+          "currency",
+          "decimals",
+          "available"
+        ],
+        "title": "StaffPayment",
         "type": "object"
       },
       "StaffPerson": {
