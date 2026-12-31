@@ -318,3 +318,35 @@ def test_release_ddl(engine: Engine, alembic_config: Config) -> None:
     assert len(validations) == 6
     assert any("LIMIT 256 FOR SHARE" in q for q in statements if q.startswith("WITH batch AS"))
     assert sum("INDEX CONCURRENTLY IF NOT EXISTS" in q for q in statements) == 4
+
+
+def test_index_reader_retry(
+    engine: Engine, alembic_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from alembic.util import CommandError
+
+    from alembic import command
+
+    command.downgrade(alembic_config, "0091_photo_poses")
+    try:
+        with engine.connect().execution_options(isolation_level="REPEATABLE READ") as reader:
+            # An earlier snapshot on an unrelated table only blocks the concurrent index.
+            reader.execute(text("SELECT version_num FROM alembic_version"))
+            monkeypatch.setenv("ALEMBIC_LOCK_TIMEOUT", "500ms")
+            with pytest.raises(CommandError, match=r"Account upgrade paused.*Retry"):
+                command.upgrade(alembic_config, "head")
+            with engine.connect() as check:
+                assert (
+                    check.scalar(text("SELECT version_num FROM alembic_version"))
+                    == "0091_photo_poses"
+                )
+                assert check.scalar(
+                    text(
+                        "SELECT NOT indisvalid FROM pg_index WHERE indexrelid='usage_person'::regclass"
+                    )
+                )
+    finally:
+        command.upgrade(alembic_config, "head")
+    with engine.connect() as check:
+        assert check.scalar(text("SELECT version_num FROM alembic_version")) == "0082_tenant_scope"
+        assert not check.scalar(text("SELECT count(*) FROM pg_index WHERE NOT indisvalid"))

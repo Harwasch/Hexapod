@@ -316,3 +316,5 @@ Reserve the recording locks before installing data rights. J34 uses `test_organi
 Reserve both existing tables before installing billing. J35 uses `test_organization_migration::test_release_ddl`.
 
 Reserve the people lock before adding staff roles. J36 uses `test_organization_migration::test_release_ddl`.
+
+Pause cleanly when a snapshot delays a concurrent index. J37 uses `test_organization_migration::test_index_reader_retry`.
