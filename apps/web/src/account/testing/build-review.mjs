@@ -214,7 +214,10 @@ option{background:#191b1b}select:hover,button:hover{background:#303434}main{posi
 <main><iframe title="Account preview"></iframe></main>
 <script type="application/octet-stream" id="payload">${packed}</script>
 <script>(${switcher.toString()})(${JSON.stringify(screens)})</script>
-<!-- ${licenses.join("\n").replaceAll("--", "—")} -->
+<!-- ${licenses
+  .join("\n")
+  .replaceAll("--", "—")
+  .replace(/[ \t]+$/gm, "")} -->
 </body></html>`;
 await mkdir(destination, { recursive: true });
 await writeFile(

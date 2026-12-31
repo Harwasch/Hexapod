@@ -82,6 +82,7 @@ export function fixture(mode: string, pickedRole?: Role) {
   let pending = mode;
   const controls = {
     state: "ready",
+    fresh: mode !== "stale",
     notify: (_label: string) => {
       return;
     },
@@ -277,6 +278,14 @@ export function fixture(mode: string, pickedRole?: Role) {
             { id: "two", role: "viewer", email: null, expiresAt },
           ],
   }));
+  const groups = new Map([[org.id, { members, invites }]]);
+  function group(team: Organization): { members: typeof members; invites: typeof invites } {
+    const existing = groups.get(team.id);
+    if (existing) return existing;
+    const created = { members: [{ ...profile, role: team.role, joinedAt: at }], invites: [] };
+    groups.set(team.id, created);
+    return created;
+  }
   let next = 3;
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input, "https://example.com/");
@@ -289,12 +298,16 @@ export function fixture(mode: string, pickedRole?: Role) {
     if (path === "/me") return Response.json({ ageConfirmed: true });
     const method = init?.method ?? "GET";
     if (method !== "GET") writes.push({ method, path });
-    if (mode === "stale" && (path.endsWith("/transfer") || method === "DELETE"))
+    if (
+      !controls.fresh &&
+      (path.endsWith("/transfer") || (method === "DELETE" && path === "/organization"))
+    )
       return new Response(null, { status: 403 });
     if (mode === "refused") return new Response(init?.body, { status: 404 });
     await wait();
     const id = new Headers(init?.headers).get("X-Organization");
     const team = orgs.find((o) => o.id === id) ?? selected;
+    const { members, invites } = group(team);
     const data = (typeof init?.body === "string" ? JSON.parse(init.body) : {}) as Record<
       string,
       string
@@ -353,6 +366,9 @@ export function fixture(mode: string, pickedRole?: Role) {
       }
     }
     if (path === "/people/me") selected = team;
+    if (team === org && !org.linksAllowed)
+      for (const item of places) item.shares = item.shares.filter((s) => s.email !== null);
+    if (members[0]) members[0].name = profile.name;
     const place = places.find((p) => p.id === path.split("/")[2]);
     if (place && path.endsWith("/links")) {
       const end = new Date(
@@ -383,30 +399,31 @@ export function fixture(mode: string, pickedRole?: Role) {
       "/organizations": empty ? [] : orgs,
       "/memberships": empty ? [] : members,
       "/invites": invites,
-      "/scenes": empty ? [] : rows,
-      "/activity": empty
-        ? []
-        : [
-            {
-              action: "invite.sent",
-              actorId: "sky",
-              targetId: "invite",
-              detail: { role: "viewer" },
-            },
-            {
-              action: "membership.joined",
-              actorId: "jules",
-              targetId: "jules",
-              detail: { role: "editor" },
-            },
-            {
-              action: "membership.role",
-              actorId: "sky",
-              targetId: "jules",
-              detail: { role: "editor" },
-            },
-            { action: "organization.created", actorId: "sky", targetId: team.id, detail: {} },
-          ].map((event, id) => ({ ...event, id, accountId: team.id, actorKind: "person", at })),
+      "/scenes": empty || team !== org ? [] : rows,
+      "/activity":
+        empty || team !== org
+          ? []
+          : [
+              {
+                action: "invite.sent",
+                actorId: "sky",
+                targetId: "invite",
+                detail: { role: "viewer" },
+              },
+              {
+                action: "membership.joined",
+                actorId: "jules",
+                targetId: "jules",
+                detail: { role: "editor" },
+              },
+              {
+                action: "membership.role",
+                actorId: "sky",
+                targetId: "jules",
+                detail: { role: "editor" },
+              },
+              { action: "organization.created", actorId: "sky", targetId: team.id, detail: {} },
+            ].map((event, id) => ({ ...event, id, accountId: team.id, actorKind: "person", at })),
     };
     if (path === "/activity" || path === "/activity.csv") {
       const events = (results["/activity"] as Schema["ActivityRead"][]).filter(

@@ -17,14 +17,14 @@ const errors = [];
 let total = 0;
 try {
   const context = await browser.newContext({
-    offline: true,
+    // WebKit blocks file navigation itself in offline mode. Deny HTTP(S) before loading.
+    offline: !safari,
     deviceScaleFactor: 2,
     locale: "en-US",
     timezoneId: "UTC",
     reducedMotion: "reduce",
   });
-  await context.route("**/*", async (route) => {
-    if (route.request().url() === file) return route.continue();
+  await context.route(/^https?:/, async (route) => {
     errors.push("Network request from preview");
     await route.abort();
   });
@@ -39,8 +39,8 @@ try {
   const frame = page.frameLocator("iframe");
   const show = async (key, state = "ready", role = "owner") => {
     if ((await select("role").inputValue()) !== role) await select("role").selectOption(role);
-    await select("screen").selectOption(key);
-    if (state !== "ready") await select("state").selectOption(state);
+    if ((await select("screen").inputValue()) !== key) await select("screen").selectOption(key);
+    if ((await select("state").inputValue()) !== state) await select("state").selectOption(state);
     const id = [key, state, role].join("-");
     await frame.locator('html[data-ready="' + id + '"],html[data-ready="error"]').waitFor();
     assert.equal(await frame.locator("html").getAttribute("data-ready"), id);
@@ -64,13 +64,16 @@ try {
   const dims = new Map();
   for (const width of [360, 390, 1440]) {
     await page.setViewportSize({ width, height: width === 1440 ? 957 : 950 });
+    await page.reload();
+    await frame.locator("html[data-ready]").waitFor();
     const top = (await page.locator("iframe").boundingBox()).y;
     const basic = width === 1440 ? 900 : 844;
     let previous = 0;
     for (const { key, title, state, role } of cases) {
       if (width === 360 && (role !== "owner" || state !== "ready")) continue;
       const name = [key, role === "owner" ? state : role, width].join("-");
-      if (process.env.ONLY && !process.env.ONLY.split(",").includes(key)) continue;
+      if (process.env.ONLY && !process.env.ONLY.split(",").some((k) => k === key || k === name))
+        continue;
       console.info(name);
       await show(key, state, role);
       assert.equal((await page.locator("iframe").boundingBox()).y, top);
@@ -180,6 +183,24 @@ try {
     await frame.getByRole("button", { name: "Cancel deletion" }).click();
     await frame.getByRole("button", { name: "Restore" }).click();
     await frame.getByRole("button", { name: "Lake Studio Owner" }).waitFor();
+    await show("team", "transfer");
+    await frame.getByRole("alertdialog").getByRole("button", { name: "Transfer" }).click();
+    await frame.getByText("Members", { exact: true }).waitFor();
+    await frame.getByLabel("Role for Sky Lane").waitFor();
+    assert.equal(await frame.getByText("Delete organization", { exact: true }).count(), 0);
+    await show("privacy", "delete");
+    await frame.getByRole("alertdialog").getByRole("button", { name: "Delete account" }).click();
+    await frame.getByRole("button", { name: "Keep account" }).click();
+    await frame.getByRole("button", { name: "Account", exact: true }).waitFor();
+    await show("invite", "guest");
+    await frame.getByRole("button", { name: "Sign in", exact: true }).click();
+    await frame.getByRole("button", { name: "Accept", exact: true }).click();
+    await frame.getByRole("button", { name: "Account", exact: true }).waitFor();
+    await show("terms");
+    await frame.getByLabel("Accept Terms").check();
+    await frame.getByLabel("Accept Privacy").check();
+    await frame.getByRole("button", { name: "Accept", exact: true }).click();
+    await frame.getByRole("button", { name: "Account", exact: true }).waitFor();
     await show("share", "issued");
     await frame.getByRole("button", { name: "Copy link" }).click();
     await frame.getByText("Copied", { exact: true }).waitFor();

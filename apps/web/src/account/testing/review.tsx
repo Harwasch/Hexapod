@@ -52,6 +52,7 @@ function show() {
     <AccountEntry
       key={++revision}
       signIn={() => {
+        fake.controls.fresh = true;
         identify(true);
         show();
       }}

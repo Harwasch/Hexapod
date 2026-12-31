@@ -463,3 +463,28 @@ it("keeps setup local and requires saved backup codes to finish enrollment", asy
     else Reflect.deleteProperty(navigator, "clipboard");
   }
 });
+it("never reveals recovery codes when authenticator verification fails", async () => {
+  const fake = await open("empty");
+  vi.spyOn(fake.services.security!, "change").mockRejectedValueOnce(new Error("refused"));
+  click("Security");
+  fireEvent.click(await screen.findByText("Set up"));
+  fireEvent.change(await screen.findByLabelText("App code"), { target: { value: "654321" } });
+  click("Verify");
+  await screen.findByText("Couldn’t complete");
+  expect(screen.queryByText("Backup codes")).toBeNull();
+  expect(document.body.textContent).not.toContain("example-one");
+  expect(screen.getByLabelText("App code")).toBeInTheDocument();
+});
+it("keeps pending deletion unavailable after a failed restore", async () => {
+  const fake = await open("pending");
+  click("Lake Studio Owner");
+  fireEvent.click(await screen.findByText("Cancel deletion"));
+  const send = vi.fn(fake.fetch);
+  send.mockResolvedValueOnce(new Response(null, { status: 404 }));
+  vi.stubGlobal("fetch", send);
+  click("Restore");
+  await screen.findByText("No longer available");
+  await screen.findByText("Field Studio");
+  expect(screen.queryByRole("button", { name: /Field Studio/ })).toBeNull();
+  expect(props.changed).not.toHaveBeenCalled();
+});

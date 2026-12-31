@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import {
   Building2,
+  ChevronRight,
   CircleUser,
   History,
   LockKeyhole,
@@ -300,6 +301,7 @@ function Session({ session, ...props }: Props & { session: string }) {
                           >
                             <Icon aria-hidden />
                             {key}
+                            <ChevronRight aria-hidden className="tv-next" />
                           </button>
                         );
                       })}
