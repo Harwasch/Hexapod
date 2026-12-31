@@ -47,11 +47,12 @@ def revision(ref):
 
 def sources(root, module, commit):
     # No checkout, no branch-supplied package manifest or build script.
-    tree = f"{commit}:{MODULES}/{module}/Sources"
+    project = "DroneKit" if module == "DroneSimulated" else module
+    target = "Simulated" if module == "DroneSimulated" else module
+    tree = f"{commit}:{MODULES}/{project}/Sources"
     command = ["git", "archive", "--format=tar", tree]
-    if module == "DroneKit":
-        # Keep the aircraft, world, transport and mission sources fixed.
-        command.append("DroneKit")
+    if project == "DroneKit":
+        command.append(target)
     data = subprocess.check_output(command)
     names = set()
     changed = False
@@ -65,11 +66,13 @@ def sources(root, module, commit):
                 or path.is_absolute()
                 or ".." in path.parts
                 or not path.parts
-                or path.parts[0] not in (module, "CTracking")
+                or path.parts[0] not in (target, "CTracking")
             ):
                 raise ValueError(f"Unexpected branch input {path}")
-            if path.parts[0] != module and module != "DroneTrack":
+            if path.parts[0] != target and module != "DroneTrack":
                 raise ValueError(f"Unexpected target {path}")
+            if module == "DroneSimulated":
+                path = Path(module, *path.parts[1:])
             dst = root / path
             names.add(dst)
             content = archive.extractfile(item).read()
@@ -276,6 +279,9 @@ def main():
     parser.add_argument("--before", default="HEAD")
     parser.add_argument("--before-explorer")
     parser.add_argument("--guard", default="HEAD")
+    parser.add_argument(
+        "--simulator", default="HEAD", help="One simulator for both arms"
+    )
     parser.add_argument("--before-guard", default="HEAD")
     parser.add_argument("--seed", type=int, default=2)
     parser.add_argument(
@@ -299,6 +305,7 @@ def main():
     if not 0 <= args.seed < 2**64:
         parser.error("Seed must be an unsigned 64-bit integer")
     os.environ["SORTIE_SEED"] = str(args.seed)
+    simulator = revision(args.simulator)
     start = time.monotonic()
     refs = [
         (
@@ -325,7 +332,7 @@ def main():
         if scripted
         else f"First {args.seconds} s or until touchdown or launch refusal. Count · share · seconds. A window can end in flight. A dash means untested. Each recovered picture counts once. Launch checks probe map travel after a refusal with stationary uncertainty, omitting additional drift and spread. Raw replay uses the same path without codec or transport. Earlier ScanSim coverage used a stand-in tracker.",
         "",
-        f"Seed {args.seed}. Harness from this checkout ({revision('HEAD')}). Disabled effects — {args.without or 'none'}.",
+        f"Seed {args.seed}. Simulator {simulator}. Harness from this checkout ({revision('HEAD')}). Disabled effects — {args.without or 'none'}.",
         "",
     ]
     paired = not (args.flight_only or args.without)
@@ -340,6 +347,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="compare-") as temp:
         work = Path(temp)
         prepare(work)
+        sources(work / "Sources", "DroneSimulated", simulator)
         for arm, (tracker, explorer, guard) in zip(
             ("before", "after"), refs, strict=True
         ):

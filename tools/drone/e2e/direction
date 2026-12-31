@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+root=$(realpath -m "${1:?output directory}")
+d=$root/direction
+export TMPDIR=${TMPDIR:-"$HOME/.cache/drone-scan/tmp"}
+export HEAVY_CPUS=4 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 SWIFT_DETERMINISTIC_HASHING=1
+mkdir -p "$TMPDIR"
+s=tools/drone/e2e
+cores=$(python3 -c 'import os; print(*sorted(os.sched_getaffinity(0))[:4], sep=",")')
+slot(){
+  local runner="$HOME/.cache/drone-scan/bin/compile"
+  local -a job=(timeout -k 5 280 taskset -c "$cores" apps/api/.venv/bin/python "$@")
+  if [[ -x $runner ]]; then "$runner" "${job[@]}"; else "${job[@]}"; fi
+}
+if [[ ${2:-} != --resume ]]; then
+  mkdir -p "$root"
+  mkdir "$d"
+  slot "$s/direction.py" build "$d"
+fi
+for arm in a b c d; do test -x "$d/$arm/pilot"; done
+while ! test -e "$d/finished"; do
+  slot "$s/direction.py" slice "$d" 225
+done
+slot "$s/direction_report.py" "$d"

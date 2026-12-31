@@ -75,3 +75,19 @@ def test_guard_ref_cannot_replace_the_aircraft_or_leave_a_transition(
     assert (guard / "FlightGuard.swift").read_text() == "old"
     assert not (guard / "Transition.swift").exists()
     assert (world / "World.swift").read_text() == "fixed"
+
+
+def test_selecting_a_matching_simulator_is_independent(tmp_path, monkeypatch):
+    def archive(args):
+        assert args[-2:] == ["pad:apps/ios/Modules/DroneKit/Sources", "Simulated"]
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode="w") as tar:
+            item = tarfile.TarInfo("Simulated/World.swift")
+            item.size = 3
+            tar.addfile(item, io.BytesIO(b"old"))
+        return data.getvalue()
+
+    monkeypatch.setattr("subprocess.check_output", archive)
+    sources(tmp_path, "DroneSimulated", "pad")
+    assert (tmp_path / "DroneSimulated/World.swift").read_text() == "old"
+    assert not (tmp_path / "DroneKit").exists()

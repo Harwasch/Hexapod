@@ -228,20 +228,26 @@ picture 149, the tracker was 28.51 cm off against a 15.41 cm bound. This
 passage measures registration on a prescribed path. It does not demonstrate
 that FlightGuard would have allowed that path.
 
-## Compare committed tracker and explorer changes
+## Compare committed tracker, explorer and guard changes
 
 ```sh
 tools/drone/e2e/compare "$out/pair" codex/feat-drone-c codex/feat-drone-g
 tools/drone/e2e/compare "$out/single" HEAD --before 874a2a405 --site home
+tools/drone/e2e/compare "$out/guards" HEAD --before-guard 6e6f82271 --guard cb98ff9ed --simulator 6e6f82271 --site home --seed 2 --flight-only
 tools/drone/e2e/compare "$out/conditions" codex/feat-drone-c HEAD --site passages
 ```
 
 A single ref supplies both modules. With two refs, the first supplies
 DroneTrack and CTracking and the second DroneExplore. The baseline is HEAD.
 Use `--before REF` and optionally `--before-explorer REF` to change it.
+The guard defaults to HEAD on both sides. Select the DroneKit target with
+`--guard REF` and `--before-guard REF`. Use `--simulator REF` to select one
+simulator for both sides. Its default is HEAD. Match the simulator to
+the aircraft API of both guards. Use
+`--seed N` to set the world and both camera and link random streams.
 Use local, trusted commits. The runner stages just the selected sources with
-`git archive` and builds them against the same checkout's harness, DroneKit,
-DroneMission, simulator and guard. It never switches branches. Use compatible
+`git archive` and builds them against the same checkout's harness, DroneMission
+and simulator. It never switches branches. Use compatible
 module revisions. Resolve compile failures in the owning track.
 
 The default gate compares the first 20 simulated seconds of home and factory
@@ -396,3 +402,43 @@ doorway use the simulator's actual intersection and rendering code.
 Width sensitivities and two-view geometry are offline tests. A geometric
 pass cannot authorize a flight. The proof obligations are in
 [metre/CONTRACT.md](metre/CONTRACT.md).
+
+## Direction comparison
+
+From the repository root use a fresh output directory with the same
+dependencies as `compare`.
+
+```sh
+tools/drone/e2e/compare --direction "$HOME/.cache/drone-scan/out/f/paired"
+```
+
+The command creates `direction.md`, `direction.png` and a `direction/`
+directory. The old guard, explorer and simulator come from `6e6f82271`.
+The transition proof comes from `cb98ff9ed`, before A reverted it in
+`de548bc9e` and changed aircraft dimensions. The settling revision includes
+crossing speed changes. Refs for all components, including the current C
+and G tips, are resolved once and saved in `direction/refs.json`. To
+reproduce with frozen inputs, set `SORTIE_OLD`, `SORTIE_A`, `SORTIE_C`
+and `SORTIE_G` to those commits in the recorded harness revision.
+Only C's delayed decoded stream drives the explorer. Camera effects, link
+loss and guard timing are unchanged. Omit the independent raw tracker,
+luma dumps and alternative command probes during this measurement. The
+same measured command is still replayed on refusals to inspect map queries.
+
+Each 50 ms tick goes to `direction/<arm>/<site>-<seed>/ticks.jsonl`.
+The first odd tick after exposure freezes its motion sample, including
+when the queue drains after the last frame. The controller at evaluation
+can already have newer telemetry. The simulator samples the independent
+footprint and surface scorers every fifth tick at 4 Hz. Global coverage
+uses the real tracker throughout. Other results obtained with ScanSim's
+stand-in tracker remain separate.
+
+The scheduler uses at most four CPU cores in one shared slot. Each pilot
+and its serial codec share a core. At the end of a slice the supervisor
+requests a pause and waits for a tick acknowledgement before releasing
+the slot. The live process blocks on a private FIFO. Its actor state, RNG,
+pending pictures, flight controller, codec and map survive in memory.
+The next slot resumes only acknowledged workers. If scheduling stops
+between slots on the same machine, append `--resume` to the command.
+A dead process cannot be resumed from its JSON trace. Use a fresh output
+directory after a restart. No measured time comes from the host clock.
