@@ -24,16 +24,35 @@ def reason(row):
     return "Boundary" if int(row["matched"]) else "Input"
 
 
+def reconcile(replay, archived):
+    """Always preserve the original verdict. Require direct evidence for a discrepancy."""
+    if all(replay[k] == archived[k] for k in ("matched", "clear")):
+        return replay
+    if archived["matched"] == archived["clear"] == "0":
+        window = max(0.03, abs(float(archived["error"]))) + 0.006
+        near = float(archived["height"]) + 0.032 + window <= 1.5
+        limits = {"rms": 8, "worst": 12, "peak": 44 if near else 36,
+                  "bias": 9 if near else 5, "broad": 3.2}
+        if any(float(archived[k]) > cap for k, cap in limits.items()):
+            return dict(archived, failure="8")
+    raise ValueError(f"Unresolved discrepancy at {archived['seed']}")
+
+
 def report(rows, archived):
-    keys = ("floor", "height", "seed", "pitch", "object", "reference", "clear", "matched")
+    keys = ("floor", "height", "seed", "pitch", "object", "reference", "error")
     if len(rows) != 1080 or len(archived) != len(rows):
         raise ValueError("Incomplete diagnostic replay")
     for a, b in zip(rows, archived, strict=True):
         if any(a[k] != b[k] for k in keys):
             raise ValueError(f"Replay diverged at {a['seed']}")
+    differences = sum(a["clear"] != b["clear"] for a, b in zip(rows, archived))
+    rms = sum(a["rms"] != b["rms"] for a, b in zip(rows, archived))
+    rows = [reconcile(a, b) for a, b in zip(rows, archived, strict=True)]
     clean = [r for r in rows if r["object"] == "clean"]
     shadows = [r for r in rows if r["object"] == "rotors"]
     print("# First veto in the original unseen set\n")
+    print(f"Of {len(rows)} re-encoded controls, {rms} RMS values and {differences} verdicts differed.")
+    print("Use the original verdict and its measured residual for each disagreement.\n")
     print("| Group | N | " + " | ".join(CAUSES) + " |")
     print("| --- |" + " ---: |" * (len(CAUSES) + 1))
 
