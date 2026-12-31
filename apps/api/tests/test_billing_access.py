@@ -208,14 +208,13 @@ def test_camera_and_restore(api: TestClient, db: Session) -> None:
     db.add(sen)
     db.commit()
     assert api.post(V + f"/places/{old.id}/restore", headers=h).status_code == 429
-    assert (
-        api.post(
-            V + f"/places/{p.id}/browser-camera/{sen.id}/recordings",
-            headers=h,
-            json={"startedAt": utcnow().isoformat(), "durationS": 1},
-        ).status_code
-        == 429
-    )
+    recording = V + f"/places/{p.id}/browser-camera/{sen.id}/recordings"
+    payload = {"startedAt": utcnow().isoformat(), "durationS": 1}
+    assert api.post(recording, headers=h, json=payload).status_code == 429
+    s.billing = "off"
+    s.customer_max_places = s.customer_daily_scans = 0
+    assert api.post(V + f"/places/{old.id}/restore", headers=h).is_success
+    assert api.post(recording, headers=h, json=payload).is_success
 
 
 def test_other_uploads(api: TestClient, db: Session) -> None:
@@ -292,6 +291,11 @@ def test_claim(api: TestClient, db: Session) -> None:
     s.billing_plans["team"].daily_scans = 0
     with pytest.raises(RateLimited):
         guest_scans.claim(db, s, p, org.id)
+    db.rollback()
+    s.billing = "off"
+    s.customer_daily_scans = 0
+    guest_scans.claim(db, s, p, org.id)
+    assert p.owner_id == org.id
 
 
 def test_query_count(api: TestClient, db: Session, engine: Engine) -> None:
@@ -372,3 +376,13 @@ def test_inactive_upload_context(db: Session, engine: Engine) -> None:
     with counting(engine) as sql:
         usage.admit_storage(db, uuid4(), None)
     assert not sql
+
+
+def test_ordinary_route_matrix(
+    api: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Repeat core's 495-route walk with billing enabled at the gate."""
+    from tests.test_organizations import test_every_operation_by_role_and_place
+
+    enable(api)
+    test_every_operation_by_role_and_place(api, db, monkeypatch)

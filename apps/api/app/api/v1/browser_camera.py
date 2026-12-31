@@ -233,8 +233,7 @@ def add_browser_recording(
         usage.spend(db, settings, place.owner_id, "scan")
     capture = captures.create_capture(
         db,
-        owner=place.owner_id if settings.billing != "off" else FOUNDER_ACCOUNT_ID,
-        payload=CaptureCreate(
+        CaptureCreate(
             name="Browser camera",
             kind="video",
             sensor=KIND,

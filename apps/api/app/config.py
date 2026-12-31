@@ -234,9 +234,7 @@ class Settings(BaseSettings):
 
     # Independent rollouts. Billing uses organization membership and audit.
     organizations: bool = False
-    organization_plans: Annotated[dict[str, dict[str, int]], ForceDecode] = Field(
-        default_factory=dict
-    )
+    organization_plans: dict[str, dict[str, int]] = Field(default_factory=dict)
     customer_owned_teams: int = Field(default=3, ge=0)
     new_teams_per_day: int = Field(default=200, ge=0)
     invite_organization_per_day: int = Field(default=100, ge=0)

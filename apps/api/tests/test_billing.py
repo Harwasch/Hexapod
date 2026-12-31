@@ -868,3 +868,53 @@ def test_signature_fields(paid: TestClient, stripe: Stripe) -> None:
     from app.main import PUBLIC_RATE_LIMITS
 
     assert PUBLIC_RATE_LIMITS[PATH + "/webhook"] == "billing_webhooks"
+
+
+def test_billing_route_matrix(paid: TestClient, db: Session, stripe: Stripe) -> None:
+    """A place share never grants access to its organization's plan."""
+    from app.models.account import PlaceShare
+    from tests.test_organization_rules import place
+    from tests.test_scan_lockdown import routes
+
+    owner, org = customer(paid, db, stripe)
+    headers = login(paid, "member")
+    person = UUID(profile(paid, headers)["id"])
+    member = Membership(account_id=org.id, person_id=person, role="viewer")
+    db.add(member)
+    home = place(db, org.id)
+    targets = [org.id]
+    for grant in (None, "viewer", "editor"):
+        other = Account()
+        db.add(other)
+        db.flush()
+        p = place(db, other.id)
+        targets.append(other.id)
+        if grant:
+            db.add(
+                PlaceShare(
+                    account_id=other.id, scene_id=p.id, email="member@example.com", role=grant
+                )
+            )
+    db.commit()
+    link = paid.post(V + f"/places/{home.id}/links", headers=owner, json={"days": 7}).json()
+    token = paid.post(V + "/shares/open", json={"token": link["token"]}).json()["bearer"]
+    operations = [(m, p) for m, p, _ in routes(paid) if p.startswith(PATH)]
+    walked = 0
+    for role in ("viewer", "editor", "admin", "owner", "link"):
+        if role != "link":
+            member.role = role
+            db.commit()
+        for target in targets:
+            h = (bearer(token) if role == "link" else headers) | {"X-Organization": str(target)}
+            for method, path in operations:
+                walked += 1
+                response = paid.request(method, path, headers=h, json={"type": "portal"})
+                allowed = (
+                    role in ("owner", "admin") and target == org.id and path != PATH + "/webhook"
+                )
+                assert response.status_code in ((200,) if allowed else (403, 404)), (
+                    role,
+                    target,
+                    path,
+                )
+    assert walked == 3 * 5 * 4
