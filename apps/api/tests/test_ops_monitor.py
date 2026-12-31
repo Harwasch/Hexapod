@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, Mock
 
@@ -140,7 +140,7 @@ def test_partial_sample(
     monkeypatch.setattr(ops_sample, "backup", Mock(side_effect=ValueError("private")))
     query = Mock(side_effect=[ValueError("private"), 1])
     monkeypatch.setattr(ops_sample, "erase", query)
-    clock = Mock(wraps=ops_sample.datetime)
+    clock = Mock(wraps=datetime)
     monkeypatch.setattr(ops_sample, "datetime", clock)
     for minutes in (0, 59, 61, 65):
         clock.now.return_value = NOW + timedelta(minutes=minutes)
