@@ -19,7 +19,9 @@ name: Production corrections
 # (`python -m app.scripts.offload_previews --place <id>...`) moves finished models from their
 # rows to object storage: its rollback is a database backup, not the summary. `photo-poses`
 # (`python -m app.scripts.photo_poses --job <id>...`) reads a build's kept files and adds rows;
-# its rollback is the same run with `undo` ticked. Guarded three ways:
+# its rollback is the same run with `undo` ticked. `delete-request`
+# (`python -m app.scripts.delete_request --request <id>`) deletes one scan request and its video:
+# no rollback. Guarded three ways:
 # * `ids` must name the epochs or sites. Never "all": a boundary drawn by hand before
 #   migration 0038 can look like registration's (docs/DATA_MODEL.md, sites).
 # * It is a dry run, listing before and after, unless `apply` is ticked, and `apply` needs
@@ -45,8 +47,9 @@ on:
           - fill-photos
           - offload-previews
           - photo-poses
+          - delete-request
       ids:
-        description: Epoch ids (redate-epochs), site ids (fit-site-boundaries), capture ids (requeue-jobs), scan ids (realign-scan, fill-photos), place ids (repaint-models, offload-previews) or build ids (photo-poses), space-separated
+        description: Epoch ids (redate-epochs), site ids (fit-site-boundaries), capture ids (requeue-jobs), scan ids (realign-scan, fill-photos), place ids (repaint-models, offload-previews) build ids (photo-poses) or one scan request id (delete-request), space-separated
         type: string
         required: true
       undo:
@@ -109,6 +112,8 @@ jobs:
             # Corrected photo positions for scans built before migration 0091, from the files
             # their build kept. Prints counts only. `undo` removes one build's rows.
             photo-poses) module=app.scripts.photo_poses; flag=--job ;;
+            # One scan request and its video, for good. Refuses more than one id.
+            delete-request) module=app.scripts.delete_request; flag=--request ;;
             *) echo "::error::unknown correction '$CORRECTION'."; exit 1 ;;
           esac
           if [ "$UNDO" = "true" ] && [ "$CORRECTION" != "photo-poses" ]; then

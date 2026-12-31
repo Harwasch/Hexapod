@@ -116,6 +116,11 @@ class ProductionCorrectionsTests(unittest.TestCase):
         result, outputs = self.plan(correction="offload-previews", ids=SITE)
         self.assertEqual((outputs["module"], outputs["flags"]), ("app.scripts.offload_previews", f" --place {SITE}"))
 
+    def test_deleting_a_request_needs_the_confirm_words(self):
+        self.assertNotEqual(self.plan(correction="delete-request", apply="true")[0].returncode, 0)
+        _, outputs = self.plan(correction="delete-request")
+        self.assertEqual((outputs["module"], outputs["flags"]), ("app.scripts.delete_request", f" --request {EPOCH}"))
+
     def test_undo_is_only_for_photo_poses(self):
         job = {"correction": "photo-poses", "undo": "true"}
         result, outputs = self.plan(**job)

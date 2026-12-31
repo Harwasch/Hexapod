@@ -551,11 +551,23 @@ def bounds(points: np.ndarray) -> list[float]:
     return np.concatenate((points.min(axis=0), points.max(axis=0))).tolist()
 
 
+#: Photo and tile saves under way at once. With one, a save that takes 3 s lets through one
+#: photo every 3 s of a scan.
+PHOTO_SAVES = 4
+#: Photos taken but not saved yet. More than this and the next ones are not taken, so a dead
+#: API costs a few 640 px pictures of memory and no more.
+PHOTOS_WAITING = 12
+
+
 class Writer:
     def __init__(self, scene: str, room: rtc.Room):
         self.scene = scene
         self.room = room
+        # The surface is saved in order, one request at a time. Photos have their own line: in a
+        # scan with slow saves they waited behind it, and 11 of about 60 got through. The server
+        # puts all of them in one order, and viewers wait for a revision that is late.
         self.lock = asyncio.Lock()
+        self.photos = asyncio.Semaphore(PHOTO_SAVES)
         self.connector: aiohttp.TCPConnector | None = None
         self.retired: set[str] = set()
         self.roster: set[str] = set()
@@ -573,8 +585,11 @@ class Writer:
         if self.connector:
             await self.connector.close()
 
+    def lane(self, key: str) -> asyncio.Lock | asyncio.Semaphore:
+        return self.lock if key.startswith("mesh:") else self.photos
+
     async def commit(self, element: dict[str, Any], blob: bytes, expected: int = 0) -> int:
-        async with self.lock:
+        async with self.lane(element["id"]):
             if any(
                 ref.split(":")[1] in self.retired
                 for ref in [element["id"], *element["evidenceRefs"]]
@@ -600,7 +615,7 @@ class Writer:
             return version
 
     async def remove(self, key: str, expected: int | None = None) -> int:
-        async with self.lock:
+        async with self.lane(key):
             payload: dict[str, Any] = {"op": "remove", "id": key}
             if expected is not None:
                 payload["expectedVersion"] = expected
@@ -723,8 +738,20 @@ class Builder:
         self.available = asyncio.Event()
         self.pending: dict[str, list[tuple[Frame, np.ndarray]]] = {}
         self.tiled: set[str] = set()
+        self.saving = 0
+
+    def room(self) -> bool:
+        """Whether another photo may be taken now."""
+        return self.saving < PHOTOS_WAITING
 
     async def add(self, frame: Frame) -> None:
+        self.saving += 1
+        try:
+            await self.save(frame)
+        finally:
+            self.saving -= 1
+
+    async def save(self, frame: Frame) -> None:
         samples = frame.samples()
         element = {
             "id": frame.id,
@@ -930,8 +957,9 @@ async def run(
                 planes = planes or yuv_planes(event.frame)
                 rgb = sensor_rgb(planes, k, pose, turned, camera.color)
                 frame = Frame(sid, stamp, pose, k, depth, rgb, ms(), estimated)
-                if camera.selector.accept(frame):
-                    await add(frame)
+                # Not awaited: a slow save must not cost the frames that come meanwhile.
+                if builder.room() and camera.selector.accept(frame):
+                    schedule(add(frame))
         finally:
             pairing.report()
             await stream.aclose()
