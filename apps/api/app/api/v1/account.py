@@ -227,12 +227,16 @@ def confirm_age(
 
 
 def require_fresh_sign_in(caller: SignedIn, db: DbSession, request: Request) -> None:
+    if caller.signin_session is None:
+        if caller.auth_time is None or not -10 <= utcnow().timestamp() - caller.auth_time <= 300:
+            raise ForbiddenError("Sign in again. A recent sign-in must be verified.")
+        return
     action = "delete" if request.method == "DELETE" else "transfer"
     signin.fresh(
         db,
         caller.signin_session,
         action,
-        team=caller.signin_session is None or not request.url.path.endswith("/me"),
+        team=not request.url.path.endswith("/me"),
         legacy_time=caller.auth_time,
     )
 

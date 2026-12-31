@@ -810,7 +810,9 @@ def test_directory_departure_leaves_a_personal_home(api: TestClient, db: Session
     assert (
         db.scalar(
             text(
-                "SELECT count(*) FROM memberships m JOIN people p ON m.person_id=p.id JOIN accounts a ON a.id=m.account_id WHERE p.id=:who AND a.id=p.legacy_account_id AND a.principal_id=p.principal_id AND a.kind='personal' AND m.role='owner'"
+                """SELECT count(*) FROM memberships m JOIN people p ON m.person_id=p.id JOIN accounts
+            a ON a.id=m.account_id WHERE p.id=:who AND a.id=p.legacy_account_id AND
+            a.principal_id=p.principal_id AND a.kind='personal' AND m.role='owner'"""
             ),
             args,
         )
@@ -853,3 +855,28 @@ def test_login_clock_never_sends_a_hosted_claim(
         {"action": "delete", "sid": "session", "stamp": None},
         {"action": "delete", "sid": None, "stamp": 123},
     ]
+
+
+def test_unresolved_link_stops_before_provisioning(
+    api: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services import organizations
+    from app.services.identity import principal_id
+
+    sid, sub = uuid4().hex, uuid4().hex
+    h = bearer(token(sub, email="alias@example.com", iss=SITE, aud=SITE, sid=sid))
+    args = dict(sid=sid, sub=sub, key=principal_id(SITE, sub))
+    db.execute(
+        text("INSERT INTO signin_links VALUES(:key,gen_random_uuid(),:sub,true,false)"), args
+    )
+    db.execute(
+        text(
+            "INSERT INTO signin_sessions VALUES(:sid,:sub,now(),now()+interval '1 day','primary')"
+        ),
+        args,
+    )
+    db.commit()
+    attempts = []
+    monkeypatch.setattr(organizations, "reconcile", lambda *args: attempts.append(True))
+    assert api.get(ME, headers=h).status_code == 401
+    assert not attempts
