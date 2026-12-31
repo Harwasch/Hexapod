@@ -1,6 +1,7 @@
 import type { components } from "@twin/contracts";
 import { Fragment, useEffect, useState, type ButtonHTMLAttributes } from "react";
 import { LoaderCircle, QrCode, RotateCw, Smartphone } from "lucide-react";
+import { staffLogin } from "@/state/browserAccess";
 import { useSettings } from "@/state/settings";
 import {
   AuthError,
@@ -511,11 +512,11 @@ export function SignIn({
   before?: () => Promise<void>;
 }) {
   const [method, setMethod] = useState<Method>(() =>
-    new URLSearchParams(location.search).has("token")
+    !staffLogin && new URLSearchParams(location.search).has("token")
       ? "token"
       : customerSignIn
         ? "email"
-        : ownerOnly
+        : ownerOnly && !staffLogin
           ? "token"
           : "phone",
   );
@@ -534,6 +535,7 @@ export function SignIn({
   const others = (["email", "password", "phone", "token"] as const).filter(
     (m) =>
       m !== method &&
+      (!staffLogin || m !== "token") &&
       (!ownerOnly || m !== "phone") &&
       (!before || customer(m)) &&
       (customerSignIn || !customer(m)),
@@ -542,7 +544,7 @@ export function SignIn({
     email: "Use email code",
     password: "Use password",
     phone: "Use phone",
-    token: "Use token",
+    token: staffLogin ? "" : "Use token",
   };
   // This browser already opens the founder's places with a saved key: one tap ties them to
   // the sign-in, so they open everywhere without it.
@@ -594,7 +596,7 @@ export function SignIn({
         <EmailCode done={done} />
       ) : method === "password" ? (
         <Password done={done} />
-      ) : method === "token" ? (
+      ) : !staffLogin && method === "token" ? (
         <Step
           button="Connect"
           submit={(form) => {

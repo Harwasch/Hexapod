@@ -14,7 +14,10 @@ import { useUi } from "@/state/ui";
  * with the other preferences rather than in a `VITE_` variable, which would publish it
  * in the bundle to everyone who loads the page.
  */
-export function WriteTokenField({
+export const WriteTokenField =
+  import.meta.env.VITE_STAFF_LOGIN === "true" ? () => null : LegacyField;
+
+function LegacyField({
   onSaved,
   hint = "This server needs a token to save uploads. It is stored in this browser, which suits a single-user setup.",
 }: {

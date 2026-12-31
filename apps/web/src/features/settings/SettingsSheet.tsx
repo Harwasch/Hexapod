@@ -423,7 +423,7 @@ export function SettingsSheet() {
         />
       </section>
       <Divider />
-      <WriteTokenSection />
+      {import.meta.env.VITE_STAFF_LOGIN !== "true" && <WriteTokenSection />}
       <WindSection />
       <Divider />
       <AdvancedSection />
