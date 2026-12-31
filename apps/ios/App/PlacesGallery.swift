@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 @MainActor struct PlacesGallery: View {
   let registry: PieceRegistry
@@ -13,9 +14,18 @@ import SwiftUI
   let scan: () -> Void
   let reload: @MainActor () async -> Void
   let open: (ScanPlace) -> Void
-  @State private var previews = GalleryPreviews()
+  @Environment(\.scenePhase) private var phase
+  @State private var visibleIDs = Set<ScanPlace.ID>()
+  @State private var pictures = [GalleryRequest: UIImage]()
+
+  private struct PreviewLoad: Equatable {
+    let rooms: [GalleryRequest]
+    let canDraw: Bool
+  }
 
   var body: some View {
+    let requests = PreviewLoad(rooms: phase == .active ? GalleryRequest.ordered(places, visible: visibleIDs) : [],
+      canDraw: ModelQueue.shared.active == nil)
     GeometryReader { geometry in
       let size = geometry.size
       VStack(spacing: 0) {
@@ -64,6 +74,18 @@ import SwiftUI
           }
         }
       }.frame(maxWidth: .infinity).buttonStyle(.plain)
+    }
+    .task(id: requests, priority: .utility) {
+      guard phase == .active, !Task.isCancelled else { return }
+      let needed = Set(requests.rooms)
+      pictures = pictures.filter { needed.contains($0.key) }
+      for request in requests.rooms where pictures[request] == nil {
+        guard !Task.isCancelled else { return }
+        let data = await GalleryPreviews.shared.picture(request.directories, cache: .cachesDirectory,
+          canDraw: requests.canDraw, draw: GalleryRenderer.draw)
+        guard !Task.isCancelled else { return }
+        if let data { pictures[request] = UIImage(data: data) }
+      }
     }
   }
 
@@ -124,8 +146,11 @@ import SwiftUI
 
   private func tile(_ place: ScanPlace, height: CGFloat, hero: Bool) -> some View {
     PlaceTile(registry: registry, place: place, zoom: zoom, height: height,
-      hero: hero, previews: $previews,
-      live: live(place), open: { open(place) })
+      hero: hero, picture: pictures[GalleryRequest(place)],
+      visibility: { visible in
+        if visible { visibleIDs.insert(place.id) }
+        else { visibleIDs.remove(place.id) }
+      }, live: live(place), open: { open(place) })
       .id(place.latest?.id ?? place.server.first?.id).id(place.id)
   }
 }
@@ -136,27 +161,28 @@ import SwiftUI
   let zoom: Namespace.ID
   let height: CGFloat
   let hero: Bool
-  @Binding var previews: GalleryPreviews
+  let picture: UIImage?
+  let visibility: (Bool) -> Void
   let live: Bool
   let open: () -> Void
   @State private var refreshed: CaptureRow?
   @State private var visible = false
-  @State private var meshBytes: Int?
-  private var preview: Bool { PlaceStatus.previewMesh(visible: visible, bytes: meshBytes) }
 
   var body: some View {
     let latest = refreshed ?? place.latest
     let date = latest?.date ?? place.server.first?.startedAt
     let state = place.caption(latest, status: { $0.placeStatus })
+    let summary = place.summary(live ? "Live" : state.title(date: date))
     Button(action: open) {
       VStack(spacing: 6) {
         HexStyle.bg.overlay {
           if let latest {
-            if latest.local.interrupted && !latest.saving { interruptedIcon }
-            else if preview && ModelQueue.shared.active == nil && previews.includes(place.id) {
-              ScanViewer(capture: latest.local, source: nil, embedded: true, poster: true)
-                .allowsHitTesting(false).accessibilityHidden(true)
-            } else if visible {
+            let interrupted = latest.local.interrupted && !latest.saving
+            if let picture {
+              Image(uiImage: picture).resizable().scaledToFit().accessibilityHidden(true)
+                .overlay(alignment: .topTrailing) { if interrupted { interruptedIcon } }
+            } else if interrupted { interruptedIcon }
+            else if visible {
               CaptureThumbnail(video: latest.video, cache: !latest.saving)
                 .clipShape(RoundedRectangle(cornerRadius: HexStyle.large))
             }
@@ -170,20 +196,12 @@ import SwiftUI
         .contentShape(Rectangle())
     }
     .accessibilityLabel(place.displayName)
-    .accessibilityValue(place.summary(live ? "Live" : state.title(date: date)))
+    .accessibilityValue(LaunchMode.current.showBuild && picture != nil ? summary + ", Model preview" : summary)
     .contextMenu { if let latest { ScanShares(row: latest, registry: registry) } }
-    .onScrollVisibilityChange(threshold: 0.1) { visible = $0 }
-    .onAppear { previews.update(place.id, visible: preview) }
-    .onChange(of: preview) { _, ready in previews.update(place.id, visible: ready) }
-    .onDisappear { previews.update(place.id, visible: false) }
-    .task(id: latest?.id) {
-      // Only visible cards mount a small local mesh. No network or splat work.
-      guard let latest, !latest.saving, !latest.local.interrupted else { return }
-      let url = ScanSidecars(capture: latest.local.directory).meshURL
-      meshBytes = await Task.detached(priority: .utility) {
-        try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
-      }.value
-    }
+    .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
+    .onAppear { visibility(visible) }
+    .onChange(of: visible) { _, shown in visibility(shown) }
+    .onDisappear { visibility(false) }
     .modifier(PlaceRefresh(row: place.latest, registry: registry, refreshed: $refreshed))
   }
 }

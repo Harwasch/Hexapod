@@ -89,7 +89,7 @@
         line.lineWidth = 1.25
         layer.addSublayer(line)
         for frame in frames {
-          frame.bounds = CGRect(x: 0, y: 0, width: 28, height: 20)
+          frame.bounds = CGRect(origin: .zero, size: ScanPath.photoSize)
           frame.contentsGravity = .resizeAspectFill
           frame.masksToBounds = true
           frame.cornerRadius = 3
@@ -282,7 +282,8 @@
         func project(_ point: SIMD3<Float>) -> CGPoint? {
           let p = matrix * SIMD4(point, 1)
           guard p.w > 0.02 else { return nil }
-          return CGPoint(x: bounds.midX * CGFloat(1 + p.x / p.w), y: bounds.midY * CGFloat(1 - p.y / p.w))
+          let xy = CGPoint(x: bounds.midX * CGFloat(1 + p.x / p.w), y: bounds.midY * CGFloat(1 - p.y / p.w))
+          return ScanPath.fits(xy, in: bounds) ? xy : nil
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)

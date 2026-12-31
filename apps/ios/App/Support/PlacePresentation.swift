@@ -231,10 +231,6 @@ extension PlaceStatus {
     bytes == 0 ? "0 KB" : ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
   }
 
-  static func previewMesh(visible: Bool, bytes: Int?) -> Bool {
-    visible && (1...2_097_152).contains(bytes ?? 0)
-  }
-
   var text: String {
     if let fraction { return "\(word) \(Int(fraction * 100))%" }
     return word
@@ -254,19 +250,6 @@ extension PlaceStatus {
     if days == 1 { return "Yesterday" }
     return "\(days) days ago"
   }
-}
-
-/// Keep mounted meshes stable while scrolling. Waiting tiles show their poster.
-struct GalleryPreviews {
-  private var visible = [ScanPlace.ID]()
-
-  mutating func update(_ id: ScanPlace.ID, visible showing: Bool) {
-    if showing {
-      if !visible.contains(id) { visible.append(id) }
-    } else { visible.removeAll { $0 == id } }
-  }
-
-  func includes(_ id: ScanPlace.ID) -> Bool { visible.prefix(3).contains(id) }
 }
 
 extension Date {

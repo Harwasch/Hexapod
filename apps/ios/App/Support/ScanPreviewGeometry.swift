@@ -65,6 +65,15 @@ struct ScanPath: Sendable {
     photos = (0..<count).map { $0 * (sampled.count - 1) / max(1, count - 1) }
   }
 
+  static let photoSize = CGSize(width: 28, height: 20)
+
+  /// Use one safe rectangle for the photo, its path and the travelling marker.
+  static func fits(_ point: CGPoint, in bounds: CGRect) -> Bool {
+    let x = photoSize.width / 2 + 6, y = photoSize.height / 2 + 6
+    return point.x >= bounds.minX + x && point.x <= bounds.maxX - x
+      && point.y >= bounds.minY + y && point.y <= bounds.maxY - y
+  }
+
   static let fallbackDelay = 2.0
 
   static func project(_ line: [SIMD3<Float>], size: CGSize) -> [CGPoint] {
@@ -110,10 +119,11 @@ struct ScanPreviewGeometry: Sendable {
   let mesh: ScanMesh?
   let path: ScanPath
   static let faceLimit = 18000
-  private static let folder = "ScanPreviews-v1"
+  static let folder = "ScanPreviews-v1"
 
   static func removePreviews(for id: String, cache: URL) {
     clean(cache) { $0 == id }
+    Task { await GalleryPreviews.shared.forget(id, cache: cache) }
   }
 
   static func removeOrphans(captures: URL, cache: URL) {
@@ -131,7 +141,7 @@ struct ScanPreviewGeometry: Sendable {
     guard let info = try? directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
       info.isDirectory == true, info.isSymbolicLink == false,
       let names = try? fm.contentsOfDirectory(atPath: directory.path) else { return }
-    for name in names where name.hasSuffix(".ply") {
+    for name in names where name.hasSuffix(".ply") || name.hasSuffix(".png") {
       // Read the size and timestamp from the right. Scan ids can contain dashes.
       let key = name.dropLast(4)
       guard let stamp = key.lastIndex(of: "-"), Double(key[key.index(after: stamp)...]) != nil,
@@ -144,7 +154,7 @@ struct ScanPreviewGeometry: Sendable {
     }
   }
 
-  private static func mapped(_ file: URL, limit: Int) -> Data? {
+  static func mapped(_ file: URL, limit: Int) -> Data? {
     guard let info = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
       info.isRegularFile == true, info.isSymbolicLink != true,
       let size = info.fileSize, (1...limit).contains(size) else { return nil }
@@ -160,13 +170,23 @@ struct ScanPreviewGeometry: Sendable {
     mesh = Self.cachedMesh(directory: directory, cache: cache)
   }
 
-  private static func cachedMesh(directory: URL, cache: URL?) -> ScanMesh? {
+  static func readableSize(_ bytes: Int?) -> Bool {
+    (1...ScanMesh.maximumEncodedBytes).contains(bytes ?? 0)
+  }
+
+  static func version(_ directory: URL) -> String? {
     let source = ScanSidecars(capture: directory).meshURL
     guard let info = try? source.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey,
       .isSymbolicLinkKey, .isRegularFileKey]), info.isRegularFile == true, info.isSymbolicLink != true,
-      let size = info.fileSize, (1...ScanMesh.maximumEncodedBytes).contains(size) else { return nil }
+      let size = info.fileSize, readableSize(size) else { return nil }
     let stamp = info.contentModificationDate?.timeIntervalSince1970 ?? 0
-    let key = "\(directory.lastPathComponent)-\(size)-\(stamp).ply"
+    return "\(directory.lastPathComponent)-\(size)-\(stamp)"
+  }
+
+  static func cachedMesh(directory: URL, cache: URL?) -> ScanMesh? {
+    let source = ScanSidecars(capture: directory).meshURL
+    guard let version = version(directory) else { return nil }
+    let key = version + ".ply"
     let target = cache?.appendingPathComponent(folder).appendingPathComponent(key)
     if let target, let copy = mapped(target, limit: 2 << 20),
       let mesh = try? ScanMesh(data: copy), mesh.faces.count <= faceLimit { return mesh }

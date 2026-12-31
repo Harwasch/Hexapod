@@ -425,29 +425,31 @@ private struct CameraHeaderLayout: Layout {
   }
 
   private var homeHeader: some View {
-    CameraHeaderLayout() {
-      Button { onCaptures?() } label: {
-        RoundIcon(symbol: model.capturePhase.archiveFailed ? "exclamationmark.circle" :
-          model.failed && !model.cameraReady ? "camera.fill" : "xmark")
-      }.accessibilityLabel(model.capturePhase.archiveFailed ? "Scan failed, Places" : "Places")
-        .accessibilityIdentifier("home.captures")
-      Button {
-        choosingOnly = true
-        showPicker = true
-      } label: {
-        HStack(spacing: 9) {
-          Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold))
-          Text(placeLabel).font(.instrument(.body, strong: true)).lineLimit(1).minimumScaleFactor(0.8)
-        }.padding(.horizontal, 12).frame(minHeight: 44).cameraGlass()
-      }.accessibilityIdentifier("home.place")
-      HStack(spacing: 4) {
-        simulation
-        if let onSettings {
-          Button(action: onSettings) { RoundIcon(symbol: "gearshape") }
-            .accessibilityLabel("Settings").accessibilityIdentifier("home.settings")
+    VStack(spacing: 4) {
+      CameraHeaderLayout() {
+        Button { onCaptures?() } label: {
+          RoundIcon(symbol: model.capturePhase.archiveFailed ? "exclamationmark.circle" :
+            model.failed && !model.cameraReady ? "camera.fill" : "xmark")
+        }.accessibilityLabel(model.capturePhase.archiveFailed ? "Scan failed, Places" : "Places")
+          .accessibilityIdentifier("home.captures")
+        Button {
+          choosingOnly = true
+          showPicker = true
+        } label: {
+          HStack(spacing: 9) {
+            Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold))
+            Text(placeLabel).font(.instrument(.body, strong: true)).lineLimit(1).minimumScaleFactor(0.8)
+          }.padding(.horizontal, 12).frame(minHeight: 44).cameraGlass()
+        }.accessibilityIdentifier("home.place")
+        HStack(spacing: 4) {
+          if let onSettings {
+            Button(action: onSettings) { RoundIcon(symbol: "gearshape") }
+              .accessibilityLabel("Settings").accessibilityIdentifier("home.settings")
+          }
         }
-      }
-    }.padding(.horizontal, 16)
+      }.padding(.horizontal, 16)
+      simulation
+    }
   }
 
   private var scanHeader: some View {

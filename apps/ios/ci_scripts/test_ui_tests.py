@@ -642,11 +642,14 @@ esac
         self.assertIn('fraction / 2', flow)
         self.assertIn('withVelocity: .slow', flow)
 
-    def test_returning_tiles_reclaim_slots_and_headers_measure_their_sides(self):
+    def test_returning_tiles_reload_pictures_and_the_badge_leaves_space_for_the_name(self):
         app = ROOT / 'apps/ios/App'
         gallery = (app / 'PlacesGallery.swift').read_text()
-        self.assertIn('.onAppear { previews.update(place.id, visible: preview) }', gallery)
-        self.assertIn('.onDisappear { previews.update(place.id, visible: false) }', gallery)
+        self.assertIn('.task(id: requests', gallery)
+        self.assertIn('.onAppear { visibility(visible) }', gallery)
+        self.assertIn('.onDisappear { visibility(false) }', gallery)
+        home = (app / 'CameraScreen.swift').read_text().split('private var homeHeader:', 1)[1].split('private var scanHeader:', 1)[0]
+        self.assertIn('}.padding(.horizontal, 16)\n      simulation', home)
         camera = (app / 'CameraScreen.swift').read_text()
         self.assertEqual(camera.count('CameraHeaderLayout() {'), 2)
         self.assertIn('max(leading.width, trailing.width)', camera)

@@ -706,3 +706,24 @@ No plist, entitlement, framework dependency or package change.
 - HexUITests uses the existing normalized coordinates with a [slow drag and hold](<https://developer.apple.com/documentation/xcuiautomation/xcuicoordinate/press(forduration:thendragto:withvelocity:thenholdforduration:)>)
   after passing a target. This is an XCTest runner API with no app deployment requirement.
   Trace polling uses the same bounded RunLoop approach as the readiness check.
+
+## Gallery stills and camera overlays (iOS 26, Swift 6)
+
+- GalleryPreviews is a serial actor. Its synchronous draw closure runs off the
+  main actor with no suspension between cache lookup and publication. Only
+  encoded Data crosses back to PlacesGallery. GalleryRenderer follows the
+  saved cutaway Metal test with a BGRA8 [texture](<https://developer.apple.com/documentation/metal/mtltexturedescriptor/texture2ddescriptor(pixelformat:width:height:mipmapped:)>) (8)
+  in [shared storage](https://developer.apple.com/documentation/metal/mtlstoragemode/shared) (9).
+  It [waits for completion](<https://developer.apple.com/documentation/metal/mtlcommandbuffer/waituntilcompleted()>) (8)
+  on that actor before [reading the pixels](<https://developer.apple.com/documentation/metal/mtltexture/getbytes(_:bytesperrow:from:mipmaplevel:)>) (8).
+  The interactive viewer keeps its existing asynchronous display path.
+- The [bitmap context](<https://developer.apple.com/documentation/coregraphics/cgcontext/init(data:width:height:bitspercomponent:bytesperrow:space:bitmapinfo:)-4fkaf>) (2)
+  owns the [pixel memory](https://developer.apple.com/documentation/coregraphics/cgcontext/data) (2).
+  Little-endian premultiplied-first matches Metal BGRA in [sRGB](https://developer.apple.com/documentation/coregraphics/cgcolorspace/srgb) (9).
+  [makeImage](<https://developer.apple.com/documentation/coregraphics/cgcontext/makeimage()>) (2)
+  and [pngData](<https://developer.apple.com/documentation/uikit/uiimage/pngdata()>) (12)
+  use the same image APIs as ReplayRGB and PhoneTrainingFactory. SwiftUI displays
+  the [decoded image](<https://developer.apple.com/documentation/uikit/uiimage/init(data:)>) (2).
+- The path, frames and marker share a bounds check before Core Animation
+  placement. The pre-recording badge is a second VStack child (13). Neither
+  change adds a timer or touches the camera session.

@@ -1,3 +1,4 @@
+import LiveSplat
 import Networking
 import Foundation
 import Testing
@@ -138,11 +139,11 @@ import Testing
   #expect(PlaceStatus.storage(1024) == ByteCountFormatter.string(fromByteCount: 1024, countStyle: .file))
 }
 
-@Test func galleryPreviewUsesOnlyVisibleSmallMeshes() {
-  #expect(PlaceStatus.previewMesh(visible: true, bytes: 4096))
-  #expect(!PlaceStatus.previewMesh(visible: false, bytes: 4096))
-  #expect(!PlaceStatus.previewMesh(visible: true, bytes: 2_097_153))
-  #expect(!PlaceStatus.previewMesh(visible: true, bytes: nil))
+@Test func galleryPreviewAllowsEveryReadableMeshForReduction() {
+  #expect(ScanPreviewGeometry.readableSize(4096))
+  #expect(ScanPreviewGeometry.readableSize(2_097_153))
+  #expect(!ScanPreviewGeometry.readableSize(ScanMesh.maximumEncodedBytes + 1))
+  #expect(!ScanPreviewGeometry.readableSize(nil))
 }
 
 @Test func placeAndExpertDatesKeepLocalTimeAndOnlyNeededFields() throws {

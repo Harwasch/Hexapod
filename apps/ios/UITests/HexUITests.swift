@@ -205,7 +205,9 @@ import XCTest
     waitUntilReady(app.buttons["home.record"])
     let name = app.buttons["home.place"].firstMatch.frame
     XCTAssertEqual(name.midX, app.frame.midX, accuracy: 1)
-    XCTAssertLessThanOrEqual(name.maxX, app.staticTexts["Simulated"].firstMatch.frame.minX)
+    let badge = app.staticTexts["Simulated"].firstMatch.frame
+    XCTAssertLessThanOrEqual(name.maxY, badge.minY)
+    XCTAssertEqual(badge.midX, name.midX, accuracy: 1)
     screenshot("Main")
     tap("home.record", shot: "Matching")
     // The place is picked before Scan: no guess and no join prompt during it.
@@ -278,9 +280,15 @@ import XCTest
     visible("place.record")
     visible("viewer.canvas")
     screenshot("PlaceDetail")
-    tap("place.back", shot: "All places")
+    let back = app.buttons["place.back"].firstMatch
+    waitUntilReady(back)
+    back.tap()
     visible("places.hero")
     visible("places.new")
+    for room in ["places.hero", "Back garden", "Garage", "Workshop"] {
+      waitFor(NSPredicate(format: "value ENDSWITH %@", "Model preview"), on: app.buttons[room].firstMatch)
+    }
+    screenshot("All places")
     screenshot("Places")
     app.terminate()
 

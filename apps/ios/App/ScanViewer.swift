@@ -20,7 +20,7 @@
     var body: some View {
       Group {
         if let mesh {
-          TexturedView(scene: mesh, controls: controls, rotate: false).id(controls.focus)
+          TexturedView(scene: mesh, controls: controls).id(controls.focus)
         } else if controls.failed {
           Image(systemName: "cube").accessibilityLabel("Model unavailable")
         } else { ProgressView() }
@@ -67,9 +67,7 @@
     let capture: LocalCapture
     let source: ViewerSource?
     var embedded = false
-    var poster = false
     var placeViewer: PlaceViewer? = nil
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var localViewer = PlaceViewer()
     private var controls: PlaceViewer { placeViewer ?? localViewer }
     @State private var fallback: UIImage?
@@ -77,7 +75,6 @@
     private var files: ScanSidecars { ScanSidecars(capture: capture.directory) }
     private var phone: Bool { ModelQueue.shared.jobs[capture.id]?.phase == .ready }
     private var available: [Layer] {
-      if poster { return [.mesh] }
       var layers: [Layer] = []
       if FileManager.default.fileExists(atPath: files.meshURL.path) { layers.append(.mesh) }
       if phone { layers.append(.phone) }
@@ -99,11 +96,10 @@
       ZStack {
         HexStyle.bg.ignoresSafeArea()
         if let textured {
-          TexturedView(scene: textured, controls: placeViewer,
-            rotate: poster && !reduceMotion && !LaunchMode.current.isUITest)
+          TexturedView(scene: textured, controls: placeViewer)
             .id(controls.focus).ignoresSafeArea()
         } else if let scene {
-          OrbitView(scene: scene, controls: placeViewer, cutaway: poster || controls.cutaway,
+          OrbitView(scene: scene, controls: placeViewer, cutaway: controls.cutaway,
             markers: controls.markers, polygon: controls.picking == .measure && controls.measurement.mode == .area) {
             guard self.scene?.id == scene.id else { return }
             controls.failed = true
@@ -117,10 +113,9 @@
         } else if let fallback {
           Image(uiImage: fallback).resizable().scaledToFit()
         }
-        if controls.loading && scene == nil && !poster { ProgressView() }
+        if controls.loading && scene == nil { ProgressView() }
         if !controls.loading && scene == nil && textured == nil && fallback == nil {
-          if poster { RoomThumbnail() }
-          else { Image(systemName: "cube").foregroundStyle(HexStyle.mute).accessibilityLabel("Model unavailable") }
+          Image(systemName: "cube").foregroundStyle(HexStyle.mute).accessibilityLabel("Model unavailable")
         }
         if !embedded && placeViewer == nil {
         VStack {
@@ -281,7 +276,6 @@
   @MainActor struct TexturedView: UIViewRepresentable {
     let scene: SCNScene
     let controls: PlaceViewer?
-    let rotate: Bool
     var initialOrbit: SplatOrbit? = nil
     var preserveOrbit = false
     func makeCoordinator() -> Controller { Controller() }
@@ -302,11 +296,10 @@
     }
     func updateUIView(_ view: SCNView, context: Context) {
       context.coordinator.controls = controls
-      context.coordinator.configure(view, scene: scene, rotate: rotate,
+      context.coordinator.configure(view, scene: scene,
         initialOrbit: initialOrbit, preserveOrbit: preserveOrbit)
     }
     static func dismantleUIView(_ view: SCNView, coordinator: Controller) {
-      coordinator.stop()
       view.scene = nil
     }
 
@@ -315,8 +308,7 @@
       weak var view: SCNView?
       weak var controls: PlaceViewer?
       private var orbit = SplatOrbit()
-      private var timer: CADisplayLink?
-      func configure(_ view: SCNView, scene: SCNScene, rotate: Bool,
+      func configure(_ view: SCNView, scene: SCNScene,
         initialOrbit: SplatOrbit?, preserveOrbit: Bool) {
         self.view = view
         if view.scene !== scene {
@@ -340,16 +332,7 @@
           view.pointOfView = node
           apply()
         }
-        if !rotate { stop() }
-        else if timer == nil {
-          let link = CADisplayLink(target: self, selector: #selector(tick))
-          link.preferredFramesPerSecond = 20
-          link.add(to: .main, forMode: .common)
-          timer = link
-        }
       }
-      func stop() { timer?.invalidate(); timer = nil }
-      @objc private func tick() { orbit.yaw += 0.006; apply() }
       func apply() {
         let p = orbit.pose
         node.simdTransform = simd_float4x4(columns: (

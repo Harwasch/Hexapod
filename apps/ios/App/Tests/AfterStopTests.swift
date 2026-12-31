@@ -1,6 +1,7 @@
 import Foundation
 import LiveSplat
 import Networking
+import Synchronization
 import Testing
 import Upload
 @testable import AppSupport
@@ -210,12 +211,13 @@ private func preview(_ step: String, share: Double? = nil, stage: String? = nil,
   try JSONEncoder().encode(StoredScan(captureID: UUID(), bytes: 100))
     .write(to: freed.appendingPathComponent(StoredScan.file))
   let orphan = UUID().uuidString + "-10-42.0.ply"
-  let kept = ["room-1-10-42.0.ply", "other.ply", "room-10-42.0.txt"]
-  for name in kept + [orphan, "room-10-42.0.ply", "room-20-43.5.ply"] {
+  let kept = ["room-1-10-42.0.ply", "room-1-10-42.0.png", "other.png", "other.ply", "room-10-42.0.txt"]
+  for name in kept + [orphan, "room-10-42.0.png", "room-10-42.0.ply", "room-20-43.5.ply"] {
     try Data([1]).write(to: folder.appendingPathComponent(name))
   }
   ScanPreviewGeometry.removePreviews(for: "room", cache: cache)
   #expect(try fm.contentsOfDirectory(atPath: folder.path).sorted() == (kept + [orphan]).sorted())
+  try Data([2]).write(to: folder.appendingPathComponent("missing-12-34.0.png"))
   ScanPreviewGeometry.removeOrphans(captures: captures, cache: cache)
   #expect(try fm.contentsOfDirectory(atPath: folder.path).sorted() == kept.sorted())
   #expect(StoredScan.read(freed) != nil)
@@ -252,14 +254,129 @@ private func preview(_ step: String, share: Double? = nil, stage: String? = nil,
   #expect(retry.delay == 34)
 }
 
-@Test func galleryPreviewSlotsFollowVisibleMeshes() {
-  var slots = GalleryPreviews()
-  let ids = (0..<8).map { ScanPlace.ID.single(String($0)) }
-  for id in ids { slots.update(id, visible: true) }
-  #expect(ids.filter(slots.includes) == Array(ids.prefix(3)))
-  slots.update(ids[1], visible: false)
-  slots.update(ids[3], visible: true)
-  #expect(ids.filter(slots.includes) == [ids[0], ids[2], ids[3]])
-  for id in ids.prefix(5) { slots.update(id, visible: false) }
-  #expect(ids.filter(slots.includes) == Array(ids.suffix(3)))
+@Test func pathSamplesNeedTheEntirePhotoAndAMarginInsideTheView() {
+  let bounds = CGRect(x: 0, y: 0, width: 400, height: 800)
+  for point in [CGPoint(x: 10, y: 510), CGPoint(x: 384, y: 400),
+    CGPoint(x: 200, y: 13), CGPoint(x: 200, y: 787), CGPoint(x: -1, y: 200)] {
+    #expect(!ScanPath.fits(point, in: bounds))
+  }
+  #expect(ScanPath.fits(CGPoint(x: 20, y: 16), in: bounds))
+  #expect(ScanPath.fits(CGPoint(x: 380, y: 784), in: bounds))
+  #expect(!ScanPath.fits(.zero, in: .zero))
+  #expect(!ScanPath.fits(CGPoint(x: CGFloat.nan, y: 500), in: bounds))
+}
+
+@Test func galleryPreviewsFollowTheGridRegardlessOfCallbackOrder() {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  let places = (0..<8).map { index in
+    let directory = root.appendingPathComponent(String(index))
+    let row = CaptureRow(LocalCapture(directory: directory, upload: nil))
+    return ScanPlace(id: .single(row.id), scans: [row])
+  }
+  let ids = places.map(\.id)
+  let visible = Set(ids[1...5].reversed())
+  #expect(GalleryRequest.ordered(places, visible: visible).map(\.id) == Array(ids.prefix(6)))
+  #expect(GalleryRequest.ordered(places, visible: Set(ids.suffix(3))).map(\.id) == [ids[0]] + ids.suffix(3))
+  #expect(GalleryRequest.ordered(places, visible: Set(ids)).map(\.id) == ids)
+}
+
+@Test func galleryKeepsAFixedAngleAndFitsTheWholeMesh() throws {
+  for scale: Float in [0.01, 1, 200] {
+    let low = SIMD3<Float>(-2, -1, -3) * scale
+    let high = SIMD3<Float>(4, 2, 1) * scale
+    let orbit = GalleryCamera.orbit([low, high])
+    #expect(orbit.yaw == 0.45 && orbit.pitch == 0.45)
+    #expect(orbit.center == (low + high) / 2)
+    let radius = sqrt(Float(61)) * scale / 2
+    #expect(orbit.distance >= radius * sqrt(1 + GalleryCamera.focal * GalleryCamera.focal))
+  }
+}
+
+@Test func galleryDrawsOncePerVersionAndNeverRestoresADeletedPicture() async throws {
+  let fm = FileManager.default
+  let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? fm.removeItem(at: root) }
+  let cache = root.appendingPathComponent("cache")
+  let directory = root.appendingPathComponent("Captures/room-1")
+  let next = root.appendingPathComponent("Captures/room-2")
+  let files = ScanSidecars(capture: directory)
+  let mesh = ScanMesh(vertices: [.zero, SIMD3(1, 0, 0), SIMD3(0, 1, 0)],
+    faces: [.init(SIMD3(0, 1, 2), classification: 2)])
+  for folder in [directory, next, files.directory, ScanSidecars(capture: next).directory] {
+    try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+  }
+  try mesh.encoded().write(to: files.meshURL)
+  let queue = GalleryPreviews()
+  let busy = await queue.picture([directory], cache: cache, canDraw: false) { _ in Data([0]) }
+  #expect(busy == nil)
+  let first = await queue.picture([next, directory], cache: cache) { _ in Data([1]) }
+  #expect(first == Data([1]))
+  let cached = await GalleryPreviews().picture([directory], cache: cache, canDraw: false) { _ in Data([2]) }
+  #expect(cached == first)
+  let folder = cache.appendingPathComponent("ScanPreviews-v1")
+  let png = try #require(fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+    .first { $0.pathExtension == "png" })
+  try fm.removeItem(at: png)
+  let memory = await queue.picture([directory], cache: cache) { _ in Data([3]) }
+  #expect(memory == first)
+  try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 12345)], ofItemAtPath: files.meshURL.path)
+  let changed = await queue.picture([directory], cache: cache) { _ in Data([4]) }
+  #expect(changed == Data([4]))
+  try mesh.encoded().write(to: ScanSidecars(capture: next).meshURL)
+  let newer = await queue.picture([next, directory], cache: cache) { _ in Data([5]) }
+  #expect(newer == Data([5]))
+  try fm.removeItem(at: directory)
+  ScanPreviewGeometry.removePreviews(for: "room-1", cache: cache)
+  let gone = await queue.picture([directory], cache: cache) { _ in Data([6]) }
+  #expect(gone == nil)
+  #expect(try fm.contentsOfDirectory(atPath: folder.path).allSatisfy { $0.hasPrefix("room-2-") })
+}
+
+@Test func simultaneousGalleryRequestsShareOneDrawingAndDeletionWinsDuringDraw() async throws {
+  let fm = FileManager.default
+  let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? fm.removeItem(at: root) }
+  let cache = root.appendingPathComponent("cache")
+  let rooms = (0..<3).map { root.appendingPathComponent("Captures/test-\($0)") }
+  let mesh = ScanMesh(vertices: [.zero, SIMD3(1, 0, 0), SIMD3(0, 1, 0)],
+    faces: [.init(SIMD3(0, 1, 2), classification: 2)])
+  for room in rooms {
+    try fm.createDirectory(at: room, withIntermediateDirectories: true)
+    let files = ScanSidecars(capture: room)
+    try fm.createDirectory(at: files.directory, withIntermediateDirectories: true)
+    try mesh.encoded().write(to: files.meshURL)
+  }
+  let queue = GalleryPreviews()
+  final class DrawCounter: Sendable {
+    let counts = Mutex((active: 0, peak: 0, total: 0))
+  }
+  let draws = DrawCounter()
+  await withTaskGroup(of: Data?.self) { group in
+    for index in 0..<4 {
+      group.addTask {
+        await queue.picture([rooms[index % 2]], cache: cache) { mesh in
+          draws.counts.withLock {
+            $0.active += 1
+            $0.peak = max($0.active, $0.peak)
+            $0.total += 1
+          }
+          defer { draws.counts.withLock { $0.active -= 1 } }
+          return mesh.encoded()
+        }
+      }
+    }
+    for await bytes in group { #expect(bytes == mesh.encoded()) }
+  }
+  let counts = draws.counts.withLock { $0 }
+  #expect(counts.peak == 1 && counts.total == 2)
+  let room = rooms[2]
+  let late = await queue.picture([room], cache: cache) { _ in
+    try? ScanSidecars(capture: room).remove()
+    try? fm.removeItem(at: room)
+    ScanPreviewGeometry.removePreviews(for: room.lastPathComponent, cache: cache)
+    return Data([7])
+  }
+  #expect(late == nil)
+  let names = try fm.contentsOfDirectory(atPath: cache.appendingPathComponent("ScanPreviews-v1").path)
+  #expect(!names.contains { $0.hasPrefix("test-2-") })
 }

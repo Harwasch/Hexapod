@@ -95,7 +95,7 @@
       ZStack {
         HexStyle.bg
         if let model {
-          TexturedView(scene: model, controls: viewer, rotate: false,
+          TexturedView(scene: model, controls: viewer,
             initialOrbit: camera.focus == viewer.focus ? camera.orbit : nil, preserveOrbit: true)
             .id(viewer.focus).transition(.opacity)
         } else {
