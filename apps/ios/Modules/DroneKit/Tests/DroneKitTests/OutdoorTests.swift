@@ -221,3 +221,16 @@ private struct Transit {
   #expect(f.step(0).sticks == .neutral)
   #expect(f.step(0.3).sticks == .neutral)
 }
+
+@Test func lostLocalizationCannotDelayBatteryReserve() {
+  var f = Fixture()
+  f.prime()
+  _ = f.step(0)
+  f.pose.state = .lost
+  var frozen = f
+  f.telemetry.batteryPercent = 15
+  let d = f.step(0.05)
+  #expect(d.reason == .battery && d.action == .land && d.sticks == .neutral)
+  frozen.telemetry.batteryPercent = 100
+  #expect(frozen.step(141).action == .land)
+}

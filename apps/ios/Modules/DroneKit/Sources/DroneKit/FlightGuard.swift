@@ -179,19 +179,27 @@ public struct FlightGuardCore: Sendable {
     if command == .landHere { landing = .operatorLand }
     if command == .stop { landing = .stopped }
     let mandatory = t.confirmationRequestedAt != nil || t.flight == .landing || t.landingDemanded || t.batteryCritical || t.landingReason != nil
+    // A frozen or inflated reading must never move the deadline into the future.
+    // Check the reserve before any tracking or map failure can request a hover.
+    let reserve = max(15, profile.flightSeconds * 0.2)
+    if start != nil, motion, let level = t.batteryPercent, (0...100).contains(level) {
+      exhaustion = min(exhaustion, time + profile.flightSeconds * (level / 100))
+    }
+    let depleted = start != nil && !down && exhaustion - time <= reserve
     if command == .land { seeking = .operatorLand }
     if landing == nil {
       if mandatory {
         landing = .aircraft
       } else if start == nil && (airborne || t.motorsOn == true || t.flight == .takingOff) {
         landing = .aircraft
-      } else if !fresh(appAt, 3) || time - appAt >= 3 { landing = .silent }
+      } else if depleted { landing = .battery }
+      else if !fresh(appAt, 3) || time - appAt >= 3 { landing = .silent }
       else if !Self.eligible(profile) {
         if ground { return Decision(reason: .locked) }
         landing = .locked
       } else if let start, !airborne && time - start >= 8 { landing = .takeOffTimeout }
     }
-    if landing == .stopped && !down && !mandatory && !clear && tracked && !lastLand.isFinite {
+    if landing == .stopped && !down && !mandatory && !depleted && !clear && tracked && !lastLand.isFinite {
       return Decision(reason: .stopped, landing: true, needsHelp: true)
     }
     if landing == nil && seeking != nil && (!tracked || !motion || !flying) { landing = seeking }
@@ -350,11 +358,8 @@ public struct FlightGuardCore: Sendable {
         if high + distance * max(0, actual.y / v) > ceiling || travel(actual / v, distance) < distance { blocked = true }
       }
     }
-    // A frozen or inflated reading must never move the deadline into the future.
     let available = profile.flightSeconds * (battery / 100)
-    if start != nil { exhaustion = min(exhaustion, time + available) }
     let seconds = min(available, exhaustion - time)
-    let reserve = max(15, profile.flightSeconds * 0.2)
     let returnSpeed = min(cap > 0 ? cap : 0.5, full.right, full.up, full.forward) * pose.confidence
     let route = returnSeconds.map(ReturnBudget.seconds) ?? returnBudget
     var budget = Double.infinity
