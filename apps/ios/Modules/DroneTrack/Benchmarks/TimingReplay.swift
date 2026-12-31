@@ -145,7 +145,7 @@ extension Doorways {
     var locks = 0
     var far = 0
     var inherited = 0.0
-    for (i, row) in rows.prefix(smoke ? 42 : rows.count).enumerated() {
+    for (i, row) in rows.prefix(smoke && homeName != nil ? 42 : rows.count).enumerated() {
       let s = row.sample
       if homeName == nil && i >= 30
         && world.clearance(at: s.body.position, halfExtents: SimulatedWorld.profile.halfExtents)
@@ -194,7 +194,7 @@ extension Doorways {
     }
     print("Simulated", name, locks, "locks", far, "in room", misses, "misses")
     try csv.write(toFile: dir + "/" + name + ".csv", atomically: true, encoding: .utf8)
-    if locks == 0 || (!smoke && homeName == nil && far == 0) {
+    if locks == 0 || (homeName == nil && far == 0) {
       print("NO EVIDENCE", name)
       misses += 1
     }
