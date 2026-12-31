@@ -68,7 +68,8 @@ may write to the real ones.** If we can't practise that, don't start the move.
    and reason to the protected input. An explicit top-level
    `"skip":{"neverOpened":true,"deleted":true}` can exclude either category
    independently. Review the skipped counts. Preserve the deletion hold and
-   provide the cancellation path before excluding anyone. Resolve all other
+   provide the cancellation path before excluding anyone. `apply` records the IDs
+   it leaves out, so the return can set those old rows aside. Resolve all other
    discrepancies. Compare IDs, owners, memberships, places and counts from both
    issuers. Never retry a collision as an address match.
 4. With organizations enabled, configure both issuers and rehearse the

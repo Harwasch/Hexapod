@@ -112,7 +112,7 @@ def upgrade() -> None:
     REVOKE ALL ON FUNCTION signin_members(uuid) FROM PUBLIC;
     CREATE FUNCTION signin_remove(connection text, uid text) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
-    DECLARE org uuid; person uuid; address text; principal text; replacement uuid;
+    DECLARE org uuid; person uuid; address text; principal text; replacement uuid; since timestamptz; why text;
     BEGIN
       SELECT a.id INTO STRICT org FROM public.signin_policy p JOIN public.accounts a ON a.id=p.account_id
         WHERE p.directory=connection FOR UPDATE OF a;
@@ -142,11 +142,15 @@ def upgrade() -> None:
         SELECT org,'system','invite.revoked',id FROM withdrawn;
       DELETE FROM public.place_shares WHERE account_id=org AND (person_id=person OR email=lower(address));
       UPDATE public.accounts SET principal_id=NULL,email=NULL,kind='team'
-        WHERE id=org AND principal_id=principal AND deleted_at IS NULL;
+        WHERE id=org AND principal_id=principal AND deleted_at IS NULL
+        RETURNING suspended_at,suspension_reason INTO since,why;
       IF FOUND AND EXISTS(SELECT FROM public.people WHERE id=person AND deleted_at IS NULL) THEN
         replacement:=gen_random_uuid();
-        INSERT INTO public.accounts(id,created_at,principal_id,email,age_confirmed_at,age_minimum)
-          SELECT replacement,now(),principal_id,email,age_confirmed_at,age_minimum FROM public.people WHERE id=person;
+        -- The new home keeps the suspension, as every other way out does.
+        INSERT INTO public.accounts(id,created_at,principal_id,email,age_confirmed_at,age_minimum,
+            suspended_at,suspension_reason)
+          SELECT replacement,now(),principal_id,email,age_confirmed_at,age_minimum,since,why
+          FROM public.people WHERE id=person;
         INSERT INTO public.memberships(account_id,person_id,role,joined_at)
           VALUES(replacement,person,'owner',now());
         UPDATE public.people SET legacy_account_id=replacement,last_account_id=replacement WHERE id=person;
@@ -253,7 +257,8 @@ def upgrade() -> None:
     CREATE FUNCTION signin_company(uid text, pid text) RETURNS boolean
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$
       -- Before the app is first opened there is no person and nothing private yet.
-      SELECT NOT EXISTS(SELECT FROM public.signin_links WHERE hosted AND subject=uid)
+      SELECT (NOT EXISTS(SELECT FROM public.signin_links WHERE hosted AND subject=uid)
+          AND EXISTS(SELECT FROM public.signin_policy WHERE provider=pid))
         OR EXISTS(SELECT FROM public.signin_links l JOIN public.people p ON p.id=l.person_id
            JOIN public.memberships m ON m.person_id=p.id JOIN public.accounts a ON a.id=m.account_id
            JOIN public.signin_policy policy ON policy.account_id=a.id
@@ -269,12 +274,16 @@ def upgrade() -> None:
     BEGIN
       IF NOT EXISTS(SELECT FROM pg_proc f JOIN pg_namespace n ON n.oid=f.pronamespace
                     WHERE n.nspname='auth' AND f.proname='end_company') THEN RETURN; END IF;
-      SELECT provider INTO pid FROM public.signin_policy WHERE account_id=org;
-      IF pid IS NULL THEN RETURN; END IF;
-      FOR uid IN SELECT l.subject FROM public.signin_links l
+      -- The team's own provider, and any login whose provider left the policy first.
+      FOR uid,pid IN SELECT DISTINCT l.subject,found.pid FROM public.signin_links l
           LEFT JOIN public.memberships m ON m.person_id=l.person_id AND m.account_id=org
+          CROSS JOIN LATERAL (
+            SELECT provider AS pid FROM public.signin_policy WHERE account_id=org AND provider IS NOT NULL
+            UNION SELECT split_part(s.method,'sso:',2) FROM public.signin_sessions s
+              WHERE s.subject=l.subject AND strpos(s.method,'sso:')>0
+                AND NOT public.signin_company(l.subject,split_part(s.method,'sso:',2))) found
           WHERE l.hosted AND (l.person_id=person OR (person IS NULL AND m.person_id IS NOT NULL))
-          ORDER BY l.subject
+          ORDER BY l.subject,found.pid
       LOOP EXECUTE 'SELECT auth.end_company($1,$2)' USING uid,pid; END LOOP;
     END $$;
     REVOKE ALL ON FUNCTION signin_departed(uuid,uuid) FROM PUBLIC;
