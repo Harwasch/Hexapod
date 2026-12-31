@@ -100,6 +100,24 @@ across depth holes, adaptation to the current object or local exposure fitting.
 A monocular image cannot rule out subpixel wires, camouflage, transparent objects,
 an identical projection, changes after exposure, or motion hidden from view.
 
+The [simulated HEVC study](GROUND.md#results) at tracker `7dfe3a449` observed
+**0/2,880 false clears** on unseen changes and **3,175/3,240 refusals** on
+unoccupied frames, including 655/720 ordinary clean frames. The comparison
+uses a smaller test square than the windy flight envelope. Only 29 of 360
+reference scenes passed both clean repeats. In these, each change including
+the 2 mm cable was refused 29/29 times. This sample establishes no minimum
+detectable size or upper bound on actual flight risk. Only 3/360 clean
+approaches against downward references passed. Do not assume this supplies
+enough evidence to prevent reserve holds.
+
+At the simulated −84.8° stop the shortest reach behind the camera is about
+0.402 times camera height. Use the projected square and its errors. For a
+last complete view at 1.25 m with a constant 0.42 m/s descent to 0.06 m,
+the remaining blind interval is 2.83 s plus the age of that view. At
+−45° to −55° even the plumb point is outside the picture. Keep partial
+geometry separate from the last full match. No elapsed-time allowance is
+granted by the picture check.
+
 With motors disabled, use a supported camera over carpet, plain floor and grass. Repeat in
 dim light and at the edges of the field of view. Record the measured footprint, registration
 error, exposure time, latency, missed hazards and false refusals while stationary. After

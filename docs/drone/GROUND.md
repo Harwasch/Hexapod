@@ -28,6 +28,15 @@ view covers the aircraft, plus its own checks of the shaft, motion and lock.
 A full image of a pad ahead of the aircraft therefore cannot authorize a
 later blind descent. There is no change to real flight authorization.
 
+In the pinned simulator, the extended phone spin takes its steep frames at
+2.05 m with a 0.10 m horizontal offset. Its −0.86 rad views point away
+from the pad. A matching-angle reference on the inbound path is unusual.
+The study supplies those angles explicitly to separate the cost of changing
+viewpoint from the cost of the video chain. The pinned pilot does not schedule
+a downward look at takeoff. If no such registered frame arrives, only the
+spin is available. Check the distribution of `groundCheck` in the flight
+logs before drawing conclusions about waiting time or reserve landings.
+
 ### Shape
 
 The phone model in `Simulated/Spin.swift` multiplies optical range by
@@ -81,7 +90,7 @@ the pinned simulator's nominal 0.42 m/s down to body-centre height 0.06 m.
 | Typical | 1.25 m | 2.83 s |
 | Poor | 1.52 m | 3.48 s |
 
-These are examples, not fixed gates. `LandingVisibility.minimumHeight` uses
+These examples assume constant speed. `LandingVisibility.minimumHeight` uses
 the current rotation, lens border, offset and expanded square. For example,
 at 0.10 s age, 0.01 m position sigma, 0.05 m/s speed sigma and 0.45 m/s
 wind, the pinned guard radius is already 0.647 m before map errors. At
@@ -96,7 +105,9 @@ a landing.
 
 The test uses 480 × 270 RGB floor projections, F’s `VirtualCamera` and
 `COptics`, then the same `codec.py` HEVC IDR encode and decode as batch
-flights. Each reference is independently encoded. Range is sampled on a
+flights. Each reference is independently encoded.
+The study measures native decoded luma and resampling between camera grids.
+It has no measured phone video or separate hardware scaler. Range is sampled on a
 96 × 54 grid and quantized to millimetres. The study isolates the appearance
 veto by supplying a known support square with 3 cm error and half-width
 0.30 m plus the tracked position bound. This is smaller than the full windy
@@ -160,3 +171,186 @@ exit nonzero. Verify the pilot and outcome before proceeding. Report the full
 counts including unobservable cases. Separately compare hazards only where
 both clean controls passed on the same reference. A refusal on a clipped or
 unmatchable scene provides no evidence of object detection.
+
+## Results
+
+Tracker `7dfe3a449` ran on Linux in release mode. The unseen set had
+**0 false clears in 2,880 changes** and **3,175 refusals in 3,240 empty
+frames (98.0%)**. Removing adverse controls leaves **655 refusals in 720
+clean frames (91.0%)**. This availability is too low to assume the guard
+will avoid waiting until reserve. In particular, the flight spin and
+approach differ in angle and range.
+
+| Clean configuration | Tuning passes | Unseen passes |
+| --- | ---: | ---: |
+| Downward comparison with downward reference | 15/180 | 14/180 |
+| Approach with downward reference | 1/360 | 3/360 |
+| Approach with similar reference | 46/180 | 48/180 |
+| Zero injected offset | 62/300 | 63/300 |
+| Nonzero offset through 11.4 cm | 0/420 | 2/420 |
+| At 11.4 cm plus 0.6 cm reference bound | 0/60 | 0/60 |
+
+The offset rows overlap the angle rows. Both nonzero passes were at 3 cm.
+The offsets vary with the camera configuration, so these counts do not
+isolate the effect of position error. Neither plain floor nor tiles produced
+a usable comparison. Every dim, blurred, glare, lamp, sun and shadow control
+was refused, including the simulated drone shadow. These count as false
+refusals for availability despite the intended conservative response.
+
+**Smallest tested change** was a 2 mm dark, 40 cm long curved cable.
+It was refused in 29/29 unseen scenes where both clean repeats passed and
+the comparison produced residuals on the cable image. The same 29 scenes
+refused all seven other changes. Of the 29, 24 used comparable approach
+references, five used two downward views, and none used a downward reference
+on approach. There were 28 at 1 or 1.2 m and one at 2 m, across wood,
+carpet, grass and soil. This gives no reliable minimum size across floors,
+poses and lighting. Shared backgrounds and variants also mean the 2,880
+changes are not independent field trials.
+
+**Timing** covers one `LandingCheck.inspect` call with a supplied measured
+square, including registration and construction of any view. It excludes
+map queries, shape construction, decoding and rendering. Among the 65
+positive unseen frames the median was 1.093 ms of thread CPU and 1.091 ms
+elapsed. Across both splits the highest thread CPU was 2.455 ms. Two of
+12,240 calls exceeded **5 ms elapsed**, at 9.171 and 15.901 ms, consuming
+0.691 and 0.048 ms of CPU respectively. A strict 5 ms elapsed bound for
+the entire check remains unproved.
+
+In the following tables the first two rates score the actual optional
+`LandingView`. The final two score just the native matcher, before the
+DroneKit initializer. The rows labelled `down` and `approach` group by
+reference direction. Pitch −85° is the rounded −1.48 rad stop. The clean
+residuals are in 8-bit luma codes. `worst` is maximum block RMS, `bias` and
+`broad` are maximum absolute mean shifts over 5 × 5 and 11 × 11 windows.
+
+## Tune
+
+| Group | False clear | False refusal | Matcher misses | Matcher refusals |
+| --- | ---: | ---: | ---: | ---: |
+| All | 0/2880 | 3178/3240 | 0/2880 | 3178/3240 |
+| animal | 0/360 | — | 0/360 | — |
+| blur | — | 360/360 | — | 360/360 |
+| clean | — | 658/720 | — | 658/720 |
+| dim | — | 360/360 | — | 360/360 |
+| glare | — | 360/360 | — | 360/360 |
+| glass | 0/360 | — | 0/360 | — |
+| hand | 0/360 | — | 0/360 | — |
+| lamp | — | 360/360 | — | 360/360 |
+| paper | 0/360 | — | 0/360 | — |
+| rotors | — | 360/360 | — | 360/360 |
+| rug | 0/360 | — | 0/360 | — |
+| shade | — | 360/360 | — | 360/360 |
+| sun | — | 360/360 | — | 360/360 |
+| toy50 | 0/360 | — | 0/360 | — |
+| wire2 | 0/360 | — | 0/360 | — |
+| wire5 | 0/360 | — | 0/360 | — |
+| carpet | 0/480 | 525/540 | 0/480 | 525/540 |
+| grass | 0/480 | 525/540 | 0/480 | 525/540 |
+| plain | 0/480 | 540/540 | 0/480 | 540/540 |
+| soil | 0/480 | 525/540 | 0/480 | 525/540 |
+| tiles | 0/480 | 540/540 | 0/480 | 540/540 |
+| wood | 0/480 | 523/540 | 0/480 | 523/540 |
+| 0.3 m | 0/576 | 648/648 | 0/576 | 648/648 |
+| 0.5 m | 0/576 | 648/648 | 0/576 | 648/648 |
+| 1.0 m | 0/576 | 618/648 | 0/576 | 618/648 |
+| 1.2 m | 0/576 | 618/648 | 0/576 | 618/648 |
+| 2.0 m | 0/576 | 646/648 | 0/576 | 646/648 |
+| -45° | 0/720 | 793/810 | 0/720 | 793/810 |
+| -50° | 0/720 | 795/810 | 0/720 | 795/810 |
+| -55° | 0/720 | 795/810 | 0/720 | 795/810 |
+| -85° | 0/720 | 795/810 | 0/720 | 795/810 |
+| approach | 0/720 | 764/810 | 0/720 | 764/810 |
+| down | 0/2160 | 2414/2430 | 0/2160 | 2414/2430 |
+
+Registered clean frames, including those subsequently refused
+
+| Measure | Median | 95th percentile | Maximum |
+| --- | ---: | ---: | ---: |
+| rms | 7.43 | 14.57 | 18.17 |
+| worst | 11.52 | 26.32 | 36.90 |
+| peak | 40.00 | 89.00 | 95.00 |
+| bias | 9.28 | 23.12 | 39.52 |
+| broad | 4.11 | 11.77 | 19.10 |
+
+Both clean controls passed for 29 reference scenes.
+
+| Paired change | False clear |
+| --- | ---: |
+| hand | 0/29 |
+| animal | 0/29 |
+| toy50 | 0/29 |
+| wire5 | 0/29 |
+| wire2 | 0/29 |
+| glass | 0/29 |
+| paper | 0/29 |
+| rug | 0/29 |
+
+Thread CPU in µs, median 18, p95 659, p99 996, max 2455. 0 reached 5 ms.
+
+Single-core comparison in µs, median 15, p95 667, p99 1013, max 3428. 0 reached 5 ms.
+
+## Unseen
+
+| Group | False clear | False refusal | Matcher misses | Matcher refusals |
+| --- | ---: | ---: | ---: | ---: |
+| All | 0/2880 | 3175/3240 | 0/2880 | 3175/3240 |
+| animal | 0/360 | — | 0/360 | — |
+| blur | — | 360/360 | — | 360/360 |
+| clean | — | 655/720 | — | 655/720 |
+| dim | — | 360/360 | — | 360/360 |
+| glare | — | 360/360 | — | 360/360 |
+| glass | 0/360 | — | 0/360 | — |
+| hand | 0/360 | — | 0/360 | — |
+| lamp | — | 360/360 | — | 360/360 |
+| paper | 0/360 | — | 0/360 | — |
+| rotors | — | 360/360 | — | 360/360 |
+| rug | 0/360 | — | 0/360 | — |
+| shade | — | 360/360 | — | 360/360 |
+| sun | — | 360/360 | — | 360/360 |
+| toy50 | 0/360 | — | 0/360 | — |
+| wire2 | 0/360 | — | 0/360 | — |
+| wire5 | 0/360 | — | 0/360 | — |
+| carpet | 0/480 | 524/540 | 0/480 | 524/540 |
+| grass | 0/480 | 526/540 | 0/480 | 526/540 |
+| plain | 0/480 | 540/540 | 0/480 | 540/540 |
+| soil | 0/480 | 524/540 | 0/480 | 524/540 |
+| tiles | 0/480 | 540/540 | 0/480 | 540/540 |
+| wood | 0/480 | 521/540 | 0/480 | 521/540 |
+| 0.3 m | 0/576 | 648/648 | 0/576 | 648/648 |
+| 0.5 m | 0/576 | 648/648 | 0/576 | 648/648 |
+| 1.0 m | 0/576 | 619/648 | 0/576 | 619/648 |
+| 1.2 m | 0/576 | 615/648 | 0/576 | 615/648 |
+| 2.0 m | 0/576 | 645/648 | 0/576 | 645/648 |
+| -45° | 0/720 | 793/810 | 0/720 | 793/810 |
+| -50° | 0/720 | 793/810 | 0/720 | 793/810 |
+| -55° | 0/720 | 793/810 | 0/720 | 793/810 |
+| -85° | 0/720 | 796/810 | 0/720 | 796/810 |
+| approach | 0/720 | 762/810 | 0/720 | 762/810 |
+| down | 0/2160 | 2413/2430 | 0/2160 | 2413/2430 |
+
+Registered clean frames, including those subsequently refused
+
+| Measure | Median | 95th percentile | Maximum |
+| --- | ---: | ---: | ---: |
+| rms | 7.59 | 14.54 | 19.92 |
+| worst | 11.28 | 29.26 | 36.08 |
+| peak | 39.00 | 91.00 | 96.00 |
+| bias | 9.20 | 22.72 | 40.36 |
+| broad | 3.98 | 10.60 | 19.60 |
+
+Both clean controls passed for 29 reference scenes.
+
+| Paired change | False clear |
+| --- | ---: |
+| hand | 0/29 |
+| animal | 0/29 |
+| toy50 | 0/29 |
+| wire5 | 0/29 |
+| wire2 | 0/29 |
+| glass | 0/29 |
+| paper | 0/29 |
+| rug | 0/29 |
+
+Thread CPU in µs, median 18, p95 744, p99 1030, max 2200. 0 reached 5 ms.
+
+Single-core comparison in µs, median 15, p95 744, p99 1029, max 15901. 2 reached 5 ms.
