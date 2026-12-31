@@ -71,6 +71,7 @@ public actor DroneTracker: DroneTracking {
   private let motionNoise: MotionNoise?
   private var navigation = Navigation()
   private var speedCheck = SpeedCheck()
+  private var visualSpeed = VisualSpeed()
   private var readings = VelocityGate()
   private var speedEnvelope = 3.5
   private var clock = ExposureClock()
@@ -125,6 +126,7 @@ public actor DroneTracker: DroneTracking {
     receiver = ReceiverRadius()
     clock = ExposureClock()
     speedCheck = SpeedCheck()
+    visualSpeed = VisualSpeed()
     readings = VelocityGate()
     guard profile.speedCap.isFinite, profile.speedCap > 0, profile.wind.isFinite,
       profile.wind >= 0, (profile.speedCap + profile.wind).isFinite
@@ -199,6 +201,7 @@ public actor DroneTracker: DroneTracking {
       bridge = HoverBridge()
       clock = ExposureClock()
       speedCheck = SpeedCheck()
+      visualSpeed = VisualSpeed()
       dt_reset(engine.handle)
       receiver = ReceiverRadius()
       return failure
@@ -320,6 +323,7 @@ public actor DroneTracker: DroneTracking {
     let camera = Pose(position: [p.p.x, p.p.y, p.p.z], rotation: [p.x, p.y, p.z, p.w])
     guard fit.support > 0, camera.checked != nil, fit.error.isFinite else {
       speedCheck = SpeedCheck()
+      visualSpeed = VisualSpeed()
       pending = nil
       return failure
     }
@@ -375,6 +379,7 @@ public actor DroneTracker: DroneTracking {
     if rejectedTilt && velocity == nil {
       dt_commit(engine.handle, t, fit.error, 0)
       speedCheck = SpeedCheck()
+      visualSpeed = VisualSpeed()
       pending = nil
       return failure
     }
@@ -407,6 +412,15 @@ public actor DroneTracker: DroneTracking {
       result.error = hypot(result.error, speedSigma * 0.08 / sqrt(3))
     }
     result.velocityError = speedSigma
+    let stats = dt_stats(engine.handle)
+    if let visual = visualSpeed.measure(
+      time: t, position: body.position, optical: velocity, packet: packet,
+      fixed: fixed && stats.precise != 0, differential: max(stats.innovation, stats.geometry)),
+      visual.radius < 3 * speedSigma
+    {
+      result.velocity = visual.velocity
+      result.velocityError = visual.radius / 3
+    }
     // Use the second moment of the actual fused velocity. A short
     // exposure interval can make the raw inter-frame estimate too slow.
     // A fresh registration has no visual derivative. Its timestamp
@@ -433,6 +447,7 @@ public actor DroneTracker: DroneTracking {
     dt_commit(engine.handle, t, result.error, result.usableLock ? 1 : 0)
     if !result.usableLock {
       speedCheck = SpeedCheck()
+      visualSpeed = VisualSpeed()
       pending = nil
       result.state = .weak
     } else if fit.relative > 0, result.preciseCameraLock() {

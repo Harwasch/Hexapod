@@ -83,6 +83,7 @@ private func traverse(_ tracker: isolated DroneTracker, speed: Double) throws {
   }
   try tracker.begin(scan: Room.scan(keys), profile: Room.profile)
   var bounds = [Double]()
+  var errors = [Double]()
   var worst = 0.0
   var readings = AircraftReadings(seed: 2)
   for i in 0...23 where i != 17 {
@@ -107,13 +108,17 @@ private func traverse(_ tracker: isolated DroneTracker, speed: Double) throws {
     let error = distance((p.velocity ?? .zero) - XYZ(v, 0, 0))
     #expect(error <= bound, "speed \(speed) picture \(i)")
     #expect(distance(p.body!.position - view.depth.camera.position) <= p.positionBound(age: 0))
-    if (2...11).contains(i) { bounds.append(bound) }
+    if (2...11).contains(i) {
+      bounds.append(bound)
+      errors.append(error)
+    }
     worst = max(worst, error / bound)
   }
   #expect(bounds.count >= 5)
   print(
     "Simulated speed", speed, "steady locks", bounds.count, "median",
-    FlightLog().percentile(bounds, 0.5), "worst ratio", worst)
+    FlightLog().percentile(bounds, 0.5), "actual", FlightLog().percentile(errors, 0.5),
+    "worst ratio", worst)
 }
 
 @Test func speedAtTheEdgeOfADraught() {
@@ -147,6 +152,41 @@ private func traverse(_ tracker: isolated DroneTracker, speed: Double) throws {
             precise: true, noise: nil, lead: 0, clock: clock)
           #expect(distance(velocity(u) - speed!) <= 3 * sigma)
         }
+      }
+    }
+  }
+}
+
+@Test func correlatedChordsBoundTheEndpoint() {
+  for tau in [0.12, 0.16, 0.22] {
+    for creep in [0.0, 0.15, 0.30] {
+      for start in [1.001, 1.055, 1.099] {
+        var filter = VisualSpeed()
+        var qualified = 0
+        let common = XYZ(0.038, 0.012, -0.070)
+        let gust = XYZ(0.34, 0, -0.12)
+        let base = XYZ(creep, 0, 0)
+        for i in 0...28 where i != 19 {
+          let time = Double(i) / 10
+          let t = max(0, time - start)
+          let v = base + gust * (1 - exp(-t / tau))
+          let p = common + base * time + gust * (t - tau * (1 - exp(-t / tau)))
+          let estimate = filter.measure(
+            time: time + 0.015 * sin(time * 17), position: p * 1.035,
+            optical: v, packet: i % 3 == 0 ? nil : base, fixed: true, differential: 0.009)
+          if i == 20 { #expect(estimate == nil) }
+          if let estimate {
+            #expect(distance(estimate.velocity - v) <= estimate.radius)
+            if i < 10 {
+              qualified += 1
+              #expect(estimate.radius < 0.55)
+            }
+          }
+        }
+        #expect(qualified > 0)
+        let broken = filter.measure(
+          time: 3, position: .zero, optical: .zero, packet: .zero, fixed: false, differential: 0)
+        #expect(broken == nil)
       }
     }
   }
