@@ -269,6 +269,7 @@ def test_expired_or_unverified(
     ticket.requested_at = account.deleted_at = person.deleted_at = utcnow() - timedelta(days=8)
     db.commit()
     assert rights.post(P + "/cancel", headers=h, json={}).status_code == 410
+    assert full_delete.finish_accounts(db, stores=[], settings=settings, eraser=Fake()) == 0
     assert full_delete.finish_accounts(db, stores=[storage], settings=settings, eraser=Fake()) == 1
     db.commit()
     assert db.get(ScanRequest, row.id) and db.scalar(select(Report))
@@ -374,3 +375,19 @@ def test_incomplete_purge(
     db.rollback()
     assert db.get(Account, org) and db.scalar(select(Person))
     assert not db.scalar(select(DeletionReceipt))
+
+
+def test_place_storage(
+    db: Session, settings: Settings, storage: S3Storage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services.errors import ConflictError
+
+    place = Scene(name="Place", deleted_at=utcnow() - timedelta(days=8))
+    db.add(place)
+    db.commit()
+    storage.put_object(f"scenes/{place.id}/file", b"test", "image/jpeg")
+    monkeypatch.setattr(storage, "delete_object", lambda key: None)
+    with pytest.raises(ConflictError):
+        place_retention.purge(db, write=True, stores=[storage], settings=settings)
+    db.rollback()
+    assert db.scalar(select(Scene)) and not db.scalar(select(DeletionReceipt))

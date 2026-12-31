@@ -19,21 +19,29 @@ DOC = Path("../../docs/DATA_INVENTORY.md")
 def walk(db: Session, stores: Sequence[ObjectStorage]) -> tuple[set[str], set[str]]:
     tables = set(inspect(db.connection()).get_table_names(schema="public"))
     keys = {key for store in stores for key in full_delete._list(store, "")}
+    for store in stores:
+        if isinstance(store, S3Storage):
+            pages = store._client.get_paginator("list_multipart_uploads").paginate(
+                Bucket=store.bucket
+            )
+            keys.update(item["Key"] for page in pages for item in page.get("Uploads", []))
     return tables, keys
 
 
 def assert_erased(db: Session, stores: Sequence[ObjectStorage], ids: list[UUID]) -> None:
     tables, keys = walk(db, stores)
-    pattern = "|".join(map(str, ids))
+    pattern = "|".join(v for key in ids for v in (str(key), key.hex))
+    proof_ids = {
+        "audit_events": ["account_id", "actor_id", "target_id"],
+        "deletion_receipts": ["owner_id", "subject_id"],
+    }
     for name in tables:
-        if name in {"audit_events", "deletion_receipts"}:
-            continue
         quoted = db.connection().dialect.identifier_preparer.quote(name)
         assert not db.scalar(
             text(
-                f"SELECT EXISTS(SELECT FROM public.{quoted} t WHERE to_jsonb(t)::text ~ :pattern)"
+                f"SELECT EXISTS(SELECT FROM public.{quoted} t WHERE (to_jsonb(t) - CAST(:proof AS text[]))::text ~ :pattern)"
             ),
-            {"pattern": pattern},
+            {"pattern": pattern, "proof": proof_ids.get(name, [])},
         ), name
     assert not [key for key in keys if re.search(pattern, key)]
 
@@ -53,6 +61,10 @@ def test_inventory(db: Session, storage: S3Storage) -> None:
     with pytest.raises(AssertionError):
         check_inventory(db, [storage])
     storage.delete_object("unregistered/file")
+    upload = storage.create_multipart("unregistered/parts", "video/mp4")
+    with pytest.raises(AssertionError):
+        check_inventory(db, [storage])
+    storage.abort_multipart("unregistered/parts", upload)
     db.execute(text("CREATE TABLE public.unregistered(id int)"))
     with pytest.raises(AssertionError):
         check_inventory(db, [storage])

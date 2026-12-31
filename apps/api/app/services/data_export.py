@@ -242,7 +242,7 @@ def inline(db: Session, place: UUID, version: int, size: int) -> Iterator[bytes]
         ).scalar_one()
 
 
-def evidence(db: Session, store: ObjectStorage, writer: Parts, place: Scene) -> None:
+def evidence(db: Session, store: ObjectStorage, writer: Parts, place: Scene) -> set[str]:
     sid = place.id
     hidden = scene_history.hidden_publishers(db, sid)
     sensors = select(Sensor).where(
@@ -295,10 +295,14 @@ def evidence(db: Session, store: ObjectStorage, writer: Parts, place: Scene) -> 
                 inline(db, sid, version, size),
             )
 
+    return hidden
+
 
 def copy_tree(writer: Parts, store: ObjectStorage, root: str, *, public: bool = False) -> None:
     for key in full_delete._list(store, root):
         if not key.startswith(root) or key.endswith("/"):
+            continue
+        if root.startswith("runs/") and (key.endswith("/log.txt") or "/transfer/" in key):
             continue
         writer.object(store, key, ("published/" if public else "") + key)
 
@@ -369,6 +373,7 @@ def build(
         for video in privacy_records.videos(private, request_row):
             writer.object(private, video)
     blocked: set[UUID] = set()
+    blocked_slugs: set[str] = set()
     bundles: set[UUID] = set()
     for place in db.scalars(select(Scene).where(Scene.owner_id == org.id)):
         if not place.deleted_at:
@@ -376,7 +381,16 @@ def build(
                 f"places/{place.id}/place.json",
                 [encode({"name": place.name, "createdAt": place.created_at, "id": place.id})],
             )
-            evidence(db, private, writer, place)
+            hidden = evidence(db, private, writer, place)
+            if hidden:
+                blocked.update(
+                    c.id
+                    for c in db.scalars(
+                        browser_scan.recordings_of(place.id).where(
+                            Capture.metadata_["sensorId"].astext.in_(hidden)
+                        )
+                    )
+                )
         else:
             blocked.update(c.id for c in db.scalars(browser_scan.recordings_of(place.id)))
         for scan in full_delete.place_scans(db, place.id):
@@ -389,7 +403,10 @@ def build(
                     for t in traces
                 )
             ):
-                blocked.update(c.id for c in full_delete.scan_captures(db, [scan]))
+                # Purge spares files still linked elsewhere. Export omits ambiguous inputs.
+                if scan.capture_id:
+                    blocked.add(scan.capture_id)
+                blocked_slugs.update((f"hex-{scan.id}", f"live-{scan.id}"))
                 continue
             writer.write(
                 f"places/{place.id}/scans/{scan.id}.json",
@@ -421,7 +438,7 @@ def build(
     for bundle in bundles:
         copy_tree(writer, private, f"captures/bundles/{bundle}/")
     for capture in db.scalars(select(Capture).where(Capture.owner_id == org.id)):
-        if capture.id in blocked:
+        if capture.id in blocked or capture.slug in blocked_slugs:
             continue
         writer.write(
             f"captures/{capture.id}/metadata.json",

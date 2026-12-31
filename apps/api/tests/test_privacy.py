@@ -651,3 +651,50 @@ def test_guest_refresh(rights: TestClient, settings: Settings, db: Session) -> N
     choices = list(db.scalars(select(Consent).order_by(Consent.at)))
     assert [r.version for r in choices] == ["1", "next"]
     assert choices[0].withdrawn_at and not choices[1].withdrawn_at
+
+
+def test_support_boundaries(rights: TestClient, settings: Settings, db: Session) -> None:
+    from app.models.account import AccessLog
+
+    h = login(rights, "local")
+    org = home(rights, h)
+    other = home(rights, login(rights, "other"))
+    places = [
+        Scene(name="Here", owner_id=org),
+        Scene(name="Gone", owner_id=org, deleted_at=utcnow()),
+        Scene(name="Elsewhere", owner_id=other),
+    ]
+    db.add_all(places)
+    db.flush()
+    now = utcnow()
+    for owner, place, expires, revoked in [
+        (org, places[0], now, None),
+        (org, places[0], now + timedelta(hours=1), now),
+        (other, places[2], now + timedelta(hours=1), None),
+    ]:
+        db.add(
+            SupportGrant(
+                owner_id=owner,
+                scene_id=place.id,
+                reason="Help",
+                created_at=now - timedelta(hours=1),
+                expires_at=expires,
+                revoked_at=revoked,
+            )
+        )
+        db.add(
+            AccessLog(
+                owner_id=owner, scene_id=place.id, credential="operator", method="GET", path="/"
+            )
+        )
+    db.commit()
+    data = rights.get(P, headers=h).json()["support"]
+    assert data["places"] == [{"name": "Here", "id": str(places[0].id)}]
+    assert not data["grants"]
+    assert [v["name"] for v in data["visits"]] == ["Here", "Here"]
+    assert (
+        rights.get(
+            V + f"/scenes/{places[0].id}", headers=bearer(settings.api_write_token or "")
+        ).status_code
+        == 404
+    )

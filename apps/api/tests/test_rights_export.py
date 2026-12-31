@@ -154,8 +154,12 @@ def test_export(rights: TestClient, db: Session, storage: S3Storage, settings: S
 
 def test_large_file(tmp_path: Path) -> None:
     from app.services.data_export import Parts
+    from app.storage import NullStorage
+    from app.storage.base import ObjectBody
 
-    block = b"x" * 262144
+    class Source(NullStorage):
+        def open_object(self, key: str) -> ObjectBody:
+            return (tmp_path / key).open("rb")
 
     def peak(n: int) -> int:
         parts = []
@@ -165,10 +169,12 @@ def test_large_file(tmp_path: Path) -> None:
                 parts.append(len(z.namelist()))
                 assert z.testzip() is None
 
+        with (tmp_path / "recording.mov").open("wb") as fake:
+            fake.truncate(n * 262144)
         tracemalloc.start()
         try:
             with Parts(4 * 1024**2, {}, save) as writer:
-                writer.write("recording.mov", (block for _ in range(n)))
+                writer.object(Source(), "recording.mov")
             assert len(parts) == n // 16
             return tracemalloc.get_traced_memory()[1]
         finally:
@@ -365,3 +371,106 @@ def test_export_requester_binding(rights: TestClient, db: Session) -> None:
     db.commit()
     with pytest.raises(NotFoundError):
         data_export.download(db, actor.id, part)
+
+
+def test_hidden_sources(
+    rights: TestClient, db: Session, storage: S3Storage, settings: Settings
+) -> None:
+    from app.services import browser_scan, data_export
+
+    h = login(rights, "sources")
+    org = home(rights, h)
+    place = Scene(owner_id=org, name="Studio")
+    db.add(place)
+    db.flush()
+    camera = Sensor(scene_id=place.id, name="browser", kind="browser", simulated=False)
+    db.add(camera)
+    db.flush()
+    hidden_id = uuid4()
+    raw = Capture(
+        owner_id=org, slug=f"hex-{hidden_id}", name="Shared input", kind=CaptureKind.VIDEO
+    )
+    browser = Capture(
+        owner_id=org,
+        slug=uuid4().hex,
+        name="Source",
+        kind=CaptureKind.VIDEO,
+        metadata_={
+            "origin": browser_scan.ORIGIN,
+            "sceneId": str(place.id),
+            "sensorId": str(camera.id),
+        },
+    )
+    db.add_all([raw, browser])
+    db.flush()
+    db.add_all(
+        [
+            SceneScan(scene_id=place.id, capture_id=raw.id),
+            SceneScan(id=hidden_id, scene_id=place.id, sensor_id=camera.id, deleted_at=utcnow()),
+        ]
+    )
+    db.commit()
+    for capture in (raw, browser):
+        storage.put_object(f"captures/{capture.id}/source/raw", b"sensitive", "video/mp4")
+    assert rights.post(P, headers=h, json={"type": "export"}).is_success
+    assert data_export.work(db, settings, [storage])
+    job = db.scalars(select(DataExport)).one()
+    assert job.state == "Ready"
+    with ZipFile(
+        io.BytesIO(storage.get_object(data_export.prefix(job) + str(job.parts[0]) + ".zip"))
+    ) as z:
+        assert all(str(raw.id) not in name and str(browser.id) not in name for name in z.namelist())
+
+
+def test_inconsistent_preview(
+    rights: TestClient, db: Session, storage: S3Storage, settings: Settings
+) -> None:
+    from app.services import data_export
+
+    h = login(rights, "source")
+    place = Scene(name="Mine", owner_id=home(rights, h))
+    db.add(place)
+    db.flush()
+    key = f"places/{uuid4()}/previews/1"
+    storage.put_object(key, b"other person", "image/jpeg")
+    db.add(
+        Revision(
+            scene_id=place.id, version=1, op="put", element_id="agent:wall", effective_at=utcnow()
+        )
+    )
+    db.add(ScenePreview(scene_id=place.id, version=1, content=b"", object_key=key))
+    db.commit()
+    assert rights.post(P, headers=h, json={"type": "export"}).is_success
+    assert data_export.work(db, settings, [storage], part_size=128)
+    job = db.scalars(select(DataExport)).one()
+    assert job.state == "Failed" and not job.parts and not storage.list_objects("exports/").objects
+
+
+def test_build_outputs(
+    rights: TestClient, db: Session, settings: Settings, storage: S3Storage
+) -> None:
+    from app.models import Job
+    from app.services import data_export
+    from app.worker.outputs import artifact_key, log_key
+
+    h = login(rights, "built")
+    capture = Capture(
+        owner_id=home(rights, h), name="Build", slug=uuid4().hex, kind=CaptureKind.VIDEO
+    )
+    db.add(capture)
+    db.flush()
+    run = Job(capture_id=capture.id, recipe="example", recipe_version="1")
+    db.add(run)
+    db.commit()
+    key = artifact_key(run.id, "publish", "model.glb")
+    storage.put_object(key, b"finished model", "model/gltf-binary")
+    for file in [log_key(run.id, "publish"), artifact_key(run.id, "build", "transfer/in/data")]:
+        storage.put_object(file, b"internal", "text/plain")
+    assert rights.post(P, headers=h, json={"type": "export"}).is_success
+    assert data_export.work(db, settings, [storage])
+    job = db.scalars(select(DataExport)).one()
+    with ZipFile(
+        io.BytesIO(storage.get_object(data_export.prefix(job) + str(job.parts[0]) + ".zip"))
+    ) as z:
+        assert z.read(key) == b"finished model"
+        assert b"internal" not in b"".join(z.read(name) for name in z.namelist())
