@@ -150,3 +150,18 @@ def test_a_found_frame_gets_the_depth_of_its_own_moment(depth_first: bool, monke
     assert np.allclose(frame.pose[:3], pose[:3])
     # Turned back to the sensor's own orientation, as its depth is.
     assert frame.rgb.shape[1] > frame.rgb.shape[0]
+
+
+def test_a_still_phone_does_not_search_the_poses_for_every_notice(monkeypatch) -> None:
+    """Every notice ties when nothing moves. One search each, 30 times a second, is too much."""
+    camera = Camera(scanning=True)
+    [(_, pose, y)] = views(1)
+    for i in range(worker.NOTICES):
+        stamp = 10_000 + i * PERIOD
+        camera.update("pose", Packet("pose", stamp, pose).encode())
+        near = np.clip(y.astype(int) + i % 2, 0, 255).astype(np.uint8)
+        camera.update("frame", notice(stamp, near, 90))
+    searched = []
+    monkeypatch.setattr(camera, "pose_at", lambda stamp: searched.append(stamp))
+    assert camera.pair(np.rot90(y, -1).copy(), pending=False) is not None
+    assert not searched
