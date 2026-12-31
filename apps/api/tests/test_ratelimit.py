@@ -169,6 +169,32 @@ def test_fly_client_ip_is_believed_only_on_fly() -> None:
     assert client_key(forged, behind_nginx) == "192.0.2.9"
 
 
+def test_the_site_function_names_its_visitors() -> None:
+    """Two visitors behind the site's own function have separate limits. Anyone else's claim,
+    and any claim while the shared secret is missing or short, leaves today's answer."""
+    secret = "a" * 32
+
+    def key(visitor: str, proof: str, setting: str | None, **more: str) -> str:
+        headers = {"X-Teloverse-Client": visitor, "X-Teloverse-Proxy": proof, **more}
+        return client_key(asking("10.0.0.1", headers), Settings(api_site_proxy_secret=setting))
+
+    assert key("192.0.2.1", secret, secret) == "192.0.2.1" != key("192.0.2.2", secret, secret)
+    assert key("2001:db8:1:2::1", secret, secret) == "2001:db8:1:2::/64"
+    for proof, setting in [
+        (secret, None),
+        ("", None),
+        ("", ""),
+        ("short", "short"),
+        ("b" * 32, secret),
+        ("\u00e9" * 16, secret),
+    ]:
+        assert key("192.0.2.1", proof, setting) == "10.0.0.1"
+    assert key("not an address", secret, secret) == "10.0.0.1"
+    on_fly = Settings(fly_app_name="twin-api", api_site_proxy_secret=secret)
+    claimed = {"X-Teloverse-Client": "192.0.2.1", "Fly-Client-IP": "192.0.2.5"}
+    assert client_key(asking("10.0.0.1", claimed), on_fly) == "192.0.2.5"
+
+
 # --- the phone key ---------------------------------------------------------------------
 
 

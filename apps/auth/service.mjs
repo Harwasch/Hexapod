@@ -344,7 +344,7 @@ export async function handle(req, env, db, path, transport, createAuth = betterA
   }
   const refund = await limits(
     db,
-    transport.ip ?? req.headers.get("cf-connecting-ip") ?? "unknown",
+    transport.ip ?? "unknown",
     typeof input.email === "string" ? input.email : null,
     path,
   );

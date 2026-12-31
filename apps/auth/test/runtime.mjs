@@ -35,7 +35,8 @@ export function fixture(config) {
         ? { ...config, SSO: "false", SCIM: "false" }
         : config,
       {
-        ip,
+        // Lets a flow visit from several networks on either runtime.
+        ip: request.headers.get("x-test-network") ?? ip,
         defer,
         send: async (message) => {
           const r = await network(idp + "/mail", {

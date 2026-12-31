@@ -741,7 +741,8 @@ test("Node defaults to loopback and limits by its socket peer", async (t) => {
     delete process.env.PORT;
   });
   let peer;
-  const server = start({ AUTH_ORIGIN: site }, async (_, ip) => {
+  const env = { AUTH_ORIGIN: site, AUTH_PROXY_SECRET: "0".repeat(32) };
+  const server = start(env, async (_, ip) => {
     peer = ip;
     return new Response("ok");
   });
@@ -751,9 +752,83 @@ test("Node defaults to loopback and limits by its socket peer", async (t) => {
     assert.equal(address, "127.0.0.1");
     await fetch("http://127.0.0.1:" + port, { headers: { "cf-connecting-ip": "192.0.2.1" } });
     assert.equal(peer, "127.0.0.1");
+    const headers = {
+      "x-teloverse-client": "192.0.2.1",
+      "x-teloverse-proxy": env.AUTH_PROXY_SECRET,
+    };
+    await fetch("http://127.0.0.1:" + port, { headers });
+    assert.equal(peer, "192.0.2.1");
   } finally {
     server.close();
   }
+});
+test("limits follow the real visitor only through our own function", async () => {
+  const { visitor, through } = await import("../visitor.mjs");
+  const secret = crypto.randomUUID() + crypto.randomUUID(),
+    env = { AUTH_PROXY_SECRET: secret };
+  const seen = (ip) =>
+    new Request(site, {
+      headers: {
+        "cf-connecting-ip": ip,
+        "x-teloverse-client": "203.0.113.9",
+        "x-teloverse-proxy": "forged",
+      },
+    });
+  // Two people behind the same function are two visitors.
+  for (const ip of ["192.0.2.1", "2001:db8::7"]) {
+    const headers = through(seen(ip), env);
+    assert.equal(visitor(headers, env, "10.0.0.1"), ip);
+    // No secret, a short one or another one opens nothing.
+    for (const other of [undefined, "", "short", secret + "x", secret.toUpperCase() + "-"])
+      assert.equal(visitor(headers, { AUTH_PROXY_SECRET: other }, "10.0.0.1"), "10.0.0.1");
+    headers.set("x-teloverse-client", "not an address");
+    assert.equal(visitor(headers, env, "10.0.0.1"), "10.0.0.1");
+  }
+  const weak = new Headers({ "x-teloverse-client": "192.0.2.1", "x-teloverse-proxy": "short" });
+  assert.equal(visitor(weak, { AUTH_PROXY_SECRET: "short" }, "10.0.0.1"), "10.0.0.1");
+  // Without a secret the function sends nothing that could be believed.
+  const bare = through(seen("192.0.2.1"), {});
+  assert.equal(bare.get("x-teloverse-client"), null);
+  assert.equal(bare.get("x-teloverse-proxy"), null);
+  // From outside, a claimed address never replaces the peer.
+  assert.equal(visitor(seen("192.0.2.1").headers, env, "10.0.0.1"), "10.0.0.1");
+  assert.equal(visitor(new Headers(), env), "unknown");
+});
+test("each site visitor has their own limits, and a claimed address changes nothing", async (t) => {
+  const { onRequest } = await import("../pages.mjs");
+  const buckets = [];
+  t.mock.method(pg.Pool.prototype, "query", async (q, params) => {
+    if (q.includes("INSERT INTO budget")) buckets.push(params[0]);
+    return { rowCount: 1, rows: [{}] };
+  });
+  const env = {
+    AUTH_SELF_HOSTED: "true",
+    AUTH_ORIGIN: site,
+    AUTH_SECRET: crypto.randomUUID(),
+    AUTH_DATABASE_URL: "postgresql://invalid.example.com/unused",
+  };
+  const visit = async (headers, run) => {
+    buckets.length = 0;
+    assert.equal((await run(new Request(site + "/auth/challenge", { headers }))).status, 200);
+    return buckets[0];
+  };
+  const page = (request) => onRequest({ request, env, waitUntil: () => undefined });
+  const direct = (request) => dispatch(request, env, { ip: "10.0.0.1" });
+  const one = await visit({ "cf-connecting-ip": "192.0.2.1" }, page);
+  assert.notEqual(one, await visit({ "cf-connecting-ip": "192.0.2.2" }, page));
+  assert.equal(
+    one,
+    await visit({ "cf-connecting-ip": "192.0.2.1", "x-teloverse-client": "192.0.2.2" }, page),
+  );
+  const peer = await visit({}, direct);
+  assert.equal(peer, await visit({ "cf-connecting-ip": "192.0.2.1" }, direct));
+  // Nothing known about the peer never turns a header into an address.
+  const blank = (request) => dispatch(request, env);
+  assert.equal(await visit({}, blank), await visit({ "cf-connecting-ip": "192.0.2.1" }, blank));
+  // A dual-stack socket names an IPv4 visitor inside IPv6.
+  const mapped = (last) => (request) => dispatch(request, env, { ip: "::ffff:192.0.2." + last });
+  assert.equal(one, await visit({}, mapped(1)));
+  assert.notEqual(one, await visit({}, mapped(2)));
 });
 test("directory credentials have only user read and write scopes", () => {
   const config = options(

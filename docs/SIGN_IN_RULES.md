@@ -64,6 +64,7 @@ lists what must still be rehearsed.
 | Turning two-step login off, or losing its last factor by any path, takes the proof away everywhere: other logins end and the current one keeps only its first proof.                                                                                               | D154–D160, J364, J365, F14     | turning two-step off takes its proof away everywhere                           |
 | The confirmation button works from a real browser and answers in one sentence. An address change has five minutes from its request, both mails together, while the login that asked is alive.                                                                      | J366–J368, F15                 | the confirmation button works in Chromium and WebKit and answers in a sentence |
 | Going back frees every address before writing the current ones, for uuid and text ids. An unverified leftover never holds an address; a verified stranger stops the return and the protected report names the subject. New people get ids the old service accepts. | F16–F22, J369                  | going back survives reused, swapped and squatted addresses                     |
+| Limits count the visitor's own address, an IPv6 /64 or an IPv4 address. Only the site's function can name a visitor, with a secret both ends hold. Without it the peer address counts, as today.                                                                   | J370–J378, P80–P82             | limits follow the real visitor only through our own function                   |
 
 ## Running the checks
 

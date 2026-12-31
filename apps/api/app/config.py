@@ -324,6 +324,10 @@ class Settings(BaseSettings):
     # it, and the socket's peer is used. Name another proxy's header to believe that one,
     # or set it empty to always use the socket's peer. An IPv6 client is its /64.
     api_client_ip_header: str = "Fly-Client-IP"
+    # The secret (32 characters or more) shared with the site's own function, when that
+    # function passes browser requests on: with it the per-client limits count the visitor
+    # the function names, not the function. Unset, a request naming a visitor is not believed.
+    api_site_proxy_secret: str | None = None
 
     # Search by meaning (app/services/text_encoder.py): the directory
     # tools/captures/export_text_encoder.py wrote -- SigLIP 2's text tower, which the image

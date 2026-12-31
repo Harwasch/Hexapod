@@ -4,6 +4,11 @@ function prefix(ip) {
   if (!ip.includes(":")) return ip;
   try {
     const canonical = new URL("http://[" + ip + "]/").hostname.slice(1, -1);
+    const mapped = canonical.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (mapped) {
+      const [high, low] = mapped.slice(1).map((part) => parseInt(part, 16));
+      return [high >> 8, high & 255, low >> 8, low & 255].join(".");
+    }
     const [start, end] = canonical.split("::");
     const fields = (part) => (part ? part.split(":") : []);
     const first = fields(start),

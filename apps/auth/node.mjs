@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 import { dispatch } from "./service.mjs";
+import { visitor } from "./visitor.mjs";
 export function start(env, serve = (req, ip, defer) => dispatch(req, env, { ip, defer })) {
   return createServer(async (req, res) => {
     try {
@@ -10,8 +11,10 @@ export function start(env, serve = (req, ip, defer) => dispatch(req, env, { ip, 
         body: ["GET", "HEAD"].includes(req.method) ? undefined : req,
         duplex: "half",
       });
-      const r = await serve(request, req.socket.remoteAddress ?? "unknown", (task) =>
-        res.once("finish", task),
+      const r = await serve(
+        request,
+        visitor(request.headers, env, req.socket.remoteAddress),
+        (task) => res.once("finish", task),
       );
       res.writeHead(r.status, {
         ...Object.fromEntries(r.headers),

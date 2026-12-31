@@ -33,8 +33,13 @@ checks before accepting a renewed bearer. Never persist the bearer in the browse
   binding with query caching disabled. The direct connection alternative is
   `AUTH_DATABASE_URL`. Verify that pooling preserves the role's search path.
   The Node fallback runs with `pnpm --filter @twin/auth start` behind the same
-  origin. Set `PORT` and `AUTH_BIND` as appropriate. Node limits by peer address,
-  so enforce per-client limits at the trusted proxy as well.
+  origin. Set `PORT` and `AUTH_BIND` as appropriate.
+- Limits count each visitor. The Pages function takes the address Cloudflare
+  sets. If a site function passes requests on to the Node service or the API,
+  build its headers with `through` from `visitor.mjs` and give both ends the
+  same secret of at least 32 characters: `AUTH_PROXY_SECRET` for the function
+  and Node, `API_SITE_PROXY_SECRET` for the API. Without it both count the peer
+  address, so everyone behind the proxy shares one limit.
 - Supply `AUTH_MAIL_URL` and `AUTH_MAIL_SECRET` for an HTTPS gateway accepting
   bearer-authenticated JSON with `email`, `type` and either `otp` or `url`.
   Disable message and URL logging throughout. On loopback only,
