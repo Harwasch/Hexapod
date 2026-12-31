@@ -226,4 +226,69 @@ export async function independentTests(kit) {
     ensure(rows.length === 4, "people " + rows.length);
     for (const { id } of rows) ensure(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id), id);
   });
+  const from = (network, c = client()) => {
+    c.scope["x-test-network"] = network;
+    return c;
+  };
+  const send = (c, address) =>
+    c.hit("/email-otp/send-verification-otp", { email: address, type: "sign-in" });
+  const wrong = (c, address) => c.hit("/sign-in/email-otp", { email: address, otp: "0".repeat(8) });
+  await test("a stranger's wrong tries never keep a person out", async () => {
+    const address = "besieged@example.com",
+      password = randomUUID(),
+      own = from("192.0.2.1");
+    await own.ok("/sign-up/email", { email: address, password, name: "Own" });
+    await own.ok("/email-otp/send-verification-otp", {
+      email: address,
+      type: "email-verification",
+    });
+    await own.ok("/email-otp/verify-email", { email: address, otp: await delivered(address) });
+    // A code requested before the siege still opens after it.
+    ensure((await send(from("192.0.2.2"), address)).status === 200, "code");
+    const code = await delivered(address);
+    const until = async (stop, attempt) => {
+      for (let i = 0; i < stop; i++) ensure((await attempt()).status < 429, "early limit " + i);
+      const last = await attempt();
+      ensure(last.status === 429, "no limit " + last.why);
+    };
+    const stranger = from("198.51.100.1");
+    await until(10, () => wrong(stranger, address));
+    const guess = { email: address, password: "wrong password here" };
+    await until(20, () => stranger.hit("/sign-in/email", guess));
+    await from("192.0.2.2").ok("/sign-in/email-otp", { email: address, otp: code });
+    await from("192.0.2.3").ok("/sign-in/email", { email: address, password });
+  });
+  await test("a browser that signed in before has its own allowance until it is revoked", async () => {
+    const address = "known@example.com",
+      other = "unknown@example.com",
+      own = await byCode(address, from("192.0.2.1"));
+    await link(own);
+    const name = Object.keys(own.cookies).find((key) => key.endsWith("teloverse.known"));
+    ensure(name, "no known browser");
+    const sign = async (c, to = address) => {
+      const asked = await send(c, to);
+      if (asked.status === 429) return 429;
+      ensure(asked.status === 200, asked.why);
+      return (await c.hit("/sign-in/email-otp", { email: to, otp: await delivered(to) })).status;
+    };
+    await own.ok("/sign-out", {});
+    // Many networks together use up what one address allows.
+    for (const to of [address, other])
+      for (let network = 1; network <= 6; network++)
+        for (let i = 0; i < 10; i++) await wrong(from("198.51.100." + network), to);
+    const cookie = own.cookies[name];
+    const fresh = () => from("192.0.2.9", client({ [name]: cookie }));
+    ensure((await wrong(from("192.0.2.8"), address)).status === 429, "total per address");
+    ensure((await sign(own)) === 200, "known browser refused");
+    ensure((await sign(fresh(), other)) === 429, "another person's address");
+    const forged = client({ [name]: cookie.slice(0, -1) + (cookie.endsWith("A") ? "B" : "A") });
+    ensure((await sign(from("192.0.2.9", forged))) === 429, "forged");
+    // Its own tries are limited too.
+    const mine = client({ [name]: own.cookies[name] });
+    for (let i = 0; i < 10; i++) ensure((await wrong(mine, address)).status < 429, "own " + i);
+    ensure((await wrong(mine, address)).status === 429, "unlimited known browser");
+    await db.query("DELETE FROM auth.budget WHERE hits<20");
+    await db.query("SELECT auth.end_sessions($1)", [own.scope["x-person"]]);
+    ensure((await sign(client({ [name]: own.cookies[name] }))) === 429, "revoked browser");
+  });
 }

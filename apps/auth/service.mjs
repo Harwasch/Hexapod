@@ -1,5 +1,6 @@
 import { remember, consume, browserCookie, unlink } from "./provider.mjs";
 import { reserve, sends } from "./budgets.mjs";
+import { carried, recognise, know, keep } from "./browser.mjs";
 import { directory } from "./directory.mjs";
 import pg from "pg";
 import { betterAuth } from "better-auth";
@@ -105,8 +106,8 @@ function challenge(cookies) {
     .find((c) => /^(?:__Secure-)?teloverse\.two_factor=.+/.test(c));
   return pair ? digest(pair) : null;
 }
-export async function limits(db, ip, email, path) {
-  return reserve(db, ip, email, path, refuse);
+export async function limits(db, ip, email, path, known) {
+  return reserve(db, ip, email, path, refuse, known);
 }
 async function read(request) {
   const reader = request.body?.getReader();
@@ -318,7 +319,7 @@ export async function handle(req, env, db, path, transport, createAuth = betterA
     const cookies = (req.headers.get("cookie") ?? "")
       .split(";")
       .map((x) => x.trim())
-      .filter((x) => /^(?:__Secure-)?teloverse\./.test(x));
+      .filter((x) => /^(?:__Secure-)?teloverse\.(?!known=)/.test(x));
     headers.set("cookie", cookies.join("; "));
     if (req.headers.has("origin")) headers.set("origin", req.headers.get("origin"));
   } else headers.set("authorization", req.headers.get("authorization") ?? "");
@@ -342,17 +343,21 @@ export async function handle(req, env, db, path, transport, createAuth = betterA
     }
     if (!input || Array.isArray(input) || typeof input !== "object") refuse(400);
   }
+  const address = typeof input.email === "string" ? input.email : null;
+  const browser = scim ? null : carried(req, env, url.protocol === "https:");
   const refund = await limits(
     db,
     transport.ip ?? "unknown",
-    typeof input.email === "string" ? input.email : null,
+    address,
     path,
+    await recognise(db, browser, address),
   );
   if (Math.random() < 0.01) {
     await db.query("DELETE FROM budget WHERE starts<now()-interval '1 day'");
     await db.query("DELETE FROM company_challenge WHERE expires_at<now()");
     await db.query("DELETE FROM provider_intent WHERE expires_at<now()");
     await db.query("DELETE FROM email_change WHERE expires_at<now()");
+    await db.query("DELETE FROM known_browser WHERE expires_at<now()");
   }
   if (path === "/challenge")
     return json({
@@ -545,12 +550,17 @@ export async function handle(req, env, db, path, transport, createAuth = betterA
     }
     return json(data, 200, out);
   }
+  async function known(reply) {
+    if (previous.made)
+      await know(db, previous.made, browser, env, url.protocol === "https:", reply.headers);
+    return reply;
+  }
   if (protectedPaths.has(path)) {
     const session = await auth.api.getSession({ headers });
     if (!session) refuse(401);
     previous.current = session.session;
     previous.lowered = path === "/security" && input.type === "disable";
-    return security(db, req, env, path, input, session, call);
+    return known(await security(db, req, env, path, input, session, call));
   }
   if (sends(path) && transport.after) {
     if (
@@ -563,7 +573,8 @@ export async function handle(req, env, db, path, transport, createAuth = betterA
     transport.after(() => call(path, input));
     return json({ success: true });
   }
-  const result = await call(path, input);
+  if (path === "/sign-out" && browser) await keep(db, browser);
+  const result = await known(await call(path, input));
   if (confirm) {
     if (!result.ok) return expired();
     return page(previous.forwarded ? "<p>Check your new inbox.</p>" : "<p>Email changed.</p>");

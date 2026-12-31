@@ -33,6 +33,10 @@ export function options(env, database, send, providers, path, previous) {
     haveIBeenPwned(),
     emailOTP({
       storeOTP: "hashed",
+      // The budgets limit guessing. Three wrong tries by a stranger must not
+      // spend the code its owner is about to type.
+      otpLength: 8,
+      allowedAttempts: 1000,
       async sendVerificationOTP({ email, otp, type }) {
         await send({ email, otp, type });
       },
@@ -185,6 +189,9 @@ export function options(env, database, send, providers, path, previous) {
               }
             }
             return { data: { ...session, loginAt: prior?.loginAt ?? new Date(), method } };
+          },
+          after: async (session) => {
+            previous.made = session.id;
           },
         },
       },

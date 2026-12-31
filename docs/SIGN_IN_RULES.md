@@ -58,13 +58,30 @@ lists what must still be rehearsed.
 
 ## Departures, recovery and outages
 
-| Rule                                                                                                                                                                                                                                                               | Checks                         | Representative test                                                            |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------ | ------------------------------------------------------------------------------ |
-| A company login lasts as long as the membership behind it, and leaving by any path ends it in the same transaction. A person can disconnect their own login without the team.                                                                                      | D138–D153, J360–J363, F13, W55 | a company connection ends with membership on every path                        |
-| Turning two-step login off, or losing its last factor by any path, takes the proof away everywhere: other logins end and the current one keeps only its first proof.                                                                                               | D154–D160, J364, J365, F14     | turning two-step off takes its proof away everywhere                           |
-| The confirmation button works from a real browser and answers in one sentence. An address change has five minutes from its request, both mails together, while the login that asked is alive.                                                                      | J366–J368, F15                 | the confirmation button works in Chromium and WebKit and answers in a sentence |
-| Going back frees every address before writing the current ones, for uuid and text ids. An unverified leftover never holds an address; a verified stranger stops the return and the protected report names the subject. New people get ids the old service accepts. | F16–F22, J369                  | going back survives reused, swapped and squatted addresses                     |
-| Limits count the visitor's own address, an IPv6 /64 or an IPv4 address. Only the site's function can name a visitor, with a secret both ends hold. Without it the peer address counts, as today.                                                                   | J370–J378, P80–P82             | limits follow the real visitor only through our own function                   |
+| Rule                                                                                                                                                                                                                                                               | Checks                                   | Representative test                                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------- | ------------------------------------------------------------------------------ |
+| A company login lasts as long as the membership behind it, and leaving by any path ends it in the same transaction. A person can disconnect their own login without the team.                                                                                      | D138–D153, J360–J363, F13, W55           | a company connection ends with membership on every path                        |
+| Turning two-step login off, or losing its last factor by any path, takes the proof away everywhere: other logins end and the current one keeps only its first proof.                                                                                               | D154–D160, J364, J365, F14               | turning two-step off takes its proof away everywhere                           |
+| The confirmation button works from a real browser and answers in one sentence. An address change has five minutes from its request, both mails together, while the login that asked is alive.                                                                      | J366–J368, F15                           | the confirmation button works in Chromium and WebKit and answers in a sentence |
+| Going back frees every address before writing the current ones, for uuid and text ids. An unverified leftover never holds an address; a verified stranger stops the return and the protected report names the subject. New people get ids the old service accepts. | F16–F22, J369                            | going back survives reused, swapped and squatted addresses                     |
+| Limits count the visitor's own address, an IPv6 /64 or an IPv4 address. Only the site's function can name a visitor, with a secret both ends hold. Without it the peer address counts, as today.                                                                   | J370–J378, P80–P82                       | limits follow the real visitor only through our own function                   |
+| Count wrong codes and passwords per address and network first, with a higher total per address. A browser its person signed in with has its own allowance, revoked with their logins. A stranger's wrong tries never spend a code. Successes give their try back.  | J251–J262, J379–J395, F23–F25, D161–D163 | a stranger's wrong tries never keep a person out                               |
+
+## The chance of guessing a code
+
+A code has eight digits, so one try finds it once in 100,000,000. One address
+allows 200 tries a day in total over the three code routes, however many
+networks take part. A guesser who uses every try each day has a chance of
+200 / 100,000,000 = 0.000002 a day, one in 500,000. Over 366 days that is
+0.00073, about one in 1,370, below the limit of one in a thousand. A code lasts five
+minutes and asking for new ones does not add tries. The test multiplies the
+configured numbers, so raising a limit or shortening the code fails it.
+
+A person's own browser may add 30 tries a day. That needs its signed cookie.
+
+A stranger with many networks can still use up the total for a day. It
+then stops email codes in a browser the person has not used before. A known
+browser, a passkey, a password, Google and company sign-in keep working.
 
 ## Running the checks
 

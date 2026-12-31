@@ -435,7 +435,7 @@ test("the library sees only the cookies and inputs for its operation", async () 
   );
   assert.deepEqual(
     calls.filter(([q]) => q.includes("INSERT INTO budget")).map(([, params]) => params[1]),
-    [180, 20],
+    [180, 20, 200, 60, 2000],
   );
   await run("/two-factor/verify-totp", { code: "synthetic" });
   assert.equal(seen.headers.get("cookie"), "teloverse.two_factor=second");

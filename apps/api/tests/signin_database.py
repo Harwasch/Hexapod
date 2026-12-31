@@ -232,6 +232,29 @@ def exercises(db: psycopg.Connection[Any], rows: list[dict[str, Any]]) -> None:
                 with db.transaction(force_rollback=True):
                     q(ending)
                     assert left() == remains, ending
+        # A known browser is revoked with its login, and stays known after one ran out.
+        with db.transaction(force_rollback=True):
+            q("""INSERT INTO auth.known_browser VALUES('live','a','one',now()+interval '1 day'),
+                ('kept','a',NULL,now()+interval '1 day'),('other','b','x',now()+interval '1 day')""")
+
+            def known() -> Any:
+                return val(
+                    "SELECT string_agg(digest||coalesce(':'||sid,''),' ' ORDER BY digest)"
+                    " FROM auth.known_browser"
+                )
+
+            for ending, remains in [
+                ("""DELETE FROM auth."session" WHERE id='one'""", "kept other:x"),
+                (
+                    """UPDATE auth."session" SET "expiresAt"=now()-interval '1 minute';
+                    DELETE FROM auth."session" WHERE id='one'""",
+                    "kept live other:x",
+                ),
+                (f"SELECT auth.end_sessions('{who}')", "other:x"),
+            ]:
+                with db.transaction(force_rollback=True):
+                    q(ending)
+                    assert known() == remains, ending
         q(
             """INSERT INTO auth."user"(id,name,email,"emailVerified") VALUES('pending','Sample',
         'pending@example.com',false)"""

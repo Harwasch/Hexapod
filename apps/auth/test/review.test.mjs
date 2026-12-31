@@ -4,6 +4,7 @@ import { deflateRawSync } from "node:zlib";
 import { consume, remember, unlink, browserCookie } from "../provider.mjs";
 import { directory, directoryIdentity } from "../directory.mjs";
 import { handle, limits, security } from "../service.mjs";
+import { carried, know, recognise } from "../browser.mjs";
 import { singleAssertion } from "../saml.mjs";
 import { options } from "../options.mjs";
 const site = "https://app.example.com",
@@ -324,14 +325,114 @@ test("per-address reservations count each code route separately from other ways 
         [20, 60],
         [send ? 6 : 10, 3600],
         [send ? 20 : 30, 86400],
+        [send ? 20 : 60, 3600],
+        [send ? 60 : 200, 86400],
       ],
     );
     assert.notEqual(q[1][1][0], password);
-    assert.equal(new Set(q.map(([, args]) => args[0])).size, 4);
+    assert.equal(new Set(q.map(([, args]) => args[0])).size, 6);
     await refund();
-    assert.equal(q.length, send ? 4 : 6);
-    if (!send) assert.match(q[4][0], /starts=\$2 AND hits>0/);
+    assert.equal(q.length, send ? 6 : 10);
+    if (!send) assert.match(q[6][0], /starts=\$2 AND hits>0/);
   }
+});
+test("one network, one address and one known browser are counted apart", async () => {
+  const windows = async (path, ip, email, known) => {
+    const seen = new Map();
+    await limits(
+      {
+        query: async (_, [key, cap, seconds]) => {
+          seen.set(key, [cap, seconds]);
+          return { rowCount: 1, rows: [{ starts: "now" }] };
+        },
+      },
+      ip,
+      email,
+      path,
+      known,
+    );
+    return seen;
+  };
+  const shared = (a, b) => [...a.keys()].filter((key) => b.has(key)).map((key) => a.get(key));
+  for (const [path, near, total] of [
+    ["/sign-in/email-otp", [20, 10, 30], [60, 200]],
+    ["/email-otp/send-verification-otp", [20, 6, 20], [20, 60]],
+    ["/sign-in/email", [20, 200], [60, 2000]],
+  ]) {
+    const caps = (list) => list.map(([cap]) => cap);
+    const one = await windows(path, "192.0.2.1", "a@example.com");
+    assert.deepEqual(caps(shared(one, await windows(path, "192.0.2.2", "a@example.com"))), total);
+    assert.deepEqual(caps(shared(one, await windows(path, "192.0.2.1", "b@example.com"))), [180]);
+    const known = await windows(path, "192.0.2.1", "a@example.com", "browser");
+    assert.deepEqual(caps([...known.values()]), [180, ...near]);
+    assert.deepEqual(caps(shared(one, known)), [180]);
+    const other = await windows(path, "192.0.2.1", "a@example.com", "second");
+    assert.deepEqual(caps(shared(known, other)), [180]);
+    // Guessing codes at the highest allowance for a whole year stays under one in a thousand.
+    if (path === "/sign-in/email-otp") {
+      const daily = Math.max(...[...one.values()].filter(([, s]) => s === 86400).map(([c]) => c));
+      const { otpLength } = options({ AUTH_ORIGIN: site }, {}, null, [], path, {}).plugins.find(
+        (p) => p.id === "email-otp",
+      ).options;
+      assert((daily * 366) / 10 ** otpLength < 0.001);
+    }
+  }
+});
+test("every other address route keeps one limit a minute", async () => {
+  const caps = [];
+  const db = {
+    query: async (_, params) => {
+      caps.push(params.slice(1));
+      return { rowCount: 1 };
+    },
+  };
+  await limits(db, "192.0.2.1", "a@example.com", "/sign-up/email");
+  assert.deepEqual(caps, [
+    [180, 60],
+    [20, 60],
+  ]);
+});
+test("a known browser needs our own signature, its person and a live record", async () => {
+  const env = { AUTH_SECRET: crypto.randomUUID() },
+    headers = new Headers(),
+    calls = [];
+  let rowCount = 1;
+  const db = {
+    query: async (q, params) => {
+      calls.push([q, params]);
+      return { rowCount };
+    },
+  };
+  await know(db, "sid", "previous", env, true, headers);
+  const cookie = headers.get("set-cookie");
+  assert.match(
+    cookie,
+    /^__Host-teloverse\.known=[\w-]{32}\.[\w-]{43}; Path=\/; HttpOnly; Max-Age=15552000; SameSite=Lax; Secure$/,
+  );
+  assert.deepEqual(calls[0][1].slice(1), ["sid", 180]);
+  assert.deepEqual(calls[1][1], ["previous"]);
+  const sent = cookie.split(";")[0];
+  const read = (value, settings = env) =>
+    carried(new Request(site, { headers: { cookie: value } }), settings, true);
+  assert.equal(read(sent), calls[0][1][0]);
+  assert(!sent.includes(calls[0][1][0]));
+  for (const wrong of [
+    "",
+    sent + "; " + sent,
+    sent.split(".").slice(0, -1).join("."),
+    sent.replace("known=", "known=x"),
+    sent.slice(0, -2),
+  ])
+    assert.equal(read(wrong), null);
+  assert.equal(read(sent, { AUTH_SECRET: crypto.randomUUID() }), null);
+  assert.equal(await recognise(db, "key", " A@Example.com "), "key");
+  assert.match(calls.at(-1)[0], /b.digest=\$1 AND b.expires_at>now\(\) AND u.email=\$2/);
+  assert.deepEqual(calls.at(-1)[1], ["key", "a@example.com"]);
+  rowCount = 0;
+  assert.equal(await recognise(db, "key", "a@example.com"), null);
+  const none = new Headers();
+  await know(db, "gone", null, env, true, none);
+  assert.equal(none.get("set-cookie"), null);
 });
 test("code requests queue the lookup itself after replying and sweep expired counters", async (t) => {
   t.mock.method(Math, "random", () => 0);
@@ -370,7 +471,13 @@ test("code requests queue the lookup itself after replying and sweep expired cou
   assert.deepEqual(events, ["reply"]);
   await tasks[0]();
   assert.deepEqual(events, ["reply", "lookup", "mail"]);
-  for (const name of ["budget", "email_change", "company_challenge", "provider_intent"])
+  for (const name of [
+    "budget",
+    "email_change",
+    "company_challenge",
+    "provider_intent",
+    "known_browser",
+  ])
     assert(
       queries.some(
         (sql) => sql.startsWith("DELETE FROM " + name + " WHERE") && sql.includes("now()"),
