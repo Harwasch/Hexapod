@@ -471,7 +471,7 @@ def work(
         return False
     private = stores[0]
     root = prefix(job)
-    if full_delete._sweep(private, set(), {root})[1]:
+    if full_delete._sweep(private, set(), {root}, multipart=True)[1]:
         raise ConflictError("Export cleanup incomplete.")
     if job.expires_at:
         audit.record(db, job.account_id, "export.expired", job.id)
@@ -497,7 +497,7 @@ def work(
     except Exception:
         job.state = "Failed"
         job.parts = []
-        if full_delete._sweep(private, set(), {root})[1]:
+        if full_delete._sweep(private, set(), {root}, multipart=True)[1]:
             raise ConflictError("Export cleanup incomplete.") from None
     job.expires_at = utcnow() + LIFETIME
     audit.record(db, job.account_id, "export." + job.state.lower(), job.id)

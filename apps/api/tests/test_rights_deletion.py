@@ -143,6 +143,8 @@ def test_erase(rights: TestClient, settings: Settings, db: Session, storage: S3S
         f"sites/{site.id}/file",
     ]:
         storage.put_object(key, b"erase", "image/jpeg")
+    for key in (f"places/{place.id}/upload", f"captures/{upload.id}/file"):
+        storage.create_multipart(key, "video/mp4")
     assert rights.post(P, headers=h, json={"type": "delete"}).status_code == 204
     deadline = db.get_one(AccountErasure, org).requested_at + timedelta(days=7)
     assert (
@@ -168,6 +170,7 @@ def test_erase(rights: TestClient, settings: Settings, db: Session, storage: S3S
     assert not db.get(Person, person) and not db.get(Account, org)
     assert not db.scalar(select(Report))
     assert not storage.list_objects("").objects
+    assert not storage._client.list_multipart_uploads(Bucket=storage.bucket).get("Uploads")
     receipt = db.scalars(
         select(DeletionReceipt).where(
             DeletionReceipt.subject == "account", DeletionReceipt.owner_id == org

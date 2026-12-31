@@ -311,8 +311,12 @@ def scan_copies(
     return keys
 
 
-def _sweep(store: ObjectStorage, keys: set[str], prefixes: set[str]) -> tuple[int, int]:
+def _sweep(
+    store: ObjectStorage, keys: set[str], prefixes: set[str], *, multipart: bool = False
+) -> tuple[int, int]:
     """Delete the keys and everything under the prefixes. (deleted, still there)."""
+    if multipart and any(not store.abort_under(prefix) for prefix in prefixes):
+        return 0, 1
     found = {key for key in keys if store.head_object(key) is not None}
     for prefix in prefixes:
         found.update(_list(store, prefix))
@@ -339,6 +343,8 @@ def purge_places(
     stores: Sequence[ObjectStorage],
     now: datetime | None = None,
     copies: Mapping[uuid.UUID, Collection[str]] | None = None,
+    *,
+    multipart: bool = False,
 ) -> list[DeletionReceipt]:
     """Delete every file of these places and their uploads, delete the upload rows, and
     write one receipt per place. `copies`: by place, the files its scans left under places
@@ -354,7 +360,7 @@ def purge_places(
         prefixes.update((f"places/{place.id}/", f"scenes/{place.id}/"))
         counts: Counter[str] = Counter(uploads=len(captures))
         for store in stores:
-            gone, left = _sweep(store, keys, prefixes)
+            gone, left = _sweep(store, keys, prefixes, multipart=multipart)
             counts["objects"] += gone
             counts["objectsRemaining"] += left
         _drop_uploads(db, captures, scan_ids, stores)
@@ -388,6 +394,8 @@ def purge_scan_upload(
     owner_id: uuid.UUID,
     now: datetime | None = None,
     copies: Iterable[str] = (),
+    *,
+    multipart: bool = False,
 ) -> DeletionReceipt:
     """A single deleted scan: its uploads and builds go too, with a receipt. `copies`: its
     files under the place's own prefixes (`scan_copies`)."""
@@ -397,7 +405,7 @@ def purge_scan_upload(
     keys.update(copies)
     counts: Counter[str] = Counter(uploads=len(captures))
     for store in stores:
-        gone, left = _sweep(store, keys, prefixes)
+        gone, left = _sweep(store, keys, prefixes, multipart=multipart)
         counts["objects"] += gone
         counts["objectsRemaining"] += left
     _drop_uploads(db, captures, [scan.id], stores)
@@ -504,7 +512,9 @@ def erase_requests(
                 except ClientError as exc:
                     if exc.response["Error"]["Code"] != "NoSuchUpload":
                         raise
-            removed, left = _sweep(store, {row.video_key} if row.video_key else set(), {prefix})
+            removed, left = _sweep(
+                store, {row.video_key} if row.video_key else set(), {prefix}, multipart=receipts
+            )
             if left:
                 return None
             counts["objects"] += removed
@@ -609,7 +619,7 @@ def expire_raw(
             if any(not k.startswith(f"captures/{capture.id}/") for k in keys):
                 raise ConflictError("Unexpected recording location.")
             for store in stores:
-                if _sweep(store, keys, prefixes)[1]:
+                if _sweep(store, keys, prefixes, multipart=True)[1]:
                     raise ConflictError("Recording cleanup incomplete.")
             if bundle:
                 db.execute(delete(BundleSegment).where(BundleSegment.bundle_id == bundle))
@@ -664,7 +674,7 @@ def erase_home(
         for key in ("uploads", "objects", "objectsRemaining"):
             counts[key] += row.counts.get(key, 0)
     for store in stores:
-        gone, left = _sweep(store, keys, prefixes)
+        gone, left = _sweep(store, keys, prefixes, multipart=True)
         counts["objects"] += gone
         counts["objectsRemaining"] += left
     if counts["objectsRemaining"]:

@@ -371,6 +371,30 @@ class S3Storage:
         )
         return bool(response.get("Parts"))
 
+    def abort_under(self, prefix: str) -> bool:
+        """Re-list from the beginning after each batch, including orphan uploads."""
+        if not prefix or not prefix.endswith("/"):
+            raise ValueError("A directory is required")
+        last = None
+        while True:
+            page = self._client.list_multipart_uploads(Bucket=self._bucket, Prefix=prefix)
+            uploads = page.get("Uploads", [])
+            if not uploads:
+                return not page.get("IsTruncated", False)
+            first = uploads[0]["UploadId"]
+            if last == first:
+                return False
+            last = first
+            for item in uploads:
+                key = item["Key"]
+                if not key.startswith(prefix):
+                    return False
+                try:
+                    self.abort_multipart(key, item["UploadId"])
+                except ClientError as error:
+                    if error.response["Error"]["Code"] != "NoSuchUpload":
+                        raise
+
     def abort_multipart(self, key: str, upload_id: str) -> None:
         self._client.abort_multipart_upload(Bucket=self._bucket, Key=key, UploadId=upload_id)
 

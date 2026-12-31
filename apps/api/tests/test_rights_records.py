@@ -133,3 +133,25 @@ def test_retention(settings: Settings, db: Session, storage: S3Storage) -> None:
     assert not db.scalar(select(ScanRequest)) and not storage.list_objects("scan-requests/").objects
     assert len(list(db.scalars(select(CaptureFile)))) == 3
     assert len(list(db.scalars(select(Capture)))) == 4
+
+
+def test_multipart_request(
+    db: Session, storage: S3Storage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services import full_delete
+
+    row = ScanRequest(email=EMAIL, name="Recording")
+    db.add(row)
+    db.commit()
+    prefix = f"scan-requests/{row.id}/"
+    other = "scan-requests/" + str(uuid4()) + "/"
+    for root in (prefix, other):
+        storage.create_multipart(root + "clip", "video/mp4")
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "abort_multipart", lambda *args: None)
+        assert full_delete.erase_requests(db, [row], [storage], receipts=True) is None
+        assert not db.scalar(select(DeletionReceipt))
+    assert full_delete.erase_requests(db, [row], [storage], receipts=True)
+    db.commit()
+    uploads = storage._client.list_multipart_uploads(Bucket=storage._bucket)
+    assert [item["Key"] for item in uploads["Uploads"]] == [other + "clip"]

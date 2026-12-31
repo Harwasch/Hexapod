@@ -214,7 +214,13 @@ def purge(
         if stores:
             owner = db.scalar(select(Scene.owner_id).where(Scene.id == scan.scene_id))
             receipt = full_delete.purge_scan_upload(
-                db, scan, stores, owner or FOUNDER_ACCOUNT_ID, now, copies
+                db,
+                scan,
+                stores,
+                owner or FOUNDER_ACCOUNT_ID,
+                now,
+                copies,
+                multipart=settings.rights,
             )
             for name in ("objects", "objectsRemaining"):
                 counts[name] = counts.get(name, 0) + receipt.counts.get(name, 0)
@@ -244,7 +250,9 @@ def purge(
                     _drop_sensor(db, trace.sensor_id)
                 full_delete.forget_moves(db, scan)
         if stores:
-            receipts = full_delete.purge_places(db, places, stores, now, elsewhere)
+            receipts = full_delete.purge_places(
+                db, places, stores, now, elsewhere, multipart=settings.rights
+            )
             for name in ("objects", "objectsRemaining"):
                 swept = sum(r.counts.get(name, 0) for r in receipts)
                 counts[name] = counts.get(name, 0) + swept

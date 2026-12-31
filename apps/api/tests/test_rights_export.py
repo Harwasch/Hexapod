@@ -183,6 +183,7 @@ def test_killed_export(
     # An abrupt process exit releases the transaction. Simulate the part it left in R2.
     prefix = f"exports/{job.person_id}/{job.id}/"
     storage.put_object(prefix + "partial", b"partial", "application/zip")
+    storage.create_multipart(prefix + "unfinished", "application/zip")
     killed = subprocess.run(
         [
             sys.executable,
@@ -197,6 +198,8 @@ from app.config import Settings
 from app.storage.null import NullStorage
 from app.storage.base import ObjectPage
 class Sink(NullStorage):
+    def abort_under(self,prefix):
+        return True
     def list_objects(self,*args,**kwargs):
         return ObjectPage(())
     def upload_file(self,*args,**kwargs):
@@ -211,6 +214,7 @@ with Session(create_engine(os.environ["TEST_DATABASE_URL"])) as db:
     db.expire_all()
     assert job.state == "Preparing" and not job.parts
     assert data_export.work(db, settings, [storage])
+    assert not storage._client.list_multipart_uploads(Bucket=storage.bucket).get("Uploads")
     assert not storage.head_object(prefix + "partial")
     assert len(storage.list_objects(prefix).objects) == 1
     assert rights.get(P, headers=h).json()["export"]["state"] == "Ready"
