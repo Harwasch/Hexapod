@@ -13,9 +13,22 @@ extension LocalCapture {
 
 enum AccountCache {
   static func clear(base: URL, cache: URL) {
-    let paths = [PhoneHistoryCache.url(in: base), base.appendingPathComponent("PlaceMaps"),
-      base.appendingPathComponent("Exports"), cache.appendingPathComponent(ScanPreviewGeometry.folder)]
-    for path in paths { try? FileManager.default.removeItem(at: path) }
+    let fm = FileManager.default
+    let person = base.deletingLastPathComponent()
+    var roots = [base]
+    if UUID(uuidString: person.lastPathComponent) != nil,
+      let teams = try? fm.contentsOfDirectory(at: person, includingPropertiesForKeys: [.isSymbolicLinkKey]) {
+      roots += teams.filter { url in
+        UUID(uuidString: url.lastPathComponent) != nil &&
+          (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false
+      }
+    }
+    for base in roots {
+      let paths = [PhoneHistoryCache.url(in: base), base.appendingPathComponent("PlaceMaps"),
+        base.appendingPathComponent("Exports")]
+      for path in paths { try? fm.removeItem(at: path) }
+    }
+    try? fm.removeItem(at: cache.appendingPathComponent(ScanPreviewGeometry.folder))
   }
 }
 

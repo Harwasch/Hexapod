@@ -400,7 +400,7 @@ final class AccountKeeper: @unchecked Sendable {
   @ObservationIgnored let callback: URL?
 
   init(keeper: AccountKeeper, configuration: ServiceConfiguration, auth: NeonAuth? = nil,
-    transport: any APITransport = URLSessionAPITransport(), now: @escaping @Sendable () -> Date = Date.init,
+    transport: any APITransport = NeonAuth.CookielessTransport(), now: @escaping @Sendable () -> Date = Date.init,
     discover: Bool = false)
   {
     let outbox = keeper === AccountKeeper.shared && !LaunchMode.current.isUITest

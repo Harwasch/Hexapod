@@ -116,3 +116,21 @@ extension AccountUploadTests {
     #expect(await server.requests.map { $0.url!.lastPathComponent } == ["bundle-upload", "complete", "bundle-upload"])
   }
 }
+
+extension AccountUploadTests {
+  @Test func signOutClearsOtherTeamsForThisPersonOnly() throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let mine = root.appendingPathComponent(UUID().uuidString)
+    let current = mine.appendingPathComponent(UUID().uuidString)
+    let sibling = mine.appendingPathComponent(UUID().uuidString)
+    let other = root.appendingPathComponent(UUID().uuidString).appendingPathComponent(UUID().uuidString)
+    for base in [current, sibling, other] {
+      try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+      try Data([1]).write(to: PhoneHistoryCache.url(in: base))
+    }
+    AccountCache.clear(base: current, cache: root)
+    for base in [current, sibling, other] {
+      #expect(FileManager.default.fileExists(atPath: PhoneHistoryCache.url(in: base).path) == (base == other))
+    }
+  }
+}
