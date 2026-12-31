@@ -29,6 +29,7 @@ struct Site {
   ) throws {
     passage = Passage(rawValue: name)
     switch name {
+    case "straight": world = SimulatedWorld(pastureSeed: seed)
     case "glass": world = SimulatedWorld(home: 4, seed: seed)
     case "home", "doorway", "lowlight": world = SimulatedWorld(home: 1, seed: seed)
     case "factory-centre": world = SimulatedWorld(site: .factory, seed: seed)
@@ -141,6 +142,12 @@ struct Measurement: Encodable {
 func simulate(_ world: SimulatedWorld) async throws {
   let air = SimulatedDrone(world: world)
   _ = await air.connect()
+  try await serve(world, air: air)
+}
+
+// A synchronous step inside the isolated simulator avoids splitting state
+// and packet across actor hops and keeps the async frame small on Linux.
+private func serve(_ world: SimulatedWorld, air: isolated SimulatedDrone) throws {
   var plan = Footprint(world)
   var walls = world.home < 8 ? Surface(world) : nil
   let origin = world.launch.position
@@ -148,19 +155,19 @@ func simulate(_ world: SimulatedWorld) async throws {
   var sensor = Sensor()
   while let line = readLine() {
     let command = try JSONDecoder().decode(Input.self, from: Data(line.utf8))
-    if command.launch { try await air.takeOff() }
-    if command.vehicle { await air.inject(.vehicle) }
-    if command.land { try await air.land() }
-    if command.loss { await air.inject(.lostLink) }
-    if await air.state().connected {
-      try await air.setGimbal(pitch: command.pitch)
+    if command.launch { try air.takeOff() }
+    if command.vehicle { air.inject(.vehicle) }
+    if command.land { try air.land() }
+    if command.loss { air.inject(.lostLink) }
+    if air.state().connected {
+      try air.setGimbal(pitch: command.pitch)
       // The fixture peer is calibrated at 1 m/s, the physics backend at 3.
       var s = command.sticks
       s.right /= 3
       s.forward /= 3
-      await air.setSticks(s)
+      air.setSticks(s)
     }
-    let state = await air.advance(by: command.dt)
+    let state = air.advance(by: command.dt)
     let e = state.truth
     let p = e.body.position
     if command.image, state.flight == .flying, e.time - lastSeen >= 0.25 {
@@ -171,7 +178,7 @@ func simulate(_ world: SimulatedWorld) async throws {
     try emit(
       Measurement(
         time: e.time, body: e.body, camera: e.camera, velocity: e.velocity,
-        packet: await air.controllerPacket, telemetry: state.telemetry, contact: state.contact,
+        packet: air.controllerPacket, telemetry: state.telemetry, contact: state.contact,
         flight: state.flight,
         landingError: hypot(p.x - origin.x, p.z - origin.z), coarse: plan.coarse, close: plan.close,
         surface: walls?.coverage ?? 0))

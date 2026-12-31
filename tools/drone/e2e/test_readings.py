@@ -49,7 +49,7 @@ def test_peers_do_not_reconstruct_motion_from_truth():
         for channel in ["motion", "power", "gimbal"]:
             assert f'packet["{channel}"]' in source
         assert "motion = bytearray" not in source
-    assert "await air.controllerPacket" in (SORTIE / "World.swift").read_text()
+    assert "packet: air.controllerPacket" in (SORTIE / "World.swift").read_text()
 
 
 def test_unmarked_and_perfect_runs_never_count_as_realistic(tmp_path):
@@ -59,3 +59,25 @@ def test_unmarked_and_perfect_runs_never_count_as_realistic(tmp_path):
         (out / "outcome.json").write_text(json.dumps({"seconds": 10, **record}))
         with pytest.raises(ValueError, match="readings"):
             fly(tmp_path, "survey:1", 10)
+
+
+def test_controller_drop_keeps_independent_peer_video(monkeypatch):
+    import io
+    from types import SimpleNamespace
+
+    monkeypatch.syspath_prepend(str(DRONE / "fake_neo2"))
+    from aircraft import Aircraft
+
+    peer = Aircraft.__new__(Aircraft)  # No sockets in this unit test.
+    peer.args = SimpleNamespace(suspend=False, frozen=False, low_battery=False)
+    peer.receiver = SimpleNamespace(stdin=io.StringIO(), stdout=io.StringIO("null\n"))
+    peer.record_at = peer.dropped = peer.record = False
+    peer.last = peer.last_stick = peer.next_video = peer.next_push = 0
+    peer.axes = (0,) * 4
+    peer.x = peer.y = peer.z = peer.yaw = peer.pitch = peer.offset = 0
+    peer.flight, peer.video, peer.energy = "flying", b"video", 95
+    sends = []
+    peer.stream = lambda kind, payload: sends.append((kind, payload))
+    peer.physics(0.1)
+    assert sends == [(2, peer.video)]
+    assert json.loads(peer.receiver.stdin.getvalue())["battery"] == peer.energy

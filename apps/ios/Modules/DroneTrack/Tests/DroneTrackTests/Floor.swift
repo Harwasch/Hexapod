@@ -65,7 +65,9 @@ private func observeFloor(_ tracker: isolated DroneTracker, height: Double, mat:
     let packet = Telemetry(
       receivedAt: t, flight: .flying, height: height - world.launch.position.y,
       velocity: [0.3, 0, 0], attitude: .zero, gimbalPitch: pitch)
-    let p = tracker.track(view.picture, telemetry: readings.sample(packet))
+    var picture = view.picture
+    let info = readings.sample(packet, clip: &picture)
+    let p = tracker.track(picture, telemetry: info)
     if let stats = tracker.mapStats { reasons[stats.depthReason, default: 0] += 1 }
     if p.usableLock {
       locked += 1

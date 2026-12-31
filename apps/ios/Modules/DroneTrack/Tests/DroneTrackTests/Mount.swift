@@ -107,7 +107,8 @@ private func checkBlackoutDoesNotEraseTheRoom(_ tracker: isolated DroneTracker) 
     if (1...40).contains(i) {
       frame.luma = Array(repeating: 10, count: frame.luma.count)
     }
-    let value = tracker.track(frame, telemetry: readings.sample(telemetry))
+    let reading = readings.sample(telemetry, clip: &frame)
+    let value = tracker.track(frame, telemetry: reading)
     if (1...41).contains(i) {
       #expect(value.state == .lost && value.body == nil)
     } else {

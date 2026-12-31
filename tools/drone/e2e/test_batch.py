@@ -1,21 +1,22 @@
 import json
+
 import pytest
 from batch import score
 from precision import precision, recovery
 
 
 def row(i, bound=0.10):
-    return dict(
-        n=i,
-        cruise=True,
-        clearance=5,
-        camera=True,
-        moving=True,
-        lock=True,
-        bound=bound,
-        error=0.04,
-        distance=i / 10,
-    )
+    return {
+        "n": i,
+        "cruise": True,
+        "clearance": 5,
+        "camera": True,
+        "moving": True,
+        "lock": True,
+        "bound": bound,
+        "error": 0.04,
+        "distance": i / 10,
+    }
 
 
 def test_large_bounds_are_not_useful_even_without_a_single_miss():
@@ -34,7 +35,7 @@ def test_ground_recovery_requires_supported_return():
     rows = [row(i) for i in range(201)]
     rows[-2]["bound"] = 2
     precision(rows)
-    data = [dict(ground=[0, 0, 0], delivered=True, anchored=False) for _ in rows]
+    data = [{"ground": [0, 0, 0], "delivered": True, "anchored": False} for _ in rows]
     assert not recovery(data, rows)[1]
     data[-1]["anchored"] = True
     assert recovery(data, rows) == ("1 / 1 / 1", True)
@@ -46,16 +47,16 @@ def test_active_explorer_can_stall_and_dropped_frames_count(tmp_path):
     (tmp_path / "outcome.json").write_text("{}")
     with (tmp_path / "ticks.jsonl").open("w") as f:
         for i in range(200):
-            frame = dict(
-                i=i,
-                flight="flying",
-                phase="explore",
-                truth=[0, 1, -i / 20],
-                coarse=0.0,
-                close=0,
-                surface=0.01,
-                completedViews=2,
-            )
+            frame = {
+                "i": i,
+                "flight": "flying",
+                "phase": "explore",
+                "truth": [0, 1, -i / 20],
+                "coarse": 0.0,
+                "close": 0,
+                "surface": 0.01,
+                "completedViews": 2,
+            }
             if i % 2 == 0:
                 frame.update(
                     n=i // 2,
@@ -71,3 +72,12 @@ def test_active_explorer_can_stall_and_dropped_frames_count(tmp_path):
     assert measured["no_gain"] == 0.5 and measured["idle"] == 0
     assert measured["views"] == 12 and measured["values"][3] == "0.3"
     assert len((tmp_path / "coverage.jsonl").read_text().splitlines()) == 1
+
+
+def test_recovery_before_loss_does_not_cover_a_later_inflated_bound():
+    rows = [row(i) for i in range(202)]
+    rows[199]["bound"] = 0.2
+    rows[201]["bound"] = 25
+    precision(rows)
+    data = [{"ground": [0, 0, 0], "delivered": True, "anchored": True} for _ in rows]
+    assert not recovery(data, rows)[1]

@@ -41,3 +41,17 @@ import Testing
   #expect(abs(start.depth.camera.rotation.y) < 0.01)
   #expect(abs(end.depth.camera.rotation.y) < 0.01)
 }
+
+@Test func palmSpinArrivesBeforeTheOperatorAndReleaseStopsTheShake() throws {
+  let study = try PadStudy(site: "factory", seed: 4, setup: .palm)
+  let world = study.world
+  let last = try #require(study.capture().keyframes.last)
+  #expect((last.depth.camera.position - world.launch.position).norm < 0.03)
+  #expect((study.held(0.5).offset - study.held(0.6).offset).norm > 0)
+  #expect(study.held(2).offset == .zero)
+  let empty = world.render(camera: world.launch).picture
+  let held = study.palmScene(1).render(camera: world.launch).picture
+  let half = empty.luma.count / 2
+  #expect(empty.luma.prefix(half) == held.luma.prefix(half))
+  #expect(empty.luma.suffix(half) != held.luma.suffix(half))
+}

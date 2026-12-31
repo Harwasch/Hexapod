@@ -16,7 +16,8 @@ struct ScriptClock {
   mutating func at(_ index: Int, truth: (Double) -> Telemetry) -> Telemetry {
     while next <= index {
       let t = Double(next) / 20
-      var sample = truth(t)
+      // The historical comparison had a fixed 40 ms motion lag.
+      var sample = truth(t - (receiver.mode == .perfect ? 0.04 : 0))
       sample.receivedAt = t + 0.25
       receiver.enqueue(sample)
       next += 1

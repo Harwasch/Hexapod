@@ -71,8 +71,8 @@ private func surveyPrefix(_ tracker: isolated DroneTracker) throws {
       height: pose.position.y - world.launch.position.y, velocity: local,
       attitude: [0, heading, 0],
       gimbalPitch: pitch, sourceOrder: UInt64(i))
-    readings.enqueue(packet)
-    let fix = tracker.track(f, telemetry: readings.receive(at: f.time))
+    let info = readings.sample(packet, clip: &f)
+    let fix = tracker.track(f, telemetry: info)
     if ProcessInfo.processInfo.environment["TRACK_DIAGNOSTICS"] != nil, let a = tracker.mapStats {
       print(
         "grass", i, fix.state.rawValue, fix.error, fix.confidence, a.anchored, a.metric, a.bearings,

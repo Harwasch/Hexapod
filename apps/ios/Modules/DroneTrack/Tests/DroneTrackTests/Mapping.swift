@@ -64,7 +64,9 @@ private func chainBeyondTheFirstView(_ tracker: isolated DroneTracker) throws {
       receivedAt: t, flight: .flying, height: 1.3,
       velocity: XYZ(speed * sin(yaw), 0, speed * cos(yaw)), attitude: XYZ(0, yaw + 0.47, 0),
       gimbalPitch: 0)
-    let result = tracker.track(view.picture, telemetry: readings.sample(info))
+    var picture = view.picture
+    let reading = readings.sample(info, clip: &picture)
+    let result = tracker.track(picture, telemetry: reading)
     let snapshot = tracker.mapStats
     let stats = try #require(snapshot)
     if ProcessInfo.processInfo.environment["TRACK_DIAGNOSTICS"] != nil {

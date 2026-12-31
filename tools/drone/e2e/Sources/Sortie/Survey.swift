@@ -11,12 +11,21 @@ struct SurveyRoute {
   let corners: [SIMD2<Double>]
   let shape: String
 
+  var ascentEnd: Double { shape == "straight" ? 12 : 8 }
+  var descentStart: Double { shape == "straight" ? 158 : 696 }
+  var duration: Int { shape == "straight" ? 170 : 720 }
+
   init(_ world: SimulatedWorld) {
     self.world = world
     let seed = world.seed
     let width = 36 + Double(seed % 7)
     let depth = 37 + Double((seed / 3) % 5)
     let launch = SIMD2(world.launch.position.x, world.launch.position.z)
+    if world.home == 9 && launch == SIMD2(0, 50) {
+      shape = "straight"
+      corners = [launch, launch - SIMD2(0, 100)]
+      return
+    }
     let west = launch - SIMD2(width, 0)
     let far = launch - SIMD2(0, depth)
     switch seed % 3 {
@@ -44,6 +53,17 @@ struct SurveyRoute {
     func ramp(_ t: Double, _ duration: Double) -> Double {
       let u = max(0, min(1, t / duration))
       return u * u * (3 - 2 * u)
+    }
+    if shape == "straight" {
+      let h = ramp(t - 1, 11) * (1 - ramp(t - 158, 11))
+      let travel = ramp(t - 12, 70) - ramp(t - 88, 70)
+      // The controller rejects residual wind at each end of the measured leg.
+      let gust = 0.012 * sin(t * 0.7 + Double(world.seed % 997))
+      let residual = world.wind * (gust * sin(.pi * travel))
+      let delta = P(0, (5 - world.launch.position.y) * h, -100 * travel)
+      return Point(
+        position: world.launch.position + delta + residual,
+        yaw: .pi * ramp(t - 82, 6), pitch: -0.96 * h, leg: t < 85 ? 0 : 1)
     }
     let segment = min(15, max(0, Int(floor((t - 8) / 43))))
     let u = t - 8 - 43 * Double(segment)
@@ -81,7 +101,8 @@ struct SurveyRoute {
       let v = (m.position - point(t - 0.05).position) / 0.05
       let speed = P(v.x * cos(m.yaw) + v.z * sin(m.yaw), v.y, -v.x * sin(m.yaw) + v.z * cos(m.yaw))
       let phase: Telemetry.Flight =
-        t < 1 || t >= 719 ? .grounded : t < 8 ? .takingOff : t < 696 ? .flying : .landing
+        t < 1 || t >= Double(duration - 1)
+        ? .grounded : t < ascentEnd ? .takingOff : t < descentStart ? .flying : .landing
       return Telemetry(
         receivedAt: t + 0.25, flight: phase, motorsOn: phase != .grounded,
         batteryPercent: 100 - max(0, t) / 7.2, batteryCritical: t >= 648,
@@ -158,10 +179,11 @@ private func flySurvey(
   cue: String, receiver: SatelliteReceiver, tracker: isolated DroneTracker
 ) throws {
   let env = ProcessInfo.processInfo.environment
-  guard let seconds = Int(env["SORTIE_SECONDS"] ?? "720"), (1...720).contains(seconds),
+  let route = SurveyRoute(site.world)
+  guard let seconds = Int(env["SORTIE_SECONDS"] ?? String(route.duration)),
+    (1...route.duration).contains(seconds),
     site.world.home == 9
   else { throw DroneFailure.refused("Survey duration or world") }
-  let route = SurveyRoute(site.world)
   let replay: [PathSample]?
   if let path = env["SORTIE_REPLAY"] {
     let text = try String(contentsOfFile: path, encoding: .utf8)
@@ -193,7 +215,7 @@ private func flySurvey(
       throw DroneFailure.refused("Reordered survey")
     }
     let p = sample.body.position
-    if replay == nil && time >= 8 && time < 696 {
+    if replay == nil && time >= route.ascentEnd && time < route.descentStart {
       guard site.world.clearance(at: p, halfExtents: SimulatedWorld.profile.halfExtents) > 0,
         !site.world.boxes.dropFirst().contains(where: {
           $0.intersects(from: last, to: p, halfExtents: SimulatedWorld.profile.halfExtents)

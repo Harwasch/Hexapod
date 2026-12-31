@@ -76,10 +76,13 @@ def recovery(data, rows):
     visits = supported = contractions = 0
     previous = None
     loops = 0
+    needs_recovery = False
     for t, r in zip(data, rows, strict=True):
         observed = t.get("loops", 0)
         closure = observed > loops
         loops = observed
+        if r["cruise"] and r["lock"] and not r["tight"]:
+            needs_recovery = True
         patch = t.get("ground")
         if patch is not None and r["cruise"] and t["delivered"]:
             x, _, z = patch
@@ -89,11 +92,12 @@ def recovery(data, rows):
                 visits += 1
                 if r.get("tight") and r["camera"] and (closure or t["anchored"]):
                     supported += 1
-                    contractions += previous is not None and r["bound"] < previous
+                    if previous is not None and r["bound"] < previous:
+                        contractions += 1
+                        needs_recovery = False
         if r["lock"]:
             previous = r["bound"]
-    # A continuously tight flight has no inflated interval to recover from.
-    inflated = any(r["cruise"] and r["lock"] and not r["tight"] for r in rows)
-    return f"{contractions} / {supported} / {visits}", supported > 0 and (
-        not inflated or contractions > 0
+    return (
+        f"{contractions} / {supported} / {visits}",
+        supported > 0 and not needs_recovery,
     )
