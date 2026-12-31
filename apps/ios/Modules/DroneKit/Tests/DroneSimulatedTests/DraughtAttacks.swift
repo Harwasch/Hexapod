@@ -32,3 +32,18 @@ import Testing
     if after.contact { #expect(after.truth.velocity.x > 0.7) }
   }
 }
+
+@Test func shelfAndCornersShareOneWashAllowance() {
+  let world = SimulatedWorld(home: 1)
+  let books = world.boxes.filter { $0.finish == .enamel && $0.low.y == 0.92 }
+  #expect(books.count == 15)
+  let book = books[7]
+  for gap in [0.05, 0.20, 0.35, 0.46] {
+    let point = SIMD3(book.high.x + gap, 1.02, (book.low.z + book.high.z) / 2)
+    let wash = world.obstaclePush(at: point)
+    let speed = (wash * wash).sum().squareRoot()
+    let nearest = world.boxes.filter { $0.high.y > 0 }.map { $0.distance(from: point) }.min()!
+    #expect(speed > 0)
+    #expect(speed <= 0.12 * max(0, 1 - nearest / 0.47) + 1e-12)
+  }
+}
