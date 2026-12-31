@@ -337,8 +337,10 @@ public struct FlightGuardCore: Sendable {
     let vertical = body.rotation.rotate(SIMD3(0, 1, 0))
     let tilt = atan2(hypot(vertical.x, vertical.z), vertical.y)
     let heading = !coarse && headingOffset != nil ? body.rotation.heading : nil
-    let sweptBody = profile.sweptBody(heading: heading, age: age,
-      rate: max(peakYawRate, min(abs(wish.turn), full.turn)), tilt: tilt)
+    let yawRate = max(peakYawRate, min(abs(wish.turn), full.turn))
+    let sweptBody = profile.sweptBody(heading: heading, age: age, rate: yawRate, tilt: tilt)
+    let headingError = DroneProfile.headingError(age: age, rate: max(0.1, yawRate))
+    let transverse = sin(min(Double.pi / 2, headingError))
     let box = sweptBody + SIMD3(repeating: margin)
     let launching = down && command == .takeOff
     if !launching && (wish.phase == .land || wish.phase == .done) { seeking = seeking ?? .explorer }
@@ -387,7 +389,7 @@ public struct FlightGuardCore: Sendable {
       let path = stop(peak)
       let radius = proofPose.sweepBound(age: age, speed: peak, braking: brake,
         wind: profile.wind + maxWash)
-      let excursion = radius + drift + discrepancy + path * (1 + sin(0.15 + 0.1 * reaction))
+      let excursion = radius + drift + discrepancy + path * (1 + transverse)
       rotorWashAllowance = Airflow.wash(at: position, excursion: excursion, in: space)
     }
     let emergencyWind = profile.wind + rotorWashAllowance
@@ -425,7 +427,7 @@ public struct FlightGuardCore: Sendable {
       // A direction-dependent drift bound should shrink with the distance we actually
       // authorize. Otherwise a long hypothetical stop can seal even a short safe move.
       func fits(_ distance: Double) -> Bool {
-        let spread = distance * hypot(unit.x, unit.z) * sin(0.15 + 0.1 * reaction)
+        let spread = distance * hypot(unit.x, unit.z) * transverse
         let extra = max(0, proofRadius(distance) + 0.08 - margin)
         let swept = envelope + SIMD3(spread + extra, extra, spread + extra)
         let end = position + unit * distance
@@ -501,7 +503,9 @@ public struct FlightGuardCore: Sendable {
       let recoveryCap = min(0.25, cruise, full.right, full.forward, full.up)
       let recoveryRadius = proofPose.sweepBound(age: age, speed: max(momentum, recoveryCap),
         braking: brake, wind: profile.wind + maxWash)
+      let sideways = stop(max(momentum, recoveryCap)) * transverse
       let recoveryBox = currentBox + SIMD3(repeating: max(0, 0.08 + recoveryRadius - margin))
+        + SIMD3(sideways, 0, sideways)
       if !coarse, seeking == nil, agrees, mapCeiling.isFinite, recoveryBox.valid,
         position.y + recoveryBox.y < ceiling,
         let end = boundary.entry(from: position, box: recoveryBox, previous: inside, space: space) {
@@ -561,7 +565,7 @@ public struct FlightGuardCore: Sendable {
       !coarse, seeking == nil, !turning, age <= 0.15 {
       let reach = max(free, stop(momentum))
       let side = 1 + sweptBody.max() + 0.08 + proofRadius(reach) + drift
-        + discrepancy + reach * (1 + sin(0.15 + 0.1 * reaction))
+        + discrepancy + reach * (1 + transverse)
       if Airflow.surveyed(at: position, radius: side, in: space) {
         air = previousAir
         air.observe(position: position, poseAt: pose.time, motionAt: t.receivedAt,

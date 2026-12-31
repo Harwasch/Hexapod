@@ -35,7 +35,7 @@ private struct PassageBudget {
     return x * cos(0.15) + z * sin(0.15)
       + hypot(x, z) * (1 - cos(0.20)) + 0.032 * sin(0.20)
   }
-  var spread: Double { stop * sin(0.15 + 0.1 * (age + 0.35)) }
+  var spread: Double { stop * sin(0.15 + 0.1 * (age + 0.63)) }
   var half: Double {
     body + spread + 0.08 + max(capture, 0.03) + (roomAir + 0.12) * windTime + rateError * elapsed
   }
