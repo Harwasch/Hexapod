@@ -137,8 +137,10 @@ import Upload
   }
 
   func canDelete(_ capture: LocalCapture) -> Bool {
-    guard !capture.quarantined, !busy(capture.id) else { return false }
-    return owns(capture) && (states[capture.id] ?? saved(capture))?.uploadComplete == true
+    guard owns(capture), !capture.quarantined, !busy(capture.id) else { return false }
+    if capture.interrupted { return !RecordingDirectories.shared.contains(capture.directory) }
+    guard let state = states[capture.id] ?? saved(capture) else { return issues[capture.id] != nil }
+    return state.uploadComplete || state.lastError != nil || state.paused == true
   }
 
   /// Nothing here is sending, preparing or refining the scan.

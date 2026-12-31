@@ -42,7 +42,19 @@ struct AccountUploadTests {
     var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(state)) as? [String: Any])
     json["paused"] = true
     state = try JSONDecoder().decode(UploadState.self, from: JSONSerialization.data(withJSONObject: json))
-    #expect(!queue.canDelete(LocalCapture(directory: path, upload: state)))
+    let paused = LocalCapture(directory: path, upload: state)
+    #expect(queue.canDelete(paused))
+    #expect(StoredScans.candidate(paused, api: root) == nil)
+    try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let frames = path.appendingPathComponent("frames.jsonl")
+    try Data([1]).write(to: frames)
+    let interrupted = LocalCapture(directory: path, upload: nil)
+    #expect(queue.canDelete(interrupted))
+    StoredScans.clear(interrupted)
+    #expect(FileManager.default.fileExists(atPath: frames.path))
+    try FileManager.default.removeItem(at: frames)
+    #expect(!queue.canDelete(LocalCapture(directory: path, upload: nil)))
     state.storedInCloud = true
     #expect(queue.canDelete(LocalCapture(directory: path, upload: state)))
   }
