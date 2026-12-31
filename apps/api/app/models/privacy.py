@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Identity, String
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Identity, Index, String, text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -11,6 +11,16 @@ from app.models.base import Base, UUIDPrimaryKeyMixin, utcnow
 
 class Consent(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "consents"
+    __table_args__ = tuple(
+        Index(
+            f"current_{who}_consent",
+            f"{who}_id",
+            "document",
+            unique=True,
+            postgresql_where=text("withdrawn_at IS NULL"),
+        )
+        for who in ("person", "guest")
+    )
     person_id: Mapped[UUID | None] = mapped_column(ForeignKey("people.id", ondelete="CASCADE"))
     guest_id: Mapped[UUID | None] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"))
     guest_capture_id: Mapped[UUID | None] = mapped_column(
