@@ -631,11 +631,11 @@ def finish_accounts(
     now = now or utcnow()
     done = 0
     from app.config import get_settings
-    from app.services import place_retention
+    from app.services import place_retention, signin
 
     if blocked is None:
         blocked = retire_billing(db, now - place_retention.RETENTION)
-    hosted = get_settings().auth_self_hosted
+    switched_on = get_settings().auth_self_hosted
     if audit.enabled(db):
         from app.services.account_deletion import schedule_empty_teams
 
@@ -664,6 +664,8 @@ def finish_accounts(
     for account in db.scalars(pending.execution_options(populate_existing=True)):
         if account.id in blocked or account.billing_state:
             continue
+        # Someone who moved to the sign-in service keeps rows there after going back.
+        hosted = switched_on or signin.kept(db, account.principal_id)
         if hosted and account.deleted_at and account.deleted_at > now - place_retention.RETENTION:
             continue
         if db.scalar(select(Scene.id).where(Scene.owner_id == account.id).limit(1)):
@@ -699,10 +701,12 @@ def finish_accounts(
             db.execute(delete(InviteDelivery).where(InviteDelivery.account_id == account.id))
             audit.record(db, account.id, "organization.purged", account.id)
         else:
-            if hosted and person:
-                db.execute(text("SELECT auth.erase_user(:person)"), {"person": person.id})
             if person:
                 audit.record(db, account.id, "person.purged", person.id)
+            if hosted and person:
+                person.deleted_at = person.deleted_at or account.deleted_at
+                db.flush()
+                db.execute(text("SELECT auth.erase_user(:person)"), {"person": person.id})
             erase_identity(db, person, addresses)
             audit.record(db, account.id, "account.purged", account.id)
         account.settings = {}

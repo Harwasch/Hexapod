@@ -33,6 +33,10 @@ export function options(env, database, send, providers, path, previous) {
     haveIBeenPwned(),
     emailOTP({
       storeOTP: "hashed",
+      // The budgets limit guessing. Three wrong tries by a stranger must not
+      // spend the code its owner is about to type.
+      otpLength: 8,
+      allowedAttempts: 1000,
       async sendVerificationOTP({ email, otp, type }) {
         await send({ email, otp, type });
       },
@@ -123,7 +127,12 @@ export function options(env, database, send, providers, path, previous) {
     baseURL: origin,
     basePath: "/auth",
     trustedOrigins,
-    advanced: { cookiePrefix: "teloverse", useSecureCookies: origin.startsWith("https:") },
+    advanced: {
+      cookiePrefix: "teloverse",
+      useSecureCookies: origin.startsWith("https:"),
+      // "uuid" also keeps the library's single-use ids. A function would drop them.
+      database: { generateId: "uuid" },
+    },
     telemetry: { enabled: false },
     logger: { disabled: true },
     rateLimit: { enabled: false },
@@ -159,6 +168,10 @@ export function options(env, database, send, providers, path, previous) {
             if (prior && prior.userId !== session.userId) return false;
             // Only a completed primary login or a pending challenge starts a new clock.
             let method = prior?.method ?? "primary";
+            // The replacement of a login that gave up its second step proves the first
+            // one only. A company login stays marked, so leaving the company still ends it.
+            if (prior && previous.lowered)
+              method = method.replace(/^(?:totp|backup|passkey)(?::|$)/, "") || "primary";
             if (!prior) {
               if (path === "/two-factor/verify-totp") method = "totp";
               if (path === "/two-factor/verify-backup-code") method = "backup";
@@ -177,6 +190,9 @@ export function options(env, database, send, providers, path, previous) {
             }
             return { data: { ...session, loginAt: prior?.loginAt ?? new Date(), method } };
           },
+          after: async (session) => {
+            previous.made = session.id;
+          },
         },
       },
     },
@@ -189,7 +205,10 @@ export function options(env, database, send, providers, path, previous) {
     emailVerification: { sendOnSignUp: false, sendVerificationEmail: mail("verify") },
     user: { changeEmail: { enabled: true, sendChangeEmailConfirmation: mail("confirm") } },
     account: {
-      accountLinking: { enabled: previous.google === true, disableImplicitLinking: true },
+      accountLinking: {
+        enabled: previous.google === true || previous.apple === true,
+        disableImplicitLinking: true,
+      },
       encryptOAuthTokens: true,
     },
     socialProviders,

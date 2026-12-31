@@ -1,4 +1,4 @@
-import { returnTrip } from "./return.mjs";
+import { returnTrip, returnConflicts } from "./return.mjs";
 import assert from "node:assert/strict";
 import pg from "pg";
 import { migrate } from "../migrate.mjs";
@@ -63,8 +63,11 @@ export async function database(url) {
     await c.end();
   }
   console.info("PASS isolated roles and repeat migrations");
-  await returnTrip(admin);
-  console.info("PASS return after login, changes, new signups, erasure and conflicts");
+  // Reported with the flows, so that a removed rule names this check.
+  const back = ["going back survives reused, swapped and squatted addresses"];
+  await returnTrip(admin)
+    .then(() => returnConflicts(admin))
+    .catch((error) => back.push(error.message));
   const old = "https://old.example.com",
     next = "https://new.example.com",
     user = id();
@@ -114,5 +117,5 @@ export async function database(url) {
   await app.end();
   await admin.query("DELETE FROM public.people WHERE id=$1", [person]);
   console.info("PASS delayed erasure and tombstones");
-  return { admin, connectionString: role("signin_runtime") };
+  return { admin, connectionString: role("signin_runtime"), checks: [back] };
 }

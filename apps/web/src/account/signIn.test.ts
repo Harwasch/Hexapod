@@ -291,38 +291,62 @@ it("keeps company and directory operations behind their own switches", async () 
   }
 });
 
-it("offers email proof then a fresh provider connection without losing the person", async () => {
-  const assign = vi.fn(),
-    origin = "https://app.example.com";
-  vi.stubGlobal("location", { origin, search: "?connect=google", assign });
-  const fetch = vi
-    .fn()
-    .mockResolvedValueOnce(Response.json({ success: true }))
-    .mockResolvedValueOnce(Response.json({ user: {} }))
-    .mockResolvedValueOnce(Response.json({ session: { token: "x.y.z" } }))
-    .mockResolvedValueOnce(Response.json({ url: "https://accounts.google.com/authorize" }))
-    .mockResolvedValueOnce(new Response(null, { status: 204 }));
-  vi.stubGlobal("fetch", fetch);
-  const client = adapter();
-  const journey = client.connection();
-  expect(journey?.provider).toBe("google");
-  await journey?.send("sample@example.com");
-  expect(await client.signIn("email-otp", { email: "sample@example.com", otp: "fixture" })).toBe(
-    "signed-in",
-  );
-  await journey?.finish();
-  expect(assign).toHaveBeenCalledWith("https://accounts.google.com/authorize");
-  await client.security.unlink("google");
-  for (const [n, type] of [
-    [3, "link"],
-    [4, "unlink"],
-  ] as const) {
-    expect(fetch).toHaveBeenNthCalledWith(
-      n + 1,
-      "/auth/security",
-      expect.objectContaining({ body: JSON.stringify({ type, provider: "google" }) }),
+it.each([
+  ["google", "https://accounts.google.com"],
+  ["apple", "https://appleid.apple.com"],
+])(
+  "offers email proof then a fresh %s connection without losing the person",
+  async (name, provider) => {
+    const assign = vi.fn(),
+      origin = "https://app.example.com";
+    vi.stubGlobal("location", { origin, search: "?connect=" + name, assign });
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ success: true }))
+      .mockResolvedValueOnce(Response.json({ user: {} }))
+      .mockResolvedValueOnce(Response.json({ session: { token: "x.y.z" } }))
+      .mockResolvedValueOnce(Response.json({ url: provider + "/authorize" }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetch);
+    const client = adapter();
+    const journey = client.connection();
+    expect(journey?.provider).toBe(name);
+    await journey?.send("sample@example.com");
+    expect(await client.signIn("email-otp", { email: "sample@example.com", otp: "fixture" })).toBe(
+      "signed-in",
     );
-  }
+    await journey?.finish();
+    expect(assign).toHaveBeenCalledWith(provider + "/authorize");
+    await client.security.unlink(name);
+    for (const [n, type] of [
+      [3, "link"],
+      [4, "unlink"],
+    ] as const) {
+      expect(fetch).toHaveBeenNthCalledWith(
+        n + 1,
+        "/auth/security",
+        expect.objectContaining({ body: JSON.stringify({ type, provider: name }) }),
+      );
+    }
+  },
+);
+it("lists the connections a person can disconnect", async () => {
+  const read = (connections: unknown) => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(
+          Response.json({ person, org, twoStep: false, sessions: [], passkeys: [], connections }),
+        ),
+    );
+    return adapter().security.read();
+  };
+  vi.stubEnv("VITE_SSO", "true");
+  expect((await read(["google", "work"])).connections).toEqual(["google", "work"]);
+  for (const wrong of ["google", [1], [""]]) await expect(read(wrong)).rejects.toThrow();
+  vi.stubEnv("VITE_SSO", "false");
+  expect((await read(["google", "work"])).connections).toEqual(["google"]);
 });
 it("limits connection hints to enabled providers and exact trusted origins", async () => {
   const assign = vi.fn(),

@@ -1,5 +1,6 @@
 import { remember, consume, browserCookie, unlink } from "./provider.mjs";
 import { reserve, sends } from "./budgets.mjs";
+import { carried, recognise, know, keep } from "./browser.mjs";
 import { directory } from "./directory.mjs";
 import pg from "pg";
 import { betterAuth } from "better-auth";
@@ -62,6 +63,25 @@ function json(body, status = 200, headers = privacy) {
     ? new Response(null, { status, headers })
     : Response.json(body, { status, headers });
 }
+// The browser sends its origin with the button's form only when the page may
+// name itself as the source. One short sentence answers, never raw data.
+function page(content, status = 200) {
+  return new Response(
+    '<!doctype html><html lang="en"><meta name="viewport" content="width=device-width"><meta name="referrer" content="same-origin"><title>Confirm email</title>' +
+      content,
+    {
+      status,
+      headers: {
+        ...privacy,
+        "Referrer-Policy": "same-origin",
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Security-Policy":
+          "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      },
+    },
+  );
+}
+const expired = () => page("<p>This link has expired.</p>", 401);
 function eligible(path, env, method) {
   if (env.SSO === "true") {
     if (path === "/sign-in/sso" || /^\/sso\/saml2\/sp\/acs\/[\w-]+$/.test(path))
@@ -86,8 +106,8 @@ function challenge(cookies) {
     .find((c) => /^(?:__Secure-)?teloverse\.two_factor=.+/.test(c));
   return pair ? digest(pair) : null;
 }
-export async function limits(db, ip, email, path) {
-  return reserve(db, ip, email, path, refuse);
+export async function limits(db, ip, email, path, known) {
+  return reserve(db, ip, email, path, refuse, known);
 }
 async function read(request) {
   const reader = request.body?.getReader();
@@ -125,7 +145,8 @@ export async function security(db, req, env, path, input, session, call) {
       info.denied ||
       info.person !== person ||
       info.org !== org ||
-      (info.suspended && req.method !== "GET")
+      // A team's state never holds a person to their own connection.
+      (info.suspended && req.method !== "GET" && input.type !== "unlink")
     )
       refuse(403);
     return info;
@@ -133,12 +154,13 @@ export async function security(db, req, env, path, input, session, call) {
   const info = await context();
   if (info.missing && (req.method !== "GET" || path !== "/security")) {
     const allowed =
-      info.missing === "company_login_required"
+      (input.type === "unlink" && path === "/security") ||
+      (info.missing === "company_login_required"
         ? input.type === "link" && input.provider === info.provider && path === "/security"
         : info.missing === "two_step_required" &&
           (path === "/security/two-step/enroll" ||
             input.type === "enable" ||
-            path.startsWith("/passkey/"));
+            path.startsWith("/passkey/")));
     if (!allowed) refuse(403, info.missing);
   }
   if (path.startsWith("/passkey/")) {
@@ -165,6 +187,11 @@ export async function security(db, req, env, path, input, session, call) {
       'SELECT id FROM "session" WHERE "userId"=$1 AND "expiresAt">now() ORDER BY "createdAt" DESC',
       [user.id],
     );
+    const { rows: linked } = await db.query(
+      `SELECT DISTINCT "providerId" AS name FROM account
+       WHERE "userId"=$1 AND "providerId"<>'credential' ORDER BY 1`,
+      [user.id],
+    );
     if (info.policy) {
       if (env.SSO !== "true") {
         delete info.policy.company;
@@ -179,6 +206,7 @@ export async function security(db, req, env, path, input, session, call) {
       provider: env.SSO === "true" ? info.provider : undefined,
       twoStep: user.twoFactorEnabled === true,
       policy: info.policy,
+      connections: linked.map((entry) => entry.name),
       passkeys: keys.map((k) => ({
         id: k.id,
         name: k.name || "Passkey",
@@ -195,13 +223,18 @@ export async function security(db, req, env, path, input, session, call) {
   if (["disable", "email", "password", "enable"].includes(action))
     await fresh(db, action === "enable" ? "disable" : action, s.id);
   switch (action) {
-    case "link":
-    case "unlink": {
+    case "unlink":
+      if (!input.provider || typeof input.provider !== "string" || input.provider === "credential")
+        refuse(400);
+      await fresh(db, "disable", s.id);
+      await unlink(db, user, input.provider, refuse);
+      break;
+    case "link": {
       const provider = input.provider;
       if (!provider || typeof provider !== "string") refuse(400);
-      const google = provider === "google";
-      if (google) {
-        if (!JSON.parse(env.AUTH_SOCIAL ?? "{}").google) refuse(403);
+      const social = ["google", "apple"].includes(provider);
+      if (social) {
+        if (!JSON.parse(env.AUTH_SOCIAL ?? "{}")[provider]) refuse(403);
       } else {
         const entry =
           env.SSO === "true" &&
@@ -215,15 +248,11 @@ export async function security(db, req, env, path, input, session, call) {
           refuse(403);
       }
       await fresh(db, "disable", s.id);
-      if (action === "unlink") {
-        await unlink(db, user, provider, refuse);
-        break;
-      }
       if (!user.emailVerified) refuse(403);
       const callbackURL = env.AUTH_ORIGIN + "/scene.html";
       return call(
-        google ? "/link-social" : "/sign-in/sso",
-        google
+        social ? "/link-social" : "/sign-in/sso",
+        social
           ? { provider, callbackURL, disableRedirect: true }
           : { providerId: provider, callbackURL },
         undefined,
@@ -290,7 +319,7 @@ export async function handle(req, env, db, path, transport, createAuth = betterA
     const cookies = (req.headers.get("cookie") ?? "")
       .split(";")
       .map((x) => x.trim())
-      .filter((x) => /^(?:__Secure-)?teloverse\./.test(x));
+      .filter((x) => /^(?:__Secure-)?teloverse\.(?!known=)/.test(x));
     headers.set("cookie", cookies.join("; "));
     if (req.headers.has("origin")) headers.set("origin", req.headers.get("origin"));
   } else headers.set("authorization", req.headers.get("authorization") ?? "");
@@ -314,17 +343,21 @@ export async function handle(req, env, db, path, transport, createAuth = betterA
     }
     if (!input || Array.isArray(input) || typeof input !== "object") refuse(400);
   }
+  const address = typeof input.email === "string" ? input.email : null;
+  const browser = scim ? null : carried(req, env, url.protocol === "https:");
   const refund = await limits(
     db,
-    transport.ip ?? req.headers.get("cf-connecting-ip") ?? "unknown",
-    typeof input.email === "string" ? input.email : null,
+    transport.ip ?? "unknown",
+    address,
     path,
+    await recognise(db, browser, address),
   );
   if (Math.random() < 0.01) {
     await db.query("DELETE FROM budget WHERE starts<now()-interval '1 day'");
     await db.query("DELETE FROM company_challenge WHERE expires_at<now()");
     await db.query("DELETE FROM provider_intent WHERE expires_at<now()");
     await db.query("DELETE FROM email_change WHERE expires_at<now()");
+    await db.query("DELETE FROM known_browser WHERE expires_at<now()");
   }
   if (path === "/challenge")
     return json({
@@ -358,27 +391,28 @@ export async function handle(req, env, db, path, transport, createAuth = betterA
       refuse(403);
     if (path === "/sign-in/sso") input = { providerId: provider, callbackURL: input.callbackURL };
   }
-  const deactivate = scim && (await directory(db, env, req, input, path, refuse));
-  if (deactivate) {
-    // A replacement that removes access may not write other fields on a lapsed plan.
-    input = {
-      schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
-      Operations: [{ op: "replace", path: "active", value: false }],
-    };
-  }
-  const callback = path.startsWith("/sso/") || path === "/callback/google";
+  let deactivate = false;
+  if (scim) ({ input, deactivate } = await directory(db, env, req, input, path, refuse));
+  // Apple posts its answer. The library turns that into the GET that finishes it.
+  const callback = path.startsWith("/sso/") || (path.startsWith("/callback/") && !apple);
   const providerId = path.split("/").pop();
   const intent = callback ? await consume(db, req, url, raw, providerId, acs, refuse) : null;
   const previous = {
     google: !!intent?.user && providerId === "google",
+    apple: !!intent?.user && providerId === "apple",
     async resolve(provider, address) {
       if (intent?.user)
         return intent.email === address
           ? { action: "link", userId: intent.user, profile: "preserve" }
           : { action: "reject", code: "ADDRESS_MISMATCH" };
       const {
-        rows: [{ uid }],
-      } = await db.query("SELECT first_company($1,$2) AS uid", [address, provider]);
+        rows: [{ uid, closed }],
+      } = await db.query(
+        `SELECT first_company($1,$2) AS uid,EXISTS(SELECT FROM "user" u JOIN account a ON a."userId"=u.id
+           WHERE u.email=$1 AND a."providerId"=$2 AND NOT company_member(u.id,$2)) AS closed`,
+        [address, provider],
+      );
+      if (closed) return { action: "reject", code: "NOT_A_MEMBER" };
       return uid ? { action: "link", userId: uid, profile: "preserve" } : { action: "continue" };
     },
   };
@@ -397,44 +431,40 @@ export async function handle(req, env, db, path, transport, createAuth = betterA
     const tokens = url.searchParams.getAll("token");
     if (tokens.length !== 1 || !tokens[0]) refuse(400);
     if (req.method === "GET")
-      return new Response(
-        '<!doctype html><meta name="referrer" content="no-referrer"><title>Confirm email</title><form method="post"><button>Confirm email</button></form>',
-        {
-          headers: {
-            ...privacy,
-            "Content-Type": "text/html; charset=utf-8",
-            "Content-Security-Policy":
-              "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
-          },
-        },
-      );
+      return page('<form method="post"><button>Confirm email</button></form>');
     url.search = "";
     url.searchParams.set("token", tokens[0]);
     const {
       rows: [entry],
     } = await db.query(
-      "DELETE FROM email_change WHERE digest=$1 AND expires_at>now() RETURNING sid",
+      "DELETE FROM email_change WHERE digest=$1 AND expires_at>now() RETURNING sid,expires_at",
       [digest(tokens[0])],
     );
-    if (!entry) refuse(401);
-    await fresh(db, "email", entry.sid);
+    if (!entry) return expired();
+    // The request itself needed a fresh login. Its five minutes cover both
+    // mails, as long as the login that asked is still signed in.
     previous.confirming = entry.sid;
+    previous.deadline = entry.expires_at;
     previous.current = (
-      await db.query('SELECT id,"userId","loginAt",method FROM "session" WHERE id=$1', [entry.sid])
+      await db.query(
+        'SELECT id,"userId","loginAt",method FROM "session" WHERE id=$1 AND "expiresAt">now()',
+        [entry.sid],
+      )
     ).rows[0];
-    if (!previous.current) refuse(401);
+    if (!previous.current) return expired();
     headers.delete("cookie");
   }
   const send = transport.send ?? makeSender(env);
   async function deliver(message) {
     if (message.url) {
+      previous.forwarded = true;
       const sid = previous.confirming ?? previous.current?.id;
       if (!sid) refuse(403);
       const token = new URL(message.url).searchParams.get("token");
-      await db.query("INSERT INTO email_change VALUES($1,$2,now()+interval '5 minutes')", [
-        digest(token),
-        sid,
-      ]);
+      await db.query(
+        "INSERT INTO email_change VALUES($1,$2,coalesce($3,now()+interval '5 minutes'))",
+        [digest(token), sid, previous.deadline],
+      );
     }
     if (transport.after && !sends(path)) return transport.after(() => send(message));
     return send(message);
@@ -516,11 +546,17 @@ export async function handle(req, env, db, path, transport, createAuth = betterA
     }
     return json(data, 200, out);
   }
+  async function known(reply) {
+    if (previous.made)
+      await know(db, previous.made, browser, env, url.protocol === "https:", reply.headers);
+    return reply;
+  }
   if (protectedPaths.has(path)) {
     const session = await auth.api.getSession({ headers });
     if (!session) refuse(401);
     previous.current = session.session;
-    return security(db, req, env, path, input, session, call);
+    previous.lowered = path === "/security" && input.type === "disable";
+    return known(await security(db, req, env, path, input, session, call));
   }
   if (sends(path) && transport.after) {
     if (
@@ -533,7 +569,12 @@ export async function handle(req, env, db, path, transport, createAuth = betterA
     transport.after(() => call(path, input));
     return json({ success: true });
   }
-  const result = await call(path, input);
+  if (path === "/sign-out" && browser) await keep(db, browser);
+  const result = await known(await call(path, input));
+  if (confirm) {
+    if (!result.ok) return expired();
+    return page(previous.forwarded ? "<p>Check your new inbox.</p>" : "<p>Email changed.</p>");
+  }
   if (result.ok) await refund();
   return result;
 }

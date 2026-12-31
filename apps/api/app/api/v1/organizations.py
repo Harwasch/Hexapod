@@ -12,13 +12,12 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import AwareDatetime
-from sqlalchemy import Select, delete, or_, select, text
+from sqlalchemy import Select, delete, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, SettingsDep
 from app.api.gate import LINK_PREFIX, RANK, lock_member
-from app.api.v1 import account
-from app.api.v1.account import SignedIn, own_place
+from app.api.v1.account import SignedIn, own_place, require_recent_login
 from app.models.account import (
     FOUNDER_ACCOUNT_ID,
     Account,
@@ -49,6 +48,8 @@ from app.services.entitlements import limits, plan_for, read_only
 from app.services.errors import ConflictError, ForbiddenError, InvalidInputError, NotFoundError
 from app.services.ratelimit import client_key, limits_of
 
+INVITE_LIFE = timedelta(days=7)
+
 router = APIRouter(tags=["organizations"])
 
 
@@ -67,10 +68,6 @@ def describe(org: Account, role: str, settings: SettingsDep) -> schema.Organizat
             plan=plan_for(settings, org),
         )
     )
-
-
-def require_fresh_sign_in(caller: SignedIn, db: DbSession, request: Request) -> None:
-    account.require_fresh_sign_in(caller, db, request)
 
 
 @router.get("/people/me")
@@ -122,7 +119,7 @@ def create_team(
     settings: SettingsDep,
     request: Request,
 ) -> schema.OrganizationRead:
-    require_fresh_sign_in(caller, db, request)
+    require_recent_login(caller, db, request)
     person = db.get_one(Person, caller.person_id, with_for_update=True)
     if person.deleted_at:
         raise ForbiddenError("Account unavailable.")
@@ -137,7 +134,7 @@ def create_team(
     return describe(org, "owner", settings)
 
 
-@router.post("/organization/transfer", dependencies=[Depends(require_fresh_sign_in)])
+@router.post("/organization/transfer", dependencies=[Depends(require_recent_login)])
 def transfer(
     caller: SignedIn, value: schema.Transfer, db: DbSession, settings: SettingsDep
 ) -> schema.OrganizationRead:
@@ -162,7 +159,7 @@ def transfer(
     return describe(org, "admin", settings)
 
 
-@router.delete("/organization", status_code=202, dependencies=[Depends(require_fresh_sign_in)])
+@router.delete("/organization", status_code=202, dependencies=[Depends(require_recent_login)])
 def delete_organization(caller: SignedIn, db: DbSession) -> schema.OrganizationDeletion:
     org = lock_member(db, caller)
     if org.kind != "team":
@@ -383,7 +380,7 @@ def send(request: Request, db: Session, row: OrganizationInvite) -> schema.Organ
     sender = invite_mail.delivery(request)
     secret = secrets.token_urlsafe(32)
     row.token_hash = place_keys.digest(secret)
-    row.expires_at = utcnow() + timedelta(days=7)
+    row.expires_at = utcnow() + INVITE_LIFE
     db.flush()
     audit.record(db, row.account_id, "invite.sent", row.id, role=row.role)
     db.commit()
@@ -475,11 +472,7 @@ def accept_invite(
         if row.role == "owner":
             signin.fresh(db, caller.signin_session, "transfer", legacy_time=caller.auth_time)
             signin.check_recovery(db, org.id, person.id)
-        if db.scalar(
-            text("SELECT 1 FROM signin_removed WHERE account_id=:org AND person_id=:person"),
-            {"org": org.id, "person": person.id},
-        ):
-            raise NotFoundError("invitation", "")
+        signin.welcome_back(db, org.id, person.id, row.expires_at - INVITE_LIFE)
     if person.deleted_at or person.email != caller.email:
         raise NotFoundError("invitation", "")
     if db.get(Membership, (org.id, person.id)):

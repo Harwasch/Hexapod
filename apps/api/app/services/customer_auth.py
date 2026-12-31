@@ -7,11 +7,12 @@ origin of the auth URL, and expires tokens after 15 minutes. Its public keys are
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
-from threading import Lock
+from threading import Condition
 from time import monotonic
 from urllib.parse import urlsplit
 
@@ -27,6 +28,8 @@ from app.models.scene import Scene
 from app.models.site import Site
 from app.services.errors import ConflictError, KeysUnavailableError, UnauthorizedError
 from app.services.identity import principal_id
+
+log = logging.getLogger(__name__)
 
 ALGORITHMS = ["EdDSA", "ES256", "RS256"]
 
@@ -55,34 +58,53 @@ def jwks_url(settings: Settings) -> str:
 
 
 class SigningKeys(jwt.PyJWKClient):
-    """One refresh per issuer per process, including misses and failed fetches."""
+    """One refresh per issuer per process at a time, including misses and failed fetches.
+
+    A refresh that brings no usable key, whatever the reason, is an outage: the keys already
+    known stay good for ten minutes, and everyone else is told to try again."""
 
     def __init__(self, url: str) -> None:
         super().__init__(url, lifespan=300, timeout=5)
-        self.lock = Lock()
+        self.lock = Condition()
         self.good: dict[str, jwt.PyJWK] = {}
         self.fetched = float("-inf")
         self.attempt = float("-inf")
         self.offline = False
+        self.busy = False
 
     def lookup(self, kid: str) -> jwt.PyJWK:
         with self.lock:
             now = monotonic()
-            if now - self.attempt >= 15 and (kid not in self.good or now - self.fetched >= 300):
-                self.attempt = now
-                try:
-                    keys = self.get_signing_keys(refresh=True)
-                except jwt.PyJWKClientConnectionError:
-                    self.offline = True
-                else:
-                    self.good = {k.key_id: k for k in keys if k.key_id}
-                    self.fetched = now
-                    self.offline = False
+            stale = kid not in self.good or now - self.fetched >= 300
+            mine = stale and not self.busy and now - self.attempt >= 15
+            if mine:
+                self.busy, self.attempt = True, now
+            elif not self.good:
+                # Nothing to go by yet. The fetch in flight gives up by itself.
+                self.lock.wait_for(lambda: not self.busy, timeout=10)
+        if mine:
+            self._refresh()
+        with self.lock:
             if kid in self.good and monotonic() - self.fetched < 600:
                 return self.good[kid]
-            if self.offline:
+            # While a refresh runs, an unknown key may be a new one on its way.
+            if self.offline or self.busy:
                 raise jwt.PyJWKClientConnectionError("Signing keys unavailable")
             raise jwt.PyJWKClientError("Unknown signing key")
+
+    def _refresh(self) -> None:
+        keys: dict[str, jwt.PyJWK] = {}
+        try:
+            keys = {k.key_id: k for k in self.get_signing_keys(refresh=True) if k.key_id}
+        except Exception as error:  # a page, other JSON or a reset is an outage too
+            log.warning("Signing keys unavailable (%s)", type(error).__name__)
+        finally:
+            with self.lock:
+                if keys:
+                    self.good, self.fetched = keys, self.attempt
+                self.offline = not keys
+                self.busy = False
+                self.lock.notify_all()
 
 
 @lru_cache(maxsize=4)

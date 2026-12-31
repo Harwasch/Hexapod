@@ -68,14 +68,14 @@ export function mock(mail) {
         issuer =
           provider === "google" ? "https://accounts.google.com" : "https://appleid.apple.com";
       const id_token = await new SignJWT({
-        email: mail.unverified ?? provider + "@example.com",
+        email: mail.social ?? mail.unverified ?? provider + "@example.com",
         email_verified: !mail.unverified,
         name: "Test",
       })
         .setProtectedHeader({ alg: "RS256", kid: "test" })
         .setIssuedAt()
         .setAudience("proof")
-        .setSubject(mail.unverified ? "unverified" : provider)
+        .setSubject(mail.social ?? (mail.unverified ? "unverified" : provider))
         .setExpirationTime("5m")
         .setIssuer(issuer)
         .sign(keys.privateKey);
@@ -112,6 +112,7 @@ export function samlResponse(url, kind, acs) {
   if (kind === "independent") xml = xml.replaceAll("saml@example.com", "independent@example.com");
   if (kind === "first") xml = xml.replaceAll("saml@example.com", "first@example.com");
   if (kind === "domain") xml = xml.replaceAll("saml@example.com", "other@outside.example.com");
+  if (kind.startsWith("as:")) xml = xml.replaceAll("saml@example.com", kind.slice(3));
   const canonicalizationAlgorithm = "http://www.w3.org/2001/10/xml-exc-c14n#",
     sig = new SignedXml({
       privateKey,

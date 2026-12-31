@@ -33,8 +33,13 @@ checks before accepting a renewed bearer. Never persist the bearer in the browse
   binding with query caching disabled. The direct connection alternative is
   `AUTH_DATABASE_URL`. Verify that pooling preserves the role's search path.
   The Node fallback runs with `pnpm --filter @twin/auth start` behind the same
-  origin. Set `PORT` and `AUTH_BIND` as appropriate. Node limits by peer address,
-  so enforce per-client limits at the trusted proxy as well.
+  origin. Set `PORT` and `AUTH_BIND` as appropriate.
+- Limits count each visitor. The Pages function takes the address Cloudflare
+  sets. If a site function passes requests on to the Node service or the API,
+  build its headers with `through` from `visitor.mjs` and give both ends the
+  same secret of at least 32 characters: `AUTH_PROXY_SECRET` for the function
+  and Node, `API_SITE_PROXY_SECRET` for the API. Without it both count the peer
+  address, so everyone behind the proxy shares one limit.
 - Supply `AUTH_MAIL_URL` and `AUTH_MAIL_SECRET` for an HTTPS gateway accepting
   bearer-authenticated JSON with `email`, `type` and either `otp` or `url`.
   Disable message and URL logging throughout. On loopback only,
@@ -60,8 +65,10 @@ checks before accepting a renewed bearer. Never persist the bearer in the browse
   client uses this list only with `VITE_SSO` enabled.
 - `AUTH_DIRECTORY` is a JSON array of `id` and random bearer `token` pairs.
   Use `/auth/scim/v2/Users`. Provisioning alone grants no membership.
-  Removal of the final Owner marks the team for staff. Reinstatement needs review of the
-  `signin_removed` record and a new invitation.
+  Removal of the final Owner marks the team for staff. A new invitation or directory
+  entry made after the removal clears its `signin_removed` record. Joining the team
+  always takes an invitation. The usual Okta and Entra requests work; map only the
+  company address, since other attributes are dropped and other domains refused.
 - API `AUTH_ISSUERS` is a JSON array of unique `issuer`, `audience`, `jwks`
   entries. Mark exactly one `hosted: true`. Its issuer and audience both equal
   the site origin, with keys at `/auth/.well-known/jwks.json`. Use the actual

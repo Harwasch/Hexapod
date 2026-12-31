@@ -18,7 +18,6 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 from sqlalchemy import CursorResult, select, text, update
-from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, SettingsDep, limit_pairing
 from app.api.gate import Caller, caller_of, lock_member
@@ -234,15 +233,16 @@ def confirm_age(
     return me(db, settings, caller)
 
 
-def require_fresh_sign_in(
-    caller: Caller, db: Session | None = None, request: Request | None = None
-) -> None:
+def require_fresh_sign_in(caller: SignedIn) -> None:
+    """Use the verified authentication time. Refreshing a token does not refresh sign-in."""
+    if caller.auth_time is None or not -10 <= utcnow().timestamp() - caller.auth_time <= 300:
+        raise ForbiddenError("Sign in again. A recent sign-in must be verified.")
+
+
+def require_recent_login(caller: SignedIn, db: DbSession, request: Request) -> None:
+    """The hosted service keeps the login time on its session. Otherwise use the token."""
     if caller.signin_session is None:
-        if caller.auth_time is None or not -10 <= utcnow().timestamp() - caller.auth_time <= 300:
-            raise ForbiddenError("Sign in again. A recent sign-in must be verified.")
-        return
-    if db is None or request is None:
-        raise ForbiddenError("Sign in again.")
+        return require_fresh_sign_in(caller)
     action = "delete" if request.method == "DELETE" else "transfer"
     signin.fresh(
         db,
@@ -289,7 +289,7 @@ def delete_me(
             from app.services.staff import require_customer
 
             require_customer(db, caller.person_id)
-        require_fresh_sign_in(caller, db, request)
+        require_recent_login(caller, db, request)
         plan = account_deletion.plan_exit(
             db, settings, account_id, caller.person_id, value or schema.DeletePerson()
         )

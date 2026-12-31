@@ -4,6 +4,7 @@ import { deflateRawSync } from "node:zlib";
 import { consume, remember, unlink, browserCookie } from "../provider.mjs";
 import { directory, directoryIdentity } from "../directory.mjs";
 import { handle, limits, security } from "../service.mjs";
+import { carried, know, recognise } from "../browser.mjs";
 import { singleAssertion } from "../saml.mjs";
 import { options } from "../options.mjs";
 const site = "https://app.example.com",
@@ -89,7 +90,10 @@ test("link callback checks the live user, original clock, provider and team agai
     await assert.rejects(finish(), { status: 403 });
   }
   context = { ...info, missing: "company_login_required" };
-  await assert.rejects(finish("google"), { status: 403 });
+  for (const social of ["google", "apple"]) await assert.rejects(finish(social), { status: 403 });
+  context = info;
+  for (const social of ["google", "apple"]) assert.equal((await finish(social)).user, "subject");
+  context = { ...info, missing: "company_login_required" };
   assert.equal((await finish()).user, "subject");
 });
 test("unlink serializes alternatives, filters both user and provider and preserves the last method", async () => {
@@ -166,6 +170,13 @@ test("link and unlink require a fresh verified person and enabled provider in th
     );
   assert.equal(await run(), "/sign-in/sso");
   assert.equal(await run({ body: { ...input, provider: "google" } }), "/link-social");
+  assert.equal(
+    await run({
+      body: { ...input, provider: "apple" },
+      config: { ...env, AUTH_SOCIAL: JSON.stringify({ apple: {} }) },
+    }),
+    "/link-social",
+  );
   for (const type of ["link", "unlink"])
     await assert.rejects(run({ body: { ...input, type }, fresh: false }), { status: 401 });
   for (const changes of [
@@ -174,11 +185,46 @@ test("link and unlink require a fresh verified person and enabled provider in th
     { config: { ...env, SSO: "false" } },
     { body: { ...input, provider: "other" } },
     { body: { ...input, provider: "google" }, config: {} },
+    { body: { ...input, provider: "apple" } },
     { body: { ...input, provider: "google" }, missing: "company_login_required" },
     { missing: "two_step_required" },
     { passkey: true, missing: "company_login_required" },
   ])
     await assert.rejects(run(changes), { status: 403 });
+});
+test("a person can always disconnect their own connection, whatever the team or switch says", async () => {
+  const run = (input, info, { fresh = true, env = {} } = {}) => {
+    const removed = [];
+    const query = async (q, args) => {
+      if (q.startsWith("DELETE FROM account")) removed.push(args);
+      return { rowCount: 1, rows: [{ info: { org, person, ...info }, ok: fresh }] };
+    };
+    return security(
+      { query, connect: async () => ({ query, release: () => undefined }) },
+      new Request(site, {
+        method: "POST",
+        headers: { "x-organization": org, "x-person": person },
+      }),
+      env,
+      "/security",
+      input,
+      { session: { id: "sid" }, user: { id: "u" } },
+      null,
+    ).then((reply) => [reply.status, removed]);
+  };
+  const input = { type: "unlink", provider: "former" };
+  for (const info of [
+    {},
+    { provider: "other" },
+    { suspended: true },
+    { missing: "company_login_required" },
+    { missing: "two_step_required" },
+  ])
+    assert.deepEqual(await run(input, info), [204, [["u", "former"]]]);
+  for (const provider of ["credential", "", undefined, {}])
+    await assert.rejects(run({ ...input, provider }), { status: 400 });
+  await assert.rejects(run(input, {}, { fresh: false }), { status: 401 });
+  await assert.rejects(run({ type: "revokeSession" }, { suspended: true }), { status: 403 });
 });
 test("directory validation covers every address and only exempts actual removals", async () => {
   const token = crypto.randomUUID(),
@@ -187,9 +233,10 @@ test("directory validation covers every address and only exempts actual removals
   let active = true;
   const db = {
     query: async (q, args) => {
-      if (q.includes('SELECT id FROM "user"')) {
+      if (q.includes('SELECT u.id FROM "user"')) {
         assert.match(q, /"emailVerified"/);
-        assert.match(q, /directory_scope\(\$2,id\)->>'member'/);
+        assert.match(q, /directory_scope\(\$2,u.id\)/);
+        assert.match(q, /"emailVerified" AND \(\(scope->>'member'\)/);
         assert.deepEqual(args, [address, "d"]);
         return { rows: [{ id: "u" }] };
       }
@@ -236,31 +283,112 @@ test("directory validation covers every address and only exempts actual removals
     await directoryIdentity(db, { connectionId: "d", resource: { primaryEmail: address } }),
     { action: "link", userId: "u", profile: "preserve" },
   );
-  active = false;
-  const change = { op: "replace", path: "active", value: false };
-  await validate({ Operations: [change] }, "PATCH");
-  await validate({}, "DELETE");
-  assert.equal(await validate({ ...profile, active: false }, "PUT"), true);
-  assert.equal(
-    await validate({ Operations: [{ op: "replace", value: { active: false } }] }, "PATCH"),
-    true,
+  const urn = "urn:ietf:params:scim:schemas:core:2.0:User",
+    applied = async (...ops) =>
+      (await validate({ Operations: ops }, "PATCH")).input.Operations.map((o) => [
+        o.op,
+        o.path,
+        o.value,
+      ]);
+  assert.deepEqual(
+    (
+      await validate({
+        USERNAME: address,
+        Active: "True",
+        password: "x",
+        groups: [],
+        name: { GivenName: "One", middleName: "", other: "x" },
+        nickName: "x",
+        locale: null,
+        externalId: null,
+        [urn]: { title: "Lead" },
+        eMails: { Value: address, primary: "true", display: "x" },
+      })
+    ).input,
+    {
+      schemas: [urn],
+      userName: address,
+      active: true,
+      name: { givenName: "One" },
+      title: "Lead",
+      emails: [{ value: address, primary: true }],
+    },
   );
+  assert.deepEqual(
+    await applied(
+      { Op: "Add", Path: "manager", value: "x" },
+      { op: "Replace", path: urn + ":name.FAMILYNAME", value: ["Two"] },
+      { value: { title: "", "name.givenName": null, "roles.x": 1, displayName: "New" } },
+      { op: "Remove", path: "locale" },
+    ),
+    [
+      ["replace", "name.familyName", "Two"],
+      ["remove", "title", undefined],
+      ["remove", "name.givenName", undefined],
+      ["replace", "displayName", "New"],
+      ["remove", "locale", undefined],
+    ],
+  );
+  assert.deepEqual(await applied({ op: "add", path: "groups", value: [] }), []);
+  for (const [input, method] of [
+    [{ ...profile, USERNAME: address }, "POST"],
+    [{ ...profile, [urn + ":userName"]: address }, "PUT"],
+    [{ ...profile, active: "no" }, "PUT"],
+    [{ ...profile, emails: null }, "PUT"],
+    [{ ...profile, 'emails[type eq "work"].value': address }, "PUT"],
+    [{ Operations: [{ op: "add", path: "active", value: null }] }, "PATCH"],
+    [{ Operations: [{ op: "remove", path: 'emails[type eq "work"]' }] }, "PATCH"],
+    [{ Operations: [{ op: "remove", path: "externalId" }] }, "PATCH"],
+    [{ Operations: [{ op: "remove" }] }, "PATCH"],
+    [{ Operations: [{ op: "move", path: "title", value: "x" }] }, "PATCH"],
+    [{ Operations: [{ op: "add", path: 5, value: "x" }] }, "PATCH"],
+  ])
+    await assert.rejects(validate(input, method), { status: 400 }, JSON.stringify(input));
+  for (const [value, status] of [
+    ["other@example.com", 409],
+    ["one@elsewhere.example", 403],
+  ])
+    for (const path of ["userName", "emails", "emails.value", 'emails[type eq "work"].value'])
+      await assert.rejects(
+        applied({ op: "add", path, value: path === "emails" ? [{ value }] : value }),
+        { status },
+      );
+  // Only a removal passes on a lapsed plan, and nothing else in its request does.
+  active = false;
+  const change = { op: "replace", path: "active", value: false },
+    only = {
+      deactivate: true,
+      input: {
+        schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+        Operations: [change],
+      },
+    };
+  await validate({}, "DELETE");
+  for (const [input, method] of [
+    [{ ...profile, active: false }, "PUT"],
+    [{ userName: "other@example.com", active: " False " }, "PUT"],
+    ...[
+      [change],
+      [{ op: "Replace", path: "ACTIVE", value: "False" }],
+      [{ op: "add", value: { active: [false], name: "Name" } }],
+      [
+        { op: "add", path: urn + ":active", value: false },
+        { op: "add", path: "x", value: 1 },
+      ],
+      [change, change],
+      [change, { ...change, value: true }],
+    ].map((Operations) => [{ Operations }, "PATCH"]),
+  ])
+    assert.deepEqual(await validate(input, method), only);
   for (const query of [{ ...profile, active: true }, profile])
     await assert.rejects(validate(query, "PUT"), { status: 403 });
-  await assert.rejects(validate({ userName: "other@example.com", active: false }, "PUT"), {
-    status: 409,
-  });
-  await assert.rejects(
-    validate({ Operations: [{ op: "replace", value: { active: false, name: "Name" } }] }, "PATCH"),
-    { status: 403 },
-  );
-  for (const ops of [
-    [{ ...change, op: "remove" }],
-    [{ ...change, path: "other" }],
-    [{ ...change, value: true }],
-    [change, change],
+  await assert.rejects(validate({ ...profile, active: false }), { status: 403 });
+  for (const op of [
+    { ...change, op: "remove" },
+    { ...change, path: "other" },
+    { ...change, value: true },
   ])
-    await assert.rejects(validate({ Operations: ops }, "PATCH"), { status: 403 });
+    await assert.rejects(validate({ Operations: [op] }, "PATCH"), { status: 403 });
 });
 test("per-address reservations count each code route separately from other ways in", async () => {
   const q = [];
@@ -290,14 +418,114 @@ test("per-address reservations count each code route separately from other ways 
         [20, 60],
         [send ? 6 : 10, 3600],
         [send ? 20 : 30, 86400],
+        [send ? 20 : 60, 3600],
+        [send ? 60 : 200, 86400],
       ],
     );
     assert.notEqual(q[1][1][0], password);
-    assert.equal(new Set(q.map(([, args]) => args[0])).size, 4);
+    assert.equal(new Set(q.map(([, args]) => args[0])).size, 6);
     await refund();
-    assert.equal(q.length, send ? 4 : 6);
-    if (!send) assert.match(q[4][0], /starts=\$2 AND hits>0/);
+    assert.equal(q.length, send ? 6 : 10);
+    if (!send) assert.match(q[6][0], /starts=\$2 AND hits>0/);
   }
+});
+test("one network, one address and one known browser are counted apart", async () => {
+  const windows = async (path, ip, email, known) => {
+    const seen = new Map();
+    await limits(
+      {
+        query: async (_, [key, cap, seconds]) => {
+          seen.set(key, [cap, seconds]);
+          return { rowCount: 1, rows: [{ starts: "now" }] };
+        },
+      },
+      ip,
+      email,
+      path,
+      known,
+    );
+    return seen;
+  };
+  const shared = (a, b) => [...a.keys()].filter((key) => b.has(key)).map((key) => a.get(key));
+  for (const [path, near, total] of [
+    ["/sign-in/email-otp", [20, 10, 30], [60, 200]],
+    ["/email-otp/send-verification-otp", [20, 6, 20], [20, 60]],
+    ["/sign-in/email", [20, 200], [60, 2000]],
+  ]) {
+    const caps = (list) => list.map(([cap]) => cap);
+    const one = await windows(path, "192.0.2.1", "a@example.com");
+    assert.deepEqual(caps(shared(one, await windows(path, "192.0.2.2", "a@example.com"))), total);
+    assert.deepEqual(caps(shared(one, await windows(path, "192.0.2.1", "b@example.com"))), [180]);
+    const known = await windows(path, "192.0.2.1", "a@example.com", "browser");
+    assert.deepEqual(caps([...known.values()]), [180, ...near]);
+    assert.deepEqual(caps(shared(one, known)), [180]);
+    const other = await windows(path, "192.0.2.1", "a@example.com", "second");
+    assert.deepEqual(caps(shared(known, other)), [180]);
+    // Guessing codes at the highest allowance for a whole year stays under one in a thousand.
+    if (path === "/sign-in/email-otp") {
+      const daily = Math.max(...[...one.values()].filter(([, s]) => s === 86400).map(([c]) => c));
+      const { otpLength } = options({ AUTH_ORIGIN: site }, {}, null, [], path, {}).plugins.find(
+        (p) => p.id === "email-otp",
+      ).options;
+      assert((daily * 366) / 10 ** otpLength < 0.001);
+    }
+  }
+});
+test("every other address route keeps one limit a minute", async () => {
+  const caps = [];
+  const db = {
+    query: async (_, params) => {
+      caps.push(params.slice(1));
+      return { rowCount: 1 };
+    },
+  };
+  await limits(db, "192.0.2.1", "a@example.com", "/sign-up/email");
+  assert.deepEqual(caps, [
+    [180, 60],
+    [20, 60],
+  ]);
+});
+test("a known browser needs our own signature, its person and a live record", async () => {
+  const env = { AUTH_SECRET: crypto.randomUUID() },
+    headers = new Headers(),
+    calls = [];
+  let rowCount = 1;
+  const db = {
+    query: async (q, params) => {
+      calls.push([q, params]);
+      return { rowCount };
+    },
+  };
+  await know(db, "sid", "previous", env, true, headers);
+  const cookie = headers.get("set-cookie");
+  assert.match(
+    cookie,
+    /^__Host-teloverse\.known=[\w-]{32}\.[\w-]{43}; Path=\/; HttpOnly; Max-Age=15552000; SameSite=Lax; Secure$/,
+  );
+  assert.deepEqual(calls[0][1].slice(1), ["sid", 180]);
+  assert.deepEqual(calls[1][1], ["previous"]);
+  const sent = cookie.split(";")[0];
+  const read = (value, settings = env) =>
+    carried(new Request(site, { headers: { cookie: value } }), settings, true);
+  assert.equal(read(sent), calls[0][1][0]);
+  assert(!sent.includes(calls[0][1][0]));
+  for (const wrong of [
+    "",
+    sent + "; " + sent,
+    sent.split(".").slice(0, -1).join("."),
+    sent.replace("known=", "known=x"),
+    sent.slice(0, -2),
+  ])
+    assert.equal(read(wrong), null);
+  assert.equal(read(sent, { AUTH_SECRET: crypto.randomUUID() }), null);
+  assert.equal(await recognise(db, "key", " A@Example.com "), "key");
+  assert.match(calls.at(-1)[0], /b.digest=\$1 AND b.expires_at>now\(\) AND u.email=\$2/);
+  assert.deepEqual(calls.at(-1)[1], ["key", "a@example.com"]);
+  rowCount = 0;
+  assert.equal(await recognise(db, "key", "a@example.com"), null);
+  const none = new Headers();
+  await know(db, "gone", null, env, true, none);
+  assert.equal(none.get("set-cookie"), null);
 });
 test("code requests queue the lookup itself after replying and sweep expired counters", async (t) => {
   t.mock.method(Math, "random", () => 0);
@@ -336,7 +564,13 @@ test("code requests queue the lookup itself after replying and sweep expired cou
   assert.deepEqual(events, ["reply"]);
   await tasks[0]();
   assert.deepEqual(events, ["reply", "lookup", "mail"]);
-  for (const name of ["budget", "email_change", "company_challenge", "provider_intent"])
+  for (const name of [
+    "budget",
+    "email_change",
+    "company_challenge",
+    "provider_intent",
+    "known_browser",
+  ])
     assert(
       queries.some(
         (sql) => sql.startsWith("DELETE FROM " + name + " WHERE") && sql.includes("now()"),
@@ -349,6 +583,7 @@ test("only an explicit Google intent enables linking and directory requests pres
   const auth = config("/callback/google", { google: true });
   assert.equal(auth.account.accountLinking.enabled, true);
   assert.equal(auth.account.accountLinking.disableImplicitLinking, true);
+  assert.equal(config("/callback/apple", { apple: true }).account.accountLinking.enabled, true);
   assert.equal(config("/sign-in/social").account.accountLinking.enabled, false);
   assert.equal(await config("/scim/v2/Users/id").databaseHooks.session.delete.before(), false);
 });

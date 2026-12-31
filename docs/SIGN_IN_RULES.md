@@ -56,6 +56,40 @@ lists what must still be rehearsed.
 | Limit by address and IP, grouping IPv6 by /64. Use the Node peer and bind locally by default. Reserve minute, hourly and daily mail and wrong-code budgets atomically. Keep other sign-in methods independent. Expire counters and proofs.               | J8, J44, J217–J222, J233–J234, J244–J247, J251–J267, J357–J358                            | mail and wrong code budgets survive minute and hour rollover, a routed IPv6 prefix has a single minute allowance                      |
 | Queue the lookup and delivery after replying equally for known and unknown addresses. Use the common sender with a local console, memory fixture or configured HTTPS gateway. Never log codes or tokens.                                                 | J159–J165, J243                                                                           | reset and verification reply independently of mail delivery, configured mail uses only the HTTPS gateway and fails on delivery errors |
 
+## Departures, recovery and outages
+
+| Rule                                                                                                                                                                                                                                                               | Checks                                   | Representative test                                                               |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------- | --------------------------------------------------------------------------------- |
+| A company login lasts as long as the membership behind it, and leaving by any path ends it in the same transaction. A person can disconnect their own login without the team.                                                                                      | D138–D153, J360–J363, F13, W55           | a company connection ends with membership on every path                           |
+| Turning two-step login off, or losing its last factor by any path, takes the proof away everywhere: other logins end and the current one keeps only its first proof.                                                                                               | D154–D160, J364, J365, F14               | turning two-step off takes its proof away everywhere                              |
+| The confirmation button works from a real browser and answers in one sentence. An address change has five minutes from its request, both mails together, while the login that asked is alive.                                                                      | J366–J368, F15                           | the confirmation button works in Chromium and WebKit and answers in a sentence    |
+| Going back frees every address before writing the current ones, for uuid and text ids. An unverified leftover never holds an address; a verified stranger stops the return and the protected report names the subject. New people get ids the old service accepts. | F16–F22, J369                            | going back survives reused, swapped and squatted addresses                        |
+| Limits count the visitor's own address, an IPv6 /64 or an IPv4 address. Only the site's function can name a visitor, with a secret both ends hold. Without it the peer address counts, as today.                                                                   | J370–J378, P80–P82                       | limits follow the real visitor only through our own function                      |
+| Count wrong codes and passwords per address and network first, with a higher total per address. A browser its person signed in with has its own allowance, revoked with their logins. A stranger's wrong tries never spend a code. Successes give their try back.  | J251–J262, J379–J395, F23–F25, D161–D163 | a stranger's wrong tries never keep a person out                                  |
+| A key refresh that brings nothing usable is an outage, answered with 503. Known keys stay good for ten minutes. One refresh runs at a time and nobody with a known key waits for it.                                                                               | P67–P70, P83–P88                         | test_an_unusable_key_answer_is_an_outage                                          |
+| Setting or changing a password, turning two-step on and changing address end the old service's way in. An old phone app then needs the update.                                                                                                                     | D164–D171                                | a security change ends the old service's way in                                   |
+| After a directory removal only a newer invitation or a newly made directory entry clears the mark, and neither gives membership; an entry nobody used belongs to its directory until the first login                                                               | D172–D184, F26–F28, P89–P90              | `a removed person returns with a new directory entry, and only as far as invited` |
+| Directory requests are read in every usual spelling; unknown attributes are dropped, addresses stay strict, and a removal in any shape works on a lapsed plan and applies nothing else                                                                             | J268–J284, J345–J348, J396–J404          | `directory validation covers every address and only exempts actual removals`      |
+| A directory update is compared with its entry, so it still works after the person changed address                                                                                                                                                                  | D185                                     | `a directory entry still updates after its member changed address`                |
+| Apple gets the same connect step as Google: a signed-in person asks for it, and the answer counts only in that browser and for the same address                                                                                                                    | F29–F30, J241, J405–J406, W16, W56       | `an existing person connects apple after signing in`                              |
+| After going back, final erasure still clears the sign-in tables, seven days after deletion                                                                                                                                                                         | P91–P94                                  | `test_erasure_clears_sign_in_after_going_back`                                    |
+
+## The chance of guessing a code
+
+A code has eight digits, so one try finds it once in 100,000,000. One address
+allows 200 tries a day in total over the three code routes, however many
+networks take part. A guesser who uses every try each day has a chance of
+200 / 100,000,000 = 0.000002 a day, one in 500,000. Over 366 days that is
+0.00073, about one in 1,370, below the limit of one in a thousand. A code lasts five
+minutes and asking for new ones does not add tries. The test multiplies the
+configured numbers, so raising a limit or shortening the code fails it.
+
+A person's own browser may add 30 tries a day. That needs its signed cookie.
+
+A stranger with many networks can still use up the total for a day. It
+then stops email codes in a browser the person has not used before. A known
+browser, a passkey, a password, Google and company sign-in keep working.
+
 ## Running the checks
 
 Run the [service tests](../apps/auth/README.md#local-checks) on Node and local

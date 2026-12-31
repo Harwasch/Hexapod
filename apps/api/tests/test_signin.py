@@ -14,7 +14,7 @@ from app.config import AuthIssuer, Settings
 from app.main import create_app
 from app.services import customer_auth
 from app.services.errors import UnauthorizedError
-from tests.test_scan_lockdown import ORIGIN, _Jwks, bearer, token
+from tests.test_scan_lockdown import KEY, ORIGIN, _Jwks, bearer, token
 
 SITE = "https://app.example.com"
 ME = "/api/v1/me"
@@ -435,6 +435,46 @@ def test_hosted_erasure_waits_then_calls_narrow_function(
     assert db.scalar(text("SELECT revoked FROM signin_links WHERE person_id=:who"), args)
 
 
+def test_erasure_clears_sign_in_after_going_back(db: Session) -> None:
+    from app.config import get_settings
+    from app.services.full_delete import finish_accounts
+
+    assert not get_settings().auth_self_hosted
+    people = [{"org": uuid4(), "who": uuid4(), "key": uuid4().hex} for _ in range(2)]
+    for args, hosted in zip(people, [True, False], strict=True):
+        for stmt in [
+            "INSERT INTO accounts(id,principal_id,created_at,deleted_at) VALUES(:org,:key,now(),now())",
+            "INSERT INTO people(id,principal_id,created_at) VALUES(:who,:key,now())",
+            "INSERT INTO signin_links VALUES(:key,:who,'local',:hosted,false)",
+        ]:
+            db.execute(text(stmt), args | {"hosted": hosted})
+    left = "SELECT count(*) FROM people WHERE id=ANY(:ids)"
+    ids = {"ids": [args["who"] for args in people]}
+    # Without the sign-in tables nothing changes: accounts end as they do today.
+    with db.begin_nested() as undo:
+        assert finish_accounts(db) == 2
+        undo.rollback()
+    db.execute(text("CREATE SCHEMA auth"))
+    db.execute(text("CREATE TABLE auth.erased(person uuid,deleted_at timestamptz)"))
+    db.execute(
+        text("""CREATE FUNCTION auth.erase_user(person uuid) RETURNS int LANGUAGE sql AS $$
+      INSERT INTO auth.erased SELECT id,deleted_at FROM public.people WHERE id=person RETURNING 1 $$""")
+    )
+    # Whoever never moved goes at once, the other is held for the seven days.
+    assert finish_accounts(db) == 1
+    assert db.scalar(text(left), ids) == 1
+    assert not db.scalar(text("SELECT count(*) FROM auth.erased"))
+    db.execute(
+        text("UPDATE accounts SET deleted_at=now()-interval '8 days' WHERE id=:org"), people[0]
+    )
+    assert finish_accounts(db) == 1
+    assert db.scalar(text(left), ids) == 0
+    assert db.scalar(
+        text("SELECT deleted_at<=now()-interval '7 days' FROM auth.erased WHERE person=:who"),
+        people[0],
+    )
+
+
 def test_trust_configuration_and_claim_types(monkeypatch: pytest.MonkeyPatch) -> None:
     from pydantic import ValidationError
 
@@ -628,6 +668,55 @@ def test_team_recovery_and_directory_boundaries(api: TestClient, db: Session) ->
     assert api.delete("/api/v1/organization", headers=b).status_code == 202
 
 
+def test_a_new_invitation_after_removal_lets_the_person_return(
+    api: TestClient, db: Session
+) -> None:
+    from app.services import place_keys
+
+    def login(name: str) -> tuple[dict[str, str], str]:
+        sid, sub = uuid4().hex, uuid4().hex
+        db.execute(
+            text("""INSERT INTO signin_sessions(sid,subject,login_at,expires_at,method)
+            VALUES(:sid,:sub,now(),now()+interval '1 day','primary')"""),
+            {"sid": sid, "sub": sub},
+        )
+        db.commit()
+        h = bearer(token(sub, email=name + "@example.com", iss=SITE, aud=SITE, sid=sid))
+        assert api.post(ME + "/age", headers=h, json={"confirmed": True}).is_success
+        return h, api.get("/api/v1/people/me", headers=h).json()["id"]
+
+    owner, who = login("owner")
+    back, person = login("back")
+    org = api.post("/api/v1/organizations", headers=owner, json={"name": "Sample"}).json()["id"]
+    args = {"org": org, "person": person, "who": who}
+
+    def invited(secret: str, sent: str) -> None:
+        db.execute(
+            text("""INSERT INTO organization_invites VALUES(gen_random_uuid(),:org,
+          'back@example.com','viewer',:who,:digest,now()+interval '7 days'+cast(:sent AS interval))"""),
+            {**args, "digest": place_keys.digest(secret), "sent": sent},
+        )
+        db.commit()
+
+    def accept(secret: str) -> int:
+        return api.post("/api/v1/invites/accept", headers=back, json={"token": secret}).status_code
+
+    def marked() -> bool:
+        return bool(
+            db.scalar(text("SELECT count(*) FROM signin_removed WHERE account_id=:org"), args)
+        )
+
+    db.execute(
+        text("INSERT INTO signin_removed VALUES(:org,:person,now()-interval '1 hour')"), args
+    )
+    before, after = uuid4().hex + uuid4().hex[:11], uuid4().hex + uuid4().hex[:11]
+    invited(before, "-2 hours")
+    assert accept(before) == 404 and marked()
+    db.execute(text("DELETE FROM organization_invites"))
+    invited(after, "-30 minutes")
+    assert accept(after) == 200 and not marked()
+
+
 def test_shared_place_applies_source_policy(api: TestClient, db: Session, engine: Engine) -> None:
     from tests.test_organization_rules import place
     from tests.test_query_counts import counting
@@ -793,6 +882,128 @@ def test_signing_key_cache_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
     clock[0] += 300
     with pytest.raises(jwt.PyJWKClientConnectionError):
         source.lookup("one")
+
+
+def test_an_unusable_key_answer_is_an_outage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Against a real server: whatever goes wrong with a refresh, people with a known key stay
+    signed in and everyone else is told to try again, never that their sign-in expired."""
+    import json
+    import socket
+    import struct
+    from functools import lru_cache
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    import jwt
+    from jwt.algorithms import OKPAlgorithm
+
+    from app.services.errors import KeysUnavailableError
+
+    body = jwt.decode(token("sample"), options={"verify_signature": False})
+    signed = jwt.encode(body, KEY, algorithm="EdDSA", headers={"kid": "one"})
+    public = json.loads(OKPAlgorithm.to_jwk(KEY.public_key()))
+    good = json.dumps({"keys": [{**public, "kid": "one", "alg": "EdDSA"}]}).encode()
+    answer: list[tuple[int, bytes] | None] = [(200, good)]
+
+    class Keys(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            reply = answer[0]
+            if reply is None:
+                # Close with a reset instead of an answer.
+                self.connection.setsockopt(
+                    socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
+                )
+                self.connection.close()
+                return
+            self.send_response(reply[0])
+            self.end_headers()
+            self.wfile.write(reply[1])
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Keys)
+    Thread(target=server.serve_forever, daemon=True).start()
+    settings = config()
+    settings.auth_issuers[1].jwks = f"http://127.0.0.1:{server.server_port}/keys"
+    clock = [1000.0]
+    monkeypatch.setattr(customer_auth, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(customer_auth, "_jwks", lru_cache(customer_auth.SigningKeys))
+    try:
+        for broken in [
+            (200, b"<html>down</html>"),
+            (200, b"{}"),
+            (200, b"[]"),
+            (200, b'{"keys":[]}'),
+            (200, b'{"keys":[{"kid":"x","kty":"unknown"}]}'),
+            (503, b""),
+            None,
+        ]:
+            customer_auth._jwks.cache_clear()
+            answer[0] = (200, good)
+            assert customer_auth.claims_of(signed, settings)["sub"] == "sample"
+            answer[0] = broken
+            clock[0] += 301
+            for _ in range(2):
+                assert customer_auth.claims_of(signed, settings)["sub"] == "sample", broken
+            clock[0] += 300
+            with pytest.raises(KeysUnavailableError):
+                customer_auth.claims_of(signed, settings)
+            customer_auth._jwks.cache_clear()
+            with pytest.raises(KeysUnavailableError):
+                customer_auth.claims_of(signed, settings)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_one_slow_refresh_holds_up_nobody_with_a_known_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from unittest.mock import Mock
+
+    import jwt
+
+    clock = [1.0]
+    started, finish, calls = Event(), Event(), []
+    first, second = (Mock(spec=jwt.PyJWK, key_id=kid) for kid in ("one", "two"))
+
+    def fetch(refresh: bool = False) -> list[jwt.PyJWK]:
+        calls.append(refresh)
+        started.set()
+        assert finish.wait(10)
+        return [first] if len(calls) == 1 else [first, second]
+
+    source = customer_auth.SigningKeys(SITE)
+    monkeypatch.setattr(customer_auth, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(source, "get_signing_keys", fetch)
+    with ThreadPoolExecutor(4) as pool:
+        # Nothing is known yet: everyone waits for the one fetch.
+        cold = [pool.submit(source.lookup, "one") for _ in range(3)]
+        assert started.wait(5)
+        assert not any(future.done() for future in cold)
+        finish.set()
+        assert all(future.result(5) is first for future in cold)
+        assert calls == [True]
+        # A stranger's unknown key id starts a slow refresh.
+        started.clear()
+        finish.clear()
+        clock[0] += 16
+        stranger = pool.submit(source.lookup, "two")
+        assert started.wait(5)
+        clock[0] += 16
+        known = pool.submit(source.lookup, "one")
+        try:
+            assert known.result(2) is first
+            # A new key may be on its way, so this is not yet a refusal.
+            with pytest.raises(jwt.PyJWKClientConnectionError):
+                pool.submit(source.lookup, "three").result(2)
+        finally:
+            finish.set()
+        assert stranger.result(5) is second
+        assert calls == [True, True]
+        with pytest.raises(jwt.PyJWKClientError, match="Unknown"):
+            source.lookup("three")
 
 
 def test_directory_departure_leaves_a_personal_home(api: TestClient, db: Session) -> None:

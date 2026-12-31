@@ -13,7 +13,7 @@ import { database } from "./database.mjs";
 const app = Number(process.env.E2E_PORT),
   mode = process.argv[2];
 if (!app || !["node", "pages"].includes(mode)) throw Error("Set E2E_PORT and select node or pages");
-const { admin, connectionString } = await database(process.env.AUTH_TEST_DATABASE_URL);
+const { admin, connectionString, checks } = await database(process.env.AUTH_TEST_DATABASE_URL);
 const mail = new Map(),
   server = createServer(mock(mail));
 server.listen(0, "127.0.0.1");
@@ -135,7 +135,7 @@ async function restart() {
 }
 try {
   await restart();
-  await tests({ origin, idp, scim, breached, db: admin, mail, restart });
+  await tests({ origin, idp, scim, breached, db: admin, mail, restart, checks });
 } finally {
   await stop();
   server.closeAllConnections();

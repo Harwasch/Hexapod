@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import ipaddress
 import math
+import secrets
 import threading
 import time
 from collections import OrderedDict
@@ -225,6 +226,9 @@ def client_key(request: Request, settings: Settings) -> str:
 
 def client_address(request: Request, settings: Settings) -> str:
     """The trusted source address, before rate-limit network grouping."""
+    named = _named_by_site(request, settings)
+    if named:
+        return named
     header = settings.api_client_ip_header.strip()
     believed = bool(header) and (header.lower() != FLY_CLIENT_IP or bool(settings.fly_app_name))
     if believed:
@@ -232,6 +236,20 @@ def client_address(request: Request, settings: Settings) -> str:
         if forwarded:
             return forwarded
     return request.client.host if request.client is not None else "unknown"
+
+
+def _named_by_site(request: Request, settings: Settings) -> str | None:
+    """The visitor a request passed on by the site's own function came from. The function
+    proves itself with a secret both hold (apps/auth/visitor.mjs `through`); unset or short,
+    nothing is believed and the address is what it is today."""
+    secret = settings.api_site_proxy_secret or ""
+    proof = request.headers.get("x-teloverse-proxy", "")
+    if len(secret) < 32 or not secrets.compare_digest(proof.encode(), secret.encode()):
+        return None
+    try:
+        return str(ipaddress.ip_address(request.headers.get("x-teloverse-client", "")))
+    except ValueError:
+        return None
 
 
 def _client_of(address: str) -> str:

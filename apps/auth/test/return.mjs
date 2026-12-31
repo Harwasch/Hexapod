@@ -138,3 +138,177 @@ export async function returnTrip(db) {
     await q("DELETE FROM accounts WHERE id=$1", home);
   }
 }
+
+// The managed service may key people by uuid or by text. Addresses move between
+// people while the new service is on, whichever id happens to sort first.
+export async function returnConflicts(db) {
+  const old = "https://old.example.com",
+    next = "https://new.example.com",
+    origins = { old, next };
+  const key = (issuer, id) =>
+    createHash("sha256")
+      .update(issuer + "\0" + id)
+      .digest("hex");
+  const q = (sql, ...params) => db.query(sql, params);
+  const early = "00000000-0000-4000-8000-00000000000a",
+    late = "ffffffff-0000-4000-8000-00000000000f";
+  for (const type of ["text", "uuid"]) {
+    async function person(id, email, moved = true) {
+      const who = randomUUID(),
+        home = randomUUID(),
+        principal = key(moved ? old : next, id);
+      await q(
+        "INSERT INTO accounts(id,principal_id,created_at) VALUES($1,$2,now())",
+        home,
+        principal,
+      );
+      await q(
+        "INSERT INTO people(id,principal_id,email,legacy_account_id,created_at) VALUES($1,$2,$3,$4,now())",
+        who,
+        principal,
+        email,
+        home,
+      );
+      if (moved) {
+        await q(
+          'INSERT INTO neon_auth."user"(id,email,name,"emailVerified") VALUES($1,$2,$2,true)',
+          id,
+          email,
+        );
+        await q("INSERT INTO neon_auth.account VALUES($1,'google','google-'||$2)", id, id);
+        await move(
+          db,
+          { ...origins, users: [{ id, email, emailVerified: true, google: "google-" + id }] },
+          "apply",
+        );
+      } else {
+        await q(
+          'INSERT INTO auth."user"(id,email,name,"emailVerified") VALUES($1,$2,$2,true)',
+          id,
+          email,
+        );
+        await q("INSERT INTO signin_links VALUES($1,$2,$3,true,false)", principal, who, id);
+      }
+      return { id, who };
+    }
+    const rename = (id, email) => q('UPDATE auth."user" SET email=$2 WHERE id=$1', id, email);
+    const squatter = (id, email, verified) =>
+      q(
+        'INSERT INTO neon_auth."user"(id,email,name,"emailVerified") VALUES($1,$2,$2,$3)',
+        id,
+        email,
+        verified,
+      );
+    const addresses = async () =>
+      Object.fromEntries(
+        (await q('SELECT id::text AS id,email FROM neon_auth."user"')).rows.map((r) => [
+          r.id,
+          r.email,
+        ]),
+      );
+    const back = async () => {
+      for (const mode of ["return-dry-run", "return", "return", "return-check"])
+        await move(db, origins, mode);
+      return addresses();
+    };
+    const scenarios = {
+      async reused(first, second) {
+        await person(first, "shared@example.com");
+        await rename(first, "moved-on@example.com");
+        await person(second, "shared@example.com", false);
+        assert.deepEqual(await back(), {
+          [first]: "moved-on@example.com",
+          [second]: "shared@example.com",
+        });
+      },
+      async swapped(first, second) {
+        await person(first, "a@example.com");
+        await person(second, "z@example.com");
+        await rename(first, "between@example.com");
+        await rename(second, "a@example.com");
+        await rename(first, "z@example.com");
+        assert.deepEqual(await back(), { [first]: "z@example.com", [second]: "a@example.com" });
+        assert.equal((await q("SELECT FROM neon_auth.account")).rowCount, 2);
+      },
+      async erased(first, second) {
+        const { who } = await person(first, "again@example.com");
+        await q("UPDATE people SET deleted_at=now()-interval '8 days' WHERE id=$1", who);
+        await q("SELECT auth.erase_user($1)", who);
+        await q("DELETE FROM people WHERE id=$1", who);
+        await person(second, "again@example.com", false);
+        assert.deepEqual(await back(), { [second]: "again@example.com" });
+      },
+      async leftover(first, second) {
+        await squatter(first, "wanted@example.com", false);
+        await q("INSERT INTO neon_auth.account VALUES($1,'credential','x')", first);
+        await q('INSERT INTO neon_auth."session" VALUES($1)', first);
+        await q("INSERT INTO neon_auth.verification VALUES('sign-in-wanted@example.com')");
+        await person(second, "wanted@example.com", false);
+        const left = await back();
+        assert.equal(left[second], "wanted@example.com");
+        assert.match(left[first], /\.invalid$/);
+        for (const table of ['"session"', "account", "verification"])
+          assert.equal((await q("SELECT FROM neon_auth." + table)).rowCount, 0);
+      },
+      async verified(first, second) {
+        await squatter(first, "owned@example.com", true);
+        await person(second, "owned@example.com", false);
+        await assert.rejects(back(), (error) => {
+          assert.match(
+            error.message,
+            new RegExp("subject " + second + ": conflicting destination"),
+          );
+          assert(!error.message.includes("@"));
+          return true;
+        });
+        assert.deepEqual(await addresses(), { [first]: "owned@example.com" });
+      },
+      // Their old link ended with a security change. Going back opens it again,
+      // without the old sessions and passwords. A deleted person's stays closed.
+      async ended(first, second) {
+        const { who } = await person(first, "secured@example.com");
+        const gone = await person(second, "held@example.com");
+        await q("UPDATE signin_links SET revoked=true WHERE NOT hosted");
+        await q("UPDATE people SET deleted_at=now() WHERE id=$1", gone.who);
+        assert.deepEqual(await back(), { [first]: "secured@example.com" });
+        const open = await q("SELECT person_id FROM signin_links WHERE NOT revoked");
+        assert.deepEqual(
+          open.rows.map((r) => r.person_id),
+          [who, who],
+        );
+      },
+    };
+    for (const [name, run] of Object.entries(scenarios))
+      for (const ids of [
+        [early, late],
+        [late, early],
+      ]) {
+        await q("BEGIN");
+        await q(`CREATE SCHEMA neon_auth`);
+        await q(
+          `CREATE TABLE neon_auth."user"(id ${type} PRIMARY KEY,email text UNIQUE NOT NULL,"emailVerified" boolean NOT NULL,name text NOT NULL,"createdAt" timestamptz DEFAULT now(),"updatedAt" timestamptz DEFAULT now())`,
+        );
+        await q(`CREATE TABLE neon_auth."session"("userId" ${type})`);
+        await q(
+          `CREATE TABLE neon_auth.account("userId" ${type},"providerId" text,"accountId" text)`,
+        );
+        await q("CREATE TABLE neon_auth.verification(identifier text)");
+        await q("COMMIT");
+        try {
+          await run(...ids);
+        } catch (error) {
+          error.message = [name, type, ids[0] === early ? "first" : "second", error.message].join(
+            " ",
+          );
+          throw error;
+        } finally {
+          await q("DROP SCHEMA neon_auth CASCADE");
+          await q("DELETE FROM signin_links");
+          await q("DELETE FROM people");
+          await q("DELETE FROM accounts WHERE principal_id IS NOT NULL");
+          await q('DELETE FROM auth."user"');
+          await q("DELETE FROM auth.imported");
+        }
+      }
+  }
+}

@@ -152,6 +152,212 @@ def exercises(db: psycopg.Connection[Any], rows: list[dict[str, Any]]) -> None:
             q("""UPDATE auth."user" SET email='new@example.com' WHERE id='a'""")
             check("exists(select from auth.verification where id='v')", False)
 
+        # A company login lasts exactly as long as the membership behind it.
+        with db.transaction(force_rollback=True):
+            check("signin_company('a','office')")
+            check("signin_company('a','other')", False)
+            check("signin_company('b','office')", False)
+            check("signin_company('unopened','office')")
+            check("auth.company_member('b','office')", False)
+            for update in [
+                "UPDATE people SET deleted_at=now()",
+                "UPDATE signin_links SET revoked=true WHERE hosted",
+                f"UPDATE signin_policy SET account_id='{alt}'",
+                "UPDATE accounts SET deleted_at=now()",
+            ]:
+                with db.transaction(force_rollback=True):
+                    q(update)
+                    check("signin_company('a','office')", False)
+            connect = """INSERT INTO auth.account(id,"userId","providerId","accountId","updatedAt")
+                VALUES('{0}-{1}','{0}','{1}','{0}-{1}',now())"""
+            login = """INSERT INTO auth."session"(id,"userId",token,"loginAt",method,"expiresAt",
+                "updatedAt") VALUES('{0}-{1}','{0}','{0}-{1}',now(),'{1}',now()+interval '1 hour',now())"""
+            fails(connect.format("b", "office"))
+            fails(login.format("b", "sso:office"))
+            for uid in ["a", "b"]:
+                q(connect.format(uid, "google"))
+                q(login.format(uid, "primary"))
+            q(f"INSERT INTO memberships VALUES('{org}','{friend}','viewer',now())")
+            check("signin_company('b','office')")
+            for uid in ["a", "b"]:
+                q(connect.format(uid, "office"))
+                q(login.format(uid, "sso:office"))
+
+            def ways(uid: str) -> Any:
+                return val(f"""SELECT (SELECT count(*) FROM auth.account WHERE "userId"='{uid}')
+                    +10*(SELECT count(*) FROM auth."session" WHERE "userId"='{uid}')""")
+
+            before = {uid: ways(uid) for uid in ["a", "b"]}
+            for ending, ended in [
+                (f"DELETE FROM memberships WHERE person_id='{friend}'", ["b"]),
+                (f"UPDATE accounts SET deleted_at=now() WHERE id='{org}'", ["a", "b"]),
+                (f"UPDATE accounts SET deleted_at=now() WHERE id='{alt}'", []),
+                (f"UPDATE accounts SET suspended_at=now() WHERE id='{org}'", []),
+            ]:
+                with db.transaction(force_rollback=True):
+                    q(ending)
+                    for uid, had in before.items():
+                        assert had - ways(uid) == (11 if uid in ended else 0), ending
+        # Two-step proof lasts exactly as long as the second step.
+        with db.transaction(force_rollback=True):
+            login = """INSERT INTO auth."session"(id,"userId",token,"loginAt",method,"expiresAt",
+                "updatedAt") VALUES('{0}{1}','{0}','{0}{1}',now(),'{1}',now()+interval '1 hour',now())"""
+            for method in ["totp", "backup:sso:office"]:
+                fails(login.format("a", method))
+            q("""UPDATE auth."user" SET "twoFactorEnabled"=true""")
+            q("""INSERT INTO auth."twoFactor"(id,secret,"backupCodes","userId",verified)
+                VALUES('a','test','test','a',true),('b','test','test','b',false)""")
+            q("""INSERT INTO auth.passkey(id,"userId","publicKey","credentialID",counter,
+                "deviceType","backedUp") VALUES('a','a','t','a',0,'t',false),('b','a','t','b',0,'t',false)""")
+            q("UPDATE auth.passkey SET counter=counter")
+            for uid, method in [("a", "totp"), ("a", "passkey"), ("b", "backup"), ("b", "primary")]:
+                q(login.format(uid, method))
+
+            def left() -> Any:
+                return val("""SELECT string_agg("userId"||':'||method,' ' ORDER BY "userId",method)
+                    FROM auth."session" WHERE id<>'one'""")
+
+            everything = "a:passkey a:totp b:backup b:primary"
+            for ending, remains in [
+                (
+                    """UPDATE auth."user" SET "twoFactorEnabled"=false WHERE id='a'""",
+                    "b:backup b:primary",
+                ),
+                ("""UPDATE auth."user" SET "twoFactorEnabled"=true""", everything),
+                ("""DELETE FROM auth."twoFactor" WHERE id='a'""", "b:backup b:primary"),
+                ("""DELETE FROM auth."twoFactor" WHERE id='b'""", everything),
+                ("DELETE FROM auth.passkey WHERE id='a'", everything),
+                ("DELETE FROM auth.passkey", "a:totp b:backup b:primary"),
+            ]:
+                with db.transaction(force_rollback=True):
+                    q(ending)
+                    assert left() == remains, ending
+        # A directory may bring back whom it removed, or an entry nobody ever used.
+        entry = """INSERT INTO auth."scimUser" VALUES('{0}','{1}','company','{2}','{0}',
+            '{3}@example.com','{0}','{3}@example.com','w','e','display','format',NULL,NULL,
+            '[]',NULL,NULL,NULL,true,'{0}',now(),now())"""
+        with db.transaction(force_rollback=True):
+            # Rewritten in a savepoint, people count as made before this transaction.
+            aged = """UPDATE auth."user" SET name=name"""
+            q(aged)
+            returning = "(auth.directory_scope('company','b')->>'returning')::boolean"
+            fails(entry.format("again", "company", "b", "second"))
+            check(returning, False)
+            q(f"INSERT INTO signin_removed VALUES('{alt}','{friend}'),('{org}','{who}')")
+            check(returning, False)
+            q(f"INSERT INTO signin_removed VALUES('{org}','{friend}',now()-interval '1 day')")
+            check(returning)
+            for update in [
+                "UPDATE people SET deleted_at=now()",
+                "UPDATE signin_links SET revoked=true WHERE hosted",
+            ]:
+                with db.transaction(force_rollback=True):
+                    q(update)
+                    check(returning, False)
+            with db.transaction(force_rollback=True):
+                q("SELECT signin_remove('company','b')")
+                check(
+                    f"removed_at=now() FROM signin_removed WHERE account_id='{org}' AND person_id='{friend}'"
+                )
+            try:
+                q(entry.format("again", "company", "b", "second"))
+            except psycopg.Error as error:
+                raise AssertionError("a removed person cannot return") from error
+            check(
+                f"""(SELECT array_agg(account_id||':'||person_id ORDER BY person_id<>'{who}') FROM signin_removed)
+                =ARRAY['{org}:{who}','{alt}:{friend}']"""
+            )
+            check(f"exists(SELECT FROM memberships WHERE person_id='{friend}')", False)
+        q("""INSERT INTO auth."user"(id,name,email,"emailVerified")
+            VALUES('unused','Sample','unused@example.com',false)""")
+        q(entry.format("first", "company", "unused", "unused"))
+        with db.transaction(force_rollback=True):
+            q(aged)
+            unused = "auth.directory_unused('company','unused')"
+            pending = "exists(SELECT FROM auth.pending_company WHERE uid='unused')"
+            check(unused)
+            check("auth.directory_unused('elsewhere','unused')", False)
+            q("""UPDATE auth."scimUser" SET active=false""")
+            check(pending, False)
+            q("""UPDATE auth."scimUser" SET active=true""")
+            check(pending)
+            with db.transaction(force_rollback=True):
+                q("""UPDATE auth."user" SET email='own@example.com' WHERE id='unused'""")
+                try:
+                    q("""UPDATE auth."scimUser" SET "displayName"='Changed'""")
+                except psycopg.Error as error:
+                    raise AssertionError("the entry can no longer be updated") from error
+                fails("""UPDATE auth."scimUser" SET "primaryEmail"='own@example.com',
+                    "userName"='own@example.com'""")
+            q("""DELETE FROM auth."scimUser" WHERE id='first'""")
+            with db.transaction(force_rollback=True):
+                q("""UPDATE auth."user" SET "emailVerified"=true WHERE id='unused'""")
+                check(unused, False)
+            with db.transaction(force_rollback=True):
+                q("""INSERT INTO auth."session"(id,"userId",token,"loginAt",method,"expiresAt","updatedAt")
+                    VALUES('used','unused','used',now(),'primary',now()+interval '1 hour',now())""")
+                check(unused, False)
+                fails(entry.format("again", "company", "unused", "unused"))
+        q("""DELETE FROM auth."user" WHERE id='unused'""")
+        # A security change ends the old service's link, and only that person's.
+        with db.transaction(force_rollback=True):
+            q(f"INSERT INTO signin_links VALUES('second-old','{friend}','other-alias',false,false)")
+            q("""INSERT INTO auth.known_browser VALUES('live','a','one',now()+interval '1 day'),
+                ('kept','a',NULL,now()+interval '1 day'),('other','b',NULL,now()+interval '1 day')""")
+            q("""INSERT INTO auth.account(id,"userId","providerId","accountId","updatedAt")
+                VALUES('a','a','credential','a',now())""")
+
+            def ended() -> Any:
+                return val("""SELECT coalesce(string_agg(subject,' ' ORDER BY subject),'') FROM
+                    public.signin_links WHERE revoked""") + val(
+                    "SELECT '/'||string_agg(digest,' ' ORDER BY digest) FROM auth.known_browser"
+                )
+
+            assert ended() == "/kept live other"
+            for change, closes in [
+                ("""UPDATE auth.account SET password='x' WHERE id='a'""", True),
+                (
+                    """UPDATE auth.account SET "updatedAt"=now(),password=password WHERE id='a'""",
+                    False,
+                ),
+                (
+                    """INSERT INTO auth.account(id,"userId","providerId","accountId",password,"updatedAt")
+                    VALUES('n','a','other','n','x',now())""",
+                    True,
+                ),
+                ("""UPDATE auth."user" SET "twoFactorEnabled"=true WHERE id='a'""", True),
+                ("""UPDATE auth."user" SET "twoFactorEnabled"=false WHERE id='a'""", False),
+                ("""UPDATE auth."user" SET email='changed@example.com' WHERE id='a'""", True),
+                ("""UPDATE auth."user" SET email=upper(email),name='New' WHERE id='a'""", False),
+            ]:
+                with db.transaction(force_rollback=True):
+                    if "'other','n'" in change:
+                        q("ALTER TABLE auth.account DISABLE TRIGGER company_member")
+                    q(change)
+                    assert ended() == ("alias/live other" if closes else "/kept live other"), change
+        # A known browser is revoked with its login, and stays known after one ran out.
+        with db.transaction(force_rollback=True):
+            q("""INSERT INTO auth.known_browser VALUES('live','a','one',now()+interval '1 day'),
+                ('kept','a',NULL,now()+interval '1 day'),('other','b','x',now()+interval '1 day')""")
+
+            def known() -> Any:
+                return val(
+                    "SELECT string_agg(digest||coalesce(':'||sid,''),' ' ORDER BY digest)"
+                    " FROM auth.known_browser"
+                )
+
+            for ending, remains in [
+                ("""DELETE FROM auth."session" WHERE id='one'""", "kept other:x"),
+                (
+                    """UPDATE auth."session" SET "expiresAt"=now()-interval '1 minute';
+                    DELETE FROM auth."session" WHERE id='one'""",
+                    "kept live other:x",
+                ),
+                (f"SELECT auth.end_sessions('{who}')", "other:x"),
+            ]:
+                with db.transaction(force_rollback=True):
+                    q(ending)
+                    assert known() == remains, ending
         q(
             """INSERT INTO auth."user"(id,name,email,"emailVerified") VALUES('pending','Sample',
         'pending@example.com',false)"""

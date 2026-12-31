@@ -205,6 +205,7 @@ test("providers, passkeys, evidence and delivery defaults", async () => {
   const settings = build("/get-session");
   assert.equal(settings.advanced.useSecureCookies, true);
   assert.equal(settings.advanced.cookiePrefix, "teloverse");
+  assert.equal(settings.advanced.database.generateId, "uuid");
   assert.equal(settings.logger.disabled, true);
   assert.equal(settings.telemetry.enabled, false);
   assert.equal(settings.session.freshAge, 300);
@@ -395,6 +396,7 @@ test("the library sees only the cookies and inputs for its operation", async () 
   const db = {
     query: async (q, params) => {
       calls.push([q, params]);
+      if (q.includes('FROM "session"')) return { rows: [] };
       if (q.includes("email_change") && params)
         return { rows: params[0] ? [{ sid: "original" }] : [] };
       return { rowCount: 1, rows: [{ ok: q.includes("provider_enabled") }] };
@@ -433,7 +435,7 @@ test("the library sees only the cookies and inputs for its operation", async () 
   );
   assert.deepEqual(
     calls.filter(([q]) => q.includes("INSERT INTO budget")).map(([, params]) => params[1]),
-    [180, 20],
+    [180, 20, 200, 60, 2000],
   );
   await run("/two-factor/verify-totp", { code: "synthetic" });
   assert.equal(seen.headers.get("cookie"), "teloverse.two_factor=second");
@@ -454,11 +456,11 @@ test("the library sees only the cookies and inputs for its operation", async () 
       { status: 401 },
     );
   await assert.rejects(run("/get-session", null, Response.json({ session: {} })), { status: 401 });
-  await assert.rejects(run("/verify-email", {}, null, "?token=sample"), {
-    status: 401,
-    code: "FRESH_SIGN_IN",
-  });
-  assert.deepEqual(calls.find(([q]) => q.includes("SELECT fresh"))[1], ["email", "original"]);
+  // The request was timed when it was made. Confirming needs its login to be alive.
+  assert.equal((await run("/verify-email", {}, null, "?token=sample")).status, 401);
+  const [asked, args] = calls.find(([q]) => q.includes('FROM "session"'));
+  assert.match(asked, /WHERE id=\$1 AND "expiresAt">now\(\)/);
+  assert.deepEqual(args, ["original"]);
   await assert.rejects(
     run("/callback/google", null, Response.redirect("https://other.example.com/")),
     { status: 403 },
@@ -579,6 +581,47 @@ test("policy writes carry the actual person, org, action and boolean into the da
     ],
   );
 });
+test("confirming answers in one sentence and never extends the request", async () => {
+  const deadline = new Date(Date.now() + 90000),
+    path = "/verify-email";
+  const run = async ({ entry = { sid: "sid", expires_at: deadline }, forward, ok = true } = {}) => {
+    const added = [];
+    const reply = await handle(
+      new Request(site + "/auth" + path + "?token=sample", {
+        method: "POST",
+        headers: { origin: site, "content-type": "application/x-www-form-urlencoded" },
+      }),
+      { AUTH_ORIGIN: site },
+      {
+        query: async (q, params) => {
+          if (q.startsWith("INSERT INTO email_change")) added.push(params);
+          if (q.startsWith("DELETE FROM email_change")) return { rows: entry ? [entry] : [] };
+          return { rowCount: 1, rows: [{ id: "sid", userId: "u" }] };
+        },
+      },
+      path,
+      { send: async () => undefined },
+      (settings) => ({
+        handler: async () => {
+          if (forward)
+            await settings.emailVerification.sendVerificationEmail({
+              user: { email: "next@example.com" },
+              url: site + "/auth/verify-email?token=next",
+            });
+          return Response.json({ status: ok, user: { id: "u" } }, { status: ok ? 200 : 400 });
+        },
+      }),
+    );
+    assert.equal(reply.headers.get("referrer-policy"), "same-origin");
+    assert.match(reply.headers.get("content-security-policy"), /default-src 'none'/);
+    const text = (await reply.text()).match(/<p>(.*)<\/p>/)[1];
+    return [reply.status, text, added.map((params) => params[2])];
+  };
+  assert.deepEqual(await run({ forward: true }), [200, "Check your new inbox.", [deadline]]);
+  assert.deepEqual(await run(), [200, "Email changed.", []]);
+  for (const refused of [{ entry: null }, { ok: false }])
+    assert.deepEqual(await run(refused), [401, "This link has expired.", []]);
+});
 test("email changes require a session before delivery", async () => {
   const request = new Request(site + "/auth/sign-in/email", {
     method: "POST",
@@ -611,6 +654,26 @@ test("a replacement during a verification callback preserves the original eviden
   const result = await settings.databaseHooks.session.create.before({ userId: "same" });
   assert.equal(result.data.method, "primary");
   assert.equal(+result.data.loginAt, 0);
+});
+
+test("a login that gave up its second step keeps only its first proof and its clock", async () => {
+  for (const [method, left] of [
+    ["totp", "primary"],
+    ["backup", "primary"],
+    ["passkey", "primary"],
+    ["totp:sso:work", "sso:work"],
+    ["social:google", "social:google"],
+  ]) {
+    const current = { userId: "same", loginAt: new Date(0), method };
+    const create = (lowered) =>
+      options({ AUTH_ORIGIN: site }, null, null, [], "/security", {
+        current,
+        lowered,
+      }).databaseHooks.session.create.before({ userId: "same" });
+    assert.equal((await create(true)).data.method, left);
+    assert.equal((await create(true)).data.loginAt, current.loginAt);
+    assert.equal((await create(false)).data.method, method);
+  }
 });
 
 test("organization headers must be canonical UUIDs", async () => {
@@ -678,7 +741,8 @@ test("Node defaults to loopback and limits by its socket peer", async (t) => {
     delete process.env.PORT;
   });
   let peer;
-  const server = start({ AUTH_ORIGIN: site }, async (_, ip) => {
+  const env = { AUTH_ORIGIN: site, AUTH_PROXY_SECRET: "0".repeat(32) };
+  const server = start(env, async (_, ip) => {
     peer = ip;
     return new Response("ok");
   });
@@ -688,9 +752,83 @@ test("Node defaults to loopback and limits by its socket peer", async (t) => {
     assert.equal(address, "127.0.0.1");
     await fetch("http://127.0.0.1:" + port, { headers: { "cf-connecting-ip": "192.0.2.1" } });
     assert.equal(peer, "127.0.0.1");
+    const headers = {
+      "x-teloverse-client": "192.0.2.1",
+      "x-teloverse-proxy": env.AUTH_PROXY_SECRET,
+    };
+    await fetch("http://127.0.0.1:" + port, { headers });
+    assert.equal(peer, "192.0.2.1");
   } finally {
     server.close();
   }
+});
+test("limits follow the real visitor only through our own function", async () => {
+  const { visitor, through } = await import("../visitor.mjs");
+  const secret = crypto.randomUUID() + crypto.randomUUID(),
+    env = { AUTH_PROXY_SECRET: secret };
+  const seen = (ip) =>
+    new Request(site, {
+      headers: {
+        "cf-connecting-ip": ip,
+        "x-teloverse-client": "203.0.113.9",
+        "x-teloverse-proxy": "forged",
+      },
+    });
+  // Two people behind the same function are two visitors.
+  for (const ip of ["192.0.2.1", "2001:db8::7"]) {
+    const headers = through(seen(ip), env);
+    assert.equal(visitor(headers, env, "10.0.0.1"), ip);
+    // No secret, a short one or another one opens nothing.
+    for (const other of [undefined, "", "short", secret + "x", secret.toUpperCase() + "-"])
+      assert.equal(visitor(headers, { AUTH_PROXY_SECRET: other }, "10.0.0.1"), "10.0.0.1");
+    headers.set("x-teloverse-client", "not an address");
+    assert.equal(visitor(headers, env, "10.0.0.1"), "10.0.0.1");
+  }
+  const weak = new Headers({ "x-teloverse-client": "192.0.2.1", "x-teloverse-proxy": "short" });
+  assert.equal(visitor(weak, { AUTH_PROXY_SECRET: "short" }, "10.0.0.1"), "10.0.0.1");
+  // Without a secret the function sends nothing that could be believed.
+  const bare = through(seen("192.0.2.1"), {});
+  assert.equal(bare.get("x-teloverse-client"), null);
+  assert.equal(bare.get("x-teloverse-proxy"), null);
+  // From outside, a claimed address never replaces the peer.
+  assert.equal(visitor(seen("192.0.2.1").headers, env, "10.0.0.1"), "10.0.0.1");
+  assert.equal(visitor(new Headers(), env), "unknown");
+});
+test("each site visitor has their own limits, and a claimed address changes nothing", async (t) => {
+  const { onRequest } = await import("../pages.mjs");
+  const buckets = [];
+  t.mock.method(pg.Pool.prototype, "query", async (q, params) => {
+    if (q.includes("INSERT INTO budget")) buckets.push(params[0]);
+    return { rowCount: 1, rows: [{}] };
+  });
+  const env = {
+    AUTH_SELF_HOSTED: "true",
+    AUTH_ORIGIN: site,
+    AUTH_SECRET: crypto.randomUUID(),
+    AUTH_DATABASE_URL: "postgresql://invalid.example.com/unused",
+  };
+  const visit = async (headers, run) => {
+    buckets.length = 0;
+    assert.equal((await run(new Request(site + "/auth/challenge", { headers }))).status, 200);
+    return buckets[0];
+  };
+  const page = (request) => onRequest({ request, env, waitUntil: () => undefined });
+  const direct = (request) => dispatch(request, env, { ip: "10.0.0.1" });
+  const one = await visit({ "cf-connecting-ip": "192.0.2.1" }, page);
+  assert.notEqual(one, await visit({ "cf-connecting-ip": "192.0.2.2" }, page));
+  assert.equal(
+    one,
+    await visit({ "cf-connecting-ip": "192.0.2.1", "x-teloverse-client": "192.0.2.2" }, page),
+  );
+  const peer = await visit({}, direct);
+  assert.equal(peer, await visit({ "cf-connecting-ip": "192.0.2.1" }, direct));
+  // Nothing known about the peer never turns a header into an address.
+  const blank = (request) => dispatch(request, env);
+  assert.equal(await visit({}, blank), await visit({ "cf-connecting-ip": "192.0.2.1" }, blank));
+  // A dual-stack socket names an IPv4 visitor inside IPv6.
+  const mapped = (last) => (request) => dispatch(request, env, { ip: "::ffff:192.0.2." + last });
+  assert.equal(one, await visit({}, mapped(1)));
+  assert.notEqual(one, await visit({}, mapped(2)));
 });
 test("directory credentials have only user read and write scopes", () => {
   const config = options(

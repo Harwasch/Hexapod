@@ -40,6 +40,21 @@ function item(entry: Record<string, unknown>) {
   check(!("token" in entry));
   return { id: str(entry.id), name: str(entry.name) };
 }
+const SOCIAL: Record<string, string> = {
+  google: "https://accounts.google.com",
+  apple: "https://appleid.apple.com",
+};
+function enabled(provider: string) {
+  return (
+    Object.hasOwn(SOCIAL, provider) ||
+    (import.meta.env.VITE_SSO === "true" && /^[a-zA-Z0-9_-]+$/.test(provider))
+  );
+}
+/** Ways in the person can disconnect. */
+function connections(value: unknown) {
+  check(Array.isArray(value));
+  return (value as unknown[]).map(str).filter(enabled);
+}
 function securityState(value: unknown, b: Binding) {
   const data = record(value);
   check(data.person === b.person && data.org === b.org);
@@ -50,6 +65,7 @@ function securityState(value: unknown, b: Binding) {
     ...(import.meta.env.VITE_SSO === "true" && data.provider
       ? { provider: str(data.provider) }
       : {}),
+    ...(data.connections === undefined ? {} : { connections: connections(data.connections) }),
     passkeys: list(data.passkeys).map((k) => ({ ...item(k), removable: bool(k.removable) })),
     sessions: list(data.sessions).map((s) => ({ ...item(s), current: bool(s.current) })),
     ...(p
@@ -156,15 +172,9 @@ function transport(binding: Binding) {
   async function password() {
     return b.password ? { password: await b.password() } : {};
   }
-  function enabled(provider: string) {
-    return (
-      provider === "google" ||
-      (import.meta.env.VITE_SSO === "true" && /^[a-zA-Z0-9_-]+$/.test(provider))
-    );
-  }
   async function link(provider: string, trustedOrigin?: string) {
     check(enabled(provider));
-    const destination = provider === "google" ? "https://accounts.google.com" : trustedOrigin;
+    const destination = SOCIAL[provider] ?? trustedOrigin;
     check(destination);
     const data = record(await request("security", { type: "link", provider }, true));
     const url = new URL(str(data.url));
@@ -249,12 +259,7 @@ function transport(binding: Binding) {
         }),
       );
       const url = new URL(str(reply.url));
-      check(
-        url.origin ===
-          (provider === "apple" ? "https://appleid.apple.com" : "https://accounts.google.com") &&
-          !url.username &&
-          !url.password,
-      );
+      check(url.origin === SOCIAL[provider] && !url.username && !url.password);
       location.assign(url.href);
     },
     challenge: {
