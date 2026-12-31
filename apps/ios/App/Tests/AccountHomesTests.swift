@@ -28,7 +28,8 @@ struct AccountHomesTests {
       let files = bases.map { $0.appendingPathComponent(name + "/" + id + "/sample") }
       let present = files.filter { fm.fileExists(atPath: $0.path) }
       #expect(present.count == 1)
-      #expect(try Data(contentsOf: #require(present.first)) == Data(id.utf8))
+      let file = try #require(present.first)
+      #expect(try Data(contentsOf: file) == Data(id.utf8))
     }
   }
 

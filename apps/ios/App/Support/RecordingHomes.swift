@@ -53,7 +53,7 @@ struct RecordingHomes: Sendable {
       let home = profile.id.uuidString + "/" + profile.homeOrganizationId.uuidString
       let previous = previous?.guestAtSignIn == true ? nil : previous
       let same = previous?.principal != nil && previous?.principal == current.principal
-      let former = same ? previous?.legacyScope : current.legacyScope
+      let former = current.legacyScope
       let initial = !fm.fileExists(atPath: layout.path)
       if initial {
         // A saved session on upgrade owns the old tree. A signed-out tree needs a choice.
