@@ -644,6 +644,16 @@ public actor FlightGuard {
     }
   }
 
+  /// For enabling the launch control. Inspect a copy so polling cannot build lock evidence,
+  /// consume a press or arm the watchdog. The actual command always rechecks live inputs.
+  public var readyForTakeOff: Bool {
+    guard !running else { return false }
+    var probe = core
+    return probe.step(now: ProcessInfo.processInfo.systemUptime, wish: wish, pose: pose,
+      telemetry: telemetry, pictureAt: pictureAt, space: space, appAt: appAt, command: .takeOff,
+      returnBudget: returnBudget).action == .takeOff
+  }
+
   @discardableResult
   public func takeOff() async throws -> FlightGuardCore.Decision {
     guard !running else { throw DroneFailure.refused("Already supervising") }
