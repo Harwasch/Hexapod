@@ -161,3 +161,53 @@ struct PadImage {
   f.wish.phase = .explore
   #expect(f.step(0.3).landing && f.step(0.4).sticks == .neutral)
 }
+
+@Test func oneBoundedLookRequiresAirTimeAndDownwardView() {
+  var f = Fixture()
+  f.prime()
+  f.wish = .init(phase: .land, velocity: [9, 9, 9], turn: 4)
+  f.space.shaft = .unknown
+  f.telemetry.gimbalPitch = -1
+  let ready = f
+  let look = f.step(0)
+  #expect(!look.landing && look.sticks.right > 0 && look.sticks.right <= 0.1)
+  #expect(look.sticks.turn == 0 && look.sticks.up == 0 && look.sticks.forward == 0)
+  f.pose.body?.position.x = 0.08
+  #expect(f.step(1.5).sticks.right < 0)
+  #expect(f.step(3).sticks == .neutral)
+  #expect(f.step(10).sticks == .neutral)
+  for i in 0..<7 {
+    var held = ready
+    switch i {
+    case 0: held.space.distance = 0.08
+    case 1: held.core.withdrawArea("yard")
+    case 2: held.telemetry.gimbalPitch = nil
+    case 3: held.budget = 125
+    case 4: held.budget = nil
+    case 5: held.telemetry.velocity = [0,0,0.1]
+    default: held.telemetry.gimbalPitch = 0
+    }
+    #expect(held.step(0).sticks == .neutral, "case \(i)")
+  }
+}
+
+@Test func explorerCanRevokeButCannotReleasePersonOrSafety() {
+  var f = Fixture()
+  f.prime()
+  f.wish.phase = .land
+  f.space.shaft = .unknown
+  #expect(!f.step(0).landing)
+  for command: FlightGuardCore.OperatorCommand in [.none, .stop, .land] {
+    var request = f
+    _ = request.step(0.1, command)
+    request.wish.phase = .explore
+    let next = request.step(0.2)
+    #expect((next.sticks.forward > 0) == (command == .none))
+    #expect(next.landing == (command != .none))
+  }
+  f.telemetry.landingDemanded = true
+  #expect(f.step(0.1).action == .land)
+  f.telemetry.landingDemanded = false
+  f.wish.phase = .explore
+  #expect(f.step(0.2).landing)
+}

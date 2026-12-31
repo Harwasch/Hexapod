@@ -71,6 +71,7 @@ public struct FlightGuardCore: Sendable {
   // A safety demand survives recovery and later Stop presses. It permits only ordinary LAND.
   private var emergency = false
   private var exhaustion = Double.infinity
+  private var look: (time: Double, origin: SIMD3<Double>, side: SIMD3<Double>)?
   private var seeking: Reason?
   private var landing: Reason?
   private var firstLand: Double?
@@ -330,10 +331,28 @@ public struct FlightGuardCore: Sendable {
     let wantsPad = flying && seeking == nil && (wish.phase == .land || wish.phase == .done)
     let nearPad = hypot(position.x - home.x, position.z - home.z) <= 0.4
     let inspecting = profile.simulated && flying && nearPad && wish.phase == .goHome
-    let turning = seeking == nil && abs(wish.turn) > 0.1 && wish.phase != .hover
+    let turning = !wantsPad && seeking == nil && abs(wish.turn) > 0.1 && wish.phase != .hover
     var velocity = !turning && (wish.phase == .explore || wish.phase == .goHome) ? wish.velocity : .zero
     // Assumed simulated inspection pace, consistent with the explorer pad pass.
     if inspecting && velocity.length > 0.23 { velocity *= 0.23 / velocity.length }
+    // One assumed simulated baseline per continuous request. Keep both ends
+    // fixed in world space so repeated wishes cannot walk the aircraft away.
+    if !wantsPad { look = nil }
+    var lookDistance: Double?
+    if wantsPad, profile.simulated, !clear, !coarse, tracked, let camera = pose.camera,
+      camera.rotation.unitRotation, camera.rotation.rotate([0, 0, -1]).y < -0.9,
+      let pitch = t.gimbalPitch, pitch <= -1, profile.gimbalRange.contains(pitch) {
+      let side = SIMD3(cos(body.rotation.heading), 0, sin(body.rotation.heading))
+      let pass = look ?? (time: time, origin: position, side: side)
+      look = pass
+      let elapsed = time - pass.time
+      let target = elapsed < 1.5 ? pass.origin + pass.side * 0.12 : pass.origin
+      let delta = SIMD3(target.x - position.x, 0, target.z - position.z)
+      if elapsed < 3, delta.length > 0.01, delta.length <= 0.12 {
+        lookDistance = delta.length
+        velocity = delta * min(1, 0.1 / delta.length)
+      }
+    }
     var diversion: Double?
     if seeking != nil {
       velocity = .zero
@@ -449,6 +468,15 @@ public struct FlightGuardCore: Sendable {
       if clear && momentum <= 0.03 {
         landing = .explorer
         return descend(time, t, down: false, canPush: flying, clear: true)
+      }
+      if let distance = lookDistance, !blocked, seconds > reserve + budget + 25,
+        stop(momentum) <= distance, travel(direction, distance) == distance {
+        let pace = pose.motionLimit(age: age, clearance: proofRadius(distance), travel: distance,
+          braking: brake, cap: min(speed, cap, full.right, full.forward, full.up), wind: profile.wind)
+        let v = body.rotation.boundedVelocity(direction, speed: pace)
+        return Decision(reason: .explorer, sticks: Sticks(right: v.x / full.right,
+          up: v.y / full.up, forward: -v.z / full.forward, turn: 0),
+          gimbalPitch: profile.gimbalRange.lowerBound, helpReason: .landingSiteUnverified)
       }
       return Decision(reason: .explorer, gimbalPitch: profile.gimbalRange.lowerBound,
         helpReason: clear ? nil : .landingSiteUnverified)
