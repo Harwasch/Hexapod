@@ -166,3 +166,60 @@ a clean baseline and a failure in the named test.
 | Withhold trash during billing read-only access.              | U37   | `only shows trash for owned`  |
 | Keep trash restricted to Owners, Admins and Editors.         | U38   | `only shows trash for owned`  |
 | Editing a shared place does not authorize deleting it.       | U39   | `only shows trash for owned`  |
+
+## Personal data rights
+
+The [section 3 and 4 rule list](DATA_RIGHTS_RULES.md) covers consent,
+support, exports and deletion, with the [same removal procedure](../apps/api/tests/check_account_rules.py)
+and the [rights inventory](../apps/api/tests/data_rights_rules.jsonl).
+Run with `--rights`. The additional provider transport checks run separately
+from `tools/agent-cloud` using `uv run python tests/check_provider_rules.py`.
+
+## Continuity, providers and erasure
+
+| Rule                                                                                                                                                                   | Checks    | Tests                                                                                                   |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------- |
+| Isolate each failing cleanup, log its ID and count the deferred work. Retry with the rows intact.                                                                      | R311–R315 | `test_independent_erasure`, `test_account_retry`, `test_raw_derivatives`, `test_rounds_are_independent` |
+| Revoke Apple access when possible. Retry provider outages with backoff. After seven days, or immediately without a stored token, delete the link and note the outcome. | R316–R321 | `test_managed_erase[missing]`, `test_managed_erase[outage]`                                             |
+| Erase team uploads, sites and access history when explicitly deleted or left empty. Verify storage before issuing a receipt.                                           | R322–R325 | `test_team_files[admin]`, `test_team_files[last]`                                                       |
+| Bind OpenAI to its own choice at the start of a hosted run. Require its original version, live authorized person, active organization and place.                       | R326–R334 | `test_second_stage`, `test_bind_finishing_stage`                                                        |
+| Require a compatible runner, return the current decision on each heartbeat and check it again for OpenAI reservations.                                                 | R335–R338 | `test_provider_protocol`                                                                                |
+| Commit the export lease before streaming, allow repeated requests, recover after worker death and protect a live writer beyond the lease.                              | R339–R343 | `test_export_lease`, `test_killed_export`, `test_busy_writer_skipped`, `test_lease_overrun`             |
+| Allow reading Privacy, withdrawal, export, download and account deletion when terms change or the account is suspended. Other changes stay restricted.                 | R344–R350 | `test_access[terms]`, `test_access[suspended]`                                                          |
+| Omit targets and exact times of activity about hidden places and scans. Count omitted shared models and explain why.                                                   | R351–R354 | `test_hidden_events`                                                                                    |
+| When a member leaves, retain other organizations’ requests and videos and clear the member’s contact details. Treat deletion counts as lower bounds across retries.    | R355–R357 | `test_team_request`, `test_account_retry`                                                               |
+| Apply only the selected age limit. Filter candidates in SQL and ignore aborted attempts. Keep active jobs and incomplete files.                                        | R358–R359 | `test_filter_before_lock`, `test_raw_derivatives`                                                       |
+| Expire extracted images and worker copies with the source. Keep published models and expose recording expiry to readers and rebuilds.                                  | R360–R365 | `test_raw_derivatives`                                                                                  |
+| Respect deletion notice order, back off after delivery errors, continue with other recipients and set a notice aside after eight failures.                             | R366–R368 | `test_retry_mail`                                                                                       |
+| Use the verified address to delete matching hosted verification records where present. Preserve other addresses.                                                       | R369–R370 | `test_managed_erase[success]`                                                                           |
+| Describe retained activity before erasure. Immediately detach actor, address, browser and personal target while preserving action and time.                            | R371–R375 | `test_redaction`, `test_redaction_upgrade`                                                              |
+| Both activity periods are optional. Only the retention role applies configured event and address deadlines while rights are on.                                        | R376–R379 | `test_audit_limits`                                                                                     |
+| After rollback, let only verified pending customers see or cancel their own tickets and continue processing them.                                                      | R380–R382 | `test_rollback_pending`                                                                                 |
+| Wait for provider deletion confirmation. The live worker can recover and settle a pending operation after the room closes.                                             | R383–R384 | `test_deferred_draw`, `test_provider_settlement`                                                        |
+| Bind a staff deletion ticket to the verified sign-in subject, using the same deadline and notice as personal deletion.                                                 | R385–R386 | `test_staff_ticket`                                                                                     |
+| Limit support visits to 50 per page and continue from the last ID in this organization.                                                                                | R387–R389 | `test_support_pages`                                                                                    |
+| Resolve last ownership from Privacy through the same handover or deletion decisions as the account endpoint.                                                           | R390–R391 | `test_privacy_succession`                                                                               |
+| Keep the finishing grant bound to its precise run, account, place, document and live person.                                                                           | R392–R397 | `test_second_stage`                                                                                     |
+| Remove support visit records on team erasure. Complete private multipart cleanup for tickets that predate rollback.                                                    | R398–R399 | `test_team_files[admin]`, `test_rollback_pending`                                                       |
+| Omit inaccessible place and scan references even after the recovery period and receipt lifetime.                                                                       | R400–R401 | `test_hidden_after_purge[place.deleted]`, `test_hidden_after_purge[scan.deleted]`                       |
+| While disabled, keep only the two pending ticket operations reachable.                                                                                                 | R402      | `test_rollback_no_ticket`                                                                               |
+| Wait for storage before purging a team. Leave the place and its recording references available for retry.                                                              | R403      | `test_team_waits_for_storage`                                                                           |
+| Skip busy exports. Recheck the writer and the committed lease before clearing any files.                                                                               | R404–R406 | `test_busy_writer_skipped`, `test_writer_rechecks_lease[busy]`, `test_writer_rechecks_lease[replaced]`  |
+
+### Provider transport and inventory
+
+Run `uv run python tests/check_provider_rules.py` in `tools/agent-cloud` with
+a scratch directory in `PIECE`. The [runner checks](../tools/agent-cloud/tests/check_provider_rules.py)
+remove one condition per copy and use mock transports. The
+[source index](DATA_RECIPIENTS.md) maps hosts and SDK clients to files and
+purposes. `test_outside_companies` compares it with source in apps and tools
+and checks that adding a new host or SDK client changes the result.
+
+| Rule                                                              | Checks | Tests                                             |
+| ----------------------------------------------------------------- | ------ | ------------------------------------------------- |
+| Negotiate provider checks at claim.                               | P1, P2 | `test_openai_choice[False]`                       |
+| An absent heartbeat decision is a refusal.                        | P3     | `test_openai_choice[None]`                        |
+| Check before sending any finishing input, including the estimate. | P4     | `test_openai_choice[False]`                       |
+| Recheck before retrying an estimate or reserving the charge.      | P5, P6 | `test_withdraw_at_preflight`                      |
+| Recheck after reservation before sending a paid request.          | P7     | `test_withdraw_after_reservation`                 |
+| Preserve the existing run when data rights are off.               | P8     | `test_count_reserve_stream_settle_then_responses` |

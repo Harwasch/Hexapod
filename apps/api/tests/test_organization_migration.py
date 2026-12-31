@@ -15,6 +15,8 @@ def test_upgrade_keeps_owners_and_backfills_people(engine: Engine) -> None:
     migration = load("alembic/versions/0077_organizations.py")
     with engine.connect() as db, Operations.context(MigrationContext.configure(db)):
         load("alembic/versions/0081_staff.py").downgrade()
+        rights = load("alembic/versions/0079_data_rights.py")
+        rights.downgrade()
         migration.downgrade()
         db.execute(
             text("""UPDATE accounts SET principal_id=repeat('a',64), email='owner@example.com',
@@ -32,6 +34,7 @@ def test_upgrade_keeps_owners_and_backfills_people(engine: Engine) -> None:
             {"place": place},
         )
         migration.upgrade()
+        rights.upgrade()
         assert (
             db.scalar(text("SELECT owner_id FROM scenes WHERE id=:place"), {"place": place})
             == FOUNDER_ACCOUNT_ID
@@ -78,7 +81,9 @@ def test_single_organization_head() -> None:
     staff = graph.get_revision("0081_staff")
     assert staff and staff.down_revision == "0080_billing"
     billing = graph.get_revision("0080_billing")
-    assert billing and billing.down_revision == "0078_signin"
+    assert billing and billing.down_revision == "0079_data_rights"
+    rights = graph.get_revision("0079_data_rights")
+    assert rights and rights.down_revision == "0078_signin"
     signin = graph.get_revision("0078_signin")
     assert signin and signin.down_revision == "0077_organizations"
     head = graph.get_revision("0077_organizations")

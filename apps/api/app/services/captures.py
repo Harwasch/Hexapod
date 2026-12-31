@@ -112,6 +112,7 @@ def create_capture(
     scan_id: uuid.UUID | None = None,
     device: str | None = None,
     owner: uuid.UUID = FOUNDER_ACCOUNT_ID,
+    recording_version: str | None = None,
 ) -> Capture:
     """A new capture, awaiting its files.
 
@@ -148,6 +149,19 @@ def create_capture(
         else None,
     )
     db.add(capture)
+    if recording_version:
+        from app.models.privacy import Consent
+        from app.services.consents import RECORDING
+
+        db.flush()
+        db.add(
+            Consent(
+                guest_capture_id=capture.id,
+                document=RECORDING,
+                version=recording_version,
+                surface="phone",
+            )
+        )
     if scan_id is not None:
         # Link the preview and archive in the same transaction, including lost-response retries.
         db.flush()
@@ -556,7 +570,12 @@ def _capture_fields(capture: Capture) -> dict[str, object]:
         "scale_source": capture.scale_source,
         "uncertainty_m": capture.uncertainty_m,
         "quality": quality_of(capture),
-        "metadata": capture.metadata_,
+        "metadata": {
+            **capture.metadata_,
+            "recordingExpiredAt": capture.recording_expired_at.isoformat(),
+        }
+        if capture.recording_expired_at
+        else capture.metadata_,
         "attribution": [Attribution.model_validate(a) for a in capture.attribution],
         "license": LicenseMetadata.model_validate(capture.license) if capture.license else None,
         "provenance": Provenance.model_validate(capture.provenance) if capture.provenance else None,

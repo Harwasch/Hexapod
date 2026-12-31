@@ -73,6 +73,11 @@ def reconcile(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:principal,0))"),
         {"principal": principal},
     )
+    if settings.rights:
+        from app.models.privacy import ExpiredPrincipal
+
+        if db.get(ExpiredPrincipal, principal):
+            raise UnauthorizedError("Sign in again.")
     person = db.scalar(
         select(Person)
         .where(Person.principal_id == principal)

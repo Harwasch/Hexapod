@@ -311,3 +311,41 @@ def local_network(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def block_provider_network(monkeypatch: pytest.MonkeyPatch) -> None:
     local_network(monkeypatch)
+
+
+@pytest.fixture(scope="session")
+def _privacy_guard() -> list[bool]:
+    import runpy
+    import sys
+    from pathlib import Path
+
+    directory = Path(__file__).resolve().parents[3] / "scripts/test_loopback"
+    check = runpy.run_path(str(directory / "sitecustomize.py"))["loopback"]
+    active: list[bool] = []
+
+    def audit(event: str, args: tuple[object, ...]) -> None:
+        if active and event.startswith("socket."):
+            check(event, args)
+
+    sys.addaudithook(audit)
+    return active
+
+
+@pytest.fixture(autouse=True)
+def _privacy_network(request: pytest.FixtureRequest) -> Iterator[None]:
+    if request.path.stem.startswith(
+        ("test_rights_", "test_privacy", "test_data_inventory", "test_recipients")
+    ):
+        from pathlib import Path
+
+        active = request.getfixturevalue("_privacy_guard")
+        directory = Path(__file__).resolve().parents[3] / "scripts/test_loopback"
+        active.append(True)
+        try:
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setenv("PYTHONPATH", str(directory), prepend=os.pathsep)
+                yield
+        finally:
+            active.pop()
+    else:
+        yield

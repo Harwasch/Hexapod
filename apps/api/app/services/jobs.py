@@ -29,6 +29,13 @@ from app.storage import ObjectStorage
 ACTIVE_STATUSES = (RunStatus.NOT_STARTED, RunStatus.IN_PROGRESS)
 
 
+def require_source(db: Session, capture_id: uuid.UUID) -> None:
+    if db.scalar(
+        select(Capture.recording_expired_at).where(Capture.id == capture_id).with_for_update()
+    ):
+        raise ConflictError("Recording expired.", code="recording_expired")
+
+
 def create_on_demand(
     db: Session, capture_id: uuid.UUID, payload: JobCreate, *, retry_failed: bool = False
 ) -> Job:
@@ -38,7 +45,7 @@ def create_on_demand(
     survive unchanged; newly requested runs use a deterministic UUID.
     """
     get_capture(db, capture_id)
-    db.execute(select(Capture.id).where(Capture.id == capture_id).with_for_update())
+    require_source(db, capture_id)
     existing = db.scalar(
         select(Job)
         .where(Job.capture_id == capture_id, Job.recipe == payload.recipe)
@@ -70,6 +77,7 @@ def create_job(
     """Queue a run. Nothing is executed here, and no step rows are written: the recipe
     decides the steps, and the worker that resolves the recipe writes them."""
     capture = get_capture(db, capture_id)
+    require_source(db, capture_id)
     # A2 left a literal map here and said A6 would replace it with a read of the registry.
     # This is that read: the version stamped on a run is the recipe file's own, and the
     # override check is `Recipe.with_params` rather than a second copy of its rules -- so
@@ -205,6 +213,7 @@ def retry_job(db: Session, job_id: uuid.UUID, from_stage: str | None = None) -> 
     in the run's workdir.
     """
     job = get_job(db, job_id)
+    require_source(db, job.capture_id)
     if job.status in ACTIVE_STATUSES:
         raise ConflictError(f"job {job.id} is {job.status.value}; cancel it before retrying")
     if not job.steps:

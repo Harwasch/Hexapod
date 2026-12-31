@@ -305,6 +305,7 @@ def create_phone_capture(
         CaptureCreate(
             name=name, kind=CaptureKind.VIDEO, metadata=metadata, site_id=payload.site_id
         ),
+        recording_version=settings.recording_version if settings.rights else None,
     )
     token = handoff.issue(handoff.key_for(settings), capture.id, now=int(time.time()))
     return PhoneCapture(capture=capture_service.capture_to_read(capture), upload_token=token)

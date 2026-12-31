@@ -9,8 +9,10 @@ from pathlib import Path
 from typing import Any
 
 
-def rules(billing: bool = False) -> list[dict[str, Any]]:
+def rules(billing: bool = False, *, rights: bool = False) -> list[dict[str, Any]]:
     inventory = Path("tests/billing_rules.jsonl" if billing else "tests/account_rules.jsonl")
+    if rights:
+        inventory = Path("tests/data_rights_rules.jsonl")
     return [json.loads(line) for line in inventory.read_text().splitlines()]
 
 
@@ -89,7 +91,10 @@ def run() -> None:
     billing = "--billing" in sys.argv
     if billing:
         sys.argv.remove("--billing")
-    listing = rules(billing)
+    rights = sys.argv[1:2] == ["--rights"]
+    if rights:
+        del sys.argv[1]
+    listing = rules(billing, rights=rights)
     if sys.argv[1:] == ["--list"]:
         for rule in listing:
             test = rule["test"].replace("::", ".py::")
@@ -167,6 +172,7 @@ def run() -> None:
                                 "tests/test_account_contract.py::test_tenant_upgrade",
                                 "tests/test_billing_rules.py::test_billing_schema",
                                 "tests/test_staff.py::test_staff_upgrade",
+                                "tests/test_rights_recovery.py::test_redaction_upgrade",
                             }
                             and target.is_file()
                         )

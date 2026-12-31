@@ -29,8 +29,21 @@ from botocore.exceptions import ClientError
 from sqlalchemy import ColumnElement, and_, delete, func, or_, select, text, update
 from sqlalchemy.orm import Session
 
-from app.models import Artifact, BundleSegment, Capture, CaptureFile, Job, JobStep
+from app.config import Settings, get_settings
+from app.models import (
+    Artifact,
+    Asset,
+    BundleSegment,
+    Capture,
+    CaptureFile,
+    Job,
+    JobStep,
+    Report,
+    Site,
+)
 from app.models.account import (
+    GUEST_ACCOUNT_ID,
+    AccessLog,
     Account,
     DeletionReceipt,
     InviteDelivery,
@@ -44,13 +57,15 @@ from app.models.account import (
 from app.models.agent_run import AgentRun
 from app.models.base import utcnow
 from app.models.draw import DrawView
-from app.models.enums import RunStatus
+from app.models.enums import CaptureKind, CaptureStatus, RunStatus, UploadStatus
+from app.models.privacy import AccountErasure, DataExport, ExpiredPrincipal, Notice
 from app.models.scan_request import ScanRequest
-from app.models.scene import Scene, SceneEvent, ScenePreview, SceneScan
+from app.models.scene import PhotoPose, Scene, SceneEvent, ScenePreview, SceneScan
 from app.models.scene_library import LibraryEntry
-from app.services import audit, browser_scan, draw, jobs, live_build
+from app.services import audit, browser_scan, draw, jobs, live_build, sign_in_erasure
 from app.services.bundle_segments import bundle_of
 from app.services.db_backup import KEEP_DAILY, KEEP_WEEKLY
+from app.services.errors import ConflictError
 from app.services.scene_history import MOVES, without_scan
 from app.storage import ObjectStorage
 
@@ -103,6 +118,50 @@ def builds(db: Session, captures: Sequence[Capture]) -> list[Job]:
     return list(db.scalars(select(Job).where(Job.capture_id.in_([c.id for c in captures]))))
 
 
+def check_bundle(db: Session, owner: uuid.UUID, bundle: uuid.UUID) -> None:
+    # A phone archive can predate the final capture association. Verify its scan separately.
+    scene_owner = db.scalar(
+        select(Scene.owner_id)
+        .join(SceneScan, SceneScan.scene_id == Scene.id)
+        .where(SceneScan.id == bundle)
+        .with_for_update()
+    )
+    if scene_owner is not None and scene_owner != owner:
+        raise ConflictError("Recording ownership changed.")
+
+
+def check_sources(db: Session, owner: uuid.UUID, captures: Sequence[Capture]) -> None:
+    """Lock both parents before their cascading deletes can remove any camera positions."""
+    ids = [c.id for c in captures]
+    if not ids:
+        return
+    locked = db.scalars(
+        select(Capture.id)
+        .where(Capture.id.in_(ids), Capture.owner_id == owner)
+        .order_by(Capture.id)
+        .with_for_update()
+    )
+    if set(locked) != set(ids):
+        raise ConflictError("Recording ownership changed.")
+    for capture in captures:
+        if bundle := bundle_of(capture):
+            check_bundle(db, owner, bundle)
+    owned_jobs = list(
+        db.scalars(select(Job.id).where(Job.capture_id.in_(ids)).order_by(Job.id).with_for_update())
+    )
+    conflict = (
+        select(PhotoPose.job_id)
+        .join(Job, Job.id == PhotoPose.job_id)
+        .where(
+            or_(PhotoPose.capture_id.in_(ids), PhotoPose.job_id.in_(owned_jobs)),
+            Job.capture_id != PhotoPose.capture_id,
+        )
+        .limit(1)
+    )
+    if db.scalar(conflict):
+        raise ConflictError("Photo position source changed.")
+
+
 def quiet(db: Session, captures: Sequence[Capture], now: datetime) -> bool:
     """Whether every build of these uploads has stopped writing; cancels those that have
     not. The uploads stay locked, so no build of them starts before the caller commits."""
@@ -130,7 +189,11 @@ def quiet(db: Session, captures: Sequence[Capture], now: datetime) -> bool:
 
 
 def object_keys(
-    db: Session, captures: Iterable[Capture], scan_ids: Iterable[uuid.UUID] = ()
+    db: Session,
+    captures: Iterable[Capture],
+    scan_ids: Iterable[uuid.UUID] = (),
+    *,
+    verify: bool = False,
 ) -> tuple[set[str], set[str]]:
     """(exact keys, prefixes) holding these uploads and their builds, and what these scans
     sent while they were recorded, whether or not an archive followed."""
@@ -163,6 +226,10 @@ def object_keys(
                     .where(JobStep.job_id == job_id)
                 )
             )
+    if verify:
+        roots = tuple(prefixes)
+        if any(not key.startswith(roots) for key in keys):
+            raise ConflictError("Unexpected recording location.")
     return keys, prefixes
 
 
@@ -318,8 +385,12 @@ def scan_copies(
     return keys
 
 
-def _sweep(store: ObjectStorage, keys: set[str], prefixes: set[str]) -> tuple[int, int]:
+def _sweep(
+    store: ObjectStorage, keys: set[str], prefixes: set[str], *, multipart: bool = False
+) -> tuple[int, int]:
     """Delete the keys and everything under the prefixes. (deleted, still there)."""
+    if multipart and any(not store.abort_under(prefix) for prefix in prefixes):
+        return 0, 1
     found = {key for key in keys if store.head_object(key) is not None}
     for prefix in prefixes:
         found.update(_list(store, prefix))
@@ -429,6 +500,8 @@ def purge_places(
     stores: Sequence[ObjectStorage],
     now: datetime | None = None,
     copies: Mapping[uuid.UUID, Collection[str]] | None = None,
+    *,
+    multipart: bool = False,
 ) -> list[DeletionReceipt]:
     """Delete every file of these places and their uploads, delete the upload rows, and
     write one receipt per place. `copies`: by place, the files its scans left under places
@@ -439,16 +512,16 @@ def purge_places(
         scans = place_scans(db, place.id)
         scan_ids = [scan.id for scan in scans]
         captures = place_captures(db, place.id, scans)
-        keys, prefixes = object_keys(db, captures, scan_ids)
+        keys, prefixes = object_keys(db, captures, scan_ids, verify=multipart)
         keys.update((copies or {}).get(place.id, ()))
         prefixes.update((f"places/{place.id}/", f"scenes/{place.id}/"))
         counts: Counter[str] = Counter(uploads=len(captures))
-        pending = _work(db, keys, prefixes)
+        pending = None if multipart else _work(db, keys, prefixes)
         if pending is not None:
             counts["objectsRemaining"] = 1
         else:
             for store in stores:
-                gone, left = _sweep(store, keys, prefixes)
+                gone, left = _sweep(store, keys, prefixes, multipart=multipart)
                 counts["objects"] += gone
                 counts["objectsRemaining"] += left
         _drop_uploads(db, captures, scan_ids, stores, pending)
@@ -466,7 +539,7 @@ def purge_places(
             subject_id=place.id,
             requested_at=place.deleted_at or now,
             purged_at=now,
-            counts=dict(counts),
+            counts=dict(counts, objectsAtLeast=1) if multipart else dict(counts),
             pending_storage=pending,
             backups_clear_at=now + BACKUPS_KEEP,
         )
@@ -483,20 +556,22 @@ def purge_scan_upload(
     owner_id: uuid.UUID,
     now: datetime | None = None,
     copies: Iterable[str] = (),
+    *,
+    multipart: bool = False,
 ) -> DeletionReceipt:
     """A single deleted scan: its uploads and builds go too, with a receipt. `copies`: its
     files under the place's own prefixes (`scan_copies`)."""
     captures = scan_captures(db, [scan])
     now = now or utcnow()
-    keys, prefixes = object_keys(db, captures, [scan.id])
+    keys, prefixes = object_keys(db, captures, [scan.id], verify=multipart)
     keys.update(copies)
     counts: Counter[str] = Counter(uploads=len(captures))
-    pending = _work(db, keys, prefixes)
+    pending = None if multipart else _work(db, keys, prefixes)
     if pending is not None:
         counts["objectsRemaining"] = 1
     else:
         for store in stores:
-            gone, left = _sweep(store, keys, prefixes)
+            gone, left = _sweep(store, keys, prefixes, multipart=multipart)
             counts["objects"] += gone
             counts["objectsRemaining"] += left
     _drop_uploads(db, captures, [scan.id], stores, pending)
@@ -511,7 +586,7 @@ def purge_scan_upload(
         subject_id=scan.id,
         requested_at=scan.deleted_at or now,
         purged_at=now,
-        counts=dict(counts),
+        counts=dict(counts, objectsAtLeast=1) if multipart else dict(counts),
         pending_storage=pending,
         backups_clear_at=now + BACKUPS_KEEP,
     )
@@ -524,17 +599,45 @@ def purge_scan_upload(
 KEEP_ROUNDS = timedelta(days=2)
 
 
-def purge_rounds(db: Session, stores: Sequence[ObjectStorage], now: datetime | None = None) -> int:
+def purge_rounds(
+    db: Session,
+    stores: Sequence[ObjectStorage],
+    now: datetime | None = None,
+    *,
+    settings: Settings | None = None,
+    failures: dict[str, int] | None = None,
+) -> int:
     """Delete what the builds during a scan left behind. The scan's own upload is not here."""
     now = now or utcnow()
     old = now - KEEP_ROUNDS
-    found = list(
-        db.scalars(
-            select(Capture)
-            .where(Capture.metadata_.has_key(live_build.SCAN), Capture.updated_at < old)
-            .limit(50)
-        )
+    eligible = select(Capture).where(
+        Capture.metadata_.has_key(live_build.SCAN), Capture.updated_at < old
     )
+    if (settings or get_settings()).rights:
+        done = 0
+        if not stores:
+            return done
+        for capture in db.scalars(eligible.with_for_update(skip_locked=True)):
+            key = capture.id
+            try:
+                with db.begin_nested():
+                    if not quiet(db, [capture], now):
+                        continue
+                    check_sources(db, capture.owner_id, [capture])
+                    keys, prefixes = object_keys(db, [capture], verify=True)
+                    for store in stores:
+                        if _sweep(store, keys, prefixes, multipart=True)[1]:
+                            raise ConflictError("Round cleanup incomplete.")
+                    db.delete(capture)
+                    db.flush()
+                done += 1
+            except Exception:
+                if failures is None:
+                    raise
+                failures["failedRounds"] = failures.get("failedRounds", 0) + 1
+                log.error("Live round cleanup deferred for %s", key)
+        return done
+    found = list(db.scalars(eligible.limit(50)))
     rows = [row for row in found if quiet(db, [row], now)]
     defer = bool(rows and stores and _work(db, set(), set()) is not None)
     if not defer:
@@ -568,11 +671,16 @@ def purge_requests(
     addresses: set[str],
     stores: Sequence[ObjectStorage],
     pending: dict[str, Any] | None = None,
+    *,
+    receipts: bool = False,
 ) -> dict[str, int] | None:
     """Keep the rows for a retry until the private upload is gone, including its parts."""
     owned = ScanRequest.owner_id == account.id
     if person:
-        owned = owned | (ScanRequest.requested_by == person.id)
+        made = ScanRequest.requested_by == person.id
+        if receipts:
+            made &= ScanRequest.owner_id.is_(None)
+        owned = owned | made
     if addresses:
         # Visitor forms were never an authenticated assertion of organization membership.
         owned = owned | (
@@ -587,14 +695,38 @@ def purge_requests(
             .execution_options(populate_existing=True)
         )
     )
+    if person and receipts:
+        db.execute(
+            update(ScanRequest)
+            .where(ScanRequest.requested_by == person.id, ScanRequest.owner_id != account.id)
+            .values(requested_by=None, email="", name="", video_token_hash=None)
+        )
+    return erase_requests(
+        db, rows, stores[:1] if receipts else stores, account.id, pending=pending, receipts=receipts
+    )
+
+
+def erase_requests(
+    db: Session,
+    rows: Sequence[ScanRequest],
+    stores: Sequence[ObjectStorage],
+    owner: uuid.UUID = GUEST_ACCOUNT_ID,
+    pending: dict[str, Any] | None = None,
+    *,
+    receipts: bool = False,
+) -> dict[str, int] | None:
     if not rows:
         return {}
     counts = {"scanRequests": len(rows), "objects": 0, "objectsRemaining": 0}
+    removed_by_id: Counter[uuid.UUID] = Counter()
     for row in rows:
-        if not row.video_key:
+        if not row.video_key and not receipts:
             continue
         if not stores:
             return None
+        prefix = f"scan-requests/{row.id}/"
+        if receipts and row.video_key and not row.video_key.startswith(prefix):
+            raise ConflictError("Unexpected video location.")
         if pending is not None:
             pending["keys"].append(row.video_key)
             pending["prefixes"].append(f"scan-requests/{row.id}/")
@@ -603,20 +735,357 @@ def purge_requests(
             counts["objectsRemaining"] = 1
             continue
         for store in stores:
-            if row.video_upload_id:
+            if row.video_upload_id and row.video_key:
                 try:
                     store.abort_multipart(row.video_key, row.video_upload_id)
                 except ClientError as exc:
                     if exc.response["Error"]["Code"] != "NoSuchUpload":
                         raise
-            removed, left = _sweep(store, {row.video_key}, {f"scan-requests/{row.id}/"})
+            if receipts:
+                removed, left = _sweep(store, set(), {prefix}, multipart=True)
+            else:
+                assert row.video_key
+                removed, left = _sweep(store, {row.video_key}, {f"scan-requests/{row.id}/"})
             if left:
                 return None
             counts["objects"] += removed
+            removed_by_id[row.id] += removed
     for row in rows:
-        audit.record(db, row.owner_id or account.id, "request.purged", row.id)
+        audit.record(db, row.owner_id or owner, "request.purged", row.id)
+        if receipts:
+            receipt(db, row.owner_id or owner, "request", row.id, removed_by_id[row.id])
         db.delete(row)
     return counts
+
+
+def receipt(db: Session, owner: uuid.UUID, kind: str, key: uuid.UUID, objects: int) -> None:
+    now = utcnow()
+    db.add(
+        DeletionReceipt(
+            owner_id=owner,
+            subject=kind,
+            subject_id=key,
+            requested_at=now,
+            purged_at=now,
+            counts={"objects": objects, "objectsRemaining": 0, "objectsAtLeast": 1},
+            backups_clear_at=now + BACKUPS_KEEP,
+        )
+    )
+
+
+def erase_reports(db: Session, emails: set[str]) -> int:
+    rows = list(
+        db.scalars(select(Report).where(func.lower(Report.email).in_(emails)).with_for_update())
+    )
+    for row in rows:
+        audit.record(db, GUEST_ACCOUNT_ID, "report.purged", row.id)
+        receipt(db, GUEST_ACCOUNT_ID, "report", row.id, 0)
+        db.delete(row)
+    return len(rows)
+
+
+def cleanup_pending(db: Session, scenes: set[uuid.UUID]) -> bool:
+    return bool(
+        db.scalar(
+            select(DrawView.id)
+            .where(
+                DrawView.scene_id.in_(scenes),
+                or_(
+                    DrawView.request["atlas_cleanup"].is_not(None),
+                    DrawView.request["unconfirmed_assets"].as_integer() > 0,
+                ),
+            )
+            .limit(1)
+        )
+    )
+
+
+def expire_raw(
+    db: Session, settings: Settings, stores: Sequence[ObjectStorage], now: datetime
+) -> dict[str, int]:
+    """Expire a recording with its extracted photos, preserving the published model."""
+    if not settings.rights or not stores:
+        return {}
+    result = {"recordings": 0, "requests": 0}
+    if settings.request_retention_days:
+        requests = (
+            select(ScanRequest)
+            .where(ScanRequest.created_at <= now - timedelta(days=settings.request_retention_days))
+            .order_by(ScanRequest.id)
+            .with_for_update(skip_locked=True)
+        )
+        for request in db.scalars(requests):
+            key = request.id
+            try:
+                with db.begin_nested():
+                    if erase_requests(db, [request], stores[:1], receipts=True) is None:
+                        raise ConflictError("Request cleanup incomplete.")
+                    db.flush()
+                result["requests"] += 1
+            except Exception:
+                log.error("Request cleanup deferred for %s", key)
+                result["failedRequests"] = result.get("failedRequests", 0) + 1
+    for days in (30, 90, 365):
+        cutoff = now - timedelta(days=days)
+        candidates = (
+            select(Capture)
+            .join(Account)
+            .where(
+                Account.deleted_at.is_(None),
+                Account.settings.contains({"rawDays": days}),
+                Capture.kind.in_((CaptureKind.VIDEO, CaptureKind.IMAGES)),
+                Capture.status.in_(
+                    (CaptureStatus.COMPLETE, CaptureStatus.ERROR, CaptureStatus.NOT_STARTED)
+                ),
+                Capture.created_at <= cutoff,
+                Capture.files.any(CaptureFile.status == UploadStatus.COMPLETE),
+                ~Capture.files.any(
+                    and_(
+                        CaptureFile.status != UploadStatus.ABORTED,
+                        or_(
+                            CaptureFile.status != UploadStatus.COMPLETE,
+                            CaptureFile.created_at > cutoff,
+                        ),
+                    )
+                ),
+                ~Capture.jobs.any(Job.status.in_(jobs.ACTIVE_STATUSES)),
+            )
+            .order_by(Capture.id)
+            .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True)
+        )
+        for capture in db.scalars(candidates):
+            key = capture.id
+            try:
+                with db.begin_nested():
+                    removed = _expire_recording(db, stores, capture, now, cutoff)
+                    db.flush()
+                result["recordings"] += int(removed)
+            except Exception:
+                log.error("Recording cleanup deferred for %s", key)
+                result["failedRecordings"] = result.get("failedRecordings", 0) + 1
+    return result
+
+
+def _frame(key: str) -> bool:
+    # A published model can include its own textures. Only source artifacts go.
+    parts = key.split("/")
+    return bool(
+        {"frames", "images", "photos", "masks", "capture-bundle", "upload", "transfer"} & set(parts)
+        or parts[-1] in {"thumbnail.jpg", "video.mp4", "rgb.mov", "capture.hexcap"}
+    )
+
+
+def _expire_recording(
+    db: Session, stores: Sequence[ObjectStorage], capture: Capture, now: datetime, cutoff: datetime
+) -> bool:
+    from app.models.scene import Element, Revision
+    from app.services import scene_history
+
+    bundle = bundle_of(capture)
+    prefixes = {f"captures/{capture.id}/source/"}
+    if bundle:
+        check_bundle(db, capture.owner_id, bundle)
+        segments = list(
+            db.scalars(
+                select(BundleSegment).where(BundleSegment.bundle_id == bundle).with_for_update()
+            )
+        )
+        if any(
+            s.status != UploadStatus.ABORTED
+            and (s.status != UploadStatus.COMPLETE or s.created_at > cutoff)
+            for s in segments
+        ):
+            return False
+        root = f"captures/bundles/{bundle}/"
+        if any(
+            not segment.storage_key.startswith(root)
+            for segment in segments
+            if segment.status != UploadStatus.ABORTED
+        ):
+            raise ConflictError("Unexpected segment location.")
+        prefixes.add(root)
+    keys = {f.storage_key for f in capture.files if f.status == UploadStatus.COMPLETE}
+    if any(not k.startswith(f"captures/{capture.id}/") for k in keys):
+        raise ConflictError("Unexpected recording location.")
+    scans = list(
+        db.scalars(
+            select(SceneScan)
+            .where(or_(SceneScan.capture_id == capture.id, SceneScan.id == bundle))
+            .with_for_update()
+        )
+    )
+    history = {scan: traces(db, scan) for scan in scans}
+    scenes = {t.scene_id for found in history.values() for t in found} | {s.scene_id for s in scans}
+    if scenes and (
+        set(
+            db.scalars(
+                select(Scene.id)
+                .where(Scene.id.in_(scenes), Scene.owner_id == capture.owner_id)
+                .with_for_update()
+            )
+        )
+        != scenes
+    ):
+        raise ConflictError("Recording ownership changed.")
+    if cleanup_pending(db, scenes):
+        return False
+    sources = [capture]
+    for scan in scans:
+        if live := live_build.capture_of(db, scan.id):
+            sources.append(live)
+    check_sources(db, capture.owner_id, sources)
+    runs = builds(db, sources)
+    if any(job.status in jobs.ACTIVE_STATUSES for job in runs):
+        return False
+    for found in history.values():
+        for trace in found:
+            sid, sensor = trace
+            # A deleted visit is already on its own recovery clock.
+            if str(sensor) in scene_history.hidden_publishers(db, sid, include_unregistered=True):
+                return False
+    for job in runs:
+        root = f"runs/{job.id}/"
+        artifacts = select(Artifact).join(JobStep).where(JobStep.job_id == job.id)
+        for artifact in db.scalars(artifacts):
+            if _frame(artifact.storage_key):
+                if not artifact.storage_key.startswith(root):
+                    raise ConflictError("Unexpected recording location.")
+                keys.add(artifact.storage_key)
+                db.delete(artifact)
+        for store in stores:
+            keys.update(k for k in _list(store, root) if _frame(k))
+    for scan, found in history.items():
+        for trace in found:
+            sid, sensor = trace
+            mine = and_(Revision.scene_id == sid, Revision.element_id.like(f"kf:{sensor}:%"))
+            versions = list(db.scalars(select(Revision.version).where(mine)))
+            copies = scan_copies(db, scan, versions, stores, trace)
+            if any(
+                not key.startswith(
+                    tuple(
+                        f"{prefix}/{place}/" for prefix in ("places", "scenes") for place in scenes
+                    )
+                )
+                for key in copies
+            ):
+                raise ConflictError("Unexpected evidence location.")
+            keys.update(copies)
+            db.execute(
+                delete(ScenePreview).where(
+                    ScenePreview.scene_id == sid, ScenePreview.version.in_(versions)
+                )
+            )
+            db.execute(
+                delete(Element).where(Element.scene_id == sid, Element.version.in_(versions))
+            )
+            db.execute(delete(Revision).where(mine))
+    for run in db.scalars(
+        select(AgentRun)
+        .where(AgentRun.scene_id.in_(scenes), AgentRun.save_key.is_not(None))
+        .with_for_update()
+    ):
+        if run.save_key:
+            if not run.save_key.startswith(f"places/{run.scene_id}/agent/work/"):
+                raise ConflictError("Unexpected workspace location.")
+            keys.add(run.save_key)
+            run.save_key = None
+    db.execute(delete(PhotoPose).where(PhotoPose.capture_id.in_([c.id for c in sources])))
+    for store in stores:
+        if _sweep(store, keys, prefixes, multipart=True)[1]:
+            raise ConflictError("Recording cleanup incomplete.")
+    if bundle:
+        db.execute(delete(BundleSegment).where(BundleSegment.bundle_id == bundle))
+    capture.files.clear()
+    for source in sources:
+        source.recording_expired_at = now
+    audit.record(db, capture.owner_id, "recording.expired", capture.id)
+    return True
+
+
+def lock_erasures(db: Session) -> None:
+    # Cancel takes the same lock, before locking the home or any place.
+    db.scalars(
+        select(AccountErasure.account_id).order_by(AccountErasure.account_id).with_for_update()
+    ).all()
+
+
+def erase_home(
+    db: Session,
+    account: Account,
+    person: Person | None,
+    ticket: AccountErasure | None,
+    stores: Sequence[ObjectStorage],
+    now: datetime,
+    eraser: sign_in_erasure.Eraser | None,
+) -> dict[str, int] | None:
+    """What remains after place purge, including uploads with no associated visit."""
+    captures = list(db.scalars(select(Capture).where(Capture.owner_id == account.id)))
+    check_sources(db, account.id, captures)
+    if not quiet(db, captures, now):
+        return None
+    sites = list(db.scalars(select(Site.id).where(Site.owner_id == account.id).with_for_update()))
+    keys, prefixes = object_keys(db, captures, verify=True)
+    prefixes.update(f"sites/{site}/" for site in sites)
+    for asset in db.scalars(select(Asset.id).where(Asset.site_id.in_(sites))):
+        prefixes.add(f"staging/assets/{asset}/")
+    if person:
+        from app.services import data_export
+
+        job = db.scalar(
+            select(DataExport.id).where(DataExport.person_id == person.id).with_for_update()
+        )
+        if job and not data_export.claim_writer(db, job):
+            return None
+        prefixes.add(f"exports/{person.id}/")
+        if person.photo_key:
+            if not person.photo_key.startswith(f"people/{person.id}/"):
+                raise ConflictError("Unexpected profile location.")
+            keys.add(person.photo_key)
+        prefixes.add(f"people/{person.id}/")
+    assert account.deleted_at
+    counts = Counter(
+        places=0, uploads=len(captures), sites=len(sites), objects=0, objectsRemaining=0
+    )
+    for row in db.scalars(
+        select(DeletionReceipt).where(
+            DeletionReceipt.owner_id == account.id,
+            DeletionReceipt.subject.in_(("place", "scan")),
+            DeletionReceipt.purged_at >= account.deleted_at,
+        )
+    ):
+        counts["places"] += int(row.subject == "place")
+        for key in ("uploads", "objects", "objectsRemaining"):
+            counts[key] += row.counts.get(key, 0)
+    for store in stores:
+        gone, left = _sweep(store, keys, prefixes, multipart=True)
+        counts["objects"] += gone
+        counts["objectsRemaining"] += left
+    if counts["objectsRemaining"]:
+        raise ConflictError("Storage cleanup incomplete.")
+    _drop_uploads(db, captures, (), stores)
+    for capture in captures:
+        db.delete(capture)
+    db.flush()
+    db.execute(delete(Site).where(Site.owner_id == account.id))
+    db.execute(delete(AccessLog).where(AccessLog.owner_id == account.id))
+    counts["objectsAtLeast"] = 1
+    if ticket and person:
+        assert eraser
+        if isinstance(eraser, sign_in_erasure.Neon):
+            eraser.email = ticket.email
+            eraser.expired = bool(
+                ticket.first_failure and now >= ticket.first_failure + timedelta(days=7)
+            )
+        counts["signInRows"] = eraser.erase(db, ticket.subject)
+        if isinstance(eraser, sign_in_erasure.Neon) and eraser.unavailable:
+            counts["appleRevocationUnavailable"] = 1
+        db.add(
+            ExpiredPrincipal(principal_id=person.principal_id, until_at=now + timedelta(minutes=16))
+        )
+        if ticket.email:
+            db.add(Notice(email=ticket.email, event="done"))
+    return dict(counts)
 
 
 def finish_accounts(
@@ -625,6 +1094,9 @@ def finish_accounts(
     *,
     stores: Sequence[ObjectStorage] = (),
     blocked: set[uuid.UUID] | None = None,
+    settings: Settings | None = None,
+    eraser: sign_in_erasure.Eraser | None = None,
+    failures: dict[str, int] | None = None,
 ) -> int:
     """Accounts deleted by their owner whose places are all purged: forget who they were
     and write the account's receipt. The row stays as a tombstone for the receipts."""
@@ -635,7 +1107,9 @@ def finish_accounts(
 
     if blocked is None:
         blocked = retire_billing(db, now - place_retention.RETENTION)
-    switched_on = get_settings().auth_self_hosted
+    settings = settings or get_settings()
+    lock_erasures(db)
+    db.execute(delete(ExpiredPrincipal).where(ExpiredPrincipal.until_at <= now))
     if audit.enabled(db):
         from app.services.account_deletion import schedule_empty_teams
 
@@ -664,71 +1138,145 @@ def finish_accounts(
     for account in db.scalars(pending.execution_options(populate_existing=True)):
         if account.id in blocked or account.billing_state:
             continue
-        # Someone who moved to the sign-in service keeps rows there after going back.
-        hosted = switched_on or signin.kept(db, account.principal_id)
-        if hosted and account.deleted_at and account.deleted_at > now - place_retention.RETENTION:
+        if (
+            account.deleted_at
+            and account.deleted_at > now - place_retention.RETENTION
+            and (settings.auth_self_hosted or signin.kept(db, account.principal_id))
+        ):
             continue
         if db.scalar(select(Scene.id).where(Scene.owner_id == account.id).limit(1)):
             continue
-        person = None
-        addresses: set[str] = set()
-        if account.kind != "team":
-            person = db.scalar(
-                select(Person).where(Person.principal_id == account.principal_id).with_for_update()
-            )
-            addresses = {
-                email.lower()
-                for email in (account.email, person.email if person else None)
-                if email
-            }
-        work = _work(db, set(), set())
-        counts = purge_requests(db, account, person, addresses, stores, work)
-        if counts is None:
-            continue
-        if account.kind == "team":
-            for member in db.scalars(
-                delete(Membership)
-                .where(Membership.account_id == account.id)
-                .returning(Membership.person_id)
-            ):
-                audit.record(db, account.id, "membership.removed", member)
-            for invite in db.scalars(
-                delete(OrganizationInvite)
-                .where(OrganizationInvite.account_id == account.id)
-                .returning(OrganizationInvite.id)
-            ):
-                audit.record(db, account.id, "invite.revoked", invite)
-            db.execute(delete(InviteDelivery).where(InviteDelivery.account_id == account.id))
-            audit.record(db, account.id, "organization.purged", account.id)
-        else:
-            if person:
-                audit.record(db, account.id, "person.purged", person.id)
-            if hosted and person:
-                person.deleted_at = person.deleted_at or account.deleted_at
+        key = account.id
+        try:
+            with db.begin_nested():
+                finished = _finish_one(db, account, now, settings, stores, eraser)
                 db.flush()
-                db.execute(text("SELECT auth.erase_user(:person)"), {"person": person.id})
-            erase_identity(db, person, addresses)
-            audit.record(db, account.id, "account.purged", account.id)
+            done += int(finished)
+        except Exception as error:
+            if failures is None:
+                raise
+            failures["failedAccounts"] = failures.get("failedAccounts", 0) + 1
+            log.error("Account cleanup deferred for %s", key)
+            if isinstance(error, sign_in_erasure.AppleUnavailableError):
+                ticket = db.get_one(AccountErasure, key)
+                ticket.first_failure = ticket.first_failure or now
+                ticket.attempts += 1
+                delay = timedelta(hours=min(24, 2 ** min(ticket.attempts - 1, 5)))
+                ticket.next_try = min(now + delay, ticket.first_failure + timedelta(days=7))
+    db.flush()
+    return done
+
+
+def _finish_one(
+    db: Session,
+    account: Account,
+    now: datetime,
+    settings: Settings,
+    stores: Sequence[ObjectStorage],
+    eraser: sign_in_erasure.Eraser | None,
+) -> bool:
+    from app.services import place_retention
+
+    ticket = db.get(AccountErasure, account.id)
+    if ticket and (
+        (ticket.next_try and now < ticket.next_try)
+        or now < ticket.requested_at + place_retention.RETENTION
+    ):
+        return False
+    person = None
+    addresses: set[str] = set()
+    if account.kind != "team":
+        person = db.scalar(
+            select(Person).where(Person.principal_id == account.principal_id).with_for_update()
+        )
+        addresses = {
+            email.lower() for email in (account.email, person.email if person else None) if email
+        }
+    if ticket:
+        if (
+            not person
+            or ticket.person_id != person.id
+            or person.deleted_at != ticket.requested_at
+            or account.deleted_at != ticket.requested_at
+        ):
+            raise ConflictError("Deletion state changed.")
+        addresses = {ticket.email} if ticket.email else set()
+    sweeping = bool(ticket or (settings.rights and account.kind == "team"))
+    if sweeping and not stores:
+        return False
+    work = None if sweeping else _work(db, set(), set())
+    counts = purge_requests(db, account, person, addresses, stores, work, receipts=sweeping)
+    if counts is None:
+        if sweeping:
+            raise ConflictError("Request cleanup incomplete.")
+        return False
+    if sweeping:
+        extra = erase_home(
+            db,
+            account,
+            person,
+            ticket,
+            stores,
+            now,
+            (eraser or sign_in_erasure.configured(settings)) if ticket else None,
+        )
+        if extra is None:
+            return False
+        counts["reports"] = erase_reports(db, addresses)
+        for kind, total in extra.items():
+            counts[kind] = counts.get(kind, 0) + total
+    if account.kind == "team":
+        for member in db.scalars(
+            delete(Membership)
+            .where(Membership.account_id == account.id)
+            .returning(Membership.person_id)
+        ):
+            audit.record(db, account.id, "membership.removed", member)
+        for invite in db.scalars(
+            delete(OrganizationInvite)
+            .where(OrganizationInvite.account_id == account.id)
+            .returning(OrganizationInvite.id)
+        ):
+            audit.record(db, account.id, "invite.revoked", invite)
+        db.execute(delete(InviteDelivery).where(InviteDelivery.account_id == account.id))
+        audit.record(db, account.id, "organization.purged", account.id)
+    else:
+        if person:
+            audit.record(db, account.id, "person.purged", person.id)
+        from app.services import signin
+
+        if (
+            not ticket
+            and person
+            and (settings.auth_self_hosted or signin.kept(db, account.principal_id))
+        ):
+            person.deleted_at = person.deleted_at or account.deleted_at
+            db.flush()
+            db.execute(text("SELECT auth.erase_user(:person)"), {"person": person.id})
+        erase_identity(db, person, addresses)
+        audit.record(db, account.id, "account.purged", account.id)
+    if sweeping:
+        db.flush()
+        db.delete(account)
+    else:
         account.settings = {}
         account.name = "Deleted"
         account.suspension_reason = None
         account.principal_id = None
         account.email = None
-        db.add(
-            DeletionReceipt(
-                owner_id=account.id,
-                subject="account",
-                subject_id=account.id,
-                requested_at=account.deleted_at,
-                purged_at=now,
-                counts=counts,
-                pending_storage=work if work and work["keys"] else None,
-                backups_clear_at=now + BACKUPS_KEEP,
-            )
+    db.add(
+        DeletionReceipt(
+            owner_id=account.id,
+            subject="account",
+            pending_storage=work if work and work["keys"] else None,
+            subject_id=account.id,
+            requested_at=account.deleted_at,
+            purged_at=now,
+            counts=counts,
+            backups_clear_at=now + BACKUPS_KEEP,
         )
-        done += 1
-    db.flush()
-    return done
+    )
+    return True
 
 
 def erase_identity(db: Session, person: Person | None, addresses: set[str]) -> None:

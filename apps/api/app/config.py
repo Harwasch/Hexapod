@@ -287,6 +287,22 @@ class Settings(BaseSettings):
         return json.loads(value) if isinstance(value, str) else value
 
     data_export: bool = False
+    recording_version: str = Field(default="", max_length=64)
+    provider_version: str = Field(default="", max_length=64)
+    openai_version: str = Field(default="", max_length=64)
+    activity_days: int | None = Field(default=None, ge=1, le=36500)
+    activity_address_days: int | None = Field(default=None, ge=1, le=36500)
+    draw_provider_version: str = Field(default="", max_length=64)
+    apple_client_id: str | None = None
+    apple_client_secret: SecretStr | None = Field(default=None, repr=False)
+    terms_version: str = Field(default="", max_length=64)
+    privacy_version: str = Field(default="", max_length=64)
+    request_retention_days: int | None = Field(default=None, ge=1, le=3650)
+
+    @property
+    def rights(self) -> bool:
+        return self.organizations and self.data_export
+
     billing: Literal["off", "test", "live"] = "off"
     billing_live: bool = False
     billing_plans: dict[Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")], BillingPlan] = (
@@ -369,6 +385,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_land_identity(self) -> Settings:
+        if self.rights and self.customer_min_age < 18:
+            raise ValueError("Minimum age is 18")
         if self.land_auth_mode == "oidc":
             if (
                 not self.land_oidc_audience

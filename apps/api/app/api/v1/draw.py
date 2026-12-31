@@ -12,20 +12,32 @@ from sqlalchemy.orm import aliased
 from app.api.deps import DbSession, RequireWriteToken, SettingsDep, Storage
 from app.api.gate import caller_of
 from app.api.v1.scenes import SnapshotReader, scene, sensor, snapshot
+from app.config import get_settings
 from app.models import Capture
 from app.models.account import FOUNDER_ACCOUNT_ID, Account
 from app.models.base import utcnow
 from app.models.draw import DrawView
 from app.models.scene import Calibration, Scene, SceneScan, Sensor
 from app.schemas import draw as s
-from app.services import alert_spend, audit, draw, live_wake
+from app.services import alert_spend, audit, consents, draw, live_wake
 from app.services.errors import ConflictError, ForbiddenError, NotFoundError
 from app.services.photo_poses import draw_snapshot
 from app.services.scene_history import deleted_sensors
 
 
-def enabled(scene_id: UUID, settings: SettingsDep, db: DbSession, response: Response) -> None:
+def enabled(
+    scene_id: UUID, settings: SettingsDep, db: DbSession, response: Response, request: Request
+) -> None:
     response.headers["Cache-Control"] = "private, no-store"
+    if (
+        settings.rights
+        and caller_of(request).service == "live"
+        and request.scope.get("endpoint") in (open_deletions, draw_progress)
+        and db.scalar(select(Scene.owner_id).where(Scene.id == scene_id)) == FOUNDER_ACCOUNT_ID
+    ):
+        # The original lease may finish provider cleanup even after the room closes.
+        # Non-settlement progress below still requires the active room.
+        return
     if settings.draw_view != "owner" or scene(db, scene_id).owner_id != FOUNDER_ACCOUNT_ID:
         raise NotFoundError("draw", scene_id)
 
@@ -153,7 +165,9 @@ def leased(
 
 
 @router.get("/status", dependencies=owner)
-def draw_status(scene_id: UUID, settings: SettingsDep, db: DbSession) -> s.DrawStatus:
+def draw_status(
+    request: Request, scene_id: UUID, settings: SettingsDep, db: DbSession
+) -> s.DrawStatus:
     now = utcnow()
     phones = draw.placed_phones(db, scene_id)
     sensors = db.execute(
@@ -171,6 +185,14 @@ def draw_status(scene_id: UUID, settings: SettingsDep, db: DbSession) -> s.DrawS
         .order_by(Sensor.name, Sensor.id)
     )
     models = draw.models(settings)
+    if (
+        settings.rights
+        and "atlas" in models
+        and not consents.current(
+            db, caller_of(request).person_id, consents.DRAW_PROVIDER, settings.draw_provider_version
+        )
+    ):
+        models.remove("atlas")
     balances = {m: draw.remaining(db, settings, now, m) / draw.USD for m in models}
     return s.DrawStatus(
         enabled=True,
@@ -191,9 +213,18 @@ def draw_status(scene_id: UUID, settings: SettingsDep, db: DbSession) -> s.DrawS
 
 @router.post("", dependencies=owner, status_code=202)
 def request_draw(
-    scene_id: UUID, value: s.DrawRequest, settings: SettingsDep, db: DbSession
+    request: Request, scene_id: UUID, value: s.DrawRequest, settings: SettingsDep, db: DbSession
 ) -> s.DrawJob:
+    decision = None
+    if settings.rights and value.model == "atlas":
+        decision = consents.current(
+            db, caller_of(request).person_id, consents.DRAW_PROVIDER, settings.draw_provider_version
+        )
+        if not decision:
+            raise ForbiddenError("World Labs consent required.")
     row = draw.reserve(db, settings, scene_id, value)
+    if decision and row in db.new:
+        row.request = {**row.request, "draw_consent": str(decision.id)}
     if settings.organizations:
         if row in db.new:
             db.flush()
@@ -299,6 +330,7 @@ def draw_phones(scene_id: UUID, db: DbSession) -> list[UUID]:
 def claim_draw(
     scene_id: UUID, db: DbSession, value: s.DrawClaimRequest | None = None
 ) -> s.DrawClaim | None:
+    settings = db.info["rights_settings"] if "rights_settings" in db.info else get_settings()
     now = utcnow()
     draw.expire(db, now, scene_id)
     room_source(db, scene_id)
@@ -333,7 +365,11 @@ def claim_draw(
         .limit(1)
         .with_for_update(skip_locked=True)
     )
-    if row is None or (audit.enabled(db) and not shown(db, scene_id, [row])):
+    if (
+        row is None
+        or (audit.enabled(db) and not shown(db, scene_id, [row]))
+        or not consents.draw_allowed(db, settings, scene_id, row.request)
+    ):
         db.commit()
         return None
     if "diagnostics" in row.request:
@@ -359,8 +395,9 @@ def draw_heartbeat(scene_id: UUID, draw_id: UUID, value: s.DrawLease, db: DbSess
 
 
 @router.get("/cleanup", dependencies=worker)
-def open_deletions(scene_id: UUID, db: DbSession) -> list[s.DrawRecovery]:
-    room_source(db, scene_id)
+def open_deletions(scene_id: UUID, db: DbSession, settings: SettingsDep) -> list[s.DrawRecovery]:
+    if not settings.rights:
+        room_source(db, scene_id)
     rows = db.scalars(
         select(DrawView).where(
             DrawView.scene_id == scene_id,
@@ -368,7 +405,10 @@ def open_deletions(scene_id: UUID, db: DbSession) -> list[s.DrawRecovery]:
         )
     )
     result = []
-    for row in shown(db, scene_id, rows) if audit.enabled(db) else rows:
+    visible: Iterable[DrawView] = rows
+    if not settings.rights:
+        visible = shown(db, scene_id, rows) if audit.enabled(db) else rows
+    for row in visible:
         record = row.request["atlas_cleanup"]
         assert row.lease is not None
         result.append(
@@ -428,12 +468,18 @@ def draw_progress(
         )
         db.commit()
         return draw.job(row)
+    if settings.rights:
+        if settings.draw_view != "owner":
+            raise NotFoundError("draw", scene_id)
+        scene(db, scene_id)
     row = leased(db, scene_id, draw_id, value.lease)
     if value.stage == "drawing" and not storage.available:
         raise ConflictError("Picture storage unavailable", code="unavailable")
     sensor_id = row.request["hidden_sensor_id"]
     hidden = sensor(db, scene_id, UUID(sensor_id)) if sensor_id else None
     if value.stage == "drawing":
+        if not consents.draw_allowed(db, settings, scene_id, row.request):
+            raise ForbiddenError("Draw unavailable.")
         room_source(db, scene_id)
     draw.progress(db, settings, row, value, hidden)
     if value.stage == "drawing":

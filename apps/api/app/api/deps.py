@@ -58,6 +58,7 @@ def request_session(request: Request, db: Annotated[Session, Depends(_db)]) -> S
         if request.app.state.settings.billing != "off":
             db.info["billing"] = request.app.state.settings
             db.info["billing_client"] = getattr(request.app.state, "billing_client", None)
+        db.info["rights_settings"] = request.app.state.settings
     return db
 
 

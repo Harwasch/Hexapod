@@ -661,6 +661,34 @@
         "title": "AgentSwitch",
         "type": "object"
       },
+      "Agreement": {
+        "additionalProperties": false,
+        "properties": {
+          "surface": {
+            "enum": [
+              "web",
+              "phone"
+            ],
+            "title": "Surface",
+            "type": "string"
+          },
+          "terms": {
+            "items": {
+              "$ref": "#/components/schemas/Document"
+            },
+            "maxItems": 2,
+            "minItems": 1,
+            "title": "Terms",
+            "type": "array"
+          }
+        },
+        "required": [
+          "terms",
+          "surface"
+        ],
+        "title": "Agreement",
+        "type": "object"
+      },
       "AlertCheck": {
         "additionalProperties": false,
         "description": "One change of a camera's view: stills in order, the first from just before it.",
@@ -6546,6 +6574,40 @@
         "title": "CheckTargetSet",
         "type": "object"
       },
+      "Choice": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "surface": {
+            "default": "web",
+            "enum": [
+              "web",
+              "phone"
+            ],
+            "title": "Surface",
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "recording",
+              "provider",
+              "openai",
+              "drawProvider"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "enabled"
+        ],
+        "title": "Choice",
+        "type": "object"
+      },
       "Claim": {
         "additionalProperties": false,
         "properties": {
@@ -7881,6 +7943,35 @@
         "title": "DedupeRequest",
         "type": "object"
       },
+      "DeleteAccount": {
+        "additionalProperties": false,
+        "properties": {
+          "teams": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/HandOver"
+                },
+                {
+                  "$ref": "#/components/schemas/CloseTeam"
+                }
+              ]
+            },
+            "title": "Teams",
+            "type": "array"
+          },
+          "type": {
+            "const": "delete",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "DeleteAccount",
+        "type": "object"
+      },
       "DeletePerson": {
         "additionalProperties": false,
         "properties": {
@@ -7928,6 +8019,29 @@
           "deletedAt"
         ],
         "title": "Deletion",
+        "type": "object"
+      },
+      "DeletionImpact": {
+        "additionalProperties": false,
+        "properties": {
+          "eraseAt": {
+            "format": "date-time",
+            "title": "Eraseat",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "eraseAt",
+          "items"
+        ],
+        "title": "DeletionImpact",
         "type": "object"
       },
       "Destination": {
@@ -8059,6 +8173,31 @@
           "reason"
         ],
         "title": "DirectorResult",
+        "type": "object"
+      },
+      "Document": {
+        "additionalProperties": false,
+        "properties": {
+          "document": {
+            "enum": [
+              "Terms",
+              "Privacy"
+            ],
+            "title": "Document",
+            "type": "string"
+          },
+          "version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "document",
+          "version"
+        ],
+        "title": "Document",
         "type": "object"
       },
       "DocumentLinkCreate": {
@@ -11204,6 +11343,61 @@
           "runId"
         ],
         "title": "EvidenceRead",
+        "type": "object"
+      },
+      "Export": {
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "const": "export",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "Export",
+        "type": "object"
+      },
+      "ExportStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "expiresAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expiresat"
+          },
+          "parts": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Parts",
+            "type": "array"
+          },
+          "state": {
+            "enum": [
+              "Preparing",
+              "Ready",
+              "Failed"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "parts"
+        ],
+        "title": "ExportStatus",
         "type": "object"
       },
       "Extent": {
@@ -23591,6 +23785,65 @@
         "title": "ParcelsMultiPolygon",
         "type": "object"
       },
+      "PendingDocument": {
+        "additionalProperties": false,
+        "properties": {
+          "document": {
+            "enum": [
+              "Terms",
+              "Privacy"
+            ],
+            "title": "Document",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "document",
+          "version",
+          "path"
+        ],
+        "title": "PendingDocument",
+        "type": "object"
+      },
+      "PendingPrivacy": {
+        "additionalProperties": false,
+        "properties": {
+          "deletionAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deletionat"
+          },
+          "terms": {
+            "items": {
+              "$ref": "#/components/schemas/PendingDocument"
+            },
+            "title": "Terms",
+            "type": "array"
+          }
+        },
+        "required": [
+          "terms"
+        ],
+        "title": "PendingPrivacy",
+        "type": "object"
+      },
       "PersonRead": {
         "additionalProperties": false,
         "properties": {
@@ -26095,6 +26348,187 @@
         "title": "PresignedPart",
         "type": "object"
       },
+      "PrivacyGrant": {
+        "additionalProperties": false,
+        "properties": {
+          "expiresAt": {
+            "format": "date-time",
+            "title": "Expiresat",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "expiresAt"
+        ],
+        "title": "PrivacyGrant",
+        "type": "object"
+      },
+      "PrivacyPlace": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "PrivacyPlace",
+        "type": "object"
+      },
+      "PrivacyRead": {
+        "additionalProperties": false,
+        "properties": {
+          "deletion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeletionImpact"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "drawProvider": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProviderChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "export": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExportStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "openai": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProviderChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProviderChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recording": {
+            "title": "Recording",
+            "type": "boolean"
+          },
+          "retention": {
+            "anyOf": [
+              {
+                "enum": [
+                  30,
+                  90,
+                  365
+                ],
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retention"
+          },
+          "support": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrivacySupport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "recording",
+          "retention"
+        ],
+        "title": "PrivacyRead",
+        "type": "object"
+      },
+      "PrivacySupport": {
+        "additionalProperties": false,
+        "properties": {
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/PrivacyGrant"
+            },
+            "title": "Grants",
+            "type": "array"
+          },
+          "nextVisit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextvisit"
+          },
+          "places": {
+            "items": {
+              "$ref": "#/components/schemas/PrivacyPlace"
+            },
+            "title": "Places",
+            "type": "array"
+          },
+          "visits": {
+            "items": {
+              "$ref": "#/components/schemas/SupportVisit"
+            },
+            "title": "Visits",
+            "type": "array"
+          }
+        },
+        "required": [
+          "places",
+          "grants",
+          "visits"
+        ],
+        "title": "PrivacySupport",
+        "type": "object"
+      },
       "Problem": {
         "additionalProperties": false,
         "description": "RFC 9457-style error payload.",
@@ -26429,6 +26863,25 @@
           }
         },
         "title": "Provenance",
+        "type": "object"
+      },
+      "ProviderChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "enabled"
+        ],
+        "title": "ProviderChoice",
         "type": "object"
       },
       "ProviderRead": {
@@ -27452,6 +27905,40 @@
           "status"
         ],
         "title": "ReconstructionJob",
+        "type": "object"
+      },
+      "RecordAction": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "find",
+              "export",
+              "delete"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "email": {
+            "maxLength": 320,
+            "pattern": "^[^\\s@,;<>]+@[^\\s@,;<>]+\\.[^\\s@,;<>]+$",
+            "title": "Email",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "reason",
+          "action"
+        ],
+        "title": "RecordAction",
         "type": "object"
       },
       "RedeemToken": {
@@ -28540,6 +29027,38 @@
         "title": "RestorationTreatment",
         "type": "object"
       },
+      "Retention": {
+        "additionalProperties": false,
+        "properties": {
+          "days": {
+            "anyOf": [
+              {
+                "enum": [
+                  30,
+                  90,
+                  365
+                ],
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Days"
+          },
+          "type": {
+            "const": "retention",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "days"
+        ],
+        "title": "Retention",
+        "type": "object"
+      },
       "RevisionCreate": {
         "additionalProperties": false,
         "properties": {
@@ -28683,6 +29202,27 @@
           "elementId"
         ],
         "title": "RevisionRead",
+        "type": "object"
+      },
+      "Revoke": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "revoke",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "id"
+        ],
+        "title": "Revoke",
         "type": "object"
       },
       "RoleChange": {
@@ -35906,6 +36446,43 @@
         "title": "Suggestion",
         "type": "object"
       },
+      "Support": {
+        "additionalProperties": false,
+        "properties": {
+          "hours": {
+            "enum": [
+              24,
+              72
+            ],
+            "title": "Hours",
+            "type": "integer"
+          },
+          "place": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Place"
+          },
+          "type": {
+            "const": "support",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "place",
+          "hours"
+        ],
+        "title": "Support",
+        "type": "object"
+      },
       "SupportRead": {
         "properties": {
           "createdAt": {
@@ -35963,6 +36540,31 @@
           "reason"
         ],
         "title": "SupportRequest",
+        "type": "object"
+      },
+      "SupportVisit": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "at"
+        ],
+        "title": "SupportVisit",
         "type": "object"
       },
       "SurveyCreate": {
@@ -59298,6 +59900,314 @@
         "summary": "Change lifecycle state",
         "tags": [
           "plans"
+        ]
+      }
+    },
+    "/api/v1/privacy": {
+      "get": {
+        "operationId": "privacy_api_v1_privacy_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "beforeVisit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 9223372036854775807,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Beforevisit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrivacyRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "customerSession": []
+          }
+        ],
+        "summary": "Privacy",
+        "tags": [
+          "privacy"
+        ]
+      },
+      "post": {
+        "operationId": "change_api_v1_privacy_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "discriminator": {
+                  "mapping": {
+                    "delete": "#/components/schemas/DeleteAccount",
+                    "drawProvider": "#/components/schemas/Choice",
+                    "export": "#/components/schemas/Export",
+                    "openai": "#/components/schemas/Choice",
+                    "provider": "#/components/schemas/Choice",
+                    "recording": "#/components/schemas/Choice",
+                    "retention": "#/components/schemas/Retention",
+                    "revoke": "#/components/schemas/Revoke",
+                    "support": "#/components/schemas/Support"
+                  },
+                  "propertyName": "type"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Choice"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Retention"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Support"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Revoke"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DeleteAccount"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Export"
+                  }
+                ],
+                "title": "Value"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionsRequired"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "customerSession": []
+          }
+        ],
+        "summary": "Change",
+        "tags": [
+          "privacy"
+        ]
+      }
+    },
+    "/api/v1/privacy/agree": {
+      "post": {
+        "operationId": "agree_api_v1_privacy_agree_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Agreement"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "customerSession": []
+          }
+        ],
+        "summary": "Agree",
+        "tags": [
+          "privacy"
+        ]
+      }
+    },
+    "/api/v1/privacy/cancel": {
+      "post": {
+        "operationId": "cancel_api_v1_privacy_cancel_post",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "customerSession": []
+          }
+        ],
+        "summary": "Cancel",
+        "tags": [
+          "privacy"
+        ]
+      }
+    },
+    "/api/v1/privacy/export/{part}": {
+      "get": {
+        "operationId": "download_api_v1_privacy_export__part__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "part",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Part",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "customerSession": []
+          }
+        ],
+        "summary": "Download",
+        "tags": [
+          "privacy"
+        ]
+      }
+    },
+    "/api/v1/privacy/pending": {
+      "get": {
+        "operationId": "pending_api_v1_privacy_pending_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingPrivacy"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "customerSession": []
+          }
+        ],
+        "summary": "Pending",
+        "tags": [
+          "privacy"
+        ]
+      }
+    },
+    "/api/v1/privacy/records": {
+      "post": {
+        "operationId": "records_api_v1_privacy_records_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordAction"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Records Api V1 Privacy Records Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Records",
+        "tags": [
+          "privacy"
         ]
       }
     },

@@ -27,7 +27,7 @@ from app.models.scene_library import LibraryEntry
 from app.schemas import modeling as m
 from app.schemas.agent_run import AgentSwitch
 from app.schemas.scene import ElementCreate, RevisionCreate, RevisionRead
-from app.services import agent_runs, model_edits, model_geometry, model_proposals
+from app.services import agent_runs, consents, model_edits, model_geometry, model_proposals
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.model_ratchet import assess
 from app.services.scene_history import MODEL_PREFIX, visible_elements
@@ -90,18 +90,23 @@ def record_step(
     )
 
 
+def active(db: Session, head: Scene) -> bool:
+    settings = db.info.get("rights_settings")
+    return head.agent_enabled and (settings is None or consents.permitted(db, settings, head.id))
+
+
 def status(db: Session, head: Scene, before: int | None = None) -> m.AgentStatus:
     record = db.get(LibraryEntry, (head.id, "agent", "queue", 1))
     data = {k: v for k, v in (record.data if record else {}).items() if k not in ("steps",)}
     state = m.AgentStatus.model_validate(data)
-    state.agent_enabled = head.agent_enabled
+    state.agent_enabled = active(db, head)
     state.steps, state.steps_before = steps(db, head.id, before)
     return state
 
 
 def enabled_scene(db: DbSession, scene_id: UUID) -> Scene:
     head = scene(db, scene_id, lock=True)
-    if not head.agent_enabled:
+    if not active(db, head):
         raise ConflictError("Scan changed or paused", code="agent_disabled")
     return head
 
@@ -176,7 +181,7 @@ def consent(db: Session, scene_id: UUID, enabled: bool) -> m.AgentEnabled:
 
 @router.get("/enabled")
 def get_enabled(scene_id: UUID, db: DbSession) -> m.AgentEnabled:
-    return consent(db, scene_id, scene(db, scene_id).agent_enabled)
+    return consent(db, scene_id, active(db, scene(db, scene_id)))
 
 
 @router.put("/enabled")
@@ -192,6 +197,9 @@ def set_enabled(
     head = scene(db, scene_id, lock=True)
     if value.route and value.text_version != agent_runs.CONSENT_TEXT[value.route]:
         raise ConflictError("Consent wording changed", code="consent_required")
+    settings = request.app.state.settings
+    if settings.rights and value.enabled:
+        consents.bind(db, settings, caller_of(request).person_id, scene_id)
     head.agent_enabled = value.enabled
     caller = caller_of(request)
     kinds = {"customer": "customer", "anonymous": "open"}
@@ -521,7 +529,7 @@ def object_reader(
     if caller_of(request).kind == "place-key":
         grant = require_place_key("place:read")(request)
         head = scene(db, grant.scene_id)
-        if not head.agent_enabled:
+        if not active(db, head):
             raise ConflictError("The modeling agent is off for this place", code="agent_disabled")
         return
     require_scene_operator(request, settings, credentials)

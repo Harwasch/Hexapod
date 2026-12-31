@@ -35,6 +35,10 @@ def test_tenant_upgrade(engine: Engine) -> None:
     )
     with engine.connect() as db, Operations.context(MigrationContext.configure(db)):
         load("alembic/versions/0081_staff.py").downgrade()
+        rights = load(
+            str(Path(app.__file__).resolve().parents[1] / "alembic/versions/0079_data_rights.py")
+        )
+        rights.downgrade()
         migration.downgrade()
         schemas = inspect(db)
         preexisting = {
@@ -55,6 +59,7 @@ def test_tenant_upgrade(engine: Engine) -> None:
             {"id": scene, "owner": org},
         )
         migration.upgrade()
+        rights.upgrade()
         after = inspect(db)
         for table, columns in preexisting.items():
             assert [c["name"] for c in after.get_columns(table)] == [c["name"] for c in columns]

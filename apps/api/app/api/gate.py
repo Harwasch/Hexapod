@@ -53,6 +53,7 @@ from app.models.base import utcnow
 from app.models.scene import Scene, SceneScan
 from app.services import (
     audit,
+    consents,
     customer_auth,
     entitlements,
     handoff,
@@ -97,6 +98,7 @@ class Caller:
     signin_method: str = ""
     missing_policy: str | None = None
     auth_time: int | None = None
+    subject: str = field(default="", repr=False)
 
     @property
     def founder(self) -> bool:
@@ -606,12 +608,36 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
         return _link_caller(session(), supplied)
     if customer_auth.enabled(settings) and customer_auth.looks_like_jwt(supplied):
         claims = customer_auth.claims_of(supplied, settings)
+        # A switch rollback cannot reopen a home during its cancellation window.
+        db = session()
+        selected = request.headers.getlist("x-organization")
+        from app.models.privacy import AccountErasure, ExpiredPrincipal
+
+        principal = identity.principal_id(str(claims["iss"]), str(claims["sub"]))
+        if db.get(ExpiredPrincipal, principal):
+            raise UnauthorizedError("Sign in again.")
+        pending = db.scalar(
+            select(AccountErasure).join(Person).where(Person.principal_id == principal)
+        )
+        if pending:
+            if (request.method, request.url.path) not in {
+                ("GET", V1 + "/privacy/pending"),
+                ("POST", V1 + "/privacy/cancel"),
+            }:
+                raise UnauthorizedError("Deletion pending.")
+            if len(selected) > 1 or (selected and _uuid(selected[0]) != pending.account_id):
+                raise NotFoundError("organization", "")
+            return Caller("customer", pending.account_id, person_id=pending.person_id, role="owner")
+        if not settings.rights and request.url.path in (
+            V1 + "/privacy/pending",
+            V1 + "/privacy/cancel",
+        ):
+            raise NotFoundError("deletion", "")
         if settings.organizations:
             db = session()
             audit.context(db, request)
             # Identity is verified before resolving the selected membership.
             request.state.customer_sign_in = True
-            selected = request.headers.getlist("x-organization")
             if len(selected) > 1:
                 raise NotFoundError("organization", "")
             person, org, role, email, login, missing = organizations.resolve(
@@ -634,8 +660,14 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
             return Caller(
                 "customer",
                 org.id,
-                age_confirmed=person.age_confirmed_at is not None,
+                age_confirmed=person.age_confirmed_at is not None
+                and (
+                    not settings.rights
+                    or (person.age_minimum or 0) >= 18
+                    or org.id == FOUNDER_ACCOUNT_ID
+                ),
                 person_id=person.id,
+                subject=str(claims["sub"]),
                 email=email,
                 role=role,
                 suspended=org.suspended_at is not None,
@@ -716,7 +748,36 @@ PERSONAL_ROUTES = {
     ("POST", V1 + "/organization/leave"),
 }
 
+PRIVACY_ROUTES = {
+    ("GET", V1 + "/privacy/export/{part}"): "viewer",
+    ("POST", V1 + "/privacy/cancel"): "viewer",
+    ("GET", V1 + "/privacy"): "viewer",
+    ("POST", V1 + "/privacy"): "viewer",
+    ("GET", V1 + "/privacy/pending"): "viewer",
+    ("POST", V1 + "/privacy/agree"): "viewer",
+}
+_RECORDING = _compile(
+    [
+        ("POST", V1 + "/guest-scans"),
+        ("POST", V1 + "/phone/captures"),
+        ("POST", V1 + "/places/phone"),
+        ("POST", V1 + "/scenes/phone"),
+        ("POST", V1 + "/places/pairing"),
+        ("POST", _PLACE + "/pairing"),
+        ("POST", V1 + "/places/pairing/redeem"),
+        ("POST", _PLACE + "/browser-camera"),
+        ("POST", _PLACE + "/browser-camera/{sensor_id}/recordings"),
+        ("PUT", V1 + "/captures/bundles/{bundle_id}"),
+        ("PUT", V1 + "/captures/bundles/{bundle_id}/segments/{segment_id}"),
+        ("PUT", V1 + "/captures/{capture_id}/bundle-upload"),
+        ("POST", V1 + "/captures/{capture_id}/files"),
+        ("POST", V1 + "/captures/{capture_id}/files/{file_id}/parts"),
+        ("POST", V1 + "/captures/{capture_id}/files/{file_id}/complete"),
+        ("POST", V1 + "/captures/bundles/{bundle_id}/segments/{segment_id}/complete"),
+    ]
+)
 ORGANIZATION_ROUTES = {
+    **PRIVACY_ROUTES,
     ("POST", V1 + "/shares/open"): "viewer",
     ("GET", V1 + "/people/me"): "viewer",
     ("PATCH", V1 + "/people/me"): "viewer",
@@ -953,6 +1014,8 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
         and operation[0] != "GET"
         and operation[1] not in _VIEW_POSTS
         and operation != ("DELETE", V1 + "/me")
+        # The handler locks and checks suspension again for every non-deletion choice.
+        and operation != ("POST", V1 + "/privacy")
     ):
         raise ForbiddenError("Organization suspended.")
 
@@ -1031,6 +1094,43 @@ def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
             if caller.kind != "anonymous":
                 raise ForbiddenError("Provider delivery only.")
             return
+        if settings.rights:
+            if operation == ("POST", V1 + "/privacy/records") and (
+                caller.kind != "operator" or settings.staff_login
+            ):
+                raise ForbiddenError("Staff required.")
+            if (
+                caller.person_id
+                and operation
+                not in {
+                    ("GET", V1 + "/privacy/pending"),
+                    ("POST", V1 + "/privacy/cancel"),
+                    ("POST", V1 + "/privacy/agree"),
+                    ("GET", V1 + "/privacy"),
+                    ("POST", V1 + "/privacy"),
+                    ("GET", V1 + "/privacy/export/{part}"),
+                    ("DELETE", V1 + "/me"),
+                    ("GET", V1 + "/me"),
+                    ("POST", V1 + "/me/age"),
+                }
+                and settings.legal_live
+                and consents.pending(lazy(), settings, caller.person_id)
+            ):
+                raise ForbiddenError("Agreement required.")
+            if _matches(_RECORDING, method, path):
+                if caller.person_id:
+                    agreed = bool(
+                        consents.current(
+                            lazy(), caller.person_id, consents.RECORDING, settings.recording_version
+                        )
+                    )
+                else:
+                    agreed = bool(
+                        settings.recording_version
+                        and request.headers.get("x-recording-consent") == settings.recording_version
+                    )
+                if not agreed:
+                    raise ForbiddenError("Recording consent required.")
         if operation == ("POST", V1 + "/shares/open") and caller.kind == "anonymous":
             return
         if operation in ORGANIZATION_ROUTES and (caller.kind != "customer" or not caller.person_id):

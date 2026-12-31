@@ -40,6 +40,7 @@ from app.schemas import scene as s
 from app.services import (
     browser_pairing,
     browser_scan,
+    consents,
     guest_scans,
     keyframes,
     live_wake,
@@ -640,7 +641,12 @@ def start_phone(
         original = db.get(Sensor, existing.sensor_id) if existing.sensor_id else None
         if not original:
             raise ConflictError("Phone sensor unavailable")
-        return grant_for(settings, existing, original)
+        grant = grant_for(settings, existing, original)
+        if settings.rights and not gate.caller_of(request).person_id:
+            scene(db, head.id, lock=True)
+            consents.record_guest(db, settings, head.id, "phone")
+            db.commit()
+        return grant
     if phone and value.place_id is None:
         # The budget limits new places. Revisiting an authorized place adds a
         # visit to existing storage and must not be refused by it.
@@ -667,6 +673,8 @@ def start_phone(
         )
         db.add_all([source, device])
         db.flush()
+        if settings.rights and not gate.caller_of(request).person_id:
+            consents.record_guest(db, settings, source.id, "phone")
         if phone and digest and value.place_id is None:
             browser_pairing.remember(db, digest, source.id, paired=False)
         scan = SceneScan(

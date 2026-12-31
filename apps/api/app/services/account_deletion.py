@@ -8,13 +8,16 @@ and files and write the receipts.
 
 from __future__ import annotations
 
+import logging
 import uuid
-from datetime import datetime
+from collections.abc import Callable
+from datetime import datetime, timedelta
 
-from sqlalchemy import delete, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.orm import Session, aliased
 
 from app.config import Settings
+from app.models import Capture, Site
 from app.models.account import (
     FOUNDER_ACCOUNT_ID,
     Account,
@@ -25,10 +28,11 @@ from app.models.account import (
     SupportGrant,
 )
 from app.models.base import utcnow
+from app.models.privacy import AccountErasure, Notice
 from app.models.scene import Scene
 from app.schemas import organizations as schema
-from app.services import audit, billing, organizations, place_retention, usage
-from app.services.errors import ConflictError, ForbiddenError, NotFoundError
+from app.services import audit, billing, invite_mail, organizations, place_retention, usage
+from app.services.errors import ConflictError, ForbiddenError, GoneError, NotFoundError
 
 
 def request(db: Session, account_id: uuid.UUID, now: datetime | None = None) -> datetime:
@@ -267,6 +271,8 @@ def plan_exit(
         if org.id == home.id and not others:
             continue
         exits.append((org, row))
+        if settings.rights and org.id == FOUNDER_ACCOUNT_ID and row.role == "owner":
+            raise ConflictError("Transfer founder access first.")
         if row.role != "owner" or any(m.role == "owner" for m in others):
             continue
         if org.id == FOUNDER_ACCOUNT_ID:
@@ -349,7 +355,13 @@ def retire_memberships(db: Session, person: Person, home_id: uuid.UUID) -> None:
 
 
 def request_involuntary(
-    db: Session, settings: Settings, person_id: uuid.UUID, *, staff: uuid.UUID, reason: str
+    db: Session,
+    settings: Settings,
+    person_id: uuid.UUID,
+    *,
+    staff: uuid.UUID,
+    reason: str,
+    subject: str | None = None,
 ) -> datetime:
     """Staff service entry point after staff authentication. The caller commits."""
     if not settings.organizations:
@@ -367,10 +379,161 @@ def request_involuntary(
     ):
         raise ConflictError("Personal account unavailable.")
     db.info["audit"] = {"actor_kind": "staff", "actor_id": staff}
+    if settings.rights:
+        from app.services import customer_auth, identity
+
+        issuer = settings.customer_auth_issuer or customer_auth.origin(settings)
+        if not subject or identity.principal_id(issuer, subject) != person.principal_id:
+            raise ConflictError("Verified sign-in subject required.")
     retire_memberships(db, person, home.id)
     if other_members(db, home, person.id):
         remove_involuntary(db, home.id, person.id)
         home = db.get_one(Account, person.legacy_account_id)
     person.deleted_at = utcnow()
     audit.record(db, home.id, "person.deleted", person.id, recovery=(staff, reason))
+    if settings.rights and subject:
+        return register(db, home.id, person.id, subject, person.email)
     return request(db, home.id, person.deleted_at)
+
+
+def personal(db: Session, person: Person) -> Account | None:
+    """The preview describes only the personal home. plan_exit checks team decisions."""
+    query = (
+        select(Account, Membership.role)
+        .join(Membership)
+        .where(Membership.person_id == person.id, Account.deleted_at.is_(None))
+        .order_by(Account.id)
+    )
+    rows = db.execute(query).all()
+    home = None
+    for org, role in rows:
+        if role != "owner":
+            continue
+        if org.id == FOUNDER_ACCOUNT_ID:
+            return None
+        if org.principal_id == person.principal_id and org.kind == "personal":
+            if db.scalar(
+                select(Membership.person_id).where(
+                    Membership.account_id == org.id, Membership.person_id != person.id
+                )
+            ):
+                return None
+            home = org
+    return home
+
+
+def impact(db: Session, person: Person) -> dict[str, object] | None:
+    org = personal(db, person)
+    if not org:
+        return None
+    items = [
+        "Profile, consent and sign-in records",
+        "Sessions and linked logins",
+        "Team memberships",
+        "Deletion receipts and de-identified activity stay",
+        "Reports and scan requests",
+        "Downloads, keys and support access",
+    ]
+    for model, label in ((Scene, "places"), (Capture, "uploads"), (Site, "sites")):
+        count = db.scalar(select(func.count()).where(model.owner_id == org.id))
+        if count == 1:
+            label = label.removesuffix("s")
+        items.append(f"{count} personal {label}")
+    return {"items": items, "eraseAt": utcnow() + place_retention.RETENTION}
+
+
+def register(
+    db: Session, home_id: uuid.UUID, person_id: uuid.UUID, subject: str, email: str | None
+) -> datetime:
+    """Both routes use the exact instant recorded by the locked departure transaction."""
+    now = db.get_one(Person, person_id).deleted_at
+    if not now:
+        raise ConflictError("Account unavailable.")
+    when = request(db, home_id, now)
+    db.add(
+        AccountErasure(
+            account_id=home_id, person_id=person_id, subject=subject, email=email, requested_at=now
+        )
+    )
+    if email:
+        db.add(Notice(email=email, event="requested", at=now))
+    return when
+
+
+def cancel(db: Session, person_id: uuid.UUID) -> None:
+    ticket = db.scalar(
+        select(AccountErasure).where(AccountErasure.person_id == person_id).with_for_update()
+    )
+    if not ticket:
+        raise ConflictError("No pending deletion.")
+    person, orgs, _ = lock_exit(db, person_id)
+    org = orgs.get(ticket.account_id)
+    now = utcnow()
+    if (
+        now >= ticket.requested_at + place_retention.RETENTION
+        or not org
+        or person.legacy_account_id != ticket.account_id
+        or org.deleted_at != ticket.requested_at
+        or person.deleted_at != ticket.requested_at
+    ):
+        raise GoneError("Cancellation period ended.")
+    cancel_person(db, person_id)
+    if ticket.email:
+        db.add(Notice(email=ticket.email, event="cancelled"))
+    db.delete(ticket)
+    audit.record(db, org.id, "account.restored", person.id)
+
+
+def deliver(
+    db: Session,
+    settings: Settings,
+    send: Callable[[str, str], None] | None = None,
+    *,
+    draining: bool = False,
+) -> bool:
+    """One committed notice per transaction. A relay outage leaves it queued."""
+    if not settings.rights and not draining:
+        return False
+    # Several relays may drain the queue, in order for any one recipient.
+    prior = aliased(Notice)
+    waiting = select(prior.id).where(prior.email == Notice.email, prior.id < Notice.id).exists()
+    row = db.scalar(
+        select(Notice)
+        .where(~waiting, Notice.next_try.is_(None) | (Notice.next_try <= utcnow()))
+        .order_by(Notice.id)
+        .limit(1)
+        .with_for_update(skip_locked=True)
+    )
+    if not row:
+        return False
+    deadline = (row.at + place_retention.RETENTION).isoformat()
+    message = {
+        "requested": f"Account deletion requested. Sign in to cancel before {deadline}.",
+        "cancelled": "Account deletion cancelled.",
+        "done": "Account deletion done.",
+    }[row.event]
+    try:
+        if send:
+            send(row.email, message)
+        elif settings.invite_smtp_host and settings.invite_from:
+            relay = invite_mail.SMTP(
+                settings.invite_smtp_host,
+                settings.invite_smtp_port,
+                settings.invite_from,
+                settings.public_web_base,
+            )
+            relay.deliver(row.email, "Teloverse account deletion", message)
+        else:
+            raise ConflictError("Configure the mail relay.")
+        db.delete(row)
+    except Exception:
+        row.attempts += 1
+        if row.attempts >= 8:
+            logging.getLogger("twin.retention").error(
+                "Deletion notice %s set aside after eight attempts", row.id
+            )
+            db.delete(row)
+        else:
+            row.next_try = utcnow() + timedelta(minutes=5 * 2 ** (row.attempts - 1))
+    db.commit()
+    return True

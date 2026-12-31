@@ -3330,6 +3330,109 @@ export interface paths {
         patch: operations["set_status_api_v1_plans__plan_id__status_patch"];
         trace?: never;
     };
+    "/api/v1/privacy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Privacy */
+        get: operations["privacy_api_v1_privacy_get"];
+        put?: never;
+        /** Change */
+        post: operations["change_api_v1_privacy_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/privacy/agree": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Agree */
+        post: operations["agree_api_v1_privacy_agree_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/privacy/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel */
+        post: operations["cancel_api_v1_privacy_cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/privacy/export/{part}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download */
+        get: operations["download_api_v1_privacy_export__part__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/privacy/pending": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Pending */
+        get: operations["pending_api_v1_privacy_pending_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/privacy/records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Records */
+        post: operations["records_api_v1_privacy_records_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/properties/{site_id}/entities": {
         parameters: {
             query?: never;
@@ -7180,6 +7283,16 @@ export interface components {
             /** Textversion */
             textVersion?: number | null;
         };
+        /** Agreement */
+        Agreement: {
+            /**
+             * Surface
+             * @enum {string}
+             */
+            surface: "web" | "phone";
+            /** Terms */
+            terms: components["schemas"]["Document"][];
+        };
         /**
          * AlertCheck
          * @description One change of a camera's view: stills in order, the first from just before it.
@@ -9305,6 +9418,22 @@ export interface components {
             /** Targets */
             targets: components["schemas"]["CheckTargetCreate"][];
         };
+        /** Choice */
+        Choice: {
+            /** Enabled */
+            enabled: boolean;
+            /**
+             * Surface
+             * @default web
+             * @enum {string}
+             */
+            surface?: "web" | "phone";
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "drawProvider" | "openai" | "provider" | "recording";
+        };
         /** Claim */
         Claim: {
             /** Fingerprint */
@@ -9781,6 +9910,16 @@ export interface components {
             candidates: components["schemas"]["Observation"][];
             observation: components["schemas"]["Observation"];
         };
+        /** DeleteAccount */
+        DeleteAccount: {
+            /** Teams */
+            teams?: (components["schemas"]["HandOver"] | components["schemas"]["CloseTeam"])[];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "delete";
+        };
         /** DeletePerson */
         DeletePerson: {
             /** Teams */
@@ -9795,6 +9934,16 @@ export interface components {
              * Format: uuid
              */
             id: string;
+        };
+        /** DeletionImpact */
+        DeletionImpact: {
+            /**
+             * Eraseat
+             * Format: date-time
+             */
+            eraseAt: string;
+            /** Items */
+            items: string[];
         };
         /** Destination */
         Destination: {
@@ -9848,6 +9997,16 @@ export interface components {
              * @constant
              */
             source?: "vision-llm";
+        };
+        /** Document */
+        Document: {
+            /**
+             * Document
+             * @enum {string}
+             */
+            document: "Terms" | "Privacy";
+            /** Version */
+            version: string;
         };
         /** DocumentLinkCreate */
         DocumentLinkCreate: {
@@ -10916,6 +11075,26 @@ export interface components {
             title: string;
             /** Url */
             url?: string | null;
+        };
+        /** Export */
+        Export: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "export";
+        };
+        /** ExportStatus */
+        ExportStatus: {
+            /** Expiresat */
+            expiresAt?: string | null;
+            /** Parts */
+            parts: string[];
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "Preparing" | "Ready" | "Failed";
         };
         /** Extent */
         Extent: {
@@ -15162,6 +15341,25 @@ export interface components {
              */
             type: "MultiPolygon";
         };
+        /** PendingDocument */
+        PendingDocument: {
+            /**
+             * Document
+             * @enum {string}
+             */
+            document: "Terms" | "Privacy";
+            /** Path */
+            path: string;
+            /** Version */
+            version: string;
+        };
+        /** PendingPrivacy */
+        PendingPrivacy: {
+            /** Deletionat */
+            deletionAt?: string | null;
+            /** Terms */
+            terms: components["schemas"]["PendingDocument"][];
+        };
         /** PersonRead */
         PersonRead: {
             /**
@@ -16025,6 +16223,55 @@ export interface components {
             /** Url */
             url: string;
         };
+        /** PrivacyGrant */
+        PrivacyGrant: {
+            /**
+             * Expiresat
+             * Format: date-time
+             */
+            expiresAt: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+        };
+        /** PrivacyPlace */
+        PrivacyPlace: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+        };
+        /** PrivacyRead */
+        PrivacyRead: {
+            deletion?: components["schemas"]["DeletionImpact"] | null;
+            drawProvider?: components["schemas"]["ProviderChoice"] | null;
+            export?: components["schemas"]["ExportStatus"] | null;
+            openai?: components["schemas"]["ProviderChoice"] | null;
+            provider?: components["schemas"]["ProviderChoice"] | null;
+            /** Recording */
+            recording: boolean;
+            /** Retention */
+            retention: (30 | 90 | 365) | null;
+            support?: components["schemas"]["PrivacySupport"] | null;
+        };
+        /** PrivacySupport */
+        PrivacySupport: {
+            /** Grants */
+            grants: components["schemas"]["PrivacyGrant"][];
+            /** Nextvisit */
+            nextVisit?: string | null;
+            /** Places */
+            places: components["schemas"]["PrivacyPlace"][];
+            /** Visits */
+            visits: components["schemas"]["SupportVisit"][];
+        };
         /**
          * Problem
          * @description RFC 9457-style error payload.
@@ -16143,6 +16390,13 @@ export interface components {
             sourceUrl?: string | null;
             /** Uncertaintym */
             uncertaintyM?: number | null;
+        };
+        /** ProviderChoice */
+        ProviderChoice: {
+            /** Enabled */
+            enabled: boolean;
+            /** Name */
+            name: string;
         };
         /**
          * ProviderRead
@@ -16491,6 +16745,18 @@ export interface components {
              * @enum {string}
              */
             status: "queued" | "running" | "completed" | "failed";
+        };
+        /** RecordAction */
+        RecordAction: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "find" | "export" | "delete";
+            /** Email */
+            email: string;
+            /** Reason */
+            reason: string;
         };
         /** RedeemToken */
         RedeemToken: {
@@ -16885,6 +17151,16 @@ export interface components {
             /** Year */
             year: number;
         };
+        /** Retention */
+        Retention: {
+            /** Days */
+            days: (30 | 90 | 365) | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "retention";
+        };
         /** RevisionCreate */
         RevisionCreate: {
             /** Effectiveat */
@@ -16923,6 +17199,19 @@ export interface components {
             op: string;
             /** Version */
             version: number;
+        };
+        /** Revoke */
+        Revoke: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "revoke";
         };
         /** RoleChange */
         RoleChange: {
@@ -19386,6 +19675,21 @@ export interface components {
             /** Thumbnailurl */
             thumbnailUrl?: string | null;
         };
+        /** Support */
+        Support: {
+            /**
+             * Hours
+             * @enum {integer}
+             */
+            hours: 24 | 72;
+            /** Place */
+            place: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "support";
+        };
         /** SupportRead */
         SupportRead: {
             /** Createdat */
@@ -19411,6 +19715,18 @@ export interface components {
             hours?: number;
             /** Reason */
             reason: string;
+        };
+        /** SupportVisit */
+        SupportVisit: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
         };
         /** SurveyCreate */
         SurveyCreate: {
@@ -20484,6 +20800,7 @@ export type SchemaAgentRunCreate = components['schemas']['AgentRunCreate'];
 export type SchemaAgentRunRead = components['schemas']['AgentRunRead'];
 export type SchemaAgentStatus = components['schemas']['AgentStatus'];
 export type SchemaAgentSwitch = components['schemas']['AgentSwitch'];
+export type SchemaAgreement = components['schemas']['Agreement'];
 export type SchemaAlertCheck = components['schemas']['AlertCheck'];
 export type SchemaAlertCreate = components['schemas']['AlertCreate'];
 export type SchemaAlertFrame = components['schemas']['AlertFrame'];
@@ -20592,6 +20909,7 @@ export type SchemaCheckTargetCreate = components['schemas']['CheckTargetCreate']
 export type SchemaCheckTargetRead = components['schemas']['CheckTargetRead'];
 export type SchemaCheckTargetRole = components['schemas']['CheckTargetRole'];
 export type SchemaCheckTargetSet = components['schemas']['CheckTargetSet'];
+export type SchemaChoice = components['schemas']['Choice'];
 export type SchemaClaim = components['schemas']['Claim'];
 export type SchemaClaimedPlace = components['schemas']['ClaimedPlace'];
 export type SchemaClarification = components['schemas']['Clarification'];
@@ -20623,11 +20941,14 @@ export type SchemaDatumShift = components['schemas']['DatumShift'];
 export type SchemaDecision = components['schemas']['Decision'];
 export type SchemaDecisionsRequired = components['schemas']['DecisionsRequired'];
 export type SchemaDedupeRequest = components['schemas']['DedupeRequest'];
+export type SchemaDeleteAccount = components['schemas']['DeleteAccount'];
 export type SchemaDeletePerson = components['schemas']['DeletePerson'];
 export type SchemaDeletion = components['schemas']['Deletion'];
+export type SchemaDeletionImpact = components['schemas']['DeletionImpact'];
 export type SchemaDestination = components['schemas']['Destination'];
 export type SchemaDirectorRequest = components['schemas']['DirectorRequest'];
 export type SchemaDirectorResult = components['schemas']['DirectorResult'];
+export type SchemaDocument = components['schemas']['Document'];
 export type SchemaDocumentLinkCreate = components['schemas']['DocumentLinkCreate'];
 export type SchemaDocumentLinkRead = components['schemas']['DocumentLinkRead'];
 export type SchemaDocumentLocator = components['schemas']['DocumentLocator'];
@@ -20673,6 +20994,8 @@ export type SchemaEventLocation = components['schemas']['EventLocation'];
 export type SchemaEventLocationRef = components['schemas']['EventLocationRef'];
 export type SchemaEventRead = components['schemas']['EventRead'];
 export type SchemaEvidenceRead = components['schemas']['EvidenceRead'];
+export type SchemaExport = components['schemas']['Export'];
+export type SchemaExportStatus = components['schemas']['ExportStatus'];
 export type SchemaExtent = components['schemas']['Extent'];
 export type SchemaFeatureBatchItem = components['schemas']['FeatureBatchItem'];
 export type SchemaFeatureBatchPreview = components['schemas']['FeatureBatchPreview'];
@@ -20899,6 +21222,8 @@ export type SchemaPairingCreate = components['schemas']['PairingCreate'];
 export type SchemaPairingRead = components['schemas']['PairingRead'];
 export type SchemaPairingRedeem = components['schemas']['PairingRedeem'];
 export type SchemaParcelsMultiPolygon = components['schemas']['ParcelsMultiPolygon'];
+export type SchemaPendingDocument = components['schemas']['PendingDocument'];
+export type SchemaPendingPrivacy = components['schemas']['PendingPrivacy'];
 export type SchemaPersonRead = components['schemas']['PersonRead'];
 export type SchemaPhoneCapture = components['schemas']['PhoneCapture'];
 export type SchemaPhoneCaptureCreate = components['schemas']['PhoneCaptureCreate'];
@@ -20939,6 +21264,10 @@ export type SchemaPointCloudShading = components['schemas']['PointCloudShading']
 export type SchemaPolygon = components['schemas']['Polygon'];
 export type SchemaPrepare = components['schemas']['Prepare'];
 export type SchemaPresignedPart = components['schemas']['PresignedPart'];
+export type SchemaPrivacyGrant = components['schemas']['PrivacyGrant'];
+export type SchemaPrivacyPlace = components['schemas']['PrivacyPlace'];
+export type SchemaPrivacyRead = components['schemas']['PrivacyRead'];
+export type SchemaPrivacySupport = components['schemas']['PrivacySupport'];
 export type SchemaProblem = components['schemas']['Problem'];
 export type SchemaProfile = components['schemas']['Profile'];
 export type SchemaProfileRead = components['schemas']['ProfileRead'];
@@ -20946,6 +21275,7 @@ export type SchemaProfileWrite = components['schemas']['ProfileWrite'];
 export type SchemaPromptResult = components['schemas']['PromptResult'];
 export type SchemaProposedAction = components['schemas']['ProposedAction'];
 export type SchemaProvenance = components['schemas']['Provenance'];
+export type SchemaProviderChoice = components['schemas']['ProviderChoice'];
 export type SchemaProviderRead = components['schemas']['ProviderRead'];
 export type SchemaPublication = components['schemas']['Publication'];
 export type SchemaPublicParcelRequest = components['schemas']['PublicParcelRequest'];
@@ -20965,6 +21295,7 @@ export type SchemaRecipeRead = components['schemas']['RecipeRead'];
 export type SchemaRecipeStageRead = components['schemas']['RecipeStageRead'];
 export type SchemaReconstructionArtifact = components['schemas']['ReconstructionArtifact'];
 export type SchemaReconstructionJob = components['schemas']['ReconstructionJob'];
+export type SchemaRecordAction = components['schemas']['RecordAction'];
 export type SchemaRedeemToken = components['schemas']['RedeemToken'];
 export type SchemaReference = components['schemas']['Reference'];
 export type SchemaReferenceGenerationRequest = components['schemas']['ReferenceGenerationRequest'];
@@ -20988,8 +21319,10 @@ export type SchemaRestorationEcology = components['schemas']['RestorationEcology
 export type SchemaRestorationEcologyResult = components['schemas']['RestorationEcologyResult'];
 export type SchemaRestorationInputs = components['schemas']['RestorationInputs'];
 export type SchemaRestorationTreatment = components['schemas']['RestorationTreatment'];
+export type SchemaRetention = components['schemas']['Retention'];
 export type SchemaRevisionCreate = components['schemas']['RevisionCreate'];
 export type SchemaRevisionRead = components['schemas']['RevisionRead'];
+export type SchemaRevoke = components['schemas']['Revoke'];
 export type SchemaRoleChange = components['schemas']['RoleChange'];
 export type SchemaRouteOption = components['schemas']['RouteOption'];
 export type SchemaRun = components['schemas']['Run'];
@@ -21109,8 +21442,10 @@ export type SchemaStoredCaptures = components['schemas']['StoredCaptures'];
 export type SchemaStoredQuery = components['schemas']['StoredQuery'];
 export type SchemaSuccessor = components['schemas']['Successor'];
 export type SchemaSuggestion = components['schemas']['Suggestion'];
+export type SchemaSupport = components['schemas']['Support'];
 export type SchemaSupportRead = components['schemas']['SupportRead'];
 export type SchemaSupportRequest = components['schemas']['SupportRequest'];
+export type SchemaSupportVisit = components['schemas']['SupportVisit'];
 export type SchemaSurveyCreate = components['schemas']['SurveyCreate'];
 export type SchemaSurveyLocator = components['schemas']['SurveyLocator'];
 export type SchemaSurveyPlot = components['schemas']['SurveyPlot'];
@@ -34328,6 +34663,210 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    privacy_api_v1_privacy_get: {
+        parameters: {
+            query?: {
+                beforeVisit?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrivacyRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    change_api_v1_privacy_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Choice"] | components["schemas"]["Retention"] | components["schemas"]["Support"] | components["schemas"]["Revoke"] | components["schemas"]["DeleteAccount"] | components["schemas"]["Export"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecisionsRequired"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    agree_api_v1_privacy_agree_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Agreement"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_api_v1_privacy_cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    download_api_v1_privacy_export__part__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                part: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    pending_api_v1_privacy_pending_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PendingPrivacy"];
+                };
+            };
+        };
+    };
+    records_api_v1_privacy_records_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecordAction"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

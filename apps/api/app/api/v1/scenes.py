@@ -1330,9 +1330,20 @@ def room_grant(
     if value.role == "sensor":
         if not value.sensor_id:
             raise InvalidInputError("Missing sensorId")
+        if settings.rights:
+            from app.services import consents
+
+            if (
+                not settings.recording_version
+                or request.headers.get("x-recording-consent") != settings.recording_version
+            ):
+                raise ForbiddenError("Recording consent required.")
+            consents.record_guest(db, settings, scene_id, "web")
         participant = sensor(db, scene_id, value.sensor_id).id
     grant = mint(settings, scene_id, value.role, participant, can_subscribe=not agent)
     if value.role == "sensor":
+        if settings.rights:
+            db.commit()
         # A fixed camera can reconnect long after the supervisor went to sleep.
         live_wake.WAKER.nudge(settings)
     return grant

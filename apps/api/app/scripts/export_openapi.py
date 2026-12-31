@@ -16,6 +16,7 @@ def main(argv: list[str]) -> int:
         get_settings().model_copy(
             update={
                 "billing": "test",
+                "data_export": True,
                 "organizations": True,
                 "staff_login": True,
                 "auth_self_hosted": True,

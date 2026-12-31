@@ -10,7 +10,7 @@ from anthropic import AsyncAnthropic
 from openai import AsyncOpenAI
 
 from .api import Progress, RunAPI, Stop
-from .calls import Model, count_tokens, paid
+from .calls import Model, StageDeclined, count_tokens, paid
 from .machine import Meter
 from .money import LIMIT
 from .providers import CHECKPOINT, Astra, Opus, Result
@@ -53,11 +53,11 @@ async def stage(
     model = start(notes)
     floor = max(0, await api.remaining() - budget)
     while True:
-        count = await count_tokens(model)
+        count = await count_tokens(api, model)
         compact = count >= COMPACT_AT
         if compact:
             model.prompt(CHECKPOINT)
-            count = await count_tokens(model)
+            count = await count_tokens(api, model)
         if not await paid(api, model, count, floor):
             return "cap_reached"
         try:
@@ -78,11 +78,12 @@ async def work(
 ) -> None:
     touches = available * TOUCH_PERCENT // 100
     built = await stage(api, workspace, lambda notes: Opus(claude, notes), available - touches, "")
-    finished = await stage(
-        api, workspace, lambda notes: Astra(openai, notes), touches, await workspace.notes()
-    )
-    if finished:
-        raise Stop(finished)
+    with suppress(StageDeclined):
+        finished = await stage(
+            api, workspace, lambda notes: Astra(openai, notes), touches, await workspace.notes()
+        )
+        if finished:
+            raise Stop(finished)
     if built == "cap_reached":
         raise Stop(built)
 

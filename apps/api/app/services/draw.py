@@ -158,6 +158,7 @@ def reserve(db: Session, settings: Settings, scene_id: UUID, value: s.DrawReques
         # Worker metadata shares the JSON column but isn't part of the owner's request.
         original = existing.request.copy()
         original.pop("atlas_cleanup", None)
+        original.pop("draw_consent", None)
         original.pop("unconfirmed_assets", None)
         original.pop("diagnostics", None)
         original.pop("lead_ms", None)

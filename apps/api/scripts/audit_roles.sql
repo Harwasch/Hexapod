@@ -14,3 +14,4 @@ REVOKE ALL ON audit_events FROM teloverse_app, teloverse_retention;
 GRANT SELECT, INSERT ON audit_events TO teloverse_app;
 GRANT USAGE ON SEQUENCE audit_events_id_seq TO teloverse_app;
 GRANT SELECT, DELETE ON audit_events TO teloverse_retention;
+GRANT UPDATE (ip, user_agent) ON audit_events TO teloverse_retention;

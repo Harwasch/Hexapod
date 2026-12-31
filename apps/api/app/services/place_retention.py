@@ -6,6 +6,7 @@ scene_history.hidden_publishers and scenes.scene). Restoring clears the
 mark. Only `purge` removes rows, and only after RETENTION.
 """
 
+import logging
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 from uuid import UUID
@@ -13,11 +14,14 @@ from uuid import UUID
 from sqlalchemy import and_, delete, func, or_, select, tuple_, update
 from sqlalchemy.orm import Session
 
+from app.config import Settings, get_settings
 from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.base import utcnow
+from app.models.privacy import AccountErasure
 from app.models.scene import Element, Revision, Scene, SceneEvent, SceneScan, Sensor
 from app.services import agent_runs, audit, blob_store, full_delete
 from app.services.errors import ConflictError, GoneError
+from app.services.sign_in_erasure import Eraser
 from app.storage import ObjectStorage
 
 RETENTION = timedelta(days=7)
@@ -128,6 +132,8 @@ def purge(
     write: bool = False,
     stores: Sequence[ObjectStorage] = (),
     keep_owner: UUID | None = None,
+    settings: Settings | None = None,
+    eraser: Eraser | None = None,
 ) -> dict[str, int]:
     """Remove places and visits deleted more than RETENTION ago.
 
@@ -140,11 +146,15 @@ def purge(
 
     With `stores`, a purged place also loses every file of its uploads and
     builds, and gets a DeletionReceipt (services/full_delete.py). Purging a
-    place without its stores leaves its files behind, so production always
-    passes them (scripts/purge_deleted.py). One whose build still runs is left for the
+    place under the data rights policy requires its stores. One whose build still runs is left for the
     next pass (counted as `waiting`). `keep_owner` leaves one account's deleted places
     and visits alone, however old.
     """
+    settings = settings or get_settings()
+    if write and settings.rights and not stores:
+        return {"places": 0, "scans": 0, "elements": 0, "accounts": 0}
+    if write:
+        full_delete.lock_erasures(db)
     now = now or utcnow()
     cutoff = now - RETENTION
     # A cascade must never shorten a child's own recovery window, even
@@ -157,9 +167,15 @@ def purge(
     heads = select(Scene).where(Scene.deleted_at < cutoff, ~protected.exists())
     if blocked:
         heads = heads.where(Scene.owner_id.not_in(blocked))
+    if not stores:
+        heads = heads.where(Scene.owner_id.not_in(select(AccountErasure.account_id)))
     if keep_owner is not None:
         heads = heads.where(Scene.owner_id != keep_owner)
-    places = list(db.scalars(heads.with_for_update() if write else heads))
+    places = list(
+        db.scalars(
+            heads.with_for_update().execution_options(populate_existing=True) if write else heads
+        )
+    )
     visits = select(SceneScan).where(
         SceneScan.deleted_at < cutoff,
         SceneScan.scene_id.not_in([p.id for p in places]),
@@ -168,24 +184,114 @@ def purge(
         visits = visits.where(
             SceneScan.scene_id.not_in(select(Scene.id).where(Scene.owner_id.in_(blocked)))
         )
+    if not stores:
+        visits = visits.where(
+            SceneScan.scene_id.not_in(
+                select(Scene.id).where(Scene.owner_id.in_(select(AccountErasure.account_id)))
+            )
+        )
     if keep_owner is not None:
         kept = select(Scene.id).where(Scene.owner_id == keep_owner)
         visits = visits.where(SceneScan.scene_id.not_in(kept))
     scans = list(db.scalars(visits.with_for_update() if write else visits))
+    tickets = set(db.scalars(select(AccountErasure.account_id))) if write else set()
+    isolated = write and (settings.rights or bool(tickets))
+    if not isolated:
+        counts = _purge_batch(db, places, scans, now, write, stores, settings)
+    else:
+        counts = {"places": 0, "scans": 0, "elements": 0}
+        pending: list[Scene | SceneScan] = [*places, *scans]
+        for item in pending:
+            key = item.id
+            failure = "failedPlaces" if isinstance(item, Scene) else "failedScans"
+            try:
+                with db.begin_nested():
+                    owner = (
+                        item.owner_id
+                        if isinstance(item, Scene)
+                        else db.get_one(Scene, item.scene_id).owner_id
+                    )
+                    policy = settings
+                    if owner in tickets and not settings.rights:
+                        policy = settings.model_copy(
+                            update={"organizations": True, "data_export": True}
+                        )
+                    batch = _purge_batch(
+                        db,
+                        [item] if isinstance(item, Scene) else [],
+                        [item] if isinstance(item, SceneScan) else [],
+                        now,
+                        True,
+                        stores,
+                        policy,
+                    )
+                    db.flush()
+                for name, n in batch.items():
+                    counts[name] = counts.get(name, 0) + n
+            except Exception:
+                logging.getLogger("twin.retention").error(
+                    "%s cleanup deferred for %s", failure, key
+                )
+                counts[failure] = counts.get(failure, 0) + 1
+    if write:
+        from app.models.account import InviteDelivery, PlaceShare
+
+        db.execute(delete(InviteDelivery).where(InviteDelivery.sent_at <= now - timedelta(days=1)))
+        # The share foreign key ends every associated opening.
+        for tenant, link in db.execute(
+            delete(PlaceShare)
+            .where(PlaceShare.expires_at <= now)
+            .returning(PlaceShare.account_id, PlaceShare.id)
+        ):
+            audit.record(db, tenant, "link.expired", link)
+        counts["accounts"] = full_delete.finish_accounts(
+            db,
+            now,
+            stores=stores,
+            settings=settings,
+            eraser=eraser,
+            failures=counts if isolated else None,
+            blocked=blocked,
+        )
+    return counts
+
+
+def _purge_batch(
+    db: Session,
+    places: list[Scene],
+    scans: list[SceneScan],
+    now: datetime,
+    write: bool,
+    stores: Sequence[ObjectStorage],
+    settings: Settings,
+) -> dict[str, int]:
     waiting = builds = 0
     if write and stores:
         at = now or utcnow()
 
-        def ready(gone: Sequence[SceneScan]) -> bool:
+        def ready(gone: Sequence[SceneScan], place: Scene | None = None) -> bool:
             nonlocal waiting, builds
             captures = full_delete.scan_captures(db, gone)
+            if settings.rights:
+                head = place or db.get_one(
+                    Scene, gone[0].scene_id, with_for_update=True, populate_existing=True
+                )
+                scenes = {head.id}
+                for visit in gone:
+                    scenes.update(t.scene_id for t in full_delete.traces(db, visit))
+                if full_delete.cleanup_pending(db, scenes):
+                    waiting += 1
+                    return False
+                if place:
+                    captures = full_delete.place_captures(db, place.id, gone)
+                full_delete.check_sources(db, head.owner_id, captures)
             if not full_delete.quiet(db, captures, at):
                 waiting += 1
                 return False
             builds += len(full_delete.builds(db, captures))
             return True
 
-        places = [p for p in places if ready(full_delete.place_scans(db, p.id))]
+        places = [p for p in places if ready(full_delete.place_scans(db, p.id), p)]
         scans = [scan for scan in scans if ready([scan])]
     counts = {"places": len(places), "scans": len(scans), "elements": 0}
     if waiting:
@@ -206,7 +312,13 @@ def purge(
         if stores:
             owner = db.scalar(select(Scene.owner_id).where(Scene.id == scan.scene_id))
             receipt = full_delete.purge_scan_upload(
-                db, scan, stores, owner or FOUNDER_ACCOUNT_ID, now, copies
+                db,
+                scan,
+                stores,
+                owner or FOUNDER_ACCOUNT_ID,
+                now,
+                copies,
+                multipart=settings.rights,
             )
             for name in ("objects", "objectsRemaining"):
                 counts[name] = counts.get(name, 0) + receipt.counts.get(name, 0)
@@ -236,24 +348,17 @@ def purge(
                     _drop_sensor(db, trace.sensor_id)
                 full_delete.forget_moves(db, scan)
         if stores:
-            receipts = full_delete.purge_places(db, places, stores, now, elsewhere)
+            receipts = full_delete.purge_places(
+                db, places, stores, now, elsewhere, multipart=settings.rights
+            )
             for name in ("objects", "objectsRemaining"):
                 swept = sum(r.counts.get(name, 0) for r in receipts)
                 counts[name] = counts.get(name, 0) + swept
+        if settings.rights and counts.get("objectsRemaining"):
+            raise ConflictError("Storage cleanup incomplete.")
         for place in places:
             db.delete(place)
         db.flush()
-        from app.models.account import InviteDelivery, PlaceShare
-
-        db.execute(delete(InviteDelivery).where(InviteDelivery.sent_at <= now - timedelta(days=1)))
-        # The share foreign key ends every associated opening.
-        for tenant, link in db.execute(
-            delete(PlaceShare)
-            .where(PlaceShare.expires_at <= now)
-            .returning(PlaceShare.account_id, PlaceShare.id)
-        ):
-            audit.record(db, tenant, "link.expired", link)
-        counts["accounts"] = full_delete.finish_accounts(db, now, stores=stores, blocked=blocked)
     return counts
 
 

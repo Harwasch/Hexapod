@@ -67,6 +67,15 @@ from app.models.land_view import LandView
 from app.models.layer import Layer
 from app.models.live_gpu import LiveGpuDay
 from app.models.plan import Plan, PlanRevision
+from app.models.privacy import (
+    AccountErasure,
+    AgentPermission,
+    Consent,
+    DataExport,
+    ExpiredPrincipal,
+    Notice,
+    RunPermission,
+)
 from app.models.report import Report
 from app.models.research import (
     Evidence,
@@ -91,9 +100,11 @@ __all__ = [
     "FOUNDER_ACCOUNT_ID",
     "AccessLog",
     "Account",
+    "AccountErasure",
     "AgentCharge",
     "AgentConsent",
     "AgentCredit",
+    "AgentPermission",
     "AgentRun",
     "AgentStep",
     "Artifact",
@@ -111,6 +122,8 @@ __all__ = [
     "CaptureKind",
     "CaptureStatus",
     "CheckTargetRole",
+    "Consent",
+    "DataExport",
     "DeletionReceipt",
     "DrawView",
     "Epoch",
@@ -120,6 +133,7 @@ __all__ = [
     "EpochPlatform",
     "EpochStatus",
     "Evidence",
+    "ExpiredPrincipal",
     "FeatureInspection",
     "Finding",
     "GeorefMethod",
@@ -157,6 +171,7 @@ __all__ = [
     "LibraryEntry",
     "LiveGpuDay",
     "Membership",
+    "Notice",
     "ObservedAtSource",
     "PlaceKey",
     "Plan",
@@ -169,6 +184,7 @@ __all__ = [
     "ResearchRun",
     "ResearchWorkerPresence",
     "RetentionPass",
+    "RunPermission",
     "RunStatus",
     "ScaleSource",
     "ScanEntity",

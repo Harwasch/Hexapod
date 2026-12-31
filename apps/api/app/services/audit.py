@@ -1,12 +1,14 @@
 """Small, content-free records in the caller's transaction."""
 
+from datetime import datetime, timedelta
 from ipaddress import ip_address
 from uuid import UUID
 
 from fastapi import Request
+from sqlalchemy import delete, text, update
 from sqlalchemy.orm import Session
 
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.models.account import AuditEvent
 from app.services.ratelimit import client_address
 
@@ -79,3 +81,24 @@ def record(
             **fields,
         )
     )
+
+
+def expire(db: Session, settings: Settings, now: datetime) -> None:
+    """Run only with the dedicated retention login. The API has no such grant."""
+    if not settings.rights or not (settings.activity_days or settings.activity_address_days):
+        return
+    db.execute(text("SET LOCAL ROLE teloverse_retention"))
+    if settings.activity_days:
+        db.execute(
+            delete(AuditEvent).where(AuditEvent.at <= now - timedelta(days=settings.activity_days))
+        )
+    if settings.activity_address_days:
+        db.execute(
+            update(AuditEvent)
+            .where(
+                AuditEvent.at <= now - timedelta(days=settings.activity_address_days),
+                AuditEvent.ip.is_not(None) | AuditEvent.user_agent.is_not(None),
+            )
+            .values(ip=None, user_agent=None)
+        )
+    db.execute(text("RESET ROLE"))

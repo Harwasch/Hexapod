@@ -231,9 +231,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             gc.collect()
             gc.freeze()
         purging = retention_schedule.start(app.state.settings, lambda: get_session_factory()())
+        privacy = retention_schedule.start_privacy(
+            app.state.settings, lambda: get_session_factory()()
+        )
         try:
             yield
         finally:
+            if privacy is not None:
+                privacy.set()
             if purging is not None:
                 purging.set()
             if backups:
@@ -392,6 +397,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "Accept",
             "Authorization",
             "X-Workspace-ID",
+            *(["X-Recording-Consent", "X-Anthropic-Consent"] if settings.rights else []),
             *(["X-Organization"] if settings.organizations else []),
             "Last-Event-ID",
         ],
@@ -552,6 +558,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         from app.api.v1.organizations import router as organizations_router
 
         app.include_router(organizations_router, prefix=api_v1.prefix)
+        if settings.rights:
+            from app.api.v1.privacy import router as privacy_router
+
+            app.include_router(privacy_router, prefix=api_v1.prefix)
+    if not settings.rights:
+        # No published Privacy API while off. Keep the two ticket operations until drained.
+        from starlette.routing import Route, Router
+
+        from app.api.v1.privacy import RecoveryMount, recovery
+
+        app.router.routes.append(
+            RecoveryMount(
+                api_v1.prefix + "/privacy",
+                Router(
+                    routes=[
+                        Route("/pending", recovery, methods=["GET"]),
+                        Route("/cancel", recovery, methods=["POST"]),
+                    ],
+                    redirect_slashes=False,
+                ),
+            )
+        )
     if settings.billing != "off":
         from app.api.v1.billing import router as billing_router
         from app.services.stripe import StripeClient

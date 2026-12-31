@@ -3,7 +3,7 @@
 from alembic import op
 
 revision = "0080_billing"
-down_revision = "0078_signin"
+down_revision = "0079_data_rights"
 branch_labels = None
 depends_on = None
 
