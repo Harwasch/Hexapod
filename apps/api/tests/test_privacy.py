@@ -757,3 +757,61 @@ def test_existing_devices(rights: TestClient, db: Session, settings: Settings) -
     assert rights.post(upload, headers=consent("1"), json=body).status_code == 403
     assert rights.post(upload, headers=consent("2"), json=body).is_success
     assert choices(scene.id) == ["2"]
+
+
+def test_phone_question(rights: TestClient, settings: Settings, db: Session) -> None:
+    from app.api.v1.ask import reasoner
+    from app.services import phone_key
+    from tests.test_phone_app_access import QUESTION, Answer
+
+    key = uuid4().hex
+    settings.api_phone_key_hash = phone_key.hash_key(key, salt=uuid4().bytes)
+    h = bearer(key) | {"X-Recording-Consent": "1"}
+    settings.anthropic_api_key = uuid4().hex
+    rights.app.dependency_overrides[reasoner] = Answer  # type: ignore[attr-defined]
+    cid = rights.post(V + "/phone/captures", headers=h, json={}).json()["capture"]["id"]
+    question = dict(QUESTION, scanId=cid, id=uuid4().hex)
+    for path in ["/v1/ask", V + "/ask"]:
+        for version in ["", "old"]:
+            assert (
+                rights.post(
+                    path, headers=h | {"X-Anthropic-Consent": version}, json=question
+                ).status_code
+                == 403
+            )
+    assert not db.scalar(text("SELECT count(*) FROM ask_runs"))
+    granted = h | {"X-Anthropic-Consent": "2"}
+    assert rights.post(V + "/ask", headers=granted, json=question).is_success
+    assert (
+        str(
+            db.scalar(
+                text(
+                    "SELECT guest_capture_id FROM consents WHERE document='Anthropic' "
+                    "AND version='2' AND surface='phone' "
+                )
+            )
+        )
+        == cid
+    )
+    assert (
+        rights.post(
+            V + "/ask",
+            headers=granted,
+            json=dict(question, id=uuid4().hex, scope="property", siteId=str(uuid4())),
+        ).status_code
+        == 403
+    )
+    from app.models.capture import CaptureDevice
+
+    db.add(CaptureDevice(capture_id=UUID(cid), device_hash=uuid4().hex + uuid4().hex))
+    db.commit()
+    assert rights.post(V + "/ask", headers=granted, json=question).status_code == 404
+    db.execute(delete(CaptureDevice).where(CaptureDevice.capture_id == UUID(cid)))
+    db.commit()
+    settings.provider_version = ""
+    assert (
+        rights.post(V + "/ask", headers=h | {"X-Anthropic-Consent": ""}, json=question).status_code
+        == 403
+    )
+    settings.data_export = False
+    assert rights.post(V + "/ask", headers=h, json=dict(question, id=uuid4().hex)).is_success

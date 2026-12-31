@@ -14,11 +14,12 @@ from app.models.enums import UploadStatus
 from app.schemas.ask import AskEvent, AskRequest, DoneEvent, Entity, StatusEvent
 from app.schemas.base import CamelModel
 from app.services import ask_entities as ledger
-from app.services import phone_access
+from app.services import consents, phone_access
 from app.services.ask_analysis import ModalAnalysis
 from app.services.ask_reasoner import Answering, Reasoner, ScriptedAnswerModel, ToolModel
 from app.services.ask_replay import ReplayAnswerer, recorded_events
-from app.services.errors import InvalidInputError, UnauthorizedError
+from app.services.errors import ForbiddenError, InvalidInputError, UnauthorizedError
+from app.services.phone_device import device_hash
 from app.services.property_memory import PostgresMemory
 
 logger = logging.getLogger(__name__)
@@ -169,13 +170,27 @@ async def ask(
     ):
         raise InvalidInputError("question exceeds analysis resource limits")
     is_phone = getattr(request.state, "api_credential", None) == "phone"
+    external = (
+        is_phone
+        and settings.rights
+        and settings.ask_mode == "live"
+        and settings.ask_reasoner == "claude"
+    )
+    if external and (payload.scope == "property" or payload.site_id is not None):
+        raise ForbiddenError("A recording choice covers only one scan.")
     capture: Capture | None
     if is_phone and payload.scan_id is not None:
         try:
             capture_id = uuid.UUID(payload.scan_id)
         except ValueError as exc:
             raise InvalidInputError("scanId must be a capture UUID") from exc
-        capture = phone_access.capture(db, capture_id)
+        if external:
+            capture = phone_access.controlled_capture(db, capture_id, device_hash(request))
+            consents.phone_question(
+                db, settings, capture.id, request.headers.get("x-anthropic-consent")
+            )
+        else:
+            capture = phone_access.capture(db, capture_id)
     else:
         capture = ledger.capture_scope(db, payload.scan_id)
     if is_phone:

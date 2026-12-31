@@ -161,3 +161,10 @@ def record_guest(db: Session, settings: Settings, scene: UUID, surface: str) -> 
             guest_id=scene, document=RECORDING, version=settings.recording_version, surface=surface
         )
     )
+
+
+def phone_question(db: Session, settings: Settings, capture: UUID, version: str | None) -> None:
+    """A guest grants one request on this phone capture, never an ongoing permission."""
+    if not settings.provider_version or version != settings.provider_version:
+        raise ForbiddenError("Anthropic consent required.")
+    db.add(Consent(guest_capture_id=capture, document=PROVIDER, version=version, surface="phone"))

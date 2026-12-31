@@ -385,7 +385,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "Accept",
             "Authorization",
             "X-Workspace-ID",
-            *(["X-Recording-Consent"] if settings.rights else []),
+            *(["X-Recording-Consent", "X-Anthropic-Consent"] if settings.rights else []),
             *(["X-Organization"] if settings.organizations else []),
             "Last-Event-ID",
         ],
