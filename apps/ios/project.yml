@@ -24,6 +24,10 @@ packages:
   LiveKit:
     url: https://github.com/livekit/client-sdk-swift.git
     exactVersion: 2.9.0
+  DroneKit:
+    path: Modules/DroneKit
+  DroneMission:
+    path: Modules/DroneMission
   Networking:
     path: Modules/Networking
   LiveLink:
@@ -67,6 +71,7 @@ targets:
         excludes:
           - Package.swift
           - Tests/**
+          - DroneTests/**
           - "*.md"
           # swift test on App/Package.swift leaves build output here; never compile it into
           # the app (run 44655055029 failed on duplicate tasks from App/.build).
@@ -88,6 +93,8 @@ targets:
       - package: Globe
       - package: Capture
       - package: LiveSplat
+      - package: DroneKit
+      - package: DroneMission
       - package: Networking
       - package: LiveLink
       - package: LiveKit
@@ -115,6 +122,8 @@ targets:
       properties:
         CFBundleDisplayName: Hex
         UIAppFonts:
+          - InstrumentSans-Medium.ttf
+          - InstrumentSans-SemiBold.ttf
           - InterVariable.ttf
           - HexMono-Medium.ttf
           - SpaceGroteskVariable.ttf
@@ -123,6 +132,8 @@ targets:
         HEX_WEB_BASE_URL: $(HEX_WEB_BASE_URL)
         HEX_AUTH_BASE_URL: $(HEX_AUTH_BASE_URL)
         HEX_SIGN_IN_PROVIDERS: $(HEX_SIGN_IN_PROVIDERS)
+        NSBluetoothAlwaysUsageDescription: Finds and pairs with your drone for a scan.
+        NSLocalNetworkUsageDescription: Connects to your drone for live video and flight controls.
         NSMotionUsageDescription: Checks how steady the phone is so your scans come out sharp.
         NSCameraUsageDescription: Uses the camera and LiDAR to build a 3D model of the place you scan.
         NSMicrophoneUsageDescription: Listens only while you hold the talk button.
@@ -151,6 +162,7 @@ targets:
       path: build/Hex.entitlements
       properties:
         # The one QR code on the website opens the app (App/Support/SimpleFlow.swift).
+        com.apple.developer.networking.HotspotConfiguration: true
         com.apple.developer.associated-domains:
           - applinks:twin-web-f57.pages.dev
   HexUITests:
