@@ -65,6 +65,7 @@ public struct FlightGuardCore: Sendable {
   private var push = PushMonitor()
   private var lastNeutral = false
   private var hold = HoldWitness()
+  private var holdFault: Double?
   private var settlingUntil = -Double.infinity
   /// Upper envelope of observed hover speed, including measurement error.
   public var lastingDrift: Double { hold.bound ?? profile.wind }
@@ -241,6 +242,20 @@ public struct FlightGuardCore: Sendable {
     hold.observe(now: time, pose: pose, motion: t.receivedAt, controller: controller,
       eligible: simulatedHold && flying && tracked && !coarse && !push.exceeded
         && !t.landingDemanded && fresh(appAt, 0.25), neutral: settledInput)
+    // A fresh tick alone cannot clear an observed failure. Require
+    // another neutral observation window, or use the stale-flight
+    // deadline and ordinary landing path. A controller demand wins now.
+    let velocityConflict: Bool
+    if let visual = pose.velocity, let controller {
+      velocityConflict = !((visual - controller).length <= 3 * pose.velocityError)
+    } else { velocityConflict = false }
+    if simulatedHold && flying {
+      if hold.exceeded || (tracked && !coarse && velocityConflict) {
+        holdFault = holdFault ?? time
+      } else if hold.bound != nil {
+        holdFault = nil
+      }
+    }
     var proofPose = pose
     if pose.usableLock {
       if let visual = pose.velocity, let controller {
@@ -282,6 +297,7 @@ public struct FlightGuardCore: Sendable {
       } else if start == nil && (airborne || t.motorsOn == true || t.flight == .takingOff) {
         landing = .aircraft
       } else if depleted { landing = .battery }
+      else if let holdFault, !down && time - holdFault >= 2 { landing = .stale }
       else if !fresh(appAt, 3) || time - appAt >= 3 { landing = .silent }
       else if !Self.eligible(profile) {
         if ground { return Decision(reason: .locked) }
@@ -434,7 +450,7 @@ public struct FlightGuardCore: Sendable {
     var draughtBlocked = false
     func canStopInAir(_ unit: SIMD3<Double>, _ distance: Double, _ sweep: SIMD3<Double>) -> Bool {
       guard profile.requiresDraughtProof, launching || unit.x != 0 || unit.z != 0 else { return true }
-      guard !push.exceeded else { return false }
+      guard !push.exceeded, holdFault == nil else { return false }
       let held = heldBox(sweep, speed: launching ? 0 : speedForStop(distance))
       if roomHold {
         let ok = StationHold.room(in: space, at: position, along: unit, distance: distance,
@@ -559,8 +575,7 @@ public struct FlightGuardCore: Sendable {
       landing = seeking
       return descend(time, t, down: down, canPush: flying, clear: true)
     }
-    if flying || launching, let visual = pose.velocity, let controller,
-      !((visual - controller).length <= 3 * pose.velocityError) {
+    if flying || launching, velocityConflict {
       return Decision(reason: .velocityConflict, landing: seeking != nil,
         helpReason: seeking == nil ? nil : .noSafeDiversion)
     }
@@ -616,7 +631,7 @@ public struct FlightGuardCore: Sendable {
     // The controller can lose station keeping even with neutral sticks.
     // Ask for intervention when already drifting and unable to translate.
     let drifting = flying && profile.requiresDraughtProof && measured.contains { hypot($0.x, $0.z) > 0.03 }
-    if flying && (push.exceeded || hold.exceeded) {
+    if flying && (push.exceeded || holdFault != nil) {
       return Decision(reason: .strongDraught, helpReason: drifting ? .uncontrolledDrift : nil)
     }
     // Check the connected air around the whole path, independently of

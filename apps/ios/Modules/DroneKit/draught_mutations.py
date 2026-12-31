@@ -52,17 +52,35 @@ CASES = [
     (
         "DroneKit/Draught",
         "explicitOpeningVeto",
-        "halfExtents: sweep) { return true }",
-        "halfExtents: sweep) { return false }",
+        "halfExtents: held) { return true }",
+        "halfExtents: held) { return false }",
     ),
     ("DroneKit/FlightGuard", "noPassageWhen", "canStopInAir(unit, distance, swept)", "true"),
     (
         "DroneKit/FlightGuard",
         "excessiveHover",
-        "if flying && push.exceeded",
-        "if false && push.exceeded",
+        "if flying && (push.exceeded",
+        "if false && (push.exceeded",
     ),
+    ("DroneKit/StationHold", "stationDisplacement", "2 * response", "response"),
+    (
+        "DroneKit/StationHold",
+        "stationDisplacement",
+        "Draught.upper * Draught.reversal",
+        "Draught.upper * Draught.airSpeed",
+    ),
+    ("DroneKit/StationHold", "stationDisplacement", "Draught.reversal * delay", "Draught.airSpeed * delay"),
+    ("DroneKit/StationHold", "stationDisplacement", "2 * restoration", "restoration"),
+    ("DroneKit/StationHold", "stationDisplacement", "max(floor, residual)", "residual"),
+    ("DroneKit/StationHold", "stationEvidence", "3 * pose.velocityError)", "0.0)"),
+    ("DroneKit/StationHold", "stationEvidence", "if witnessed && now", "if false && now"),
+    ("DroneKit/StationHold", "stationRetreatOn", "lo + distance)", "lo)"),
+    ("DroneKit/FlightGuard", "stationRetreatOn", "hold.freshPair, !coarse", "!coarse"),
+    ("DroneKit/FlightGuard", "stationTable", "let extra = extraHold(speed)", "let extra = 0.0"),
 ]
+
+if os.environ.get("DRONE_HOLD_MUTATIONS") == "1":
+    CASES = [case for case in CASES if case[1].startswith("station")]
 
 
 def check(package: Path, name: str, mutated: bool) -> bool:

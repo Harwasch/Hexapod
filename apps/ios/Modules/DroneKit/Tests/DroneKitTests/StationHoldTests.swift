@@ -59,6 +59,11 @@ private func wall(_ d: Double) -> TransitionRoom {
   f.telemetry.velocity = f.pose.velocity
   #expect(f.step(1.5).reason == .strongDraught)
   #expect(f.core.lastingDrift == 0.45)
+  f.pose.velocity = .zero
+  f.telemetry.velocity = .zero
+  #expect(f.step(1.6).sticks == .neutral)
+  let lost = f.step(3.55)
+  #expect(lost.action == .land && lost.reason == .stale)
   f = good
   f.pose.state = .lost
   #expect(f.step(1.5).sticks == .neutral && f.core.lastingDrift == 0.45)
@@ -188,7 +193,7 @@ private struct LivingRoom: FreeSpace {
 /// either sign of initial error. Include the entire reversed wind history,
 /// simultaneous worst residual excursion and loss of camera after issuance.
 @Test func stationReachAtEveryInterruption() {
-  let count = ProcessInfo.processInfo.environment["DRONE_FULL_DRAUGHT"] == "1" ? 100_000 : 480
+  let count = ProcessInfo.processInfo.environment["DRONE_FULL_DRAUGHT"] == "1" ? 240_000 : 480
   var seed: UInt64 = 47
   func random() -> Double {
     seed = seed &* 6364136223846793005 &+ 1
@@ -240,6 +245,7 @@ private struct LivingRoom: FreeSpace {
   }
   print("HOLD reach", count, "accepted", accepted, "near", near, "contacts", contacts, "min reserve", worst)
   #expect(accepted > count / 3 && near == accepted && contacts == 0)
+  if count >= 100_000 { #expect(accepted >= 100_000) }
 }
 
 /// Verify the matched table against the actual full-reserve guard probe,
@@ -281,5 +287,43 @@ private struct LivingRoom: FreeSpace {
       pose: f.pose, telemetry: f.telemetry, pictureAt: f.pose.time, space: map, appAt: 2.5, returnSeconds: 1)
     #expect(map.probes.contains { abs($0.x - x) < 1e-7 && abs($0.y - y) < 1e-7 })
     #expect((d.sticks.forward > 0) == (speed > 0.1))
+  }
+}
+
+@Test func stationSingleWallCorrectionReducesOffsetInSteadyFlow() {
+  // Independent closed form for a step from still air. The hold has
+  // started answering but the aircraft is still moving towards the wall.
+  for profile in [neoProfile, transitionProfile] {
+    var f = Fixture(core: testCore(profile))
+    f.prime()
+    f.pose.velocityError = 0.01
+    let k = 0.28, delay = 0.35
+    func speed(_ t: Double) -> Double {
+      0.45 * (exp(-k * max(0, t - delay)) - exp(-k * t))
+    }
+    func position(_ t: Double) -> Double { 0.45 * min(t, delay) - speed(t) / k }
+    var pulse = 0.0
+    for i in 0...24 {
+      let t = Double(i) * 0.05
+      f.pose.body?.position.x = position(t)
+      f.pose.velocity = [speed(t),0,0]
+      f.telemetry.velocity = [speed(max(0, t - 0.04)),0,0]
+      f.telemetry.receivedAt = t + 1
+      f.pose.time = t + 1
+      f.wish = i < 24 ? .init(phase: .hover) : .init(phase: .explore, velocity: [-0.1,0,0])
+      let result = f.core.step(now: t + 1, wish: f.wish, pose: f.pose, telemetry: f.telemetry,
+        pictureAt: t + 1, space: wall(1.5), appAt: t + 1, returnSeconds: 1)
+      pulse = 3 * result.sticks.right
+    }
+    #expect(speed(1.2) > 0.03 && pulse < 0)
+    var lag = 0.0, servo = 0.0, correction = 0.0
+    for i in 0..<1200 {
+      let input = (20..<30).contains(i) ? pulse : 0
+      lag += (input - lag) * 0.005 / 0.075
+      servo += max(-0.9, min(0.9, (lag - servo) / 0.22)) * 0.005
+      correction += 0.005 * servo
+    }
+    let neutral = position(7.2)
+    #expect(neutral + correction < neutral - 0.0049)
   }
 }

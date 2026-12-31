@@ -322,7 +322,9 @@ private struct Passage {
 }
 
 @Test func fullDraftHalfwayThroughPassage() {
-  passageStress(count: 480_000, full: true)
+  // Preserve the original 480k prefix. The wider reversal reserve
+  // reduces permissions, so extend the sample to retain 100k of them.
+  passageStress(count: 800_000, full: true)
 }
 
 @Test func sustainedPassageSmoke() {
