@@ -9099,7 +9099,7 @@ export interface components {
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
              */
-            type: "drawProvider" | "provider" | "recording";
+            type: "drawProvider" | "openai" | "provider" | "recording";
         };
         /** Claim */
         Claim: {
@@ -9579,6 +9579,8 @@ export interface components {
         };
         /** DeleteAccount */
         DeleteAccount: {
+            /** Teams */
+            teams?: (components["schemas"]["HandOver"] | components["schemas"]["CloseTeam"])[];
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
@@ -15887,6 +15889,7 @@ export interface components {
             deletion?: components["schemas"]["DeletionImpact"] | null;
             drawProvider?: components["schemas"]["ProviderChoice"] | null;
             export?: components["schemas"]["ExportStatus"] | null;
+            openai?: components["schemas"]["ProviderChoice"] | null;
             provider?: components["schemas"]["ProviderChoice"] | null;
             /** Recording */
             recording: boolean;
@@ -15898,6 +15901,8 @@ export interface components {
         PrivacySupport: {
             /** Grants */
             grants: components["schemas"]["PrivacyGrant"][];
+            /** Nextvisit */
+            nextVisit?: string | null;
             /** Places */
             places: components["schemas"]["PrivacyPlace"][];
             /** Visits */
@@ -33898,7 +33903,9 @@ export interface operations {
     };
     privacy_api_v1_privacy_get: {
         parameters: {
-            query?: never;
+            query?: {
+                beforeVisit?: number | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -33912,6 +33919,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PrivacyRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -33935,6 +33951,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecisionsRequired"];
+                };
             };
             /** @description Validation Error */
             422: {

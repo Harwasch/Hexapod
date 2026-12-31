@@ -6481,6 +6481,7 @@
             "enum": [
               "recording",
               "provider",
+              "openai",
               "drawProvider"
             ],
             "title": "Type",
@@ -7832,6 +7833,20 @@
       "DeleteAccount": {
         "additionalProperties": false,
         "properties": {
+          "teams": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/HandOver"
+                },
+                {
+                  "$ref": "#/components/schemas/CloseTeam"
+                }
+              ]
+            },
+            "title": "Teams",
+            "type": "array"
+          },
           "type": {
             "const": "delete",
             "title": "Type",
@@ -26213,6 +26228,16 @@
               }
             ]
           },
+          "openai": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProviderChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "provider": {
             "anyOf": [
               {
@@ -26270,6 +26295,17 @@
             },
             "title": "Grants",
             "type": "array"
+          },
+          "nextVisit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextvisit"
           },
           "places": {
             "items": {
@@ -58763,6 +58799,26 @@
     "/api/v1/privacy": {
       "get": {
         "operationId": "privacy_api_v1_privacy_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "beforeVisit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 9223372036854775807,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Beforevisit"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -58773,6 +58829,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [
@@ -58796,6 +58862,7 @@
                     "delete": "#/components/schemas/DeleteAccount",
                     "drawProvider": "#/components/schemas/Choice",
                     "export": "#/components/schemas/Export",
+                    "openai": "#/components/schemas/Choice",
                     "provider": "#/components/schemas/Choice",
                     "recording": "#/components/schemas/Choice",
                     "retention": "#/components/schemas/Retention",
@@ -58833,6 +58900,16 @@
         "responses": {
           "204": {
             "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionsRequired"
+                }
+              }
+            },
+            "description": "Conflict"
           },
           "422": {
             "content": {
