@@ -1,5 +1,64 @@
 # Simulated scan integration
 
+## One guarded scan in the CPU container
+
+Use a full clone, Swift 6.2 on Linux, zlib headers and Python with PyAV
+(including x265 and x264), NumPy and Pillow. Start with a fresh output
+directory. Use the shared compile queue for short local checks. Whole
+batteries run only in the coordinator's container.
+
+```sh
+python3 tools/drone/e2e/journey.py "$OUT/west" home:7 --layout 7 --mission "Do the west half of the parcel" --guard 70fe4e803 --tracker 70fe4e803 --explorer 2db0eaff8 --simulator 70fe4e803 --film
+```
+
+- Each ref accepts a local branch, fetched remote ref or commit, as in
+  `batch.py`. The output includes the resolved commits. The suffix of
+  `home:7` is the seed. Without `--layout`, it uses home 1 like the batch.
+  `--layout 7` selects the enclosed yard. Also accepts `factory:2` and
+  `ranch:1`. For a short prefix add `--seconds 60`.
+- The other recorded instruction is “Cover the south side of the property”.
+  Replay accepts exact sentences only. The local resolver clips the current
+  parcel with the recorded compass selection. MissionProposal, the guard's
+  preview and a scripted person press establish the scan. The phone spin
+  seeds the real tracker and explorer. The same honest telemetry, virtual
+  link, optical effects and tick schedule as the batch drive this flight.
+- The guide can ask about a measured neighbouring patch once there is
+  battery to return. Only its local ID replaces the example in the recorded
+  ask. A second scripted press after three seconds must pass the current
+  guide and the guard. A lost lock or landing can withdraw it. A flight
+  without a question stays without one on film.
+- `home-7/scene.json` records the outline, spin keyframes and simulator
+  geometry. Each newline in `events.jsonl` represents an exposure, measured
+  cell snapshot or guide action. `camera.hevc` holds the original 480 × 270
+  all-intra bitstream at 10 Hz. The real tracker sees the decoded pictures
+  that survived transport. Only its registered airborne camera poses with
+  a bound below 30 cm enter `poses.jsonl`. Packet sizes, order, timestamps
+  and the remuxed movie's presentation times are checked before writing
+  a Capture bundle. The archive is the local handover to scan ingestion.
+  Nothing is uploaded. A cutoff gets `prefix.hexcap`, a landed flight gets
+  `capture.hexcap`, and no registered pictures means no archive.
+- `journey.json` and `summary.md` give real-tracker coverage against the
+  site scorer. Flight completion, a confirmed addition, registered pictures
+  and all batch gates are required for exit zero. A prefix or a failed
+  flight still produces evidence. The batch overview puts phase seconds,
+  seconds per first blocking cause, viewpoints per minute and the landing
+  outcome on the same row.
+- Omit `--film` to run just the flight. To render the same log again at
+  low priority use `python3 tools/drone/e2e/reel.py "$OUT/west/home-7"`.
+  Add `--stills` for three frames or `--only phone` for portrait. The cutaway
+  uses simulator geometry and true route, with a magnified aircraft. The
+  map shows the explorer's free intervals at 1.3 m and the position estimate. Both
+  layouts run at real speed with the Simulated tag throughout.
+
+## Doorway replay
+
+`bash apps/ios/Modules/DroneTrack/Benchmarks/passages.sh "$OUT/door" 5 121`
+checks seeds 121–125. The e2e harness counts every in-region picture.
+Zero locks is 0% availability. An empty region has no denominator.
+Either fails the batch after all seeds write their CSVs. A bound violation
+still fails. Keep the benchmark driver and the scoring helper together
+when porting to another tracker checkout.
+
 ## Plan and seams
 
 1. Run the local mission route with recorded guide responses. Resolve known outlines in

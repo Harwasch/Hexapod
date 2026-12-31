@@ -147,6 +147,7 @@ def main():
     parser.add_argument("--layout", choices=range(8), type=int, default=1)
     parser.add_argument("--mission", default="Do the west half of the parcel")
     parser.add_argument("--seconds", type=int, default=750)
+    parser.add_argument("--film", action="store_true")
     args = parser.parse_args()
     if (
         not re.fullmatch(r"(home|factory|ranch):[0-9]+", args.flight)
@@ -169,6 +170,8 @@ def main():
     if not (folder / "outcome.json").exists():
         sys.exit(f"Flight failed. See {folder}/worker.log")
     result = finish(folder, out / "pilot", failed)
+    if args.film:
+        subprocess.run([sys.executable, batch.HERE / "reel.py", folder], check=True)
     return int(not result["passed"])
 
 
