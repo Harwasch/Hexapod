@@ -20,7 +20,6 @@ from draw.contract import (
     render,
     render_depth,
 )
-from draw.depth import Metric
 from draw.frames import Frame, ScanLens
 from draw.steps import step
 from register.mesh import Mesh, checkpoint
@@ -483,6 +482,9 @@ async def live_inputs(
                 if fixed:
                     fixed_misses[i] = key, thumb, digest
         if missing:
+            # Here, not at the top: reading a scan must not need LiveKit.
+            from draw.depth import Metric
+
             if isinstance(estimate, Metric):
                 estimates = await estimate.many(list(missing.values()))
             else:
