@@ -39,10 +39,6 @@ public actor DroneExplorer: DroneExploring {
   private var pass: WidePass?
   private var plan: MissionPlan?
   private var routeHome = [Point]()
-  private var searchReason: String?
-  private var routeIssue: String?
-  private var rebuilding = false
-  private var lookUntil = 0.0
   private var exhaustion = Double.infinity
   private var lastOrder: UInt64?
   private var survey: Survey?
@@ -211,9 +207,6 @@ public actor DroneExplorer: DroneExploring {
     budget = nil
     returnSeconds = FlightBudget.touchdown
     routeHome = [home]
-    rebuilding = false
-    searchReason = nil
-    routeIssue = nil
     exhaustion = .infinity
     lastOrder = nil
     returning = false
@@ -515,7 +508,6 @@ public actor DroneExplorer: DroneExploring {
       !landing, wish.phase != .done, wish.phase != .hover || wish.gimbalPitch != nil
     else { return wish }
     if let previous, pose.time > previous { interval = pose.time - previous }
-    if rebuilding { return wish }
     if transit != nil
       && (pose.camera == nil || !pose.forApproach(at: now))
     {
@@ -627,58 +619,6 @@ public actor DroneExplorer: DroneExploring {
       pitch: visited.isEmpty ? 0 : (target?.pitch ?? 0))
   }
 
-  /// Validate the entire remaining suffix. A blocked bend can be skipped
-  /// only if the new connector and all subsequent segments are clear.
-  private func validateHome(from p: Point, map: Volume, box: Point) -> Bool {
-    routeIssue = nil
-    if returning, routeHome.count > 1, (p - routeHome[0]).length < 0.11,
-      map.clear(p, routeHome[1], box)
-    {
-      routeHome.removeFirst()
-    }
-    if let first = routeHome.first, map.clear(p, first, box),
-      zip(routeHome, routeHome.dropFirst()).allSatisfy({ map.clear($0, $1, box) })
-    {
-      // The existing route still works.
-    } else {
-      if !map.fits(p, box, checkBelow: false) {
-        routeIssue = "aircraft box closed"
-      } else if !map.fits(home, box, checkBelow: false) {
-        routeIssue = "launch height closed"
-      } else if !map.fits(home, box) {
-        routeIssue = "obstacle below home"
-      } else {
-        routeIssue = "connector or bend closed"
-      }
-      if let above = map.padApproach(from: p, home: home, box: box) {
-        routeHome = [above]
-      } else if map.clear(p, home, box) {
-        routeHome = [home]
-      } else {
-        var suffix = [Point]()
-        for node in routeHome.reversed() {
-          if let next = suffix.last, !map.clear(node, next, box) { break }
-          suffix.append(node)
-          if map.clear(p, node, box) { break }
-        }
-        if let near = suffix.last, map.clear(p, near, box) {
-          routeHome = Array(suffix.reversed())
-        } else {
-          routeHome = map.approachRoute(from: p, home: home, box: box)
-          if routeHome.isEmpty && map.fits(home, box) {
-            routeHome = map.fineReturn(from: p, to: home, box: box)
-          }
-        }
-      }
-      if returning { path = routeHome }
-    }
-    guard let last = routeHome.last else { return false }
-    returnSeconds =
-      FlightBudget.travel(from: p, path: routeHome) + FlightBudget.touchdown
-      + abs(last.y - home.y) / 0.18
-    return true
-  }
-
   private func navigate(pose: PoseEstimate, telemetry t: Telemetry, now: Double) -> FlightWish {
     let hover = FlightWish(phase: .hover)
     if landing {
@@ -756,28 +696,6 @@ public actor DroneExplorer: DroneExploring {
     exhaustion = min(exhaustion, now + profile.flightSeconds * percent / 100)
     let remaining = exhaustion - now - reserve - passageReserve
     budget = max(0, remaining)
-    // Route loss outranks photography, air sampling and detours towards
-    // familiar landmarks. Never price an obsolete breadcrumb or send a
-    // translation through a hole in the proof.
-    if pass == nil && !validateHome(from: p, map: map, box: box) {
-      if !rebuilding { lookUntil = now + 8 }
-      rebuilding = true
-      searchReason = "recover route"
-      sinceProgress = now
-      drift = DriftControl()
-      guard now < lookUntil, pose.camera != nil, pose.forApproach(at: now),
-        let v = pose.velocity, let fc = t.velocity, max(v.length, fc.length) < DriftControl.stop,
-        transit == nil
-      else { return hover }
-      let rate = VisualGuidance.rate(lens: profile.lens, interval: interval, lateral: 0, depth: 1)
-      return .init(phase: .turn, turn: min(rate, 0.28))
-    }
-    if rebuilding {
-      rebuilding = false
-      searchReason = nil
-      sinceProgress = now
-      if returning { path = routeHome }
-    }
     if trackerAware, pose.source == .camera, pose.camera != nil, remaining > returnSeconds + 32 {
       let strong =
         pose.forApproach(at: now)
@@ -858,6 +776,35 @@ public actor DroneExplorer: DroneExploring {
         return inspectPad(map, pose: pose, body: body, profile: profile, telemetry: t, now: now)
       }
       return result
+    }
+    // Follow a checked polyline, including intermediate turns. Revalidate
+    // after every map change. A path to the nearer side of a door is not home.
+    if returning, routeHome.count > 1, (p - routeHome[0]).length < 0.11,
+      map.clear(p, routeHome[1], box)
+    {
+      routeHome.removeFirst()
+    }
+    if let first = routeHome.first, map.clear(p, first, box),
+      zip(routeHome, routeHome.dropFirst()).allSatisfy({ map.clear($0, $1, box) })
+    {
+      returnSeconds =
+        FlightBudget.travel(from: p, path: routeHome) + FlightBudget.touchdown + abs(
+          (routeHome.last ?? home).y - home.y) / 0.18
+    } else if let above = map.padApproach(from: p, home: home, box: box) {
+      routeHome = [above]
+      returnSeconds =
+        FlightBudget.travel(from: p, path: routeHome) + FlightBudget.touchdown + abs(p.y - home.y)
+        / 0.18
+    } else if map.clear(p, home, box) {
+      routeHome = [home]
+      returnSeconds = FlightBudget.travel(from: p, path: routeHome) + FlightBudget.touchdown
+    } else {
+      routeHome =
+        (p - home).length < 5
+        ? Routes(map: map, box: box, from: p, home: home).path(to: home) : []
+      if routeHome.isEmpty { routeHome = map.fineReturn(from: p, to: home, box: box) }
+      if routeHome.isEmpty { return .init(phase: .hover, gimbalPitch: -1.48) }
+      returnSeconds = FlightBudget.travel(from: p, path: routeHome) + FlightBudget.touchdown
     }
     // Reserve half the usable confidence interval (0.5...1) for
     // re-localization and the checked return. Never translate on weak lock.

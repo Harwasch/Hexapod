@@ -1,4 +1,3 @@
-import DroneKit
 import Foundation
 
 /// Prefer cells close to the goal. In a broad aisle a breadth-first
@@ -95,31 +94,5 @@ extension Volume {
       }
     }
     return []
-  }
-}
-
-extension Volume {
-  /// The ascent height is not the only place to inspect the pad. Try
-  /// other observed heights before giving up the link to the launch.
-  /// Every successful endpoint must still earn a separate descent proof.
-  func approachRoute(from p: Point, home: Point, box: Point) -> [Point] {
-    guard p.sane, home.sane, box.sane, box.min() > 0, box.max() < 2,
-      pad.contains(Key(launch).column), fits(p, box, checkBelow: false)
-    else { return [] }
-    var candidates = [Point]()
-    for y in [
-      p.y, home.y, home.y + Key.size, home.y - Key.size,
-      home.y + 2 * Key.size, home.y + 3 * Key.size,
-    ] {
-      let goal = Point(home.x, y, home.z)
-      guard (0.65...2.2).contains(y - padHeight), !candidates.contains(goal),
-        fits(goal, box)
-      else { continue }
-      if clear(p, goal, box) { return [goal] }
-      candidates.append(goal)
-    }
-    // At most one fine search per picture, even on a sealed map.
-    guard let goal = candidates.first else { return [] }
-    return fineReturn(from: p, to: goal, box: box)
   }
 }
