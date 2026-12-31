@@ -126,6 +126,7 @@ NON_BUCKET = set(
         "overview",
         "photo-fullres",
         "previews",
+        "published",  # ZIP entry prefix for public copies
         "radius",
         "raster",
         "restoration-cover-and-cost",

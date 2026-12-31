@@ -16,8 +16,8 @@ from app.models.privacy import AccountErasure, Notice
 from app.models.scene import Scene
 from app.services import full_delete, place_retention
 from app.storage import S3Storage
-from tests.test_organizations import login, profile, team
-from tests.test_privacy import P, V, fresh, home
+from tests.test_organizations import V, login, profile, team
+from tests.test_privacy import P, fresh, home
 from tests.test_privacy import rights as rights
 from tests.test_privacy import settings as settings
 from tests.test_rights_records import EMAIL, submission

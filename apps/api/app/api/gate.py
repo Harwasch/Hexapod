@@ -709,6 +709,7 @@ def service_of(settings: Settings, supplied: str) -> str | None:
 LINK_PREFIX = "tv_view_"
 RANK = {"owner": 4, "admin": 3, "editor": 2, "viewer": 1}
 PRIVACY_ROUTES = {
+    ("GET", V1 + "/privacy/export/{part}"): "viewer",
     ("POST", V1 + "/privacy/cancel"): "viewer",
     ("GET", V1 + "/privacy"): "viewer",
     ("POST", V1 + "/privacy"): "viewer",

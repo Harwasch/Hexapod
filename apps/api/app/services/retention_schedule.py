@@ -157,3 +157,33 @@ def start(settings: Settings, sessions: Callable[[], Session]) -> threading.Even
 
     threading.Thread(target=loop, name="retention-purge", daemon=True).start()
     return stop
+
+
+def start_privacy(settings: Settings, sessions: Callable[[], Session]) -> threading.Event | None:
+    """Notice delivery and ZIP compilation cannot wait for the next six-hour purge."""
+    if not settings.rights or not settings.is_production:
+        return None
+    from app.services import account_deletion, data_export
+
+    stop = threading.Event()
+
+    def deliver() -> bool:
+        with sessions() as db:
+            return account_deletion.deliver(db, settings)
+
+    def compile_next() -> bool:
+        with sessions() as db:
+            return data_export.work(db, settings, stores())
+
+    def poll(run: Callable[[], bool]) -> None:
+        while not stop.is_set():
+            try:
+                if run():
+                    continue
+            except Exception:
+                log.error("Privacy worker unavailable. Will retry.")
+            stop.wait(60)
+
+    for run in (deliver, compile_next):
+        threading.Thread(target=poll, args=(run,), name=run.__name__, daemon=True).start()
+    return stop

@@ -66,7 +66,9 @@ def details(
                 "createdAt": q.created_at,
                 "parcelIds": q.parcel_ids,
                 "videoReceivedAt": q.video_received_at,
-                "boundary": json.loads(db.scalar(select(func.ST_AsGeoJSON(q.boundary))))
+                "boundary": json.loads(
+                    db.execute(select(func.ST_AsGeoJSON(q.boundary))).scalar_one()
+                )
                 if q.boundary is not None
                 else q.raw_outline,
             }

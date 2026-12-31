@@ -149,7 +149,7 @@ def test_consent(rights: TestClient, db: Session, settings: Settings) -> None:
         text(
             "SELECT document, version, surface, withdrawn_at IS NOT NULL FROM consents ORDER BY document"
         )
-    ).all() == [("Anthropic", "2", "web", True), ("Recording", "1", "web", True)]
+    ).tuples().all() == [("Anthropic", "2", "web", True), ("Recording", "1", "web", True)]
     settings.provider_version = ""
     assert "provider" not in rights.get(P, headers=h).json()
     assert not rights.post(P, headers=h, json={"type": "provider", "enabled": True}).is_success

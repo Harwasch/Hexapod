@@ -19,7 +19,7 @@ from app.models.base import utcnow
 from app.models.privacy import AccountErasure
 from app.models.scene import Scene
 from app.schemas.organizations import Email, Model
-from app.services import account_deletion, audit, consents, place_retention
+from app.services import account_deletion, audit, consents, data_export, place_retention
 from app.services.errors import ConflictError, ForbiddenError, NotFoundError
 
 router = APIRouter(prefix="/privacy", tags=["privacy"])
@@ -51,6 +51,10 @@ class Support(Model):
     type: Literal["support"]
     place: UUID | None
     hours: Literal[24, 72]
+
+
+class Export(Model):
+    type: Literal["export"]
 
 
 class DeleteAccount(Model):
@@ -154,6 +158,8 @@ def privacy(db: DbSession, settings: SettingsDep, caller: SignedIn) -> dict[str,
         and (impact := account_deletion.impact(db, db.get_one(Person, person)))
     ):
         result["deletion"] = impact
+    if person and (job := data_export.status(db, person)):
+        result["export"] = job
     if settings.provider_version:
         result["provider"] = {
             "name": consents.PROVIDER,
@@ -169,7 +175,7 @@ def privacy(db: DbSession, settings: SettingsDep, caller: SignedIn) -> dict[str,
 @router.post("", status_code=204)
 def change(
     value: Annotated[
-        Choice | Retention | Support | Revoke | DeleteAccount, Body(discriminator="type")
+        Choice | Retention | Support | Revoke | DeleteAccount | Export, Body(discriminator="type")
     ],
     db: DbSession,
     settings: SettingsDep,
@@ -183,7 +189,9 @@ def change(
         return
     org = lock_member(db, caller)
     person = locked_person(db, caller.person_id)
-    if isinstance(value, Choice):
+    if isinstance(value, Export):
+        data_export.request(db, person)
+    elif isinstance(value, Choice):
         name, version = (
             (consents.RECORDING, settings.recording_version)
             if value.type == "recording"
@@ -254,3 +262,26 @@ def records(value: RecordAction, db: DbSession, storage: Storage, response: Resp
         )
     db.commit()
     return data
+
+
+@router.get("/export/{part}")
+def download(part: UUID, caller: SignedIn, db: DbSession, storage: Storage) -> StreamingResponse:
+    from collections.abc import Iterator
+    from contextlib import closing
+
+    assert caller.person_id
+    key = data_export.download(db, caller.person_id, part)
+
+    def stream() -> Iterator[bytes]:
+        with closing(storage.open_object(key)) as body:
+            while block := body.read(data_export.BLOCK):
+                yield block
+
+    return StreamingResponse(
+        stream(),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="teloverse-{part}.zip"',
+            "Cache-Control": "private, no-store",
+        },
+    )

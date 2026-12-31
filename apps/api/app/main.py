@@ -227,9 +227,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             gc.collect()
             gc.freeze()
         purging = retention_schedule.start(app.state.settings, lambda: get_session_factory()())
+        privacy = retention_schedule.start_privacy(
+            app.state.settings, lambda: get_session_factory()()
+        )
         try:
             yield
         finally:
+            if privacy is not None:
+                privacy.set()
             if purging is not None:
                 purging.set()
             if backups:

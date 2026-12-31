@@ -1,0 +1,259 @@
+import hashlib
+import io
+import json
+import subprocess
+import sys
+import tracemalloc
+from datetime import timedelta
+from pathlib import Path
+from uuid import UUID
+from zipfile import ZipFile
+
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.config import Settings
+from app.models import Capture, CaptureKind
+from app.models.account import AuditEvent, Person
+from app.models.base import utcnow
+from app.models.privacy import DataExport
+from app.models.scene import Revision, Scene, SceneEvent, ScenePreview, SceneScan, Sensor
+from app.storage import S3Storage, get_storage
+from tests.test_organizations import login
+from tests.test_privacy import P, home
+from tests.test_privacy import rights as rights
+from tests.test_privacy import settings as settings
+from tests.test_rights_records import submission
+
+
+def test_export(rights: TestClient, db: Session, storage: S3Storage, settings: Settings) -> None:
+    api = rights
+    api.app.dependency_overrides[get_storage] = lambda: storage  # type: ignore[attr-defined]
+    h = login(api, "visitor")
+    other = login(api, "other")
+    org = home(api, h)
+    away = home(api, other)
+    at = utcnow()
+    old = Scene(owner_id=org, name="Source")
+    place = Scene(owner_id=org, name="Destination")
+    gone = Scene(owner_id=org, name="Hidden", deleted_at=at)
+    foreign = Scene(owner_id=away, name="Other")
+    db.add_all([old, place, gone, foreign])
+    db.flush()
+    sensors = [
+        Sensor(scene_id=s.id, name="phone", kind="phone", simulated=False)
+        for s in (old, place, old)
+    ]
+    db.add_all(sensors)
+    db.flush()
+    active = SceneScan(scene_id=old.id, sensor_id=sensors[2].id)
+    hidden = SceneScan(scene_id=place.id, sensor_id=sensors[1].id, deleted_at=at)
+    db.add_all([active, hidden])
+    db.flush()
+    db.add(
+        SceneEvent(
+            time=at,
+            scene_id=old.id,
+            kind="departed",
+            payload={"scan": {"id": str(hidden.id), "sensorId": str(sensors[0].id)}},
+            version=4,
+            element_refs=[],
+        )
+    )
+    for i, device in enumerate(sensors, 1):
+        db.add(
+            Revision(
+                scene_id=device.scene_id,
+                version=i,
+                op="put",
+                element_id=f"kf:{device.id}:0",
+                effective_at=at,
+            )
+        )
+        db.add(
+            ScenePreview(
+                scene_id=device.scene_id, version=i, content=b"photo" if i == 3 else b"hidden"
+            )
+        )
+    upload = Capture(owner_id=org, slug=f"hex-{hidden.id}", name="Hidden", kind=CaptureKind.VIDEO)
+    db.add(upload)
+    db.flush()
+    for key in [
+        f"captures/{upload.id}/source/file",
+        f"captures/bundles/{hidden.id}/live/segment",
+        f"places/{gone.id}/model",
+        f"places/{foreign.id}/model",
+        f"scenes/{old.id}/mcp/frames/1.jpg",
+    ]:
+        storage.put_object(key, b"hidden", "application/octet-stream")
+    storage.put_object(
+        f"captures/bundles/{active.id}/live/segment", b"raw", "application/octet-stream"
+    )
+    request = submission(db, storage)
+    request.owner_id = org
+    request.requested_by = db.scalars(
+        select(Person.id).where(Person.email == "visitor@example.com")
+    ).one()
+    db.commit()
+    assert api.post(P, headers=h, json={"type": "recording", "enabled": True}).is_success
+    assert api.post(P, headers=h, json={"type": "export"}).status_code == 204
+    assert api.get(P, headers=h).json()["export"] == {"state": "Preparing", "parts": []}
+    from app.services import data_export
+
+    assert data_export.work(db, settings, [storage], part_size=1024)
+    info = api.get(P, headers=h).json()["export"]
+    assert info["state"] == "Ready" and len(info["parts"]) > 1
+    assert "export" not in api.get(P, headers=other).json()
+    files: dict[str, bytearray] = {}
+    for part in info["parts"]:
+        route = P + "/export/" + part
+        assert api.get(route, headers=other).status_code == 404
+        assert not api.get(route).is_success
+        response = api.get(route, headers=h)
+        assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
+        assert response.headers["content-disposition"].startswith("attachment")
+        with ZipFile(io.BytesIO(response.content)) as z:
+            manifest = json.loads(z.read("manifest.json"))
+            assert manifest["omitted"]["places"] == manifest["omitted"]["scans"] == 1
+            assert manifest["omitted"]["restoreUntil"]
+            for f in manifest["files"]:
+                data = z.read(f["path"])
+                assert hashlib.sha256(data).hexdigest() == f["sha256"]
+                assert f["offset"] == len(files.setdefault(f["source"], bytearray()))
+                files[f["source"]].extend(data)
+    assert {"profile.json", "consents.json", "activity.json"} <= files.keys()
+    assert json.loads(files["profile.json"])["email"] == "visitor@example.com"
+    assert json.loads(files["consents.json"])[0]["document"] == "Recording"
+    assert (
+        b"photo" in files.values()
+        and b"raw" in files.values()
+        and b"visitor recording" in files.values()
+    )
+    assert b"hidden" not in b"".join(files.values())
+    assert str(sensors[0].id).encode() not in b"".join(files.values())
+    job = db.scalars(select(DataExport)).one()
+    assert job.expires_at and timedelta(days=6) < job.expires_at - utcnow() <= timedelta(days=7)
+    job.expires_at = utcnow()
+    db.commit()
+    assert api.get(P + "/export/" + info["parts"][0], headers=h).status_code == 404
+    assert data_export.work(db, settings, [storage])
+    assert not storage.list_objects("exports/").objects
+    assert not db.scalar(select(DataExport))
+    assert {"export.requested", "export.ready", "export.downloaded", "export.expired"} <= set(
+        db.scalars(select(AuditEvent.action).where(AuditEvent.account_id == org))
+    )
+
+
+def test_large_file(tmp_path: Path) -> None:
+    from app.services.data_export import Parts
+
+    block = b"x" * 262144
+
+    def peak(n: int) -> int:
+        parts = []
+
+        def save(key: UUID, path: Path) -> None:
+            with ZipFile(path) as z:
+                parts.append(len(z.namelist()))
+                assert z.testzip() is None
+
+        tracemalloc.start()
+        try:
+            with Parts(4 * 1024**2, {}, save) as writer:
+                writer.write("recording.mov", (block for _ in range(n)))
+            assert len(parts) == n // 16
+            return tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+    small = peak(32)
+    large = peak(512)
+    assert large < small + 2 * 1024**2 and large < 8 * 1024**2
+
+
+def test_killed_export(
+    rights: TestClient, db: Session, storage: S3Storage, settings: Settings
+) -> None:
+    from app.services import data_export
+
+    h = login(rights, "reader")
+    assert rights.post(P, headers=h, json={"type": "export"}).is_success
+    job = db.scalars(select(DataExport)).one()
+    # An abrupt process exit releases the transaction. Simulate the part it left in R2.
+    prefix = f"exports/{job.person_id}/{job.id}/"
+    storage.put_object(prefix + "partial", b"partial", "application/zip")
+    killed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import os
+from sqlalchemy import create_engine,select
+from sqlalchemy.orm import Session
+from app.models.privacy import DataExport
+from app.services import data_export
+from app.config import Settings
+from app.storage.null import NullStorage
+from app.storage.base import ObjectPage
+class Sink(NullStorage):
+    def list_objects(self,*args,**kwargs):
+        return ObjectPage(())
+    def upload_file(self,*args,**kwargs):
+        os._exit(71)
+with Session(create_engine(os.environ["TEST_DATABASE_URL"])) as db:
+    data_export.work(db,Settings(_env_file=None,organizations=True,data_export=True),[Sink()])
+""",
+        ],
+        check=False,
+    )
+    assert killed.returncode == 71
+    db.expire_all()
+    assert job.state == "Preparing" and not job.parts
+    assert data_export.work(db, settings, [storage])
+    assert not storage.head_object(prefix + "partial")
+    assert len(storage.list_objects(prefix).objects) == 1
+    assert rights.get(P, headers=h).json()["export"]["state"] == "Ready"
+
+
+def test_export_rechecks_authority(
+    rights: TestClient, db: Session, storage: S3Storage, settings: Settings
+) -> None:
+    from app.models.account import Account, Membership
+    from app.services import data_export
+
+    api = rights
+    h = login(api, "export")
+    org = home(api, h)
+    assert api.post(P, headers=h, json={"type": "export"}).is_success
+    settings.data_export = False
+    assert not data_export.work(db, settings, [storage])
+    settings.data_export = True
+    account = db.get_one(Account, org)
+    account.suspended_at = utcnow()
+    db.commit()
+    assert data_export.work(db, settings, [storage])
+    assert db.scalars(select(DataExport)).one().state == "Failed"
+    assert not storage.list_objects("exports/").objects
+    account.suspended_at = None
+    db.commit()
+    assert api.post(P, headers=h, json={"type": "export"}).is_success
+    assert data_export.work(db, settings, [storage])
+    job = db.scalars(select(DataExport)).one()
+    member = db.get_one(Membership, (org, job.person_id))
+    member.role = "viewer"
+    db.commit()
+    assert api.get(P + "/export/" + str(job.parts[0]), headers=h).status_code == 404
+
+
+def test_routes(rights: TestClient, settings: Settings, db: Session) -> None:
+    from app.api import gate
+    from app.services import retention_schedule
+    from tests.test_scan_lockdown import routes
+
+    operations = {(m, p) for m, p, _ in routes(rights)}
+    assert len(operations) == 502
+    expected = {(m, p) for m, p in operations if p.startswith(P)}
+    assert expected == set(gate.PRIVACY_ROUTES) | {("POST", P + "/records")}
+    assert set(gate.PRIVACY_ROUTES.values()) == {"viewer"}
+    assert retention_schedule.start_privacy(settings, lambda: db) is None

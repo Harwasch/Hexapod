@@ -11,7 +11,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import AwareDatetime
-from sqlalchemy import Select, delete, or_, select
+from sqlalchemy import Select, delete, or_, select, true
 from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, SettingsDep
@@ -258,7 +258,7 @@ def change(
                 Membership.person_id != person_id,
                 Membership.person_id.in_(select(Person.id).where(Person.deleted_at.is_(None)))
                 if settings.rights
-                else True,
+                else true(),
                 Membership.role == "owner",
             )
         )
