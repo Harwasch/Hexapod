@@ -72,7 +72,7 @@ export function legalPages(env, site, embedded) {
   const fields = JSON.parse(env.LEGAL_APPROVAL ?? "{}");
   for (const name of Object.keys(draft.fields)) {
     const value = fields[name];
-    if (typeof value !== "string" || !value.trim() || /[\[\]\r\n]/.test(value))
+    if (typeof value !== "string" || !value.trim() || /[[\]\r\n]/.test(value))
       throw new Error("Fill " + name);
   }
   if (!/^[A-Za-z0-9._+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(fields["SECURITY EMAIL"]))
