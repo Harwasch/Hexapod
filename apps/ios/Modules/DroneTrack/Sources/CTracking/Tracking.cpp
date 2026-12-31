@@ -619,13 +619,36 @@ void dt_drop_bridge(DTState *s, double time) {
   loseTracks(s);
 }
 
+double dt_floor(const DTState *s) {
+  if (!s->last || (!s->mapped && s->drift == 0 && !s->ephemeral))
+    return 0;
+  double sigma = std::sqrt(s->chain.commonVariance);
+  for (auto &m : s->last->points)
+    sigma = std::max(sigma, m.poseSigma);
+  return sigma;
+}
+void dt_commit(DTState *s, double time, double sigma, int trusted) {
+  auto &c = s->chain;
+  if (!trusted) {
+    if (!c.map.empty() && c.map.back().view.time == time)
+      c.map.pop_back();
+    return;
+  }
+  c.commit(time, sigma, s->last && s->drift == 0 && !s->mapped && !s->ephemeral);
+}
+double dt_projected_bound(const DTState *s, double base, double distance) {
+  return 3 * std::sqrt(std::max(base * base / 9, s->chain.commonVariance) +
+                       s->chain.growth(distance, s->guide.calibration.calibratedDistance));
+}
+
 DTMapStats dt_stats(const DTState *s) {
   const auto &c = s->chain;
   return {int(c.map.size()), int(s->local.landmarks.size()),
           c.loops,           s->local.fit.bearings,
           s->local.metric,   int(s->last && s->drift == 0 && !s->mapped),
-          c.length - c.root, c.sigma(),
-          s->guide.scale,    s->guide.zero,s->window.reason};
+          c.sinceSpin,       std::max(c.sigma(), std::sqrt(c.commonVariance)),
+          s->guide.scale,    s->guide.zero,
+          s->window.reason};
 }
 
 DTField dt_field(DTState *s, DTLens l, const uint8_t *y, double time, DTPose pose,

@@ -64,6 +64,7 @@ struct Camera {
 struct Match {
   V point;
   Pixel pixel;
+  double poseSigma = 0;
 };
 using Matches = std::vector<Match>;
 

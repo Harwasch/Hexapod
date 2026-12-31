@@ -49,6 +49,9 @@ typedef struct {
 } DTField;
 DTField dt_field(DTState *, DTLens, const uint8_t *, double, DTPose, double, double, double,
                  float *, int, int);
+double dt_floor(const DTState *);
+void dt_commit(DTState *, double, double, int);
+double dt_projected_bound(const DTState *, double, double);
 void dt_drop_bridge(DTState *, double);
 int dt_rotation(DTLens, const uint8_t *, const uint8_t *, double, double, double);
 DTMapStats dt_stats(const DTState *);
