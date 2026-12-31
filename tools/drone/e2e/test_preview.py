@@ -2,7 +2,6 @@
 
 import numpy as np
 import pytest
-
 from preview import registered
 
 camera = [2, 0, 0, 0, 0, 0, 1]

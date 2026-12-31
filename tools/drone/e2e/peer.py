@@ -106,25 +106,28 @@ class WorldPeer(Aircraft):
             and not self.dropped
             and not (fault == "suspend" and now - self.fault_time < 3.6)
         )
-        command = dict(
-            dt=min(now - self.last, 0.25),
-            pitch=math.radians(self.pitch / 10),
-            sticks=dict(right=right, forward=forward, up=up, turn=turn),
-            launch=self.takeoff,
-            land=self.land,
-            image=image,
-            vehicle=self.land and fault == "vehicle",
-            loss=fault == "loss",
-        )
+        command = {
+            "dt": min(now - self.last, 0.25),
+            "pitch": math.radians(self.pitch / 10),
+            "sticks": {"right": right, "forward": forward, "up": up, "turn": turn},
+            "launch": self.takeoff,
+            "land": self.land,
+            "image": image,
+            "vehicle": self.land and fault == "vehicle",
+            "loss": fault == "loss",
+        }
         self.takeoff = self.land = False
         self.last = now
         self.world.stdin.write(json.dumps(command).encode() + b"\n")
         self.world.stdin.flush()
         state = json.loads(self.world.stdout.readline())
         old = self.flight
-        self.flight = dict(
-            grounded="ground", takingOff="takeoff", flying="flying", landing="landing"
-        )[state["flight"]]
+        self.flight = {
+            "grounded": "ground",
+            "takingOff": "takeoff",
+            "flying": "flying",
+            "landing": "landing",
+        }[state["flight"]]
         self.returned = old != "ground" and self.flight == "ground"
         if self.returned:
             self.record = False
@@ -175,7 +178,9 @@ class WorldPeer(Aircraft):
             "<h", motion, 28, round(math.degrees(math.remainder(yaw, math.tau)) * 10)
         )
         motion[30] = 12 if self.flight == "landing" else 6
-        motion[32] = dict(ground=0, takeoff=8, flying=12, landing=12)[self.flight]
+        motion[32] = {"ground": 0, "takeoff": 8, "flying": 12, "landing": 12}[
+            self.flight
+        ]
         camera = bytes([128 if self.record else 0, 0, 0, 0, self.mode]) + bytes(55)
         pitch = round(math.degrees(t.get("gimbalPitch", 0)) * 10)
         payload = frame(3, 2, self.number(), 0, 3, 85, power)

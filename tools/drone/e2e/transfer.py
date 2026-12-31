@@ -10,7 +10,6 @@ from fractions import Fraction
 import av
 import httpx
 import numpy as np
-
 from drone_files import Clip, Picture, bundle, describe
 from score import load_run
 
@@ -80,32 +79,34 @@ def upload(api, root, config, clips):
     match = api(
         "POST",
         config["path"] + "/drone/match",
-        dict(
-            scanId=scan_id,
-            sensorId=config["sensor"],
-            clips=[describe(c) for c in clips],
-        ),
+        {
+            "scanId": scan_id,
+            "sensorId": config["sensor"],
+            "clips": [describe(c) for c in clips],
+        },
     )
     target = root / "capture.hexcap"
     bundle(target, clips, match["clips"], datetime.now(UTC), "Simulated Neo 2")
-    entry = api("PUT", "/captures/bundles/" + scan_id, dict(name="Neo 2", kind="video"))
+    entry = api(
+        "PUT", "/captures/bundles/" + scan_id, {"name": "Neo 2", "kind": "video"}
+    )
     assert entry["id"] == match["captureId"]
     base = "/captures/" + entry["id"]
     file = api(
         "PUT",
         base + "/bundle-upload",
-        dict(
-            filename=target.name,
-            contentType="application/x-hex-capture",
-            bytes=target.stat().st_size,
-        ),
+        {
+            "filename": target.name,
+            "contentType": "application/x-hex-capture",
+            "bytes": target.stat().st_size,
+        },
     )
     url = base + "/files/" + file["id"]
     parts = []
     first = 1
     with target.open("rb") as src, httpx.Client(trust_env=False, timeout=20) as client:
         while first:
-            window = api("POST", url + "/parts", dict(firstPartNumber=first))
+            window = api("POST", url + "/parts", {"firstPartNumber": first})
             for part in window["parts"]:
                 if not part["url"].startswith(
                     "http://127.0.0.1:" + os.environ["DRONE_API_PORT"] + "/part/"
@@ -121,18 +122,18 @@ def upload(api, root, config, clips):
                 if not reply.is_success:
                     raise RuntimeError(f"Local storage returned {reply.status_code}")
                 parts.append(
-                    dict(partNumber=part["partNumber"], etag=reply.headers["etag"])
+                    {"partNumber": part["partNumber"], "etag": reply.headers["etag"]}
                 )
             first = window.get("nextPartNumber")
         assert not src.read(1)
-    done = api("POST", url + "/complete", dict(parts=parts))
+    done = api("POST", url + "/complete", {"parts": parts})
     assert done["bytes"] == target.stat().st_size
     log = api("GET", config["path"] + "/drone/" + config["sensor"])
     assert log["stopped"]
-    return dict(
-        captureId=entry["id"],
-        bytes=done["bytes"],
-        sha256=hashlib.sha256(target.read_bytes()).hexdigest(),
-        matched=sum(len(c["logIndices"]) for c in match["clips"]),
-        worstUs=max(c["worstUs"] for c in match["clips"]),
-    )
+    return {
+        "captureId": entry["id"],
+        "bytes": done["bytes"],
+        "sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
+        "matched": sum(len(c["logIndices"]) for c in match["clips"]),
+        "worstUs": max(c["worstUs"] for c in match["clips"]),
+    }

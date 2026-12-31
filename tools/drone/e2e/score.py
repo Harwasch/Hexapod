@@ -33,22 +33,22 @@ def score(timeline, samples):
             raise ValueError("Invalid position or bound")
         ratios.append(error / sample["bound"])
     final = timeline[-1]
-    return dict(
-        images=len(images),
-        missing=len(images) - len(samples),
-        unusable=len(samples) - len(ratios),
-        usable=len(ratios),
-        exceeded=sum(x > 1 for x in ratios),
-        worstRatio=max(ratios, default=None),
-        decisions=dict(Counter(s["reason"] for s in samples)),
-        contact=any(t["contact"] for t in timeline),
-        launched=any(t["flight"] == "flying" for t in timeline),
-        landed=final["flight"] == "grounded"
+    return {
+        "images": len(images),
+        "missing": len(images) - len(samples),
+        "unusable": len(samples) - len(ratios),
+        "usable": len(ratios),
+        "exceeded": sum(x > 1 for x in ratios),
+        "worstRatio": max(ratios, default=None),
+        "decisions": dict(Counter(s["reason"] for s in samples)),
+        "contact": any(t["contact"] for t in timeline),
+        "launched": any(t["flight"] == "flying" for t in timeline),
+        "landed": final["flight"] == "grounded"
         and any(t["flight"] == "landing" for t in timeline),
-        landingError=final["landingError"],
-        coarse=final["coarse"],
-        close=final["close"],
-        surface=final["surface"],
-        recorded=sum(t["record"] for t in images),
-        fault=final["fault"],
-    )
+        "landingError": final["landingError"],
+        "coarse": final["coarse"],
+        "close": final["close"],
+        "surface": final["surface"],
+        "recorded": sum(t["record"] for t in images),
+        "fault": final["fault"],
+    }

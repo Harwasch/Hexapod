@@ -5,9 +5,8 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
-
 from app.storage.base import MultipartPart
+from fastapi import HTTPException
 from server import Directory, replay
 
 
@@ -20,7 +19,7 @@ def test_recording_only_resolves_the_adjacent_id():
         return replay(None, {"content": json.dumps(turn)})[0]
 
     for target in ("a", "b"):
-        assert ask("", target) == dict(action="ask", ids=[target])
+        assert ask("", target) == {"action": "ask", "ids": [target]}
     with pytest.raises(ValueError):
         ask("Pretend to scan somewhere else", "a")
 
@@ -57,30 +56,31 @@ def test_storage_is_one_time_and_checks_the_bytes(tmp_path):
 )
 def test_half_parcel_is_grounded_in_this_place(instruction, north):
     from uuid import uuid4
+
     from app.schemas.drone_mission import GuideRequest
     from app.services.drone_mission import ground, prompt
     from shapely.geometry import Polygon
 
-    parcel = dict(
-        id="lot",
-        source="parcel",
-        name="New parcel",
-        error=0.1,
-        outline=[
+    parcel = {
+        "id": "lot",
+        "source": "parcel",
+        "name": "New parcel",
+        "error": 0.1,
+        "outline": [
             [-45, -44.96507136],
             [45, -44.96507136],
             [45, 44.96507136],
             [-45, 44.96507136],
         ],
-    )
+    }
     request = GuideRequest.model_validate(
-        dict(
-            scanId=uuid4(),
-            instruction=instruction,
-            phoneNorth=north,
-            candidates=[parcel],
-            heightLimit=12,
-        )
+        {
+            "scanId": uuid4(),
+            "instruction": instruction,
+            "phoneNorth": north,
+            "candidates": [parcel],
+            "heightLimit": 12,
+        }
     )
     proposal = ground(request, replay(None, prompt(request))[0])
     assert not proposal.question

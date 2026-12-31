@@ -69,9 +69,12 @@ def spin(site, root):
     grant = api(
         "POST",
         "/scenes/phone",
-        dict(
-            name=site.title() + " · Simulated", scanId=uid, simulated=True, choice="new"
-        ),
+        {
+            "name": site.title() + " · Simulated",
+            "scanId": uid,
+            "simulated": True,
+            "choice": "new",
+        },
     )
     path = "/scenes/" + grant["sceneId"]
     sid = grant["identity"].split(":")[1]
@@ -108,9 +111,12 @@ def spin(site, root):
             api(
                 "POST",
                 path + "/versions",
-                dict(
-                    op="upsert", element=element, previewBase64=data, expectedVersion=0
-                ),
+                {
+                    "op": "upsert",
+                    "element": element,
+                    "previewBase64": data,
+                    "expectedVersion": 0,
+                },
             )
     if proc.returncode:
         raise RuntimeError("Spin failed")
@@ -122,7 +128,12 @@ def spin(site, root):
 def prepare(site, root):
     path, spin_id, phone = spin(site, root)
     scan_id = str(uuid4())
-    start = dict(scanId=scan_id, spinScanId=spin_id, name="Neo 2", simulated=True)
+    start = {
+        "scanId": scan_id,
+        "spinScanId": spin_id,
+        "name": "Neo 2",
+        "simulated": True,
+    }
     sensor = api("POST", path + "/drone", start)["sensorId"]
     # The spin recorder is now unplugged. Retire its live sensor, retaining
     # its registered visit and keyframes. The remaining camera uses HTTPS.
@@ -137,14 +148,14 @@ def prepare(site, root):
     )
     proposal = api("POST", path + "/mission", request)
     assert proposal["scan"] and not proposal.get("question")
-    config = dict(
-        site=site,
-        path=path,
-        sensor=sensor,
-        start=start,
-        request=request,
-        proposal=proposal,
-    )
+    config = {
+        "site": site,
+        "path": path,
+        "sensor": sensor,
+        "start": start,
+        "request": request,
+        "proposal": proposal,
+    }
     save(root / "place.json", config)
     return config
 
@@ -173,23 +184,24 @@ def version(directory, item, sensor, leg, seq, cloud):
     if not data:
         observed = registered(pose(item["camera"]), cloud)
         data = patch(
-            dict(camera=item["camera"], width=96, height=54, depth=observed), rgb
+            {"camera": item["camera"], "width": 96, "height": 54, "depth": observed},
+            rgb,
         )
     if not data:
         return None
-    return dict(
-        sensorId=sensor,
-        sequence=seq,
-        leg=leg,
-        body=pose(item["body"]),
-        camera=pose(item["camera"]),
-        deviceMs=int(item["time"] * 1000),
-        capturedMs=round((time.time() + item["time"] - time.monotonic()) * 1000),
-        batteryPercent=t["batteryPercent"],
-        flight=t["flight"],
-        tracking="locked",
-        previewBase64=data,
-    )
+    return {
+        "sensorId": sensor,
+        "sequence": seq,
+        "leg": leg,
+        "body": pose(item["body"]),
+        "camera": pose(item["camera"]),
+        "deviceMs": int(item["time"] * 1000),
+        "capturedMs": round((time.time() + item["time"] - time.monotonic()) * 1000),
+        "batteryPercent": t["batteryPercent"],
+        "flight": t["flight"],
+        "tracking": "locked",
+        "previewBase64": data,
+    }
 
 
 def board(directory, sample, leg, seq):
@@ -208,19 +220,19 @@ def board(directory, sample, leg, seq):
         sequence=seq,
         leg=leg,
         found=[found],
-        question=dict(
-            id=q["id"],
-            target=found["id"],
-            batteryPercent=q["target"]["batteryPercent"],
-            expiresAt=deadline.isoformat(),
-        ),
+        question={
+            "id": q["id"],
+            "target": found["id"],
+            "batteryPercent": q["target"]["batteryPercent"],
+            "expiresAt": deadline.isoformat(),
+        },
     )
 
 
 def publish(directory, config, phone, leg, mode):
     cloud = np.load(directory.parent / "spin.npy")[:, :3]
     seq = leg * 1000 + 1
-    next_send = 0
+    next_send = next_answer = 0
     last = None
     asked = paused = False
     path = config["path"]
@@ -242,12 +254,22 @@ def publish(directory, config, phone, leg, mode):
             reply = api("POST", path + "/mission", request)
             if mode == "hostile":
                 (directory / "hostile").touch()
-                reply = dict(
-                    action="ask",
-                    ids=["outside"],
-                    outline=[[900, 900], [901, 900], [901, 901]],
-                )
+                reply = {
+                    "action": "ask",
+                    "ids": ["outside"],
+                    "outline": [[900, 900], [901, 900], [901, 901]],
+                }
             save(directory / "reply.json", reply)
+        if (
+            asked
+            and mode == "web"
+            and time.monotonic() >= next_answer
+            and not (directory / "answer.json").exists()
+        ):
+            next_answer = time.monotonic() + 0.25
+            answer = api("GET", url).get("answer")
+            if answer:
+                save(directory / "answer.json", answer)
         if time.monotonic() < next_send:
             continue
         frames = sorted(directory.glob("[0-9]*.json"))
@@ -262,7 +284,9 @@ def publish(directory, config, phone, leg, mode):
             api("POST", path + "/drone/versions", data)
             with (directory / "published.jsonl").open("a") as f:
                 print(
-                    json.dumps(dict(id=item["id"], time=item["time"], sequence=seq)),
+                    json.dumps(
+                        {"id": item["id"], "time": item["time"], "sequence": seq}
+                    ),
                     file=f,
                 )
             next_send = time.monotonic() + 1
@@ -271,22 +295,18 @@ def publish(directory, config, phone, leg, mode):
                 api("PUT", url, payload)
                 asked = True
                 q = payload["question"]
-                answer = dict(
-                    leg=leg,
-                    questionId=q["id"],
-                    choice="scan",
-                    shown=payload["found"][0],
-                )
+                answer = {
+                    "leg": leg,
+                    "questionId": q["id"],
+                    "choice": "scan",
+                    "shown": payload["found"][0],
+                }
                 if mode == "phone":
                     receipt = api("POST", url + "/answer", answer)
                     assert receipt["won"]
                     save(directory / "answer.json", receipt["answer"])
                 save(directory / "board.json", payload)
             seq += 1
-        if asked and mode == "web" and not (directory / "answer.json").exists():
-            answer = api("GET", url)["answer"]
-            if answer:
-                save(directory / "answer.json", answer)
     if phone.poll() is None:
         raise TimeoutError("Phone")
     return seq - leg * 1000 - 1
@@ -438,12 +458,12 @@ def run(root, site, mode):
                     api(
                         "POST",
                         url,
-                        dict(
-                            questionId=q["id"],
-                            leg=leg,
-                            choice="scan",
-                            shown=payload["found"][0],
-                        ),
+                        {
+                            "questionId": q["id"],
+                            "leg": leg,
+                            "choice": "scan",
+                            "shown": payload["found"][0],
+                        },
                     )
                 except RuntimeError as error:
                     assert "409" in str(error)

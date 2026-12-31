@@ -9,12 +9,11 @@ import time
 from pathlib import Path
 
 import uvicorn
-from fastapi import HTTPException, Request, Response
-
 from app.main import app
 from app.services import drone_mission
 from app.storage import get_storage
 from app.storage.base import StoredObject
+from fastapi import HTTPException, Request, Response
 
 REPLIES = [
     json.loads(line)
