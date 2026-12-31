@@ -1,4 +1,4 @@
-"""Independent, append-only daily archive. See docs/OPERATIONS.md for the IAM boundary."""
+"""Independent, append-only daily archive. See docs/ACCOUNT_OPERATIONS.md for the IAM boundary."""
 
 import hashlib
 import json
@@ -20,7 +20,7 @@ from app.services.db_backup import PART_BYTES, direct_url, dump_command
 def write(writer: Any, bucket: str, key: str, body: BinaryIO, source: str, expected: int) -> None:
     dest = dict(Bucket=bucket, Key=key)
     upload = writer.create_multipart_upload(**dest)["UploadId"]
-    parts = []
+    parts: list[dict[str, Any]] = []
     digest = hashlib.sha256()
     size = 0
     try:

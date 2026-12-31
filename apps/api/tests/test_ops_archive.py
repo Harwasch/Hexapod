@@ -70,7 +70,11 @@ def test_raw(s3: Any, tmp_path: Path) -> None:
     ):
         s3.put_object(Bucket=SOURCE, Key=key, Body=key.encode())
     writer = Mock(wraps=s3)
-    assert archive.recordings(s3, SOURCE, writer, BUCKET, "archive/sample/") == 3
+    reader = Mock(wraps=s3)
+    assert archive.recordings(reader, SOURCE, writer, BUCKET, "archive/sample/") == 3
+    for call in reader.get_object.call_args_list:
+        key = call.kwargs["Key"]
+        assert call.kwargs["IfMatch"] == s3.head_object(Bucket=SOURCE, Key=key)["ETag"]
     for method, _args, kwargs in writer.method_calls:
         assert method in (
             "create_multipart_upload",
@@ -148,9 +152,11 @@ def test_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPS_ARCHIVE_BUCKET", SOURCE)
     monkeypatch.setenv("OPS_ARCHIVE_REGION", "sample")
     monkeypatch.setenv("OBJECT_STORAGE_ENDPOINT_URL", "https://example.com")
-    monkeypatch.setenv("DATABASE_URL", "postgresql://example.com/sample")
+    monkeypatch.setenv("DATABASE_URL", "postgresql:///sample")
+    dump = Mock()
+    monkeypatch.setattr(archive, "database", dump)
     s3 = Mock()
-    monkeypatch.setattr(archive.boto3, "client", s3)
+    monkeypatch.setattr("boto3.client", s3)
     with pytest.raises(ValueError):
         archive.snapshot()
     monkeypatch.setenv("OPS_ARCHIVE_BUCKET", BUCKET)
@@ -159,17 +165,44 @@ def test_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
         archive.snapshot()
     assert not s3.called
     monkeypatch.setenv("OPS_ARCHIVE_ACCESS", uuid4().hex)
-    dump = Mock()
     raw = Mock(side_effect=[ValueError(), 3])
-    monkeypatch.setattr(archive, "database", dump)
     monkeypatch.setattr(archive, "recordings", raw)
     with pytest.raises(ValueError):
         archive.snapshot()
     s3.return_value.put_object.assert_not_called()
     archive.snapshot()
+    assert dump.call_count == 2
     prefix = dump.call_args.args[2]
     assert prefix.startswith("archive/") and prefix == raw.call_args.args[-1]
     assert s3.call_args.kwargs["aws_access_key_id"] == os.environ["OPS_ARCHIVE_ACCESS"]
     s3.return_value.put_object.assert_called_once_with(
         Bucket=BUCKET, Key=prefix + "complete", Body=b"3", IfNoneMatch="*"
     )
+
+
+def test_retention() -> None:
+    lifecycle = json.loads(Path("../../infra/ops/archive-lifecycle.json").read_text())
+    (rule,) = lifecycle["Rules"]
+    assert rule["Status"] == "Enabled" and rule["Filter"] == {"Prefix": "archive/"}
+    assert rule["Expiration"] == {"Days": 14}
+    assert rule["NoncurrentVersionExpiration"] == {"NoncurrentDays": 1}
+    assert rule["AbortIncompleteMultipartUpload"] == {"DaysAfterInitiation": 1}
+
+
+def test_reject_untrusted_archive(s3: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.scripts import archive
+
+    for name in ("unknown/sample.json", "archive/sample"):
+        with pytest.raises(ValueError), (tmp_path / "body").open("w+b") as f:
+            archive.download(s3, BUCKET, name, f)
+    name = "archive/sample"
+    archive.write(s3, BUCKET, name, BytesIO(b"data"), "sample.mov", 4)
+    monkeypatch.setattr("subprocess.run", Mock(side_effect=AssertionError("unverified restore")))
+    with pytest.raises(ValueError):
+        archive.restore(s3, BUCKET, name + ".json", "postgresql:///sample")
+    manifest = s3.get_object(Bucket=BUCKET, Key=name + ".json")["Body"].read()
+    s3.put_object(
+        Bucket=BUCKET, Key=name + ".json", Body=manifest.replace(b'"size": 4', b'"size": 5')
+    )
+    with pytest.raises(ValueError), (tmp_path / "body").open("w+b") as f:
+        archive.download(s3, BUCKET, name + ".json", f)
