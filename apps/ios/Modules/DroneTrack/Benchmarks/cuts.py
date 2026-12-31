@@ -44,6 +44,7 @@ def summarize(folder):
                   "keys", total("key"), "evicted", total("evicted"),
                   "weak", sum(r["confidence"] <= .5 for r in span),
                   "limit", sum(1 <= r["bound"] < float("inf") for r in span),
+                  "frontier", int(sum(r.get("frontier", 0) for r in span)),
                   "revision", total("revised"), "max ms", round(max(r["ms"] for r in span),2))
             print("search", *(total(k) for k in ("control","local","search","compared",
                   "candidates","fresh","place","verified")),

@@ -121,7 +121,7 @@ inline Matches follow(const Image &source, const Pose &origin, const Matches &po
       continue;
     Patch patch(source, m.pixel, scale);
     if (patch.find(live, p, radius, threshold))
-      matches.push_back({m.point, p, m.poseSigma, m.scaleSigma, m.birth});
+      matches.push_back({m.point, p, m.poseSigma, m.scaleSigma, m.birth, m.chord});
   }
   return matches;
 }

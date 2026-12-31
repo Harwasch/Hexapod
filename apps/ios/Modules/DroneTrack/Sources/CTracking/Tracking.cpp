@@ -765,8 +765,8 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
       change = guess.camera.p - guess.camera.q * armOffset - oldCentre;
     // Visual scale uncertainty is not calibrated away by agreeing
     // velocity packets. A reversal cannot erase a correlated bias.
-    if (s->mapped)
-      s->chain.scaleNoise = std::max(s->chain.scaleNoise, s->local.scale);
+    if (s->mapped && s->local.metric >= 15)
+      s->chain.scaleNoise = std::max(.03, s->local.scale);
     s->chain.step(change, 0);
     if (s->mapped || s->drift > 0)
       s->drift = std::max(s->drift, s->chain.sigma());
@@ -1109,6 +1109,19 @@ void dt_commit(DTState *s, double time, double sigma, int trusted) {
       v.points.push_back(m);
     }
   }
+  if (!c.recent.empty() && c.recent.back().time == time) {
+    auto &v = c.recent.back();
+    auto &keys = c.map;
+    c.audit.frontier = seedFrontier(c, v);
+    c.audit.revised = bundle(v, keys);
+    // Commit after stereo insertion, including on views with spin
+    // support. The independent control archive above stays immutable.
+    if (!keys.empty() && keys.back().view.time == time) {
+      keys.back().view.points = v.points;
+      for (const auto &m : v.points)
+        keys.back().variance = std::max(keys.back().variance, m.poseSigma * m.poseSigma);
+    }
+  }
 }
 double dt_projected_bound(const DTState *s, double base, double distance) {
   return 3 * std::sqrt(std::max(base * base / 9, s->chain.commonVariance) +
@@ -1120,7 +1133,8 @@ double dt_endpoint(const DTState *s) { return s->precise ? s->differential : INF
 DTAudit dt_audit(const DTState *s) {
   const auto &c = s->chain;
   auto d = c.audit;
-  if (!s->usablePicture) return d;
+  if (!s->usablePicture)
+    return d;
   auto &l = s->local.audit;
   d.baseline = l.baseline;
   d.tried = l.tried;

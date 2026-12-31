@@ -1,4 +1,5 @@
 #pragma once
+#include "Bundle.hpp"
 #include "Motion.hpp"
 
 namespace vision {
@@ -10,7 +11,8 @@ struct RayMatch {
   double rho = 0, disparity = 0, residual = 0;
 };
 
-inline RayMatch trace(const Observation &view, Pose pose, V ray, const Patch &patch) {
+inline RayMatch trace(const Observation &view, Pose pose, V ray, const Patch &patch,
+                      bool wide = false) {
   Epipolar ep(view, pose, ray);
   V d = ep.direction, t = ep.offset;
   auto &k = view.image.k;
@@ -18,10 +20,20 @@ inline RayMatch trace(const Observation &view, Pose pose, V ray, const Patch &pa
     return {};
   Pixel origin = k.project(d);
   double pixels = norm(cross(d, t)) * k.fx / (d.z * d.z);
-  double step = std::max(0.06, 1.4 / std::max(pixels, 1.));
+  // Keep the short-range sampler for nearby sites. Its coarse
+  // inverse-depth step can skip six pixels at 30 cm. Use the
+  // separate wide-baseline pass below for distant structure.
+  double step = std::max(.06, 1.4 / std::max(pixels, 1.));
   double best = 0, second = 0;
   Pixel peak{};
-  for (double inv = 0.025; inv < 3.3; inv += step) {
+  // For the sparse, longer baseline search use a one-pixel grid
+  // across the first 112 pixels of disparity. Beyond this, the
+  // regular short-baseline stereo is better conditioned.
+  int budget = wide ? 112 : 70;
+  if (wide)
+    step = 1 / std::max(pixels, 1.);
+  for (double inv = wide ? 3 * step : .025; inv < 3.3 && budget-- > 0;
+       inv += step) {
     V q = d + t * inv;
     if (q.z < 0.4)
       continue;
@@ -108,8 +120,13 @@ struct Chain {
   // observe it. Even a return to a local key must retain this floor.
   double commonVariance = 0, gainDistance = 0, sinceSpin = 0;
   double scaleNoise = .03;
+  // A new, better measured chord changes only subsequent increments.
+  // The gain error already accumulated on this leg remains correlated.
+  double slope(double calibrated) const {
+    return std::max(scaleNoise, .03 * std::exp(-calibrated));
+  }
   double growth(double d, double calibrated) const {
-    double increment = d * std::max(scaleNoise, .03 * std::exp(-calibrated));
+    double increment = d * slope(calibrated);
     return .00012 * d + increment * (2 * gainDistance + increment);
   }
   void commit(double time, double sigma, bool anchored) {
@@ -189,14 +206,14 @@ struct Chain {
   void step(V delta, double calibrated) {
     double d = norm(delta);
     commonVariance += growth(d, calibrated);
-    gainDistance += d * std::max(scaleNoise, .03 * std::exp(-calibrated));
+    gainDistance += d * slope(calibrated);
     sinceSpin += d;
     // Shared scale error grows linearly. It cannot be divided down
     // by the number of observed rays. Use a wider prior while metric
     // chords are too short to estimate the speed calibration.
     // A common velocity gain acts on the displacement vector. When
     // reversing it cancels, while independent noise grows on both legs.
-    scaleDrift = scaleDrift + delta * std::max(scaleNoise, .03 * std::exp(-calibrated));
+    scaleDrift = scaleDrift + delta * slope(calibrated);
     length += d;
     // Independent short-baseline triangulation noise is accumulated in
     // variance. Shared scale/heading error is added separately below.
@@ -322,6 +339,75 @@ struct Chain {
     return fit;
   }
 };
+
+// Grow the map before a doorway or yaw takes the last control out of
+// view. The nearest temporal neighbour may have almost no translation.
+// Search two earlier, independently accepted *keyframes* instead.
+inline int seedFrontier(Chain &c, Observation &live) {
+  if (live.points.size() >= 120 || c.map.size() < 3)
+    return 0;
+  const Link *base = nullptr, *middle = nullptr;
+  double longest = .24;
+  int budget = 18;
+  for (auto it = c.map.rbegin(); it != c.map.rend() && budget-- > 0; ++it) {
+    auto &v = it->view;
+    double d = norm(v.pose.p - live.pose.p);
+    if (v.time < live.time && d > longest && d < 1.4 &&
+        norm((v.pose.q.inverse() * live.pose.q).v) < .22) {
+      base = &*it;
+      longest = d;
+    }
+  }
+  if (!base)
+    return 0;
+  double best = .25 * longest;
+  budget = 18;
+  for (auto it = c.map.rbegin(); it != c.map.rend() && budget-- > 0; ++it) {
+    auto &v = it->view;
+    double d = norm(v.pose.p - live.pose.p);
+    double score = std::abs(d - .56 * longest);
+    if (v.time != base->view.time && v.time < live.time && score < best &&
+        norm((v.pose.q.inverse() * live.pose.q).v) < .18) {
+      middle = &*it;
+      best = score;
+    }
+  }
+  if (!middle)
+    return 0;
+  const auto &k = live.image.k;
+  double floor = std::sqrt(std::max({base->variance, middle->variance, c.commonVariance}));
+  int added = 0;
+  for (auto p : sites(live.image, 18, 10)) {
+    if (live.points.size() >= 180 || added >= 64)
+      break;
+    if (std::any_of(live.points.begin(), live.points.end(),
+                    [p](const Match &m) { return p.squared(m.pixel) < 36; }))
+      continue;
+    V ray = k.ray(p);
+    Patch patch(live.image, p);
+    auto b = trace(base->view, live.pose, ray, patch, true);
+    if (b.disparity < 6 || b.rho <= 0)
+      continue;
+    // Verify a second observation by an independent epipolar search,
+    // never by copying depth from the first peak.
+    auto a = trace(middle->view, live.pose, ray, patch, true);
+    if (a.disparity < 2.5 || a.rho <= 0 || std::abs(a.rho - b.rho) > .18 * b.rho)
+      continue;
+    double wa = a.disparity * a.disparity, wb = b.disparity * b.disparity;
+    double inv = (a.rho * wa + b.rho * wb) / (wa + wb);
+    V point = live.pose.world(ray * (1 / inv));
+    auto matches = [&](const Observation &v, Pixel pixel) {
+      V q = v.pose.local(point);
+      return q.z > .2 && v.image.k.project(q).squared(pixel) <= 2.25;
+    };
+    if (!matches(base->view, b.pixel) || !matches(middle->view, a.pixel))
+      continue;
+    live.points.push_back(
+        {point, p, floor, std::hypot(1 / b.disparity, std::sqrt(.0002) / longest), live.time});
+    ++added;
+  }
+  return added;
+}
 
 inline Pose interpolate(Pose a, Pose b, double f) {
   Rotation delta = a.q.inverse() * b.q;
@@ -490,6 +576,23 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
   // Reproject the previous submap first. Unlike pairwise flow, these
   // points have a metric depth determined before this frame arrived.
   auto measured = resect(chain, frame, pose);
+  // Only older, independently verified depths enter pose optimization.
+  // Prefer the long chord when it still spans the image and agrees
+  // with the fit to all points. A few precise points in one corner
+  // cannot certify the scale for the rest of the image.
+  if (measured.count() >= 32) {
+    Matches strong;
+    for (const auto &m : measured.inliers)
+      if (m.scaleSigma == 0 || (m.chord >= .45 && m.scaleSigma <= .055))
+        strong.push_back(m);
+    if (strong.size() >= 32 && strong.size() < measured.inliers.size()) {
+      auto alt = consensus(frame.k, strong, measured.pose, false);
+      if (alt.count() >= 32 && alt.cells >= 6 && alt.rms <= 1.25 &&
+          alt.count() * 4 >= int(strong.size()) * 3 && norm(alt.pose.p - measured.pose.p) < .025 &&
+          norm((alt.pose.q.inverse() * measured.pose.q).v) < .008)
+        measured = std::move(alt);
+    }
+  }
   if (rate && measured.count() >= 15) {
     auto joint = consensus(frame.k, measured.inliers, pose, false, &prediction);
     if (joint.cells >= 4 && joint.count() * 4 >= 3 * measured.count() && joint.rms <= 1.5)
@@ -644,7 +747,7 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
     V r = pose.local(prior);
     if (r.z < .20 || frame.k.project(r).squared(p) > 4)
       continue;
-    fit.inliers.push_back({prior, p});
+
     fit.rms += frame.k.project(r).squared(p);
     // A stereo point inherits the worse endpoint. Never treat a
     // re-observation of this stretch as independent scale evidence.
@@ -653,7 +756,9 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
     // common scale uncertainty when this cohort carries the camera.
     double length = norm(base->pose.p - pose.p);
     double scale = std::hypot(1. / b.disparity, std::sqrt(.0002) / length);
-    result.landmarks.push_back({point, p, std::sqrt(chain.commonVariance), scale, time});
+    const double floor = std::sqrt(chain.commonVariance);
+    fit.inliers.push_back({prior, p, floor, scale, time});
+    result.landmarks.push_back({point, p, floor, scale, time});
     audit.made++;
   }
   int cells = 0;

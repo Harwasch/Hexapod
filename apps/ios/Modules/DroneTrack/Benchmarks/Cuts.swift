@@ -76,7 +76,7 @@ extension Doorways {
     let size = 480 * 270
     guard size * samples.count == pixels.count else { throw DroneFailure.refused("Truncated clip") }
     var csv =
-      "i,ok,error,bound,anchor,confidence,path,common,metric,baseline,tried,paired,failed,parallax,disagree,made,kept,surviving,recent,keys,key,evicted,controls,control,local,search,compared,candidates,support,fresh,visible,fixed,light,dy,angle,ms,revised,place,verified\n"
+      "i,ok,error,bound,anchor,confidence,path,common,metric,baseline,tried,paired,failed,parallax,disagree,made,kept,surviving,recent,keys,key,evicted,controls,control,local,search,compared,candidates,support,fresh,visible,fixed,light,dy,angle,ms,revised,place,verified,frontier\n"
     var violations = 0
     for (i, r) in samples.enumerated() where r.delivered {
       let f = CameraFrame(
@@ -114,7 +114,7 @@ extension Doorways {
         "\(a.recent),\(b.keyframes),\(a.archived),\(a.evicted),\(a.controls),\(a.controlSearch),\(a.localSearch),"
       csv +=
         "\(a.attempted),\(a.compared),\(a.candidates),\(a.support),\(a.fresh),\(view.landmarks.count),\(view.landmarks.filter{$0.fixed}.count),"
-      csv += "\(r.light),\(dy),\(angle),\(ms),\(a.revised),\(a.place),\(a.verified)\n"
+      csv += "\(r.light),\(dy),\(angle),\(ms),\(a.revised),\(a.place),\(a.verified),\(a.frontier)\n"
     }
     try csv.write(toFile: out + "/" + mode + ".csv", atomically: true, encoding: .utf8)
     if violations > 0 { throw DroneFailure.refused("Overruns \(violations)") }

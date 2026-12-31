@@ -60,7 +60,66 @@ static bool circuit(bool surveyed, bool occluded = false) {
          (surveyed && !occluded ? best >= 32 && after >= .09 && after < .30 : after >= before);
 }
 
+// With f=300 px and a wall at 3 m a 1 m lateral chord is exactly
+// 100 pixels. A noisy stereo estimate should improve without gaining
+// the right to reset any of the shared translation uncertainty.
+static bool stereoWindow() {
+  std::mt19937 rng(521);
+  std::vector<uint8_t> pixels(480 * 270);
+  for (auto &p : pixels)
+    p = rng() % 256;
+  Image wall({480, 270, .625, 300. / 270, .5, .5}, pixels.data());
+  Matches points;
+  for (int y = 35; y < 240; y += 31)
+    for (int x = 150; x < 420; x += 29) {
+      Pixel p{double(x), double(y)};
+      points.push_back({wall.k.ray(p) * 3.03, p, .05, .16, 1});
+    }
+  Observation live{wall, {}, points, 2};
+  std::deque<Link> keys;
+  for (int dx : {20, 45, 72, 101}) {
+    auto at = wall;
+    for (int y = 0; y < 270; ++y)
+      for (int x = 0; x < 480 - dx; ++x)
+        at.pixels[480 * y + x] = wall.pixels[480 * y + x + dx];
+    Pose pose;
+    pose.p.x = dx * .01;
+    keys.push_back({{at, pose, {}, .01 * dx}, 0, .0064});
+  }
+  Chain frontier;
+  frontier.map = keys;
+  frontier.commonVariance = .01;
+  auto sparse = live;
+  sparse.points.clear();
+  int added = seedFrontier(frontier, sparse);
+  std::printf("frontier added %d\n", added);
+  if (added < 16)
+    return false;
+  for (auto &point : sparse.points)
+    if (point.poseSigma < .1 || std::abs(point.point.z - 3) > .05)
+      return false;
+  std::deque<Link> repeated(5, keys.back());
+  if (bundle(live, repeated))
+    return false;
+  auto n = bundle(live, keys);
+  int good = 0;
+  for (auto &m : live.points)
+    if (m.chord > .95 && m.poseSigma >= .08 && m.scaleSigma < .025 &&
+        std::abs(m.point.z - 3) < .01 && m.birth == 1)
+      good++;
+  std::printf("stereo refined %d, precise %d of %zu\n", n, good, points.size());
+  Chain c;
+  c.scaleNoise = .12;
+  c.step({1, 0, 0}, 0);
+  auto inherited = c.commonVariance;
+  c.scaleNoise = .03;
+  c.step({1, 0, 0}, 0);
+  return good >= 60 && c.commonVariance >= inherited + .03 * (.24 + .03);
+}
+
 int main() {
+  if (!stereoWindow())
+    return 1;
   bool local = circuit(false);
   bool transient = circuit(true, true);
   return circuit(true) && local && transient ? 0 : 1;
