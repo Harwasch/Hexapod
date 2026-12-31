@@ -635,8 +635,15 @@ public actor DroneExplorer: DroneExploring {
       } else if drift.expired {
         // Do not spend a battery cycling through rejected starts. Recheck
         // the route home. The landing proof is still independent.
-        if pass != nil {
-          pass?.returning = true
+        if var wide = pass {
+          if !pose.forApproach(at: now)
+            || !wide.retryConnector(
+              body: body, now: now, spare: (budget ?? 0) - returnSeconds)
+          {
+            wide.stopSurvey("strip settle timeout")
+          }
+          returnReason = wide.returnReason
+          pass = wide
         } else if !returning && (budget ?? 0) > returnSeconds + 50 {
           retryStation("settle timeout", at: now)
         } else {
@@ -910,8 +917,15 @@ public actor DroneExplorer: DroneExploring {
         ? Array(pass.breadcrumb.reversed())
         : pass.lanes.map { Point($0.x, pass.desiredHeight, $0.y) }
       self.pass = pass
+      returnReason = pass.returnReason
       returnSeconds = pass.countdown
       routeHome = Array(pass.breadcrumb.reversed())
+      if pass.atPad(p), remaining > returnSeconds + 70, !pass.strips.isEmpty,
+        pose.forApproach(at: now), crossed.isEmpty
+      {
+        self.pass?.resume(at: p, now: now)
+        return anotherView(from: body, now: now)
+      }
       if inspectingPad || pass.atPad(p) {
         inspectingPad = true
         return inspectPad(map, pose: pose, body: body, profile: profile, telemetry: t, now: now)

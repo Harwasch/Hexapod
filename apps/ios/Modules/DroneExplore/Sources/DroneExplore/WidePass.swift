@@ -31,6 +31,8 @@ struct WidePass {
   var horizonUntil = 0.0
   var searchingYaw = false
   private var baselineAxis: Point?
+  private var retries = 0
+  private(set) var returnReason: String?
   private(set) var samplingLaunch = false
   var weakSince: Double?
   var speedRule = "clearance"
@@ -59,6 +61,9 @@ struct WidePass {
   // connector should not send the next pass to the same endpoint.
   mutating func resume(at p: Point, now: Double) {
     returning = false
+    retries = 0
+    returnReason = nil
+    baselineAxis = nil
     lanes = []
     breadcrumb = [home]
     closest = .infinity
@@ -71,6 +76,28 @@ struct WidePass {
     blockedSide = nil
     dwellGoal = nil
     countdown = FlightBudget.touchdown + FlightBudget.travel(from: p, path: [home])
+  }
+
+  /// A refused start is not an exhausted strip. Preserve the observed
+  /// bearing and the entire route back. On the launch baseline, sample
+  /// the opposite direction, still subject to both swept proofs.
+  mutating func retryConnector(body: Pose, now: Double, spare: Double) -> Bool {
+    guard !returning, spare.isFinite, spare > 70, retries < 2,
+      now.isFinite, body.sane, let lane = lanes.first
+    else { return false }
+    retries += 1
+    if let axis = baselineAxis { baselineAxis = -axis }
+    let p = body.position
+    cameraBias = wrapped(body.yaw - atan2(lane.x - p.x, p.z - lane.y))
+    broadside = false
+    advanced = now
+    lastHeadingError = .infinity
+    return true
+  }
+
+  mutating func stopSurvey(_ reason: String) {
+    if !returning { returnReason = reason }
+    returning = true
   }
 
   mutating func replace(with mission: Mission, ceiling: Double) {
@@ -223,6 +250,7 @@ struct WidePass {
     }
     if motion.moved(at: p, bound: pose.positionBound(age: age), picture: pose.time) {
       lastMotion = now
+      retries = 0
     }
     if (previous - p).length > 0.8 {
       length += (previous - p).length
@@ -257,13 +285,26 @@ struct WidePass {
       distance / pace + FlightBudget.touchdown + abs(deltaHome.y) / 0.4 + Double(breadcrumb.count)
       * 0.5
     let searching = weakSince.map { now - $0 } ?? 0
-    if !returning
-      && (remaining < countdown + 32 || lanes.isEmpty || now - advanced > 7 || now - lastMotion > 13
-        || searching > 3)
-    {
-      returning = true
-      advanced = now
-      closest = .infinity
+    if !returning {
+      if remaining < countdown + 32 {
+        stopSurvey("strip return budget")
+      } else if lanes.isEmpty {
+        stopSurvey("no remaining strips")
+      } else if searching > 3 && pose.forRecovery(at: now) {
+        stopSurvey("strip bearing lost")
+      } else if now - lastMotion > 13 {
+        stopSurvey("no measured strip motion for 13 s")
+      } else if now - advanced > 7 {
+        if !pose.forApproach(at: now)
+          || !retryConnector(body: body, now: now, spare: remaining - countdown)
+        {
+          stopSurvey("strip connector stalled")
+        }
+      }
+      if returning {
+        advanced = now
+        closest = .infinity
+      }
     }
     // DroneExplorer inspects this column with the same bounded stereo
     // approach and fresh footprint as every other launch.
