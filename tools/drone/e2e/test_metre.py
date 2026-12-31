@@ -60,6 +60,11 @@ def test_rotation_height_and_delay_on_different_clocks():
     assert actual["velocity"] == pytest.approx(0.02)
     assert actual["error"] == pytest.approx(0.003)
     assert actual["lag"] == pytest.approx(0.02)
+    assert actual["cross"] == 0
+    assert actual["tilt"] == 0
+    assert actual["residual"] == pytest.approx(0.002)
+    t["turn"] = 0.2
+    assert truth(t)["cross"] == pytest.approx(0.02)
     assert actual["delay"] == pytest.approx(0.18)
     assert actual["age"] == pytest.approx(0.1)
     assert actual["baro"] == pytest.approx(0.03)
@@ -101,3 +106,85 @@ def test_unpaired_exposure_invalidates_replay(tmp_path):
         measurements(tmp_path)
     with pytest.raises(ValueError):
         percentile([0.04, math.nan])
+
+
+def test_native_terms_must_reconstruct_native_and_swift_bounds(tmp_path):
+    from metre import anchored
+
+    t = tick()
+    t["n"] = 0
+    native = 0.008 + 3 * 0.008 / math.sqrt(6)
+    t["bound"] = 3 * math.hypot(native, math.hypot(0.1, 0.08) * 0.08 / math.sqrt(3))
+    line = [0.9, native, 0.96, 100, 12, 0, 3, 0.008, 0, 0, 0, 0, 1, 1, 264]
+    path = tmp_path / "terms.csv"
+    path.write_text(",".join(map(str, line)))
+    eligible, terms = anchored(tmp_path, [t])
+    assert eligible == len(terms) == 1
+    assert terms[0]["range"] == pytest.approx(9 * 0.008 / math.sqrt(6))
+    line[6] = 4
+    path.write_text(",".join(map(str, line)))
+    assert anchored(tmp_path, [t]) == (1, [])
+    line[6] = 3
+    path.write_text(",".join(map(str, line)))
+    t["bound"] += 0.01
+    assert anchored(tmp_path, [t]) == (1, [])
+
+
+def test_overspeed_is_censored_when_another_translation_intervenes():
+    from metre_report import stops
+
+    states = []
+    for i, (speed, stick) in enumerate(
+        [(0.2, 1), (0.15, 0), (0.14, 1), (0.12, 0), (0.02, 0)]
+    ):
+        t = tick()
+        t["now"] += 0.05 * i
+        t["truth"]["velocity"] = [speed, 0, 0]
+        t["truth"]["position"] = [i * 0.003, 1, 0]
+        t["sticks"] = {"forward": stick, "right": 0, "up": 0}
+        states.append(t)
+    settled, censored = stops(states)
+    assert censored == 1 and len(settled) == 1
+    assert settled[0][0] == pytest.approx(0.003)
+
+
+def test_passage_observes_offsets_and_counts_missing_fix(tmp_path):
+    import json
+
+    from metre import passage_widths
+
+    t = tick()
+    t["lock"] = True
+    t["telemetry"]["height"] = 0.94
+    t["body"]["position"] = [-0.12, 1, 0]
+    trace = [
+        {"n": 0, "capture": [0, 0.06, 0]},
+        {
+            "n": 1,
+            "capture": [0, 1.1, -1],
+            "fix": t,
+            "telemetry": t["telemetry"],
+            "now": t["now"],
+        },
+        {"n": 2, "capture": [0, 1, -1.1]},
+        {"n": 3, "capture": [0, 1, -3.4]},
+    ]
+    (tmp_path / "trace.jsonl").write_text("\n".join(map(json.dumps, trace)))
+    frames, fixed, checks = passage_widths(tmp_path, t["profile"])
+    assert frames == [1, 2] and fixed == [1]
+    t["height"] = 1
+    half = parts(t, {"unit": [0, 0, -1], "limit": 0.1})["half"]
+    assert checks[0]["half"] == pytest.approx([a + 0.12 for a in half])
+    assert checks[1]["half"][0] == pytest.approx(half[0] + 0.12 - 0.08)
+
+
+def test_chart_handles_singleton_launch_and_individual_sweep_ranks(tmp_path):
+    from metre_report import chart
+    from PIL import Image
+
+    sample = parts(tick(), {"unit": [0, 0, -1], "limit": 0.10})
+    file = tmp_path / "metre.png"
+    chart(file, [[sample, sample], [sample], [sample]])
+    with Image.open(file) as image:
+        assert image.size == (1710, 1110)
+        assert image.getpixel((380, 371)) != image.getpixel((380, 398))

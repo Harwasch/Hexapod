@@ -181,7 +181,11 @@ def truth(t):
     actual = diff(now["position"], at["position"])
     yaw = heading(q) - at["yaw"]
     fc = rotate(q, t["telemetry"]["velocity"])
+    delay = now["time"] - at["time"]
+    up = rotate(q, [0, 1, 0])
     result = {
+        "tilt": math.atan2(math.hypot(up[0], up[2]), up[1]),
+        "fcResidual": norm(diff(actual, [v * delay for v in fc])),
         "error": norm(diff(p, at["position"])),
         "lag": norm(actual),
         "delay": now["time"] - at["time"],
@@ -195,11 +199,24 @@ def truth(t):
         "wind": norm(t["profile"]["breeze"]) * abs(0.012 * math.sin(t["now"] * 0.7)),
         "bound": t["bound"],
     }
+    if "wish" in t:
+        command = t["wish"]
+        moving = (
+            t["phase"] in ("explore", "goHome")
+            and abs(t["turn"]) <= 0.1
+            and norm(command) > 0
+        )
+        axis = [v / norm(command) for v in command] if moving else [0, 1, 0]
+    else:
+        axis = t["axis"]
+    result["cross"] = norm(cross(actual, axis))
+    result["transverse"] = norm(cross(now["velocity"], axis))
     if "height" in t:
         result["baro"] = abs(t["height"] - now["position"][1])
         result["heightAllowance"] = abs(t["height"] - p[1])
     if "rate" in t:
         result["velocity"] = norm(diff(t["rate"], at["velocity"]))
+        result["residual"] = norm(diff(actual, [v * delay for v in t["rate"]]))
     return result
 
 
@@ -217,7 +234,8 @@ def prescribed(root, raw=False):
             "velocityError": p["velocityError"],
             "bound": p["bound"],
             "telemetry": r["telemetry"],
-            "profile": {"breeze": r["breeze"]},
+            "profile": {"breeze": [0, 0, 0]},
+            "axis": [0, 0, -1] if root.name == "doorway-path" else [1, 0, 0],
             "height": data[0]["capture"][1] + r["telemetry"]["height"],
             "capture": {
                 "position": r["capture"],
@@ -300,7 +318,7 @@ def anchored(root, ticks):
                 "quality": 3 * pixel,
                 "disagreement": 3 * disagreementCharge,
                 "lever": 3 * lever,
-                "common": 3 * (native - local - disagreementCharge - lever),
+                "common": 3 * max(0, native - local - disagreementCharge - lever),
                 "timing": 3 * (final - native),
                 "bound": t["bound"],
                 "error": truth(t)["error"],
@@ -310,6 +328,66 @@ def anchored(root, ticks):
         for row in result:
             print(json.dumps(row, allow_nan=False), file=f)
     return total, result
+
+
+def reductions(t, sample):
+    bound = t["bound"]
+    excess = bound - 0.03
+    age = sum(
+        sample["terms"][k][0]
+        for k in ["Reaction age · wind", "Reaction age · velocity"]
+    )
+    velocity = (sample["velocity"] - 0.03) * (
+        0.35 + sample["age"] + sample["speed"] / t["profile"]["brake"]
+    )
+    return [
+        ("today", 0),
+        ("tracker", excess),
+        ("once", excess + age),
+        ("bench", excess + age + velocity),
+    ]
+
+
+def passage_widths(root, profile):
+    """Test the measured fix at the opening, without moving the jamb or updating the tracker."""
+    path = rows(root / "trace.jsonl")
+    # Passage.doorway ends 2.4 m beyond the near face.
+    wall = path[-1]["capture"][2] + 2.4
+    results = {}
+    frames = []
+    fixed = []
+    for row in path:
+        if abs(row["capture"][2] - wall) > 0.5:
+            continue
+        frames.append(row["n"])
+        pose = row.get("fix")
+        if not pose or not pose["lock"]:
+            continue
+        fixed.append(row["n"])
+        t = dict(
+            pose,
+            now=row["now"],
+            profile=profile,
+            telemetry=row["telemetry"],
+            height=path[0]["capture"][1] + row["telemetry"]["height"],
+            wish=[0, 0, -1],
+            phase="explore",
+            turn=0,
+            takeOff=False,
+        )
+        ref = parts(t, {"unit": [0, 0, -1], "limit": 0.1})
+        x, y, _ = pose["body"]["position"]
+        for label, shrink in reductions(t, ref):
+            # At the plane of the jamb, test a symmetric box enclosing
+            # the estimated offset from the ideal passage centre.
+            w = abs(x) + ref["half"][0] - shrink
+            h = abs(y - 1.12) + ref["half"][1] - shrink
+            results.setdefault(label, []).append((w, h))
+    tests = []
+    for label, items in results.items():
+        w, h = map(max, zip(*items, strict=True))
+        tests.append({"name": f"passage-{label}-100", "half": [w, h, w], "move": 0.5})
+    return frames, fixed, tests
 
 
 def requirements(pictures):
@@ -324,21 +402,7 @@ def requirements(pictures):
         observed = sweeps[0]
         for sample, name in [(reference, "straight"), (observed, "checked")]:
             x, y, _ = sample["half"]
-            bound = t["bound"]
-            excess = bound - 0.03
-            age = sum(
-                sample["terms"][k][0]
-                for k in ["Reaction age · wind", "Reaction age · velocity"]
-            )
-            velocity = (sample["velocity"] - 0.03) * (
-                0.35 + sample["age"] + sample["speed"] / t["profile"]["brake"]
-            )
-            for stage, shrink in [
-                ("today", 0),
-                ("tracker", excess),
-                ("once", excess + age),
-                ("bench", excess + age + velocity),
-            ]:
+            for stage, shrink in reductions(t, sample):
                 result.append((name, stage, x - shrink, y - shrink))
     tests = []
     for name, stage in dict.fromkeys((a, b) for a, b, _, _ in result):

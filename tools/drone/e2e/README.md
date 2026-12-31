@@ -359,3 +359,40 @@ spin. The original harness polled the planner twice per picture on average
 and refreshed the app heartbeat without a new picture. The corrected
 handoff takes the map and return budget before asking for a wish, checks
 registration, and keeps that order through the intervening guard ticks.
+
+## Measure the checked box
+
+From the repository root with the same Linux dependencies as the loss run,
+choose a fresh directory and run
+
+```sh
+tools/drone/e2e/metre/run "$HOME/.cache/drone-scan/out/f/measurement"
+```
+
+Read `metre.md` and `metre.png`. The runner takes separate slots for the
+release build, instrumented flights, geometry, fixtures and report. It
+sets `SORTIE_METRE=1` only for measurement runs. No observation changes a
+wish or a control decision. The read-only recorder replays each pre-tick
+guard against a forwarding map and checks decision equality. A Linux link
+observer calls the original `dt_track` once and inspects the returned fit.
+The build reads the private state definition from the same source used to
+compile the tracker. No tracker source is generated or changed. Normal
+builds and `compare` do not link the observer.
+
+Inside `metre/home`, join `trace.jsonl`, `metre.jsonl` and `boxes.jsonl` by
+`n`. Ticks without a picture have an absent or null `n`. Every query retains its unit vector,
+distance, map answer and X/Y/Z half-extents in metres. Radial parts are
+pairs of horizontal (X and Z) and vertical (Y) values. Axial entries are
+reaction and braking travel along the ray. `terms.csv` rows are indexed by
+the time supplied to the real tracker. The two streams have different
+timestamps. `anchored.jsonl` contains only in-room fits for which both
+native and Swift uncertainties reconstruct independently.
+
+The home and ranch runs use the real tracker, explorer and guard for up to
+90 s and 20 s respectively.
+The 15 s doorway and barn paths exercise the real tracker on prescribed
+views without issuing any flight requests. The added walls and narrower
+doorway use the simulator's actual intersection and rendering code.
+Width sensitivities and two-view geometry are offline tests. A geometric
+pass cannot authorize a flight. The proof obligations are in
+[metre/CONTRACT.md](metre/CONTRACT.md).
