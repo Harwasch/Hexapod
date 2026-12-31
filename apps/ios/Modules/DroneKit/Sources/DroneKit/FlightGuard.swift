@@ -56,6 +56,7 @@ public struct FlightGuardCore: Sendable {
   private var lastPose: PoseEstimate?
   private var visualProof: (time: Double, map: any FreeSpace)?
   private var witness = MotionWitness()
+  private var cameraTravel = CameraTravel()
   private var needsVisualLock = false
   private var visualSince: Double?
   private var bias = BiasWatch()
@@ -206,23 +207,39 @@ public struct FlightGuardCore: Sendable {
     let visual = pose.velocity?.yawed(-offset)
     let speedError = 3 * pose.velocityError + readings.change(fixAge, profile)
       + 2 * hypot(visual?.x ?? 0, visual?.z ?? 0) * sin(readings.angleError / 2)
+    // Overlap keeps the position available. Movement also needs the
+    // joined guard's tighter launch-relative height and heading checks.
+    // Two rounded height endpoints already fit the 10 cm base budget.
+    let permitsMotion = launch == nil || (abs(heightResidual + launchHeight)
+      <= 0.1 + min(0.1, 2 * pose.error) && abs(yawResidual) <= 0.15)
     let agree = launch == nil || (abs(heightResidual) <= verticalError
       && abs(yawResidual) <= yawError
       && (visual.map { packet?.overlaps($0, radius: speedError) == true } ?? true))
     var localized = agree && yaw.isFinite && t.height?.isFinite == true
-    if flying && !coarse && localized && sourceOK && fresh(pose.time) && fresh(pictureAt)
-      && pictureAt >= lastPicture && pose.usableLock, let packet {
-      localized = bias.accepts(motion: t.receivedAt, fix: pose.time, height: heightResidual,
-        yaw: yawResidual, velocity: visual.map { $0 - packet.centre })
-    }
     let candidate = localized && fresh(pose.time) && fresh(pictureAt) && sourceOK
       && pictureAt >= lastPicture && pose.usableLock && pose.velocity?.valid != false
       && pose.body.map { plausible(pose, $0.position) } == true
+    let travelOK = !flying || (candidate && cameraTravel.check(pose))
     let consistent = flying
       ? witness.check(pose, at: t.receivedAt, packet: packet, offset: headingOffset,
-        launch: launch, candidate: candidate, readings: readings, profile: profile)
+        launch: launch, candidate: candidate, readings: readings, profile: profile,
+        cameraProved: cameraTravel.proved) && travelOK
       : pose.body.map { plausible(pose, $0.position) } == true
-    let tracked = candidate && consistent
+    // Evaluate the independent position witness even while the bias
+    // alarm is active. Otherwise the alarm would block its own recovery.
+    if flying && !coarse && candidate && consistent, let packet {
+      func excess(_ x: Double, _ radius: Double) -> Double {
+        x - max(-radius, min(radius, x))
+      }
+      localized = bias.accepts(motion: t.receivedAt, fix: pose.time,
+        height: excess(heightResidual, readings.heightError),
+        yaw: excess(yawResidual, 2 * readings.angleError),
+        velocity: visual.map(packet.residual),
+        skew: readings.pairSkew(motion: t.receivedAt, fix: pose.time))
+    } else if !bias.unproved() && flying {
+      localized = false
+    }
+    let tracked = candidate && consistent && localized && permitsMotion
     if coarse { needsVisualLock = true }
     if needsVisualLock {
       if !coarse && tracked {
@@ -233,7 +250,10 @@ public struct FlightGuardCore: Sendable {
     let age = time - min(pose.time, t.receivedAt)
     let margin = 0.08 + pose.sweepBound(age: age, speed: 0,
       braking: profile.fullStick?.braking ?? 0, wind: profile.wind)
-    let footprint = SIMD3(repeating: profile.halfExtents.length + margin)
+    // Keep this separate from speed-dependent uncertainty. No part
+    // can be spent by the inverse stopping calculation.
+    let reserveForRounding = flying ? witness.roundingReserve : 0
+    let footprint = SIMD3(repeating: profile.halfExtents.length + margin + reserveForRounding)
     func safeShaft(_ p: SIMD3<Double>) -> Bool {
       guard !needsVisualLock, pose.source == .camera, tracked, p.valid, footprint.valid,
         case let .clear(y, seen) = space.landingShaft(at: p, halfExtents: footprint)
@@ -314,7 +334,7 @@ public struct FlightGuardCore: Sendable {
     reacquiring = nil
     unsafeSince = nil
     lastPose = pose
-    if flying && !coarse && localized { visualProof = (pose.time, space) }
+    if flying && !coarse && tracked { visualProof = (pose.time, space) }
     let position = body.position
     let home = launch ?? position
     // The profile may lower this cap. Only simulation may exceed the hardware ceiling.
@@ -325,7 +345,7 @@ public struct FlightGuardCore: Sendable {
     let vertical = body.rotation.rotate(SIMD3(0, 1, 0))
     let tilt = hypot(vertical.x, vertical.z)
     let box = SIMD3(radius + extents.y * tilt, extents.y + radius * tilt,
-      radius + extents.y * tilt) + SIMD3(repeating: margin)
+      radius + extents.y * tilt) + SIMD3(repeating: margin + reserveForRounding)
     let launching = down && command == .takeOff
     if !launching && (wish.phase == .land || wish.phase == .done) { seeking = seeking ?? .explorer }
     let turning = seeking == nil && abs(wish.turn) > 0.1 && wish.phase != .hover
@@ -439,6 +459,9 @@ public struct FlightGuardCore: Sendable {
       landing = seeking
       return descend(time, t, down: down, canPush: flying, clear: true)
     }
+    // This dominates translation, turn, diversion and boundary recovery.
+    // Stop, LAND, aircraft demands and the battery deadline still win.
+    guard permitsMotion else { return Decision(reason: .blocked) }
     let currentBox = box + SIMD3(0, discrepancy, 0)
     if flying && (!boundary.allows(position, position, box: currentBox) || high >= ceiling) {
       // Ignore every planner axis and gimbal command until back inside. Stop before
@@ -592,18 +615,25 @@ private struct MotionWitness: Sendable {
   private var travelled = 0.0
   private var radius = 0.0
   private var integratedError = 0.0
+  private var anchorTime = 0.0
+  private var continuous = true
+  private(set) var roundingReserve = 0.0
 
   mutating func check(_ pose: PoseEstimate, at time: Double, packet: PacketSpeed?,
     offset: Double?, launch: SIMD3<Double>?, candidate: Bool,
-    readings: ReadingBounds, profile: DroneProfile) -> Bool
+    readings: ReadingBounds, profile: DroneProfile, cameraProved: Bool) -> Bool
   {
     guard let offset, let packet, time >= last else { return false }
+    roundingReserve = 0
     let world = packet.centre.yawed(offset)
     let groundSpeed = SIMD3(world.x, 0, world.z)
     let error = packet.horizontalError(angle: readings.angleError)
     let elapsed = time - last
     let change = (groundSpeed - speed).length
     if reference != nil {
+      if elapsed > 0.5 || !candidate || pose.source != .camera || pose.velocity == nil {
+        continuous = false
+      }
       let displacement = (groundSpeed + speed) * (0.5 * elapsed)
       // Integrate the interval as well as its signed centre. Either endpoint
       // can change by at most change(dt) between samples.
@@ -630,14 +660,33 @@ private struct MotionWitness: Sendable {
       let sparse = !coarse && !rejected && elapsed > 0.25 && change > 0.03 ? 0.5 : 0
       let tolerance = 0.03 + min(0.25, 3 * (pose.error + reference.error))
         + min(0.2, change * timing) + sparse
-      if disagreement > possible || disagreement > tolerance || (coarse && elapsed > 0.5) {
+      if disagreement > tolerance {
+        // A long interval between rebases can accumulate several counts
+        // of rounding. Require independent visual travel and actual
+        // progress in the same direction on both channels. Test the
+        // integrated FC grid with rounding alone, with no scale, bias,
+        // age or position allowance. Pay the entire miss on every side.
+        let residual = (aligned - position).yawed(-offset)
+        let step = readings.halfStep * (time - anchorTime)
+        guard continuous, cameraProved, !coarse, !rejected,
+          ((aligned - anchor) * (position - anchor)).sum() > 0,
+          max(abs(residual.x), abs(residual.z)) <= step else {
+          rejected = true
+          return false
+        }
+        roundingReserve = disagreement
+      }
+      if disagreement > possible || (coarse && elapsed > 0.5) {
         rejected = true
         return false
       }
       // Both sensors must report progress before refreshing the reference.
       // Otherwise slow drift or a frozen camera could reset the check every
       // half second without once accounting for the cumulative discrepancy.
-      if pose.source == .gps { return true }
+      if pose.source == .gps {
+        guard let v = pose.velocity else { return false }
+        return hypot(v.x - groundSpeed.x, v.z - groundSpeed.z) <= 0.35
+      }
       if travelled < 0.1 && sparse == 0 { return true }
       if (aligned - anchor).length < 0.1 || (pose.time - reference.time < 0.5 && sparse == 0) {
         return true
@@ -650,6 +699,8 @@ private struct MotionWitness: Sendable {
       else { return false }
     }
     self.reference = pose
+    anchorTime = time
+    continuous = pose.velocity != nil
     travelled = 0
     integratedError = alignmentError
     anchor = aligned

@@ -36,7 +36,9 @@ private func packet(_ height: Int16 = 10, forward: Int16 = 0, right: Int16 = 0,
   f.pose.body?.position.y = 0.03
   f.pose.velocity = .zero
   f.pose.velocityError = 0.01
-  #expect(f.step(0).sticks.forward > 0)
+  // Agreement prevents loss of position. The 13 cm residual still
+  // exceeds the separate 12 cm movement limit.
+  #expect(f.step(0).reason == .blocked)
 }
 
 
@@ -80,13 +82,13 @@ private func packet(_ height: Int16 = 10, forward: Int16 = 0, right: Int16 = 0,
     var alarm: Double?
     for i in 0...1200 {
       let t = Double(i) / 10
-      let drift = Int16((t / 120).rounded())
-      f.telemetry = try packet(fault == 2 ? 10 + drift : 10, yaw: fault == 3 ? 50 : 0,
+      let drift = Int16((t / 60).rounded())
+      f.telemetry = try packet(fault == 2 ? 10 + drift : 10, yaw: fault == 3 ? 140 : 0,
         order: UInt64(i + 1))
       switch fault {
       case 0: f.pose.body?.position.y = min(0.15, 0.05*t) // barometer stuck
       case 1: f.pose.body?.position.y = -0.15 // camera wrong
-      case 4: f.pose.velocity = [0, 0, -0.01]
+      case 4: f.pose.velocity = [0, 0, -0.11]
       default: break
       }
       let d = f.step(t)
@@ -97,7 +99,7 @@ private func packet(_ height: Int16 = 10, forward: Int16 = 0, right: Int16 = 0,
       }
     }
     #expect(alarm != nil, "fault \(fault)")
-    if fault == 2 { #expect((alarm ?? 0) > 59) }
+    if fault == 2 { #expect((alarm ?? 0) > 89) }
   }
 }
 
@@ -115,4 +117,224 @@ private func packet(_ height: Int16 = 10, forward: Int16 = 0, right: Int16 = 0,
   for i in 1...9 { _ = check(10 + Double(i)/2, 10 + Double(i)/2, 0.1) }
   #expect(!check(15, 15, 0))
   #expect(!check(18, 18, 0))
+}
+
+@Test func roundedHonestCentimetreCannotLatchStale() throws {
+  var f = Fixture()
+  f.prime()
+  f.wish.phase = .hover
+  f.pose.velocity = [0.01,0,0]
+  f.pose.velocityError = 0.01
+  var first: Double?
+  var landed: Double?
+  for i in 0...600 {
+    let t = Double(i) / 10
+    f.telemetry = try packet(order: UInt64(i + 1))
+    let result = f.step(t)
+    if result.reason == .stale && first == nil { first = t }
+    if result.landing { landed = t; break }
+  }
+  #expect(first == nil)
+  #expect(landed == nil)
+}
+
+@Test func roundedJustOutsideCellTripsAndRequiresProvedRecovery() throws {
+  let b = ReadingBounds()
+  for sign in [-1.0, 1.0] {
+    var f = Fixture()
+    f.prime()
+    f.wish.phase = .hover
+    f.pose.velocityError = 0.01
+    let edge = b.component(0).upperBound
+    var first: Double?
+    for i in 0...40 {
+      let t = Double(i) / 10
+      f.telemetry = try packet(order: UInt64(i + 1))
+      f.pose.velocity = [0,sign * (edge + 0.005),0]
+      let d = f.step(t)
+      if d.reason == .stale {
+        #expect(d.sticks == .neutral)
+        first = t
+        break
+      }
+    }
+    // 0.5 cm/s beyond the edge, sustained for 2 s after 320 ms skew.
+    // First pair at 0, first signed sample at 0.1, then 10 Hz.
+    let trip = try #require(first)
+    #expect((2.4...2.5).contains(trip))
+    for i in 1...13 {
+      f.telemetry = try packet(order: UInt64(300 + i))
+      f.pose.velocity = .zero
+      // The fourth fix is locked but fails position continuity.
+      f.pose.body?.position.x = i == 4 ? 1 : 0
+      let d = f.step(trip + Double(i)/10)
+      if i <= 10 { #expect(d.reason == .stale) }
+      #expect(!d.landing)
+    }
+    f.telemetry = try packet(order: 400)
+    #expect(f.step(trip + 1.4).reason == .explorer)
+  }
+}
+
+@Test func roundedRecoveryCannotBorrowTime() {
+  for mode in 0...5 {
+    var bias = BiasWatch()
+    func check(_ t: Double, fix: Double? = nil, v: MotionVector? = .zero,
+      height: Double = 0, yaw: Double = 0) -> Bool {
+      bias.accepts(motion: t, fix: fix ?? t, height: height, yaw: yaw, velocity: v)
+    }
+    #expect(check(0))
+    #expect(check(0.25, v: [0.5,0,0], height: 2, yaw: 2))
+    #expect(!check(0.5, v: [0.5,0,0], height: 2, yaw: 2))
+    #expect(!check(0.75))
+    switch mode {
+    case 0: #expect(!check(1, v: [0.001,0,0]))
+    case 1: #expect(!check(1, v: nil))
+    case 2: #expect(!check(1, height: -0.001))
+    case 3: #expect(!check(1, yaw: 0.001))
+    case 4:
+      let accepted = bias.unproved()
+      #expect(!accepted)
+    default:
+      #expect(!check(1.25, fix: 0.75))
+      #expect(!check(1.5))
+      #expect(!check(1.75))
+      #expect(check(2.25))
+      continue
+    }
+    #expect(!check(1.25))
+    #expect(!check(1.5))
+    #expect(check(1.75))
+    #expect(check(2))
+  }
+}
+
+@Test func roundedCompatibleGainHeightAndHeadingDoNotAccumulate() throws {
+  var f = Fixture()
+  f.prime()
+  let speed = 0.4 / 0.95
+  f.pose.velocity = [0,0,-speed]
+  for i in 0...120 {
+    f.telemetry = try packet(11, forward: 4, yaw: 50, order: UInt64(i + 1))
+    let time = Double(i) / 10
+    f.pose.body?.position.z = -speed * time
+    let d = f.step(time)
+    #expect(d.reason != .stale && !d.landing)
+  }
+}
+
+@Test func roundedAuthorityIsIndependentOfAgreement() {
+  for gap in [0.06, 0.51] {
+    for fault in 0...6 {
+      var f = Fixture()
+      f.prime()
+      f.pose.error = 0.01
+      f.pose.velocity = .zero
+      f.pose.velocityError = 0.02
+      #expect(f.step(0).sticks.forward > 0)
+      var landed = false
+      for i in 1...120 {
+        let t = Double(i)/20
+        let fix = (t / gap).rounded(.down) * gap
+        let sign = Int(t / (fault == 3 ? 0.5 : 1)).isMultiple(of: 2) ? 1.0 : -1.0
+        switch fault {
+        case 0: f.telemetry.height = 1.121
+        case 1: f.telemetry.height = 1.15
+        case 2: f.telemetry.height = 1.5
+        case 3,4: f.telemetry.height = 1 + sign * 0.3
+        case 5: f.telemetry.attitude?.y = 25 * .pi/180
+        default: f.telemetry.attitude?.y = 0.15001
+        }
+        let d = f.step(t, at: fix)
+        if d.sticks != .neutral {
+          Issue.record("Authorized fault \(fault) at \(t)")
+          break
+        }
+        if d.action == .land { landed = true; break }
+      }
+      if fault == 2 || fault == 5 { #expect(landed) }
+    }
+  }
+}
+
+@Test func roundedSatelliteSpeedLimitOnFirstSample() {
+  for x in [0.3,0.35,0.350001,2] {
+    var f = Fixture()
+    f.prime()
+    f.pose.velocity = .zero
+    _ = f.step(0)
+    f.pose.source = .gps
+    f.pose.velocity = [x,0,-0.2]
+    f.pose.velocityError = 0.05
+    f.telemetry.velocity = [0,0,-0.2]
+    #expect((f.step(0.1).reason == .stale) == (x > 0.35))
+  }
+}
+
+@Test func roundedDelayCannotAccumulateOnTour() {
+  var w = BiasWatch()
+  for i in 0...2400 {
+    let time = Double(i) / 20
+    // One-sided onset transients once per second. Integrating the
+    // centres would exceed the displacement budget in the first second.
+    let v: MotionVector = i % 20 < 8 ? [0.3,0,0] : .zero
+    let accepted = w.accepts(motion: time, fix: time, height: 0, yaw: 0, velocity: v, skew: 0.46)
+    #expect(accepted)
+  }
+}
+
+@Test func roundedLargeGapIsNotEvidenceOfRecovery() {
+  for axis in 0..<3 {
+    var w = BiasWatch()
+    let initial = w.accepts(motion: 0, fix: 0, height: 0, yaw: 0, velocity: .zero)
+    #expect(initial)
+    for i in 1...10 {
+      let t = Double(i) * 0.51
+      let x = i == 1 ? 0.01 : 0
+      let ok = w.accepts(motion: t, fix: t, height: axis == 0 ? x : 0,
+        yaw: axis == 1 ? x : 0, velocity: [0,0,axis == 2 ? x : 0])
+      #expect(!ok)
+    }
+  }
+}
+
+@Test func roundedSkewAccountsForBothReceipts() {
+  let b = ReadingBounds()
+  #expect(abs(b.pairSkew(motion: 1, fix: 1) - 0.32) < 1e-12)
+  #expect(abs(b.pairSkew(motion: 1, fix: 1.2) - 0.52) < 1e-12)
+  #expect(abs(b.pairSkew(motion: 1.2, fix: 1) - 0.26) < 1e-12)
+}
+
+@Test func roundedWitnessChargesAWholeDisagreement() {
+  // A short rightward move followed by 4 cm/s forward. The second
+  // velocity is inside the zero bin. Both sources see the first move.
+  var f = Fixture()
+  f.prime()
+  f.pose.velocityError = 0.01
+  f.wish.phase = .hover
+  for i in 0...35 {
+    let t = Double(i) / 10
+    f.telemetry.velocity = [i == 1 || i == 2 ? 0.1 : 0,0,0]
+    f.pose.velocity = i < 5 ? f.telemetry.velocity : [0,0,-0.04]
+    f.pose.body?.position = [min(0.02, max(0,t - 0.05)*0.1),0,-max(0,t-0.5)*0.04]
+    let d = f.step(t)
+    if d.reason == .stale { Issue.record("Lost position at \(t)"); return }
+  }
+  f.wish.phase = .explore
+  f.wish.velocity = [0,0,-0.2]
+  let baseline = hypot(0.1,0.1) + 0.08 + f.pose.sweepBound(age: 0, speed: 0.04,
+    braking: 0.6, wind: 0)
+  for extra in [0.10, 0.25] {
+    var core = f.core
+    let step = core.step(now: 4.5, wish: f.wish, pose: f.pose, telemetry: f.telemetry,
+      pictureAt: 4.5, space: RoundedWall(limit: baseline + extra), appAt: 4.5, returnSeconds: 0)
+    #expect((step.sticks == .neutral) == (extra < 0.12))
+  }
+}
+
+private struct RoundedWall: FreeSpace {
+  let limit: Double
+  var ceiling: Double? { 10 }
+  func freeTravel(from: MotionVector, along: MotionVector, halfExtents: MotionVector,
+    limit: Double) -> Double { halfExtents.x > self.limit ? 0 : limit }
 }
