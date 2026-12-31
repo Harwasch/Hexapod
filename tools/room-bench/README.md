@@ -43,3 +43,32 @@ bytes and writes the matching JSON report to a new directory.
 
 Run `uv run pytest -q -s` to print fixture measurements. The two namespace tests require
 a host that permits bubblewrap to create unprivileged namespaces.
+
+## Headless rendering
+
+On Ubuntu x86-64, the sandbox gives glcontext absolute paths to the versioned GL and EGL
+libraries. Its read-only system runtime includes the Mesa DRI drivers and the GLVND Mesa
+vendor file. No host home directory, full `/usr` tree or sysfs is mounted. When available,
+only the accessible Intel render node under `/dev/dri` is passed through and remounted
+read-only. Without it, the sandbox requests Mesa software rendering.
+
+## Route C fitting
+
+Run `fit NAME [--model room.glb] [--out fit.glb] [--scale]` in the builder. A draft can
+lack final metadata. Include surrounding objects and the shell in the same GLB for
+occlusion masking. The target must be a unique named mesh. The command applies a local
+rigid correction in scan coordinates, optionally with uniform scaling about the object's
+bounding-box center. It preserves the source buffers and moves collision children with
+the parent.
+
+The solver masks depth explained by the surrounding model, then uses robust
+point-to-plane ICP. One in five depth pixels is reserved before normal estimation.
+The candidate must reduce median point-to-mesh distance on these same reserved pixels.
+Otherwise the new file contains the original bytes. `frozen` identifies unobserved
+translations and rotations in scan axes. `observed` estimates the fraction of surface
+area seen in each of six directions, grouped by the dominant component of the outward
+normal. These are sampled estimates on the returned mesh.
+
+Choose a new output name for each call. The command prints JSON and appends training
+scores and the decision to `tools.jsonl`. A refused edit leaves the model untouched.
+When the input or scoring is unusable, the log records the error with null scores.

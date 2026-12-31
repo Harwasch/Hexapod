@@ -4,13 +4,15 @@ import shutil
 import socket
 import ssl
 import subprocess
+import sys
+import sysconfig
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pytest
 from conftest import scene_bytes
 
-from room_bench import egress
+from room_bench import egress, sandbox
 from room_bench.inputs import Route, prepare
 from room_bench.judging import judging
 from room_bench.sandbox import command
@@ -88,6 +90,8 @@ def test_mounts(room: Path, tmp_path: Path, route: Route) -> None:
         assert str(job.judge) not in args and str(room) not in args
         assert "HTTPS_PROXY" not in args
         assert args[args.index("ROOM_ROUTE") + 1] == route
+        assert ("/tools/bin/fit" in args) == (route == "C")
+        assert ("/tools/room_bench/fit.py" in args) == (route == "C")
         with pytest.raises(ValueError, match="private"):
             command(job, job.judge, ["true"])
 
@@ -132,8 +136,12 @@ import json, socket, subprocess, os, sys
 from pathlib import Path
 assert not Path(sys.argv[1]).exists()
 assert not Path(sys.argv[2]).exists()
+assert not Path("/home").exists()
+assert not Path("/usr/share/doc").exists()
+assert not Path("/sys/class/drm").exists()
 assert not Path("/judge").exists()
 assert not Path("/room/../judge").exists()
+assert Path("/tools/bin/fit").exists() == (os.environ["ROOM_ROUTE"] == "C")
 assert Path("/training/drafts").exists() == (os.environ["ROOM_ROUTE"] == "C")
 assert len(json.loads(Path("/training/room.json").read_bytes())["frames"]) == 4
 assert socket.if_nameindex() == [(1,"lo")]
@@ -163,3 +171,69 @@ print(subprocess.check_output(["propose"]).decode())
 
     with judging(job.judge) as endpoint:
         asyncio.run(run())
+
+
+def test_headless_egl(room: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The namespace lacks /sbin/ldconfig and the unversioned developer symlinks."""
+    job = prepare(room, tmp_path / "job", "A")
+    monkeypatch.setattr(sandbox, "intel_render_node", lambda: None)
+    with TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as sock:
+        path = Path(tmp) / "judge.sock"
+        sock.bind(str(path))
+        args = command(job, path, ["true"])
+    env = {args[i + 1]: args[i + 2] for i, a in enumerate(args) if a == "--setenv"}
+    assert env["LIBGL_ALWAYS_SOFTWARE"] == "1"
+    assert "--dev-bind" not in args
+    script = """
+import ctypes.util
+from agent.rendering import _context
+ctypes.util.find_library = lambda name: None
+ctx = _context()
+print(ctx.info["GL_RENDERER"])
+ctx.release()
+"""
+    subprocess.run([sys.executable, "-c", script], env=env, check=True)
+
+
+@pytest.mark.parametrize("route", ["A", "C"])
+def test_only_render_device_and_runtime(
+    room: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: Route
+) -> None:
+    job = prepare(room, tmp_path / "job", route)
+    node = "/dev/dri/renderD128"
+    monkeypatch.setattr(sandbox, "intel_render_node", lambda: Path(node))
+    with TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as sock:
+        endpoint = Path(tmp) / "judge.sock"
+        sock.bind(str(endpoint))
+        args = command(job, endpoint, ["true"])
+    i = args.index("--dev-bind")
+    assert args[i : i + 5] == ["--dev-bind", node, node, "--remount-ro", node]
+    assert args.count("--dev-bind") == 1 and "LIBGL_ALWAYS_SOFTWARE" not in args
+    allowed = {
+        "/usr/bin": Path("/usr/bin"),
+        "/lib64": Path("/lib64").resolve(),
+        "/usr/lib/x86_64-linux-gnu": Path("/usr/lib/x86_64-linux-gnu"),
+        "/usr/share/glvnd/egl_vendor.d/50_mesa.json": Path(
+            "/usr/share/glvnd/egl_vendor.d/50_mesa.json"
+        ),
+        "/etc/fonts": Path("/etc/fonts"),
+        "/etc/ld.so.cache": Path("/etc/ld.so.cache"),
+        "/etc/ssl/certs/ca-certificates.crt": Path("/etc/ssl/certs/ca-certificates.crt"),
+        "/opt/python": Path(sys.base_prefix).resolve(),
+        "/opt/packages": Path(sysconfig.get_path("purelib")).resolve(),
+        "/opt/blender": sandbox.BLENDER,
+        "/opt/weights/" + sandbox.WEIGHTS: Path.home() / ".cache/torch" / sandbox.WEIGHTS,
+        "/training": job.training,
+        "/run/judge.sock": endpoint,
+        "/tools/bin/check": sandbox.TOOLS / "tool",
+        "/tools/bin/propose": sandbox.TOOLS / "tool",
+    }
+    for name in ("__init__", "__main__", "model", "inputs", "scores"):
+        allowed[f"/tools/room_bench/{name}.py"] = sandbox.TOOLS / f"{name}.py"
+    if route == "C":
+        allowed["/tools/bin/fit"] = sandbox.TOOLS / "tool"
+        for name in ("editing", "fit"):
+            allowed[f"/tools/room_bench/{name}.py"] = sandbox.TOOLS / f"{name}.py"
+    mounts = [(args[i + 2], Path(args[i + 1])) for i, opt in enumerate(args) if opt == "--ro-bind"]
+    assert len(mounts) == len(allowed) and dict(mounts) == allowed
+    assert args.count("--bind") == 1 and args[args.index("--bind") + 1] == str(job.work)

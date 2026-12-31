@@ -1,11 +1,14 @@
-"""Builder commands. Neither takes a path to the original input room."""
+"""Builder commands restricted to staged training inputs."""
 
 import argparse
 import json
+import os
 import socket
 import sys
 from pathlib import Path
 from typing import Any
+
+TRAINING = Path("/training")
 
 
 def propose(endpoint: Path, data: bytes) -> dict[str, Any]:
@@ -27,15 +30,32 @@ def main() -> int:
     check_parser.add_argument("--out", type=Path, default=Path("checks"))
     for tool in (check_parser, tools.add_parser("propose")):
         tool.add_argument("model", type=Path, nargs="?", default=Path("room.glb"))
+    if os.environ.get("ROOM_ROUTE") == "C":
+        fitting = tools.add_parser("fit")
+        fitting.add_argument("name")
+        fitting.add_argument("--model", type=Path, default=Path("room.glb"))
+        fitting.add_argument("--out", type=Path, default=Path("fit.glb"))
+        fitting.add_argument("--scale", action="store_true")
     args = parser.parse_args()
     try:
-        data = args.model.read_bytes()
         if args.tool == "check":
             from .scores import check
 
-            report = check(Path("/training"), data, args.out)
+            report = check(TRAINING, args.model.read_bytes(), args.out)
+        elif args.tool == "fit":
+            from .editing import edit
+            from .fit import fit
+
+            report = edit(
+                TRAINING,
+                args.model,
+                args.out,
+                "fit",
+                {"name": args.name, "scale": args.scale},
+                lambda data, cameras: fit(data, cameras, args.name, scale=args.scale),
+            )
         else:
-            report = propose(Path("/run/judge.sock"), data)
+            report = propose(Path("/run/judge.sock"), args.model.read_bytes())
     except (OSError, ValueError, TypeError, KeyError) as exc:
         print(json.dumps({"error": str(exc)}))
         return 1

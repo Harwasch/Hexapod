@@ -211,3 +211,43 @@ def write_room(
     folder.mkdir()
     (folder / "room.glb").write_bytes(data)
     (folder / "room.json").write_text(report + "\n")
+
+
+def move_node(
+    data: bytes, name: str, transform: np.ndarray[tuple[int, int], np.dtype[np.float64]]
+) -> bytes:
+    """Apply a world-space change to one GLB node, carrying its collision children.
+
+    Only the JSON chunk changes. Preserve the original binary buffers, materials,
+    texture seams, extras and transforms of all other objects.
+    """
+    doc = header(data)
+    nodes = doc["nodes"]
+    matches = [node for node in nodes if node.get("name") == name]
+    if len(matches) != 1 or "mesh" not in matches[0]:
+        raise ValueError("expected one named mesh node")
+    node = matches[0]
+    children = node.get("extras", {}).get("collision", [])
+    if not isinstance(children, list):
+        children = []
+    if any(
+        nodes[i].get("name") not in children or nodes[i].get("children")
+        for i in node.get("children", [])
+    ):
+        raise ValueError("cannot move unrelated children")
+    scene = trimesh.load_scene(io.BytesIO(data), file_type="glb", process=False)
+    graph = scene.graph
+    parent = graph.transforms.parents[name]
+    world = graph[name][0]
+    local = np.linalg.solve(graph[parent][0], transform @ world)
+    for key in ("translation", "rotation", "scale"):
+        node.pop(key, None)
+    node["matrix"] = local.T.ravel().tolist()
+    encoded = json.dumps(doc, separators=(",", ":"), allow_nan=False).encode()
+    encoded += b" " * (-len(encoded) % 4)
+    rest = data[20 + struct.unpack_from("<I", data, 12)[0] :]
+    return (
+        struct.pack("<4sIII4s", b"glTF", 2, 20 + len(encoded) + len(rest), len(encoded), b"JSON")
+        + encoded
+        + rest
+    )

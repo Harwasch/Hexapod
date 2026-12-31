@@ -40,18 +40,26 @@ def distance() -> judge.Distance:
     return measure
 
 
-def check(training: Path, data: bytes, out: Path) -> Row:
+def training_scores(
+    data: bytes, cameras: list[Frame], metric: judge.Distance, out: Path | None = None
+) -> Row:
     scene = load_glb(data).geometry()
-    cameras = frames(training)
-    metric = distance()
     scores = judge._Scores(evidence=False)
-    out.mkdir()
+    if out is not None:
+        out.mkdir()
     for i, camera in enumerate(cameras):
         image = scores.measure(scene, camera, metric)
-        Image.fromarray(np.hstack((camera.image, image))).save(out / f"{i:03}.png")
+        if out is not None:
+            Image.fromarray(np.hstack((camera.image, image))).save(out / f"{i:03}.png")
+    metrics: Row = scores.result()["metrics"]
+    return metrics
+
+
+def check(training: Path, data: bytes, out: Path) -> Row:
+    cameras = frames(training)
     return {
         "training": len(cameras),
-        "metrics": scores.result()["metrics"],
+        "metrics": training_scores(data, cameras, distance(), out),
         "comparisons": str(out),
     }
 
