@@ -92,6 +92,13 @@ struct Link {
 
 struct Chain {
   std::deque<Link> map;
+  // Keep original phone points with the appearance they had in the
+  // aircraft camera. They must survive eviction and graph deformation.
+  std::deque<Link> controls;
+  double lastControl = -1e10, candidate = -1e10, candidateKey = -1e10;
+  V correction{};
+  Rotation rotation{};
+  bool pendingControl(double time) const { return time > candidate && time - candidate <= .35; }
   std::deque<Observation> recent;
   double length = 0, root = 0, variance = 0;
   V scaleDrift{};
@@ -111,6 +118,23 @@ struct Chain {
     if (!recent.empty() && recent.back().time == time)
       for (auto &m : recent.back().points)
         m.poseSigma = std::max(m.poseSigma, sigma);
+    if (anchored && sigma < .10 && !recent.empty() && recent.back().time == time &&
+        recent.back().points.size() >= 32) {
+      const auto &view = recent.back();
+      bool duplicate = false;
+      double floor = sigma;
+      for (auto &key : controls)
+        if (norm(key.view.pose.p - view.pose.p) < .18 &&
+            norm((key.view.pose.q.inverse() * view.pose.q).v) < .10)
+          duplicate = true;
+      for (auto &m : view.points)
+        floor = std::max(floor, m.poseSigma);
+      if (!duplicate && floor < .10) {
+        if (controls.size() == 32)
+          controls.pop_front();
+        controls.push_back({view, length, floor * floor});
+      }
+    }
     if (!map.empty() && map.back().view.time == time) {
       auto &key = map.back();
       key.variance = std::max(key.variance, commonVariance);
@@ -209,6 +233,49 @@ struct Chain {
   // Revisit a view only with geometric support from previously
   // triangulated points, independently of the new image pair.
   Fit revisit(const Image &frame, Pose guess, double time) {
+    // Relative keys constrain the deformation only. A control has an
+    // unbroken association to original surveyed points. Require the same
+    // correction in two different, non-frozen exposures. Never retire the
+    // inherited error here: the caller must still accept the capture.
+    if (commonVariance >= .01 && (pendingControl(time) || time - lastControl >= .25)) {
+      const Link *key = nullptr;
+      double score = .85;
+      for (const auto &k : controls) {
+        if (time - k.view.time < 1 || k.variance >= commonVariance)
+          continue;
+        auto &v = k.view;
+        double d = norm(v.pose.p - guess.p) + 3 * norm((v.pose.q.inverse() * guess.q).v);
+        if (d < score) {
+          score = d;
+          key = &k;
+        }
+      }
+      if (key) {
+        lastControl = time;
+        const auto &v = key->view;
+        auto points = follow(v.image, v.pose, v.points, frame, guess, 9, .85);
+        auto fit = consensus(frame.k, points, guess, false);
+        V shift = fit.pose.p - guess.p;
+        Rotation dq = fit.pose.q * guess.q.inverse();
+        if (fit.cells >= 6 && fit.count() >= 32 && 4 * fit.count() >= 3 * int(points.size()) &&
+            fit.rms <= 1.25 && norm(shift) <= .11 && norm(dq.v) <= .035) {
+          bool verified = pendingControl(time) && candidateKey == v.time &&
+                          norm(shift - correction) < .035 &&
+                          norm((dq * rotation.inverse()).v) < .01;
+          candidateKey = v.time;
+          candidate = time;
+          correction = shift;
+          rotation = dq;
+          if (verified) {
+            candidate = -1e10;
+            fit.surveyed = std::sqrt(key->variance);
+            return fit;
+          }
+          return {};
+        }
+        candidate = -1e10;
+      }
+    }
     if (time - lastLoop < 0.45)
       return {};
     const Link *near = nullptr;

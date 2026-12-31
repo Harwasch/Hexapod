@@ -45,6 +45,11 @@ static bool circuit(bool surveyed, bool occluded = false) {
                              : std::clamp(int(v) + int(generator() % 9) - 4, 0, 255);
     auto fit = c.revisit(live, guess, 366 + i * .1);
     best = std::max(best, fit.count());
+    if (fit.count() && fit.surveyed >= 0) {
+      if (i == 0 || 3 * std::sqrt(c.commonVariance) < before)
+        return false;
+      c.commit(366 + i * .1, fit.surveyed, true);
+    }
     if (i == 0 && 3 * std::sqrt(c.commonVariance) < before)
       return false;
   }

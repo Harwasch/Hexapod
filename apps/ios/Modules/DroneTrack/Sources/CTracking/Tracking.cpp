@@ -31,7 +31,7 @@ struct DTState {
   std::optional<Registration> search;
   Local local;
   bool retry = false;
-  bool mapped = false, pivoted = false;
+  bool mapped = false, pivoted = false, control = false;
   double lastAnchor = -1e10;
   bool ephemeral = false;
   double disagreement = 0, triangulatedSigma = 0;
@@ -257,7 +257,7 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
   Fit flow;
   s.retention = 1;
   s.ephemeral = false;
-  s.mapped = s.pivoted = false;
+  s.mapped = s.pivoted = s.control = false;
   s.local = {};
   s.triangulatedSigma = 0;
   if (!s.pad.ready && s.survey.ready) {
@@ -457,6 +457,14 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
       }
     }
     auto loop = s.chain.revisit(frame, guess.camera, time);
+    if (loop.count() && loop.surveyed >= 0) {
+      s.control = true;
+      s.triangulatedSigma = loop.surveyed;
+      loop.surveyed = -1; // no precision bonus from reusing a key
+      s.drift = 0;
+      s.retention = 1;
+      return loop;
+    }
     if (loop.count()) {
       // Old keyframes inherit the heading drift of their original leg.
       // Never feed that rotation back into the independent velocity
@@ -577,7 +585,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   // On a wide loop a single resection cannot reset the gauge.
   // Verify its correction on a subsequent independent picture.
   // A large or inconsistent correction remains an unconfirmed guess.
-  if (s->chain.commonVariance >= .01 && !s->mapped && s->drift == 0 && !prior.grounded &&
+  if (s->chain.commonVariance >= .01 && !s->control && !s->mapped && s->drift == 0 && !prior.grounded &&
       fit.support()) {
     V correction = fit.pose.p - guess.camera.p;
     if (!guess.valid || fit.cells < 6 || fit.count() < 32 || fit.rms > 1.25 ||
@@ -918,7 +926,7 @@ void dt_commit(DTState *s, double time, double sigma, int trusted) {
     return;
   }
   bool fixed = sigma < .1 && s->last && s->drift == 0 && !s->mapped && !s->ephemeral;
-  if (fixed && s->integral.active && c.commonVariance >= .01) {
+  if (fixed && s->integral.active) {
     // Rebase the relative integral only on confirmed return. The
     // global correction never retroactively improves old landmarks.
     auto &m = s->integral;
