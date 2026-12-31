@@ -301,3 +301,34 @@ extension AccountAccessTests {
     #expect(sent.first?.value(forHTTPHeaderField: "X-Organization") == org.uuidString.lowercased())
   }
 }
+
+extension AccountAccessTests {
+  @Test func providerRequiresSameCompanySessionAndBearer() async throws {
+    let allowed = #"{"recording":true,"provider":{"name":"Example","enabled":true}}"#
+    let server = PhoneServer([(200, allowed.replacingOccurrences(of: "Example", with: "Different")), (200, allowed)])
+    let keeper = AccountKeeper(store: VolatileStore())
+    var current = AccountSession(cookies: [:], jwt: "fixture", email: "test@example.com")
+    current.pending = PendingPrivacy(terms: [], deletionAt: nil)
+    current.profile = try JSONDecoder().decode(PhoneProfile.self, from: Data(profile.utf8))
+    current.privacy = try JSONDecoder().decode(PhonePrivacy.self, from: Data(allowed.utf8))
+    try keeper.set(current)
+    let gate = ProviderAccess(keeper: keeper, scope: keeper.scope, api: web, transport: server)
+    var request = URLRequest(url: web)
+    request.setValue("Bearer other", forHTTPHeaderField: "Authorization")
+    await #expect(throws: AccountError.unavailable) { try await gate.authorize(request) }
+    #expect(await server.requests.isEmpty)
+    request.setValue("Bearer fixture", forHTTPHeaderField: "Authorization")
+    await #expect(throws: AccountError.unavailable) { try await gate.authorize(request) }
+    #expect(await server.requests.count == 1)
+    await server.pause("privacy", method: "GET", after: 1)
+    let check = Task { [request] in
+      let result = try? await gate.authorize(request)
+      await server.done()
+      return result
+    }
+    try await server.waitForPause()
+    try keeper.set(nil)
+    await server.release()
+    #expect(await check.value == nil)
+  }
+}
