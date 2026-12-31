@@ -43,19 +43,26 @@ private func surveyPrefix(_ tracker: isolated DroneTracker) throws {
     let x = max(0, min(1, u))
     return x * x * (3 - 2 * x)
   }
-  func body(_ t: Double) -> XYZ {
-    world.launch.position + XYZ(-5 * ramp((t - 5) / 5), 2 * ramp((t - 0.5) / 2.5), 0)
+  // Retrace the path after a seven-picture interruption. Reacquire
+  // against the measured scan before reporting grounded again.
+  func body(_ time: Double) -> XYZ {
+    let t = min(time, 21 - time)
+    return world.launch.position + XYZ(-5 * ramp((t - 5) / 5), 2 * ramp((t - 0.5) / 2.5), 0)
   }
   var wide = 0
   var initial = 0
   var previous = 0.0
-  for i in 0..<108 {
+  var resumed = false
+  var home = false
+  var keys = 0
+  for i in 0..<211 {
     let t = Double(i) / 10
-    let heading = -Double.pi / 2 * ramp((t - 3) / 2)
-    let pitch = -0.65 * ramp((t - 4) / 2)
+    let u = min(t, 21 - t)
+    let heading = -Double.pi / 2 * ramp((u - 3) / 2)
+    let pitch = -0.65 * ramp((u - 4) / 2)
     let pose = SimulatedWorld.pose(at: body(t), yaw: heading, pitch: pitch)
     var f = world.render(camera: pose, time: t + 0.08, rgb: false).picture
-    if i >= 101 { f.luma = Array(repeating: 15, count: f.luma.count) }
+    if (101...107).contains(i) { f.luma = Array(repeating: 15, count: f.luma.count) }
     let v = (body(t + 0.005) - body(t - 0.005)) / 0.01
     let local = XYZ(v.x * cos(heading), v.y, -v.x * sin(heading))
     let packet = Telemetry(
@@ -65,12 +72,15 @@ private func surveyPrefix(_ tracker: isolated DroneTracker) throws {
       gimbalPitch: pitch, sourceOrder: UInt64(i))
     let fix = tracker.track(f, telemetry: packet)
     let z = tracker.takeDepth()
-    if i >= 101 { #expect(!fix.usableLock && z == nil) }
+    if (101...107).contains(i) { #expect(!fix.usableLock && z == nil) }
     if fix.usableLock {
       let radius = fix.positionBound(age: 0)
       let actual = distance(fix.body!.position - pose.position)
       #expect(actual <= radius, "frame \(i)")
       if i < 5 { initial += 1 }
+      if (108...126).contains(i) { resumed = true }
+      if i > 175 && tracker.mapStats?.anchored == 1 && fix.preciseCameraLock() { home = true }
+      if i < 101 { keys = max(keys, Int(tracker.mapStats?.keyframes ?? 0)) }
       if radius >= 0.30 {
         wide += 1
         #expect(z == nil && fix.camera == nil)
@@ -79,6 +89,9 @@ private func surveyPrefix(_ tracker: isolated DroneTracker) throws {
       previous = radius
     }
   }
-  print("Simulated survey stationary", initial, "wide", wide, "final bound", previous)
+  print("Simulated survey stationary", initial, "wide", wide, "final bound", previous, "keys", keys)
   #expect(initial > 0 && wide > 0)
+  #expect(resumed)
+  #expect(home)
+  #expect(keys > 0)
 }
