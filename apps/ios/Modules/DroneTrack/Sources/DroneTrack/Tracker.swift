@@ -83,6 +83,12 @@ public actor DroneTracker: DroneTracking {
   var fieldBearings: Int { navigation.bearings }
   private(set) var stereoPoints = 0
   private(set) var stereoInliers = 0
+  /// Maximum usable exposure radius in metres. Default to the 1 m
+  /// survey target. A tighter proved envelope can be set per picture.
+  /// This is an upper limit, never a permission to move.
+  private var positionBudget = 1.0
+  public func setPositionBudget(_ metres: Double) { positionBudget = metres }
+
   private let cameraOffset: SIMD3<Double>
 
   /// Vector from airframe centre to optical centre, in metres, in the
@@ -223,7 +229,7 @@ public actor DroneTracker: DroneTracking {
       navigation = Navigation()
     }
     var estimate = visual(
-      frame, telemetry: telemetry, engine: engine, lens: lens, gpsFix: gpsFix, failure: failure)
+      frame, telemetry: telemetry, engine: engine, lens: lens, failure: failure)
     if let weak = bridge.update(
       frame, telemetry, estimate,
       allowed: calibratedNoise == nil && calibrated && frame.lens.calibrated
@@ -233,31 +239,11 @@ public actor DroneTracker: DroneTracking {
       dt_drop_bridge(engine.handle, t)
       return weak
     }
-    if let noise = calibratedNoise {
-      let anchored = estimate.preciseCameraLock() && dt_stats(engine.handle).anchored != 0
-      let seen =
-        estimate.usableLock
-        && navigation.observe(estimate, launch: launchHeight, fixed: anchored, noise: noise)
-      if let gpsFix, let fixTime { navigation.fix(gpsFix, time: fixTime, noise: noise) }
-      if !seen, let camera = navigation.camera(offset: cameraOffset), let pose = camera.checked {
-        pending = nil
-        var map = [Float](repeating: 0, count: 64 * 36)
-        let field = dt_field(
-          engine.handle, lens, frame.luma, t, pose, noise.scale, noise.speed, noise.yawWalk, &map,
-          64, 36)
-        guard field.valid >= 0, let coarse = navigation.coast(field, noise: noise) else {
-          return failure
-        }
-        stereoPoints = Int(field.landmarks)
-        stereoInliers = Int(field.inliers)
-        estimate = navigation.resection(field, prior: coarse, offset: cameraOffset) ?? coarse
-        if field.valid > 0, field.relative > 0, coarse.usableLock {
-          pending = DepthView(
-            time: t, width: 64, height: 36, metres: map, lens: frame.lens,
-            camera: camera, relativeError: field.relative)
-          pending?.texture = min(1, Double(field.matches) / 168)
-        }
-      }
+    // A propagated packet pose may seed search. It never replaces a
+    // missing camera measurement or supplies clearance observations.
+    if let noise = calibratedNoise, estimate.preciseCameraLock() {
+      _ = navigation.observe(
+        estimate, launch: launchHeight, fixed: dt_stats(engine.handle).anchored != 0, noise: noise)
     }
     if estimate.usableLock {
       evidence = estimate.source == .camera ? .camera : navigation.evidence
@@ -269,6 +255,17 @@ public actor DroneTracker: DroneTracking {
         pending = nil
       }
     }
+    if estimate.usableLock {
+      estimate.requirePositionBound(below: positionBudget)
+      dt_recover(engine.handle, estimate.usableLock ? 0 : 1)
+      if !estimate.usableLock {
+        evidence = .none
+        pending = nil
+        bridge = HoverBridge()
+        return estimate
+      }
+      lastAccepted = estimate
+    }
     if pending?.time == t {
       pending?.positionBound = estimate.positionBound(age: max(0, t - estimate.time))
     }
@@ -277,7 +274,7 @@ public actor DroneTracker: DroneTracking {
 
   private func visual(
     _ frame: CameraFrame, telemetry: Telemetry?, engine: Engine, lens: DTLens,
-    gpsFix: SpinPosition?, failure: PoseEstimate
+    failure: PoseEstimate
   ) -> PoseEstimate {
     let t = frame.time
     var prior = DTPrior(
@@ -309,7 +306,7 @@ public actor DroneTracker: DroneTracking {
     var map = [Float](repeating: 0, count: w * h)
     let fit = dt_track(engine.handle, lens, frame.luma, t, prior, &map, Int32(w), Int32(h))
     let p = fit.pose
-    var camera = Pose(position: [p.p.x, p.p.y, p.p.z], rotation: [p.x, p.y, p.z, p.w])
+    let camera = Pose(position: [p.p.x, p.p.y, p.p.z], rotation: [p.x, p.y, p.z, p.w])
     guard fit.support > 0, camera.checked != nil, fit.error.isFinite else {
       speedCheck = SpeedCheck()
       pending = nil
@@ -322,7 +319,7 @@ public actor DroneTracker: DroneTracking {
       return failure
     }
     let b = fit.body
-    var body = Pose(position: [b.p.x, b.p.y, b.p.z], rotation: [b.x, b.y, b.z, b.w])
+    let body = Pose(position: [b.p.x, b.p.y, b.p.z], rotation: [b.x, b.y, b.z, b.w])
     // A shallow view of one facade can exchange pitch for height even
     // with dozens of inliers. Check the independent surveyed pad before
     // accepting a stationary solution or propagating any of its landmarks.
@@ -359,16 +356,6 @@ public actor DroneTracker: DroneTracking {
     var result = PoseEstimate(
       time: t, state: confidence > 0.5 ? .locked : .weak, body: body, camera: camera,
       velocity: velocity, error: fit.error, confidence: confidence)
-    // Fuse only after the independent visual lock gate. This correction
-    // cannot seed recognition, populate the landmark map or raise confidence.
-    if result.usableLock, telemetry?.flight != .grounded, let gpsFix {
-      let d = gpsFix.correction(from: body.position, error: fit.error)
-      body.position += d
-      camera.position += d
-      result.body = body
-      result.camera = camera
-      result.error = sqrt(fit.error * fit.error + (d * d).sum())
-    }
     // Rotate the raw speed independently of the visual velocity. Only
     // accepted, spin-anchored metric chords may teach the relative clock.
     var packet: SIMD3<Double>?
@@ -436,7 +423,6 @@ public actor DroneTracker: DroneTracking {
       pending?.texture = fit.texture
     }
     acquired = true
-    lastAccepted = result
     return result
   }
 

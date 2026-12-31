@@ -54,6 +54,7 @@ DTField dt_field(DTState *, DTLens, const uint8_t *, double, DTPose, double, dou
 double dt_floor(DTState *, double);
 void dt_commit(DTState *, double, double, int);
 double dt_projected_bound(const DTState *, double, double);
+void dt_recover(DTState *, int);
 void dt_drop_bridge(DTState *, double);
 int dt_rotation(DTLens, const uint8_t *, const uint8_t *, double, double, double);
 typedef struct {

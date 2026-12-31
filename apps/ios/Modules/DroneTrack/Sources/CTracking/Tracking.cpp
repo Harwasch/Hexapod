@@ -1,7 +1,5 @@
 #include "Chain.hpp"
 #include "Field.hpp"
-#include "Flow.hpp"
-#include "Integral.hpp"
 #include "Pad.hpp"
 #include "Pivot.hpp"
 #include "Search.hpp"
@@ -23,10 +21,10 @@ struct DTState {
   V velocity{}, cameraVelocity{};
   Rotation turn{};
   Guide guide;
-  Integral integral;
   double candidateTime = -1e10;
+  bool recovering = false;
+  std::optional<Pose> trusted;
   V candidateCorrection{};
-  Flow flow;
   Chain chain;
   std::optional<Registration> search;
   Local local;
@@ -62,9 +60,9 @@ static void loseTracks(DTState *s) {
 // the independent telemetry prediction available for subsequent search.
 void dt_reset(DTState *s) {
   s->guide = {};
-  s->integral = {};
+  s->recovering = false;
+  s->trusted.reset();
   s->candidateTime = -1e10;
-  s->flow = {};
   s->field = {};
   s->retry = false;
   s->chain = {};
@@ -295,7 +293,7 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
   // with no GPS hint. The plane is only a search warp. Registration
   // uses the original metric points and a second view confirms below.
   if (guess.valid && s.chain.commonVariance >= .01 && norm(guess.camera.p - s.pad.launch.p) < 5 &&
-      time - s.lastAnchor > .2) {
+      (time - s.lastAnchor > .2 || (s.candidateTime < time && time - s.candidateTime <= .35))) {
     s.lastAnchor = time;
     auto fixed = returningView(s.spin, frame, guess.camera, error);
     if (fixed.count() >= 32 && fixed.cells >= 6 && fixed.rms <= 1.25 &&
@@ -303,6 +301,20 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
       s.drift = 0;
       s.spinError = error;
       return fixed;
+    }
+  }
+  // Keep advancing the descriptor search even if correlated local
+  // matches are plentiful. Search is sliced across several pictures.
+  if (s.recovering && guess.valid && s.chain.connected) {
+    auto global = localize(s, frame, time);
+    if (global.count() >= 32 && global.cells >= 6 && !incompatible(global.pose, guess.camera)) {
+      auto fixed = anchor(s, frame, global.pose, error);
+      if (fixed.count() >= 32 && fixed.cells >= 6 && fixed.rms <= 1.25 &&
+          !incompatible(fixed.pose, global.pose)) {
+        s.drift = 0;
+        s.spinError = error;
+        return fixed;
+      }
     }
   }
   auto pivot = guess.valid ? pivotSeed(s.spin, frame, s.guide) : std::nullopt;
@@ -466,24 +478,22 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
       return loop;
     }
     if (loop.count()) {
-      // Old keyframes inherit the heading drift of their original leg.
-      // Never feed that rotation back into the independent velocity
-      // integral. Even two degrees would displace it 21 cm in six metres.
-      // Only the immutable spin can recalibrate the heading reference.
+      // Do not recalibrate heading on relative keys.
       s.guide.centre.p = guess.camera.p + (loop.pose.p - guess.camera.p) * 0.65;
       s.mapped = true;
       s.drift = s.chain.sigma();
       return loop;
     }
-    if (s.local.fit.support() >= 22 && s.local.fit.cells >= 5) {
+    if (s.local.metric >= 15 && s.local.fit.support() >= 22 && s.local.fit.cells >= 5) {
       s.mapped = true;
       s.drift = s.chain.sigma();
       s.retention = std::max(s.retention, s.local.portion);
       return s.local.fit;
     }
   }
-  if (!flow.count() && (s.search || !guess.valid || (s.last && !s.last->points.empty()) ||
-                        time - s.lastSearch > 0.45)) {
+  if (!(s.recovering && guess.valid && s.chain.connected) && !flow.count() &&
+      (s.search || !guess.valid || (s.last && !s.last->points.empty()) ||
+       time - s.lastSearch > 0.45)) {
     s.lastSearch = time;
     auto global = localize(s, frame, time);
     // A stuck compass or gimbal must not veto an otherwise well
@@ -513,7 +523,7 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
   }
   s.drift = s.guide.uncertainty();
   if (flow.count() && norm(flow.pose.p - guess.camera.p) < 0.055) {
-    flow.pose.p = flow.pose.p * 0.7 + guess.camera.p * 0.3;
+    s.mapped = true;
     return flow;
   }
   if (!s.pair || time - s.pair->time > 0.24)
@@ -537,33 +547,27 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   auto travel = s->guide.travel;
   auto armOffset = flip(prior.offset);
   auto oldCentre = s->guide.centre.p - s->guide.centre.q * armOffset;
-  auto oldExposure = s->integral.exposure;
-  double rate = time - s->guide.heading.last < 120 ? s->guide.heading.rate : 0;
-  const auto chord = s->integral.advance(prior, rate);
   auto guess = s->guide.advance(prior, time);
-  if (chord.valid && !s->guide.speedRejected) {
-    // Keep the independent heading and position on their own clock.
-    // Registration offsets, especially along the optical axis, must
-    // not integrate into the speed gain or rotate all future motion.
-    guess = chord;
-    oldCentre = oldExposure.p - oldExposure.q * armOffset;
-    s->guide.centre = chord.camera;
-    s->guide.valid = true;
-
-    prior.gimbal = s->guide.raw.gimbal;
-    prior.velocity = s->guide.raw.velocity;
+  if (s->last && time - s->last->time <= .24 && s->interval > 0 && !prior.grounded) {
+    const Pose &prev = s->last->pose;
+    const double dt = time - s->last->time;
+    Pose optical = prev;
+    optical.q = prev.q * Rotation{s->turn.v * std::min(1.5, dt / s->interval), s->turn.w};
+    V body = prev.p - prev.q * armOffset + s->velocity * dt;
+    if (guess.valid && !s->guide.speedRejected) {
+      V prediction = guess.camera.p - guess.camera.q * armOffset;
+      if (norm(prediction - body) < .06)
+        body = body + (prediction - body) * .25;
+      if (norm((optical.q.inverse() * guess.camera.q).v) < .09)
+        optical.q = guess.camera.q;
+    }
+    optical.p = body + optical.q * armOffset;
+    guess = {optical, true};
   }
-  // Integrate the body path once. Comparing the predicted camera centre
-  // with a prior exposure double-counts lever motion and decoder jitter.
-  if (guess.valid && s->chain.connected)
-    s->chain.step(guess.camera.p - guess.camera.q * armOffset - oldCentre,
-                  s->guide.calibration.calibratedDistance);
-  if (s->guide.speedRejected) {
-    loseTracks(s);
-    s->chain.variance += 0.0016;
-    s->pair.reset();
-    return {};
-  }
+  // Packet predictions are patch centres only. A discontinuity must
+  // not veto independent image geometry or set the translation scale.
+  if (s->guide.speedRejected && !s->last)
+    guess.valid = false;
   uint64_t light = 0, change = 0;
   bool comparable = s->previous.size() == frame.pixels.size();
   for (size_t i = 0; i < frame.pixels.size(); i++) {
@@ -585,8 +589,8 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   // On a wide loop a single resection cannot reset the gauge.
   // Verify its correction on a subsequent independent picture.
   // A large or inconsistent correction remains an unconfirmed guess.
-  if (s->chain.commonVariance >= .01 && !s->control && !s->mapped && s->drift == 0 && !prior.grounded &&
-      fit.support()) {
+  if (s->chain.commonVariance >= .01 && !s->control && !s->mapped && s->drift == 0 &&
+      !prior.grounded && fit.support()) {
     V correction = fit.pose.p - guess.camera.p;
     if (!guess.valid || fit.cells < 6 || fit.count() < 32 || fit.rms > 1.25 ||
         incompatible(fit.pose, guess.camera)) {
@@ -603,21 +607,24 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
       }
     }
   }
-  if (chord.valid && s->chain.connected && !prior.grounded && !prior.landing) {
-    // A later pair can restore local motion even after the last
-    // keyframe has left the image. It can never close a global loop.
-    Fit rays = s->flow.check(frame, chord.camera, time);
-    if (rays.support() && (s->mapped || s->ephemeral || !fit.support() || s->drift > 0)) {
-      if (!s->mapped || fit.support() < rays.support()) {
-        fit = std::move(rays);
-        s->mapped = true;
-        s->ephemeral = false;
-        s->retention = std::min(1., fit.support() / 100.);
-      }
-    }
-    if (s->mapped || s->drift > 0) {
-      s->drift = std::max({s->drift, s->chain.sigma(), s->integral.sigma()});
-    }
+  if (s->chain.connected) {
+    V change{};
+    if (s->last && fit.support()) {
+      auto &prev = s->last->pose;
+      change = fit.pose.p - prev.p - (fit.pose.q * armOffset - prev.q * armOffset);
+    } else if (guess.valid)
+      change = guess.camera.p - guess.camera.q * armOffset - oldCentre;
+    // Visual scale uncertainty is not calibrated away by agreeing
+    // velocity packets. A reversal cannot erase a correlated bias.
+    s->chain.step(change, 0);
+    if (s->mapped || s->drift > 0)
+      s->drift = std::max(s->drift, s->chain.sigma());
+  }
+  if (!s->last && s->trusted && fit.support() && norm(fit.pose.p - s->trusted->p) > .15 &&
+      !s->control && !s->mapped) {
+    // A global match across a blackout is a proposal, not a jump.
+    if (!guess.valid || incompatible(fit.pose, guess.camera))
+      fit = {};
   }
   if (guess.valid)
     s->pair = Observation{frame, guess.camera, {}, time};
@@ -633,7 +640,8 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
     loseTracks(s);
     return {};
   }
-  s->search.reset();
+  if (!s->recovering || !s->mapped)
+    s->search.reset();
   if (!s->ephemeral && fit.count() >= 12 && (!s->mapped || s->local.metric >= 15))
     s->window.adjust(frame, fit);
   // Gimbal is a rotation about body right, never the drone's own yaw.
@@ -670,14 +678,10 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
       turn = {turn.v * (-1), -turn.w};
     s->turn = turn;
     V visual = delta * (1 / dt);
-    // Gate against the visual solution first. Even a plausible bad packet
-    // can move the vertical estimate by at most 4 mm.
+    // Pressure height is a gate on drift outside its 14 cm sensor envelope.
     double altitude = -prior.altitude - (fit.pose.p.y - arm.y);
-    if (std::abs(altitude) < 0.1)
-      fit.pose.p.y += 0.04 * altitude;
-    V speed = body.q * flip(prior.velocity);
-    if (norm(speed - visual) < 0.6)
-      visual = visual * 0.8 + speed * 0.2;
+    if (s->mapped && std::isfinite(altitude))
+      s->drift = std::max(s->drift, std::max(0., std::abs(altitude) - .14) / 3);
     s->velocity = s->interval > 0 ? s->velocity * 0.35 + visual * 0.65 : visual;
     s->cameraVelocity = s->velocity + swing * (1 / dt);
     s->interval = dt;
@@ -741,7 +745,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
       range * (spinSigma + fit.rms / frame.k.fx) / std::sqrt(std::max(1., fit.cells / 2.));
   // A small reprojection RMS can hide a large translation when
   // orientation and translation are correlated, e.g. through a doorway.
-  // Keep the disagreement with the independent motion integral until
+  // Keep the disagreement with the short motion prediction until
   // several observations agree, even if registration reset the drift.
   if (guess.valid && s->drift == 0) {
     double innovation = norm(fit.pose.p - guess.camera.p);
@@ -816,6 +820,10 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   if (!pitchValid && (body.q * V{0, 1, 0}).y < 0.86)
     confidence = 0;
   int count = fit.support();
+  if (s->mapped && confidence > .5) {
+    s->guide.valid = true;
+    s->guide.centre = fit.pose;
+  }
   if (s->ephemeral)
     fit.inliers.clear();
   s->last = Observation{std::move(frame), fit.pose, std::move(fit.inliers), time};
@@ -826,9 +834,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   s->last->angular = fit.rms / regions;
   s->last->endpoint = range * std::hypot(spinSigma, fit.rms / s->last->image.k.fx) / regions;
   auto &landmarks = s->local.landmarks;
-  if (!s->mapped && s->drift == 0)
-    landmarks = s->last->points;
-  else if (s->mapped) {
+  if (s->mapped) {
     // The local fit and the independent bearing fit can differ.
     // Keep only landmarks consistent with the chosen camera.
     auto &view = *s->last;
@@ -846,7 +852,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   if (s->chain.bridge(time) || s->mapped || s->drift == 0) {
     s->chain.lastVisual = time;
     if (!s->ephemeral && (s->mapped || s->drift == 0))
-      s->chain.append(*s->last, landmarks, error, confidence > .5);
+      s->chain.append(*s->last, s->mapped ? landmarks : s->last->points, error, confidence > .5);
     else
       s->chain.append(*s->last, {});
   }
@@ -878,6 +884,8 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
 
 // A hover bridge is strictly an output. Even if a weak visual fit
 // survived, its pixels and points must not become a new baseline.
+void dt_recover(DTState *s, int needed) { s->recovering = needed != 0; }
+
 void dt_drop_bridge(DTState *s, double time) {
   auto &chain = s->chain;
   if (!chain.recent.empty() && chain.recent.back().time == time)
@@ -926,25 +934,29 @@ void dt_commit(DTState *s, double time, double sigma, int trusted) {
     return;
   }
   bool fixed = sigma < .1 && s->last && s->drift == 0 && !s->mapped && !s->ephemeral;
-  if (fixed && s->integral.active) {
-    // Rebase the relative integral only on confirmed return. The
-    // global correction never retroactively improves old landmarks.
-    auto &m = s->integral;
-    V correction = s->last->pose.p - m.exposure.p;
-    if (norm(correction) < .15) {
-      m.position = m.position + correction;
-      m.exposure = s->last->pose;
-      m.datum = m.position;
-      m.elapsed = m.distance = m.missedVariance = 0;
+  if (s->last)
+    s->trusted = s->last->pose;
+  c.commit(time, sigma, fixed);
+  // Extend the rolling window onto previously unseen walls even while
+  // the phone is still in view. Never add stereo points to the archived
+  // control. Check the final absolute fit before accepting each ray.
+  if (fixed && !c.recent.empty() && c.recent.back().time == time &&
+      s->local.metric >= 15 && norm(s->local.fit.pose.p - s->last->pose.p) < .025) {
+    auto &v = c.recent.back();
+    for (auto m : s->local.landmarks) {
+      if (v.points.size() >= 260)
+        break;
+      auto q = v.pose.local(m.point);
+      if (q.z < .2 || v.image.k.project(q).squared(m.pixel) > 2.25)
+        continue;
+      m.poseSigma = std::max(m.poseSigma, sigma);
+      v.points.push_back(m);
     }
   }
-  c.commit(time, sigma, fixed);
-  if (fixed && s->guide.raw.grounded)
-    s->integral.start(s->pad.launch, s->last->pose, s->guide.raw);
 }
 double dt_projected_bound(const DTState *s, double base, double distance) {
   return 3 * std::sqrt(std::max(base * base / 9, s->chain.commonVariance) +
-                       s->chain.growth(distance, s->guide.calibration.calibratedDistance));
+                       s->chain.growth(distance, 0));
 }
 
 DTMapStats dt_stats(const DTState *s) {

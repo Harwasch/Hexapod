@@ -357,6 +357,79 @@ inline Pose exposure(const Observation &old, const Image &frame, Pose pose,
   return winner;
 }
 
+inline Image reduced(const Image &src) {
+  Image dst = src;
+  int w = src.k.w;
+  auto &k = dst.k;
+  k.w /= 2;
+  k.h /= 2;
+  k.fx /= 2;
+  k.fy /= 2;
+  k.cx = (k.cx - .5) * .5;
+  k.cy = (k.cy - .5) * .5;
+  dst.pixels.resize(k.w * k.h);
+  for (int j = 0; j < k.h; ++j)
+    for (int i = 0; i < k.w; ++i) {
+      auto p = src.pixels.data() + 2 * (j * w + i);
+      dst.pixels[j * k.w + i] = (p[0] + p[1] + p[w] + p[w + 1] + 2) / 4;
+    }
+  return dst;
+}
+
+// Fit a single six-axis pose over previously measured points. Score
+// each live feature once even when it survived in several keyframes.
+// New stereo points from the current exposure cannot vote in this fit.
+inline Fit resect(const Chain &chain, const Image &frame, Pose seed) {
+  Matches matches;
+  bool occupied[48 * 27] = {};
+  auto add = [&](const Matches &rays) {
+    for (auto &ray : rays) {
+      int x = int(ray.pixel.x * 48 / frame.k.w);
+      int y = int(ray.pixel.y * 27 / frame.k.h);
+      if (x < 0 || x >= 48 || y < 0 || y >= 27 || occupied[y * 48 + x])
+        continue;
+      matches.push_back(ray);
+      occupied[y * 48 + x] = true;
+    }
+  };
+  const Observation *primary = nullptr;
+  int budget = 3;
+  for (auto it = chain.recent.rbegin(); it != chain.recent.rend() && budget; ++it) {
+    if (it->points.empty() || norm((it->pose.q.inverse() * seed.q).v) > .25)
+      continue;
+    if (!primary)
+      primary = &*it;
+    else if (primary->time - it->time < .15)
+      continue;
+    add(follow(it->image, it->pose, it->points, frame, seed, 6, .80));
+    --budget;
+    if (matches.size() >= 145)
+      break;
+  }
+  if (!primary)
+    return {};
+  // A biased velocity, an old gimbal report or a fast pan can put
+  // correct bearings outside the full-size patch search.
+  if (matches.size() < 28 && frame.k.w >= 240 && primary->image.k.w >= 240) {
+    auto coarse = primary->points;
+    for (auto &m : coarse)
+      m.pixel = {(m.pixel.x - .5) * .5, (m.pixel.y - .5) * .5};
+    auto small = reduced(frame);
+    auto rays = follow(reduced(primary->image), primary->pose, coarse, small, seed, 10, .82);
+    auto fit = consensus(small.k, rays, seed, false);
+    if (fit.count() >= 15 && fit.cells >= 4 && norm(fit.pose.p - seed.p) < .10 &&
+        norm((seed.q.inverse() * fit.pose.q).v) < .045) {
+      add(follow(primary->image, primary->pose, primary->points, frame, fit.pose, 4, .80));
+      seed = fit.pose;
+    }
+  }
+  auto measured = consensus(frame.k, matches, seed, false);
+  if (measured.count() < 15 || measured.cells < 4 || measured.count() * 2 < int(matches.size()) ||
+      measured.rms > 1.5)
+    return {};
+  return measured;
+}
+
 struct Local {
   Fit fit;
   Matches landmarks;
@@ -383,14 +456,12 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
   Pose pose = exposure(last, frame, prediction, grid);
   // Reproject the previous submap first. Unlike pairwise flow, these
   // points have a metric depth determined before this frame arrived.
-  auto m = follow(last.image, last.pose, last.points, frame, pose, 5, 0.80);
-  auto measured = consensus(frame.k, m, pose, false);
+  auto measured = resect(chain, frame, pose);
   Local result;
-  if (measured.count() >= 15 && measured.cells >= 4 && measured.count() * 2 >= int(m.size()) &&
-      norm(measured.pose.p - pose.p) < 0.07 &&
+  if (measured.count() >= 15 && measured.cells >= 4 && norm(measured.pose.p - pose.p) < 0.07 &&
       norm((measured.pose.q.inverse() * pose.q).v) < 0.035) {
     result.metric = measured.count();
-    pose = interpolate(pose, measured.pose, 0.35);
+    pose = measured.pose;
     result.fit = std::move(measured);
     result.fit.rms = result.fit.rms * result.fit.rms * result.metric;
   }
@@ -400,7 +471,7 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
     if (&v == &last)
       break;
     double d = norm(v.pose.p - pose.p);
-    if (d > .065 && d < 0.35 && norm((v.pose.q.inverse() * pose.q).v) < .12) {
+    if (!v.points.empty() && d > .065 && d < 0.35 && norm((v.pose.q.inverse() * pose.q).v) < .12) {
       base = &v;
       break;
     }
@@ -412,7 +483,7 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
     double full = norm(base->pose.p - pose.p);
     for (auto &v : chain.recent) {
       double d = norm(v.pose.p - pose.p);
-      if (d > full * .4 && d < full * .75 && &v != &last &&
+      if (!v.points.empty() && d > full * .4 && d < full * .75 && &v != &last &&
           norm((v.pose.q.inverse() * pose.q).v) < .12) {
         mid = &v;
         break;
@@ -475,7 +546,9 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
       continue;
     fit.inliers.push_back({prior, p});
     fit.rms += frame.k.project(r).squared(p);
-    result.landmarks.push_back({point, p});
+    // A stereo point inherits the worse endpoint. Never treat a
+    // re-observation of this stretch as independent scale evidence.
+    result.landmarks.push_back({point, p, std::sqrt(chain.commonVariance)});
   }
   int cells = 0;
   for (bool x : occupied)
@@ -494,7 +567,8 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
     result.partial = true;
   if (confirmed >= 12 && valid >= 22 && cells >= 5 && valid * 4 >= checked &&
       std::abs(yaw) < 0.02) {
-    fit.pose.q = Rotation{{0, yaw * .5, 0}, 1} * fit.pose.q;
+    if (!result.metric)
+      fit.pose.q = Rotation{{0, yaw * .5, 0}, 1} * fit.pose.q;
     fit.cells = std::max(cells, fit.cells);
     fit.bearings = valid;
     fit.rms += residual;

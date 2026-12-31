@@ -117,3 +117,21 @@ private func surveyPrefix(_ tracker: isolated DroneTracker) throws {
   }
   #expect(loose > 0)
 }
+
+@Test func recoveryDoesNotRelabelTheQualityOfAnUnusableFix() {
+  let pose = Room.pose()
+  var fix = PoseEstimate(
+    time: 366, state: .locked, body: pose, camera: pose, velocity: .zero, error: 5.52 / 3,
+    confidence: 0.91)
+  for limit in [0.30, 1.0, Double.nan, Double.infinity, -1] {
+    var rejected = fix
+    rejected.requirePositionBound(below: limit)
+    #expect(rejected.state == .lost && rejected.body == nil && rejected.camera == nil)
+    #expect(rejected.error == fix.error && rejected.confidence == 0.91 && !rejected.usableLock)
+  }
+  fix.error = 0.20
+  fix.requirePositionBound(below: 1)
+  #expect(fix.usableLock)
+  fix.requirePositionBound(below: 0.30)
+  #expect(fix.state == .lost)
+}

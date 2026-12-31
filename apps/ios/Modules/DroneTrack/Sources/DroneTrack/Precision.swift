@@ -18,3 +18,17 @@ extension PoseEstimate {
     }
   }
 }
+
+extension PoseEstimate {
+  // Keep support and sigma for diagnostics. No old transform may leak
+  // through a consumer which only tests for a non-nil body or camera.
+  mutating func requirePositionBound(below radius: Double) {
+    guard state == .locked else { return }
+    if !radius.isFinite || !(positionBound(age: 0) < radius) {
+      state = .lost
+      body = nil
+      camera = nil
+      velocity = nil
+    }
+  }
+}
