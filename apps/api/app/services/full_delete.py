@@ -507,20 +507,17 @@ def finish_accounts(
     done = 0
     from app.services import place_retention
 
+    personal = Account.principal_id.is_not(None)
+    if audit.enabled(db):
+        personal &= (Account.deleted_at <= now - place_retention.RETENTION) | ~select(
+            Person.id
+        ).where(Person.principal_id == Account.principal_id).exists()
     pending = (
         select(Account)
         .where(
             Account.deleted_at.is_not(None),
             or_(
-                (
-                    Account.principal_id.is_not(None)
-                    & (
-                        (Account.deleted_at <= now - place_retention.RETENTION)
-                        | ~select(Person.id)
-                        .where(Person.principal_id == Account.principal_id)
-                        .exists()
-                    )
-                ),
+                personal,
                 (Account.kind == "team")
                 & (Account.deleted_at <= now - place_retention.RETENTION)
                 & ~select(DeletionReceipt.id)
@@ -563,6 +560,8 @@ def finish_accounts(
             db.execute(delete(InviteDelivery).where(InviteDelivery.account_id == account.id))
             audit.record(db, account.id, "organization.purged", account.id)
         else:
+            if person:
+                audit.record(db, account.id, "person.purged", person.id)
             erase_identity(db, person, addresses)
             audit.record(db, account.id, "account.purged", account.id)
         account.settings = {}
