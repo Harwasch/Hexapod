@@ -85,7 +85,7 @@ def test_quaternion_sign_is_not_a_turn():
 
 
 def test_pitch_is_measured_relative_to_body_yaw():
-    sample = row()
+    sample = row(1)
     s, c = math.sin(0.6), math.cos(0.6)
     u, v = math.sin(-0.12), math.cos(-0.12)
     sample["body"]["rotation"] = [0, s, 0, c]
