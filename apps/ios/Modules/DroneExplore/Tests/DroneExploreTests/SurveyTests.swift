@@ -1,0 +1,224 @@
+import DroneKit
+import DroneSimulated
+import Testing
+
+@testable import DroneExplore
+
+private func observation(_ x: Double, _ time: Double, _ error: Double?) -> DepthView {
+  var depth = DepthView(
+    time: time, width: 1, height: 1, metres: [0],
+    lens: SimulatedWorld.lens, camera: SimulatedWorld.pose(at: .init(x, 1.4, 0), yaw: 0),
+    relativeError: 0)
+  depth.positionBound = error
+  depth.clearRanges = ClearRanges(metres: [4], confidence: [0.95])
+  return depth
+}
+
+@Test func surveyEvidenceNeedsTwoDifferentOriginsAndCaptureError() {
+  let world = SimulatedWorld(site: .factory)
+  let p = Point(0.25, 1.4, -3)
+  for bound: Double? in [0.04, nil, .nan, 1.1] {
+    var map = Survey(volume: Volume(space: world.space, launch: world.launch.position))
+    map.volume.atlas = SurveyGrid(world.space)
+    map.observe(observation(-0.25, 0, bound))
+    var empty = observation(1, 1, bound)
+    empty.clearRanges?.metres[0] = .nan
+    map.observe(empty)
+    map.observe(observation(-0.25, 2, bound))
+    map.observe(observation(0.25, 1, bound))
+    #expect(map.volume.atlas?.covers(p, p) == false)
+    map.observe(observation(0.25, 3, bound))
+    #expect(map.volume.atlas?.covers(p, p) == (bound == 0.04))
+    var hit = observation(0.25, 4, 0)
+    hit.clearRanges = nil
+    hit.metres = [3]
+    map.observe(hit)
+    #expect(map.volume.atlas?.covers(p, p) == false)
+  }
+}
+
+@Test func gpsNeedsEarlierEvidenceAndContinuousClearance() {
+  let w = SimulatedWorld(site: .factory)
+  var grid = SurveyGrid(w.space)
+  for x in -12...24 {
+    for z in -12...12 {
+      grid.columns[SurveyGrid.id(x, z)] = SurveyGrid.Column(open: 0xffff)
+    }
+  }
+  grid.time = 3
+  var map = Volume(space: w.space, launch: w.launch.position)
+  map.atlas = grid
+  let p = Point(0, 2, 0)
+  let q = Point(2, 2, 0)
+  let h = Point(repeating: 1.7)
+  #expect(!map.preservesClearance(from: p, to: q, halfExtents: h, provedBy: 2))
+  #expect(map.preservesClearance(from: p, to: q, halfExtents: h, provedBy: 3))
+  #expect(!map.preservesClearance(from: p, to: q - Point(0, 0.1, 0), halfExtents: h, provedBy: 3))
+  map.atlas?.columns[SurveyGrid.id(10, 0)]?.blocked = 1 << 6
+  #expect(!map.preservesClearance(from: p, to: q, halfExtents: h, provedBy: 3))
+}
+
+@Test func wideBeforeDetailAndFreshnessAcrossBattery() throws {
+  let w = SimulatedWorld(site: .factory)
+  let p = AreaProposal(
+    id: "test", name: "site", source: .plan, outline: w.space.outline, error: 0.1)
+  let a = try #require(p.confirmedByPersonPress(shown: p, at: 1))
+  let m = Mission(scan: [a], mayFly: [a], detail: .fine, heightLimit: 6)
+  #expect(m.usesStrips)
+  var pass = WidePass(mission: m, home: .init(0, 1.2, 0), ceiling: 6)
+  pass.choose(from: pass.home, speed: 1)
+  #expect(!pass.near)
+  #expect(pass.lanes.count == 2)
+  #expect(abs(pass.lanes.first!.y) < 0.01)
+  let near = try #require(pass.strips.first { $0.near })
+  pass.lanes = []
+  pass.strips = [near]
+  pass.choose(from: pass.home, speed: 1)
+  #expect(pass.near)
+  #expect(pass.closeHeight < pass.desiredHeight)
+  let strip = Strip(start: .init(0, 0), end: .init(10, 0), width: 2, near: false, area: 0)
+  var seen = Detail()
+  let before = strip.value(from: pass.home, observed: seen, speed: 1)
+  for i in 0...10 {
+    for k in -1...0 {
+      seen.overview[.init(i, k)] = Sight(direction: .init(0, -1, 0), covered: true)
+    }
+  }
+  #expect(before.score > 0)
+  #expect(strip.value(from: pass.home, observed: seen, speed: 1).score == 0)
+  #expect(
+    strip.value(from: .init(12, 1, 0), observed: Detail(), speed: 1).waypoints.first == strip.end)
+}
+
+@Test func slopeAtTheEdgeOfTheLiftIsNotAStep() throws {
+  let w = SimulatedWorld(site: .property, seed: 2)
+  let scan = w.spinScan(rgb: false, extended: true)
+  var map = Survey(volume: Volume(space: w.space, launch: w.launch.position))
+  for frame in scan.keyframes { map.observe(frame.depth, spin: true) }
+  try map.volume.mesh(scan)
+  let h = Point(0.668, 0.53, 0.668)
+  let p = w.launch.position
+  let up = Point(0, 1, 0)
+  #expect(map.volume.freeTravel(from: p, along: up, halfExtents: h, limit: 1.32) == 1.32)
+  var obstacle = scan
+  obstacle.vertices.append(.init(0.64, 0.10, 0))
+  try map.volume.mesh(obstacle)
+  #expect(map.volume.freeTravel(from: p, along: up, halfExtents: h, limit: 1.32) == 0)
+}
+
+@Test func reLockKeepsTheRecoveredBearingInsteadOfUndoingTheTurn() throws {
+  let w = SimulatedWorld(site: .property)
+  let p = AreaProposal(
+    id: "site", name: "Site", source: .plan, outline: w.space.outline, error: 0.1)
+  let area = try #require(p.confirmedByPersonPress(shown: p, at: 1))
+  let mission = Mission(scan: [area], mayFly: [area], detail: .overview, heightLimit: 12)
+  let start = Point(0, 2, 0)
+  let map = Volume(space: w.space, launch: w.launch.position)
+  var pass = WidePass(mission: mission, home: start, ceiling: 12)
+  pass.lanes = [Flat(0, -10)]
+  func step(_ t: Double, yaw: Double, quality: Double) -> FlightWish {
+    let pose = SimulatedWorld.pose(at: start, yaw: yaw)
+    let fix = PoseEstimate(
+      time: t, state: .locked, body: pose, camera: pose, velocity: .zero, error: 0.08,
+      confidence: quality)
+    return pass.wish(
+      map: map, profile: SimulatedWorld.profile, body: pose, pose: fix, remaining: 480, now: t)
+  }
+  _ = step(1, yaw: 0, quality: 0.58)
+  let searching = step(2, yaw: 0.35, quality: 0.58)
+  #expect(searching.turn > 0)
+  #expect(searching.velocity == .zero)
+  let found = step(2.2, yaw: 0.5, quality: 0.73)
+  #expect(found.turn == 0)
+  #expect(abs(pass.cameraBias - 0.5) < 1e-6)
+  #expect(found.velocity == .zero)  // a landmark alone supplies no depth
+}
+
+@Test func stationHeightIncludesTheCaptureUncertaintyOfAcceptedViews() {
+  let world = SimulatedWorld(home: 7)
+  var map = Survey(volume: Volume(space: world.space, launch: world.launch.position))
+  map.observe(observation(0, 2, 0.06))
+  map.observe(observation(0, 1, 1.0))
+  map.observe(observation(0, 3, .nan))
+  map.observe(observation(0, 4, 0.02))
+  #expect(map.volume.captureBound == 0.06)
+}
+
+@Test func coarseSweepsCannotIgnoreMeshOrLostFinePages() throws {
+  let w = SimulatedWorld(site: .factory)
+  var map = Volume(space: w.space, launch: w.launch.position)
+  var grid = SurveyGrid(w.space)
+  for x in -5...12 {
+    for z in -5...5 {
+      grid.columns[SurveyGrid.id(x, z)] = SurveyGrid.Column(open: 0xffff)
+    }
+  }
+  map.atlas = grid
+  let p = Point(0, 2, 0)
+  let v = Point(1, 0, 0)
+  func travel(_ volume: Volume) -> Double {
+    volume.freeTravel(from: p, along: v, halfExtents: .init(repeating: 0.4), limit: 2)
+  }
+  #expect(travel(map) == 2)
+  var lost = map
+  lost.evidence.close(Key(p).tile)
+  #expect(travel(lost) == 0)
+  let obstacle = SpinScan(
+    vertices: [.init(1.4, 2, 0)], triangles: [], keyframes: [], launch: w.launch)
+  try map.mesh(obstacle)
+  #expect(travel(map) < 1.1)
+}
+
+@Test func overlappingOuterStripLooksAcrossTheLane() throws {
+  let world = SimulatedWorld(site: .factory)
+  let p = AreaProposal(
+    id: "site", name: "Site", source: .plan, outline: world.space.outline, error: 0.1)
+  let area = try #require(p.confirmedByPersonPress(shown: p, at: 1))
+  let mission = Mission(scan: [area], mayFly: [area], detail: .overview, heightLimit: 6)
+  var pass = WidePass(mission: mission, home: .init(0, 2, 0), ceiling: 6)
+  pass.lanes = [.init(-50, -5), .init(50, -5)]
+  let body = SimulatedWorld.pose(at: .init(-50, 3.2, -5), yaw: 0)
+  let fix = PoseEstimate(time: 1, state: .locked, body: body, error: 0.15, confidence: 0.7)
+  let map = Volume(space: world.space, launch: world.launch.position)
+  _ = pass.wish(
+    map: map, profile: SimulatedWorld.profile, body: body, pose: fix, remaining: 480, now: 1)
+  #expect(pass.broadside && pass.cameraBias < -1)
+  #expect(pass.lanes == [.init(50, -5)])
+}
+
+@Test func surveyLayerShowsOnlyFullIntervalsAndLosesCoverageOnPageFailure() {
+  let w = SimulatedWorld(site: .factory)
+  var grid = SurveyGrid(w.space)
+  var volume = Volume(space: w.space, launch: w.launch.position)
+  for x in -2...2 {
+    for z in -2...2 {
+      grid.columns[SurveyGrid.id(x, z)] = SurveyGrid.Column(open: 0x1ff, blocked: 1 << 9)
+    }
+  }
+  var detail = Detail()
+  detail.close[.zero] = Sight(direction: Point(0, -1, 0), covered: true)
+  let cells = grid.topView(volume: volume, profile: SimulatedWorld.profile, detail: detail).cells
+  #expect(cells.count == 1)
+  #expect(cells.first?.coverage == 1)
+  #expect(cells.first?.roof == true)
+  volume.evidence.close(Key(Point(0, 2, 0)).tile)
+  #expect(
+    grid.topView(volume: volume, profile: SimulatedWorld.profile, detail: detail).cells.isEmpty)
+}
+
+@Test func progressKeepsCoarseAndCloseSeparateAfterAnAreaEdit() throws {
+  let world = SimulatedWorld(site: .factory)
+  let p = AreaProposal(
+    id: "site", name: "Site", source: .plan, outline: world.space.outline, error: 0.1)
+  let area = try #require(p.confirmedByPersonPress(shown: p, at: 1))
+  var detail = Detail()
+  let sight = Sight(direction: Point(0, -1, 0), covered: true)
+  detail.overview[.zero] = sight
+  detail.overview[.init(3, 3)] = sight
+  detail.overview[.init(65, 65)] = sight
+  detail.close[.zero] = sight
+  let wide = Mission(scan: [area], mayFly: [area], detail: .overview, heightLimit: 6)
+  let fine = Mission(scan: [area], mayFly: [area], detail: .fine, heightLimit: 6)
+  #expect(detail.coverage(in: wide) == 1)
+  #expect(detail.coverage(in: fine) == 0.5)
+}
