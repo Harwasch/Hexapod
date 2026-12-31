@@ -75,7 +75,7 @@ extension Volume {
       }
     }
     guard plane.slope <= 0.14, top - bottom <= 0.10, oldest >= 0,
-      mission?.allows(from: p, to: Point(p.x, bottom, p.z), halfExtents: h) != false
+      permitted(p, Point(p.x, bottom, p.z), h)
     else { return .blocked }
     return .clear(surfaceHeight: plane.height, seenAt: oldest)
   }

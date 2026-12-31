@@ -9,6 +9,7 @@ struct Volume: FreeSpace {
   // Negative = solid. Three distinct observations through it to re-open.
   var evidence = Tiles()
   var mission: Mission?
+  var parcel: Mission?
   var limit = Double.infinity
   var weak: Set<Key> = []
   var firstRange: [Key: Point] = [:]
@@ -60,7 +61,9 @@ struct Volume: FreeSpace {
   }
 
   func permitted(_ a: Point, _ b: Point, _ h: Point) -> Bool {
-    guard !invalidPoles, mission?.allows(from: a, to: b, halfExtents: h) != false else {
+    guard !invalidPoles, parcel?.allows(from: a, to: b, halfExtents: h) != false,
+      mission?.allows(from: a, to: b, halfExtents: h) != false
+    else {
       return false
     }
     for i in poles.indices {

@@ -171,3 +171,24 @@ import Testing
   #expect(path.last == b)
   for (u, v) in zip([a] + path, path) { #expect(map.clear(u, v, box)) }
 }
+
+@Test func completedParcelRemainsAFence() async throws {
+  let w = SimulatedWorld()
+  let p = AreaProposal(
+    id: "parcel", name: "Parcel", source: .parcel,
+    outline: [.init(-1, -1), .init(1, -1), .init(1, 1), .init(-1, 1)], error: 0.1)
+  let m = AreaProposal(
+    id: "site", name: "Site", source: .walked, outline: w.space.outline, error: 0.1)
+  let parcel = try #require(p.confirmedByPersonPress(shown: p, at: 1))
+  let site = try #require(m.confirmedByPersonPress(shown: m, at: 1))
+  let e = DroneExplorer()
+  let initial = Mission(scan: [parcel, site], mayFly: [site], heightLimit: 3)
+  try await e.configure(mission: initial, aircraftCeiling: 4, legalCeiling: 4)
+  try await e.begin(
+    scan: w.spinScan(rgb: false), space: w.space, profile: SimulatedWorld.profile, resume: nil)
+  let next = Mission(scan: [site], mayFly: [site], heightLimit: 3)
+  try await e.configure(mission: next, aircraftCeiling: 4, legalCeiling: 4)
+  let travel = await e.freeSpace().freeTravel(
+    from: .init(0, 1.25, 0), along: .init(1, 0, 0), halfExtents: .zero, limit: 1.4)
+  #expect(travel > 0 && travel < 0.9)
+}

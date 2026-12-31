@@ -26,6 +26,7 @@ public struct LaunchPlan: Sendable, Equatable {
       profile.halfExtents.sane, profile.halfExtents.min() > 0,
       profile.flightSeconds.isFinite, profile.flightSeconds > 0
     else { throw DroneFailure.refused("Launch limits") }
+    let parcel = m.parcelBoundary
     let capacity = profile.flightSeconds - max(15, 0.2 * profile.flightSeconds)
     let step = m.detail == .fine ? 1.6 : m.detail == .overview ? 3.6 : 2.6
     let margin = profile.halfExtents + Point(repeating: 0.13)
@@ -55,6 +56,7 @@ public struct LaunchPlan: Sendable, Equatable {
             let cost = 50 + 2 * FlightBudget.travel(from: start, path: [end])
             guard cost + 12 <= capacity, cost < (best?.2 ?? .infinity),
               (end - start).length <= sightRadius, visible(start, end),
+              parcel?.allows(from: start, to: end, halfExtents: margin) != false,
               m.allows(from: start, to: end, halfExtents: margin)
             else { continue }
             best = (launch, end, cost)

@@ -65,14 +65,18 @@ public actor DroneExplorer: DroneExploring {
   public func configure(mission: Mission, aircraftCeiling: Double, legalCeiling: Double)
     async throws
   {
-    let next = try MissionPlan(mission, aircraft: aircraftCeiling, legal: legalCeiling)
+    var next = try MissionPlan(mission, aircraft: aircraftCeiling, legal: legalCeiling)
     if let plan, survey != nil && !landing {
       guard next.ceiling <= plan.ceiling, mission.mayFly.starts(with: plan.mission.mayFly),
         mission.avoid == plan.mission.avoid, mission.launches == plan.mission.launches
       else { throw DroneFailure.refused("Flight limits changed") }
+      // The guide can remove finished targets from scan. Keep the
+      // original parcel until touchdown even if it was a scan-only area.
+      next.parcel = plan.parcel
     }
     plan = next
     survey?.volume.mission = mission
+    survey?.volume.parcel = next.parcel
     survey?.volume.limit = next.ceiling
     survey?.recount()
     target = nil
@@ -97,6 +101,7 @@ public actor DroneExplorer: DroneExploring {
     else { throw DroneFailure.refused("Scan limits") }
     var fresh = Survey(volume: Volume(space: space, launch: scan.launch.position))
     fresh.volume.mission = plan?.mission
+    fresh.volume.parcel = plan?.parcel
     fresh.volume.limit = plan?.ceiling ?? space.ceiling
     for f in scan.keyframes { fresh.observe(f.depth, spin: true) }
     try fresh.volume.mesh(scan)
