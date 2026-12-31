@@ -41,7 +41,10 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached, ch
       console.info(
         "FAIL",
         name,
-        e.safe ?? (process.env.AUTH_FLOW ? e.message : "test exception"),
+        e.safe ??
+          (process.env.AUTH_FLOW
+            ? e.message
+            : ["test exception", e.name, e.cause?.code].filter(Boolean).join(" ")),
         e.stack
           .split("\n")
           .find((l) => l.includes("flows.mjs:"))
