@@ -18,13 +18,15 @@ class HealthStatus(CamelModel):
 
 
 @router.get("/health", response_model=HealthStatus, summary="Health check")
-def health(db: DbSession, storage: Storage) -> HealthStatus:
+def health(request: Request, db: DbSession, storage: Storage) -> HealthStatus:
     database = False
     postgis_version: str | None = None
     try:
         postgis_version = db.execute(text("SELECT PostGIS_Lib_Version()")).scalar_one()
         database = True
     except Exception:
+        if request.app.state.settings.database_outages:
+            raise
         database = False
     return HealthStatus(
         status="ok" if database else "degraded",

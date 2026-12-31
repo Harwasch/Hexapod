@@ -200,6 +200,8 @@ class Settings(BaseSettings):
     land_oidc_jwks_url: str | None = None
 
     # Independent rollouts. Only the organization routes are installed by this API.
+    csp_reports: bool = False
+    database_outages: bool = False
     organizations: bool = False
     organization_plans: dict[str, dict[str, int]] = Field(default_factory=dict)
     customer_owned_teams: int = Field(default=3, ge=0)

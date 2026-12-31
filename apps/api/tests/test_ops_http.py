@@ -1,0 +1,86 @@
+from unittest.mock import Mock
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.exc import InterfaceError, OperationalError, TimeoutError
+from sqlalchemy.orm import Session
+
+from app.api.deps import _db
+from app.config import Settings
+from app.main import create_app
+from tests.test_phone import PHONE
+from tests.test_phone import client as client
+from tests.test_phone_app_access import BUNDLE
+
+REPORT = "/api/v1/csp-report"
+
+
+def test_defaults() -> None:
+    s = Settings(_env_file=None)
+    assert not s.csp_reports and not s.database_outages
+    app = create_app(s)
+    app.dependency_overrides[_db] = lambda: Mock(
+        execute=Mock(side_effect=TimeoutError()), scalars=Mock(side_effect=TimeoutError())
+    )
+    with TestClient(app) as http:
+        assert http.post(REPORT).status_code == 404
+        assert http.get("/api/v1/health").json()["status"] == "degraded"
+        with pytest.raises(TimeoutError):
+            http.get("/api/v1/captures")
+
+
+def test_reports(caplog: pytest.LogCaptureFixture) -> None:
+    app = create_app(Settings(_env_file=None, csp_reports=True))
+    body = b'{"csp-report":{"document-uri":"https://example.com/personal-data"}}'
+    with TestClient(app) as http:
+        assert http.get(REPORT).status_code == 404
+        assert http.post(REPORT, content=b"x" * 8193).status_code == 413
+        assert (
+            http.post(REPORT, content=b"x" * 8193, headers={"Content-Length": "8"}).status_code
+            == 413
+        )
+        assert http.post(REPORT, content=iter([b"x"])).status_code == 411
+        with caplog.at_level("INFO", logger="twin.api"):
+            for _ in range(17):
+                r = http.post(REPORT, content=body)
+                assert r.status_code == 204 and not r.content
+            assert "CSP violation" in caplog.text and "personal-data" not in caplog.text
+        r = http.post(REPORT, content=body)
+        assert r.status_code == 429 and int(r.headers["Retry-After"]) > 0
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [OperationalError("", {}, Exception()), InterfaceError("", {}, Exception()), TimeoutError()],
+)
+def test_phone_resume(
+    client: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    client.app.state.settings.database_outages = True  # type: ignore[attr-defined]
+    path = f"/api/v1/captures/bundles/{uuid4()}"
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "execute", Mock(side_effect=failure))
+        for r in (client.put(path, headers=PHONE, json=BUNDLE), client.get("/api/v1/health")):
+            assert r.status_code == 503
+            assert r.headers["Retry-After"] == "60" and r.headers["Cache-Control"] == "no-store"
+            assert r.json() == {
+                "title": "Temporarily unavailable",
+                "status": 503,
+                "code": "database_unavailable",
+            }
+        assert client.get("/healthz").is_success
+    first = client.put(path, headers=PHONE, json=BUNDLE)
+    assert first.status_code == 200
+    assert client.put(path, headers=PHONE, json=BUNDLE).json()["id"] == first.json()["id"]
+
+
+def test_cold_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = create_app(Settings(_env_file=None, organizations=True, database_outages=True))
+    check = Mock(side_effect=[TimeoutError(), TimeoutError(), None])
+    monkeypatch.setattr("app.services.organizations.check_sync", check)
+    with TestClient(app) as http:
+        assert http.get("/healthz").is_success
+        assert http.get("/api/v1/sites").status_code == 503
+        assert http.get("/api/v1/sites").status_code == 200
+        assert check.call_count == 3
