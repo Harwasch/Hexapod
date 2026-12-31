@@ -252,7 +252,8 @@ public actor SimulatedDrone: Drone {
       lostAt = now
       events?.yield(.link(.lost("Simulated")))
     case .lowBattery, .distantBattery: battery = 9
-    case .gust: setDraught(.init())
+    // The fault injector represents an open window, beyond the internal-door limit.
+    case .gust: setDraught(.init(near: 2, far: 2))
     case .gpsJump, .tileFailure: break
     case .vehicle:
       enteredAt = now
@@ -345,7 +346,7 @@ public actor SimulatedDrone: Drone {
       }
     }
     let old = position
-    if let draught, now - gustAt <= draught.duration {
+    if let draught {
       // Retain the velocity servo but limit available lateral brake.
       // The changing air continues to act while the controller brakes.
       let control = min(0.9, max(-0.9, (target.x - velocity.x) / 0.22))
