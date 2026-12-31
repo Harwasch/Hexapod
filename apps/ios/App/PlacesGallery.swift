@@ -173,7 +173,8 @@ import SwiftUI
     .accessibilityValue(place.summary(live ? "Live" : state.title(date: date)))
     .contextMenu { if let latest { ScanShares(row: latest, registry: registry) } }
     .onScrollVisibilityChange(threshold: 0.1) { visible = $0 }
-    .onChange(of: preview, initial: true) { _, ready in previews.update(place.id, visible: ready) }
+    .onAppear { previews.update(place.id, visible: preview) }
+    .onChange(of: preview) { _, ready in previews.update(place.id, visible: ready) }
     .onDisappear { previews.update(place.id, visible: false) }
     .task(id: latest?.id) {
       // Only visible cards mount a small local mesh. No network or splat work.

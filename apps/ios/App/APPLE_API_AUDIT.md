@@ -695,3 +695,14 @@ No plist, entitlement, framework dependency or package change.
   Settings opens the existing PairSheet. CameraHost retains [onOpenURL](<https://developer.apple.com/documentation/swiftui/view/onopenurl(perform:)>)
   and [onContinueUserActivity](<https://developer.apple.com/documentation/swiftui/view/oncontinueuseractivity(_:perform:)>) (14)
   on the navigation stack.
+
+## Camera header and scroll corrections (iOS 26, Swift 6)
+
+- Both camera headers use [Layout](https://developer.apple.com/documentation/swiftui/layout)
+  (iOS 16). The two edge groups report their [sizes](<https://developer.apple.com/documentation/swiftui/layoutsubview/sizethatfits(_:)>)
+  under a [width proposal](<https://developer.apple.com/documentation/swiftui/proposedviewsize/init(width:height:)>).
+  The [centre anchor](<https://developer.apple.com/documentation/swiftui/layoutsubview/place(at:anchor:proposal:)>)
+  keeps the name on the screen axis even when only one edge has controls.
+- HexUITests uses the existing normalized coordinates with a [slow drag and hold](<https://developer.apple.com/documentation/xcuiautomation/xcuicoordinate/press(forduration:thendragto:withvelocity:thenholdforduration:)>)
+  after passing a target. This is an XCTest runner API with no app deployment requirement.
+  Trace polling uses the same bounded RunLoop approach as the readiness check.

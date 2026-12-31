@@ -11,6 +11,30 @@ import SwiftUI
 import UIKit
 import Upload
 
+/// Measure the controls at each edge, then give the centred place name
+/// all the room between the wider control and its mirror.
+private struct CameraHeaderLayout: Layout {
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    guard subviews.count == 3 else { return .zero }
+    let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+    let ideal = sizes[1].width + 2 * (max(sizes[0].width, sizes[2].width) + 6)
+    let width = proposal.width ?? ideal
+    return CGSize(width: width.isFinite ? width : ideal, height: max(sizes[0].height, sizes[1].height, sizes[2].height))
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    guard subviews.count == 3 else { return }
+    let side = ProposedViewSize(width: max(0, (bounds.width - 44) / 2 - 6), height: bounds.height)
+    let leading = subviews[0].sizeThatFits(side)
+    let trailing = subviews[2].sizeThatFits(side)
+    let inset = max(leading.width, trailing.width) + 6
+    let title = ProposedViewSize(width: max(0, bounds.width - 2 * inset), height: bounds.height)
+    subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading, proposal: side)
+    subviews[1].place(at: CGPoint(x: bounds.midX, y: bounds.midY), anchor: .center, proposal: title)
+    subviews[2].place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing, proposal: side)
+  }
+}
+
 /// Places opens the camera for a preview or an immediate scan.
 @MainActor struct CameraScreen: View {
   @Environment(\.scenePhase) private var scenePhase
@@ -401,13 +425,12 @@ import Upload
   }
 
   private var homeHeader: some View {
-    HStack(spacing: 6) {
+    CameraHeaderLayout() {
       Button { onCaptures?() } label: {
         RoundIcon(symbol: model.capturePhase.archiveFailed ? "exclamationmark.circle" :
           model.failed && !model.cameraReady ? "camera.fill" : "xmark")
       }.accessibilityLabel(model.capturePhase.archiveFailed ? "Scan failed, Places" : "Places")
         .accessibilityIdentifier("home.captures")
-        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
       Button {
         choosingOnly = true
         showPicker = true
@@ -423,12 +446,12 @@ import Upload
           Button(action: onSettings) { RoundIcon(symbol: "gearshape") }
             .accessibilityLabel("Settings").accessibilityIdentifier("home.settings")
         }
-      }.frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
+      }
     }.padding(.horizontal, 16)
   }
 
   private var scanHeader: some View {
-    HStack(spacing: 6) {
+    CameraHeaderLayout() {
       ZStack {
         switch recordingChip {
         case .live: LiveBadge().accessibilityIdentifier("scan.live")
@@ -441,11 +464,10 @@ import Upload
             .accessibilityIdentifier(paused ? "scan.paused" : "scan.reconnecting")
         case .hidden: EmptyView()
         }
-      }.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+      }
       Text(placeLabel).font(.instrument(.body, strong: true)).lineLimit(1)
         .minimumScaleFactor(0.8).padding(.horizontal, 12).frame(minHeight: 44).cameraGlass()
         .accessibilityIdentifier("scan.place")
-        .frame(minWidth: 0, maxWidth: .infinity)
       HStack(spacing: 4) {
         simulation
         if let coverage {
@@ -453,7 +475,7 @@ import Upload
             .padding(.horizontal, 12).frame(minHeight: 44).cameraGlass()
             .accessibilityLabel("Coverage \(coverage) percent").accessibilityIdentifier("scan.coverage")
         }
-      }.frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
+      }
     }.padding(.horizontal, 16)
   }
 

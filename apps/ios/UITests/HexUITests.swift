@@ -110,20 +110,40 @@ import XCTest
     waitUntilReady(element, file: file, line: line)
   }
 
+  /// Start with ordinary swipes. Each time we pass the target, halve the
+  /// correction and hold at the end of the drag to avoid another fling.
+  @MainActor private struct ScrollCorrection {
+    private(set) var backward = false
+    private var fraction: CGFloat = 0
+
+    mutating func move(_ view: XCUIElement, backward: Bool, horizontal: Bool = false) -> Bool {
+      if self.backward != backward { fraction = fraction == 0 ? 0.3 : max(0.05, fraction / 2) }
+      self.backward = backward
+      guard fraction > 0 else { return false }
+      let delta = backward ? fraction : -fraction
+      let start = view.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+      let end = view.coordinate(withNormalizedOffset: CGVector(
+        dx: horizontal ? 0.5 + delta : 0.5, dy: horizontal ? 0.5 : 0.5 + delta))
+      start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.15)
+      return true
+    }
+  }
+
   /// Lazy rows may not exist yet. Scroll by geometry before testing hittability.
   private func scrollUntilHittable(_ element: XCUIElement, gallery: Bool = false,
     file: StaticString = #filePath, line: UInt = #line) {
     let scroll = app.scrollViews.firstMatch
     XCTAssertTrue(scroll.waitForExistence(timeout: 30), file: file, line: line)
-    for attempt in 0...5 {
+    var correction = ScrollCorrection()
+    for attempt in 0...8 {
       let viewport = scroll.frame.intersection(app.frame)
       let frame = element.exists ? element.frame : .null
       let bottom = gallery ? min(viewport.maxY, app.buttons["places.new"].firstMatch.frame.minY) : viewport.maxY
       if !frame.isEmpty && viewport.contains(CGPoint(x: frame.midX, y: frame.midY)),
         frame.maxY <= bottom { return }
-      guard attempt < 5 else { break }
-      if !frame.isEmpty && frame.midY < viewport.minY { scroll.swipeDown() }
-      else { scroll.swipeUp() }
+      guard attempt < 8 else { break }
+      let backward = frame.isEmpty ? correction.backward : frame.midY < viewport.minY
+      if !correction.move(scroll, backward: backward) { scroll.swipeUp() }
     }
     XCTFail("Could not scroll to \(element)", file: file, line: line)
   }
@@ -133,7 +153,8 @@ import XCTest
     let button = app.buttons[id].firstMatch
     XCTAssertTrue(strip.waitForExistence(timeout: 30), file: file, line: line)
     XCTAssertTrue(button.waitForExistence(timeout: 30), file: file, line: line)
-    for attempt in 0...4 {
+    var correction = ScrollCorrection()
+    for attempt in 0...8 {
       let viewport = strip.frame.intersection(app.frame)
       let frame = button.frame
       if !frame.isEmpty && frame.minX >= viewport.minX && frame.maxX <= viewport.maxX {
@@ -141,9 +162,10 @@ import XCTest
         XCTAssertTrue(strip.frame.insetBy(dx: -1, dy: -1).contains(button.frame), file: file, line: line)
         return
       }
-      guard attempt < 4 else { break }
-      if frame.minX < viewport.minX { strip.swipeRight() }
-      else { strip.swipeLeft() }
+      guard attempt < 8 else { break }
+      if !correction.move(strip, backward: frame.minX < viewport.minX, horizontal: true) {
+        strip.swipeLeft()
+      }
     }
     XCTFail("Tab outside strip: \(id)", file: file, line: line)
   }
@@ -181,6 +203,9 @@ import XCTest
     visible("places.new")
     openCamera(cameraTimeout: 60)
     waitUntilReady(app.buttons["home.record"])
+    let name = app.buttons["home.place"].firstMatch.frame
+    XCTAssertEqual(name.midX, app.frame.midX, accuracy: 1)
+    XCTAssertLessThanOrEqual(name.maxX, app.staticTexts["Simulated"].firstMatch.frame.minX)
     screenshot("Main")
     tap("home.record", shot: "Matching")
     // The place is picked before Scan: no guess and no join prompt during it.
@@ -206,7 +231,15 @@ import XCTest
     XCTAssertFalse(app.descendants(matching: .any)["train.start"].exists)
     let canvas = app.descendants(matching: .any)["viewer.canvas"].firstMatch
     let rendered = canvas.waitForExistence(timeout: 30)
-    let timing = app.buttons["build.more"].firstMatch.value as? String
+    // The canvas is UIKit. Its trace arrives via a later SwiftUI update.
+    let more = app.buttons["build.more"].firstMatch
+    let deadline = Date().addingTimeInterval(4)
+    func readTiming() -> String? { more.exists ? more.value as? String : nil }
+    var timing = readTiming()
+    while timing?.contains("first frame end") != true && Date() < deadline {
+      RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+      timing = readTiming() ?? timing
+    }
     let trace = XCTAttachment(string: timing ?? "No preview trace available")
     trace.name = "Saved scan load"
     trace.lifetime = .keepAlways

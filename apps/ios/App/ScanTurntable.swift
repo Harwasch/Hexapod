@@ -48,6 +48,7 @@
       private let trace: PreviewTrace?
       private var retry = DrawRetry()
       private var waitingForFrame = false
+      private var redrawAfterFrame = false
       private var pendingDraw = false
       private var onFirstFrame: (@MainActor () -> Void)?
 
@@ -166,7 +167,8 @@
         // A still view has no display link. Coalesce layout and input changes
         // and draw explicitly once the view has joined the window.
         guard drawing != .hidden, window != nil, metal.isPaused, !pendingDraw,
-          !waitingForFrame, let delay = retry.delay else { return }
+          let delay = retry.delay else { return }
+        if waitingForFrame { redrawAfterFrame = true; return }
         pendingDraw = true
         Task { @MainActor [weak self] in
           try? await Task.sleep(for: .milliseconds(delay))
@@ -196,6 +198,7 @@
           onFirstFrame()
         }
         if drawing == .turning && !viewer.moved { schedule() }
+        else if redrawAfterFrame { redraw() }
       }
 
       override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -226,6 +229,7 @@
       func draw(in view: MTKView) {
         guard let state, drawing != .hidden, window != nil, bounds.width > 0, bounds.height > 0,
           !waitingForFrame, retry.delay != nil else { return }
+        redrawAfterFrame = false
         if onFirstFrame != nil { trace?.mark("first frame start") }
         if drawing == .turning && !viewer.moved {
           let now = CACurrentMediaTime()

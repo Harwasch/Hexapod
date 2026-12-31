@@ -635,6 +635,22 @@ esac
         self.assertIn('place.simulated', screen)
         self.assertNotIn('"place.simulate"', dock + screen)
 
+    def test_reversing_scroll_shortens_both_tile_and_tab_gestures(self):
+        flow = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
+        self.assertIn('correction.move(scroll,', flow)
+        self.assertIn('correction.move(strip,', flow)
+        self.assertIn('fraction / 2', flow)
+        self.assertIn('withVelocity: .slow', flow)
+
+    def test_returning_tiles_reclaim_slots_and_headers_measure_their_sides(self):
+        app = ROOT / 'apps/ios/App'
+        gallery = (app / 'PlacesGallery.swift').read_text()
+        self.assertIn('.onAppear { previews.update(place.id, visible: preview) }', gallery)
+        self.assertIn('.onDisappear { previews.update(place.id, visible: false) }', gallery)
+        camera = (app / 'CameraScreen.swift').read_text()
+        self.assertEqual(camera.count('CameraHeaderLayout() {'), 2)
+        self.assertIn('max(leading.width, trailing.width)', camera)
+
     def test_connect_moves_to_settings_and_system_links_stay_mounted(self):
         app = ROOT / 'apps/ios/App'
         host = (app / 'DebugMenu.swift').read_text()
@@ -704,11 +720,15 @@ esac
         self.assertIn('Task.detached(priority: .userInitiated)', preview)
         self.assertIn('command.status == .completed', turntable)
         self.assertIn('retry.failed()', turntable)
+        self.assertIn('if waitingForFrame { redrawAfterFrame = true; return }', turntable)
+        self.assertIn('else if redrawAfterFrame { redraw() }', turntable)
         self.assertIn('LaunchMode.current.isUITest ? PreviewTrace() : nil', saved)
         for stage in ('task', 'geometry', 'shader library', 'buffers', 'mounted', 'first frame'):
             for edge in ('start', 'end'):
                 self.assertIn(f'"{stage} {edge}"', preview + turntable)
         self.assertIn('XCTAttachment(string:', flow)
+        self.assertLess(flow.index('while timing?.contains("first frame end")'), flow.index('add(trace)'))
+        self.assertLess(flow.index('add(trace)'), flow.index('XCTAssertTrue(timing?.contains'))
         self.assertLess(flow.index('add(trace)'), flow.index('XCTAssertTrue(rendered'))
         self.assertIn('RecordMark(busy: true)', camera)
         self.assertIn('ProgressView()', (ios / 'App/ScanStyle.swift').read_text())
