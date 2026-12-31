@@ -266,7 +266,7 @@ private struct ForcedPassage {
       let bias = 0.029 * next()
       let flip = i % 2 == 0
       let on = (i / 4) % 3
-      let lag = age + Draught.reaction
+      let lag = 0.085 + age + Draught.reaction
       let onset = [0.0, lag / 2, lag + 0.05][on]
       let edge = lag + 0.1 + 0.8 * next()
       let start = flip ? -0.45 : 0.0
@@ -326,7 +326,7 @@ private struct ForcedPassage {
         let result = f.core.step(now: 2.5, wish: f.wish, pose: f.pose, telemetry: f.telemetry,
           pictureAt: f.pose.time, space: WideOpening(), appAt: 2.5, returnSeconds: 1)
         #expect(result.sticks == .neutral && result.reason == .noDraughtStop)
-        let reaction = age + Draught.reaction
+        let reaction = 0.085 + age + Draught.reaction
         for change in [Draught.airSpeed, Draught.reversal] {
           let travel = Draught.change(speed: 0, wind: change, k: 3, control: 0, dt: reaction)
           let ramp = 0.5 * 3 * change * reaction * reaction
@@ -344,7 +344,7 @@ private struct ForcedPassage {
   // The test compares displacement alone, without any body or stand-off credit.
   for age in [0.074, 0.091] {
     for rate in [0.24, 0.10, 0.05, 0.03] {
-      let r = age + Draught.reaction
+      let r = 0.085 + age + Draught.reaction
       let gap = Draught.reserve(drift: 0, error: rate, reaction: r, brake: 0.9,
         kMax: 1, windChange: 0.45)
       #expect(gap.isFinite)
