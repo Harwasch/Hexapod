@@ -49,7 +49,9 @@ def retry(
         # Some providers no longer recognize the upload id after the write.
         from botocore.exceptions import ClientError
 
-        attempt.side_effect = ClientError({"Error": {"Code": "NoSuchUpload"}}, "CompleteMultipartUpload")
+        attempt.side_effect = ClientError(
+            {"Error": {"Code": "NoSuchUpload"}}, "CompleteMultipartUpload"
+        )
     else:
         attempt.side_effect = original
     again = api.post(path, json=body, headers=headers)
