@@ -24,7 +24,7 @@ MAX_SPANS = 5000
 def activity(
     db: Session, scene_id: UUID, start: datetime | None, end: datetime | None
 ) -> s.Activity:
-    window = [Revision.scene_id == scene_id, visible_revision(db, scene_id)]
+    window = [Revision.scene_id == scene_id, visible_revision(db, scene_id, require_live=True)]
     if start is not None:
         window.append(Revision.effective_at >= start)
     if end is not None:

@@ -348,3 +348,25 @@ Keep staff assignments. J50 uses `test_return_cleanup::test_return_cleanup[sched
 Leave scheduled erasures to their worker. J51 uses `test_return_cleanup::test_return_cleanup[scheduled]`.
 
 Preserve linked sign-ins. J52 uses `test_return_cleanup::test_return_cleanup[scheduled]`.
+
+Keep the history snapshot read only. J53 uses `test_history_cost::test_history_snapshot`.
+
+Read the whole timeline from one PostgreSQL snapshot. J54 uses `test_history_cost::test_history_snapshot`.
+
+Only the requested place can satisfy the history lookup. J55 uses `test_history_cost::test_history_reads[events]`.
+
+Exclude deleted places from the history lookup. J56 uses `test_history_cost::test_history_reads[events]`.
+
+Refuse a history lookup without a matching place. J57 uses `test_history_cost::test_history_reads[events]`.
+
+Require a live place when listing events. J58 uses `test_history_cost::test_history_reads[events]`.
+
+Require a live place when listing versions. J59 uses `test_history_cost::test_history_reads[versions]`.
+
+Require a live place when grouping activity. J60 uses `test_history_cost::test_history_reads[activity]`.
+
+Apply the place check when filtering versions. J61 uses `test_history_cost::test_history_reads[versions]`.
+
+Apply the place check when filtering observations. J62 uses `test_history_cost::test_history_reads[events]`.
+
+Check the active place together with its hidden sensors. J63 uses `test_history_cost::test_history_reads[activity]`.

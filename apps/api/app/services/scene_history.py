@@ -17,12 +17,14 @@ from sqlalchemy import (
     func,
     or_,
     select,
+    true,
     union,
 )
 from sqlalchemy.orm import Session
 
-from app.models.scene import Element, Revision, SceneEvent, SceneScan
+from app.models.scene import Element, Revision, Scene, SceneEvent, SceneScan
 from app.schemas import scene as s
+from app.services.errors import NotFoundError
 
 MODEL_PREFIX = "agent:model:"
 #: Events written in pairs when a scan changes places.
@@ -80,7 +82,7 @@ def deleted_sensors(db: Session, scene_id: UUID | None = None) -> CompoundSelect
 
 
 def hidden_publishers(
-    db: Session, scene_id: UUID, *, include_unregistered: bool = False
+    db: Session, scene_id: UUID, *, include_unregistered: bool = False, require_live: bool = False
 ) -> set[str]:
     """Deleted scans. Approximate scenes are shown (app/services/place_graph.py): only a
     legacy unregistered scan that 0054 did not mark approximate stays hidden."""
@@ -96,6 +98,19 @@ def hidden_publishers(
                 SceneScan.placement != "approximate",
             ),
         )
+    if require_live:
+        # A live scene without hidden sensors yields one null. A missing or
+        # deleted scene yields no rows. Check both in one database round trip.
+        sensors = hidden.subquery()
+        rows = db.scalars(
+            select(sensors.c[0])
+            .select_from(Scene)
+            .outerjoin(sensors, true())
+            .where(Scene.id == scene_id, Scene.deleted_at.is_(None))
+        ).all()
+        if not rows:
+            raise NotFoundError("scene", scene_id)
+        return {str(sid) for sid in rows if sid is not None}
     return {str(sid) for sid in db.scalars(hidden)}
 
 
@@ -104,13 +119,15 @@ def hidden_reference(ref: str, hidden: set[str]) -> bool:
     return (publisher(ref) or ref.partition(":")[0]) in hidden
 
 
-def visible_revision(db: Session, scene_id: UUID) -> ColumnElement[bool]:
+def visible_revision(
+    db: Session, scene_id: UUID, *, require_live: bool = False
+) -> ColumnElement[bool]:
     """Apply current visibility before time filters and timeline aggregation.
 
     Match publisher() in SQL. Move events can name the scan without a sensor.
     Leave version numbers intact so that surviving previews remain addressable.
     """
-    hidden = hidden_publishers(db, scene_id)
+    hidden = hidden_publishers(db, scene_id, require_live=require_live)
     return reference_sensor(Revision.element_id).not_in(hidden) & Revision.version.not_in(
         select(SceneEvent.version).where(SceneEvent.scene_id == scene_id, hidden_event(hidden))
     )
@@ -279,7 +296,7 @@ def element_history(
 
 
 def visible_events(
-    db: Session, scene_id: UUID, at: datetime | None, known: datetime
+    db: Session, scene_id: UUID, at: datetime | None, known: datetime, *, require_live: bool = False
 ) -> list[s.SceneEventRead]:
     stmt = (
         select(SceneEvent)
@@ -291,7 +308,7 @@ def visible_events(
     )
     if at:
         stmt = stmt.where(SceneEvent.time <= at)
-    hidden = hidden_publishers(db, scene_id)
+    hidden = hidden_publishers(db, scene_id, require_live=require_live)
     # Keep the redacted move markers used for replay. An ordinary observation
     # of a hidden scan, including its timestamp, leaves the timeline.
     stmt = stmt.where(SceneEvent.kind.in_(MOVES) | ~func.coalesce(hidden_event(hidden), False))

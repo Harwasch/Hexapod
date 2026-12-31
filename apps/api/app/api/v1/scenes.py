@@ -105,7 +105,13 @@ def snapshot_reader(db: DbSession) -> Iterator[Session]:
 
             bind(reader, *scope, snapshot=True)
         else:
-            reader.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+            # Psycopg includes both properties in BEGIN on this fresh connection.
+            reader.connection(
+                execution_options={
+                    "isolation_level": "REPEATABLE READ",
+                    "postgresql_readonly": True,
+                }
+            )
         yield reader
 
 
@@ -832,18 +838,16 @@ def events(
     at: AwareDatetime | None = None,
     as_believed_at: AwareDatetime | None = None,
 ) -> list[s.SceneEventRead]:
-    scene(db, scene_id)
-    return visible_events(db, scene_id, at, as_believed_at or utcnow())
+    return visible_events(db, scene_id, at, as_believed_at or utcnow(), require_live=True)
 
 
 @router.get("/{scene_id}/versions", dependencies=viewer)
 def versions(
     scene_id: UUID, db: SnapshotReader, as_believed_at: AwareDatetime | None = None
 ) -> list[s.RevisionRead]:
-    scene(db, scene_id)
     stmt = (
         select(Revision)
-        .where(Revision.scene_id == scene_id, visible_revision(db, scene_id))
+        .where(Revision.scene_id == scene_id, visible_revision(db, scene_id, require_live=True))
         .order_by(Revision.version)
     )
     if as_believed_at:
@@ -1685,7 +1689,6 @@ def scene_activity(
     start: Annotated[AwareDatetime | None, Query(alias="from")] = None,
     end: Annotated[AwareDatetime | None, Query(alias="to")] = None,
 ) -> s.Activity:
-    scene(db, scene_id)
     return activity.activity(db, scene_id, start, end)
 
 
