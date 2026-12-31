@@ -172,6 +172,15 @@ test("provider and challenge restrictions run before the library", async (t) => 
     [{ AUTH_DATABASE_URL: "" }, 503],
   ])
     assert.equal((await request("challenge", null, {}, { ...env, ...settings })).status, status);
+  const empty = await dispatch(
+    new Request(site + "/auth/sign-in/email", {
+      method: "POST",
+      headers: { origin: site, "content-type": "application/json" },
+      body: "null",
+    }),
+    env,
+  );
+  assert.equal(empty.status, 400);
   const wrongPath = await dispatch(new Request(site + "/away/challenge"), env);
   assert.equal(wrongPath.status, 404);
   const result = await request("challenge", null);
@@ -306,6 +315,7 @@ test("SAML structural validation precedes cryptographic verification", () => {
     ),
   );
   assert(!singleAssertion(form(envelope.replace('ID="a"', "").replace("#a", "#"))));
+  assert(!singleAssertion(form(envelope.replace('ID="a"', "").replace("#a", "#null"))));
   assert(
     !singleAssertion(
       form(
@@ -593,4 +603,21 @@ test("email changes require a session before delivery", async () => {
       }),
     );
   await assert.rejects(run(), { status: 403 });
+});
+
+test("a replacement during a verification callback preserves the original evidence", async () => {
+  const prior = { current: { userId: "same", loginAt: new Date(0), method: "primary" } };
+  const settings = options({ AUTH_ORIGIN: site }, null, null, [], "/two-factor/verify-totp", prior);
+  const result = await settings.databaseHooks.session.create.before({ userId: "same" });
+  assert.equal(result.data.method, "primary");
+  assert.equal(+result.data.loginAt, 0);
+});
+
+test("organization headers must be canonical UUIDs", async () => {
+  for (const id of ["-".repeat(36), "a".repeat(36)]) {
+    await assert.rejects(
+      attempt(undefined, { headers: { ...scoped, "x-organization": id }, override: { org: id } }),
+      { status: 404 },
+    );
+  }
 });

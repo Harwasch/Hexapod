@@ -121,7 +121,7 @@ export async function security(db, req, env, path, input, session, call) {
   const { session: s, user } = session;
   const org = req.headers.get("x-organization"),
     person = req.headers.get("x-person");
-  if (!org || !/^[-a-f0-9]{36}$/i.test(org)) refuse(404);
+  if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(org)) refuse(404);
   async function context(change = null, enabled = null) {
     const {
       rows: [{ info }],

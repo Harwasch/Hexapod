@@ -56,6 +56,10 @@ test("moves require explicit modes, secure independent issuers and unambiguous r
     const db = fixture({ history: [], aliases: [] });
     await assert.rejects(move(db, input, mode));
     assert(!db.statements.some(([s]) => s === "COMMIT"));
+    if (mode === "write" || input.old !== old || input.next !== next)
+      assert.equal(db.statements.length, 0);
+    if (input.users.length === 1 && Array.isArray(input.users))
+      assert(!db.statements.some(([s]) => s.includes("FROM public.people")));
   };
   await reject(data, "write");
   for (const changes of [
@@ -159,4 +163,34 @@ test("schema changes require the migration role, the auth schema and matching hi
   }
   history = [...saved, saved[0]];
   await assert.rejects(run(), /Missing migration/);
+});
+
+test("the importer must be switched on explicitly before accessing its input", async (t) => {
+  const { runImport } = await import("../move.mjs");
+  let reads = 0;
+  const input = {
+    async *[Symbol.asyncIterator]() {
+      reads++;
+      yield "{}";
+    },
+  };
+  const connect = t.mock.method(pg.Client.prototype, "connect", async () => {
+    throw Error("fixture");
+  });
+  const url = "postgresql://invalid.example.com/unused";
+  for (const env of [
+    {},
+    { AUTH_MOVE_URL: url },
+    { AUTH_MOVE_URL: url, AUTH_SELF_HOSTED: "false" },
+    { AUTH_SELF_HOSTED: "true" },
+  ]) {
+    await assert.rejects(runImport(env, input));
+  }
+  assert.equal(reads, 0);
+  assert.equal(connect.mock.callCount(), 0);
+  await assert.rejects(
+    runImport({ AUTH_SELF_HOSTED: "true", AUTH_MOVE_URL: url }, input),
+    /fixture/,
+  );
+  assert.equal(reads, 1);
 });

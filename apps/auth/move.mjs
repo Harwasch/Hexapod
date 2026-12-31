@@ -132,20 +132,20 @@ export async function move(db, { old, next, users }, mode) {
     throw Error("Move conflict. No changes saved.");
   }
 }
-async function main() {
-  if (!process.env.AUTH_MOVE_URL || process.env.AUTH_SELF_HOSTED !== "true") throw Error();
-  const db = new pg.Client({ connectionString: process.env.AUTH_MOVE_URL });
+export async function runImport(env, input, mode = "dry-run") {
+  if (!env.AUTH_MOVE_URL || env.AUTH_SELF_HOSTED !== "true") throw Error();
+  const db = new pg.Client({ connectionString: env.AUTH_MOVE_URL });
   let data = "";
-  for await (const chunk of process.stdin) data += chunk;
+  for await (const chunk of input) data += chunk;
   await db.connect();
   try {
-    console.info("Users checked", await move(db, JSON.parse(data), process.argv[2] ?? "dry-run"));
+    console.info("Users checked", await move(db, JSON.parse(data), mode));
   } finally {
     await db.end();
   }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
-  await main().catch(() => {
+  await runImport(process.env, process.stdin, process.argv[2]).catch(() => {
     console.error("Move refused");
     process.exitCode = 1;
   });
