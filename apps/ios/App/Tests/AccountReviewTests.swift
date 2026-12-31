@@ -52,3 +52,24 @@ private struct ReviewStore: AccountSessionStore {
     }
   }
 }
+
+extension AccountReviewTests {
+  @Test func passwordRotationKeepsThisPhoneOrRequestsSignIn() async throws {
+    for renewed in [true, false] {
+      let token = jwt(4_000_000_000)
+      let body = #"{"session":{"token":"\#(token)"},"user":{"email":"old@example.com"}}"#
+      let server = PhoneServer([(204, ""), renewed ? (200, body) : (401, "")])
+      let (account, keeper) = try fixture(server)
+      let scope = keeper.scope
+      if renewed {
+        _ = try await account.security(change: ["type": "password"])
+        #expect(keeper.session?.usableToken == token)
+      } else {
+        await #expect(throws: AccountError.fresh) { try await account.security(change: ["type": "password"]) }
+        #expect(keeper.session?.usableToken.isEmpty == true)
+      }
+      #expect(keeper.scope == scope)
+      #expect(await server.requests.last?.value(forHTTPHeaderField: "Cookie")?.contains("two_factor") == true)
+    }
+  }
+}

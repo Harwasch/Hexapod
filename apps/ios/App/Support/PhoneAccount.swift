@@ -152,6 +152,11 @@ struct NeonAuth: Sendable {
   }
 
   func security(_ session: AccountSession, change: [String: String]? = nil) async throws -> Security? {
+    try await securityReply(session, change: change).value
+  }
+
+  func securityReply(_ session: AccountSession, change: [String: String]?) async throws
+    -> (value: Security?, cookies: [String: String]) {
     guard hosted, let profile = session.profile else { throw AccountError.unavailable }
     var req = request(base.appendingPathComponent("security"), cookies: session.cookies)
     req.setValue(profile.id.uuidString.lowercased(), forHTTPHeaderField: "X-Person")
@@ -161,13 +166,13 @@ struct NeonAuth: Sendable {
       req.setValue("application/json", forHTTPHeaderField: "Content-Type")
       req.httpBody = try JSONEncoder().encode(change)
     }
-    let (data, response, _) = try await send(req, cookies: session.cookies)
+    let (data, response, cookies) = try await send(req, cookies: session.cookies)
     if response.statusCode == 401 { throw AccountError.fresh }
-    if change != nil, response.statusCode == 204 { return nil }
+    if change != nil, response.statusCode == 204 { return (nil, cookies) }
     guard response.statusCode == 200 else { throw AccountError.refused(response.statusCode) }
     let result = try JSONDecoder().decode(Security.self, from: data)
     guard result.person == profile.id, result.org == profile.organization.id else { throw AccountError.unavailable }
-    return result
+    return (result, cookies)
   }
 
   /// The page to open for Google or Apple, and the cookies that finish it.
@@ -579,11 +584,11 @@ final class AccountKeeper: @unchecked Sendable {
   }
 
   /// Renews the token when it has under five minutes left. Offline, the old one stays.
-  func refresh() async {
+  func refresh(force: Bool = false) async {
     if !waiting.isEmpty { await revoke() }
     if let refreshing { return await refreshing.value }
     guard let auth, let session = keeper.session, !session.lapsed,
-      session.expires.timeIntervalSince(now()) < 5 * 60 else { return }
+      force || session.expires.timeIntervalSince(now()) < 5 * 60 else { return }
     let work = Task {
       let answer: AccountSession?
       // Throws when offline or Neon is down; nil only when Neon says the session is over.
@@ -641,9 +646,19 @@ final class AccountKeeper: @unchecked Sendable {
     guard let session = keeper.session, !session.usableToken.isEmpty, let auth else {
       throw AccountError.unavailable
     }
-    let result = try await auth.security(session, change: change)
-    guard session == keeper.session else { throw CancellationError() }
-    return result
+    let reply = try await auth.securityReply(session, change: change)
+    guard var current = keeper.session, current.scope == session.scope,
+      current.principal == session.principal, !current.lapsed, current.cookies == session.cookies
+    else { throw CancellationError() }
+    if change?["type"] == "password" {
+      // Commit the replacement before contacting the issuer again, even if the phone goes offline.
+      current.cookies = reply.cookies
+      try keep(current)
+      if let refreshing { await refreshing.value }
+      await refresh(force: true)
+      guard keeper.session?.lapsed == false else { throw AccountError.fresh }
+    }
+    return reply.value
   }
 
   func resolvePending() async throws {
