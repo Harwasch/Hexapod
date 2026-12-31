@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Query, Request, Response
+from fastapi import APIRouter, Body, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import Field, StrictBool
 from sqlalchemy import select
@@ -428,14 +428,14 @@ def recovery(request: Request) -> Response:
 
     scheme, bearer = get_authorization_scheme_param(request.headers.get("authorization"))
     if scheme.lower() != "bearer" or not customer_auth.looks_like_jwt(bearer):
-        raise NotFoundError("deletion", "")
+        raise HTTPException(404)
     settings = request.app.state.settings
     session = LazyDb(request)
     try:
         try:
             caller = identify(request, settings, session)
-        except UnauthorizedError:
-            raise NotFoundError("deletion", "") from None
+        except (UnauthorizedError, NotFoundError):
+            raise HTTPException(404) from None
         if caller.kind != "customer" or not caller.person_id:
             raise NotFoundError("deletion", "")
         request.state.caller = caller

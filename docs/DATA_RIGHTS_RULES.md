@@ -82,7 +82,7 @@ records and local substitutes for external services.
 | When a member leaves, retain other organizations’ requests and videos and clear the member’s contact details. Treat deletion counts as lower bounds across retries.    | R355–R357 | `test_team_request`, `test_account_retry`                                                               |
 | Apply only the selected age limit. Filter candidates in SQL and ignore aborted attempts. Keep active jobs and incomplete files.                                        | R358–R359 | `test_filter_before_lock`, `test_raw_derivatives`                                                       |
 | Expire extracted images and worker copies with the source. Keep published models and expose recording expiry to readers and rebuilds.                                  | R360–R365 | `test_raw_derivatives`                                                                                  |
-| Respect deletion notice order, back off after delivery errors, continue with other recipients and set a notice aside after eight permanent address refusals.                             | R366–R368 | `test_retry_mail`                                                                                       |
+| Respect deletion notice order, back off after delivery errors, continue with other recipients and set a notice aside after eight permanent address refusals.           | R366–R368 | `test_retry_mail`                                                                                       |
 | Use the verified address to delete matching hosted verification records where present. Preserve other addresses.                                                       | R369–R370 | `test_managed_erase[success]`                                                                           |
 | Describe retained activity before erasure. Immediately detach actor, address, browser and personal target while preserving action and time.                            | R371–R375 | `test_redaction`, `test_redaction_upgrade`                                                              |
 | Both activity periods are optional. Only the retention role applies configured event and address deadlines while rights are on.                                        | R376–R379 | `test_audit_limits`                                                                                     |
@@ -170,3 +170,5 @@ Wait before retrying an unavailable mail service. R419 uses `test_join_recovery:
 Require the original verified subject when finishing a pre-move request. R420 uses `test_join_recovery::test_legacy_before_move`.
 
 Keep pending Draw cleanup discoverable after place deletion. R421 uses `test_rights_recovery::test_provider_settlement`.
+
+Keep the release response for a missing recovery route. R422 uses `test_join_off::test_rollback_absence`.

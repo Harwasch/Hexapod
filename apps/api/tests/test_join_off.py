@@ -31,3 +31,11 @@ def test_signed_in_cost(locked: TestClient, engine: Engine, db: Session) -> None
     )
     db.commit()
     assert locked.get("/api/v1/me", headers=h).status_code == 401
+
+
+def test_rollback_absence(locked: TestClient) -> None:
+    for method, name in (("GET", "pending"), ("POST", "cancel")):
+        absent = locked.request(method, "/api/v1/privacy/absent")
+        result = locked.request(method, "/api/v1/privacy/" + name)
+        assert result.status_code == absent.status_code == 404
+        assert result.content == absent.content
