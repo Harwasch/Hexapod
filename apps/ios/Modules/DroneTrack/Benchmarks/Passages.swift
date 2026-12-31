@@ -61,8 +61,7 @@ enum Doorways {
     var csv =
       "seed,route,n,region,lock,error,bound,ex,ey,ez,x,y,z,anchor,path,sigma,gain,bx,by,bz,metric,rays,depth,loops,confidence,yaw,stage\n"
     var misses = 0
-    var locks = 0
-    var count = 0
+    var score = DoorwayScore()
     var greatest = 0.0
     var inherited = 0.0
     var readings = ScriptClock(world)
@@ -82,13 +81,8 @@ enum Doorways {
       let region = Passage.doorway.region(world, r, view)
       let d = (p.body?.position ?? P(repeating: .nan)) - r.body.position
       let b = p.positionBound(age: 0)
-      if region {
-        count += 1
-        if p.usableLock {
-          locks += 1
-          greatest = max(greatest, d.norm / b)
-        }
-      }
+      score.observe(region: region, locked: p.usableLock)
+      if region && p.usableLock { greatest = max(greatest, d.norm / b) }
       // A new local key or a successful local loop is not an
       // observation of the spin frame.
       if p.usableLock {
@@ -111,11 +105,11 @@ enum Doorways {
         "\(seed),\(route),\(n),\(region ? 1:0),\(p.usableLock ? 1:0),\(d.norm),\(b),\(d.x),\(d.y),\(d.z),\(t.x),\(t.y),\(t.z),\(a.anchored),\(a.path),\(a.sigma),\(a.speedScale),\(a.bias.x),\(a.bias.y),\(a.bias.z),\(a.metric),\(a.bearings),\(depth == nil ? 0:1),\(a.loops),\(p.confidence),\(yaw),\(a.depthReason)\n"
     }
     try csv.write(toFile: path + "/\(seed)-\(route).csv", atomically: true, encoding: .utf8)
-    print("Doorway", seed, route, locks, count, "misses", misses, "worst", greatest)
-    if count == 0 || locks == 0 || (seed == 2 && count != 53) {
-      throw DroneFailure.refused("No doorway evidence")
-    }
-    return misses
+    let availability = score.percent.map { String(format: "%.1f%%", $0) } ?? "no region"
+    let failures = misses + score.failures(seed: seed)
+    print("Doorway", seed, route, score.locks, score.count, "misses", misses,
+      "worst", score.locks == 0 ? "—" : String(greatest), availability, failures == 0 ? "PASS" : "FAIL")
+    return failures
   }
 
   static func main() async throws {

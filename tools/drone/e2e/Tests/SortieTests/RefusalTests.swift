@@ -178,3 +178,20 @@ private func checkOrders(_ map: any FreeSpace) throws {
   #expect(audit.evidence != "proved shaft" && !audit.applied)
   #expect(input.replay(wish) == decision)
 }
+
+@Test func zeroDoorwayLocksCountAsFailureAndDoNotStopTheNextSeed() {
+  var failures = 0
+  var results = [Double]()
+  for seed: UInt64 in [124, 125] {
+    var score = DoorwayScore()
+    score.observe(region: false, locked: true)
+    #expect(score.percent == nil && score.failures(seed: seed) == 1)
+    for _ in 0..<53 { score.observe(region: true, locked: seed == 125) }
+    if let percent = score.percent { results.append(percent) }
+    failures += score.failures(seed: seed)
+  }
+  #expect(failures == 1 && results == [0, 100])
+  var short = DoorwayScore()
+  short.observe(region: true, locked: true)
+  #expect(short.failures(seed: 2) == 1)
+}
