@@ -69,6 +69,8 @@ public actor DroneTracker: DroneTracking {
   private var gps = GPSStream()
   private let motionNoise: MotionNoise?
   private var navigation = Navigation()
+  private var speedCheck = SpeedCheck()
+  private var speedEnvelope = 3.5
   private var clock = ExposureClock()
   private var packetTime = -Double.infinity
   private var sourceOrder: UInt64?
@@ -113,6 +115,11 @@ public actor DroneTracker: DroneTracking {
     lastAccepted = nil
     gps = GPSStream()
     clock = ExposureClock()
+    speedCheck = SpeedCheck()
+    guard profile.speedCap.isFinite, profile.speedCap > 0, profile.wind.isFinite,
+      profile.wind >= 0, (profile.speedCap + profile.wind).isFinite
+    else { throw DroneFailure.refused("Invalid motion envelope") }
+    speedEnvelope = max(2, profile.speedCap + profile.wind)
     packetTime = -.infinity
     sourceOrder = nil
     navigation = Navigation()
@@ -180,6 +187,8 @@ public actor DroneTracker: DroneTracking {
       pending = nil
       navigation = Navigation()
       bridge = HoverBridge()
+      clock = ExposureClock()
+      speedCheck = SpeedCheck()
       dt_reset(engine.handle)
       return failure
     }
@@ -222,7 +231,7 @@ public actor DroneTracker: DroneTracking {
       return weak
     }
     if let noise = calibratedNoise {
-      let anchored = dt_stats(engine.handle).anchored != 0
+      let anchored = estimate.preciseCameraLock() && dt_stats(engine.handle).anchored != 0
       let seen =
         estimate.usableLock
         && navigation.observe(estimate, launch: launchHeight, fixed: anchored, noise: noise)
@@ -360,21 +369,23 @@ public actor DroneTracker: DroneTracking {
       }
       packet = v + cross(u, v * q.w + cross(u, v)) * 2
     }
-    if let velocity {
-      result.velocityError = 0.05
-      if let measured = packet {
-        let delta = measured - velocity
-        let residual = sqrt((delta * delta).sum())
-        if residual < 0.5 {
-          let sigma = motionNoise?.speed ?? 0.08
-          let gain = 0.01 / (0.01 + sigma * sigma)
-          result.velocity = velocity + delta * gain
-          result.velocityError = hypot(max(0.05, sigma), residual * (1 - gain))
-        } else {
-          result.velocityError = residual
-        }
+    if let velocity, let measured = packet {
+      let delta = measured - velocity
+      if (delta * delta).sum() < 0.25 {
+        let sigma = motionNoise?.speed ?? 0.08
+        result.velocity = velocity + delta * (0.01 / (0.01 + sigma * sigma))
       }
     }
+    let speedSigma = speedCheck.sigma(
+      time: t, packet: packet, optical: velocity, fused: result.velocity,
+      precise: dt_stats(engine.handle).precise != 0, noise: motionNoise, lead: prior.lag,
+      clock: clock, envelope: speedEnvelope)
+    if velocity == nil {
+      // No visual derivative yet. Reserve the full motion envelope,
+      // including in the exposure error, without trusting one packet.
+      result.error = hypot(result.error, speedSigma * 0.08 / sqrt(3))
+    }
+    result.velocityError = speedSigma
     // Use the second moment of the actual fused velocity. A short
     // exposure interval can make the raw inter-frame estimate too slow.
     if let fused = result.velocity {
@@ -389,18 +400,18 @@ public actor DroneTracker: DroneTracking {
     // timing again to the inherited term on every picture would charge
     // the same jitter hundreds of times. A local fit cannot reduce it.
     result.error = max(result.error, dt_floor(engine.handle))
-    result.confidence = min(result.confidence, 0.05 / result.error)
-    if result.confidence <= 0.5 { result.state = .weak }
+    result.restrictCapture(phase: telemetry?.flight)
+    if !result.preciseCameraLock() { pending = nil }
     if let packet {
       clock.observe(
         time: t, position: [b.p.x, b.p.y, b.p.z], speed: packet, age: t - packetTime,
-        fixed: result.usableLock && dt_stats(engine.handle).anchored != 0)
+        fixed: result.preciseCameraLock() && dt_stats(engine.handle).anchored != 0)
     }
     dt_commit(engine.handle, t, result.error, result.usableLock ? 1 : 0)
     if !result.usableLock {
       pending = nil
       result.state = .weak
-    } else if fit.relative > 0 {
+    } else if fit.relative > 0, result.preciseCameraLock() {
       pending = DepthView(
         time: t, width: w, height: h, metres: map, lens: frame.lens, camera: camera,
         relativeError: fit.relative)
@@ -445,7 +456,8 @@ public actor DroneTracker: DroneTracking {
   public func forecast(path: [Pose], lens: Lens) -> [PathForecast]? {
     guard let engine, path.count <= 32, calibrated, lens.calibrated,
       lens.checked(480, 270, count: 480 * 270) != nil,
-      evidence == .camera, let current = lastAccepted, current.usableLock, current.time == lastTime,
+      evidence == .camera, let current = lastAccepted, current.preciseCameraLock(),
+      current.time == lastTime,
       var previous = current.camera?.position
     else { return nil }
     var result = [PathForecast]()
