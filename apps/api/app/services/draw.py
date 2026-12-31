@@ -34,6 +34,7 @@ EXPIRES = func.least(
         else_=DrawView.deadline,
     ),
 )
+WARM_LEAD_MS = -1000  # The whole ±1 s window is already in the ring.
 CAPTURE_LEAD_MS = 4000  # Watch republish plus the first key frame.
 WORLDVERSE_MIN_CENTS = 69  # ceil(100 * (420 + 5 + 10) * USD_PER_SECOND) in draw/worldverse.py
 
@@ -48,7 +49,9 @@ def models(settings: Settings) -> list[s.DrawModel]:
 def instant(row: DrawView) -> int | None:
     if row.started_at is None:
         return None
-    return int(row.started_at.timestamp() * 1000) + CAPTURE_LEAD_MS
+    return int(row.started_at.timestamp() * 1000) + int(
+        (row.request or {}).get("lead_ms", CAPTURE_LEAD_MS)
+    )
 
 
 def placed(calibration: Calibration) -> bool:
@@ -118,6 +121,21 @@ def remaining(db: Session, settings: Settings, now: datetime, model: s.DrawModel
     return max(0, settings.draw_daily_cap_cents * CENT - int(spent or 0))
 
 
+def picture_usd(db: Session, settings: Settings, now: datetime, model: s.DrawModel) -> float | None:
+    if model == "atlas":
+        return settings.draw_atlas_picture_cents / 100 or None
+    average = db.scalar(
+        select(func.avg(DrawView.cost_micros)).where(
+            DrawView.created_at >= now.replace(hour=0, minute=0, second=0, microsecond=0),
+            DrawView.request["model"].astext == model,
+            DrawView.status == "done",
+        )
+    )
+    if average is None:
+        return settings.draw_request_cap_cents / 100
+    return float(average) / USD or None
+
+
 def reserve(db: Session, settings: Settings, scene_id: UUID, value: s.DrawRequest) -> DrawView:
     # Match the scene roster, including retired sensors and soft-deleted visits.
     from app.api.v1.scenes import sensor
@@ -138,13 +156,28 @@ def reserve(db: Session, settings: Settings, scene_id: UUID, value: s.DrawReques
     if existing:
         # Worker metadata shares the JSON column but isn't part of the owner's request.
         original = existing.request.copy()
+        original.pop("atlas_cleanup", None)
         original.pop("unconfirmed_assets", None)
         original.pop("diagnostics", None)
+        original.pop("lead_ms", None)
+        original.setdefault("automatic", False)
         if original != request:
             raise ConflictError("Key already used for another request", code="key_reused")
         return existing
     if value.model not in models(settings):
         raise ConflictError("Model unavailable", code="unavailable")
+    if value.automatic:
+        # Under the reservation lock there is only one waiter. Release it before
+        # checking the balance. A refused replacement rolls this update back.
+        db.execute(
+            update(DrawView)
+            .where(
+                DrawView.scene_id == scene_id,
+                DrawView.status == "queued",
+                DrawView.request["automatic"].astext == "true",
+            )
+            .values(status="failed", error_code="cancelled", cost_micros=0, finished_at=now)
+        )
     amount = settings.draw_request_cap_cents * CENT
     if amount > remaining(db, settings, now, value.model):
         raise ConflictError("Draw limit reached", code="over_limit")
@@ -164,6 +197,15 @@ def reserve(db: Session, settings: Settings, scene_id: UUID, value: s.DrawReques
     )
     db.add(row)
     return row
+
+
+def overdue(row: DrawView, now: datetime) -> bool:
+    """Same cutoffs as EXPIRES for a job already loaded by a reader."""
+    return row.status in ACTIVE and (
+        now >= row.deadline
+        or (row.status == "queued" and now >= row.created_at + QUEUE_LIMIT)
+        or (row.status == "collecting" and now >= row.created_at + PREP_LIMIT)
+    )
 
 
 def expire(db: Session, now: datetime, scene_id: UUID | None = None) -> None:
@@ -202,6 +244,7 @@ def job(row: DrawView) -> s.DrawJob:
             step=diagnostics.get("step"),
             step_seconds=diagnostics.get("step_seconds"),
             model=row.request["model"],
+            automatic=row.request.get("automatic", False),
             camera=row.camera,
             hidden_sensor_id=row.request["hidden_sensor_id"],
             instant=instant(row),
@@ -215,6 +258,8 @@ def job(row: DrawView) -> s.DrawJob:
             model_version=row.model_version,
             error_code=row.error_code,
             skipped=row.skipped,
+            cleanup_pending="atlas_cleanup" in row.request
+            and not row.request.get("unconfirmed_assets"),
             unconfirmed_assets=row.request.get("unconfirmed_assets", 0),
             score=row.score,
             picture_url=url + "/picture" if done else None,
@@ -284,6 +329,31 @@ def progress(
         sources = set(value.source_sensor_ids)
         if hidden:
             sources.add(hidden.id)
+        if value.atlas_frames is not None:
+            if row.request["model"] != "atlas":
+                raise InvalidInputError("Expected an Atlas draw")
+            # A worker can die between submission and recording the ID.
+            # Serialize admission across places, including restarted processes.
+            db.execute(text("SELECT pg_advisory_xact_lock(5810337224)"))
+            pending = DrawView.request["atlas_cleanup"]
+            # A place that never restarts its worker must not hold every place forever.
+            if db.scalar(
+                select(DrawView.id)
+                .where(
+                    pending["running"].astext == "true",
+                    DrawView.deadline > now - timedelta(minutes=10),
+                )
+                .limit(1)
+            ):
+                raise ConflictError("Picture already running", code="unavailable")
+            row.request = {
+                **row.request,
+                "atlas_cleanup": {
+                    "start": int(now.timestamp()),
+                    "frames": value.atlas_frames,
+                    "running": True,
+                },
+            }
         row.source_sensor_ids = sorted(sources)
         row.skipped = skipped
         row.status = "drawing"
@@ -342,6 +412,9 @@ def finish(row: DrawView, value: s.DrawFinish, storage: ObjectStorage) -> None:
         storage.put_object(
             key(row, "real-photo"), real, media(real), cache_control="private, no-store"
         )
+    # A picture proves that even an initially pending operation finished.
+    if record := row.request.get("atlas_cleanup"):
+        row.request = {**row.request, "atlas_cleanup": dict(record, running=False)}
     # A cleanup report can beat a retried finish to the database.
     if value.unconfirmed_assets and "unconfirmed_assets" not in row.request:
         row.request = {**row.request, "unconfirmed_assets": value.unconfirmed_assets}

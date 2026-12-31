@@ -714,8 +714,30 @@ def calibrate(
         raise ForbiddenError("Only the place owner can save a manual pose.")
     if expected_version is not None and row.calibration_version != expected_version:
         raise ConflictError("Calibration changed")
+    data = value.model_dump()
+    if row.calibration_version and value.method != "manual":
+        prior = db.get(Calibration, (row.id, row.calibration_version))
+        # The owner can hand a camera back to the automatic search. The hand
+        # placement stays in the history. A worker can never ask for this.
+        released = (
+            gate.caller_of(request).kind != "service"
+            and expected_version is not None
+            and value.method == "T2/retry"
+            and value.registration == "lost"
+        )
+        if prior and prior.data.get("method") == "manual" and not released:
+            # Manual saves have no solve score. Only a movement observation
+            # against this exact version can invalidate the placement.
+            if not (
+                expected_version is not None
+                and value.method == "T2/moving"
+                and value.registration == "drift"
+                and prior.data.get("registration") == "registered"
+            ):
+                return calibration_read(prior)
+            data = dict(prior.data, registration="drift", reason="Camera moved")
     row.calibration_version += 1
-    cal = Calibration(sensor_id=row.id, version=row.calibration_version, data=value.model_dump())
+    cal = Calibration(sensor_id=row.id, version=row.calibration_version, data=data)
     db.add(cal)
     db.commit()
     return calibration_read(cal)

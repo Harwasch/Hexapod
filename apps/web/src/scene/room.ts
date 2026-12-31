@@ -1,6 +1,7 @@
 import { Room, RoomEvent, Track, type RemoteParticipant, type RemoteTrack } from "livekit-client";
 import type { components } from "@twin/contracts";
 import { decode, offset, presets, type Level } from "@twin/live";
+import { DrawPoll } from "./draw/poll";
 import { placed } from "./layers/liveLens";
 import { browserCamera, SceneError, sceneBase, sceneHeaders, wakeLive, type Failure } from "./api";
 import { FUSED } from "./layers/mesh";
@@ -100,6 +101,7 @@ export function join(
   // One budget for the manifest and the coarse level together.
   const lodDeadline = Date.now() + LOD_FALLBACK_MS;
   const room = new Room();
+  const drawPoll = new DrawPoll();
   let name = "Scene",
     status = "Connecting",
     closed = false;
@@ -214,6 +216,7 @@ export function join(
     }
   }
   function notify() {
+    drawPoll.setOnline(status === "Online");
     if (!closed) view.refreshProjection();
     if (!closed)
       update(
@@ -530,6 +533,15 @@ export function join(
     const received = Date.now();
     if (closed || !topic) return;
     try {
+      if (topic === "draw-settled") {
+        if (
+          person?.identity.startsWith("worker:") &&
+          bytes.length === 2 &&
+          decoder.decode(bytes) === "{}"
+        )
+          drawPoll.settled();
+        return;
+      }
       if (topic === "state" && person?.identity.startsWith("worker:")) {
         deltas.receive(JSON.parse(decoder.decode(bytes)) as Delta);
         return;
@@ -759,6 +771,7 @@ export function join(
     if (closed) return;
     reconcile();
     status = "Online";
+    drawPoll.setOnline(true);
     void snapshot().catch(() => undefined);
   });
   async function connect() {
@@ -825,6 +838,15 @@ export function join(
     state,
     stats,
     pin,
+    drawPoll,
+    drawPresence: (open: boolean) => {
+      if (!closed && status === "Online")
+        void signal(open ? "draw-open" : "draw-close", {}).catch(() => undefined);
+    },
+    wakeDraw: () => {
+      // Best effort. The worker also checks the queue every four seconds.
+      if (!closed && status === "Online") void signal("draw-ready", {}).catch(() => undefined);
+    },
     async placeCamera(sensor: Sensor, pose: number[]) {
       const prior = sensor.calibration;
       const body: components["schemas"]["CalibrationCreate"] = {
