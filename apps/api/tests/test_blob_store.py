@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
+from app.models.base import utcnow
 from app.models.scene import Scene, ScenePreview
 from app.services import blob_store, place_frames
 from app.storage.null import NullStorage
@@ -134,6 +135,42 @@ def test_a_published_model_is_served_from_storage_and_can_redirect(
     assert moved.status_code == 307
     assert row.object_key in moved.headers["location"]
     assert moved.headers["cache-control"] == "private, no-store"
+
+
+def test_a_browser_keeps_a_finished_model_but_asks_before_each_use(
+    db: Session,
+    storage: S3Storage,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+) -> None:
+    monkeypatch.setattr(blob_store, "get_storage", lambda: storage)
+    monkeypatch.setattr(blob_store, "OFFLOAD_MIN_BYTES", 1)
+    head, scan, capture = mesh_place(db)
+    mesh_publish.publish(db, capture.id, uuid4(), levels(tmp_path / "a", [0]))
+    db.add(ScenePreview(scene_id=head.id, version=9001, content=b"photo"))
+    db.commit()
+    row = db.scalars(select(ScenePreview).where(ScenePreview.object_key.is_not(None))).one()
+    url = f"/api/v1/scenes/{head.id}/previews/{row.version}"
+    first = client.get(url, headers=ADMIN)
+    assert first.headers["cache-control"] == "private, no-cache"
+    kept = {**ADMIN, "If-None-Match": f'"other", {first.headers["etag"]}'}
+
+    def unread(*_: object, **__: object) -> bytes:
+        raise AssertionError("the model was read again")
+
+    monkeypatch.setattr(blob_store, "read", unread)
+    again = client.get(url, headers=kept)
+    assert again.status_code == 304 and again.content == b""
+    assert again.headers["etag"] == first.headers["etag"]
+    monkeypatch.undo()
+    # A photo in the row is never kept.
+    photo = client.get(f"/api/v1/scenes/{head.id}/previews/9001", headers=ADMIN)
+    assert photo.headers["cache-control"] == "private, no-store" and "etag" not in photo.headers
+    # A deleted scan's model is gone, whatever the browser still holds.
+    scan.deleted_at = utcnow()
+    db.commit()
+    assert client.get(url, headers=kept).status_code == 404
 
 
 def test_the_tool_link_to_a_moved_model_holds_its_bytes(

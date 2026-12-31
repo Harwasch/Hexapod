@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Generator
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -10,6 +11,7 @@ from typing import Any
 from psycopg.types.datetime import TimestamptzBinaryLoader, TimestamptzLoader
 from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.engine import URL, make_url
+from sqlalchemy.exc import InvalidatePoolError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import get_settings
@@ -50,6 +52,34 @@ def make_engine(url: str | URL, **kwargs: Any) -> Engine:
     return engine
 
 
+#: A pooled connection used this recently is handed out without asking the server first.
+PING_AFTER_IDLE_S = 15.0
+_LAST_USED = "twin.last_used"
+
+
+def _ping_after_idle(engine: Engine) -> None:
+    """`pool_pre_ping`, but only for a connection that has sat unused for a while.
+
+    The ping is a round trip on every checkout, and a request checks out twice (the gate,
+    then the handler). It is there for connections dropped while they were idle, which one
+    used seconds ago has not been. A server restart inside those seconds fails the first
+    statement on a dropped connection, and SQLAlchemy then replaces the whole pool.
+    """
+
+    def checked_in(_connection: Any, record: Any) -> None:
+        record.info[_LAST_USED] = time.monotonic()
+
+    def checked_out(connection: Any, record: Any, _proxy: Any) -> None:
+        used = record.info.get(_LAST_USED)
+        if used is None or time.monotonic() - used < PING_AFTER_IDLE_S:
+            return  # new, or in use moments ago
+        if not engine.dialect._do_ping_w_event(connection):
+            raise InvalidatePoolError()
+
+    event.listen(engine, "checkin", checked_in)
+    event.listen(engine, "checkout", checked_out)
+
+
 @lru_cache
 def get_engine(database_url: str | None = None, pool_size: int = 5) -> Engine:
     """One engine per URL and pool size. 5 is SQLAlchemy's own default, which is what the
@@ -60,9 +90,9 @@ def get_engine(database_url: str | None = None, pool_size: int = 5) -> Engine:
         url = url.update_query_dict({"connect_timeout": timeout})
     # hide_parameters: a statement's parameters stay out of its errors, which reach logs and
     # Sentry. They can hold what a visitor typed (a scan request's email and notes).
-    return make_engine(
-        url, pool_pre_ping=True, future=True, pool_size=pool_size, hide_parameters=True
-    )
+    engine = make_engine(url, future=True, pool_size=pool_size, hide_parameters=True)
+    _ping_after_idle(engine)
+    return engine
 
 
 def get_session_factory(

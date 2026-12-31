@@ -31,7 +31,7 @@ from app.models import Capture, CaptureFile, Job, Site
 from app.models.account import FOUNDER_ACCOUNT_ID, AccessLog, Account, DeletionReceipt
 from app.models.base import utcnow
 from app.models.enums import CaptureKind, UploadStatus
-from app.models.scene import Scene, SceneScan
+from app.models.scene import Scene, ScenePreview, SceneScan
 from app.services import customer_auth, phone_key, place_retention, ratelimit
 from app.services.ratelimit import RateLimits
 from app.storage import S3Storage, get_storage
@@ -270,6 +270,26 @@ def test_another_customer_reaches_none_of_alices_rows(locked: TestClient, world:
     assert reached == []
     assert locked.get(ROOT, headers=world.bob).json() == []
     assert locked.get(ROOT + "?deleted=true", headers=world.bob).json() == []
+
+
+def test_a_kept_model_opens_only_for_those_who_may_still_see_it(
+    locked: TestClient, world: World, db: Session
+) -> None:
+    """A browser that kept a finished model asks before each use: the answer "still good"
+    must never reach another customer, a visitor, or an owner whose access was removed."""
+    place = uuid.UUID(world.place)
+    key = f"places/{place}/previews/9001"
+    db.add(ScenePreview(scene_id=place, version=9001, content=b"", object_key=key))
+    db.commit()
+    url = f"{ROOT}/{place}/previews/9001"
+    kept = {"If-None-Match": f'"{key}"'}
+    mine = locked.get(url, headers=world.alice | kept)
+    assert mine.status_code == 304 and mine.headers["cache-control"].startswith("private")
+    assert locked.get(url, headers=world.bob | kept).status_code == 404
+    assert locked.get(url, headers=kept).status_code == 401
+    db.execute(update(Scene).where(Scene.id == place).values(owner_id=FOUNDER_ACCOUNT_ID))
+    db.commit()
+    assert locked.get(url, headers=world.alice | kept).status_code == 404
 
 
 def test_customers_reach_only_listed_routes(locked: TestClient, world: World) -> None:
