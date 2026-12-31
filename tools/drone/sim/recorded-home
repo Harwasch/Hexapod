@@ -2,7 +2,7 @@
 # Compare today's planner on F's original pictures with the tracker
 # that recorded the fixes. A newer tracker changes the experiment.
 set -euo pipefail
-: "${SCAN_REPLAY:?Set SCAN_REPLAY to F's linked home recording}"
+: "${SCAN_REPLAY:?Set SCAN_REPLAY to the linked home recording}"
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 mkdir -p .swift-scratch

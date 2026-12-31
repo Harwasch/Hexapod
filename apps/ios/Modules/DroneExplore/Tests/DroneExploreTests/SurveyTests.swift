@@ -1,5 +1,6 @@
 import DroneKit
 import DroneSimulated
+import Foundation
 import Testing
 
 @testable import DroneExplore
