@@ -321,7 +321,7 @@ public actor DroneExplorer: DroneExploring {
     let p = body.position
     let hold = FlightWish(phase: .hover, gimbalPitch: PadView.pitch)
     let age = now - min(pose.time, telemetry.receivedAt)
-    guard let camera = pose.camera, camera.sane, pose.forApproach(at: now),
+    guard let launch, let camera = pose.camera, camera.sane, pose.forApproach(at: now),
       let height = telemetry.height, (0.5...2.2).contains(height),
       let pitch = telemetry.gimbalPitch, profile.gimbalRange.contains(pitch),
       let visual = pose.velocity, let fc = telemetry.velocity, fc.sane,
