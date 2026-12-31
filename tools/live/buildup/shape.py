@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
 
+from buildup.track import Track
 from link import ms
 from protocol import Packet
 
@@ -182,6 +183,8 @@ class Look:
 @dataclass
 class Subject:
     volume: Volume
+    # Where the phone really was, by its LiDAR. Surface and photos both stand on it.
+    track: Track = field(default_factory=Track)
     waiting: deque[Look] = field(default_factory=lambda: deque(maxlen=WAITING))
     # Worker ms of the last finer depth.
     fine: int = -FRESH
@@ -244,6 +247,11 @@ class Shapes:
         subject.fine = ms()
         self.take(subject, look)
 
+    def place(self, sensor: str, stamp: int, pose: np.ndarray) -> np.ndarray:
+        """Where the camera really was, on the same path as this sensor's surface."""
+        subject = self.subjects.get(sensor)
+        return subject.track.place(stamp, pose) if subject else pose
+
     def subject(self, sensor: str) -> Subject:
         subject = self.subjects.get(sensor)
         if subject is None:
@@ -267,7 +275,7 @@ class Shapes:
             if pose is None and camera:
                 pose = self.pose(camera, look.ms)
             if pose is not None:
-                frames.append((pose, look.k, look.depth, look.weight, look.sure))
+                frames.append((look.ms, pose, look.k, look.depth, look.weight, look.sure))
             elif camera and ms() - look.came < PATIENCE:
                 subject.waiting.append(look)
         return frames
@@ -293,8 +301,9 @@ class Shapes:
     def work(self, subject: Subject, frames: list[tuple], final: bool) -> list[tuple[Coords, Mesh]]:
         """Off the loop: it also carries the phones."""
         began = time.perf_counter()
-        for frame in frames:
-            subject.volume.integrate(*frame)
+        for stamp, told, k, depth, weight, sure in frames:
+            pose = subject.track.add(stamp, told, k, depth, sure)
+            subject.volume.integrate(pose, k, depth, weight, sure)
         found: list[tuple[Coords, Mesh]] = []
         while more := subject.volume.dirty(4 * BLOCKS):
             found += [(b, (v, t)) for b, v, t in more]
@@ -386,6 +395,7 @@ class Shapes:
             "frames": subject.frames,
             "blocks": sum(map(len, subject.shown.values())),
             "msPerFrame": round(1000 * subject.spent / max(1, subject.frames), 1),
+            "factor": round(subject.track.path.factor, 3),
         }
         print(json.dumps(line), flush=True)
 

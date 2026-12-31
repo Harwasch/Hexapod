@@ -956,6 +956,8 @@ async def run(
     tasks: set[asyncio.Future[None]] = set()
 
     async def add(frame: Frame) -> None:
+        # Last, so that everything before compares the phone's own poses with each other.
+        frame.pose = shapes.place(frame.sensor, frame.ms, frame.pose)
         try:
             await builder.add(frame)
         except (aiohttp.ClientError, PublishDataError, TimeoutError):
