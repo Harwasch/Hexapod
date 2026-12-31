@@ -180,3 +180,29 @@ func placedFlow() -> DroneFlow {
   f.heed(landing: true, needsHelp: false, now: 4.6)
   #expect(f.stage == .stop)
 }
+
+@Test @MainActor func cameraDroneWorkRequiresOptInAndAnIdleTap() throws {
+  let name = UUID().uuidString
+  let defaults = try #require(UserDefaults(suiteName: name))
+  defer { defaults.removePersistentDomain(forName: name) }
+  var idle = true
+  var opened = 0
+  func action() -> (@MainActor () -> Void)? {
+    DroneEntry.cameraAction(in: defaults, available: { idle }) { opened += 1 }
+  }
+  #expect(action() == nil)
+  defaults.set(true, forKey: DroneEntry.key)
+  let tap = try #require(action())
+  #expect(opened == 0)
+  idle = false
+  #expect(action() == nil)
+  tap()
+  idle = true
+  defaults.set(false, forKey: DroneEntry.key)
+  #expect(action() == nil)
+  tap()
+  #expect(opened == 0)
+  defaults.set(true, forKey: DroneEntry.key)
+  action()?()
+  #expect(opened == 1)
+}

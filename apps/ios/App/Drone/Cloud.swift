@@ -50,7 +50,7 @@ struct DroneCloud: Sendable {
   }
 }
 
-#if DEBUG
+#if DEBUG || os(iOS)
   /// Offline room in metres, also used when previewing the scan without a camera.
   enum DroneFixture {
     static func scene() -> [DronePoint] {

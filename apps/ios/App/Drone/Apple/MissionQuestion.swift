@@ -1,4 +1,4 @@
-#if os(iOS) && DEBUG
+#if os(iOS) && canImport(SwiftUI)
   import SwiftUI
   import UIKit
 

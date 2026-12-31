@@ -1,4 +1,4 @@
-#if os(iOS) && DEBUG
+#if os(iOS) && canImport(SwiftUI)
   import SwiftUI
   import UIKit
 
@@ -165,7 +165,7 @@
         HStack {
           Text(panel.rawValue).font(Ink.face(small ? 34 : 40, true)).tracking(-1.8).lineLimit(1)
             .minimumScaleFactor(0.55)
-            .accessibilityAddTraits(.isHeader)
+            .accessibilityAddTraits(.isHeader).accessibilityIdentifier("drone.stage")
           Spacer()
           if reviewing {
             Picker("View", selection: $volume) {
@@ -537,6 +537,7 @@
     }
   }
 
+  #if DEBUG
   #Preview("Property") { MissionPreview(.property) }
   #Preview("Factory") { MissionPreview(.factory) }
   #Preview("Living room") { MissionPreview(.room) }
@@ -544,4 +545,5 @@
   #Preview("Large type") {
     MissionPreview(.factory, panel: .review).environment(\.dynamicTypeSize, .xxxLarge)
   }
+  #endif
 #endif

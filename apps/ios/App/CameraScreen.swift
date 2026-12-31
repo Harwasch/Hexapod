@@ -118,11 +118,15 @@ private struct CameraHeaderLayout: Layout {
   private let onCaptures: (() -> Void)?
   private let onSettings: (() -> Void)?
   private let covered: Bool
+  @State private var showDrone = false
+  @State private var droneConsole: DroneConsole?
+  private let makeDroneConsole: (@MainActor () -> DroneConsole)?
   private let preRecordAccessory: (() -> AnyView)?
 
   init(
     model: CameraModel, registry: PieceRegistry? = nil, onCaptures: (() -> Void)? = nil,
     onSettings: (() -> Void)? = nil, covered: Bool = false,
+    makeDroneConsole: (@MainActor () -> DroneConsole)? = nil,
     preRecordAccessory: (() -> AnyView)? = nil
   ) {
     _model = State(initialValue: model)
@@ -130,6 +134,7 @@ private struct CameraHeaderLayout: Layout {
     self.onCaptures = onCaptures
     self.onSettings = onSettings
     self.covered = covered
+    self.makeDroneConsole = makeDroneConsole
     self.preRecordAccessory = preRecordAccessory
   }
 
@@ -220,6 +225,13 @@ private struct CameraHeaderLayout: Layout {
     }
     .onChange(of: model.cameraReady) { _, ready in
       if ready && visible && model.scanRequested && !model.capturePhase.isBusy { record() }
+    }
+    .fullScreenCover(isPresented: $showDrone, onDismiss: { droneConsole = nil }) {
+      if let droneConsole {
+        DroneScreen(console: droneConsole)
+      } else {
+        MissionPreview(.room)
+      }
     }
     .sheet(isPresented: $showConsent, onDismiss: {
       if ScanConsent.accepted() { record() } else { model.scanRequested = false }
@@ -481,6 +493,24 @@ private struct CameraHeaderLayout: Layout {
     }.padding(.horizontal, 16)
   }
 
+  private var idleForDrone: Bool {
+    !model.recording && !model.capturePhase.isBusy && !busyArea && !model.scanRequested &&
+      model.savedCapture == nil && model.question.isEmpty && !model.isTalking && !showDrone
+  }
+
+  private func openDrone() {
+    // Construct services only on a deliberate tap. Without a host, use the offline rehearsal.
+    #if DEBUG
+      if DroneEntry.launch() {
+        droneConsole = DroneConsole(arguments: ProcessInfo.processInfo.arguments)
+        showDrone = true
+        return
+      }
+    #endif
+    droneConsole = makeDroneConsole?()
+    showDrone = true
+  }
+
   private var controls: some View {
     ZStack {
       if model.question.isEmpty && !model.isTalking {
@@ -491,6 +521,10 @@ private struct CameraHeaderLayout: Layout {
       HStack {
         if model.recording {
           FeaturePointPreview(model: model, warnings: $scanWarnings)
+        } else if let open = DroneEntry.cameraAction(available: { idleForDrone }, open: openDrone) {
+          Button(action: open) { TextPill(title: "Drone", solid: false) }
+            .frame(maxWidth: 96, alignment: .leading)
+            .accessibilityIdentifier("home.drone")
         } else if !model.capturePhase.isBusy, model.question.isEmpty, !model.isTalking,
           let preRecordAccessory {
           preRecordAccessory().frame(width: 44, height: 44)

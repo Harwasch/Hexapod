@@ -204,6 +204,25 @@ import XCTest
     visible("capture.detail")
   }
 
+  func testDroneEntry() {
+    launch("yard-small", boards: ["-drone", "NO", "--drone"])
+    openCamera()
+    XCTAssertFalse(app.buttons["home.drone"].exists)
+    XCTAssertFalse(app.staticTexts["drone.stage"].exists)
+    XCTAssertFalse(XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch.exists)
+    app.terminate()
+
+    launchFixture(settings: ["drone"])
+    tap("home.drone", shot: "Drone")
+    visible("drone.stage")
+    XCTAssertTrue(app.staticTexts["Simulated"].exists)
+    app.buttons["Close"].firstMatch.tap()
+    visible("home.drone")
+    startRecording(shot: "Phone scan")
+    visible("scan.stop")
+    XCTAssertFalse(app.buttons["home.drone"].exists)
+  }
+
   // The smoke run exports all nine boards. Freeze the prompt and catalog at the
   // fixture boundary so XCTest can wait on content instead of racing animations.
   func testReviewBoards() {

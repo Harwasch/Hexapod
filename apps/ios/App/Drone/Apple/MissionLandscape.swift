@@ -1,4 +1,4 @@
-#if os(iOS) && DEBUG
+#if os(iOS) && canImport(SwiftUI)
   import Foundation
 
   // A deterministic, unconnected set of returns for the mission view. One stage unit

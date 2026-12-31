@@ -1,4 +1,4 @@
-#if os(iOS) && DEBUG
+#if os(iOS) && canImport(SwiftUI)
   import SwiftUI
 
   // Display geometry only. No mission, telemetry, persistence or control dependencies.
