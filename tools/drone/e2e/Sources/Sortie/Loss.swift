@@ -187,6 +187,7 @@ private struct Picture: Encodable {
   let bytes: Int
   let decoded: Bool
   var direct: Fix?
+  let readings = AircraftReadings.Mode.selected.rawValue
   let rawTelemetry: Telemetry
   var telemetry: Telemetry?
   var fix: Fix?
@@ -219,6 +220,8 @@ private final class Pending {
 }
 
 private struct Outcome: Encodable {
+  let readings = AircraftReadings.Mode.selected.rawValue
+  let requestedSeconds = Int(ProcessInfo.processInfo.environment["SORTIE_SECONDS"] ?? "750")
   let tracker = "DroneTracker"
   let seed: UInt64
   let launch: Double?

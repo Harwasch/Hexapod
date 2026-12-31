@@ -20,7 +20,7 @@ extension Telemetry {
   }
 
   func satelliteFix(_ packet: Satellite?) -> GPSMeasurement? {
-    guard let packet, packet.time == receivedAt else { return nil }
+    guard let packet, (0...0.25).contains(packet.time - receivedAt) else { return nil }
     return packet.measurement
   }
 }

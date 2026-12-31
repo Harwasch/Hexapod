@@ -35,7 +35,8 @@ import Testing
 
 @Test func delayedWeakPoseIsNotTheNextImagesReceiptTime() throws {
   let route = SurveyRoute(try Site("ranch", seed: 2).world)
-  var input = route.sample(83)
+  var readings = ScriptClock(route.world)
+  var input = route.sample(83, readings: &readings)
   input.fix = DeliveryTime(time: 8.513)  // G's last lock, before this exposure
   var seed: UInt64 = 2
   var packet = LinkBudget(bytes: 31000, seed: &seed)
@@ -94,4 +95,21 @@ import Testing
   #expect(throws: DroneFailure.self) { try a.sample(at: open, time: 5, world: world) }
   #expect(throws: DroneFailure.self) { try a.sample(at: open, time: .nan, world: world) }
   #expect(throws: DroneFailure.self) { try a.sample(at: [.nan, 0, 0], time: 601, world: world) }
+}
+
+@Test func surveyMotionIsDelayedAndQuantizedEvenOnAPrescribedLeg() throws {
+  let route = SurveyRoute(try Site("ranch", seed: 4).world)
+  var measured = ScriptClock(route.world, mode: .realistic)
+  var ideal = ScriptClock(route.world, mode: .perfect)
+  for i in 190...240 {
+    let r = route.sample(i, readings: &measured)
+    let t = route.sample(i, readings: &ideal)
+    let v = r.rawTelemetry
+    #expect(v.receivedAt < r.time)
+    #expect(v.velocity != t.rawTelemetry.velocity)
+    #expect(v.height != t.rawTelemetry.height)
+    #expect(v.attitude != t.rawTelemetry.attitude)
+    let h = try #require(v.height) * 10
+    #expect(abs(h - h.rounded()) < 1e-8)
+  }
 }

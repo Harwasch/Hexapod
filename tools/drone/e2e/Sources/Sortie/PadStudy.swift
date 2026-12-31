@@ -169,18 +169,22 @@ struct PadStudy {
       }
       let top = target == 0 ? 1.44 : Double(target) / 100
       let last = target == 0 ? 120 : 40 + (target + 3) / 4
+      var clock = ScriptClock(world)
       var frames = [Frame]()
       for i in 0..<last {
         let t = Double(i) / 10
         let h = max(0, min(top, (t - 2) * 0.4))
         let camera = SimulatedWorld.pose(at: world.launch.position + P(0, h, 0), yaw: 0)
-        var frame = world.render(camera: camera, time: t, rgb: false).picture
+        var frame = world.render(camera: camera, time: t + 0.25, rgb: false).picture
         expose(&frame, rate: 0, seed: UInt32(world.seed) * 1000 + UInt32(i))
-        let rising = i >= 20 && i < 20 + (target == 0 ? 36 : (target + 3) / 4)
-        let sample = Telemetry(
-          receivedAt: t, flight: i < 20 ? .grounded : rising ? .takingOff : .flying,
-          motorsOn: i >= 20, height: h + 0.008, velocity: P(0, rising ? 0.4 : 0, 0),
-          attitude: .zero, gimbalPitch: 0, sourceOrder: UInt64(i))
+        let sample = clock.at(i * 2) { t in
+          let h = max(0, min(top, (t - 2) * 0.4))
+          let rising = t >= 2 && h < top
+          return Telemetry(
+            receivedAt: t, flight: t < 2 ? .grounded : rising ? .takingOff : .flying,
+            motorsOn: t >= 2, height: h, velocity: P(0, rising ? 0.4 : 0, 0),
+            attitude: .zero, gimbalPitch: 0)
+        }
         let fix = tracker.track(frame, telemetry: sample)
         _ = tracker.takeDepth()
         frames.append(

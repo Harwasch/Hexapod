@@ -479,7 +479,7 @@ a changing gimbal angle, and heights from 2 to 10 m over sloping ground.
 Residual wind and oscillations use the simulator’s velocities integrated
 on the prescribed path. Their offsets fade at touchdown. Synthetic motion
 telemetry uses body axes, relative launch height, a 50 ms velocity interval
-and 40 ms lag. No aircraft position or rendered depth goes to the tracker.
+and the same simulated Neo 2 receiver as guarded flight. No aircraft position or rendered depth goes to the tracker.
 
 Read `summary.md`, then each seed’s `survey.md` for 30 s and 50 m intervals.
 `ticks.jsonl` contains one sensor input and estimate record per exposure.
@@ -498,6 +498,7 @@ To replay a historical F trace with a built survey pilot, set `SORTIE_REPLAY`
 to its `trace.jsonl`, `SORTIE_SEED` and `SORTIE_SECONDS` to match, and pass
 `survey ranch DIR PYTHON CODEC` to the pilot. It uses the recorded trajectory,
 telemetry and delivery times, regenerating all images and tracker outputs.
+Old unmarked traces require `DRONE_READINGS=perfect-readings`.
 The batch command clears this variable so a replay cannot replace a new route.
 
 ## Pad acquisition
@@ -558,8 +559,29 @@ times of 45 s and 1.5 s, weighted 0.8 and 0.6. Horizontal sigma per axis is
 tree taller than 2 m. Vertical sigma is 1.6 times horizontal. A two-state
 outage process uses exponential transition probabilities. Mean clear times
 range from 120 s in open air to 8 s at obstruction, with outages lasting
-1.2 to 5 s on average. The receiver and motion sample share a timestamp.
+1.2 to 5 s on average. The GPS fix requires a motion receipt within the preceding 250 ms.
 There is no independent satellite latency. These are simulated stress cases.
 C’s Outdoor.swift provides the assumed surveyed tie (43°, −115°, 500 m,
 0.36 rad bearing, 0.1 m horizontal, 0.2 m vertical and 0.003 rad bearing
-uncertainty) and motion noise settings. The motion sensor remains idealized.
+uncertainty) and motion noise settings. The motion sensor uses the shared receiver.
+
+## Controller readings · Simulated
+
+Batch accepts `--readings realistic` (default), `missing`, `zero`, `wrong` and
+`perfect-readings`. Other runners accept the same values in `DRONE_READINGS`.
+Use separate output folders. The comparison changes controller readings only.
+Old results with exact motion cannot establish camera accuracy. A correct
+quantized reading can coincide with truth, particularly a stationary zero.
+
+DroneSimulated’s AircraftReadings uses the actual Neo 2 observation parser.
+Only the comparison mode returns unquantized inputs in process. Loopback
+still uses the physical wire steps and suppresses the motion packet when
+speed is missing because it has no validity flag. The standalone fake
+requires DroneKit’s ControllerPackets product from the test build. Set
+`CONTROLLER_PACKETS` to override the debug executable path.
+
+Readings.swift lists assumed bias, drift, timing and dropout sizes. Spin.swift
+models spatially correlated phone registration drift and sparse noisy depth.
+The local launch mark defines the origin. These are assumptions pending
+measurement, including the phone’s drift and range errors. None authorize
+flight or change the tracker’s limits.

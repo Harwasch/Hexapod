@@ -32,8 +32,9 @@ import Testing
 @Test func metrePathPreservesTheDoorwayReference() throws {
   let site = try Site("doorway")
   let camera = try MetrePath(site)
+  var readings = ScriptClock(site.world)
   for i in 0..<150 {
-    let photo = Passage.doorway.sample(site.world, n: i)
+    let photo = Passage.doorway.sample(site.world, n: i, readings: &readings)
     #expect(camera.position(Double(i) * 0.1) == photo.body.position)
   }
   let ranch = try Site("ranch")

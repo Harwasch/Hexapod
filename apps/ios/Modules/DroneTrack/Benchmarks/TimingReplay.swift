@@ -56,10 +56,12 @@ private final class Codec {
 }
 
 extension Doorways {
-  private static func passage(_ world: SimulatedWorld, _ route: Int, _ n: Int, _ gust: Bool)
+  private static func passage(
+    _ world: SimulatedWorld, _ route: Int, _ n: Int, _ gust: Bool, _ readings: inout ScriptClock
+  )
     -> Capture
   {
-    let s = sample(world, n, route)
+    let s = sample(world, n, route, &readings)
     // Differentiate the scripted trajectory at the exposure. A compact
     // lateral disturbance has zero velocity at both endpoints.
     func position(_ t: Double) -> P {
@@ -126,15 +128,17 @@ extension Doorways {
     var initial = world
     if homeName == nil { initial.closeDoor() }
     var scan = ninthSpin(initial)
-    scan.keyframes.removeAll { $0.depth.positionBound != 0 }
+    scan.keyframes.removeAll { $0.depth.positionBound == 0.06 }
     try tracker.begin(scan: scan, profile: SimulatedWorld.profile)
     var sensor = try VirtualCamera(seed: seed)
     var delay = Delay(seed: seed + UInt64(route))
+    var readings = ScriptClock(world)
+    var receiver = AircraftReadings(world: world)
     let rows: [Capture]
     if let name = homeName {
       rows = try home(dir + "/input/" + name + ".jsonl", name == "in" ? 1675 : 836)
     } else {
-      rows = (0..<(route == 4 ? 300 : 150)).map { passage(world, route, $0, shifted) }
+      rows = (0..<(route == 4 ? 300 : 150)).map { passage(world, route, $0, shifted, &readings) }
     }
     let family = homeName ?? "door"
     let mode = shifted ? "offset" : "original"
@@ -168,7 +172,9 @@ extension Doorways {
       if shifted {
         var reading = packet(rows, i, lag, late)
         reading.receivedAt = frame.time - late
-        info = reading
+        info = receiver.sample(reading)
+      } else if homeName != nil && !s.validMode {
+        info = original.map { receiver.sample($0) }
       }
       if shifted && i % 89 == 61 { continue }
       let p = tracker.track(frame, telemetry: info)
