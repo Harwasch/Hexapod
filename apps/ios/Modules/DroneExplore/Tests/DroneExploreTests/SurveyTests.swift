@@ -280,3 +280,41 @@ private func observation(_ x: Double, _ time: Double, _ error: Double?) -> Depth
   #expect(pass.breadcrumb == [home] && pass.lastMotion == 42 && pass.advanced == 42)
   #expect(pass.countdown >= FlightBudget.touchdown)
 }
+
+@Test func directDepthNeedsTwoWholeProjectionsAndCannotSeePastItsHit() {
+  let world = SimulatedWorld(site: .property)
+  let p = Point(0.1, 1.45, -2)
+  func hit(_ origin: Double, _ range: Float) -> DepthView {
+    var d = observation(origin, 0, 0.04)
+    d.clearRanges = nil
+    d.metres = [range]
+    d.relativeError = 0.01
+    return d
+  }
+  var grid = SurveyGrid(world.space)
+  for _ in 0..<3 { grid.observe(hit(-0.32, 4), spin: true) }
+  #expect(!grid.covers(p, p))
+  for range: Float in [0, .nan, .infinity] { grid.observe(hit(0.32, range), spin: true) }
+  #expect(!grid.covers(p, p))
+  grid.observe(hit(0.32, 4), spin: true)
+  #expect(grid.covers(p, p))
+  #expect(!grid.covers(Point(0, 1.4, -4), Point(0, 1.4, -4)))
+  grid.observe(hit(0.1, 2), spin: true)
+  #expect(!grid.covers(p, p))
+}
+
+@Test func oneLowObservationCannotForgetUnpairedAirAboveThePhone() {
+  let w = SimulatedWorld(site: .property)
+  var grid = SurveyGrid(w.space)
+  let high = Point(0, 2.8, -3)
+  func layer(_ x: Double, _ y: Double) -> DepthView {
+    var d = observation(x, 0, 0.04)
+    d.camera = SimulatedWorld.pose(at: Point(x, y, 0), yaw: 0)
+    return d
+  }
+  grid.observe(layer(-0.45, 2.8), spin: true)
+  grid.observe(layer(0, 0.7), spin: true)
+  #expect(!grid.covers(high, high))
+  grid.observe(layer(0.45, 2.8), spin: true)
+  #expect(grid.covers(high, high))
+}

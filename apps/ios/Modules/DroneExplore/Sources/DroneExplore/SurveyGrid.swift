@@ -7,7 +7,9 @@ import Foundation
 struct SurveyGrid: Sendable {
   static let cell = 0.32
   struct Column: Sendable {
-    var witness = 0
+    // Disjoint elevations of a column can have different first views.
+    // Each pending bit belongs to exactly one of at most 64 witnesses.
+    var pending: [(origin: Int, bits: UInt64)] = []
     var once: UInt64 = 0
     var open: UInt64 = 0
     var blocked: UInt64 = 0
@@ -19,6 +21,7 @@ struct SurveyGrid: Sendable {
   var time = -Double.infinity
   var failed = false
   var origins = [Point]()
+  private var bounds = [Double]()
 
   init(_ space: ScanSpace) {
     base = space.floor
@@ -58,7 +61,9 @@ struct SurveyGrid: Sendable {
     let pose = view.camera
     let centre = pose.position
     guard let bound = view.positionBound, (0...2).contains(bound),
-      (1...256).contains(w), (1...192).contains(h), spin || view.time > time
+      (1...256).contains(w), (1...192).contains(h), view.metres.count == w * h,
+      (0...0.25).contains(view.relativeError), pose.sane, view.time.isFinite,
+      spin || view.time > time
     else { return }
     if !spin { time = view.time }
     let dx = pose.rotate(Point(1, 0, 0))
@@ -89,31 +94,37 @@ struct SurveyGrid: Sendable {
         }
       }
     }
-    guard let rays = view.clearRanges, rays.metres.count == w * h,
-      rays.confidence.count == w * h
-    else { return }
-    if let last, (last - centre).length < 0.38 { return }
+    // A phone return and an independent lower range can both bound
+    // air. A direct hit takes precedence over a contradictory long ray.
+    // A missing return contributes nothing of its own.
+    let rays = view.clearRanges
+    let paired = rays?.metres.count == w * h && rays?.confidence.count == w * h
+    let depths = view.metres.indices.map { i -> Float in
+      let z = Double(view.metres[i])
+      if z > 0 && z <= 32 {
+        return Float(z * (1 - 3 * view.relativeError)).nextDown
+      }
+      guard z == 0, paired, let rays, (0.85...1).contains(rays.confidence[i]),
+        (0...100).contains(rays.metres[i])
+      else { return 0 }
+      return rays.metres[i]
+    }
+    let reach = min(56, Double(depths.max() ?? 0))
+    guard reach > 0 else { return }
+    if !spin, let last, (last - centre).length < 0.38 { return }
     last = centre
     origins.append(centre)
+    bounds.append(bound)
     let radius = step / 2 + bound
     func spread(_ v: Point) -> Double { (abs(v.x) + abs(v.y) + abs(v.z)) * radius }
     let ex = spread(dx)
     let ey = spread(dy)
     let ez = spread(dz)
-    let reach = min(
-      56.0, Double(rays.metres.filter { $0.isFinite && $0 > 0 && $0 <= 100 }.max() ?? 0))
-    guard reach > 0 else { return }
     let L = Self.bin(centre.x - reach)
     let R = Self.bin(centre.x + reach)
     let T = Self.bin(centre.z - reach)
     let B = Self.bin(centre.z + reach)
     let maxHeight = step * Double(levels)
-    let depths = rays.metres.indices.map { i -> Float in
-      guard (0.85...1).contains(rays.confidence[i]), (0...100).contains(rays.metres[i]) else {
-        return 0
-      }
-      return rays.metres[i]
-    }
     for x in L...R {
       let px = (Double(x) + 0.5) * step - centre.x
       for z in T...B {
@@ -159,11 +170,19 @@ struct SurveyGrid: Sendable {
         }
         if bits != 0 {
           var fresh = old
-          if old.once != 0 && (origins[old.witness] - centre).length >= 0.38 {
-            fresh.open |= bits & old.once
+          for first in old.pending where bits & first.bits != 0 {
+            let separation = (origins[first.origin] - centre).length
+            if separation >= 0.38 + bounds[first.origin] + bound {
+              fresh.open |= bits & first.bits
+            }
           }
-          fresh.once = bits & ~fresh.open
-          fresh.witness = origins.count - 1
+          let added = bits & ~old.once
+          if added != 0 { fresh.pending.append((origins.count - 1, added)) }
+          fresh.once = (old.once | added) & ~(fresh.open | fresh.blocked)
+          if fresh.open != old.open || old.once & fresh.blocked != 0 {
+            for i in fresh.pending.indices { fresh.pending[i].bits &= fresh.once }
+            fresh.pending.removeAll { $0.bits == 0 }
+          }
           columns[key] = fresh
         }
       }
