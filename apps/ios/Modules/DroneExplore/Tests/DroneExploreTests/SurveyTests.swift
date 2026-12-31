@@ -168,3 +168,20 @@ private func observation(_ x: Double, _ time: Double, _ error: Double?) -> Depth
   try map.mesh(obstacle)
   #expect(travel(map) < 1.1)
 }
+
+@Test func overlappingOuterStripLooksAcrossTheLane() throws {
+  let world = SimulatedWorld(site: .factory)
+  let p = AreaProposal(
+    id: "site", name: "Site", source: .plan, outline: world.space.outline, error: 0.1)
+  let area = try #require(p.confirmedByPersonPress(shown: p, at: 1))
+  let mission = Mission(scan: [area], mayFly: [area], detail: .overview, heightLimit: 6)
+  var pass = WidePass(mission: mission, home: .init(0, 2, 0), ceiling: 6)
+  pass.lanes = [.init(-50, -5), .init(50, -5)]
+  let body = SimulatedWorld.pose(at: .init(-50, 3.2, -5), yaw: 0)
+  let fix = PoseEstimate(time: 1, state: .locked, body: body, error: 0.15, confidence: 0.7)
+  let map = Volume(space: world.space, launch: world.launch.position)
+  _ = pass.wish(
+    map: map, profile: SimulatedWorld.profile, body: body, pose: fix, remaining: 480, now: 1)
+  #expect(pass.broadside && pass.cameraBias < -1)
+  #expect(pass.lanes == [.init(50, -5)])
+}

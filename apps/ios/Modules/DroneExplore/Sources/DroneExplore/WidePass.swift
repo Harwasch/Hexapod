@@ -16,6 +16,7 @@ struct WidePass {
   var near = false
   var crossingFrom: Flat?
   var cameraBias = 0.0
+  var broadside = false
   var triedSince: Double?
   var legStart = Point.zero
   var lastHeadingError = Double.infinity
@@ -110,6 +111,7 @@ struct WidePass {
       } else {
         crossingFrom = p.flat
         cameraBias = 0
+        broadside = false
         legStart = p
         triedSince = nil
       }
@@ -140,6 +142,7 @@ struct WidePass {
           // Keep the recovered bearing even when it means flying sideways.
           cameraBias = wrapped(body.yaw - atan2(goal.x - p.x, p.z - goal.y))
         }
+        if searchingYaw { broadside = false }
         searchingYaw = false
         weakSince = nil
       } else {
@@ -223,7 +226,14 @@ struct WidePass {
           let lateral = Flat(-d.y, d.x)
           let side = ((p.flat - home.flat) * lateral).sum()
           let length = (d * d).sum().squareRoot()
-          cameraBias = abs(side) > 2 * length ? (side > 0 ? 0.53 : -0.53) : 0
+          // When the strip is closer than a full view width, the
+          // inward half already has parallax from the previous pass.
+          // Look across the lane so the new edge stays in frame longer.
+          broadside =
+            !near && abs(side) > 2 * length
+            && abs(side) < 2.1 * desiredHeight * length
+          let bias = broadside ? 1.29 : 0.53
+          cameraBias = abs(side) > 2 * length ? (side > 0 ? bias : -bias) : 0
         }
         lanes.removeFirst()
         legStart = p
@@ -388,8 +398,16 @@ struct WidePass {
     let cycle = (now - start).truncatingRemainder(dividingBy: 8)
     let overview = now < horizonUntil ? 0.43 : min(1.24, 0.58 + (p.y - home.y) * 0.09)
     let homePitch = deltaHome.length < 4 ? profile.gimbalRange.lowerBound : -0.85
-    let pitch =
-      returning ? homePitch : speed < 0.2 || cycle < 1.8 ? -0.08 : near ? -1.30 : -overview
+    let pitch: Double
+    if returning {
+      pitch = homePitch
+    } else if speed < 0.2 {
+      pitch = -0.08
+    } else if broadside && now >= horizonUntil {
+      pitch = -0.66
+    } else {
+      pitch = cycle < 1.8 ? -0.08 : near ? -1.30 : -overview
+    }
     let move = min(speed, range * 1.2)
     speedRule = move < speed ? "standoff" : "clearance"
     return .init(
