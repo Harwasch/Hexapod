@@ -821,8 +821,9 @@ final class AccountKeeper: @unchecked Sendable {
 
   private func keep(_ session: AccountSession?) throws {
     let previous = scope
+    let wasLapsed = keeper.session?.lapsed == true
     try keeper.set(session)
-    if previous != keeper.scope {
+    if previous != keeper.scope || session?.lapsed == true {
       guestOffer = nil
       hasGuestRecordings = false
     }
@@ -836,7 +837,7 @@ final class AccountKeeper: @unchecked Sendable {
     privacy = session?.privacy
     scope = keeper.scope
     step = Self.step(session)
-    if previous != scope { showGuestRecordings(automatic: true) }
+    if previous != scope || wasLapsed { showGuestRecordings(automatic: true) }
   }
 }
 
@@ -879,9 +880,10 @@ extension PhoneAccount {
 
 extension PhoneAccount {
   func showGuestRecordings(automatic: Bool) {
-    guard let homes, profile != nil, pending?.blocked != true, !recording(),
-      let list = try? homes.guestList(), !list.ids.isEmpty else { return }
-    hasGuestRecordings = true
+    guard let homes, profile != nil, keeper.session?.lapsed == false, pending?.blocked != true,
+      !recording(), let list = try? homes.guestList() else { return }
+    hasGuestRecordings = !list.ids.isEmpty
+    guard hasGuestRecordings else { guestOffer = nil; return }
     if !automatic || list.ask { guestOffer = list }
   }
 

@@ -293,3 +293,45 @@ extension AccountTransitionTests {
     #expect(added.savedJob?.progress == 0.5 && added.savedJob?.phase == .paused)
   }
 }
+
+extension AccountTransitionTests {
+  @Test func lapseDuringOfferAllowsRenewal() async throws {
+    defer { clean() }
+    let id = UUID()
+    _ = try partiallyUploaded(id)
+    let login = login("first", issuer: old, hosted: false)
+    let a = app(login + admitted(files.person) + [(401, "{}")])
+    try await verify(a)
+    let shown = try #require(a.guestOffer)
+    await a.refresh()
+    guard case .lapsed = a.step else { throw AccountError.unavailable }
+    #expect(a.guestOffer == nil)
+    await #expect(throws: AccountError.unavailable) { try await a.decideGuests(add: true, offer: shown) }
+    let renewed = app(login + admitted(files.person))
+    renewed.showGuestRecordings(automatic: true)
+    #expect(renewed.guestOffer == nil)
+    try await verify(renewed)
+    let fresh = try #require(renewed.guestOffer)
+    #expect(fresh.presentation != shown.presentation && fresh.available == [id.uuidString])
+    #expect(try ids(keeper.session).isEmpty)
+    try await renewed.decideGuests(add: true, offer: fresh)
+    #expect(try ids(keeper.session).count == 1)
+  }
+
+  @Test func finishedMoveClosesGuestList() async throws {
+    defer { clean() }
+    _ = try partiallyUploaded(UUID())
+    let a = app(login("first", issuer: next, hosted: true) + admitted(files.person))
+    try await verify(a)
+    let shown = try #require(a.guestOffer)
+    let session = try #require(keeper.session)
+    // Recover on the same screen after a write was interrupted.
+    #expect(throws: CancellationError.self) {
+      try homes.decide(shown, add: true, session: session) { throw CancellationError() }
+    }
+    a.showGuestRecordings(automatic: false)
+    #expect(a.guestOffer == nil && !a.hasGuestRecordings)
+    #expect(try ids(session).count == 1)
+    #expect(try ids(nil).isEmpty)
+  }
+}

@@ -227,3 +227,7 @@ requires the simulator and a signed build.
 | Release the recording guard after saving.                                                   | I213   | `test_camera_reserves_before_start`                        |
 | A direct principal replacement isolates the saved queue even without a profile.             | I214   | `replacementWithoutProfilesStillProtectsSavedOwner`        |
 | Preserve the local model job and progress under the new recording ID.                       | I215   | `importedModelKeepsItsLocalJob`                            |
+| Close an outstanding recording offer if the session lapses.                                 | I216   | `lapseDuringOfferAllowsRenewal`                            |
+| Do not present a recording offer to an expired session on launch.                           | I217   | `lapseDuringOfferAllowsRenewal`                            |
+| Offer pending recordings again on renewed sign-in to the same account.                      | I218   | `lapseDuringOfferAllowsRenewal`                            |
+| Dismiss the list after recovery completes the last import.                                  | I219   | `finishedMoveClosesGuestList`                              |
