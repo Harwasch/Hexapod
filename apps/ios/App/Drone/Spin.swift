@@ -202,6 +202,9 @@ struct SpinRoom: Sendable {
     guard ceiling - floor >= 1.5 else { throw CaptureError.incomplete }
   }
 
+  /// No higher than the room, nor the 120 m allowed above the ground.
+  var flightCeiling: Double { min(ceiling, floor + 120) }
+
   var space: ScanSpace {
     let l = limits
     let corners = [(-l[3], -l[0]), (l[1], -l[0]), (l[1], l[2]), (-l[3], l[2])]

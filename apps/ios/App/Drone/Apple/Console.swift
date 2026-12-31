@@ -23,7 +23,7 @@
     let capture: @MainActor (@escaping @MainActor (Double) -> Void) async throws -> SpinRoom
     let phone: @MainActor () -> CGImage?
     let placement: @MainActor () -> (view: DepthView, heading: Double)?
-    let mission: @MainActor (DroneFlow) -> DroneMission
+    let mission: @MainActor (DroneFlow, SpinRoom?) -> DroneMission
     let save:
       @MainActor (
         [URL], [FlightSample], @escaping @MainActor @Sendable (Double) -> Void,
@@ -149,7 +149,8 @@
       if let mission { Task { await mission.leave() } }
     }
 
-    func action(slide: Double = 1, uv: PlanPoint? = nil) {
+    /// Pass the `display.area` that is drawn on the Ready screen: no outline seen, no flight.
+    func action(slide: Double = 1, shown: MissionPreview? = nil, uv: PlanPoint? = nil) {
       if stage.needsStop {
         stop()
         return
@@ -222,7 +223,7 @@
         guard let mission, canSlide else { return }
         busy = true
         operation = Task {
-          if !(await mission.slide(slide)) && !stage.needsStop { error = true }
+          if !(await mission.slide(slide, shown: shown)) && !stage.needsStop { error = true }
           busy = false
         }
       case .swap where display.flow.recovered:
@@ -251,7 +252,7 @@
       let id = UUID()
       generation = id
       let previous = mission
-      let next = services.mission(display.flow)
+      let next = services.mission(display.flow, room)
       simulatedAircraft = next.profile.simulated
       mission = next
       if !stage.needsStop { display.flow.pair() }

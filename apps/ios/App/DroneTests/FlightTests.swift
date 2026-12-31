@@ -28,9 +28,17 @@ private actor CoreGuard: MissionGuard {
   private var running = false
   private var decision: FlightGuardCore.Decision?
   private(set) var observed = 0, steers = 0
-  init(_ drone: Aircraft, _ clock: TestClock) {
+  init(_ drone: Aircraft, _ clock: TestClock, _ controls: MissionControls?) {
     (self.drone, self.clock) = (drone, clock)
-    core = FlightGuardCore(profile: drone.profile)
+    core = FlightGuardCore(profile: drone.profile, controls: controls)
+  }
+  func previewMission(_ draft: Mission) -> MissionPreview? {
+    core.previewMission(draft, at: clock.now)
+  }
+  func confirmByPersonPress(
+    _ shown: MissionPreview, current: Mission, using controls: MissionControls
+  ) -> Mission? {
+    core.confirmByPersonPress(shown, current: current, using: controls, at: clock.now)
   }
 
   func observe(_ sample: Telemetry) async {
@@ -169,6 +177,8 @@ private actor Aircraft: Drone, DroneTracking, DroneExploring, DroneDecoder {
   }
   func takeDepth() -> DepthView? { nil }
   func begin(scan: SpinScan, space: ScanSpace, profile: DroneProfile, resume: Data?) {}
+  private(set) var area: Mission?
+  func configure(mission: Mission, aircraftCeiling: Double, legalCeiling: Double) { area = mission }
   func observe(_ depth: DepthView) {}
   func wish(pose: PoseEstimate, telemetry: Telemetry, now: Double) -> FlightWish {
     FlightWish(phase: .explore, velocity: World(0.2, 0, 0))
@@ -210,13 +220,23 @@ private struct Stage {
 
   init(flow: DroneFlow, journal: FlightJournal = temporaryJournal()) {
     aircraft = Aircraft(clock)
-    let guardian = CoreGuard(aircraft, clock)
-    self.guardian = guardian
+    let made = Mutex<CoreGuard?>(nil)
     self.journal = journal
     mission = DroneMission(
       aircraft: aircraft, tracking: aircraft, explorer: aircraft, decoder: aircraft, flow: flow,
-      journal: journal, clock: { [clock] in clock.now }, guardFactory: { _ in guardian })
+      journal: journal, ceiling: 3, clock: { [clock] in clock.now },
+      guardFactory: { [aircraft, clock] _, controls in
+        let guardian = CoreGuard(aircraft, clock, controls)
+        made.withLock { $0 = guardian }
+        return guardian
+      })
+    guardian = made.withLock { $0! }
     screen = Screen(mission)
+  }
+
+  /// What a person does: slide with the outline of this moment on the screen.
+  @discardableResult func slide() async -> Bool {
+    await mission.slide(1, shown: await screen.last?.area)
   }
 
   private func wait(_ check: () async -> Bool) async throws {
@@ -279,7 +299,7 @@ private func ready() async throws -> Stage {
 
 private func flying() async throws -> Stage {
   let s = try await ready()
-  #expect(await s.mission.slide(1) == true)
+  #expect(await s.slide() == true)
   #expect(await s.aircraft.launches == 1)
   await s.aircraft.fly()
   try await s.pump { await s.screen.stage == .explore }
@@ -296,7 +316,7 @@ private func flying() async throws -> Stage {
   let before = await s.aircraft.lands
   try await s.pump { await s.aircraft.lands > before }
   #expect(await s.screen.stage.needsStop)
-  #expect(await s.mission.slide(1) == false)
+  #expect(await s.slide() == false)
   await #expect(throws: (any Error).self) { try await s.mission.close() }
   #expect(s.journal.pending() != nil)
   try await s.land()
@@ -317,7 +337,7 @@ private func flying() async throws -> Stage {
   let before = await s.aircraft.lands
   try await s.pump(pictures: false) { await s.aircraft.lands > before }
   #expect(await s.screen.stage.needsStop)
-  #expect(await s.mission.slide(1) == false)
+  #expect(await s.slide() == false)
   #expect(journal.pending() != nil)
   await s.aircraft.ground()
   try await s.pump(pictures: false) { await s.screen.stage == .swap }
@@ -341,7 +361,7 @@ private func flying() async throws -> Stage {
 @Test func stopLandsWhileLaunchIsStuck() async throws {
   let s = try await ready()
   await s.aircraft.hold()
-  let slide = Task { await s.mission.slide(1) }
+  let slide = Task { await s.slide() }
   try await s.pump { await s.aircraft.launches == 1 }
   await s.aircraft.fly()
   s.mission.stop()
@@ -367,12 +387,12 @@ private func flying() async throws -> Stage {
   let s = try await ready()
   await s.aircraft.route(.noKnownWayHome)
   try await s.step()
-  #expect(await s.mission.slide(1) == false)
+  #expect(await s.slide() == false)
   #expect(await s.aircraft.launches == 0)
   #expect(s.journal.pending() == nil)
   await s.aircraft.route(.seconds(0))
   try await s.step()
-  #expect(await s.mission.slide(1) == true)
+  #expect(await s.slide() == true)
   s.mission.stop()
   await s.aircraft.ground()
   // The guard allows an ignored take-off eight seconds to surprise us.
@@ -395,11 +415,50 @@ private func flying() async throws -> Stage {
   try await s.land()
 }
 
+@Test func onlyTheOutlineOnTheScreenCanFly() async throws {
+  let s = try await ready()
+  let shown = try #require(await s.screen.last?.area)
+  #expect(shown.draft.mayFly.first?.outline.count == 4)
+  #expect(await s.mission.slide(1, shown: nil) == false)
+  // Another guard's outline, though it looks the same.
+  let other = try await ready()
+  #expect(await s.mission.slide(1, shown: await other.screen.last?.area) == false)
+  // Presented again within the minute, so an old picture of it no longer counts.
+  try await s.pump { await s.screen.last?.area !== shown }
+  #expect(await s.mission.slide(1, shown: shown) == false)
+  #expect(await s.aircraft.launches == 0)
+  #expect(await s.aircraft.area == nil)
+  #expect(s.journal.pending() == nil)
+  #expect(await s.slide() == true)
+  #expect(await s.aircraft.area?.isConfirmed == true)
+  await s.aircraft.fly()
+  s.mission.stop()
+  try await s.pump { await s.aircraft.lands > 0 }
+  try await s.land()
+}
+
+@Test func anOldYesDoesNotFly() async throws {
+  let s = try await ready()
+  await s.aircraft.route(.noKnownWayHome)
+  try await s.step()
+  #expect(await s.slide() == false)
+  await s.aircraft.route(.seconds(0))
+  try await s.pump(pictures: false) { await s.screen.stage == .missing }
+  #expect(await s.slide() == false)
+  #expect(await s.aircraft.launches == 0)
+  try await s.mission.close()
+}
+
 /// The one test on FlightGuard itself. It reads the system clock, so a stalled machine gets another try.
 @Test(arguments: [ReturnBudget.seconds(0), .noKnownWayHome])
 func flightGuardAsksForAWayHome(home: ReturnBudget) async throws {
   let aircraft = Aircraft(TestClock())
-  let safety: any MissionGuard = FlightGuard(drone: aircraft)
+  let controls = MissionControls(aircraftCeiling: 3, legalCeiling: 3, tieError: 0)
+  let safety: any MissionGuard = FlightGuard(drone: aircraft, controls: controls)
+  let draft = Mission.room(
+    try SpinRoom(mesh: testBox(), centre: World(0, 1.5, 0), frames: []).space)
+  let shown = try #require(await safety.previewMission(draft))
+  #expect(await safety.confirmByPersonPress(shown, current: draft, using: controls) != nil)
   var reason = ""
   for _ in 0..<400 where !["battery", "started"].contains(reason) {
     try await Task.sleep(for: .milliseconds(40))

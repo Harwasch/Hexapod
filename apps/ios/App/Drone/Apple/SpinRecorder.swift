@@ -120,13 +120,13 @@
 
   extension DroneServices {
     static func neoMission(
-      flow: DroneFlow, tracker: any DroneTracking, explorer: any DroneExploring,
+      flow: DroneFlow, room: SpinRoom?, tracker: any DroneTracking, explorer: any DroneExploring,
       preview: PreviewSender?
     ) -> DroneMission {
       let aircraft = Neo2Drone(ble: PhoneBLE(), udp: PhoneUDP())
       return DroneMission(
         aircraft: aircraft, tracking: tracker, explorer: explorer, decoder: PhoneHEVC(),
-        preview: preview, flow: flow)
+        preview: preview, flow: flow, ceiling: room?.flightCeiling)
     }
   }
 #endif

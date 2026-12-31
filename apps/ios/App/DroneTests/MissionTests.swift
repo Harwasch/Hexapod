@@ -36,6 +36,32 @@ private actor Rig: Drone, DroneTracking, DroneExploring, DroneDecoder, MissionGu
   func setGimbal(pitch: Double) {}
   func setRecording(_ on: Bool) { recording = on }
   func observe(_ sample: Telemetry) {}
+  private struct Permission {
+    var core: FlightGuardCore
+    var shown: MissionPreview?
+  }
+  private let permission = Mutex<Permission?>(nil)
+  nonisolated func holding(_ controls: MissionControls?) -> Rig {
+    let core = FlightGuardCore(profile: profile, controls: controls)
+    permission.withLock { $0 = Permission(core: core) }
+    return self
+  }
+  nonisolated var shown: MissionPreview? { permission.withLock { $0?.shown } }
+  func previewMission(_ draft: Mission) -> MissionPreview? {
+    permission.withLock {
+      let shown = $0?.core.previewMission(draft, at: 1)
+      $0?.shown = shown
+      return shown
+    }
+  }
+  func confirmByPersonPress(
+    _ shown: MissionPreview, current: Mission, using controls: MissionControls
+  ) -> Mission? {
+    permission.withLock {
+      $0?.core.confirmByPersonPress(shown, current: current, using: controls, at: 1)
+    }
+  }
+  func configure(mission: Mission, aircraftCeiling: Double, legalCeiling: Double) {}
   func stop() { stops += 1 }
   func land() { lands += 1 }
   func steer(
@@ -111,8 +137,8 @@ private func rigMission(
   initial.pair()
   let mission = DroneMission(
     aircraft: rig, tracking: rig, explorer: rig, decoder: rig, preview: rig,
-    flow: initial, journal: journal ?? temporaryJournal(), clock: { time.now.withLock { $0 } },
-    guardFactory: { _ in rig })
+    flow: initial, journal: journal ?? temporaryJournal(), ceiling: 3, clock: { time.now.withLock { $0 } },
+    guardFactory: { _, controls in rig.holding(controls) })
   await mission.receive(.link(.ready))
   let room = try SpinRoom(mesh: testBox(), centre: World(0, 1.5, 0), frames: [])
   try await mission.place(scan: room.scan(launch: testPose), space: room.space)
@@ -126,7 +152,7 @@ private func rigMission(
   let rig = Rig()
   let time = FakeClock()
   let mission = try await rigMission(rig, time: time)
-  let ack = Task { await mission.slide(1) }
+  let ack = Task { await mission.slide(1, shown: rig.shown) }
   try await eventually { await rig.launches == 1 }
   time.now.withLock { $0 = 1.4 }
   await mission.receive(.telemetry(sample(1.1, .flying)))
@@ -160,7 +186,7 @@ private func rigMission(
   let mission = try await rigMission(rig)
   await mission.receive(unit(.nan))
   await mission.receive(unit(0.95))
-  #expect(await mission.slide(1) == false)
+  #expect(await mission.slide(1, shown: rig.shown) == false)
   #expect(await rig.launches == 0)
   #expect(await rig.steers == 1)
 }
@@ -181,7 +207,7 @@ private func rigMission(
   let time = FakeClock()
   let journal = temporaryJournal()
   let mission = try await rigMission(rig, time: time, journal: journal)
-  let ack = Task { await mission.slide(1) }
+  let ack = Task { await mission.slide(1, shown: rig.shown) }
   try await eventually { await rig.launches == 1 }
   #expect(journal.pending() == FlightJournal.Record(model: "fixture", leg: 0))
   await rig.release()
@@ -211,6 +237,6 @@ private func rigMission(
   let blocked = FlightJournal(file: URL(fileURLWithPath: "/dev/null/flight"))
   let rig = Rig()
   let mission = try await rigMission(rig, journal: blocked)
-  #expect(await mission.slide(1) == false)
+  #expect(await mission.slide(1, shown: rig.shown) == false)
   #expect(await rig.launches == 0)
 }

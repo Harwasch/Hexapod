@@ -20,6 +20,10 @@ struct GuardStatus: Sendable, Equatable {
 }
 
 protocol MissionGuard: Sendable {
+  func previewMission(_ draft: Mission) async -> MissionPreview?
+  func confirmByPersonPress(
+    _ shown: MissionPreview, current: Mission, using controls: MissionControls
+  ) async -> Mission?
   func observe(_ sample: Telemetry) async
   func steer(
     _ wish: FlightWish, pose: PoseEstimate, at: Double, space: any FreeSpace, home: ReturnBudget
@@ -56,6 +60,17 @@ struct MissionDisplay: Sendable {
   var log = [FlightSample]()
   var checkpoint: Data?
   var canLaunch = false
+  /// Where the drone may fly. Draw exactly this while Ready: the slide is the person's yes to it.
+  var area: MissionPreview?
+}
+
+extension Mission {
+  /// One room, inside the walls the person saw and moved. Its outline is read in 5 cm steps.
+  static func room(_ space: ScanSpace) -> Mission {
+    let area = Area(
+      AreaProposal(id: "room", name: "Room", source: .spin, outline: space.outline, error: 0.05))
+    return Mission(scan: [area], mayFly: [area], heightLimit: space.ceiling)
+  }
 }
 
 /// The newest display, handed to the screens as one reference instead of a copy of every field.
@@ -75,6 +90,12 @@ actor DroneMission {
   private let preview: (any DronePreview)?
   private let clock: @Sendable () -> Double
   private let journal: FlightJournal?
+  /// A person's permission to fly. Only `slide` uses it.
+  private let controls: MissionControls?
+  private let ceiling: Double
+  private var draft: Mission?
+  private var shownAt = -Double.infinity
+  private var approvedAt: Double?
   private let cancelled = Mutex(false)
   /// iOS stops the video decoder off screen, so pictures from then on prove nothing.
   private let away = Mutex(false)
@@ -102,13 +123,19 @@ actor DroneMission {
   init(
     aircraft: any Drone, tracking: any DroneTracking, explorer: any DroneExploring,
     decoder: any DroneDecoder, preview: (any DronePreview)? = nil, flow: DroneFlow,
-    journal: FlightJournal? = nil,
+    journal: FlightJournal? = nil, ceiling: Double? = nil,
     clock: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime },
-    guardFactory: @Sendable (any Drone) -> any MissionGuard = { FlightGuard(drone: $0) }
+    guardFactory: @Sendable (any Drone, MissionControls?) -> any MissionGuard = {
+      FlightGuard(drone: $0, controls: $1)
+    }
   ) {
     self.aircraft = aircraft
     profile = aircraft.profile
-    safety = guardFactory(aircraft)
+    // Without a measured room the guard can only land. The outline and the drone share the spin's
+    // own coordinates, so nothing is lost tying one to the other.
+    controls = ceiling.map { MissionControls(aircraftCeiling: $0, legalCeiling: $0, tieError: 0) }
+    self.ceiling = ceiling ?? -.infinity
+    safety = guardFactory(aircraft, controls)
     self.tracking = tracking
     self.explorer = explorer
     self.decoder = decoder
@@ -160,16 +187,55 @@ actor DroneMission {
     explored = true
     guard display.flow.stage == .place else { throw DroneFailure.notConnected }
     prepared = true
+    draft = .room(space)
     display.flow.placed()
+    await show()
     publish()
   }
 
-  @discardableResult func slide(_ fraction: Double) async -> Bool {
+  /// The guard forgets what it showed after a minute, so the same outline is presented again.
+  private func show() async {
+    guard let draft, display.flow.stage == .ready, approvedAt == nil else { return }
+    shownAt = clock()
+    let area = await safety.previewMission(draft)
+    if approvedAt == nil { display.area = area }
+  }
+
+  /// `shown` is the outline that was on the screen under the person's finger.
+  private func approve(_ shown: MissionPreview?) async -> Bool {
+    if approvedAt != nil { return true }
+    guard let shown, shown === display.area, let draft, let controls else { return false }
     let now = clock()
-    guard prepared, !hasStarted, !cancelled.withLock({ $0 }),
-      FlightGuardCore.eligible(profile), DroneFlow.fresh(lastLock, at: now),
-      display.flow.slide(fraction, now: now)
+    guard
+      let mission = await safety.confirmByPersonPress(shown, current: draft, using: controls),
+      (try? await explorer.configure(
+        mission: mission, aircraftCeiling: ceiling, legalCeiling: ceiling)) != nil
+    else {
+      await show()
+      publish()
+      return false
+    }
+    approvedAt = now
+    return true
+  }
+
+  /// Read at the moment of the slide, not when the screen was last drawn.
+  private func launchable(at now: Double) -> Bool {
+    guard prepared, !hasStarted, !cancelled.withLock({ $0 }), display.flow.stage == .ready,
+      display.area != nil || approvedAt != nil, FlightGuardCore.eligible(profile),
+      DroneFlow.fresh(lastLock, at: now), let t = display.flow.telemetry
     else { return false }
+    return DroneFlow.fresh(t.receivedAt, at: now) && t.confirmedGround && !t.batteryCritical
+      && t.landingReason == nil && (0...100).contains(t.batteryPercent ?? -1)
+  }
+
+  @discardableResult func slide(_ fraction: Double, shown: MissionPreview?) async -> Bool {
+    guard launchable(at: clock()), (0.94...1).contains(fraction), await approve(shown) else {
+      return false
+    }
+    // Everything again: the approval took time, and Stop may have come in between.
+    let now = clock()
+    guard launchable(at: now), display.flow.slide(fraction, now: now) else { return false }
     hasStarted = true
     // Without a record on disk a restart would forget this flight, so then there is no flight.
     guard mark() else {
@@ -269,14 +335,7 @@ actor DroneMission {
 
   private func publish() {
     let now = clock()
-    display.canLaunch =
-      display.flow.stage == .ready && FlightGuardCore.eligible(profile)
-      && DroneFlow.fresh(lastLock, at: now) && !cancelled.withLock { $0 }
-      && display.flow.telemetry.map {
-        DroneFlow.fresh($0.receivedAt, at: now)
-          && $0.confirmedGround && !$0.batteryCritical
-          && $0.landingReason == nil && (0...100).contains($0.batteryPercent ?? -1)
-      } == true
+    display.canLaunch = launchable(at: now)
     output.yield(MissionSnapshot(display))
   }
 
@@ -284,6 +343,11 @@ actor DroneMission {
     let previous = display.flow.stage
     await heed()
     let now = clock()
+    if display.flow.stage == .ready {
+      // A yes also lasts a minute, and a guard takes one yes per flight: then start over.
+      if let approvedAt, now - approvedAt > 55 { display.flow.link(.lost("expired")) }
+      if now - shownAt > 30 { await show() }
+    }
     display.flow.refresh(now: now)
     if let frame = display.picture, !DroneFlow.fresh(frame.time, at: now) {
       display.picture = nil

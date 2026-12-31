@@ -46,8 +46,9 @@
           let directory = try await finishRecording()
           return try await spin.finish(directory: directory)
         }, phone: spin.phoneImage, placement: { spin.placement(heading: heading()) },
-        mission: { flow in
-          neoMission(flow: flow, tracker: tracker(), explorer: explorer(), preview: preview)
+        mission: { flow, room in
+          neoMission(
+            flow: flow, room: room, tracker: tracker(), explorer: explorer(), preview: preview)
         },
         save: { urls, log, progress, waiting in
           let logFile = root.appendingPathComponent(scan.uuidString + ".log")
