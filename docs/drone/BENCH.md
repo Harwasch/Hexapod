@@ -50,7 +50,7 @@ hover. Verify that obstruction beneath the entire footprint prevents an unattend
 ## Required evidence for `transition`
 
 This key blocks all real autonomy until the following measurements have been reviewed.
-Passing it does not enable the simulator’s direction-change exception on hardware.
+The direction veto also applies in simulation. Settle before changing direction.
 
 All numbers here are **assumptions for simulation**, including the stress cases. In an enclosed
 test range with independent calibrated motion capture, time-sync exposure, telemetry generation

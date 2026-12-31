@@ -185,47 +185,17 @@ private func length(_ v: Vector) -> Double { (v*v).sum().squareRoot() }
   var base = Fixture(core: testCore(transitionProfile))
   base.prime()
   var rng = Dice()
-  var accepted = 0, near = 0, vetoed = 0, nearAccepted = 0
-  var counts = [String: Int](), minima = [String: Double](), limits = [String: Int]()
-  var closest = [(Double, String)]()
+  var vetoed = 0
   for i in 0..<160_000 {
     let x = Trial(i, &rng)
     guard x.oldVeto else { continue }
     vetoed += 1
-    if abs(x.offset) <= 0.10 {
-      near += 1
-      limits[x.limit.rawValue, default: 0] += 1
-    }
-    let result = x.fly(base)
-    let permitted = result.sticks != .neutral
-    if permitted != (x.offset > 0) {
-      Issue.record("trial \(i), \(x), \(result)")
+    let decision = x.fly(base)
+    if decision.sticks != .neutral {
+      Issue.record("old veto bypassed at \(i), \(x), \(decision)")
       return
     }
-    if !permitted { continue }
-    accepted += 1
-    if x.offset <= 0.10 { nearAccepted += 1 }
-    let margin = min(x.simulate(result.sticks, hostile: false), x.simulate(result.sticks, hostile: true))
-    if !(margin > 0) {
-      Issue.record("contact or exit at \(i), \(x), margin \(margin)")
-      return
-    }
-    counts[x.kind, default: 0] += 1
-    minima[x.kind] = min(minima[x.kind] ?? .infinity, margin)
-    if closest.count < 20 || margin < closest.last!.0 {
-      let line = "\(i)\t\(x.limit.rawValue)\t\(x.distance)\t\(margin)\t\(x.offset)\t\(x.kind)\t\(x.mode)\t\(x.lossFraction)\t\(x.age)\t\(x.visual)\t\(x.fc)\t\(x.target)\t\(x.turn)\t\(x.positionError)\t\(x.visualError)"
-      closest.append((margin, line))
-      closest.sort { $0.0 < $1.0 }
-      if closest.count > 20 { closest.removeLast() }
-    }
   }
-  #expect(vetoed >= 150_000 && accepted >= 100_000 && near >= 100_000 && counts.count == 8)
-  print("Simulated old veto", vetoed, "newly accepted", accepted, "near", near, "near accepted", nearAccepted)
-  print("Near limits", limits)
-  for name in counts.keys.sorted() { print(name, counts[name]!, "minimum m", minima[name]!) }
-  if let path = ProcessInfo.processInfo.environment["DRONE_CLOSEST"] {
-    let header = "trial\tlimit\tdistance_m\tremaining_m\tproof_slack_m\tkind\tmode\tloss_fraction\tage_s\tvisual_mps\tfc_mps\twish_mps\tyaw_radps\tposition_sigma_m\tspeed_sigma_m"
-    let table = ([header] + closest.map { $0.1 }).joined(separator: "\n") + "\n"
-    try table.write(toFile: path, atomically: true, encoding: .utf8)
-  }
+  #expect(vetoed >= 150_000)
+  print("Simulated old direction vetoes retained", vetoed)
 }
