@@ -5,7 +5,6 @@ import Foundation
 /// Each stick request still needs a live, swept clearance proof.
 struct WidePass {
   let home: Point
-  private var loop = SpinLoop()
   var lanes: [Flat] = []
   var breadcrumb: [Point]
   var returning = false
@@ -58,7 +57,6 @@ struct WidePass {
   // connector should not send the next pass to the same endpoint.
   mutating func resume(at p: Point, now: Double) {
     returning = false
-    loop = SpinLoop()
     lanes = []
     breadcrumb = [home]
     closest = .infinity
@@ -74,7 +72,6 @@ struct WidePass {
 
   mutating func replace(with mission: Mission, ceiling: Double) {
     lanes = []
-    loop = SpinLoop()
     strips = []
     blockedSide = nil
     near = false
@@ -247,21 +244,8 @@ struct WidePass {
       $0 + ($1.0 - $1.1).length
     }
     let pace = min(1.2, max(0.25, length / max(1, now - start)))
-    let live = pose.positionBound(age: age)
-    if pose.source == .camera { loop.observe(p, bound: live) }
     if !returning && lanes.isEmpty {
-      loop.finish()
       choose(from: p, speed: pace, field: field, lens: profile.lens)
-      if !near, field != nil, let first = lanes.first, pose.forApproach(at: now) {
-        let circuit = loop.plan(at: p, home: home, toward: first, bound: live) { a, b in
-          let d = b - a
-          guard d.length > 0 else { return false }
-          return map.freeTravel(
-            from: a, along: d / d.length, halfExtents: nominal + lowRadius,
-            limit: d.length) == d.length
-        }
-        if !circuit.isEmpty { lanes = circuit }
-      }
       advanced = now
     }
     countdown =
@@ -304,12 +288,12 @@ struct WidePass {
         dwellGoal = lane
         dwellSince = pose.time
       }
-      if run < (loop.active ? 0.18 : 0.65) {
+      if run < 0.65 {
         // A moving turn is already time on this view. Do not add another
         // full stop at the end of a long strip.
         if field != nil && pose.time - dwellSince < BearingCommitment.dwell { return hover }
         dwellGoal = nil
-        if !loop.active && lanes.count == 2 {
+        if lanes.count == 2 {
           aimAcross(from: p, toward: lanes[1])
         }
         lanes.removeFirst()
@@ -320,7 +304,7 @@ struct WidePass {
         turnUntil = now + 0.5
         return hover
       }
-      let wanted = loop.active ? home.y : (near ? closeHeight : desiredHeight)
+      let wanted = near ? closeHeight : desiredHeight
       let climb = min(run, 7) * 0.16
       goal = Point(lane.x, p.y + min(max(-climb, wanted - p.y), climb) * run / min(run, 7), lane.y)
     }
@@ -374,7 +358,7 @@ struct WidePass {
       searchingYaw = true
       return .init(phase: .turn, turn: 0.84, gimbalPitch: -0.22)
     }
-    let turn = !loop.active && pose.forRecovery(at: now) ? wrapped(angle - body.yaw) : 0
+    let turn = pose.forRecovery(at: now) ? wrapped(angle - body.yaw) : 0
     if abs(turn) > 0.12 || now < turnUntil {
       if abs(turn) < lastHeadingError - 0.08 {
         advanced = now
@@ -488,15 +472,13 @@ struct WidePass {
         descendUntil = now + 1.8
       }
     }
-    if !loop.active && !returning && pinched && speed == 0 && (legStart - p).length > 4
-      && lanes.count == 1
-    {
+    if !returning && pinched && speed == 0 && (legStart - p).length > 4 && lanes.count == 1 {
       lanes = []
       advanced = now
       closest = .infinity
       return hover
     }
-    if !loop.active, !returning, pinched, lanes.count == 2 {
+    if !returning, pinched, lanes.count == 2 {
       // Survey along the usable side of a blocked connector. Ignore
       // a phantom diagonal through the next bank of equipment.
       let across = lanes[1] - lanes[0]
