@@ -24,6 +24,7 @@ MODULES = Path("apps/ios/Modules")
 HARNESS = (
     "Loss",
     "Survey",
+    "Satellite",
     "Refusal",
     "Metre",
     "Direction",
@@ -81,6 +82,15 @@ def sources(root, module, commit):
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.write_bytes(content)
                 changed = True
+    # Historical guard refs predate the simulator-only codec bridge. Keep
+    # their actual Observations parser and all decision logic unchanged.
+    if module == "DroneKit":
+        bridge = Path("DroneKit/Neo2/SimulatedReceiver.swift")
+        dst = root / bridge
+        if dst not in names:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(MODULES / "DroneKit/Sources" / bridge, dst)
+            names.add(dst)
     for target in [module, "CTracking"] if module == "DroneTrack" else [module]:
         if not any(p.is_relative_to(root / target) for p in names):
             raise ValueError(f"Missing target {target}")
@@ -128,6 +138,10 @@ def feedback_flags(root):
 
 def build(work, tracker, explorer, output, guard=None):
     root = work / "Sources"
+    if not (root / "DroneSimulated/Readings.swift").is_file():
+        raise ValueError(
+            "Simulator predates AircraftReadings. Select a current --simulator."
+        )
     if guard:
         sources(root, "DroneKit", guard)
     sources(root, "DroneTrack", tracker)

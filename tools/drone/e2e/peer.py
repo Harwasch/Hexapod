@@ -16,7 +16,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "fake_neo2"))
-from aircraft import Aircraft, frame, pack
+from aircraft import Aircraft, frame
 
 
 def decode():
@@ -52,6 +52,7 @@ class WorldPeer(Aircraft):
                 video=HERE.parent / "fake_neo2/chart.hevc",
             )
         )
+        self.last_motion = None
         self.world, self.directory, self.fault = world, directory, fault
         self.codec = av.CodecContext.create("libx265", "w")
         self.codec.width, self.codec.height = 480, 270
@@ -166,33 +167,23 @@ class WorldPeer(Aircraft):
             if self.returned:
                 raise SystemExit
             return
-        power = bytearray(10)
-        power[8] = 20 if fault == "reserve" else 95
-        t = state["telemetry"]
-        yaw = t.get("attitude", [0, 0, 0])[1]
-        v = state["velocity"]
-        motion = bytearray(85)
-        struct.pack_into(
-            "<4h",
-            motion,
-            16,
-            *(round(x * 10) for x in [t.get("height", 0), -v[2], v[0], -v[1]]),
-        )
-        struct.pack_into(
-            "<h", motion, 28, round(math.degrees(math.remainder(yaw, math.tau)) * 10)
-        )
-        motion[30] = 12 if self.flight == "landing" else 6
-        motion[32] = {"ground": 0, "takeoff": 8, "flying": 12, "landing": 12}[
-            self.flight
-        ]
+        packet = state.get("packet")
+        if packet is None or packet["sequence"] == self.last_motion:
+            return
+        self.last_motion = packet["sequence"]
+        power = bytearray(packet["power"])
+        if fault == "reserve":
+            power[8] = 20
         camera = bytes([128 if self.record else 0, 0, 0, 0, self.mode]) + bytes(55)
-        pitch = round(math.degrees(t.get("gimbalPitch", 0)) * 10)
         payload = frame(3, 2, self.number(), 0, 3, 85, power)
         payload += self.forward(frame(1, 2, self.number(), 0, 2, 128, camera))
         payload += self.forward(
-            frame(4, 2, self.number(), 0, 4, 5, pack("h48x", pitch))
+            frame(4, 2, self.number(), 0, 4, 5, bytes(packet["gimbal"]))
         )
-        self.stream(3, payload + frame(3, 14, self.number(), 0, 3, 67, motion))
+        # No independent speed-valid bit. Suppress FC motion for missing speed.
+        if "velocity" in state["telemetry"]:
+            payload += frame(3, 14, self.number(), 0, 3, 67, bytes(packet["motion"]))
+        self.stream(3, payload)
 
 
 if __name__ == "__main__":

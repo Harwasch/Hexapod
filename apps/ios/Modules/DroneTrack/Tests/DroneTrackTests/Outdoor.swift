@@ -122,6 +122,7 @@ private func score(
   var glare = 0
   var depthErrors = [Double]()
   var depthClaims = [Double]()
+  var readings = AircraftReadings(world: world)
   for (i, s) in states.enumerated() {
     if key.hasPrefix("seed-") {
       try #require(
@@ -136,14 +137,15 @@ private func score(
     }
     let cpu = cpuTime()
     let start = DispatchTime.now().uptimeNanoseconds
-    let pose = tracker.track(view.picture, telemetry: s.telemetry)
+    let observed = readings.sample(s.telemetry)
+    let pose = tracker.track(view.picture, telemetry: observed)
     let depth = tracker.takeDepth()
     let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
     let cpuMS = cpuTime() - cpu
     let p = s.body.position
     let q = pose.body?.position ?? XYZ(repeating: .nan)
     let e = distance(p - q)
-    if key.hasPrefix("seed-") { audit.observe(i, view.picture, s.telemetry, pose, p, depth) }
+    if key.hasPrefix("seed-") { audit.observe(i, view.picture, observed, pose, p, depth) }
     let age = s.time - pose.time
     let bound = pose.positionBound(age: age)
     if key.hasPrefix("seed-") {

@@ -66,6 +66,13 @@ public struct SimulationState: Sendable {
     return (truth.body.position + drift * 0.65 + jump, 1.2)
   }
 
+  /// No truth velocity, including in the stand-in estimator.
+  public var measuredVelocity: SIMD3<Double>? {
+    guard let v = telemetry.velocity, let yaw = telemetry.attitude?.y,
+      (0...0.5).contains(now - telemetry.receivedAt) else { return nil }
+    return V(v.x * cos(yaw) - v.z * sin(yaw), v.y, v.x * sin(yaw) + v.z * cos(yaw))
+  }
+
   /// Synthetic delayed visual estimate. Error varies smoothly over the flight.
   public func estimate(survey: Bool = false, trackerStress: Bool = false) -> PoseEstimate {
     guard let video else { return .init(time: now, state: .searching) }
@@ -96,12 +103,12 @@ public struct SimulationState: Sendable {
       let sigma = 0.02 + drift + (weak ? 0.055 : 0) + (video.glare ? 0.09 : 0)
       return PoseEstimate(
         time: t, state: .locked, body: shifted(video.body), camera: shifted(video.camera),
-        velocity: video.velocity, error: sigma, confidence: weak ? 0.58 : max(0.68, confidence),
+        velocity: measuredVelocity, error: sigma, confidence: weak ? 0.58 : max(0.68, confidence),
         velocityError: 0.05)
     }
     return PoseEstimate(
       time: t, state: .locked, body: shifted(video.body), camera: shifted(video.camera),
-      velocity: video.velocity, error: 0.02, confidence: confidence)
+      velocity: measuredVelocity, error: 0.02, confidence: confidence)
   }
 }
 
@@ -128,8 +135,8 @@ public actor SimulatedDrone: Drone {
   private var lag = SIMD4<Double>.zero
   private var rng: Noise
   private var lastTelemetry = Telemetry(receivedAt: 0, flight: .unknown)
-  private var order: UInt64 = 0
-  private var samples: [Telemetry] = []
+  private var readings: AircraftReadings
+  public var controllerPacket: AircraftReadings.Packet? { readings.packet }
   private var exposures: [Exposure] = []
   private var video: Exposure?
   private var nextPicture = 0.0, nextSample = 0.0
@@ -140,7 +147,8 @@ public actor SimulatedDrone: Drone {
   private var contact = false
   private var minimum = Double.infinity
 
-  public init(world: SimulatedWorld = .init(), clock: Clock = .virtual) {
+  public init(world: SimulatedWorld = .init(), clock: Clock = .virtual, readings: AircraftReadings.Mode = .selected) {
+    self.readings = AircraftReadings(world: world, mode: readings)
     self.world = world
     self.clock = clock
     position = world.launch.position
@@ -195,7 +203,7 @@ public actor SimulatedDrone: Drone {
     events?.finish()
     pictures?.finish()
     pictures = nil
-    samples.removeAll()
+    readings.disconnect()
     exposures.removeAll()
     video = nil
   }
@@ -373,19 +381,19 @@ public actor SimulatedDrone: Drone {
       let v = V(
         velocity.x * cos(yaw) + velocity.z * sin(yaw), velocity.y,
         -velocity.x * sin(yaw) + velocity.z * cos(yaw))
-      order &+= 1
-      samples.append(
+      readings.enqueue(
         Telemetry(
-          receivedAt: now + 0.04, flight: flight, motorsOn: flight != .grounded,
+          receivedAt: now + (readings.mode == .perfect ? 0.04 : 0), flight: flight, motorsOn: flight != .grounded,
           batteryPercent: battery, batteryCritical: battery <= 10,
           height: position.y - world.launch.position.y,
           velocity: v, attitude: .init(0, yaw, 0), gimbalPitch: pitch, recording: recording,
-          sourceOrder: order, landingDemanded: battery <= 10))
+          landingDemanded: battery <= 10))
       nextSample = now + 0.049
     }
-    while let t = samples.first, t.receivedAt <= now {
-      lastTelemetry = samples.removeFirst()
-      events?.yield(.telemetry(t))
+    let decoded = readings.receive(at: now)
+    if decoded != lastTelemetry {
+      lastTelemetry = decoded
+      events?.yield(.telemetry(decoded))
     }
     if !faults.contains(.frozenVideo) {
       if now >= nextPicture {

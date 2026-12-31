@@ -20,9 +20,11 @@ extension Pose {
 
 @main
 enum Doorways {
-  static func sample(_ world: SimulatedWorld, _ n: Int, _ route: Int) -> PathSample {
+  static func sample(_ world: SimulatedWorld, _ n: Int, _ route: Int, _ readings: inout ScriptClock)
+    -> PathSample
+  {
     let path = Passage.doorway
-    if route == 0 || route == 4 { return path.sample(world, n: n) }
+    if route == 0 || route == 4 { return path.sample(world, n: n, readings: &readings) }
     func view(_ t: Double) -> Pose {
       let p = path.view(world, at: t).position
       let f = min(1, max(0, (t - 8) / 4))
@@ -30,16 +32,20 @@ enum Doorways {
       let yaw = (route == 3 ? 0.9 * sin(Double.pi * f) : side)
       return SimulatedWorld.pose(at: p + P(side, 0, 0), yaw: yaw)
     }
-    let s = path.sample(world, n: n)
     let t = Double(n) * 0.1
     let body = view(t)
-    var info = s.rawTelemetry
-    let motion = view(t - 0.04)
-    let v = (motion.position - view(t - 0.09).position) / 0.05
-    let a = -2 * atan2(motion.rotation.y, motion.rotation.w)
-    info.attitude = [0, a, 0]
-    info.velocity = P(v.x * cos(a) + v.z * sin(a), v.y, -v.x * sin(a) + v.z * cos(a))
-    return PathSample(n: n, time: s.time, body: body, camera: body, rawTelemetry: info)
+    let info = readings.at(n * 2) { t in
+      let motion = view(t)
+      let v = (motion.position - view(t - 0.05).position) / 0.05
+      let a = -2 * atan2(motion.rotation.y, motion.rotation.w)
+      let speed = P(v.x * cos(a) + v.z * sin(a), v.y, -v.x * sin(a) + v.z * cos(a))
+      return Telemetry(
+        receivedAt: t + 0.25, flight: t < 1 ? .grounded : t < 3 ? .takingOff : .flying,
+        motorsOn: t >= 1, batteryPercent: 100 - max(0, t) / 7.2,
+        height: motion.position.y - world.launch.position.y, velocity: speed, attitude: [0, a, 0],
+        gimbalPitch: 0)
+    }
+    return PathSample(n: n, time: t + 0.25, body: body, camera: body, rawTelemetry: info)
   }
 
   static func replay(_ tracker: isolated DroneTracker, _ seed: UInt64, _ route: Int, _ path: String)
@@ -49,7 +55,7 @@ enum Doorways {
     var closed = world
     closed.closeDoor()
     var scan = ninthSpin(closed)
-    scan.keyframes.removeAll { $0.depth.positionBound != 0 }
+    scan.keyframes.removeAll { $0.depth.positionBound == 0.06 }
     try tracker.begin(scan: scan, profile: SimulatedWorld.profile)
     var sensor = try VirtualCamera(seed: seed)
     var csv =
@@ -59,8 +65,9 @@ enum Doorways {
     var count = 0
     var greatest = 0.0
     var inherited = 0.0
+    var readings = ScriptClock(world)
     for n in 0..<(route == 4 ? 300 : 150) {
-      let r = sample(world, n, route)
+      let r = sample(world, n, route, &readings)
       if n >= 30
         && world.clearance(at: r.body.position, halfExtents: SimulatedWorld.profile.halfExtents)
           <= 0
@@ -112,6 +119,7 @@ enum Doorways {
   }
 
   static func main() async throws {
+    print("Simulated · real DroneTracker", AircraftReadings.Mode.selected.rawValue)
     let path = CommandLine.arguments[1]
     if path == "--timing" {
       try await timingReplay()

@@ -113,6 +113,7 @@ private func compareSpin(
   let s = tracker.survey
   let stats = [s.lidar, s.near, s.middle, s.far, s.bearings, s.step].map { String($0) }.joined(
     separator: ",")
+  var readings = AircraftReadings(world: world)
   for i in 0..<120 {
     let t = Double(i) / 10
     let h = max(0, min(1.44, (t - 2) * 0.4))
@@ -124,7 +125,7 @@ private func compareSpin(
       motorsOn: i >= 20, height: h + 0.008, velocity: XYZ(0, i >= 20 && i < 56 ? 0.4 : 0, 0),
       attitude: .zero, gimbalPitch: 0, sourceOrder: UInt64(i))
     let cpu = cpuTime()
-    let fix = tracker.track(frame, telemetry: sample)
+    let fix = tracker.track(frame, telemetry: readings.sample(sample))
     _ = tracker.takeDepth()
     worst = max(worst, cpuTime() - cpu)
     if fix.usableLock, let pose = fix.body {

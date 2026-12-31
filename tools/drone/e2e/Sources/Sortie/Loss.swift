@@ -187,6 +187,7 @@ private struct Picture: Encodable {
   let bytes: Int
   let decoded: Bool
   var direct: Fix?
+  let readings = AircraftReadings.Mode.selected.rawValue
   let rawTelemetry: Telemetry
   var telemetry: Telemetry?
   var fix: Fix?
@@ -219,6 +220,8 @@ private final class Pending {
 }
 
 private struct Outcome: Encodable {
+  let readings = AircraftReadings.Mode.selected.rawValue
+  let requestedSeconds = Int(ProcessInfo.processInfo.environment["SORTIE_SECONDS"] ?? "750")
   let tracker = "DroneTracker"
   let seed: UInt64
   let launch: Double?
@@ -403,7 +406,9 @@ final class LossFlight {
       try direction.append(
         input, i: i, n: arriving?.row.n, state: state, wish: wish, decision: decision,
         refusal: refusal, explorer: explorer, paired: arriving?.row.telemetry,
-        exposure: arriving?.exposure, estimate: result?.pose)
+        exposure: arriving?.exposure, estimate: result?.pose,
+        pictureFlight: arriving?.row.flight, coarse: plan.coarse, close: plan.close,
+        surface: surface?.coverage ?? 0)
       return decision
     }
     try metre?.append(

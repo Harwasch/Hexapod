@@ -472,14 +472,14 @@ The survey runs separately from guarded batteries. It uses the ranch spin,
 simulator renderer, camera effects, HEVC, packet model and real DroneTracker.
 A kinematic fixture flies for 720 seconds at 10 Hz regardless of tracking
 loss, battery warnings or what the explorer or guard would do. Neither is
-called. This tests the tracker only. The previous airframe can be held fixed
-with `--simulator b5ad0d072`. Seeds vary route shape, dimensions, wind and
+called. This tests the tracker only. Simulator references must include the shared
+receiver and pasture fixture. Seeds vary route shape, dimensions, wind and
 noise. Each of four circuits has four 36–59 m legs with six-second turns,
 a changing gimbal angle, and heights from 2 to 10 m over sloping ground.
 Residual wind and oscillations use the simulator’s velocities integrated
 on the prescribed path. Their offsets fade at touchdown. Synthetic motion
 telemetry uses body axes, relative launch height, a 50 ms velocity interval
-and 40 ms lag. No aircraft position or rendered depth goes to the tracker.
+and the same simulated Neo 2 receiver as guarded flight. No aircraft position or rendered depth goes to the tracker.
 
 Read `summary.md`, then each seed’s `survey.md` for 30 s and 50 m intervals.
 `ticks.jsonl` contains one sensor input and estimate record per exposure.
@@ -498,6 +498,7 @@ To replay a historical F trace with a built survey pilot, set `SORTIE_REPLAY`
 to its `trace.jsonl`, `SORTIE_SEED` and `SORTIE_SECONDS` to match, and pass
 `survey ranch DIR PYTHON CODEC` to the pilot. It uses the recorded trajectory,
 telemetry and delivery times, regenerating all images and tracker outputs.
+Old unmarked traces require `DRONE_READINGS=perfect-readings`.
 The batch command clears this variable so a replay cannot replace a new route.
 
 ## Pad acquisition
@@ -511,7 +512,7 @@ climb and four independent replays to a height followed by a two-second
 hold. An arrival hold cannot improve a later measurement. The row with
 target 0 contains the first 20 stationary pictures and 100 climb pictures.
 
-This is a direct real DroneTracker test matching C’s handheld comparison,
+This is a direct real DroneTracker test based on C’s handheld comparison,
 with no flight commands, link or codec. The model uses the same seeded
 phone frames and motion inputs for each paired treatment except for the
 support, the corresponding phone bend and the optional low turn. A box is
@@ -520,6 +521,10 @@ while bending. The extra phone turn takes 14.4 s plus 1 s to crouch.
 Position reliability requires six consecutive locked frames inside their
 capture bounds at 10 Hz. Drift is the distance at 45 cm/s until the first
 or sixth exposure, with no delivery delay. No result authorizes launch.
+
+For palm trials, point `python3 tools/drone/e2e/pads.py palm DIR` at the
+prepared pilot directory. It writes `palm.md` beside that directory. The
+phone ends at the held height before the simulated person enters the view.
 
 Whole batteries now use [batch.py](batch.py) in the coordinator’s container.
 The four-way direction run is historical. To score a stopped run use
@@ -539,3 +544,65 @@ to simulation tests. The assumed wash rises linearly from zero at 47 cm
 centre distance, at 0.25 per second. Multiple nearby surfaces share the
 nearest surface’s allowance. The body uses A’s guarded Neo 2 dimensions
 with a 5 mm installation tolerance per face.
+
+## Simulated GPS comparison
+
+Run `python3 tools/drone/e2e/batch.py "$out" survey:1-20 --gps --jobs 4`
+in the batch container. Each seed gets camera and GPS columns with identical
+motion calibration, geodetic tie, optics, delivery and telemetry. Only the GPS
+arm receives fixes. Without the switch the original camera test is unchanged.
+A mismatch invalidates the comparison. The integrated Telemetry type has no
+GPS storage. A timestamped Telemetry.Satellite accompanies the motion sample.
+Only validated WGS84 measurements go through C’s observeGPS. The residual
+in ticks.jsonl is computed separately for scoring. C gates fixes itself.
+
+All receiver parameters are assumptions. At 5 Hz a stationary Gaussian
+process combines two independent components with exponential correlation
+times of 45 s and 1.5 s, weighted 0.8 and 0.6. Horizontal sigma per axis is
+1.2 m in open air, increasing linearly to 5 m within 8 m of a wall, roof or
+tree taller than 2 m. Vertical sigma is 1.6 times horizontal. A two-state
+outage process uses exponential transition probabilities. Mean clear times
+range from 120 s in open air to 8 s at obstruction, with outages lasting
+1.2 to 5 s on average. The GPS fix requires a motion receipt within the preceding 250 ms.
+There is no independent satellite latency. These are simulated stress cases.
+C’s Outdoor.swift provides the assumed surveyed tie (43°, −115°, 500 m,
+0.36 rad bearing, 0.1 m horizontal, 0.2 m vertical and 0.003 rad bearing
+uncertainty) and motion noise settings. The motion sensor uses the shared receiver.
+
+## Controller readings · Simulated
+
+Batch accepts `--readings realistic` (default), `missing`, `zero`, `wrong` and
+`perfect-readings`. Other runners accept the same values in `DRONE_READINGS`.
+Use separate output folders. The comparison changes controller readings only.
+Old results with exact motion cannot establish camera accuracy. A correct
+quantized reading can coincide with truth, particularly a stationary zero.
+
+DroneSimulated’s AircraftReadings uses the actual Neo 2 observation parser.
+Only the comparison mode returns unquantized inputs in process. Loopback
+still uses the physical wire steps and suppresses the motion packet when
+speed is missing because it has no validity flag. The standalone fake
+requires DroneKit’s ControllerPackets product from the test build. Set
+`CONTROLLER_PACKETS` to override the debug executable path.
+
+Readings.swift lists assumed bias, drift, timing and dropout sizes. Spin.swift
+models spatially correlated phone registration drift and sparse noisy depth.
+The local launch mark defines the origin. These are assumptions pending
+measurement, including the phone’s drift and range errors. None authorize
+flight or change the tracker’s limits.
+
+## Precision and repeated ground · real tracker
+
+Run `batch.py OUT straight:1` for C’s seed-exact pasture fixture. It climbs
+to 5 m, flies 100 m, turns in place and returns along the same strip in
+170 s. The only wall is at the pad. The four dirt patches use the stone
+grain with a soil tint. The rest uses the property’s turf.
+
+Every usable position must be inside its bound. At least 90% of pictures
+must have a usable pose and 90% of cruise pictures must have a bound below
+one fifth of true local centre clearance, capped at 30 cm indoors. A 5 m
+height in open air therefore calls for less than 1 m, and 1 m in a room
+calls for less than 20 cm. These scoring targets confer no authority to move.
+The survey also requires supported ground revisits as defined in the report.
+Guarded flights report real-tracker coverage whenever the independent scorer
+gains area. The no-gain stall check uses five flying seconds of history and
+the same share threshold as idle time.

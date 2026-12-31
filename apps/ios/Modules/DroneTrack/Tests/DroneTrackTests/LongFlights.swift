@@ -73,15 +73,6 @@ private struct Sensor {
     return frame
   }
 
-  func telemetry(_ s: Sample) -> Telemetry {
-    var t = s.telemetry
-    t.receivedAt = s.time - 0.04
-    t.height = (t.height ?? 0) + 0.035 + 0.018 * sin(s.time * 0.21)
-    t.velocity = (t.velocity ?? .zero) * 1.026 + XYZ(0.008, -0.004, -0.012)
-    t.gimbalPitch = (t.gimbalPitch ?? 0) + 0.009
-    t.attitude = (t.attitude ?? .zero) + XYZ(0.01, 0.43 + 0.0008 * s.time, 0)
-    return t
-  }
 }
 
 func runHome(_ id: Int, _ path: String, _ limit: Int, seed: UInt64? = nil) async throws {
@@ -134,7 +125,7 @@ func runHome(_ id: Int, _ path: String, _ limit: Int, seed: UInt64? = nil) async
             halfExtents: profile.halfExtents) > 0, "Contact at frame \(i)")
       }
       let picture = sensor.picture(s, elapsed: elapsed)
-      let telemetry = sensor.telemetry(s)
+      let telemetry = s.telemetry
       let textured = hasTexture(picture)
       let far = id != 3 && s.video.body.position.z < (world.doorway?.z ?? -.infinity) - 0.12
       let cpu = cpuTime()

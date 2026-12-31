@@ -149,3 +149,36 @@ runs, including the uncalibrated start. Check the exposure-time position
 and velocity bounds on every usable picture. Retain the raw logs and
 worst misses. Leave autonomy locked if reference uncertainty prevents
 verification, a timing assumption fails or a bound is exceeded.
+
+## Controller readings against surveyed truth
+
+Do this in the protected instrumented range before using the simulated reading
+model as evidence. Keep hardware autonomy locked. Capture unmodified DUML
+bodies and sequence numbers, sensor sample times if available, phone receipts,
+video exposure times and an independent synchronized six-axis optical track.
+Survey the tracked origin, battery gauge reference and physical gimbal angle
+independently. Keep reference uncertainty and clock residuals in each trace.
+
+1. Compare FC03/43 signed height and each world speed axis before rotation
+   against metrology. Use stillness, slow drift across each rounding boundary,
+   reversals and calibrated traversals on textured surfaces, blank floors and
+   grass. Estimate per-flight gain, bias, correlation time and residuals on
+   each axis, including missing and stuck-zero runs. Check axes after rotation
+   during a turn, pressure drift at fixed heights and return to launch zero.
+2. Sweep pitch, yaw, roll and the gimbal separately against the optical track
+   and surveyed angle targets. Include wrap, motor vibration, indoor magnetic
+   disturbances, long holds and changes of direction. Measure stationary bias,
+   drift over each battery, lag, hysteresis and quantization of FC03/43 and 04/05.
+3. Compare FC03/55 percentages to a calibrated charge and energy integrator
+   across packs, loads, temperature and discharge. Measure gauge error, stale
+   updates, critical flag onset and energy still available then.
+4. For every channel measure delay, jitter, missing bursts and reordering with
+   both clean and congested links. Verify receipt age after replay and gap
+   repair. Repeat across aircraft and cold starts. Compare held-out maxima,
+   tails, serial correlations and joint errors with the assumed envelope in
+   DroneSimulated/Readings.swift. Any exceedance, missing reference or unknown
+   clock relation requires revisiting the model and clearance proof.
+5. Independently track the phone through high and low sweeps. Check camera
+   origin, heading drift and common scale error against surveyed planes at
+   varied ranges, grazing angles and reflective surfaces. Include invalid
+   ranges, depth registration, moving foreground and the measured launch pose.

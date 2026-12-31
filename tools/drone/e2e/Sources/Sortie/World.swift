@@ -3,12 +3,13 @@ import DroneSimulated
 import Foundation
 
 extension SpinScan {
+  static let walkingBound = 0.06
   /// C seeds landmarks from fixed spin frames. It receives no per-frame
   /// handheld drift estimate. Keep the walking pairs for G, which consumes
   /// their uncertainty when deciding whether a voxel is clear.
   var padSpin: SpinScan {
     var fixed = self
-    fixed.keyframes.removeAll { $0.depth.positionBound != 0 }
+    fixed.keyframes.removeAll { $0.depth.positionBound == Self.walkingBound }
     return fixed
   }
 }
@@ -28,6 +29,7 @@ struct Site {
   ) throws {
     passage = Passage(rawValue: name)
     switch name {
+    case "straight": world = SimulatedWorld(pastureSeed: seed)
     case "glass": world = SimulatedWorld(home: 4, seed: seed)
     case "home", "doorway", "lowlight": world = SimulatedWorld(home: 1, seed: seed)
     case "factory-centre": world = SimulatedWorld(site: .factory, seed: seed)
@@ -91,7 +93,8 @@ struct Site {
           let time = Double(scan.keyframes.count) / 2
           var frame = world.render(camera: view, time: time)
           frame.depth = stereo.sample(
-            world, truth: view, estimate: view, bound: 0.04,
+            world, truth: view, estimate: world.phonePose(view, time: time),
+            bound: SpinScan.walkingBound,
             time: time, handheld: true)
           scan.keyframes.append(frame)
         }
@@ -104,16 +107,7 @@ struct Site {
       let view = SimulatedWorld.pose(at: p, yaw: 0)
       let time = Double(scan.keyframes.count) / 2
       var frame = world.render(camera: view, time: time)
-      var depth = world.depth(camera: view, width: 96, height: 54, time: time)
-      for j in depth.metres.indices {
-        let x = (Double(j % 96) + 0.5) / 96 - 0.5
-        let y = (Double(j / 96) + 0.5) / 54 - 0.5
-        let r = hypot(x / depth.lens.fx, y / depth.lens.fy)
-        if Double(depth.metres[j]) * hypot(1, r) > 5 { depth.metres[j] = 0 }
-      }
-      depth.relativeError = 0.008
-      depth.positionBound = 0
-      frame.depth = depth
+      frame.depth = world.phoneDepth(camera: view, time: time)
       scan.keyframes.append(frame)
     }
     return scan
@@ -137,6 +131,7 @@ struct Measurement: Encodable {
   var time: Double
   var body, camera: Pose
   var velocity: P
+  var packet: AircraftReadings.Packet?
   var telemetry: Telemetry
   var contact: Bool
   var flight: Telemetry.Flight
@@ -147,6 +142,12 @@ struct Measurement: Encodable {
 func simulate(_ world: SimulatedWorld) async throws {
   let air = SimulatedDrone(world: world)
   _ = await air.connect()
+  try await serve(world, air: air)
+}
+
+// A synchronous step inside the isolated simulator avoids splitting state
+// and packet across actor hops and keeps the async frame small on Linux.
+private func serve(_ world: SimulatedWorld, air: isolated SimulatedDrone) throws {
   var plan = Footprint(world)
   var walls = world.home < 8 ? Surface(world) : nil
   let origin = world.launch.position
@@ -154,19 +155,19 @@ func simulate(_ world: SimulatedWorld) async throws {
   var sensor = Sensor()
   while let line = readLine() {
     let command = try JSONDecoder().decode(Input.self, from: Data(line.utf8))
-    if command.launch { try await air.takeOff() }
-    if command.vehicle { await air.inject(.vehicle) }
-    if command.land { try await air.land() }
-    if command.loss { await air.inject(.lostLink) }
-    if await air.state().connected {
-      try await air.setGimbal(pitch: command.pitch)
+    if command.launch { try air.takeOff() }
+    if command.vehicle { air.inject(.vehicle) }
+    if command.land { try air.land() }
+    if command.loss { air.inject(.lostLink) }
+    if air.state().connected {
+      try air.setGimbal(pitch: command.pitch)
       // The fixture peer is calibrated at 1 m/s, the physics backend at 3.
       var s = command.sticks
       s.right /= 3
       s.forward /= 3
-      await air.setSticks(s)
+      air.setSticks(s)
     }
-    let state = await air.advance(by: command.dt)
+    let state = air.advance(by: command.dt)
     let e = state.truth
     let p = e.body.position
     if command.image, state.flight == .flying, e.time - lastSeen >= 0.25 {
@@ -177,7 +178,8 @@ func simulate(_ world: SimulatedWorld) async throws {
     try emit(
       Measurement(
         time: e.time, body: e.body, camera: e.camera, velocity: e.velocity,
-        telemetry: state.telemetry, contact: state.contact, flight: state.flight,
+        packet: air.controllerPacket, telemetry: state.telemetry, contact: state.contact,
+        flight: state.flight,
         landingError: hypot(p.x - origin.x, p.z - origin.z), coarse: plan.coarse, close: plan.close,
         surface: walls?.coverage ?? 0))
     if command.image {

@@ -69,6 +69,7 @@ func groundPictureHasAnIndependentVisualLock(name: String) async throws {
   try await tracker.begin(scan: spin.padSpin, profile: SimulatedWorld.profile)
   var usable = 0
   var sensor = Sensor()
+  var readings = AircraftReadings(world: site.world)
   for i in 0..<18 {
     let time = Double(i) / 10 + 30
     var image = site.world.render(camera: site.world.launch, time: time).picture
@@ -76,7 +77,7 @@ func groundPictureHasAnIndependentVisualLock(name: String) async throws {
     let t = Telemetry(
       receivedAt: time, flight: .grounded, motorsOn: false, height: 0,
       velocity: .zero, attitude: .zero, gimbalPitch: 0)
-    let pose = await tracker.track(image, telemetry: t)
+    let pose = await tracker.track(image, telemetry: readings.sample(t))
     if pose.usableLock, let body = pose.body {
       #expect((body.position - site.world.launch.position).norm <= pose.positionBound(age: 0))
       usable += 1

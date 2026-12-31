@@ -1,4 +1,5 @@
 import DroneKit
+import DroneSimulated
 import Foundation
 import Testing
 
@@ -51,6 +52,7 @@ private func chainBeyondTheFirstView(_ tracker: isolated DroneTracker) throws {
   var discovered = 0
   // Fly past the front panel and look directly at the previously unseen
   // rear wall. Return along the same arc to close on the original image.
+  var readings = AircraftReadings(seed: 2)
   for i in 0...140 {
     let t = Double(i) * 0.1
     let s = min(t, 14 - t)
@@ -62,7 +64,9 @@ private func chainBeyondTheFirstView(_ tracker: isolated DroneTracker) throws {
       receivedAt: t, flight: .flying, height: 1.3,
       velocity: XYZ(speed * sin(yaw), 0, speed * cos(yaw)), attitude: XYZ(0, yaw + 0.47, 0),
       gimbalPitch: 0)
-    let result = tracker.track(view.picture, telemetry: info)
+    var picture = view.picture
+    let reading = readings.sample(info, clip: &picture)
+    let result = tracker.track(picture, telemetry: reading)
     let snapshot = tracker.mapStats
     let stats = try #require(snapshot)
     if s > 4.2 {
@@ -171,6 +175,7 @@ private func verifyOpening(_ tracker: isolated DroneTracker, sky: Bool, range: D
   twin.depth.camera.position.x += 6
   try await tracker.begin(
     scan: Room.scan(Array(repeating: key, count: 19) + [twin]), profile: Room.profile)
+  var readings = AircraftReadings(seed: 2)
   for i in 0..<12 {
     let time = Double(i) * 0.1
     let yaw = time * 0.08
@@ -178,7 +183,7 @@ private func verifyOpening(_ tracker: isolated DroneTracker, sky: Bool, range: D
     let info = Telemetry(
       receivedAt: time, flight: .flying, height: 1.3,
       velocity: .zero, attitude: XYZ(0, yaw + 0.47, 0), gimbalPitch: 0)
-    let value = await tracker.track(frame, telemetry: info)
+    let value = await tracker.track(frame, telemetry: readings.sample(info))
     #expect(value.state == .searching && !value.usableLock && value.camera == nil)
   }
 }

@@ -36,7 +36,7 @@ import Testing
 private func surveyPrefix(_ tracker: isolated DroneTracker) throws {
   let world = try SimulatedWorld(site: .property, seed: 2).launching(at: [20, 32.5])
   var spin = ninthSpin(world)
-  spin.keyframes.removeAll { $0.depth.positionBound != 0 }
+  spin.keyframes.removeAll { $0.depth.positionBound == 0.06 }
   try tracker.begin(scan: spin, profile: SimulatedWorld.profile)
   // Ascend vertically, turn west, traverse grass, then cut the video.
   func ramp(_ u: Double) -> Double {
@@ -49,6 +49,7 @@ private func surveyPrefix(_ tracker: isolated DroneTracker) throws {
   var wide = 0
   var initial = 0
   var previous = 0.0
+  var readings = AircraftReadings(world: world)
   for i in 0..<108 {
     let t = Double(i) / 10
     let heading = -Double.pi / 2 * ramp((t - 3) / 2)
@@ -63,7 +64,8 @@ private func surveyPrefix(_ tracker: isolated DroneTracker) throws {
       height: pose.position.y - world.launch.position.y, velocity: local,
       attitude: [0, heading, 0],
       gimbalPitch: pitch, sourceOrder: UInt64(i))
-    let fix = tracker.track(f, telemetry: packet)
+    let info = readings.sample(packet, clip: &f)
+    let fix = tracker.track(f, telemetry: info)
     let z = tracker.takeDepth()
     if i >= 101 { #expect(!fix.usableLock && z == nil) }
     if fix.usableLock {

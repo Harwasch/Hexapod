@@ -37,16 +37,7 @@ final class CameraControl: SimTracking {
       let pose = SimulatedWorld.pose(at: p, yaw: 0)
       let t = Double(scan.keyframes.count) * 0.5
       var key = world.render(camera: pose, time: t, rgb: false)
-      var d = world.depth(camera: pose, width: 96, height: 54, time: t)
-      let lens = d.lens
-      for i in d.metres.indices {
-        let u = ((Double(i % 96) + 0.5) / 96 - lens.cx) / lens.fx
-        let v = ((Double(i / 96) + 0.5) / 54 - lens.cy) / lens.fy
-        if Double(d.metres[i]) * sqrt(1 + u * u + v * v) > 5 { d.metres[i] = 0 }
-      }
-      d.relativeError = 0.008
-      d.positionBound = 0
-      key.depth = d
+      key.depth = world.phoneDepth(camera: pose, time: t)
       scan.keyframes.append(key)
     }
     return scan
