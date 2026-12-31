@@ -1,10 +1,13 @@
 #include "Chain.hpp"
+#include "Field.hpp"
 #include "Search.hpp"
 using namespace vision;
 
 struct DTState {
   std::vector<Reference> spin;
   Window window;
+  Field field;
+  bool usablePicture = false;
   std::optional<Observation> last;
   std::vector<uint8_t> previous;
   V velocity{}, cameraVelocity{};
@@ -41,6 +44,7 @@ static void loseTracks(DTState *s) {
 // the independent telemetry prediction available for subsequent search.
 void dt_reset(DTState *s) {
   s->guide = {};
+  s->field = {};
   s->retry = false;
   s->chain = {};
   s->search.reset();
@@ -303,6 +307,7 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
 
 DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior prior, float *depth,
                   int width, int height) {
+  s->usablePicture = false;
   Image frame(l, y);
   if (s->last && (time - s->last->time > 0.4 || time - s->last->time < 0.001))
     loseTracks(s);
@@ -336,6 +341,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
     return {};
   }
   s->previous = frame.pixels;
+  s->usablePicture = true;
   double error = 0;
   auto fit = update(*s, frame, time, error, guess);
   if (guess.valid)
@@ -489,4 +495,15 @@ DTMapStats dt_stats(const DTState *s) {
           s->local.metric,   int(s->last && s->drift == 0 && !s->mapped),
           c.length - c.root, c.sigma(),
           s->guide.scale,    s->guide.zero};
+}
+
+DTField dt_field(DTState *s, DTLens l, const uint8_t *y, double time, DTPose pose,
+                 double scaleNoise, double speedNoise, double yawNoise, float *depth, int width,
+                 int height) {
+  if (!s->usablePicture) {
+    s->field = {};
+    return {-1, 0, 0, 0, 0, 0};
+  }
+  return s->field.measure({Image(l, y), Pose(pose), {}, time}, scaleNoise, speedNoise, yawNoise,
+                          depth, width, height);
 }

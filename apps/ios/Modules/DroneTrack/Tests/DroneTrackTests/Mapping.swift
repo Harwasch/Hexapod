@@ -80,8 +80,8 @@ import Testing
 
 // Two foreground walls 3 m away frame an opening onto a distant surface.
 // Only the test scorer knows whether that opening faces texture or blank sky.
-private func opening(_ index: Int, sky: Bool) -> SpinScan.Keyframe {
-  let x = Double(index) * 0.05
+private func opening(_ index: Int, sky: Bool, range: Double) -> SpinScan.Keyframe {
+  let x = Double(index) * (range > 22 ? 0.07 : 0.05)
   let w = 480
   var luma = [UInt8](repeating: 0, count: w * 270)
   var depth = [Float](repeating: 0, count: w * 270)
@@ -93,7 +93,7 @@ private func opening(_ index: Int, sky: Bool) -> SpinScan.Keyframe {
       luma[i] = 215
       continue
     }
-    let z = near ? 3.0 : 22.0
+    let z = near ? 3.0 : range
     let a = Int(floor((u + x / z) * 80))
     let b = Int(floor(v * 80))
     let bits =
@@ -114,22 +114,23 @@ private func opening(_ index: Int, sky: Bool) -> SpinScan.Keyframe {
 @Test func distantStereoAndUnobservedSky() async throws {
   try await verifyOpening(DroneTracker(), sky: false)
   try await verifyOpening(DroneTracker(), sky: true)
+  try await verifyOpening(DroneTracker(), sky: false, range: 32)
 }
 
-private func verifyOpening(_ tracker: isolated DroneTracker, sky: Bool) throws {
-  try tracker.begin(scan: Room.scan([opening(0, sky: sky)]), profile: Room.profile)
+private func verifyOpening(_ tracker: isolated DroneTracker, sky: Bool, range: Double = 22) throws {
+  try tracker.begin(scan: Room.scan([opening(0, sky: sky, range: range)]), profile: Room.profile)
   var maps = 0
   var distant = [Double]()
   var claims = [Double]()
   for i in 0...26 {
-    let view = opening(i, sky: sky)
+    let view = opening(i, sky: sky, range: range)
     _ = tracker.track(view.picture, telemetry: nil)
     guard let depth = tracker.takeDepth() else { continue }
     maps += 1
     for (j, value) in depth.metres.enumerated() where value > 0 {
       let u = ((Double(j % depth.width) + 0.5) / Double(depth.width) - 0.5) / Room.lens.fx
       if abs(view.depth.camera.position.x + u * 3 - 0.5) < 0.76 {
-        distant.append(abs(Double(value) / 22 - 1))
+        distant.append(abs(Double(value) / range - 1))
         claims.append(depth.relativeError)
       }
     }
@@ -138,6 +139,7 @@ private func verifyOpening(_ tracker: isolated DroneTracker, sky: Bool) throws {
   if sky {
     #expect(distant.isEmpty)
   } else {
+    print("withheld range", range, "m, measurements", distant.count)
     #expect(distant.count >= 16)
     let log = FlightLog()
     #expect(log.percentile(distant, 0.5) < log.percentile(claims, 0.5))

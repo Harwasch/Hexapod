@@ -33,8 +33,7 @@ struct Epipolar {
       return 0;
     double rho = -dot(a, b) / dot(b, b);
     V projected = direction + offset * rho;
-    if (!(rho > 0.025 && rho < 3 && projected.z > 0.25 &&
-          image.k.project(projected).squared(p) < 1.5))
+    if (!(rho > 0 && rho < 3 && projected.z > 0.25 && image.k.project(projected).squared(p) < 1.5))
       return 0;
     double disparity = std::sqrt(image.k.project(direction).squared(p));
     if (disparity < 7)
@@ -53,7 +52,9 @@ struct Epipolar {
     double step = std::max(0.004, 1 / pixels);
     double best = 0, other = 0, winner = 0;
     Pixel peak{};
-    for (double rho = 0.025; rho < 3; rho += std::max(step, 0.055 * rho)) {
+    // Start at the least disparity that could pass triangulation.
+    // Range follows the projected baseline, not a room-size distance.
+    for (double rho = std::min(.025, 6. / pixels); rho < 3; rho += std::max(step, 0.055 * rho)) {
       V h = direction + offset * rho;
       if (h.z < 0.5 || h.z > 1.6)
         continue;
@@ -105,10 +106,10 @@ struct Window {
   std::deque<Observation> history;
   int nextPhase = 0;
   double lastDepth = -1e10;
-  void append(const Observation &view) {
+  void append(const Observation &view, size_t capacity = 12) {
     if (!history.empty() && view.time - history.back().time < 0.12)
       return;
-    if (history.size() >= 12)
+    if (history.size() >= capacity)
       history.pop_front();
     history.push_back(view);
   }
@@ -181,7 +182,8 @@ struct Window {
     }
   }
 
-  double measure(Observation &now, float *out, int width, int height, double spinSigma) {
+  double measure(Observation &now, float *out, int width, int height, double spinSigma,
+                 double speedNoise = 0, double yawNoise = 0) {
     // Pick two independent baselines with overlapping fields of view.
     if (now.time - lastDepth < 0.30 - 1e-9)
       return 0;
@@ -189,7 +191,7 @@ struct Window {
     double baseline = 0, mid = 0;
     for (auto &ref : history) {
       double d = norm(ref.pose.p - now.pose.p);
-      if (d > 0.10 && d < 1.8 && d > baseline &&
+      if (d > 0.10 && d < (history.size() > 12 ? 2.1 : 1.8) && d > baseline &&
           norm((ref.pose.q.inverse() * now.pose.q).v) < 0.21) {
         baseline = d;
         far = &ref;
@@ -218,6 +220,9 @@ struct Window {
     // Two poses carry spin-scale error. Shared calibration bias cannot
     // be divided by the number of successful patch matches.
     const double common = 0.045 + std::sqrt(2.) * spinSigma;
+    const double duration = now.time - far->time;
+    const double translation = speedNoise * std::sqrt(0.1 * duration) / baseline;
+    const double anglePixels = yawNoise * std::sqrt(duration) * k.fx;
     // On a sparse first pass check the complementary sites too.
     for (int pass = 0; pass < 2 && count < 16; pass++)
       for (int y = 0; y < height; y++)
@@ -241,7 +246,9 @@ struct Window {
           double z = (sa * sa + sb * sb) / (u * sb * sb + v * sa * sa);
           // A common pose component remains even on agreement. Pixel error
           // projects into range in inverse proportion to parallax.
-          double var = common * common + sa * sa + 0.25 * (v - u) * (v - u) / (u * u);
+          double var = common * common + translation * translation +
+                       (1 + anglePixels * anglePixels) * sa * sa +
+                       0.25 * (v - u) * (v - u) / (u * u);
           variance += var;
           out[y * width + x] = float(z);
           if (count % 2 == 0)
