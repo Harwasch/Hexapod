@@ -53,7 +53,8 @@ def test_staff_records(
     report = Report(email=EMAIL, reason="Help")
     other = Report(email="other@example.com", reason="Other")
     lost = ScanRequest(name="Orphan", email=EMAIL)
-    db.add_all([report, other, lost])
+    other_request = ScanRequest(name="Other", email="other@example.com")
+    db.add_all([report, other, lost, other_request])
     db.commit()
     extra = f"scan-requests/{lost.id}/extra"
     storage.put_object(extra, b"part", "video/mp4")
@@ -75,7 +76,7 @@ def test_staff_records(
     assert rights.post(url, headers=op, json=dict(data, action="delete")).is_success
     db.expire_all()
     assert list(db.scalars(select(Report))) == [other]
-    assert not db.scalar(select(ScanRequest))
+    assert list(db.scalars(select(ScanRequest))) == [other_request]
     assert not storage.list_objects("scan-requests/").objects
     assert len(list(db.scalars(select(DeletionReceipt)))) == 3
 

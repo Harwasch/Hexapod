@@ -50,6 +50,7 @@ def test_delete_permission(rights: TestClient, db: Session, settings: Settings) 
     assert db.get_one(Scene, place.id).deleted_at
     settings.legal_live = True
     pending = api.get(P + "/pending", headers=owner)
+    assert api.get(P + "/pending", headers=t).status_code == 404
     assert pending.json()["deletionAt"] and pending.json()["terms"] == []
     for path in ("/me", "/scenes", "/organizations", "/privacy"):
         assert api.get(V + path, headers=owner).status_code == 401
@@ -230,6 +231,9 @@ def test_notices(db: Session, settings: Settings) -> None:
     def fail(address: str, notice: str) -> None:
         raise RuntimeError("offline")
 
+    settings.data_export = False
+    assert not account_deletion.deliver(db, settings, fail)
+    settings.data_export = True
     with pytest.raises(RuntimeError):
         account_deletion.deliver(db, settings, fail)
     db.rollback()
@@ -249,6 +253,16 @@ def test_expired_or_unverified(
     row = submission(db, storage)
     db.commit()
     assert rights.post(P, headers=h, json={"type": "delete"}).status_code == 204
+    assert full_delete.finish_accounts(db, stores=[storage], settings=settings, eraser=Fake()) == 0
+    settings.data_export = False
+    assert (
+        full_delete.finish_accounts(
+            db, utcnow() + timedelta(days=9), stores=[storage], settings=settings, eraser=Fake()
+        )
+        == 0
+    )
+    settings.data_export = True
+    db.rollback()
     ticket = db.get_one(AccountErasure, org)
     account = db.get_one(Account, org)
     person = db.get_one(Person, ticket.person_id)
@@ -259,3 +273,46 @@ def test_expired_or_unverified(
     db.commit()
     assert db.get(ScanRequest, row.id) and db.scalar(select(Report))
     assert not db.scalar(select(Notice).where(Notice.email == EMAIL))
+
+
+def test_last_owner(rights: TestClient, db: Session) -> None:
+    primary = fresh(rights, "primary")
+    other = fresh(rights, "other")
+    org = team(rights, primary)
+    team_id = UUID(org["X-Organization"])
+    one = UUID(profile(rights, primary)["id"])
+    two = UUID(profile(rights, other)["id"])
+    db.add(Membership(person_id=two, account_id=team_id, role="owner"))
+    db.commit()
+    assert rights.post(P, headers=other, json={"type": "delete"}).status_code == 204
+    assert rights.post(P, headers=primary, json={"type": "delete"}).status_code == 409
+    assert rights.delete(V + f"/memberships/{one}", headers=org).status_code == 409
+    assert (
+        rights.patch(V + f"/memberships/{two}", headers=org, json={"role": "admin"}).status_code
+        == 409
+    )
+
+
+def test_apple(db: Session, settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+    from pydantic import SecretStr
+
+    from app.services import sign_in_erasure
+
+    settings.auth_self_hosted = True
+    with pytest.raises(RuntimeError):
+        sign_in_erasure.configured(settings)
+    settings.auth_self_hosted = False
+    eraser = sign_in_erasure.configured(settings)
+    assert isinstance(eraser, sign_in_erasure.Neon)
+
+    def offline(*args: object, **kwargs: object) -> httpx.Response:
+        return httpx.Response(503)
+
+    monkeypatch.setattr(httpx, "post", offline)
+    with pytest.raises(RuntimeError, match="unavailable"):
+        eraser.revoke(uuid4().hex, "refresh_token")
+    settings.apple_client_id = uuid4().hex
+    settings.apple_client_secret = SecretStr(uuid4().hex)
+    with pytest.raises(RuntimeError, match="incomplete"):
+        eraser.revoke(uuid4().hex, "refresh_token")

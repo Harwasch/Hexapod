@@ -6,7 +6,7 @@ import sys
 import tracemalloc
 from datetime import timedelta
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
@@ -104,6 +104,7 @@ def test_export(rights: TestClient, db: Session, storage: S3Storage, settings: S
     assert data_export.work(db, settings, [storage], part_size=1024)
     info = api.get(P, headers=h).json()["export"]
     assert info["state"] == "Ready" and len(info["parts"]) > 1
+    assert api.get(P + "/export/" + str(uuid4()), headers=h).status_code == 404
     assert "export" not in api.get(P, headers=other).json()
     files: dict[str, bytearray] = {}
     for part in info["parts"]:
@@ -129,6 +130,10 @@ def test_export(rights: TestClient, db: Session, storage: S3Storage, settings: S
         b"photo" in files.values()
         and b"raw" in files.values()
         and b"visitor recording" in files.values()
+    )
+    assert str(foreign.id) not in str(files) and str(gone.id) not in str(files)
+    assert str(sensors[2].id) in str(
+        json.loads(files[f"places/{old.id}/scans/{active.id}.json"])["sensors"]
     )
     assert b"hidden" not in b"".join(files.values())
     assert str(sensors[0].id).encode() not in b"".join(files.values())

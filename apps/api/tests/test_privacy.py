@@ -145,6 +145,7 @@ def test_consent(rights: TestClient, db: Session, settings: Settings) -> None:
     assert rights.post(V + "/places/phone", headers=h, json={}).status_code == 403
     for kind in ["provider", "recording"]:
         assert rights.post(P, headers=h, json={"type": kind, "enabled": False}).status_code == 204
+    assert not rights.get(P, headers=h).json()["provider"]["enabled"]
     assert db.execute(
         text(
             "SELECT document, version, surface, withdrawn_at IS NOT NULL FROM consents ORDER BY document"
