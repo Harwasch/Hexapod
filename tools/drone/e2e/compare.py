@@ -208,6 +208,14 @@ def build(work, tracker, explorer, output, guard=None):
     ground = (root / "DroneTrack/LandingCheck.swift").exists() and (
         root / "DroneKit/LandingView.swift"
     ).exists()
+    # The pinned guard owns every decision. Stage the tracker's additive
+    # simulation-only LandingView initializer alongside the original one.
+    if ground and "RegisteredGround" in (root / "DroneTrack/LandingCheck.swift").read_text():
+        bridge = Path("DroneKit/RegisteredLanding.swift")
+        data = subprocess.check_output(
+            ["git", "show", f"{tracker}:{MODULES}/DroneKit/Sources/{bridge}"]
+        )
+        (root / bridge).write_bytes(data)
     with (output / "build.log").open("w") as log:
         try:
             subprocess.run(

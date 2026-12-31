@@ -394,13 +394,13 @@ final class LossFlight {
           ground?.learn(frame, depth: submitted, pose: latest, telemetry: paired, since: launch)
         }
         if wish.phase == .land || wish.phase == .done || wish.phase == .goHome
-          || state.telemetry.flight == .landing || (state.telemetry.gimbalPitch ?? 0) <= -1.45
-          || (wish.gimbalPitch ?? 0) <= -1.4
+          || state.telemetry.flight == .landing
         {
           let assessment = ground?.assess(frame, pose: latest, now: state.now,
             telemetry: state.telemetry, profile: drone.profile, map: map, since: launch)
           input.landingView = assessment?.view
           input.groundCheck = assessment?.status.rawValue
+          input.visiblePad = assessment?.coverage?.polygon
           input.minimumHeight = assessment?.minimumHeight
           if let view = input.landingView { lastClearTime = view.time }
         }

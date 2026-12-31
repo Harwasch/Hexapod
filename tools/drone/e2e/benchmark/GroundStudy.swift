@@ -12,7 +12,7 @@ enum GroundStudy {
   static let hazards = ["hand", "animal", "toy50", "wire5", "wire2", "glass", "paper", "rug"]
   static let controls = ["clean", "clean", "shade", "rotors", "dim", "blur", "lamp", "sun", "glare"]
   static let lens = SimulatedWorld.lens
-  static let pitch = -1.48
+  static let nadir = -1.48
   static let w = 480, h = 270
 
   static func texture(_ floor: String, _ x: Double, _ z: Double, _ seed: Int) -> Double {
@@ -40,9 +40,9 @@ enum GroundStudy {
   // Analytic floor intersections in metres. Thin wires use area coverage
   // across the projected pixel rather than rounding their width to a pixel.
   static func render(_ floor: String, _ kind: String, _ seed: Int, _ height: Double,
-    _ time: Double, _ shift: Double) -> SpinScan.Keyframe
+    _ time: Double, _ shift: Double, pitch: Double = nadir, ahead: Double = 0) -> SpinScan.Keyframe
   {
-    let pose = SimulatedWorld.pose(at: [shift, height, 0], yaw: 0, pitch: pitch)
+    let pose = SimulatedWorld.pose(at: [shift, height, ahead], yaw: 0, pitch: pitch)
     let ca = cos(pitch), sa = sin(pitch)
     var rgb = [UInt8](repeating: 0, count: w * h * 3)
     var metres = [Float](repeating: 0, count: w * h)
@@ -52,7 +52,7 @@ enum GroundStudy {
     for j in 0..<h {
       let y = (lens.cy - (Double(j) + 0.5) / Double(h)) / lens.fy
       let range = -height / (sa + ca * y)
-      let z = range * (sa * y - ca)
+      let z = ahead + range * (sa * y - ca)
       let pitchM = range / (lens.fx * Double(w))
       for i in 0..<w {
         let x = shift + pitchM * (Double(i) + 0.5 - Double(w) * lens.cx)
@@ -100,14 +100,17 @@ enum GroundStudy {
   }
 
   static func run(_ split: String, python: String, script: String) throws {
-    guard ["tune", "unseen"].contains(split) else { throw DroneFailure.unsupported }
+    guard ["pilot", "tune", "unseen"].contains(split) else { throw DroneFailure.unsupported }
     let codec = try Codec("-", python, script)
-    print("split,floor,height,seed,object,hazard,error,matched,clear,rms,worst,peak,us")
+    print("split,floor,height,pitch,seed,object,hazard,error,matched,clear,rms,worst,peak,us")
     for (f, floor) in floors.enumerated() {
       for (j, height) in [2.0, 1.0, 0.5, 0.3].enumerated() {
-        for n in 0..<6 {
-          let seed = (split == "tune" ? 1000 : 5000) + 100 * f + 10 * j + n
+        if split == "pilot" && j > 1 { continue }
+        for n in 0..<(split == "pilot" ? 2 : 9) {
+          let seed = (split == "pilot" ? 7000 : split == "tune" ? 1000 : 5000) + 100 * f + 10 * j + n
           let shift = n % 3 == 2 ? 0.003 : 0
+          let pitch = n < 3 ? nadir : -Double(45 + (n % 3) * 5) * .pi / 180
+          let ahead = n < 3 ? 0.0 : height * 0.92
           let oldHeight = n % 3 == 1 ? height * 1.012 : height
           let earlier = render(floor, "clean", seed, oldHeight, 0, 0)
           var sensor = try VirtualCamera(seed: UInt64(seed))
@@ -126,7 +129,7 @@ enum GroundStudy {
           }
           let reference = SpinScan.Keyframe(picture: picture, depth: depth)
           for (k, kind) in (hazards + controls).enumerated() {
-            let scene = render(floor, kind, seed, height, 1, shift)
+            let scene = render(floor, kind, seed, height, 1, shift, pitch: pitch, ahead: ahead)
             var optics = try VirtualCamera(seed: UInt64(seed * 137 + k))
             if kind == "blur" {
               var moving = scene
@@ -136,8 +139,8 @@ enum GroundStudy {
             }
             let original = try optics.expose(scene, outdoor: kind == "sun", dim: kind == "dim").0
             guard let live = try codec.roundtrip(original).1 else { throw DroneFailure.notConnected }
-            let error = [0.0, 0.015, -0.03, 0.03, -0.06, 0.06][n]
-            let estimate = SimulatedWorld.pose(at: [shift + error, height, 0], yaw: 0, pitch: pitch)
+            let error = [0.0, 0.015, -0.03, 0.0, -0.03, 0.03, 0.06, -0.09, 0.114][n]
+            let estimate = SimulatedWorld.pose(at: [shift + error, height, ahead], yaw: 0, pitch: pitch)
             let fix = PoseEstimate(time: 1, state: .locked, body: estimate, camera: estimate,
               velocity: .zero, error: max(0.01, abs(error) / 3), confidence: 0.9)
             // Isolate image veto with a supplied measured square. The guard
@@ -150,7 +153,7 @@ enum GroundStudy {
               surface: surface, drift: 0.006)
             let us = (DispatchTime.now().uptimeNanoseconds - start) / 1000
             let stats = result.statistics
-            print("\(split),\(floor),\(height),\(seed),\(kind),\(k < hazards.count ? 1 : 0),\(error),"
+            print("\(split),\(floor),\(height),\(Int((pitch * 180 / .pi).rounded())),\(seed),\(kind),\(k < hazards.count ? 1 : 0),\(error),"
               + "\(stats.matched),\(result.view == nil ? 0 : 1),\(stats.rms),\(stats.worstBlock),\(stats.peak),\(us)")
           }
         }

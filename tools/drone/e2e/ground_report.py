@@ -21,7 +21,7 @@ def load(path, split):
         for height in HEIGHTS
         for hazard, kinds in [("1", HAZARDS), ("0", CONTROLS)]
         for kind in kinds
-        for _ in range(6)
+        for _ in range(9)
     )
     found = Counter(
         (r["floor"], r["height"], r["object"], r["hazard"]) for r in rows
@@ -53,10 +53,10 @@ def report(rows):
     print(f"## {rows[0]['split'].capitalize()}\n")
     print("| Group | False clear | False refusal | Matcher misses | Matcher refusals |")
     print("| --- | ---: | ---: | ---: | ---: |")
-    for key in (None, "object", "floor", "height"):
+    for key in (None, "object", "floor", "height", "pitch"):
         for value in sorted({r[key] for r in rows}) if key else ["All"]:
             group = [r for r in rows if not key or r[key] == value]
-            name = f"{value} m" if key == "height" else value
+            name = {"height": f"{value} m", "pitch": f"{value}°"}.get(key, value)
             print(f"| {name} | {errors(group, 'clear')} | {errors(group, 'matched')} |")
     times = sorted(int(r["us"]) for r in rows)
     print(
