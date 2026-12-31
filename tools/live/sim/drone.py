@@ -90,7 +90,7 @@ async def send(
                         "id": str(uuid4()),
                         "target": areas["found"]["id"],
                         "batteryPercent": 4,
-                        "expiresAt": (datetime.now(UTC) + timedelta(seconds=45)).isoformat(),
+                        "expiresAt": (datetime.now(UTC) + timedelta(seconds=30)).isoformat(),
                     }
                 board = origin + "/" + scene["id"] + "/mission/" + scan["id"]
                 async with client.put(board, json=value, allow_redirects=False) as response:

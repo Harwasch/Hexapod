@@ -70,7 +70,8 @@ in the spin frame. Only the phone publishes its measured map.
    `found`, and `done` as IDs from `scan`. Include `question` for an active
    discovery. Its `id` is unique per leg, `target` names one found outline,
    `batteryPercent` is the cost and `expiresAt` is a UTC timestamp up to
-   60 seconds away. The opening frame fixes the picture. Keep the question
+   30 seconds from the phone’s question. Include floor and ceiling on that
+   discovery. The opening frame fixes the picture. Keep the question
    and its target identical across updates. Omit the question to withdraw it.
 2. `GET` returns DroneBoard, including `now`, `areas`, `pictureVersion`,
    `answer` and `muted`. Poll while flying. Bind everything to the current
