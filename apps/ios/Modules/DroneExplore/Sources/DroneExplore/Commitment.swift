@@ -100,12 +100,13 @@ struct PassCamera {
     lastPicture = picture
     lastTime = now
     let limit = min(0.04 / profile.lens.fy, 0.35 * elapsed)
-    let value = previous + max(-limit, min(limit, target - previous))
-    // Wait for the previous command to arrive. Do not reverse it to
-    // compensate for lag between the camera and the telemetry stream.
-    guard abs(value - measured) <= 0.035 + 1e-12 else {
-      return abs(previous - measured) <= 0.035 ? previous : nil
-    }
+    // Use the same closed interval for the initial command and every
+    // retry. Subtracting the rounded command from the measurement can
+    // otherwise make a refused step appear too large to ever send again.
+    let reachable = (measured - 0.035)...(measured + 0.035)
+    guard reachable.contains(previous) else { return nil }
+    let step = max(-limit, min(limit, target - previous))
+    let value = max(reachable.lowerBound, min(reachable.upperBound, previous + step))
     command = value
     return value
   }

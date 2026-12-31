@@ -109,3 +109,20 @@ private func station(_ explorer: isolated DroneExplorer) -> [Double]? {
   #expect(action(true, 1.8) == .resume)
   #expect(action(false, 1.9) == .hold)
 }
+
+@Test func refusedPitchIsOfferedAgainUntilFeedbackMoves() throws {
+  var camera = PassCamera()
+  func request(_ measured: Double, _ time: Double) -> Double? {
+    camera.slew(
+      .pad, pitch: -1.48, measured: measured, picture: time, now: time,
+      profile: SimulatedWorld.profile)
+  }
+  // Telemetry continues to report the same angle when the guard refuses
+  // the step. Subtracting two nonzero angles can round the span up.
+  let first = try #require(request(-0.596, 1))
+  #expect(first < -0.596)
+  #expect(request(-0.596, 1.1) == first)
+  #expect(request(-0.596, 1.2) == first)
+  let next = try #require(request(first, 1.3))
+  #expect(next < first && next >= first - 0.035)
+}
