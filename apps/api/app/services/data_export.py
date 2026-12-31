@@ -12,7 +12,7 @@ from types import TracebackType
 from typing import Any, BinaryIO, Self
 from uuid import UUID, uuid4
 
-from sqlalchemy import LargeBinary, and_, func, or_, select
+from sqlalchemy import LargeBinary, and_, func, or_, select, text
 from sqlalchemy.orm import Session
 
 from app.config import Settings
@@ -33,6 +33,7 @@ from app.services import (
     audit,
     browser_scan,
     draw,
+    entitlements,
     full_delete,
     photo_poses,
     place_retention,
@@ -444,14 +445,39 @@ def copy_tree(writer: Parts, store: ObjectStorage, root: str, *, public: bool = 
 
 
 def build(
-    db: Session, person: Person, org: Account, writer: Parts, stores: Sequence[ObjectStorage]
+    db: Session,
+    person: Person,
+    org: Account,
+    writer: Parts,
+    stores: Sequence[ObjectStorage],
+    settings: Settings,
 ) -> None:
+    from app.models.signin import SigninLink
+
+    extra: dict[str, Any] = {}
+    extra["staffRole"] = db.scalar(
+        text("SELECT role FROM staff WHERE person_id=:id"), {"id": person.id}
+    )
+    extra["signIn"] = {
+        "hosted": bool(
+            db.scalar(
+                select(SigninLink.hosted).where(
+                    SigninLink.person_id == person.id, SigninLink.hosted, ~SigninLink.revoked
+                )
+            )
+        )
+    }
+    extra["billing"] = {
+        "plan": entitlements.plan_for(settings, org),
+        "status": entitlements.status_at(entitlements.state(settings, org), utcnow()),
+    }
     private = stores[0]
     writer.write(
         "profile.json",
         [
             encode(
                 {
+                    **extra,
                     "id": person.id,
                     "email": person.email,
                     "name": person.name,
@@ -711,7 +737,12 @@ def work(
             if org.id != job.account_id:
                 raise ConflictError("Organization changed.")
             with Parts(part_size, omissions(db, org.id), save) as writer:
-                build(db, person, org, writer, stores)
+                build(db, person, org, writer, stores, settings)
+            # Membership, deletion or directory state can change during slow uploads.
+            # Take the short publication lock only after the last object has landed.
+            db.refresh(person, with_for_update=True)
+            if home(db, person).id != job.account_id:
+                raise ConflictError("Organization changed.")
             job.parts = writer.parts
             job.state = "Ready"
     except Exception:

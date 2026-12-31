@@ -394,6 +394,8 @@ def resolve(
         .execution_options(populate_existing=True)
     )
     for attempt in range(2):
+        if settings.auth_self_hosted and settings.billing != "off":
+            db.scalar(select(func.set_config("teloverse.billing", settings.billing, True)))
         row = db.execute(query).first()
         person, home, org, role = row[:4] if row else (None, None, None, None)
         requirement = None
@@ -425,7 +427,11 @@ def resolve(
         ):
             break
         if attempt:
-            raise UnauthorizedError("Identity unavailable.")
+            if person is None:
+                raise UnauthorizedError("This account was deleted.")
+            if drift(person, home, configured):
+                raise UnauthorizedError("Identity unavailable.")
+            break
         reconcile(db, settings, principal, email, admit)
         db.commit()
     assert person

@@ -56,6 +56,16 @@ def request_session(request: Request, db: Annotated[Session, Depends(_db)]) -> S
 
         audit.context(db, request)
         if request.app.state.settings.billing != "off":
+            if request.app.state.settings.auth_self_hosted:
+                from sqlalchemy import func, select
+
+                db.scalar(
+                    select(
+                        func.set_config(
+                            "teloverse.billing", request.app.state.settings.billing, True
+                        )
+                    )
+                )
             db.info["billing"] = request.app.state.settings
             db.info["billing_client"] = getattr(request.app.state, "billing_client", None)
         db.info["rights_settings"] = request.app.state.settings

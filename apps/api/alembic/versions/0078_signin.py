@@ -51,12 +51,14 @@ def upgrade() -> None:
     $$
     """)
     op.execute("""
+    CREATE FUNCTION signin_plan(tenant public.accounts) RETURNS text
+    LANGUAGE sql STABLE SET search_path=pg_catalog AS $$ SELECT tenant.plan $$;
     CREATE FUNCTION signin_requirement(org uuid, member_role text, login_method text, address text)
     RETURNS text LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
       SELECT CASE WHEN require_company AND NOT coalesce(
             (member_role='owner' AND login_method='passkey')
             OR (login_method IN ('sso:'||provider,'totp:sso:'||provider,'backup:sso:'||provider)
-                AND a.plan=entitled_plan AND address IS NOT NULL
+                AND public.signin_plan(a)=entitled_plan AND address IS NOT NULL
                 AND lower(split_part(address,'@',2))=verified_domain),false)
           THEN 'company_login_required'
           WHEN require_two AND split_part(login_method,':',1) NOT IN ('totp','backup','passkey')
@@ -74,7 +76,7 @@ def upgrade() -> None:
     CREATE FUNCTION signin_provider(pid text,domain_name text) RETURNS boolean
     LANGUAGE sql SECURITY DEFINER STABLE SET search_path=pg_catalog AS $$
       SELECT EXISTS(SELECT FROM public.signin_policy p JOIN public.accounts a ON a.id=p.account_id
-        WHERE provider=pid AND verified_domain=lower(domain_name) AND a.plan=p.entitled_plan
+        WHERE provider=pid AND verified_domain=lower(domain_name) AND public.signin_plan(a)=p.entitled_plan
           AND a.deleted_at IS NULL AND a.suspended_at IS NULL)
     $$;
     REVOKE ALL ON FUNCTION signin_provider(text,text) FROM PUBLIC
@@ -83,7 +85,7 @@ def upgrade() -> None:
     CREATE FUNCTION signin_directory(connection text) RETURNS boolean
     LANGUAGE sql SECURITY DEFINER STABLE SET search_path=pg_catalog AS $$
       SELECT EXISTS(SELECT FROM public.signin_policy p JOIN public.accounts a ON a.id=p.account_id
-        WHERE directory=connection AND a.plan=p.entitled_plan
+        WHERE directory=connection AND public.signin_plan(a)=p.entitled_plan
           AND a.deleted_at IS NULL AND a.suspended_at IS NULL)
     $$;
     REVOKE ALL ON FUNCTION signin_directory(text) FROM PUBLIC
@@ -173,7 +175,7 @@ def upgrade() -> None:
             current_plan text; login_method text; address text; frozen boolean;
     BEGIN
       IF change IS NOT NULL THEN PERFORM FROM public.accounts WHERE id=org FOR UPDATE; END IF;
-      SELECT p.id,m.role,a.plan,s.method,p.email,a.suspended_at IS NOT NULL
+      SELECT p.id,m.role,public.signin_plan(a),s.method,p.email,a.suspended_at IS NOT NULL
         INTO person,member_role,current_plan,login_method,address,frozen
         FROM public.signin_sessions s JOIN public.signin_links l ON l.subject=s.subject AND l.hosted
         JOIN public.people p ON p.id=l.person_id JOIN public.memberships m ON m.person_id=p.id
@@ -309,6 +311,7 @@ def downgrade() -> None:
         "signin_directory",
         "signin_allowed",
         "signin_requirement",
+        "signin_plan",
         "signin_fresh",
     ):
         op.execute(f"DROP FUNCTION IF EXISTS {f}")

@@ -598,6 +598,9 @@ export async function dispatch(req, env, transport = {}) {
     return json(null, 503);
   const db = new pg.Pool({
     connectionString: env.AUTH_DB?.connectionString ?? env.AUTH_DATABASE_URL,
+    ...(["test", "live"].includes(env.BILLING)
+      ? { options: "-c teloverse.billing=" + env.BILLING }
+      : {}),
     max: 2,
     connectionTimeoutMillis: 5000,
   });

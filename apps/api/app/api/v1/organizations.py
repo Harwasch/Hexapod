@@ -770,16 +770,17 @@ def entitlements(caller: SignedIn, db: DbSession, settings: SettingsDep) -> sche
     if not (settings.auth_self_hosted and settings.sso):
         return limits(settings, plan_for(settings, db.get_one(Account, caller.owner_id)))
     configured = (
-        select(SigninPolicy.account_id)
+        select(SigninPolicy.entitled_plan)
         .where(
             SigninPolicy.account_id == Account.id,
             SigninPolicy.provider.is_not(None),
             SigninPolicy.verified_domain.is_not(None),
-            SigninPolicy.entitled_plan == Account.plan,
         )
-        .exists()
+        .scalar_subquery()
     )
     org, enabled = db.execute(
         select(Account, configured).where(Account.id == caller.owner_id)
     ).one()
-    return limits(settings, plan_for(settings, org), company_configured=enabled)
+    return limits(
+        settings, plan_for(settings, org), company_configured=enabled == plan_for(settings, org)
+    )

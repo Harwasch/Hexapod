@@ -64,7 +64,7 @@
 {"id": "R63", "rule": "staff report email", "path": "app/services/privacy_records.py", "old": ".where(func.lower(Report.email) == email)", "new": "", "test": "rights_records::test_staff_records", "nth": 1}
 {"id": "R64", "rule": "staff request video", "path": "app/services/privacy_records.py", "old": "yield row.video_key", "new": "yield from ()", "test": "rights_records::test_staff_records", "nth": 1}
 {"id": "R65", "rule": "multipart verification", "path": "app/services/full_delete.py", "old": "multipart and any(not store.abort_under(prefix) for prefix in prefixes)", "new": "False", "test": "rights_records::test_multipart_request", "nth": 1}
-{"id": "R66", "rule": "verify empty", "path": "app/services/full_delete.py", "old": "left", "new": "False", "test": "rights_records::test_staff_records", "nth": 11}
+{"id": "R66", "rule": "verify empty", "path": "app/services/full_delete.py", "old": "if left:", "new": "if False:", "test": "rights_records::test_staff_records", "nth": 2}
 {"id": "R67", "rule": "receipts", "path": "app/services/full_delete.py", "old": "if receipts:\n            receipt(", "new": "if False:\n            receipt(", "test": "rights_records::test_staff_records", "nth": 1}
 {"id": "R68", "rule": "provider bind", "path": "app/services/consents.py", "old": "not consent", "new": "False", "test": "privacy::test_provider", "nth": 1}
 {"id": "R69", "rule": "permission version", "path": "app/services/consents.py", "old": "Consent.version == settings.provider_version,", "new": "", "test": "privacy::test_provider", "nth": 1}

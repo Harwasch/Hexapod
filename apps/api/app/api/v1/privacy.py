@@ -269,6 +269,10 @@ def change(
         return response if isinstance(response, Response) else Response(status_code=204)
     leaving = isinstance(value, Export) or (isinstance(value, Choice) and not value.enabled)
     org = lock_member(db, caller, leaving=leaving)
+    from app.services import entitlements
+
+    if not leaving and entitlements.read_only(settings, org):
+        raise ForbiddenError("Organization is read only.")
     person = locked_person(db, caller.person_id)
     if not leaving and consents.pending(db, settings, person.id):
         raise ForbiddenError("Agreement required.")

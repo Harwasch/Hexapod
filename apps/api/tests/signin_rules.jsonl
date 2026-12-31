@@ -44,9 +44,9 @@
 {"id": "P43", "rule": "recovery owner invitation", "path": "app/api/v1/organizations.py", "old": "signin.check_recovery(db, org.id, person.id)", "new": "pass", "test": "signin::test_team_recovery_and_directory_boundaries", "nth": 2}
 {"id": "P44", "rule": "removed invite", "path": "app/services/signin.py", "old": "SELECT true FROM signin_removed", "new": "SELECT false FROM signin_removed", "test": "signin::test_team_recovery_and_directory_boundaries", "nth": 1}
 {"id": "P45", "rule": "recovery ledger", "path": "app/services/signin.py", "old": "SELECT true FROM signin_policy", "new": "SELECT false FROM signin_policy", "test": "signin::test_owner_promotion_needs_recovery", "nth": 1}
-{"id": "P46", "rule": "company plan", "path": "app/api/v1/organizations.py", "old": "SigninPolicy.entitled_plan == Account.plan,", "new": "", "test": "signin::test_two_methods_and_company_policy", "nth": 1}
+{"id": "P46", "rule": "company plan", "path": "app/api/v1/organizations.py", "old": "enabled == plan_for(settings, org)", "new": "enabled is not None", "test": "signin::test_two_methods_and_company_policy", "nth": 1}
 {"id": "P47", "rule": "company grant", "path": "app/services/entitlements.py", "old": "and company_configured,", "new": ",", "test": "signin::test_two_methods_and_company_policy", "nth": 1}
-{"id": "P48", "rule": "hold", "path": "app/services/full_delete.py", "old": "if hosted and account.deleted_at and", "new": "if False and account.deleted_at and", "test": "signin::test_pending_person_hold", "nth": 1}
+{"id": "P48", "rule": "hold", "path": "app/services/full_delete.py", "old": "and account.deleted_at > now - place_retention.RETENTION", "new": "and False", "test": "signin::test_pending_person_hold", "nth": 1}
 {"id": "P49", "rule": "purge", "path": "app/services/full_delete.py", "old": "db.execute(text(\"SELECT auth.erase_user(:person)\"), {\"person\": person.id})", "new": "pass", "test": "signin::test_hosted_erasure_waits_then_calls_narrow_function", "nth": 1}
 {"id": "P50", "rule": "bind revoked", "path": "app/services/signin.py", "old": "row.revoked", "new": "False", "test": "signin::test_first_use_respects_a_competing_identity_binding", "nth": 1}
 {"id": "P51", "rule": "bind subject", "path": "app/services/signin.py", "old": "row.subject != claims[\"sub\"]", "new": "False", "test": "signin::test_first_use_respects_a_competing_identity_binding", "nth": 1}
@@ -89,15 +89,15 @@
 {"id": "D8", "path": "public.signin_requirement", "rule": "signin_requirement", "old": "member_role='owner'", "new": "true", "nth": 1, "test": "database_authority"}
 {"id": "D9", "path": "public.signin_requirement", "rule": "signin_requirement", "old": "login_method='passkey'", "new": "true", "nth": 1, "test": "database_authority"}
 {"id": "D10", "path": "public.signin_requirement", "rule": "signin_requirement", "old": "login_method IN ('sso:'||provider,'totp:sso:'||provider,'backup:sso:'||provider)", "new": "true", "nth": 1, "test": "database_authority"}
-{"id": "D11", "path": "public.signin_requirement", "rule": "signin_requirement", "old": "a.plan=entitled_plan", "new": "true", "nth": 1, "test": "database_authority"}
+{"id": "D11", "path": "public.signin_requirement", "rule": "signin_requirement", "old": "public.signin_plan(a)=entitled_plan", "new": "true", "nth": 1, "test": "database_authority"}
 {"id": "D12", "path": "public.signin_requirement", "rule": "signin_requirement", "old": "lower(split_part(address,'@',2))=verified_domain", "new": "true", "nth": 1, "test": "database_authority"}
 {"id": "D13", "path": "public.signin_remove", "rule": "signin_remove", "old": "p.directory=connection", "new": "true", "nth": 1, "test": "database_authority"}
-{"id": "D14", "path": "public.signin_provider", "rule": "signin_provider", "old": "a.plan=p.entitled_plan", "new": "true", "nth": 1, "test": "database_authority"}
+{"id": "D14", "path": "public.signin_provider", "rule": "signin_provider", "old": "public.signin_plan(a)=p.entitled_plan", "new": "true", "nth": 1, "test": "database_authority"}
 {"id": "D15", "path": "public.signin_provider", "rule": "signin_provider", "old": "a.deleted_at IS NULL", "new": "true", "nth": 1, "test": "database_authority"}
 {"id": "D16", "path": "public.signin_provider", "rule": "signin_provider", "old": "a.suspended_at IS NULL", "new": "true", "nth": 1, "test": "database_authority"}
 {"id": "D17", "path": "public.signin_provider", "rule": "signin_provider", "old": "provider=pid", "new": "true", "nth": 1, "test": "database_authority"}
 {"id": "D18", "path": "public.signin_provider", "rule": "signin_provider", "old": "verified_domain=lower(domain_name)", "new": "true", "nth": 1, "test": "database_authority"}
-{"id": "D19", "path": "public.signin_directory", "rule": "signin_directory", "old": "a.plan=p.entitled_plan", "new": "true", "nth": 1, "test": "database_authority"}
+{"id": "D19", "path": "public.signin_directory", "rule": "signin_directory", "old": "public.signin_plan(a)=p.entitled_plan", "new": "true", "nth": 1, "test": "database_authority"}
 {"id": "D20", "path": "public.signin_directory", "rule": "signin_directory", "old": "a.deleted_at IS NULL", "new": "true", "nth": 1, "test": "database_authority"}
 {"id": "D21", "path": "public.signin_directory", "rule": "signin_directory", "old": "a.suspended_at IS NULL", "new": "true", "nth": 1, "test": "database_authority"}
 {"id": "D22", "path": "public.signin_directory", "rule": "signin_directory", "old": "directory=connection", "new": "true", "nth": 1, "test": "database_authority"}
@@ -770,7 +770,7 @@
 {"id": "J405", "path": "../auth/provider.mjs", "rule": "Apple and Google need no team provider", "old": "![\"google\", \"apple\"].includes(provider) &&", "new": "provider !== \"google\" &&", "nth": 1, "test": "link callback checks the live user, original clock, provider and team again"}
 {"id": "J406", "path": "../auth/options.mjs", "rule": "only a requested Apple connection enables linking", "old": "previous.apple === true", "new": "false", "nth": 1, "test": "only an explicit Google intent enables linking and directory requests preserve other sessions"}
 {"id": "W56", "path": "../web/src/account/signIn.ts", "rule": "a connection leaves only for its own provider", "old": "const destination = SOCIAL[provider] ?? trustedOrigin;", "new": "const destination = trustedOrigin;", "nth": 1, "test": "offers email proof then"}
-{"id": "P91", "path": "app/services/full_delete.py", "rule": "erasure clears the sign-in tables whatever the switch says", "old": "switched_on or signin.kept(db, account.principal_id)", "new": "switched_on", "nth": 1, "test": "signin::test_erasure_clears_sign_in_after_going_back"}
+{"id": "P91", "path": "app/services/full_delete.py", "rule": "erasure clears the sign-in tables whatever the switch says", "old": "settings.auth_self_hosted or signin.kept(db, account.principal_id)", "new": "settings.auth_self_hosted", "nth": 2, "test": "signin::test_erasure_clears_sign_in_after_going_back"}
 {"id": "P92", "path": "app/services/full_delete.py", "rule": "erasure passes on when the account was deleted", "old": "person.deleted_at = person.deleted_at or account.deleted_at", "new": "pass", "nth": 1, "test": "signin::test_erasure_clears_sign_in_after_going_back"}
 {"id": "P93", "path": "app/services/signin.py", "rule": "someone who never moved is erased as today", "old": " AND l.hosted)", "new": ")", "nth": 1, "test": "signin::test_erasure_clears_sign_in_after_going_back"}
 {"id": "P94", "path": "app/services/signin.py", "rule": "without the sign-in tables erasure is unchanged", "old": "SELECT to_regprocedure('auth.erase_user(uuid)') IS NOT NULL", "new": "SELECT true", "nth": 1, "test": "signin::test_erasure_clears_sign_in_after_going_back"}

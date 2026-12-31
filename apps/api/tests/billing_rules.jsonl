@@ -37,7 +37,7 @@
 {"id": "F36", "rule": "role GET", "path": "app/api/gate.py", "old": "(\"GET\", V1 + \"/billing\"): \"admin\"", "new": "(\"GET\", V1 + \"/billing\"): \"editor\"", "test": "billing::test_roles[editor]", "nth": 1}
 {"id": "F37", "rule": "role POST", "path": "app/api/gate.py", "old": "(\"POST\", V1 + \"/billing/open\"): \"admin\"", "new": "(\"POST\", V1 + \"/billing/open\"): \"editor\"", "test": "billing::test_roles[editor]", "nth": 1}
 {"id": "F38", "rule": "anonymous webhook", "path": "app/api/gate.py", "old": "if caller.kind != \"anonymous\":", "new": "if False:", "test": "billing::test_roles[owner]", "nth": 1}
-{"id": "F39", "rule": "read only", "path": "app/api/gate.py", "old": "if caller.read_only and", "new": "if False and", "test": "billing_access::test_gate", "nth": 1}
+{"id": "F39", "rule": "read only", "path": "app/api/gate.py", "old": "caller.read_only\n            and _blocked", "new": "False\n            and _blocked", "test": "billing_access::test_gate", "nth": 1}
 {"id": "F40", "rule": "shared editor", "path": "app/api/gate.py", "old": "entitlements.read_only(settings, org) and _blocked", "new": "False and _blocked", "test": "billing_access::test_gate", "nth": 1}
 {"id": "F41", "rule": "activity role", "path": "app/api/gate.py", "old": "and not caller.activity_log", "new": "and False", "test": "billing_limits::test_off_and_purchase_order", "nth": 1}
 {"id": "F42", "rule": "device", "path": "app/api/gate.py", "old": "(\"place-key\", \"device\")", "new": "(\"place-key\",)", "test": "billing_access::test_gate", "nth": 1}

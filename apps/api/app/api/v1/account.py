@@ -235,6 +235,8 @@ def confirm_age(
 
 def require_fresh_sign_in(caller: SignedIn) -> None:
     """Use the verified authentication time. Refreshing a token does not refresh sign-in."""
+    if caller.signin_session is not None:
+        raise ForbiddenError("Sign in again.")
     if caller.auth_time is None or not -10 <= utcnow().timestamp() - caller.auth_time <= 300:
         raise ForbiddenError("Sign in again. A recent sign-in must be verified.")
 

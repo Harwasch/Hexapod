@@ -1007,7 +1007,12 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
         raise ForbiddenError("Activity unavailable.")
     if billing:
         caller.allow_suspended = _exit_or_payment(operation)
-        if caller.read_only and _blocked(operation, caller):
+        if (
+            caller.read_only
+            and _blocked(operation, caller)
+            # The discriminated privacy action rechecks the locked organization.
+            and operation not in {("POST", V1 + "/privacy"), ("POST", V1 + "/privacy/cancel")}
+        ):
             raise ForbiddenError("Organization is read only.")
     elif (
         caller.suspended
