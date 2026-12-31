@@ -373,3 +373,21 @@ private struct PadMap: FreeSpace {
   #expect(check(moved) == nil)
   #expect(check(isolated) == nil)
 }
+
+@Test func groundLightUsesSurroundingsAndPreservesLocalChanges() {
+  let f = GroundTest(shift: 1, seed: 11)
+  let s = LandingSurface(source: .spin, centre: [1.0 / 96, 0, 0], halfWidth: 0.25,
+    error: 0.04, slope: 0, relief: 0, clearThrough: 2, minimumReturns: 3)
+  var frame = f.frame
+  frame.luma = frame.luma.map { $0 + 7 }
+  func check(_ frame: CameraFrame) -> LandingView? {
+    LandingCheck.compare(frame, pose: f.pose, now: 1, reference: f.old, surface: s, drift: 0.01)
+  }
+  #expect(check(frame) != nil)
+  for y in 55...70 {
+    for x in 55...70 { frame.luma[y * 128 + x] -= 7 }
+  }
+  #expect(check(frame) == nil)
+  frame.luma = f.frame.luma.map { $0 + 18 }
+  #expect(check(frame) == nil)
+}

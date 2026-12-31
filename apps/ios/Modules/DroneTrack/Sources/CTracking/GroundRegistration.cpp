@@ -156,6 +156,34 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
     if (du * du + dv * dv > radius * radius) return Pixel{-1, -1};
     return Pixel{p.x + du, p.y + dv};
   };
+  // Fit low-frequency illumination outside the landing area. Do not
+  // subtract the observed mean inside a patch: that would erase paper.
+  std::array<double, 4> light{};
+  double low = 256, high = -256, average = 0;
+  for (int edge = 0; edge < 4; ++edge) {
+    if (counts[edge] < 12) continue;
+    std::vector<double> bias;
+    for (const auto &a : anchors) {
+      if (a.edge != edge) continue;
+      Pixel p{a.p.x + u + shift[edge].x, a.p.y + v + shift[edge].y};
+      bias.push_back(a.value - sample(base, ref.w, p));
+    }
+    auto mid = bias.begin() + bias.size() / 2;
+    std::nth_element(bias.begin(), mid, bias.end());
+    light[edge] = *mid;
+    low = std::min(low, *mid);
+    high = std::max(high, *mid);
+    average += *mid / supported;
+  }
+  if (std::abs(average) > 10) return veto(6);
+  // A 5.5% lamp change at luma 120 is about seven codes. Restrict
+  // compensation to consistent light shifts above the codec noise.
+  if (high - low > 4 || std::abs(average) < 3) {
+    average = 0;
+    light.fill(0);
+  }
+  for (int edge = 0; edge < 4; ++edge)
+    if (counts[edge] < 12) light[edge] = average;
   result = {l, t, r, b, 0, std::hypot(u, v)};
   double energy = 0;
   bool exposed = true;
@@ -190,7 +218,11 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
           return veto(3);
       }
       int index = (y + t) * k.w + x + l;
-      int predicted = int(sample(base, ref.w, a) + .5);
+      double priorValue = sample(base, ref.w, a);
+      if (priorValue < 24 || priorValue > 231) exposed = false;
+      double adjustment = average + .5 * (light[0] - light[1]) * std::clamp(point.x / width, -1., 1.)
+        + .5 * (light[2] - light[3]) * std::clamp(point.z / width, -1., 1.);
+      int predicted = int(priorValue + std::clamp(adjustment, -10., 10.) + .5);
       registered[index] = uint8_t(predicted);
       int value = live[index], e = value - predicted;
       if (std::min(predicted, value) < 24 || std::max(predicted, value) > 231) exposed = false;
