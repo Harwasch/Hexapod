@@ -51,3 +51,23 @@ private actor PhoneDrone: Drone {
   await pilot.tick()
   #expect(await drone.lands == 2)
 }
+
+@Test func helpExplainsTheSpecificLandingObstacle() {
+  var f = Fixture()
+  f.prime()
+  var noSite = f
+  noSite.space.shaft = .unknown
+  #expect(noSite.step(0, .stop).helpReason == .landingSiteUnverified)
+  var route = f
+  route.space.shaft = .blocked
+  #expect(route.step(0, .land).helpReason == .noSafeDiversion)
+  let ordinary = f.step(0, .stop)
+  #expect(!ordinary.needsHelp && ordinary.helpReason == nil)
+  #expect(f.step(3).helpReason == .landingUnacknowledged)
+  f.core.landAccepted(at: 4)
+  #expect(f.step(3.1).helpReason == .descentStalled)
+  f.telemetry.flight = .landing
+  f.telemetry.confirmationRequestedAt = 4.2
+  let waiting = f.step(3.2)
+  #expect(waiting.needsHelp && waiting.helpReason == .confirmationRequested)
+}

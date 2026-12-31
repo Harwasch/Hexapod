@@ -9,13 +9,19 @@ public struct FlightGuardCore: Sendable {
     case stopped, operatorLand, aircraft, silent, stale, blocked, battery, locked
     case grounded, takingOff, takeOffTimeout, explorer, landed, recovering
   }
+  /// Why the pilot needs help now, independent of what initiated the landing.
+  public enum HelpReason: Sendable, Equatable {
+    case landingSiteUnverified, noSafeDiversion, reentryBlocked
+    case landingUnacknowledged, descentStalled, confirmationRequested
+  }
   public struct Decision: Sendable, Equatable {
     public let reason: Reason
     public fileprivate(set) var sticks: Sticks = .neutral
     public fileprivate(set) var action: Action = .none
     public fileprivate(set) var gimbalPitch: Double?
     public fileprivate(set) var landing = false
-    public fileprivate(set) var needsHelp = false
+    public fileprivate(set) var helpReason: HelpReason?
+    public var needsHelp: Bool { helpReason != nil }
     public var landed: Bool { reason == .landed && !landing }
   }
 
@@ -212,7 +218,7 @@ public struct FlightGuardCore: Sendable {
       } else if let start, !airborne && time - start >= 8 { landing = .takeOffTimeout }
     }
     if landing == .stopped && !down && !mandatory && !depleted && !clear && tracked && !lastLand.isFinite {
-      return Decision(reason: .stopped, landing: true, needsHelp: true)
+      return Decision(reason: .stopped, landing: true, helpReason: .landingSiteUnverified)
     }
     if landing == nil && seeking != nil && (!tracked || !motion || !flying) { landing = seeking }
     if landing != nil {
@@ -417,7 +423,7 @@ public struct FlightGuardCore: Sendable {
         }
       }
       reentering = false
-      guard settled, clear else { return Decision(reason: .recovering, needsHelp: true) }
+      guard settled, clear else { return Decision(reason: .recovering, helpReason: .reentryBlocked) }
       landing = .recovering
       return descend(time, t, down: false, canPush: flying, clear: true)
     }
@@ -429,7 +435,7 @@ public struct FlightGuardCore: Sendable {
     if let seeking {
       guard let diversion, !blocked, seconds > reserve + diversion / returnSpeed + 3,
         travel(direction, diversion) >= diversion else {
-        return Decision(reason: seeking, landing: true, needsHelp: true)
+        return Decision(reason: seeking, landing: true, helpReason: .noSafeDiversion)
       }
     }
     if blocked { return Decision(reason: .blocked) }
@@ -510,7 +516,11 @@ public struct FlightGuardCore: Sendable {
     let stalled = t.receivedAt - (stalledSince ?? t.receivedAt) >= 3
     let waiting = t.confirmationRequestedAt != nil
     let unattended = now - (firstLand ?? now) >= 3 && now - (progress ?? firstLand ?? now) >= 3
-    decision.needsHelp = !clear || waiting || unattended
+    if waiting { decision.helpReason = .confirmationRequested }
+    else if !clear { decision.helpReason = .landingSiteUnverified }
+    else if unattended {
+      decision.helpReason = accepted == nil ? .landingUnacknowledged : .descentStalled
+    }
     if let request = t.confirmationRequestedAt, (0...0.5).contains(now - request),
       canPush, t.flight == .landing, accepted != nil, (clear || person),
       (person || now - lastLand >= 1) {
