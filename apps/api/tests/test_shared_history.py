@@ -291,7 +291,7 @@ def test_model_visibility(api: TestClient, db: Session, sent: list[str]) -> None
     a = team(api, login(api, "a"))
     p = Scene(name="Room", owner_id=UUID(a["X-Organization"]))
     db.add(p)
-    db.flush()
+    db.commit()
     b = login(api, "b")
     issue(api, a, "b")
     assert accept(api, b, sent[-1]).is_success
