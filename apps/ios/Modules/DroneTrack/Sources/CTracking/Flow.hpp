@@ -34,6 +34,39 @@ struct Flow {
     auto &old = ref->image;
     if (k.w != old.k.w || k.h != old.k.h || k.w < 160 || k.h < 90)
       return {};
+    Fit full = match(*ref, image, pose);
+    if (full.support() || k.w < 320 || k.h < 180 || k.w % 2 || k.h % 2)
+      return full;
+    // A sub-pixel change in viewpoint can replace individual blades
+    // of grass, yet preserve the shape of a patch of turf. Integrate
+    // over a larger footprint and retry the same correspondence gates.
+    // Never sum support across scales or use these rays for stereo.
+    Observation base{half(old), ref->pose, {}, ref->time};
+    auto wide = match(base, half(image), pose);
+    wide.rms *= 2;
+    return wide;
+  }
+  static Image half(const Image &src) {
+    Image dst = src;
+    int w = src.k.w;
+    auto &k = dst.k;
+    k.w /= 2;
+    k.h /= 2;
+    k.fx /= 2;
+    k.fy /= 2;
+    k.cx = (k.cx - .5) * .5;
+    k.cy = (k.cy - .5) * .5;
+    dst.pixels.resize(k.w * k.h);
+    for (int j = 0; j < k.h; ++j)
+      for (int i = 0; i < k.w; ++i) {
+        auto p = src.pixels.data() + 2 * (j * w + i);
+        dst.pixels[j * k.w + i] = (p[0] + p[1] + p[w] + p[w + 1] + 2) / 4;
+      }
+    return dst;
+  }
+  static Fit match(const Observation &ref, const Image &image, Pose pose) {
+    auto &k = image.k;
+    auto &old = ref.image;
     int tested = 0, count = 0;
     unsigned cells = 0;
     double residual = 0, weight = 0, yawSum = 0;
@@ -43,7 +76,7 @@ struct Flow {
       if (patch.energy < 1600)
         continue;
       V ray = k.ray(p);
-      Epipolar ep(*ref, pose, ray);
+      Epipolar ep(ref, pose, ray);
       auto d = ep.direction, t = ep.offset;
       if (d.z < .4)
         continue;
