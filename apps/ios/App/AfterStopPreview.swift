@@ -29,6 +29,9 @@
     let covered: Bool
     let feed: PlaceFeed?
     let poster: ScanPoster
+    var trace: PreviewTrace? = nil
+    @State private var path: ScanPath?
+    @State private var delayed = false
 
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -68,6 +71,26 @@
       }
     }
 
+    /// A static oblique projection, independent of Metal and its shader library.
+    @ViewBuilder private var fallback: some View {
+      if delayed, drawnFocus != viewer.focus, let path {
+        let line = path.fallback(after: ScanPath.fallbackDelay, share: state.pathShare)
+        if !line.isEmpty {
+          Canvas { context, size in
+            let projected = ScanPath.project(line, size: size)
+            var stroke = Path()
+            stroke.addLines(projected)
+            context.stroke(stroke, with: .color(HexStyle.ink), lineWidth: 2)
+            if let tip = projected.last {
+              context.fill(Path(ellipseIn: CGRect(x: tip.x - 4, y: tip.y - 4, width: 8, height: 8)),
+                with: .color(HexStyle.ink))
+            }
+          }.background(HexStyle.bg.opacity(0.6)).accessibilityLabel("Camera path")
+            .accessibilityIdentifier("build.path")
+        }
+      }
+    }
+
     var body: some View {
       ZStack {
         HexStyle.bg
@@ -80,7 +103,7 @@
             let focus = viewer.focus
             GeometryReader { geometry in
               ScanTurntable(source: local, state: state, photos: photos, viewer: viewer, camera: camera,
-                drawing: drawing) {
+                drawing: drawing, trace: trace) {
                 withAnimation(drawing == .turning ? .easeInOut(duration: 0.25) : nil) {
                   drawnFocus = focus
                 }
@@ -88,6 +111,7 @@
             }
           }
           cover.allowsHitTesting(false).transition(.opacity)
+          fallback.allowsHitTesting(false).transition(.opacity)
         }
       }
       .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)
@@ -99,9 +123,26 @@
       .task(id: capture.directory, priority: .userInitiated) {
         guard local == nil, !capture.quarantined else { return }
         let directory = capture.directory
-        let job = Task.detached(priority: .userInitiated) { ScanTurntableSource(directory: directory) }
+        let log = trace
+        log?.mark("task start")
+        defer { log?.mark("task end") }
+        let read = Task.detached(priority: .userInitiated) {
+          log?.mark("geometry start")
+          return ScanPreviewGeometry.readPath(directory)
+        }
+        let route = await withTaskCancellationHandler { await read.value } onCancel: { read.cancel() }
+        guard !Task.isCancelled else { return }
+        path = route
+        log?.mark("path read")
+        let job = Task.detached(priority: .userInitiated) {
+          ScanTurntableSource(directory: directory, path: route, trace: log)
+        }
         let result = await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
         if !Task.isCancelled { local = result }
+      }
+      .task(id: capture.directory) {
+        do { try await Task.sleep(for: .seconds(ScanPath.fallbackDelay)) } catch { return }
+        if drawnFocus == nil { delayed = true }
       }
       .task(id: drawing != .hidden && local != nil && model == nil, priority: .utility) {
         guard drawing != .hidden, model == nil, let local, local.surface != .thumbnail,
@@ -150,13 +191,18 @@
     let center: SIMD3<Float>
     let radius: Float
 
-    init(directory: URL) {
-      let geometry = ScanPreviewGeometry(directory: directory, cache: .cachesDirectory)
-      path = geometry.path
+    init(directory: URL, path: ScanPath, trace: PreviewTrace?) {
+      let geometry = ScanPreviewGeometry(directory: directory, cache: .cachesDirectory, path: path)
+      trace?.mark("geometry end")
+      self.path = path
       let mesh = geometry.mesh ?? ScanMesh()
       if !mesh.faces.isEmpty, let device = MTLCreateSystemDefaultDevice(), !Task.isCancelled {
+        trace?.mark("shader library start")
         renderer = try? ScanMeshRenderer(device: device, viewer: true)
+        trace?.mark("shader library end")
+        trace?.mark("buffers start")
         buffers = ScanMeshBuffers(mesh, device: device)
+        trace?.mark("buffers end")
       } else {
         renderer = nil
         buffers = nil

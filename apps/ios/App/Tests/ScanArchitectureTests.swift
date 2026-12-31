@@ -139,6 +139,8 @@ import Testing
   let tiles = try read("PlacesGallery")
   #expect(tiles.contains("source: nil, embedded: true, poster: true"))
   #expect(tiles.contains("preview && ModelQueue.shared.active == nil"))
+  #expect(tiles.contains("previews.includes(place.id)") && tiles.contains("else if visible {"))
+  #expect(tiles.contains("CaptureThumbnail(video: latest.video"))
   #expect(tiles.contains("onScrollVisibilityChange") && !tiles.contains("places.prefix(4)"))
   #expect(gallery.contains("RoomThumbnail()") && tiles.contains(#"Image("EmptyRoom")"#))
   #expect(gallery.contains("storage = PlaceStatus.storage(bytes)"))

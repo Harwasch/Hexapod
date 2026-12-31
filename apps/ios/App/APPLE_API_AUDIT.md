@@ -658,3 +658,20 @@ No plist, entitlement, framework dependency or package change.
   of the strip and window before testing hittability. The test swipes the
   strip itself. XCUIAutomation runs only in the Xcode test target.
   Linux cannot check the simulator's first drawable or accessibility frames.
+
+## Bounded preview work and load timings (iOS 26, Swift 6)
+
+- The existing detached jobs send a ScanPath value and an optional main-actor
+  trace. Only UI tests create the trace. The calling executor records each
+  timestamp before the main actor publishes the text. The app never logs
+  file names or capture identifiers. The still path uses [Canvas](https://developer.apple.com/documentation/swiftui/canvas)
+  (15), [addLines](<https://developer.apple.com/documentation/swiftui/path/addlines(_:)>) (13)
+  and [CGRect.union](<https://developer.apple.com/documentation/corefoundation/cgrect/union(_:)>) (7).
+  ScanTurntable retains its paused Metal view while waiting for a new layout
+  or visibility interval. The gallery's three slots use existing SwiftUI state
+  and visibility callbacks.
+- HexUITests polls the frame with [RunLoop.run](<https://developer.apple.com/documentation/foundation/runloop/run(until:)>) (2)
+  before evaluating the existing readiness predicate. The Expert strip uses
+  [insetBy](<https://developer.apple.com/documentation/corefoundation/cgrect/insetby(dx:dy:)>) (7)
+  for the one-point edge allowance. [XCTAttachment](<https://developer.apple.com/documentation/xctest/xctattachment/init(string:)>)
+  stores timings in the Xcode test result, including on a canvas timeout.

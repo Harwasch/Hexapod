@@ -13,10 +13,12 @@
     let viewer: PlaceViewer
     let camera: PreviewCamera
     let drawing: AfterStop.Drawing
+    let trace: PreviewTrace?
     let onFirstFrame: @MainActor () -> Void
 
     func makeUIView(context: Context) -> Surface {
-      Surface(source: source, viewer: viewer, camera: camera, onFirstFrame: onFirstFrame)
+      trace?.mark("mounted start")
+      return Surface(source: source, viewer: viewer, camera: camera, trace: trace, onFirstFrame: onFirstFrame)
     }
 
     func updateUIView(_ view: Surface, context: Context) {
@@ -43,11 +45,15 @@
       private var lastTime: CFTimeInterval?
       private var travel: Double = 0
       private let focal: Float = 1.9
+      private let trace: PreviewTrace?
+      private var retry = DrawRetry()
+      private var waitingForFrame = false
       private var pendingDraw = false
       private var onFirstFrame: (@MainActor () -> Void)?
 
-      init(source: ScanTurntableSource, viewer: PlaceViewer, camera: PreviewCamera,
+      init(source: ScanTurntableSource, viewer: PlaceViewer, camera: PreviewCamera, trace: PreviewTrace?,
         onFirstFrame: @escaping @MainActor () -> Void) {
+        self.trace = trace
         self.onFirstFrame = onFirstFrame
         previewCamera = camera
         self.source = source
@@ -109,6 +115,7 @@
       override func layoutSubviews() {
         super.layoutSubviews()
         guard bounds.width > 0, bounds.height > 0 else { return }
+        if metal.frame != bounds { retry.reset() }
         if metal.frame != bounds && !viewer.moved {
           let aspect = Float(bounds.width / bounds.height)
           let scale = focal / min(1, aspect)
@@ -122,10 +129,13 @@
 
       override func didMoveToWindow() {
         super.didMoveToWindow()
+        if window != nil { trace?.mark("mounted end") }
+        retry.reset()
         schedule()
       }
 
       func update(state: AfterStop, photos: [Int: CGImage], drawing: AfterStop.Drawing) {
+        if self.drawing == .hidden && drawing != .hidden { retry.reset() }
         let changed = self.state != state || self.drawing != drawing
         self.state = state
         self.drawing = drawing
@@ -145,7 +155,9 @@
 
       private func schedule() {
         lastTime = nil
+        // Run the display link only after the initial draw or retry has succeeded.
         let turn = drawing == .turning && window != nil && !viewer.moved
+          && onFirstFrame == nil && retry.failures == 0
         metal.isPaused = !turn
         redraw()
       }
@@ -153,10 +165,11 @@
       private func redraw() {
         // A still view has no display link. Coalesce layout and input changes
         // and draw explicitly once the view has joined the window.
-        guard drawing != .hidden, window != nil, metal.isPaused, !pendingDraw else { return }
+        guard drawing != .hidden, window != nil, metal.isPaused, !pendingDraw,
+          !waitingForFrame, let delay = retry.delay else { return }
         pendingDraw = true
         Task { @MainActor [weak self] in
-          try? await Task.sleep(for: .milliseconds(34))
+          try? await Task.sleep(for: .milliseconds(delay))
           guard let self else { return }
           pendingDraw = false
           guard drawing != .hidden, window != nil, metal.isPaused else { return }
@@ -164,11 +177,25 @@
         }
       }
 
+      private func failedDraw() {
+        waitingForFrame = false
+        metal.isPaused = true
+        retry.failed()
+        trace?.mark("draw failed")
+        redraw()
+      }
+
       private func presented() {
-        guard let onFirstFrame, window != nil, drawing != .hidden else { return }
-        self.onFirstFrame = nil
-        accessibilityIdentifier = "viewer.canvas"
-        onFirstFrame()
+        waitingForFrame = false
+        guard window != nil, drawing != .hidden else { return }
+        retry.reset()
+        if let onFirstFrame {
+          trace?.record("first frame end")
+          self.onFirstFrame = nil
+          accessibilityIdentifier = "viewer.canvas"
+          onFirstFrame()
+        }
+        if drawing == .turning && !viewer.moved { schedule() }
       }
 
       override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -197,7 +224,9 @@
       func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { redraw() }
 
       func draw(in view: MTKView) {
-        guard let state, drawing != .hidden, window != nil, bounds.width > 0, bounds.height > 0 else { return }
+        guard let state, drawing != .hidden, window != nil, bounds.width > 0, bounds.height > 0,
+          !waitingForFrame, retry.delay != nil else { return }
+        if onFirstFrame != nil { trace?.mark("first frame start") }
         if drawing == .turning && !viewer.moved {
           let now = CACurrentMediaTime()
           let delta = min(0.1, now - (lastTime ?? now))
@@ -222,17 +251,18 @@
         let matrix = projection * camera.inverse
         if let renderer = source.renderer, let buffers = source.buffers {
           guard let drawable = view.currentDrawable, let command = queue?.makeCommandBuffer() else {
-            redraw()
+            failedDraw()
             return
           }
           let cuts = source.room.active(eye: SIMD3(p[3], p[7], p[11]), enabled: true)
           renderer.render(to: drawable.texture, command: command, buffers: [buffers],
             projectionView: matrix, cuts: cuts)
-          if onFirstFrame != nil {
+          if onFirstFrame != nil || retry.failures > 0 {
+            waitingForFrame = true
             command.addCompletedHandler { [weak self] command in
               let completed = command.status == .completed
               Task { @MainActor [weak self] in
-                if completed { self?.presented() } else { self?.redraw() }
+                if completed { self?.presented() } else { self?.failedDraw() }
               }
             }
           }

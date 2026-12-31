@@ -65,6 +65,29 @@ struct ScanPath: Sendable {
     photos = (0..<count).map { $0 * (sampled.count - 1) / max(1, count - 1) }
   }
 
+  static let fallbackDelay = 2.0
+
+  static func project(_ line: [SIMD3<Float>], size: CGSize) -> [CGPoint] {
+    guard !line.isEmpty else { return [] }
+    let points = line.map { CGPoint(x: CGFloat($0.x - 0.45 * $0.z),
+      y: CGFloat(0.6 * $0.z - $0.y)) }
+    let box = points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+    let scale = min(size.width, size.height) * 0.7 / max(0.1, max(box.width, box.height))
+    let projected = points.map { CGPoint(x: size.width / 2 + ($0.x - box.midX) * scale,
+      y: size.height / 2 + ($0.y - box.midY) * scale) }
+    return projected
+  }
+
+  /// Only the confirmed prefix may be visible while the mesh is still loading.
+  func fallback(after seconds: Double, share: Double?) -> [SIMD3<Float>] {
+    guard seconds >= Self.fallbackDelay else { return [] }
+    let last = lastIndex(through: share)
+    guard last >= 0 else { return [] }
+    var line = points[...last].map(\.position)
+    if let share, let tip = position(at: share), tip != line.last { line.append(tip) }
+    return line
+  }
+
   /// Measure along the recorded line, independent of the phone's speed.
   /// Interpolate the tip so the marker never leads the confirmed prefix.
   func position(at share: Double) -> SIMD3<Float>? {
@@ -128,8 +151,12 @@ struct ScanPreviewGeometry: Sendable {
     return try? Data(contentsOf: file, options: .alwaysMapped)
   }
 
-  init(directory: URL, cache: URL?) {
-    path = ScanPath(log: Self.mapped(directory.appendingPathComponent("frames.jsonl"), limit: 64 << 20) ?? Data())
+  static func readPath(_ directory: URL) -> ScanPath {
+    ScanPath(log: mapped(directory.appendingPathComponent("frames.jsonl"), limit: 64 << 20) ?? Data())
+  }
+
+  init(directory: URL, cache: URL?, path: ScanPath? = nil) {
+    self.path = path ?? Self.readPath(directory)
     mesh = Self.cachedMesh(directory: directory, cache: cache)
   }
 

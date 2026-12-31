@@ -249,3 +249,16 @@ extension PlaceStatus {
     return "\(days) days ago"
   }
 }
+
+/// Keep mounted meshes stable while scrolling. Waiting tiles show their poster.
+struct GalleryPreviews {
+  private var visible = [ScanPlace.ID]()
+
+  mutating func update(_ id: ScanPlace.ID, visible showing: Bool) {
+    if showing {
+      if !visible.contains(id) { visible.append(id) }
+    } else { visible.removeAll { $0 == id } }
+  }
+
+  func includes(_ id: ScanPlace.ID) -> Bool { visible.prefix(3).contains(id) }
+}

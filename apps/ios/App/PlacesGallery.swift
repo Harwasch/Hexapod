@@ -13,6 +13,7 @@ import SwiftUI
   let scan: () -> Void
   let reload: @MainActor () async -> Void
   let open: (ScanPlace) -> Void
+  @State private var previews = GalleryPreviews()
 
   var body: some View {
     GeometryReader { geometry in
@@ -118,7 +119,7 @@ import SwiftUI
 
   private func tile(_ place: ScanPlace, height: CGFloat, hero: Bool) -> some View {
     PlaceTile(registry: registry, place: place, zoom: zoom, height: height,
-      hero: hero,
+      hero: hero, previews: $previews,
       live: live(place), open: { open(place) })
       .id(place.latest?.id ?? place.server.first?.id).id(place.id)
   }
@@ -129,7 +130,9 @@ import SwiftUI
   let place: ScanPlace
   let zoom: Namespace.ID
   let height: CGFloat
-  let hero, live: Bool
+  let hero: Bool
+  @Binding var previews: GalleryPreviews
+  let live: Bool
   let open: () -> Void
   @State private var refreshed: CaptureRow?
   @State private var visible = false
@@ -144,7 +147,7 @@ import SwiftUI
         HexStyle.bg.overlay {
           if let latest {
             if latest.local.interrupted && !latest.saving { interruptedIcon }
-            else if preview && ModelQueue.shared.active == nil {
+            else if preview && ModelQueue.shared.active == nil && previews.includes(place.id) {
               ScanViewer(capture: latest.local, source: nil, embedded: true, poster: true)
                 .allowsHitTesting(false).accessibilityHidden(true)
             } else if visible {
@@ -164,6 +167,8 @@ import SwiftUI
     .accessibilityValue(place.summary(live ? "Live" : state.title(date: latest?.date)))
     .contextMenu { if let latest { ScanShares(row: latest, registry: registry) } }
     .onScrollVisibilityChange(threshold: 0.1) { visible = $0 }
+    .onChange(of: preview, initial: true) { _, ready in previews.update(place.id, visible: ready) }
+    .onDisappear { previews.update(place.id, visible: false) }
     .task(id: latest?.id) {
       // Only visible cards mount a small local mesh. No network or splat work.
       guard let latest, !latest.saving, !latest.local.interrupted else { return }

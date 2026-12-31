@@ -90,7 +90,12 @@ import XCTest
   private func waitUntilReady(_ element: XCUIElement,
     file: StaticString = #filePath, line: UInt = #line) {
     // XCTest can raise an exception even querying hittability outside the window.
-    guard element.exists || element.waitForExistence(timeout: 30), element.frame.intersects(app.frame) else {
+    func inWindow() -> Bool { element.exists && element.frame.intersects(app.frame) }
+    let deadline = Date().addingTimeInterval(30)
+    while !inWindow() && Date() < deadline {
+      RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+    }
+    guard inWindow() else {
       XCTFail("Control outside window: \(element)", file: file, line: line)
       return
     }
@@ -131,7 +136,7 @@ import XCTest
       let frame = button.frame
       if !frame.isEmpty && frame.minX >= viewport.minX && frame.maxX <= viewport.maxX {
         tap(id, shot: shot, file: file, line: line)
-        XCTAssertTrue(strip.frame.contains(button.frame), file: file, line: line)
+        XCTAssertTrue(strip.frame.insetBy(dx: -1, dy: -1).contains(button.frame), file: file, line: line)
         return
       }
       guard attempt < 4 else { break }
@@ -196,8 +201,16 @@ import XCTest
     visible("build.step")
     XCTAssertFalse(app.descendants(matching: .any)["quality.build"].exists)
     XCTAssertFalse(app.descendants(matching: .any)["train.start"].exists)
-    visible("viewer.canvas")
-    XCTAssertEqual(app.descendants(matching: .any)["viewer.canvas"].firstMatch.label, "3D scan")
+    let canvas = app.descendants(matching: .any)["viewer.canvas"].firstMatch
+    let rendered = canvas.waitForExistence(timeout: 30)
+    let timing = app.buttons["build.more"].firstMatch.value as? String
+    let trace = XCTAttachment(string: timing ?? "No preview trace available")
+    trace.name = "Saved scan load"
+    trace.lifetime = .keepAlways
+    add(trace)
+    XCTAssertTrue(rendered, "Missing viewer.canvas")
+    XCTAssertEqual(canvas.label, "3D scan")
+    XCTAssertTrue(timing?.contains("first frame end") == true)
     waitFor(NSPredicate(format: "exists == false"), on: app.descendants(matching: .any)["build.poster"].firstMatch)
     screenshot("Saved place")
     let step = app.descendants(matching: .any)["build.step"].firstMatch

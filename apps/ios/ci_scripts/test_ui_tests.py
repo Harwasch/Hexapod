@@ -519,7 +519,7 @@ esac
         self.assertEqual(len(current), 9)
         for name in current:
             self.assertIn(f'screenshot("{name}")', shots)
-        self.assertLess(shots.index('visible("viewer.canvas")'), shots.index('screenshot("Saved place")'))
+        self.assertLess(shots.index('XCTAssertTrue(rendered, "Missing viewer.canvas")'), shots.index('screenshot("Saved place")'))
         self.assertLess(shots.index('"Uploading 100%"'), shots.index('screenshot("Place with progress")'))
 
     def test_place_boards_are_isolated_and_wait_for_the_native_viewer(self):
@@ -603,7 +603,8 @@ esac
         self.assertIn('pick.require(toFail: focus)', viewer)
         self.assertIn('func testExpert()', tests)
         self.assertIn('let strip = app.scrollViews["expert.tabs"].firstMatch', tests)
-        self.assertIn('strip.frame', tests)
+        self.assertIn('strip.frame.insetBy(dx: -1, dy: -1)', tests)
+        self.assertIn('while !inWindow()', tests)
         self.assertIn('strip.swipeLeft()', tests)
         self.assertNotIn('.isHittable', tests)
         self.assertIn('exists == true AND hittable == true AND enabled == true', tests)
@@ -674,6 +675,13 @@ esac
         self.assertIn('.task(id: capture.directory, priority: .userInitiated)', preview)
         self.assertIn('Task.detached(priority: .userInitiated)', preview)
         self.assertIn('command.status == .completed', turntable)
+        self.assertIn('retry.failed()', turntable)
+        self.assertIn('LaunchMode.current.isUITest ? PreviewTrace() : nil', saved)
+        for stage in ('task', 'geometry', 'shader library', 'buffers', 'mounted', 'first frame'):
+            for edge in ('start', 'end'):
+                self.assertIn(f'"{stage} {edge}"', preview + turntable)
+        self.assertIn('XCTAttachment(string:', flow)
+        self.assertLess(flow.index('add(trace)'), flow.index('XCTAssertTrue(rendered'))
         self.assertIn('RecordMark(busy: true)', camera)
         self.assertIn('ProgressView()', (ios / 'App/ScanStyle.swift').read_text())
         self.assertIn('metal.preferredFramesPerSecond = 30', turntable)

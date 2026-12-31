@@ -1,5 +1,6 @@
 import Foundation
 import Networking
+import Observation
 
 /// A snapshot, never a running maximum. A worker can restart or correct a
 /// measurement. In particular the job fraction is not the stage fraction.
@@ -127,3 +128,27 @@ extension PlaceFeed {
     }
   }
 #endif
+
+/// Reset on a new layout or visibility interval, never on upload ticks.
+struct DrawRetry {
+  private(set) var failures = 0
+  var delay: Int? { failures < 5 ? 34 << failures : nil }
+  mutating func failed() { failures = min(5, failures + 1) }
+  mutating func reset() { failures = 0 }
+}
+
+/// Only the UI-test board creates this object. Timestamp on the calling
+/// executor so a busy main actor cannot distort shader and disk timings.
+@MainActor @Observable final class PreviewTrace {
+  private let start = Date()
+  private(set) var text = "Saved place (milliseconds)\n"
+
+  nonisolated func mark(_ stage: String) {
+    let instant = Date()
+    Task { @MainActor in record(stage, at: instant) }
+  }
+
+  func record(_ stage: String, at instant: Date = Date()) {
+    text += "\(Int(instant.timeIntervalSince(start) * 1000))  \(stage)\n"
+  }
+}

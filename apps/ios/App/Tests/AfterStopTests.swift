@@ -76,6 +76,13 @@ private func preview(_ step: String, share: Double? = nil, stage: String? = nil,
   let log = [line(0), "broken", line(1, "limited"), line(2), line(4)].joined(separator: "\n")
   let path = ScanPath(log: Data(log.utf8))
   #expect(path.photos == [0, 1, 2])
+  let projected = ScanPath.project(path.points.map(\.position), size: CGSize(width: 100, height: 200))
+  #expect(projected.count == 3 && projected.allSatisfy { $0.x > 0 && $0.x < 100 && $0.y == 100 })
+  #expect(path.fallback(after: 1.99, share: nil).isEmpty)
+  #expect(path.fallback(after: 2, share: 0).isEmpty)
+  #expect(path.fallback(after: 2, share: 0.25).last == SIMD3<Float>(1, 2, -1))
+  #expect(path.fallback(after: 2, share: nil) == path.points.map(\.position))
+  #expect(ScanPath(log: Data()).fallback(after: 3, share: nil).isEmpty)
   #expect(path.points.map(\.index) == [0, 2, 4])
   #expect(path.position(at: 0.25) == SIMD3<Float>(1, 2, -1))
   #expect(path.lastIndex(through: 0.25) == 0)
@@ -229,4 +236,30 @@ private func preview(_ step: String, share: Double? = nil, stage: String? = nil,
   #expect(cover(.thumbnail, false, false, true) == .loading)
   #expect(cover(.thumbnail, false, true) == .picture)
   #expect(cover(.thumbnail, false, false) == .unavailable)
+}
+
+@Test func afterStopBoundsRetriesUntilLayoutOrVisibilityRestartsDrawing() {
+  var retry = DrawRetry()
+  var delays = [Int]()
+  for _ in 0..<12 {
+    if let delay = retry.delay { delays.append(delay) }
+    retry.failed()
+  }
+  #expect(delays == [34, 68, 136, 272, 544])
+  #expect(retry.delay == nil)
+  #expect(AfterStop.cover(surface: .mesh, drawn: false, poster: true, reading: false) == .picture)
+  retry.reset()
+  #expect(retry.delay == 34)
+}
+
+@Test func galleryPreviewSlotsFollowVisibleMeshes() {
+  var slots = GalleryPreviews()
+  let ids = (0..<8).map { ScanPlace.ID.single(String($0)) }
+  for id in ids { slots.update(id, visible: true) }
+  #expect(ids.filter(slots.includes) == Array(ids.prefix(3)))
+  slots.update(ids[1], visible: false)
+  slots.update(ids[3], visible: true)
+  #expect(ids.filter(slots.includes) == [ids[0], ids[2], ids[3]])
+  for id in ids.prefix(5) { slots.update(id, visible: false) }
+  #expect(ids.filter(slots.includes) == Array(ids.suffix(3)))
 }

@@ -30,6 +30,7 @@
     @State private var improving = false
     @State private var details = false
     @State private var viewer = PlaceViewer()
+    @State private var trace = LaunchMode.current.isUITest ? PreviewTrace() : nil
 
     private var configuration: ServiceConfiguration { ServiceConfiguration(defaults: .standard) }
     private var offline: Bool { LaunchMode.current.usesFixtureProviders ? false : queue.offline }
@@ -77,7 +78,7 @@
       ZStack {
         HexStyle.bg.ignoresSafeArea()
         AfterStopPreview(capture: capture, state: preview, viewer: viewer,
-          covered: covered || details, feed: feed, poster: poster).ignoresSafeArea()
+          covered: covered || details, feed: feed, poster: poster, trace: trace).ignoresSafeArea()
         VStack(spacing: 8) {
           HStack(spacing: 10) {
             Button(action: close) { RoundIcon(symbol: "arrow.left") }
@@ -87,6 +88,7 @@
             Spacer(minLength: 0)
             Button { details = true } label: { RoundIcon(symbol: "ellipsis") }
               .accessibilityLabel("More").accessibilityIdentifier("build.more")
+              .accessibilityValue(trace?.text ?? "")
           }.padding(.horizontal, 16)
           if row?.manifest?.simulated == true || capture.isSimulated { SimulatedTag() }
           if viewer.moved {
