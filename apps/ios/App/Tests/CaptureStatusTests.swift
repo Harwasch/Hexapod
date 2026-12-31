@@ -393,6 +393,10 @@ private struct WaitingUpload: FixtureCaptureServing {
       model: job, canBuild: enabled)
   }
   #expect(retry(failed) == .upload)
+  #expect(retry(failed, job: .failed) == .upload)
+  #expect(retry(failed, job: .failed, signedIn: false) == .phone)
+  #expect(retry(failed, job: .failed, issue: "Sign in") == .phone)
+  #expect(retry(failed, job: .failed, issue: "Location needed") == .phone)
   #expect(retry(busy) == nil)
   #expect(retry(failed, signedIn: false) == nil)
   #expect(retry(failed, issue: "Location needed") == nil)

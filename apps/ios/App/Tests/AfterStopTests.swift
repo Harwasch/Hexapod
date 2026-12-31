@@ -309,6 +309,8 @@ private func preview(_ step: String, share: Double? = nil, stage: String? = nil,
   let queue = GalleryPreviews()
   let busy = await queue.picture([directory], cache: cache, canDraw: false) { _ in Data([0]) }
   #expect(busy == nil)
+  let missing = await queue.picture([next], cache: cache) { _ in Data([0]) }
+  #expect(missing == nil)
   let first = await queue.picture([next, directory], cache: cache) { _ in Data([1]) }
   #expect(first == Data([1]))
   let cached = await GalleryPreviews().picture([directory], cache: cache, canDraw: false) { _ in Data([2]) }
@@ -325,6 +327,8 @@ private func preview(_ step: String, share: Double? = nil, stage: String? = nil,
   try mesh.encoded().write(to: ScanSidecars(capture: next).meshURL)
   let newer = await queue.picture([next, directory], cache: cache) { _ in Data([5]) }
   #expect(newer == Data([5]))
+  let restored = await queue.picture([next], cache: cache) { _ in Data([6]) }
+  #expect(restored == newer)
   try fm.removeItem(at: directory)
   ScanPreviewGeometry.removePreviews(for: "room-1", cache: cache)
   let gone = await queue.picture([directory], cache: cache) { _ in Data([6]) }

@@ -187,3 +187,12 @@ import Testing
   let preview = try #require(afterStop.range(of: "TexturedView(scene: model"))
   #expect(!afterStop[preview.upperBound...].prefix(while: { $0 != ")" }).contains("faces:"))
 }
+
+@Test func galleryRetriesOnlyMissingPicturesWhenRecoveryFinishes() throws {
+  let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+  let gallery = try String(contentsOf: app.appendingPathComponent("PlacesGallery.swift"), encoding: .utf8)
+  let key = try #require(gallery.range(of: "let requests = PreviewLoad("))
+  let task = try #require(gallery.range(of: ".task(id: requests,"))
+  #expect(gallery[key.upperBound..<task.lowerBound].contains("revision: CaptureUploadQueue.shared.uploadRevision"))
+  #expect(gallery[task.upperBound...].contains("for request in requests.rooms where pictures[request] == nil"))
+}

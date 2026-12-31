@@ -339,12 +339,12 @@ enum PlaceRetry: Equatable {
   static func scan(_ row: CaptureRow, upload: UploadPresentation, issue: String?,
     signedIn: Bool, model: ModelJob.Phase?, canBuild: Bool) -> Self? {
     guard !row.saving, !row.local.interrupted, !row.local.freed else { return nil }
+    let canUpload = signedIn && issue != "Sign in" && issue != "Location needed"
+    if upload.phase == .failed && canUpload { return .upload }
     if model == .failed && canBuild { return .phone }
-    guard signedIn, issue != "Sign in", issue != "Location needed" else { return nil }
-    if upload.phase == .failed { return .upload }
     // Manual enqueue also resumes a previously confirmed, pending request.
     // A catalog failure alone never authorizes another paid cloud job.
-    if issue == "Retry cloud", upload.phase == .stored, CloudRefineIntent.pending(for: row.local) {
+    if canUpload, issue == "Retry cloud", upload.phase == .stored, CloudRefineIntent.pending(for: row.local) {
       return .upload
     }
     return nil

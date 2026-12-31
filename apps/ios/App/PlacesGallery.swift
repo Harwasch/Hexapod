@@ -21,11 +21,13 @@ import UIKit
   private struct PreviewLoad: Equatable {
     let rooms: [GalleryRequest]
     let canDraw: Bool
+    // Launch recovery can restore a mesh without changing the visible rooms.
+    let revision: Int
   }
 
   var body: some View {
     let requests = PreviewLoad(rooms: phase == .active ? GalleryRequest.ordered(places, visible: visibleIDs) : [],
-      canDraw: ModelQueue.shared.active == nil)
+      canDraw: ModelQueue.shared.active == nil, revision: CaptureUploadQueue.shared.uploadRevision)
     GeometryReader { geometry in
       let size = geometry.size
       VStack(spacing: 0) {
