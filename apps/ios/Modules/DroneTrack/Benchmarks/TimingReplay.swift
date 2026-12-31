@@ -159,7 +159,7 @@ extension Doorways {
       var original: Telemetry? = s.rawTelemetry
       if let codec {
         frame = try codec.decode(frame)
-        guard let time = s.fix?.time else { continue }
+        guard let time = try s.receiptTime() else { continue }
         frame.time = time
         original = s.telemetry
       }
