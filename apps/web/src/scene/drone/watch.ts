@@ -49,9 +49,14 @@ export function watch(
     const shown = offer;
     const view = d?.view(now, flight, online());
     const board: Board = { scan, leg, zones };
-    if (view && !view.hidden && d && shown) {
-      if (view.receipt) board.receipt = view.receipt;
-      else
+    if (view && !view.hidden && d) {
+      if (view.receipt) {
+        board.receipt = { ...view.receipt };
+        if (!view.receipt.phoneDecided) {
+          if (!online()) board.receipt.status = "Offline";
+          else if (now - reached >= 3000) board.receipt.status = "Stale";
+        }
+      } else if (shown)
         board.question = {
           id: d.id,
           area: shown.area,
@@ -106,7 +111,7 @@ export function watch(
     try {
       const result = await sendAnswer(scene, scan, shown, choice, timeout());
       if (signal.aborted || d !== decision) return;
-      d.settle(result.choice, result.other, performance.now());
+      d.settle(result.choice, result.phoneDecided, performance.now());
       paint();
     } catch (error) {
       if (d !== decision) return;
@@ -134,14 +139,14 @@ export function watch(
       leg = state.leg;
       if (state.sequence !== undefined) sequence = state.sequence;
       const q = state.offer;
-      if (
-        !q &&
-        decision &&
-        state.answer?.questionId === decision.id &&
-        offer?.leg === state.answer.leg &&
-        same(state.answer.shown, offer.shown)
-      ) {
-        if (sending !== decision) decision.settle(state.answer.choice, true, performance.now());
+      const phone = state.phoneDecided === true;
+      if (!q && state.answer) {
+        // The final POST may arrive several maps after withdrawal.
+        const a = state.answer;
+        if (!decision) decision = new Decision(a.questionId, JSON.stringify(a.shown));
+        if (a.questionId !== decision.id || (offer && !same(a.shown, offer.shown)))
+          throw Error("Different proposal");
+        if (phone || sending !== decision) decision.settle(a.choice, phone, performance.now());
       } else if (q?.id !== decision?.id || q?.leg !== offer?.leg) {
         // A withdrawal can also mean a changed map or a landing. Without
         // a receipt we cannot say whether someone chose to scan.
@@ -160,7 +165,8 @@ export function watch(
           return;
         }
         decision.observe(start, state.now, q.expires);
-        if (q.choice && sending !== decision) decision.settle(q.choice, true, performance.now());
+        if (q.choice && (phone || sending !== decision))
+          decision.settle(q.choice, phone, performance.now());
       }
       if (!same(zones, state.zones)) zones = state.zones;
       reached = start;

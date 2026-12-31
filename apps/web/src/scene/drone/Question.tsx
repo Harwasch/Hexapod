@@ -1,4 +1,4 @@
-import { BatteryMedium, Check, Timer } from "lucide-react";
+import { BatteryMedium, Check, Send, Timer } from "lucide-react";
 import { useState } from "react";
 import { uncertainty, type Zone } from "./areas";
 
@@ -122,11 +122,20 @@ export function Question({
   );
 }
 
-export function Receipt({ choice, other }: { choice: Choice; other: boolean }) {
+export function Receipt({
+  choice,
+  phoneDecided,
+  status,
+}: {
+  choice: Choice;
+  phoneDecided: boolean;
+  status?: string;
+}) {
   return (
     <div role="status" className="mission-receipt">
-      <Check />
-      {other ? "Already answered" : "Sent"} · {labels[choice]}
+      {phoneDecided ? <Check color="var(--live)" /> : <Send />}
+      {phoneDecided ? "Phone decided" : "Sent"} · {labels[choice]}
+      {status && ` · ${status}`}
     </div>
   );
 }

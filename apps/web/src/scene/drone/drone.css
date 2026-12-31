@@ -157,9 +157,6 @@
   gap: 8px;
   padding: 10px 16px;
 }
-.mission-receipt svg {
-  color: var(--live);
-}
 .mission-summary {
   display: grid;
   grid-template-columns: 104px 1fr auto;
