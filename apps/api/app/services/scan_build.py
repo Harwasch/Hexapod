@@ -383,6 +383,21 @@ def active_scan_owner(
     return db.scalar(stmt)
 
 
+def path_pending(db: Session, scan: SceneScan) -> bool:
+    """Whether a scan's photos still stand on the phone's own path while its automatic build
+    has yet to judge it, or has put it right and the photos have not followed."""
+    if scan.capture_id is None or scan.quality != "auto":
+        return False
+    found = db.execute(select(Job.recipe, Job.status).where(Job.capture_id == scan.capture_id))
+    states = {(recipe, status) for recipe, status in found}
+    if (FULLRES_RECIPE, RunStatus.COMPLETE) in states:
+        return False
+    if path_corrected(db, scan.capture_id):
+        return True
+    builds = {status for recipe, status in states if recipe == MESH_RECIPE}
+    return not builds or bool(builds & set(jobs.ACTIVE_STATUSES))
+
+
 def needs_photos(db: Session, scan: SceneScan) -> bool:
     if audit.enabled(db) and (
         not scan.capture_id or not active_scan_owner(db, scan, scan.capture_id)

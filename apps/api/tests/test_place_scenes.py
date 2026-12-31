@@ -8,6 +8,7 @@ simulator's truth, in the founding front walk's frame (the place frame).
 
 import logging
 import math
+import re
 import sys
 import time
 from functools import cache
@@ -331,11 +332,16 @@ def rewrite(client: TestClient, visit: dict[str, Any], poses: list[list[float]])
 
 @pytest.mark.parametrize("whose", ["later", "founding"])
 def test_a_corrected_path_measures_the_link_again(
-    rooms: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch, whose: str
+    rooms: TestClient,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    whose: str,
 ) -> None:
     """A link made on the phone's own path is as wrong as that path. Once the build has put
     the photos right it is measured again, whichever of the two scans was corrected."""
     from app.api.v1 import places
+    from app.scripts import realign_scan
 
     walks = dict(house())
     names = {"later": "corner", "founding": "front"}
@@ -388,6 +394,17 @@ def test_a_corrected_path_measures_the_link_again(
     place_graph.apply_plan(db, place_graph.compare(db, *ids))
     db.commit()
     assert scan_of(rooms, place, visit["scan"])["pose"] == wrong["pose"]
+
+    # By hand: a dry run says how far it would go and writes nothing, then the real one.
+    monkeypatch.setattr(realign_scan, "get_session_factory", lambda: lambda: db)
+    monkeypatch.setattr(realign_scan, "die_first", lambda: None)
+    monkeypatch.setattr("os.nice", lambda _n: 0)
+    realign_scan.main(["--scan", fixed["scan"]])
+    ask = re.search(r"to line up with \S+: (\S+) m", capsys.readouterr().out)
+    assert ask is not None and float(ask[1]) == pytest.approx(
+        error(wrong["pose"], real)[0], abs=0.05
+    )
+    assert scan_of(rooms, place, visit["scan"])["pose"] == wrong["pose"] and visions() == first
 
     summary = place_graph.apply_plan(db, place_graph.compare(db, *ids, again=True))
     db.commit()

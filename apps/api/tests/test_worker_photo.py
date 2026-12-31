@@ -345,7 +345,7 @@ def test_a_corrected_path_asks_for_photos_of_its_own(
     reports: list[bool],
     queued: bool,
 ) -> None:
-    from app.services import scan_build
+    from app.services import jobs, scan_build
 
     _, _, frames = scan_files
     _, scan = place(db, frames)
@@ -374,6 +374,24 @@ def test_a_corrected_path_asks_for_photos_of_its_own(
         )
     db.commit()
     assert scan_build.needs_photos(db, scan) is queued
+    # Until the photos have followed, a link made on them is unsure by the path's error.
+    assert scan_build.path_pending(db, scan) is queued
+    job.status = jobs.ACTIVE_STATUSES[0]
+    db.commit()
+    assert scan_build.path_pending(db, scan)
+    job.status = RunStatus.COMPLETE
+    db.add(
+        Job(
+            id=uuid4(),
+            capture_id=scan.capture_id,
+            recipe="photo-fullres",
+            recipe_version="1",
+            params={},
+            status=RunStatus.COMPLETE,
+        )
+    )
+    db.commit()
+    assert not scan_build.path_pending(db, scan)
 
 
 def test_only_a_scan_that_lacks_photos_queues_them(

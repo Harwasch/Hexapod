@@ -812,6 +812,28 @@ def test_a_finished_build_compares_for_longer_and_outside_a_transaction(
     assert key in out and upload not in out
 
 
+@pytest.mark.parametrize("whose", [0, 1])
+def test_a_link_made_before_the_path_was_checked_says_so(
+    db: Session, monkeypatch: pytest.MonkeyPatch, whose: int
+) -> None:
+    from app.models.scene import PlaceLink
+    from app.services import place_graph, scan_build
+
+    head, scans = realign_place(db, 1)
+    pending = scans[whose].id
+    monkeypatch.setattr(scan_build, "path_pending", lambda _db, scan: scan.id == pending)
+    plan = place_graph.Comparison(head.id, scans[1].id, [], {x.id: list(x.pose) for x in scans})
+    plan.candidates = [
+        place_graph.Candidate(scans[0].id, np.eye(4), (0.0685, 6.83), {"inliers": 9})
+    ]
+    place_graph.apply_plan(db, plan)
+    db.commit()
+    (row,) = db.scalars(select(PlaceLink).where(PlaceLink.scene_id == head.id))
+    assert row.stats["pathPending"] is True and row.sigma_deg == 6.83
+    # The first real pair: 14.1 cm wrong where the fit alone said 6.9.
+    assert row.sigma_m == pytest.approx(0.211, abs=0.001)
+
+
 def test_apply_plan_rechecks_under_the_lock(db: Session) -> None:
     from app.models.scene import PlaceLink
     from app.services import place_graph

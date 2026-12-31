@@ -80,6 +80,10 @@ WORDS = 64
 #: A scan measured into its place before 0054 recorded links (a typical vision fit).
 LEGACY_M = 0.02
 LEGACY_DEG = 0.5
+#: What a photo link is unsure by, on top of its fit, while a scan's path is still to be put
+#: right: on the first two real scans that moved their cameras 20 and 24 cm (median), and the
+#: link made before it was 14 cm wrong where its fit said 6.9.
+PATH_PENDING_M = 0.2
 #: Why a photo link stepped down for a newer one of the same two scans.
 MEASURED_AGAIN = "measured again"
 #: How far photos may move a scan already in place: a path 10% short is 0.5 m out after
@@ -608,6 +612,19 @@ class Plan:
     merged: list[dict[str, Any]] = field(default_factory=list)
 
 
+def offset(
+    mover: SceneScan, others: dict[UUID, SceneScan], other: UUID, relative: Array
+) -> tuple[float, float]:
+    """How far a photo link (`mover`'s frame to `other`'s) asks `mover` to go, at the scan
+    itself, not at the far-off origin of the place: metres and degrees of heading."""
+    off = matrix(others[other].pose) @ relative @ np.linalg.inv(matrix(mover.pose))
+    here = matrix(mover.pose)[:3, 3]
+    return (
+        float(np.linalg.norm(off[:3, :3] @ here + off[:3, 3] - here)),
+        abs(math.degrees(yaw(off))),
+    )
+
+
 def by_photos(mover: SceneScan, by_id: dict[UUID, SceneScan], links: list[Edge]) -> list[Edge]:
     """The links to settle by once `mover`'s photos were matched.
 
@@ -617,15 +634,12 @@ def by_photos(mover: SceneScan, by_id: dict[UUID, SceneScan], links: list[Edge])
     kept, matched = [], False
     for e in links:
         if e.kind == "vision" and mover.id in (e.a, e.b):
-            other = by_id[e.b if e.a == mover.id else e.a]
+            other = e.b if e.a == mover.id else e.a
             relative = e.transform if e.a == mover.id else np.linalg.inv(e.transform)
-            off = matrix(other.pose) @ relative @ np.linalg.inv(matrix(mover.pose))
-            # At the scan itself, not at the far-off origin of the place.
-            here = matrix(mover.pose)[:3, 3]
-            shift = float(np.linalg.norm(off[:3, :3] @ here + off[:3, 3] - here))
-            if shift > max(TRACKED_REACH_M, 3 * (mover.uncertainty_m or 0.0)) or abs(
-                math.degrees(yaw(off))
-            ) > max(TRACKED_REACH_DEG, 3 * (mover.uncertainty_deg or 0.0)):
+            shift, turn = offset(mover, by_id, other, relative)
+            if shift > max(TRACKED_REACH_M, 3 * (mover.uncertainty_m or 0.0)) or turn > max(
+                TRACKED_REACH_DEG, 3 * (mover.uncertainty_deg or 0.0)
+            ):
                 continue
             matched = True
         kept.append(e)
@@ -1512,6 +1526,7 @@ def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
     """The cheap half: lock the place, re-check what `compare` read, write the links that
     still hold and settle the place. The caller commits."""
     from app.api.v1.scenes import scene
+    from app.services import scan_build
 
     head = scene(db, plan.place_id, lock=True)
     scan = db.get(SceneScan, plan.scan_id, with_for_update=True, populate_existing=True)
@@ -1550,6 +1565,10 @@ def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
         measured.add(other.id)
         if pair in existing:
             replace_link(db, scan, other, now)
+        sigma, stats = candidate.sigma, candidate.stats
+        if scan_build.path_pending(db, scan) or scan_build.path_pending(db, other):
+            sigma = (math.hypot(sigma[0], PATH_PENDING_M), sigma[1])
+            stats = {**stats, "pathPending": True}
         link(
             db,
             head.id,
@@ -1557,8 +1576,8 @@ def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
             other,
             "vision",
             candidate.relative,
-            candidate.sigma,
-            candidate.stats,
+            sigma,
+            stats,
             batch,
             now,
         )
