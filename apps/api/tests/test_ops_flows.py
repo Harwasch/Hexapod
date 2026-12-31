@@ -98,7 +98,8 @@ def test_scan_owner(scoped: TestClient, db: Session) -> None:
 def test_history_scope(engine: Engine, db: Session, protected: None) -> None:
     from app.models.account import FOUNDER_ACCOUNT_ID, GUEST_ACCOUNT_ID
     from app.models.base import utcnow
-    from app.models.scene import SceneEvent, SceneScan
+    from app.models.scene import Revision, SceneEvent, SceneScan
+    from app.services.scene_history import visible_events
     from app.services.tenant_scope import bind
 
     source = test_organization_rules.place(db, FOUNDER_ACCOUNT_ID)
@@ -107,8 +108,13 @@ def test_history_scope(engine: Engine, db: Session, protected: None) -> None:
     db.add(scan)
     db.flush()
     old = uuid4()
+    event = uuid4()
+    db.add(
+        Revision(scene_id=source.id, version=1, effective_at=utcnow(), op="event", event_id=event)
+    )
     db.add(
         SceneEvent(
+            id=event,
             scene_id=source.id,
             version=1,
             time=utcnow(),
@@ -131,6 +137,11 @@ def test_history_scope(engine: Engine, db: Session, protected: None) -> None:
                 .all()
                 == expected
             )
+            rows = visible_events(scoped_session, source.id, None, utcnow())
+            if expected:
+                assert len(rows) == 1 and rows[0].kind == "departed" and rows[0].payload == {}
+            else:
+                assert not rows
 
 
 def test_two_cameras(scoped: TestClient, db: Session) -> None:

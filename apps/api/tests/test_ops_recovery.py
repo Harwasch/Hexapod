@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from alembic import command
 from app.db import make_engine
-from app.models.account import GUEST_ACCOUNT_ID, Account
+from app.models.account import FOUNDER_ACCOUNT_ID, GUEST_ACCOUNT_ID, Account
 from app.models.scene import Scene, SceneScan
 from app.scripts import archive, tenant_security
 from tests.test_db_backup import BUCKET
@@ -108,7 +108,11 @@ def test_erasures(
 def test_replay_checks(db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.scripts import restore_erasures as replay
 
-    for line in ("", f"account {GUEST_ACCOUNT_ID}", "place invalid"):
+    for key in (FOUNDER_ACCOUNT_ID, GUEST_ACCOUNT_ID):
+        with pytest.raises(ValueError, match="Reserved account"):
+            replay.replay(db, f"account {key}")
+        assert not db.dirty
+    for line in ("", "place invalid"):
         with pytest.raises(ValueError):
             replay.replay(db, line)
     from unittest.mock import Mock
