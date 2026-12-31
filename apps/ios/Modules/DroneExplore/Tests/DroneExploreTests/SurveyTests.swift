@@ -381,3 +381,16 @@ private func observation(_ x: Double, _ time: Double, _ error: Double?) -> Depth
   #expect(grid.covers(observed, observed))
   #expect(!grid.covers(missing, missing))
 }
+
+@Test func slowMeasuredTravelCountsBeforeThePaceEstimatorHasASample() {
+  var samples = MotionEvidence()
+  func moved(_ t: Double, _ x: Double, _ bound: Double) -> Bool {
+    samples.moved(at: Point(x, 2, 0), bound: bound, picture: t)
+  }
+  #expect(!moved(0, 0, 0.11))
+  #expect(!moved(1, 0.19, 0.10))
+  #expect(!moved(0, 0.28, 0.10))
+  #expect(moved(2, 0.28, 0.10))
+  #expect(!moved(3, 0.55, 0.30))
+  #expect(!moved(4, 0.56, .nan))
+}
