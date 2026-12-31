@@ -103,7 +103,7 @@ Team creation requires verified integer `auth_time` within five minutes. Until t
 sign-in service supplies it, creation, transfer and deletion return 403.
 Allow up to ten seconds of forward clock skew.
 
-From `apps/api`, migrate from 0090 to 0077 and follow the
+From `apps/api`, migrate from 0091 to 0077 and follow the
 [activity role setup](../apps/api/scripts/audit_roles.md). Stop legacy identity
 writes before the last sync. Run `uv run python -m app.scripts.sync_organizations --dry-run`,
 then `--apply`, and repeat the dry run. Startup with organizations enabled
@@ -116,3 +116,18 @@ Configure `INVITE_SMTP_HOST`, `INVITE_SMTP_PORT`, `INVITE_FROM` and an HTTPS
 a console sender when unconfigured. Delivery budgets per rolling day are
 `INVITE_ORGANIZATION_PER_DAY` (100), `INVITE_SENDER_PER_DAY` (30) and
 `INVITE_ADDRESS_PER_DAY` (10), including resends.
+
+## Draw and release corrections
+
+The room worker alone uses `GET /scenes/{scene_id}/draw/snapshot` and
+`GET /scenes/{scene_id}/draw/cleanup`. Both require an active founder place.
+Customer snapshots retain the recorded camera poses. A place Editor can
+release a manual calibration for automatic registration by sending
+`method: "T2/retry"`, `registration: "lost"` and the current `expectedVersion`
+on the calibration update.
+
+Staff can preview an older mesh correction with
+`uv run python -m app.scripts.photo_poses --job <uuid>` from `apps/api`.
+Use `--apply` to write or `--undo --apply` to remove the correction.
+Keep each command within one organization. Applied changes appear in
+activity as `scan.poses.corrected` and `scan.poses.removed`.

@@ -188,6 +188,13 @@ export function liveProjection({ renderer, cutaway, invalidate, cameraSource, gp
         !v.videoHeight
       )
         continue;
+      const { method, resolution } = s.calibration;
+      if (
+        method === "manual" &&
+        resolution &&
+        resolution[0] * v.videoHeight !== resolution[1] * v.videoWidth
+      )
+        continue;
       ready.set(id, {
         video: v,
         cal: s.calibration,

@@ -35,8 +35,9 @@ from app.services import audit, blob_store, live_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.place_transfer import MESH_CLASS, MESH_LAYER, preview_url
 from app.services.relocalize import matrix
-from app.services.scan_build import KEPT_FIRST, active_scan_owner
+from app.services.scan_build import KEPT_FIRST, active_scan_owner, shown_build
 from app.services.scene_history import publisher, visible_elements
+from app.worker import photo_poses
 from app.worker.photo import _bounds
 
 ARTIFACT = "real"
@@ -66,11 +67,13 @@ def load(directory: Path) -> dict[str, Any]:
     return document
 
 
-def publish(db: Session, capture_id: UUID, job_id: UUID, directory: Path) -> dict[str, Any]:
+def publish(
+    db: Session, capture_id: UUID, job_id: UUID, directory: Path, *, first: bool = False
+) -> dict[str, Any]:
     """Append the levels to the scan's place. The caller commits (with the job)."""
     try:
         with db.begin_nested():
-            return _publish(db, capture_id, job_id, directory)
+            return _publish(db, capture_id, job_id, directory, first)
     except (ConflictError, NotFoundError, InvalidInputError) as error:
         raise MeshRefusedError(str(error)) from error
 
@@ -100,7 +103,7 @@ def publish_quick(
         made_by = db.get(Job, UUID(element.evidence_refs[2]))
         if made_by is None or rounds is None or made_by.capture_id != rounds.id:
             return None
-    return publish(db, capture_id, job_id, directory)
+    return publish(db, capture_id, job_id, directory, first=True)
 
 
 #: The final model takes the place of the first one from this share of its LiDAR coverage up.
@@ -110,25 +113,13 @@ KEPT = 0.8
 def lost_too_much(db: Session, capture_id: UUID, job_id: UUID) -> str | None:
     """Why the model this scan already shows stays: the new one of `job_id` accounts for far
     less of what the phone's LiDAR saw. None to publish it, also when either is unmeasured."""
-    scan = live_build.scan_of(db, capture_id)
     new = _covered(db, job_id, "mesh")
-    if scan is None or scan.sensor_id is None or new is None:
+    surface = shown_build(db, capture_id)
+    if surface is None or new is None:
         return None
-    now = utcnow()
-    for element in visible_elements(
-        db, scan.scene_id, now, now, include_unregistered=True, layer=LAYER, class_name=CLASS
-    ):
-        if publisher(element.id) != str(scan.sensor_id) or ":focus:" in element.id:
-            continue
-        made_by = db.get(Job, UUID(element.evidence_refs[2]))
-        # A round of a scan still being recorded saw only part of it.
-        if made_by is None or made_by.capture_id != capture_id:
-            continue
-        first = _covered(db, made_by.id, "quick")
-        final = None if made_by.id == job_id else _covered(db, made_by.id, "mesh")
-        shown = first if final is None or (first and final < KEPT * first) else final
-        if shown is not None and new < KEPT * shown:
-            return f"it covers {new:.0%} of the LiDAR, the model shown {shown:.0%}"
+    shown = _covered(db, surface.job_id, "quick" if surface.first else "mesh")
+    if shown is not None and new < KEPT * shown:
+        return f"it covers {new:.0%} of the LiDAR, the model shown {shown:.0%}"
     return None
 
 
@@ -147,7 +138,9 @@ def _covered(db: Session, job_id: UUID, stage: str) -> float | None:
     return float(value) if isinstance(value, int | float) else None
 
 
-def _publish(db: Session, capture_id: UUID, job_id: UUID, directory: Path) -> dict[str, Any]:
+def _publish(
+    db: Session, capture_id: UUID, job_id: UUID, directory: Path, first: bool
+) -> dict[str, Any]:
     # Deferred: the scene routes import services that import nothing from the worker.
     from app.api.v1.scenes import append, scene
 
@@ -163,6 +156,9 @@ def _publish(db: Session, capture_id: UUID, job_id: UUID, directory: Path) -> di
         raise MeshRefusedError("the scan was deleted or moved while publishing")
     if audit.enabled(db) and not active_scan_owner(db, scan, capture_id):
         raise MeshRefusedError("Scan no longer available")
+    job = db.get(Job, job_id) if audit.enabled(db) else None
+    if job and job.capture_id != capture_id:
+        raise MeshRefusedError("Build unavailable")
     phone = db.get(Sensor, scan.sensor_id, populate_existing=True)
     if not phone or phone.scene_id != head.id or phone.retired:
         raise MeshRefusedError("phone sensor retired or unavailable")
@@ -238,6 +234,10 @@ def _publish(db: Session, capture_id: UUID, job_id: UUID, directory: Path) -> di
                 removed.append(key)
     audit.record(db, head.owner_id, "scan.mesh.published", scan.id)
     db.flush()
+    if not focus and round_of is None:
+        job = job or db.get(Job, job_id)
+        if job and job.recipe == "photo-mesh":
+            photo_poses.publish(db, scan, job_id, first, directory)
     return {
         "scene": str(head.id),
         "version": head.version,

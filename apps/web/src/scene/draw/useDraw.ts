@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import type { DrawPoll } from "./poll";
 import { SceneError } from "../api";
 import { DailyLimit, draws, type Job, type Request, type Status } from "./api";
 
@@ -13,7 +14,7 @@ const unavailable = (reason: unknown) =>
 
 const running = (job: Job) => job.status !== "done" && job.status !== "failed";
 
-export function useDraw(place: string) {
+export function useDraw(place: string, wake?: () => void, poll?: DrawPoll) {
   const [status, setStatus] = useState<Status>();
   const [model, setModel] = useState<Job["model"]>("atlas");
   const [sensor, setSensor] = useState("");
@@ -27,8 +28,7 @@ export function useDraw(place: string) {
     if (!task || error) return;
     const controller = new AbortController();
     const { signal } = controller;
-    const api = draws(place, signal);
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const api = draws(place, signal, wake, poll);
     async function run(action: Task) {
       if (action.type === "load") {
         const info = await api.status().catch(() => undefined);
@@ -42,7 +42,7 @@ export function useDraw(place: string) {
           throw reason;
         });
         if (signal.aborted) return;
-        const active = list.find(running);
+        const active = list.find((row) => !row.automatic && running(row));
         setStatus(info);
         setJobs(list);
         const preferred = action.model;
@@ -65,7 +65,7 @@ export function useDraw(place: string) {
         return;
       }
       const job =
-        action.type === "start" ? await api.start(action.body) : await api.get(action.job.id);
+        action.type === "start" ? await api.start(action.body) : await api.poll(action.job.id);
       if (signal.aborted) return;
       if (running(job)) {
         setTask({ type: "poll", job });
@@ -76,33 +76,27 @@ export function useDraw(place: string) {
       setJobs((rows) => [job, ...rows.filter((row) => row.id !== job.id)]);
       setTask(null);
     }
-    const execute = () =>
-      void run(task).catch((reason: unknown) => {
-        if (signal.aborted) return;
-        if (unavailable(reason)) {
-          setStatus(undefined);
-          return;
-        }
-        if (reason instanceof DailyLimit && task.type === "start") {
-          setStatus(
-            (current) =>
-              current && {
-                ...current,
-                remainingByModelUsd: { ...current.remainingByModelUsd, [task.body.model]: 0 },
-              },
-          );
-          setTask(null);
-          return;
-        }
-        setError(reason instanceof TypeError ? "Offline" : "Failed");
-      });
-    if (task.type === "poll") timer = setTimeout(execute, 1500);
-    else execute();
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [place, task, error]);
+    void run(task).catch((reason: unknown) => {
+      if (signal.aborted) return;
+      if (unavailable(reason)) {
+        setStatus(undefined);
+        return;
+      }
+      if (reason instanceof DailyLimit && task.type === "start") {
+        setStatus(
+          (current) =>
+            current && {
+              ...current,
+              remainingByModelUsd: { ...current.remainingByModelUsd, [task.body.model]: 0 },
+            },
+        );
+        setTask(null);
+        return;
+      }
+      setError(reason instanceof TypeError ? "Offline" : "Failed");
+    });
+    return () => controller.abort();
+  }, [place, task, error, wake, poll]);
 
   // Refresh the reservation and sensor list once after settlement, never on an idle interval.
   useEffect(() => {
@@ -125,33 +119,20 @@ export function useDraw(place: string) {
   }, [place, finished]);
 
   // A picture can arrive before Atlas finishes deleting its assets.
-  const cleanupId = selected?.unconfirmedAssets ? selected.id : undefined;
-  useEffect(() => {
-    if (!cleanupId) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    const api = draws(place, signal);
-    let attempts = 0;
-    let timer: ReturnType<typeof setTimeout>;
-    const refresh = async () => {
-      const latest = await api.get(cleanupId).catch(() => undefined);
-      if (signal.aborted) return;
-      if (latest) {
-        const update = (row: Job) =>
-          row.id === latest.id ? { ...row, unconfirmedAssets: latest.unconfirmedAssets } : row;
-        setJobs((rows) => rows.map(update));
-        select((row) => row && update(row));
-      }
-      if ((!latest || latest.unconfirmedAssets) && ++attempts < 15)
-        timer = setTimeout(() => void refresh(), 5000);
-    };
-    timer = setTimeout(() => void refresh(), 5000);
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [place, cleanupId]);
-
+  const updateDeletion = useCallback((latest: Job) => {
+    const update = (row: Job) =>
+      row.id === latest.id
+        ? {
+            ...row,
+            unconfirmedAssets: latest.unconfirmedAssets,
+            cleanupPending: latest.cleanupPending,
+          }
+        : row;
+    setJobs((rows) => rows.map(update));
+    select((row) => row && update(row));
+  }, []);
+  const cleanupId =
+    selected && (selected.cleanupPending || selected.unconfirmedAssets) ? selected.id : undefined;
   const limited =
     status &&
     (!status.requestLimitUsd ||
@@ -196,6 +177,13 @@ export function useDraw(place: string) {
   }, [error]);
   return {
     status,
+    setStatus,
+    setJobs,
+    select,
+    updateDeletion,
+    cleanupId,
+    unconfirmed: selected?.unconfirmedAssets,
+    limited,
     model,
     sensor,
     setSensor,
@@ -224,4 +212,33 @@ export function useDraw(place: string) {
         setTask({ type: "score", job: result, score: value === result.score ? null : value });
     },
   };
+}
+
+// Auto checks its current job even when it has moved out of view.
+// Manual draws and history only need to refresh the selected picture.
+export function useSelectedDeletion(
+  place: string,
+  cleanupId: string | undefined,
+  updateDeletion: (job: Job) => void,
+) {
+  useEffect(() => {
+    if (!cleanupId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const api = draws(place, signal);
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      const latest = await api.get(cleanupId).catch(() => undefined);
+      if (signal.aborted) return;
+      if (latest) updateDeletion(latest);
+      if ((!latest || latest.cleanupPending || latest.unconfirmedAssets) && ++attempts < 15)
+        timer = setTimeout(() => void refresh(), 5000);
+    };
+    timer = setTimeout(() => void refresh(), 5000);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [place, cleanupId, updateDeletion]);
 }

@@ -124,7 +124,9 @@ deny GET /api/v1/research/runs/{run_id}/stream
 deny GET /api/v1/research/sources
 deny GET /api/v1/research/status
 deny GET /api/v1/scan-requests
+deny GET /api/v1/scenes/{scene_id}/draw/cleanup
 deny GET /api/v1/scenes/{scene_id}/draw/phones
+deny GET /api/v1/scenes/{scene_id}/draw/snapshot
 deny GET /api/v1/sites/by-slug/{slug}
 deny GET /api/v1/sites/{site_id}/assets
 deny GET /api/v1/sites/{site_id}/bookmarks
