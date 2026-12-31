@@ -135,19 +135,21 @@ jobs:
           for name in ("run_stage_mesh_l4", "run_stage_mesh_cpu8"):
               print(name, modal.Function.from_name("twin-pipeline", name).get_current_stats())
           PY
-          cat > call.py <<'PY'
+          cat > gpu.py <<'PY'
+          import time
           import modal
 
-          call = modal.FunctionCall.from_id("fc-01MB6Y9XTAPWMG2PPVTR4BXGVQ")
+          began = time.monotonic()
+          call = modal.Cls.from_name("worldops-live-vision", "Vision")().window.spawn([], False, False)
           try:
-              call.get(timeout=0)
-              print("CALL finished")
+              call.get(timeout=100)
+              print("GPU answered after", round(time.monotonic() - began, 1), "s")
           except BaseException as error:
-              print("CALL", type(error).__module__, type(error).__name__, str(error)[:120])
-              if isinstance(error, TimeoutError):
-                  pass
+              print("GPU", type(error).__module__, type(error).__name__, str(error)[:200])
+              call.cancel(terminate_containers=True)
           PY
-          uv run --no-project --with modal==1.5.5 python call.py
+          uv run --no-project --with modal==1.5.5 python gpu.py
+          uvx modal==1.5.5 container list --json | jq -r '.[] | to_entries | map(select(.key | test("app.?name|start"; "i")) | .value | tostring) | "NOW " + join("  ")'
           cat > ping.py <<'PY'
           import modal
 
