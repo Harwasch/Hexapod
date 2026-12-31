@@ -14,7 +14,8 @@ def slow_flight(rows):
 
     for region, name in (("anchor", "fixed"), ("region", "new")):
         for moving, label in ((False, "hover"), (True, "creep")):
-            band = [r for r in rows if r[region] and 0 <= r["speed"] <= .30
+            band = [r for r in rows if r[region] and bool(r["region"]) == (name == "new")
+                    and 0 <= r["speed"] <= .30
                     and (r["speed"] > .05) == moving]
             if band:
                 print("Simulated", name, label, len(band), "median/p95/max cm/s",

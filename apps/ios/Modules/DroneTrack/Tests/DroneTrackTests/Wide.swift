@@ -30,7 +30,8 @@ func wideSeeds() async throws {
 struct SpeedAudit {
   var rows = "i,lock,anchor,region,error,bound,speed,dv,velocityBound\n"
   mutating func record(
-    _ i: Int, _ pose: PoseEstimate, _ anchored: Bool, _ speed: XYZ, _ error: Double, _ age: Double
+    _ i: Int, _ pose: PoseEstimate, _ anchored: Bool, _ speed: XYZ, _ error: Double, _ age: Double,
+    far: Bool = false
   ) {
     let residual = distance((pose.velocity ?? .zero) - speed)
     let radius = 3 * max(0.01, pose.velocityError)
@@ -38,7 +39,7 @@ struct SpeedAudit {
       #expect(residual <= radius, "velocity at frame \(i)")
     }
     rows +=
-      "\(i),\(pose.usableLock ? 1:0),\(anchored ? 1:0),0,\(error),\(pose.positionBound(age:age)),\(distance(speed)),\(residual),\(radius)\n"
+      "\(i),\(pose.usableLock ? 1:0),\(anchored ? 1:0),\(far ? 1:0),\(error),\(pose.positionBound(age:age)),\(distance(speed)),\(residual),\(radius)\n"
   }
   func write(_ base: String) throws {
     try rows.write(toFile: base + "-audit.csv", atomically: true, encoding: .utf8)

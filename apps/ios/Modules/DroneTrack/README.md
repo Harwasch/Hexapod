@@ -776,3 +776,43 @@ depth error. More rays sharing the same scale cannot reduce it. An
 independent measured baseline or synchronized range sensor and a
 calibrated motion model would be needed to estimate scale error per
 flight. No 5 cm landing proof follows.
+
+### Simulated short checks at 18bdb77f7
+
+F's fixed HEVC survey, original simulator and no GPS. The old path 1
+prefix had 78 confirmed bearings across 11 regions at 15.218 s, then
+five pictures without an accepted fit. At 15.824 s its map extension
+window had expired. On path 2 at 20.426 s there were still 104 bearings
+and 30 metric points but the old error cap gave 0.497 confidence. Both
+heading-rate estimates were zero. Neither had the minute of fixed
+observations required for slow drift estimation.
+
+| Path      | Seconds | Distance | Usable / attempted | Error RMS | Heading RMS | Five-second scale RMS | Final bound | Past |
+| --------- | ------: | -------: | -----------------: | --------: | ----------: | --------------------: | ----------: | ---: |
+| Crossed 1 |     128 | 123.51 m |        1161 / 1280 |    1.4 cm |      0.220° |                0.263% |     10.43 m |    0 |
+| Offset 2  |     128 | 110.84 m |        1210 / 1280 |    1.2 cm |      0.158° |                0.256% |      9.10 m |    0 |
+
+These are short position checks only. The script supplies accurate
+body-frame derivatives, pressure height and relative heading. It does
+not simulate the full range of telemetry biases. Large bounds can still
+prevent movement. Neither prefix reached the final landing. The longest
+gap was 29 pictures, during the high pass on path 1.
+
+In the timing-stressed straight passage with camera effects, seed 101,
+148 usable poses from 149 received pictures included 53 in the new room.
+The new-room median position error was 2.94 cm against a 63.16 cm bound.
+The original timing gave 2.67 cm against 60.89 cm. Every tested position
+and velocity was inside its bound. These are development results on a
+single route. The cloud regression is required before relying on them.
+
+Speed at exposure, in cm/s. Entries are median / p95 / largest.
+The ratio uses paired samples. Hover includes speeds up to 5 cm/s.
+Creep covers the rest through 30 cm/s. Missing velocity at initial
+acquisition uses a zero centre with the entire motion envelope.
+
+| Timing stress | Pictures | True error           | Stated radius         | Error / radius        |
+| ------------- | -------: | -------------------- | --------------------- | --------------------- |
+| Scanned hover |       23 | 0.19 / 5.40 / 8.77   | 42.45 / 75.86 / 345   | 0.004 / 0.084 / 0.120 |
+| Scanned creep |        6 | 4.99 / 10.52 / 10.52 | 73.89 / 87.76 / 87.76 | 0.063 / 0.128 / 0.128 |
+| New hover     |       11 | 0.37 / 1.11 / 1.11   | 40.96 / 75.23 / 75.23 | 0.008 / 0.026 / 0.026 |
+| New creep     |        8 | 0.61 / 0.97 / 0.97   | 44.29 / 45.21 / 45.21 | 0.014 / 0.021 / 0.021 |

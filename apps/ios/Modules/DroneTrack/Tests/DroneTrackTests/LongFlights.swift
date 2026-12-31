@@ -149,7 +149,8 @@ func runHome(_ id: Int, _ path: String, _ limit: Int, seed: UInt64? = nil) async
       let q = result.body?.position ?? XYZ(repeating: .nan)
       let e = distance(p - q)
       if seed != nil {
-        speeds.record(i, result, stats.anchored != 0, s.video.velocity, e, s.time - result.time)
+        speeds.record(
+          i, result, stats.anchored != 0, s.video.velocity, e, s.time - result.time, far: far)
       }
       if seed != nil { audit.observe(i, picture, telemetry, result, p, depth) }
       if e.isFinite { errors.append(e) }
