@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import logging
+import tarfile
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -17,12 +19,14 @@ from sqlalchemy.orm import Session
 
 from app.api.v1.draw import scan_snapshot
 from app.api.v1.scenes import snapshot
-from app.models import Job, JobStep
-from app.models.enums import RunStatus
+from app.models import Capture, CaptureFile, Job, JobStep
+from app.models.enums import RunStatus, UploadStatus
 from app.models.scene import PhotoPose
-from app.scripts.backfill_photo_poses import backfill
+from app.scripts import photo_poses as script
+from app.scripts.photo_poses import backfill
 from app.services.photo_poses import draw_snapshot
 from app.services.relocalize import apply, matrix, pose_of
+from app.storage import S3Storage
 from app.worker import mesh_publish, photo, photo_poses
 from tests.test_scan_mesh import levels
 from tests.test_worker_photo import PLACE, STARTED, arkit, place, preview
@@ -236,11 +240,108 @@ def test_recover_saved_solve(db: Session, tmp_path: Path, scan_files: Files) -> 
     meta.write_text(json.dumps(old))
     with pytest.raises(ValueError, match="missing original frame times"):
         backfill(db, job.id, tmp_path)
-    count = backfill(db, job.id, tmp_path, archive)
+    count = backfill(db, job.id, tmp_path, archive).total()
     assert count > 0 and not db.new and not db.scalars(select(PhotoPose)).all()
-    assert backfill(db, job.id, tmp_path, archive, apply=True) == count
-    assert backfill(db, job.id, tmp_path, archive, apply=True) == 0
+    assert backfill(db, job.id, tmp_path, archive, apply=True).total() == count
+    assert backfill(db, job.id, tmp_path, archive, apply=True).total() == 0
     assert len(db.scalars(select(PhotoPose)).all()) == count
+
+
+def phone_archive(source: Path, target: Path, omit: str) -> None:
+    """The phone's layout: the index, then the members in its order, one already sent live."""
+    manifest = json.loads((source / "manifest.json").read_text())
+    next(f for f in manifest["files"] if f["path"] == omit)["sha256"] = "0" * 64
+    index = source.parent / "index.json"
+    index.write_text(json.dumps(manifest))
+    with tarfile.open(target, "w", format=tarfile.USTAR_FORMAT) as tar:
+        tar.add(index, "manifest.json")
+        for item in manifest["files"]:
+            if item["path"] != omit:
+                tar.add(source / item["path"], item["path"])
+
+
+def test_correct_a_build_from_storage(
+    db: Session,
+    storage: S3Storage,
+    tmp_path: Path,
+    scan_files: Files,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    source, _, frames = scan_files
+    _, scan = place(db, frames)
+    assert scan.capture_id
+    job = build(db, scan.capture_id)
+    job_id = job.id
+    mirror = tmp_path / "runs" / str(job_id)
+    meta, _ = inputs(frames, mirror)
+    old = json.loads(meta.read_text())
+    del old["photoTrack"]
+    meta.write_text(json.dumps(old))
+    for path in mirror.rglob("*"):
+        if path.is_file():
+            storage.put_object(str(path.relative_to(tmp_path)), path.read_bytes(), "x/y")
+    names = [f["path"] for f in json.loads((source / "manifest.json").read_text())["files"]]
+    assert names.index("frames.jsonl") > 1
+    target = tmp_path / "capture.hexcap"
+    phone_archive(source, target, names[0])
+    storage.put_object("captures/x/capture.hexcap", target.read_bytes(), "x/y")
+    capture = db.get_one(Capture, scan.capture_id)
+    capture.metadata_ = {"bundleFormat": "hex-capture-v1"}
+    capture.files = [
+        CaptureFile(
+            filename="capture.hexcap",
+            content_type="application/x-hex-capture",
+            storage_key="captures/x/capture.hexcap",
+            bytes=target.stat().st_size,
+            status=UploadStatus.COMPLETE,
+        )
+    ]
+    db.commit()
+    expected = backfill(db, job_id, tmp_path, source)
+    read: list[int] = []
+    ranged = storage.get_object_range
+
+    def counted(key: str, start: int, length: int) -> bytes:
+        read.append(length)
+        return ranged(key, start, length)
+
+    monkeypatch.setattr(storage, "get_object_range", counted)
+    monkeypatch.setattr(script, "get_storage", lambda: storage)
+    monkeypatch.setattr(script, "get_session_factory", lambda: lambda: contextlib.nullcontext(db))
+    monkeypatch.setattr(script, "die_first", lambda: None)
+    monkeypatch.setattr("os.nice", lambda _: 0)
+    monkeypatch.setattr(logging, "disable", lambda: None)
+
+    def run(*flags: str) -> str:
+        script.main(["--job", str(job_id), *flags])
+        return capsys.readouterr().out
+
+    def stored() -> int:
+        return len(db.scalars(select(PhotoPose.frame_us)).all())
+
+    total = expected.total()
+    assert f"would write {total} ({expected['solved']} solved" in run()
+    assert len(read) == 4 and not stored()  # two headers, the index and the frame log
+    assert f": wrote {total} (" in run("--apply") and stored() == total
+    assert "has its photo positions" in run("--apply")
+    assert f"would remove {total}" in run("--undo") and stored() == total
+    assert f": removed {total}" in run("--undo", "--apply") and not stored()
+
+    # A failure neither writes nor quotes what it read.
+    storage.put_object("captures/x/capture.hexcap", target.read_bytes()[512:], "x/y")
+    with pytest.raises(SystemExit):
+        run("--apply")
+    out = capsys.readouterr().out
+    assert "manifest.json is not where" in out and script.DONE not in out and not stored()
+
+    def broken(*_: Any, **__: Any) -> None:
+        raise RuntimeError("[1.25, 2.5]")
+
+    monkeypatch.setattr(script, "recover", broken)
+    with pytest.raises(SystemExit):
+        run()
+    assert capsys.readouterr().out == f"{job_id}: failed, RuntimeError\n"
 
 
 def test_gap() -> None:

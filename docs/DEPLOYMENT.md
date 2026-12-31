@@ -1957,6 +1957,12 @@ read back and compared before its row is emptied, and every run, dry or not, end
 all of the named places' moved models back whole. Take a database backup first: nothing here
 puts a model back in its row, and later database backups do not contain the moved models.
 
+`photo-poses` (`ids`: builds, the `photo-mesh` job ids) gives scans built before migration 0091
+the corrected positions of their photos, from the files the build kept and two small files read
+out of the scan's archive. It prints counts only. A build that already has rows is left alone.
+**Rollback:** the same run with `undo` ticked removes all of that build's rows, and its photos
+use the phone's own positions again.
+
 ### Re-queue uploaded iPhone bundles after the pose fix
 
 After deploying both the API/worker image and the pipeline's remote pose code,

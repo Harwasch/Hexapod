@@ -147,18 +147,15 @@ the final surface replaces it. A later photo pass uses the original trajectory
 to fill gaps between solved cameras. The reader applies the current scan pose
 once. Switching surfaces or moving the scan does not rewrite cameras.
 
-From `apps/api`, use a local mirror containing `runs/<job>/` or the job's worker
-directory containing `stages/`. Dry runs only read. Add `--apply` to write.
-
-```sh
-uv run python -m app.scripts.backfill_photo_poses JOB ROOT
-```
+For a scan built before, run **Production corrections** with `photo-poses` and the build's job
+id (docs/DEPLOYMENT.md). It reads the build's files from storage, is a dry run unless `apply`
+is ticked, and `undo` removes one build's rows.
 
 Older builds need `normalize/frames_meta.json`, the chosen stage's `trueScale`
 metrics and, for a final surface, `pose/poses/poses.json` or its image and
 camera binaries. The photo pass's `photo.json` restores the original time
-origin. If it is absent, supply `--archive DIR` with the same capture's
-`manifest.json` and `frames.jsonl`. No video decode is needed for this step.
+origin. If it is absent, `manifest.json` and `frames.jsonl` are read out of the
+scan's archive by their offsets. No video decode is needed for this step.
 
 ## Preparing the inputs
 
