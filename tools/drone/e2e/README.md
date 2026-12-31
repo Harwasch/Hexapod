@@ -266,3 +266,96 @@ integration change already in this checkout. In particular, compare
 `e3b4e0bd8` with `69435384f` for the launch pad proof from `4edfa566a`.
 To isolate tracker changes, pass the same integrated explorer ref on both
 sides.
+
+## Diagnose refusals
+
+Use the comparison command for both the loss and refusal tables. Use the
+integrated explorer tree to include the pad sweep. To compare the original
+handoff and the corrected one while holding both modules fixed, run
+
+```sh
+tools/drone/e2e/compare "$out/handoff" 717fa3cb3 --before 717fa3cb3 \
+  --before-mode legacy --mode phone --site home --flight-only --seconds 90
+```
+
+The handoff defaults to `phone`. The `legacy` setting reproduces the original
+harness. The `depth` setting changes only registration of depth. Both
+historical modes still run the planner on every watchdog tick. Use
+`--before-mode` and `--mode` in comparisons or `SORTIE_MODE` for an individual
+loss run. The `--flight-only` flag skips the five additional camera replays to
+save slot time. All camera effects remain enabled in the flight.
+
+The comparison links to each arm's `SITE/refusals.md` with decoded pictures
+and geometry. A row describes the decision **at evaluation**. Its exposure
+can precede a change in aircraft state. For that reason `refusal.measured`
+is the guard's actual telemetry, separate from the tracker's earlier
+`telemetry`. Each `depth` record gives the original and submitted bounds,
+the number of positive finite ranges and whether the map accepted that
+time. The spin snapshot stays immutable. Four `air` arrays count voxel
+centres inside a 1.5 m radius and ±0.5 m height of each locked estimate,
+in front, right, back and left quadrants. `retained` is the intersection
+of air proved in the spin and air still proved now.
+
+### What a different wish could do
+
+Only the real guard drives the simulator. A separate copy replays the
+request against a forwarding map that records the exact body boxes,
+directions, requested distances and proved travel. Its decision must match
+the original. A second set of copies tests alternatives from the same
+pre-decision state. The trace retains simultaneous conditions. A heading
+mismatch is a yaw disagreement. A direction veto is a difference between
+the requested vector and the measured visual or controller velocity.
+
+The guard accepts velocities. To test 0.1, 0.25 and 0.5 m, invert the
+guard's reaction and braking distance at the observation's age. Test the
+26 neighbour directions in three dimensions, measured directions, their
+bisector and the requested direction. The signed lattice covers the faces,
+edges and corners. It is a finite sample. The 0.1 rad motion cone gives an
+additional exact veto for every incompatible ray. If two required cones
+do not overlap, there is no possible translation, even with mapped air.
+For each distance, `options.spatial`, `starts` and `full` index into
+`options.rays`.
+
+- Spatial counts rays with a map proof using a stationary uncertainty box.
+- Start counts rays where the guard actually returned nonzero translation.
+- Full counts rays where that translation retained the requested speed.
+  An accepted first tick does not predict completion of the move.
+
+The attribution is diagnostic. If another request could start, the planner
+had a choice. If the map lacks proved air, the observed physical sweep
+cannot be authorized. The timing category includes recovery after a loss.
+Guard vetoes can be correct even when the map is open.
+
+### What the original home run refused
+
+The seed 2 replay of `717fa3cb3` matched all 836 original picture records
+and both luma streams. The real tracker reached 0.20% coarse and 0.00%
+close coverage. The earlier ScanSim figures used a stand-in tracker.
+
+| First failure among 545 previously labelled other | Pictures |
+| ------------------------------------------------- | -------: |
+| Measured direction versus request                 |      515 |
+| Stable lock wait                                  |        9 |
+| Visual braking sweep                              |       12 |
+| Extra clearance for the expanded sweep            |        6 |
+| Nominal body lacked proved air                    |        3 |
+
+The previous clearance row held eight additional ascent pictures. All 29
+ground and ascent refusals failed a braking proof, sometimes in addition
+to the initial sweep. No flying move failed for lack of map clearance.
+
+Among the 515 direction vetoes, 159 failed the visual velocity check
+alone, 119 failed only the flight controller check, and 237 failed both.
+On 458, another wish could start. On 437, one could make positive progress
+along the requested vector. Only 14 offered a start among the 26 grid
+directions alone. On 57, the two measured directions were more than
+0.2 rad apart, leaving no common direction within 0.1 rad of both.
+Of the 515, 501 requested a move with a yaw adjustment of exactly 0.1
+rad/s. FlightGuard treats those as translations.
+
+All 76 depth views already carried a bound and reached the map. All
+locally open voxels in the measured sectors were also open in the initial
+spin. The original harness polled the planner twice per picture on average
+and refreshed the app heartbeat without a new picture. The corrected
+handoff takes the map and return budget before asking for a wish, checks
+registration, and keeps that order through the intervening guard ticks.

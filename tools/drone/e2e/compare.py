@@ -15,12 +15,16 @@ from functools import cache
 from pathlib import Path
 
 from evidence import EFFECTS, PASSAGES, controls, fmt, passage_stats, rows
-from loss import LABELS, annotate, features, launch_report, sampled
+from loss import LABELS, annotate, features, launch_report, loss_image, sampled
+from refusals import compare_table
+from refusals import report as refusal_report
 
 HERE = Path(__file__).resolve().parent
 MODULES = Path("apps/ios/Modules")
 HARNESS = (
     "Loss",
+    "Refusal",
+    "Handoff",
     "Paths",
     "World",
     "Surface",
@@ -146,10 +150,15 @@ def build(work, tracker, explorer, output):
     return work / "build/release/Compare"
 
 
-def measure(binary, output, site, seconds, without):
+def measure(binary, output, site, seconds, without, mode, paired):
     visit = output / site
     visit.mkdir()
-    env = dict(os.environ, SORTIE_SECONDS=str(seconds), SORTIE_WITHOUT=without)
+    env = dict(
+        os.environ,
+        SORTIE_SECONDS=str(seconds),
+        SORTIE_WITHOUT=without,
+        SORTIE_MODE=mode,
+    )
     trace = visit / "trace.jsonl"
     with trace.open("w") as stream:
         subprocess.run(
@@ -162,7 +171,9 @@ def measure(binary, output, site, seconds, without):
     data = rows(trace)
     if not data:
         raise ValueError("No exposures")
-    if site == "home" and not without:
+    if result.get("delivery") != mode:
+        raise ValueError("Wrong handoff mode")
+    if paired and site == "home" and not without:
         for off in ("none", *EFFECTS):
             with (visit / f"without-{off}.jsonl").open("w") as stream:
                 subprocess.run(
@@ -185,6 +196,7 @@ def measure(binary, output, site, seconds, without):
         features(output, visit / "raw.gray", len(data)),
         features(output, visit / "decoded.gray", len(data)),
     )
+    refusal_report(visit, data, loss_image)
     with (output / (site + ".jsonl")).open("w") as stream:
         for item in data:
             print(json.dumps(item, allow_nan=False), file=stream)
@@ -255,7 +267,7 @@ def main():
     parser.add_argument("--before", default="HEAD")
     parser.add_argument("--before-explorer")
     parser.add_argument(
-        "--seconds", type=int, default=20, choices=range(1, 61), metavar="1..60"
+        "--seconds", type=int, default=20, choices=range(1, 91), metavar="1..90"
     )
     parser.add_argument(
         "--site",
@@ -263,6 +275,14 @@ def main():
         default="both",
     )
     parser.add_argument("--without", default="")
+    modes = ("legacy", "depth", "phone")
+    parser.add_argument("--mode", choices=modes, default="phone")
+    parser.add_argument("--before-mode", choices=modes)
+    parser.add_argument(
+        "--flight-only",
+        action="store_true",
+        help="omit camera ablations in both arms, preserving full camera simulation",
+    )
     args = parser.parse_args()
     start = time.monotonic()
     refs = [
@@ -280,11 +300,19 @@ def main():
         "",
         "Three prescribed 15 s camera paths, raw tracker and simulated telemetry only. Count · share in region · seconds. No aircraft commands or guard decisions."
         if scripted
-        else f"First {args.seconds} s or until touchdown or launch refusal. Count · share · seconds. A window can end in flight. A dash means untested. Only home with all effects enabled has paired camera controls. Each recovered picture counts once. Launch checks probe map travel after a refusal with stationary uncertainty, omitting additional drift and spread. Raw replay uses the same path without codec or transport. Earlier ScanSim coverage used a stand-in tracker.",
+        else f"First {args.seconds} s or until touchdown or launch refusal. Count · share · seconds. A window can end in flight. A dash means untested. Each recovered picture counts once. Launch checks probe map travel after a refusal with stationary uncertainty, omitting additional drift and spread. Raw replay uses the same path without codec or transport. Earlier ScanSim coverage used a stand-in tracker.",
         "",
         f"Harness and guard from this checkout ({revision('HEAD')}). Disabled effects — {args.without or 'none'}.",
         "",
     ]
+    paired = not (args.flight_only or args.without)
+    if not scripted:
+        lines.extend(
+            [
+                f"Camera controls — {'paired at home' if paired else 'omitted'}. Handoff — {args.before_mode or args.mode} / {args.mode}.",
+                "",
+            ]
+        )
     measurements = []
     with tempfile.TemporaryDirectory(prefix="compare-") as temp:
         work = Path(temp)
@@ -294,13 +322,16 @@ def main():
             dst.mkdir()
             print(f"{arm} C {tracker[:10]} G {explorer[:10]}", flush=True)
             lines.append(f"- {arm.title()} C {tracker} G {explorer}")
+            mode = args.mode if arm == "after" else args.before_mode or args.mode
             binary = build(work, tracker, explorer, dst)
             measurements.append(
                 {
                     name: passage(binary, dst, name, args.without)
                     if scripted
                     else summary(
-                        *measure(binary, dst, name, args.seconds, args.without)
+                        *measure(
+                            binary, dst, name, args.seconds, args.without, mode, paired
+                        )
                     )
                     for name in sites
                 }
@@ -319,6 +350,18 @@ def main():
         lines.extend(
             f"| {label} | {value} | {after[label]} |" for label, value in before.items()
         )
+        if not scripted:
+            lines.extend(
+                compare_table(
+                    *(rows(out / arm / f"{name}.jsonl") for arm in ("before", "after"))
+                )
+            )
+            lines.extend(
+                [
+                    "",
+                    f"[Before pictures and geometry](before/{name}/refusals.md) · [After pictures and geometry](after/{name}/refusals.md)",
+                ]
+            )
     lines.extend(
         [
             "",
