@@ -132,7 +132,7 @@ function makeRoom() {
   return new Float32Array(points);
 }
 
-function renderRoom(canvas, { yaw, tilt, scale, fill = 1, eye, centre, cx, cy }) {
+function renderRoom(canvas, { yaw, tilt, scale, fill = 1, eye, centre, cx, cy, cloud }) {
   const w = canvas.width,
     h = canvas.height;
   const ctx = canvas.getContext("2d");
@@ -144,7 +144,7 @@ function renderRoom(canvas, { yaw, tilt, scale, fill = 1, eye, centre, cx, cy })
     u = Math.sin(tilt),
     v = Math.cos(tilt);
   const [ox, oy, oz] = eye || centre || [0, 0, 0];
-  const points = (renderRoom.points ??= makeRoom());
+  const points = cloud ?? (renderRoom.points ??= makeRoom());
   for (let i = 0; i < points.length; i += 6) {
     const fraction = points[i + 5];
     if (!eye && fraction < 0) break;
