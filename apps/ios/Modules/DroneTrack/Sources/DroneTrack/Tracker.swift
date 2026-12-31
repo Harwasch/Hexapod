@@ -67,6 +67,7 @@ public actor DroneTracker: DroneTracking {
 
   public nonisolated let globeTie: GlobeTie?
   private var gps = GPSStream()
+  private var receiver = ReceiverRadius()
   private let motionNoise: MotionNoise?
   private var navigation = Navigation()
   private var speedCheck = SpeedCheck()
@@ -114,6 +115,7 @@ public actor DroneTracker: DroneTracking {
     acquired = false
     lastAccepted = nil
     gps = GPSStream()
+    receiver = ReceiverRadius()
     clock = ExposureClock()
     speedCheck = SpeedCheck()
     guard profile.speedCap.isFinite, profile.speedCap > 0, profile.wind.isFinite,
@@ -190,6 +192,7 @@ public actor DroneTracker: DroneTracking {
       clock = ExposureClock()
       speedCheck = SpeedCheck()
       dt_reset(engine.handle)
+      receiver = ReceiverRadius()
       return failure
     }
     clock.advance(to: t)
@@ -258,6 +261,13 @@ public actor DroneTracker: DroneTracking {
     }
     if estimate.usableLock {
       evidence = estimate.source == .camera ? .camera : navigation.evidence
+    }
+    if telemetry?.flight == .flying, estimate.source == .camera {
+      estimate = receiver.limit(estimate, fix: gpsFix, stamp: fixTime, speedCap: speedEnvelope)
+      if estimate.source == .gps {
+        evidence = .gps
+        pending = nil
+      }
     }
     if pending?.time == t {
       pending?.positionBound = estimate.positionBound(age: max(0, t - estimate.time))

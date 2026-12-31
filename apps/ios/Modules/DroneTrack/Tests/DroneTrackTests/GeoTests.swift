@@ -77,3 +77,35 @@ private func tieFixture(_ angle: Double = 0) throws -> GlobeTie {
     if i != 3 { #expect(result.body == nil) }
   }
 }
+
+@Test func independentRadiusCarriesTheBiasAndCannotTeachTheCamera() {
+  var cue = ReceiverRadius()
+  let bias = XYZ(1, -0.5, 1)
+  var result = PoseEstimate(
+    time: 1, state: .locked, body: Room.pose(), velocity: .zero,
+    error: 10, confidence: 0.8)
+  let base = result.body!.position
+  let fix = SpinPosition(position: base + bias, horizontalError: 1, verticalError: 1.5)
+  let radius = 3 * hypot(1.0, 1.5) + distance(bias)
+  for i in 1...20 {
+    result.time = Double(i)
+    let limited = cue.limit(result, fix: fix, stamp: result.time, speedCap: 2)
+    #expect(limited.source == .gps && limited.body == result.body && limited.camera == nil)
+    #expect(abs(limited.positionBound(age: 0) - radius) < 0.0001)
+    #expect(result.error == 10)
+  }
+  result.time += 0.2
+  let delayed = cue.limit(result, fix: nil, stamp: nil, speedCap: 2)
+  #expect(delayed.positionBound(age: 0) >= radius + 0.39)
+  let jump = SpinPosition(position: base + XYZ(9, 0, 0), horizontalError: 1, verticalError: 1.5)
+  for i in 21...24 {
+    result.time = Double(i)
+    #expect(cue.limit(result, fix: jump, stamp: result.time, speedCap: 2) == result)
+  }
+  #expect(cue.limit(result, fix: nil, stamp: nil, speedCap: 2) == result)
+  result.state = .lost
+  #expect(cue.limit(result, fix: fix, stamp: result.time, speedCap: 2) == result)
+  result.state = .locked
+  result.error = 0.04
+  #expect(cue.limit(result, fix: fix, stamp: result.time, speedCap: 2) == result)
+}
