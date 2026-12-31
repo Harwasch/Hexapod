@@ -160,7 +160,38 @@ struct VisualGuidance {
   var fix: Fix?
   var passage: Passage?
   var arcStart: Point?
-  var arcUntil = 0.0
+  var side = 1.0
+
+  /// Maintain parallax throughout a scan. As the bearing changes, the
+  /// endpoints move around the station. Each crossing still requires a
+  /// fresh swept proof, including a path back to the centre.
+  mutating func crossing(at p: Point, right: Point, map: Volume, box: Point) -> Point? {
+    if arcStart == nil {
+      arcStart = p
+      side = 1
+    }
+    guard let origin = arcStart, (origin - p).length <= 1.1 else { return nil }
+    let offset = ((p - origin) * right).sum()
+    if side * offset >= 0.64 { side = -side }
+    for sign in [side, -side] {
+      let delta = origin + right * (0.8 * sign) - p
+      guard delta.length >= 0.12 else { continue }
+      let direction = delta / delta.length
+      let end = p + direction * min(0.24, delta.length)
+      guard map.clear(p, end, box), map.clear(end, origin, box) else { continue }
+      side = sign
+      return direction * min(0.16, delta.length)
+    }
+    return nil
+  }
+
+  static func tilt(_ requested: Double?, from pitch: Double, interval: Double, lens: Lens)
+    -> Double?
+  {
+    guard let requested, requested.isFinite, lens.fy.isFinite, lens.fy > 0 else { return nil }
+    let step = min(0.04 / lens.fy, 0.35 * max(0, min(0.1, interval)))
+    return pitch + max(-step, min(step, requested - pitch))
+  }
 
   // Allow at most 4% of image width between pictures, including lateral flow.
   static func rate(lens: Lens, interval: Double, lateral: Double, depth: Double) -> Double {
@@ -194,13 +225,22 @@ struct VisualGuidance {
     let here = field.visible(from: p, yaw: yaw, pitch: pitch, lens: lens)
     if pose.confidence >= 0.75, pose.error <= 0.08, here.established {
       fix = Fix(position: p, yaw: yaw, pitch: pitch)
-    } else if canDetour, pose.confidence < 0.75 || pose.error > 0.08,
-      var back = retreat(from: p, yaw: yaw, map: survey.volume, box: box)
-    {
-      let cap = Self.rate(
-        lens: lens, interval: interval, lateral: back.velocity.length, depth: here.range)
-      back.turn = min(cap, max(-cap, back.turn))
-      return back
+    } else if canDetour, pose.confidence < 0.75 || pose.error > 0.08 {
+      if var back = retreat(from: p, yaw: yaw, map: survey.volume, box: box) {
+        let cap = Self.rate(
+          lens: lens, interval: interval, lateral: back.velocity.length, depth: here.range)
+        back.turn = min(cap, max(-cap, back.turn))
+        back.gimbalPitch = Self.tilt(back.gimbalPitch, from: pitch, interval: interval, lens: lens)
+        return back
+      }
+      // Do not switch the gimbal back and forth between the recovery
+      // and survey tilts on alternate frames. Hold the last good image.
+      if let fix {
+        return .init(
+          phase: .turn, turn: max(-0.1, min(0.1, wrapped(fix.yaw - yaw))),
+          gimbalPitch: Self.tilt(fix.pitch, from: pitch, interval: interval, lens: lens))
+      }
+      return .init(phase: .hover)
     }
     var output = wish
     let right = Point(cos(yaw), 0, sin(yaw))
@@ -242,20 +282,13 @@ struct VisualGuidance {
           }
         }
       }
-    } else if canDetour, here.established, abs(wish.turn) > 0.1, pitch > -1.1 {
-      // A short baseline at the start of a sweep. Do not accumulate a
-      // sideways walk or introduce an extra waypoint on the return.
-      if arcStart == nil {
-        arcStart = p
-        arcUntil = now + 1.5
-      }
-      if let start = arcStart, now < arcUntil, (start - p).length < 0.2,
-        survey.volume.clear(p, p + right * 0.24, box)
-      {
-        output.phase = .explore
-        output.velocity = right * 0.15
-      }
+    } else if canDetour, abs(wish.turn) > 0.1, pitch > -1.1,
+      let leg = crossing(at: p, right: right, map: survey.volume, box: box)
+    {
+      output.phase = .explore
+      output.velocity = leg
     }
+    output.gimbalPitch = Self.tilt(output.gimbalPitch, from: pitch, interval: interval, lens: lens)
     let lateral = abs((right * output.velocity).sum())
     let cap = Self.rate(lens: lens, interval: interval, lateral: lateral, depth: here.range)
     let limit = output.velocity.length > 0 ? min(0.1, cap) : cap

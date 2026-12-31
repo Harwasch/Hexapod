@@ -493,7 +493,14 @@ public actor DroneExplorer: DroneExploring {
     if !returning, let view = target, path.isEmpty {
       if pitches.isEmpty {
         let limits = profile.gimbalRange
-        let choices = [0.0, -0.78, -1.38, 0.91]
+        // F's linked flight never left the pad during four in-place
+        // sweeps. Get a transverse baseline before asking for a steep
+        // tilt. Subsequent views start with the highest-scoring bearing.
+        let moving = trackerAware && pose.camera != nil
+        let choices =
+          moving
+          ? (visited.isEmpty ? [0.0] : [min(0.35, max(-0.48, view.pitch))])
+          : [0.0, -0.78, -1.38, 0.91]
         pitches = choices.sorted { abs($0 - view.pitch) < abs($1 - view.pitch) }
           .map { max(limits.lowerBound, min(limits.upperBound, $0)) }
         previousYaw = nil
@@ -510,11 +517,12 @@ public actor DroneExplorer: DroneExploring {
         let delta = wrapped(body.yaw - previousYaw)
         if abs(delta) < 0.6 {
           sweep += delta
-          if delta > 0.005 { sinceProgress = now }
+          if delta > 0.005 || (trackerAware && delta > 0.002) { sinceProgress = now }
         }
       }
       previousYaw = body.yaw
-      if sweep >= 2 * Double.pi {
+      let arc = trackerAware && pose.camera != nil ? Double.pi / 2 : 2 * Double.pi
+      if sweep >= arc {
         pitches.removeFirst()
         sweep = 0
       }

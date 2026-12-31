@@ -58,6 +58,9 @@ private func guide(
   #expect(wish.phase == .explore && wish.velocity.x > 0 && wish.turn > 0 && wish.turn <= 0.1)
   var blocked = room()
   blocked.volume.mark(Key(Point(0.4, 1, 0)), solid: true)
+  let reversed = guide(&guidance, blocked, centre)
+  #expect(reversed.velocity.x < 0)
+  blocked.volume.mark(Key(Point(-0.4, 1, 0)), solid: true)
   #expect(guide(&guidance, blocked, centre).velocity == .zero)
 }
 
@@ -91,4 +94,31 @@ private func guide(
   let wish = guide(
     &guidance, map, centre, wish: .init(phase: .explore, velocity: Point(0, 0, -0.3)))
   #expect(wish.velocity == .zero && abs(wish.turn) > 0.1)
+}
+
+@Test func turnsKeepParallaxPastTheFirstBaselineAndDoNotSnapTheGimbal() {
+  var guidance = VisualGuidance()
+  let map = room()
+  _ = guide(&guidance, map, centre)
+  let outward = guide(&guidance, map, centre + Point(0.35, 0, 0))
+  let inward = guide(&guidance, map, centre + Point(0.7, 0, 0))
+  #expect(outward.velocity.x > 0 && inward.velocity.x < 0)
+  let angle = VisualGuidance.tilt(-0.78, from: 0, interval: 0.1, lens: lens)
+  #expect((angle ?? 0) < 0 && abs(angle ?? 1) * lens.fy <= 0.04)
+  _ = guide(&guidance, map, centre)
+  let steady = guide(
+    &guidance, map, centre, confidence: 0.7,
+    wish: .init(phase: .turn, turn: -0.6, gimbalPitch: -0.45))
+  #expect(steady.velocity == .zero && steady.gimbalPitch == 0)
+}
+
+@Test func observationsFromBeforeCrossingDoNotReleaseDoorway() {
+  let door = Passage(centre: centre, forward: Point(0, 0, -1))
+  var field = LandmarkField()
+  for x in [-1.6, -0.6, 0.6, 1.6] {
+    for y in [-0.85, 0, 0.85] {
+      field.add(centre + Point(x, y, -2), from: centre + Point(0, 0, 0.5))
+    }
+  }
+  #expect(door.needsBackView(at: centre, landmarks: field, lens: lens))
 }
