@@ -51,6 +51,8 @@ actor CoreGuard: MissionGuard {
     core.withdrawArea(id)
     withdrawn.append(id)
   }
+  func claimUnresolvedFlight() -> UnresolvedFlight? { nil }
+  func confirmGroundByPersonPress(_ receipt: UnresolvedFlight) {}
   private var holdYes = false
   private var held: CheckedContinuation<Void, Never>?
   var waiting: Bool { held != nil }

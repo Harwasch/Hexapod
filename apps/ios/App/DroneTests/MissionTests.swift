@@ -61,6 +61,8 @@ private actor Rig: Drone, DroneTracking, DroneExploring, DroneDecoder, MissionGu
     }
   }
   func withdrawArea(_ id: String) {}
+  func claimUnresolvedFlight() -> UnresolvedFlight? { nil }
+  func confirmGroundByPersonPress(_ receipt: UnresolvedFlight) {}
   func configure(mission: Mission, aircraftCeiling: Double, legalCeiling: Double) {}
   func stop() { stops += 1 }
   func land() { lands += 1 }
