@@ -139,6 +139,7 @@ import Testing
   _ = await drone.connect()
   try await drone.takeOff()
   _ = await drone.advance(by: 4)
+  await drone.loseStationHold() // isolate the weak servo without gust cancellation
   await drone.setDraught(.init(k: 1, near: 2, far: 2, duration: 0.501))
   let edge = await drone.advance(by: 0.5).truth.velocity.x
   let after = await drone.advance(by: 0.01).truth.velocity.x

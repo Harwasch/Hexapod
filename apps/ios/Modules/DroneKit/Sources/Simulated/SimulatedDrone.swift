@@ -134,6 +134,11 @@ public actor SimulatedDrone: Drone {
   private var video: Exposure?
   private var nextPicture = 0.0, nextSample = 0.0
   private var faults: Set<SimulationFault> = []
+  private var gust = GustResponse()
+  private var holdLost = false
+  private var trim = V.zero
+  private var filteredBias = V.zero
+  private var servo = V.zero
   private var gustAt = -Double.infinity
   private var draught: SimulatedDraught?
   private var lostAt = 0.0, enteredAt = 0.0
@@ -244,6 +249,15 @@ public actor SimulatedDrone: Drone {
     gustAt = now
   }
 
+  /// A dark or untextured floor can remove station keeping independently
+  /// of the scanning camera. Surface the controller's own landing demand.
+  public func loseStationHold() { holdLost = true }
+
+  func stressHold() {
+    gust.delay = 2 * StationHold.response
+    gust.authority = StationHold.authority / 2
+  }
+
   public func inject(_ fault: SimulationFault) {
     guard faults.insert(fault).inserted else { return }
     switch fault {
@@ -335,27 +349,34 @@ public actor SimulatedDrone: Drone {
       target = V(x * cos(yaw) + z * sin(yaw), lag.y * (rates?.up ?? 0), x * sin(yaw) - z * cos(yaw))
       let speed = (target * target).sum().squareRoot()
       if speed > profile.speedCap { target *= profile.speedCap / speed }
-      // Residual after the simulated aircraft's position controller.
-      target += world.wind * (0.012 * sin(now * 0.7))
-      target += V(0.006 * sin(now), 0.019 * cos(2.7 * now), 0.007 * sin(now * 0.6))
-      target += V(rng.sample(), rng.sample(), rng.sample()) * 0.018
-      target += world.obstaclePush(at: position)
     }
+    // Bound the integrated hover bias as well as its instantaneous
+    // speed. A small persistent trim input settles to a fixed offset.
+    var bias = V.zero
+    if flight == .flying {
+      bias = world.wind * (0.012 * sin(now * 0.7))
+      bias += V(0.006 * sin(now), 0.019 * cos(2.7 * now), 0.007 * sin(now * 0.6))
+      bias += V(rng.sample(), rng.sample(), rng.sample()) * 0.018
+      let norm = (bias * bias).sum().squareRoot()
+      if norm > StationHold.floor { bias *= StationHold.floor / norm }
+      bias += world.obstaclePush(at: position)
+    }
+    filteredBias += (bias - filteredBias) * (dt / 0.10)
+    let residual = holdLost ? V.zero : filteredBias - trim / StationHold.restoration
+    if holdLost { target += bias }
+    trim += residual * dt
     let old = position
+    var acceleration = (target - servo) / 0.16
+    if draught != nil {
+      acceleration.x = min(0.9, max(-0.9, (target.x - servo.x) / 0.22))
+    }
+    servo += acceleration * dt
+    velocity = servo + residual
+    position += velocity * dt
     if let draught {
-      // Retain the velocity servo but limit available lateral brake.
-      // The changing air continues to act while the controller brakes.
-      let control = min(0.9, max(-0.9, (target.x - velocity.x) / 0.22))
       let wind = draught.change(z: position.z, elapsed: now - gustAt)
-      let forced = Draught.change(speed: velocity.x, wind: wind, k: draught.k,
-        control: control, dt: dt)
-      velocity += (target - velocity) * (dt / 0.16)
-      velocity.x = forced.speed
-      position += velocity * dt
-      position.x = old.x + forced.distance
-    } else {
-      velocity += (target - velocity) * (dt / 0.16)
-      position += velocity * dt
+      position.x += gust.advance(wind: wind, k: draught.k, failed: holdLost, dt: dt)
+      velocity.x += gust.velocity
     }
     let h = profile.yawEnvelope(heading: yaw, uncertainty: abs(yawSpeed) * dt)
     if flight == .flying {
@@ -370,6 +391,10 @@ public actor SimulatedDrone: Drone {
     if position.y <= ground && flight == .landing {
       position.y = ground
       velocity = .zero
+      servo = .zero
+      trim = .zero
+      filteredBias = .zero
+      gust = GustResponse()
       flight = .grounded
       recording = false
       yawSpeed = 0
@@ -388,7 +413,7 @@ public actor SimulatedDrone: Drone {
           batteryPercent: battery, batteryCritical: battery <= 10,
           height: position.y - world.launch.position.y,
           velocity: v, attitude: .init(0, yaw, 0), gimbalPitch: pitch, recording: recording,
-          sourceOrder: order, landingDemanded: battery <= 10))
+          sourceOrder: order, landingDemanded: battery <= 10 || holdLost))
       nextSample = now + 0.049
     }
     while let t = samples.first, t.receivedAt <= now {
