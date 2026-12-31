@@ -23,7 +23,8 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
 
@@ -54,7 +55,14 @@ from app.services.errors import (
     UnauthorizedError,
 )
 from app.services.public_parcels import PublicParcels
-from app.services.ratelimit import RateLimited, RateLimits, client_key, limits_of
+from app.services.ratelimit import (
+    Limit,
+    RateLimited,
+    RateLimits,
+    TokenBucket,
+    client_key,
+    limits_of,
+)
 from app.services.text_encoder import LazyTextEncoder, TextEncoderUnavailableError
 from app.services.urls import UrlValidationError
 from app.storage import StorageUnavailableError
@@ -199,17 +207,59 @@ async def warm_routes(app: FastAPI) -> None:
     logger.info("route tables built in %.0f ms", (time.perf_counter() - started) * 1000)
 
 
+DATABASE_ERRORS = (OperationalError, InterfaceError, PoolTimeout)
+
+
+def connection_failure(error: Exception) -> bool:
+    if isinstance(error, PoolTimeout):
+        reason = type(error).__name__
+    elif isinstance(error, (OperationalError, InterfaceError)):
+        state = getattr(error.orig, "sqlstate", None)
+        # Connect failures can occur before the driver has a SQLSTATE or a statement.
+        if not (
+            error.connection_invalidated
+            or (not state and not error.statement)
+            or (state and state.startswith("08"))
+            or state in {"57P01", "57P02", "57P03", "53300"}
+        ):
+            return False
+        reason = type(error.orig).__name__
+    else:
+        return False
+    logger.warning("Database unavailable: %s", reason)
+    return True
+
+
+def unavailable() -> JSONResponse:
+    response = _problem(503, "Temporarily unavailable", code="database_unavailable")
+    response.headers["Retry-After"] = "60"
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def check_database(app: FastAPI) -> None:
+    from app.api.deps import _db
+    from app.services.organizations import check_sync
+
+    sessions = app.dependency_overrides.get(_db, _db)()
+    try:
+        check_sync(next(sessions), app.state.settings)
+    finally:
+        sessions.close()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if app.state.settings.organizations:
-        from app.api.deps import _db
-        from app.services.organizations import check_sync
-
-        sessions = app.dependency_overrides.get(_db, _db)()
         try:
-            check_sync(next(sessions), app.state.settings)
-        finally:
-            sessions.close()
+            check_database(app)
+        except DATABASE_ERRORS as error:
+            if not app.state.settings.database_outages:
+                raise
+            if not connection_failure(error):
+                raise
+            # Never serve application requests before the startup invariant holds.
+            app.state.pending_sync = asyncio.Lock()
     warm = app.state.settings.api_warm_start
     if warm:
         await warm_routes(app)
@@ -338,6 +388,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "application/octet-stream"),
     )
 
+    if settings.docs_csp != "off":
+        from app.services.docs_csp import docs_policy
+
+        docs_header = "Content-Security-Policy"
+        if settings.docs_csp == "report":
+            docs_header += "-Report-Only"
+        docs_value = docs_policy()
+
+    reports = TokenBucket(Limit(burst=20, per_minute=10))
+
     @app.middleware("http")
     async def guard_requests(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
@@ -353,6 +413,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status.HTTP_403_FORBIDDEN, "Forbidden", "Outside the modeling worker's scope."
             )
         path = request.url.path
+        if settings.csp_reports and path == "/api/v1/csp-report" and request.method == "POST":
+            try:
+                reports.take("global")
+            except RateLimited as limited:
+                return _rate_limited(limited)
+            length = request.headers.get("content-length")
+            if length is None:
+                return Response(status_code=411)
+            if not length.isdecimal() or len(length) > 4 or int(length) > 8192:
+                return Response(status_code=413)
+            size = 0
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > 8192:
+                    return Response(status_code=413)
+            # Even a directive name is untrusted. Count only, with no client identifier.
+            logger.info("CSP violation")
+            return Response(status_code=204)
         if path.startswith("/api/v1/shares/open") and not settings.organizations:
             path = ""
         if path.startswith("/api/v1/billing/webhook") and settings.billing == "off":
@@ -376,7 +454,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "Request body too large",
                     f"Requests here may carry at most {cap} bytes.",
                 )
-        return await call_next(request)
+        if not settings.database_outages:
+            return await call_next(request)
+        try:
+            pending = app.state.pending_sync
+            if pending and path not in ("/healthz", "/api/v1/health/live"):
+                if pending.locked():
+                    return unavailable()
+                async with pending:
+                    if app.state.pending_sync:
+                        await asyncio.to_thread(check_database, app)
+                        app.state.pending_sync = None
+            return await call_next(request)
+        except DATABASE_ERRORS as error:
+            if not connection_failure(error):
+                raise
+            return unavailable()
 
     app.add_middleware(
         CORSMiddleware,
@@ -417,6 +510,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> Response:
         started = time.perf_counter()
         response = await call_next(request)
+        if settings.docs_csp != "off" and request.url.path in (
+            app.docs_url,
+            app.swagger_ui_oauth2_redirect_url,
+        ):
+            response.headers[docs_header] = docs_value
         elapsed_ms = (time.perf_counter() - started) * 1000
         response.headers["Server-Timing"] = f"app;dur={elapsed_ms:.1f}"
         if request.url.path.startswith(("/api/v1/land", "/api/v1/research", "/api/v1/workspaces")):
@@ -534,6 +632,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Read by app.api.deps._settings, so a test app built with explicit settings is
     # governed by them rather than by the process-wide lru_cached environment.
     app.state.settings = settings
+    app.state.pending_sync = None
     # Per app rather than per process, for the same reason: a test's app starts with full
     # buckets instead of whatever the previous test left in them.
     app.state.rate_limits = RateLimits()

@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.models.scene import AlertSpend
+from app.services import tenant_totals as totals
 
 #: Millionths of a dollar. Eight large stills and the longest answer cost about 6,000.
 RESERVE = 10_000
@@ -35,6 +36,8 @@ def cost(model: str, tokens_in: int, tokens_out: int) -> int:
 
 def left(db: Session, settings: Settings, now: datetime) -> bool:
     """Whether one more check fits in today's limit."""
+    if totals.scoped(db):
+        return totals.total(db, "alerts", now=now) + RESERVE <= cap(settings)
     row = db.get(AlertSpend, now.date(), populate_existing=True)
     return (row.micros if row else 0) + RESERVE <= cap(settings)
 

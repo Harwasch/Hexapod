@@ -320,7 +320,7 @@ def roster(db: DbSession, sid: UUID) -> list[Sensor]:
                 Sensor.scene_id == sid,
                 Sensor.bridge_slot.is_not(None),
                 ~Sensor.retired,
-                Sensor.id.not_in(deleted_sensors(sid)),
+                Sensor.id.not_in(deleted_sensors(db, sid)),
             )
             .order_by(Sensor.bridge_slot)
         )

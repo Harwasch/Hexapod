@@ -268,6 +268,10 @@ class Settings(BaseSettings):
     land_oidc_jwks_url: str | None = None
 
     # Independent rollouts. Billing uses organization membership and audit.
+    csp_reports: bool = False
+    docs_csp: Literal["off", "report", "enforce"] = "off"
+    database_outages: bool = False
+    tenant_rls: bool = False
     organizations: bool = False
     organization_plans: dict[str, dict[str, int]] = Field(default_factory=dict)
     customer_owned_teams: int = Field(default=3, ge=0)

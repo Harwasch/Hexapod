@@ -223,3 +223,5 @@ and checks that adding a new host or SDK client changes the result.
 | Recheck before retrying an estimate or reserving the charge.      | P5, P6 | `test_withdraw_at_preflight`                      |
 | Recheck after reservation before sending a paid request.          | P7     | `test_withdraw_after_reservation`                 |
 | Preserve the existing run when data rights are off.               | P8     | `test_count_reserve_stream_settle_then_responses` |
+
+See [operations rules](OPERATIONS_RULES.md) for section 9.

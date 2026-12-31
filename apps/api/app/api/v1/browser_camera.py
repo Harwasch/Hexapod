@@ -19,7 +19,7 @@ import hashlib
 import time
 from datetime import datetime, timedelta
 from typing import Annotated, Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response
 from pydantic import Field
@@ -141,15 +141,19 @@ def link_browser_camera(
         # Nothing there yet: the phone that scans it may see what it made. A place that
         # already holds something is not shown to whoever holds the code.
         scopes.append(guest_scans.VIEW)
-    row, key = place_keys.issue(
-        db,
-        owner_id=place.owner_id,
-        scene_id=scene_id,
-        label="Browser camera",
-        scopes=scopes,
-        ttl=LINK_TTL,
-    )
-    code, expires = None, row.expires_at
+    if db.info.get("camera_parent"):
+        _, expires, key = place_keys.pinned_camera(db)
+    else:
+        row, key = place_keys.issue(
+            db,
+            owner_id=place.owner_id,
+            scene_id=scene_id,
+            label="Browser camera",
+            scopes=scopes,
+            ttl=LINK_TTL,
+        )
+        expires = row.expires_at
+    code = None
     if place.phone_owned:
         code, expires = place_pairing.issue(db, place)
     db.commit()
@@ -191,7 +195,7 @@ def join_browser_camera(
             Sensor.kind == KIND,
             Sensor.device_hash == digest,
             ~Sensor.retired,
-            Sensor.id.not_in(deleted_sensors(scene_id)),
+            Sensor.id.not_in(deleted_sensors(db, scene_id)),
         )
     )
     if row is None:
@@ -227,7 +231,9 @@ def add_browser_recording(
     response.headers["Cache-Control"] = "no-store"
     place = scene(db, scene_id)
     sensor = db.scalar(
-        select(Sensor).where(Sensor.id == sensor_id, Sensor.id.not_in(deleted_sensors(scene_id)))
+        select(Sensor).where(
+            Sensor.id == sensor_id, Sensor.id.not_in(deleted_sensors(db, scene_id))
+        )
     )
     if sensor is None or sensor.scene_id != scene_id or sensor.kind != KIND or sensor.retired:
         raise NotFoundError("browser camera", sensor_id)
@@ -241,6 +247,7 @@ def add_browser_recording(
         db,
         CaptureCreate(
             name="Browser camera",
+            slug=f"browser-camera-{uuid4().hex}" if settings.tenant_rls else None,
             kind="video",
             sensor=KIND,
             captured_at=value.started_at,
@@ -251,6 +258,7 @@ def add_browser_recording(
                 "durationS": value.duration_s,
             },
         ),
+        owner=place.owner_id if settings.tenant_rls else FOUNDER_ACCOUNT_ID,
     )
     capture.owner_id = place.owner_id
     if settings.organizations:

@@ -12,6 +12,7 @@ forgets nothing. Only customers are counted: the founder and the machines are no
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Sequence
 from datetime import timedelta
@@ -27,6 +28,7 @@ from app.models.base import utcnow
 from app.models.enums import UploadStatus
 from app.models.scan_request import ScanRequest
 from app.models.scene import Scene, SceneScan
+from app.services import tenant_totals as totals
 from app.services.entitlements import daily_signups, limits, plan_for, read_only, state, status_at
 from app.services.errors import ForbiddenError, InvalidInputError
 from app.services.ratelimit import RateLimited
@@ -59,6 +61,21 @@ def personal_plan(db: Session, person_id: uuid.UUID, settings: Settings) -> str:
     return plan_for(settings, home) if home else "default"
 
 
+def personal_cap(
+    db: Session, settings: Settings, who: uuid.UUID, field: Literal["build", "owner"]
+) -> int:
+    # Map plans to budgets in the application. Only the effective number crosses scope.
+    def cap(plan: str) -> int:
+        tier = limits(settings, plan)
+        return tier.daily_builds if field == "build" else tier.owned_teams
+
+    choices = {
+        plan: cap(plan) for plan in set(settings.organization_plans) | set(settings.billing_plans)
+    }
+    value = totals.number(db, "personal", who=who, bucket=json.dumps(choices))
+    return int(value) if value is not None else cap("default")
+
+
 def spend(
     db: Session,
     settings: Settings,
@@ -81,14 +98,22 @@ def spend(
             check_free_capacity(db, account.id, settings)
         if kind == "build" and person_id:
             db.get_one(Person, person_id, with_for_update=True)
-            total = db.scalar(
-                select(func.count()).where(
-                    UsageEvent.person_id == person_id,
-                    UsageEvent.kind == kind,
-                    UsageEvent.at > utcnow() - DAY,
+            total = (
+                totals.total(db, "build", who=person_id)
+                if totals.scoped(db)
+                else db.scalar(
+                    select(func.count()).where(
+                        UsageEvent.person_id == person_id,
+                        UsageEvent.kind == kind,
+                        UsageEvent.at > utcnow() - DAY,
+                    )
                 )
             )
-            personal = limit_of(settings, kind, personal_plan(db, person_id, settings))
+            personal = (
+                personal_cap(db, settings, person_id, "build")
+                if totals.scoped(db)
+                else limit_of(settings, kind, personal_plan(db, person_id, settings))
+            )
             if settings.billing != "off":
                 personal = max(personal, limit_of(settings, kind, plan))
             if (total or 0) >= personal:
@@ -110,19 +135,32 @@ def admit_new_place(
     db: Session, settings: Settings, owner_id: uuid.UUID, *, locked_plan: str | None = None
 ) -> None:
     """How many places one customer keeps at once, checked before another is made."""
-    plan = locked_plan or "default"
-    if settings.organizations and locked_plan is None:
-        account = db.get_one(
-            Account,
-            owner_id,
-            with_for_update=settings.billing != "off",
-            populate_existing=settings.billing != "off",
+    places = (
+        totals.total(db, "places", who=owner_id)
+        if totals.scoped(db)
+        else db.scalar(
+            select(func.count()).where(Scene.owner_id == owner_id, Scene.deleted_at.is_(None))
         )
-        plan = plan_for(settings, account)
-    places = db.scalar(
-        select(func.count()).where(Scene.owner_id == owner_id, Scene.deleted_at.is_(None))
     )
-    if (places or 0) >= limits(settings, plan).places:
+    if settings.organizations and totals.scoped(db) and db.info["tenant_scope"][1]:
+        choices = {
+            tier: limits(settings, tier).places
+            for tier in set(settings.organization_plans) | set(settings.billing_plans)
+        }
+        value = totals.number(db, "place_limit", bucket=json.dumps(choices))
+        maximum = int(value) if value is not None else limits(settings).places
+    else:
+        plan = locked_plan or "default"
+        if settings.organizations and locked_plan is None:
+            account = db.get_one(
+                Account,
+                owner_id,
+                with_for_update=settings.billing != "off",
+                populate_existing=settings.billing != "off",
+            )
+            plan = plan_for(settings, account)
+        maximum = limits(settings, plan).places
+    if (places or 0) >= maximum:
         raise RateLimited(24 * 3600)
 
 
@@ -132,35 +170,50 @@ def admit_new_account(db: Session, settings: Settings) -> None:
     if settings.organizations:
         db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('new-accounts',0))"))
         stmt = stmt.where(Account.kind == "personal")
-    made = db.scalar(stmt)
+    made = (
+        totals.total(db, "signups", bucket="personal" if settings.organizations else None)
+        if totals.scoped(db)
+        else db.scalar(stmt)
+    )
     if (made or 0) >= daily_signups(settings):
         raise RateLimited(3600)
 
 
 def admit_owner(db: Session, settings: Settings, person: uuid.UUID) -> None:
     db.get_one(Person, person, with_for_update=True)
-    plan = personal_plan(db, person, settings)
-    count = db.scalar(
-        select(func.count())
-        .select_from(Membership)
-        .join(Account)
-        .where(
-            Membership.person_id == person,
-            Membership.role == "owner",
-            Account.principal_id.is_distinct_from(
-                select(Person.principal_id).where(Person.id == person).scalar_subquery()
-            ),
+    plan = "default" if totals.scoped(db) else personal_plan(db, person, settings)
+    count = (
+        totals.total(db, "owned", who=person)
+        if totals.scoped(db)
+        else db.scalar(
+            select(func.count())
+            .select_from(Membership)
+            .join(Account)
+            .where(
+                Membership.person_id == person,
+                Membership.role == "owner",
+                Account.principal_id.is_distinct_from(
+                    select(Person.principal_id).where(Person.id == person).scalar_subquery()
+                ),
+            )
         )
     )
-    if (count or 0) >= limits(settings, plan).owned_teams:
+    if totals.scoped(db):
+        if (count or 0) >= personal_cap(db, settings, person, "owner"):
+            raise RateLimited(86400)
+    elif (count or 0) >= limits(settings, plan).owned_teams:
         raise RateLimited(86400)
 
 
 def admit_team(db: Session, settings: Settings, person: uuid.UUID) -> None:
     admit_owner(db, settings, person)
     db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('new-teams',0))"))
-    total = db.scalar(
-        select(func.count()).where(Account.kind == "team", Account.created_at > utcnow() - DAY)
+    total = (
+        totals.total(db, "signups", bucket="team")
+        if totals.scoped(db)
+        else db.scalar(
+            select(func.count()).where(Account.kind == "team", Account.created_at > utcnow() - DAY)
+        )
     )
     if (total or 0) >= settings.new_teams_per_day:
         raise RateLimited(86400)
@@ -172,13 +225,24 @@ def reserve_delivery(
     # The caller holds the organization lock. Serialize the two cross-tenant limits too.
     for key in (str(sender), address_hash):
         db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,1))"), {"key": key})
-    counts = db.execute(
-        select(
-            func.count().filter(InviteDelivery.account_id == org),
-            func.count().filter(InviteDelivery.sender_id == sender),
-            func.count().filter(InviteDelivery.address_hash == address_hash),
-        ).where(InviteDelivery.sent_at > utcnow() - DAY)
-    ).one()
+    if totals.scoped(db):
+        counts = db.execute(
+            select(
+                func.count().filter(InviteDelivery.account_id == org),
+                func.public.teloverse_total("sender", func.statement_timestamp(), sender, None),
+                func.public.teloverse_total(
+                    "address", func.statement_timestamp(), None, address_hash
+                ),
+            ).where(InviteDelivery.sent_at > utcnow() - DAY)
+        ).one()
+    else:
+        counts = db.execute(
+            select(
+                func.count().filter(InviteDelivery.account_id == org),
+                func.count().filter(InviteDelivery.sender_id == sender),
+                func.count().filter(InviteDelivery.address_hash == address_hash),
+            ).where(InviteDelivery.sent_at > utcnow() - DAY)
+        ).one()
     if (
         counts[0] >= settings.invite_organization_per_day
         or counts[1] >= settings.invite_sender_per_day

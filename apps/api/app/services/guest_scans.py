@@ -37,6 +37,7 @@ from app.models.base import utcnow
 from app.models.enums import UploadStatus
 from app.models.scene import Scene, SceneScan, Sensor
 from app.services import audit, browser_scan, place_keys, place_retention, usage
+from app.services import tenant_totals as totals
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.ratelimit import RateLimited
 
@@ -61,6 +62,8 @@ LINK = "camera:link"
 
 
 def used_today(db: Session) -> int:
+    if totals.scoped(db):
+        return totals.total(db, "guest", who=GUEST_ACCOUNT_ID)
     return (
         db.scalar(
             select(func.count()).where(

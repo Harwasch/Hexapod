@@ -11,6 +11,7 @@ from app.config import Settings
 from app.models import Capture, CaptureDevice, Site
 from app.models.scene import Scene, SceneScan
 from app.services import epochs
+from app.services import tenant_totals as totals
 from app.services.errors import ConflictError, NotFoundError, UnauthorizedError
 
 ORIGIN = "phone-key"
@@ -66,10 +67,15 @@ def creation_budget(db: Session, settings: Settings, *, starting_scene: bool = F
     # Serialize phone entry points until their creation commits, so concurrent
     # first requests cannot exceed the shared rolling daily limit.
     db.execute(text("SELECT pg_advisory_xact_lock(7241923401)"))
-    since = datetime.now(tz=UTC) - timedelta(hours=24)
-    recent = db.scalar(
-        select(func.count(Capture.id)).where(
-            Capture.metadata_["origin"].as_string() == ORIGIN, Capture.created_at >= since
+    now = datetime.now(tz=UTC)
+    since = now - timedelta(hours=24)
+    recent = (
+        totals.total(db, "phone", now=now)
+        if totals.scoped(db)
+        else db.scalar(
+            select(func.count(Capture.id)).where(
+                Capture.metadata_["origin"].as_string() == ORIGIN, Capture.created_at >= since
+            )
         )
     )
     used = recent or 0
@@ -78,18 +84,22 @@ def creation_budget(db: Session, settings: Settings, *, starting_scene: bool = F
         # room admission only. Raw uploads keep their existing budget, and
         # a linked archive counts once through the capture query above.
         used += (
-            db.scalar(
-                select(func.count(SceneScan.id))
-                .join(Scene)
-                .where(
-                    Scene.phone_owned,
-                    SceneScan.capture_id.is_(None),
-                    SceneScan.started_at >= since,
-                    # A visit that named an existing place is not a new room.
-                    ~SceneScan.joined,
+            totals.total(db, "rooms", now=now)
+            if totals.scoped(db)
+            else (
+                db.scalar(
+                    select(func.count(SceneScan.id))
+                    .join(Scene)
+                    .where(
+                        Scene.phone_owned,
+                        SceneScan.capture_id.is_(None),
+                        SceneScan.started_at >= since,
+                        # A visit that named an existing place is not a new room.
+                        ~SceneScan.joined,
+                    )
                 )
+                or 0
             )
-            or 0
         )
     if used >= settings.api_phone_daily_captures:
         raise ConflictError(

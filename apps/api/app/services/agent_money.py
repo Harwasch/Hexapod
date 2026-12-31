@@ -11,6 +11,7 @@ from app.config import Settings
 from app.models.agent_run import LIVE_STATUSES, AgentCharge, AgentCredit, AgentRun
 from app.models.base import utcnow
 from app.schemas import agent_run as s
+from app.services import tenant_totals as totals
 from app.services.agent_machines import MACHINE_CPU, MACHINE_MEMORY_MIB
 from app.services.errors import ConflictError, ForbiddenError, InvalidInputError, NotFoundError
 
@@ -85,6 +86,8 @@ COST = func.coalesce(AgentCharge.actual_microusd, AgentCharge.reserved_microusd)
 
 
 def _total(db: Session, *, run_id: UUID | None = None) -> int:
+    if run_id is None and totals.scoped(db):
+        return totals.total(db, "agent")
     where = (
         AgentCharge.run_id == run_id
         if run_id is not None

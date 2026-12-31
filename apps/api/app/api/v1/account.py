@@ -214,6 +214,7 @@ def confirm_age(
     out. Only a yes is stored, with the minimum it was asked against."""
     if not value.confirmed:
         raise ForbiddenError(f"You must be {settings.customer_min_age} or older to use this.")
+    changed = False
     account = db.get(Account, caller.owner_id)
     if caller.person_id and account:
         person = db.get_one(Person, caller.person_id)
@@ -224,12 +225,19 @@ def confirm_age(
             if account.principal_id == person.principal_id:
                 account.age_confirmed_at = person.age_confirmed_at
                 account.age_minimum = person.age_minimum
-            db.commit()
+            changed = True
     elif caller.kind == "customer" and account is not None and account.age_confirmed_at is None:
         account.age_confirmed_at = utcnow()
         account.age_minimum = settings.customer_min_age
-        db.commit()
+        changed = True
     caller.age_confirmed = True
+    if changed:
+        # Read back under the same transaction-local scope before returning.
+        if settings.tenant_rls:
+            result = me(db, settings, caller)
+            db.commit()
+            return result
+        db.commit()
     return me(db, settings, caller)
 
 

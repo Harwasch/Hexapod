@@ -24,6 +24,7 @@ from app.models.base import utcnow
 from app.models.enums import CaptureKind, CaptureStatus, RunStatus
 from app.models.scene import Scene, SceneScan
 from app.services import bundle_segments, jobs, recipes
+from app.services import tenant_totals as totals
 
 logger = logging.getLogger(__name__)
 
@@ -150,6 +151,8 @@ def _photos(db: Session, scan: SceneScan) -> int:
 
 
 def _today(db: Session) -> int:
+    if totals.scoped(db):
+        return totals.total(db, "live")
     since = utcnow() - timedelta(hours=24)
     query = select(func.count(Job.id)).where(Job.recipe == RECIPE, Job.created_at >= since)
     return db.scalar(query) or 0

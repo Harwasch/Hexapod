@@ -28,6 +28,7 @@ from app.models.scan_request import ScanRequest
 from app.schemas.geojson import Footprint
 from app.schemas.scan_request import ScanRequestCreate, ScanRequestRead
 from app.services import audit, request_videos
+from app.services import tenant_totals as totals
 from app.services.errors import InvalidInputError
 from app.storage import ObjectStorage
 
@@ -113,6 +114,8 @@ def clean_outline(db: Session, boundary: str, timeout_ms: int) -> CleanOutline |
 
 def stored_today(db: Session) -> int:
     """Requests stored in the last 24 hours, by every client."""
+    if totals.scoped(db):
+        return totals.total(db, "requests")
     since = func.now() - text("interval '1 day'")
     return db.scalar(select(func.count()).where(ScanRequest.created_at > since)) or 0
 

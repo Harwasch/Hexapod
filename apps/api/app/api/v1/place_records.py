@@ -140,5 +140,9 @@ def lod_mesh(scene_id: UUID, level: int, db: SnapshotReader) -> Response:
 def update_place(scene_id: UUID, value: s.PlaceUpdate, db: DbSession) -> s.SceneRead:
     place = scene(db, scene_id, lock=True)
     place.keep_improving = value.keep_improving
+    if "tenant_scope" in db.info:
+        result = describe(db, place)
+        save(db)
+        return result
     save(db)
     return describe(db, place)

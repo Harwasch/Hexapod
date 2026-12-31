@@ -110,7 +110,7 @@ def find(db: DbSession, scene_id: UUID, draw_id: UUID, *, lock: bool = False) ->
 
 def shown(db: DbSession, scene_id: UUID, rows: Iterable[DrawView]) -> list[DrawView]:
     """Those drawn from no deleted scan. The purge deletes the others with their scan."""
-    gone = set(db.scalars(deleted_sensors(scene_id)))
+    gone = set(db.scalars(deleted_sensors(db, scene_id)))
     if gone and audit.enabled(db):
         hidden = {str(sensor_id) for sensor_id in gone}
         rows = (
@@ -180,7 +180,7 @@ def draw_status(
         .where(
             Sensor.scene_id == scene_id,
             ~Sensor.retired,
-            Sensor.id.not_in(deleted_sensors(scene_id)),
+            Sensor.id.not_in(deleted_sensors(db, scene_id)),
         )
         .order_by(Sensor.name, Sensor.id)
     )

@@ -64,7 +64,9 @@ jobs:
           FORCED: ${{ github.event.forced }}
           HEAD: ${{ github.sha }}
           DRAFT: ${{ github.event.pull_request.draft }}
+          BOT_FAST: ${{ vars.DEPENDABOT_FAST == 'true' && github.event.pull_request.user.login == 'dependabot[bot]' }}
         run: >-
+          if [ "$BOT_FAST" = true ]; then DRAFT=true; fi;
           python3 .github/scripts/ci_changes.py --event "$EVENT" --base "$BASE"
           --before "$BEFORE" --forced "$FORCED" --head "$HEAD" --draft "$DRAFT"
 

@@ -13,6 +13,7 @@ import numpy as np
 from fastapi import APIRouter, Request, Response
 from PIL import Image
 from sqlalchemy import String, cast, func, select, union
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api import gate
@@ -104,7 +105,7 @@ def observations(value: s.MatchScan | s.PlaceObservation) -> list[View]:
         raise InvalidInputError("Invalid RGB-D keyframe") from exc
 
 
-def unregistered(place: UUID) -> Any:
+def unregistered(db: Session, place: UUID) -> Any:
     """Publishers whose keyframes are not measured into the place frame, or are deleted.
 
     Approximate and hand-placed scenes are shown, but they never seed a match: a fit to
@@ -115,7 +116,7 @@ def unregistered(place: UUID) -> Any:
         SceneScan.sensor_id.is_not(None),
         (SceneScan.result == "unregistered") | SceneScan.placement.in_(("approximate", "hand")),
     )
-    return select(cast(union(deleted_sensors(place), guessed).subquery().c[0], String))
+    return select(cast(union(deleted_sensors(db, place), guessed).subquery().c[0], String))
 
 
 def current_keyframes(place: UUID) -> Any:
@@ -132,7 +133,7 @@ def cover_version(db: Session, place: UUID) -> int | None:
         Element.scene_id == place,
         Element.version.in_(current_keyframes(place)),
         Element.data["class_name"].as_string() == "keyframe",
-        func.split_part(Element.id, ":", 2).not_in(unregistered(place)),
+        func.split_part(Element.id, ":", 2).not_in(unregistered(db, place)),
     )
     return db.scalar(stmt)
 
@@ -161,9 +162,9 @@ def baseline(db: Session, place: UUID, sid: UUID | None = None) -> list[View]:
     if sid is None:
         # An unregistered visit's views sit in its own scan frame. Seeding a
         # match with them registered later revisits to the wrong origin.
-        stmt = stmt.where(func.split_part(Element.id, ":", 2).not_in(unregistered(place)))
+        stmt = stmt.where(func.split_part(Element.id, ":", 2).not_in(unregistered(db, place)))
     if sid:
-        if sid in db.scalars(deleted_sensors(place)):
+        if sid in db.scalars(deleted_sensors(db, place)):
             return []
         stmt = stmt.where(Element.id.startswith(f"kf:{sid}:"))
     views = []
@@ -686,7 +687,16 @@ def start_phone(
             device_hash=digest,
         )
         db.add(scan)
-        db.flush()
+        try:
+            db.flush()
+        except IntegrityError as exc:
+            if (
+                settings.tenant_rls
+                and getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
+                == "scene_scans_pkey"
+            ):
+                raise NotFoundError("scan", value.scan_id) from exc
+            raise
         # Kept from the start call: a provisional visit's match carries only keyframes.
         place_graph.remember_location(scan, value.location)
         place_graph.remember_session(db, scan, value)
