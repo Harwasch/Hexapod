@@ -96,7 +96,12 @@ public actor DroneExplorer: DroneExploring {
   private var dwellPicture: Double?
   private var steeringGoal: Point?
 
-  public init(trackerAware: Bool = true) { self.trackerAware = trackerAware }
+  private let overlap: TrackerOverlap?
+
+  public init(trackerAware: Bool = true, overlap: TrackerOverlap? = nil) {
+    self.trackerAware = trackerAware
+    self.overlap = trackerAware ? overlap : nil
+  }
 
   public func configure(mission: Mission, aircraftCeiling: Double, legalCeiling: Double)
     async throws
@@ -474,7 +479,7 @@ public actor DroneExplorer: DroneExploring {
       else {
         return skip(opening, at: now, goingHome: goingHome)
       }
-      transit = DoorTransit(opening, at: now)
+      transit = DoorTransit(opening, at: now, overlap: goingHome ? nil : overlap)
       guidance.passage = nil
       drift = DriftControl()
     }
@@ -483,7 +488,8 @@ public actor DroneExplorer: DroneExploring {
     let held = crossing.seconds
     var result = crossing.request(
       map: map, pose: pose, telemetry: telemetry,
-      profile: profile, now: now, measured: (0...0.15).contains(now - measuredAt))
+      profile: profile, now: now, measured: (0...0.15).contains(now - measuredAt),
+      field: survey?.landmarks)
     doorwayHoverSeconds += crossing.seconds - held
     transit = crossing
     if crossing.stage == .refused {
@@ -536,7 +542,20 @@ public actor DroneExplorer: DroneExploring {
   public func wish(pose: PoseEstimate, telemetry t: Telemetry, now: Double) -> FlightWish {
     // Clamp at the public boundary too, including early returns and
     // recovery. Only the guard can drive the final vertical exposure.
-    planWish(pose: pose, telemetry: t, now: now).keepingWalls()
+    let result = planWish(pose: pose, telemetry: t, now: now).keepingWalls()
+    // Check the final shaped direction and gimbal request together.
+    // Do not obstruct recovery, a return, or a committed straight crossing.
+    if let overlap, !returning, pass?.returning != true, transit == nil,
+      !positioning, !seekingLock, !padPass.active, pose.forApproach(at: now),
+      result.phase == .turn || result.phase == .explore,
+      let field = survey?.landmarks, let camera = pose.camera, let profile,
+      !overlap.permits(result, camera: camera, field: field, lens: profile.lens)
+    {
+      drift.brake()
+      sentMove = false
+      return .init(phase: .hover)
+    }
+    return result
   }
 
   private func planWish(pose: PoseEstimate, telemetry t: Telemetry, now: Double) -> FlightWish {
@@ -1073,7 +1092,7 @@ public actor DroneExplorer: DroneExploring {
             survey: survey, visited: visited, returnPath: routeHome,
             seconds: remaining - returnSeconds, infill: slow,
             lens: trackerAware ? profile.lens : nil, currentBound: pose.positionBound(age: age),
-            deferred: deferred, now: now)
+            deferred: deferred, now: now, overlap: overlap, camera: pose.camera)
           {
             path = routes.path(to: next.position)
             if !path.isEmpty {
