@@ -129,11 +129,11 @@ def test_unpaid_end(paid: TestClient, stripe: Stripe, db: Session) -> None:
         data = response.json()
         sub = data["data"][0]
         sub["cancellation_details"] = {"reason": reason}
-        sub["latest_invoice"].update(status=status, amount_remaining=remaining)
+        sub["latest_invoice"].update(status=status, amount_remaining=_remaining)
         return httpx.Response(200, json=data)
 
     state(paid).billing_client.transport = httpx.MockTransport(respond)
-    for status, remaining in [
+    for status, _remaining in [
         ("open", 100),
         ("paid", 0),
         ("open", 0),

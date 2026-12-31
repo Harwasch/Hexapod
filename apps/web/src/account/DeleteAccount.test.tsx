@@ -60,3 +60,19 @@ it("offers fresh sign-in and never replays deletion automatically", async () => 
   expect(signIn).toHaveBeenCalledTimes(1);
   expect(deletePerson).toHaveBeenCalledTimes(1);
 });
+
+it("does not submit an inferred successor when a new member joins during confirmation", async () => {
+  const { deletePerson } = open();
+  deletePerson
+    .mockResolvedValueOnce([decision])
+    .mockResolvedValueOnce([
+      { ...decision, members: [...decision.members, { personId: "b", name: "Bo" }] },
+    ]);
+  click("Delete account");
+  fireEvent.click(screen.getByRole("alertdialog").querySelectorAll("button")[1]!);
+  fireEvent.change(await screen.findByRole("combobox"), { target: { value: "a" } });
+  click("Continue");
+  click("Delete account");
+  expect(await screen.findByRole("option", { name: "Bo" })).toBeVisible();
+  expect(screen.getByRole("combobox")).toHaveValue("");
+});
