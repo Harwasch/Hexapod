@@ -42,6 +42,9 @@ typedef struct {
 typedef struct {
   int valid, matches, distant;
   double yaw, angularError, relative;
+  int landmarks, inliers, cells;
+  double rms;
+  DTPose resection;
 } DTField;
 DTField dt_field(DTState *, DTLens, const uint8_t *, double, DTPose, double, double, double,
                  float *, int, int);

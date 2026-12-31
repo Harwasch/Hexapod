@@ -62,6 +62,8 @@ public actor DroneTracker: DroneTracking {
   private(set) var evidence = Navigation.Evidence.none
   var distantBearings: Int { navigation.distant }
   var fieldBearings: Int { navigation.bearings }
+  private(set) var stereoPoints = 0
+  private(set) var stereoInliers = 0
   private let cameraOffset: SIMD3<Double>
 
   /// Vector from airframe centre to optical centre, in metres, in the
@@ -133,6 +135,8 @@ public actor DroneTracker: DroneTracking {
 
   public func track(_ frame: CameraFrame, telemetry: Telemetry?) -> PoseEstimate {
     evidence = .none
+    stereoPoints = 0
+    stereoInliers = 0
     let t = frame.time
     if let depth = pending, !(0...0.25).contains(t - depth.time) { pending = nil }
     let failure = PoseEstimate(time: t.isFinite ? t : 0, state: acquired ? .lost : .searching)
@@ -174,7 +178,9 @@ public actor DroneTracker: DroneTracking {
         guard field.valid >= 0, let coarse = navigation.coast(field, noise: noise) else {
           return failure
         }
-        estimate = coarse
+        stereoPoints = Int(field.landmarks)
+        stereoInliers = Int(field.inliers)
+        estimate = navigation.resection(field, prior: coarse, offset: cameraOffset) ?? coarse
         if field.valid > 0, field.relative > 0, coarse.usableLock {
           pending = DepthView(
             time: t, width: 64, height: 36, metres: map, lens: frame.lens,

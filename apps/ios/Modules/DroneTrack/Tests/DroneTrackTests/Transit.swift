@@ -162,3 +162,42 @@ private func start(_ n: MotionNoise) throws -> Navigation {
     if i > 5 { #expect(prediction == nil) }
   }
 }
+
+@Test func localResectionPreservesGlobalUncertainty() throws {
+  let n = try calibration()
+  var filter = try start(n)
+  let ok = filter.advance(packet(0.1), at: 0.1, launch: 0, noise: n)
+  #expect(ok)
+  var observation = DTField()
+  observation.valid = 1
+  observation.matches = 120
+  observation.landmarks = 90
+  observation.cells = 8
+  let coast = filter.coast(observation, noise: n)
+  let prior = try #require(coast)
+  let p = try #require(prior.body).position
+  observation.resection.p = DTVec(x: p.x + 0.01, y: p.y, z: p.z - 0.09)
+  observation.resection.w = 1
+  let arm = XYZ(0, 0, -0.09)
+  // A dense depth image and lots of good bearings alone cannot lock.
+  #expect(filter.resection(observation, prior: prior, offset: arm) == nil)
+  observation.inliers = 65
+  let measured = try #require(filter.resection(observation, prior: prior, offset: arm))
+  #expect(measured.source == .camera && measured.usableLock)
+  #expect(measured.positionBound(age: 0) >= prior.positionBound(age: 0))
+  let body = try #require(measured.body)
+  #expect(abs(body.position.x - p.x - 0.01) < 1e-8)
+  #expect(abs(body.position.z - p.z) < 1e-8)
+  for i in 0..<6 {
+    var bad = observation
+    switch i {
+    case 0: bad.inliers = 23
+    case 1: bad.cells = 4
+    case 2: bad.rms = .nan
+    case 3: bad.resection.p.x += 1
+    case 4: bad.resection.p.y = .infinity
+    default: bad.resection.w = 0
+    }
+    #expect(filter.resection(bad, prior: prior, offset: arm) == nil)
+  }
+}

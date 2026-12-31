@@ -106,15 +106,18 @@ inline bool surrounded(const Image &image, Pixel p) {
 // In a wide view check an extended collar for flat gaps. Near the
 // horizon also reject thin slivers by requiring signal inside the
 // match, away from the edge that drove correlation.
-inline bool interior(const Image &image, Pixel p, V direction) {
-  // With only coarse pose support, keep the horizon and silhouettes
-  // for bearings. A ray with less than a quarter of its length down
-  // amplifies height uncertainty by over four on a horizontal plane.
-  // Even a strong stereo peak may come from the foliage around a gap.
-  if (direction.y <= 0.25 * norm(direction))
+inline bool interior(const Image &image, Pixel p, V direction, bool field) {
+  // A sliver of sky between terrain and a far tree can be narrower
+  // than a patch. Limit height-error amplification on horizontal
+  // surfaces to three across the whole texture neighbourhood.
+  if (!field && direction.y > 0.25 * norm(direction))
+    return true;
+  if (field && direction.y <= norm(direction) / 3 + 12 / image.k.fy)
     return false;
-  const bool grazing = direction.y < 0.30 * norm(direction);
-  const int radius = grazing ? 12 : 4;
+  // A wall rim can also contaminate a fully registered view. Check
+  // beyond both sides of the patch wherever the sky could be in view.
+  const bool grazing = direction.y < 0.45 * norm(direction);
+  const int radius = grazing ? 12 : 8;
   if (!image.k.inside(p, radius + 3))
     return false;
   const int w = image.k.w;
@@ -219,7 +222,9 @@ struct Window {
   double measure(Observation &now, float *out, int width, int height, double spinSigma,
                  double speedNoise = 0, double yawNoise = 0, const Image *raw = nullptr) {
     // Pick two independent baselines with overlapping fields of view.
-    if (now.time - lastDepth < 0.30 - 1e-9)
+    // Broad views have fewer frames with usable parallax. Spend the
+    // dense search budget on each fresh exposure up to 10 Hz.
+    if (now.time - lastDepth < (raw ? 0.10 : 0.30) - 1e-9)
       return 0;
     // Alternate working distances. A long baseline is useful for
     // distant ground, but the same motion can double the apparent
@@ -256,7 +261,7 @@ struct Window {
     nextPhase = (nextPhase + 1) % 2;
 
     const Camera &k = now.image.k;
-    int count = 0;
+    int count = 0, tracked = 0;
     double variance = 0;
     // Two poses carry spin-scale error. Shared calibration bias cannot
     // be divided by the number of successful patch matches.
@@ -265,7 +270,7 @@ struct Window {
     const double translation = speedNoise * std::sqrt(0.1 * duration) / baseline;
     const double anglePixels = yawNoise * std::sqrt(duration) * k.fx;
     // On a sparse first pass check the complementary sites too.
-    for (int pass = 0; pass < 2 && count < 16; pass++)
+    for (int pass = 0; pass < 2 && (field || tracked < 16); pass++)
       for (int y = 0; y < height; y++)
         for (int x = (y + phase + pass) % 2; x < width; x += 2) {
           Pixel p = {(x + 0.5) * k.w / width - 0.5, (y + 0.5) * k.h / height - 0.5};
@@ -290,14 +295,26 @@ struct Window {
           double var = common * common + translation * translation +
                        (1 + anglePixels * anglePixels) * sa * sa +
                        0.25 * (v - u) * (v - u) / (u * u);
-          if (field && (var > 0.04 || !interior(texture, p, now.pose.q * r)))
+          if (field) {
+            if (var > 0.04)
+              continue;
+            // A silhouette can provide a repeatable 3D landmark but
+            // cannot clear the ray through its centre. Keep these two
+            // uses separate. Never publish such a point in the grid.
+            now.points.push_back({now.pose.world(r * z), p});
+          } else if (tracked++ % 2 == 0) {
+            // Preserve the optical observations for the sliding window
+            // independently of whether they can clear a voxel.
+            now.points.push_back({now.pose.world(r * z), p});
+          }
+          if (!interior(texture, p, now.pose.q * r, field))
             continue;
           variance += var;
           out[y * width + x] = float(z);
-          if (count % 2 == 0)
-            now.points.push_back({now.pose.world(r * z), p});
           count++;
         }
+    if (!field && tracked >= 16)
+      lastDepth = now.time;
     if (count < 16)
       return 0;
     // Keep the working baseline while it still resolves this surface.

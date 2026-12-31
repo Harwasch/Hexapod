@@ -69,6 +69,46 @@ struct Field {
   Window stereo;
   std::optional<Observation> last;
 
+  // Use exclusively landmarks triangulated before this exposure.
+  // One vote per live patch even if it appears in several old images.
+  // A heading measurement or a stereo depth on its own is not a pose.
+  void resect(DTField &result, const Observation &now) const {
+    Matches all;
+    int budget = 540;
+    const auto &k = now.image.k;
+    std::array<bool, 60 * 34> used{};
+    for (auto it = stereo.history.rbegin(); it != stereo.history.rend() && budget > 0; ++it) {
+      if (now.time - it->time > 2.5)
+        break;
+      if (it->points.empty() || norm((it->pose.q.inverse() * now.pose.q).v) > .16)
+        continue;
+      Matches selected;
+      size_t n = std::min<size_t>(std::min(budget, 180), it->points.size());
+      for (size_t i = 0; i < n; ++i)
+        selected.push_back(it->points[i * it->points.size() / n]);
+      budget -= int(n);
+      auto matches = follow(it->image, it->pose, selected, now.image, now.pose, 4, .82);
+      for (auto &m : matches) {
+        auto &seen = used[int(m.pixel.y * 34 / k.h) * 60 + int(m.pixel.x * 60 / k.w)];
+        if (!seen) {
+          all.push_back(m);
+          seen = true;
+        }
+      }
+    }
+    if (all.size() < 24)
+      return;
+    auto fit = consensus(k, all, now.pose, false);
+    if (fit.count() < 24 || fit.count() * 2 < int(all.size()) || fit.cells < 5 || fit.rms > 1.48 ||
+        norm(fit.pose.p - now.pose.p) > .07 || norm((fit.pose.q.inverse() * now.pose.q).v) > .02)
+      return;
+    result.inliers = fit.count();
+    result.rms = fit.rms;
+    result.cells = fit.cells;
+    result.resection = fit.pose.ar();
+    result.valid = 1;
+  }
+
   DTField measure(Observation current, double scaleNoise, double speedNoise, double yawNoise,
                   float *depth, int width, int height) {
     DTField result{};
@@ -136,20 +176,22 @@ struct Field {
                      p[w - 1] + p[w + 1] + 18) /
                     36);
       }
-    if (result.matches >= 8) {
+    resect(result, filtered);
+    if (result.matches >= 8 || result.inliers > 0) {
       // Window positions share a common anchor. Relative scale error
       // and common-frame heading uncertainty remain in the depth error.
       result.relative =
           stereo.measure(filtered, depth, width, height, scaleNoise, speedNoise, yawNoise, &frame);
       if (result.relative > 0 && !result.valid) {
         unsigned regions = 0;
-        for (auto &point : filtered.points) {
-          auto p = point.pixel;
-          regions |= 1u << (int(4 * p.x / k.w) + 4 * int(3 * p.y / k.h));
-        }
+        for (int y = 0; y < height; ++y)
+          for (int x = 0; x < width; ++x)
+            if (depth[y * width + x] > 0)
+              regions |= 1u << (4 * x / width + 4 * (3 * y / height));
         result.valid = __builtin_popcount(regions) >= 5;
       }
     }
+    result.landmarks = int(filtered.points.size());
     stereo.append(filtered, 24);
     if (result.relative > 0 && !result.valid) {
       result.relative = 0;
