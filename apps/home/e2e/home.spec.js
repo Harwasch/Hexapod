@@ -555,3 +555,14 @@ test("a shared link has its picture, and an unknown address its own page", async
   await expect(page.locator("#c-hero")).toBeVisible();
   expect(await (await page.request.get("/robots.txt")).text()).toContain("Allow: /");
 });
+
+test("the smallest phone never scrolls sideways", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto("/");
+  await drawn(page, "c-hero");
+  for (const word of await page.locator(".vs h3").all())
+    expect(await word.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
+  expect(await sideways(page)).toBeLessThanOrEqual(0);
+  const right = (at) => page.locator(at).evaluate((e) => e.getBoundingClientRect());
+  expect((await right("nav [data-scan]")).left - (await right(".logo")).right).toBeGreaterThan(4);
+});

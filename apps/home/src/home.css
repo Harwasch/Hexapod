@@ -2180,3 +2180,17 @@ footer a:hover {
   padding: 0 24px;
   text-align: center;
 }
+
+/* the smallest phones, and a page zoomed far in */
+@media (max-width: 350px) {
+  .logo {
+    font-size: 18px;
+  }
+  nav .pill {
+    padding: 0 11px 0 8px;
+    font-size: 14px;
+  }
+  #home .vs h3 {
+    font-size: 15px;
+  }
+}
