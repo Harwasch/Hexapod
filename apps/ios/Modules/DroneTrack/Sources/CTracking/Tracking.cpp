@@ -156,6 +156,44 @@ Fit anchor(const DTState &s, const Image &frame, Pose seed, double &error, int r
   return consensus(frame.k, all, seed, false);
 }
 
+// On final descent the floor expands rapidly. Warp each independent
+// phone patch into the live camera using the measured landmark height.
+// A flat-floor assumption is only a search hypothesis. The original
+// metric 3D points, spatial spread and upright checks still decide PnP.
+Fit descent(const DTState &s, const Image &frame, Pose seed, double &error) {
+  Matches matches;
+  int tried = 0;
+  for (const auto &ref : s.spin) {
+    if (norm((ref.pose.q.inverse() * seed.q).v) > .42 || norm(ref.pose.p - seed.p) > 3)
+      continue;
+    auto n = std::min<size_t>(ref.points.size(), 300);
+    for (size_t j = 0; j < n; j++) {
+      V point = ref.points[j * ref.points.size() / n].point;
+      V q = seed.local(point);
+      if (q.z < .3 || point.y - seed.p.y < .6 * norm(q))
+        continue;
+      auto p = frame.k.project(q);
+      if (!frame.k.inside(p, 18))
+        continue;
+      auto patch = planePatch(ref, point, seed, frame.k, p);
+      if (patch.find(frame, p, 8, .82)) {
+        matches.push_back({point, p});
+        error = std::max(error, ref.uncertainty);
+      }
+      if (++tried >= 600)
+        break;
+    }
+    if (tried >= 600)
+      break;
+  }
+  auto fit = consensus(frame.k, matches, seed, false);
+  if (fit.count() < 24 || fit.count() * 2 < int(matches.size()) || fit.cells < 5 ||
+      fit.rms > 1.48 || norm(fit.pose.p - seed.p) > .07 ||
+      norm((fit.pose.q.inverse() * seed.q).v) > .04)
+    return {};
+  return fit;
+}
+
 // Under quick yaw constant image velocity is a poor seed. Relative heading
 // and body speed predict the approximate flow. The same PnP consensus is
 // required whether or not the prediction is available.
@@ -188,6 +226,14 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
     auto fix = s.pad.solve(s.spin, frame, s.guide.previous, error);
     s.spinError = error;
     return fix;
+  }
+  if (s.guide.previous.landing && guess.valid && (guess.camera.q * V{0, 0, 1}).y > .8) {
+    auto fit = descent(s, frame, guess.camera, error);
+    if (fit.count()) {
+      s.drift = 0;
+      s.spinError = error;
+      return fit;
+    }
   }
   auto pivot = guess.valid ? pivotSeed(s.spin, frame, s.guide) : std::nullopt;
   if (pivot) {
