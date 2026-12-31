@@ -12,16 +12,18 @@ from tests.test_places import rooms as rooms
 from tests.test_query_counts import counting
 from tests.test_scan_lockdown import ORIGIN, bearer, token
 from tests.test_scan_lockdown import locked as locked
+from tests.test_team_exit import state
 
 
 def test_signed_in_cost(locked: TestClient, engine: Engine, db: Session) -> None:
     subject = uuid4().hex
     h = bearer(token(subject, email="former@example.com"))
     assert locked.post("/api/v1/me/age", headers=h, json={"confirmed": True}).is_success
+    scope = int(state(locked).settings.tenant_rls)
     for route, count in [("me", 4), ("scenes", 6), ("sites", 3)]:
         with counting(engine) as statements:
             response = locked.get("/api/v1/" + route, headers=h)
-        assert response.is_success and len(statements) == count
+        assert response.is_success and len(statements) == count + scope
     db.add(
         ExpiredPrincipal(
             principal_id=principal_id(ORIGIN, subject), until_at=utcnow() + timedelta(hours=1)

@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import Engine
 
 LIFECYCLE = {
+    "test_join_rls",
     "test_ops_rls",
     "test_ops_walk",
     "test_ops_totals",
