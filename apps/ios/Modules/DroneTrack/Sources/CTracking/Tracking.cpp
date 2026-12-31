@@ -3,6 +3,7 @@
 #include "Pad.hpp"
 #include "Pivot.hpp"
 #include "Search.hpp"
+#include "Survey.hpp"
 using namespace vision;
 
 struct DTState {
@@ -10,6 +11,7 @@ struct DTState {
   Window window;
   Field field;
   Pad pad;
+  Survey survey;
   bool usablePicture = false;
   std::optional<Observation> last;
   std::vector<uint8_t> previous;
@@ -23,7 +25,7 @@ struct DTState {
   bool mapped = false, pivoted = false;
   double lastAnchor = -1e10;
   bool ephemeral = false;
-  double disagreement = 0;
+  double disagreement = 0, triangulatedSigma = 0;
   double lastSearch = -1e10;
   std::optional<Observation> pair;
   double interval = 0, drift = 0, retention = 1, spinError = 0;
@@ -57,9 +59,10 @@ void dt_reset(DTState *s) {
 }
 
 int dt_add(DTState *s, DTLens l, const uint8_t *y, DTLens dl, const float *depth, DTPose ar,
-           double uncertainty, double bound) {
+           double uncertainty, double bound, double time) {
   Pose pose(ar);
   Image frame(l, y);
+  s->survey.add(frame, pose, Camera(dl), depth, time, bound);
   auto points = lift(frame.corners(), frame.k, Camera(dl), depth, pose);
   if (points.size() < 12)
     return 0;
@@ -67,9 +70,19 @@ int dt_add(DTState *s, DTLens l, const uint8_t *y, DTLens dl, const float *depth
   return 1;
 }
 
+DTSurvey dt_survey(const DTState *s) { return s->survey.stats; }
+
 int dt_prepare(DTState *s, DTPose launch, DTVec offset, DTLens lens) {
   s->pad = {};
-  return s->pad.prepare(s->spin, Pose(launch), flip(offset), Camera(lens));
+  Pose camera(launch);
+  camera.p = camera.world(flip(offset));
+  auto result = s->pad.prepare(s->spin, Pose(launch), flip(offset), Camera(lens));
+  s->survey.prepare(s->spin, camera, Camera(lens), result != 0);
+  if (result && s->survey.ready) {
+    s->pad.bound = s->survey.bound;
+    return 0;
+  }
+  return result;
 }
 
 namespace {
@@ -152,6 +165,24 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
   s.ephemeral = false;
   s.mapped = s.pivoted = false;
   s.local = {};
+  s.triangulatedSigma = 0;
+  if (!s.pad.ready && s.survey.ready) {
+    auto &p = s.guide.previous;
+    if (p.grounded && std::isfinite(p.gimbal) && std::abs(p.gimbal) <= .25) {
+      Pose seed = s.pad.launch;
+      seed.q = seed.q * tilt(p.gimbal);
+      seed.p = seed.world(flip(p.offset));
+      s.drift = 0;
+      return s.survey.solve(frame, seed, s.triangulatedSigma);
+    }
+    if (guess.valid && s.guide.age < .4) {
+      auto fit = s.survey.solve(frame, guess.camera, s.triangulatedSigma);
+      if (fit.count()) {
+        s.drift = 0;
+        return fit;
+      }
+    }
+  }
   if (s.guide.previous.grounded) {
     s.drift = 0;
     auto fix = s.pad.solve(s.spin, frame, s.guide.previous, error);
@@ -514,6 +545,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   }
   // The measured pad discrepancy and the phone pose bound are
   // common to all points on a wall. Neither averages down with cells.
+  error = std::hypot(error, s->triangulatedSigma);
   if (prior.grounded) {
     double discrepancy = norm(fit.pose.p - arm - s->pad.launch.p);
     error = std::hypot(error, std::hypot(discrepancy, s->pad.bound) / 3);

@@ -45,6 +45,15 @@ public actor DroneTracker: DroneTracking {
   }
   public private(set) var startCheck = StartCheck.invalid
 
+  /// Whether a wider baseline could supply missing launch-facing ranges.
+  /// This never authorizes takeoff. Check startCheck and the live lock too.
+  public enum SpinStep: String, Sendable {
+    case left = "Step left"
+    case right = "Step right"
+    case relocate = "Move pad"
+  }
+  public private(set) var spinStep: SpinStep?
+  private(set) var survey = DTSurvey()
   private var engine: Engine?
   private var bridge = HoverBridge()
   private var pending: DepthView?
@@ -89,6 +98,8 @@ public actor DroneTracker: DroneTracking {
 
   public func begin(scan: SpinScan, profile: DroneProfile) throws {
     startCheck = .invalid
+    spinStep = nil
+    survey = DTSurvey()
     engine = nil
     pending = nil
     bridge = HoverBridge()
@@ -117,9 +128,8 @@ public actor DroneTracker: DroneTracking {
       usable += Int(
         dt_add(
           next.handle, lens, f.luma, depth, d.metres, pose, d.relativeError,
-          d.positionBound ?? .infinity))
+          d.positionBound ?? .infinity, f.lens.calibrated ? f.time : .nan))
     }
-    guard usable > 0 else { throw DroneFailure.refused("No usable spin landmarks") }
     if calibrated, let lens = profile.lens.checked(480, 270, count: 480 * 270) {
       let arm = DTVec(x: cameraOffset.x, y: cameraOffset.y, z: cameraOffset.z)
       switch dt_prepare(next.handle, pad, arm, lens) {
@@ -131,6 +141,18 @@ public actor DroneTracker: DroneTracking {
       }
     } else {
       startCheck = .calibration
+    }
+    survey = dt_survey(next.handle)
+    if !startCheck.goodEnough {
+      switch survey.step {
+      case -1: spinStep = .left
+      case 1: spinStep = .right
+      case 2: spinStep = .relocate
+      default: break
+      }
+    }
+    guard usable > 0 || startCheck.goodEnough else {
+      throw DroneFailure.refused("No usable spin landmarks")
     }
     engine = next
   }

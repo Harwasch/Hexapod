@@ -53,7 +53,12 @@ int dt_rotation(DTLens, const uint8_t *, const uint8_t *, double, double, double
 DTMapStats dt_stats(const DTState *);
 DTState *dt_create(void);
 void dt_free(DTState *);
-int dt_add(DTState *, DTLens, const uint8_t *, DTLens, const float *, DTPose, double, double);
+int dt_add(DTState *, DTLens, const uint8_t *, DTLens, const float *, DTPose, double, double,
+           double);
+typedef struct {
+  int lidar, near, middle, far, bearings, step;
+} DTSurvey;
+DTSurvey dt_survey(const DTState *);
 int dt_prepare(DTState *, DTPose, DTVec, DTLens);
 DTResult dt_track(DTState *, DTLens, const uint8_t *, double, DTPrior, float *, int, int);
 void dt_reset(DTState *);
