@@ -105,7 +105,8 @@ def operations() -> list[tuple[str, str]]:
 
 @pytest.fixture(scope="module")
 def surface_client() -> Iterator[TestClient]:
-    app = create_app(settings())
+    # Exercise phone authentication on the enabled mission route. Off always gives 404.
+    app = create_app(settings(drone_scans="on"))
 
     def no_db() -> None:
         pytest.fail("a refused phone request must not reach the database")
