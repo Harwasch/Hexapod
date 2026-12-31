@@ -11,7 +11,7 @@ import Testing
     let held = f.step(t, t == 1 ? .stop : .none)
     #expect(held.landing && held.action == .none && held.sticks == .neutral)
     #expect(held.helpReason == .landingSiteUnverified)
-    #expect(held.gimbalPitch == testProfile.gimbalRange.lowerBound)
+    #expect(held.gimbalPitch == -50 * Double.pi / 180)
   }
   f.view = PadImage(time: 7, source: .depth(1)).match()
   #expect(f.step(6).action == .land)
@@ -150,7 +150,7 @@ struct PadImage {
   f.prime()
   f.wish.phase = .goHome
   let crossing = f.step(0)
-  #expect(crossing.gimbalPitch == testProfile.gimbalRange.lowerBound)
+  #expect(crossing.gimbalPitch == -50 * Double.pi / 180)
   #expect(crossing.sticks.forward > 0 && crossing.sticks.forward <= 0.23)
   f.telemetry.velocity = [0, 0, -0.1]
   f.wish.phase = .land
@@ -317,8 +317,8 @@ private func lateReturn() -> Fixture {
   rejects { $0.camera.position.y = -2 }
   rejects { $0.centre.z = -0.15 }
   rejects {
-    $0.camera.rotation = [-0.5,0,0,0.75.squareRoot()]
-    $0.camera.position.z = 0.58
+    $0.camera.rotation = [-0.3,0,0,0.91.squareRoot()]
+    $0.camera.position.z = 1.43
     $0.frame.lens.fx = 0.6
     $0.frame.lens.fy = 0.6
   }

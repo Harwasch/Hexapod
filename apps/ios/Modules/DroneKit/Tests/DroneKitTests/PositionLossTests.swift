@@ -39,3 +39,101 @@ import Testing
   #expect(exhausted.landing && exhausted.needsHelp && exhausted.action == .none)
   #expect(f.step(11, .landHere).action == .land)
 }
+
+@Test func pictureModeCannotBeInferredFromMissingOrUnsolicitedImages() {
+  for required in [false, true] {
+    var f = Fixture(core: testCore(padPicture: required ? .required : .notConnected))
+    f.prime()
+    f.wish.phase = .land
+    f.showPad = false
+    var old = f
+    old.showPad = true
+    old.view = PadImage(time: 2).match()
+    old.space.shaft = .clear(surfaceHeight: -1, seenAt: 1.4999)
+    #expect((old.step(1).action == .land) == required)
+    var lost = f
+    lost.pose.state = .weak
+    #expect(lost.step(1).action == .none)
+    f.space.shaft = .clear(surfaceHeight: -1, seenAt: 1.5)
+    let result = f.step(1)
+    #expect(result.action == (required ? .none : .land))
+    #expect(result.mapOnly == !required)
+  }
+}
+
+@Test func oneShortFinalLookCannotBeRestartedByToggling() {
+  var f = Fixture()
+  f.prime()
+  f.showPad = false
+  f.telemetry.height = 1.3
+  f.pose.body?.position.y = 0.3
+  f.wish.phase = .land
+  #expect(f.step(0).gimbalPitch == -1)
+  f.wish.phase = .hover
+  f.wish.gimbalPitch = -1
+  #expect((f.step(0.1).gimbalPitch ?? -1) > -1)
+  f.wish.phase = .land
+  #expect(f.step(0.99).gimbalPitch == -1)
+  #expect((f.step(1).gimbalPitch ?? -1) > -1)
+  f.telemetry.gimbalPitch = -1
+  _ = f.step(2)
+  f.wish.phase = .hover
+  _ = f.step(4.95)
+  f.wish.phase = .land
+  #expect(f.step(5).sticks == .neutral)
+}
+
+@Test func approachPhotoCannotPayForTheBlindLastMetre() {
+  var image = PadImage(time: 1)
+  image.camera.rotation = [-0.42261826174069944,0,0,0.9063077870366499]
+  image.centre.z = -1.1
+  image.frame.lens.fx = 0.55
+  image.frame.lens.fy = 0.55 * 16 / 9
+  image.width = 0.59
+  let view = image.match()
+  #expect(view != nil)
+  #expect(view?.covers(.zero, radius: 0.32, since: 0) == false)
+  image.centre.z = 0
+  #expect(image.match() == nil)
+}
+
+@Test func driftMustFitTheMeasuredLandingSquare() {
+  for speed in [0.035, 0.1, 0.4] {
+    var f = Fixture()
+    f.prime()
+    f.wish.phase = .land
+    f.telemetry.velocity = [speed,0,0]
+    f.pose.velocity = f.telemetry.velocity
+    #expect((f.step(0).action == .land) == (speed < 0.1))
+  }
+}
+
+@Test func confirmationOnlyWithinCommittedDescent() {
+  for scenario in 0...7 {
+    var f = Fixture()
+    f.prime()
+    f.pose.velocityError = 0.01
+    f.showPad = false
+    var image = PadImage(time: 1)
+    image.width = 0.46
+    f.view = image.match()
+    #expect(f.step(0, .stop).action == .land)
+    if scenario != 1 { f.core.landAccepted(at: 1.01) }
+    f.view = nil
+    f.telemetry.flight = .landing
+    var confirmed = false
+    for tick in 1...41 {
+      let t = Double(tick) / 10
+      let y = -min(scenario == 2 ? 0.6 : 0.7, t * 0.35)
+      f.telemetry.height = y + 1
+      f.pose.body?.position.y = y
+      if scenario == 3 && tick == 12 { f.space.shaft = .blocked } else { f.space.shaft = nil }
+      if scenario == 4 { f.pose.body?.position.x = 0.10 * t }
+      if scenario == 5 && tick == 12 { f.pose.state = .lost } else { f.pose.state = .locked }
+      if scenario == 6 { f.telemetry.velocity = [0.2,0,0] }
+      if tick == (scenario == 7 ? 41 : 21) { f.telemetry.confirmationRequestedAt = 1 + t }
+      if f.step(t).action == .confirmLanding { confirmed = true }
+    }
+    #expect(confirmed == (scenario == 0), "scenario \(scenario)")
+  }
+}

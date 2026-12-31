@@ -17,6 +17,7 @@ public struct FlightGuardCore: Sendable {
     }
   }
 
+  public enum PadPicture: Sendable { case notConnected, required }
   public enum OperatorCommand: Sendable { case none, takeOff, stop, land, landHere }
   public enum Action: Sendable { case none, takeOff, land, confirmLanding, forceLand }
   public enum Reason: Sendable {
@@ -35,6 +36,9 @@ public struct FlightGuardCore: Sendable {
     public fileprivate(set) var gimbalPitch: Double?
     public fileprivate(set) var landing = false
     public fileprivate(set) var helpReason: HelpReason?
+    /// Compatibility runs cannot earn pad-picture bench credit.
+    public fileprivate(set) var mapOnly = false
+    public fileprivate(set) var carriedProof = false
     public var needsHelp: Bool { helpReason != nil }
     public var landed: Bool { reason == .landed && !landing }
   }
@@ -59,6 +63,11 @@ public struct FlightGuardCore: Sendable {
   }
 
   public let profile: DroneProfile
+  public let padPicture: PadPicture
+  private var steepSince: Double?
+  private var inspectionPitch: Double?
+  private var descentProof: DescentProof?
+  private var canConfirm = false
   private var boundary: MissionGuard
   private var inside: SIMD3<Double>?
   private var outsideAt: Double?
@@ -97,7 +106,9 @@ public struct FlightGuardCore: Sendable {
   private var previousEvidence = -Double.infinity
   private var progress: Double?
 
-  public init(profile: DroneProfile, controls: MissionControls? = nil) {
+  public init(profile: DroneProfile, controls: MissionControls? = nil,
+    padPicture: PadPicture = .notConnected) {
+    self.padPicture = profile.simulated ? padPicture : .required
     self.profile = profile
     boundary = MissionGuard(controls)
   }
@@ -157,6 +168,29 @@ public struct FlightGuardCore: Sendable {
     telemetry t: Telemetry, pictureAt: Double, space: any FreeSpace, appAt: Double,
     command: OperatorCommand = .none, returnSeconds: Double? = nil, returnBudget: ReturnBudget = .noKnownWayHome,
     landingView: LandingView? = nil, homeRoute: HomeRoute? = nil) -> Decision
+  {
+    inspectionPitch = nil
+    var result = decide(now: now, wish: wish, pose: pose, telemetry: t, pictureAt: pictureAt,
+      space: space, appAt: appAt, command: command, returnSeconds: returnSeconds,
+      returnBudget: returnBudget, landingView: landingView, homeRoute: homeRoute)
+    result.mapOnly = padPicture == .notConnected
+    if profile.simulated && start != nil {
+      // A nil pitch leaves the last command running on the aircraft.
+      if inspectionPitch == nil { result.gimbalPitch = 0 }
+      else if result.gimbalPitch == nil && steepSince != nil { result.gimbalPitch = 0 }
+      if result.action == .land, firstLand == now, result.helpReason == nil,
+        padPicture == .required, let view = landingView, let p = pose.body?.position,
+        (0...1.5).contains(p.y - view.surface.centre.y) {
+        descentProof = DescentProof(view: view, last: view.time)
+      }
+    }
+    return result
+  }
+
+  private mutating func decide(now: Double, wish: FlightWish, pose: PoseEstimate,
+    telemetry t: Telemetry, pictureAt: Double, space: any FreeSpace, appAt: Double,
+    command: OperatorCommand, returnSeconds: Double?, returnBudget: ReturnBudget,
+    landingView: LandingView?, homeRoute: HomeRoute?) -> Decision
   {
     let clockOK = now.isFinite && now >= 0 && now >= lastTime
     let time = clockOK ? now : max(0, lastTime)
@@ -229,10 +263,23 @@ public struct FlightGuardCore: Sendable {
     if image { lastPicture = pictureAt }
     let takingOff = start != nil && !flying && !airborne
     let validFlight = flying || ground || (takingOff && motion && t.flight == .takingOff && t.motorsOn == true)
-    // The map can veto a descent. Its timestamp alone cannot show that the
-    // pad is still empty. Never carry a match over to a different exposure.
+    let approach = max(profile.gimbalRange.lowerBound, min(profile.gimbalRange.upperBound, -50 * Double.pi / 180))
+    if motion, tracked, !coarse, !needsVisualLock {
+      inspectionPitch = approach
+      // One assumed one-second look per visit, including the gimbal slew.
+      if profile.simulated, flying, padPicture == .required, fresh(pose.time, 0.15),
+        let h = t.height, (1.2...1.5).contains(h),
+        wish.phase == .land || wish.phase == .done || landing != nil || seeking != nil || command == .stop {
+        steepSince = steepSince ?? time
+        if time - (steepSince ?? time) < 1 { inspectionPitch = profile.gimbalRange.lowerBound }
+      }
+    }
+    // Connection mode is fixed for this sortie. Missing pictures cannot downgrade it.
     let clear: Bool
-    if profile.simulated, motion, tracked, !needsVisualLock, pose.source == .camera,
+    if profile.simulated, padPicture == .notConnected, let p = pose.body?.position {
+      clear = safeShaft(p)
+    } else if profile.simulated, motion, tracked, !needsVisualLock, pose.source == .camera,
+      fresh(pictureAt, 0.15),
       let start, let p = pose.body?.position, p.valid, footprint.valid,
       let view = landingView, view.time == pictureAt, pose.time == view.time,
       view.camera == pose.camera, view.lens == profile.lens,
@@ -250,6 +297,17 @@ public struct FlightGuardCore: Sendable {
         clear = abs(y - view.surface.centre.y) <= view.surface.error + view.surface.relief
       }
     } else { clear = false }
+    canConfirm = false
+    if var proof = descentProof {
+      if tracked, !coarse, motion, !needsVisualLock, let p = pose.body?.position,
+        let v = t.velocity, v.valid, let launchTime = start,
+        proof.update(now: time, position: p, speed: v, radius: footprint.x,
+          launch: launchTime, shaft: space.landingShaft(at: p, halfExtents: footprint)) {
+        descentProof = proof
+        canConfirm = (0...0.35).contains(p.y - proof.view.surface.centre.y)
+          && (0...0.35).contains(t.height ?? .infinity)
+      } else { descentProof = nil }
+    }
     if command == .landHere { landing = .operatorLand }
     if command == .stop { landing = .stopped }
     let mandatory = t.confirmationRequestedAt != nil || t.flight == .landing || t.landingDemanded || t.batteryCritical || t.landingReason != nil
@@ -344,19 +402,19 @@ public struct FlightGuardCore: Sendable {
     // A planner request has no authority on the next tick. Only a person
     // can enter persistent seeking before there is a verified pad.
     let wantsPad = flying && seeking == nil && (wish.phase == .land || wish.phase == .done)
-    let nearPad = hypot(position.x - home.x, position.z - home.z) <= 0.4
+    let nearPad = hypot(position.x - home.x, position.z - home.z) <= 1.5
     let inspecting = profile.simulated && flying && nearPad && wish.phase == .goHome
     let turning = !wantsPad && seeking == nil && abs(wish.turn) > 0.1 && wish.phase != .hover
     var velocity = !turning && (wish.phase == .explore || wish.phase == .goHome) ? wish.velocity : .zero
     // Assumed simulated inspection pace, consistent with the explorer pad pass.
     if inspecting && velocity.length > 0.23 { velocity *= 0.23 / velocity.length }
-    // One assumed simulated baseline per continuous request. Keep both ends
-    // fixed in world space so repeated wishes cannot walk the aircraft away.
-    if !wantsPad { look = nil }
+    // Dropping a request for a frame does not buy another baseline.
+    if let pass = look, !wantsPad,
+      hypot(position.x - pass.origin.x, position.z - pass.origin.z) > 0.4 { look = nil }
     var lookDistance: Double?
     if wantsPad, profile.simulated, !clear, !coarse, tracked, let camera = pose.camera,
-      camera.rotation.unitRotation, camera.rotation.rotate([0, 0, -1]).y < -0.9,
-      let pitch = t.gimbalPitch, pitch <= -1, profile.gimbalRange.contains(pitch) {
+      camera.rotation.unitRotation, camera.rotation.rotate([0, 0, -1]).y <= -sin(.pi / 4),
+      let pitch = t.gimbalPitch, pitch <= -Double.pi / 4, profile.gimbalRange.contains(pitch) {
       let side = SIMD3(cos(body.rotation.heading), 0, sin(body.rotation.heading))
       let pass = look ?? (time: time, origin: position, side: side)
       look = pass
@@ -480,10 +538,10 @@ public struct FlightGuardCore: Sendable {
             space: space, measured: measured, clearance: box + SIMD3(0, discrepancy, 0),
             ceiling: ceiling, age: age, spare: seconds - reserve, full: full, brake: brake) {
           return Decision(reason: .battery, sticks: sticks,
-            gimbalPitch: nearPad ? profile.gimbalRange.lowerBound : nil)
+            gimbalPitch: nearPad ? approach : nil)
         }
         if !clear {
-          return Decision(reason: .battery, gimbalPitch: profile.gimbalRange.lowerBound,
+          return Decision(reason: .battery, gimbalPitch: inspectionPitch,
             helpReason: .landingSiteUnverified)
         }
       }
@@ -498,7 +556,13 @@ public struct FlightGuardCore: Sendable {
       return Decision(reason: .noWayHome, helpReason: .noWayHome)
     }
     if wantsPad {
-      if clear && momentum <= 0.03 {
+      // Charge the residual stop, including both horizontal half-bins of
+      // a rounded controller speed, to the actual verified footprint.
+      let brakingRadius = footprint.x + stop(momentum + hypot(0.05, 0.05))
+      let settled = padPicture == .required
+        ? landingView?.covers(position, radius: brakingRadius, since: start ?? time) == true
+        : momentum <= 0.1 && space.provesLanding(position, radius: brakingRadius, now: time)
+      if clear && settled {
         landing = .explorer
         return descend(time, t, down: false, canPush: flying, clear: true)
       }
@@ -509,9 +573,9 @@ public struct FlightGuardCore: Sendable {
         let v = body.rotation.boundedVelocity(direction, speed: pace)
         return Decision(reason: .explorer, sticks: Sticks(right: v.x / full.right,
           up: v.y / full.up, forward: -v.z / full.forward, turn: 0),
-          gimbalPitch: profile.gimbalRange.lowerBound, helpReason: .landingSiteUnverified)
+          gimbalPitch: inspectionPitch, helpReason: .landingSiteUnverified)
       }
-      return Decision(reason: .explorer, gimbalPitch: profile.gimbalRange.lowerBound,
+      return Decision(reason: .explorer, gimbalPitch: inspectionPitch,
         helpReason: clear ? nil : .landingSiteUnverified)
     }
     let currentBox = box + SIMD3(0, discrepancy, 0)
@@ -556,7 +620,7 @@ public struct FlightGuardCore: Sendable {
     if let seeking {
       guard let diversion, !blocked, seconds > reserve + diversion / returnSpeed + 3,
         travel(direction, diversion) >= diversion else {
-        return Decision(reason: seeking, gimbalPitch: profile.gimbalRange.lowerBound,
+        return Decision(reason: seeking, gimbalPitch: inspectionPitch,
           landing: true, helpReason: .noSafeDiversion)
       }
     }
@@ -581,7 +645,8 @@ public struct FlightGuardCore: Sendable {
     let scaled = bodyMotion / SIMD3(full.right, full.up, full.forward)
     let axes = scaled / max(1, scaled.max(), -scaled.min())
     let turn = coarse || seeking != nil || wish.phase == .hover ? 0 : min(1, max(-1, wish.turn / full.turn)) * pose.confidence
-    let pitch = inspecting ? profile.gimbalRange.lowerBound : wish.gimbalPitch.map { min(profile.gimbalRange.upperBound, max(profile.gimbalRange.lowerBound, $0)) }
+    let lower = profile.simulated ? max(profile.gimbalRange.lowerBound, -55 * Double.pi / 180) : profile.gimbalRange.lowerBound
+    let pitch = inspecting ? approach : wish.gimbalPitch.map { min(profile.gimbalRange.upperBound, max(lower, $0)) }
     return Decision(reason: seeking ?? .explorer,
       sticks: Sticks(right: axes.x, up: axes.y, forward: -axes.z, turn: turn),
       gimbalPitch: seeking == nil ? pitch : nil, landing: seeking != nil)
@@ -698,12 +763,13 @@ public struct FlightGuardCore: Sendable {
     // Recheck every attempt, including retries after an ACK. At the return
     // threshold ask for help while time remains. At hard reserve do not wait.
     guard clear || person || emergency else {
-      if profile.simulated { decision.gimbalPitch = profile.gimbalRange.lowerBound }
+      if profile.simulated { decision.gimbalPitch = inspectionPitch }
       return decision
     }
     if let request = t.confirmationRequestedAt, (0...0.5).contains(now - request),
-      canPush, t.flight == .landing, accepted != nil, (clear || person),
+      canPush, t.flight == .landing, accepted != nil, (clear || person || canConfirm),
       (person || now - lastLand >= 1) {
+      decision.carriedProof = canConfirm && !clear && !person
       decision.action = .confirmLanding
       lastLand = now
     } else if person && !waiting && canPush && accepted != nil {
@@ -715,6 +781,39 @@ public struct FlightGuardCore: Sendable {
       lastLand = now
     }
     return decision
+  }
+}
+
+private extension FreeSpace {
+  func provesLanding(_ position: SIMD3<Double>, radius: Double, now: Double) -> Bool {
+    guard radius.isFinite,
+      case .clear(let y, let seen) = landingShaft(at: position, halfExtents: SIMD3(repeating: radius))
+    else { return false }
+    return (0...0.5).contains(now - seen) && seen >= 0 && (0...100).contains(position.y - y)
+  }
+}
+
+/// A low confirmation can use only the original successful comparison.
+/// Bound the lateral path independently of the current tracked offset.
+/// No new LAND, automatic force, or renewal of the exposure time.
+private struct DescentProof: Sendable {
+  let view: LandingView
+  var last: Double
+  var drift = 0.0
+
+  mutating func update(now: Double, position p: SIMD3<Double>, speed: SIMD3<Double>,
+    radius: Double, launch: Double, shaft: LandingShaft) -> Bool {
+    guard (0...4).contains(now - view.time), (0...0.5).contains(now - last) else { return false }
+    switch shaft {
+    case .blocked: return false
+    case .clear(let y, _):
+      guard abs(y - view.surface.centre.y) <= view.surface.error + view.surface.relief else { return false }
+    case .unknown: break
+    }
+    drift += (now - last) * (hypot(speed.x, speed.z) + hypot(0.05, 0.05))
+    last = now
+    return view.covers(p, radius: radius, since: launch)
+      && view.covers(view.camera.position, radius: radius + drift, since: launch)
   }
 }
 
@@ -924,13 +1023,13 @@ public actor FlightGuard {
   /// A simulated test rig can supply monotonic seconds and drive tick() explicitly.
   /// Hardware always keeps the independent watchdog on system uptime.
   public init(drone: any Drone, controls: MissionControls? = nil,
-    clock: (@Sendable () -> Double)? = nil)
+    padPicture: FlightGuardCore.PadPicture = .notConnected, clock: (@Sendable () -> Double)? = nil)
   {
     manual = drone.profile.simulated && clock != nil
     let uptime: @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime }
     self.clock = manual ? (clock ?? uptime) : uptime
     self.drone = drone
-    core = FlightGuardCore(profile: drone.profile, controls: controls)
+    core = FlightGuardCore(profile: drone.profile, controls: controls, padPicture: padPicture)
   }
 
   /// Call on a fresh guard before connect(). Nil means there is no saved Neo 2

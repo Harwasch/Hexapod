@@ -49,9 +49,13 @@ hover. Verify that obstruction beneath the entire footprint prevents an unattend
 
 ## CONTRACT
 
-FlightGuard accepts an optional `landingView` on each `step` or phone `update`. Omission clears the
-evidence. Only simulation consumes it. The guard never infers clearance from bottom sensing,
-a previous LAND, or a recent map alone. The tracker and map must supply all of the following.
+Choose `padPicture` once when constructing FlightGuard or FlightGuardCore. For legacy
+simulation callers the default is `.notConnected`. Every decision reports `mapOnly` and
+a tracked camera pose plus a clear shaft at most 0.5 s old is required for ordinary LAND.
+Only `.required` can earn picture bench credit. Supply `landingView` on each `step` or
+`update`. Nil refuses a new ordinary LAND, even with fresh depth. No in-flight downgrade.
+Neither mode treats bottom sensing as proof. These changes are simulation only.
+The tracker and map must supply all of the following.
 
 - Build a `LandingSurface` for a contiguous square in spin X/Z, in metres, with centre Y at
   measured support. Use the current spin or registered depth since this takeoff. For depth,
@@ -75,7 +79,7 @@ a previous LAND, or a recent map alone. The tracker and map must supply all of t
 
 ### Simulated assumptions and bench test
 
-The comparison assumes a downward optical axis (world Y below −0.9), a projected span of at
+The comparison assumes a downward optical axis (depression at least 45°), a projected span of at
 least eight pixels per axis, luma 24–231, local contrast of at least 12 and exact agreement
 at every tested pixel. These are simulated rejection tests. Noise, codec changes and shadows
 can reject a clear pad. A monocular image cannot rule out subpixel wires, camouflage, an
@@ -91,11 +95,47 @@ retries. Measure clear-pad availability separately. No bench credit from simulat
 
 ### Simulated pad and return assumptions
 
-The guard caps the home pass within 40 cm horizontally at 0.23 m/s. An uncommitted explorer
-request can take one sideways look, up to 12 cm at 0.10 m/s, turning back after 1.5 s and
-ending at 3 s. It needs a downward camera and measured pitch at or below −1 rad, a complete
-sweep and more than 25 s beyond the return threshold. A matched pad needs speed at most
-0.03 m/s for an explorer landing.
+**Keep the pad clear.** Tell everyone nearby before approach and until the motors stop.
+A camera cannot exclude arrivals during descent. All numbers here are simulated assumptions.
+
+At 1.2 m and −50° the rectified 16:9 camera sees floor 0.275–2.839 m ahead, 1.99–4.99 m
+wide. A 1.30 m square centred 1.1 m ahead fits. At 1 m, −45° to −55° leaves 0.32–0.14 m
+ahead unseen and misses the point underneath. Use this oblique approach for shape and
+early rejection. Keep walls visible until the final look. Within 1.5 m of home, approach
+at up to 0.23 m/s. The following assumes 0.22 m/s and 1.5 m starting height, 0.15 s
+picture age at decision, 0.25 s actuation lag and descent at 0.35 m/s (slower than the
+simulator target of 0.42). Ages are seconds since the last **full** exposure. Slower
+progress makes them older. Waiting before a successful final exposure adds no age.
+
+| View | Commit | 1.2 m | 1 m | 0.6 m | 0.3 m | Ground |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Oblique only, 1.1 m left | 5.15 | 6.26 | 6.83 | 7.97 | 8.83 | 9.69 |
+| One short vertical look | 0.15 | 1.26 | 1.83 | 2.97 | 3.83 | 4.69 |
+| Oblique then 1 s vertical look | 0.15 | 1.26 | 1.83 | 2.97 | 3.83 | 4.69 |
+
+At 1.2 m initial height subtract 0.86 s from subsequent descent ages. At 4.69 s a
+person at 1.4 m/s can cover 6.6 m, a pet at an assumed 3 m/s 14.1 m and a ball at
+5 m/s 23.5 m. At 9.69 s those distances are 13.6, 29.1 and 48.5 m. Choose the third
+case to retain wall tracking as long as possible. Lock survival is unproved. Slewing
+from −50° to −84.8° at 1.5 rad/s takes 0.41 s of the one second. Level on weak lock.
+**Explorer.inspectPad** must keep the landing wish revocable and climb in proved air
+to fit the actual square before committing. Ideal nadir minima from the review are
+1.03/1.15/1.25/1.52 m (best/good/typical/poor). At the actual pitch stop the shorter
+side reaches only 0.40 times height. Use projection of all corners including error.
+If no full view fits at 1.2–1.5 m, withhold the wish and seek another pass.
+
+A successful matched LAND can cover a fresh, acknowledged aircraft confirmation at
+0–0.35 m for at most 4 s from exposure, from at most 1.5 m up. Require continuous
+tracking and the original square to contain both the current footprint and accumulated
+lateral travel including rounding. A blocked shaft, inconsistent height, loss of lock
+or observation gap over 0.5 s cancels this exception. It never authorizes another LAND
+or force. Without proof, ask for a person even at reserve while continuing ordinary
+LAND for aircraft demands. Confirmations using this exception report `carriedProof`.
+
+A sideways look is limited to 12 cm at 0.10 m/s, returning after 1.5 s and ending at
+3 s. It needs measured downward pitch, a proved sweep and over 25 s beyond the return
+threshold. Toggling LAND in place does not renew it. For explorer LAND charge the stop
+including both horizontal 0.05 m/s half-bins to the measured square.
 
 A late return can take an optional `FlightGuardCore.HomeRoute` from the explorer for the same
 pose time, with one to 32 world points ending above launch and separate conservative travel

@@ -46,7 +46,7 @@ public struct LandingView: Sendable {
       (0...0.14).contains(s.slope), (0...0.10).contains(s.relief),
       s.relief + 2 * s.error <= 0.10, s.clearThrough.isFinite,
       s.halfWidth.isFinite, s.halfWidth > 0, drift.isFinite, drift >= 0,
-      camera.rotation.unitRotation, camera.rotation.rotate([0, 0, -1]).y < -0.9,
+      camera.rotation.unitRotation, camera.rotation.rotate([0, 0, -1]).y <= -sin(.pi / 4),
       lens.calibrated, lens.fx.isFinite, lens.fx > 0, lens.fy.isFinite, lens.fy > 0
     else { return nil }
 
