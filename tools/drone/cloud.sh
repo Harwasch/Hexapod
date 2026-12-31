@@ -26,7 +26,7 @@ case "${1:-}" in
   kit) run $modules/DroneKit 20 ;;
   mission) run $modules/DroneMission 5 ;;
   explore) run $modules/DroneExplore 25 ;;
-  flights) FILTER='aYesLets|aNoKeeps' run $modules/DroneExplore 10 -c release -Xswiftc -enable-testing ;;
+  flights) FILTER='aYesLets|aNoKeeps|TwoMetres|TooNarrow' run $modules/DroneExplore 10 -c release -Xswiftc -enable-testing ;;
   app) run apps/ios/App 25 ;;
   frames-debug | frames-release) ir; tools/drone/check-frames.sh "${1#frames-}" ;;
   frames-app)
