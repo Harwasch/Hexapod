@@ -11,8 +11,6 @@ struct PadPass {
   private var end = 0.0
   private var side = Point.zero
   private var crossed = false
-  private var lower: Point?
-  private var lastStep = -Double.infinity
   var pitch: Double { final ? PadView.pitch : -0.72 }
 
   mutating func rearm(away: Double, station: Int) {
@@ -33,7 +31,6 @@ struct PadPass {
     armed = false
     end = now + (final ? 14 : 8)
     crossed = false
-    lower = nil
     side = Point(cos(yaw), 0, sin(yaw))
     return true
   }
@@ -42,23 +39,11 @@ struct PadPass {
     from p: Point, home: Point, map: Volume, box: Point, now: Double, measuredPitch: Double
   ) -> FlightWish {
     let hold = FlightWish(phase: .hover, gimbalPitch: pitch)
-    guard active, !expired(at: now), measuredPitch < (final ? -0.65 : -0.30) else { return hold }
-    var target = destination(at: now, position: p, home: home)
+    // Final inspection is exclusively handled by inspectPad. Never
+    // spend altitude to acquire disparity on an unverified landing.
+    guard active, !final, !expired(at: now), measuredPitch < -0.30 else { return hold }
+    let target = destination(at: now, position: p, home: home)
     let centre = Point(home.x, p.y, home.z)
-    if final && end - now > 3 && measuredPitch < -1.15 && (p - centre).length < 0.09 {
-      if let goal = lower, goal.y >= p.y - 0.025 { lower = nil }
-      if lower == nil, let stamp = map.support[Key(p).column]?.seen, stamp > lastStep,
-        let q = map.sampleLower(from: p, box: box, now: now)
-      {
-        lower = q
-        lastStep = stamp
-      }
-      if let q = lower, (0...0.4).contains(now - lastStep) {
-        target = Point(p.x, q.y, p.z)
-      } else {
-        lower = nil
-      }
-    }
     let d = target - p
     guard d.length > 0.03, map.clear(p, target, box), map.clear(target, centre, box) else {
       return hold
