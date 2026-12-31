@@ -8,6 +8,7 @@ struct WidePass {
   var lanes: [Flat] = []
   var breadcrumb: [Point]
   var returning = false
+  private(set) var arrivals = 0
   var closest = Double.infinity
   var advanced = 0.0
   var strips = [Strip]()
@@ -300,6 +301,7 @@ struct WidePass {
         if lanes.count == 2 {
           aimAcross(from: p, toward: lanes[1])
         }
+        arrivals += 1
         lanes.removeFirst()
         legStart = p
         triedSince = nil

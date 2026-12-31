@@ -326,6 +326,10 @@ private final class Pilot {
       getrusage(RUSAGE_SELF, &usage)
       let memory = usage.ru_maxrss / 1024
     #endif
+    if let flying = breakdown.flyingSeconds, flying > 0 {
+      breakdown.viewsPerMinute = Double(explorer.viewpoints) * 60 / flying
+    }
+    breakdown.settlingSeconds = explorer.settlingSeconds
     breakdown.airHoverSeconds = explorer.airHoverSeconds
     breakdown.padTimeouts = explorer.padTimeouts
     breakdown.awaitingGuardLanding = explorer.awaitingGuardLanding

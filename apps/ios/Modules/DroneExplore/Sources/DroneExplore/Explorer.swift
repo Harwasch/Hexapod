@@ -96,6 +96,9 @@ public actor DroneExplorer: DroneExploring {
   private var drift = DriftControl()
   private var response = GuardResponse()
   private var sentMove = false
+  private var settlingSince: Double?
+  public private(set) var settlingSeconds = 0.0
+  public private(set) var viewpoints = 0
   private var dwelling = 0.0
   private var dwellPicture: Double?
   private var steeringGoal: Point?
@@ -233,6 +236,9 @@ public actor DroneExplorer: DroneExploring {
     levelUntil = 0
     padPass = PadPass()
     returnLooks = ReturnLooks()
+    settlingSince = nil
+    settlingSeconds = 0
+    viewpoints = 0
     padTimeouts = 0
     search = StationSearch()
     searchReason = nil
@@ -545,6 +551,10 @@ public actor DroneExplorer: DroneExploring {
   }
 
   public func wish(pose: PoseEstimate, telemetry t: Telemetry, now: Double) -> FlightWish {
+    if let start = settlingSince, now.isFinite, now >= start {
+      settlingSeconds += min(0.2, now - start)
+      settlingSince = nil
+    }
     positioning = false
     sentMove = false
     let previous = lastPose?.time
@@ -608,6 +618,9 @@ public actor DroneExplorer: DroneExploring {
           prove: prove)
       {
         wish = alternative
+      }
+      if wish.phase == .hover && requested.velocity.length > 0.001 && drift.waitingForMotion {
+        settlingSince = now
       }
       if let transit { wish = transit.constrain(wish) }
       if drift.expired && transit != nil {
@@ -887,9 +900,11 @@ public actor DroneExplorer: DroneExploring {
       return .init(phase: pass?.returning == true ? .goHome : .explore)
     }
     if var pass {
+      let before = pass.arrivals
       let result = pass.wish(
         map: map, profile: profile, body: body, pose: pose, remaining: remaining, now: now,
         field: trackerAware ? survey.landmarks : nil)
+      viewpoints += pass.arrivals - before
       path =
         pass.returning
         ? Array(pass.breadcrumb.reversed())
@@ -1068,6 +1083,7 @@ public actor DroneExplorer: DroneExploring {
       if let tilt = pitches.first {
         return .init(phase: visited.isEmpty ? .turn : .explore, turn: 0.81, gimbalPitch: tilt)
       }
+      viewpoints += 1
       visited.append(p)
       search = StationSearch()
       searchReason = nil

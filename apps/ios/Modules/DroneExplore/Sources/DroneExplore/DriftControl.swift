@@ -8,6 +8,7 @@ struct DriftControl {
   static let timeout = 2.0
   static let cruise = 0.62  // 6 cm/s of cross drift at < 0.1 rad
   private var waiting: Double?
+  var waitingForMotion: Bool { waiting != nil || expired }
   private var anchor: Point?
   private var last: Double?
   private var quiet: (picture: Double, telemetry: Double)?
