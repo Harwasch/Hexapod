@@ -50,7 +50,6 @@ public actor DroneExplorer: DroneExploring {
   private var target: Viewpoint?
   private var pitches: [Double] = []
   private var sweep = 0.0
-  private var lookLimit = LookLimit()
   private var previousYaw: Double?
   private var aligned = false
   private var returning = false, landing = false
@@ -169,7 +168,6 @@ public actor DroneExplorer: DroneExploring {
     }
     try fresh.volume.mesh(scan)
     visited = []
-    lookLimit = LookLimit()
     if let resume {
       guard resume.count <= 24_000_000 else { throw DroneFailure.refused("Resume size") }
       let data = try JSONDecoder().decode(Checkpoint.self, from: resume)
@@ -878,16 +876,6 @@ public actor DroneExplorer: DroneExploring {
       pitches = []
       sweep = 0
     }
-    if trackerAware, !returning, pose.camera != nil, path.isEmpty, !pitches.isEmpty,
-      let view = target, lookLimit.abandon(view.position, at: now)
-    {
-      target = nil
-      pitches = []
-      previousYaw = nil
-      guidance.arcStart = nil
-      sweep = 0
-      sinceProgress = now
-    }
     if now - sinceProgress > 10 {
       if returning {
         // No four-centimetre progress in ten seconds. At the pad,
@@ -913,7 +901,6 @@ public actor DroneExplorer: DroneExploring {
 
     if !returning, let view = target, path.isEmpty {
       if pitches.isEmpty {
-        lookLimit.begin(at: now)
         dwelling = 0
         dwellPicture = nil
         let limits = profile.gimbalRange
@@ -1010,7 +997,7 @@ public actor DroneExplorer: DroneExploring {
           let station = Point(radius, profile.halfExtents.y, radius) + 0.08 + settled
           let routes = Routes(map: map, box: station, from: p, home: home)
           if let next = routes.best(
-            survey: survey, visited: visited + lookLimit.exclude(at: now), returnPath: routeHome,
+            survey: survey, visited: visited, returnPath: routeHome,
             seconds: remaining - returnSeconds, infill: slow,
             lens: trackerAware ? profile.lens : nil, currentBound: pose.positionBound(age: age),
             deferred: deferred, now: now)
