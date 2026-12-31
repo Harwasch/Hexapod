@@ -66,6 +66,7 @@ struct HexSwitchMark: View {
 
 struct HexToggleStyle: ToggleStyle {
   var markOnly = false
+  var settingsRow = false
 
   func makeBody(configuration: Configuration) -> some View {
     Button { configuration.isOn.toggle() } label: {
@@ -75,10 +76,10 @@ struct HexToggleStyle: ToggleStyle {
           Spacer(minLength: 0)
         }
         HexSwitchMark(isOn: configuration.isOn)
-      }.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+      }.frame(minWidth: 44, minHeight: settingsRow ? 54 : 44)
+        .padding(.horizontal, settingsRow ? 14 : 0).contentShape(Rectangle())
     }.buttonStyle(.plain)
-      .accessibilityRepresentation {
-        Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.switch)
-      }
+      .accessibilityAddTraits(.isToggle)
+      .accessibilityValue(configuration.isOn ? "On" : "Off")
   }
 }

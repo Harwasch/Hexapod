@@ -385,7 +385,7 @@ import SwiftUI
           expert = value
           if value { show(.expert) }
         })).toggleStyle(HexToggleStyle(markOnly: true)).frame(minHeight: 44)
-          .accessibilityIdentifier("expert.enabled")
+          .accessibilityLabel("Expert").accessibilityIdentifier("expert.enabled")
       }.padding(.horizontal, 8)
     }
     if !place.timeline.isEmpty {

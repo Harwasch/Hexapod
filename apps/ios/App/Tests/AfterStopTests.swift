@@ -376,7 +376,7 @@ private func preview(_ step: String, share: Double? = nil, stage: String? = nil,
   let room = rooms[2]
   let late = await queue.picture([room], cache: cache) { _ in
     try? ScanSidecars(capture: room).remove()
-    try? fm.removeItem(at: room)
+    try? FileManager.default.removeItem(at: room)
     ScanPreviewGeometry.removePreviews(for: room.lastPathComponent, cache: cache)
     return Data([7])
   }

@@ -731,10 +731,12 @@ No plist, entitlement, framework dependency or package change.
 ## Place and Settings review (2026-12-30)
 
 - HexStyle uses [ToggleStyle](https://developer.apple.com/documentation/swiftui/togglestyle)
-  and the configuration's [binding](https://developer.apple.com/documentation/swiftui/togglestyleconfiguration/$ison)
-  (iOS 13). The [accessibility representation](<https://developer.apple.com/documentation/swiftui/view/accessibilityrepresentation(representation:)>) (15)
-  is a native [switch](https://developer.apple.com/documentation/swiftui/togglestyle/switch) (13)
-  with the same binding. The visible mark comes from ExpertSheet.
+  and the configuration's [isOn](https://developer.apple.com/documentation/swiftui/togglestyleconfiguration/ison)
+  (iOS 13). The visible button handles touch and VoiceOver. It uses
+  [accessibilityAddTraits](<https://developer.apple.com/documentation/swiftui/view/accessibilityaddtraits(_:)>) (14)
+  with [isToggle](https://developer.apple.com/documentation/swiftui/accessibilitytraits/istoggle) (17)
+  and the same [accessibilityValue](<https://developer.apple.com/documentation/swiftui/view/accessibilityvalue(_:)>) (16)
+  as ExpertSheet's wall control. The mark alone has an explicit Expert label.
 - IncompletePicture uses AfterStopPreview's still reader and
   [image generator](<https://developer.apple.com/documentation/avfoundation/avassetimagegenerator/image(at:)>) (16).
   It loads [duration](https://developer.apple.com/documentation/avfoundation/avpartialasyncproperty/duration) (15)

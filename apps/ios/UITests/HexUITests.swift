@@ -351,6 +351,7 @@ import XCTest
     visible("build.step")
     XCTAssertFalse(app.descendants(matching: .any)["quality.fast"].exists)
     XCTAssertFalse(app.descendants(matching: .any)["train.start"].exists)
+    XCTAssertFalse(app.buttons["result.share"].exists)
     tap("build.close", shot: "Done")
     tap("home.captures", shot: "Captures")
     openLatestPlace()
@@ -407,9 +408,13 @@ import XCTest
     tap("home.captures", shot: "Places")
     openLatestScan()
     tap("train.start", shot: "Train on phone")
+    visible("train.begin")
+    XCTAssertFalse(app.buttons["result.share"].exists)
     tap("train.begin", shot: "Training started")
     visible("result.close", timeout: 60)
-    XCTAssertFalse(app.buttons["result.share"].exists)
+    // Scan tools exposes the phone file as soon as the result is saved.
+    visible("result.share")
+    XCTAssertEqual(app.buttons["result.share"].firstMatch.label, "Share splat")
     visible("result.orbit")
     XCTAssertTrue(app.staticTexts["Simulated"].exists)
     XCTAssertFalse(app.descendants(matching: .any)["inplace.open"].exists)
@@ -451,13 +456,22 @@ import XCTest
     screenshot("Saved simulated result")
   }
 
+  /// The knob is centred 12 or 28 points from the trailing edge of the 40 × 24 mark.
+  private func tapKnob(_ row: XCUIElement, isOn: Bool, inset: CGFloat) {
+    let width = row.frame.width
+    guard width >= 44 else { return XCTFail("Switch has no usable frame: \(row)") }
+    let offset: CGFloat = isOn ? 12 : 28
+    row.coordinate(withNormalizedOffset: CGVector(dx: 1 - (inset + offset) / width, dy: 0.5)).tap()
+  }
+
   private func turnOffExpert() {
     tap("place.more", shot: "Expert preference")
-    let enabled = app.switches["expert.enabled"].firstMatch
+    let enabled = app.descendants(matching: .any)["expert.enabled"].firstMatch
     waitUntilReady(enabled)
-    XCTAssertEqual(enabled.value as? String, "1")
-    enabled.tap()
-    waitFor(NSPredicate(format: "value == %@", "0"), on: enabled)
+    XCTAssertEqual(enabled.label, "Expert")
+    XCTAssertEqual(enabled.value as? String, "On")
+    tapKnob(enabled, isOn: true, inset: 2)
+    waitFor(NSPredicate(format: "value == %@", "Off"), on: enabled)
     tap("place.close", shot: "Simple controls")
   }
 
@@ -675,6 +689,7 @@ import XCTest
   func testGlobeSelectsAnotherScan() {
     launchFixture(settings: ["hex.testflight.debugEnabled"])
     tap("home.settings", shot: "Settings")
+    scrollTo("settings.globe")
     tap("settings.globe", shot: "Globe")
     visible("globe.scanPicker")
     screenshot("Globe loaded")
@@ -698,6 +713,7 @@ import XCTest
   func testGlobeWithoutScansKeepsTheMapAndOneBackControl() {
     launchFixture(emptyGlobe: true, settings: ["hex.testflight.debugEnabled"])
     tap("home.settings", shot: "Settings")
+    scrollTo("settings.globe")
     tap("settings.globe", shot: "Empty globe")
     visible("globe.empty")
     visible("globe.scanPicker")
@@ -731,25 +747,24 @@ import XCTest
     visible("settings.quality")
     visible("settings.account")
     screenshot("Settings")
-    let row = app.switches["settings.liveSplat"].firstMatch
+    let row = app.descendants(matching: .any)["settings.liveSplat"].firstMatch
     XCTAssertTrue(row.waitForExistence(timeout: 30))
-    // A SwiftUI Form can expose the row and the nested UISwitch as switches.
-    let toggle = row.switches.firstMatch.exists ? row.switches.firstMatch : row
-    scrollUntilHittable(toggle)
-    waitUntilReady(toggle)
-    let original = try XCTUnwrap(toggle.value as? String)
-    XCTAssertTrue(["0", "1"].contains(original))
-    let changed = NSPredicate(format: "value == %@", original == "0" ? "1" : "0")
-    toggle.tap()
-    waitFor(changed, on: toggle)
+    scrollUntilHittable(row)
+    waitUntilReady(row)
+    XCTAssertEqual(row.label, "Live splat")
+    let original = try XCTUnwrap(row.value as? String)
+    XCTAssertTrue(["On", "Off"].contains(original))
+    let changed = NSPredicate(format: "value == %@", original == "On" ? "Off" : "On")
+    row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    waitFor(changed, on: row)
     screenshot("Live splat toggled")
     tap("settings.back", shot: "Back to camera")
     tap("home.settings", shot: "Reopen Settings")
-    scrollUntilHittable(toggle)
-    waitUntilReady(toggle)
-    waitFor(changed, on: toggle)
-    toggle.tap()
-    waitFor(NSPredicate(format: "value == %@", original), on: toggle)
+    scrollUntilHittable(row)
+    waitUntilReady(row)
+    waitFor(changed, on: row)
+    tapKnob(row, isOn: original == "Off", inset: 14)
+    waitFor(NSPredicate(format: "value == %@", original), on: row)
     screenshot("Live splat restored")
   }
 

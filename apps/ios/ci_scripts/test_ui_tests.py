@@ -196,12 +196,49 @@ class UITestWorkflowTests(unittest.TestCase):
         source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
         start = source.index('func testSettingsLiveSplatToggle()')
         flow = source[start:swift_group_end(source, source.index('{', start))]
-        self.assertIn('app.switches["settings.liveSplat"]', flow)
+        self.assertNotIn('.switches', source)
+        self.assertIn('app.descendants(matching: .any)["settings.liveSplat"]', flow)
+        self.assertEqual(flow.count('scrollUntilHittable(row)'), 2)
+        self.assertIn('XCTAssertEqual(row.label, "Live splat")', flow)
+        self.assertIn('["On", "Off"].contains(original)', flow)
         self.assertIn('tap("settings.back"', flow)
-        self.assertEqual(flow.count('toggle.tap()'), 2)
+        self.assertEqual(flow.count('row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()'), 1)
+        self.assertEqual(flow.count('waitFor(changed, on: row)'), 2)
+        self.assertEqual(flow.count('tapKnob(row, isOn: original == "Off"'), 1)
         self.assertIn('waitFor(NSPredicate(format: "value == %@", original)', flow)
         self.assertGreaterEqual(flow.count('screenshot('), 2)
         self.assertIn('launchFixture(settings: ["hex.testflight.debugEnabled"])', flow)
+
+    def test_expert_switch_uses_the_visible_knob(self):
+        source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
+        start = source.index('func turnOffExpert()')
+        flow = source[start:swift_group_end(source, source.index('{', start))]
+        self.assertIn('app.descendants(matching: .any)["expert.enabled"]', flow)
+        self.assertIn('XCTAssertEqual(enabled.label, "Expert")', flow)
+        self.assertIn('XCTAssertEqual(enabled.value as? String, "On")', flow)
+        self.assertIn('tapKnob(enabled, isOn: true', flow)
+        self.assertIn('waitFor(NSPredicate(format: "value == %@", "Off"), on: enabled)', flow)
+
+    def test_globe_flows_scroll_to_the_link_in_testing_settings(self):
+        source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
+        self.assertEqual(source.count('scrollTo("settings.globe")\n    tap("settings.globe"'), 2)
+
+    def test_training_checks_share_before_and_after_the_phone_file_exists(self):
+        source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
+        start = source.index('func testPhoneTraining')
+        flow = source[start:swift_group_end(source, source.index('{', start))]
+        self.assertIn('launchFixture(settings: ["hex.testing.scanTools"])', flow)
+        self.assertLess(flow.index('XCTAssertFalse(app.buttons["result.share"].exists)'), flow.index('tap("train.begin"'))
+        self.assertIn('visible("result.share")', flow)
+        self.assertLess(flow.index('visible("result.close"'), flow.index('visible("result.share")'))
+
+    def test_gallery_deletion_uses_file_manager_inside_sendable_closure(self):
+        # Linux permits a FileManager capture that the Apple SDK rejects.
+        source = (ROOT / 'apps/ios/App/Tests/AfterStopTests.swift').read_text()
+        start = source.index('let late = await queue.picture(')
+        draw = source[start:swift_group_end(source, source.index('{', start))]
+        self.assertNotIn('fm.', draw)
+        self.assertIn('FileManager.default.removeItem(at: room)', draw)
 
     def test_boot_waits_before_testing_and_propagates_boot_failure(self):
         for already_booted in (False, True):
@@ -686,10 +723,20 @@ esac
         self.assertIn('Toggle("Enable testing", isOn: $testingEnabled)', (app / 'DebugMenu.swift').read_text())
         self.assertRegex(home, r'if testingAvailable && testing \{\s+preferences\s+location\s+extra')
         self.assertIn('if testingAvailable || PhoneAccount.shared.auth == nil { credentials', home)
-        self.assertIn('toggleStyle(HexToggleStyle()', home)
+        self.assertIn('toggleStyle(HexToggleStyle(settingsRow: true))', home)
+        self.assertIn('.accessibilityLabel("On-phone model").accessibilityIdentifier("model.onPhone")', home)
+        self.assertIn('.accessibilityIdentifier("settings.liveSplat")', home)
+        self.assertIn('.accessibilityIdentifier("testing.scanTools")', (app / 'DebugMenu.swift').read_text())
+        self.assertIn('.accessibilityLabel("Expert").accessibilityIdentifier("expert.enabled")',
+                      (app / 'PlaceScreen.swift').read_text())
         self.assertIn('HexSwitchMark(isOn: !viewer.cutaway)', (app / 'ExpertSheet.swift').read_text())
         self.assertIn('HexSwitchMark(isOn: configuration.isOn)', style)
-        self.assertIn('accessibilityRepresentation', style)
+        self.assertNotIn('accessibilityRepresentation', style)
+        toggle = style[style.index('struct HexToggleStyle'):]
+        self.assertIn('configuration.label', toggle)
+        self.assertIn('.contentShape(Rectangle())', toggle)
+        self.assertIn('.accessibilityAddTraits(.isToggle)', toggle)
+        self.assertIn('.accessibilityValue(configuration.isOn ? "On" : "Off")', toggle)
 
     def test_place_actions_only_use_existing_retries_and_display_read_only_pictures(self):
         app = ROOT / 'apps/ios/App'

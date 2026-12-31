@@ -892,7 +892,7 @@ private struct ReconstructionStatus: View {
           .background(color, in: RoundedRectangle(cornerRadius: HexStyle.small)).accessibilityHidden(true)
         Text(name).font(.instrument(.label)).foregroundStyle(HexStyle.ink)
       }
-    }.toggleStyle(HexToggleStyle()).padding(.horizontal, 14).frame(minHeight: 54)
+    }.toggleStyle(HexToggleStyle(settingsRow: true))
   }
 
   private var preferences: some View {
