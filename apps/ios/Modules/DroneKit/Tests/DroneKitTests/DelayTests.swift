@@ -20,3 +20,14 @@ import Testing
     }
   }
 }
+
+@Test func captureLagCarriesWindAndWashExactlyOnce() {
+  let pose = Fixture().pose
+  for age in [0.0, 0.074, 0.091, 0.5] {
+    for wind in [0.45, 0.57] {
+      let bound = pose.sweepBound(age: age, speed: 0.2, braking: 0.9, wind: wind)
+      let calm = pose.sweepBound(age: age, speed: 0.2, braking: 0.9, wind: 0)
+      #expect(abs(bound - calm - wind * (0.085 + age + 0.35 + 0.2 / 0.9)) < 1e-12)
+    }
+  }
+}
