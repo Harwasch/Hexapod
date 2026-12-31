@@ -27,6 +27,12 @@ def open_billing(
     entitlements.serialize(db, caller.owner_id)
     org = lock_member(db, caller, for_update=False, billing=True)
     try:
+        if value.type == "portal" and org.billing_state.get("renewal", {}).get("pending"):
+            billing.finish_renewal(db, settings, request.app.state.billing_client, caller.owner_id)
+            entitlements.serialize(db, caller.owner_id)
+            org = lock_member(db, caller, for_update=False, billing=True)
+            if org.billing_state.get("renewal", {}).get("pending"):
+                raise stripe.ProviderError
         url = billing.open_url(
             db,
             settings,

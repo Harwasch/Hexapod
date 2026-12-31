@@ -75,6 +75,7 @@ def purchase_order(
     value = state(settings, org)
     if (
         org.deleted_at
+        or value.get("status") == "Read only"
         or value.get("subscription")
         or value.get("pending_until", 0) > utcnow().timestamp()
     ):

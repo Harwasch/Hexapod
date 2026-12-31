@@ -24,7 +24,7 @@ from app.schemas.scan_request import VideoStart, VideoUpload
 from app.services import audit, usage
 from app.services.errors import ConflictError, GoneError, InvalidInputError, NotFoundError
 from app.storage import ObjectStorage
-from app.storage.base import MultipartPart
+from app.storage.base import MultipartPart, invalid_multipart
 
 logger = logging.getLogger("twin.request_videos")
 
@@ -105,8 +105,8 @@ def start(
                     key, upload_id, number, content_length=length, expires_in=URL_LIFE_S
                 )
             )
-    except Exception:
-        if usage.billing_settings(db) is None:
+    except Exception as error:
+        if usage.billing_settings(db) is None or not invalid_multipart(error):
             raise
         _release(storage, row)
         db.commit()
@@ -136,6 +136,8 @@ def finish(
         stored = storage.complete_multipart(row.video_key, row.video_upload_id, parts)
     except Exception as error:
         if usage.billing_settings(db) is not None:
+            if not invalid_multipart(error):
+                raise
             _release(storage, row)
             db.commit()
         logger.warning("a request video could not be completed (%s)", type(error).__name__)

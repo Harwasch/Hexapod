@@ -3,6 +3,7 @@
 from datetime import timedelta
 from uuid import uuid4
 
+from botocore.exceptions import ClientError
 from sqlalchemy.orm import Session
 
 from app.models.account import Account
@@ -127,7 +128,9 @@ def test_resume_recounts(db: Session) -> None:
     first.updated_at = utcnow()
     second.status = UploadStatus.ABORTED
     db.commit()
-    store.complete_multipart.side_effect = OSError
+    store.complete_multipart.side_effect = ClientError(
+        {"Error": {"Code": "InvalidPart"}}, "Multipart"
+    )
     with pytest.raises(InvalidInputError):
         captures.complete_file(db, store, c.id, first.id, end)
     assert usage.stored_bytes(db, a.id) == 0
@@ -167,13 +170,15 @@ def test_video_retry(db: Session) -> None:
     from app.schemas.scan_request import VideoStart
 
     payload = VideoStart(token=token, size=10)
-    store.presign_part.side_effect = OSError
+    store.presign_part.side_effect = ClientError({"Error": {"Code": "InvalidPart"}}, "Multipart")
     with pytest.raises(InvalidInputError):
         videos.start(db, store, payload)
     assert usage.stored_bytes(db, a.id) == 0 and r.video_upload_id is None
     store.presign_part.side_effect = None
     videos.start(db, store, payload)
-    store.complete_multipart.side_effect = OSError
+    store.complete_multipart.side_effect = ClientError(
+        {"Error": {"Code": "InvalidPart"}}, "Multipart"
+    )
     with pytest.raises(InvalidInputError):
         videos.finish(db, store, token, ["p"])
     assert usage.stored_bytes(db, a.id) == 0

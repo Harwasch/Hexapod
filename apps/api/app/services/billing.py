@@ -63,6 +63,7 @@ def offers(s: Settings, value: Data) -> list[OfferRead]:
         not s.stripe_secret_key
         or value.get("subscription")
         or value.get("status") == "Purchase order"
+        or value.get("status") == "Read only"
     ):
         return []
     return [
@@ -319,7 +320,8 @@ def queue_renewal(db: Session, org: Account, *, settings: Settings | None = None
     stop = org.deleted_at is not None
     previous = org.billing_state.get("renewal", {})
     mode = previous.get("mode", s.billing)
-    if not previous and org.billing_state.get("live", {}).get("customer"):
+    if org.billing_state.get("live", {}).get("customer") and mode != "live":
+        previous = {}
         mode = "live"
     account = org.billing_state.get(mode, {})
     if not account.get("customer") or (not stop and not previous):
@@ -389,6 +391,11 @@ def _renew(db: Session, s: Settings, client: Client, key: UUID, *, marked: bool 
         )
     )
     db.commit()
+
+
+def finish_renewal(db: Session, s: Settings, client: Client, key: UUID) -> None:
+    """Finish any deletion rollback before handing control to the customer."""
+    _renew(db, s, client, key)
 
 
 def retry_renewals(db: Session, s: Settings, client: Client, keys: set[UUID] | None = None) -> None:

@@ -278,6 +278,18 @@ class StripeClient:
         if not current:
             if any(s["status"] == "canceled" for s in rows):
                 result.update(status="Cancelled", subscribed=True)
+                for ended in rows:
+                    if ended["status"] != "canceled":
+                        continue
+                    details = ended.get("cancellation_details") or {}
+                    invoice = ended.get("latest_invoice") or {}
+                    if details.get("reason") == "cancellation_requested":
+                        continue
+                    if invoice.get("customer", customer) != customer:
+                        raise ProviderError
+                    if invoice.get("status") == "open" and invoice.get("amount_remaining", 1) > 0:
+                        result.update(status="Read only", plan="default")
+                        break
             return result
         sub = current[0]
         items = sub["items"]

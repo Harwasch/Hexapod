@@ -235,3 +235,15 @@ def normalise_etag(etag: str) -> str:
 def quote_etag(etag: str) -> str:
     """Put S3's surrounding double quotes back, for sending in a request."""
     return f'"{normalise_etag(etag)}"'
+
+
+def invalid_multipart(error: Exception) -> bool:
+    """Only an explicit rejection of this upload makes a retry pointless."""
+    from botocore.exceptions import ClientError
+
+    return isinstance(error, ClientError) and error.response.get("Error", {}).get("Code") in {
+        "NoSuchUpload",
+        "InvalidPart",
+        "InvalidPartOrder",
+        "EntityTooSmall",
+    }

@@ -45,6 +45,7 @@ from app.services import handoff, usage
 from app.services.errors import ConflictError, GoneError, InvalidInputError, NotFoundError
 from app.services.slugs import slugify
 from app.storage import DEFAULT_EXPIRES_IN, MultipartPart, ObjectStorage
+from app.storage.base import invalid_multipart
 
 logger = logging.getLogger(__name__)
 # Production keeps INFO only for the twin.* loggers (app/observability.py APP_LOGGERS).
@@ -448,8 +449,8 @@ def complete_file(
     )
     try:
         stored = storage.complete_multipart(file.storage_key, file.upload_id, parts)
-    except Exception:
-        if usage.billing_settings(db) is None:
+    except Exception as error:
+        if usage.billing_settings(db) is None or not invalid_multipart(error):
             raise
         # Release immediately. A plain multipart can still be retried before the sweep.
         file.updated_at = datetime.now(UTC) - STALE_UPLOAD

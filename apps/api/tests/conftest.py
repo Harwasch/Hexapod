@@ -270,3 +270,17 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         (database if "engine" in fixtures or "memory_db" in fixtures else selected).append(item)
     items[:] = selected
     config.hook.pytest_deselected(items=database)
+
+
+@pytest.fixture(autouse=True)
+def block_provider_network(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Provider tests must use an injected transport, even for error paths."""
+    if request.path.name.startswith(("test_billing", "test_staff", "test_join")):
+        import socket
+
+        def blocked(*args: object, **kwargs: object) -> None:
+            pytest.fail("Provider test attempted a socket connection")
+
+        monkeypatch.setattr(socket.socket, "connect", blocked)
+        monkeypatch.setattr(socket.socket, "connect_ex", blocked)
+        monkeypatch.setattr(socket, "getaddrinfo", blocked)

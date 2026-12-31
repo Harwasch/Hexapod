@@ -20,7 +20,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from pydantic_settings import BaseSettings, ForceDecode, SettingsConfigDict
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 def repo_root_for(config_module: PurePosixPath | Path) -> Path:
@@ -289,14 +289,24 @@ class Settings(BaseSettings):
     data_export: bool = False
     billing: Literal["off", "test", "live"] = "off"
     billing_live: bool = False
-    billing_plans: Annotated[
-        dict[Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")], BillingPlan], ForceDecode
-    ] = Field(default_factory=dict)
+    billing_plans: dict[Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")], BillingPlan] = (
+        Field(default_factory=dict)
+    )
     billing_return_url: str | None = Field(
         default=None, pattern=r"^https://[A-Za-z0-9.-]+(/[A-Za-z0-9._/-]*)?$"
     )
     stripe_secret_key: SecretStr | None = Field(default=None, repr=False)
     stripe_webhook_secret: SecretStr | None = Field(default=None, repr=False)
+
+    @field_validator("billing_live", "billing_return_url", "billing_plans", mode="before")
+    @classmethod
+    def billing_options(cls, value: object, info: ValidationInfo) -> object:
+        if isinstance(value, str):
+            if not value.strip():
+                return {"billing_live": False, "billing_plans": {}}.get(info.field_name or "")
+            if info.field_name == "billing_plans":
+                return json.loads(value)
+        return value
 
     @field_validator("stripe_secret_key", "stripe_webhook_secret", mode="before")
     @classmethod
