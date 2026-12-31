@@ -347,10 +347,13 @@ public struct FlightGuardCore: Sendable {
         }
       }
     }
+    // A confirmed disagreement is an independent displacement. Keep it
+    // through the transition to aircraft descent and at the last good fix.
+    let reserveForRounding = witness.roundingReserve
     let tracked = acceptedPose && permitsMotion && !(cameraFlight && cameraInterrupted)
     if cameraFlight, live, flying, tracked, !needsVisualLock, let p = pose.body?.position,
       pose.time > (holdProof?.time ?? -.infinity) {
-      holdProof = HoldProof(time: pose.time, position: p, error: pose.positionBound(age: 0),
+      holdProof = HoldProof(time: pose.time, position: p, error: pose.positionBound(age: 0) + reserveForRounding,
         speed: (pose.velocity?.length ?? 0) + 3 * max(0.01, pose.velocityError),
         command: lastCommandSpeed, map: space, boundary: boundary)
     }
@@ -360,7 +363,6 @@ public struct FlightGuardCore: Sendable {
       braking: profile.fullStick?.braking ?? 0, wind: profile.wind)
     // Keep this separate from speed-dependent uncertainty. No part
     // can be spent by the inverse stopping calculation.
-    let reserveForRounding = flying ? witness.roundingReserve : 0
     let footprint = SIMD3(repeating: profile.halfExtents.length + margin + reserveForRounding)
     func safeShaft(_ p: SIMD3<Double>) -> Bool {
       guard motion, !needsVisualLock, pose.source == .camera, tracked, p.valid, footprint.valid,
@@ -648,6 +650,8 @@ public struct FlightGuardCore: Sendable {
     }
     // This dominates translation, turn, diversion and boundary recovery.
     // Stop, LAND, aircraft demands and the battery deadline still win.
+    let minimumBudget = max(routeCost ?? 0, (home - position).length / returnSpeed)
+    if flying && seconds <= reserve + minimumBudget { returnOnly = true }
     guard permitsMotion else { return Decision(reason: .blocked) }
     let currentBox = box + SIMD3(0, discrepancy, 0)
     if flying && (!boundary.allows(position, position, box: currentBox) || high >= ceiling) {
@@ -696,7 +700,7 @@ public struct FlightGuardCore: Sendable {
       ? homeward(homeRoute, from: position, home: home, pose: pose,
         space: space, measured: measured, clearance: box + SIMD3(0, discrepancy, 0),
         ceiling: ceiling, age: age, full: full, brake: brake) : nil
-    let budget = max(routeCost ?? 0, (home - position).length / returnSpeed,
+    let budget = max(minimumBudget,
       proved.map { $0.price + 2 } ?? 0)
     if returnOnly || seconds <= reserve + budget {
       if down { return Decision(reason: .battery) }
