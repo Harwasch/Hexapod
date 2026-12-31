@@ -67,8 +67,10 @@ public struct SimulatedWorld: Sendable {
   public static let profile = DroneProfile(
     model: "Simulated", simulated: true,
     halfExtents: .init(0.14, 0.06, 0.14), lens: lens, gimbalRange: -1.48...1.05,
-    fullStick: .init(right: 1, up: 0.8, forward: 1, turn: 1, braking: 1.2, takeOffExcursion: 1.32),
-    flightSeconds: 720)
+    // At 3 m/s the model needs 1.05 m to react and 3.75 m to brake at 1.2 m/s².
+    // Reserve residual gust (0.361), wind (0.011), oscillation and noise (<0.06) separately.
+    fullStick: .init(right: 3, up: 0.8, forward: 3, turn: 1, braking: 1.2, takeOffExcursion: 1.32),
+    flightSeconds: 720, speedCap: 3, wind: 0.45)
   public let home: Int
   public let seed: UInt64
   public internal(set) var slope = 0.0

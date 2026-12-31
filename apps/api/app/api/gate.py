@@ -167,8 +167,8 @@ _DRAW_OWNER = [
     ("GET", _DRAW_JOB + "/picture"),
     ("GET", _DRAW_JOB + "/real-photo"),
 ]
+_MISSION = ("POST", _SCENE + "/mission")
 _DRONE_OWNER = [
-    ("POST", _SCENE + "/mission"),
     ("GET", _SCENE + "/mission/{scan_id}"),
     ("PUT", _SCENE + "/mission/{scan_id}"),
     ("POST", _SCENE + "/mission/{scan_id}/answer"),
@@ -177,11 +177,14 @@ _DRONE_OWNER = [
     ("POST", _SCENE + "/drone/match"),
     ("GET", _SCENE + "/drone/{sensor_id}"),
 ]
-_OWNER_ONLY = _compile([*_DRONE_OWNER, *_BRIDGE_MANAGEMENT, *_RUN_OWNER, _ATTEMPTS, *_DRAW_OWNER])
+_OWNER_ONLY = _compile(
+    [_MISSION, *_DRONE_OWNER, *_BRIDGE_MANAGEMENT, *_RUN_OWNER, _ATTEMPTS, *_DRAW_OWNER]
+)
 _PLACEMENT = _compile([_CALIBRATE])
 
 CUSTOMER_ROUTES = [
     *_DRONE_OWNER,
+    _MISSION,
     _ATTEMPTS,
     *_DRAW_OWNER,
     *_RUN_OWNER,
