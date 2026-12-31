@@ -30,6 +30,7 @@ private struct Flight {
   var core: FlightGuardCore
   var now = 0.0
   var yaw = 0.0
+  var confidence = 1.0
   var age = 0.073
   var rateError = 0.2409
   var capture = 0.0749
@@ -64,7 +65,7 @@ private struct Flight {
     let stamp = ground ? now : now - age
     let pose = PoseEstimate(time: stamp, state: .locked,
       body: SimulatedWorld.pose(at: p, yaw: yaw), velocity: ground ? .zero : measured,
-      error: capture / 3, confidence: 1, velocityError: rateError / 3)
+      error: capture / 3, confidence: confidence, velocityError: rateError / 3)
     let packet = Telemetry(receivedAt: now, flight: ground ? .grounded : .flying,
       motorsOn: !ground, batteryPercent: 100, height: ground ? 0 : 1,
       velocity: ground ? .zero : (radio ?? measured), attitude: Point(0, yaw, 0))
@@ -482,4 +483,14 @@ private func contact(k: Double, delay: Double, authority: Double, corner: Bool,
   let wind = h - other - f.rateError * time
   #expect(abs(wind - 0.45 * time) < 1e-12)
   print("Pad wind", wind, "level half-width", h)
+}
+
+@Test func boxProbeKeepsConfidenceLimit() throws {
+  var f = try Flight()
+  f.settle()
+  f.room.speed = 0.8
+  f.confidence = 0.6
+  f.wish = FlightWish(phase: .explore, velocity: [0, 0, -0.6])
+  let result = f.tick()
+  #expect(abs(result.sticks.forward * 3 - 0.48) < 1e-12)
 }

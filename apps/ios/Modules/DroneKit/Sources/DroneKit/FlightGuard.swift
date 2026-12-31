@@ -469,8 +469,12 @@ public struct FlightGuardCore: Sendable {
 
     // Invert reaction*v + v²/(2*a) <= free. A common scale preserves the checked direction
     // when a single body axis saturates.
+    // motionLimit first tests its cap times confidence. Offer the proved
+    // wish directly when possible, avoiding a round trip through the inverse.
+    // Retain the original cap whenever confidence is the tighter constraint.
+    let commandCap = min(cap, probe / pose.confidence)
     let allowed = pose.motionLimit(age: age, clearance: proofRadius(free), travel: free,
-      braking: brake, cap: cap, wind: profile.wind)
+      braking: brake, cap: commandCap, wind: profile.wind)
     let bodyMotion = body.rotation.boundedVelocity(direction, speed: min(speed, allowed))
     let scaled = bodyMotion / SIMD3(full.right, full.up, full.forward)
     let axes = scaled / max(1, scaled.max(), -scaled.min())
