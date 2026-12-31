@@ -79,6 +79,7 @@ final class DirectionLog {
     let pictureFlight: Telemetry.Flight?
     let pictureSpeed, clearance: Double?
     let cameraLock: Bool
+    let mapOnly, carriedProof: Bool?
     let groundCheck: String?
     let visiblePad: [SIMD2<Double>]?
     let lastClearSquare: SIMD3<Double>?
@@ -170,6 +171,7 @@ final class DirectionLog {
       pictureSpeed: exposure.map { hypot($0.velocity.x, $0.velocity.z) },
       clearance: exposure.map { $0.world.clearance(at: $0.body.position, halfExtents: .zero) },
       cameraLock: estimate?.source == .camera && estimate?.camera != nil,
+      mapOnly: input.mapOnly, carriedProof: input.carriedProof,
       groundCheck: input.groundCheck, visiblePad: input.visiblePad,
       lastClearSquare: input.lastClearSquare, minimumHeight: input.minimumHeight,
       lastClearAge: input.lastClearAge)

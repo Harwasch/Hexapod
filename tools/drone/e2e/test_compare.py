@@ -185,3 +185,15 @@ def test_staged_flights_do_not_build_the_ground_study(tmp_path, monkeypatch):
     monkeypatch.setenv("SORTIE_GROUND_STUDY", "1")
     prepare(tmp_path / "study")
     assert (tmp_path / "study" / study).exists()
+
+
+def test_connected_picture_guard_cannot_silently_use_map_only(tmp_path):
+    from compare import picture_flags
+
+    guard = tmp_path / "DroneKit/FlightGuard.swift"
+    guard.parent.mkdir()
+    guard.write_text("public enum PadPicture: Sendable { case notConnected, required }")
+    assert picture_flags(tmp_path, True) == ["-Xswiftc", "-DSORTIE_REQUIRED_PAD"]
+    assert picture_flags(tmp_path, False) == ["-Xswiftc", "-DSORTIE_NO_GROUND"]
+    guard.write_text("public struct FlightGuardCore {}")
+    assert picture_flags(tmp_path, True) == []

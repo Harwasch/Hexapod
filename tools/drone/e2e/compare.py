@@ -199,6 +199,14 @@ def simulator_ref(guard, simulator):
     return simulator
 
 
+def picture_flags(root, ground):
+    if not ground:
+        return ["-Xswiftc", "-DSORTIE_NO_GROUND"]
+    if "public enum PadPicture" in (root / "DroneKit/FlightGuard.swift").read_text():
+        return ["-Xswiftc", "-DSORTIE_REQUIRED_PAD"]
+    return []
+
+
 def build(work, tracker, explorer, output, guard=None):
     root = work / "Sources"
     if guard:
@@ -237,7 +245,7 @@ def build(work, tracker, explorer, output, guard=None):
                     "-enable-testing",
                     *feedback_flags(root),
                     *(["-Xswiftc", "-DSORTIE_GROUND_STUDY"] if study else []),
-                    *([] if ground else ["-Xswiftc", "-DSORTIE_NO_GROUND"]),
+                    *picture_flags(root, ground),
                 ],
                 stdout=log,
                 stderr=subprocess.STDOUT,

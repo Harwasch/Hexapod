@@ -280,7 +280,11 @@ final class LossFlight {
     codec = try Codec(direction == nil ? directory : "-", python, script)
     seed = site.world.seed
     drone = SimulatedDrone(world: site.world, clock: .virtual)
-    guardCore = FlightGuardCore(profile: drone.profile, controls: controls)
+    #if SORTIE_REQUIRED_PAD
+      guardCore = FlightGuardCore(profile: drone.profile, controls: controls, padPicture: .required)
+    #else
+      guardCore = FlightGuardCore(profile: drone.profile, controls: controls)
+    #endif
     plan = Footprint(site.world)
     surface = site.world.home < 8 ? Surface(site.world) : nil
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -415,6 +419,11 @@ final class LossFlight {
         now: state.now, wish: wish, pose: latest, telemetry: state.telemetry,
         pictureAt: latest.time, space: map, appAt: order.appAt, command: command,
         returnBudget: order.budget, landingView: input.landingView)
+      #if SORTIE_REQUIRED_PAD
+        precondition(!decision.mapOnly)
+        input.mapOnly = decision.mapOnly
+        input.carriedProof = decision.carriedProof
+      #endif
       seekingPad = decision.landing || decision.helpReason == .landingSiteUnverified
     #else
       let decision = guardCore.step(

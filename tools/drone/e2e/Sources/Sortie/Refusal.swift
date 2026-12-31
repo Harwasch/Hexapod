@@ -15,6 +15,7 @@ struct GuardInputs {
   let command: FlightGuardCore.OperatorCommand
   let budget: ReturnBudget
   let profile: DroneProfile
+  var mapOnly, carriedProof: Bool?
   var groundCheck: String?
   var visiblePad: [SIMD2<Double>]?
   var lastClearSquare: SIMD3<Double>?
