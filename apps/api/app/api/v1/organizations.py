@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, SettingsDep
 from app.api.gate import LINK_PREFIX, RANK, lock_member
-from app.api.v1.account import SignedIn, own_place, require_recent_login
+from app.api.v1.account import SignedIn, own_place, require_fresh_sign_in, require_recent_login
 from app.models.account import (
     FOUNDER_ACCOUNT_ID,
     Account,
@@ -164,7 +164,7 @@ def delete_organization(caller: SignedIn, db: DbSession) -> schema.OrganizationD
     org = lock_member(db, caller)
     if org.kind != "team":
         raise ConflictError("Use account deletion.")
-    deadline = account_deletion.request(db, org.id)
+    deadline = account_deletion.request(db, org.id, explicit_team=True)
     db.commit()
     billing.after_deletion(db)
     return schema.OrganizationDeletion(purge_after=deadline)
@@ -189,6 +189,8 @@ def cancel_deletion(
         raise NotFoundError("organization", "")
     now = utcnow()
     place_retention.restorable(org.deleted_at, now)
+    if org.settings.get("ownerDeletion"):
+        place_retention.hold_team(db, org.id, hold=False)
     for place in db.scalars(
         select(Scene)
         .where(Scene.owner_id == org.id, Scene.deleted_at == org.deleted_at)
@@ -198,6 +200,7 @@ def cancel_deletion(
         place_retention.restore_place(db, place, now)
     org.deleted_at = None
     org.sweep_requested = False
+    org.settings = {k: v for k, v in org.settings.items() if k != "ownerDeletion"}
     billing.queue_renewal(db, org)
     audit.record(db, org.id, "organization.restored", org.id)
     db.commit()
@@ -280,7 +283,10 @@ def change(
         raise NotFoundError("member", person_id)
     check_role(caller, row.role)
     if role == "owner" or row.role == "owner":
-        signin.fresh(db, caller.signin_session, "transfer", legacy_time=caller.auth_time)
+        if caller.signin_session is None:
+            require_fresh_sign_in(caller, db)
+        else:
+            signin.fresh(db, caller.signin_session, "transfer", legacy_time=caller.auth_time)
     person = db.get_one(Person, person_id, with_for_update=True)
     if person.deleted_at:
         raise NotFoundError("member", person_id)

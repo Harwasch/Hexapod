@@ -1,3 +1,4 @@
+import { selected, resumeSelection } from "../account/selection";
 import { consent } from "@/account/choices";
 import type { components } from "@twin/contracts";
 import { useSettings } from "@/state/settings";
@@ -14,6 +15,11 @@ export function isBrowserSession() {
 
 /** The account's own credential: the sign-in, else the key saved in this browser. */
 export function accountHeaders(): Record<string, string> {
+  if (import.meta.env.VITE_ORGANIZATIONS === "true") {
+    const tenant = selected();
+    if (tenant && customerToken())
+      return { Authorization: "Bearer " + customerToken(), "X-Organization": tenant };
+  }
   const token = customerToken() || useSettings.getState().writeToken.trim();
   return token ? { Authorization: "Bearer " + token } : {};
 }
@@ -49,6 +55,14 @@ export async function read<T>(path: string, signal: AbortSignal): Promise<T> {
   const ready = accountReady();
   if (ready) await ready;
   const response = await fetch(path, { signal, cache: "no-store", headers: sceneHeaders() });
+  if (
+    import.meta.env.VITE_ORGANIZATIONS === "true" &&
+    response.status === 404 &&
+    !placeKey &&
+    selected() &&
+    customerToken()
+  )
+    await resumeSelection(customerToken());
   if (!response.ok) throw new SceneError(response.status);
   return (await response.json()) as T;
 }

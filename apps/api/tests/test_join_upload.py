@@ -144,8 +144,8 @@ def test_browser(
 
     from app.api.deps import _db
     from app.services import worker_wake
-    from tests.test_guest_scans import DEVICE, begin, camera_path
-    from tests.test_scan_lockdown import bearer
+    from tests.test_guest_scans import DEVICE, begin
+    from tests.test_scan_lockdown import bearer, camera_path
 
     def sessions() -> Iterator[Session]:
         with Session(db.get_bind(), expire_on_commit=False) as made:

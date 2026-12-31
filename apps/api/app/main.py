@@ -23,7 +23,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from sqlalchemy import text
-from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, InterfaceError, OperationalError, SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
@@ -512,7 +512,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "Authorization",
             "X-Workspace-ID",
             *(["X-Recording-Consent", "X-Anthropic-Consent"] if settings.rights else []),
-            *(["X-Organization"] if settings.organizations else []),
+            *(["X-Organization", "X-Sign-In-Proof"] if settings.organizations else []),
             "Last-Event-ID",
         ],
         # A handoff-authorised response carries the next token in this header, and a
@@ -568,6 +568,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ):
             return _problem(status.HTTP_404_NOT_FOUND, "Not found", "Not found")
         return _problem(status.HTTP_404_NOT_FOUND, "Not found", str(exc), code=exc.code)
+
+    @app.exception_handler(IntegrityError)
+    async def integrity_handler(_: Request, exc: IntegrityError) -> JSONResponse:
+        if (
+            getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
+            != "shared_organization"
+        ):
+            raise exc
+        return _problem(
+            409, "Conflict", "Choose a new Owner or delete the team.", code="shared_organization"
+        )
 
     @app.exception_handler(ConflictError)
     async def conflict_handler(_: Request, exc: ConflictError) -> JSONResponse:

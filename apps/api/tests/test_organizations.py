@@ -104,7 +104,8 @@ def test_identity_selection_and_deletion(api: TestClient, db: Session, sent: lis
     assert db.get_one(Person, UUID(p["id"])).age_confirmed_at
     assert api.patch(V + "/people/me", headers=a, json={"name": "Ada"}).json()["name"] == "Ada"
     t = team(api, a)
-    assert profile(api, a)["organization"]["id"] == t["X-Organization"]
+    assert profile(api, a)["organization"]["id"] == home
+    assert profile(api, t)["organization"]["id"] == t["X-Organization"]
     assert len(api.get(V + "/organizations", headers=a).json()) == 2
     assert (
         api.get(
@@ -183,6 +184,7 @@ def test_invites(api: TestClient, sent: list[str], db: Session) -> None:
     issue(api, a, "b")
     assert accept(api, b, sent[-1]).json()["role"] == "viewer"
     assert accept(api, b, sent[-1]).status_code == 404
+    b["X-Organization"] = a["X-Organization"]
     assert api.get(V + "/memberships", headers=b).status_code == 403
     assert api.post(V + "/places/pairing", headers=b, json={}).status_code == 403
     assert api.post(V + "/organization/leave", headers=b).status_code == 204
@@ -200,6 +202,7 @@ def test_owner_and_admin(api: TestClient, sent: list[str]) -> None:
     assert api.post(V + "/organization/leave", headers=a).status_code == 409
     issue(api, a, "b", "admin")
     assert accept(api, b, sent[-1]).is_success
+    b["X-Organization"] = a["X-Organization"]
     assert api.get(V + "/activity", headers=b).status_code == 200
     assert api.delete(owner, headers=b).status_code == 403
     assert api.patch(owner, headers=b, json={"role": "admin"}).status_code == 403
@@ -259,6 +262,7 @@ def test_concurrent_owners_and_invites(
         return accept(api, b, sent[-1])
 
     assert parallel(engine, join, join) == [200, 404]
+    b["X-Organization"] = a["X-Organization"]
     path = V + "/organization/leave"
     assert parallel(
         engine, lambda: api.post(path, headers=a), lambda: api.post(path, headers=b)
@@ -427,7 +431,7 @@ def checked_operations(operations: dict[tuple[str, str], Any]) -> dict[tuple[str
         rank, m, p = line.split()
         policy[m, p] = rank
     assert operations.keys() == policy.keys()
-    assert len(operations) == 497
+    assert len(operations) == 498
     return policy
 
 
@@ -568,7 +572,7 @@ def test_every_operation_by_role_and_place(
                 except (ForbiddenError, NotFoundError):
                     actual = False
                 assert actual == allowed, (method, path, role, tenant_id)
-    assert walked == 497 * 5 * 4
+    assert walked == 498 * 5 * 4
 
 
 def test_switch_defaults_and_console(caplog: pytest.LogCaptureFixture) -> None:
@@ -649,6 +653,7 @@ def test_transfer_does_not_strand_original_person(api: TestClient, sent: list[st
     original = profile(api, a)
     issue(api, a, "b", "owner")
     assert accept(api, b, sent[-1]).is_success
+    b["X-Organization"] = original["organization"]["id"]
     assert api.delete(V + "/memberships/" + original["id"], headers=b).is_success
     assert profile(api, a)["organization"]["id"] != original["organization"]["id"]
     assert (

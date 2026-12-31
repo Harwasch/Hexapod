@@ -3,6 +3,7 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Request, Response
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api import gate
@@ -10,6 +11,7 @@ from app.api.deps import DbSession, RequireWriteOrPhoneKey, RequireWriteToken, S
 from app.api.scene_access import viewer
 from app.api.v1.captures import STORAGE_RESPONSES
 from app.api.v1.scenes import SnapshotReader, describe, save, scene
+from app.models.account import Account, Membership
 from app.models.base import utcnow
 from app.models.scene import SceneScan
 from app.schemas import scene as s
@@ -31,13 +33,40 @@ def visit(db: Session, place_id: UUID, scan_id: UUID, *, lock: bool = True) -> S
     return row
 
 
+def named_owners(request: Request, db: Session) -> set[UUID]:
+    """Additional memberships apply only to IDs offered by this installation."""
+    caller = gate.caller_of(request)
+    if not caller.person_id or "x-organization" in request.headers:
+        return set()
+    query = (
+        select(Account.id)
+        .join(Membership)
+        .where(
+            Membership.person_id == caller.person_id,
+            Account.deleted_at.is_(None),
+        )
+    )
+    if caller.signin_session is not None:
+        query = query.where(
+            func.signin_requirement(
+                Account.id, Membership.role, caller.signin_method, caller.email
+            ).is_(None)
+        )
+    return set(db.scalars(query))
+
+
 @router.post("/phone/history", dependencies=[RequireWriteOrPhoneKey])
 def phone_history(value: s.HistoryQuery, request: Request, db: DbSession) -> s.HistoryPage:
     """This installation's visits, newest first. Retry-safe. An offered legacy id
     is claimed for this installation on its first lookup (docs/live-protocol.md)."""
     phone = request.state.api_credential == "phone"
     found = phone_history_service.rows(
-        db, device_hash(request), value, phone=phone, owner=gate.creator(request)
+        db,
+        device_hash(request),
+        value,
+        phone=phone,
+        owner=gate.creator(request),
+        named=named_owners(request, db),
     )
     return phone_history_service.page(found, value.cursor)
 
@@ -57,6 +86,7 @@ def phone_stored(
             value.capture_ids,
             phone=phone,
             owner=gate.creator(request),
+            named=named_owners(request, db),
         )
     )
 

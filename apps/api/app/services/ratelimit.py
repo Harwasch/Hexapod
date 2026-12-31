@@ -194,6 +194,9 @@ class RateLimits:
         self.new_accounts = TokenBucket(NEW_ACCOUNTS, clock=clock)
         self.billing_webhooks = TokenBucket(Limit(burst=120, per_minute=600), clock=clock)
         self.share_opens = TokenBucket(Limit(burst=20, per_minute=30), clock=clock)
+        self.proof_person = TokenBucket(Limit(burst=12, per_minute=3), clock=clock)
+        self.verify_person = TokenBucket(Limit(burst=5, per_minute=1), clock=clock)
+        self.verify_address = TokenBucket(Limit(burst=5, per_minute=1), clock=clock)
         self.new_teams = TokenBucket(NEW_ACCOUNTS, clock=clock)
         self.guest_scans = TokenBucket(GUEST_SCANS, clock=clock)
 

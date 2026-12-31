@@ -148,7 +148,7 @@ def schema_policy_lifecycle(request: pytest.FixtureRequest) -> Iterator[None]:
             return
         with engine.begin() as c:
             version = c.exec_driver_sql("SELECT version_num FROM alembic_version").scalar()
-            if version == "0082_tenant_scope":
+            if version == "0083_shared_guard":
                 install(c)
                 installed = True
 

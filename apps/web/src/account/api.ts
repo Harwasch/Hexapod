@@ -1,3 +1,4 @@
+import { selected, resumeSelection } from "./selection";
 import { accountReady, customerToken } from "../scene/account";
 import type { Schema, Role } from "./access";
 
@@ -13,7 +14,14 @@ export function receive() {
   return { kind: match[1], token: valid.test(value) ? value : "" };
 }
 
+export class CodeRequired extends Error {
+  constructor(readonly verify: (otp: string) => Promise<void>) {
+    super("Sign in again");
+  }
+}
+
 export class Refused extends Error {
+  declare code?: string;
   constructor(readonly status: number) {
     super("Request refused");
   }
@@ -35,6 +43,35 @@ async function request(
     redirect: "error",
     signal: AbortSignal.timeout(30000),
   });
+  if (
+    import.meta.env.VITE_ORGANIZATIONS === "true" &&
+    response.status === 404 &&
+    selected() &&
+    headers["X-Organization"] === selected() &&
+    headers.Authorization === "Bearer " + customerToken()
+  )
+    await resumeSelection(customerToken());
+  if (
+    import.meta.env.VITE_ORGANIZATIONS === "true" &&
+    import.meta.env.VITE_AUTH_SELF_HOSTED !== "true" &&
+    response.status === 403
+  ) {
+    const problem = (await response.json().catch(() => null)) as { code?: string } | null;
+    const error = new Refused(403);
+    if (problem?.code) error.code = problem.code;
+    throw error;
+  }
+  if (import.meta.env.VITE_ORGANIZATIONS === "true" && response.status === 409) {
+    const problem = (await response
+      .clone()
+      .json()
+      .catch(() => null)) as { code?: string } | null;
+    if (problem?.code === "shared_organization") {
+      const error = new Refused(409);
+      error.code = problem.code;
+      throw error;
+    }
+  }
   if (!response.ok && !(path === "/me" && method === "DELETE" && response.status === 409))
     throw new Refused(response.status);
   return response;
@@ -53,8 +90,53 @@ function segment(id: string) {
 
 /** Pin both the sign-in and the selected tenant, including across asynchronous refresh. */
 export function client(session: string, org?: string) {
+  if (import.meta.env.VITE_ORGANIZATIONS === "true") org ??= selected();
+  let proof: { action: Schema["EmailCode"]["action"]; value: string } | undefined;
   function check() {
     if (!session || customerToken() !== session) throw new Refused(401);
+  }
+  async function protectedAction(
+    path: string,
+    headers: Record<string, string>,
+    method: string,
+    body?: object,
+  ) {
+    const action =
+      path === "/organizations"
+        ? "new_team"
+        : path === "/organization/transfer"
+          ? "transfer"
+          : path === "/organization" && method === "DELETE"
+            ? "delete_team"
+            : path.startsWith("/memberships/") || path === "/organization/leave"
+              ? "member_change"
+              : path === "/me" ||
+                  (path === "/privacy" && body && "type" in body && body.type === "delete")
+                ? "delete_account"
+                : undefined;
+    if (!action) return request(path, headers, method, body);
+    const current = proof?.action === action ? proof : undefined;
+    try {
+      const response = await request(
+        path,
+        current ? { ...headers, "X-Sign-In-Proof": current.value } : headers,
+        method,
+        body,
+      );
+      if (response.ok && current === proof) proof = undefined;
+      return response;
+    } catch (error) {
+      if (!(error instanceof Refused) || error.code !== "fresh_sign_in") throw error;
+      check();
+      throw new CodeRequired(async (otp) => {
+        check();
+        const result = await request("/me/verify", headers, "POST", { otp, action });
+        const answer = (await result.json()) as Schema["SignInProof"];
+        check();
+        if (!answer.proof) throw Error();
+        proof = { action, value: answer.proof };
+      });
+    }
   }
   async function call<T = void>(
     path: string,
@@ -66,7 +148,12 @@ export function client(session: string, org?: string) {
     check();
     const headers: Record<string, string> = { Authorization: "Bearer " + session };
     if (tenant) headers["X-Organization"] = tenant;
-    const response = await request(path, headers, method, body);
+    const response =
+      import.meta.env.VITE_ORGANIZATIONS === "true" &&
+      import.meta.env.VITE_AUTH_SELF_HOSTED !== "true" &&
+      method !== "GET"
+        ? await protectedAction(path, headers, method, body)
+        : await request(path, headers, method, body);
     const value: unknown =
       response.status === 204
         ? undefined

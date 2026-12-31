@@ -49,7 +49,6 @@ def test_return_cleanup(db: Session, path: str) -> None:
             kind="team" if case == "team" else "personal",
             principal_id=principal if case == "pending" else None,
             email="person@example.com" if case == "email" else None,
-            deleted_at=None if case == "active" else at,
         )
         # A changed login on the old account and a new account for the old
         # login must independently protect their owners.
@@ -67,6 +66,9 @@ def test_return_cleanup(db: Session, path: str) -> None:
         db.flush()
         rows[case] = person.id
         db.add(Membership(account_id=home.id, person_id=person.id, role="owner"))
+        db.flush()
+        if case != "active":
+            home.deleted_at = at
         if case == "new_login":
             db.add(Account(principal_id=principal))
         if case == "other_team":

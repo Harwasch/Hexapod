@@ -10,7 +10,8 @@ import {
 import { createPortal } from "react-dom";
 import { CircleAlert, LoaderCircle, WifiOff, X } from "lucide-react";
 import { Actions, type Action } from "./actions";
-import { Refused } from "./api";
+import { EmailVerification } from "./EmailVerification";
+import { CodeRequired, Refused } from "./api";
 
 function network(listener: () => void) {
   window.addEventListener("online", listener);
@@ -122,7 +123,7 @@ export function Page({
 }) {
   const online = useSyncExternalStore(network, () => navigator.onLine);
   const [finish, setFinish] = useState<Action["finish"]>();
-  const [confirm, setConfirm] = useState<Action>();
+  const [confirm, setConfirm] = useState<Action & { challenge?: CodeRequired }>();
   const [signIn, offer] = useState<() => void>();
   const [status, setStatus] = useState("");
   const [failed, setFailed] = useState(false);
@@ -163,6 +164,23 @@ export function Page({
       })
       .catch((error: unknown) => {
         if (!active.current) return;
+        if (import.meta.env.VITE_ORGANIZATIONS === "true") {
+          if (error instanceof CodeRequired) {
+            setConfirm({ ...action, challenge: error });
+            setStatus("");
+            return;
+          }
+          if (error instanceof Refused && error.code === "shared_organization") {
+            setFailed(true);
+            setStatus("Choose a new Owner or delete the team");
+            return;
+          }
+          if (error instanceof Refused && error.code === "verify_email") {
+            setFailed(true);
+            setStatus("Verify your email address first");
+            return;
+          }
+        }
         const stale = error instanceof Refused && [401, 403, 404, 409].includes(error.status);
         if (error instanceof Refused && [401, 403].includes(error.status) && action.signIn) {
           offer(() => action.signIn);
@@ -233,23 +251,34 @@ export function Page({
           })}
         </Dialog>
       )}
-      {confirm && online && (
+      {import.meta.env.VITE_ORGANIZATIONS === "true" && confirm?.challenge ? (
         <Dialog confirm close={() => setConfirm(undefined)}>
-          <h2 id="tv-question" tabIndex={-1}>
-            {confirm.confirm}
-          </h2>
-          {confirm.impact && (
-            <ul>
-              {confirm.impact.map((line) => (
-                <li key={line}>{line}</li>
-              ))}
-            </ul>
-          )}
-          <div className="tv-actions">
-            <button onClick={() => setConfirm(undefined)}>Cancel</button>
-            <button onClick={() => execute(confirm)}>{confirm.label ?? "Confirm"}</button>
-          </div>
+          <EmailVerification
+            verify={confirm.challenge.verify}
+            back={() => setConfirm(undefined)}
+            done={() => execute(confirm)}
+          />
         </Dialog>
+      ) : (
+        confirm &&
+        online && (
+          <Dialog confirm close={() => setConfirm(undefined)}>
+            <h2 id="tv-question" tabIndex={-1}>
+              {confirm.confirm}
+            </h2>
+            {confirm.impact && (
+              <ul>
+                {confirm.impact.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            )}
+            <div className="tv-actions">
+              <button onClick={() => setConfirm(undefined)}>Cancel</button>
+              <button onClick={() => execute(confirm)}>{confirm.label ?? "Confirm"}</button>
+            </div>
+          </Dialog>
+        )
       )}
     </Dialog>
   );

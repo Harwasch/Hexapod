@@ -15,3 +15,5 @@ GRANT SELECT, INSERT ON audit_events TO teloverse_app;
 GRANT USAGE ON SEQUENCE audit_events_id_seq TO teloverse_app;
 GRANT SELECT, DELETE ON audit_events TO teloverse_retention;
 GRANT UPDATE (ip, user_agent) ON audit_events TO teloverse_retention;
+GRANT INSERT ON public.spent_signins TO teloverse_app;
+GRANT EXECUTE ON FUNCTION public.expire_spent_signins() TO teloverse_app;

@@ -129,7 +129,10 @@ def test_config_and_age_reconcile(api: TestClient, db: Session) -> None:
     assert api.post(V + "/me/age", headers=h, json={"confirmed": True}).is_success
     settings.founder_emails = "configured@example.com"
     settings.organizations = True
-    assert api.get(V + "/me", headers=f).json()["founder"]
+    assert not api.get(V + "/me", headers=f).json()["founder"]
+    assert api.get(V + "/me", headers=f | {"X-Organization": str(FOUNDER_ACCOUNT_ID)}).json()[
+        "founder"
+    ]
     assert api.get(V + "/me", headers=h).json()["ageConfirmed"]
     settings.organizations = False
     assert api.delete(V + "/me", headers=h).is_success
@@ -210,6 +213,7 @@ def test_issuer_authority(api: TestClient, db: Session, sent: list[str], remove:
     b = login(api, "b")
     issue(api, a, "b", "owner")
     assert accept(api, b, sent[-1]).is_success
+    b["X-Organization"] = a["X-Organization"]
     person = profile(api, b)["id"]
     path = V + f"/places/{p.id}"
     r = api.post(path + "/keys", headers=b, json={"label": "k", "scopes": ["place:view"]}).json()
@@ -270,6 +274,7 @@ def test_inviter_rechecked(api: TestClient, db: Session, sent: list[str]) -> Non
     b = login(api, "b")
     issue(api, a, "b", "admin")
     assert accept(api, b, sent[-1]).is_success
+    b["X-Organization"] = a["X-Organization"]
     issue(api, a, "c", "owner")
     assert (
         api.post(
@@ -298,6 +303,7 @@ def test_team_lifecycle(
     b = login(api, "two", subject=other)
     issue(api, a, "two", "admin")
     assert accept(api, b, sent[-1]).is_success
+    b["X-Organization"] = a["X-Organization"]
     recipient = profile(api, b)["id"]
     path = V + "/organization"
     transfer = path + "/transfer"
@@ -492,6 +498,7 @@ def test_viewer_and_first_visit(
     b = login(api, "b")
     issue(api, a, "b")
     assert accept(api, b, sent[-1]).is_success
+    b["X-Organization"] = a["X-Organization"]
     assert api.get(V + "/scenes?deleted=true", headers=b).status_code == 403
     assert api.post(
         V + f"/places/{p.id}/shares", headers=a, json={"email": "c@example.com", "role": "viewer"}
@@ -723,6 +730,7 @@ def test_team_key_revocation_atomic(api: TestClient, db: Session, sent: list[str
     b = login(api, "two")
     issue(api, a, "two", "editor")
     assert accept(api, b, sent[-1]).is_success
+    b["X-Organization"] = a["X-Organization"]
     key = api.post(
         V + f"/places/{p.id}/keys", headers=b, json={"label": "work", "scopes": ["place:read"]}
     ).json()
@@ -885,6 +893,7 @@ def test_claimed_key_and_recording(api: TestClient, db: Session, sent: list[str]
     b = login(api, "b")
     issue(api, a, "b", "editor")
     assert accept(api, b, sent[-1]).is_success
+    b["X-Organization"] = a["X-Organization"]
     who = UUID(profile(api, b)["id"])
     guest = api.post(V + "/guest-scans").json()
     p = db.get_one(Scene, UUID(guest["placeId"]))

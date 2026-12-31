@@ -4,16 +4,28 @@ Use the customer bearer and JSON under `/api/v1` with `ORGANIZATIONS=true`.
 The switch defaults to off. Keep the existing `GET /me` and `POST /me/age`
 flow, including for people entering through a shared place. Use the generated
 `@twin/contracts` types and lowercase role values. An explicit
-`X-Organization: <uuid>` selects a membership and saves the last selection.
-Send it on organization requests to keep tabs independent. Expect 403 for
+`X-Organization: <uuid>` selects a membership for one request. Send it on every
+request for a selected team, including media fetches and requests for room grants.
+The website remembers the selection per person in tab storage, validates it on
+reload and clears it on sign-out or loss of membership. Expect 403 for
 insufficient role, 404 for unavailable resources, 409 for conflicts and 429 for limits.
+
+Without a header, lists and new places use `homeOrganizationId`. This is the
+person's legacy account, or the founder account for a founder with no personal
+binding. The last selection is only a display preference. An existing object
+can select its own organization for a headerless request. This includes
+`placeId`, a pairing code, a scan, its bundle and its capture. The API checks
+membership and the action's required role there. An explicit selection must
+match. Phone history and storage checks can also include explicitly submitted
+scan and capture IDs the person and installation may access. An installation
+alone lists only home visits.
 
 ## People and teams
 
 - `GET /people/me` returns MyProfile with the current organization.
   Use its `homeOrganizationId` as `X-Organization` for personal deletion.
   `PATCH /people/me` takes `{name}`. `GET /organizations` lists memberships.
-  `POST /organizations` takes `{name}` and selects the new team.
+  `POST /organizations` takes `{name}` and returns the new team.
   Owners can `PATCH /organization` with `{name?, linksAllowed?, maxLinkDays?}`.
 - Owners and Admins use `GET /memberships`, `PATCH /memberships/{person_id}`
   with `{role}`, or DELETE that path. Only Owners can change or grant ownership.
@@ -29,14 +41,13 @@ insufficient role, 404 for unavailable resources, 409 for conflicts and 429 for 
   `POST /invites/{invite_id}/resend` or `DELETE /invites/{invite_id}`.
   A resend replaces the seven-day invitation. Read `#invite=<token>` once,
   clear the fragment, then sign in with a matching verified address.
-  `POST /invites/accept` with `{token}` selects the team.
+  `POST /invites/accept` with `{token}` returns the joined team.
   Removal and demotion also revoke the member's pending invitations and place keys.
 - A team Owner can `POST /organization/transfer` with `{personId}` to promote
   another member and become Admin atomically. A team Owner can also
   `DELETE /organization`. Both require a sign-in within five minutes.
-  The dependency `require_fresh_sign_in` uses the original session login time
-  with hosted auth. With Neon alone it uses the verified integer `auth_time`
-  in Unix seconds. Missing or stale proof gives 403.
+  Creating a team, changing ownership and website account deletion also
+  require recent sign-in. See the verification flow below.
 - Deletion returns 202 with `{purgeAfter}`. Use `GET /organizations` from an active
   membership to find pending teams as Owner. Send the pending team's header to
   `POST /organization/cancel-deletion` within seven days. This restores the places
@@ -55,6 +66,34 @@ insufficient role, 404 for unavailable resources, 409 for conflicts and 429 for 
   days restores the personal home with its suspension intact and only the places
   deleted with it. In other organizations, returning Viewers, Editors and Admins
   keep their roles. Former Owners return as Viewers. Transfers stand.
+
+- With Teams alone a bodyless, headerless `DELETE /me` for an unshared account
+  accepts the existing customer bearer. A shared exit requiring renewed proof
+  returns 403 with `delete_on_web`. A pending decision returns 409 with website
+  guidance. Send the home header on the website to retrieve the choices.
+- With Teams disabled, account deletion ends the person's memberships and
+  keeps shared organizations. A shared personal home becomes a team. A team
+  left without an Owner is marked for recovery. Before purging a scheduled
+  account or its places, the worker checks membership under the account lock.
+  An explicit Owner decision to delete a team still applies.
+
+## Recent sign-in
+
+With managed sign-in, a verified integer `auth_time` within five minutes is
+accepted with up to ten seconds of forward clock skew. Token issuance time
+does not count. On `403 fresh_sign_in`, send a sign-in code to the verified
+address. Post `{otp, action}` to `POST /me/verify` with the customer bearer. The API
+checks the code at the configured service and ends the extra session. Keep
+the returned `proof` in memory and repeat the action with `X-Sign-In-Proof`.
+Use `new_team`, `transfer`, `delete_team`, `member_change` or `delete_account`.
+The proof is good for one successful action of that kind by this principal
+and person within five minutes. Keep it for the ownership choices response.
+A refused action leaves the proof usable. With Teams off the route is absent
+and the header is ignored. For `409 shared_organization`, choose a new Owner
+or explicitly delete the team. For an incorrect code
+(422), retry. After three incorrect attempts request a new code (403).
+Wait on 429 and retry on 503. For `verify_email`, verify the address first.
+Self-hosted sign-in uses its own session checks.
 
 ## Places
 
@@ -109,11 +148,7 @@ also removes the associated requests and uploads described above.
 
 ## Activation
 
-Team creation requires verified integer `auth_time` within five minutes. Until the
-sign-in service supplies it, creation, transfer and deletion return 403.
-Allow up to ten seconds of forward clock skew.
-
-From `apps/api`, migrate from 0091 to 0077 and follow the
+From `apps/api`, run `uv run alembic upgrade head` and follow the
 [activity role setup](../apps/api/scripts/audit_roles.md). Stop legacy identity
 writes before the last sync. Run `uv run python -m app.scripts.sync_organizations --dry-run`,
 then `--apply`, and repeat the dry run. Startup with organizations enabled
