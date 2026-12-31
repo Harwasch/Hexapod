@@ -30,7 +30,8 @@ from tests.test_organization_rules import place
 from tests.test_organizations import api as api
 from tests.test_organizations import login, profile, team
 from tests.test_photo_poses import build
-from tests.test_request_organizations import FORM, URL
+from tests.test_request_videos import FORM
+from tests.test_scan_requests import URL
 from tests.test_team_exit import state
 
 
@@ -155,7 +156,9 @@ def test_total(metric: str, api: TestClient, engine: Engine, db: Session, protec
         if metric == "guest":
             assert guest_scans.used_today(scoped) == 1
         if metric == "places":
-            settings.customer_max_places = 1
+            settings.organization_plans = {"sample": {"places": 1}}
+            db.get_one(Account, one).plan = "sample"
+            db.commit()
             with Session(engine) as pin:
                 bind(pin, one, uuid4())
                 with pytest.raises(RateLimited):
@@ -166,7 +169,8 @@ def test_helpers(engine: Engine, protected: None) -> None:
     with engine.connect() as c:
         for name in ("teloverse_total", "teloverse_hidden"):
             assert c.scalar(
-                text("""SELECT prosecdef AND proconfig IS NOT NULL
+                text("""SELECT prosecdef AND EXISTS (SELECT FROM unnest(proconfig) AS cfg
+                 WHERE replace(cfg,' ','')='search_path=pg_catalog,pg_temp')
                AND NOT EXISTS(SELECT FROM aclexplode(proacl) WHERE grantee=0)
                FROM pg_proc WHERE proname=:name AND pronamespace='public'::regnamespace"""),
                 dict(name=name),
@@ -195,3 +199,35 @@ def test_personal_cap(
                 usage.spend(scoped, settings, other, "build", person_id=who)
             else:
                 usage.admit_owner(scoped, settings, who)
+
+
+@pytest.mark.parametrize("surface", ["reports", "guest-scans"])
+def test_public_cap(
+    surface: str, api: TestClient, protected: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Both organizations hit the existing gate. Anonymous intake shares one queue.
+    s = state(api).settings
+    s.tenant_rls = True
+    s.guest_scans = True
+    s.reports_daily_cap = 1
+    s.api_client_ip_header = "X-Test-Source"
+    monkeypatch.setattr(guest_scans, "MAX_PLACES_PER_DAY", 1)
+    codes = []
+    for person in ["first", "second"]:
+        headers = login(api, person)
+        result = api.post(
+            "/api/v1/" + surface,
+            headers=headers,
+            json={"reason": "sample"} if surface == "reports" else None,
+        )
+        codes.append(result.status_code)
+    assert codes == [403, 403]
+    codes = [
+        api.post(
+            "/api/v1/" + surface,
+            headers={"X-Test-Source": f"192.0.2.{i}"},
+            json={"reason": "sample"} if surface == "reports" else None,
+        ).status_code
+        for i in (1, 2)
+    ]
+    assert codes == ([202, 503] if surface == "reports" else [201, 429])

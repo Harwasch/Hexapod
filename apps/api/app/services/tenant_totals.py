@@ -81,6 +81,9 @@ def install_totals(c: Connection) -> None:
             SELECT count(*) FROM public.usage_events WHERE person_id=subject AND kind='build' AND at>since);
           WHEN 'guest' THEN RETURN (
             SELECT count(*) FROM public.usage_events WHERE owner_id=subject AND kind='scan' AND at>since);
+          WHEN 'place_limit' THEN RETURN (
+            SELECT (bucket::jsonb->>plan)::bigint FROM public.accounts
+            WHERE id=nullif(current_setting('teloverse.tenant',true),'')::uuid);
           WHEN 'places' THEN RETURN (
             SELECT count(*) FROM public.scenes WHERE owner_id=subject AND deleted_at IS NULL);
           WHEN 'sender' THEN RETURN (

@@ -128,8 +128,14 @@ def admit_new_place(db: Session, settings: Settings, owner_id: uuid.UUID) -> Non
             select(func.count()).where(Scene.owner_id == owner_id, Scene.deleted_at.is_(None))
         )
     )
-    plan = db.get_one(Account, owner_id).plan if settings.organizations else "default"
-    if (places or 0) >= limits(settings, plan).places:
+    if settings.organizations and totals.scoped(db) and db.info["tenant_scope"][1]:
+        choices = {tier: limits(settings, tier).places for tier in settings.organization_plans}
+        value = totals.number(db, "place_limit", bucket=json.dumps(choices))
+        maximum = int(value) if value is not None else limits(settings).places
+    else:
+        plan = db.get_one(Account, owner_id).plan if settings.organizations else "default"
+        maximum = limits(settings, plan).places
+    if (places or 0) >= maximum:
         raise RateLimited(24 * 3600)
 
 
