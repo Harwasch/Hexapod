@@ -5,7 +5,7 @@
 #include <random>
 using namespace vision;
 
-static bool circuit(bool surveyed) {
+static bool circuit(bool surveyed, bool occluded = false) {
   std::mt19937 generator(431);
   std::vector<uint8_t> texture(480 * 270);
   for (auto &v : texture)
@@ -29,17 +29,25 @@ static bool circuit(bool surveyed) {
   int best = 0;
   for (int i = 0; i < 3; ++i) {
     auto live = wall;
-    live.pixels[200 + i] ^= 127;
+    // Independent read noise on each exposure. A one-frame glimpse
+    // followed by an unrelated picture must not release the floor.
+    for (auto &v : live.pixels)
+      v = occluded && i != 0 ? generator() % 256
+                             : std::clamp(int(v) + int(generator() % 9) - 4, 0, 255);
     auto fit = c.revisit(live, guess, 366 + i * .1);
     best = std::max(best, fit.count());
+    if (i == 0 && 3 * std::sqrt(c.commonVariance) < before)
+      return false;
   }
   double after = 3 * std::sqrt(c.commonVariance);
   std::printf("%s support %d, radius %.3f -> %.3f m\n", surveyed ? "surveyed" : "local", best,
               before, after);
-  return before >= 5.51 && (surveyed ? best >= 32 && after >= .09 && after < .30 : after >= before);
+  return before >= 5.51 &&
+         (surveyed && !occluded ? best >= 32 && after >= .09 && after < .30 : after >= before);
 }
 
 int main() {
   bool local = circuit(false);
-  return circuit(true) && local ? 0 : 1;
+  bool transient = circuit(true, true);
+  return circuit(true) && local && transient ? 0 : 1;
 }

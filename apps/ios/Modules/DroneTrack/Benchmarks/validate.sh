@@ -13,6 +13,7 @@ for f in "$p"/Benchmarks/Inputs/*.gz; do
     gzip -cd "$f" >"$out/input/$name"
 done
 result=0
+bash "$p/Benchmarks/known.sh" || result=1
 if [[ ${2:-} == --smoke ]]; then
     exec bash "$p/Benchmarks/passages.sh" --timing "$out" --smoke
 fi
