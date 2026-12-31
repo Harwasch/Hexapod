@@ -264,3 +264,57 @@ def test_backup_pauses_before_changes(alembic_config: Config, engine: Engine) ->
             )
     finally:
         command.upgrade(alembic_config, "head")
+
+
+def test_release_ddl(engine: Engine, alembic_config: Config) -> None:
+    """Inspect the transactions PostgreSQL receives on the production Alembic path."""
+    from pathlib import Path
+
+    from sqlalchemy import event
+
+    from alembic import command
+    from app import account_migration
+
+    # Rule checks install the candidate beside the copied app. Keep clean teardown
+    # on the original migration tree even when the altered upgrade fails.
+    candidate = Config(alembic_config.config_file_name)
+    migrations = Path(account_migration.__file__).resolve().parents[1] / "alembic"
+    candidate.set_main_option("script_location", str(migrations))
+    batches: list[list[str]] = [[]]
+
+    def record(conn: object, cursor: object, sql: str, *args: object) -> None:
+        batches[-1].append(" ".join(sql.split()))
+
+    def committed(conn: object) -> None:
+        batches.append([])
+
+    command.downgrade(alembic_config, "0091_photo_poses")
+    event.listen(Engine, "before_cursor_execute", record)
+    event.listen(Engine, "commit", committed)
+    try:
+        command.upgrade(candidate, "head")
+    finally:
+        event.remove(Engine, "before_cursor_execute", record)
+        event.remove(Engine, "commit", committed)
+        command.upgrade(alembic_config, "head")
+
+    statements = [sql for batch in batches for sql in batch]
+    locks = [sql for sql in statements if sql.startswith("LOCK TABLE ")]
+    assert len(locks) == 7 and all(sql.endswith(" MODE NOWAIT") for sql in locks)
+    assert locks[0].startswith(
+        "LOCK TABLE scenes, captures, usage_events, place_keys, scan_requests, accounts, "
+        "agent_runs, deletion_receipts IN ACCESS EXCLUSIVE"
+    )
+    locked = [batch for batch in batches if any(q in locks for q in batch)]
+    assert len(locked) == 5
+    for batch in locked:
+        first_lock = next(i for i, q in enumerate(batch) if q in locks)
+        assert "SET LOCAL lock_timeout = '50ms'" in batch[:first_lock]
+        assert not any(
+            "VALIDATE CONSTRAINT" in q or "WITH batch AS" in q or "CONCURRENTLY" in q for q in batch
+        )
+    assert sum(q.count("NOT VALID") for q in locked[0]) == 6
+    validations = [batch for batch in batches if any("VALIDATE CONSTRAINT" in q for q in batch)]
+    assert len(validations) == 6
+    assert any("LIMIT 256 FOR SHARE" in q for q in statements if q.startswith("WITH batch AS"))
+    assert sum("INDEX CONCURRENTLY IF NOT EXISTS" in q for q in statements) == 4

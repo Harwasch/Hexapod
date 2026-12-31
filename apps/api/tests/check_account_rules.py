@@ -170,6 +170,7 @@ def run() -> None:
                             node
                             in {
                                 "tests/test_account_contract.py::test_tenant_upgrade",
+                                "tests/test_organization_migration.py::test_release_ddl",
                                 "tests/test_billing_rules.py::test_billing_schema",
                                 "tests/test_staff.py::test_staff_upgrade",
                                 "tests/test_rights_recovery.py::test_redaction_upgrade",

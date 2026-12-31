@@ -294,3 +294,25 @@ Stop before changing the release schema if a reader holds the required tables. J
 Build indexes on existing tables concurrently. J24 uses `test_organization_migration::test_online_upgrade_can_resume`.
 
 Repair an incomplete concurrent build when retrying the upgrade. J25 uses `test_organization_migration::test_online_upgrade_can_resume`.
+
+Never queue for the initial table locks. J26 uses `test_organization_migration::test_release_ddl`.
+
+Set a short lock timeout before each schema step. J27 uses `test_organization_migration::test_release_ddl`.
+
+Include later schema targets in the initial lock check. J28 uses `test_organization_migration::test_release_ddl`.
+
+Defer the existing usage table check until after the column change. J29 uses `test_organization_migration::test_release_ddl`.
+
+Backfill no more than 256 accounts per batch. J30 uses `test_organization_migration::test_release_ddl`.
+
+Commit schema changes before checking existing rows. J31 uses `test_organization_migration::test_release_ddl`.
+
+Release validation locks between tables. J32 uses `test_organization_migration::test_release_ddl`.
+
+Reserve the account lock before installing sign-in. J33 uses `test_organization_migration::test_release_ddl`.
+
+Reserve the recording locks before installing data rights. J34 uses `test_organization_migration::test_release_ddl`.
+
+Reserve both existing tables before installing billing. J35 uses `test_organization_migration::test_release_ddl`.
+
+Reserve the people lock before adding staff roles. J36 uses `test_organization_migration::test_release_ddl`.
