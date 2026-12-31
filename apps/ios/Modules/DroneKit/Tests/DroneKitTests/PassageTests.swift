@@ -118,3 +118,26 @@ private struct PassageBudget {
     }
   }
 }
+
+@Test func zeroOnsetOnlyBoundsTravelWithAnAccelerationCeiling() {
+  // Conditional example only. Force is net lateral disturbance on the
+  // vehicle, not free-stream wind. Never used to shrink a guard sweep.
+  func distance(initial: Double, force: Double) -> Double {
+    let mass = 0.160, duration = 0.35, cap = 0.45
+    let acceleration = force / mass
+    let ramp = min(duration, (cap - initial) / acceleration)
+    return initial * ramp + 0.5 * acceleration * ramp * ramp + cap * (duration - ramp)
+  }
+  let full = 0.45 * 0.35
+  // Hypothetical 1 m/s² through neutral or 2 m/s² until the speed cap.
+  #expect(abs(distance(initial: 0, force: 0.16) - 0.06125) < 1e-12)
+  #expect(abs(distance(initial: 0, force: 0.32) - 0.106875) < 1e-12)
+  #expect(distance(initial: 0.45, force: 0.16) == full)
+  // For every proposed discount, a finite acceleration from rest
+  // violates it unless an independent bound rules that force out.
+  for discount in [0.04, 0.01, 0.001] {
+    let acceleration = 0.45 * 0.45 / discount
+    let reached = distance(initial: 0, force: 0.160 * acceleration)
+    #expect(reached > full - discount && reached < full)
+  }
+}

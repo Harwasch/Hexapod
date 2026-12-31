@@ -127,3 +127,27 @@ The clearance stress plant had 220 ms velocity response and 0.9 m/s² brakes. Re
 1.2 m/s² alone allowed contact. The simulated Neo 2 guard now limits braking credit to
 0.9 m/s² in both stop distance and time. Both values are assumed. Hardware needs measured
 lower bounds under the simultaneous load, airflow and latency tests above.
+
+### Draft onset and the last moving command
+
+Keep the full 0.45 m/s residual over the entire reaction and stop. Before considering a
+ramp, measure the minimum flying mass with the transceiver and guards. In the protected
+range, independently time-stamp upstream air velocity, pressure, body acceleration,
+attitude, stick submission, last possible moving packet, receipt of neutral and physical
+stop. Include clock and instrument errors. Sweep jet onset from before exposure to after
+neutral, including onset halfway through a doorway, with lateral motion initially zero
+and again with a pre-existing residual. Repeat through yaw, braking, loaded rotors,
+oblique flow and the closest allowed surface offsets.
+
+Run still-air, jet-only, surface-only and combined trials. Account for controller response
+and rotor forces as well as passive drag. Verify a conservative bound on net lateral force
+and on how much initial residual the guard could miss. Check integrated displacement
+at every instant through rest. Fail `airflow` on a breach of the current envelope. A
+smaller allowance requires independent validation of the force, initial speed and onset
+bounds for the entire operating range. Nominal mass or a wind-resistance rating alone
+cannot establish them.
+
+For `link-loss`, start the clock at the last accepted input and exercise all send phases,
+delay, loss, reordering and suspension. Confirm whether the 250 ms sender timeout plus
+100 ms assumed delivery budget actually bounds time to neutral at the aircraft, including
+tick alignment. A stopped sender may never deliver a neutral packet. Fail on any overrun.
