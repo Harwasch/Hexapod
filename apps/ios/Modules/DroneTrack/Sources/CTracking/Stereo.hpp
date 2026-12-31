@@ -161,6 +161,9 @@ struct Window {
     flatPatch
   };
   Reason reason = noLock;
+  struct Budget {
+    double common = 0, motion = 0, stereo = 0, edge = 0, footprint = 0;
+  } budget;
   void append(const Observation &view, size_t capacity = 12) {
     if (!history.empty() && view.time - history.back().time < 0.12)
       return;
@@ -309,6 +312,7 @@ struct Window {
     int count = 0, tracked = 0, peaks = 0, consistent = 0;
     std::vector<int> returns;
     double variance = 0;
+    Budget current;
     // Two poses carry spin-scale error. Shared calibration bias cannot
     // be divided by the number of successful patch matches.
     const double common = 0.045 + std::sqrt(2.) * spinSigma;
@@ -425,6 +429,8 @@ struct Window {
           if (!support || spread > .12 || (support < 2 && !close))
             continue;
           variance += var + spread * spread;
+          current.common += common * common;
+          current.motion += relativeMotion * relativeMotion;
           out[y * width + x] = float(z);
           returns.push_back(y * width + x);
           count++;
@@ -463,6 +469,7 @@ struct Window {
     // (far/near - 1) relative error, not (1 - near/far). Reserve one
     // such return at the observed range contrast. If this alone would
     // exhaust the view budget, the grid cannot prove clear air.
+    current.stereo = variance - current.motion - current.common;
     if (edge) {
       double lo = 1e10, hi = 0;
       for (int i : returns)
@@ -471,17 +478,21 @@ struct Window {
           hi = std::max(hi, double(out[i]));
         }
       double contrast = std::max(.5, hi / lo - 1);
-      variance += contrast * contrast;
+      current.edge = contrast * contrast;
+      variance += current.edge;
     }
     // Sparse maps may contain a small cluster of mixed pixels
     // even without a detected range gap. Budget the footprint of
     // a single 13 px patch at the two-to-one foreground edge.
     double footprint = (13. * width / k.w) * (13. * height / k.h);
-    variance += .25 * std::max(0., footprint - (edge ? 1. : 0.));
+    current.footprint = .25 * std::max(0., footprint - (edge ? 1. : 0.));
+    variance += current.footprint;
     if (!(variance < kept)) {
       reason = uncertain;
       return 0;
     }
+    budget = {current.common / kept, current.motion / kept, current.stereo / kept,
+              current.edge / kept, current.footprint / kept};
     count = kept;
     reason = measured;
     // Keep the working baseline while it still resolves this surface.

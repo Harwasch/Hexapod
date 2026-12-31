@@ -42,6 +42,8 @@ typedef struct {
   double geometry, quality, innovation;
   int precise, cells;
   double rms;
+  // Contributions to relative depth variance on the last measured grid.
+  double commonVariance, motionVariance, stereoVariance, edgeVariance, footprintVariance;
 } DTMapStats;
 typedef struct {
   int valid, matches, distant;

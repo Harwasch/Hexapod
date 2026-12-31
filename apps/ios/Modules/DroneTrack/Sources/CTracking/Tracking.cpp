@@ -1106,6 +1106,7 @@ double dt_projected_bound(const DTState *s, double base, double distance) {
 
 DTMapStats dt_stats(const DTState *s) {
   const auto &c = s->chain;
+  const auto &b = s->window.budget;
   return {int(c.map.size()), int(s->local.landmarks.size()),
           c.loops,           s->local.fit.bearings,
           s->local.metric,   int(s->last && s->drift == 0 && !s->mapped),
@@ -1113,7 +1114,7 @@ DTMapStats dt_stats(const DTState *s) {
           s->guide.scale,    s->guide.zero,
           s->window.reason,  s->geometry,
           s->qualityPenalty, s->disagreement,
-          int(s->precise), s->local.fit.cells, s->local.fit.rms};
+          int(s->precise), s->local.fit.cells, s->local.fit.rms, b.common, b.motion, b.stereo, b.edge, b.footprint};
 }
 
 DTField dt_field(DTState *s, DTLens l, const uint8_t *y, double time, DTPose pose,

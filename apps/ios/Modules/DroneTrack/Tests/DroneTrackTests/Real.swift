@@ -1,7 +1,8 @@
 import DroneKit
-import DroneTrack
 import Foundation
 import Testing
+
+@testable import DroneTrack
 
 // TUM RGB-D Freiburg1 XYZ. First second of RGB-D only for initialization.
 // Subsequent depth and ground truth are withheld from the tracker.
@@ -52,10 +53,15 @@ func freiburgXYZ() async throws {
       let previous = log.maps
       await log.run(tracker, view, mount)
       if log.maps > previous {
+        let stats = await tracker.mapStats
+        let a = try #require(stats)
+        let budget = [
+          a.commonVariance, a.motionVariance, a.stereoVariance, a.edgeVariance, a.footprintVariance,
+        ]
         if index < 540 {
-          training.add(log, start)
+          training.add(log, start, budget)
         } else {
-          heldOut.add(log, start)
+          heldOut.add(log, start, budget)
         }
       }
     }
@@ -78,10 +84,13 @@ private struct DepthScore {
   var count = 0, maps = 0, precise = 0, usable = 0, usablePixels = 0
   var actual = 0.0, claimed = 0.0, worst = 0.0
   var over = 0
-  mutating func add(_ log: FlightLog, _ first: Int) {
+  var parts = Array(repeating: 0.0, count: 5)
+  mutating func add(_ log: FlightLog, _ first: Int, _ budget: [Double]) {
     maps += 1
     guard first < log.depths.count else { return }
     let sigma = log.depthClaims[first]
+    #expect(abs(budget.reduce(0, +) - sigma * sigma) < 1e-10)
+    for i in parts.indices { parts[i] += budget[i] * Double(log.depths.count - first) }
     if sigma <= 0.10 { precise += 1 }
     if sigma <= 0.25 {
       usable += 1
@@ -106,6 +115,9 @@ private struct DepthScore {
       "real", name, "maps", maps, "within 25%", usable, "within 10%", precise, "pixels", count,
       usablePixels, "RMS", sqrt(actual / Double(count)), sqrt(claimed / Double(count)),
       "views over", over, "worst", worst)
+    print(
+      "real", name, "variance % common motion stereo edge footprint",
+      parts.map { 100 * $0 / claimed })
     #expect(maps > 0 && usable > 0 && count > 0)
     #expect(actual <= claimed)
     #expect(over == 0)
