@@ -634,3 +634,29 @@ The survey also requires supported ground revisits as defined in the report.
 Guarded flights report real-tracker coverage whenever the independent scorer
 gains area. The no-gain stall check uses five flying seconds of history and
 the same share threshold as idle time.
+
+## Landing evidence · Simulated · real tracker
+
+Guarded batches write one landing row per flight and an **Ends** count
+by outcome, latch, actor, action and ground evidence. The wait starts
+when FlightGuard commits to landing. Searching for a diversion does
+not start it. It ends at the applied command that starts descent or the
+first observed automatic descent. Unfinished holds have a lower bound.
+Both distances are horizontal from the launch point.
+
+A proved shaft requires a fresh clear result in a replay that returned
+the same decision, plus the guard’s acceptance of the evidence. The
+landing candidate requires a current LandingView, which these trackers
+do not supply. A forced descent can still use ordinary LAND. The command
+column distinguishes forceLand. A battery latch can precede an emergency
+override, so read both latch and descent columns.
+
+Read an existing guarded output directory without rebuilding or flying.
+
+```sh
+python3 tools/drone/e2e/ends.py "$OUT/base"
+```
+
+Legacy logs without the latch audit can identify a physical descent,
+an applied command and an explicit unverified-site warning. They
+cannot establish positive ground proof or the exact wait.
