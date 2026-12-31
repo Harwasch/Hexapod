@@ -55,8 +55,11 @@ def check(name):
                 finally:
                     if client.poll() is None:
                         client.kill()
+            if aircraft.wait(timeout=5) != 0:
+                raise RuntimeError("Simulated aircraft failed")
         finally:
-            aircraft.terminate()
+            if aircraft.poll() is None:
+                aircraft.terminate()
             report = aircraft.communicate(timeout=3)[0]
             print(report, flush=True)
         markers = {
@@ -72,6 +75,8 @@ def check(name):
             raise RuntimeError("Missing fault evidence")
         if name not in ("stall", "protected") and "Override" in report:
             raise RuntimeError("Unexpected protection override")
+        if "Ground session closed" not in report:
+            raise RuntimeError("Missing grounded disconnect")
         if "Simulated touchdown" not in report:
             raise RuntimeError("Missing independent touchdown observation")
         if name == "loss" and ("lost 0," in report or "reordered 0" in report):
