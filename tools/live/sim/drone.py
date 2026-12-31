@@ -14,7 +14,7 @@ import os
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import aiohttp
 import numpy as np
@@ -49,7 +49,12 @@ def picture(sensor: str, sequence: int, leg: int, ms: int, site: str = "studio")
 
 
 async def send(
-    port: int, count: int, pause_at: int | None, site: str = "studio", question: bool = False
+    port: int,
+    count: int,
+    pause_at: int | None,
+    site: str = "studio",
+    question: bool = False,
+    question_id: UUID | None = None,
 ) -> None:
     origin = f"http://127.0.0.1:{port}/api/v1/scenes"
     token = os.environ.get("DRONE_LOCAL_TOKEN")
@@ -87,7 +92,7 @@ async def send(
                 }
                 if n:
                     value["question"] = {
-                        "id": str(uuid4()),
+                        "id": str(question_id or uuid4()),
                         "target": areas["found"]["id"],
                         "batteryPercent": 4,
                         "expiresAt": (datetime.now(UTC) + timedelta(seconds=30)).isoformat(),
@@ -108,5 +113,8 @@ if __name__ == "__main__":
     parser.add_argument(
         "--question", action="store_true", help="Offer a simulated discovery after six seconds"
     )
+    parser.add_argument("--question-id", type=UUID, help="Private ID for a simulated phone reply")
     args = parser.parse_args()
-    asyncio.run(send(args.port, args.frames, args.pause_at, args.site, args.question))
+    asyncio.run(
+        send(args.port, args.frames, args.pause_at, args.site, args.question, args.question_id)
+    )

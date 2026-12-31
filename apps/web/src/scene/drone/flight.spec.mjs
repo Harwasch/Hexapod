@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 
@@ -18,6 +19,8 @@ async function flight(page, args, check) {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await routeLocal(page);
+  const phoneId = randomUUID();
+  if (args.includes("--question")) args.push("--question-id", phoneId);
   const sender = spawn(
     "uv",
     ["run", "python", "-m", "sim.drone", "--port", String(port), ...args],
@@ -29,7 +32,7 @@ async function flight(page, args, check) {
     const [title] = await Promise.race([once(line, "line"), done]);
     expect(title).toMatch(/^Simulated scene.html#/);
     await page.goto("/" + title.split(" ")[1]);
-    await check();
+    await check(phoneId);
     // Release software rendering once the assertions and captures are complete.
     if (!page.isClosed()) await page.close();
     expect(errors).toEqual([]);
@@ -37,6 +40,17 @@ async function flight(page, args, check) {
   } finally {
     if (sender.exitCode === null) sender.kill();
   }
+}
+
+// Only the simulated sender and this native client know the phone's UUID.
+async function decide(page, request, questionId) {
+  const url = new URL(request.url());
+  url.port = String(port);
+  const outcome = await page.request.post(url.href, {
+    data: { ...request.postDataJSON(), questionId, choice: "notNow" },
+  });
+  expect(outcome.ok()).toBe(true);
+  expect((await outcome.json()).phoneDecided).toBe(true);
 }
 
 test("Simulated drone paints the room, goes quiet and recovers", async ({ page }) => {
@@ -155,7 +169,7 @@ for (const phone of [false, true]) {
       ["property", "Don't ask"],
     ]) {
       test(`${site} · ${choice}`, async ({ page }) => {
-        await flight(page, ["--frames", "28", "--site", site, "--question"], async () => {
+        await flight(page, ["--frames", "28", "--site", site, "--question"], async (phoneId) => {
           const pick = button(page, choice);
           await expect(pick).toBeEnabled();
           await expect(card(page).locator("small")).toHaveText("Simulated");
@@ -191,8 +205,15 @@ for (const phone of [false, true]) {
             await page.context().setOffline(false);
             await expect(pick).toBeEnabled();
           }
+          const tap = page.waitForRequest("**/answer");
           await pick.click();
           await expect(page.locator(".mission-receipt")).toHaveText("Sent · " + choice);
+          const suffix = phone ? "-phone.png" : ".png";
+          if (out && site === "studio") await page.screenshot({ path: out + "/sent" + suffix });
+          await decide(page, await tap, phoneId);
+          await expect(page.locator(".mission-receipt")).toHaveText("Phone decided · Not now");
+          if (out && site === "studio")
+            await page.screenshot({ path: out + "/phone-decided" + suffix });
           await expect(card(page)).toHaveCount(0);
           await expect(page.locator("[data-area=found]")).toHaveCount(1);
         });
@@ -208,7 +229,7 @@ test.describe("two owners", () => {
     ["property", "Don't ask"],
   ]) {
     test(`${site} · first answer wins`, async ({ page, browser }) => {
-      await flight(page, ["--frames", "27", "--site", site, "--question"], async () => {
+      await flight(page, ["--frames", "27", "--site", site, "--question"], async (phoneId) => {
         const phone = await browser.newPage({
           viewport: { width: 390, height: 844 },
           isMobile: true,
@@ -221,12 +242,13 @@ test.describe("two owners", () => {
             .poll(async () => Number(await page.locator(".stage").getAttribute("data-keyframes")))
             .toBeGreaterThanOrEqual(10);
           const [first, second] = site === "factory" ? [phone, page] : [page, phone];
+          const tap = first.waitForRequest("**/answer");
           await button(first, choice).click();
           await expect(first.locator(".mission-receipt")).toHaveText("Sent · " + choice);
-          await expect(second.locator(".mission-receipt")).toHaveText(
-            "Already answered · " + choice,
-          );
+          await expect(second.locator(".mission-receipt")).toHaveText("Sent · " + choice);
+          await decide(first, await tap, phoneId);
           for (const tab of [page, phone]) {
+            await expect(tab.locator(".mission-receipt")).toHaveText("Phone decided · Not now");
             await expect(card(tab)).toHaveCount(0);
             await expect(tab.locator("[data-area=found]")).toHaveCount(1);
           }
