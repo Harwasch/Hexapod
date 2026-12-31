@@ -482,7 +482,7 @@ struct Survey: Sendable {
           volume.padPeaks[hit.column] = max(end.y, volume.padPeaks[hit.column] ?? -.infinity)
           if !spin { volume.padObstacle.insert(hit.column) }
         }
-        if !spin && bound < 0.30 && distance >= 0.35 && distance <= 5 && view.relativeError <= 0.10
+        if !spin && distance >= 0.35 && distance <= 5 && view.relativeError <= 0.10
           && volume.scans(hit.centre)
         {
           if var sight = sightings[hit] {
