@@ -74,6 +74,7 @@ public actor DroneExplorer: DroneExploring {
     plan = next
     survey?.volume.mission = mission
     survey?.volume.limit = next.ceiling
+    survey?.recount()
     target = nil
     path = []
     pitches = []
@@ -108,12 +109,12 @@ public actor DroneExplorer: DroneExploring {
           || (plan?.accepts(data.launch.position) == true
             && plan?.mission.launches.isEmpty == false),
         data.visited.count <= 1024, data.visited.allSatisfy({ $0.sane }),
-        data.sightings.count <= 150_000,
+        data.sightings.keys.allSatisfy({ $0.centre.sane }),
         data.sightings.values.allSatisfy({ abs($0.direction.length - 1) < 1e-5 })
       else { throw DroneFailure.refused("Resume mismatch") }
       // Never restore old clearance. Rebuild from this battery's observations.
       fresh.sightings = data.sightings
-      fresh.covered = fresh.sightings.values.filter(\.covered).count
+      fresh.recount()
       visited = data.visited
     }
     survey = fresh
@@ -146,10 +147,13 @@ public actor DroneExplorer: DroneExploring {
 
   public func saved() throws -> Data {
     guard let launch, let survey else { throw DroneFailure.refused("No scan") }
-    return try JSONEncoder().encode(
+    let data = try JSONEncoder().encode(
       Checkpoint(
         version: 1, launch: launch, space: survey.volume.space,
         sightings: survey.sightings, visited: visited))
+    guard data.count <= 24_000_000, visited.count <= 1024
+    else { throw DroneFailure.refused("Resume size") }
+    return data
   }
 
   public func simulatePageLoss(at p: SIMD3<Double>) {

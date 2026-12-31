@@ -264,9 +264,20 @@ struct Survey: Sendable {
   var volume: Volume
   var sightings: [Key: Sight] = [:]
   var texture: [Key: Double] = [:]
-  var covered = 0
+  var covered = 0, requested = 0
   var last = -Double.infinity
-  var coverage: Double { Double(covered) / Double(max(1, sightings.count)) }
+  var coverage: Double { Double(covered) / Double(max(1, requested)) }
+
+  /// Reordering or skipping an area must not inherit its percentage.
+  /// Preserve its angular witnesses for discovery and later batteries.
+  mutating func recount() {
+    covered = 0
+    requested = 0
+    for (key, sight) in sightings where volume.scans(key.centre) {
+      requested += 1
+      if sight.covered { covered += 1 }
+    }
+  }
 
   /// Integrate one vote per voxel per frame. The entire two-sigma band
   /// around a return is closed, even when another pixel sees past it.
@@ -357,7 +368,7 @@ struct Survey: Sendable {
           volume.padObstacle.insert(hit.column)
         }
         if !spin && distance >= 0.35 && distance <= 5 && view.relativeError <= 0.10
-          && volume.scans(end)
+          && volume.scans(hit.centre)
         {
           if var sight = sightings[hit] {
             if !sight.covered {
@@ -367,7 +378,8 @@ struct Survey: Sendable {
                 sightings[hit] = sight
               }
             }
-          } else if sightings.count < 150_000 {
+          } else {
+            requested += 1
             sightings[hit] = Sight(direction: unit)
           }
         }

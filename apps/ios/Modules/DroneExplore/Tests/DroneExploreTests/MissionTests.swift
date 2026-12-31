@@ -126,3 +126,24 @@ import Testing
   #expect(!map.canSeePassage(from: sideways, through: .init(0, 1.26, 0), home: home))
   #expect(map.canSeePassage(from: home, through: .init(0, 1.26, 0), home: home))
 }
+
+@Test func scopeChangesKeepTheHistoryButRecomputeTheShare() throws {
+  let world = SimulatedWorld()
+  var survey = Survey(volume: Volume(space: world.space, launch: world.launch.position))
+  let left = Key(Point(-1, 1, 0))
+  let right = Key(Point(1, 1, 0))
+  survey.sightings = [
+    left: Sight(direction: .init(1, 0, 0), covered: true),
+    right: Sight(direction: .init(1, 0, 0)),
+  ]
+  let proposal = AreaProposal(
+    id: "east", name: "East", source: .plan,
+    outline: [.init(0, -2), .init(2, -2), .init(2, 2), .init(0, 2)], error: 0)
+  let area = try #require(proposal.confirmedByPersonPress(shown: proposal, at: 1))
+  survey.volume.mission = Mission(scan: [area], mayFly: [area], heightLimit: 4)
+  survey.recount()
+  #expect(survey.coverage == 0)
+  survey.volume.mission = nil
+  survey.recount()
+  #expect(survey.coverage == 0.5)
+}
