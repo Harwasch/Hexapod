@@ -116,6 +116,34 @@ def controls(folder, data):
     return report
 
 
+def passage_stats(data, key):
+    for n, s in enumerate(data):
+        validate(s, n)
+        if not s["submitted"] or (n >= 30 and not 0 < s["distance"] < math.inf):
+            raise ValueError("Invalid passage")
+    region = [s for s in data if s["region"]]
+    if len(data) != 150 or not 0 < len(region) < len(data):
+        raise ValueError("Passage missed its region")
+    if key == "lowlight" and any(
+        (s["sensor"]["light"] == 0.02) != s["region"] for s in data
+    ):
+        raise ValueError("Missing low light")
+    locked = [s for s in region if s["lock"]]
+    missed = sum(not s["lock"] and not s["region"] for s in data)
+    over = sum(s["error"] > s["bound"] for s in locked)
+    worst = "—"
+    if locked:
+        peak = max(locked, key=lambda r: r["error"] / r["bound"])
+        worst = f"{peak['error'] * 100:.2f} / {peak['bound'] * 100:.2f} cm ({peak['error'] / peak['bound']:.2f}×) · {peak['n']}"
+    return {
+        "Pictures in region": str(len(region)),
+        "Without lock": fmt(len(region) - len(locked), len(region)),
+        "Beyond bound / locks": f"{over} / {len(locked)}",
+        "Worst error / bound · picture": worst,
+        "Without lock outside": f"{missed} / {len(data) - len(region)}",
+    }
+
+
 def scenarios(root):
     if not any((root / f"{key}.jsonl").exists() for key in PASSAGES):
         return []
@@ -124,26 +152,11 @@ def scenarios(root):
         "",
         "Separate 15 s lockstep camera flights, outside the autonomous counts. The phone spin precedes motion. These use raw frames and delayed simulated motion telemetry. No codec, guard commands or autonomous entry. Region membership records exposure to a condition, not proof of cause.",
         "",
-        "| Condition exercised | In region | Without lock · share in region · seconds | Beyond bound / locks | Without lock outside |",
-        "|---|---:|---:|---:|---:|",
+        "| Condition exercised | In region | Without lock · share in region · seconds | Beyond bound / locks | Worst error / bound · picture | Without lock outside |",
+        "|---|---:|---:|---:|---:|---:|",
     ]
     for key, label in PASSAGES.items():
         data = rows(root / f"{key}.jsonl")
-        for n, s in enumerate(data):
-            validate(s, n)
-            if not s["submitted"] or (n >= 30 and not 0 < s["distance"] < math.inf):
-                raise ValueError("Invalid passage")
-        region = [s for s in data if s["region"]]
-        if len(data) != 150 or not 0 < len(region) < len(data):
-            raise ValueError("Passage missed its region")
-        if key == "lowlight" and any(
-            (s["sensor"]["light"] == 0.02) != s["region"] for s in data
-        ):
-            raise ValueError("Missing low light")
-        locked = [s for s in region if s["lock"]]
-        missed = sum(not s["lock"] and not s["region"] for s in data)
-        over = sum(s["error"] > s["bound"] for s in locked)
-        report.append(
-            f"| [{label}]({key}.jsonl) | {len(region)} | {fmt(len(region) - len(locked), len(region))} | {over} / {len(locked)} | {missed} / {len(data) - len(region)} |"
-        )
+        values = " | ".join(passage_stats(data, key).values())
+        report.append(f"| [{label}]({key}.jsonl) | {values} |")
     return report + [""]

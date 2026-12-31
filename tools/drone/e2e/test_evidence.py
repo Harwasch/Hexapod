@@ -94,3 +94,13 @@ def test_scenarios_require_exercise_and_count_zero_lock_losses(tmp_path):
     )
     with pytest.raises(ValueError, match="missed"):
         scenarios(tmp_path)
+
+
+def test_doorway_keeps_bound_misses_visible_with_continuous_lock():
+    from evidence import passage_stats
+
+    flight = [sample(n, lock=True) for n in range(150)]
+    flight[80]["error"] = 0.12
+    result = passage_stats(flight, "doorway")
+    assert result["Beyond bound / locks"] == "1 / 80"
+    assert "2.00×) · 80" in result["Worst error / bound · picture"]
