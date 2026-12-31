@@ -135,8 +135,31 @@ def test_erase(rights: TestClient, settings: Settings, db: Session, storage: S3S
     report = Report(email=EMAIL.upper(), reason="Erase")
     request = submission(db, storage)
     keep = ScanRequest(owner_id=away, requested_by=other_id, email=EMAIL, name="Keep")
+    from copy import copy
+
+    from app.services import data_export
+    from tests.test_scan_lockdown import bearer
+
+    public = copy(storage)
+    public._bucket = "published-test"
+    public._client.create_bucket(Bucket=public.bucket)
+    profile_key = f"people/{person}/photo"
+    db.get_one(Person, person).photo_key = profile_key
     db.add_all([keep, place, team_scene, site, upload, report])
     db.commit()
+    public.put_object(f"sites/{site.id}/thumbnail.jpg", b"erase", "image/jpeg")
+    assert rights.post(P, headers=h, json={"type": "recording", "enabled": True}).is_success
+    assert rights.post(
+        P, headers=h, json={"type": "support", "place": str(place.id), "hours": 24}
+    ).is_success
+    assert rights.get(
+        V + f"/scenes/{place.id}", headers=bearer(settings.api_write_token or "")
+    ).is_success
+    storage.put_object(profile_key, b"portrait", "image/jpeg")
+    storage.put_object(f"people/{person}/previous", b"old", "image/jpeg")
+    assert rights.post(P, headers=h, json={"type": "export"}).is_success
+    assert data_export.work(db, settings, [storage, public])
+    assert storage.list_objects("exports/").objects
     for key in [
         f"captures/{upload.id}/raw",
         f"places/{place.id}/photo",
@@ -160,7 +183,7 @@ def test_erase(rights: TestClient, settings: Settings, db: Session, storage: S3S
         db,
         deadline + timedelta(seconds=1),
         write=True,
-        stores=[storage],
+        stores=[storage, public],
         settings=settings,
         eraser=Fake(),
     )
@@ -185,7 +208,7 @@ def test_erase(rights: TestClient, settings: Settings, db: Session, storage: S3S
     assert rights.get(V + "/me", headers=h).status_code == 401
     from tests.test_data_inventory import assert_erased
 
-    assert_erased(db, [storage], ids)
+    assert_erased(db, [storage, public], ids)
 
 
 def test_neon_adapter(db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -478,6 +501,7 @@ def test_personal_only(rights: TestClient, settings: Settings, db: Session) -> N
     assert rights.post(P, headers=h, json={"type": "delete"}).status_code == 409
     db.delete(member)
     db.add(Membership(account_id=FOUNDER_ACCOUNT_ID, person_id=user, role="owner"))
+    db.add(Membership(account_id=FOUNDER_ACCOUNT_ID, person_id=second, role="owner"))
     db.commit()
     assert "deletion" not in rights.get(P, headers=h).json()
     assert rights.post(P, headers=h, json={"type": "delete"}).status_code == 409
