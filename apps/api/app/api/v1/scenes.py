@@ -99,7 +99,12 @@ def snapshot_reader(db: DbSession) -> Iterator[Session]:
     # Keep all queries on one PostgreSQL snapshot, even when an observation
     # commits between the head, roster and history reads.
     with Session(db.get_bind()) as reader:
-        reader.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+        if scope := db.info.get("tenant_scope"):
+            from app.services.tenant_scope import bind
+
+            bind(reader, *scope, snapshot=True)
+        else:
+            reader.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
         yield reader
 
 

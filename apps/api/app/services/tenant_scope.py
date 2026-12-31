@@ -23,13 +23,18 @@ IDENTITY = {
 }
 
 
-def bind(db: Session, tenant: UUID, place: UUID | None) -> None:
+def bind(db: Session, tenant: UUID, place: UUID | None, *, snapshot: bool = False) -> None:
     if db.in_transaction() or db.identity_map:
         raise RuntimeError("Expected a fresh handler session")
+
+    db.info["tenant_scope"] = (tenant, place)
 
     @event.listens_for(db, "after_begin")
     def scope(_: Session, txn: SessionTransaction, c: Connection) -> None:
         if not txn.nested:
+            if snapshot:
+                # PostgreSQL requires this before the first SELECT, including the binder.
+                c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             c.execute(
                 text("SELECT public.teloverse_scope(:tenant,:place)"),
                 {"tenant": tenant, "place": place},

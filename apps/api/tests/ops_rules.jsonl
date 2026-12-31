@@ -193,3 +193,7 @@
 {"id": "O192", "rule": "archive retention", "path": "infra/ops/archive-lifecycle.json", "old": "\"NoncurrentDays\": 1", "new": "\"NoncurrentDays\": 3", "test": "ops_archive::test_retention", "nth": 1}
 {"id": "O193", "rule": "archive retention", "path": "infra/ops/archive-lifecycle.json", "old": "\"DaysAfterInitiation\": 1", "new": "\"DaysAfterInitiation\": 3", "test": "ops_archive::test_retention", "nth": 1}
 {"id": "O194", "rule": "archive retention", "path": "infra/ops/archive-lifecycle.json", "old": "\"Enabled\"", "new": "\"Disabled\"", "test": "ops_archive::test_retention", "nth": 1}
+{"id": "O195", "rule": "mark scoped sessions", "path": "apps/api/app/services/tenant_scope.py", "old": "db.info[\"tenant_scope\"] = (tenant, place)", "new": "pass", "test": "ops_rls::test_snapshot_session", "nth": 1}
+{"id": "O196", "rule": "scope snapshot readers", "path": "apps/api/app/api/v1/scenes.py", "old": "bind(reader, *scope, snapshot=True)", "new": "pass", "test": "ops_rls::test_snapshot_session", "nth": 1}
+{"id": "O197", "rule": "preserve the read-only snapshot", "path": "apps/api/app/services/tenant_scope.py", "old": "if snapshot:", "new": "if False:", "test": "ops_rls::test_snapshot_session", "nth": 1}
+{"id": "O198", "rule": "single scope for place update", "path": "apps/api/app/api/v1/place_records.py", "old": "if \"tenant_scope\" in db.info:", "new": "if False:", "test": "ops_rls::test_edit_cost", "nth": 1}

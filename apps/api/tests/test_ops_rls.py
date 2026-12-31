@@ -355,7 +355,7 @@ def test_dedicated_role(engine: Engine) -> None:
         "ALTER ROLE teloverse_tenant CREATEDB",
         "ALTER ROLE teloverse_tenant CREATEROLE",
         "ALTER ROLE teloverse_tenant REPLICATION",
-        "GRANT pg_read_all_data TO teloverse_tenant",
+        "GRANT pg_monitor TO teloverse_tenant",
         "GRANT TRUNCATE ON scenes TO teloverse_tenant",
         "GRANT SELECT ON property_answer_memory TO teloverse_tenant",
     ):
@@ -382,3 +382,33 @@ def test_tenant_columns_have_policies(engine: Engine) -> None:
         """)
         )
         assert set(tables) - {"plans"} <= set(POLICIES)
+
+
+def test_snapshot_session(engine: Engine, db: Session, protected: None) -> None:
+    from app.api.v1.scenes import snapshot_reader
+    from app.services.tenant_scope import bind
+
+    own = place(db, FOUNDER_ACCOUNT_ID)
+    place(db, GUEST_ACCOUNT_ID)
+    with Session(engine) as session:
+        bind(session, own.owner_id, None)
+        with counting(engine) as statements:
+            for reader in snapshot_reader(session):
+                assert reader.scalars(select(Scene.id)).all() == [own.id]
+                assert reader.scalar(text("SHOW transaction_isolation")) == "repeatable read"
+                assert reader.scalar(text("SHOW transaction_read_only")) == "on"
+                reader.rollback()
+                assert reader.scalars(select(Scene.id)).all() == [own.id]
+        assert sum("teloverse_scope" in s for s in statements) == 2
+
+
+def test_edit_cost(api: TestClient, db: Session, engine: Engine, protected: None) -> None:
+    a = login(api, "one")
+    own = place(db, profile(api, a)["organization"]["id"])
+    path = V + f"/scenes/{own.id}"
+    state(api).settings.tenant_rls = True
+    with counting(engine) as statements:
+        changed = api.patch(path, headers=a, json={"keepImproving": True})
+    assert changed.is_success and changed.json()["keepImproving"]
+    assert sum("teloverse_scope" in s for s in statements) == 1
+    assert api.get(path, headers=a).json()["keepImproving"]
