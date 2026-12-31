@@ -6,14 +6,14 @@ the aircraft side of the measured client subset independently of the Swift codec
 
 import argparse
 import heapq
-import os
 import json
-import subprocess
 import math
+import os
 import random
 import selectors
 import socket
 import struct
+import subprocess
 import time
 from functools import reduce
 from operator import xor
@@ -320,7 +320,7 @@ class Aircraft:
         if self.flight != "ground":
             self.energy = max(0, self.energy - dt * 100 / 720)
             if not self.args.frozen:
-                self.battery = int(self.energy)
+                self.battery = self.energy
             elif self.energy < 94 and not self.faulted:
                 self.faulted = True
                 print("Gauge frozen", flush=True)
@@ -328,39 +328,45 @@ class Aircraft:
             self.battery = 12
         if now >= self.next_push:
             self.next_push = now + 0.05
-            sample = dict(
-                time=now, velocity=[vx, vy, vz], height=self.y, yaw=self.yaw,
-                pitch=math.radians(self.pitch / 10), battery=self.battery,
-                flight={"ground": "grounded", "takeoff": "takingOff"}.get(self.flight, self.flight),
-            )
+            sample = {
+                "time": now,
+                "velocity": [vx, vy, vz],
+                "height": self.y,
+                "yaw": self.yaw,
+                "pitch": math.radians(self.pitch / 10),
+                "battery": self.battery,
+                "flight": {"ground": "grounded", "takeoff": "takingOff"}.get(self.flight, self.flight),
+            }
             print(json.dumps(sample, allow_nan=False), file=self.receiver.stdin, flush=True)
             packet = json.loads(self.receiver.stdout.readline())
-            if packet is None:
-                return
-            motion = bytes(packet["motion"])
-            power = bytes(packet["power"])
-            if self.args.frozen:
-                power = power[:8] + bytes([self.battery]) + power[9:]
-            camera = bytes([128 if self.record else 0, 0, 0, 0, self.mode]) + bytes(55)
-            frames = frame(3, 2, self.number(), 0, 3, 85, power)
-            frames += self.forward(frame(1, 2, self.number(), 0, 2, 128, camera))
-            frames += self.forward(frame(4, 2, self.number(), 0, 4, 5, bytes(packet["gimbal"])))
-            if self.args.false_ground and self.record and not self.faulted:
-                motion = bytes(85)
-                self.faulted = True
-                print("False ground", flush=True)
-            if self.args.confirm:
-                flag = 32 if self.confirmation else 0
-                frames += frame(3, 14, self.number(), 0, 3, 83, pack("I", flag))
-            if os.getenv("DRONE_READINGS") != "missing" and not (
-                    self.args.low_battery and self.record and self.flight == "flying"):
-                frames += frame(3, 14, self.number(), 0, 3, 67, motion)
-            self.stream(3, frames)
+            if packet is not None:
+                self.controller_push(packet)
         if now >= self.next_video:
             self.next_video = now + 0.025
             data = self.video[self.offset:self.offset + 600]
             self.offset = (self.offset + len(data)) % len(self.video)
             self.stream(2, data)
+
+    def controller_push(self, packet):
+        motion = bytes(packet["motion"])
+        power = bytes(packet["power"])
+        if self.args.frozen:
+            power = power[:8] + bytes([self.battery]) + power[9:]
+        camera = bytes([128 if self.record else 0, 0, 0, 0, self.mode]) + bytes(55)
+        frames = frame(3, 2, self.number(), 0, 3, 85, power)
+        frames += self.forward(frame(1, 2, self.number(), 0, 2, 128, camera))
+        frames += self.forward(frame(4, 2, self.number(), 0, 4, 5, bytes(packet["gimbal"])))
+        if self.args.false_ground and self.record and not self.faulted:
+            motion = bytes(85)
+            self.faulted = True
+            print("False ground", flush=True)
+        if self.args.confirm:
+            flag = 32 if self.confirmation else 0
+            frames += frame(3, 14, self.number(), 0, 3, 83, pack("I", flag))
+        if os.getenv("DRONE_READINGS") != "missing" and not (
+                self.args.low_battery and self.record and self.flight == "flying"):
+            frames += frame(3, 14, self.number(), 0, 3, 67, motion)
+        self.stream(3, frames)
 
     def run(self):
         selector = selectors.DefaultSelector()
