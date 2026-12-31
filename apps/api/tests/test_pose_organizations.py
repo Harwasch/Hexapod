@@ -2,6 +2,8 @@
 
 import gzip
 import json
+import logging
+import os
 from pathlib import Path
 from unittest.mock import Mock
 from uuid import UUID
@@ -332,9 +334,9 @@ def test_one_command_one_tenant(
     second = build(db, b.id).id
     db.add_all([pose(first, a.id), pose(second, b.id)])
     db.commit()
-    monkeypatch.setattr(correction.os, "nice", lambda _: 0)
+    monkeypatch.setattr(os, "nice", lambda _: 0)
     monkeypatch.setattr(correction, "die_first", lambda: None)
-    monkeypatch.setattr(correction.logging, "disable", lambda: None)
+    monkeypatch.setattr(logging, "disable", lambda: None)
     monkeypatch.setattr(correction, "get_session_factory", lambda: sessionmaker(engine))
     with pytest.raises(SystemExit) as result:
         correction.main(["--job", str(first), "--job", str(second), "--apply", "--undo"])
@@ -354,9 +356,9 @@ def test_command_holds_selection(
     job_id = build(db, capture.id).id
     db.add(pose(job_id, capture.id))
     db.commit()
-    monkeypatch.setattr(correction.os, "nice", lambda _: 0)
+    monkeypatch.setattr(os, "nice", lambda _: 0)
     monkeypatch.setattr(correction, "die_first", lambda: None)
-    monkeypatch.setattr(correction.logging, "disable", lambda: None)
+    monkeypatch.setattr(logging, "disable", lambda: None)
     monkeypatch.setattr(correction, "get_session_factory", lambda: sessionmaker(engine))
     storage = Mock()
     storage.head_object.return_value = None

@@ -279,7 +279,7 @@ def main(argv: list[str] | None = None) -> None:
     failed = False
     with get_session_factory()() as db:
         # Resolve the complete batch before the first per-job commit.
-        selected = {}
+        selected: dict[UUID, Target | None] = {}
         if audit.enabled(db):
             try:
                 selected = {key: target(db, key) for key in args.job}

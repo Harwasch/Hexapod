@@ -350,7 +350,7 @@ def test_snapshot_cost(db: Session, engine: Engine, monkeypatch: pytest.MonkeyPa
 
     def reads(on: bool) -> int:
         monkeypatch.setattr(get_settings(), "organizations", on)
-        seen = []
+        seen: list[str] = []
 
         def count(conn: object, cursor: object, stmt: str, *args: object) -> None:
             seen.append(stmt.split()[0].lstrip("("))
