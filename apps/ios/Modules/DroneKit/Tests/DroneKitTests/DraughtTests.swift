@@ -164,3 +164,144 @@ private struct WideOpening: DraughtSpace {
   monitor.interrupt()
   #expect(monitor.exceeded)
 }
+
+/// A forced crossing bypasses the refusal only in this test plant. Use
+/// the full lateral brake after neutral, even when also moving forward.
+/// This favours the aircraft. A contact here defeats even that allocation.
+private struct ForcedPassage {
+  var x = 0.0, speed = 0.0, time = 0.0
+  var gap = 0.73 - 0.0905 // 146 cm doorway and actual level half width
+  var hit = false
+
+  mutating func advance(_ duration: Double, k: Double, wind: Double, braking: Bool) {
+    guard duration > 0, !hit else { return }
+    // With damping the speed is monotone over each constant-load segment.
+    // Split at its zero to catch intermediate extrema, then hold if able.
+    let brake = braking ? 0.9 : 0
+    if speed == 0 && abs(k * wind) <= brake {
+      time += duration
+      return
+    }
+    let control = (speed == 0 ? wind : speed) > 0 ? -brake : brake
+    let initial = speed
+    func state(_ dt: Double) -> (speed: Double, distance: Double) {
+      Draught.change(speed: initial, wind: wind, k: k, control: control, dt: dt)
+    }
+    func first(_ maxTime: Double, _ crossed: (Double) -> Bool) -> Double {
+      var lo = 0.0, hi = maxTime
+      for _ in 0..<48 {
+        let mid = (lo + hi) / 2
+        if crossed(mid) { hi = mid } else { lo = mid }
+      }
+      return hi
+    }
+    let zero = initial * state(duration).speed < 0
+    var dt = zero ? first(duration) { initial * state($0).speed <= 0 } : duration
+    if abs(x + state(dt).distance) >= gap {
+      hit = true
+      dt = first(dt) { abs(x + state($0).distance) >= gap }
+    }
+    let end = state(dt)
+    x += end.distance
+    time += dt
+    speed = zero && !hit ? 0 : end.speed
+    if zero && !hit { advance(duration - dt, k: k, wind: wind, braking: braking) }
+  }
+}
+
+@Suite struct DraughtAttacks {
+  @Test func midDoorWindowJet() {
+    // At the centre plane, braking from 0.10 m/s after 250 ms leaves the
+    // hull overlapping the 12 cm deep jamb for the entire lateral stop.
+    let forward = 0.10 * Draught.reaction + 0.10 * 0.10 / 1.8
+    #expect(forward < 0.06)
+    for duration in [0.65, 4.0] {
+      var plant = ForcedPassage()
+      plant.advance(Draught.reaction, k: 1, wind: 2, braking: false)
+      plant.advance(duration - Draught.reaction, k: 1, wind: 2, braking: true)
+      plant.advance(3, k: 1, wind: 0, braking: true)
+      print("Forced jet", duration, "hit", plant.hit, "seconds", plant.time,
+        "x", plant.x, "m/s", plant.speed, "J lateral", 0.08 * plant.speed * plant.speed)
+      if duration == 0.65 {
+        #expect(!plant.hit && plant.speed == 0 && plant.x > 0.30)
+      } else {
+        #expect(plant.hit && plant.speed > 0.8 && plant.speed < 1.1)
+        #expect(abs(plant.x - 0.6395) < 1e-12)
+      }
+    }
+  }
+
+  @Test func sustainedGridAndReversal() {
+    for change in [0.45, 0.90] {
+      var last = 0
+      for hundredths in 1...300 {
+        let k = Double(hundredths) / 100
+        var plant = ForcedPassage()
+        plant.advance(Draught.reaction, k: k, wind: change, braking: false)
+        // 600 s reaches contact even at the first grid step over threshold.
+        plant.advance(600, k: k, wind: change, braking: true)
+        if !plant.hit { last = hundredths }
+        #expect(plant.hit == (k * change > 0.9))
+      }
+      print("Forced centred steady step", change, "largest k without contact", Double(last) / 100)
+      #expect(last == (change == 0.45 ? 200 : 100))
+    }
+  }
+
+  @Test func delayedStuckAndReversing() {
+    let count = ProcessInfo.processInfo.environment["DRONE_FULL_DRAUGHT"] == "1" ? 240_000 : 2_400
+    var seed: UInt64 = 0xA8_2026
+    func next() -> Double {
+      seed = seed &* 6364136223846793005 &+ 1442695040888963407
+      return Double(seed >> 11) * 0x1p-53
+    }
+    let base = forceFixture()
+    var forced = 0, finite = 0, permitted = 0, violations = 0
+    var hits = [Int](repeating: 0, count: 3)
+    for i in 0..<count {
+      let age = 0.074 + 0.017 * next()
+      let rate = [0.24, 0.10, 0.05, 0.03][i % 4]
+      let k = [1.0, 3.0, 3 * next()][i % 3]
+      let bias = 0.029 * next()
+      let flip = i % 2 == 0
+      let on = (i / 4) % 3
+      let lag = age + Draught.reaction
+      let onset = [0.0, lag / 2, lag + 0.05][on]
+      let edge = lag + 0.1 + 0.8 * next()
+      let start = flip ? -0.45 : 0.0
+      let step = 0.45 - start
+      let later = (i / 12) % 2 == 0 ? -0.45 - start : step
+      var f = base
+      f.pose.velocityError = rate / 3
+      f.pose.velocity = [flip ? 0 : bias, 0, 0]
+      f.telemetry.velocity = [flip ? bias : 0, 0, 0]
+      let half = 0.73 + 0.10 * (next() - 0.5)
+      var room = TransitionRoom()
+      room.low.x = -half
+      room.high.x = half
+      let issued = issueTransition(f, room: room, age: age)
+      if issued.sticks != .neutral { permitted += 1 }
+      // Start inside the error of both readings, including a stuck zero.
+      // No credit for either pose error or the 8 cm buffer in the reserve.
+      let initial = rate * next()
+      var plant = ForcedPassage(x: 0.1604 * next(), speed: initial, gap: half - 0.0905)
+      let origin = plant.x
+      plant.advance(min(lag, onset), k: k, wind: 0, braking: false)
+      plant.advance(lag - onset, k: k, wind: step, braking: false)
+      plant.advance(onset - lag, k: k, wind: 0, braking: true)
+      plant.advance(edge - max(lag, onset), k: k, wind: step, braking: true)
+      plant.advance(12 - edge, k: k, wind: later, braking: true)
+      if plant.hit { forced += 1; hits[i % 3] += 1 }
+      let r = Draught.reserve(drift: bias, error: rate, reaction: lag, brake: 0.9,
+        kMax: k, windChange: flip ? 0.90 : 0.45)
+      if r.isFinite {
+        finite += 1
+        if abs(plant.x - origin) > r + 1e-10 { violations += 1 }
+      }
+    }
+    print("Draughts", count, "permitted", permitted, "forced contacts", forced,
+      "at k 1, 3, random", hits, "finite controls", finite, "overruns", violations)
+    #expect(permitted == 0 && forced > 0 && hits[1] > 0)
+    #expect(finite > count / 5 && violations == 0)
+  }
+}
