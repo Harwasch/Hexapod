@@ -50,7 +50,15 @@ def _outliner() -> Outliner | None:
     return build_outliner()
 
 
-DbSession = Annotated[Session, Depends(_db)]
+def request_session(request: Request, db: Annotated[Session, Depends(_db)]) -> Session:
+    if request.app.state.settings.organizations:
+        from app.services import audit
+
+        audit.context(db, request)
+    return db
+
+
+DbSession = Annotated[Session, Depends(request_session)]
 SettingsDep = Annotated[Settings, Depends(_settings)]
 Ion = Annotated[IonClient, Depends(_ion)]
 PlannerDep = Annotated[Planner, Depends(_planner)]

@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.base import utcnow
 from app.models.scene import Element, Revision, Scene, SceneEvent, SceneScan, Sensor
-from app.services import agent_runs, blob_store, full_delete
+from app.services import agent_runs, audit, blob_store, full_delete
 from app.services.errors import ConflictError, GoneError
 from app.storage import ObjectStorage
 
@@ -25,6 +25,7 @@ RETENTION = timedelta(days=7)
 
 def delete_place(db: Session, place: Scene, now: datetime | None = None) -> None:
     now = now or utcnow()
+    audit.record(db, place.owner_id, "place.deleted", place.id)
     place.deleted_at = now
     agent_runs.cancel_place(db, place.id)
     # The place takes its live visits with it. Visits deleted earlier keep
@@ -38,6 +39,8 @@ def delete_place(db: Session, place: Scene, now: datetime | None = None) -> None
 def delete_scan(db: Session, scan: SceneScan, now: datetime | None = None) -> None:
     if not scan.stopped_at:
         raise ConflictError("Stop the scan before deleting it")
+    if audit.enabled(db):
+        audit.record(db, db.get_one(Scene, scan.scene_id).owner_id, "scan.deleted", scan.id)
     scan.deleted_at = now or utcnow()
 
 
@@ -57,6 +60,7 @@ def restore_place(db: Session, place: Scene, now: datetime | None = None) -> Non
         )
     ):
         scan.deleted_at = None
+    audit.record(db, place.owner_id, "place.restored", place.id)
     place.deleted_at = None
 
 
@@ -64,6 +68,7 @@ def restore_scan(db: Session, place: Scene, scan: SceneScan, now: datetime | Non
     if place.deleted_at is not None:
         raise ConflictError("Restore the place first")
     restorable(scan.deleted_at, now or utcnow())
+    audit.record(db, place.owner_id, "scan.restored", scan.id)
     scan.deleted_at = None
 
 
@@ -82,6 +87,40 @@ def visit_elements(db: Session, scene_id: object, sensor: object) -> list[str]:
     )
 
 
+def _erase(
+    db: Session,
+    scan: SceneScan,
+    trace: full_delete.Trace,
+    *,
+    write: bool,
+    stores: Sequence[ObjectStorage],
+) -> tuple[int, set[str]]:
+    """Take a scan's elements, every version of them, out of one place that stays.
+    (how many elements, keys of the files to delete with them)."""
+    ids = visit_elements(db, trace.scene_id, trace.sensor_id)
+    if not write:
+        return len(ids), set()
+    mine = Revision.element_id.in_(ids) & (Revision.scene_id == trace.scene_id)
+    versions = list(db.scalars(select(Revision.version).where(mine)))
+    copies = full_delete.scan_copies(db, scan, versions, stores, trace) if stores else set()
+    if ids:
+        # Rows now, a model's object once the caller commits.
+        blob_store.delete_previews(db, trace.scene_id, versions)
+        db.execute(delete(Element).where(Element.scene_id == trace.scene_id, Element.id.in_(ids)))
+        db.execute(delete(Revision).where(mine))
+    return len(ids), copies
+
+
+def _drop_sensor(db: Session, sensor_id: UUID) -> None:
+    sensor = db.get(Sensor, sensor_id)
+    if sensor is None:
+        return
+    # Shared timeline events have a nullable, non-cascading FK.
+    # Keep the events while removing the expired sensor.
+    db.execute(update(SceneEvent).where(SceneEvent.sensor_id == sensor_id).values(sensor_id=None))
+    db.delete(sensor)
+
+
 def purge(
     db: Session,
     now: datetime | None = None,
@@ -96,7 +135,8 @@ def purge(
     they own (ON DELETE CASCADE). A visit takes its own keyframes, mesh
     chunks, per-keyframe tiles, finished models, their preview bytes and its sensor. Shared
     elements (tile:place, agent, library) stay: their evidence lists name
-    the visit but are not owned by it.
+    the visit but are not owned by it. A visit that was moved between places goes
+    from each of them (full_delete.traces).
 
     With `stores`, a purged place also loses every file of its uploads and
     builds, and gets a DeletionReceipt (services/full_delete.py). Purging a
@@ -145,29 +185,16 @@ def purge(
     if builds:
         counts["builds"] = builds
     for scan in scans:
-        ids = visit_elements(db, scan.scene_id, scan.sensor_id) if scan.sensor_id else []
-        counts["elements"] += len(ids)
+        copies: set[str] = set()
+        found = full_delete.traces(db, scan)
+        for trace in found:
+            removed, keys = _erase(db, scan, trace, write=write, stores=stores)
+            counts["elements"] += removed
+            copies |= keys
         if not write:
             continue
-        versions = list(
-            db.scalars(
-                select(Revision.version).where(
-                    Revision.scene_id == scan.scene_id, Revision.element_id.in_(ids)
-                )
-            )
-        )
-        copies = full_delete.scan_copies(db, scan, versions, stores) if stores else set()
-        if ids:
-            # Rows now, a model's object once the caller commits.
-            blob_store.delete_previews(db, scan.scene_id, versions)
-            db.execute(
-                delete(Element).where(Element.scene_id == scan.scene_id, Element.id.in_(ids))
-            )
-            db.execute(
-                delete(Revision).where(
-                    Revision.scene_id == scan.scene_id, Revision.element_id.in_(ids)
-                )
-            )
+        if stores and scan.sensor_id is None:
+            copies |= full_delete.scan_copies(db, scan, (), stores)
         if stores:
             owner = db.scalar(select(Scene.owner_id).where(Scene.id == scan.scene_id))
             receipt = full_delete.purge_scan_upload(
@@ -175,21 +202,29 @@ def purge(
             )
             for name in ("objects", "objectsRemaining"):
                 counts[name] = counts.get(name, 0) + receipt.counts.get(name, 0)
-        sensor = db.get(Sensor, scan.sensor_id) if scan.sensor_id else None
+        full_delete.forget_moves(db, scan)
         db.delete(scan)
         db.flush()
-        if sensor is not None:
-            # Shared timeline events have a nullable, non-cascading FK.
-            # Keep the events while removing the expired sensor.
-            db.execute(
-                update(SceneEvent).where(SceneEvent.sensor_id == sensor.id).values(sensor_id=None)
-            )
-            db.delete(sensor)
+        for trace in found:
+            _drop_sensor(db, trace.sensor_id)
     if write:
         for place in places:
             agent_runs.cancel_place(db, place.id)
+        going = {place.id for place in places}
+        elsewhere: dict[UUID, set[str]] = {}
+        for place in places:
+            for scan in full_delete.place_scans(db, place.id):
+                # Moved here from a place that stays: its old versions are still there.
+                for trace in full_delete.traces(db, scan):
+                    if trace.scene_id in going:
+                        continue
+                    removed, keys = _erase(db, scan, trace, write=True, stores=stores)
+                    counts["elements"] += removed
+                    elsewhere.setdefault(place.id, set()).update(keys)
+                    _drop_sensor(db, trace.sensor_id)
+                full_delete.forget_moves(db, scan)
         if stores:
-            receipts = full_delete.purge_places(db, places, stores, now)
+            receipts = full_delete.purge_places(db, places, stores, now, elsewhere)
             for name in ("objects", "objectsRemaining"):
                 swept = sum(r.counts.get(name, 0) for r in receipts)
                 counts[name] = counts.get(name, 0) + swept

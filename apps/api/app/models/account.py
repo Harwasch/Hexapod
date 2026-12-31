@@ -20,6 +20,7 @@ from sqlalchemy import (
     SmallInteger,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -36,6 +37,12 @@ GUEST_ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-00000000f002")
 
 class Account(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "accounts"
+    name: Mapped[str] = mapped_column(String(100), server_default="Personal")
+    kind: Mapped[str] = mapped_column(String(16), server_default="personal")
+    settings: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default="{}")
+    suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    suspension_reason: Mapped[str | None] = mapped_column(Text)
+    plan: Mapped[str] = mapped_column(String(64), server_default="default")
 
     #: sha256(issuer NUL subject), as app.services.identity.principal_id. Null for the
     #: founder until a principal is linked to it (FOUNDER_PRINCIPAL_ID).
@@ -148,3 +155,68 @@ class RetentionPass(Base):
     id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, autoincrement=False)
     finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     counts: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
+class Person(UUIDPrimaryKeyMixin, Base):
+    __tablename__ = "people"
+    principal_id: Mapped[str] = mapped_column(String(64), unique=True)
+    email: Mapped[str | None] = mapped_column(String(320))
+    name: Mapped[str] = mapped_column(String(100), server_default="")
+    photo_key: Mapped[str | None] = mapped_column(Text)
+    age_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    age_minimum: Mapped[int | None] = mapped_column(SmallInteger)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_account_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("accounts.id", ondelete="SET NULL")
+    )
+
+
+class Membership(Base):
+    __tablename__ = "memberships"
+    account_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True
+    )
+    person_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("people.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    role: Mapped[str] = mapped_column(String(16))
+    joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class OrganizationInvite(UUIDPrimaryKeyMixin, Base):
+    __tablename__ = "organization_invites"
+    __table_args__ = (UniqueConstraint("account_id", "email"),)
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"))
+    email: Mapped[str] = mapped_column(String(320))
+    role: Mapped[str] = mapped_column(String(16))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class PlaceShare(UUIDPrimaryKeyMixin, Base):
+    __tablename__ = "place_shares"
+    __table_args__ = (UniqueConstraint("scene_id", "email"),)
+    scene_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"))
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"))
+    email: Mapped[str | None] = mapped_column(String(320))
+    person_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("people.id", ondelete="CASCADE"))
+    role: Mapped[str] = mapped_column(String(16))
+    token_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    session_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AuditEvent(Base):
+    __tablename__ = "audit_events"
+    __table_args__ = (Index("audit_account_id", "account_id", "id"),)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    account_id: Mapped[uuid.UUID]
+    actor_kind: Mapped[str] = mapped_column(String(16))
+    actor_id: Mapped[uuid.UUID | None]
+    action: Mapped[str] = mapped_column(String(64))
+    target_id: Mapped[uuid.UUID | None]
+    ip: Mapped[str | None] = mapped_column(String(64))
+    user_agent: Mapped[str | None] = mapped_column(String(160))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    detail: Mapped[dict[str, str]] = mapped_column(JSONB, default=dict)

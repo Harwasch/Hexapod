@@ -1,0 +1,524 @@
+"""Organization operations under the selected X-Organization."""
+
+import csv
+import io
+import json
+import secrets
+from collections.abc import Iterator
+from datetime import timedelta
+from uuid import UUID
+
+from fastapi import APIRouter, Request, Response
+from fastapi.responses import StreamingResponse
+from pydantic import AwareDatetime
+from sqlalchemy import Select, delete, select
+from sqlalchemy.orm import Session
+
+from app.api.deps import DbSession, SettingsDep
+from app.api.gate import LINK_PREFIX, lock_member
+from app.api.v1.account import SignedIn, own_place
+from app.models.account import (
+    Account,
+    AuditEvent,
+    Membership,
+    OrganizationInvite,
+    Person,
+    PlaceShare,
+)
+from app.models.base import utcnow
+from app.models.scene import Scene
+from app.schemas import organizations as schema
+from app.services import audit, invite_mail, place_keys, usage
+from app.services import organizations as teams
+from app.services.entitlements import limits
+from app.services.errors import ConflictError, ForbiddenError, InvalidInputError, NotFoundError
+
+router = APIRouter(tags=["organizations"])
+
+
+def describe(org: Account, role: str) -> schema.OrganizationRead:
+    return schema.OrganizationRead.model_validate(
+        dict(
+            id=org.id,
+            name=org.name,
+            kind=org.kind,
+            role=role,
+            links_allowed=org.settings.get("linksAllowed", True),
+            suspended=org.suspended_at is not None,
+            plan=org.plan,
+        )
+    )
+
+
+@router.get("/people/me")
+def profile(caller: SignedIn, db: DbSession) -> schema.MyProfile:
+    person = db.get_one(Person, caller.person_id)
+    org = db.get_one(Account, caller.owner_id)
+    return schema.MyProfile(
+        **schema.PersonRead.model_validate(person).model_dump(),
+        organization=describe(org, caller.role),
+    )
+
+
+@router.patch("/people/me")
+def edit_profile(caller: SignedIn, value: schema.NameInput, db: DbSession) -> schema.PersonRead:
+    org = lock_member(db, caller)
+    person = db.get_one(Person, caller.person_id)
+    person.name = value.name
+    audit.record(db, org.id, "person.updated", person.id)
+    db.commit()
+    return schema.PersonRead.model_validate(person)
+
+
+@router.get("/organizations")
+def organizations(caller: SignedIn, db: DbSession) -> list[schema.OrganizationRead]:
+    rows = db.execute(
+        select(Account, Membership.role)
+        .join(Membership)
+        .where(Membership.person_id == caller.person_id, Account.deleted_at.is_(None))
+        .order_by(Membership.joined_at)
+    )
+    return [describe(org, role) for org, role in rows]
+
+
+@router.post("/organizations")
+def create_team(
+    caller: SignedIn, value: schema.NameInput, db: DbSession, settings: SettingsDep
+) -> schema.OrganizationRead:
+    person = db.get_one(Person, caller.person_id, with_for_update=True)
+    if person.deleted_at:
+        raise ForbiddenError("Account unavailable.")
+    usage.admit_new_account(db, settings)
+    org = Account(kind="team", name=value.name)
+    db.add(org)
+    db.flush()
+    teams.add_owner(db, org, person)
+    audit.record(db, org.id, "organization.created", org.id)
+    db.commit()
+    return describe(org, "owner")
+
+
+@router.patch("/organization")
+def edit_organization(
+    caller: SignedIn, value: schema.OrganizationUpdate, db: DbSession
+) -> schema.OrganizationRead:
+    org = lock_member(db, caller)
+    if value.name is not None:
+        org.name = value.name
+    if value.links_allowed is not None:
+        org.settings = {**org.settings, "linksAllowed": value.links_allowed}
+        if not value.links_allowed:
+            for key in db.scalars(
+                delete(PlaceShare)
+                .where(PlaceShare.account_id == org.id, PlaceShare.email.is_(None))
+                .returning(PlaceShare.id)
+            ):
+                audit.record(db, org.id, "share.revoked", key)
+    audit.record(db, org.id, "organization.updated", org.id)
+    db.commit()
+    return describe(org, caller.role)
+
+
+def member_read(person: Person, row: Membership) -> schema.OrganizationMember:
+    return schema.OrganizationMember.model_validate(
+        {
+            **schema.PersonRead.model_validate(person).model_dump(),
+            "role": row.role,
+            "joined_at": row.joined_at,
+        }
+    )
+
+
+@router.get("/memberships")
+def members(caller: SignedIn, db: DbSession) -> list[schema.OrganizationMember]:
+    rows = db.execute(
+        select(Person, Membership)
+        .join(Membership)
+        .where(Membership.account_id == caller.owner_id)
+        .order_by(Membership.joined_at)
+    )
+    return [member_read(person, row) for person, row in rows]
+
+
+def check_role(caller: SignedIn, role: str) -> None:
+    if role == "owner" and caller.role != "owner":
+        raise ForbiddenError("Only an Owner can do that.")
+
+
+def change(
+    db: Session, caller: SignedIn, person_id: UUID, role: str | None
+) -> schema.OrganizationMember:
+    org = lock_member(db, caller)
+    row = db.get(Membership, (org.id, person_id))
+    if not row:
+        raise NotFoundError("member", person_id)
+    check_role(caller, row.role)
+    if role:
+        check_role(caller, role)
+    if (
+        row.role == "owner"
+        and role != "owner"
+        and not db.scalar(
+            select(Membership.person_id).where(
+                Membership.account_id == org.id,
+                Membership.person_id != person_id,
+                Membership.role == "owner",
+            )
+        )
+    ):
+        raise ConflictError("Keep at least one Owner.")
+    person = db.get_one(Person, person_id, with_for_update=True)
+    if role:
+        row.role = role
+        audit.record(db, org.id, "membership.role", person_id, role=role)
+    else:
+        db.delete(row)
+        # Disconnect the legacy sign-in mapping too, including during a rollback.
+        if org.principal_id == person.principal_id:
+            org.principal_id = org.email = None
+            db.flush()
+            teams.new_home(db, person)
+        audit.record(db, org.id, "membership.removed", person_id)
+        # Pending invitations and direct shares cannot silently undo removal.
+        if person.email:
+            for key in db.scalars(
+                delete(OrganizationInvite)
+                .where(
+                    OrganizationInvite.account_id == org.id,
+                    OrganizationInvite.email == person.email.lower(),
+                )
+                .returning(OrganizationInvite.id)
+            ):
+                audit.record(db, org.id, "invite.revoked", key)
+        for key in db.scalars(
+            delete(PlaceShare)
+            .where(
+                PlaceShare.account_id == org.id,
+                (PlaceShare.person_id == person_id)
+                | (PlaceShare.email == (person.email or "").lower()),
+            )
+            .returning(PlaceShare.id)
+        ):
+            audit.record(db, org.id, "share.revoked", key)
+    result = member_read(person, row)
+    db.commit()
+    return result
+
+
+@router.patch("/memberships/{person_id}")
+def change_role(
+    caller: SignedIn, person_id: UUID, value: schema.RoleChange, db: DbSession
+) -> schema.OrganizationMember:
+    return change(db, caller, person_id, value.role)
+
+
+@router.delete("/memberships/{person_id}", status_code=204)
+def remove_member(caller: SignedIn, person_id: UUID, db: DbSession) -> None:
+    change(db, caller, person_id, None)
+
+
+@router.post("/organization/leave", status_code=204)
+def leave(caller: SignedIn, db: DbSession) -> None:
+    assert caller.person_id
+    change(db, caller, caller.person_id, None)
+
+
+@router.get("/invites")
+def invites(caller: SignedIn, db: DbSession) -> list[schema.OrganizationInviteRead]:
+    return [
+        schema.OrganizationInviteRead.model_validate(row)
+        for row in db.scalars(
+            select(OrganizationInvite).where(OrganizationInvite.account_id == caller.owner_id)
+        )
+    ]
+
+
+def send(request: Request, db: Session, row: OrganizationInvite) -> schema.OrganizationInviteRead:
+    sender: invite_mail.Sender | None = getattr(request.app.state, "invite_sender", None)
+    if sender is None:
+        if request.app.state.settings.is_production:
+            raise ConflictError("Invite delivery unavailable.")
+        sender = invite_mail.ConsoleSender()
+    secret = secrets.token_urlsafe(32)
+    row.token_hash = place_keys.digest(secret)
+    row.expires_at = utcnow() + timedelta(days=7)
+    db.flush()
+    audit.record(db, row.account_id, "invite.sent", row.id, role=row.role)
+    db.commit()
+    sender.send(row.email, secret)
+    return schema.OrganizationInviteRead.model_validate(row)
+
+
+@router.post("/invites")
+def invite(
+    caller: SignedIn, value: schema.InvitationInput, db: DbSession, request: Request
+) -> schema.OrganizationInviteRead:
+    org = lock_member(db, caller)
+    check_role(caller, value.role)
+    row = db.scalar(
+        select(OrganizationInvite).where(
+            OrganizationInvite.account_id == org.id, OrganizationInvite.email == value.email
+        )
+    )
+    if not row:
+        row = OrganizationInvite(account_id=org.id, email=value.email)
+        db.add(row)
+    else:
+        check_role(caller, row.role)
+    row.role = value.role
+    return send(request, db, row)
+
+
+def pending(db: Session, caller: SignedIn, invite_id: UUID) -> OrganizationInvite:
+    org = lock_member(db, caller)
+    row = db.get(OrganizationInvite, invite_id)
+    if not row or row.account_id != org.id:
+        raise NotFoundError("invitation", invite_id)
+    check_role(caller, row.role)
+    return row
+
+
+@router.post("/invites/{invite_id}/resend")
+def resend(
+    caller: SignedIn, invite_id: UUID, db: DbSession, request: Request
+) -> schema.OrganizationInviteRead:
+    return send(request, db, pending(db, caller, invite_id))
+
+
+@router.delete("/invites/{invite_id}", status_code=204)
+def revoke_invite(caller: SignedIn, invite_id: UUID, db: DbSession) -> None:
+    row = pending(db, caller, invite_id)
+    audit.record(db, row.account_id, "invite.revoked", row.id)
+    db.delete(row)
+    db.commit()
+
+
+@router.post("/invites/accept")
+def accept_invite(
+    caller: SignedIn, value: schema.RedeemToken, db: DbSession
+) -> schema.OrganizationRead:
+    match = OrganizationInvite.token_hash == place_keys.digest(value.token.get_secret_value())
+    org_id = db.scalar(select(OrganizationInvite.account_id).where(match))
+    if not org_id or not caller.email:
+        raise NotFoundError("invitation", "")
+    org = teams.locked(db, org_id)
+    row = db.scalar(
+        select(OrganizationInvite).where(
+            match,
+            OrganizationInvite.account_id == org_id,
+            OrganizationInvite.email == caller.email,
+            OrganizationInvite.expires_at > utcnow(),
+        )
+    )
+    if not row:
+        raise NotFoundError("invitation", "")
+    person = db.get_one(Person, caller.person_id, with_for_update=True)
+    if person.deleted_at or person.email != caller.email:
+        raise NotFoundError("invitation", "")
+    if db.get(Membership, (org.id, person.id)):
+        raise ConflictError("Already a member.")
+    db.add(Membership(account_id=org.id, person_id=person.id, role=row.role))
+    person.last_account_id = org.id
+    db.delete(row)
+    audit.record(db, org.id, "invite.accepted", row.id)
+    audit.record(db, org.id, "membership.joined", person.id, role=row.role)
+    db.commit()
+    return describe(org, row.role)
+
+
+@router.get("/places/{scene_id}/shares")
+def shares(caller: SignedIn, scene_id: UUID, db: DbSession) -> list[schema.PlaceShareRead]:
+    own_place(db, caller, scene_id)
+    return [
+        schema.PlaceShareRead.model_validate(row)
+        for row in db.scalars(
+            select(PlaceShare).where(
+                PlaceShare.scene_id == scene_id, PlaceShare.account_id == caller.owner_id
+            )
+        )
+    ]
+
+
+@router.post("/places/{scene_id}/shares")
+def share_place(
+    caller: SignedIn, scene_id: UUID, value: schema.ShareByEmail, db: DbSession
+) -> schema.PlaceShareRead:
+    org = lock_member(db, caller)
+    own_place(db, caller, scene_id)
+    row = db.scalar(
+        select(PlaceShare).where(
+            PlaceShare.scene_id == scene_id,
+            PlaceShare.account_id == org.id,
+            PlaceShare.email == value.email,
+        )
+    )
+    if not row:
+        row = PlaceShare(scene_id=scene_id, account_id=org.id, email=value.email)
+        db.add(row)
+    row.role = value.role
+    db.flush()
+    audit.record(db, org.id, "share.granted", row.id, role=row.role)
+    db.commit()
+    return schema.PlaceShareRead.model_validate(row)
+
+
+@router.post("/places/{scene_id}/links")
+def create_link(
+    caller: SignedIn, scene_id: UUID, value: schema.LinkInput, db: DbSession, response: Response
+) -> schema.IssuedShareLink:
+    org = lock_member(db, caller)
+    own_place(db, caller, scene_id)
+    if not org.settings.get("linksAllowed", True):
+        raise ForbiddenError("Links disabled.")
+    if value.expires_at <= utcnow():
+        raise InvalidInputError("Expiry must be in the future.")
+    secret = secrets.token_urlsafe(32)
+    row = PlaceShare(
+        scene_id=scene_id,
+        account_id=org.id,
+        role="viewer",
+        expires_at=value.expires_at,
+        token_hash=place_keys.digest(secret),
+    )
+    db.add(row)
+    db.flush()
+    audit.record(db, org.id, "link.created", row.id)
+    db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    return schema.IssuedShareLink(
+        **schema.PlaceShareRead.model_validate(row).model_dump(), token=secret
+    )
+
+
+@router.delete("/places/{scene_id}/shares/{share_id}", status_code=204)
+def revoke_share(caller: SignedIn, scene_id: UUID, share_id: UUID, db: DbSession) -> None:
+    org = lock_member(db, caller)
+    own_place(db, caller, scene_id)
+    row = db.get(PlaceShare, share_id)
+    if not row or row.scene_id != scene_id or row.account_id != org.id:
+        raise NotFoundError("share", share_id)
+    db.delete(row)
+    audit.record(db, org.id, "share.revoked", share_id)
+    db.commit()
+
+
+@router.post("/shares/open")
+def open_link(value: schema.RedeemToken, db: DbSession, response: Response) -> schema.SharedSession:
+    match = PlaceShare.token_hash == place_keys.digest(value.token.get_secret_value())
+    owner = db.scalar(select(PlaceShare.account_id).where(match))
+    if not owner:
+        raise NotFoundError("link", "")
+    org = teams.locked(db, owner)
+    row = db.scalar(
+        select(PlaceShare)
+        .join(Scene)
+        .where(
+            match,
+            PlaceShare.account_id == org.id,
+            Scene.owner_id == org.id,
+            Scene.deleted_at.is_(None),
+            PlaceShare.expires_at > utcnow(),
+        )
+        .with_for_update()
+    )
+    if not row or not org.settings.get("linksAllowed", True):
+        raise NotFoundError("link", "")
+    session = LINK_PREFIX + secrets.token_urlsafe(32)
+    row.token_hash = None
+    row.session_hash = place_keys.digest(session)
+    audit.record(db, org.id, "link.opened", row.id)
+    db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    assert row.expires_at
+    return schema.SharedSession(scene_id=row.scene_id, bearer=session, expires_at=row.expires_at)
+
+
+def events(
+    caller: SignedIn,
+    action: str | None,
+    actor_id: UUID | None,
+    target_id: UUID | None,
+    since: AwareDatetime | None,
+    until: AwareDatetime | None,
+) -> Select[tuple[AuditEvent]]:
+    stmt = select(AuditEvent).where(AuditEvent.account_id == caller.owner_id)
+    if action is not None:
+        stmt = stmt.where(AuditEvent.action == action)
+    if actor_id is not None:
+        stmt = stmt.where(AuditEvent.actor_id == actor_id)
+    if target_id is not None:
+        stmt = stmt.where(AuditEvent.target_id == target_id)
+    if since is not None:
+        stmt = stmt.where(AuditEvent.at >= since)
+    if until is not None:
+        stmt = stmt.where(AuditEvent.at < until)
+    return stmt.order_by(AuditEvent.id.desc())
+
+
+@router.get("/activity")
+def activity(
+    caller: SignedIn,
+    db: DbSession,
+    action: str | None = None,
+    actor_id: UUID | None = None,
+    target_id: UUID | None = None,
+    since: AwareDatetime | None = None,
+    until: AwareDatetime | None = None,
+    before: int | None = None,
+) -> list[schema.ActivityRead]:
+    stmt = events(caller, action, actor_id, target_id, since, until)
+    if before is not None:
+        stmt = stmt.where(AuditEvent.id < before)
+    return [schema.ActivityRead.model_validate(row) for row in db.scalars(stmt.limit(100))]
+
+
+@router.get(
+    "/activity.csv",
+    response_class=Response,
+    responses={200: {"content": {"text/csv": {"schema": {"type": "string"}}}}},
+)
+def activity_csv(
+    caller: SignedIn,
+    db: DbSession,
+    action: str | None = None,
+    actor_id: UUID | None = None,
+    target_id: UUID | None = None,
+    since: AwareDatetime | None = None,
+    until: AwareDatetime | None = None,
+) -> Response:
+    stmt = events(caller, action, actor_id, target_id, since, until)
+    assert caller.owner_id
+    audit.record(db, caller.owner_id, "activity.exported", caller.owner_id)
+    db.commit()
+
+    def lines() -> Iterator[str]:
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(schema.ActivityRead.model_fields.keys())
+        yield buf.getvalue()
+        for row in db.scalars(stmt.execution_options(yield_per=256)):
+            buf.seek(0)
+            buf.truncate()
+            data = schema.ActivityRead.model_validate(row).model_dump(mode="json")
+            data["detail"] = json.dumps(data["detail"])
+            writer.writerow(
+                "'" + cell
+                if isinstance(cell, str) and cell.lstrip().startswith(("=", "+", "-", "@"))
+                else cell
+                for cell in data.values()
+            )
+            yield buf.getvalue()
+
+    return StreamingResponse(
+        lines(),
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": 'attachment; filename="activity.csv"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.get("/entitlements")
+def entitlements(caller: SignedIn, db: DbSession, settings: SettingsDep) -> schema.Entitlements:
+    return limits(settings, db.get_one(Account, caller.owner_id).plan)

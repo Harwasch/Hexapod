@@ -213,13 +213,18 @@ def client_key(request: Request, settings: Settings) -> str:
     proxy's header is that operator's statement that their proxy sets it, and is believed;
     set empty, the socket's peer is always the client.
     """
+    return _client_of(client_address(request, settings))
+
+
+def client_address(request: Request, settings: Settings) -> str:
+    """The trusted source address, before rate-limit network grouping."""
     header = settings.api_client_ip_header.strip()
     believed = bool(header) and (header.lower() != FLY_CLIENT_IP or bool(settings.fly_app_name))
     if believed:
         forwarded = request.headers.get(header, "").strip()
         if forwarded:
-            return _client_of(forwarded)
-    return _client_of(request.client.host) if request.client is not None else "unknown"
+            return forwarded
+    return request.client.host if request.client is not None else "unknown"
 
 
 def _client_of(address: str) -> str:

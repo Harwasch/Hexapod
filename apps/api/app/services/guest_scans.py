@@ -36,7 +36,7 @@ from app.models.account import (
 from app.models.base import utcnow
 from app.models.enums import UploadStatus
 from app.models.scene import Scene, SceneScan, Sensor
-from app.services import browser_scan, place_keys, place_retention, usage
+from app.services import audit, browser_scan, place_keys, place_retention, usage
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.ratelimit import RateLimited
 
@@ -171,9 +171,11 @@ def claim(
         select(PlaceKey).where(PlaceKey.scene_id == place.id, PlaceKey.revoked_at.is_(None))
     ):
         if LINK in row.scopes:
+            audit.record(db, owner_id, "key.changed", row.id)
             row.scopes, row.owner_id = [VIEW], owner_id
             row.expires_at = min(row.expires_at, now + WATCH_AFTER)
         else:
+            audit.record(db, owner_id, "key.revoked", row.id)
             row.revoked_at = now
     db.flush()
     if background is None:

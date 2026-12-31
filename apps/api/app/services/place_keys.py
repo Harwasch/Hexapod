@@ -22,6 +22,7 @@ from starlette.routing import compile_path
 from app.models.account import PlaceKey
 from app.models.agent_run import LIVE_STATUSES, AgentRun
 from app.models.base import utcnow
+from app.services import audit
 from app.services.errors import ForbiddenError, InvalidInputError, UnauthorizedError
 
 PREFIX = "wo_pk_"
@@ -144,6 +145,7 @@ def issue(
     )
     db.add(row)
     db.flush()
+    audit.record(db, owner_id, "key.issued", row.id)
     return row, key
 
 
@@ -196,5 +198,12 @@ def revoke(db: Session, *, scene_id: uuid.UUID, key_id: uuid.UUID | None = None)
     stmt = update(PlaceKey).where(PlaceKey.scene_id == scene_id, PlaceKey.revoked_at.is_(None))
     if key_id is not None:
         stmt = stmt.where(PlaceKey.id == key_id)
+    if audit.enabled(db):
+        revoked = db.execute(
+            stmt.values(revoked_at=utcnow()).returning(PlaceKey.id, PlaceKey.owner_id)
+        ).all()
+        for key, owner in revoked:
+            audit.record(db, owner, "key.revoked", key)
+        return len(revoked)
     result: CursorResult[Any] = db.execute(stmt.values(revoked_at=utcnow()))  # type: ignore[assignment]
     return result.rowcount or 0

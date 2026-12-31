@@ -4,6 +4,40 @@
  */
 
 export interface paths {
+    "/api/v1/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Activity */
+        get: operations["activity_api_v1_activity_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/activity.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Activity Csv */
+        get: operations["activity_csv_api_v1_activity_csv_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agent/outline": {
         parameters: {
             query?: never;
@@ -602,6 +636,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/entitlements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Entitlements */
+        get: operations["entitlements_api_v1_entitlements_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/guest-scans": {
         parameters: {
             query?: never;
@@ -726,6 +777,75 @@ export interface paths {
         get: operations["usgs_topo_tile_api_v1_imagery_usgs_topo_tiles__z___x___y__png_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/invites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Invites */
+        get: operations["invites_api_v1_invites_get"];
+        put?: never;
+        /** Invite */
+        post: operations["invite_api_v1_invites_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/invites/{invite_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke Invite */
+        delete: operations["revoke_invite_api_v1_invites__invite_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/invites/{invite_id}/resend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resend */
+        post: operations["resend_api_v1_invites__invite_id__resend_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/invites/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Accept Invite */
+        post: operations["accept_invite_api_v1_invites_accept_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2207,6 +2327,111 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/memberships": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Members */
+        get: operations["members_api_v1_memberships_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/memberships/{person_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove Member */
+        delete: operations["remove_member_api_v1_memberships__person_id__delete"];
+        options?: never;
+        head?: never;
+        /** Change Role */
+        patch: operations["change_role_api_v1_memberships__person_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/organization": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Edit Organization */
+        patch: operations["edit_organization_api_v1_organization_patch"];
+        trace?: never;
+    };
+    "/api/v1/organization/leave": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Leave */
+        post: operations["leave_api_v1_organization_leave_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Organizations */
+        get: operations["organizations_api_v1_organizations_get"];
+        put?: never;
+        /** Create Team */
+        post: operations["create_team_api_v1_organizations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/people/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Profile */
+        get: operations["profile_api_v1_people_me_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Edit Profile */
+        patch: operations["edit_profile_api_v1_people_me_patch"];
+        trace?: never;
+    };
     "/api/v1/phone/captures": {
         parameters: {
             query?: never;
@@ -2527,6 +2752,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/places/{scene_id}/links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Link */
+        post: operations["create_link_api_v1_places__scene_id__links_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/places/{scene_id}/lod": {
         parameters: {
             query?: never;
@@ -2625,6 +2867,41 @@ export interface paths {
          */
         post: operations["place_scene_api_v1_places__scene_id__scenes__group__pose_post"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/places/{scene_id}/shares": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Shares */
+        get: operations["shares_api_v1_places__scene_id__shares_get"];
+        put?: never;
+        /** Share Place */
+        post: operations["share_place_api_v1_places__scene_id__shares_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/places/{scene_id}/shares/{share_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke Share */
+        delete: operations["revoke_share_api_v1_places__scene_id__shares__share_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -4875,6 +5152,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/shares/open": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Open Link */
+        post: operations["open_link_api_v1_shares_open_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sites": {
         parameters: {
             query?: never;
@@ -6280,6 +6574,40 @@ export interface components {
             sensors: components["schemas"]["SensorActivity"][];
             /** Spans */
             spans: components["schemas"]["ActivitySpan"][];
+        };
+        /** ActivityRead */
+        ActivityRead: {
+            /**
+             * Accountid
+             * Format: uuid
+             */
+            accountId: string;
+            /** Action */
+            action: string;
+            /** Actorid */
+            actorId: string | null;
+            /**
+             * Actorkind
+             * @enum {string}
+             */
+            actorKind: "person" | "key" | "staff" | "system";
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** Detail */
+            detail: {
+                [key: string]: string;
+            };
+            /** Id */
+            id: number;
+            /** Ip */
+            ip: string | null;
+            /** Targetid */
+            targetId: string | null;
+            /** Useragent */
+            userAgent: string | null;
         };
         /** ActivitySpan */
         ActivitySpan: {
@@ -9653,6 +9981,25 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** Entitlements */
+        Entitlements: {
+            /** Activitylog */
+            activityLog: boolean;
+            /** Dailybuilds */
+            dailyBuilds: number;
+            /** Dailyscans */
+            dailyScans: number;
+            /** Places */
+            places: number;
+            /** Plan */
+            plan: string;
+            /** Seats */
+            seats: number | null;
+            /** Sso */
+            sso: boolean;
+            /** Storagebytes */
+            storageBytes: number | null;
+        };
         /** Entity */
         Entity: {
             anchor: components["schemas"]["Anchor"];
@@ -10679,6 +11026,11 @@ export interface components {
              */
             simulated?: boolean;
         };
+        /** HTTPValidationError */
+        HTTPValidationError: {
+            /** Detail */
+            detail?: components["schemas"]["ValidationError"][];
+        };
         /** HydrographyFeature */
         HydrographyFeature: {
             /** Description */
@@ -11038,6 +11390,16 @@ export interface components {
             /** Token */
             token: string;
         };
+        /** InvitationInput */
+        InvitationInput: {
+            /** Email */
+            email: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "owner" | "admin" | "editor" | "viewer";
+        };
         /** InvitationPreview */
         InvitationPreview: {
             /** Alreadymember */
@@ -11159,6 +11521,25 @@ export interface components {
             revokedAt: unknown | null;
             /** Scopes */
             scopes: string[];
+        };
+        /** IssuedShareLink */
+        IssuedShareLink: {
+            /** Email */
+            email: string | null;
+            /** Expiresat */
+            expiresAt: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "viewer" | "editor";
+            /** Token */
+            token: string;
         };
         /** Job */
         Job: {
@@ -12733,6 +13114,14 @@ export interface components {
              */
             type: "LineString";
         };
+        /** LinkInput */
+        LinkInput: {
+            /**
+             * Expiresat
+             * Format: date-time
+             */
+            expiresAt: string;
+        };
         /**
          * LiveCameras
          * @description Registered cameras and a sample of the sparse points, from the newest snapshot.
@@ -13601,6 +13990,31 @@ export interface components {
             /** Urltemplate */
             urlTemplate: string;
         };
+        /** MyProfile */
+        MyProfile: {
+            /**
+             * Createdat
+             * Format: date-time
+             */
+            createdAt: string;
+            /** Email */
+            email: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            organization: components["schemas"]["OrganizationRead"];
+            /** Photokey */
+            photoKey: string | null;
+        };
+        /** NameInput */
+        NameInput: {
+            /** Name */
+            name: string;
+        };
         /** NotCountedRead */
         NotCountedRead: {
             /** Reason */
@@ -13856,6 +14270,88 @@ export interface components {
              */
             type: "offer";
         };
+        /** OrganizationInviteRead */
+        OrganizationInviteRead: {
+            /** Email */
+            email: string;
+            /**
+             * Expiresat
+             * Format: date-time
+             */
+            expiresAt: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "owner" | "admin" | "editor" | "viewer";
+        };
+        /** OrganizationMember */
+        OrganizationMember: {
+            /**
+             * Createdat
+             * Format: date-time
+             */
+            createdAt: string;
+            /** Email */
+            email: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Joinedat
+             * Format: date-time
+             */
+            joinedAt: string;
+            /** Name */
+            name: string;
+            /** Photokey */
+            photoKey: string | null;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "owner" | "admin" | "editor" | "viewer";
+        };
+        /** OrganizationRead */
+        OrganizationRead: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "personal" | "team";
+            /** Linksallowed */
+            linksAllowed: boolean;
+            /** Name */
+            name: string;
+            /** Plan */
+            plan: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "owner" | "admin" | "editor" | "viewer";
+            /** Suspended */
+            suspended: boolean;
+        };
+        /** OrganizationUpdate */
+        OrganizationUpdate: {
+            /** Linksallowed */
+            linksAllowed?: boolean | null;
+            /** Name */
+            name?: string | null;
+        };
         /**
          * OrientedBox
          * @description Gravity-aligned: rotation is about +Y only. `size` is full extents (x, y, z).
@@ -14024,6 +14520,25 @@ export interface components {
              * @enum {string}
              */
             type: "MultiPolygon";
+        };
+        /** PersonRead */
+        PersonRead: {
+            /**
+             * Createdat
+             * Format: date-time
+             */
+            createdAt: string;
+            /** Email */
+            email: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Photokey */
+            photoKey: string | null;
         };
         /** PhoneCapture */
         PhoneCapture: {
@@ -14312,6 +14827,23 @@ export interface components {
             links: components["schemas"]["PlaceLinkRead"][];
             /** Scenes */
             scenes: components["schemas"]["PlaceSceneRead"][];
+        };
+        /** PlaceShareRead */
+        PlaceShareRead: {
+            /** Email */
+            email: string | null;
+            /** Expiresat */
+            expiresAt: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "viewer" | "editor";
         };
         /** PlaceUpdate */
         PlaceUpdate: {
@@ -15319,6 +15851,14 @@ export interface components {
              */
             status: "queued" | "running" | "completed" | "failed";
         };
+        /** RedeemToken */
+        RedeemToken: {
+            /**
+             * Token
+             * Format: password
+             */
+            token: string;
+        };
         /** ReferenceGenerationRequest */
         ReferenceGenerationRequest: {
             /** Images */
@@ -15735,6 +16275,14 @@ export interface components {
             op: string;
             /** Version */
             version: number;
+        };
+        /** RoleChange */
+        RoleChange: {
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "owner" | "admin" | "editor" | "viewer";
         };
         /** RouteOption */
         RouteOption: {
@@ -16640,6 +17188,31 @@ export interface components {
             seed?: number | null;
             /** Workerid */
             workerId: string;
+        };
+        /** ShareByEmail */
+        ShareByEmail: {
+            /** Email */
+            email: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "viewer" | "editor";
+        };
+        /** SharedSession */
+        SharedSession: {
+            /** Bearer */
+            bearer: string;
+            /**
+             * Expiresat
+             * Format: date-time
+             */
+            expiresAt: string;
+            /**
+             * Sceneid
+             * Format: uuid
+             */
+            sceneId: string;
         };
         /**
          * SidecarAttach
@@ -18316,6 +18889,19 @@ export interface components {
             /** Uploadid */
             uploadId: string;
         };
+        /** ValidationError */
+        ValidationError: {
+            /** Context */
+            ctx?: Record<string, never>;
+            /** Input */
+            input?: unknown;
+            /** Location */
+            loc: (string | number)[];
+            /** Message */
+            msg: string;
+            /** Error Type */
+            type: string;
+        };
         /** Vector3 */
         Vector3: {
             /** X */
@@ -18858,6 +19444,7 @@ export type SchemaAction = components['schemas']['Action'];
 export type SchemaActionConstraint = components['schemas']['ActionConstraint'];
 export type SchemaActionMissionCreate = components['schemas']['ActionMissionCreate'];
 export type SchemaActivity = components['schemas']['Activity'];
+export type SchemaActivityRead = components['schemas']['ActivityRead'];
 export type SchemaActivitySpan = components['schemas']['ActivitySpan'];
 export type SchemaAgeConfirmation = components['schemas']['AgeConfirmation'];
 export type SchemaAgentEnabled = components['schemas']['AgentEnabled'];
@@ -19030,6 +19617,7 @@ export type SchemaDrawStatus = components['schemas']['DrawStatus'];
 export type SchemaEcologyRequest = components['schemas']['EcologyRequest'];
 export type SchemaElementCreate = components['schemas']['ElementCreate'];
 export type SchemaElementRead = components['schemas']['ElementRead'];
+export type SchemaEntitlements = components['schemas']['Entitlements'];
 export type SchemaEntity = components['schemas']['Entity'];
 export type SchemaEntityEvent = components['schemas']['EntityEvent'];
 export type SchemaEntityRecord = components['schemas']['EntityRecord'];
@@ -19087,6 +19675,7 @@ export type SchemaHistoryPage = components['schemas']['HistoryPage'];
 export type SchemaHistoryQuery = components['schemas']['HistoryQuery'];
 export type SchemaHistoryRow = components['schemas']['HistoryRow'];
 export type SchemaHistorySensor = components['schemas']['HistorySensor'];
+export type SchemaHttpValidationError = components['schemas']['HTTPValidationError'];
 export type SchemaHydrographyFeature = components['schemas']['HydrographyFeature'];
 export type SchemaIdentityRead = components['schemas']['IdentityRead'];
 export type SchemaImageControlPoint = components['schemas']['ImageControlPoint'];
@@ -19106,6 +19695,7 @@ export type SchemaInvestigationRead = components['schemas']['InvestigationRead']
 export type SchemaInvitation = components['schemas']['Invitation'];
 export type SchemaInvitationCreate = components['schemas']['InvitationCreate'];
 export type SchemaInvitationCreated = components['schemas']['InvitationCreated'];
+export type SchemaInvitationInput = components['schemas']['InvitationInput'];
 export type SchemaInvitationPreview = components['schemas']['InvitationPreview'];
 export type SchemaInvitationRead = components['schemas']['InvitationRead'];
 export type SchemaInvitationToken = components['schemas']['InvitationToken'];
@@ -19113,6 +19703,7 @@ export type SchemaIonAssetMetadata = components['schemas']['IonAssetMetadata'];
 export type SchemaIonReconstructionCapabilities = components['schemas']['IonReconstructionCapabilities'];
 export type SchemaIonStatus = components['schemas']['IonStatus'];
 export type SchemaIssuedKey = components['schemas']['IssuedKey'];
+export type SchemaIssuedShareLink = components['schemas']['IssuedShareLink'];
 export type SchemaJob = components['schemas']['Job'];
 export type SchemaJobCreate = components['schemas']['JobCreate'];
 export type SchemaJobList = components['schemas']['JobList'];
@@ -19180,6 +19771,7 @@ export type SchemaLegendEntry = components['schemas']['LegendEntry'];
 export type SchemaLegendMetadata = components['schemas']['LegendMetadata'];
 export type SchemaLicenseMetadata = components['schemas']['LicenseMetadata'];
 export type SchemaLineString = components['schemas']['LineString'];
+export type SchemaLinkInput = components['schemas']['LinkInput'];
 export type SchemaLiveCameras = components['schemas']['LiveCameras'];
 export type SchemaLiveChunk = components['schemas']['LiveChunk'];
 export type SchemaLiveGpuBudget = components['schemas']['LiveGpuBudget'];
@@ -19230,6 +19822,8 @@ export type SchemaModelVersion = components['schemas']['ModelVersion'];
 export type SchemaMoveScan = components['schemas']['MoveScan'];
 export type SchemaMultiPolygon = components['schemas']['MultiPolygon'];
 export type SchemaMvtSource = components['schemas']['MvtSource'];
+export type SchemaMyProfile = components['schemas']['MyProfile'];
+export type SchemaNameInput = components['schemas']['NameInput'];
 export type SchemaNotCountedRead = components['schemas']['NotCountedRead'];
 export type SchemaNudge = components['schemas']['Nudge'];
 export type SchemaObjectClass = components['schemas']['ObjectClass'];
@@ -19243,6 +19837,10 @@ export type SchemaObjectPart = components['schemas']['ObjectPart'];
 export type SchemaObservation = components['schemas']['Observation'];
 export type SchemaObservedAtSource = components['schemas']['ObservedAtSource'];
 export type SchemaOffer = components['schemas']['Offer'];
+export type SchemaOrganizationInviteRead = components['schemas']['OrganizationInviteRead'];
+export type SchemaOrganizationMember = components['schemas']['OrganizationMember'];
+export type SchemaOrganizationRead = components['schemas']['OrganizationRead'];
+export type SchemaOrganizationUpdate = components['schemas']['OrganizationUpdate'];
 export type SchemaOrientedBox = components['schemas']['OrientedBox'];
 export type SchemaOrphanObject = components['schemas']['OrphanObject'];
 export type SchemaOutline = components['schemas']['Outline'];
@@ -19257,6 +19855,7 @@ export type SchemaPairingCreate = components['schemas']['PairingCreate'];
 export type SchemaPairingRead = components['schemas']['PairingRead'];
 export type SchemaPairingRedeem = components['schemas']['PairingRedeem'];
 export type SchemaParcelsMultiPolygon = components['schemas']['ParcelsMultiPolygon'];
+export type SchemaPersonRead = components['schemas']['PersonRead'];
 export type SchemaPhoneCapture = components['schemas']['PhoneCapture'];
 export type SchemaPhoneCaptureCreate = components['schemas']['PhoneCaptureCreate'];
 export type SchemaPhoneRefine = components['schemas']['PhoneRefine'];
@@ -19273,6 +19872,7 @@ export type SchemaPlacementStep = components['schemas']['PlacementStep'];
 export type SchemaPlaceObservation = components['schemas']['PlaceObservation'];
 export type SchemaPlaceSceneRead = components['schemas']['PlaceSceneRead'];
 export type SchemaPlaceScenes = components['schemas']['PlaceScenes'];
+export type SchemaPlaceShareRead = components['schemas']['PlaceShareRead'];
 export type SchemaPlaceUpdate = components['schemas']['PlaceUpdate'];
 export type SchemaPlanArea = components['schemas']['PlanArea'];
 export type SchemaPlanCreate = components['schemas']['PlanCreate'];
@@ -19321,6 +19921,7 @@ export type SchemaRecipeRead = components['schemas']['RecipeRead'];
 export type SchemaRecipeStageRead = components['schemas']['RecipeStageRead'];
 export type SchemaReconstructionArtifact = components['schemas']['ReconstructionArtifact'];
 export type SchemaReconstructionJob = components['schemas']['ReconstructionJob'];
+export type SchemaRedeemToken = components['schemas']['RedeemToken'];
 export type SchemaReferenceGenerationRequest = components['schemas']['ReferenceGenerationRequest'];
 export type SchemaReferencesRequest = components['schemas']['ReferencesRequest'];
 export type SchemaRenderConfig = components['schemas']['RenderConfig'];
@@ -19344,6 +19945,7 @@ export type SchemaRestorationInputs = components['schemas']['RestorationInputs']
 export type SchemaRestorationTreatment = components['schemas']['RestorationTreatment'];
 export type SchemaRevisionCreate = components['schemas']['RevisionCreate'];
 export type SchemaRevisionRead = components['schemas']['RevisionRead'];
+export type SchemaRoleChange = components['schemas']['RoleChange'];
 export type SchemaRouteOption = components['schemas']['RouteOption'];
 export type SchemaRun = components['schemas']['Run'];
 export type SchemaRunBeat = components['schemas']['RunBeat'];
@@ -19390,6 +19992,8 @@ export type SchemaSensorActivity = components['schemas']['SensorActivity'];
 export type SchemaSensorCreate = components['schemas']['SensorCreate'];
 export type SchemaSensorRead = components['schemas']['SensorRead'];
 export type SchemaSessionCreate = components['schemas']['SessionCreate'];
+export type SchemaShareByEmail = components['schemas']['ShareByEmail'];
+export type SchemaSharedSession = components['schemas']['SharedSession'];
 export type SchemaSidecarAttach = components['schemas']['SidecarAttach'];
 export type SchemaSidecarAttachment = components['schemas']['SidecarAttachment'];
 export type SchemaSidecarFlag = components['schemas']['SidecarFlag'];
@@ -19469,6 +20073,7 @@ export type SchemaTimelineOutput = components['schemas']['TimelineOutput'];
 export type SchemaUploadProgress = components['schemas']['UploadProgress'];
 export type SchemaUploadStatus = components['schemas']['UploadStatus'];
 export type SchemaUploadWindow = components['schemas']['UploadWindow'];
+export type SchemaValidationError = components['schemas']['ValidationError'];
 export type SchemaVector3 = components['schemas']['Vector3'];
 export type SchemaVegetationObservation = components['schemas']['VegetationObservation'];
 export type SchemaVegetationPeriod = components['schemas']['VegetationPeriod'];
@@ -19496,6 +20101,77 @@ export type SchemaXyzSource = components['schemas']['XyzSource'];
 export type SchemaZoneCoverage = components['schemas']['ZoneCoverage'];
 export type $defs = Record<string, never>;
 export interface operations {
+    activity_api_v1_activity_get: {
+        parameters: {
+            query?: {
+                action?: string | null;
+                actor_id?: string | null;
+                before?: number | null;
+                since?: string | null;
+                target_id?: string | null;
+                until?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityRead"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    activity_csv_api_v1_activity_csv_get: {
+        parameters: {
+            query?: {
+                action?: string | null;
+                actor_id?: string | null;
+                since?: string | null;
+                target_id?: string | null;
+                until?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": string;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     outline_api_v1_agent_outline_post: {
         parameters: {
             query?: never;
@@ -21997,6 +22673,26 @@ export interface operations {
             };
         };
     };
+    entitlements_api_v1_entitlements_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Entitlements"];
+                };
+            };
+        };
+    };
     start_guest_scan_api_v1_guest_scans_post: {
         parameters: {
             query?: never;
@@ -22379,6 +23075,152 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    invites_api_v1_invites_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationInviteRead"][];
+                };
+            };
+        };
+    };
+    invite_api_v1_invites_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InvitationInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationInviteRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_invite_api_v1_invites__invite_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                invite_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resend_api_v1_invites__invite_id__resend_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                invite_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationInviteRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    accept_invite_api_v1_invites_accept_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RedeemToken"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
             };
         };
     };
@@ -29045,6 +29887,247 @@ export interface operations {
             };
         };
     };
+    members_api_v1_memberships_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationMember"][];
+                };
+            };
+        };
+    };
+    remove_member_api_v1_memberships__person_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                person_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    change_role_api_v1_memberships__person_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                person_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoleChange"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationMember"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    edit_organization_api_v1_organization_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OrganizationUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    leave_api_v1_organization_leave_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    organizations_api_v1_organizations_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationRead"][];
+                };
+            };
+        };
+    };
+    create_team_api_v1_organizations_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NameInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    profile_api_v1_people_me_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MyProfile"];
+                };
+            };
+        };
+    };
+    edit_profile_api_v1_people_me_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NameInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     create_phone_capture_api_v1_phone_captures_post: {
         parameters: {
             query?: never;
@@ -30216,6 +31299,41 @@ export interface operations {
             };
         };
     };
+    create_link_api_v1_places__scene_id__links_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LinkInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssuedShareLink"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     lod_api_v1_places__scene_id__lod_get: {
         parameters: {
             query?: never;
@@ -30509,6 +31627,102 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    shares_api_v1_places__scene_id__shares_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaceShareRead"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    share_place_api_v1_places__scene_id__shares_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ShareByEmail"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaceShareRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_share_api_v1_places__scene_id__shares__share_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                share_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -39483,6 +40697,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    open_link_api_v1_shares_open_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RedeemToken"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SharedSession"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

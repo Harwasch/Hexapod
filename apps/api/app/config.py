@@ -199,6 +199,16 @@ class Settings(BaseSettings):
     land_oidc_audience: str | None = None
     land_oidc_jwks_url: str | None = None
 
+    # Independent rollouts. Only the organization routes are installed by this API.
+    organizations: bool = False
+    auth_self_hosted: bool = False
+    data_export: bool = False
+    billing: Literal["off", "test", "live"] = "off"
+    staff_login: bool = False
+    sso: bool = False
+    scim: bool = False
+    legal_live: bool = False
+
     #: Customer sign-in: the Neon Auth (Managed Better Auth) base URL, e.g.
     #: https://ep-x.neonauth.us-east-2.aws.neon.tech/neondb/auth. Unset: no customer can
     #: sign in, and every request acts as today's founder credentials do.
