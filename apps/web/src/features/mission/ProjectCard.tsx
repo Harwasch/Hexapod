@@ -1,3 +1,4 @@
+import { staffLogin } from "@/state/browserAccess";
 import {
   Bookmark,
   ChevronDown,
@@ -311,7 +312,7 @@ function SiteList({ focus, onDone }: { focus: boolean; onDone: () => void }) {
         </p>
       )}
       {failed &&
-        (isUnauthorized(rename.error) ? (
+        (!staffLogin && isUnauthorized(rename.error) ? (
           <div className="mc-project__token">
             <WriteTokenField
               hint="A write token is needed to rename sites. It is stored in this browser, which suits a single-user setup."

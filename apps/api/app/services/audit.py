@@ -64,6 +64,7 @@ def record(
     role: str | None = None,
     person: UUID | None = None,
     recovery: tuple[UUID, str] | None = None,
+    search: tuple[str, int, int] | None = None,
 ) -> None:
     if not enabled(db):
         return
@@ -78,6 +79,9 @@ def record(
         target_id=target,
         detail={"reason": recovery[1]} if recovery else {"role": role} if role else {},
     )
+    if search:
+        digest, count, offset = search
+        fields["detail"].update(queryHash=digest, count=str(count), offset=str(offset))
     scope = db.info.get("tenant_scope")
     if scope and scope[1] is not None:
         # A place grant can append but cannot SELECT, even via RETURNING.

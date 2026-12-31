@@ -304,3 +304,24 @@ def test_maintenance_order(engine: Engine, request: pytest.FixtureRequest, opera
 
         (install if operation == "install" else uninstall)(c)
         assert held == [True]
+
+
+def test_device_availability(engine: Engine, api: TestClient, db: Session, protected: None) -> None:
+    from app.api.gate import device_owner
+    from app.models.account import Account
+    from app.services.errors import ForbiddenError
+
+    owner = UUID(profile(api, login(api, "one"))["organization"]["id"])
+    other = UUID(profile(api, login(api, "two"))["organization"]["id"])
+    head = place(db, owner)
+    db.commit()
+    with Session(engine) as reader:
+        bind(reader, owner, head.id)
+        assert reader.get(Account, owner) is None
+        device_owner(reader, owner)
+        with pytest.raises(ForbiddenError):
+            device_owner(reader, other)
+        db.get_one(Account, owner).suspended_at = utcnow()
+        db.commit()
+        with pytest.raises(ForbiddenError):
+            device_owner(reader, owner)

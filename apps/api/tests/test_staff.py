@@ -32,6 +32,7 @@ def api(engine: Engine, db: Session, monkeypatch: pytest.MonkeyPatch) -> Iterato
     db.commit()
     settings = config()
     settings.staff_login = True
+    settings.api_service_keys = "live=" + uuid4().hex + uuid4().hex
     app = create_app(settings)
     monkeypatch.setattr(customer_auth, "_jwks", lambda url: _Jwks())
 
@@ -90,6 +91,7 @@ def test_off() -> None:
     assert not settings.staff_login
     assert not any(path.startswith(S) for path in create_app(settings).openapi()["paths"])
     settings.staff_login = True
+    settings.api_service_keys = "live=" + uuid4().hex + uuid4().hex
     assert S + "session" in create_app(settings).openapi()["paths"]
 
 
@@ -976,3 +978,211 @@ def test_hosted_freshness_requires_context() -> None:
         require_fresh_sign_in(
             Caller("customer", None, signin_session="hosted", auth_time=int(utcnow().timestamp()))
         )
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_paused_devices(api: TestClient, db: Session, deleted: bool) -> None:
+    import secrets
+
+    from app.models.account import Account
+    from app.models.scene import Scene
+    from tests.test_team_exit import state
+
+    s = state(api).settings
+    s.livekit_url, s.livekit_api_key, s.livekit_api_secret, s.browser_camera = (
+        "ws://127.0.0.1",
+        secrets.token_hex(),
+        secrets.token_hex(),
+        "on",
+    )
+    member, _, org = person(api, db)
+    a, b = Scene(owner_id=org, name="Field", phone_owned=True), Scene(owner_id=org, name="Barn")
+    db.add_all([a, b])
+    db.commit()
+
+    def pair(scene: Scene) -> Headers:
+        return bearer(api.post(V + f"/scenes/{scene.id}/tapo", headers=member).json()["code"])
+
+    bridge = bearer(api.post(V + "/tapo/exchange", headers=pair(a)).json()["token"])
+    code = pair(b)
+    start = V + f"/places/{a.id}/browser-camera"
+    sensor = api.post(start, headers=member, json={"device": secrets.token_urlsafe(16)}).json()[
+        "sensorId"
+    ]
+    upload = api.post(
+        start + "/" + sensor + "/recordings",
+        headers=member,
+        json={"startedAt": utcnow().isoformat(), "durationS": 3},
+    ).json()
+    progress = V + "/captures/" + upload["captureId"] + "/upload-progress"
+    body = {"fraction": 0.5, "confirmedBytes": 5, "bytesPerSecond": 1}
+    owner = db.get_one(Account, org)
+    if deleted:
+        owner.deleted_at = utcnow()
+    else:
+        owner.suspended_at = utcnow()
+    db.commit()
+    assert api.post(V + "/tapo/lease", headers=bridge).status_code == 403
+    assert api.post(V + "/tapo/exchange", headers=code).status_code == 403
+    reply = api.post(progress, headers=bearer(upload["token"]), json=body)
+    assert reply.status_code == 403 and not reply.headers.get("X-Handoff-Token")
+    assert api.post(
+        V + f"/scenes/{a.id}/token", headers=member, json={"role": "viewer"}
+    ).status_code == (401 if deleted else 403)
+    owner.deleted_at = owner.suspended_at = None
+    db.commit()
+    assert api.post(progress, headers=bearer(upload["token"]), json=body).is_success
+    assert api.post(V + "/tapo/exchange", headers=code).is_success
+
+
+def test_paused_recovery(api: TestClient, db: Session, end_sessions: None, sent: list[str]) -> None:
+    from app.models.account import Account, Membership
+    from tests.test_team_exit import state
+
+    staff, _, _ = person(api, db, "admin")
+    m, who, org = person(api, db)
+    _, other, _ = person(api, db)
+
+    class Adapter:
+        def adjust(self, *args: object) -> None:
+            pass
+
+    state(api).staff_billing = Adapter()
+    state(api).settings.billing = "test"
+    inv = api.post(
+        V + "/invites", headers=m, json={"email": "new@example.com", "role": "editor"}
+    ).json()["id"]
+    team = Account(name="Team", kind="team", owner_required=True, suspended_at=utcnow())
+    db.add(team)
+    db.flush()
+    db.add(Membership(account_id=team.id, person_id=other, role="admin"))
+    db.commit()
+    base = {**WHY, "organizationId": str(org)}
+    assert api.post(S + "suspend", headers=staff, json=base).is_success
+    assert api.post(S + "resend", headers=staff, json={**base, "inviteId": inv}).status_code == 403
+    for action in ("credit", "refund"):
+        assert api.post(
+            S + action, headers=staff, json={**base, "amount": 5, "reference": str(uuid4())}
+        ).is_success
+    assert api.post(
+        S + "assign",
+        headers=staff,
+        json={"reason": "suspension", "organizationId": str(team.id), "personId": str(other)},
+    ).is_success
+    assert api.post(
+        S + "retire", headers=staff, json={**base, "reason": "suspension", "personId": str(who)}
+    ).is_success
+    db.refresh(team)
+    assert team.suspended_at and not team.owner_required
+
+
+@pytest.mark.parametrize("support", [True, False])
+def test_resend_delivery(api: TestClient, db: Session, sent: list[str], support: bool) -> None:
+    from app.services.errors import ConflictError
+    from tests.test_team_exit import state
+
+    agent, actor, _ = person(api, db, "support")
+    h, _, org = person(api, db)
+    invited, who, _ = person(api, db)
+    email = db.get_one(Person, who).email
+    invite = api.post(V + "/invites", headers=h, json={"email": email, "role": "editor"}).json()[
+        "id"
+    ]
+
+    class Failed:
+        def send(self, *args: object) -> None:
+            raise ConflictError("Unavailable.")
+
+    state(api).invite_sender = Failed()
+    response = (
+        api.post(
+            S + "resend",
+            headers=agent,
+            json={**WHY, "organizationId": str(org), "inviteId": invite},
+        )
+        if support
+        else api.post(V + "/invites/" + invite + "/resend", headers=h)
+    )
+    assert response.status_code == 409
+    assert not [e for e in events(db, actor) if e.action == "staff.resend"]
+    assert api.post(V + "/invites/accept", headers=invited, json={"token": sent[0]}).is_success
+
+
+def test_staff_activity_privacy(api: TestClient, db: Session) -> None:
+    h, _, org = person(api, db)
+    db.add(
+        AuditEvent(
+            account_id=org,
+            actor_kind="staff",
+            actor_id=uuid4(),
+            action="staff.customer",
+            ip="192.0.2.1",
+            user_agent="Browser",
+        )
+    )
+    db.commit()
+    for suffix in ("", ".csv", "?labels=true", ".csv?labels=true"):
+        response = api.get(V + "/activity" + suffix, headers=h)
+        assert "staff.customer" in response.text
+        assert "192.0.2.1" not in response.text and "Browser" not in response.text
+
+
+def test_find_limits(api: TestClient, db: Session) -> None:
+    agent, actor, _ = person(api, db, "support")
+    _, who, org = person(api, db)
+    customer = db.get_one(Person, who)
+    customer.name = "Maple"
+    db.commit()
+
+    def find(query: str) -> int:
+        return api.post(S + "find", headers=agent, json={**WHY, "query": query}).status_code
+
+    assert find("Ma") == 422
+    assert customer.email and find(customer.email) == 200
+    assert find(str(org)) == find("Map") == find("Maple") == 200
+    detail = events(db, actor)[-1].detail
+    assert str(detail["count"]) == "1" and len(detail["queryHash"]) == 64
+    assert "map" not in str(detail).lower()
+
+
+def test_live_boundary(api: TestClient) -> None:
+    import hashlib
+
+    from app.api.gate import live_service_key
+    from tests.test_team_exit import state
+
+    s = state(api).settings
+    s.api_service_keys = None
+    with pytest.raises(RuntimeError, match="STAFF_LOGIN"):
+        create_app(s)
+    s.api_service_keys = (
+        "live=" + hashlib.sha256(live_service_key(s.api_write_token).encode()).hexdigest()
+    )
+    with pytest.raises(RuntimeError, match="STAFF_LOGIN"):
+        create_app(s)
+    machine_key = uuid4().hex
+    s.api_service_keys = "live=" + hashlib.sha256(machine_key.encode()).hexdigest()
+    assert api.get(V + "/scenes", headers=bearer(machine_key)).is_success
+    for key in ("Origin", "Sec-Fetch-Mode", "Sec-Fetch-Site", "Referer"):
+        assert (
+            api.get(V + "/scenes", headers=bearer(machine_key) | {key: "cors"}).status_code == 403
+        )
+
+
+def test_retirement_queue(api: TestClient, db: Session, end_sessions: None) -> None:
+    from app.models.privacy import AccountErasure
+    from app.models.signin import SigninLink
+    from tests.test_team_exit import state
+
+    staff, _, _ = person(api, db, "admin")
+    _, who, key = person(api, db)
+    state(api).settings.data_export = True
+    subject = db.scalars(
+        select(SigninLink.subject).where(SigninLink.person_id == who, SigninLink.hosted)
+    ).one()
+    assert api.post(
+        S + "retire",
+        headers=staff,
+        json={"organizationId": str(key), "personId": str(who), "reason": "suspension"},
+    ).is_success
+    assert db.get_one(AccountErasure, key).subject == subject

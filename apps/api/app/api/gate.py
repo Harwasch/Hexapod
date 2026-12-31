@@ -600,6 +600,10 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
         return Caller("operator", FOUNDER_ACCOUNT_ID)
     service = service_of(settings, supplied)
     if service is not None:
+        if settings.staff_login and any(
+            key in ("origin", "referer") or key.startswith("sec-fetch-") for key in request.headers
+        ):
+            raise ForbiddenError("Service access only.")
         return Caller("service", None, service=service)
     if supplied.startswith(place_keys.PREFIX):
         grant = place_keys.authenticate(session(), supplied, organizations=settings.organizations)
@@ -716,9 +720,24 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
                 handoff.key_for(settings), supplied, capture_id=capture_id, now=int(time.time())
             )
             owner = session().scalar(select(Capture.owner_id).where(Capture.id == capture_id))
+            if settings.organizations and owner:
+                device_owner(session(), owner)
             return Caller("device", owner or FOUNDER_ACCOUNT_ID)
     # Phone key, Tapo bridge code: the routes verify these.
     return Caller("device", FOUNDER_ACCOUNT_ID)
+
+
+def device_owner(db: Session, owner: uuid.UUID) -> None:
+    """A device credential follows the organization's availability."""
+    from app.services import tenant_totals
+
+    if tenant_totals.scoped(db):
+        if not tenant_totals.total(db, "available", who=owner):
+            raise ForbiddenError("Organization unavailable.")
+        return
+    account = db.get(Account, owner, populate_existing=True)
+    if not account or account.suspended_at or account.deleted_at:
+        raise ForbiddenError("Organization unavailable.")
 
 
 def _admit(request: Request, settings: Settings, db: Session) -> None:
@@ -741,7 +760,7 @@ def service_keys(settings: Settings) -> dict[str, str]:
         item.split("=", 1) for item in (settings.api_service_keys or "").split(",") if "=" in item
     )
     keys = {name.strip(): digest.strip().lower() for name, digest in pairs}
-    if settings.api_write_token and "live" not in keys:
+    if not settings.staff_login and settings.api_write_token and "live" not in keys:
         key = live_service_key(settings.api_write_token)
         keys["live"] = hashlib.sha256(key.encode()).hexdigest()
     if settings.agent_runner_key_sha256:

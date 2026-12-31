@@ -297,7 +297,11 @@ def exchange(code: Code, db: DbSession, response: Response) -> Credential:
 
 
 def issue_bridge(db: DbSession, sid: UUID, hashed: str) -> Credential:
-    scene(db, sid, lock=True)
+    from app.api.gate import device_owner
+
+    place = scene(db, sid, lock=True)
+    if db.info.get("rights_settings"):
+        device_owner(db, place.owner_id)
     if place_pairing.spend(db, "bridge", hashed, utcnow()) != sid:
         raise UnauthorizedError("Invalid code")
     secret = secrets.token_urlsafe(32)
@@ -335,7 +339,11 @@ def authorize(db: DbSession, token: Token) -> tuple[UUID, list[Sensor]]:
     )
     if not sid:
         raise UnauthorizedError("Bridge unavailable", code="tapo_bridge_revoked")
-    scene(db, sid)
+    from app.api.gate import device_owner
+
+    place = scene(db, sid)
+    if db.info.get("rights_settings"):
+        device_owner(db, place.owner_id)
     sensors = roster(db, sid)
     if len(sensors) != 3 or any(s.kind != "tapo" for s in sensors):
         raise UnauthorizedError("Bridge unavailable")

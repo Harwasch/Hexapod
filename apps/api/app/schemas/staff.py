@@ -43,7 +43,7 @@ class StaffPage(StaffReason):
 
 
 class StaffSearch(StaffPage):
-    query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=320)]
+    query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=320)]
 
 
 class StaffOrganization(StaffReason):
@@ -111,6 +111,7 @@ class StaffCustomer(StaffSummary):
     generated_bytes: int | None
     builds: list[StaffBuild]
     adjustments: bool
+    adjustment_uncertain: bool = False
     payments: list[StaffPayment] = Field(default_factory=list)
 
 

@@ -1316,7 +1316,9 @@ def room_grant(
     agent = getattr(request.state, "api_credential", None) == "agent"
     if agent and (value.role != "worker" or value.sensor_id is not None):
         raise ForbiddenError("Modeling can only join as a worker.")
-    scene(db, scene_id)
+    room = scene(db, scene_id)
+    if settings.organizations:
+        gate.device_owner(db, room.owner_id)
     if getattr(request.state, "browser_device", None) and value.role != "viewer":
         raise UnauthorizedError("Viewer only")
     caller = gate.caller_of(request)

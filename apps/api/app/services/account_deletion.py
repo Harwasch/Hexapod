@@ -180,7 +180,7 @@ def assign_owner(
     reason: str,
 ) -> None:
     """Called only by the staff service after authenticating the staff actor."""
-    org = organizations.locked(db, org_id)
+    org = organizations.locked(db, org_id, allow_suspended=True)
     if (
         not settings.organizations
         or reason not in {"recovery", "scim", "suspension"}
@@ -382,9 +382,20 @@ def request_involuntary(
     if settings.rights:
         from app.services import customer_auth, identity
 
-        issuer = settings.customer_auth_issuer or customer_auth.origin(settings)
-        if not subject or identity.principal_id(issuer, subject) != person.principal_id:
-            raise ConflictError("Verified sign-in subject required.")
+        if settings.auth_self_hosted and subject is None:
+            from app.models.signin import SigninLink
+
+            subject = db.scalar(
+                select(SigninLink.subject)
+                .where(SigninLink.person_id == person.id, SigninLink.hosted, ~SigninLink.revoked)
+                .with_for_update()
+            )
+            if not subject:
+                raise ConflictError("Verified sign-in subject required.")
+        else:
+            issuer = settings.customer_auth_issuer or customer_auth.origin(settings)
+            if not subject or identity.principal_id(issuer, subject) != person.principal_id:
+                raise ConflictError("Verified sign-in subject required.")
     retire_memberships(db, person, home.id)
     if other_members(db, home, person.id):
         remove_involuntary(db, home.id, person.id)

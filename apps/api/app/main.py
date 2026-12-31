@@ -302,6 +302,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # its FastAPI integration has to be in place.
     if settings.staff_login and not (settings.organizations and settings.auth_self_hosted):
         raise RuntimeError("STAFF_LOGIN requires ORGANIZATIONS and AUTH_SELF_HOSTED.")
+    if settings.staff_login:
+        import hashlib
+        import re
+
+        from app.api.gate import live_service_key, service_keys
+
+        live_digest = service_keys(settings).get("live", "")
+        if not re.fullmatch("[a-f0-9]{64}", live_digest) or (
+            settings.api_write_token
+            and live_digest
+            in {
+                hashlib.sha256(secret.encode()).hexdigest()
+                for secret in (settings.api_write_token, live_service_key(settings.api_write_token))
+            }
+        ):
+            raise RuntimeError("STAFF_LOGIN requires an independent live key in API_SERVICE_KEYS.")
     configure_logging(settings)
     init_sentry(settings)
     # Fail at startup, not at the first unauthenticated POST. An unset API_WRITE_TOKEN

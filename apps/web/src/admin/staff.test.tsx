@@ -147,3 +147,17 @@ it("loads only the staff console when enabled", async () => {
     root.remove();
   }
 });
+
+it("retires the worlds session manager prompt and stored key in staff mode", async () => {
+  vi.stubEnv("VITE_STAFF_LOGIN", "true");
+  const key = "hexapod.worlds.session-token";
+  sessionStorage.setItem(key, "sample");
+  await import("@/state/browserAccess");
+  expect(sessionStorage.getItem(key)).toBeNull();
+  const { getApiToken, setApiToken } = await import("@/worlds/core/storage");
+  setApiToken("sample");
+  expect(getApiToken()).toBe("");
+  expect(sessionStorage.getItem(key)).toBeNull();
+  const { NEEDS_TOKEN } = await import("@/lib/changeDrape");
+  expect(NEEDS_TOKEN).not.toMatch(/token/i);
+});

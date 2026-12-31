@@ -255,7 +255,11 @@ export function checkBundle(root, log = console, site = null) {
       if (!file.endsWith(".js")) continue;
       const source = readFileSync(join(assets, file), "utf8");
       if (source.includes("Staff sign-in")) staff = true;
-      if (/Write token|Use token|Paste the token|API_WRITE_TOKEN/.test(source)) {
+      if (
+        /Write token|Use token|Paste the token|API_WRITE_TOKEN|SESSION MANAGER ACCESS TOKEN/i.test(
+          source,
+        )
+      ) {
         log.error(`  Legacy token prompt in ${file}`);
         status = 1;
       }

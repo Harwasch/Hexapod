@@ -35093,6 +35093,11 @@
       "StaffCustomer": {
         "additionalProperties": false,
         "properties": {
+          "adjustmentUncertain": {
+            "default": false,
+            "title": "Adjustmentuncertain",
+            "type": "boolean"
+          },
           "adjustments": {
             "title": "Adjustments",
             "type": "boolean"
@@ -35604,7 +35609,7 @@
           },
           "query": {
             "maxLength": 320,
-            "minLength": 1,
+            "minLength": 3,
             "title": "Query",
             "type": "string"
           },

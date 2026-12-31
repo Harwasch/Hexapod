@@ -24,12 +24,7 @@ class Adjustments:
 
     def invoices(self, org: Account) -> list[tuple[StaffPayment, Data]]:
         customer = entitlements.state(self.settings, org).get("customer")
-        if (
-            not customer
-            or org.deleted_at
-            or org.suspended_at
-            or org.billing_state.get("adjustment")
-        ):
+        if not customer or org.deleted_at or org.billing_state.get("adjustment"):
             return []
         result = []
         totals = org.billing_state.get("adjusted", {})
@@ -74,7 +69,7 @@ class Adjustments:
         payment, row = selected
         if not 0 < amount <= payment.available:
             raise denied
-        org = organizations.locked(db, account.id)
+        org = organizations.locked(db, account.id, allow_suspended=True)
         if (
             org.billing_state.get("adjustment")
             or entitlements.state(self.settings, org).get("customer") != row["customer"]
@@ -88,6 +83,7 @@ class Adjustments:
             invoice=row["id"],
             currency=row["currency"],
             amount=amount,
+            before=row["amount_paid"] - payment.available,
             action=action,
             request=uuid4().hex,
             reference=str(reference),
@@ -120,13 +116,13 @@ def retry(
             if not job or job["mode"] != settings.billing:
                 db.rollback()
                 continue
-            # Never replay after the provider can have forgotten the idempotency key.
-            if (
-                job["customer"] != entitlements.state(settings, org).get("customer")
-                or utcnow().timestamp() - job["at"] >= 23 * 3600
-            ):
+            if job["customer"] != entitlements.state(settings, org).get("customer"):
                 raise ProviderError
-            client.credit_note(job)
+            stale = utcnow().timestamp() - job["at"] >= 23 * 3600
+            if stale and "before" not in job:
+                raise ProviderError
+            if not stale or not client.adjustment_exists(job):
+                client.credit_note(job)
             db.refresh(org, with_for_update=True)
             if org.billing_state.get("adjustment") != job:
                 raise ProviderError

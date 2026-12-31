@@ -1,3 +1,4 @@
+import { staffLogin } from "@/state/browserAccess";
 /**
  * What the change drape says and draws (ADR 0018; features/change, cesium/changeDrape.ts),
  * from a site's change map between two dates (`GET /sites/{id}/change`, `change-v1`). Pure and
@@ -48,8 +49,9 @@ export const CHANGE_LABELS: Record<ChangeClass | "unchanged", string> = {
 };
 
 /** The words for a 401 or 403: the map is behind the write token (ADR 0018 § API 8). */
-export const NEEDS_TOKEN =
-  "The change map needs the pilot's write token: enter it in Settings › API access and it loads.";
+export const NEEDS_TOKEN = staffLogin
+  ? "Sign in."
+  : "The change map needs the pilot's write token: enter it in Settings › API access and it loads.";
 
 /** An epoch's height surface, or null: not measured (a splat upload, or an older run). */
 export function surfaceOf(epoch: Epoch | undefined): EpochSurface | null {

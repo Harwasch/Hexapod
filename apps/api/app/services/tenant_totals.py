@@ -46,6 +46,10 @@ def install_totals(c: Connection) -> None:
         DECLARE since timestamptz := observed - interval '24 hours';
         BEGIN
           CASE metric
+          WHEN 'available' THEN RETURN (
+            SELECT count(*) FROM public.accounts
+             WHERE id=subject AND id=nullif(current_setting('teloverse.tenant',true),'')::uuid
+               AND suspended_at IS NULL AND deleted_at IS NULL);
           WHEN 'agent' THEN RETURN (
             SELECT sum(coalesce(actual_microusd,reserved_microusd)) FROM public.agent_charges WHERE at>=since);
           WHEN 'draw' THEN RETURN (

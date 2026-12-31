@@ -159,3 +159,93 @@ def test_retry_requires_original_authority(api: TestClient, db: Session) -> None
     stage()
     retry(db, settings, provider, key)
     provider.credit_note.assert_called_once_with(job)
+
+
+def test_lookup_before_late_delivery(api: TestClient, db: Session) -> None:
+    from app.models.base import utcnow
+    from app.services.adjustments import retry
+
+    staff, _, _ = person(api, db, "admin")
+    _, _, key = person(api, db)
+    org = db.get_one(Account, key)
+    settings = state(api).settings
+    settings.billing = "test"
+    settings.stripe_secret_key = SecretStr("sk_test_" + uuid4().hex)
+    request_id = uuid4().hex
+    reference = uuid4()
+    job = dict(
+        mode="test",
+        customer="cus_one",
+        invoice="in_one",
+        currency="usd",
+        amount=25,
+        action="credit",
+        request=request_id,
+        reference=str(reference),
+        at=utcnow().timestamp() - 24 * 3600,
+        before=0,
+    )
+
+    def stage() -> None:
+        org.billing_state = {"test": {"customer": "cus_one"}, "adjustment": job}
+        db.commit()
+
+    calls: list[str] = []
+    answer = "down"
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        calls.append(request.method)
+        note = dict(
+            livemode=False,
+            customer="cus_one",
+            invoice="in_one",
+            currency="usd",
+            amount=25,
+            status="issued",
+            metadata={"teloverse_request": request_id, "action": "credit"},
+        )
+        if request.method == "POST":
+            assert answer == "absent" and calls[-3:] == ["GET", "GET", "POST"]
+            assert parse_qs(request.content.decode())["metadata[teloverse_request]"] == [request_id]
+            return httpx.Response(200, json=note)
+        if request.url.path == "/v1/credit_notes":
+            assert (
+                request.url.params["invoice"] == "in_one"
+                and request.url.params["customer"] == "cus_one"
+            )
+            if answer == "down":
+                return httpx.Response(503)
+            if answer == "foreign":
+                note["customer"] = "cus_other"
+            return httpx.Response(
+                200, json=dict(data=[] if answer == "absent" else [note], has_more=False)
+            )
+        assert request.url.path == "/v1/invoices/in_one"
+        return httpx.Response(
+            200,
+            json=dict(
+                note,
+                id="in_one",
+                status="paid",
+                amount_paid=100,
+                post_payment_credit_notes_amount=0,
+            ),
+        )
+
+    client = StripeClient(settings, transport=httpx.MockTransport(provider))
+    state(api).billing_client = client
+    stage()
+    retry(db, settings, client, key)
+    assert calls == ["GET"]
+    info = api.post(S + "customer", headers=staff, json={**WHY, "organizationId": str(key)}).json()
+    assert info["adjustmentUncertain"] is True
+    answer = "foreign"
+    retry(db, settings, client, key)
+    assert org.billing_state["adjustment"] and calls == ["GET", "GET"]
+    answer = "found"
+    retry(db, settings, client, key)
+    assert "adjustment" not in org.billing_state and calls == ["GET"] * 3
+    stage()
+    answer = "absent"
+    retry(db, settings, client, key)
+    assert "adjustment" not in org.billing_state and calls == ["GET"] * 5 + ["POST"]

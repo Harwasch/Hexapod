@@ -1,3 +1,4 @@
+import { staffLogin } from "@/state/browserAccess";
 import {
   DEFAULT_SETTINGS,
   newId,
@@ -609,6 +610,7 @@ export function saveSettings(patch: Partial<AppSettings>): AppSettings {
 }
 /** Session manager access token is never part of library export or localStorage. */
 export function getApiToken(): string {
+  if (staffLogin) return "";
   try {
     return sessionStorage.getItem(TOKEN_KEY) ?? "";
   } catch {
@@ -616,6 +618,7 @@ export function getApiToken(): string {
   }
 }
 export function setApiToken(token: string): void {
+  if (staffLogin) return;
   try {
     if (token) sessionStorage.setItem(TOKEN_KEY, token);
     else sessionStorage.removeItem(TOKEN_KEY);

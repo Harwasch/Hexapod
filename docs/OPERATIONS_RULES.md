@@ -78,3 +78,8 @@ The [removal script](../apps/api/tests/check_ops_rules.py) uses the account runn
 | Quarantine and reinstall policies even if the restored snapshot predates activity separation or the three owner functions.                                                                                                              | O426–O430                  | `test_prior_policies`                                                         |
 | Retire only an active run key for this organization and place. Check validity without taking a key lock ahead of the scene lock.                                                                                                        | O431–O435                  | `test_key_pin`                                                                |
 | Take the table lock before changing privileges during installation and rollback so maintenance can finish first.                                                                                                                        | O436–O437                  | `test_maintenance_order`                                                      |
+
+| Rule | ID | Test |
+| --- | --- | --- |
+| Pinned rooms can check availability only for their own organization. | O438 | `ops_pinned::test_device_availability` |
+| A pinned device follows suspension without reading the account row. | O439 | `ops_pinned::test_device_availability` |

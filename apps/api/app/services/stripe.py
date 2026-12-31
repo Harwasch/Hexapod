@@ -370,11 +370,55 @@ class StripeClient:
             result.append(dict(row, decimals=decimals))
         return result
 
+    def adjustment_exists(self, job: Data) -> bool:
+        """Reconcile the original command before crossing the idempotency window."""
+        customer = job["customer"]
+        invoice = job["invoice"]
+        factor = 100 if job["currency"] in {"isk", "ugx"} else 1
+        params: Data = {"customer": customer, "invoice": invoice, "limit": 100}
+        for _ in range(100):
+            page = self._request("credit_notes", params=params)
+            for note in page["data"]:
+                self._check(note, customer)
+                if note["invoice"] != invoice:
+                    raise ProviderError
+                if note["metadata"].get("teloverse_request") == job["request"]:
+                    if (
+                        note["metadata"].get("action") != job["action"]
+                        or note["amount"] != job["amount"] * factor
+                        or note["currency"] != job["currency"]
+                        or note["status"] != "issued"
+                    ):
+                        raise ProviderError
+                    return True
+            if page["has_more"] is False:
+                break
+            params["starting_after"] = page["data"][-1]["id"]
+        else:
+            raise ProviderError
+        row = self._request("invoices/" + invoice)
+        self._check(row, customer)
+        if (
+            row["id"] != invoice
+            or row["status"] != "paid"
+            or row["currency"] != job["currency"]
+            or row["post_payment_credit_notes_amount"] != job["before"] * factor
+            or row["amount_paid"] < (job["before"] + job["amount"]) * factor
+        ):
+            raise ProviderError
+        return False
+
     def credit_note(self, job: Data) -> None:
         amount = job["amount"] * (100 if job["currency"] in {"isk", "ugx"} else 1)
         note = self._request(
             "credit_notes",
-            form={"invoice": job["invoice"], "amount": amount, job["action"] + "_amount": amount},
+            form={
+                "invoice": job["invoice"],
+                "amount": amount,
+                job["action"] + "_amount": amount,
+                "metadata[teloverse_request]": job["request"],
+                "metadata[action]": job["action"],
+            },
             key="staff-" + job["request"],
         )
         self._check(note, job["customer"])

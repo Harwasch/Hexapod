@@ -19211,6 +19211,11 @@ export interface components {
         StaffCustomer: {
             /** Adjustments */
             adjustments: boolean;
+            /**
+             * Adjustmentuncertain
+             * @default false
+             */
+            adjustmentUncertain?: boolean;
             /** Builds */
             builds: components["schemas"]["StaffBuild"][];
             /** Dailybuilds */

@@ -61,10 +61,17 @@ class Operation:
     action: str
 
     def finish(
-        self, value: schema.StaffReason, org: UUID = FOUNDER_ACCOUNT_ID, target: UUID | None = None
+        self,
+        value: schema.StaffReason,
+        org: UUID = FOUNDER_ACCOUNT_ID,
+        target: UUID | None = None,
+        *,
+        search: tuple[str, int, int] | None = None,
     ) -> None:
         name = "support.visit" if self.action == "visit" else "staff." + self.action
-        audit.record(self.db, org, name, target, recovery=(self.person, value.reason))
+        audit.record(
+            self.db, org, name, target, recovery=(self.person, value.reason), search=search
+        )
         self.db.commit()
 
 
@@ -102,8 +109,13 @@ def role(op: Op, value: schema.StaffRoleChange) -> None:
     op.finish(value, target=value.person_id)
 
 
+_search_key = secrets.token_hex(32)
+
+
 @router.post("/find")
-def find(op: Op, value: schema.StaffSearch) -> list[schema.StaffSummary]:
+def find(op: Op, value: schema.StaffSearch, settings: SettingsDep) -> list[schema.StaffSummary]:
+    import hmac
+
     query = value.query
     matched = (
         select(Membership.account_id)
@@ -126,7 +138,10 @@ def find(op: Op, value: schema.StaffSearch) -> list[schema.StaffSummary]:
         .limit(50)
     )
     result = [schema.StaffSummary.model_validate(row) for row in rows]
-    op.finish(value)
+    digest = hmac.digest(
+        (settings.api_write_token or _search_key).encode(), query.casefold().encode(), "sha256"
+    ).hex()
+    op.finish(value, search=(digest, len(result), value.offset))
     return result
 
 
@@ -139,7 +154,9 @@ def organization(op: Op, value: schema.StaffOrganization) -> Account:
             raise NotFoundError("organization", "")
         return org
     return organizations.locked(
-        op.db, value.organization_id, allow_suspended=op.action in {"restore", "suspend"}
+        op.db,
+        value.organization_id,
+        allow_suspended=op.action in {"restore", "suspend", "refund", "credit", "retire", "assign"},
     )
 
 
@@ -204,6 +221,7 @@ def customer(op: Op, value: schema.StaffOrganization, request: Request) -> schem
         storage_bytes=staff_billing.stored_bytes(db, org.id),
         generated_bytes=staff_billing.generated_bytes(request, org),
         adjustments=billing is not None and op.role == "admin",
+        adjustment_uncertain=op.role == "admin" and bool(org.billing_state.get("adjustment")),
         payments=billing.choices(org)
         if op.role == "admin" and isinstance(billing, adjustments.Adjustments)
         else [],
@@ -291,8 +309,9 @@ def resend(op: Op, value: schema.StaffInvite, request: Request, settings: Settin
     secret = secrets.token_urlsafe(32)
     row.token_hash = place_keys.digest(secret)
     row.expires_at = utcnow() + timedelta(days=7)
-    op.finish(value, org.id, row.id)
+    db.flush()
     sender.send(row.email, secret)
+    op.finish(value, org.id, row.id)
 
 
 @router.post("/assign")
@@ -333,7 +352,9 @@ def adjust(op: Op, value: schema.StaffAdjustment, request: Request) -> None:
         raise ConflictError("Billing unavailable.")
     if isinstance(billing, adjustments.Adjustments):
         entitlements.serialize(op.db, value.organization_id)
-        org = organizations.locked(op.db, value.organization_id, for_update=False)
+        org = organizations.locked(
+            op.db, value.organization_id, allow_suspended=True, for_update=False
+        )
         if org.id in (FOUNDER_ACCOUNT_ID, GUEST_ACCOUNT_ID):
             raise NotFoundError("organization", "")
     else:

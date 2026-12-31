@@ -1,3 +1,4 @@
+import { staffLogin } from "@/state/browserAccess";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ArrowRight,
@@ -2410,17 +2411,21 @@ function SettingsView({
               Use an approved local or self-hosted session manager.
             </small>
           </label>
-          <label className="w-form-field">
-            <span>SESSION MANAGER ACCESS TOKEN</span>
-            <input
-              type="password"
-              autoComplete="off"
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-              placeholder="Optional manager token · not your provider API key"
-            />
-            <small>Kept only for this browser tab’s session. Excluded from library exports.</small>
-          </label>
+          {!staffLogin && (
+            <label className="w-form-field">
+              <span>SESSION MANAGER ACCESS TOKEN</span>
+              <input
+                type="password"
+                autoComplete="off"
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+                placeholder="Optional manager token · not your provider API key"
+              />
+              <small>
+                Kept only for this browser tab’s session. Excluded from library exports.
+              </small>
+            </label>
+          )}
           <div className="w-settings-bottom">
             <button className="w-btn w-btn-primary" onClick={save}>
               <Check size={15} />

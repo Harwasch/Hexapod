@@ -2,6 +2,7 @@
 export const staffLogin = import.meta.env.VITE_STAFF_LOGIN === "true";
 
 function clean(storage: Storage) {
+  storage.removeItem("hexapod.worlds.session-token");
   const key = "twin.settings.v1";
   const saved = storage.getItem(key);
   if (!saved) return;

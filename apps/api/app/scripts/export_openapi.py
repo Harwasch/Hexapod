@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import sys
 from pathlib import Path
 
@@ -19,6 +20,7 @@ def main(argv: list[str]) -> int:
                 "data_export": True,
                 "organizations": True,
                 "staff_login": True,
+                "api_service_keys": "live=" + secrets.token_hex(32),
                 "auth_self_hosted": True,
             }
         )

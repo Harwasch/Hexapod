@@ -270,7 +270,8 @@ function Details({ org, session, ask }: { org: Customer; session: Session; ask: 
           </div>
           {!org.deletedAt &&
             (org.suspendedAt ? button("restore", "Restore") : button("suspend", "Suspend"))}
-          {active && org.adjustments && !!org.payments?.length && (
+          {org.adjustmentUncertain && <span role="status">Not certain</span>}
+          {!org.deletedAt && org.adjustments && !!org.payments?.length && (
             <>
               {button("credit", "Grant credit")}
               {button("refund", "Refund")}
@@ -301,7 +302,7 @@ function Details({ org, session, ask }: { org: Customer; session: Session; ask: 
                 <code>{p.id}</code>
                 {p.deletedAt && "Deletion requested"}
               </div>
-              {active && !p.deletedAt && p.id !== session.personId && (
+              {!org.deletedAt && !p.deletedAt && p.id !== session.personId && (
                 <>
                   {org.ownerRequired &&
                     button("assign", "Assign Owner", { personId: p.id }, personName(p))}
@@ -543,7 +544,7 @@ function Workspace({ session, leave }: { session: Session; leave: () => void }) 
             className="staff-line"
             onSubmit={(event) => {
               event.preventDefault();
-              if (query.trim())
+              if (query.trim().length >= 3)
                 ask({ action: "find", label: "Find customer", data: { query: query.trim() } });
             }}
           >

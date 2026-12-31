@@ -54,7 +54,7 @@ With staff sign-in and billing configured, an Admin selects a paid invoice and
 enters the amount in the displayed currency. The billing adapter rechecks the
 customer and remaining amount and commits the request with its audit event.
 The retention pass retries the same request after an interruption. A request
-still pending after 23 hours needs manual review. See the
+still pending after 23 hours shows “Not certain” while the provider lookup and balance checks run. See the
 [billing rules](BILLING_RULES.md) and the provider tests with simulated invoices.
 
 The [inventory](../apps/api/tests/staff_rules.jsonl) pairs every check with its
@@ -70,3 +70,32 @@ With a dedicated `E2E_PORT`, run
 `STAFF_LOGIN=true heavy pnpm --filter @twin/web exec playwright test -c e2e/staff.config.ts --trace off`
 from the repository root. Repeat with `STAFF_LOGIN=false` for the original console.
 The enabled run writes the picture index under `$PIECE/pictures`.
+
+## Joined service checks
+
+Run `tests/check_staff_rules.py` with these IDs from the API directory.
+
+| ID   | Rule                                                                    | Test                                                                     |
+| ---- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| S121 | Check the organization before exchanging a bridge code.                 | `staff::test_paused_devices[False]`                                      |
+| S122 | Recheck the organization when a bridge renews.                          | `staff::test_paused_devices[True]`                                       |
+| S123 | A recording can resume after the organization is restored.              | `staff::test_paused_devices[False]`                                      |
+| S124 | Refuse devices belonging to deleted organizations.                      | `staff::test_paused_devices[True]`                                       |
+| S125 | Allow credit during suspension.                                         | `staff::test_paused_recovery`                                            |
+| S126 | Allow refund during suspension.                                         | `staff::test_paused_recovery`                                            |
+| S127 | Allow assign during suspension.                                         | `staff::test_paused_recovery`                                            |
+| S128 | Allow retire during suspension.                                         | `staff::test_paused_recovery`                                            |
+| S129 | Send the replacement before retiring the invitation.                    | `staff::test_resend_delivery[True]`                                      |
+| S130 | Use the same delivery order for team invitations.                       | `staff::test_resend_delivery[False]`                                     |
+| S131 | Remove staff network and browser fields from customer Activity and CSV. | `staff::test_staff_activity_privacy`                                     |
+| S132 | Require three characters for a name search.                             | `staff::test_find_limits`                                                |
+| S133 | Record the match count and keyed search digest.                         | `staff::test_find_limits`                                                |
+| S134 | Keep service keys out of browser requests.                              | `staff::test_live_boundary`                                              |
+| S135 | Require a separate live service key before starting staff login.        | `staff::test_live_boundary`                                              |
+| W17  | Remove stored session manager keys.                                     | `retires the worlds session manager prompt and stored key in staff mode` |
+| W18  | Prevent writing a manager key.                                          | `retires the worlds session manager prompt and stored key in staff mode` |
+| W19  | Ask for sign-in on the change map.                                      | `retires the worlds session manager prompt and stored key in staff mode` |
+
+| Rule | ID | Test |
+| --- | --- | --- |
+| Use the verified hosted identity for administrative retirement. | S136 | `staff::test_retirement_queue` |

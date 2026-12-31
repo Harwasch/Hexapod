@@ -383,8 +383,8 @@ def send(request: Request, db: Session, row: OrganizationInvite) -> schema.Organ
     row.expires_at = utcnow() + INVITE_LIFE
     db.flush()
     audit.record(db, row.account_id, "invite.sent", row.id, role=row.role)
-    db.commit()
     sender.send(row.email, secret)
+    db.commit()
     return schema.OrganizationInviteRead.model_validate(row)
 
 
@@ -642,6 +642,9 @@ def activity_rows(
 ) -> Iterator[schema.ActivityRead]:
     for batch in db.scalars(stmt.execution_options(yield_per=256)).partitions():
         rows = [schema.ActivityRead.model_validate(row) for row in batch]
+        for item in rows:
+            if item.actor_kind == "staff":
+                item.ip = item.user_agent = None
         if not labels:
             yield from rows
             continue
