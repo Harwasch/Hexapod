@@ -43,7 +43,7 @@ public struct SimulationState: Sendable {
   }
 
   /// Synthetic delayed visual estimate. Error varies smoothly over the flight.
-  public func estimate() -> PoseEstimate {
+  public func estimate(survey: Bool = false) -> PoseEstimate {
     guard let video else { return .init(time: now, state: .searching) }
     let t = video.time
     let phi = Double(video.world.seed % 1000)
@@ -59,6 +59,14 @@ public struct SimulationState: Sendable {
     let far = (video.body.position - video.world.launch.position)
     let distance = (far * far).sum().squareRoot()
     let confidence = 0.94 - min(0.30, max(0, distance - 3) * 0.024) - (video.glare ? 0.16 : 0)
+    if survey {
+      let weak = video.glare
+      let sigma = 0.02 + min(0.13, distance * 0.003) + (weak ? 0.09 : 0)
+      return PoseEstimate(
+        time: t, state: .locked, body: shifted(video.body), camera: shifted(video.camera),
+        velocity: video.velocity, error: sigma, confidence: weak ? 0.58 : max(0.68, confidence),
+        velocityError: 0.05)
+    }
     return PoseEstimate(
       time: t, state: .locked, body: shifted(video.body), camera: shifted(video.camera),
       velocity: video.velocity, error: 0.02, confidence: confidence)
@@ -281,7 +289,8 @@ public actor SimulatedDrone: Drone {
       let rates = profile.fullStick
       yawSpeed += (lag.w * (rates?.turn ?? 0) - yawSpeed) * (dt / 0.12)
       yaw += dt * yawSpeed
-      let x = lag.x * (rates?.right ?? 0), z = lag.z * (rates?.forward ?? 0)
+      let x = lag.x * (rates?.right ?? 0)
+      let z = lag.z * (rates?.forward ?? 0)
       target = V(x * cos(yaw) + z * sin(yaw), lag.y * (rates?.up ?? 0), x * sin(yaw) - z * cos(yaw))
       let speed = (target * target).sum().squareRoot()
       if speed > profile.speedCap { target *= profile.speedCap / speed }
