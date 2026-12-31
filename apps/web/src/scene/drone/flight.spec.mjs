@@ -6,32 +6,21 @@ import { createInterface } from "node:readline";
 // Local API with its own empty test database and DRONE_SCANS=owner.
 const out = process.env.DRONE_SHOTS;
 const port = Number(process.env.DRONE_API_PORT);
-test("Simulated drone paints the room, goes quiet and recovers", async ({ page, browser }) => {
+async function routeLocal(p) {
+  await p.route("**/api/v1/**", async (route) => {
+    const url = new URL(route.request().url());
+    url.port = String(port);
+    await route.continue({ url: url.href });
+  });
+  await p.route(/^https?:\/\/(?!127\.0\.0\.1[:/])/, (route) => route.abort());
+}
+async function flight(page, args, check) {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  async function routeLocal(p) {
-    await p.route("**/api/v1/**", async (route) => {
-      const url = new URL(route.request().url());
-      url.port = String(port);
-      await route.continue({ url: url.href });
-    });
-    await p.route(/^https?:\/\/(?!127\.0\.0\.1[:/])/, (route) => route.abort());
-  }
   await routeLocal(page);
   const sender = spawn(
     "uv",
-    [
-      "run",
-      "python",
-      "-m",
-      "sim.drone",
-      "--port",
-      String(port),
-      "--frames",
-      "28",
-      "--pause-at",
-      "22",
-    ],
+    ["run", "python", "-m", "sim.drone", "--port", String(port), ...args],
     { cwd: "../../tools/live", stdio: ["ignore", "pipe", "inherit"] },
   );
   const done = once(sender, "exit");
@@ -39,23 +28,19 @@ test("Simulated drone paints the room, goes quiet and recovers", async ({ page, 
     const line = createInterface({ input: sender.stdout });
     const [title] = await Promise.race([once(line, "line"), done]);
     expect(title).toMatch(/^Simulated scene.html#/);
-    const path = "/" + title.split(" ")[1];
-    await page.goto(path);
-    const mobile = await browser.newPage({
-      viewport: { width: 390, height: 844 },
-      deviceScaleFactor: 2,
-      isMobile: true,
-    });
-    await routeLocal(mobile);
-    await mobile.goto(new URL(path, page.url()).href);
-    await expect(mobile.locator(".drone-compact small")).toBeVisible();
-    await expect(mobile.locator(".flight-panel .preview img")).toBeVisible();
-    await expect
-      .poll(async () => Number(await mobile.locator(".stage").getAttribute("data-keyframes")))
-      .toBeGreaterThanOrEqual(6);
-    await paints(mobile);
-    if (out) await mobile.screenshot({ path: out + "/mobile.png" });
-    await mobile.close();
+    await page.goto("/" + title.split(" ")[1]);
+    await check();
+    // Release software rendering once the assertions and captures are complete.
+    if (!page.isClosed()) await page.close();
+    expect(errors).toEqual([]);
+    expect((await done)[0]).toBe(0);
+  } finally {
+    if (sender.exitCode === null) sender.kill();
+  }
+}
+
+test("Simulated drone paints the room, goes quiet and recovers", async ({ page }) => {
+  await flight(page, ["--frames", "28", "--pause-at", "22"], async () => {
     const panel = page.locator(".flight-panel");
     await expect(panel.getByRole("status")).toHaveText("Flying");
     await expect(panel.locator("h3 small")).toHaveText("Simulated");
@@ -73,23 +58,19 @@ test("Simulated drone paints the room, goes quiet and recovers", async ({ page, 
     if (out) await page.screenshot({ path: out + "/flight.png" });
     await expect(panel.getByRole("status")).toHaveText("Flying");
     await paints(page);
+    // A busy software renderer can fall behind before the deliberate
+    // interruption. Assert the actual pause point before timing its loss.
+    await expect(stage).toHaveAttribute("data-keyframes", "22", { timeout: 25000 });
     await expect(panel.getByRole("status")).toHaveText("Stale", { timeout: 25000 });
     if (out) await page.screenshot({ path: out + "/stale.png" });
-    await expect(panel.getByRole("status")).toHaveText("Lost");
+    await expect
+      .poll(() => panel.getByRole("status").textContent(), { intervals: [100] })
+      .toBe("Lost");
     await expect(panel.getByRole("status")).toHaveText("Flying");
     await expect
       .poll(async () => Number(await stage.getAttribute("data-keyframes")))
       .toBeGreaterThan(22);
-    expect(errors).toEqual([]);
-    expect((await done)[0]).toBe(0);
-    if (out) {
-      const video = page.video();
-      await page.close();
-      if (video) await video.saveAs(out + "/flight.webm");
-    }
-  } finally {
-    if (sender.exitCode === null) sender.kill();
-  }
+  });
 });
 
 // A populated store does not prove the GPU actually painted the stage.
@@ -149,3 +130,116 @@ async function paints(page) {
     })
     .toBe(true);
 }
+const card = (tab) => tab.locator(".mission-question");
+const button = (tab, choice) => card(tab).getByRole("button", { name: choice });
+
+for (const phone of [false, true]) {
+  test.describe(phone ? "phone" : "desktop", () => {
+    test.use(phone ? { viewport: { width: 390, height: 844 }, isMobile: true } : {});
+    if (phone)
+      test("framing before a mission", async ({ page }) => {
+        await flight(page, ["--frames", "19"], async () => {
+          await expect(page.locator(".drone-compact small")).toBeVisible();
+          await expect(page.locator(".flight-panel .preview img")).toBeVisible();
+          await expect
+            .poll(async () => Number(await page.locator(".stage").getAttribute("data-keyframes")))
+            .toBeGreaterThanOrEqual(6);
+          await paints(page);
+          await expect(page.locator(".flight-panel").getByRole("status")).toHaveText("Flying");
+          if (out) await page.screenshot({ path: out + "/mobile.png" });
+        });
+      });
+    for (const [site, choice] of [
+      ["studio", "Scan it too"],
+      ["factory", "Not now"],
+      ["property", "Don't ask"],
+    ]) {
+      test(`${site} · ${choice}`, async ({ page }) => {
+        await flight(page, ["--frames", "28", "--site", site, "--question"], async () => {
+          const pick = button(page, choice);
+          await expect(pick).toBeEnabled();
+          await expect(card(page).locator("small")).toHaveText("Simulated");
+          await expect(card(page).locator("img")).toBeVisible();
+          await expect(page.locator("[data-lit]")).toBeVisible();
+          await expect(page.locator("[data-area]")).toHaveCount(5);
+          await expect(page.locator("[data-badge]:visible")).toHaveCount(5);
+          await expect
+            .poll(async () => Number(await page.locator(".stage").getAttribute("data-keyframes")))
+            .toBeGreaterThanOrEqual(8);
+          const bounds = await page.locator(".stage").evaluate((stage) => {
+            const box = stage.getBoundingClientRect();
+            const top = stage.querySelector(".mission-question").getBoundingClientRect().top;
+            return [...stage.querySelectorAll("[data-area]")].map((area) => {
+              const edge = area.getBoundingClientRect();
+              return [edge.left - box.left, box.right - edge.right, top - edge.bottom];
+            });
+          });
+          for (const [left, right, bottom] of bounds) {
+            expect(left).toBeGreaterThanOrEqual(0);
+            expect(right).toBeGreaterThanOrEqual(0);
+            expect(bottom).toBeGreaterThan(0);
+          }
+          await expect(page.locator(".flight-panel .preview img")).toBeVisible();
+          await expect(page.locator(".flight-panel").getByRole("status")).toHaveText("Flying");
+          await expect(pick).toBeEnabled();
+          if (out)
+            await page.screenshot({ path: out + "/" + site + (phone ? "-phone" : "") + ".png" });
+          if (site === "studio" && phone) {
+            await page.context().setOffline(true);
+            await expect(card(page).getByRole("status")).toHaveText("Offline");
+            await expect(pick).toBeDisabled();
+            await page.context().setOffline(false);
+            await expect(pick).toBeEnabled();
+          }
+          await pick.click();
+          await expect(page.locator(".mission-receipt")).toHaveText("Sent · " + choice);
+          await expect(card(page)).toHaveCount(0);
+          await expect(page.locator("[data-area=found]")).toHaveCount(1);
+        });
+      });
+    }
+  });
+}
+
+test.describe("two owners", () => {
+  for (const [site, choice] of [
+    ["studio", "Scan it too"],
+    ["factory", "Not now"],
+    ["property", "Don't ask"],
+  ]) {
+    test(`${site} · first answer wins`, async ({ page, browser }) => {
+      await flight(page, ["--frames", "27", "--site", site, "--question"], async () => {
+        const phone = await browser.newPage({
+          viewport: { width: 390, height: 844 },
+          isMobile: true,
+        });
+        try {
+          await routeLocal(phone);
+          await phone.goto(page.url());
+          for (const tab of [page, phone]) await expect(button(tab, choice)).toBeEnabled();
+          await expect
+            .poll(async () => Number(await page.locator(".stage").getAttribute("data-keyframes")))
+            .toBeGreaterThanOrEqual(10);
+          const [first, second] = site === "factory" ? [phone, page] : [page, phone];
+          await button(first, choice).click();
+          await expect(first.locator(".mission-receipt")).toHaveText("Sent · " + choice);
+          await expect(second.locator(".mission-receipt")).toHaveText(
+            "Already answered · " + choice,
+          );
+          for (const tab of [page, phone]) {
+            await expect(card(tab)).toHaveCount(0);
+            await expect(tab.locator("[data-area=found]")).toHaveCount(1);
+          }
+          if (out && site === "studio") {
+            const video = page.video();
+            await expect(page.locator(".mission-receipt")).toBeHidden();
+            await page.close();
+            if (video) await video.saveAs(out + "/mission.webm");
+          }
+        } finally {
+          await phone.close();
+        }
+      });
+    });
+  }
+});

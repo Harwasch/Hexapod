@@ -53,7 +53,7 @@ export function useRoomFraming(
     };
     const fit = (growing = false) => {
       cancel();
-      if (!mobile || manual.current) return;
+      if (!mobile || manual.current || node.dataset.droneFit) return;
       const { elements, review } = session.state.store.getState();
       if (growing && review) return;
       const view = measure(node, elements);

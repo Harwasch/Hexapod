@@ -3,6 +3,8 @@ import { read, sceneBase, SceneError } from "../api";
 import { join as connect, type Sensor } from "../room";
 import { Flight, type Log } from "./flight";
 import { marker } from "./marker";
+import { framing } from "./framing";
+import { Mission } from "./Mission";
 import { Panel } from "./Panel";
 
 export type { Sensor };
@@ -82,6 +84,7 @@ function follow(session: Session, scene: string, id: string, changed: () => void
   void poll();
   return {
     flight,
+    position: attachment.layer.position,
     online,
     dispose() {
       clearInterval(timer);
@@ -94,17 +97,17 @@ function follow(session: Session, scene: string, id: string, changed: () => void
 /** LiveKit carries the other cameras. A drone reports through HTTPS only. */
 export function join(...[host, initial, update, failed]: Parameters<typeof connect>): Session {
   const following = new Map<string, ReturnType<typeof follow>>();
+  let fit: ReturnType<typeof framing> | undefined;
   let last: Parameters<typeof update> | undefined;
   let closed = false;
   function draw() {
     if (closed || !last) return;
     const [name, sensors, status, scene] = last;
-    const compact = sensors.some((s) => s.fresh && s.track)
-      ? undefined
-      : [...following.values()]
-          .map(({ flight }) => flight)
-          .filter((f) => f.latest && !f.stopped)
-          .sort((a, b) => (b.latest?.version ?? 0) - (a.latest?.version ?? 0))[0];
+    const primary = [...following.values()]
+      .map(({ flight }) => flight)
+      .filter((f) => f.latest && !f.stopped)
+      .sort((a, b) => (b.latest?.version ?? 0) - (a.latest?.version ?? 0))[0];
+    const compact = sensors.some((s) => s.fresh && s.track) ? undefined : primary;
     const rows = sensors.map((s) => {
       const live = following.get(s.id);
       if (!live) return s;
@@ -118,13 +121,26 @@ export function join(...[host, initial, update, failed]: Parameters<typeof conne
         replayable: false,
         lastSeen: latest?.drone.capturedMs,
         drone: () => (
-          <Panel
-            compact={compact === flight}
-            sensor={s}
-            session={session}
-            frame={latest}
-            signal={signal}
-          />
+          <>
+            <Panel
+              compact={compact === flight}
+              sensor={s}
+              session={session}
+              frame={latest}
+              signal={signal}
+            />
+            {fit && flight === primary && (
+              <Mission
+                host={host}
+                scene={initial.scene.id}
+                session={session}
+                fit={fit}
+                position={live.position}
+                flight={flight}
+                simulated={s.simulated}
+              />
+            )}
+          </>
         ),
       };
     });
@@ -135,6 +151,11 @@ export function join(...[host, initial, update, failed]: Parameters<typeof conne
   function roster() {
     if (closed || !last) return;
     const drones = last[1].filter((s) => s.kind === "drone");
+    if (drones.length && !fit) fit = framing(host, session);
+    if (!drones.length && fit) {
+      fit.dispose();
+      fit = undefined;
+    }
     for (const [id, live] of following)
       if (!drones.some((s) => s.id === id)) {
         live.dispose();
@@ -158,6 +179,7 @@ export function join(...[host, initial, update, failed]: Parameters<typeof conne
     ...session,
     dispose() {
       closed = true;
+      fit?.dispose();
       for (const live of following.values()) live.dispose();
       session.dispose();
     },
