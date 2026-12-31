@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { AddDevice } from "../AddDevice";
 import type { Sensor } from "../room";
 import Setup from "./Setup";
+import { area, plan, shown } from "./plan.fixture";
 
 const sensor = {
   id: "camera",
@@ -10,27 +11,6 @@ const sensor = {
   simulated: true,
   drone: { scan: "visit" },
 } as Sensor;
-const area = {
-  id: "sofa",
-  name: "Lounge",
-  error: 0.04,
-  source: "spin",
-  outline: [
-    [-0.85, -2.6],
-    [1, -2.6],
-    [1, 0.6],
-    [-0.85, 0.6],
-  ],
-};
-const shown = { scan: [area], order: ["sofa"], detail: "standard", heightLimit: 2, avoid: [] };
-const plan = {
-  revision: "one",
-  shown,
-  candidates: [area],
-  phoneNorth: null,
-  heightLimit: 3,
-  reviewed: false,
-};
 
 afterEach(() => vi.unstubAllGlobals());
 
