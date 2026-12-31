@@ -330,6 +330,7 @@ struct Survey: Sendable {
   var volume: Volume
   var sightings: [Key: Sight] = [:]
   var texture: [Key: Double] = [:]
+  var landmarks = LandmarkField()
   var covered = 0, requested = 0
   var last = -Double.infinity
   var coverage: Double { Double(covered) / Double(max(1, requested)) }
@@ -386,6 +387,7 @@ struct Survey: Sendable {
         volume.poles.append(pole)
       }
     }
+    if !spin { landmarks.observe(view) }
     if volume.atlas != nil {
       volume.atlas?.observe(view, spin: spin)
       if !spin && (p - volume.launch).length > 2.5 { return }

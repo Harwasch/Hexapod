@@ -100,7 +100,8 @@ struct WidePass {
     }
   }
 
-  mutating func choose(from p: Point, speed: Double) {
+  mutating func choose(from p: Point, speed: Double, field: LandmarkField? = nil, lens: Lens? = nil)
+  {
     // Explicit mission order breaks ties across areas. No close pass
     // may jump ahead of an outstanding wide pass.
     while lanes.isEmpty, !strips.isEmpty {
@@ -115,7 +116,12 @@ struct WidePass {
         if let blockedSide, (blockedSide * leg).sum() > 1 { continue }
         // Charge the transit between strips separately. Avoid skipping
         // the clear adjacent aisle to pursue a distant high-gain strip.
-        let cost = result.score / (1 + (leg * leg).sum() / 80)
+        var cost = result.score / (1 + (leg * leg).sum() / 80)
+        if let field, let lens, let end = result.waypoints.last {
+          let yaw = atan2(end.x - begin.x, begin.y - end.y)
+          let view = Point(begin.x, near ? closeHeight : desiredHeight, begin.y)
+          cost *= 0.5 + field.visible(from: view, yaw: yaw, pitch: -0.8, lens: lens).score
+        }
         if cost > best {
           best = cost
           winner = i
@@ -154,7 +160,7 @@ struct WidePass {
 
   mutating func wish(
     map: Volume, profile: DroneProfile, body: Pose, pose: PoseEstimate, remaining: Double,
-    now: Double
+    now: Double, field: LandmarkField? = nil
   ) -> FlightWish {
     let p = body.position
     let age = now - pose.time
@@ -212,7 +218,7 @@ struct WidePass {
     }
     let pace = min(1.2, max(0.25, length / max(1, now - start)))
     if !returning && lanes.isEmpty {
-      choose(from: p, speed: pace)
+      choose(from: p, speed: pace, field: field, lens: profile.lens)
       advanced = now
     }
     countdown = distance / pace + 12 + abs(deltaHome.y) / 0.4 + Double(breadcrumb.count) * 0.5

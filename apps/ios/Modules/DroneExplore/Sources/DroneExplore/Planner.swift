@@ -85,7 +85,7 @@ struct Routes {
   /// surfaces earn gain only for a fresh angle at a usable distance.
   func best(
     survey: Survey, visited: [Point], returnPath: [Point], seconds: Double = .infinity,
-    infill: Bool = false
+    infill: Bool = false, lens: Lens? = nil
   )
     -> Viewpoint?
   {
@@ -196,6 +196,10 @@ struct Routes {
             }
             gain *= min(1, 3 / r)
             break
+          }
+          if let lens, gain > 0 {
+            let support = survey.landmarks.visible(from: p, yaw: angle, pitch: tilt, lens: lens)
+            gain *= 0.5 + support.score
           }
           total += gain
           if gain > peak {

@@ -66,7 +66,11 @@ public actor DroneExplorer: DroneExploring {
   private var sinceProgress = 0.0, closest = Double.infinity
   public private(set) var returnSeconds = 0.0
 
-  public init() {}
+  private let trackerAware: Bool
+  private var guidance = VisualGuidance()
+  private var interval = 0.1
+
+  public init(trackerAware: Bool = true) { self.trackerAware = trackerAware }
 
   public func configure(mission: Mission, aircraftCeiling: Double, legalCeiling: Double)
     async throws
@@ -129,7 +133,10 @@ public actor DroneExplorer: DroneExploring {
             0, min(2.06, (min(space.ceiling, plan.ceiling) - scan.launch.position.y) * 0.5), 0),
         ceiling: min(space.ceiling, plan.ceiling))
     }
-    for f in scan.keyframes { fresh.observe(f.depth, spin: true) }
+    for f in scan.keyframes {
+      fresh.observe(f.depth, spin: true)
+      fresh.landmarks.observe(f.depth, picture: f.picture)
+    }
     try fresh.volume.mesh(scan)
     visited = []
     if let resume {
@@ -157,6 +164,8 @@ public actor DroneExplorer: DroneExploring {
     lastTime = -.infinity
     lastTelemetry = -.infinity
     lastPose = nil
+    guidance = VisualGuidance()
+    interval = 0.1
     rejectedAt = nil
     budget = nil
     returnSeconds = 12
@@ -310,6 +319,23 @@ public actor DroneExplorer: DroneExploring {
   }
 
   public func wish(pose: PoseEstimate, telemetry t: Telemetry, now: Double) -> FlightWish {
+    let previous = lastPose?.time
+    let wish = navigate(pose: pose, telemetry: t, now: now)
+    guard trackerAware, let survey, let profile, let body = pose.body, lastPose == pose,
+      !inspectingPad, !landing, pass?.returning != true || wish.phase == .goHome
+    else { return wish }
+    if let previous, pose.time > previous { interval = pose.time - previous }
+    let bound = pose.sweepBound(
+      age: now - min(pose.time, t.receivedAt), speed: 0.16,
+      braking: profile.fullStick?.braking ?? 0, wind: profile.wind)
+    return guidance.guide(
+      wish, survey: survey, body: body, pose: pose, lens: profile.lens,
+      box: Point(repeating: profile.halfExtents.length + 0.08 + bound), interval: interval,
+      now: now,
+      canDetour: !returning && pass?.returning != true && (budget ?? 0) > returnSeconds + 32)
+  }
+
+  private func navigate(pose: PoseEstimate, telemetry t: Telemetry, now: Double) -> FlightWish {
     let hover = FlightWish(phase: .hover)
     if landing {
       // Keep validating descent images even after LAND. The guard may
@@ -377,7 +403,8 @@ public actor DroneExplorer: DroneExploring {
     budget = max(0, remaining)
     if var pass {
       let result = pass.wish(
-        map: map, profile: profile, body: body, pose: pose, remaining: remaining, now: now)
+        map: map, profile: profile, body: body, pose: pose, remaining: remaining, now: now,
+        field: trackerAware ? survey.landmarks : nil)
       path =
         pass.returning
         ? Array(pass.breadcrumb.reversed())
@@ -529,11 +556,13 @@ public actor DroneExplorer: DroneExploring {
           let routes = Routes(map: map, box: station, from: p, home: home)
           if let next = routes.best(
             survey: survey, visited: visited, returnPath: routeHome,
-            seconds: remaining - returnSeconds, infill: slow)
+            seconds: remaining - returnSeconds, infill: slow,
+            lens: trackerAware ? profile.lens : nil)
           {
             path = routes.path(to: next.position)
             if !path.isEmpty {
               slowLeg = slow
+              guidance.arcStart = nil
               target = next
               routeHome = map.clear(p, home, station) ? [p, home] : [p] + routeHome
             }
