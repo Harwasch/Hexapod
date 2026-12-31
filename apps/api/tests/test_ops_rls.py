@@ -345,3 +345,22 @@ def test_first_confirmation_cost(api: TestClient, engine: Engine, protected: Non
     with counting(engine) as after:
         login(api, "later")
     assert len(after) == len(before) + 1
+
+
+def test_dedicated_role(engine: Engine) -> None:
+    from app.scripts.tenant_security import install
+
+    for privilege in (
+        "ALTER ROLE teloverse_tenant LOGIN",
+        "ALTER ROLE teloverse_tenant CREATEDB",
+        "ALTER ROLE teloverse_tenant CREATEROLE",
+        "ALTER ROLE teloverse_tenant REPLICATION",
+        "GRANT pg_read_all_data TO teloverse_tenant",
+        "GRANT TRUNCATE ON scenes TO teloverse_tenant",
+        "GRANT SELECT ON property_answer_memory TO teloverse_tenant",
+    ):
+        with engine.connect() as c:
+            c.execute(text("CREATE ROLE teloverse_tenant NOLOGIN"))
+            c.execute(text(privilege))
+            with pytest.raises(ValueError, match="unprivileged"):
+                install(c)

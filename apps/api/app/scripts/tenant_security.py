@@ -87,9 +87,18 @@ POLICIES = {
 
 def install(c: Connection) -> None:
     safe = c.scalar(
-        text("""SELECT NOT (rolsuper OR rolbypassrls OR rolcanlogin OR rolcreaterole)
+        text("""SELECT NOT (rolsuper OR rolbypassrls OR rolcanlogin OR rolcreaterole
+            OR rolcreatedb OR rolreplication)
         AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=pg_roles.oid)
-        FROM pg_roles WHERE rolname='teloverse_tenant'""")
+        AND NOT EXISTS (
+            SELECT FROM pg_class t
+            WHERE t.relnamespace='public'::regnamespace
+            AND (t.relname=ANY(:tables) OR t.relname IN ('property_answer_memory','property_entity_memory'))
+            AND has_table_privilege(pg_roles.oid, t.oid,
+                'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+        )
+        FROM pg_roles WHERE rolname='teloverse_tenant'"""),
+        dict(tables=list(POLICIES)),
     )
     if not safe:
         raise ValueError("Create an unprivileged NOLOGIN tenant role first")
