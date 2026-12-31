@@ -576,7 +576,13 @@ public actor DroneExplorer: DroneExploring {
       } else if drift.expired {
         // Do not spend a battery cycling through rejected starts. Recheck
         // the route home. The landing proof is still independent.
-        if pass != nil { pass?.returning = true } else { headHome() }
+        if var wide = pass {
+          if !pose.forApproach(at: now)
+            || !wide.retryConnector(body: body, now: now, spare: (budget ?? 0) - returnSeconds) {
+            wide.returning = true
+          }
+          pass = wide
+        } else { headHome() }
         regroup = false
         // Retain progress on a return leg. Re-inserting the first
         // waypoint on every failed start would reset the stall clock.

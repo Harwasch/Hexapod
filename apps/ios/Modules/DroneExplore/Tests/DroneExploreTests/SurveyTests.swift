@@ -360,3 +360,24 @@ private func observation(_ x: Double, _ time: Double, _ error: Double?) -> Depth
   #expect(moving.turn == 0 && moving.velocity.x > 0 && moving.velocity.z == 0)
   #expect(moving.velocity.y == 0 && moving.velocity.length <= 0.25)
 }
+
+@Test func stalledStripRetainsItsReturnAndTriesAnotherBaselineBeforeGivingUp() throws {
+  let world = SimulatedWorld(site: .property)
+  let plan = AreaProposal(
+    id: "site", name: "Site", source: .plan, outline: world.space.outline, error: 0.1)
+  let area = try #require(plan.confirmedByPersonPress(shown: plan, at: 1))
+  let mission = Mission(scan: [area], mayFly: [area], detail: .overview, heightLimit: 12)
+  let home = Point(0, 2, 0)
+  var pass = WidePass(mission: mission, home: home, ceiling: 12)
+  pass.lanes = [Flat(5, 0)]
+  let pose = SimulatedWorld.pose(at: home, yaw: 0)
+  #expect(!pass.retryConnector(body: pose, now: 2, spare: 50))
+  #expect(pass.retryConnector(body: pose, now: 2, spare: 220))
+  #expect(pass.breadcrumb == [home] && pass.lanes == [Flat(5, 0)] && !pass.returning)
+  #expect(abs(pass.cameraBias + .pi / 2) < 1e-6)
+  #expect(pass.retryConnector(body: pose, now: 4, spare: 220))
+  #expect(!pass.retryConnector(body: pose, now: 6, spare: 220))
+  pass.resume(at: home, now: 12)
+  pass.returning = true
+  #expect(!pass.retryConnector(body: pose, now: 15, spare: 220))
+}
