@@ -94,3 +94,35 @@ the evidence. Check `outcome.json` for each before interpreting the counts.
   `home.jsonl` and `factory.jsonl` index paired binary luma planes under
   the site directories. Replay with the matching source revision. Truth
   is for scoring, never for registration or route selection.
+
+### Seed 2 baseline · 2026-12-31
+
+The flight code in `874a2a405` predates G's changes to turning. The home
+and centre pad used `9c5bf4fb4`, and the factory aisle used `13fe1aee7`.
+All three produced byte-identical traces, outcomes and luma on a second run.
+These are real DroneTracker results. Earlier ScanSim coverage used a
+stand-in tracker.
+
+| First cause                          | Home pictures | Home share | Seconds | Factory aisle pictures |
+| ------------------------------------ | ------------: | ---------: | ------: | ---------------------: |
+| Packet loss                          |            31 |       1.9% |     3.1 |                      0 |
+| Too few corners                      |             1 |       0.1% |     0.1 |                      0 |
+| Camera pivot with little translation |           545 |      32.5% |    54.5 |                      0 |
+| Other visual rejection               |            68 |       4.1% |     6.8 |                    100 |
+| Guard clearance estimate             |             7 |       0.4% |     0.7 |                      0 |
+| Other guard refusal                  |           489 |      29.2% |    48.9 |                      0 |
+| Usable                               |           534 |      31.9% |    53.4 |                      0 |
+
+At home the real tracker achieved 0% coarse and 0% close coverage. Every
+accepted explorer phase sampled in flight was a turn. Of 207 losses, 193
+followed camera pivots and 65 followed body yaw. When gimbal pitch changed
+by at least 3° per exposure, 443 of 455 delivered flying pictures lacked
+lock. Below that mark 137 of 1,127 lacked lock. Direct raw replay still
+lost 459 of 463 during those pitch changes. This association warrants a
+controlled test. It does not establish a safe speed.
+
+FlightGuard returned stale on 451 locked pictures and blocked on 38
+others beyond the seven clearance estimates. Home landed without contact
+after 167.5 seconds of pictures with 76.9% battery remaining. Neither
+factory pad acquired an initial lock in 10 seconds, even on raw replay.
+There is no airborne factory measurement or full-duration result.
