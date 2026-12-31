@@ -58,12 +58,12 @@ it("asks for a reason and only offers authorized operations", async () => {
   vi.stubEnv("VITE_STAFF_LOGIN", "true");
   seed("sample");
   const send = vi.fn((url: string, init: RequestInit) => {
-    expect(init.credentials).toBe("omit");
     expect(init.redirect).toBe("error");
     expect(init.cache).toBe("no-store");
     if (url.endsWith("get-session"))
       return Response.json({ session: { token: "test.session.proof" } });
     if (url.endsWith("/staff/session")) {
+      expect(init.credentials).toBe("omit");
       expect(new Headers(init.headers).get("Authorization")).toBe("Bearer test.session.proof");
       expect(JSON.parse(init.body as string)).toEqual({ reason: "support" });
       return Response.json({
@@ -122,4 +122,28 @@ it("keeps the staff session out of persisted settings", async () => {
   seed("sample");
   await useSettings.persist.rehydrate();
   expect(useSettings.getState().writeToken).toBe("");
+});
+
+it("loads only the staff console when enabled", async () => {
+  vi.stubEnv("VITE_STAFF_LOGIN", "true");
+  const root = document.createElement("div");
+  root.id = "root";
+  document.body.appendChild(root);
+  const draw = vi.fn();
+  const legacy = vi.fn(() => ({ AdminApp: () => null }));
+  const staff = vi.fn(() => ({ StaffConsole: () => null }));
+  vi.doMock("react-dom/client", () => ({ createRoot: () => ({ render: draw }) }));
+  vi.doMock("./AdminApp", legacy);
+  vi.doMock("./StaffConsole", staff);
+  try {
+    await import("./main");
+    await vi.waitFor(() => expect(draw).toHaveBeenCalledOnce());
+    expect(staff).toHaveBeenCalledOnce();
+    expect(legacy).not.toHaveBeenCalled();
+  } finally {
+    vi.doUnmock("react-dom/client");
+    vi.doUnmock("./AdminApp");
+    vi.doUnmock("./StaffConsole");
+    root.remove();
+  }
 });

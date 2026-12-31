@@ -110,9 +110,13 @@ def run() -> None:
                     module = sys.modules.get(".".join(path.with_suffix("").parts))
                     loaded = module and module.__file__ == str(target)
                     if path.parts[0] == "alembic":
-                        # test_tenant_upgrade opens this copy relative to the application package.
+                        # Upgrade tests load the copy relative to the application package.
                         loaded = (
-                            node == "tests/test_account_contract.py::test_tenant_upgrade"
+                            node
+                            in {
+                                "tests/test_account_contract.py::test_tenant_upgrade",
+                                "tests/test_staff.py::test_staff_upgrade",
+                            }
                             and target.is_file()
                         )
                     os._exit(0 if loaded and result == 1 and first.failed == node else 1)
