@@ -295,7 +295,8 @@ public actor DroneExplorer: DroneExploring {
     }
     let before = survey?.last
     survey?.observe(depth)
-    if pass != nil, let survey, survey.last != before {
+    if pass != nil, let survey, survey.last != before, let bound = depth.positionBound, bound < 0.30
+    {
       pass?.observed.observe(depth, map: survey.volume)
     }
   }
@@ -749,6 +750,7 @@ public actor DroneExplorer: DroneExploring {
           measured: (0...0.15).contains(now - measuredAt))
       {
         positioning = true
+        if request.phase == .hover { drift.measureAir() }
         routeHome = [home]
         returnSeconds = FlightBudget.travel(from: p, path: routeHome) + FlightBudget.touchdown
         sinceProgress = now
