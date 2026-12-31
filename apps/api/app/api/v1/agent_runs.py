@@ -19,7 +19,7 @@ from app.db import get_session_factory
 from app.models.agent_run import LIVE_STATUSES, AgentCharge, AgentRun
 from app.models.base import utcnow
 from app.schemas import agent_run as s
-from app.services import agent_money, agent_runs
+from app.services import agent_money, agent_runs, consents
 from app.services.errors import ConflictError, ForbiddenError, NotFoundError, UnauthorizedError
 from app.services.place_keys import PlaceGrant
 from app.storage import S3Storage, StorageUnavailableError
@@ -168,7 +168,18 @@ def terminal(
 
 
 @router.post(one + "/claim", dependencies=service)
-def claim_run(scene_id: UUID, run_id: UUID, db: DbSession, settings: SettingsDep) -> s.RunClaimed:
+def claim_run(
+    scene_id: UUID,
+    run_id: UUID,
+    db: DbSession,
+    settings: SettingsDep,
+    request: Request,
+    response: Response,
+) -> s.RunClaimed:
+    if settings.rights:
+        if request.headers.get("X-Provider-Checks") != "1":
+            raise ConflictError("Update the runner before claiming a build.")
+        response.headers["X-Provider-Checks"] = "1"
     return agent_runs.claim(db, settings, agent_runs.locked(db, scene_id, run_id))
 
 
@@ -247,11 +258,17 @@ def kit_run(run: KeyRun, db: DbSession, settings: SettingsDep) -> s.KitRun:
 
 
 @router.post("/agent/run/beat")
-def beat(run: KeyRun, value: s.RunBeat, db: DbSession, settings: SettingsDep) -> s.BeatReply:
+def beat(
+    run: KeyRun, value: s.RunBeat, db: DbSession, settings: SettingsDep, response: Response
+) -> s.BeatReply:
     try:
         agent_runs.check_enabled(db, settings, run)
     except ConflictError:
         return s.BeatReply(stop=True, reason="agent_disabled")
+    if settings.rights:
+        response.headers["X-OpenAI-Allowed"] = (
+            "1" if consents.openai_allowed(db, settings, run) else "0"
+        )
     agent_runs.heartbeat(db, settings, run, value)
     db.commit()
     return s.BeatReply(

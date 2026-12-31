@@ -52,6 +52,7 @@ class RunAPI:
     run: UUID
     service_key: str = field(repr=False)
     place_key: str = field(default="", init=False, repr=False)
+    check_providers: bool = field(default=False, init=False)
     detached: bool = field(default=False, init=False)
     # A machine renewal must not consume the balance between sizing and reservation.
     billing: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
@@ -67,7 +68,13 @@ class RunAPI:
                 while True:
                     try:
                         response = await self.http.request(
-                            method, path, headers={"Authorization": f"Bearer {key}"}, json=body
+                            method,
+                            path,
+                            headers={
+                                "Authorization": f"Bearer {key}",
+                                **({"X-Provider-Checks": "1"} if path.endswith("/claim") else {}),
+                            },
+                            json=body,
                         )
                         if response.status_code not in {502, 503, 504}:
                             break
@@ -84,6 +91,10 @@ class RunAPI:
                 raise Stop("machine_lost")
             if not response.is_success:
                 raise stopped(data.get("reason") or data.get("code"))
+            if path.endswith("/claim"):
+                self.check_providers = response.headers.get("X-Provider-Checks") == "1"
+            if path.endswith("/beat"):
+                data["openai"] = response.headers.get("X-OpenAI-Allowed") == "1"
             return data
         except (TimeoutError, httpx2.HTTPError, ValueError, AttributeError) as exc:
             raise Stop("machine_lost") from exc
@@ -104,12 +115,14 @@ class RunAPI:
             raise stopped(run.get("reason") or "cancelled")
         return int(run["capMicrousd"]) - int(run["spentMicrousd"])
 
-    async def beat(self) -> None:
+    async def beat(self) -> bool:
         reply = await self._request(
             "POST", "/api/v1/agent/run/beat", self.place_key, {"state": "running"}
         )
         if reply.get("stop") is not False:
             raise stopped(reply.get("reason") or "cancelled")
+
+        return reply["openai"] is True
 
     async def state(
         self, status: str, sandbox: str | None = None, reason: str | None = None

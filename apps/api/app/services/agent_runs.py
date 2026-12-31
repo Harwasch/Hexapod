@@ -20,7 +20,7 @@ from app.models.scene import Scene
 from app.schemas import agent_run as s
 from app.services import agent_machines, place_keys
 from app.services import agent_money as money
-from app.services.consents import permitted
+from app.services.consents import authorize_stage, openai_allowed, permitted
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError, UnauthorizedError
 from app.services.place_keys import PlaceGrant
 from app.storage import ObjectStorage
@@ -286,6 +286,11 @@ def create(
         run.status = "running" if route == "computer" else "starting"
     db.add(run)
     try:
+        if settings.rights and route == "ours":
+            db.flush()
+            actor = db.info.get("audit") or {}
+            if actor.get("actor_kind") == "person":
+                authorize_stage(db, settings, run, actor.get("actor_id"))
         if route == "claude":
             db.flush()
             money.reserve_machine(db, settings, run)
@@ -496,6 +501,8 @@ def reserve(
     db: Session, settings: Settings, run: AgentRun, request: s.ChargeReserve
 ) -> s.ChargeReserved:
     check_enabled(db, settings, run)
+    if request.provider == "openai" and not openai_allowed(db, settings, run):
+        raise ConflictError("OpenAI consent required.", code="consent_required")
     answer = money.reserve(db, settings, run, request)
     db.commit()
     return answer

@@ -53,9 +53,15 @@ async def pause(backoff: retry.Backoff, exc: Exception) -> None:
         raise Stop("provider_error") from exc
 
 
-async def count_tokens(model: Model) -> int:
+class StageDeclined(Exception):
+    """The optional stage ends without discarding the completed model."""
+
+
+async def count_tokens(api: RunAPI, model: Model) -> int:
     backoff = retry.Backoff(WINDOW)
     while True:
+        if api.check_providers and isinstance(model, Astra) and not await api.beat():
+            raise StageDeclined
         try:
             async with asyncio.timeout(backoff.deadline - retry.now()):
                 return await model.count()
@@ -66,7 +72,9 @@ async def count_tokens(model: Model) -> int:
 async def paid(api: RunAPI, model: Model, count: int, floor: int) -> bool:
     backoff = None
     while True:
-        await api.beat()
+        allowed = await api.beat()
+        if api.check_providers and isinstance(model, Astra) and not allowed:
+            raise StageDeclined
         async with api.billing:
             remaining = await api.remaining()
             if backoff and retry.now() >= backoff.deadline:
@@ -83,6 +91,9 @@ async def paid(api: RunAPI, model: Model, count: int, floor: int) -> bool:
             # A newer server price can invalidate the local estimate.
             await api.settle(charge, Usage(0, 0).units())
             return False
+        if api.check_providers and isinstance(model, Astra) and not await api.beat():
+            await api.settle(charge, Usage(0, 0).units())
+            raise StageDeclined
         try:
             async with asyncio.timeout(ANSWER):
                 actual = (await model.send(limit)).units()

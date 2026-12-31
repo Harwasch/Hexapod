@@ -8,13 +8,15 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.models.account import Account, Membership, Person
+from app.models.agent_run import AgentRun
 from app.models.base import utcnow
-from app.models.privacy import AgentPermission, Consent
+from app.models.privacy import AgentPermission, Consent, RunPermission
 from app.models.scene import Scene
 from app.services import audit
 from app.services.errors import ConflictError, ForbiddenError
 
 PROVIDER = "Anthropic"
+OPENAI = "OpenAI"
 DRAW_PROVIDER = "World Labs"
 RECORDING = "Recording"
 Purpose = Literal["modeling", "alerts"]
@@ -194,6 +196,44 @@ def draw_allowed(
                 Consent.document == DRAW_PROVIDER,
                 Consent.version == settings.draw_provider_version,
                 Consent.withdrawn_at.is_(None),
+            )
+        )
+    )
+
+
+def authorize_stage(db: Session, settings: Settings, run: AgentRun, person: UUID | None) -> None:
+    """Only the person starting this run can opt it into the finishing stage."""
+    if settings.rights and run.route == "ours":
+        choice = current(db, person, OPENAI, settings.openai_version)
+        if choice:
+            db.add(RunPermission(run_id=run.id, consent_id=choice.id))
+
+
+def openai_allowed(db: Session, settings: Settings, run: AgentRun) -> bool:
+    if not settings.rights:
+        return True
+    if not settings.openai_version or run.route != "ours":
+        return False
+    return bool(
+        db.scalar(
+            select(RunPermission.run_id)
+            .join(Consent)
+            .join(Person, Person.id == Consent.person_id)
+            .join(Membership, Membership.person_id == Person.id)
+            .join(Account, Account.id == Membership.account_id)
+            .join(Scene, Scene.owner_id == Account.id)
+            .where(
+                RunPermission.run_id == run.id,
+                Consent.document == OPENAI,
+                Consent.version == settings.openai_version,
+                Consent.withdrawn_at.is_(None),
+                Person.deleted_at.is_(None),
+                Membership.role.in_(("owner", "admin", "editor")),
+                Account.id == run.owner_id,
+                Account.deleted_at.is_(None),
+                Account.suspended_at.is_(None),
+                Scene.id == run.scene_id,
+                Scene.deleted_at.is_(None),
             )
         )
     )
