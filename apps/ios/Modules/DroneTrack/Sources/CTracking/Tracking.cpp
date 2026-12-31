@@ -5,6 +5,7 @@
 #include "Place.hpp"
 #include "Search.hpp"
 #include "Survey.hpp"
+#include "Tilt.hpp"
 using namespace vision;
 
 struct DTState {
@@ -319,9 +320,10 @@ Fit terrain(DTState &s, const Image &frame, Pose seed, Pose prediction, double &
       if (--budget < 0)
         break;
       double scale = r.image.k.fx * q.z / (frame.k.fx * r.pose.local(f.point).z);
-      bool ok = scale > .4 && scale < 2.5 && Patch(r.image, f.pixel, scale).find(frame, u, 4, .80);
-      if (!ok && f.point.y - seed.p.y > .5)
-        ok = planePatch(r, f.point, seed, frame.k, u).find(frame, u, 4, .80);
+      bool ok = f.point.y - seed.p.y > .5 &&
+                planePatch(r, f.point, seed, frame.k, u).find(frame, u, 4, .80);
+      if (!ok && scale > .4 && scale < 2.5)
+        ok = Patch(r.image, f.pixel, scale).find(frame, u, 4, .80);
       if (!ok)
         continue;
       auto &seen = used[int(u.y * 34 / frame.k.h) * 60 + int(u.x * 60 / frame.k.w)];
@@ -336,6 +338,18 @@ Fit terrain(DTState &s, const Image &frame, Pose seed, Pose prediction, double &
       break;
   }
   auto f = consensus(frame.k, m, seed, false);
+  if (f.rms > 1 && f.count() >= 32) {
+    Matches clean;
+    for (auto &p : f.inliers) {
+      auto q = f.pose.local(p.point);
+      if (q.z > .2 && frame.k.project(q).squared(p.pixel) <= 4)
+        clean.push_back(p);
+    }
+    auto fine = consensus(frame.k, clean, f.pose, false);
+    if (fine.count() >= 32 && fine.cells >= 6 && 4 * fine.count() >= 3 * int(m.size()) &&
+        fine.rms < f.rms && norm(fine.pose.p - f.pose.p) < .025)
+      f = std::move(fine);
+  }
   if (f.count() < 24 || f.cells < 5 || f.count() * 4 < 3 * int(m.size()) || f.rms > 1.25 ||
       norm(f.pose.p - seed.p) > .07 || norm((f.pose.q.inverse() * seed.q).v) > .035 ||
       norm(f.pose.p - prediction.p) > .07 || norm((f.pose.q.inverse() * prediction.q).v) > .035)
@@ -378,6 +392,7 @@ Fit launchColumn(DTState &s, const Image &frame, double now, double &error) {
   seed.p = seed.world(flip(p.offset));
   double sigma = 0;
   auto oldDrift = s.drift, oldSpin = s.spinError, oldRetention = s.retention;
+  ++s.chain.audit.column;
   auto match = terrain(s, frame, seed, seed, sigma);
   if (!match.count())
     return {};
@@ -541,6 +556,18 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
            norm(fixed.pose.p - guess.camera.p) > .07 || floor.rms < fixed.rms))
         fixed = std::move(floor);
     }
+    // Two near-horizontal keys can agree in yaw but have a long
+    // along-ray lever arm. Also demand the oblique floor witnesses
+    // when the pivot is taking these keys out of the field of view.
+    if (s.pad.ready && s.pad.launch.p.y - pivot->p.y > 1.35 &&
+        norm(pivot->p - s.pad.launch.p) < 5 && (pivot->q * V{0, 0, 1}).y < .35 &&
+        (fixed.cells < 6 || fixed.rms > 1.15 || norm(fixed.pose.p - pivot->p) > .035)) {
+      auto check = terrain(s, frame, *pivot, guess.camera, error);
+      if (check.count()) {
+        s.pivoted = true;
+        return check;
+      }
+    }
     if (fixed.cells >= 5 && fixed.count() >= 24 && fixed.rms <= 1.48 &&
         norm(fixed.pose.p - guess.camera.p) < .07 &&
         norm((fixed.pose.q.inverse() * pivot->q).v) < .04) {
@@ -551,10 +578,20 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
     }
   }
   if (guess.valid && !s.chain.recent.empty()) {
-
+    if (s.pad.ready && s.pad.launch.p.y - guess.camera.p.y > 1.0 && s.last &&
+        time - s.last->time <= .24 && s.chain.connected &&
+        norm((s.last->pose.q.inverse() * guess.camera.q).v) > .003) {
+      auto bearings = bearingTurn(*s.last, frame, guess.camera, flip(s.guide.previous.offset));
+      s.chain.audit.rotation = bearings.count;
+      if (bearings.count)
+        guess.camera = bearings.seed;
+    }
     s.local = extend(s.chain, frame, guess.camera, time,
                      s.guide.valid && !s.guide.speedRejected && time == s.guide.time &&
                          norm(s.guide.previous.velocity) < 2.3);
+    if (s.pad.ready && s.pad.launch.p.y - guess.camera.p.y > 1.0 &&
+        (guess.camera.q * V{0, 0, 1}).y > .04)
+      angularSupport(s.local, s.chain, frame);
   }
   auto agrees = [&](Pose p) {
     return !guess.valid ||
@@ -645,7 +682,13 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
     }
   }
   if (guess.valid && s.chain.connected) {
-    if (s.local.metric < 35 && s.pad.launch.p.y - guess.camera.p.y > 1.35 &&
+    // The lift can have plentiful short-baseline points while
+    // accumulating a common scale error. Recheck the launch column
+    // before that happens, even with a healthy local point count.
+    bool climb =
+        s.pad.ready && s.chain.sinceSpin > .18 &&
+        std::hypot(guess.camera.p.x - s.pad.launch.p.x, guess.camera.p.z - s.pad.launch.p.z) < .6;
+    if ((s.local.metric < 35 || climb) && s.pad.launch.p.y - guess.camera.p.y > 1.35 &&
         norm(s.pad.launch.p - guess.camera.p) < 6) {
       auto fixed = terrain(s, frame, guess.camera, guess.camera, error);
       if (fixed.count())
@@ -1258,6 +1301,9 @@ void dt_commit(DTState *s, double time, double sigma, int trusted) {
   if (!c.recent.empty() && c.recent.back().time == time) {
     auto &v = c.recent.back();
     auto &keys = c.map;
+    auto direction = v.pose.q * V{0, 0, 1};
+    if (direction.y > .04 && v.points.size() < 175 && s->pad.launch.p.y - v.pose.p.y > 1.0)
+      c.audit.ground = carryGround(s->spin, v, sigma);
     // Close to a surveyed view keep the active short-range tracks
     // unchanged. Replacing them prematurely with re-triangulated
     // depths can displace the stereo window even on a static desk.

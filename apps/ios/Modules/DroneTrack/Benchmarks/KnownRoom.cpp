@@ -2,6 +2,7 @@
 // predictor is off by 2 cm, the unanchored radius is already 5.52 m.
 #include "Chain.hpp"
 #include "Place.hpp"
+#include "Tilt.hpp"
 #include <cstdio>
 #include <random>
 using namespace vision;
@@ -169,7 +170,68 @@ static bool placeRecognition() {
   return test(false, false, wall);
 }
 
+// A pure nod over static texture. Recover an angular hint without
+// fabricating a range. Then repeat with measured phone points.
+static bool tiltTest() {
+  std::mt19937 rng(217);
+  std::vector<uint8_t> bytes(480 * 270);
+  for (auto &v : bytes)
+    v = rng() % 256;
+  Image a({480, 270, .55, 264. / 270, .5, .5}, bytes.data());
+  for (int y = 1; y < 269; ++y)
+    for (int x = 1; x < 479; ++x) {
+      int sum = 0;
+      for (int j = -1; j <= 1; ++j)
+        for (int i = -1; i <= 1; ++i)
+          sum += bytes[(y + j) * 480 + x + i];
+      a.pixels[y * 480 + x] = sum / 9;
+    }
+  Image b = a;
+  Pose now;
+  now.q = tilt(-.06);
+  for (int y = 0; y < 270; ++y)
+    for (int x = 0; x < 480; ++x) {
+      auto p = a.k.project(now.q * a.k.ray({double(x), double(y)}));
+      b.pixels[y * 480 + x] = a.k.inside(p, 1) ? a.sample(p.x, p.y) : 0;
+    }
+  Observation start{a, {}, {}, 0};
+  Pose hint;
+  hint.q = tilt(-.046);
+  auto estimate = bearingTurn(start, b, hint, {});
+  std::printf("turn %d residual %.5f\n", estimate.count,
+              norm((estimate.seed.q.inverse() * now.q).v));
+  if (estimate.count < 24 || norm((estimate.seed.q.inverse() * now.q).v) > .003 ||
+      norm(estimate.seed.p) > 0)
+    return false;
+  std::fill(b.pixels.begin(), b.pixels.end(), 100);
+  if (bearingTurn(start, b, hint, {}).count)
+    return false;
+  start.pose.q = tilt(-.85);
+  std::vector<Reference> spin = {{start.pose, {}, .012, a, .04}};
+  if (carryGround(spin, start, .06))
+    return false;
+  for (auto f : a.corners()) {
+    V d = start.pose.q * a.k.ray(f.pixel);
+    if (d.y > .5) {
+      f.point = d * (2 / d.y);
+      spin.front().points.push_back(f);
+    }
+  }
+  spin.front().bound = .7;
+  if (carryGround(spin, start, .06))
+    return false;
+  spin.front().bound = .04;
+  if (carryGround(spin, start, .06) < 32)
+    return false;
+  for (auto &m : start.points)
+    if (m.poseSigma < .06 || std::abs(m.point.y - 2) > 1e-6)
+      return false;
+  return true;
+}
+
 int main() {
+  if (!tiltTest())
+    return 1;
   if (!placeRecognition())
     return 1;
   if (!stereoWindow())

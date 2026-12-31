@@ -72,7 +72,8 @@ typedef struct {
   double baseline, inherited;
   int tried, paired, failed, parallax, disagree, made, kept, surviving;
   int recent, archived, evicted, controls, attempted, compared, candidates, support, fresh;
-  int controlSearch, localSearch, frontier, revised, place, verified;
+  int controlSearch, localSearch, frontier, revised, place, verified, rotation, ground;
+  int ranked, ambiguous, coarse, spread, fine, fineCells, proposal, column, agreement;
 } DTAudit;
 DTAudit dt_audit(const DTState *);
 DTMapStats dt_stats(const DTState *);

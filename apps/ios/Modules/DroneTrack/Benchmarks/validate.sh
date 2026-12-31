@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # In a fresh cloud checkout with Swift 6.2, Python, numpy and av.
-# Local runs must use compile and --smoke. No network or historical git refs.
+# Local runs must use compile and --smoke. Requires baseline history, no network.
 set -euo pipefail
 p=apps/ios/Modules/DroneTrack
 export TMPDIR=${TMPDIR:-"$HOME/.cache/drone-scan/tmp"}
@@ -23,4 +23,5 @@ TRACK_PATHS="$out/input" WIDE_OUT="$out/wide" SEEDS=0,1,2,3 swift test \
     --package-path "$p" --jobs 2 --disable-sandbox --no-parallel \
     --scratch-path "$PWD/.swift-scratch/DroneTrack" -c release --filter wideSeeds || result=1
 python3 "$p/Benchmarks/validate.py" "$out" || result=1
+bash "$p/Benchmarks/rooms.sh" "$out/limits" || result=1
 exit "$result"

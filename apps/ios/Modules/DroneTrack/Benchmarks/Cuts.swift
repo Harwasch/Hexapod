@@ -87,7 +87,7 @@ extension Doorways {
     let size = 480 * 270
     guard size * samples.count == pixels.count else { throw DroneFailure.refused("Truncated clip") }
     var csv =
-      "i,ok,error,bound,anchor,confidence,path,common,metric,baseline,tried,paired,failed,parallax,disagree,made,kept,surviving,recent,keys,key,evicted,controls,control,local,search,compared,candidates,support,fresh,visible,fixed,light,dy,angle,ms,revised,place,verified,frontier,chord,drift,pitch,height,west,bearings,cells,rms\n"
+      "i,ok,error,bound,anchor,confidence,path,common,metric,baseline,tried,paired,failed,parallax,disagree,made,kept,surviving,recent,keys,key,evicted,controls,control,local,search,compared,candidates,support,fresh,visible,fixed,light,dy,angle,ms,revised,place,verified,frontier,chord,drift,pitch,height,west,bearings,cells,rms,rotation,ground,ranked,ambiguous,coarse,spread,fine,fineCells,proposal,column,agreement\n"
     var violations = 0
     var control: (at: P, residual: P)?
     var index = -1
@@ -144,7 +144,8 @@ extension Doorways {
         "\(r.light),\(dy),\(angle),\(ms),\(a.revised),\(a.place),\(a.verified),\(a.frontier),\(chord),\(drift),"
       let pitch = asin(r.truth.rotate([0, 0, -1]).y) * 180 / Double.pi
       let delta = r.truth.position - world.launch.position
-      csv += "\(pitch),\(delta.y),\(-delta.x),\(b.bearings),\(b.cells),\(b.rms)\n"
+      csv += "\(pitch),\(delta.y),\(-delta.x),\(b.bearings),\(b.cells),\(b.rms),\(a.rotation),\(a.ground),"
+      csv += "\(a.ranked),\(a.ambiguous),\(a.coarse),\(a.spread),\(a.fine),\(a.fineCells),\(a.proposal),\(a.column),\(a.agreement)\n"
     }
     try csv.write(toFile: out + "/" + mode + ".csv", atomically: true, encoding: .utf8)
     if violations > 0 { throw DroneFailure.refused("Overruns \(violations)") }

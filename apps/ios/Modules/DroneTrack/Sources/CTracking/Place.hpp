@@ -60,6 +60,7 @@ struct PlaceSearch {
     };
     atlas(chain.controls, true);
     atlas(chain.map, false);
+    chain.audit.ranked = int(places.size());
     if (places.empty())
       return {};
     std::stable_sort(places.begin(), places.end(),
@@ -68,11 +69,13 @@ struct PlaceSearch {
     // Refuse another plausible place rather than choose by iteration
     // order. Consecutive keys at this place can have different scales.
     if (rival > top - .04) {
+      chain.audit.ambiguous = 1;
       ambiguous = true;
       return {};
     }
     for (const auto &other : places)
       if (other.score >= top - .035 && distinct(places.front().key, other.key)) {
+        chain.audit.ambiguous = 1;
         ambiguous = true;
         return {};
       }
@@ -87,7 +90,7 @@ struct PlaceSearch {
     for (int j = 0; j < std::min(2, count); ++j) {
       auto &place = places[j == 0 ? 0 : 1 + (cursor++ % (count - 1))];
       chain.audit.verified++;
-      auto fit = verify(place, frame);
+      auto fit = verify(place, frame, chain.audit);
       if (!fit.count())
         continue;
       double dt = now - stamp;
@@ -100,8 +103,10 @@ struct PlaceSearch {
       double old = inherited;
       inherited = place.floor;
       uncertainty = place.uncertainty;
+      chain.audit.proposal++;
       if (!consistent)
         return {};
+      chain.audit.agreement++;
       inherited = std::max(inherited, old);
       stamp = -1e10;
       return fit;
@@ -112,7 +117,7 @@ struct PlaceSearch {
 private:
   std::vector<Thumbnail::Warp> warps;
   double rival = 0;
-  static Fit verify(const Candidate &c, const Image &live) {
+  static Fit verify(const Candidate &c, const Image &live, DTAudit &audit) {
     Matches source;
     if (c.points)
       source = *c.points;
@@ -139,11 +144,15 @@ private:
     }
     auto matches = follow(*c.image, c.key, source, live, seed, 12, .85);
     auto fit = consensus(live.k, matches, seed, false);
+    audit.coarse = std::max(audit.coarse, fit.count());
+    audit.spread = std::max(audit.spread, fit.cells);
     if (fit.count() < 15 || fit.cells < 4 || fit.count() * 2 < int(matches.size()) ||
         norm(fit.pose.p - seed.p) > .15 || norm((fit.pose.q.inverse() * seed.q).v) > .08)
       return {};
     matches = follow(*c.image, c.key, source, live, fit.pose, 4, .85);
     auto fine = consensus(live.k, matches, fit.pose, false);
+    audit.fine = std::max(audit.fine, fine.count());
+    audit.fineCells = std::max(audit.fineCells, fine.cells);
     if (fine.count() < 32 || fine.cells < 6 || fine.rms > 1.25 ||
         4 * fine.count() < 3 * int(matches.size()) || norm(fine.pose.p - fit.pose.p) > .035 ||
         norm((fine.pose.q.inverse() * fit.pose.q).v) > .01)

@@ -9,4 +9,7 @@ rc=0
 python3 tools/drone/e2e/batch.py "$root" "survey:1-$count" --jobs 4 \
     --readings realistic --gps || rc=1
 python3 apps/ios/Modules/DroneTrack/Benchmarks/survey.py "$root" "$count" || rc=1
+export TMPDIR="${TMPDIR:-$HOME/.cache/drone-scan/tmp}"
+mkdir -p "$TMPDIR"
+bash apps/ios/Modules/DroneTrack/Benchmarks/rooms.sh "$root/limits" || rc=1
 exit "$rc"

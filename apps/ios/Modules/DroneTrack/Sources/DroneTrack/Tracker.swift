@@ -70,6 +70,8 @@ public actor DroneTracker: DroneTracking {
   private var receiver = ReceiverRadius()
   private let motionNoise: MotionNoise?
   private var navigation = Navigation()
+  // Replay-only decomposition, in metres at one sigma.
+  private(set) var positionTerms = (visual: 0.0, exposure: 0.0, clock: 0.0, floor: 0.0)
   private var speedCheck = SpeedCheck()
   private var visualSpeed = VisualSpeed()
   private var readings = VelocityGate()
@@ -408,10 +410,12 @@ public actor DroneTracker: DroneTracking {
       time: t, packet: packet, optical: velocity, fused: result.velocity,
       precise: dt_stats(engine.handle).precise != 0, noise: motionNoise, lead: prior.lag,
       clock: clock, envelope: speedEnvelope)
+    positionTerms = (fit.error, 0, 0, 0)
     if velocity == nil {
       // No visual derivative yet. Reserve the full motion envelope,
       // including in the exposure error, without trusting one packet.
-      result.error = hypot(result.error, speedSigma * 0.08 / sqrt(3))
+      positionTerms.exposure = speedSigma * 0.08 / sqrt(3)
+      result.error = hypot(result.error, positionTerms.exposure)
     }
     result.velocityError = speedSigma
     // Use the second moment of the actual fused velocity. A short
@@ -424,12 +428,15 @@ public actor DroneTracker: DroneTracking {
       // motion integral are distinct. Without speed there is no offset
       // correction, but absolute exposure uncertainty still remains.
       let motion = packet == nil ? 0 : sqrt((fused * fused).sum()) * clock.sigma
+      positionTerms.exposure = hypot(positionTerms.exposure, rmsSpeed * 0.08 / sqrt(3))
+      positionTerms.clock = motion
       result.error = hypot(result.error, hypot(rmsSpeed * 0.08 / sqrt(3), motion))
     }
     // Compare complete capture errors after timing compensation. Adding
     // timing again to the inherited term on every picture would charge
     // the same jitter hundreds of times. A local fit cannot reduce it.
-    result.error = max(result.error, dt_floor(engine.handle, result.error))
+    positionTerms.floor = dt_floor(engine.handle, result.error)
+    result.error = max(result.error, positionTerms.floor)
     result.restrictCapture(phase: telemetry?.flight)
     if !result.preciseCameraLock() { pending = nil }
     if let packet {

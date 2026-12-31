@@ -680,7 +680,8 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
     }
     if (!base)
       continue;
-    auto b = trace(*base, pose, ray, patch);
+    bool grazing = (pose.q * V{0, 0, 1}).y > .1 && result.metric < 100 && audit.baseline > .12;
+    auto b = trace(*base, pose, ray, patch, grazing);
     if (!b.pixel.x && a.rho > 0 && a.disparity >= 3) {
       Epipolar ep(*base, pose, ray);
       // A fast forward step changes the projected footprint in

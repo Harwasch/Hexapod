@@ -143,3 +143,23 @@ clearance allows. At 312 px focal length and 5 m depth that gives
 To fly longer legs, deliberately revisit surveyed texture from comparable
 heights and headings, or add externally surveyed controls along the route.
 Projection alone cannot prove an anchor, range, or free space.
+
+## Per-picture guard margin
+
+Each cloud gate runs `bash "$p/rooms.sh" "$out/limits"`. The reference
+tracker comes from git object `70fe4e803` and links to the same receiver,
+simulator, sensor and scorer as the candidate. F's home number is the
+seed (1, 3, 5, 7) on its home 1 fixture. This test supplements the
+guarded flights. It avoids comparing pictures taken on different paths
+after the guard makes different decisions.
+
+The 16 s cut has a 1.14 m rise over three seconds, hover and lateral
+out-and-back strokes at 0.1, 0.3 and 0.6 m/s peak. Compare positions at
+exposure and velocities at that instant. Both replays read the same
+delivered HEVC luma, realistic packets and timestamps. One wider bound,
+lost reference fix, dropped velocity or error outside its limit blocks
+promotion. Transition speeds below 0.1 m/s still count for truth checks.
+Missing velocity is printed as NA and never counted as measured zero.
+The four extra columns are three-sigma contributions in metres. Add the
+visual, exposure and clock terms in quadrature, then take the maximum
+with the inherited floor. Read every exception in `limits/exceptions.csv`.

@@ -26,4 +26,5 @@ homes)
     python3 "$here/homes.py" "$out" || status=1 ;;
 *) exit 2 ;;
 esac
+bash "$here/rooms.sh" "$out/limits" || status=1
 exit "$status"
