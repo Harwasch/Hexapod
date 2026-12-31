@@ -173,3 +173,25 @@ def test_helpers(engine: Engine, protected: None) -> None:
             )
         with pytest.raises(DBAPIError, match="Unknown total"):
             c.execute(text("select public.teloverse_total('unknown',now(),null,null)"))
+
+
+@pytest.mark.parametrize("metric", ["dailyBuilds", "ownedTeams"])
+def test_personal_cap(
+    metric: str, api: TestClient, db: Session, engine: Engine, protected: None
+) -> None:
+    settings = state(api).settings
+    settings.organization_plans = {"sample": {metric: 0}}
+    h = login(api, "member")
+    me = profile(api, h)
+    who = UUID(me["id"])
+    other = UUID(team(api, h)["X-Organization"])
+    home = db.get_one(Account, UUID(me["organization"]["id"]))
+    home.plan = "sample"
+    db.commit()
+    with Session(engine) as scoped:
+        bind(scoped, other, None)
+        with pytest.raises(RateLimited):
+            if metric == "dailyBuilds":
+                usage.spend(scoped, settings, other, "build", person_id=who)
+            else:
+                usage.admit_owner(scoped, settings, who)

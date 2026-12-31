@@ -68,6 +68,11 @@ def install_totals(c: Connection) -> None:
             WHERE s.phone_owned AND v.capture_id IS NULL AND v.started_at>=since AND NOT v.joined);
           WHEN 'signups' THEN RETURN (
             SELECT count(*) FROM public.accounts WHERE created_at>since AND (bucket IS NULL OR kind=bucket));
+          WHEN 'personal' THEN RETURN (
+            SELECT (bucket::jsonb->>a.plan)::bigint FROM public.accounts a
+            JOIN public.people p ON p.principal_id=a.principal_id
+            JOIN public.memberships m ON m.person_id=p.id
+            WHERE p.id=subject AND m.account_id=nullif(current_setting('teloverse.tenant',true),'')::uuid);
           WHEN 'owned' THEN RETURN (
             SELECT count(*) FROM public.memberships m JOIN public.accounts a ON m.account_id=a.id
             JOIN public.people p ON p.id=m.person_id

@@ -12,6 +12,7 @@ forgets nothing. Only customers are counted: the founder and the machines are no
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import timedelta
 from typing import Literal
@@ -56,6 +57,19 @@ def personal_plan(db: Session, person_id: uuid.UUID) -> str:
     )
 
 
+def personal_cap(
+    db: Session, settings: Settings, who: uuid.UUID, field: Literal["build", "owner"]
+) -> int:
+    # Map plans to budgets in the application. Only the effective number crosses scope.
+    def cap(plan: str) -> int:
+        tier = limits(settings, plan)
+        return tier.daily_builds if field == "build" else tier.owned_teams
+
+    choices = {plan: cap(plan) for plan in settings.organization_plans}
+    value = totals.number(db, "personal", who=who, bucket=json.dumps(choices))
+    return int(value) if value is not None else cap("default")
+
+
 def spend(
     db: Session,
     settings: Settings,
@@ -85,7 +99,12 @@ def spend(
                     )
                 )
             )
-            if (total or 0) >= limit_of(settings, kind, personal_plan(db, person_id)):
+            maximum = (
+                personal_cap(db, settings, person_id, "build")
+                if totals.scoped(db)
+                else limit_of(settings, kind, personal_plan(db, person_id))
+            )
+            if (total or 0) >= maximum:
                 raise RateLimited(86400)
     used = db.scalar(
         select(func.count()).where(
@@ -131,7 +150,7 @@ def admit_new_account(db: Session, settings: Settings) -> None:
 
 def admit_owner(db: Session, settings: Settings, person: uuid.UUID) -> None:
     db.get_one(Person, person, with_for_update=True)
-    plan = personal_plan(db, person)
+    plan = "default" if totals.scoped(db) else personal_plan(db, person)
     count = (
         totals.total(db, "owned", who=person)
         if totals.scoped(db)
@@ -148,7 +167,10 @@ def admit_owner(db: Session, settings: Settings, person: uuid.UUID) -> None:
             )
         )
     )
-    if (count or 0) >= limits(settings, plan).owned_teams:
+    if totals.scoped(db):
+        if (count or 0) >= personal_cap(db, settings, person, "owner"):
+            raise RateLimited(86400)
+    elif (count or 0) >= limits(settings, plan).owned_teams:
         raise RateLimited(86400)
 
 
