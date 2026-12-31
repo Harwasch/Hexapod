@@ -546,3 +546,26 @@ The 40 further replays span 17,120 pictures over seven homes, the yard,
 the factory and the ranch. All 10,680 actual and injected bridge estimates
 were within their respective radii. These include repeated trials on
 the same picture with different speed readings.
+
+## Planning a return
+
+G can query the actor using optical poses in the spin frame. For example,
+
+```swift
+let view = await tracker.forecast(camera: candidate, lens: drone.profile.lens)
+let steps = await tracker.forecast(path: outboundAndReturn, lens: drone.profile.lens)
+```
+
+A single view returns up to 576 distinct projected feature bins, fixed
+phone points first, then the newest retained flight keys. Each observation
+includes its position and original viewpoint, matching range in metres,
+a heuristic quality from zero to one and the capture position error in
+metres (one sigma). The score tests contrast, scale, direction and spread.
+It cannot predict occlusion or lighting. A path accepts up to 32 samples
+while the last frame has a camera lock. It returns cumulative distance,
+a projected three-sigma position bound and a spin visibility flag per
+sample. This extrapolates correlated scale and independent variance from
+the current estimate assuming continued matching. Budget for the entire
+return leg. Even a view with 24 fixed points across five regions cannot
+reset the bound until live camera confirmation. Neither forecast supplies
+evidence of free space or a substitute for FlightGuard.
