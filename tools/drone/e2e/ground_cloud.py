@@ -21,12 +21,12 @@ REFS = dict(A="d9b72dbfb", C="HEAD", G="2db0eaff8", S="70fe4e803")
 
 def scenes(sample):
     # Independent seeds, disjoint from both historical splits and local runs.
-    seed = 300000 if sample else 600000
+    seed = 400000 if sample else 600000
     for floor in FLOORS:
         if sample:
-            for n, obj in enumerate(("clean",) * 6 + CORE + LIMITS + ("rotors", "lamp", "blur")):
+            for n, obj in enumerate(("clean",) * 4 + CORE + ("wire2", "glass", "camouflage")):
                 yield dict(seed=seed, floor=floor, pitch=-45 - 5 * (n % 3), height=1.5,
-                           object=obj, reference="down" if 3 <= n < 6 else "similar", speed=0.0)
+                           object=obj, reference="down" if n == 3 else "similar", speed=0.0)
                 seed += 1
             continue
         for pitch, height in [(p, h) for p in (-45, -50, -55) for h in (1.2, 1.5, 2.0)] + [(-85, 2.0)]:
@@ -102,6 +102,10 @@ def score(rows):
     print("For the same clean frames with one quarter of the recorded pose error,",
           sum(float(r["reduced"]) >= 0 for r in clean_approach), "of", len(clean_approach),
           "approaches passed. This diagnostic retains lost locks.")
+    print("\nSeparate 80 cm diagnostic square, never supplied to the guard")
+    for name, group in (("clean", clean), ("core changes", changed)):
+        print(f"\n{name} passes", sum(float(r.get("patch", -1)) >= 0 for r in group),
+              "of", len(group))
     print("\nDominant refusal per failed clean sequence\n")
     print(dict(Counter(r["status"] for r in clean if not passed(r))))
     print("\nMaximum CPU and elapsed µs across frames", max(int(r["cpu"]) for r in rows),

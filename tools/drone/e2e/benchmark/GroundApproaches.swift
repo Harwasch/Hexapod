@@ -59,10 +59,13 @@ enum GroundApproaches {
   }
 
   static func reference(_ s: Scene, index: Int, similar: Bool, codec: Codec) throws -> SpinScan.Keyframe {
-    let x = similar ? 0.003 : Double(index) * 0.012
+    // The simulated phone has eight downward captures on a 10 cm
+    // circle at 2.05 m. The aircraft pitch stop does not apply to it.
+    let theta = Double(index) * .pi / 4
+    let x = similar ? 0.003 : 0.10 * sin(theta)
     let seed = s.seed * 73 + index
-    var key = try expose(s, s.object == "moved" ? "mat" : "clean", 0.2 * Double(index + 1),
-      x, similar ? s.distance : 0, similar ? s.angle : GroundStudy.nadir,
+    var key = try expose(s, s.object == "moved" ? "mat" : "clean", 0.08 * Double(index + 1),
+      x, similar ? s.distance : -0.10 * cos(theta), similar ? s.angle : -Double.pi / 2,
       similar ? s.height : 2.05, seed, codec)
     let original = key.depth.metres
     key.depth.width = 96
@@ -83,12 +86,19 @@ enum GroundApproaches {
   }
 
   static func trial(_ scene: Scene, _ scan: SpinScan, _ errors: [ErrorSample],
-    object: String, codec: Codec) throws -> (Double, Double, String, Int, Int, Double)
+    object: String, codec: Codec) throws -> (Double, Double, String, Int, Int, Double, Double, String)
   {
     var detector = LandingCheck(scan: scan, hardRangeLimit: 0.012)
     var reduced = detector
     var diagnostic = -1.0
     var first = -1.0, age = -1.0
+    var history = LandingHistory()
+    var patch = -1.0
+    var patchCounts: [String: Int] = [:]
+    let pad = SpinPad(frames: Array(scan.keyframes.prefix(8)), home: .zero, limit: 0.012)
+    let reference = scan.keyframes.last!
+    let y = pad?.height(at: .zero) ?? .nan
+    let square = pad?.surface(centre: [0, y, 0], width: 0.40, top: scene.height + 0.4)
     var counts: [String: Int] = [:]
     var maxCPU = 0, maxElapsed = 0
     let start = scene.seed % (errors.count - 29)
@@ -119,6 +129,18 @@ enum GroundApproaches {
         first = t + e.age - 2
         age = t + e.age - proof
       }
+      // An independent, smaller diagnostic square reveals image failures
+      // hidden by the flight envelope. Never supply it to the guard.
+      if patch < 0, let square, let pad {
+        let comparison = LandingCheck.inspect(key.picture, pose: fix, now: t + e.age,
+          reference: reference, surface: square, drift: 0.012, pad: pad)
+        let failure = comparison.statistics.failure
+        let label = comparison.view == nil ? String(failure) : "clear"
+        patchCounts[label, default: 0] += 1
+        let proof = history.record(key.picture, now: t + e.age, area: comparison.view?.surface,
+          changed: failure >= 4)
+        if proof.since != nil && t + e.age <= 5 { patch = t + e.age - 2 }
+      }
       if scene.object == "clean", diagnostic < 0 {
         // Counterfactual sensor improvement on the same decoded pictures.
         // Preserve lock outages and the recorded age. This track never
@@ -138,10 +160,11 @@ enum GroundApproaches {
           map: Shaft(time: t), since: 1)
         if alternate.view != nil && t + e.age <= 5 { diagnostic = t + e.age - 2 }
       }
-      if first >= 0 && (scene.object != "clean" || diagnostic >= 0) { break }
+      if first >= 0 && patch >= 0 && (scene.object != "clean" || diagnostic >= 0) { break }
     }
     let status = counts.keys.sorted().max { counts[$0]! < counts[$1]! }!
-    return (first, age, first >= 0 ? "matched" : status, maxCPU, maxElapsed, diagnostic)
+    let reason = patchCounts.keys.sorted().max { patchCounts[$0]! < patchCounts[$1]! } ?? "depth"
+    return (first, age, first >= 0 ? "matched" : status, maxCPU, maxElapsed, diagnostic, patch, reason)
   }
 
   static func run(_ mode: String, _ python: String, _ script: String) throws {
@@ -152,11 +175,11 @@ enum GroundApproaches {
     let scenes = try JSONDecoder().decode([Scene].self, from: Data(contentsOf: URL(fileURLWithPath: tasks)))
     guard errors.count >= 30 else { throw DroneFailure.unsupported }
     let codec = try Codec("-", python, script, colour: true)
-    print("seed,floor,height,pitch,reference,speed,object,seconds,age,status,cpu,us,paired,reduced")
+    print("seed,floor,height,pitch,reference,speed,object,seconds,age,status,cpu,us,paired,reduced,patch,reason")
     for scene in scenes {
-      var keys = try (0..<2).map { try reference(scene, index: $0, similar: false, codec: codec) }
+      var keys = try (0..<8).map { try reference(scene, index: $0, similar: false, codec: codec) }
       if scene.reference == "similar" {
-        keys.append(try reference(scene, index: 2, similar: true, codec: codec))
+        keys.append(try reference(scene, index: 8, similar: true, codec: codec))
       }
       let scan = SpinScan(vertices: [], triangles: [], keyframes: keys,
         launch: Pose(position: .zero, rotation: [0, 0, 0, 1]))
@@ -167,7 +190,7 @@ enum GroundApproaches {
           codec: codec).0
       }
       print("\(scene.seed),\(scene.floor),\(scene.height),\(scene.pitch),\(scene.reference),\(scene.speed),"
-        + "\(scene.object),\(result.0),\(result.1),\(result.2),\(result.3),\(result.4),\(paired),\(result.5)")
+        + "\(scene.object),\(result.0),\(result.1),\(result.2),\(result.3),\(result.4),\(paired),\(result.5),\(result.6),\(result.7)")
     }
     try codec.finish()
   }
