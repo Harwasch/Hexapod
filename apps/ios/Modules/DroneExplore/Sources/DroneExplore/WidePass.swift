@@ -330,7 +330,7 @@ struct WidePass {
     // out along its upper edge, the reverse leg can no longer climb.
     // Follow the roof of that wedge back down while there is room to
     // do so. Hold the correction through at least one braking interval.
-    if !returning && !near && p.y > home.y + 1.5 && pose.source == .camera {
+    if !returning && !near && desiredHeight > home.y + 1.5 && pose.source == .camera {
       let up = Point(0, 1, 0)
       let box = nominal + lowRadius
       if now >= descendUntil,
@@ -389,7 +389,8 @@ struct WidePass {
     // A projected corner can be closed at cruise height even when
     // there is a full lower corridor. Move vertically first in that
     // case, then retry the same long leg.
-    if !returning && !near && pose.source == .camera && speed < 0.32 && p.y > home.y + 1.5,
+    if !returning && !near && pose.source == .camera && speed < 0.32
+      && desiredHeight > home.y + 1.5,
       map.freeTravel(
         from: p, along: Point(0, -1, 0), halfExtents: nominal + lowRadius + 0.25, limit: 1.5) == 1.5
     {
