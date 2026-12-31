@@ -408,8 +408,10 @@ final class LossFlight {
         if seekingPad || wish.phase == .land || wish.phase == .done || wish.phase == .goHome
           || state.telemetry.flight == .landing
         {
-          let assessment = ground?.assess(frame, pose: latest, now: state.now,
-            telemetry: state.telemetry, profile: drone.profile, map: map, since: launch)
+          let assessment = ground?.observe(frame, pose: latest, now: state.now,
+            telemetry: state.telemetry, profile: drone.profile, map: map, since: launch, depth: submitted)
+          input.proofSince = assessment?.proofSince
+          input.twiceSeen = assessment?.twiceSeen
           input.landingView = assessment?.view
           input.groundCheck = assessment?.status.rawValue
           input.visiblePad = assessment?.coverage?.polygon

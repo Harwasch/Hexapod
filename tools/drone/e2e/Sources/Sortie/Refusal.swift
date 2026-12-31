@@ -16,6 +16,8 @@ struct GuardInputs {
   let budget: ReturnBudget
   let profile: DroneProfile
   var mapOnly, carriedProof: Bool?
+  var proofSince: Double?
+  var twiceSeen: Int?
   var groundCheck: String?
   var visiblePad: [SIMD2<Double>]?
   var lastClearSquare: SIMD3<Double>?

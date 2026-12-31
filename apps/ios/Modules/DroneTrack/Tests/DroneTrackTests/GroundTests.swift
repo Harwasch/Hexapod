@@ -440,3 +440,26 @@ private struct PadMap: FreeSpace {
   #expect(bank.closest(to: camera, target: .zero, radius: 0.25, since: 9, before: 10) != nil)
   #expect(bank.closest(to: camera, target: .zero, radius: 0.31, since: 9, before: 10) == nil)
 }
+
+@Test func groundHistoryCountsWholeCellsWithDistinctExposuresAndLatchesAnyChange() {
+  var h = LandingHistory()
+  func add(_ t: Double, x: Double = 0, changed: Bool = false, repeated: Bool = false,
+    age: Double = 0) -> LandingHistory.Proof {
+    var picture = GroundTest(shift: 1, seed: 11).frame
+    picture.time = t
+    picture.luma[0] = repeated ? 0 : UInt8(t * 10)
+    let area = LandingSurface(source: .spin, centre: [x, 0, 0], halfWidth: 0.5,
+      error: 0.04, slope: 0, relief: 0, clearThrough: 2, minimumReturns: 3)
+    return h.record(picture, now: t + age, area: area, changed: changed)
+  }
+  #expect(add(0, x: -0.125).since == nil)
+  #expect(add(0.1, x: 0.125).twice == 48)
+  let paired = add(0.2)
+  #expect(paired.twice == 64 && paired.since == 0)
+  #expect(add(0.3, changed: true).since == nil)
+  #expect(add(0.4).vetoed && add(0.5).vetoed)
+  #expect(add(1.31, repeated: true).since == 0.5)
+  #expect(add(1.41, repeated: true).since == nil)
+  #expect(add(2.25, age: 0.1).since == nil)
+  #expect(add(2.25).since == nil)
+}

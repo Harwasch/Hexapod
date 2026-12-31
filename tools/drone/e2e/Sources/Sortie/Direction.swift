@@ -80,6 +80,8 @@ final class DirectionLog {
     let pictureSpeed, clearance: Double?
     let cameraLock: Bool
     let mapOnly, carriedProof: Bool?
+    let proofSince: Double?
+    let twiceSeen: Int?
     let groundCheck: String?
     let visiblePad: [SIMD2<Double>]?
     let lastClearSquare: SIMD3<Double>?
@@ -172,6 +174,7 @@ final class DirectionLog {
       clearance: exposure.map { $0.world.clearance(at: $0.body.position, halfExtents: .zero) },
       cameraLock: estimate?.source == .camera && estimate?.camera != nil,
       mapOnly: input.mapOnly, carriedProof: input.carriedProof,
+      proofSince: input.proofSince, twiceSeen: input.twiceSeen,
       groundCheck: input.groundCheck, visiblePad: input.visiblePad,
       lastClearSquare: input.lastClearSquare, minimumHeight: input.minimumHeight,
       lastClearAge: input.lastClearAge)

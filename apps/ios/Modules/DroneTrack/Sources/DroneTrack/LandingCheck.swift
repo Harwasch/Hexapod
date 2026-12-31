@@ -9,6 +9,8 @@ public struct LandingCheck: Sendable {
   private let pad: SpinPad?
   private let home: SIMD3<Double>
   private var references = GroundReferences()
+  private var history = LandingHistory()
+  private var sortie: Double?
 
   /// hardRangeLimit is an independently established cap on multiplicative
   /// spin noise. Leave it absent for a sensor reporting only a sigma.
@@ -37,12 +39,14 @@ public struct LandingCheck: Sendable {
   public struct Assessment: Sendable {
     public enum Status: String, Sendable {
       case unavailable, noReference, outOfView, unknownShaft, blocked, uncertainDepth
-      case unmatched, changedOrPoorQuality, comparisonFailed, matched
+      case unmatched, changedOrPoorQuality, comparisonFailed, waitingForRepeat, vetoed, matched
     }
     public let status: Status
     public let minimumHeight: Double?
     public let view: LandingView?
     public let coverage: LandingCoverage?
+    public fileprivate(set) var proofSince: Double?
+    public fileprivate(set) var twiceSeen = 0
 
     fileprivate init(_ status: Status, _ height: Double? = nil, _ view: LandingView? = nil,
       coverage: LandingCoverage? = nil) {
@@ -53,6 +57,45 @@ public struct LandingCheck: Sendable {
     }
   }
 
+  /// Whole-flight entry. Retain the time of the oldest required second
+  /// sighting separately. The guard still checks the live exposure stamp.
+  public mutating func observe(_ frame: CameraFrame, pose: PoseEstimate, now: Double,
+    telemetry: Telemetry, profile: DroneProfile, map: any FreeSpace, since start: Double,
+    depth: DepthView? = nil) -> Assessment
+  {
+    if sortie != start { history = LandingHistory(); sortie = start }
+    var item = assess(frame, pose: pose, now: now, telemetry: telemetry, profile: profile,
+      map: map, since: start)
+    let changed = item.status == .changedOrPoorQuality || item.status == .comparisonFailed
+      || item.status == .blocked || item.status == .unmatched
+    let proof = history.record(frame, now: now, area: item.view?.surface, changed: changed)
+    guard let view = item.view else { return item }
+    if proof.since == nil {
+      item = Assessment(proof.vetoed ? .vetoed : .waitingForRepeat, item.minimumHeight,
+        coverage: item.coverage)
+    } else if let d = depth, d.time == frame.time, d.camera == pose.camera,
+      let bound = d.positionBound, bound >= pose.positionBound(age: 0), bound <= 0.05,
+      (0.5...2.1).contains(d.camera.position.y - view.surface.centre.y),
+      telemetry.flight == .flying, !d.camera.isDownward,
+      let measured = Self.measure(d, centre: view.surface.centre, width: view.surface.halfWidth,
+        top: view.surface.clearThrough, source: .depth(d.time)),
+      measured.error + measured.relief <= 0.05 {
+      let original: Bool
+      switch view.surface.source {
+      case .spin: original = true
+      case .depth(let stamp):
+        original = references.entries.contains { $0.verified == nil && $0.key.depth.time == stamp }
+      }
+      if original {
+        references.insert(.init(picture: frame, depth: d), verified: view.surface)
+      }
+    }
+    item.twiceSeen = proof.twice
+    item.proofSince = proof.since
+    return item
+  }
+
+  /// Single-frame diagnostic. Use observe for consecutive flight evidence.
   /// A positive shaft query proves empty air. It supplies no texture and
   /// cannot replace the independent historic ranges or the live exposure.
   public func assess(_ frame: CameraFrame, pose: PoseEstimate, now: Double,
