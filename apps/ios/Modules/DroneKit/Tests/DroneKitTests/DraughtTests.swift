@@ -337,3 +337,31 @@ private struct ForcedPassage {
     }
   }
 }
+
+@Test func nominalDraughtReserveDoesNotCoverTripledDrag() {
+  // Put a limiting face just outside the finite 1/s single-step bound.
+  // The test compares displacement alone, without any body or stand-off credit.
+  for age in [0.074, 0.091] {
+    for rate in [0.24, 0.10, 0.05, 0.03] {
+      let r = age + Draught.reaction
+      let gap = Draught.reserve(drift: 0, error: rate, reaction: r, brake: 0.9,
+        kMax: 1, windChange: 0.45)
+      #expect(gap.isFinite)
+      for k in [1.0, 3.0] {
+        var plant = ForcedPassage(speed: rate, gap: gap.nextUp)
+        plant.advance(r, k: k, wind: 0.45, braking: false)
+        plant.advance(4, k: k, wind: 0.45, braking: true)
+        #expect(plant.hit == (k == 3))
+      }
+    }
+  }
+}
+
+@Test func draughtMonitorDetectsPushHiddenByDamping() {
+  // Both speed and acceleration are below 0.45 in isolation. A positive
+  // drift reduces the force of an even faster stream of air.
+  var monitor = PushMonitor()
+  monitor.observe(visual: [0.2,0,0], poseTime: 0, fc: nil, motionTime: 0)
+  monitor.observe(visual: [0.23,0,0], poseTime: 0.1, fc: nil, motionTime: 0)
+  #expect(monitor.exceeded)
+}
