@@ -21,14 +21,14 @@ private func parcel(_ x: Double = 0) -> AreaProposal {
 @Test func answerBoundToExactPictureQuestionAndBattery() {
   let found = FoundArea(area: parcel(), kind: .room, coverage: 0, batteryPercent: 5)
   let q = MissionQuestion(id: "q", target: found, askedAt: 22)
-  let receipt = Receipt(questionId: "q", leg: 0, choice: .scan, shown: parcel())
+  let receipt = WebAnswer(leg: 0, questionId: "q", choice: .scan, shown: parcel())
   #expect(receipt.validated(for: q, leg: 0)?.choice == .scan)
   #expect(receipt.validated(for: q, leg: 1) == nil)
   for number in [0.01, 100, Double.nan, Double.infinity] {
-    let edited = Receipt(questionId: "q", leg: 0, choice: .scan, shown: parcel(number))
+    let edited = WebAnswer(leg: 0, questionId: "q", choice: .scan, shown: parcel(number))
     #expect(edited.validated(for: q, leg: 0) == nil)
   }
-  let old = Receipt(questionId: "old", leg: 0, choice: .scan, shown: parcel())
+  let old = WebAnswer(leg: 0, questionId: "old", choice: .scan, shown: parcel())
   #expect(old.validated(for: q, leg: 0) == nil)
 }
 
@@ -106,3 +106,22 @@ func editedTargetStaysInTheDisplayedParcel(name: String) throws {
     #expect(!site.covers(outline))
   }
 }
+
+import DroneExplore
+
+@Test func measuredPadCoversRisingDriftInsideLaunchRadiusOnly() async throws {
+  let site = try Site("home")
+  let scan = site.spin()
+  let explorer = DroneExplorer()
+  try await explorer.begin(scan: scan, space: site.world.space, profile: SimulatedWorld.profile, resume: nil)
+  let map = await explorer.freeSpace()
+  let p = scan.launch.position
+  let h = SIMD3(0.32, 0.18, 0.32)
+  let direction = SIMD3(0.8,0.6,0.0)
+  #expect(map.freeTravel(from: p, along: [0,1,0], halfExtents: h, limit: 1.2) == 1.2)
+  #expect(map.freeTravel(from: p, along: direction, halfExtents: h, limit: 0.01) == 0.01)
+  #expect(map.freeTravel(from: p, along: direction, halfExtents: h, limit: 0.05) == 0)
+  #expect(map.freeTravel(from: p, along: [1,0,0], halfExtents: h, limit: 0.01) == 0)
+  #expect(map.freeTravel(from: p, along: -direction, halfExtents: h, limit: 0.01) == 0)
+}
+

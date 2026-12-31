@@ -5,17 +5,17 @@ import Foundation
 struct Site {
   let world: SimulatedWorld
   // The spin frame has no geodetic reference. The simulated compass puts the
-  // east-west boundary of the south pasture through the west barn approach.
-  var north: SIMD2<Double> { world.home == 9 ? SIMD2(1, -5) / sqrt(26.0) : [0, -1] }
+  // east-west boundary of the south pasture through the east barn approach.
+  var north: SIMD2<Double> { world.home == 9 ? SIMD2(13, -8) / sqrt(233.0) : [0, -1] }
   let lot: AreaProposal
   let avoid: [AreaProposal]
 
-  init(_ name: String) throws {
+  init(_ name: String, pad: SIMD2<Double> = [20,32.5]) throws {
     switch name {
     case "home": world = SimulatedWorld(home: 1, seed: 2)
     case "ranch":
-      // Start beside the west barn, with a facade in LiDAR range.
-      world = try SimulatedWorld(site: .property, seed: 2).launching(at: [-20, -4])
+      // Start beside the east barn, with a facade in LiDAR range.
+      world = try SimulatedWorld(site: .property, seed: 2).launching(at: pad)
     default: throw DroneFailure.refused("Unknown site")
     }
     lot = AreaProposal(
