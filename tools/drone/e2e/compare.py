@@ -110,6 +110,21 @@ def prepare(work):
         shutil.copytree(MODULES / package / "Sources" / sub, root / name)
 
 
+def feedback_flags(root):
+    """Historical G had no feedback. Historical A had no local wind observation."""
+    if (
+        "public func observeGuard("
+        not in (root / "DroneExplore/Explorer.swift").read_text()
+    ):
+        return ["-Xswiftc", "-DSORTIE_NO_FEEDBACK"]
+    if (
+        "public var windAllowance:"
+        not in (root / "DroneKit/FlightGuard.swift").read_text()
+    ):
+        return ["-Xswiftc", "-DSORTIE_NO_WIND_READING"]
+    return []
+
+
 def build(work, tracker, explorer, output, guard=None):
     root = work / "Sources"
     if guard:
@@ -133,6 +148,7 @@ def build(work, tracker, explorer, output, guard=None):
                     "release",
                     "-Xswiftc",
                     "-enable-testing",
+                    *feedback_flags(root),
                 ],
                 stdout=log,
                 stderr=subprocess.STDOUT,

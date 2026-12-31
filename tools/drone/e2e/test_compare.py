@@ -91,3 +91,19 @@ def test_selecting_a_matching_simulator_is_independent(tmp_path, monkeypatch):
     sources(tmp_path, "DroneSimulated", "pad")
     assert (tmp_path / "DroneSimulated/World.swift").read_text() == "old"
     assert not (tmp_path / "DroneKit").exists()
+
+
+def test_historical_targets_cannot_receive_fabricated_guard_feedback(tmp_path):
+    from compare import feedback_flags
+
+    explorer = tmp_path / "DroneExplore"
+    guard = tmp_path / "DroneKit"
+    explorer.mkdir()
+    guard.mkdir()
+    (explorer / "Explorer.swift").write_text("public actor DroneExplorer {}")
+    (guard / "FlightGuard.swift").write_text("public struct FlightGuardCore {}")
+    assert feedback_flags(tmp_path) == ["-Xswiftc", "-DSORTIE_NO_FEEDBACK"]
+    (explorer / "Explorer.swift").write_text("public func observeGuard(")
+    assert feedback_flags(tmp_path) == ["-Xswiftc", "-DSORTIE_NO_WIND_READING"]
+    (guard / "FlightGuard.swift").write_text("public var windAllowance: Double")
+    assert not feedback_flags(tmp_path)

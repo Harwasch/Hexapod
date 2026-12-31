@@ -386,6 +386,16 @@ final class LossFlight {
       pictureAt: latest.time, space: map, appAt: order.appAt,
       command: command,
       returnBudget: order.budget)
+    // Match ScanSim. Only the live decision can acknowledge this wish.
+    // Guard replays below must never advance the explorer's brake state.
+    #if !SORTIE_NO_FEEDBACK
+      #if SORTIE_NO_WIND_READING
+        let wind = drone.profile.wind
+      #else
+        let wind = guardCore.windAllowance
+      #endif
+      explorer.observeGuard(decision.reason, at: state.now, windAllowance: wind)
+    #endif
     let refusal = try audit.inspect(
       input, wish: wish, decision: decision, delivered: result != nil || direction != nil,
       alternatives: direction == nil)
