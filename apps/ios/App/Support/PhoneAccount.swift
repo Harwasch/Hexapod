@@ -37,6 +37,7 @@ struct AccountSession: Codable, Equatable, Sendable {
 enum AccountError: Error, Equatable {
   /// The code was wrong or has expired.
   case code
+  case web, fresh
   case tooMany
   case refused(Int)
   case unavailable
