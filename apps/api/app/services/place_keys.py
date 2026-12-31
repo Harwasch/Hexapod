@@ -125,8 +125,8 @@ def issue(
     if not timedelta(minutes=1) <= ttl <= MAX_TTL:
         raise InvalidInputError("A key lasts between a minute and 30 days.")
     issuer = None
-    service = False
     context = db.info.get("audit")
+    service = context is None and audit.enabled(db)
     if context:
         account = db.get_one(Account, owner_id, with_for_update=True, populate_existing=True)
         if account.deleted_at or account.suspended_at:
@@ -205,16 +205,29 @@ def authenticate(db: Session, key: str, *, organizations: bool = False) -> Place
             )
             .exists()
         )
+        issuer_active = (
+            select(Membership.person_id)
+            .select_from(Membership)
+            .join(Person)
+            .where(
+                Membership.account_id == PlaceKey.owner_id,
+                Membership.person_id == PlaceKey.issued_by,
+                Membership.role.in_(("owner", "admin", "editor")),
+                Person.deleted_at.is_(None),
+            )
+            .exists()
+        )
         result = db.execute(
-            select(PlaceKey, Account, active)
+            select(PlaceKey, Account, active, issuer_active)
             .join(Account, Account.id == PlaceKey.owner_id)
             .where(PlaceKey.key_hash == digest(key))
         ).first()
         if not result:
             raise UnauthorizedError("That key is not valid.")
-        row, owner, heartbeat = result
+        row, owner, heartbeat, authorized = result
         if (
-            (not row.issued_by and not row.service_issued and owner.id != GUEST_ACCOUNT_ID)
+            (row.issued_by and not authorized)
+            or (not row.issued_by and not row.service_issued and owner.id != GUEST_ACCOUNT_ID)
             or owner.suspended_at
             or owner.deleted_at
             or ("place:view" in row.scopes and not owner.settings.get("linksAllowed", True))

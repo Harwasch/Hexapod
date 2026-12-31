@@ -21830,6 +21830,11 @@
             ],
             "title": "Email"
           },
+          "homeOrganizationId": {
+            "format": "uuid",
+            "title": "Homeorganizationid",
+            "type": "string"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -21860,6 +21865,7 @@
           "email",
           "photoKey",
           "createdAt",
+          "homeOrganizationId",
           "organization"
         ],
         "title": "MyProfile",
@@ -53569,7 +53575,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DecisionsRequired"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/DecisionsRequired"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    }
+                  ],
+                  "title": "Response 409 Delete Me Api V1 Me Delete"
                 }
               }
             },

@@ -229,3 +229,38 @@ def cancel_person(db: Session, person_id: uuid.UUID) -> None:
         place_retention.restore_place(db, scene, now)
     home.deleted_at = person.deleted_at = None
     audit.record(db, home.id, "person.restored", person.id, person=person.id)
+
+
+def retire_memberships(db: Session, person: Person, home_id: uuid.UUID) -> None:
+    """Resolve an involuntary deletion, including one scheduled by a legacy writer."""
+    for org_id in db.scalars(
+        select(Membership.account_id)
+        .where(Membership.person_id == person.id, Membership.account_id != home_id)
+        .order_by(Membership.account_id)
+    ):
+        remove_involuntary(db, org_id, person.id)
+
+
+def request_involuntary(
+    db: Session, settings: Settings, person_id: uuid.UUID, *, staff: uuid.UUID
+) -> datetime:
+    """Staff service entry point after staff authentication. The caller commits."""
+    if not settings.organizations:
+        raise ForbiddenError("Organizations unavailable.")
+    home = db.scalar(
+        select(Account)
+        .join(Person, Person.legacy_account_id == Account.id)
+        .where(Person.id == person_id, Person.principal_id == Account.principal_id)
+        .with_for_update()
+    )
+    if not home or home.id == FOUNDER_ACCOUNT_ID or home.deleted_at:
+        raise ConflictError("Personal account unavailable.")
+    person = db.get_one(Person, person_id, populate_existing=True)
+    db.info["audit"] = {"actor_kind": "staff", "actor_id": staff}
+    retire_memberships(db, person, home.id)
+    if other_members(db, home, person.id):
+        remove_involuntary(db, home.id, person.id)
+        home = db.get_one(Account, person.legacy_account_id)
+    person.deleted_at = utcnow()
+    audit.record(db, home.id, "person.deleted", person.id)
+    return request(db, home.id, person.deleted_at)

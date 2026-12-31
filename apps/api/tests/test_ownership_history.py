@@ -213,3 +213,15 @@ def test_departure_is_atomic(api: TestClient, db: Session, sent: list[str]) -> N
     join(api, sent, a, "b", "owner")
     assert api.post(V + "/organization/leave", headers=a).is_success
     assert db.get_one(Person, who).legacy_account_id not in (FOUNDER_ACCOUNT_ID, None)
+
+
+def test_rollback_deletion_with_team(api: TestClient, db: Session) -> None:
+    settings = state(api).settings
+    a = home(api)
+    t = team(api, a)
+    who = UUID(profile(api, t)["id"])
+    settings.organizations = False
+    assert api.delete(V + "/me", headers=a).status_code == 202
+    settings.organizations = True
+    assert api.get(V + "/me", headers=t).status_code == 401
+    assert db.get_one(Person, who).deleted_at

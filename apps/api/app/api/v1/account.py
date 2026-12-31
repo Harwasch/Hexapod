@@ -33,6 +33,7 @@ from app.models.base import utcnow
 from app.models.scan_request import ScanRequest
 from app.models.scene import Scene
 from app.schemas import organizations as schema
+from app.schemas.common import Problem
 from app.services import (
     account_deletion,
     audit,
@@ -172,6 +173,7 @@ def link_founder(value: FounderLink, db: DbSession, settings: SettingsDep, calle
             old = db.get(Membership, (founder.id, previous.id))
             if old:
                 organizations.revoke_issued(db, founder.id, previous.id)
+                organizations.remove_grants(db, founder.id, previous)
                 db.delete(old)
                 audit.record(db, founder.id, "membership.removed", previous.id)
         for request_id in db.scalars(
@@ -246,7 +248,7 @@ def legacy_delete_me(
 @organization_deletion.delete(
     "/me",
     status_code=202,
-    responses={409: {"model": schema.DecisionsRequired}},
+    responses={409: {"model": schema.DecisionsRequired | Problem}},
     response_model=dict[str, str],
 )
 def delete_me(
@@ -261,7 +263,7 @@ def delete_me(
         raise ForbiddenError("The founder account can't be deleted from here.")
     assert caller.owner_id
     account_id = caller.owner_id
-    mail = []
+    mail: list[tuple[str, UUID]] = []
     if caller.person_id:
         require_fresh_sign_in(caller)
         org = lock_member(db, caller)
