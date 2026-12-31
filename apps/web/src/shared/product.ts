@@ -23,7 +23,7 @@ export const PRODUCT_LINKS: readonly ProductLink[] = [
   { id: "worlds", label: "Worlds ↗", href: "/worlds.html" },
 ];
 
-export const PRODUCT_NAME = "Land Ops";
+export const PRODUCT_NAME = "Teloverse";
 
 /**
  * The header as DOM, for pages without React: the product's mark and name (a link home to
