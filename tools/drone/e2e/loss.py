@@ -9,7 +9,7 @@ from collections import Counter
 from pathlib import Path
 from statistics import median
 
-from evidence import EFFECTS, controls, fmt, rows, scenarios
+from evidence import EFFECTS, PASSAGES, controls, fmt, rows, scenarios
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -24,7 +24,7 @@ LABELS = {
     **EFFECTS,
     "multiple": "Several camera effects",
     "room": "New room without landmarks",
-    "texture": "Glass, glare or repeats",
+    "texture": "Glare or repeats",
     "unknown": "Other visual rejection",
     "clearance": "Guard · clearance",
     "guard": "Guard · other",
@@ -160,6 +160,14 @@ def loss_image(folder, row, key):
 def sampled(key, data, field):
     if key in (*EFFECTS, "multiple"):
         return field == "cause" and "rescued" in data[0]
+    if field == "directCause" and key in (
+        "packet",
+        "decode",
+        "late",
+        "clearance",
+        "guard",
+    ):
+        return False
     return key != "room"
 
 
@@ -320,7 +328,9 @@ def site_report(folder, data, result):
 
 
 def chart(root, sites):
-    canvas = Image.new("RGB", (1680, 376 + 62 * len(LABELS)), "#101719")
+    height = 376 + 62 * len(LABELS)
+    passages = (root / "doorway.jsonl").exists()
+    canvas = Image.new("RGB", (1680, height + (266 if passages else 0)), "#101719")
     draw = ImageDraw.Draw(canvas)
 
     def text(x, y, value, size=25, color="#f5f4f0", anchor="lm"):
@@ -339,6 +349,7 @@ def chart(root, sites):
     text(
         70, 150, "DroneTracker    /    First cause per picture    /    10 Hz", 26, light
     )
+    text(1610, 150, "—   Untested", 23, light, "rm")
     text(70, 239, "Share of pictures", 28, light)
     for idx, (name, data) in enumerate(sites.items()):
         x = 540 + idx * 550
@@ -368,6 +379,28 @@ def chart(root, sites):
                     color if frac else light,
                     "rm",
                 )
+    if passages:
+        draw.line((70, height - 28, 1610, height - 28), fill="#405253")
+        text(70, height + 27, "Prescribed paths", 34)
+        text(540, height + 27, "Raw pictures", 24, light)
+        text(888, height + 27, "No lock", 24, light)
+        text(1260, height + 27, "Beyond bound / locks", 24, light)
+        for index, (key, label) in enumerate(PASSAGES.items()):
+            data = [s for s in rows(root / f"{key}.jsonl") if s["region"]]
+            locks = [s for s in data if s["lock"]]
+            over = sum(s["error"] > s["bound"] for s in locks)
+            missed = len(data) - len(locks)
+            y = height + 93 + index * 57
+            text(70, y, label.split(" · ")[0], 26)
+            text(540, y, f"{len(data)}   /   {len(data) / 10:.1f} s", 25)
+            text(
+                888,
+                y,
+                f"{missed}   /   {missed / len(data):.1%}",
+                25,
+                rust if missed else light,
+            )
+            text(1260, y, f"{over}   /   {len(locks)}", 25, rust if over else light)
     canvas.save(root / "loss.png")
 
 
@@ -440,6 +473,7 @@ def main(root):
             continue
         sites[name] = data
         detail.extend(site_report(folder, data, outcome) + [""])
+    passages = scenarios(root)
     chart(root, sites)
     source = root / "source.txt"
     revision = source.read_text().strip() if source.exists() else "current checkout"
@@ -457,7 +491,7 @@ def main(root):
         *table(sites),
         "",
         *camera,
-        *scenarios(root),
+        *passages,
         "## Camera motion",
         "",
         "Flying exposures only, grouped by absolute gimbal pitch change per 100 ms. Chain excludes undelivered pictures. These are associations on one shared path, not controlled changes in speed.",

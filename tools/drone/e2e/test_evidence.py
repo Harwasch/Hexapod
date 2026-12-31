@@ -104,3 +104,10 @@ def test_doorway_keeps_bound_misses_visible_with_continuous_lock():
     result = passage_stats(flight, "doorway")
     assert result["Beyond bound / locks"] == "1 / 80"
     assert "2.00×) · 80" in result["Worst error / bound · picture"]
+
+
+def test_raw_replay_never_claims_to_test_transport_or_guard():
+    data, _ = experiment()
+    for k in ("packet", "late", "decode", "clearance", "guard"):
+        assert not sampled(k, data, "directCause")
+        assert sampled(k, data, "cause")
