@@ -104,6 +104,7 @@ def test_staff_payments(api: TestClient, db: Session) -> None:
     assert adjust("credit", 1, other) == 409
     assert adjust("refund", 1201) == 409
     foreign = True
+    assert not read(h)["payments"]
     assert adjust("credit", 1) == 409
     foreign = False
     assert effects == []

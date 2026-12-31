@@ -38,7 +38,7 @@ export interface Command {
   data?: Record<string, string | number>;
 }
 
-export function paymentAmount(input: string, payment: Customer["payments"][number]) {
+export function paymentAmount(input: string, payment: NonNullable<Customer["payments"]>[number]) {
   const { decimals, available } = payment;
   if (!/^\d{1,8}(?:\.\d+)?$/.test(input) || ![0, 2, 3].includes(decimals))
     throw Error("Invalid amount");

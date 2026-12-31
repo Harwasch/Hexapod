@@ -306,7 +306,7 @@
 {"id": "C27", "rule": "Entitlement places", "path": "app/services/entitlements.py", "old": "overrides.get(\"places\"", "new": "overrides.get(\"other\"", "test": "organization_boundaries::test_plan_fields", "nth": 1}
 {"id": "C28", "rule": "Entitlement ownedTeams", "path": "app/services/entitlements.py", "old": "overrides.get(\"ownedTeams\"", "new": "overrides.get(\"other\"", "test": "organization_boundaries::test_plan_fields", "nth": 1}
 {"id": "C29", "rule": "Activity entitlement", "path": "app/services/entitlements.py", "old": "activity_log=settings.organizations", "new": "activity_log=False", "test": "organization_boundaries::test_plan_fields", "nth": 1}
-{"id": "C30", "rule": "SSO default", "path": "app/services/entitlements.py", "old": "sso=bool(settings.sso and configured and configured.sso)", "new": "sso=True", "test": "organization_boundaries::test_plan_fields", "nth": 1}
+{"id": "C30", "rule": "SSO default", "path": "app/services/entitlements.py", "old": "else settings.auth_self_hosted and settings.sso and company_configured", "new": "else True", "test": "organization_boundaries::test_plan_fields", "nth": 1}
 {"id": "C31", "rule": "Off plan behavior", "path": "app/services/entitlements.py", "old": "if settings.organizations else {}", "new": "", "test": "organization_boundaries::test_plan_fields", "nth": 1}
 {"id": "C32", "rule": "Team creation proof", "path": "app/api/v1/organizations.py", "old": "    require_fresh_sign_in(caller, db, request)", "new": "    pass", "test": "team_exit::test_create_proof", "nth": 1}
 {"id": "C33", "rule": "Skew allowance", "path": "app/api/v1/account.py", "old": "not -10 <= utcnow()", "new": "not 0 <= utcnow()", "test": "team_exit::test_create_proof", "nth": 1}

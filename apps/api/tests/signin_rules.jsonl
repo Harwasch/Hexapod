@@ -53,7 +53,7 @@
 {"id": "P52", "rule": "bind origin", "path": "app/services/signin.py", "old": "row.hosted != (\"sid\" in claims)", "new": "False", "test": "signin::test_first_use_respects_a_competing_identity_binding", "nth": 1}
 {"id": "P53", "rule": "bind person", "path": "app/services/signin.py", "old": "alias(db, principal, claims) != person", "new": "False", "test": "signin::test_first_use_respects_a_competing_identity_binding", "nth": 1}
 {"id": "P54", "rule": "entitlement auth_self_hosted", "path": "app/services/entitlements.py", "old": "settings.auth_self_hosted and", "new": "", "test": "signin::test_company_entitlement_needs_both_switches", "nth": 1}
-{"id": "P55", "rule": "entitlement sso", "path": "app/services/entitlements.py", "old": "settings.sso and", "new": "", "test": "signin::test_company_entitlement_needs_both_switches", "nth": 1}
+{"id": "P55", "rule": "entitlement sso", "path": "app/services/entitlements.py", "old": "settings.sso and", "new": "", "test": "signin::test_company_entitlement_needs_both_switches", "nth": 2}
 {"id": "P56", "rule": "credentials in issuer", "path": "app/config.py", "old": "or u.password", "new": "", "test": "signin::test_trust_configuration_and_claim_types", "nth": 1}
 {"id": "P57", "rule": "host required", "path": "app/config.py", "old": "not u.hostname", "new": "False", "test": "signin::test_trust_configuration_and_claim_types", "nth": 1}
 {"id": "P58", "rule": "switch controls sessions", "path": "app/api/gate.py", "old": "if settings.auth_self_hosted else None", "new": "if False else None", "test": "signin::test_a_new_jwt_cannot_authorize_stale_owner_routes", "nth": 1}
