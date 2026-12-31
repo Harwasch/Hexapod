@@ -4,7 +4,7 @@
 
 1. **Approve the database plan, payment limit and backup.** Book a quiet period. Have the operator restore a fresh copy in private, check ownership and play a recording. Keep the existing backups running.
 2. **Upgrade the database first.** Start at 0091. Apply 0077 through 0082 in order. Keep the current sign-in service. Leave the new sign-in service stopped and the row policies uninstalled. Compare account, place and recording counts. Ask the operator to open and save a test place with the previous release.
-3. **Replace the API, workers and website in that order.** Keep all new settings off. Check a visitor scan, sign-in, upload, playback and the old admin page. Stop on any difference. Restore the previous website, API and workers together. Leave the added tables in place.
+3. **Replace the API, workers and website in that order.** Keep all new settings off. Check a visitor scan, sign-in, upload, playback and the old admin page. Stop on any difference. Restore the previous website, API and workers together. Leave the added tables in place. If a database downgrade is unavoidable, stop writes and remove row policies first. Reinstall only after returning to the current schema.
 4. **What people see today.** The same sign-in, places and prices. No new menu, email challenge, consent prompt, staff console or legal pages. Nobody moves accounts or needs a new password. The database gains records linking existing accounts to their owners. Local checks matched requests on seven pages and signed-in answers and query counts on seven routes. They cannot establish the result on the live site or every phone.
 
 ## Later releases
