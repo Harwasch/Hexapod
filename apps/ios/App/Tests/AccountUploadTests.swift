@@ -39,7 +39,9 @@ struct AccountUploadTests {
     let queue = CaptureUploadQueue(fixtureAPI: nil)
     let path = root.appendingPathComponent("Captures/example")
     var state = try UploadState(name: "Test", totalBytes: 12)
-    state.paused = true
+    var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(state)) as? [String: Any])
+    json["paused"] = true
+    state = try JSONDecoder().decode(UploadState.self, from: JSONSerialization.data(withJSONObject: json))
     #expect(!queue.canDelete(LocalCapture(directory: path, upload: state)))
     state.storedInCloud = true
     #expect(queue.canDelete(LocalCapture(directory: path, upload: state)))

@@ -383,6 +383,10 @@ final class AccountKeeper: @unchecked Sendable {
   private(set) var pending: PendingPrivacy?
   private(set) var privacy: PhonePrivacy?
   private(set) var scope: String
+  var canScan: Bool {
+    if case .lapsed = step { return false }
+    return pending?.blocked != true && profile?.organization.canScan != false
+  }
   @ObservationIgnored private var generation = UUID()
   @ObservationIgnored private var checkAfterAge = false
   @ObservationIgnored private var challenge: [String: String]?

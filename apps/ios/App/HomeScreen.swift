@@ -68,7 +68,7 @@ enum UIFixtureLaunch {
     Group {
       if let place = places.first(where: { $0.id == route.placeID }) {
         PlaceScreen(registry: registry, place: place, route: $route, zoom: zoom,
-          live: live(place), offline: disconnected, canScan: canScan,
+          live: live(place), offline: disconnected, canScan: canScan && PhoneAccount.shared.canScan,
           issue: unavailable ? .retry : historyIssue,
           back: { withAnimation(motion) { route = PlaceRoute() } },
           scan: { scan(place.target) }, reload: { await reload() })
@@ -78,7 +78,7 @@ enum UIFixtureLaunch {
           zoom: zoom, lastTile: lastTile,
           loaded: loaded, unavailable: unavailable || historyIssue == .retry,
           offline: disconnected, home: home,
-          canScan: canScan, needsSignIn: historyIssue == .signIn, settings: settings, back: { dismiss() },
+          canScan: canScan && PhoneAccount.shared.canScan, needsSignIn: historyIssue == .signIn, settings: settings, back: { dismiss() },
           live: live, scan: { scan(nil) }, reload: { await reload() },
           open: { place in
             lastTile = place.id

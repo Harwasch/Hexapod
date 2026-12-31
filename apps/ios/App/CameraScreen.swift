@@ -80,7 +80,7 @@ private struct CameraHeaderLayout: Layout {
     }
     if needsCameraEntry { openCamera(); model.scanRequested = openedCamera; return }
     if model.failed && !model.cameraReady && !usesArea { cameraAttempt += 1; return }
-    if !ScanConsent.accepted() {
+    if !model.recording && !ScanConsent.accepted() {
       showConsent = true
       return
     }
@@ -529,6 +529,7 @@ private struct CameraHeaderLayout: Layout {
       model.recording ? "Stop scan" : "Start scan")
     .accessibilityValue(coverage.map { "\($0) percent" } ?? "")
     .accessibilityIdentifier(model.recording ? "scan.stop" : "home.record")
+    .disabled(!model.recording && !PhoneAccount.shared.canScan)
     .disabled(!building && allowed && !needsCameraEntry && !model.recording &&
       (model.capturePhase.isBusy || !model.canRecord || (!usesArea && !model.cameraReady && !model.failed)
         || (model.modelMode && model.usesLiveCapture && !ModelCapabilities.available(engine))))

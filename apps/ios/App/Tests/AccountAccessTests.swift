@@ -228,11 +228,14 @@ extension AccountAccessTests {
     let (account, keeper) = fixture(server)
     try await account.sendCode("test@example.com")
     await server.pause("me", method: "GET", after: 6)
-    let signIn = Task { try await account.verify("111111") }
-    await server.waitForPause()
+    let signIn = Task {
+      try? await account.verify("111111")
+      await server.done()
+    }
+    try await server.waitForPause()
     await account.signOut()
     await server.release()
-    _ = try? await signIn.value
+    await signIn.value
     #expect(keeper.session == nil && account.step == .signedOut)
   }
 }
@@ -251,5 +254,50 @@ extension AccountAccessTests {
     let calls = await server.requests.filter { $0.url?.path == "/auth/sign-out" }
     #expect(calls.count == 2)
     #expect(calls.allSatisfy { $0.value(forHTTPHeaderField: "Cookie")?.contains("fixture") == true })
+  }
+}
+
+extension AccountAccessTests {
+  @Test func guestProviderIsOffWhenRightsAreEnabled() async throws {
+    let server = PhoneServer([(404, ""), (403, ""), (503, "")])
+    let keeper = AccountKeeper(store: VolatileStore())
+    let gate = ProviderAccess(keeper: keeper, scope: keeper.scope, api: web, transport: server)
+    var request = URLRequest(url: web)
+    request.httpBody = Data("question".utf8)
+    _ = try await gate.authorize(request)
+    for _ in 0..<2 {
+      await #expect(throws: (any Error).self) { try await gate.authorize(request) }
+    }
+    #expect(await server.requests.allSatisfy { $0.httpBody == nil })
+  }
+
+  @Test func boundTransportChecksPersonTeamAndRecordingOnEveryAttempt() async throws {
+    let server = PhoneServer([(200, "{}")])
+    let keeper = AccountKeeper(store: VolatileStore())
+    var session = AccountSession(cookies: [:], jwt: "test", email: "test@example.com")
+    session.profile = try JSONDecoder().decode(PhoneProfile.self, from: Data(profile.utf8))
+    session.pending = PendingPrivacy(terms: [], deletionAt: nil)
+    try keeper.set(session)
+    let transport = AccountUploadTransport(inner: server, directory: FileManager.default.temporaryDirectory
+      .appendingPathComponent(UUID().uuidString), binding: keeper.scope, keeper: keeper)
+    var request = URLRequest(url: web)
+    request.setValue("Bearer test", forHTTPHeaderField: "Authorization")
+    await #expect(throws: (any Error).self) { try await transport.data(for: request) }
+    session.privacy = try JSONDecoder().decode(PhonePrivacy.self, from: Data(#"{"recording":true}"#.utf8))
+    try keeper.set(session)
+    request.setValue("1", forHTTPHeaderField: "X-Hex-Refine")
+    await #expect(throws: (any Error).self) { try await transport.data(for: request) }
+    request.setValue(nil, forHTTPHeaderField: "X-Hex-Refine")
+    _ = try await transport.data(for: request)
+    request.setValue("Bearer another", forHTTPHeaderField: "Authorization")
+    await #expect(throws: (any Error).self) { try await transport.data(for: request) }
+    session.profile = try JSONDecoder().decode(PhoneProfile.self,
+      from: Data(profile.replacingOccurrences(of: org.uuidString, with: UUID().uuidString).utf8))
+    try keeper.set(session)
+    request.setValue("Bearer test", forHTTPHeaderField: "Authorization")
+    await #expect(throws: (any Error).self) { try await transport.data(for: request) }
+    let sent = await server.requests
+    #expect(sent.count == 1)
+    #expect(sent.first?.value(forHTTPHeaderField: "X-Organization") == org.uuidString.lowercased())
   }
 }

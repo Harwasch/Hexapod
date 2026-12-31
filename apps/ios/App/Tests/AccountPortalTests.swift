@@ -12,8 +12,11 @@ actor PhoneServer: APITransport {
   private var stop: (String, String, Int)?
   private var paused = false
   func pause(_ path: String, method: String, after: Int) { stop = (path, method, after) }
-  func waitForPause() async {
-    while !paused { await Task.yield() }
+  private var finished = false
+  func done() { finished = true }
+  func waitForPause() async throws {
+    while !paused && !finished { await Task.yield() }
+    try #require(paused)
   }
   func release() { paused = false; stop = nil }
   init(_ answers: [(Int, String)] = []) { self.answers = answers }
@@ -26,7 +29,12 @@ actor PhoneServer: APITransport {
       paused = true
       while paused { await Task.yield() }
     }
-    let headers = ["Set-Cookie": "teloverse.two_factor=fixture; Path=/; Secure"]
+    var headers = ["Set-Cookie": "teloverse.two_factor=fixture; Path=/; Secure"]
+    if request.url?.path == "/old/get-session",
+      let json = try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],
+      let fields = json["session"] as? [String: String] {
+      headers["set-auth-jwt"] = fields["token"]
+    }
     return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status,
       httpVersion: nil, headerFields: headers)!)
   }

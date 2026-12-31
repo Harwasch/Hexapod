@@ -30,17 +30,19 @@ struct AccountUploadTransport: APITransport {
   let inner: any APITransport
   let directory: URL
   var binding: String?
+  var keeper = AccountKeeper.shared
 
   func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
     var request = request
     if let binding {
-      let keeper = AccountKeeper.shared
-      let token = keeper.token(for: binding)
+      let session = keeper.session
+      guard binding == (session?.scope ?? "Guest") else { throw UploadError.missingCredentials }
+      let token = session?.usableToken ?? APICredentials.deviceToken
       guard !token.isEmpty, request.value(forHTTPHeaderField: "Authorization") == "Bearer " + token,
-        keeper.session?.allowsRecording != false else { throw UploadError.missingCredentials }
+        session?.allowsRecording != false else { throw UploadError.missingCredentials }
       if request.value(forHTTPHeaderField: "X-Hex-Refine") != nil,
-        keeper.session?.allowsProvider == false { throw UploadError.missingCredentials }
-      request.setValue(keeper.session?.profile?.organization.id.uuidString.lowercased(),
+        session?.allowsProvider == false { throw UploadError.missingCredentials }
+      request.setValue(session?.profile?.organization.id.uuidString.lowercased(),
         forHTTPHeaderField: "X-Organization")
     }
     if let book = UploadRetryBook.load(directory), book.serverDelay == true,
