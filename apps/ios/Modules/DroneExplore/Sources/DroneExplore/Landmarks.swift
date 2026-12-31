@@ -166,7 +166,9 @@ struct VisualGuidance {
   /// Maintain parallax throughout a scan. As the bearing changes, the
   /// endpoints move around the station. Each crossing still requires a
   /// fresh swept proof, including a path back to the centre.
-  mutating func crossing(at p: Point, right: Point, map: Volume, box: Point) -> Point? {
+  mutating func crossing(at p: Point, right: Point, map: Volume, box: Point, speed: Double = 0.16)
+    -> Point?
+  {
     if arcStart == nil {
       arcStart = p
       side = 1
@@ -181,7 +183,7 @@ struct VisualGuidance {
       let end = p + direction * min(0.24, delta.length)
       guard map.clear(p, end, box), map.clear(end, origin, box) else { continue }
       side = sign
-      return direction * min(0.16, delta.length)
+      return direction * min(speed, delta.length)
     }
     return nil
   }
@@ -213,7 +215,8 @@ struct VisualGuidance {
 
   mutating func guide(
     _ wish: FlightWish, survey: Survey, body: Pose, pose: PoseEstimate,
-    lens: Lens, box: Point, interval: Double, now: Double, canDetour: Bool
+    lens: Lens, box: Point, interval: Double, now: Double, canDetour: Bool,
+    crossingSpeed: Double = 0.16
   ) -> FlightWish {
     guard pose.source == .camera, pose.usableLock, let camera = pose.camera, camera.sane,
       (0...0.5).contains(now - pose.time), box.sane, box.min() > 0,
@@ -282,7 +285,12 @@ struct VisualGuidance {
         }
       }
     } else if canDetour, abs(wish.turn) > 0.1, pitch > -1.1,
-      let leg = crossing(at: p, right: right, map: survey.volume, box: box)
+      let leg = crossing(
+        at: p, right: right, map: survey.volume, box: box,
+        speed: min(
+          crossingSpeed,
+          max(0.25, here.range)
+            * Self.rate(lens: lens, interval: interval, lateral: 0, depth: here.range)))
     {
       output.phase = .explore
       output.velocity = leg
