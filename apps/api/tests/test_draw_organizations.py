@@ -4,7 +4,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from app.api import gate
@@ -12,7 +12,7 @@ from app.config import get_settings
 from app.models import DrawView
 from app.models.account import FOUNDER_ACCOUNT_ID, GUEST_ACCOUNT_ID, Account, AuditEvent
 from app.models.base import utcnow
-from app.models.scene import Scene
+from app.models.scene import Scene, Sensor
 from app.schemas import draw as schema
 from app.services import draw
 from app.services.errors import NotFoundError
@@ -78,6 +78,8 @@ def test_inactive_draw(api: TestClient, db: Session, field: str) -> None:
     setattr(owner, field, utcnow())
     db.commit()
     try:
+        if field == "suspended_at":
+            assert api.post(f"{V}/scenes/{head.id}/draw/claim", headers=worker).status_code == 404
         for action in ("snapshot", "cleanup"):
             assert api.get(f"{V}/scenes/{head.id}/draw/{action}", headers=worker).status_code == 404
     finally:
@@ -128,7 +130,7 @@ def test_draw_visibility(api: TestClient, db: Session, action: str) -> None:
         assert r.status_code == 404
 
 
-@pytest.mark.parametrize("invalid", ["foreign", "deleted", "skipped"])
+@pytest.mark.parametrize("invalid", ["foreign", "deleted", "skipped", "retired"])
 def test_draw_sources(api: TestClient, db: Session, invalid: str) -> None:
     head, scan, _ = mesh_place(db)
     _, other, _ = mesh_place(db)
@@ -144,6 +146,9 @@ def test_draw_sources(api: TestClient, db: Session, invalid: str) -> None:
         estimateUsd=0.05,
         sourceSensorIds=[other.sensor_id if invalid == "foreign" else scan.sensor_id],
     )
+    if invalid == "retired":
+        db.get_one(Sensor, scan.sensor_id).retired = True
+        db.flush()
     if invalid == "deleted":
         scan.deleted_at = utcnow()
         db.flush()
@@ -258,11 +263,11 @@ def test_draw_lifecycle(
 def test_snapshot_move(api: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.api.v1 import draw as routes
 
-    head, _, _ = mesh_place(db)
+    head, _, capture = mesh_place(db)
     worker = room(api)
 
     def moved(session: Session, place: UUID) -> None:
-        head.owner_id = GUEST_ACCOUNT_ID
+        head.owner_id = capture.owner_id = GUEST_ACCOUNT_ID
         db.commit()
         original(session, place)
 
@@ -329,3 +334,60 @@ def test_draw_outcome(api: TestClient, db: Session, action: str) -> None:
         == {"cancel": "draw.cancelled", "fail": "draw.failed", "score": "draw.scored"}[action]
     )
     assert event.actor_kind == ("key" if action == "fail" else "staff")
+
+
+def test_snapshot_cost(db: Session, engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sqlalchemy import event
+
+    from app.api.v1.draw import scan_snapshot
+
+    head, _, _ = mesh_place(db)
+    key = head.id
+
+    def reads(on: bool) -> int:
+        monkeypatch.setattr(get_settings(), "organizations", on)
+        seen = []
+
+        def count(conn: object, cursor: object, stmt: str, *args: object) -> None:
+            seen.append(stmt.split()[0].lstrip("("))
+
+        event.listen(engine, "before_cursor_execute", count)
+        try:
+            with Session(engine) as session:
+                assert scan_snapshot(key, session)["scans"]
+        finally:
+            event.remove(engine, "before_cursor_execute", count)
+        assert set(seen) == {"SELECT"}
+        return len(seen)
+
+    assert reads(True) <= reads(False) + 1
+
+
+@pytest.mark.parametrize("action", ["progress", "finish"])
+def test_suspension_after_claim(
+    api: TestClient, db: Session, storage: S3Storage, action: str
+) -> None:
+    from tests.test_draw import encoded
+
+    head, scan, _ = mesh_place(db)
+    worker = room(api)
+    assert scan.sensor_id
+    row = recovery(api, db, head.id, scan.sensor_id)
+    if action == "progress":
+        row.status, row.stage = "collecting", "preparing"
+        value = dict(stage="drawing", estimateUsd=0.05, sourceSensorIds=[str(scan.sensor_id)])
+    else:
+        value = dict(picture=encoded(), seconds=1, costUsd=0.04, modelVersion="sample")
+    api.app.dependency_overrides[get_storage] = lambda: storage  # type: ignore[attr-defined]
+    owner = db.get_one(Account, head.owner_id)
+    owner.suspended_at = utcnow()
+    db.commit()
+    try:
+        path = f"{V}/scenes/{head.id}/draw/jobs/{row.id}/{action}"
+        assert (
+            api.post(path, headers=worker, json=dict(value, lease=str(row.lease))).status_code
+            == 404
+        )
+    finally:
+        owner.suspended_at = None
+        db.commit()

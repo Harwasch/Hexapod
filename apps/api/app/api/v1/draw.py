@@ -12,10 +12,11 @@ from sqlalchemy.orm import aliased
 from app.api.deps import DbSession, RequireWriteToken, SettingsDep, Storage
 from app.api.gate import caller_of
 from app.api.v1.scenes import SnapshotReader, scene, sensor, snapshot
+from app.models import Capture
 from app.models.account import FOUNDER_ACCOUNT_ID, Account
 from app.models.base import utcnow
 from app.models.draw import DrawView
-from app.models.scene import Calibration, Scene, Sensor
+from app.models.scene import Calibration, Scene, SceneScan, Sensor
 from app.schemas import draw as s
 from app.services import alert_spend, audit, draw, live_wake
 from app.services.errors import ConflictError, ForbiddenError, NotFoundError
@@ -52,7 +53,21 @@ one = "/jobs/{draw_id}"
 
 def room_source(db: DbSession, scene_id: UUID) -> None:
     # Check inside the reader's transaction as well as at route entry.
-    if audit.enabled(db) and not db.scalar(
+    if not audit.enabled(db):
+        return
+    # The snapshot already filters deleted publishers. Check all of its captures
+    # against the same owner in one query, independent of the number of scans.
+    foreign = (
+        select(SceneScan.id)
+        .join(Capture, Capture.id == SceneScan.capture_id)
+        .where(
+            SceneScan.scene_id == Scene.id,
+            SceneScan.deleted_at.is_(None),
+            Capture.owner_id != Scene.owner_id,
+        )
+        .exists()
+    )
+    if not db.scalar(
         select(Scene.id)
         .join(Account, Account.id == Scene.owner_id)
         .where(
@@ -61,6 +76,7 @@ def room_source(db: DbSession, scene_id: UUID) -> None:
             Scene.deleted_at.is_(None),
             Account.deleted_at.is_(None),
             Account.suspended_at.is_(None),
+            ~foreign,
         )
     ):
         raise NotFoundError("draw", scene_id)

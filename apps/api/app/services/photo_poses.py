@@ -8,8 +8,6 @@ from sqlalchemy.orm import Session
 
 from app.models.scene import PhotoPose, SceneScan, Sensor
 from app.schemas.scene import Snapshot
-from app.services import audit
-from app.services.errors import NotFoundError
 from app.services.relocalize import matrix, pose_of
 from app.services.scan_build import active_scan_owner, shown_build
 from app.services.scene_history import hidden_publishers, publisher
@@ -42,17 +40,6 @@ def draw_snapshot(db: Session, snapshot: Snapshot) -> dict[str, Any]:
     for scan in snapshot.scans:
         if scan.capture_id is None or scan.sensor_id is None:
             continue
-        if audit.enabled(db):
-            try:
-                current, _ = source(db, scan.capture_id)
-            except ValueError:
-                raise NotFoundError("scan", scan.id) from None
-            if (
-                current.id != scan.id
-                or current.scene_id != snapshot.scene.id
-                or current.sensor_id != scan.sensor_id
-            ):
-                raise NotFoundError("scan", scan.id)
         shown = shown_build(db, scan.capture_id, snapshot.elements)
         if not shown:
             continue
