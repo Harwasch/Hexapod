@@ -134,3 +134,25 @@ extension AccountUploadTests {
     }
   }
 }
+
+extension AccountUploadTests {
+  @Test func registrationWaitsForDurableDevice() async throws {
+    let store = MemoryInstances()
+    store.writable = false
+    let phone = PhoneInstance(store: store)
+    let server = PhoneServer([(200, "{}"), (200, "{}")])
+    let transport = PhoneHistory.UploadTransport(inner: server, phone: phone)
+    let api = URL(string: "https://example.com/api/v1/captures/bundles")!
+    var request = URLRequest(url: api.appendingPathComponent(UUID().uuidString))
+    request.httpMethod = "PUT"
+    request.setValue("Bearer fixture", forHTTPHeaderField: "Authorization")
+    let original = try #require(phone.id(for: api))
+    await #expect(throws: (any Error).self) { try await transport.data(for: request) }
+    #expect(await server.requests.isEmpty)
+    store.writable = true
+    _ = try await transport.data(for: request)
+    let relaunched = PhoneHistory.UploadTransport(inner: server, phone: PhoneInstance(store: store))
+    _ = try await relaunched.data(for: request)
+    #expect(await server.requests.map { $0.value(forHTTPHeaderField: PhoneHistory.header) } == [original, original])
+  }
+}

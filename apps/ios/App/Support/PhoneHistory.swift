@@ -32,6 +32,16 @@ final class PhoneInstance: @unchecked Sendable {
     return host + "-" + String(url.port ?? 443)
   }
 
+  /// Do not bind a bundle until a relaunch can recover the same installation.
+  func durableID(for url: URL) -> String? {
+    guard let account = Self.account(for: url), let original = id(for: url) else { return nil }
+    return lock.withLock {
+      if store.read(account) == nil { _ = store.write(original, for: account) }
+      guard let saved = store.read(account), UUID(uuidString: saved)?.uuidString == original else { return nil }
+      return original
+    }
+  }
+
   func id(for url: URL) -> String? {
     guard let account = Self.account(for: url) else { return nil }
     return lock.withLock {
@@ -95,7 +105,8 @@ enum PhoneHistory {
       var request = request
       if let url = request.url, url.pathComponents.contains("captures"),
         request.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Bearer ") == true {
-        request.setValue(instance(for: url, using: phone), forHTTPHeaderField: header)
+        guard let device = phone.durableID(for: url) else { throw URLError(.cannotWriteToFile) }
+        request.setValue(device, forHTTPHeaderField: header)
       }
       return try await inner.data(for: request)
     }
