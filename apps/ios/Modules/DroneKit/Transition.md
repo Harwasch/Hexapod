@@ -51,17 +51,21 @@ refusal for incompatible speeds. See revision `89d383b25` for the experiment.
 
 ## Clearance while crossing
 
-Use the older receipt for age. Capture error covers the interval up to
-receipt. Radial growth charges age once, then 100 ms of delivery, 250 ms
-to neutral and speed divided by credited braking. Longitudinal stopping
-and transverse drift still include age. At a measured speed of 0.5 m/s
-the 0.9 m/s² stress brake reserves 139 ms more than the nominal 1.2 m/s².
-These rates and times are assumptions in simulation.
+Use the older receipt for age. Camera error covers the capture pose. Charge
+wind and wash separately for the 85 ms exposure-to-receipt interval. The
+outdoor envelope still reserves 350 ms after the decision through neutral
+plus braking time. At 0.5 m/s the assumed 0.9 m/s² stress brake reserves
+139 ms more than the nominal 1.2 m/s². The Neo sender now expires moving
+input at 150 ms. Delivery within another 100 ms remains an assumption.
 
 The map may implement `AirflowSpace` to distinguish a continuous barrier
-from unknown air. If it cannot, only a fully observed free halo qualifies.
-A calm reading can apply to a passage only after a stationary hover in
-line with it. Both the original and current map must show the passage open.
-The guard exposes read-only `windAllowance` and `rotorWashAllowance`.
-All stops reserve the full draft plus wash, including a draft that begins
-only after entry. The estimate gives no authority to enlarge the mission.
+from unknown air. Without it, only a fully observed free halo qualifies
+for a diagnostic hover estimate. `windAllowance` cannot buy movement.
+The guard always includes the profile wind and the separate
+`rotorWashAllowance` in the finite sweep.
+
+The [sustained draught check](Draught.md) rules out exposed passages.
+The reach proof at revision `89d383b25` ends at the brake checkpoint.
+It cannot justify a correction if a residual persists beyond that point.
+A vehicle already drifting into danger may need human intervention even
+when a wish points away from the wall. The direction veto still applies.
