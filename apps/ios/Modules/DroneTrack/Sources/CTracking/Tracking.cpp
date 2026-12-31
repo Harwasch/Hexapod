@@ -686,6 +686,41 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
       gy += std::abs(p[0] - p[-w]);
     }
   double detail = std::min(1., std::min(gx, gy) * 9 / (2.5 * frame.pixels.size()));
+  // On a close floor, broad flat planks dominate a whole-image
+  // gradient average even when the registered corners are sharp.
+  // Check *live* two-axis step edges at distinct inlier sites. Preserve
+  // the full frame blur veto unless metric PnP is well constrained.
+  if (detail < 1 && pitchValid && !s->mapped && !s->ephemeral && s->drift == 0 && fit.cells >= 8 &&
+      fit.count() >= 60 && fit.rms <= 1.48 && (fit.pose.q * V{0, 0, 1}).y > .90) {
+    bool seen[24 * 14] = {};
+    int sharp = 0;
+    unsigned regions = 0;
+    for (const auto &m : fit.inliers) {
+      auto p = m.pixel;
+      auto z = fit.pose.local(m.point).z;
+      if (!(z > .2 && z < 1.6 && frame.k.inside(p, 6)))
+        continue;
+      int x = int(p.x), y = int(p.y);
+      int site = 24 * (14 * y / frame.k.h) + 24 * x / w;
+      if (seen[site])
+        continue;
+      int dx = 0, dy = 0;
+      for (int j = -4; j <= 4; ++j) {
+        auto v = frame.pixels.data() + (y + j) * w + x;
+        for (int i = -4; i <= 4; ++i) {
+          dx = std::max(dx, std::abs(v[i] - v[i + 1]));
+          dy = std::max(dy, std::abs(v[i] - v[i + w]));
+        }
+      }
+      if (std::min(dx, dy) < 12)
+        continue;
+      seen[site] = true;
+      sharp++;
+      regions |= 1u << (4 * (3 * y / frame.k.h) + 4 * x / w);
+    }
+    if (__builtin_popcount(regions) >= 6 && sharp >= 32)
+      detail = std::max(detail, std::min(1., sharp / 50.));
+  }
   double quality = detail * (0.55 + 0.45 * s->retention) / (1 + 0.16 * fit.rms * fit.rms);
   const double spinSigma = error;
   // Range uncertainty projects into position in metres. Limit the

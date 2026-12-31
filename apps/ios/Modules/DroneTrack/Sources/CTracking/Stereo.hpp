@@ -45,7 +45,7 @@ struct Epipolar {
     return rho;
   }
 
-  double search(const Patch &patch) const {
+  double search(const Patch &patch, bool close = false) const {
     if (direction.z <= 0.25)
       return 0;
     const Camera &k = image.k;
@@ -57,7 +57,8 @@ struct Epipolar {
     Pixel peak{};
     // Start at the least disparity that could pass triangulation.
     // Range follows the projected baseline, not a room-size distance.
-    for (double rho = std::min(.025, 6. / pixels); rho < 3; rho += std::max(step, 0.055 * rho)) {
+    for (double rho = std::min(.025, 6. / pixels); rho < 3;
+         rho += std::max(step, (close ? 0.012 : 0.055) * rho)) {
       V h = direction + offset * rho;
       if (h.z < 0.5 || h.z > 1.6)
         continue;
@@ -297,6 +298,14 @@ struct Window {
       nextPhase = (nextPhase + 1) % 2;
 
     const Camera &k = now.image.k;
+    // At close range a 5.5% inverse-depth increment skips several
+    // pixels, enough to miss a narrow grain peak. Densify only for
+    // verified nearby surfaces. No measured depth comes from the prior.
+    const bool close = !field && (now.pose.q * V{0, 0, 1}).y > .90 &&
+                       std::count_if(now.points.begin(), now.points.end(), [&](const Match &m) {
+                         double z = now.pose.local(m.point).z;
+                         return z > .2 && z < 1.6;
+                       }) >= 60;
     int count = 0, tracked = 0, peaks = 0, consistent = 0;
     std::vector<int> returns;
     double variance = 0;
@@ -351,7 +360,7 @@ struct Window {
             continue;
           V r = k.ray(p);
           Epipolar a(*far, now.pose, r), b(*near, now.pose, r);
-          double rho = a.search(patch);
+          double rho = a.search(patch, close);
           if (rho == 0)
             continue;
           ++peaks;
