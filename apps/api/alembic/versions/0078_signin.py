@@ -1,6 +1,7 @@
 """Bind verified identities to people and keep revocation independent of JWT expiry."""
 
 from alembic import op
+from app import account_migration as online
 
 revision = "0078_signin"
 down_revision = "0077_organizations"
@@ -9,6 +10,11 @@ depends_on = None
 
 
 def upgrade() -> None:
+    online.boundary()
+    online.step(_schema, "accounts IN SHARE ROW EXCLUSIVE")
+
+
+def _schema() -> None:
     # Keep a tombstone even when the person goes away. A dangling identity must
     # never turn into a new signup. Only the move can attach a second issuer.
     op.execute("""

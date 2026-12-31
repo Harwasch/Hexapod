@@ -1,6 +1,9 @@
 """Keep provider state separate from the rollback plan. Audit receipts double as deduplication."""
 
+from sqlalchemy import text
+
 from alembic import op
+from app import account_migration as online
 
 revision = "0080_billing"
 down_revision = "0079_data_rights"
@@ -9,12 +12,18 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.execute("ALTER TABLE accounts ADD billing_state jsonb NOT NULL DEFAULT '{}'")
-    op.execute("ALTER TABLE deletion_receipts ADD pending_storage jsonb")
+    online.boundary()
+    if op.get_context().as_sql or not op.get_bind().scalar(
+        text(
+            "SELECT EXISTS (SELECT FROM pg_attribute WHERE attrelid='public.accounts'::regclass AND attname='billing_state' AND NOT attisdropped)"
+        )
+    ):
+        online.step(_schema, "accounts, deletion_receipts IN ACCESS EXCLUSIVE")
+    online.boundary()
     for mode in ("test", "live"):
-        op.execute(f"""CREATE UNIQUE INDEX billing_customer_{mode}
+        online.index(f"""CREATE UNIQUE INDEX billing_customer_{mode}
             ON accounts ((billing_state -> '{mode}' ->> 'customer'))""")
-    op.execute("""CREATE UNIQUE INDEX billing_receipt ON audit_events(target_id)
+    online.index("""CREATE UNIQUE INDEX billing_receipt ON audit_events(target_id)
         WHERE action='billing.webhook'""")
 
     # Both services select the billing mode on their own database connection.
@@ -34,6 +43,11 @@ def upgrade() -> None:
         ELSE state->>'plan' END FROM active), tenant.plan)
     $$
     """)
+
+
+def _schema() -> None:
+    op.execute("ALTER TABLE accounts ADD billing_state jsonb NOT NULL DEFAULT '{}'")
+    op.execute("ALTER TABLE deletion_receipts ADD pending_storage jsonb")
 
 
 def downgrade() -> None:
