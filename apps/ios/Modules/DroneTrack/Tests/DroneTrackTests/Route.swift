@@ -140,6 +140,7 @@ func sortie(_ world: SimulatedWorld, _ scan: SpinScan, seconds: Double, offset: 
       try await drone.takeOff()
       launched = true
     case .land: try await drone.land()
+    case .confirmLanding: try await drone.confirmLanding()
     case .forceLand: try await drone.forceLand()
     case .none: break
     }
