@@ -54,7 +54,7 @@
       if let image = model.previewImage {
         Image(uiImage: image).resizable().scaledToFit()
       } else if LaunchMode.current.isUITest {
-        HexStyle.background
+        HexStyle.bg
       } else {
         TrainingMetalView(surface: model.surface, renderer: model.renderer, paused: showCloud)
       }
@@ -63,7 +63,7 @@
     var body: some View {
       GeometryReader { geometry in
         ZStack {
-          if !model.inPlace { HexStyle.background.ignoresSafeArea() }
+          if !model.inPlace { HexStyle.bg.ignoresSafeArea() }
           if !model.inPlace {
             phonePreview
               .aspectRatio(previewAspect, contentMode: .fit)
@@ -119,8 +119,8 @@
         }
       }
       .labelStyle(.iconOnly)
-      .preferredColorScheme(.dark).foregroundStyle(HexStyle.text)
-      .background(model.inPlace ? Color.clear : HexStyle.background)
+      .preferredColorScheme(.dark).foregroundStyle(HexStyle.ink)
+      .background(model.inPlace ? Color.clear : HexStyle.bg)
       .keepScreenAwake(model.experience.stage.keepsScreenAwake && !closing)
       .task(id: model.experience.stage) { await pollCloud() }
       .onChange(of: queue.states[model.capture.id]) { _, _ in
@@ -185,10 +185,10 @@
 
     private var header: some View {
       HStack {
-        Image(systemName: isResult ? "sparkles" : "iphone").font(.headline)
+        Image(systemName: isResult ? "sparkles" : "iphone").font(.instrument(.label, strong: true))
         Spacer()
         if model.simulated || camera?.simulated == true || LaunchMode.current.isUITest {
-          Text("Simulated").font(.caption)
+          Text("Simulated").font(.instrument(.caption))
         }
         Button { close() } label: {
           Group {
@@ -208,25 +208,25 @@
         }
         Button { model.start() } label: {
           Label("Train on phone", systemImage: "iphone.gen3.radiowaves.left.and.right")
-            .font(.headline).frame(maxWidth: .infinity).frame(height: 56)
-        }.buttonStyle(.borderedProminent).tint(HexStyle.amber).foregroundStyle(.black)
+            .font(.instrument(.label, strong: true)).frame(maxWidth: .infinity).frame(height: 56)
+        }.buttonStyle(.borderedProminent).tint(HexStyle.ink).foregroundStyle(HexStyle.bg)
           .accessibilityIdentifier(TrainingID.begin)
-      }.padding(24).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28))
+      }.padding(24).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: HexStyle.large))
     }
     private func preset(_ title: String, symbol: String, best: Bool, id: String) -> some View {
       Button { model.best = best; UISelectionFeedbackGenerator().selectionChanged() } label: {
-        Label(title, systemImage: symbol).font(.subheadline.weight(.semibold))
+        Label(title, systemImage: symbol).font(.instrument(.body, strong: true))
           .frame(maxWidth: .infinity).frame(height: 48)
-          .background(model.best == best ? HexStyle.teal.opacity(0.25) : Color.white.opacity(0.06),
-            in: RoundedRectangle(cornerRadius: 14))
+          .background(model.best == best ? HexStyle.ink.opacity(0.25) : HexStyle.ink.opacity(0.06),
+            in: RoundedRectangle(cornerRadius: HexStyle.small))
       }.accessibilityIdentifier(id).accessibilityAddTraits(model.best == best ? .isSelected : [])
     }
     private var trainingControls: some View {
       VStack(spacing: 16) {
         HStack(spacing: 18) {
           ZStack {
-            Circle().stroke(Color.white.opacity(0.12), lineWidth: 2)
-            Circle().trim(from: 0, to: CGFloat(model.progress)).stroke(HexStyle.teal,
+            Circle().stroke(HexStyle.ink.opacity(0.12), lineWidth: 2)
+            Circle().trim(from: 0, to: CGFloat(model.progress)).stroke(HexStyle.ink,
               style: StrokeStyle(lineWidth: 2, lineCap: .round)).rotationEffect(.degrees(-90))
             Image(systemName: model.experience.stage == .settling ? "checkmark" : "sparkles")
           }.frame(width: 52, height: 52).accessibilityIdentifier(TrainingID.progress)
@@ -236,8 +236,8 @@
             .accessibilityLabel(model.best ? "Best" : "Quick")
         }
         if model.thermal {
-          Label("Taking it gently", systemImage: "thermometer.medium").font(.caption)
-            .foregroundStyle(HexStyle.muted).accessibilityIdentifier(TrainingID.thermal)
+          Label("Taking it gently", systemImage: "thermometer.medium").font(.instrument(.caption))
+            .foregroundStyle(HexStyle.mute).accessibilityIdentifier(TrainingID.thermal)
         }
         if model.experience.stage == .paused || model.experience.stage == .cooling {
           Button { Task { await model.resume() } } label: { Label("Resume", systemImage: "play.fill") }
@@ -246,12 +246,12 @@
           Button { Task { await model.pause() } } label: { Label("Pause", systemImage: "pause.fill") }
             .frame(minHeight: 48).accessibilityIdentifier(TrainingID.pause)
         }
-      }.padding(20).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24))
+      }.padding(20).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: HexStyle.large))
     }
     private var failure: some View {
       VStack(spacing: 16) {
-        Image(systemName: "sparkles").font(.largeTitle).foregroundStyle(HexStyle.teal)
-        Image(systemName: "exclamationmark.circle").foregroundStyle(.red)
+        Image(systemName: "sparkles").font(.largeTitle).foregroundStyle(HexStyle.ink)
+        Image(systemName: "exclamationmark.circle").foregroundStyle(HexStyle.ink)
           .accessibilityLabel(model.experience.failureTitle(best: model.best))
         if model.best && model.experience.memoryLimited {
           Button("Try Quick", systemImage: "bolt") {
@@ -262,7 +262,7 @@
         Button("Retry", systemImage: "arrow.clockwise") { model.start() }
           .frame(minHeight: 48).accessibilityIdentifier(TrainingID.retry)
       }.frame(maxWidth: .infinity).padding(24)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: HexStyle.large))
     }
     private var resultControls: some View {
       VStack(spacing: 16) {
@@ -273,7 +273,7 @@
           refinementControls
           retryControls
         }
-      }.padding(18).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24))
+      }.padding(18).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: HexStyle.large))
     }
     private var inPlaceControls: some View {
       HStack {
@@ -319,7 +319,7 @@
     }
     @ViewBuilder private var refinementControls: some View {
       if remote?.status == "complete", !selection.cloudAvailable {
-        Label("Opening cloud scan", systemImage: "cloud").font(.caption)
+        Label("Opening cloud scan", systemImage: "cloud").font(.instrument(.caption))
       }
       if !selection.cloudAvailable, remote?.status != "complete" {
         Button {
@@ -333,13 +333,13 @@
             .overlay(alignment: .topLeading) {
               Image(systemName: "sparkles").font(.system(size: 10)).offset(x: 8, y: -4)
             }.frame(maxWidth: .infinity).frame(height: 48)
-        }.buttonStyle(.borderedProminent).tint(HexStyle.amber).foregroundStyle(.black)
+        }.buttonStyle(.borderedProminent).tint(HexStyle.ink).foregroundStyle(HexStyle.bg)
           .accessibilityIdentifier(TrainingID.refine).disabled(refining || cloudRunning)
       }
       if let paused = PausedUploadLabel(queue.states[model.capture.id] ?? model.capture.upload) {
-        paused.font(.caption).accessibilityIdentifier(TrainingID.refineProgress)
+        paused.font(.instrument(.caption)).accessibilityIdentifier(TrainingID.refineProgress)
       } else if remote != nil || refining || cloudRunning {
-        Label(cloudLabel, systemImage: "icloud.and.arrow.up").font(.caption)
+        Label(cloudLabel, systemImage: "icloud.and.arrow.up").font(.instrument(.caption))
           .accessibilityElement(children: .ignore)
           .accessibilityLabel(cloudLabel)
           .accessibilityIdentifier(TrainingID.refineProgress)
@@ -375,7 +375,7 @@
     private func sourceButton(_ source: SplatSelection.Source, label: String, symbol: String, id: String) -> some View {
       Button { selection.select(source); UISelectionFeedbackGenerator().selectionChanged() } label: {
         Image(systemName: symbol).frame(width: 48, height: 48)
-          .background(selection.source == source ? HexStyle.teal.opacity(0.25) : Color.clear, in: Capsule())
+          .background(selection.source == source ? HexStyle.ink.opacity(0.25) : Color.clear, in: Capsule())
       }.accessibilityLabel(label).accessibilityIdentifier(id)
         .accessibilityAddTraits(selection.source == source ? .isSelected : [])
     }

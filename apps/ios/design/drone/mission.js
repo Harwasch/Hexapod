@@ -234,7 +234,7 @@ function missionGuide({ params, show, next, icon }) {
     if (mode === "listening") {
       row.innerHTML = wave;
       label(
-        button(row, "", () => next(), "round white"),
+        button(row, "", () => next(), "round send"),
         "Finish speaking",
       ).innerHTML = icon("M6 6h12v12H6Z");
       return;
@@ -262,10 +262,14 @@ function missionGuide({ params, show, next, icon }) {
       button(row, "", () => show("listening"), "round speak"),
       "Speak mission",
     ).innerHTML = mic;
-    const send = label(button(row, "", submit, "round white"), "Review request");
+    const send = label(button(row, "", submit, "round send"), "Review request");
     send.innerHTML = icon("M12 20V4M5 11l7-7 7 7");
     field.oninput = () => {
       send.hidden = !field.value.trim();
+      if (!CSS.supports("field-sizing", "content")) {
+        field.style.height = "auto";
+        field.style.height = field.scrollHeight + "px";
+      }
     };
     field.oninput();
   }
@@ -808,7 +812,8 @@ function missionGuide({ params, show, next, icon }) {
     if (["mission", "listening", "thinking", "unclear", "landed"].includes(mode)) {
       const w = main.clientWidth,
         h = main.clientHeight;
-      const k = Math.min(w * 0.188, h * (kind === "room" ? 0.088 : 0.098));
+      // Fit the whole rotating property between the side insets.
+      const k = Math.min(w * 0.132, h * (mode === "landed" ? 0.068 : 0.088));
       if (mode === "landed") scene.style.setProperty("--fade", foot.offsetTop + "px");
       photo(
         scene,

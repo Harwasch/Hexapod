@@ -118,6 +118,10 @@ export function roomSurfaces(
   const fused = new Set<string>();
   const timers = new Set<ReturnType<typeof setTimeout>>();
 
+  /** Scenes of the place that are not the one on screen. */
+  function hide(hidden: ReadonlySet<string>) {
+    for (const session of sessions.values()) session.group.visible = !hidden.has(session.sensor);
+  }
   function drop(identity: string) {
     const session = sessions.get(identity);
     if (!session) return;
@@ -384,6 +388,7 @@ export function roomSurfaces(
   }
   return {
     group,
+    hide,
     receive,
     place,
     settle,

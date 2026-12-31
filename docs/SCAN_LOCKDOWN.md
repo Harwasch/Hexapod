@@ -50,7 +50,7 @@ sign-in opens the same places on any device. Until then the saved key keeps work
 | Open      | An empty place owned by the guest account, and one key for it, kept by that browser for 24 hours                  |
 | Scan      | The live room and GPU make the quick 3D; the recording is stored; no detailed build                               |
 | Save      | Signing in moves the place and its recordings to the account, ends its camera keys, and starts the detailed build |
-| Not saved | Erased, files included, by the retention pass after 24 hours                                                      |
+| Not saved | Erased, files included, by the first retention pass after 24 hours                                                |
 
 A visitor's key opens that one place and nothing else, and nobody else can open or list it.
 Limits: 5 places in a burst from one network and one more each 5 minutes, `GUEST_SCANS_PER_DAY`

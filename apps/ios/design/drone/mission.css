@@ -57,12 +57,11 @@
   width: 52px;
   height: 52px;
   border-radius: 50%;
-  background: #353838;
+  background: var(--line);
 }
-.round.white,
+.round.send,
 .request:has([hidden]) .speak {
-  background: var(--ink);
-  color: var(--bg);
+  box-shadow: inset 0 0 0 1.5px #f5f4f059;
 }
 .wave {
   display: inline-flex;
@@ -110,16 +109,18 @@
   position: absolute;
   right: 20px;
   top: 18%;
-  padding: 3px;
+  padding: 4px;
+  border-radius: 99px;
   gap: 0;
 }
 .views button {
   padding: 0 12px;
-  border-radius: 17px;
-  font-size: calc(15px * var(--type));
+  border-radius: 99px;
+  font-size: calc(13px * var(--type));
+  font-weight: 600;
 }
 .views [aria-pressed="true"] {
-  background: #3a3d3c;
+  background: var(--line);
 }
 .numbers {
   justify-content: space-between;
@@ -205,7 +206,6 @@
     visibility: hidden;
     pointer-events: none;
     opacity: 0;
-    transform: translateY(4px);
   }
 }
 .ask-title,
@@ -249,12 +249,12 @@
 }
 .question .pair-actions button {
   min-height: 50px;
-  border-radius: 14px;
+  border-radius: 12px;
   font-size: calc(17px * var(--type));
   white-space: nowrap;
-  background: #373b3a;
+  background: var(--line);
   color: var(--ink);
-  box-shadow: inset 0 0 0 1px #868987;
+  box-shadow: inset 0 0 0 1px #f5f4f059;
 }
 .mute {
   display: block;
@@ -303,8 +303,11 @@
   .areas {
     font-size: calc(13px * var(--type));
   }
+  [data-state="explore"] h1 {
+    font-size: min(calc(24px * var(--type)), 30px);
+  }
   .question {
-    margin-bottom: 18px;
+    margin-bottom: 20px;
     padding: 6px 10px 0;
   }
   .visuals {
@@ -402,13 +405,17 @@ footer {
     font-size: 17px;
   }
 }
+/* Keep the camera fade behind the heading when the flight overlay fades out. */
+[data-ask] #world {
+  mask-image: linear-gradient(#0001, #0006 20%, black 37%);
+}
 [data-ask] #overlay {
   mask-image: linear-gradient(transparent 15%, black 26%);
 }
 [data-guide="landed"] #world {
   mask-image: linear-gradient(
-    transparent 13%,
-    black 27%,
+    transparent 18%,
+    black 32%,
     black calc(var(--fade) - 64px),
     transparent var(--fade)
   );

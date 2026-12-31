@@ -7,6 +7,13 @@
   #endif
   import simd
 
+  extension MTLClearColor {
+    /// Match the app ground on the saved viewer's BGRA8Unorm surface.
+    public static var scanGround: MTLClearColor {
+      MTLClearColor(red: 14 / 255, green: 15 / 255, blue: 15 / 255, alpha: 1)
+    }
+  }
+
   func bindRoomCuts(_ cuts: [RoomSlab], encoder: any MTLRenderCommandEncoder, vertex: Bool) {
     // Always bind a valid address even for an inactive cutaway.
     func bind(_ ptr: UnsafeRawPointer, _ length: Int) {
@@ -241,8 +248,7 @@
       let pass = MTLRenderPassDescriptor()
       pass.colorAttachments[0].texture = color
       pass.colorAttachments[0].loadAction = camera == nil ? .clear : .dontCare
-      pass.colorAttachments[0].clearColor = MTLClearColor(
-        red: 0.018, green: 0.03, blue: 0.035, alpha: 1)
+      pass.colorAttachments[0].clearColor = .scanGround
       pass.colorAttachments[0].storeAction = .store
       pass.depthAttachment.texture = depth
       pass.depthAttachment.clearDepth = 1

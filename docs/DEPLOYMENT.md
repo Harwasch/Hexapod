@@ -479,7 +479,7 @@ on `/worlds-data`; deploys, host migrations and failures still require a cold bo
 Deploy with the existing single-replica/`--ha=false` policy so separate machines do
 not acquire independent Worlds ledgers.
 
-**Cost:** one `shared-cpu-1x`, 2 GB API machine is always on and billed for the full
+**Cost:** one `shared-cpu-2x`, 2 GB API machine is always on and billed for the full
 month, plus its storage. The previous estimate based on only a few awake hours per
 day no longer applies. Worker and research machines still exit after five idle
 minutes (`WORKER_IDLE_EXIT_S=300`, `RESEARCH_IDLE_EXIT_S=300`) and wake when work is
@@ -1946,6 +1946,10 @@ place's models that need it.
 `realign-scan` (`ids`: scans) lines a finished scan up with its place's other scans again,
 for one whose build ran out of time to. The dry run prints how each comparison came out; with
 `apply` it moves the scan and prints the batch that undoes it.
+
+`fill-photos` (`ids`: scans) adds the photos a scan lost while it was recorded, from its upload,
+then lines it up again. Builds do this by themselves since 2026-12-30; this is for older scans.
+CPU only. `python -m app.scripts.fullres_photo --undo` takes the photos out again.
 
 `offload-previews` (`ids`: places) moves those places' finished models from the database to
 object storage (see "Finished models in R2" above; `PREVIEW_OFFLOAD` must be on). Each file is

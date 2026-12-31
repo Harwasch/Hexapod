@@ -11,7 +11,7 @@ import time
 from packages import IOS, simulator_destination
 
 
-SMOKE_TESTS = ('testRecordUploadAndOpenCapture', 'testSettingsLiveSplatToggle')
+SMOKE_TESTS = ('testRecordUploadAndOpenCapture', 'testReviewBoards', 'testScanWarnings', 'testPlaceStates', 'testExpert', 'testSettingsLiveSplatToggle')
 
 
 def ui_command(destination, ios=IOS, products=None):

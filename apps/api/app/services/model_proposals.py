@@ -36,6 +36,7 @@ from app.services import model_edits, place_frames
 from app.services.errors import ConflictError
 from app.services.model_judge import FrameRef, Judge, JudgeRequest, JudgeResult, Region, check
 from app.services.model_ratchet import assess
+from app.services.scene_history import hidden_publishers, publisher
 from app.storage import ObjectStorage
 
 RESERVE_CAP = 500
@@ -264,11 +265,15 @@ def feedback(db: Session, storage: ObjectStorage, scene_id: UUID) -> dict[str, A
         return {"run": None, "worstRegions": [], "overlays": []}
     run = db.get(LibraryEntry, (scene_id, "agent", f"judge/{pointer.data['run']}", 1))
     assert run is not None
+    # An error map is drawn over all of a run's photos.
+    hidden = hidden_publishers(db, scene_id)
+    whole = all(publisher(row["ref"]) not in hidden for row in run.data["renders"])
+    overlays = run.data["overlays"] if whole else []
     return {
         "run": pointer.data["run"],
         "at": run.data["at"],
         "worstRegions": run.data["regions"],
-        "overlays": [place_frames.signed(storage, scene_id, key) for key in run.data["overlays"]],
+        "overlays": [place_frames.signed(storage, scene_id, key) for key in overlays],
         "expiresInSeconds": place_frames.LINK_SECONDS,
     }
 
@@ -281,8 +286,11 @@ def renders(
     if entry is None:
         return []
     root = f"scenes/{scene_id}/agent/judge/{run}/"
+    hidden = hidden_publishers(db, scene_id)
     pairs = []
     for row in entry.data["renders"]:
+        if publisher(row["ref"]) in hidden:
+            continue
         if not (row["photo"].startswith(root) and row["render"].startswith(root)):
             continue
         pairs.append(

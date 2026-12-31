@@ -38,7 +38,16 @@ import Testing
     contentsOf: ios.appendingPathComponent("App/ScanViewer.swift"), encoding: .utf8)
   let tests = try String(
     contentsOf: ios.appendingPathComponent("UITests/HexUITests.swift"), encoding: .utf8)
-  for id in ["viewer.canvas", "viewer.cutaway", "viewer.close", "viewer.screen"] {
+  let place = try String(
+    contentsOf: ios.appendingPathComponent("App/PlaceScreen.swift"), encoding: .utf8)
+  // The standalone globe viewer still dismisses itself. The place closes to Places.
+  #expect(viewer.contains("viewer.close"))
+  let expert = try String(contentsOf: ios.appendingPathComponent("App/ExpertSheet.swift"), encoding: .utf8)
+  #expect(expert.contains("viewer.cutaway") && tests.contains("viewer.cutaway"))
+  for id in ["place.back", "place.more", "expert.open", "viewer.center"] {
+    #expect(place.contains("\"\(id)\"") && tests.contains("\"\(id)\""))
+  }
+  for id in ["viewer.canvas", "viewer.screen"] {
     #expect(viewer.contains("\"\(id)\"") && tests.contains("\"\(id)\""))
   }
   #expect(viewer.contains("preferredFramesPerSecond = 60"))
@@ -100,7 +109,7 @@ import Testing
   #expect(lifecycle.contains("guard phase == .active"))
 }
 
-@Test func modelStopAndGalleryUsePostersAndFolderReconstruction() throws {
+@Test func modelStopUsesLocalGeometryWithPosterFallbackAndGalleryKeepsFolderReconstruction() throws {
   let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
   func read(_ name: String) throws -> String {
     try String(contentsOf: app.appendingPathComponent(name + ".swift"), encoding: .utf8)
@@ -112,11 +121,36 @@ import Testing
   let camera = try read("ARCameraView")
   #expect(camera.contains("trackCamera(view.session)") && camera.contains("view.session.delegate = nil"))
   let screen = try read("CameraScreen")
-  #expect(screen.contains("visible && !building") && screen.contains("CaptureThumbnail("))
+  #expect(screen.contains("visible && !building"))
+  #expect(screen.contains("AfterStopPreview(capture: capture, state: preview, viewer: viewer,"))
+  let preview = try read("AfterStopPreview")
+  #expect(preview.contains("busy: ModelQueue.shared.active != nil"))
+  #expect(preview.contains("AfterStop.cover(surface: local?.surface"))
+  let poster = try read("Support/CapturePreview")
+  #expect(poster.contains("still_00000000.jpg") && preview.contains("Image(uiImage: thumbnail)"))
+  #expect(screen.contains("CapturePreview.image(directory: directory)"))
+  #expect(screen.contains("thumbnailDirectory == directory"))
   let gallery = try read("HomeScreen")
   #expect(gallery.contains("ScanPlace.grouped(next)"))
-  #expect(gallery.contains("ScanViewer(capture: row.local, source: selected, embedded: true"))
-  #expect(gallery.contains("if ModelQueue.shared.active != nil { CaptureThumbnail("))
+  let place = try read("PlaceScreen")
+  #expect(place.contains("ScanViewer(capture: capture.local, source: source(capture), placeViewer: viewer)"))
+  #expect(place.contains("if ModelQueue.shared.active != nil { CaptureThumbnail("))
+  #expect(!gallery.contains("capture.viewer") && !gallery.contains("CaptureDetailScreen"))
+  let tiles = try read("PlacesGallery")
+  #expect(!tiles.contains("ScanViewer(") && tiles.contains("Image(uiImage: picture)"))
+  #expect(tiles.contains("ModelQueue.shared.active == nil") && tiles.contains("GalleryPreviews.shared.picture"))
+  #expect(tiles.contains("GalleryRequest.ordered") && tiles.contains("else if visible {"))
+  let renderer = try read("GalleryRenderer")
+  #expect(renderer.contains("ScanMeshRenderer(device: device, viewer: true)"))
+  #expect(renderer.contains("command.waitUntilCompleted()") && !renderer.contains("MTKView"))
+  #expect(tiles.contains("CaptureThumbnail(video: latest.video"))
+  #expect(tiles.contains("onScrollVisibilityChange") && !tiles.contains("places.prefix(4)"))
+  #expect(gallery.contains("RoomThumbnail()") && tiles.contains(#"Image("EmptyRoom")"#))
+  #expect(gallery.contains("storage = PlaceStatus.storage(bytes)"))
+  #expect(try read("PlaceDock").contains("still.picture.caption(now:"))
+  #expect(try read("ExpertSheet").contains("if let kind = active.typeLabel"))
+  #expect(place.contains("if lineData.hasActivity"))
+  #expect(try read("ActivityCanvas").contains("status.title(date: Date(timeIntervalSince1970: visit.start))"))
   #expect(gallery.contains(#".accessibilityLabel("On-phone model")"#))
   #expect(try read("Support/CapturePreview").contains("CGImageSourceCreateThumbnailAtIndex"))
 }
@@ -128,4 +162,37 @@ import Testing
   let condition = camera[pending.upperBound...].prefix { $0 != ")" }
   #expect(condition.contains("building"))
   #expect(camera.contains("if ready && visible && model.scanRequested"))
+}
+
+@Test func openingAPlaceNeverOverridesTheSelectedLayerForWallCuts() throws {
+  let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+  let viewer = try String(contentsOf: app.appendingPathComponent("ScanViewer.swift"), encoding: .utf8)
+  #expect(!viewer.contains("controls.select(.mesh)"))
+  #expect(viewer.contains("layer.needsMesh(cloudFormat: source?.format)"))
+  #expect(viewer.contains("scene = cloud"))
+  #expect(viewer.contains("alignedRoom: frame.aligned ? room : nil"))
+  #expect(viewer.contains("textured?.walls.canCut"))
+  #expect(viewer.contains("material.cullMode = .back"))
+  #expect(viewer.contains("material.isDoubleSided = faces == .doubleSided"))
+  #expect(viewer.contains("var faces: TexturedWalls.Faces? = nil"))
+  #expect(viewer.contains("faces: placeViewer.map"))
+  #expect(viewer.contains("TexturedModel(local.scene, kind: .phoneUSDZ)"))
+  #expect(viewer.contains("TexturedModel(model, kind: .cloudGLB)"))
+  let change = try #require(viewer.range(of: "if let faces, view.scene !== scene || appliedFaces != faces"))
+  let camera = try #require(viewer[change.upperBound...].range(of: "if view.scene !== scene {"))
+  let materials = viewer[change.upperBound..<camera.lowerBound]
+  #expect(!materials.contains("orbit =") && !materials.contains("view.scene ="))
+  #expect(materials.contains("for material in geometry.materials"))
+  let afterStop = try String(contentsOf: app.appendingPathComponent("AfterStopPreview.swift"), encoding: .utf8)
+  let preview = try #require(afterStop.range(of: "TexturedView(scene: model"))
+  #expect(!afterStop[preview.upperBound...].prefix(while: { $0 != ")" }).contains("faces:"))
+}
+
+@Test func galleryRetriesOnlyMissingPicturesWhenRecoveryFinishes() throws {
+  let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+  let gallery = try String(contentsOf: app.appendingPathComponent("PlacesGallery.swift"), encoding: .utf8)
+  let key = try #require(gallery.range(of: "let requests = PreviewLoad("))
+  let task = try #require(gallery.range(of: ".task(id: requests,"))
+  #expect(gallery[key.upperBound..<task.lowerBound].contains("revision: CaptureUploadQueue.shared.uploadRevision"))
+  #expect(gallery[task.upperBound...].contains("for request in requests.rooms where pictures[request] == nil"))
 }

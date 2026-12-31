@@ -1,5 +1,10 @@
 # Drone walkthrough
 
+The iPhone camera shows **Drone** only while idle with the hidden `drone` preference enabled.
+The default destination is a **Simulated** room. The host can supply a console with
+`makeDroneConsole`, which runs on tap. In Debug, `-drone YES --drone` selects the classic
+walkthrough after that same tap. No launch observer opens a screen.
+
 Open index.html directly in a portrait browser. The request, speech, places, batteries, flight and
 transfers are local simulations. No permissions or internet connection are needed.
 
@@ -16,9 +21,9 @@ The same hook takes a transcript while Listening. Stop remains available through
 An unanswered offer returns once on landing. The next battery has a separate review.
 
 Use `?still&property#question`, `?still&factory#volume` or `?still#unanswered` for frozen views.
-The mission state list is in mission-review.mjs. The separate SwiftUI DEBUG previews live in
+The mission state list is in mission-review.mjs. The SwiftUI rehearsal and DEBUG previews live in
 `App/Drone/Apple/MissionPreview.swift`. They show the design using the local Metal point renderer
-and skip the pairing and file-transfer steps.
+and simulate pairing and saving.
 
 Open `?classic` to start at Spin. Drag the room to orbit or pinch to zoom. Release to resume following.
 Pull a wall, hold for one second and slide the thumb to the far end. Enter activates the focused control. Arrow keys move a focused edge.
@@ -27,7 +32,7 @@ Pull a wall, hold for one second and slide the thumb to the far end. Enter activ
   or `?reduce` for minimal motion. The system Reduce Motion preference also works.
 - Open `?unknown` to resume without landing confirmation. Use `?reconnect` or `?blocked` to
   interrupt the flight. Drag the box aside or press Land here. The corresponding iOS DEBUG
-  previews use `--drone` with `--drone-unknown`, `--drone-reconnect` or `--drone-blocked`.
+  previews use `-drone YES --drone` with `--drone-unknown`, `--drone-reconnect` or `--drone-blocked`.
   They are visual fixtures only and send no aircraft commands.
 - Append `?still#explore` to inspect a single state. All state names are in flow.js.
 - A light impact accompanies an edge release or placement. Pair confirmation and the end of the
@@ -45,6 +50,15 @@ out="$HOME/.cache/drone-scan/out/d/review"
 ~/.cache/drone-scan/bin/compile node apps/ios/design/drone/walk.mjs "$out"
 ```
 
-Instrument Sans and its OFL notice come from the phone redesign. The shim copies can be
-removed when the redesign lands by pointing the CSS at App/Fonts and removing the duplicate
-font registrations in project.yml.
+The app and rehearsal share For the iPhone comparison use Firefox. The camera plates use the room artwork in
+`redesign/Scene.dc.html` with the current CameraScreen controls. The review captures
+camera off and on and ten property states at each size and text scale. The mission
+check exercises all three sites, equal answer styling and the 75 pt clearance to Stop.
+
+```sh
+out="$HOME/.cache/drone-scan/out/ios-hook"
+~/.cache/drone-scan/bin/compile timeout 280 node apps/ios/design/drone/ios-review.mjs "$out"
+~/.cache/drone-scan/bin/compile timeout 280 node apps/ios/design/drone/mission-check.mjs
+```
+
+Instrument Sans and its OFL notice in `App/Fonts`.

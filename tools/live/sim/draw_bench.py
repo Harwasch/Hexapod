@@ -1,6 +1,6 @@
 """Time every step before the picture model on a made-up place of real scan size.
 
-    heavy uv run python -m sim.draw_bench [--no-mesh] [--cpu-limit 4]
+    heavy uv run python -m sim.draw_bench [--no-mesh] [--worldverse --live 3]
 
 The default models a five-second capture wait. Steps overlap, so process CPU
 per step includes concurrent work. For a shared CPU run inside a quota scope:
@@ -25,6 +25,7 @@ import numpy as np
 from draw import build, worker, worldverse
 from draw.contract import TARGET, Camera
 from draw.frames import Evidence, Frame
+from draw.scene import SceneCache, original_jpeg
 from draw.steps import step
 from protocol import Packet
 from register.mesh import native
@@ -118,8 +119,9 @@ def place(scans: int, parts: int, triangles: int, photo_mesh: bool = True) -> tu
     blobs: dict = {}
     room = boxes(rng)
     area = sum(2 * (s[0] * s[1] + s[1] * s[2] + s[0] * s[2]) for _, s in room)
-    step = (2 * area / triangles) ** 0.5
-    for i in range(parts if photo_mesh else 1):
+    count = parts if photo_mesh else 1
+    step = (2 * area * count / triangles) ** 0.5
+    for i in range(count):
         pieces, n = [], 0
         for lo, size in room:
             p, f = grid(lo, size, step)
@@ -128,6 +130,15 @@ def place(scans: int, parts: int, triangles: int, photo_mesh: bool = True) -> tu
         points = np.concatenate([p for p, _ in pieces])
         points = points + rng.normal(0, 0.008, points.shape)
         faces = np.concatenate([f for _, f in pieces])
+        # Integer grid sizes round down. Split faces at an edge midpoint
+        # to reach the requested total without changing the surface.
+        goal = triangles // count + int(i < triangles % count)
+        while len(faces) < goal:
+            n = min(goal - len(faces), len(faces))
+            a, b, c = faces[:n].T
+            m = np.arange(len(points), len(points) + n)
+            points = np.vstack([points, (points[a] + points[b]) / 2])
+            faces = np.vstack([faces[n:], np.column_stack([a, m, c]), np.column_stack([m, b, c])])
         if not photo_mesh:
             for j, chunk in enumerate(np.array_split(faces, 1400)):
                 ids, indices = np.unique(chunk.ravel(), return_inverse=True)
@@ -198,13 +209,38 @@ class ReachedRemote(Exception):
 
 async def main(args: argparse.Namespace) -> None:
     native()  # The production image has already built the library.
-    rows, blobs = place(args.scans, args.parts, 46_000, not args.no_mesh)
+    rows, blobs = place(args.scans, args.parts, 320_000, not args.no_mesh)
+    # All simulated photos share pixels, but each has its own lens, pose and depth.
+    small = {}
+    if args.scans:
+        example = original_jpeg(blobs[rows[-1]["version"]])
+        rgb = cv2.imdecode(np.frombuffer(example, "B"), cv2.IMREAD_COLOR)
+        assert rgb is not None
+        thumb = cv2.imencode(".jpg", cv2.resize(rgb, (240, 320)))[1].tobytes()
+        small = {
+            r["version"]: blobs[r["version"]][: -len(example)] + thumb
+            for r in rows
+            if r["layer"] == "photo"
+        }
+    cache = SceneCache()
+    cold = await measure(args, rows, blobs, small, cache, "cold")
+    warm = await measure(args, rows, blobs, small, cache, "warm")
+    assert cold == warm
+
+
+async def measure(
+    args: argparse.Namespace, rows: list, blobs: dict, small: dict, cache: SceneCache, state: str
+) -> list:
+
     live = cameras(args.live)
     target = look(np.array([W / 2, 1.5, 1.0]), np.array([W / 2, 0.9, D - 2]), *TARGET, 800)
     end = datetime.now(UTC) + timedelta(seconds=args.deadline)
     engine = worldverse.WorldVerse("simulation", end)
+    simulated = worker.Simulated("atlas")
+    simulated.max_photos = worker.Atlas.max_photos
     client = MagicMock(spec=worker.Client)
-    client.get.return_value = rows
+    client.get.return_value = {"scans": [], "elements": rows}
+    client.scan_cache = cache
     lens = {k: getattr(target, k) for k in ("width", "height", "fx", "fy", "cx", "cy")}
     client.post.side_effect = [
         {"camera": {**lens, "pose": target.to_pose7()}},
@@ -219,6 +255,13 @@ async def main(args: argparse.Namespace) -> None:
         await asyncio.sleep(args.latency)
         return blobs[version]
 
+    async def thumbnail(version: int) -> bytes:
+        await asyncio.sleep(args.latency)
+        return small[version]
+
+    async def original(version: int) -> bytes:
+        return original_jpeg(await read(version))
+
     async def capture(instant: int, hidden: str | None) -> Evidence:
         await asyncio.sleep(args.capture_wait)
         return Evidence(live, [], None, frozenset())
@@ -230,6 +273,8 @@ async def main(args: argparse.Namespace) -> None:
         raise ReachedRemote
 
     client.preview.side_effect = read
+    client.thumbnail.side_effect = thumbnail
+    client.original.side_effect = original
     client.evidence.side_effect = capture
     job = worker.Job(client, claim, estimate)
     times: dict[str, dict[str, float]] = {}
@@ -250,36 +295,51 @@ async def main(args: argparse.Namespace) -> None:
     start = time.process_time(), time.perf_counter()
     with patch.object(worker, "step", timed), patch.object(build, "step", timed):
         async with asyncio.timeout(min(args.deadline, 240)):
-            bundle, _, _ = await job.prepare(engine)
+            bundle, _, _ = await job.prepare(engine if args.worldverse else simulated)
     times["claim_to_drawing"] = elapsed(start)
-    with patch.object(worldverse, "_request", remote):
-        async with timed("worldverse_cpu"):
-            try:
-                await engine.draw(bundle)
-            except ReachedRemote:
-                pass
+    if args.worldverse:
+        with patch.object(worldverse, "_request", remote):
+            async with timed("worldverse_cpu"):
+                try:
+                    await engine.draw(bundle)
+                except ReachedRemote:
+                    pass
     total = elapsed(start)
+    photos = [
+        (p.source, p.sensor_id, p.captured_at, p.camera.cx, p.camera.cy) for p in bundle.photos
+    ]
+    assert client.thumbnail.await_count == (args.scans if state == "cold" else 0)
+    assert client.original.await_count == len(
+        {p.captured_at for p in bundle.photos if p.source == "scan"}
+    )
     print(
         json.dumps(
             {
                 "live": args.live,
-                "scans": min(128, args.scans),
+                "scans": args.scans,
+                "state": state,
+                "thumbnails": client.thumbnail.await_count,
+                "originals": client.original.await_count,
                 "triangles": len(bundle.mesh.triangles) if bundle.mesh else 0,
-                "photos": [(p.source, p.sensor_id, p.captured_at) for p in bundle.photos],
+                "photos": len(photos),
                 "peak_mb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024,
                 "seconds": times,
                 "total": total,
             },
         )
     )
-    if args.cpu_limit and (total["cpu"] > args.cpu_limit or times["worldverse_cpu"]["cpu"] > 1):
+    if args.cpu_limit and (
+        total["cpu"] > args.cpu_limit or (args.worldverse and times["worldverse_cpu"]["cpu"] > 1)
+    ):
         raise SystemExit("CPU budget exceeded")
+    return photos
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--live", type=int, default=3)
-    parser.add_argument("--scans", type=int, default=128)
+    parser.add_argument("--worldverse", action="store_true", help="include offline path packaging")
+    parser.add_argument("--live", type=int, default=0)
+    parser.add_argument("--scans", type=int, default=400)
     parser.add_argument("--parts", type=int, default=7)
     parser.add_argument("--latency", type=float, default=0.15)
     parser.add_argument("--capture-wait", type=float, default=5)

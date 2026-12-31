@@ -30019,6 +30019,29 @@
             },
             "title": "Parcelids",
             "type": "array"
+          },
+          "videoReceivedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Videoreceivedat"
+          },
+          "videoUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Videourl"
           }
         },
         "required": [
@@ -30043,8 +30066,15 @@
             "default": "received",
             "title": "Status",
             "type": "string"
+          },
+          "video": {
+            "title": "Video",
+            "type": "string"
           }
         },
+        "required": [
+          "video"
+        ],
         "title": "ScanRequestReceived",
         "type": "object"
       },
@@ -36500,6 +36530,113 @@
           "revision"
         ],
         "title": "VersionReference",
+        "type": "object"
+      },
+      "VideoFinish": {
+        "additionalProperties": false,
+        "properties": {
+          "parts": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Parts",
+            "type": "array"
+          },
+          "token": {
+            "pattern": "^[A-Za-z0-9_-]{20,64}$",
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "parts"
+        ],
+        "title": "VideoFinish",
+        "type": "object"
+      },
+      "VideoLink": {
+        "additionalProperties": false,
+        "properties": {
+          "token": {
+            "pattern": "^[A-Za-z0-9_-]{20,64}$",
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "VideoLink",
+        "type": "object"
+      },
+      "VideoStart": {
+        "additionalProperties": false,
+        "properties": {
+          "size": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 1000000000.0,
+            "title": "Size",
+            "type": "integer"
+          },
+          "token": {
+            "pattern": "^[A-Za-z0-9_-]{20,64}$",
+            "title": "Token",
+            "type": "string"
+          },
+          "type": {
+            "default": "video/mp4",
+            "maxLength": 100,
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "size"
+        ],
+        "title": "VideoStart",
+        "type": "object"
+      },
+      "VideoStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "received": {
+            "title": "Received",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "received"
+        ],
+        "title": "VideoStatus",
+        "type": "object"
+      },
+      "VideoUpload": {
+        "additionalProperties": false,
+        "description": "Where each part of the video goes: `size` bytes each, the last one what is left.",
+        "properties": {
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "urls": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Urls",
+            "type": "array"
+          }
+        },
+        "required": [
+          "size",
+          "urls"
+        ],
+        "title": "VideoUpload",
         "type": "object"
       },
       "Waiting": {
@@ -60034,6 +60171,222 @@
           }
         },
         "summary": "Create",
+        "tags": [
+          "scan-requests"
+        ]
+      }
+    },
+    "/api/v1/scan-requests/video": {
+      "post": {
+        "description": "Where to send a video of the space. The private link's token is the only credential.",
+        "operationId": "start_video_api_v1_scan_requests_video_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VideoStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoUpload"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "summary": "Start Video",
+        "tags": [
+          "scan-requests"
+        ]
+      }
+    },
+    "/api/v1/scan-requests/video/finish": {
+      "post": {
+        "description": "The parts are in: keep the video with its request.",
+        "operationId": "finish_video_api_v1_scan_requests_video_finish_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VideoFinish"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "summary": "Finish Video",
+        "tags": [
+          "scan-requests"
+        ]
+      }
+    },
+    "/api/v1/scan-requests/video/status": {
+      "post": {
+        "description": "Whether the video is in: what the computer waits for while the phone sends it.",
+        "operationId": "video_status_api_v1_scan_requests_video_status_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VideoLink"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "summary": "Video Status",
         "tags": [
           "scan-requests"
         ]

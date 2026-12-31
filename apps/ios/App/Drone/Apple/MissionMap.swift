@@ -1,4 +1,4 @@
-#if os(iOS) && DEBUG
+#if os(iOS) && canImport(SwiftUI)
   import SwiftUI
 
   // Display geometry only. No mission, telemetry, persistence or control dependencies.
@@ -142,8 +142,8 @@
     var walked: Double?
     @State private var start: Double?
     private var place: MissionPlace { plan.place }
-    private let ink = Color(red: 245 / 255, green: 244 / 255, blue: 240 / 255)
-    private let warm = Color(red: 1, green: 207 / 255, blue: 135 / 255)
+    private let ink = HexStyle.ink
+    private let warm = HexStyle.caution
     var body: some View {
       GeometryReader { proxy in
         let size = proxy.size
@@ -233,7 +233,7 @@
         c.fill(disk, with: .color(.black.opacity(0.88)))
         c.stroke(disk, with: .color(color), lineWidth: 1.5)
         c.draw(
-          Text(text).font(.custom("InstrumentSans-SemiBold", size: 15)).foregroundColor(color),
+          Text(text).font(.instrument(.body, strong: true)).foregroundColor(color),
           at: p)
       }
       var border = polygon(plan.boundary)

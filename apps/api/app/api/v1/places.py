@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 import numpy as np
 from fastapi import APIRouter, Request, Response
 from PIL import Image
-from sqlalchemy import String, cast, func, select
+from sqlalchemy import String, cast, func, select, union
 from sqlalchemy.orm import Session
 
 from app.api import gate
@@ -53,7 +53,7 @@ from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.phone_device import check_scan, device_hash
 from app.services.place_transfer import append_rebased, belongs, rebase, without_visit
 from app.services.relocalize import Array, Fit, View, apply, matrix, place_fit, pose_of, solve
-from app.services.scene_history import visible_elements
+from app.services.scene_history import deleted_sensors, visible_elements
 
 place_router = APIRouter(prefix="/places", tags=["places"])
 router = APIRouter(prefix="/scenes", tags=["scenes"])
@@ -109,13 +109,12 @@ def unregistered(place: UUID) -> Any:
     Approximate and hand-placed scenes are shown, but they never seed a match: a fit to
     them would inherit a GPS or hand guess as if it were measured.
     """
-    return select(cast(SceneScan.sensor_id, String)).where(
+    guessed = select(SceneScan.sensor_id).where(
         SceneScan.scene_id == place,
         SceneScan.sensor_id.is_not(None),
-        (SceneScan.result == "unregistered")
-        | SceneScan.deleted_at.is_not(None)
-        | SceneScan.placement.in_(("approximate", "hand")),
+        (SceneScan.result == "unregistered") | SceneScan.placement.in_(("approximate", "hand")),
     )
+    return select(cast(union(deleted_sensors(place), guessed).subquery().c[0], String))
 
 
 def current_keyframes(place: UUID) -> Any:

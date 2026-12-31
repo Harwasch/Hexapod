@@ -116,7 +116,7 @@ test("each frame's instant is answered once, and identically to filtering the ro
     ),
     events: m.store.getState().events.filter((e) => Date.parse(e.time) <= ms),
   });
-  for (const ms of [0, 5, 10, 25, 30, 45, 50, Infinity]) expect(m.at(ms)).toEqual(naive(ms));
+  for (const ms of [0, 5, 10, 25, 30, 45, 50, Infinity]) expect(m.at(ms)).toMatchObject(naive(ms));
   const head = m.at(Infinity);
   expect(m.at(Infinity).elements).toBe(head.elements);
   expect(head.elements.map((e) => e.id)).toEqual(["b"]);

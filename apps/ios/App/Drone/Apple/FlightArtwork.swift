@@ -50,8 +50,8 @@
     let preview: RecoveryPreview?
     let phase: Double
     let boxOffset: Double
-    private let ink = Color(red: 245 / 255, green: 244 / 255, blue: 240 / 255)
-    private let warm = Color(red: 1, green: 207 / 255, blue: 135 / 255)
+    private let ink = HexStyle.ink
+    private let warm = HexStyle.caution
     private var quiet: Bool { preview?.offline == true }
     private var pin: CGPoint { camera.project(aircraft.point) }
     private var foot: CGPoint { camera.project(World(aircraft.point.x, floor, aircraft.point.z)) }
@@ -153,7 +153,7 @@
         let disc = Path(ellipseIn: CGRect(x: -29, y: -29, width: 58, height: 58))
         target.fill(disc, with: .color(.black.opacity(0.47)))
         target.stroke(disc, with: .color(ink), lineWidth: 2)
-        target.draw(Text("H").font(.system(size: 26, weight: .medium)), at: .zero)
+        target.draw(Text("H").font(.instrument(.title)), at: .zero)
       }
       if stage != .ready {
         context.stroke(

@@ -122,6 +122,42 @@ class ScanRequestReceived(CamelModel):
     """The one answer to every accepted submission, stored or not: nothing to probe."""
 
     status: Literal["received"] = "received"
+    #: The private link's token, for a video of the space (services/request_videos.py). Always
+    #: there, also for a submission that was dropped, whose token opens nothing.
+    video: str
+
+
+#: The largest video a link takes: about two minutes of 4K from a phone.
+MAX_VIDEO_BYTES = 1_000_000_000
+Token = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{20,64}$")]
+
+
+class VideoLink(CamelModel):
+    token: Token
+
+
+class VideoStart(VideoLink):
+    #: What the phone calls the file; anything unknown is stored as MP4.
+    type: str = Field(default="video/mp4", max_length=100)
+    size: int = Field(gt=0, le=MAX_VIDEO_BYTES)
+
+
+class VideoUpload(CamelModel):
+    """Where each part of the video goes: `size` bytes each, the last one what is left."""
+
+    size: int
+    urls: list[str]
+
+
+class VideoFinish(VideoLink):
+    #: What storage answered for each part, in order.
+    parts: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(
+        min_length=1, max_length=100
+    )
+
+
+class VideoStatus(CamelModel):
+    received: bool
 
 
 class ScanRequestRead(CamelModel):
@@ -138,3 +174,6 @@ class ScanRequestRead(CamelModel):
     outline_unvalidated: bool = False
     area_m2: float | None
     parcel_ids: list[str]
+    video_received_at: datetime | None = None
+    #: Where to watch the video, for an hour. None: none was sent.
+    video_url: str | None = None

@@ -9,9 +9,14 @@ struct HexApp: App {
   @Environment(\.scenePhase) private var scenePhase
   init() {
     if LaunchMode.current.isUITest {
+      ExpertTab.resetForTesting(LaunchMode.current)
       // Keep UIKit presentations working; quiet SwiftUI transitions below.
       do { try LaunchMode.current.prepareCaptureStorage() } catch {
         assertionFailure("Could not reset UI-test capture storage")
+      }
+    } else {
+      Task.detached(priority: .background) {
+        ScanPreviewGeometry.removeOrphans(captures: LaunchMode.current.captureRoot, cache: .cachesDirectory)
       }
     }
   }

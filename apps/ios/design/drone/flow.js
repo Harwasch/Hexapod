@@ -302,7 +302,7 @@ function show(id) {
       if (state === "unknown") show("reconnect");
       else if (!["land", "stop", "reconnect", "blocked"].includes(state)) show("stop");
     }
-    const stop = button("Stop", requestStop);
+    const stop = button("Stop", requestStop, "primary stop");
     stop.innerHTML =
       '<svg width="16" height="16" aria-hidden="true"><rect width="16" height="16" rx="4" /></svg>Stop';
     stop.onpointerdown = () => {
@@ -419,7 +419,7 @@ function draw(now) {
       art += `<circle cx="${x}" cy="${h * 0.5}" r="${w * 0.42}" pathLength="100" stroke-dasharray="${t * 100} 100" stroke-linecap="round" transform="rotate(-90 ${x} ${h * 0.5})" stroke="#f5f4f0" stroke-width="3" fill="none"/>`;
     if (state === "confirm" && drag) {
       const p = Math.min(1, (now - drag) / 1000);
-      $(".primary").style.background = "linear-gradient(90deg,#a7aca8 " + p * 100 + "%,#f5f4f0 0)";
+      $(".primary").style.background = "linear-gradient(90deg,#555958 " + p * 100 + "%,#2d3030 0)";
       if (p === 1) {
         buzz(25);
         next();
@@ -476,7 +476,7 @@ function draw(now) {
             ? 0.39
             : 0.51 -
               0.052 * follow -
-              focus * (h < 730 ? 0.165 : 0.104) -
+              focus * (h < 730 ? 0.18 : 0.104) -
               Math.min(0.065, distance * 0.06))
         : h * (state === "swap" ? 0.445 : 0.485);
     const cx = flying

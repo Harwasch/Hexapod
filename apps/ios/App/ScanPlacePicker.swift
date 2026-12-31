@@ -14,7 +14,7 @@ import UIKit
     ScrollView {
       VStack(spacing: 10) {
         row(id: "picker.new", name: "New place") {
-          Image(systemName: "plus").font(.title2).foregroundStyle(HexStyle.teal)
+          Image(systemName: "plus").font(.title2).foregroundStyle(HexStyle.ink)
         } action: { choose(nil, nil) }
         ForEach(Array(places.enumerated()), id: \.element.id) { index, place in
           row(id: "picker.place.\(index)", name: place.name) {
@@ -56,12 +56,12 @@ import UIKit
     Button(action: action) {
       HStack(spacing: 14) {
         icon().frame(width: 56, height: 56)
-          .background(HexStyle.panel, in: RoundedRectangle(cornerRadius: 14))
-          .clipShape(RoundedRectangle(cornerRadius: 14))
-        Text(name).font(.inter(17)).lineLimit(1)
+          .background(HexStyle.up, in: RoundedRectangle(cornerRadius: HexStyle.small))
+          .clipShape(RoundedRectangle(cornerRadius: HexStyle.small))
+        Text(name).font(.instrument(.label, strong: true)).lineLimit(1)
         Spacer(minLength: 0)
       }.padding(10).frame(maxWidth: .infinity, minHeight: 76)
-        .background(HexStyle.panel.opacity(0.6), in: RoundedRectangle(cornerRadius: 18))
+        .background(HexStyle.up.opacity(0.6), in: RoundedRectangle(cornerRadius: HexStyle.large))
         .contentShape(Rectangle())
     }.accessibilityIdentifier(id).accessibilityLabel(name)
   }
@@ -94,7 +94,7 @@ import UIKit
       if let image {
         Image(uiImage: image).resizable().scaledToFill()
       } else {
-        ScanSymbol.pin.icon(18).foregroundStyle(HexStyle.teal)
+        ScanSymbol.pin.icon(18).foregroundStyle(HexStyle.ink)
       }
     }.task(id: directory) {
       guard let directory else { return }

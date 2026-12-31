@@ -24,9 +24,10 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Job
+from app.models import Job, JobStep
 from app.models.base import utcnow
 from app.models.scene import Sensor
 from app.schemas import scene as s
@@ -34,6 +35,7 @@ from app.services import blob_store, live_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.place_transfer import MESH_CLASS, MESH_LAYER, preview_url
 from app.services.relocalize import matrix
+from app.services.scan_build import KEPT_FIRST
 from app.services.scene_history import publisher, visible_elements
 from app.worker.photo import _bounds
 
@@ -99,6 +101,50 @@ def publish_quick(
         if made_by is None or rounds is None or made_by.capture_id != rounds.id:
             return None
     return publish(db, capture_id, job_id, directory)
+
+
+#: The final model takes the place of the first one from this share of its LiDAR coverage up.
+KEPT = 0.8
+
+
+def lost_too_much(db: Session, capture_id: UUID, job_id: UUID) -> str | None:
+    """Why the model this scan already shows stays: the new one of `job_id` accounts for far
+    less of what the phone's LiDAR saw. None to publish it, also when either is unmeasured."""
+    scan = live_build.scan_of(db, capture_id)
+    new = _covered(db, job_id, "mesh")
+    if scan is None or scan.sensor_id is None or new is None:
+        return None
+    now = utcnow()
+    for element in visible_elements(
+        db, scan.scene_id, now, now, include_unregistered=True, layer=LAYER, class_name=CLASS
+    ):
+        if publisher(element.id) != str(scan.sensor_id) or ":focus:" in element.id:
+            continue
+        made_by = db.get(Job, UUID(element.evidence_refs[2]))
+        # A round of a scan still being recorded saw only part of it.
+        if made_by is None or made_by.capture_id != capture_id:
+            continue
+        first = _covered(db, made_by.id, "quick")
+        final = None if made_by.id == job_id else _covered(db, made_by.id, "mesh")
+        shown = first if final is None or (first and final < KEPT * first) else final
+        if shown is not None and new < KEPT * shown:
+            return f"it covers {new:.0%} of the LiDAR, the model shown {shown:.0%}"
+    return None
+
+
+def hold_back(db: Session, job_id: UUID, why: str) -> None:
+    """Note in the build that its final model never showed: its first one stays."""
+    step = db.scalar(select(JobStep).where(JobStep.job_id == job_id, JobStep.stage_id == "mesh"))
+    if step is not None:
+        step.metrics = {**step.metrics, KEPT_FIRST: why}
+
+
+def _covered(db: Session, job_id: UUID, stage: str) -> float | None:
+    metrics = db.scalar(
+        select(JobStep.metrics).where(JobStep.job_id == job_id, JobStep.stage_id == stage)
+    )
+    value = (metrics or {}).get("lidarCovered")
+    return float(value) if isinstance(value, int | float) else None
 
 
 def _publish(db: Session, capture_id: UUID, job_id: UUID, directory: Path) -> dict[str, Any]:

@@ -3,56 +3,12 @@
   import SwiftUI
   import UniformTypeIdentifiers
 
-  // Local to this file until the redesign's CameraScreen presents DroneScreen.
-  private enum DroneStyle {
-    enum HexStyle {
-      static func rgb(_ color: Int) -> Color {
-        Color(
-          .sRGB, red: Double(color >> 16) / 255, green: Double(color >> 8 & 255) / 255,
-          blue: Double(color & 255) / 255)
-      }
-      static let bg = rgb(0x0e0f0f), up = rgb(0x191b1b), line = rgb(0x2d3030)
-      static let ink = rgb(0xf5f4f0), mute = rgb(0xa7aca8), glass = rgb(0x1c1e1e).opacity(0.88)
-      static let live = rgb(0x3fd0c9), rec = rgb(0xff4d4d)
-      static let small: CGFloat = 12, large: CGFloat = 20
-      enum Size: CGFloat { case caption = 13, body = 15, label = 17, title = 24, display = 40 }
-    }
-    struct RoundIcon: View {
-      let symbol: String
-      var body: some View {
-        Image(systemName: symbol).font(.system(size: 18, weight: .medium))
-          .frame(width: 44, height: 44).cameraGlass()
-      }
-    }
-  }
-  extension Font {
-    fileprivate static func instrument(_ size: DroneStyle.HexStyle.Size, strong: Bool = false)
-      -> Font
-    {
-      .custom(
-        strong ? "InstrumentSans-SemiBold" : "InstrumentSans-Medium",
-        size: size.rawValue, relativeTo: size == .display ? .largeTitle : .body)
-    }
-    fileprivate static func counter(_ size: DroneStyle.HexStyle.Size) -> Font {
-      instrument(size).monospacedDigit()
-    }
-  }
-  extension View {
-    fileprivate func cameraGlass() -> some View {
-      background(DroneStyle.HexStyle.glass, in: Capsule())
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(DroneStyle.HexStyle.ink.opacity(0.08)))
-    }
-  }
-
   struct DroneScreen: View {
-    private typealias HexStyle = DroneStyle.HexStyle
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var console: DroneConsole
     @State private var offset: Double = 0
-    @GestureState private var sliding: Double = 0
     @State private var orbit = World(0, 0, 1)
     @State private var release = -10.0
     @State private var touching = false
@@ -131,7 +87,7 @@
         let camera = viewpoint(size)
         ZStack {
           RadialGradient(
-            colors: [HexStyle.rgb(0x282c2b), HexStyle.bg], center: .center,
+            colors: [HexStyle.up, HexStyle.bg], center: .center,
             startRadius: 0, endRadius: size.height * 0.53)
           Canvas { context, size in
             for x in stride(from: 0.0, to: size.width, by: 22) {
@@ -142,14 +98,6 @@
               }
             }
           }.accessibilityHidden(true)
-          if stage == .done {
-            RadialGradient(
-              stops: [
-                .init(color: HexStyle.rgb(0x594634), location: 0),
-                .init(color: HexStyle.rgb(0x252420), location: 0.51),
-                .init(color: HexStyle.bg, location: 1),
-              ], center: .center, startRadius: 0, endRadius: size.height * 0.65)
-          }
           scene(camera)
           if console.desk != nil {
             PlanEditor(
@@ -192,32 +140,16 @@
           {
             feed(size, small)
           }
-          VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 5) {
-              Text("0\(stage.step)").font(.counter(.body)).foregroundStyle(HexStyle.mute)
-              ForEach(1...5, id: \.self) { i in
-                Capsule().fill(
-                  i == stage.step ? HexStyle.ink : i < stage.step ? HexStyle.mute : HexStyle.line
-                )
-                .frame(width: i == stage.step ? 24 : 14, height: 3)
-              }
-            }.accessibilityHidden(true)
-            Text(title)
-              .font(.instrument(.display, strong: true)).tracking(-1.8).lineLimit(1)
-              .minimumScaleFactor(0.55)
-              .accessibilityAddTraits(.isHeader).accessibilityIdentifier("drone.stage")
-              .contentTransition(.opacity)
-              .animation(reduced ? nil : .easeOut(duration: 0.24), value: stage)
-          }.padding(.horizontal, 24).padding(.top, size.height * (small ? 0.13 : 0.15))
+          MissionHeading(title: title, step: stage.step, compact: small && stage == .explore)
+            .padding(.horizontal, 20).padding(.top, size.height * (small ? 0.13 : 0.15))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .allowsHitTesting(false)
           HStack {
             if console.desk != nil {
               Button {
                 selected = 0
                 console.planBack()
               } label: {
-                DroneStyle.RoundIcon(symbol: "chevron.left")
+                RoundIcon(symbol: "chevron.left")
               }.accessibilityLabel("Back")
             } else if !stage.needsStop && stage != .copy && stage != .done
               && !(console.isFixture && stage.step == 5)
@@ -226,14 +158,13 @@
                 console.exit()
                 dismiss()
               } label: {
-                DroneStyle.RoundIcon(symbol: "xmark")
+                RoundIcon(symbol: "xmark")
               }
               .accessibilityLabel("Close").disabled(console.busy)
             }
             Spacer()
             if console.simulated {
-              Text("Simulated").font(.instrument(.caption, strong: true))
-                .padding(.horizontal, 9).padding(.vertical, 5).cameraGlass()
+              SimulatedTag()
             }
           }.frame(height: 44).padding(.horizontal, 20)
             .padding(.top, max(proxy.safeAreaInsets.top, size.height * (small ? 0.04 : 0.065)))
@@ -243,19 +174,27 @@
               .position(x: size.width / 2, y: size.height * 0.3).allowsHitTesting(false)
           }
           VStack(spacing: small ? 10 : 14) {
-            if let offer = console.display.offer, console.desk == nil {
-              LiveQuestion(console: console, offer: offer, small: small).id(offer.question.id)
-                .transition(reduced ? .identity : .opacity.combined(with: .offset(y: 12)))
-            }
-            if (stage.needsStop && stage != .launch && preview?.offline != true)
-              || [.scanning, .copy, .wifi, .swap].contains(stage)
-            {
+            if stage.needsStop {
+              VStack(spacing: 0) {
+                if let offer = console.display.offer, console.desk == nil {
+                  LiveQuestion(console: console, offer: offer, small: small).id(offer.question.id)
+                    .transition(reduced ? .identity : .opacity.animation(.easeOut(duration: 0.24)))
+                }
+                if (stage != .launch && preview?.offline != true) || console.display.offer != nil {
+                  FlightReadout(small: small) {
+                    if stage != .launch && preview?.offline != true { metrics }
+                  }
+                }
+                controls
+              }
+            } else if [.scanning, .copy, .wifi, .swap].contains(stage) {
               metrics
             }
-            if console.desk != nil {
+            if !stage.needsStop && console.desk != nil {
               PlanControls(
-                console: console, selected: $selected, floor: console.room?.floor ?? 0, small: small)
-            } else {
+                console: console, selected: $selected, floor: console.room?.floor ?? 0, small: small
+              )
+            } else if !stage.needsStop {
               controls
             }
           }.padding(.horizontal, 20).padding(
@@ -359,9 +298,10 @@
         let shift = returning ? dz * sin(yaw) * scale * 0.47 * pullback / w : 0
         let x = preview == .blocked ? 0.34 : 0.5 - 0.065 * follow + shift
         let y = preview == .blocked ? 0.39 : 0.51 - 0.052 * follow - min(0.065, distance * 0.06)
+        let lift = console.display.offer == nil ? 0 : (h < 730 ? 0.18 : 0.104)
         return RoomViewpoint(
           size: size, centre: focus, sampleScale: scale, yaw: yaw,
-          overhead: false, fraction: fill, pitch: tilt, anchor: PlanPoint(x, y))
+          overhead: false, fraction: fill, pitch: tilt, anchor: PlanPoint(x, y - lift))
       }
       let drift = stage == .done && !reduced ? 0.58 * sin(elapsed / 5.8) : 0.07 * sin(moving * 0.36)
       let yaw = hand.x + (stage == .done ? 0.74 : console.heading) + drift
@@ -392,22 +332,7 @@
     @ViewBuilder private func scene(_ c: RoomViewpoint) -> some View {
       let size = c.size
       if stage.step == 3 && stage != .place {
-        ForEach(0..<3, id: \.self) { i in
-          let t = (moving * 0.55 + Double(i) / 3).truncatingRemainder(dividingBy: 1)
-          if stage != .missing {
-            Circle().stroke(HexStyle.mute.opacity(0.4 * (1 - t)), lineWidth: 1).frame(
-              width: size.width * (0.58 + 0.76 * t))
-          }
-        }
-        if stage == .joining {
-          Circle().trim(from: 0, to: min(1, elapsed / 1.7))
-            .stroke(style: StrokeStyle(lineWidth: 3, lineCap: .round)).rotationEffect(.degrees(-90))
-            .frame(width: size.width * 0.84)
-        }
-        DroneIllustration(
-          pulse: stage == .confirm ? (reduced ? 1 : 1 + 0.35 * cos(moving * 4.2)) : 0
-        )
-        .frame(width: min(size.width * 0.63, size.height * 0.30))
+        PairingArtwork(size: size, stage: stage, phase: moving, elapsed: elapsed)
       } else if stage.step == 1 || stage == .place {
         let tap = stage == .place
         ZStack {
@@ -457,7 +382,7 @@
           .gesture(inspection, including: c.overhead ? .none : .all)
           .accessibilityElement().accessibilityLabel("Three dimensional scan")
         if stage == .done || stage == .battery {
-          DroneStyle.RoundIcon(symbol: stage == .done ? "checkmark" : "battery.25percent")
+          RoundIcon(symbol: stage == .done ? "checkmark" : "battery.25percent")
             .position(x: size.width / 2, y: size.height * 0.744).accessibilityHidden(true)
         }
       }
@@ -479,13 +404,12 @@
             Image(decorative: frame, scale: 1).resizable().scaledToFill().frame(
               width: width, height: target.height)
           }
-          HStack(spacing: 5) {
-            Circle().fill(HexStyle.live).frame(width: 7, height: 7)
-            Text("Live").font(.instrument(.caption, strong: true))
-          }.padding(.vertical, 3).padding(.horizontal, 7).cameraGlass().padding(6)
+          LiveBadge().padding(6)
         }.frame(width: width, height: target.height).background(HexStyle.up)
-          .clipShape(RoundedRectangle(cornerRadius: 12))
-          .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.25)))
+          .clipShape(RoundedRectangle(cornerRadius: HexStyle.small))
+          .overlay(
+            RoundedRectangle(cornerRadius: HexStyle.small).strokeBorder(.white.opacity(0.25))
+          )
           .padding(.trailing, 20).padding(
             .bottom,
             size.height * (preview == .blocked ? (small ? 0.40 : 0.36) : small ? 0.29 : 0.27)
@@ -532,7 +456,7 @@
           if !open { p.closeSubpath() }
         }.stroke(lineWidth: 2).allowsHitTesting(false)
         if let home {
-          Text("H").font(.system(size: 17, weight: .medium)).frame(width: 32, height: 32)
+          Text("H").font(.instrument(.label)).frame(width: 32, height: 32)
             .background(.black.opacity(0.65), in: Circle()).overlay(Circle().stroke(lineWidth: 2))
             .position(camera.project(home)).allowsHitTesting(false).accessibilityLabel(
               "Launch spot")
@@ -631,10 +555,10 @@
                 ? "battery.25percent"
                 : (charge ?? 100) > 60 ? "battery.75percent" : "battery.50percent"
             )
-            .foregroundStyle(low ? HexStyle.rgb(0xffcf87) : HexStyle.ink)
+            .foregroundStyle(low ? HexStyle.caution : HexStyle.ink)
             .accessibilityLabel("Battery")
             if let battery = charge, (0...100).contains(battery) {
-              Text("\(Int(battery))%").foregroundStyle(low ? HexStyle.rgb(0xffcf87) : HexStyle.ink)
+              Text("\(Int(battery))%").foregroundStyle(low ? HexStyle.caution : HexStyle.ink)
             } else {
               Text("—")
             }
@@ -652,15 +576,17 @@
               impact(.medium)
               console.landHere()
             } label: {
-              Text("Land here").modifier(ActionStyle(solid: false))
-            }.accessibilityIdentifier("drone.landHere")
+              Text("Land here")
+            }.buttonStyle(MissionButton(primary: false)).padding(.bottom, 75)
+              .accessibilityIdentifier("drone.landHere")
           } else if stage == .reconnecting || stage == .unresolved {
             Button {
               impact(.medium)
               console.confirmGround()
             } label: {
-              Text("It’s on the ground").modifier(ActionStyle(solid: false))
-            }.accessibilityIdentifier("drone.onGround")
+              Text("It’s on the ground")
+            }.buttonStyle(MissionButton(primary: false)).padding(.bottom, 75)
+              .accessibilityIdentifier("drone.onGround")
           }
         }
         if preview == .blocked || preview == .unknown {
@@ -672,9 +598,8 @@
               previewLand()
             }
           } label: {
-            Text(preview == .unknown ? "Reconnect" : "Land here").modifier(
-              ActionStyle(solid: false))
-          }
+            Text(preview == .unknown ? "Reconnect" : "Land here")
+          }.buttonStyle(MissionButton(primary: false)).padding(.bottom, 75)
         }
         Button {
           if previewStage == nil {
@@ -684,10 +609,7 @@
             entered = console.tick
           }
         } label: {
-          HStack(spacing: 10) {
-            Image(systemName: "stop.fill")
-            Text("Stop")
-          }.modifier(ActionStyle())
+          FlightStopLabel()
         }.simultaneousGesture(
           DragGesture(minimumDistance: 0).onChanged { _ in
             if previewStage == nil && stage != .stop && stage != .land {
@@ -708,12 +630,13 @@
                 console.room?.throughDoorways = value
               })
           )
-          .tint(HexStyle.mute).modifier(ActionStyle(solid: false))
+          .toggleStyle(HexToggleStyle(settingsRow: true))
+          .background(HexStyle.up, in: RoundedRectangle(cornerRadius: HexStyle.large))
           action("Continue")
         case .spin: action("Start scan")
         case .missing: action("Try again")
         case .confirm where console.isFixture:
-          Text("Hold").modifier(ActionStyle()).onLongPressGesture(minimumDuration: 1) {
+          Text("Hold").panelAction().onLongPressGesture(minimumDuration: 1) {
             impact(.medium)
             console.action()
           }.accessibilityAddTraits(.isButton).accessibilityAction { console.action() }
@@ -742,8 +665,8 @@
             Button {
               console.swap()
             } label: {
-              Text("Swap battery").modifier(ActionStyle(solid: false))
-            }
+              Text("Swap battery")
+            }.buttonStyle(MissionButton(primary: false))
           }
           action("Copy files")
         case .battery: action("Continue")
@@ -751,7 +674,7 @@
           Button {
             dismiss()
           } label: {
-            Label("Done", systemImage: "checkmark").modifier(ActionStyle())
+            Label("Done", systemImage: "checkmark").panelAction()
           }
         default: EmptyView()
         }
@@ -769,7 +692,7 @@
         impact(.light)
         console.action()
       } label: {
-        Text(title).modifier(ActionStyle())
+        Text(title).panelAction()
       }
       .disabled(console.busy)
     }
@@ -779,53 +702,76 @@
     private var slider: some View {
       // The outline of this very drawing goes with the slide, not whatever is newest by then.
       let shown = console.display.area
-      return GeometryReader { proxy in
+      return TakeoffSlider(
+        slide: { fraction in
+          impact(.medium)
+          console.action(slide: fraction, shown: shown)
+        }, activate: { console.action(shown: shown) }
+      ).disabled(!console.canSlide || console.busy).opacity(console.canSlide ? 1 : 0.55)
+    }
+  }
+
+  struct TakeoffSlider: View {
+    let slide: (Double) -> Void
+    let activate: () -> Void
+    @GestureState private var sliding: Double = 0
+
+    var body: some View {
+      GeometryReader { proxy in
         let travel = max(1, proxy.size.width - 68)
         ZStack(alignment: .leading) {
           Text("Slide to take off").lineLimit(1).minimumScaleFactor(0.6)
             .padding(.leading, 60).frame(maxWidth: .infinity).opacity(sliding > 10 ? 0 : 1)
-          Image(systemName: "arrow.right").foregroundStyle(HexStyle.bg).frame(width: 56, height: 56)
-            .background(HexStyle.ink, in: RoundedRectangle(cornerRadius: 16))
-            .offset(x: min(travel, max(0, sliding)) + 6)
-            .gesture(
-              DragGesture().updating($sliding) { value, state, _ in state = value.translation.width
-              }
-              .onEnded { value in
-                let fraction = min(1, value.translation.width / travel)
-                if fraction >= 0.94 {
-                  impact(.medium)
-                  console.action(slide: fraction, shown: shown)
-                }
-              })
-        }.font(.instrument(.label, strong: true)).frame(height: 68).background(
-          HexStyle.up, in: RoundedRectangle(cornerRadius: 20)
-        )
-        .overlay(
-          RoundedRectangle(cornerRadius: 20).strokeBorder(HexStyle.line).allowsHitTesting(false))
-      }.frame(height: 68).disabled(!console.canSlide || console.busy).opacity(
-        console.canSlide ? 1 : 0.55
-      )
-      .accessibilityElement(children: .ignore).accessibilityLabel("Take off")
-      .accessibilityAddTraits(.isButton)
-      .accessibilityAction { console.action(shown: shown) }
-    }
-
-    private struct ActionStyle: ViewModifier {
-      var solid = true
-      func body(content: Content) -> some View {
-        content.font(.instrument(.label, strong: true)).padding(.horizontal, 20).frame(
-          maxWidth: .infinity, minHeight: 60
-        )
-        .foregroundStyle(solid ? HexStyle.bg : HexStyle.ink)
-        .background(
-          solid ? HexStyle.ink : HexStyle.up, in: RoundedRectangle(cornerRadius: HexStyle.large)
-        )
-        .overlay(
-          RoundedRectangle(cornerRadius: HexStyle.large).strokeBorder(
-            solid ? .clear : HexStyle.line
+          Image(systemName: "arrow.right").foregroundStyle(HexStyle.ink).frame(
+            width: 56, height: 56
           )
-          .allowsHitTesting(false))
-      }
+          .background(HexStyle.line, in: RoundedRectangle(cornerRadius: HexStyle.small))
+          .offset(x: min(travel, max(0, sliding)) + 6)
+          .gesture(
+            DragGesture().updating($sliding) { value, state, _ in state = value.translation.width
+            }
+            .onEnded { value in
+              let fraction = min(1, value.translation.width / travel)
+              if fraction >= 0.94 {
+                slide(fraction)
+              }
+            })
+        }.font(.instrument(.label, strong: true)).frame(height: 68).background(
+          HexStyle.up, in: RoundedRectangle(cornerRadius: HexStyle.large)
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: HexStyle.large).strokeBorder(HexStyle.line)
+            .allowsHitTesting(false))
+      }.frame(height: 68)
+        .accessibilityElement(children: .ignore).accessibilityLabel("Take off")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { activate() }
+    }
+  }
+
+  struct PairingArtwork: View {
+    let size: CGSize
+    let stage: DroneStage
+    let phase: Double
+    var elapsed = 0.0
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+      ZStack {
+        if stage != .missing {
+          ForEach(0..<3, id: \.self) { i in
+            let t = (phase * 0.55 + Double(i) / 3).truncatingRemainder(dividingBy: 1)
+            Circle().stroke(HexStyle.mute.opacity(0.4 * (1 - t)))
+              .frame(width: size.width * (0.58 + 0.76 * t))
+          }
+        }
+        if stage == .joining {
+          ScanArc(fraction: elapsed / 1.7, diameter: size.width * 0.84)
+        }
+        DroneIllustration(
+          pulse: stage == .confirm ? (reduced ? 1 : 1 + 0.35 * cos(phase * 4.2)) : 0
+        ).frame(width: min(size.width * 0.63, size.height * 0.30))
+      }.accessibilityHidden(true)
     }
   }
 

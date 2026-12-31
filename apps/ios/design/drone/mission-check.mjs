@@ -1,14 +1,16 @@
+import { rehearsal } from "./rehearsal.mjs";
 import assert from "node:assert/strict";
-import { chromium } from "../../../web/node_modules/@playwright/test/index.mjs";
+import { firefox } from "../../../web/node_modules/@playwright/test/index.mjs";
 
-const browser = await chromium.launch({ args: ["--disable-gpu"] });
+const browser = await firefox.launch();
 const errors = [];
 async function checkPrototype() {
   const p = await browser.newPage({ viewport: { width: 393, height: 852 }, deviceScaleFactor: 2 });
+  const visit = await rehearsal(p);
   p.on("pageerror", (e) => errors.push(e.message));
   p.setDefaultTimeout(4500);
   async function load(params) {
-    await p.goto(new URL("index.html?" + params, import.meta.url).href);
+    await visit("index.html?" + params);
     await p.evaluate(() => document.fonts.ready);
   }
   const stage = () => p.getAttribute("main", "data-state");
@@ -58,8 +60,8 @@ async function checkPrototype() {
         );
         const [left, right] = styles;
         assert.deepEqual(left, right, context + " answers must have equal weight");
-        assert.equal(left.fill, "rgb(55, 59, 58)", context);
-        assert.match(left.border, /rgb\(134, 137, 135\)/, context);
+        assert.equal(left.fill, "rgb(45, 48, 48)", context);
+        assert.match(left.border, /rgba\(245, 244, 240,/, context);
         assert.equal(left.ink, "rgb(245, 244, 240)", context);
         assert.equal(left.lines, 1, context);
         assert.ok(left.fits && left.height >= 44, context);
@@ -74,7 +76,7 @@ async function checkPrototype() {
           .evaluateAll((nodes) => Math.max(...nodes.map((n) => n.getBoundingClientRect().bottom)));
         const stats = await p.locator(".stats").boundingBox();
         const gap = stop.y - bottom;
-        assert.ok(gap >= 24 && stop.y + stop.height <= height, context + " Stop gap " + gap);
+        assert.ok(gap >= 75 && stop.y + stop.height <= height, context + " Stop gap " + gap);
         assert.ok(
           stats.y - bottom >= (height < 730 ? 28 : height < 900 ? 40 : 52),
           context + " space above telemetry",

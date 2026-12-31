@@ -8,7 +8,9 @@
 const VIEW = { 1: Uint8Array, 2: Uint16Array, 4: Uint32Array };
 
 /** A place's own files hold position, texture position and 32-bit indices; the rest are kits. */
-export const layout = (/** @type {{ verts: number, idx: number, parts: unknown }} */ meta) =>
+export const layout = (
+  /** @type {{ verts: number, idx: number, studio?: number, parts: unknown }} */ meta,
+) =>
   Array.isArray(meta.parts)
     ? [
         { size: 2, comps: 3, count: meta.verts },
@@ -18,7 +20,12 @@ export const layout = (/** @type {{ verts: number, idx: number, parts: unknown }
     : [
         { size: 2, comps: 4, count: meta.verts },
         { size: 1, comps: 4, count: meta.verts },
-        { size: 1, comps: 4, count: meta.verts },
+        // Studio kits keep the 16-byte vertex budget. The fourth position
+        // component holds visibility, normal.w selects the coating and a UV
+        // pair replaces the legacy RGBA stream.
+        meta.studio === 1
+          ? { size: 2, comps: 2, count: meta.verts }
+          : { size: 1, comps: 4, count: meta.verts },
         { size: 2, comps: 1, count: meta.idx },
       ];
 
@@ -63,6 +70,7 @@ export function decode(packed) {
   const src = new Uint8Array(packed, 4 + length);
   const streams = layout(meta);
   const geometry = new ArrayBuffer(streams.reduce((sum, s) => sum + bytesOf(s), 0));
+  if (src.length !== geometry.byteLength) throw new Error("incorrect geometry length");
   let from = 0;
   let to = 0;
   for (const s of streams) {

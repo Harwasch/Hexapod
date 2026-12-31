@@ -93,8 +93,9 @@ by this fast-answer job.
 
 ## Phone debug menu
 
-In a DEBUG app, open Settings → Testing. TestFlight builds expose the same explicit
-entry and store whether testing is enabled; the menu can disable it again. Ordinary
+In DEBUG and TestFlight, hold the Settings title, open Testing and turn on
+**Enable testing**. This also reveals Default quality through Model video in Settings.
+Turning the switch off hides those rows again. Ordinary
 App Store builds do not expose the menu. Leaving testing restores real providers,
 with an explicit unavailable state where capabilities or credentials are missing.
 Saved developer choices are ignored in App Store builds.
@@ -243,17 +244,32 @@ xcrun xcresulttool export attachments --path apps/ios/build/HexUITests.xcresult 
   --output-path apps/ios/build/ui-screenshots
 ```
 
-The default smoke suite targets about three minutes of test execution, excluding
-simulator boot and compilation. Both flows retain screenshots.
+All six smoke flows retain screenshots. The duration with the new place boards
+still needs measurement on the simulator.
 
-- `testRecordUploadAndOpenCapture` launches the camera, records a fixture scan,
-  waits for upload, opens Your captures and checks the native viewer and cutaway.
+- `testRecordUploadAndOpenCapture` records a fixture scan and checks the native
+  viewer, Walls in Expert, Centre, scan options, cancellation and deletion.
+- `testReviewBoards` checks the place chip, inset, timer, saved mesh, upload,
+  transfer details, place and resume after a disconnect.
+- `testScanWarnings` covers the single-scan states (on phone, uploading, building,
+  failed, ready, offline and incomplete), then the inset and simulated exposure warnings.
+- `testPlaceStates` captures empty Places, signed out, no scans, several scans,
+  camera pictures, the closed and open line, the earlier scan, playback,
+  year, row choices, a second selection and cloud history. Check the centred
+  buttons with and without camera pictures. [Simulate](SIMULATE.md) stays
+  absent until the phone can show a robot in that room.
+- `testExpert` checks the simulated Workshop's half and full sheets, top view, distance,
+  height, area, undo, clear, time, events, camera, scan facts, an area quote,
+  export and the remembered preference. The quote stays inside the fixture
+  and the test never submits an improvement. Only the DEBUG yard provider with
+  `-uiTestPlaceStates` uses these rooms. It builds the simulated meshes under
+  UITest/PlaceBoards, separate from the fixture inventory and upload queue.
 - `testSettingsLiveSplatToggle` changes Live splat, reopens Settings to check the
   change and restores the original switch value.
 
 For release validation, select **full_ui_tests** on the iOS workflow dispatch
 (default false) or run `FULL_UI_TESTS=true python3 apps/ios/ci_scripts/ui_tests.py`
-on macOS. This removes the test filters and includes both smoke flows, the globe,
+on macOS. This removes the test filters and includes all six smoke flows, the globe,
 training, Ask, providers and sign-in.
 
 ### iOS workflow and package timing
@@ -286,9 +302,9 @@ python3 apps/ios/ci_scripts/ui_tests.py --products apps/ios/build/DerivedData/Bu
 ```
 
 This uses [Apple's test-without-building command](https://developer.apple.com/library/archive/technotes/tn2339/_index.html)
-with `-xctestrun` and both smoke filters. For the full suite use a `full_ui_tests=true`
+with `-xctestrun` and six smoke filters. For the full suite use a `full_ui_tests=true`
 artifact and set `FULL_UI_TESTS=true` to remove the filters. Only that artifact
-includes the embedded globe. The smoke archive omits `GlobeWeb` because neither
+includes the embedded globe. The smoke archive omits `GlobeWeb` because no
 smoke flow opens the map. Both builds still check the real resources in the app.
 Missing or multiple run files fail the command. If the artifact expired, rerun
 the app job or use the local build command above.
@@ -346,7 +362,7 @@ rebalance after measuring simulator startup, cache transfers and compilation.
 The UI job starts simulator discovery and boot in the background before
 downloading products. It checks the `bootstatus -b` result immediately before
 running Xcode on that same UDID. The job has a 40-minute limit and gives each
-test a 300-second default and maximum execution allowance. Every UI step
+test a 600-second default and maximum execution allowance. Every UI step
 attaches a screenshot with `lifetime = .keepAlways`. Even on failure, look for
 `ios-ui-screenshots` and the result bundle, boot log and test log in `ios-ui-result`.
 
@@ -384,6 +400,12 @@ In UI-test mode:
   Canvas uses its footprint to display stripes and freezes the tip and ring.
   The fixture predates mesh anchors. Debug saves a classified synthetic room
   beside the replay to exercise the native Metal viewer and cutaway on simulator.
+  After Stop the smoke test waits for the Metal completion and the fixture's
+  upload acknowledgement, drags and recenters the view. On the Debug build
+  board only, tapping the progress line advances through confirmed upload,
+  alignment, first model and a final stage with no fraction. Each gets a
+  screenshot. This exercises the grey surface and path. Published GLB swaps,
+  frame pacing, energy and upload throughput need device checks.
 - Camera timelines use one date; UIKit/SwiftUI animations and haptics are disabled.
   Capture screens refresh once. Replay uses a still image. Standalone developer probes
   and the hardware training benchmark are disabled.
@@ -487,7 +509,7 @@ those screens and identifiers land:
    for relaunch persistence use `launch("yard-small", resetCaptures: false)`.
 6. Run the relevant Linux seam tests and identifier audit, then run `FULL_UI_TESTS=true python3 apps/ios/ci_scripts/ui_tests.py` on
    macOS. Inspect `ios-ui-screenshots` and the xcresult even on failure. Keep the
-   300-second per-test limit and require both package shards and UI success before upload.
+   600-second per-test limit and require both package shards and UI success before upload.
 
 For the bundled globe's browser acceptance on a separate port:
 
@@ -547,7 +569,7 @@ recovery remain phone measurements. See the [module README](Modules/PhoneTrain/R
 for the sweep, complete Apple-only inventory, pinned source API references and
 phone acceptance steps.
 
-On the phone, use the post-scan card or capture detail to train the same 4K
+On the phone, use the post-scan card or More → Scan options to train the same 4K
 scan with Quick and Best. Check Best starts at 480 × 270, reaches 960 × 540 at
 step 3,000 and finishes 5,000 steps including evaluation, export and result
 display. Record available process memory at session creation and peak
@@ -699,8 +721,16 @@ cue still adds their magnitudes and uses 1 px for steady and 3 px for too fast.
 
 ### Viewer acceptance
 
-In Captures → scan → View 3D, orbit with one finger, pan with two, pinch to
-zoom and double-tap a visible surface. Toggle the house icon. Check wall cuts
+In Places → a place, orbit with one finger, pan with two, pinch to
+zoom and double-tap a visible surface. With a finished model and a local mesh,
+check that the finished result opens first. On a cloud GLB, move the camera,
+turn on More → Expert → View → Walls and turn it off. Check that every material
+changes sides together and the camera stays put. Repeat on a partial wall and
+a past mesh in Activity. Phone USDZ models and mirrored scenes stay whole
+without Walls. Check the standalone viewer and After Stop keep their imported
+materials.
+
+On a classified LiDAR mesh, check wall cuts
 from every side, inside and above, including a room offset from world zero.
 The floor stays visible. The viewer groups classified triangles and takes up
 to 16 outward-facing finite slabs with a 12 cm half-thickness. The floor
@@ -710,8 +740,9 @@ fallback. Complex multi-room geometry can need more precise segmentation.
 The local mesh appears while a ready capture's `captures/{id}/splat.ply`
 downloads to a temporary file. The viewer maps the canonical ENU PLY and
 transforms centres and axes by the inverse of verified
-`metadata.entityPlacement.placement`. Missing or unverified placement shows
-the splat upright with cutaway disabled. Test offline fallback, retry and the
+`metadata.entityPlacement.placement`. Missing or unverified placement still
+opens the splat upright. Phone splats and unaligned cloud splats have no Walls
+switch. Test offline fallback, retry and the
 real signed redirect. The download still happens on a cache hit.
 
 ### Large saved scans
@@ -773,6 +804,6 @@ Linux cannot measure Metal sort or frame time.
 
 Run HexUITests on macOS as above. Inspect **Mesh coverage**, **LiDAR mesh**,
 **Dollhouse**, **Focus** and **Orbit** attachments. The scan uses `scan.mesh`.
-The viewer flow waits for `capture.viewer`, `viewer.screen`, `viewer.canvas`,
-`viewer.cutaway` and `viewer.close`. These simulated screens exercise the real
+The viewer flow waits for `viewer.screen` and `viewer.canvas` on entry, then
+`place.more`, `viewer.cutaway`, `viewer.center` and `place.back`. These simulated screens exercise the real
 viewer and the fixture scan layout. Verify actual camera stripes separately.

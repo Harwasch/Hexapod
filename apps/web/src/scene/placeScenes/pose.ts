@@ -151,10 +151,10 @@ export function poseKey(position: ArrayLike<number>, quaternion: ArrayLike<numbe
     .join(",");
 }
 
-/** The sensor in an element id: `mesh:<sensor>:<anchor>` or `kf:<sensor>:<ms>`. */
+/** The sensor in an element id: `mesh:<sensor>:<anchor>`, `kf:<sensor>:<ms>` or `real:<sensor>:…`. */
 export function sensorOf(id: string) {
   const [kind, sensor] = id.split(":");
-  return (kind === "mesh" || kind === "kf") && sensor ? sensor : undefined;
+  return (kind === "mesh" || kind === "kf" || kind === "real") && sensor ? sensor : undefined;
 }
 
 export interface Move {

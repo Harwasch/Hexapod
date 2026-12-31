@@ -134,6 +134,8 @@ const failures: Record<FailedStep, string> = {
   meshing: "Mesh failed",
   texturing: "Texturing failed",
 };
+/** The server's word for a model refused because the scan's parts don't fit together. */
+const AGAIN = "Scan again";
 
 /** One step's words: "Uploading 42%", "Final model 71% · 5 min left", "Mesh failed". */
 export function label(
@@ -141,6 +143,7 @@ export function label(
     Partial<
       Pick<
         JobProgress,
+        | "error"
         | "confirmedBytes"
         | "totalBytes"
         | "bytesPerSecond"
@@ -151,6 +154,7 @@ export function label(
       >
     >,
 ) {
+  if (job.step === "failed" && job.error === AGAIN) return AGAIN;
   if (job.step === "failed") return job.failedStep ? failures[job.failedStep] : "Failed";
   if (job.step === "ready") return "Ready";
   if (job.step === "preparing") return "Preparing";

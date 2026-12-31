@@ -5,18 +5,22 @@ That a pass sweeps every store and writes a receipt is test_scan_lockdown's.
 
 from __future__ import annotations
 
+import logging
 import threading
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import text
+import pytest
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.models import Scene
-from app.models.account import FOUNDER_ACCOUNT_ID, Account
+from app.models.account import FOUNDER_ACCOUNT_ID, GUEST_ACCOUNT_ID, Account, RetentionPass
 from app.models.base import utcnow
 from app.models.scene import SceneScan
-from app.services import db_backup, full_delete, place_retention, retention_schedule
+from app.services import db_backup, full_delete, guest_scans, place_retention, retention_schedule
 
 
 def test_the_loop_runs_only_in_production() -> None:
@@ -81,3 +85,121 @@ def test_a_receipt_never_promises_backups_clear_before_they_do() -> None:
             copies.remove(gone)
         oldest = max(oldest, now - min(c.taken_at for c in copies))
     assert oldest < full_delete.BACKUPS_KEEP
+
+
+PERIOD = timedelta(hours=6)
+PRODUCTION = Settings(APP_ENV="production", retention_purge_every_s=PERIOD.total_seconds())
+
+
+def visitors_place(db: Session) -> Scene:
+    """Nobody saved it, and its day is over."""
+    place = Scene(
+        name="My scan",
+        owner_id=GUEST_ACCOUNT_ID,
+        created_at=utcnow() - guest_scans.LIFETIME - timedelta(minutes=1),
+    )
+    db.add(place)
+    db.commit()
+    return place
+
+
+def finished(db: Session, ago: timedelta) -> None:
+    db.merge(RetentionPass(id=1, finished_at=utcnow() - ago, counts={}))
+    db.commit()
+
+
+@pytest.fixture
+def opened(db: Session, monkeypatch: pytest.MonkeyPatch) -> Callable[[], Session]:
+    monkeypatch.setattr(retention_schedule, "stores", list)
+    # alembic's fileConfig, run by the engine fixture, disables every logger that exists.
+    monkeypatch.setattr(retention_schedule.log, "disabled", False)
+    return lambda: Session(bind=db.get_bind())
+
+
+def test_a_restart_does_not_put_off_a_pass_that_is_due(
+    db: Session, opened: Callable[[], Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deploys closer together than the period used to restart its clock every time."""
+    monkeypatch.setattr(retention_schedule, "FIRST_LOOK_S", 0.0, raising=False)
+    place = visitors_place(db).id
+    stop = retention_schedule.start(PRODUCTION, opened)
+    assert stop is not None
+    try:
+        until = time.monotonic() + 10
+        while time.monotonic() < until:
+            db.rollback()
+            if db.scalar(select(Scene.id).where(Scene.id == place)) is None:
+                return
+            time.sleep(0.05)
+        pytest.fail("the unsaved scan is still there")
+    finally:
+        stop.set()
+
+
+def test_a_restart_soon_after_a_pass_waits_out_the_rest(
+    db: Session, opened: Callable[[], Session]
+) -> None:
+    place = visitors_place(db).id
+    finished(db, timedelta(hours=5))
+    wait = retention_schedule.run_if_due(PRODUCTION, opened)
+    assert 3500 < wait <= 3600
+    db.expire_all()
+    assert db.get(Scene, place) is not None
+
+
+def test_a_finished_pass_is_remembered_and_logged(
+    db: Session, opened: Callable[[], Session], caplog: pytest.LogCaptureFixture
+) -> None:
+    visitors_place(db)
+    finished(db, PERIOD)
+    with caplog.at_level(logging.INFO, logger="twin.retention"):
+        wait = retention_schedule.run_if_due(PRODUCTION, opened)
+    assert PERIOD.total_seconds() - 60 < wait <= PERIOD.total_seconds()
+    db.expire_all()
+    row = db.scalars(select(RetentionPass)).one()
+    assert utcnow() - row.finished_at < timedelta(minutes=1)
+    assert row.counts["guestPlaces"] == 1
+    assert "'guestPlaces': 1" in caplog.text
+    assert "overdue" not in caplog.text
+
+
+def test_a_failed_pass_is_not_remembered_and_is_tried_again_soon(
+    db: Session,
+    opened: Callable[[], Session],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    place = visitors_place(db).id
+    finished(db, timedelta(hours=13))
+    before = retention_schedule.last_pass(db)
+    db.rollback()
+
+    def unreachable(*_: object, **__: object) -> dict[str, int]:
+        raise OSError("the store cannot be reached")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(place_retention, "purge", unreachable)
+        assert retention_schedule.run_if_due(PRODUCTION, opened) == retention_schedule.RETRY_S
+    assert "retention purge overdue: last finished 13.0 h ago" in caplog.text
+    assert "retention purge failed" in caplog.text
+    db.expire_all()
+    assert retention_schedule.last_pass(db) == before
+    assert db.get(Scene, place) is not None
+    db.rollback()
+    assert retention_schedule.run_if_due(PRODUCTION, opened) > retention_schedule.RETRY_S
+    db.expire_all()
+    assert db.get(Scene, place) is None
+
+
+def test_the_second_machine_does_not_repeat_a_pass_just_finished(db: Session) -> None:
+    """Both saw it was due. The lock came free only once the first had finished."""
+    place = visitors_place(db).id
+    finished(db, timedelta(seconds=5))
+    assert retention_schedule.sweep(db, [], write=True, every=PERIOD) is None
+    db.expire_all()
+    assert db.get(Scene, place) is not None
+
+
+def test_a_look_without_writing_leaves_the_clock_alone(db: Session) -> None:
+    assert retention_schedule.sweep(db, [], write=False) is not None
+    assert retention_schedule.last_pass(db) is None

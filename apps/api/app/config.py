@@ -279,7 +279,7 @@ class Settings(BaseSettings):
     # a 1 GB app machine has, so it is off unless a deployment turns it on (docs/DEPLOYMENT.md,
     # "Search by meaning runs on the app machine": that needs a 2 GB app machine). Off, or with
     # no directory, `GET /api/v1/text-embeddings` answers 503 and the viewer searches by tags
-    # alone. Threads: onnxruntime's intra-op count; the app machine is shared-cpu-1x.
+    # alone. Threads: onnxruntime's intra-op count; the app machine is shared-cpu-2x.
     text_encoder_enabled: bool = False
     text_encoder_dir: Path | None = None
     text_encoder_threads: int = 1

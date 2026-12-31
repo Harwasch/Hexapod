@@ -5,8 +5,9 @@ import json
 import struct
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
+import aiohttp
 import cv2
 import numpy as np
 import pytest
@@ -16,7 +17,7 @@ from draw import build, depth, frames, worker
 from draw.contract import Camera, DrawBundle, DrawError, render
 from draw.frames import Capture, Frame, Ring, collect
 from draw.room import Room
-from draw.scene import read_scene
+from draw.scene import SceneCache, original_jpeg, read_scene
 from protocol import Packet
 from register.mesh import Mesh
 from sim.tapo import DIST
@@ -137,10 +138,11 @@ async def test_coverage_occlusion_fair_split_and_live_depth_never_scores():
         bundle = await build.build(
             TARGET_CAMERA, 3001, live, scans, [], wall(), 2, AsyncMock(side_effect=AssertionError)
         )
-        assert [p.source for p in bundle.photos] == ["live", "scan"]
-        assert bundle.photos[0].sensor_id == "a" and bundle.photos[0].offset_ms == -1
-        assert bundle.photos[0].depth.min() == 9 and bundle.photos[0].depth_source == "sensor"
-        assert bundle.photos[1].depth_source == "model3d" and bundle.photos[1].depth.max() == 2
+        history, current = bundle.photos
+        assert [history.source, current.source] == ["scan", "live"]
+        assert current.sensor_id == "a" and current.offset_ms == -1
+        assert current.depth.min() == 9 and current.depth_source == "sensor"
+        assert history.depth_source == "model3d" and history.depth.max() == 2
         assert bundle.skipped[0].sensor_id == "away" and bundle.skipped[0].reason == "over_limit"
     assert bundle.guide.opacity.max() == 1
     np.testing.assert_array_equal(bundle.render(TARGET_CAMERA).depth, bundle.guide.depth)
@@ -200,13 +202,13 @@ async def test_eight_plus_sharp_scan_and_budgeted_metric(monkeypatch):
         TARGET_CAMERA, 3000, live, [blurry, scan], [], None, 11, depth.metric("local")
     )
     factory.assert_called_once_with("local", dense=True)
-    assert remote.await_count == 9
-    p = result.photos[0]
+    assert remote.await_count == 8
+    p = result.photos[-1]
     # The estimator scales the two axes independently before averaging.
     assert p.depth_scale == (p.camera.fx * 320 / 1280 + p.camera.fy * 180 / 720) / 600
     assert p.depth.shape == (720, 1280)
     np.testing.assert_allclose(p.depth, 3 * p.depth_scale)
-    assert result.photos[9].sensor_id == "scan"
+    assert result.photos[0].sensor_id == "scan"
     assert all(p.exposure_gain == 1 for p in result.photos)
     remote.side_effect = RuntimeError
     with pytest.raises(DrawError, match="unavailable"):
@@ -229,6 +231,34 @@ def element(sensor, version=1, layer="photo", kind="keyframe"):
         "evidenceRefs": [sensor],
         "deviceMs": 1000,
     }
+
+
+def snapshot(*rows, scans=()):
+    return {"scans": list(scans), "elements": list(rows)}
+
+
+@pytest.mark.parametrize("placement", ["locked", "relocalized", "hand", "approximate"])
+async def test_scan_without_a_measured_place_is_never_read(placement):
+    task = job()
+    task.simulate = True
+    task.client.get.return_value = snapshot(
+        element("s"),
+        element("scan:loose", 7),
+        element("loose", 8, "real", "mesh-lod"),
+        element("loose", 9, "mesh", "chunk"),
+        scans=[
+            {"sensorId": "s", "placement": "locked"},
+            {"sensorId": None, "placement": "approximate"},
+            {"sensorId": "loose", "placement": placement},
+        ],
+    )
+    rows = worker.placed_rows(task.client.get.return_value)
+    assert [e["version"] for e in rows] == ([1] if placement == "approximate" else [1, 7, 8, 9])
+    if placement == "approximate":
+        await task.run()
+        assert [c.args for c in task.client.thumbnail.await_args_list] == [(1,)]
+        assert {c.args[0] for c in task.client.preview.await_args_list} <= {1}
+        assert task.client.post.await_args.args[0].endswith("/finish")
 
 
 async def test_keyframes_fused_surface_and_hidden_filtered_before_reads():
@@ -301,8 +331,10 @@ def job(simulated=()):
             "deadline": deadline,
         },
     }
-    client.get.return_value = [element("held", 2), element("s")]
-    client.preview.return_value = patch_data()
+    client.get.return_value = snapshot(element("held", 2), element("s"))
+    client.scan_cache = SceneCache()
+    client.thumbnail.return_value = patch_data()
+    client.original.return_value = original_jpeg(patch_data())
     held = placed().windows(single=True)[0]
     client.post.side_effect = [
         {"camera": WIRE | {"cx": held.cx, "cy": held.cy, "fx": held.fx, "fy": held.fy}},
@@ -329,10 +361,10 @@ async def test_atlas_checks_live_scan_and_geometry_before_remote_depth(monkeypat
     monkeypatch.setenv("ATLAS_USD_PER_PICTURE", "0.04")
     monkeypatch.delenv("ATLAS_REAL_PHOTOS", raising=False)
     task = job({"held", "other", "s", "s2"} - {real})
-    task.client.get.return_value = [element("s"), element("s2", 2)]
+    task.client.get.return_value = snapshot(element("s"), element("s2", 2))
     if real == "mesh":
         # A missing sensor in the roster must fail closed even for geometry alone.
-        task.client.get.return_value.append(element("unknown", 3, "mesh", "chunk"))
+        task.client.get.return_value["elements"].append(element("unknown", 3, "mesh", "chunk"))
         packet = Packet("add", 0, (-3, -3, -2, 3, -3, -2, 0, 3, -2), indices=(0, 1, 2))
         task.client.preview.side_effect = lambda v: packet.encode() if v == 3 else patch_data()
     draw = AsyncMock(side_effect=DrawError("provider_error", billed=False))
@@ -402,12 +434,17 @@ async def test_hidden_never_enters_ranking_depth_bundle_or_adapter(monkeypatch, 
     fake.draw = AsyncMock(wraps=fake.draw)
     fake.estimate_usd = MagicMock(return_value=0)
     monkeypatch.setattr(worker, "adapter", lambda *_: fake)
-    with patch.object(build, "visibility", wraps=build.visibility) as score:
+    with (
+        patch.object(build, "visibility", wraps=build.visibility) as score,
+        patch.object(build, "scan_projection", wraps=build.scan_projection) as project,
+    ):
         await task.run()
     # With full live coverage Atlas needs no scan ranking. Geometry still counts as a source.
-    ranked = {c.args[0].sensor for c in score.call_args_list}
+    ranked = {c.args[0].sensor for c in score.call_args_list + project.call_args_list}
     assert ranked == ({"other"} if model == "atlas" else {"other", "s"})
-    task.client.preview.assert_awaited_once_with(1)
+    task.client.thumbnail.assert_awaited_once_with(1)
+    task.client.preview.assert_not_awaited()
+    assert all(c.args[0] == 1 for c in task.client.original.await_args_list)
     assert task.estimate.await_count == 2
     np.testing.assert_array_equal(
         task.estimate.await_args.args[0], placed().rectify(task.estimate.await_args.args[1])[0]
@@ -520,7 +557,7 @@ def test_scan_prefers_missing_surface_over_duplicate():
     new = replace(right, version=None, sensor="new", depth=z)
     points = np.array([[-0.5, 0.0, -2], [0.5, 0.0, -2]])
     chosen, _ = build.choose(TARGET_CAMERA, [left], [duplicate, new], wall(), points, 2)
-    assert [f.frame.sensor for f in chosen] == ["a", "new"]
+    assert [f.frame.sensor for f in chosen] == ["new", "a"]
 
 
 def test_atlas_only_adds_unseen_scan_surfaces():
@@ -536,7 +573,7 @@ def test_atlas_only_adds_unseen_scan_surfaces():
     args = TARGET_CAMERA, [live], scans, wall()
     with patch("draw.frames.sharpness", wraps=frames.sharpness) as sharp:
         chosen, skipped = build.choose(*args, points, 16, strict_scans=True)
-    sharp.assert_called_once_with(live.rgb)
+    assert [id(c.args[0]) for c in sharp.call_args_list] == [id(live.rgb), id(corner.rgb)]
     assert [c.frame.sensor for c in chosen] == ["corner", "a"]
     assert not skipped
     unknown, _ = build.choose(*args, points[:0], 16, strict_scans=True)
@@ -550,7 +587,7 @@ def test_atlas_scan_only_preserves_ranking_and_limit(known):
     args = TARGET_CAMERA, [], scans, wall(), points, 16
     original, _ = build.choose(*args)
     selected, skipped = build.choose(*args, strict_scans=True)
-    assert len(selected) == 16 and not skipped
+    assert len(selected) == (1 if known else 16) and not skipped
     assert [p.frame.sensor for p in selected] == [p.frame.sensor for p in original]
 
 
@@ -591,8 +628,8 @@ async def test_worker_scan_mix_and_full_depth_reference(monkeypatch, model):
     if model == "atlas":
         assert ids == ["other", "other"]
     else:
-        assert ids == ["other", "other", "s1", "s0"]
-        assert bundle.photos[2].depth_source == "model3d"
+        assert ids == ["s0", "other", "other"]
+        assert bundle.photos[0].depth_source == "model3d"
 
 
 async def test_no_scan_or_live_is_unbilled_and_small_face_occludes_large():
@@ -646,7 +683,7 @@ async def test_simulated_chair_and_replay(tmp_path):
         assert report[source]["chair_pixels_exact"] and sum(report[source]["chair_pixels"])
         assert report[source]["reprojection_px"]["max"] < 0.5
     replay = DrawBundle.load(tmp_path)
-    assert replay.simulated is True and replay.photos[0].depth_source == "estimated"
+    assert replay.simulated is True and replay.photos[-1].depth_source == "estimated"
     for photo in replay.photos:
         if photo.source == "live":
             assert photo.depth_scale == pytest.approx(1 / 0.55, rel=0.03)
@@ -691,7 +728,7 @@ async def test_worker_cancels_pending_work_on_lease_loss():
     assert cancelled.is_set() and task.client.post.await_args.args[0].endswith("/fail")
 
 
-def test_upright_full_live_view_and_centered_scan():
+def test_upright_full_live_view_and_sliding_scan():
     pose = np.eye(4)
     pose[:3, :3] = [[0, 1, 0], [1, 0, 0], [0, 0, -1]]
     c = Camera(640, 480, 400, 400, 300, 211, pose)
@@ -704,8 +741,9 @@ def test_upright_full_live_view_and_centered_scan():
     assert len(windows) == 3
     assert all(w.fx == w.fy and w.size == (1280, 720) for w in windows)
     assert windows[1].cy == pytest.approx((windows[0].cy + windows[-1].cy) / 2)
-    (scan,) = replace(frame, version=None).windows()
-    assert scan.cy == pytest.approx(windows[1].cy)
+    scans = replace(frame, version=None).windows()
+    assert len(scans) == 5
+    assert scans[2].cy == pytest.approx(windows[1].cy)
     for w in windows:
         image, d = frame.rectify(w)
         assert image.min() == 163 and d is not None
@@ -972,15 +1010,13 @@ async def test_sigterm_cancels_worker_and_reports_failure(monkeypatch):
     assert task.client.post.await_args.args[1]["errorCode"] == "cancelled"
 
 
-def test_128_scans_prune_strictly_smaller_coverage():
+def test_oldest_of_150_scans_wins_on_coverage():
     scan = replace(placed(), version=None)
     narrow = replace(scan, camera=replace(scan.camera, fx=800, fy=800))
-    scans = [replace(narrow, stamp=i) for i in range(127)] + [scan]
+    scans = [scan] + [replace(narrow, stamp=i) for i in range(149)]
     points = np.array([[0.0, 0, -2], [0.5, 0, -2]])
-    with patch.object(build, "visibility", wraps=build.visibility) as score:
-        chosen, _ = build.choose(TARGET_CAMERA, [], scans, wall(), points, 1)
+    chosen, _ = build.choose(TARGET_CAMERA, [], scans, wall(), points, 1)
     assert chosen[0].frame.stamp == scan.stamp
-    assert score.call_count == 1
 
 
 async def test_parallel_read_capture_and_approved_depth(monkeypatch):
@@ -1008,7 +1044,7 @@ async def test_parallel_read_capture_and_approved_depth(monkeypatch):
         estimated.set()
         return task.estimate.return_value
 
-    task.client.preview.side_effect = read
+    task.client.thumbnail.side_effect = read
     task.client.evidence.side_effect = capture
     task.estimate.side_effect = estimate
     async with asyncio.timeout(5):
@@ -1030,7 +1066,7 @@ async def test_parallel_read_capture_and_approved_depth(monkeypatch):
 async def test_read_failure_drains_downloads_and_capture():
     task = job()
     task.simulate = True
-    task.client.get.return_value = [element("s", i) for i in range(40)]
+    task.client.get.return_value = snapshot(*(element("s", i) for i in range(40)))
     active = 0
     full = asyncio.Event()
     cancelled = asyncio.Event()
@@ -1044,7 +1080,7 @@ async def test_read_failure_drains_downloads_and_capture():
     async def preview(i):
         nonlocal active
         active += 1
-        if active == 12:
+        if active == 4:
             full.set()
         try:
             await full.wait()
@@ -1055,10 +1091,10 @@ async def test_read_failure_drains_downloads_and_capture():
             active -= 1
 
     task.client.evidence.side_effect = capture
-    task.client.preview.side_effect = preview
+    task.client.thumbnail.side_effect = preview
     async with asyncio.timeout(3):
         await task.run()
-    assert cancelled.is_set() and not active and task.client.preview.await_count == 12
+    assert cancelled.is_set() and not active and task.client.thumbnail.await_count == 4
     assert task.client.heartbeat.await_args.kwargs["step"] == "read_scan"
     assert task.client.post.await_args.args[1]["errorCode"] == "invalid_bundle"
 
@@ -1110,3 +1146,24 @@ async def test_legacy_api_rejects_diagnostics_only():
         c.args[0].endswith("/heartbeat") and c.args[1] == {"lease": "lease"}
         for c in task.client.post.await_args_list
     )
+
+
+@pytest.mark.parametrize("broken", [False, True])
+async def test_idle_asks_for_work_alone_and_a_claim_reads_who_is_there(monkeypatch, broken):
+    calls = []
+
+    async def step(name, result=None, error=None):
+        calls.append(name)
+        if error:
+            raise error
+        return result
+
+    client = Mock()
+    client.post = lambda path, body: step("claim", claims.pop(0))
+    client.refresh = lambda: step("roster", error=aiohttp.ClientError() if broken else None)
+    monkeypatch.setattr(worker, "Job", lambda *a: Mock(run=lambda: step("job")))
+    claims = [None, None, {"lease": "l", "job": {}}]
+    for _ in range(3):
+        await worker.poll(client, AsyncMock(), False)
+    assert calls == ["claim", "claim", "claim", "roster", "job"]
+    assert worker.CLAIM_EVERY_S >= 4

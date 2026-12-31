@@ -54,8 +54,8 @@ export function useRoomFraming(
     const fit = (growing = false) => {
       cancel();
       if (!mobile || manual.current || node.dataset.droneFit) return;
-      const { elements, review } = session.state.store.getState();
-      if (growing && review) return;
+      if (growing && session.state.store.getState().review) return;
+      const { elements } = session.state.at(Infinity);
       const view = measure(node, elements);
       if (!view) return;
       const from = last;

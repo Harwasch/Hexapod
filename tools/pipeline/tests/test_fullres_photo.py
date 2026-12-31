@@ -307,3 +307,29 @@ def test_tiles_are_flushed_while_decoding(
     monkeypatch.setattr(fp, "decode", stream)
     stats = fp.build(bundle.read_bundle(scan), tmp_path, fp.Settings(tile_frames=2))
     assert stats["tiles"] == 3
+
+
+def test_photos_stand_on_the_corrected_path_and_the_trajectory_on_the_phones(
+    scan: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capture = bundle.read_bundle(scan)
+
+    def correct(given: bundle.Bundle) -> Any:
+        rows = [dict(row, transform=list(row["transform"])) for row in given.frames]
+        for row in rows:
+            row["transform"][11] += 0.5
+        return rows, {"corrected": True}
+
+    monkeypatch.setattr("arkit_ingest.correct_path", correct)
+    documents = []
+    for name, on in (("phone", False), ("true", True)):
+        out = tmp_path / name
+        out.mkdir()
+        fp.build(capture, out, fp.Settings(true_path=on))
+        documents.append(json.loads((out / "photo.json").read_text()))
+    phone, true = documents
+    assert phone["truePath"] is None and true["truePath"]["corrected"]
+    assert true["trajectory"] == phone["trajectory"]
+    for a, b in zip(phone["keyframes"], true["keyframes"], strict=True):
+        assert np.allclose(np.subtract(b["pose"][:3], a["pose"][:3]), [0, 0, 0.5], atol=1e-6)
+        assert a["bounds"][2] + 0.5 == pytest.approx(b["bounds"][2], abs=1e-3)

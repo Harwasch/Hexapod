@@ -17,7 +17,7 @@
     var body: some View {
       ScrollView {
         VStack(alignment: .leading, spacing: 20) {
-          if failed { Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange) }
+          if failed { Image(systemName: "exclamationmark.triangle").foregroundStyle(HexStyle.ink) }
           if running {
             HStack {
               ProgressView()
@@ -32,14 +32,14 @@
               ForEach(Array(report.runs.enumerated()), id: \.offset) { _, run in
                 BenchmarkRunRow(run: run)
               }
-            }.padding().background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 16))
+            }.padding().background(HexStyle.ink.opacity(0.05), in: RoundedRectangle(cornerRadius: HexStyle.small))
           }
           if let reportURL {
             ShareLink(item: reportURL) { Label("Share report", systemImage: "square.and.arrow.up") }
           }
         }.padding()
       }
-      .labelStyle(.iconOnly).background(HexStyle.background).navigationTitle("Benchmark train")
+      .labelStyle(.iconOnly).background(HexStyle.bg).navigationTitle("Benchmark train")
       .keepScreenAwake(running)
       .onChange(of: scenePhase) { _, phase in
         Task { await benchmark.setActive(phase == .active) }
@@ -108,16 +108,16 @@
           .foregroundStyle(thermalColor)
           .accessibilityLabel(Text("Thermal state \(run.worstThermal)"))
         VStack(alignment: .leading, spacing: 4) {
-          Text(title).font(.subheadline.monospacedDigit())
+          Text(title).font(.counter(.body))
           HStack {
             Label(seconds, systemImage: "timer")
             Label(memory, systemImage: "memorychip")
             Label(psnr, systemImage: "eye")
           }
-          .font(.caption.monospacedDigit())
-          .foregroundStyle(HexStyle.muted)
+          .font(.counter(.caption))
+          .foregroundStyle(HexStyle.mute)
           if let error = run.error {
-            Image(systemName: "exclamationmark.triangle").foregroundStyle(Color.orange).accessibilityLabel(error)
+            Image(systemName: "exclamationmark.triangle").foregroundStyle(HexStyle.ink).accessibilityLabel(error)
           }
         }
         Spacer(minLength: 0)
@@ -146,7 +146,7 @@
       run.status == "finished" ? "checkmark.circle" : "exclamationmark.circle"
     }
     private var thermalColor: Color {
-      run.worstThermal >= 2 ? Color.orange : Color.secondary
+      run.worstThermal >= 2 ? HexStyle.ink : Color.secondary
     }
     private var thermalIcon: String {
       switch run.worstThermal {

@@ -158,7 +158,11 @@ export function stage(
   function projectLive(refreshOnly: boolean) {
     const { Live, Photo, Mesh } = layersByName;
     const scan = Photo.group.visible ? Photo.group : Mesh.group;
-    const visible = at === null && Live.group.visible && scan.visible && !host.dataset.contextLost;
+    // Cameras stand in the place's own frame, so they say nothing about a scene apart from it.
+    const { choices, current } = state.at(Infinity).shown;
+    const own = choices.find((c) => c.key === current)?.aligned ?? true;
+    const visible =
+      own && at === null && Live.group.visible && scan.visible && !host.dataset.contextLost;
     Live.project?.(visible ? scan : undefined, refreshOnly);
   }
   function invalidate() {
@@ -204,6 +208,7 @@ export function stage(
       if (cut) bounds();
       cutaway.update(cut, camera.position, room);
       surfaces.group.visible = at === null && active.Photo.group.visible;
+      surfaces.hide(state.at(head).shown.hidden);
       const saved = layersByName.Photo;
       if (surfaces.group.visible && saved.shows) surfaces.settle(saved.shows, saved.shown?.());
       // Resolve the final scan transforms after place overlays. Current video
