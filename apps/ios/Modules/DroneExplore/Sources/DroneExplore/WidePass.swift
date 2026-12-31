@@ -22,6 +22,7 @@ struct WidePass {
   var lastHeadingError = Double.infinity
   var centringUntil = 0.0
   var correction = Point.zero
+  var descendUntil = 0.0
   var blockedSide: Flat?
   var closeHeight = 0.0
   var nextShortcut = 0.0
@@ -297,6 +298,24 @@ struct WidePass {
       }
       return best
     }
+    // Oblique stereo produces a wedge of proved air. After flying
+    // out along its upper edge, the reverse leg can no longer climb.
+    // Follow the roof of that wedge back down while there is room to
+    // do so. Hold the correction through at least one braking interval.
+    if !returning && !near && p.y > home.y + 1.5 && pose.source == .camera {
+      let up = Point(0, 1, 0)
+      let box = nominal + lowRadius
+      if now >= descendUntil,
+        map.freeTravel(from: p, along: up, halfExtents: box, limit: 1.45) < 0.96,
+        map.freeTravel(from: p, along: -up, halfExtents: box, limit: 2) >= 1.92
+      {
+        descendUntil = now + 1.8
+      }
+      if now < descendUntil {
+        direction.y = -0.24
+        direction /= direction.length
+      }
+    }
     var speed = limit(direction)
     if !returning && direction.y > 0 && speed < 0.45 {
       let level = Point(direction.x, 0, direction.z)
@@ -325,7 +344,7 @@ struct WidePass {
           let lateral = space(side) - space(-side)
           let vertical = space(Point(0, 1, 0)) - space(Point(0, -1, 0))
           if abs(lateral) > 0.65 { correction += side * (lateral > 0 ? 0.25 : -0.25) }
-          if vertical < -0.65 { correction.y -= 0.18 }
+          if vertical < -0.65 && now >= descendUntil { correction.y -= 0.18 }
         }
         centringUntil = now + 1.5
       }
