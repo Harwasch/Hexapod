@@ -239,6 +239,66 @@ def test_relocalized_scan_shares_the_earlier_scan_frame(rooms: TestClient, db: S
     assert scan_of(rooms, place, other["scan"])["sceneGroup"] == other["scan"]
 
 
+@pytest.mark.parametrize(("off", "moves"), [(0.3, True), (3.0, False)])
+def test_photos_move_a_scan_its_phone_recognised(
+    rooms: TestClient,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    off: float,
+    moves: bool,
+) -> None:
+    """Tracking puts a scan down a little wrong; its photos, once they match, put it right,
+    along with a scan that hangs on it. Photos that say metres are a lookalike's."""
+    from app.api.v1 import places
+
+    front = walk(rooms, "front")
+    place = front["place"]
+    _set_session(db, front["scan"], "arsession-1")
+    frames, truth = house()["corner"]
+    # The same walk, in a tracking frame that is really `off` metres from the front's.
+    start_pose = scan_of(rooms, place, front["scan"])["pose"]
+    aside = np.eye(4)
+    aside[0, 3] = off
+    real = matrix(start_pose) @ aside
+    shifted = [
+        {**f, "pose": pose_of(np.linalg.inv(real) @ matrix(truth) @ matrix(f["pose"]))}
+        for f in frames
+    ]
+    monkeypatch.setitem(house(), "shifted", (shifted, pose_of(real)))
+    monkeypatch.setattr(places, "place_fit", lambda *_: None)
+    claim = {"arSessionId": "arsession-1", "relocalized": True}
+    visit = walk(rooms, "shifted", place, previousScanId=front["scan"], **claim)
+    assert visit["grant"]["result"] == "relocalized"
+    hanging = walk(rooms, "lookalike", place, previousScanId=visit["scan"], **claim)
+    assert hanging["grant"]["result"] == "relocalized"
+    before = scan_of(rooms, place, visit["scan"])
+    photos = keyframe_poses(rooms, place, visit["sensor"])
+    assert error(before["pose"], pose_of(real))[0] == pytest.approx(off, abs=0.01)
+
+    summary = realign(rooms, visit)
+    links = rooms.get(f"{PLACES}/{place}/scenes").json()["links"]
+    assert any(x["kind"] == "vision" for x in links)
+    after = scan_of(rooms, place, visit["scan"])
+    follower = scan_of(rooms, place, hanging["scan"])
+    assert scan_of(rooms, place, front["scan"])["pose"] == start_pose
+    if not moves:
+        assert after["pose"] == before["pose"] and after["placement"] == "relocalized"
+        assert follower["pose"] == before["pose"]
+        return
+    metres, degrees = report("recognised, then matched", after, pose_of(real))
+    assert metres < 0.05 and degrees < 1.0
+    assert after["placement"] == "locked"
+    assert follower["pose"] == pytest.approx(after["pose"])
+    assert follower["placement"] == "relocalized"
+    step = matrix(after["pose"]) @ np.linalg.inv(matrix(before["pose"]))
+    for old, new in zip(photos, keyframe_poses(rooms, place, visit["sensor"]), strict=True):
+        assert new == pytest.approx(pose_of(step @ matrix(old)), abs=1e-5)
+    undo = rooms.post(f"{PLACES}/{place}/placements/{summary['batch']}/undo")
+    assert undo.status_code == 200, undo.text
+    assert scan_of(rooms, place, visit["scan"])["pose"] == pytest.approx(before["pose"])
+    assert scan_of(rooms, place, hanging["scan"])["pose"] == pytest.approx(before["pose"])
+
+
 def _set_session(db: Session, scan: str, session_id: str) -> None:
     from app.models.scene import SceneScan
 

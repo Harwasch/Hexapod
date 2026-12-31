@@ -80,6 +80,10 @@ WORDS = 64
 #: A scan measured into its place before 0054 recorded links (a typical vision fit).
 LEGACY_M = 0.02
 LEGACY_DEG = 0.5
+#: How far photos may move a scan its phone recognised: a path 10% short is 0.5 m out after
+#: 5 m. Further than that and past three times tracking's own doubt, the photos are doubted.
+TRACKED_REACH_M = 0.5
+TRACKED_REACH_DEG = 10.0
 #: A move smaller than this is no move: nothing is rewritten.
 STILL_M = 0.002
 STILL_DEG = 0.05
@@ -602,10 +606,60 @@ class Plan:
     merged: list[dict[str, Any]] = field(default_factory=list)
 
 
-def plan(db: Session, place: UUID, scans: list[SceneScan]) -> Plan:
-    """Where every scan of the place should be, from its links and priors."""
+def by_photos(mover: SceneScan, by_id: dict[UUID, SceneScan], links: list[Edge]) -> list[Edge]:
+    """The links to settle by once photos were matched for `mover`, which its phone recognised.
+
+    Its tracking link no longer pulls: photos measure the scan better. A photo link further
+    from tracking than tracking can be wrong is a lookalike's, and is left out instead."""
+    kept, matched = [], False
+    for e in links:
+        if e.kind == "vision" and mover.id in (e.a, e.b):
+            other = by_id[e.b if e.a == mover.id else e.a]
+            relative = e.transform if e.a == mover.id else np.linalg.inv(e.transform)
+            off = matrix(other.pose) @ relative @ np.linalg.inv(matrix(mover.pose))
+            # At the scan itself, not at the far-off origin of the place.
+            here = matrix(mover.pose)[:3, 3]
+            shift = float(np.linalg.norm(off[:3, :3] @ here + off[:3, 3] - here))
+            if shift > max(TRACKED_REACH_M, 3 * (mover.uncertainty_m or 0.0)) or abs(
+                math.degrees(yaw(off))
+            ) > max(TRACKED_REACH_DEG, 3 * (mover.uncertainty_deg or 0.0)):
+                continue
+            matched = True
+        kept.append(e)
+    if not matched:
+        return kept
+    return [e for e in kept if not (e.kind == "relocalized" and e.a == mover.id)]
+
+
+def movable(mover: UUID, fixed: list[UUID], links: list[Edge]) -> set[UUID]:
+    """`mover`, and the scans that hang on nothing but its tracking frame. None without a
+    photo link to a scan that stays."""
+    if mover not in fixed or not any(
+        e.kind == "vision" and mover in (e.a, e.b) and {e.a, e.b} <= set(fixed) for e in links
+    ):
+        return set()
+    out = {mover}
+    while True:
+        more = {
+            e.a
+            for e in links
+            if e.kind == "relocalized"
+            and e.b in out
+            and e.a in fixed
+            and all(x.kind == "relocalized" for x in links if e.a in (x.a, x.b))
+        } - out
+        if not more:
+            return out
+        out |= more
+
+
+def plan(db: Session, place: UUID, scans: list[SceneScan], mover: UUID | None = None) -> Plan:
+    """Where every scan of the place should be, from its links and priors. Scans measured
+    into the place stay where they are, except `mover`, just matched by its photos."""
     by_id = {x.id: x for x in scans}
     links = edges(db, place, by_id)
+    if mover is not None:
+        links = by_photos(by_id[mover], by_id, links)
     anchor = anchor_of(scans)
     if anchor is not None:
         # Scans measured into the place before links were recorded (0054) have none: tie
@@ -647,6 +701,9 @@ def plan(db: Session, place: UUID, scans: list[SceneScan]) -> Plan:
                 for k in groups[keep]
                 if current[k].placement in ("locked", "relocalized") or k == anchor.id
             ]
+            if mover is not None and mover != anchor.id:
+                loose = movable(mover, fixed_ids, links)
+                fixed_ids = [k for k in fixed_ids if k not in loose]
         else:
             # The larger scene stays, then the one with the older first scan.
             keep = min(
@@ -1010,11 +1067,16 @@ def supersede_nudges(db: Session, place: UUID, merged: list[dict[str, Any]], now
 
 
 def settle(
-    db: Session, head: Scene, reason: str, now: datetime, batch: UUID | None = None
+    db: Session,
+    head: Scene,
+    reason: str,
+    now: datetime,
+    batch: UUID | None = None,
+    mover: UUID | None = None,
 ) -> dict[str, Any]:
     """Re-plan the place from its links and priors and write what changed."""
     scans = place_scans(db, head.id)
-    planned = plan(db, head.id, scans)
+    planned = plan(db, head.id, scans, mover)
     supersede_nudges(db, head.id, planned.merged, now)
     if planned.merged and reason == "realign":
         reason = "bridge"
@@ -1455,6 +1517,7 @@ def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
     refused, existing = _refused_and_existing(db, head.id, scan.id, scans)
     changed = changed_since(db, head.id, plan)
     held: list[tuple[Candidate, SceneScan]] = []
+    measured = False
     for candidate in plan.candidates:
         other = by_id.get(candidate.other)
         pair = frozenset((scan.id, candidate.other))
@@ -1474,6 +1537,7 @@ def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
                 continue
             held.append((candidate, other))
             continue
+        measured = True
         link(
             db,
             head.id,
@@ -1487,10 +1551,12 @@ def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
             now,
         )
     scan.realigned_at = now
+    # Photos that matched may move a scan placed by its phone's recognition alone.
+    mover = scan.id if measured and scan.placement == "relocalized" else None
     if held:
         try:
             with db.begin_nested():
-                summary = settle(db, head, "realign", now, batch)
+                summary = settle(db, head, "realign", now, batch, mover)
                 for _, other in held:
                     _record_hold(db, scan, other, plan.contradictions[other.id], now)
         except Exception:
@@ -1508,9 +1574,9 @@ def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
                     batch,
                     now,
                 )
-            summary = settle(db, head, "realign", now, batch)
+            summary = settle(db, head, "realign", now, batch, mover)
     else:
-        summary = settle(db, head, "realign", now, batch)
+        summary = settle(db, head, "realign", now, batch, mover)
     summary["compared"] = plan.tried
     return summary
 
