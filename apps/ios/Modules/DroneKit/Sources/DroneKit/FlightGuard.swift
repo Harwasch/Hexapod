@@ -7,7 +7,7 @@ public struct FlightGuardCore: Sendable {
   public enum Action: Sendable { case none, takeOff, land, confirmLanding, forceLand }
   public enum Reason: Sendable {
     case stopped, operatorLand, aircraft, silent, stale, blocked, battery, locked
-    case grounded, takingOff, takeOffTimeout, explorer, landed, recovering
+    case grounded, takingOff, takeOffTimeout, explorer, landed, recovering, velocityConflict
   }
   /// Why the pilot needs help now, independent of what initiated the landing.
   public enum HelpReason: Sendable, Equatable {
@@ -49,6 +49,9 @@ public struct FlightGuardCore: Sendable {
   private var inside: SIMD3<Double>?
   private var outsideAt: Double?
   private var reentering = false
+  // Once the lagged actuator may contain a faster command, retain the original
+  // angle veto for the rest of this sortie. Hover is not a reset.
+  private var slowHistory = true
   private var touchdown = Touchdown()
   private var lastTime = -Double.infinity
   private var lastMotion: Telemetry?
@@ -311,7 +314,8 @@ public struct FlightGuardCore: Sendable {
     let direction = speed > 0 ? velocity / speed : SIMD3(0.0, 1, 0)
     let reaction = 0.35 + age
     func stop(_ v: Double) -> Double { reaction * v + v * v / (2 * brake) }
-    let measured = [pose.velocity, t.velocity.map { body.rotation.rotate($0) }].compactMap { $0 }
+    let controller = t.velocity.map { body.rotation.rotate($0) }
+    let measured = [pose.velocity, controller].compactMap { $0 }
     let momentum = measured.map(\.length).max() ?? 0
     func uncertainty(_ speed: Double) -> Double {
       pose.sweepBound(age: age, speed: max(momentum, speed), braking: brake, wind: profile.wind)
@@ -378,11 +382,12 @@ public struct FlightGuardCore: Sendable {
     if coarse && (velocity.y < 0 || turning) { blocked = true }
     if launching, let pads = mission?.launches, !pads.isEmpty,
       !pads.contains(where: { ($0 - position).length < 0.05 }) { blocked = true }
+    var directionChange = false
     for actual in measured {
       let v = actual.length
       if v > 0 {
         if v > 0.03 && (turning || (speed > 0 && (actual * direction).sum() < v * cos(0.1))) {
-          blocked = true
+          directionChange = true
         }
         let distance = stop(v)
         if high + distance * max(0, actual.y / v) > ceiling || travel(actual / v, distance) < distance { blocked = true }
@@ -404,6 +409,11 @@ public struct FlightGuardCore: Sendable {
     if let seeking, clear {
       landing = seeking
       return descend(time, t, down: down, canPush: flying, clear: true)
+    }
+    if flying || launching, let visual = pose.velocity, let controller,
+      Transition.conflict(visual, controller, sigma: pose.velocityError) {
+      return Decision(reason: .velocityConflict, landing: seeking != nil,
+        helpReason: seeking == nil ? nil : .noSafeDiversion)
     }
     let currentBox = box + SIMD3(0, discrepancy, 0)
     if flying && (!boundary.allows(position, position, box: currentBox) || high >= ceiling) {
@@ -445,12 +455,15 @@ public struct FlightGuardCore: Sendable {
       inside = position
     }
     if let seeking {
-      guard let diversion, !blocked, seconds > reserve + diversion / returnSpeed + 3,
+      guard let diversion, !blocked, !directionChange, seconds > reserve + diversion / returnSpeed + 3,
         travel(direction, diversion) >= diversion else {
         return Decision(reason: seeking, landing: true, helpReason: .noSafeDiversion)
       }
     }
     if blocked { return Decision(reason: .blocked) }
+    if directionChange && (!flying || turning || coarse || !slowHistory || launching) {
+      return Decision(reason: .blocked)
+    }
     if launching {
       guard let lockStart, pose.time - lockStart >= 0.2 else { return Decision(reason: .locked) }
       exhaustion = time + available
@@ -467,7 +480,15 @@ public struct FlightGuardCore: Sendable {
     // when a single body axis saturates.
     let allowed = pose.motionLimit(age: age, clearance: proofRadius(free), travel: free,
       braking: brake, cap: cap, wind: profile.wind)
-    let bodyMotion = body.rotation.boundedVelocity(direction, speed: min(speed, allowed))
+    let commandSpeed = min(speed, allowed)
+    if directionChange {
+      guard let controller,
+        let region = Transition(profile: profile, pose: pose, controller: controller,
+          age: age, command: commandSpeed, discrepancy: discrepancy),
+        region.fits(at: position, in: space, boundary: boundary) else { return Decision(reason: .blocked) }
+    }
+    if commandSpeed > Transition.priorLimit { slowHistory = false }
+    let bodyMotion = body.rotation.boundedVelocity(direction, speed: commandSpeed)
     let scaled = bodyMotion / SIMD3(full.right, full.up, full.forward)
     let axes = scaled / max(1, scaled.max(), -scaled.min())
     let turn = coarse || seeking != nil || wish.phase == .hover ? 0 : min(1, max(-1, wish.turn / full.turn)) * pose.confidence
