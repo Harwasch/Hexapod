@@ -255,7 +255,7 @@ def change(
         raise NotFoundError("member", person_id)
     check_role(caller, row.role)
     if role == "owner" or row.role == "owner":
-        signin.fresh(db, caller.signin_session, "transfer")
+        signin.fresh(db, caller.signin_session, "transfer", legacy_time=caller.auth_time)
     if role:
         check_role(caller, role)
     if (
@@ -369,7 +369,7 @@ def invite(
     org = lock_member(db, caller)
     check_role(caller, value.role)
     if value.role == "owner":
-        signin.fresh(db, caller.signin_session, "transfer")
+        signin.fresh(db, caller.signin_session, "transfer", legacy_time=caller.auth_time)
     row = db.scalar(
         select(OrganizationInvite).where(
             OrganizationInvite.account_id == org.id, OrganizationInvite.email == value.email
@@ -399,7 +399,7 @@ def resend(
 ) -> schema.OrganizationInviteRead:
     row = pending(db, caller, invite_id)
     if row.role == "owner":
-        signin.fresh(db, caller.signin_session, "transfer")
+        signin.fresh(db, caller.signin_session, "transfer", legacy_time=caller.auth_time)
     return send(request, db, row)
 
 
@@ -444,7 +444,7 @@ def accept_invite(
     person = db.get_one(Person, caller.person_id, with_for_update=True)
     if caller.signin_session is not None:
         if row.role == "owner":
-            signin.fresh(db, caller.signin_session, "transfer")
+            signin.fresh(db, caller.signin_session, "transfer", legacy_time=caller.auth_time)
             signin.check_recovery(db, org.id, person.id)
         if db.scalar(
             text("SELECT 1 FROM signin_removed WHERE account_id=:org AND person_id=:person"),

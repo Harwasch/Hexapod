@@ -49,6 +49,7 @@ from app.services.errors import (
     ForbiddenError,
     GoneError,
     InvalidInputError,
+    KeysUnavailableError,
     NotFoundError,
     UnauthorizedError,
 )
@@ -443,7 +444,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(ForbiddenError)
     async def forbidden_handler(_: Request, exc: ForbiddenError) -> JSONResponse:
-        return _problem(status.HTTP_403_FORBIDDEN, "Forbidden", str(exc))
+        return _problem(status.HTTP_403_FORBIDDEN, "Forbidden", str(exc), code=exc.code)
+
+    @app.exception_handler(KeysUnavailableError)
+    async def unavailable_keys(_: Request, exc: KeysUnavailableError) -> JSONResponse:
+        response = _problem(
+            503, "Service unavailable", "Retry sign-in shortly.", code="retry_sign_in"
+        )
+        response.headers["Retry-After"] = "15"
+        return response
 
     @app.exception_handler(UnauthorizedError)
     async def unauthorized_handler(_: Request, exc: UnauthorizedError) -> JSONResponse:

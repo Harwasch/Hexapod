@@ -115,7 +115,10 @@ def test_live_session_alias_deletion_and_policy(api: TestClient, db: Session) ->
         text("INSERT INTO signin_policy(account_id,require_two) VALUES (:id,true)"), {"id": org}
     )
     db.commit()
-    assert api.get(ME, headers=h).status_code == 403
+    assert api.get(ME, headers=h).status_code == 200
+    blocked = api.get("/api/v1/entitlements", headers=h)
+    assert blocked.status_code == 403
+    assert blocked.json()["code"] == "two_step_required"
     db.execute(text("UPDATE signin_sessions SET method='passkey' WHERE sid=:id"), {"id": sid})
     db.commit()
     assert api.get(ME, headers=h).status_code == 200
@@ -145,7 +148,9 @@ def test_freshness_is_bounded_by_original_login(db: Session, action: str) -> Non
 
 def test_legacy_refresh_cannot_authorize_delete_or_transfer(api: TestClient) -> None:
     h = bearer(token(uuid4().hex, email="alex@example.com"))
+    api.app.state.settings.auth_self_hosted = False  # type: ignore[attr-defined]
     assert api.post(ME + "/age", headers=h, json={"confirmed": True}).is_success
+    api.app.state.settings.auth_self_hosted = True  # type: ignore[attr-defined]
     assert api.delete(ME, headers=h).status_code == 401
     assert (
         api.post(
@@ -184,7 +189,8 @@ def test_two_methods_and_company_policy(api: TestClient, db: Session) -> None:
             text("UPDATE signin_sessions SET method=:m WHERE sid=:sid"), dict(m=method, sid=sid)
         )
         db.commit()
-        assert api.get(ME, headers=h).status_code == code
+        assert api.get(ME, headers=h).status_code == 200
+        assert api.get("/api/v1/entitlements", headers=h).status_code == code
     assert api.get("/api/v1/entitlements", headers=h).json()["sso"] is True
     db.execute(text("UPDATE accounts SET plan='different' WHERE id=:org"), dict(org=org))
     db.commit()
@@ -216,7 +222,9 @@ def test_moved_person_has_one_current_address(api: TestClient, db: Session) -> N
 
     subject, sid = uuid4().hex, uuid4().hex
     old = bearer(token(subject, email="before@example.com"))
+    api.app.state.settings.auth_self_hosted = False  # type: ignore[attr-defined]
     assert api.post(ME + "/age", headers=old, json={"confirmed": True}).is_success
+    api.app.state.settings.auth_self_hosted = True  # type: ignore[attr-defined]
     path = "/api/v1/people/me"
     who = api.get(path, headers=old).json()["id"]
     db.execute(
@@ -385,7 +393,7 @@ def test_directory_revokes_issued_access(api: TestClient, db: Session) -> None:
         db.execute(text(stmt), args)
     assert db.scalar(text("SELECT revoked_at FROM place_keys WHERE issued_by=:who"), args)
     assert not db.scalar(text("SELECT id FROM organization_invites WHERE invited_by=:who"), args)
-    assert db.scalar(text("SELECT revoked FROM signin_links WHERE principal_id=:legacy"), args)
+    assert not db.scalar(text("SELECT revoked FROM signin_links WHERE principal_id=:legacy"), args)
     assert not db.scalar(
         text("SELECT role FROM memberships WHERE account_id=:org AND person_id=:who"), args
     )
@@ -619,8 +627,10 @@ def test_shared_place_applies_source_policy(api: TestClient, db: Session, engine
 
     a = bearer(token(uuid4().hex, email="owner@example.com"))
     b = bearer(token(uuid4().hex, email="other@example.com"))
+    api.app.state.settings.auth_self_hosted = False  # type: ignore[attr-defined]
     for h in (a, b):
         assert api.post(ME + "/age", headers=h, json={"confirmed": True}).is_success
+    api.app.state.settings.auth_self_hosted = True  # type: ignore[attr-defined]
     org = api.get("/api/v1/people/me", headers=a).json()["organization"]["id"]
     p = place(db, org)
     assert api.post(
@@ -666,3 +676,107 @@ def test_company_entitlement_needs_both_switches() -> None:
     for hosted, sso in [(False, True), (True, False), (False, False)]:
         settings = config(hosted).model_copy(update={"sso": sso})
         assert not limits(settings, company_configured=True).sso
+
+
+def test_personal_access_and_team_fallback(api: TestClient, db: Session) -> None:
+    sid, sub = uuid4().hex, uuid4().hex
+    db.execute(
+        text(
+            "INSERT INTO signin_sessions VALUES (:sid,:sub,now(),now()+interval '1 day','primary')"
+        ),
+        dict(sid=sid, sub=sub),
+    )
+    db.commit()
+    h = bearer(token(sub, email="one@example.com", iss=SITE, aud=SITE, sid=sid))
+    assert api.post(ME + "/age", headers=h, json={"confirmed": True}).is_success
+    profile = "/api/v1/people/me"
+    person = api.get(profile, headers=h).json()
+    team = uuid4()
+    args = dict(team=team, who=person["id"])
+    for stmt in [
+        "INSERT INTO accounts(id,created_at,kind) VALUES (:team,now(),'team')",
+        "INSERT INTO memberships VALUES(:team,:who,'viewer',now())",
+        "UPDATE people SET last_account_id=:team WHERE id=:who",
+        """INSERT INTO signin_policy(account_id,require_company,provider,verified_domain,entitled_plan)
+                 VALUES(:team,true,'company','example.com','default')""",
+    ]:
+        db.execute(text(stmt), args)
+    db.commit()
+    assert api.get(profile, headers=h).json()["organization"] == person["organization"]
+    selected = h | {"X-Organization": str(team)}
+    for path in [ME, profile, "/api/v1/organizations"]:
+        assert api.get(path, headers=selected).status_code == 200
+    for path in ["/api/v1/entitlements", "/api/v1/scenes"]:
+        r = api.get(path, headers=selected)
+        assert r.status_code == 403
+        assert r.json()["code"] == "company_login_required"
+    assert api.post("/api/v1/organization/leave", headers=selected).status_code == 204
+
+
+def test_phone_overlap(api: TestClient, db: Session) -> None:
+    sub = uuid4().hex
+    h = bearer(token(sub, email="phone@example.com"))
+    assert api.post(ME + "/age", headers=h, json={"confirmed": True}).status_code == 403
+    api.app.state.settings.auth_self_hosted = False  # type: ignore[attr-defined]
+    assert api.post(ME + "/age", headers=h, json={"confirmed": True}).is_success
+    api.app.state.settings.auth_self_hosted = True  # type: ignore[attr-defined]
+    assert api.delete(ME, headers=h).json()["code"] == "delete_on_web"
+    db.execute(text("CREATE SCHEMA auth"))
+    db.execute(
+        text(
+            "CREATE FUNCTION auth.end_sessions(person uuid) RETURNS int LANGUAGE sql AS $$ SELECT 0 $$"
+        )
+    )
+    db.commit()
+    try:
+        for age, status in [(301, 401), (1, 202)]:
+            signed = bearer(token(sub, email="phone@example.com", auth_time=int(time.time()) - age))
+            assert api.delete(ME, headers=signed).status_code == status
+    finally:
+        db.execute(text("DROP SCHEMA auth CASCADE"))
+        db.commit()
+
+
+def test_key_outage_is_retryable(api: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    import jwt
+
+    def offline(url: str) -> _Jwks:
+        raise jwt.PyJWKClientConnectionError("offline")
+
+    monkeypatch.setattr(customer_auth, "_jwks", offline)
+    response = api.get(ME, headers=bearer(token("sample")))
+    assert response.status_code == 503
+    assert response.headers["retry-after"] == "15"
+
+
+def test_signing_key_cache_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    import jwt
+
+    clock = [1]
+    calls = []
+    first = SimpleNamespace(key_id="one")
+
+    def fetch(refresh: bool = False) -> list[object]:
+        calls.append(refresh)
+        if len(calls) > 1:
+            raise jwt.PyJWKClientConnectionError("offline")
+        return [first]
+
+    source = customer_auth.SigningKeys(SITE)
+    monkeypatch.setattr(customer_auth, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(source, "get_signing_keys", fetch)
+    assert source.lookup("one") is first
+    for kid in ["two", "three"]:
+        with pytest.raises(jwt.PyJWKClientError):
+            source.lookup(kid)
+    assert calls == [True]
+    clock[0] += 301
+    assert source.lookup("one") is first
+    with pytest.raises(jwt.PyJWKClientConnectionError):
+        source.lookup("four")
+    assert len(calls) == 2
+    clock[0] += 300
+    with pytest.raises(jwt.PyJWKClientConnectionError):
+        source.lookup("one")

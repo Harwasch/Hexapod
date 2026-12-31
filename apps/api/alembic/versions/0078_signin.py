@@ -50,18 +50,21 @@ def upgrade() -> None:
     $$
     """)
     op.execute("""
-    CREATE FUNCTION signin_allowed(org uuid, member_role text, login_method text, address text)
-    RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
-      SELECT NOT EXISTS(
-        SELECT FROM public.signin_policy p JOIN public.accounts a ON a.id=p.account_id WHERE p.account_id=org AND (
-          (require_two AND split_part(login_method,':',1) NOT IN ('totp','backup','passkey'))
-          OR (require_company AND NOT (
+    CREATE FUNCTION signin_requirement(org uuid, member_role text, login_method text, address text)
+    RETURNS text LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+      SELECT CASE WHEN require_company AND NOT coalesce(
             (member_role='owner' AND login_method='passkey')
             OR (login_method IN ('sso:'||provider,'totp:sso:'||provider,'backup:sso:'||provider)
-                AND a.plan IS NOT DISTINCT FROM entitled_plan AND address IS NOT NULL
-                AND lower(split_part(address,'@',2))=verified_domain)
-          ))
-        ))
+                AND a.plan=entitled_plan AND address IS NOT NULL
+                AND lower(split_part(address,'@',2))=verified_domain),false)
+          THEN 'company_login_required'
+          WHEN require_two AND split_part(login_method,':',1) NOT IN ('totp','backup','passkey')
+          THEN 'two_step_required' END
+        FROM public.signin_policy p JOIN public.accounts a ON a.id=p.account_id WHERE p.account_id=org
+    $$;
+    CREATE FUNCTION signin_allowed(org uuid, member_role text, login_method text, address text)
+    RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+      SELECT public.signin_requirement(org,member_role,login_method,address) IS NULL
     $$
     """)
     # A migration administrator grants only the auth migrator EXECUTE on these
@@ -90,14 +93,17 @@ def upgrade() -> None:
     DECLARE org uuid; person uuid; address text; principal text;
     BEGIN
       SELECT a.id INTO STRICT org FROM public.signin_policy p JOIN public.accounts a ON a.id=p.account_id
-        WHERE p.directory=connection AND a.plan=p.entitled_plan
-          AND a.deleted_at IS NULL AND a.suspended_at IS NULL FOR UPDATE OF a;
+        WHERE p.directory=connection FOR UPDATE OF a;
       SELECT p.id,p.email,p.principal_id INTO person,address,principal FROM public.signin_links l
         JOIN public.people p ON l.person_id=p.id WHERE l.hosted AND l.subject=uid FOR UPDATE OF p;
       IF person IS NULL THEN RETURN; END IF;
       IF EXISTS(SELECT FROM public.memberships WHERE account_id=org AND person_id=person AND role='owner')
          AND NOT EXISTS(SELECT FROM public.memberships WHERE account_id=org AND person_id<>person AND role='owner')
-      THEN RAISE EXCEPTION 'Transfer ownership first'; END IF;
+      THEN
+        UPDATE public.accounts SET owner_required=true WHERE id=org;
+        INSERT INTO public.audit_events(account_id,actor_kind,action,target_id)
+          VALUES(org,'system','organization.owner_required',org);
+      END IF;
       INSERT INTO public.signin_removed VALUES(org,person) ON CONFLICT DO NOTHING;
       DELETE FROM public.memberships WHERE account_id=org AND person_id=person;
       WITH ended AS (
@@ -112,7 +118,6 @@ def upgrade() -> None:
         SELECT org,'system','invite.revoked',id FROM withdrawn;
       DELETE FROM public.place_shares WHERE account_id=org AND (person_id=person OR email=lower(address));
       UPDATE public.accounts SET principal_id=NULL,email=NULL WHERE id=org AND principal_id=principal;
-      UPDATE public.signin_links SET revoked=true WHERE person_id=person AND NOT hosted;
       INSERT INTO public.audit_events(account_id,actor_kind,action,target_id)
         VALUES(org,'system','directory.removed',person);
     END $$;
@@ -193,6 +198,7 @@ def downgrade() -> None:
         "signin_provider",
         "signin_directory",
         "signin_allowed",
+        "signin_requirement",
         "signin_fresh",
     ):
         op.execute(f"DROP FUNCTION IF EXISTS {f}")

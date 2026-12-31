@@ -11,14 +11,18 @@ from app.services.errors import ConflictError, ForbiddenError, UnauthorizedError
 def fresh(
     db: Session, sid: str | None, action: str, *, team: bool = False, legacy_time: int | None = None
 ) -> None:
-    # A null sid is the original Neon path. Only core's two team operations
-    # already require verified auth_time there. Never substitute it for login_at.
+    # None is the original path, empty string the old issuer during overlap.
+    # A hosted clock always comes from the session.
     if sid is None and not team:
         return
     if not db.scalar(
         text("SELECT signin_fresh(:action,:sid,:stamp)"),
-        {"action": action, "sid": sid, "stamp": legacy_time if sid is None else None},
+        {"action": action, "sid": sid or None, "stamp": legacy_time if not sid else None},
     ):
+        if sid == "" and action == "delete" and not team:
+            raise UnauthorizedError(
+                "Open your account on the web to delete it.", code="delete_on_web"
+            )
         if team:
             raise ForbiddenError("Sign in again.")
         raise UnauthorizedError("Sign in again.", code="fresh_sign_in")

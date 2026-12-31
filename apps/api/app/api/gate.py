@@ -90,6 +90,7 @@ class Caller:
     shared_place: uuid.UUID | None = None
     signin_session: str | None = None
     signin_method: str = ""
+    missing_policy: str | None = None
     auth_time: int | None = None
 
     @property
@@ -604,12 +605,14 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
             selected = request.headers.getlist("x-organization")
             if len(selected) > 1:
                 raise NotFoundError("organization", "")
-            person, org, role, email, login = organizations.resolve(
+            person, org, role, email, login, missing = organizations.resolve(
                 db,
                 settings,
                 claims,
                 selected[0] if selected else None,
                 lambda: _admit(request, settings, db),
+                personal=(request.method, request.url.path) in PERSONAL_ROUTES,
+                deleting=request.method == "DELETE" and request.url.path == V1 + "/me",
                 allow_deleted=bool(selected)
                 and request.url.path == V1 + "/organization/cancel-deletion",
             )
@@ -623,6 +626,7 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
                 suspended=org.suspended_at is not None,
                 signin_session=str(claims.get("sid", "")) if settings.auth_self_hosted else None,
                 signin_method=login,
+                missing_policy=missing,
                 auth_time=stamp if type(stamp := claims.get("auth_time")) is int else None,
             )
         customer = customer_auth.account_for(
@@ -684,6 +688,15 @@ def service_of(settings: Settings, supplied: str) -> str | None:
 
 LINK_PREFIX = "tv_view_"
 RANK = {"owner": 4, "admin": 3, "editor": 2, "viewer": 1}
+PERSONAL_ROUTES = {
+    ("GET", V1 + "/me"),
+    ("GET", V1 + "/people/me"),
+    ("GET", V1 + "/organizations"),
+    ("POST", V1 + "/me/age"),
+    ("DELETE", V1 + "/me"),
+    ("POST", V1 + "/organization/leave"),
+}
+
 ORGANIZATION_ROUTES = {
     ("POST", V1 + "/shares/open"): "viewer",
     ("GET", V1 + "/people/me"): "viewer",

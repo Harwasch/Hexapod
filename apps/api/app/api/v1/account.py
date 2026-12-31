@@ -145,7 +145,7 @@ def me(db: DbSession, settings: SettingsDep, caller: SignedIn) -> Me:
     return Me(
         account_id=caller.owner_id,
         email=caller.email if caller.person_id else account.email if account else None,
-        places=len(places),
+        places=0 if caller.missing_policy else len(places),
         age_confirmed=confirmed,
         min_age=settings.customer_min_age,
         founder=caller.owner_id == FOUNDER_ACCOUNT_ID,

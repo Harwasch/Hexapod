@@ -11,6 +11,8 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
+from threading import Lock
+from time import monotonic
 from urllib.parse import urlsplit
 
 import jwt
@@ -23,7 +25,7 @@ from app.models.account import FOUNDER_ACCOUNT_ID, Account
 from app.models.capture import Capture
 from app.models.scene import Scene
 from app.models.site import Site
-from app.services.errors import ConflictError, UnauthorizedError
+from app.services.errors import ConflictError, KeysUnavailableError, UnauthorizedError
 from app.services.identity import principal_id
 
 ALGORITHMS = ["EdDSA", "ES256", "RS256"]
@@ -52,9 +54,40 @@ def jwks_url(settings: Settings) -> str:
     return (settings.customer_auth_base_url or "").rstrip("/") + "/.well-known/jwks.json"
 
 
+class SigningKeys(jwt.PyJWKClient):
+    """One refresh per issuer per process, including misses and failed fetches."""
+
+    def __init__(self, url: str) -> None:
+        super().__init__(url, lifespan=300, timeout=5)
+        self.lock = Lock()
+        self.good: dict[str, jwt.PyJWK] = {}
+        self.fetched = float("-inf")
+        self.attempt = float("-inf")
+        self.offline = False
+
+    def lookup(self, kid: str) -> jwt.PyJWK:
+        with self.lock:
+            now = monotonic()
+            if now - self.attempt >= 15 and (kid not in self.good or now - self.fetched >= 300):
+                self.attempt = now
+                try:
+                    keys = self.get_signing_keys(refresh=True)
+                except jwt.PyJWKClientConnectionError:
+                    self.offline = True
+                else:
+                    self.good = {k.key_id: k for k in keys if k.key_id}
+                    self.fetched = now
+                    self.offline = False
+            if kid in self.good and monotonic() - self.fetched < 600:
+                return self.good[kid]
+            if self.offline:
+                raise jwt.PyJWKClientConnectionError("Signing keys unavailable")
+            raise jwt.PyJWKClientError("Unknown signing key")
+
+
 @lru_cache(maxsize=4)
 def _jwks(url: str) -> jwt.PyJWKClient:
-    return jwt.PyJWKClient(url, lifespan=300, timeout=5)
+    return SigningKeys(url)
 
 
 def looks_like_jwt(token: str) -> bool:
@@ -83,7 +116,11 @@ def claims_of(token: str, settings: Settings) -> dict[str, object]:
             if not entry:
                 raise UnauthorizedError("Unknown issuer.")
             issuer, audience, url, hosted = entry.issuer, entry.audience, entry.jwks, entry.hosted
-        key = _jwks(url).get_signing_key_from_jwt(token)
+        source = _jwks(url)
+        if settings.auth_self_hosted and isinstance(source, SigningKeys):
+            key = source.lookup(jwt.get_unverified_header(token).get("kid", ""))
+        else:
+            key = source.get_signing_key_from_jwt(token)
         claims: dict[str, object] = jwt.decode(
             token,
             key.key,
@@ -93,6 +130,10 @@ def claims_of(token: str, settings: Settings) -> dict[str, object]:
             options={"require": ["exp", "iat", "sub", "iss", "aud"]},
             leeway=10,
         )
+    except jwt.PyJWKClientConnectionError as error:
+        if settings.auth_self_hosted:
+            raise KeysUnavailableError from error
+        raise UnauthorizedError("Your sign-in has expired. Sign in again.") from error
     except (jwt.PyJWTError, TypeError, ValueError, OverflowError) as error:
         raise UnauthorizedError("Your sign-in has expired. Sign in again.") from error
     if settings.auth_self_hosted:

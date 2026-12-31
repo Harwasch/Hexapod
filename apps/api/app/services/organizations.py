@@ -266,8 +266,10 @@ def resolve(
     selected: str | None,
     admit: Callable[[], None],
     *,
+    personal: bool = False,
+    deleting: bool = False,
     allow_deleted: bool = False,
-) -> tuple[Person, Account, str, str | None, str]:
+) -> tuple[Person, Account, str, str | None, str, str | None]:
     principal = principal_id(str(claims["iss"]), str(claims["sub"]))
     raw = claims.get("email")
     email = (
@@ -292,6 +294,15 @@ def resolve(
     query: Select[tuple[Any, ...]] = select(Person, legacy, Account, Membership.role)
     hosted = "sid" in claims
     if settings.auth_self_hosted:
+        missing = func.signin_requirement(
+            Account.id,
+            Membership.role,
+            SigninSession.method if hosted else literal("legacy"),
+            email,
+        )
+        if deleting and not requested:
+            query = query.order_by((Account.kind == "personal").desc().nulls_last())
+        query = query.order_by(Account.id.is_(None), missing.is_not(None))
         subject = select(literal(principal).label("principal")).subquery()
         moved = aliased(SigninLink)
         method = SigninSession.method if hosted else literal("legacy")
@@ -320,7 +331,7 @@ def resolve(
                 SigninLink,
                 method,
                 moved.principal_id,
-                func.signin_allowed(Account.id, Membership.role, method, email),
+                missing,
             )
         )
     else:
@@ -341,11 +352,14 @@ def resolve(
     for attempt in range(2):
         row = db.execute(query).first()
         person, home, org, role = row[:4] if row else (None, None, None, None)
+        requirement = None
         link, login = None, ""
         if settings.auth_self_hosted:
             if not row or not row[5]:
                 raise UnauthorizedError("Sign in again.")
-            link, login, moved_key, allowed = row[4:]
+            link, login, moved_key, requirement = row[4:]
+            if not hosted and not person:
+                raise ForbiddenError("Join on the web.", code="join_on_web")
             if link and (
                 link.revoked or link.subject != claims["sub"] or link.hosted != hosted or not person
             ):
@@ -355,8 +369,9 @@ def resolve(
             if person:
                 principal = person.principal_id
                 configured = customer_auth.is_founder(settings, principal, email)
-            if org and not allowed:
-                raise ForbiddenError("Use your organization's sign-in method.")
+            if org and requirement and not personal:
+                raise ForbiddenError("Use your organization's sign-in method.", code=requirement)
+
         if (
             person
             and not drift(person, home, configured)
@@ -375,7 +390,7 @@ def resolve(
     bind = settings.auth_self_hosted and link is None
     if bind:
         signin.bind(db, principal, person.id, claims)
-    if not allow_deleted and person.last_account_id != org.id:
+    if not allow_deleted and not requirement and person.last_account_id != org.id:
         person.last_account_id = org.id
     if email and person.email != email:
         person.email = email
@@ -389,7 +404,7 @@ def resolve(
         audit.record(db, org.id, "person.age", person.id, person=person.id)
     if bind or db.dirty or db.new:
         db.commit()
-    return person, org, role, email, login
+    return person, org, role, email, login, requirement
 
 
 def locked(db: Session, org_id: UUID, *, leaving: bool = False) -> Account:
