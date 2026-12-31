@@ -192,20 +192,20 @@
   padding: 0 7px;
 }
 .question {
-  position: absolute;
-  left: 20px;
-  right: 20px;
-  bottom: calc(max(env(safe-area-inset-bottom), 5.6%) + 139px);
+  /* The footer adds 14 pt between rows (10 pt on the small phone). */
+  margin-bottom: 26px;
   padding: 12px 14px 0;
   box-shadow:
     0 14px 40px #0005,
     0 0 0 1px #ffffff24 inset;
-  animation: arrive 0.44s ease-out;
+  animation: arrive 0.24s ease-out 0.38s both;
 }
 @keyframes arrive {
   from {
+    visibility: hidden;
+    pointer-events: none;
     opacity: 0;
-    transform: translateY(12px);
+    transform: translateY(4px);
   }
 }
 .ask-title,
@@ -251,9 +251,10 @@
   min-height: 50px;
   border-radius: 14px;
   font-size: calc(17px * var(--type));
-}
-.question .panel {
-  background: #323534;
+  white-space: nowrap;
+  background: #373b3a;
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px #868987;
 }
 .mute {
   display: block;
@@ -278,6 +279,11 @@
   animation: none !important;
   transition: none !important;
 }
+@media (min-height: 900px) {
+  .question {
+    margin-bottom: 38px;
+  }
+}
 @media (max-height: 730px) {
   .views {
     top: 15%;
@@ -298,7 +304,7 @@
     font-size: calc(13px * var(--type));
   }
   .question {
-    bottom: calc(max(env(safe-area-inset-bottom), 4%) + 122px);
+    margin-bottom: 18px;
     padding: 6px 10px 0;
   }
   .visuals {
@@ -323,10 +329,11 @@
 }
 .receipt {
   position: absolute;
-  top: 30%;
+  top: 54%;
   left: 50%;
-  transform: translateX(-50%);
-  padding: 10px 16px;
+  transform: translate(-50%, -50%);
+  padding: 6px 16px;
+  pointer-events: none;
   white-space: nowrap;
 }
 .request textarea {

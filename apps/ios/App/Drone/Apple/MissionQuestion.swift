@@ -27,7 +27,7 @@
         let camera = RoomViewpoint(
           size: size, centre: aircraft.point, sampleScale: size.height * 0.202, yaw: yaw,
           overhead: false, fraction: 0.58 + 0.42 * coverage, pitch: 0.68,
-          anchor: PlanPoint(0.435, 0.458 - focus * (size.height < 730 ? 0.145 : 0.104)))
+          anchor: PlanPoint(0.435, 0.458 - focus * (size.height < 730 ? 0.165 : 0.104)))
         MissionSurface(place: place, camera: camera)
         LinearGradient(
           stops: [
@@ -74,6 +74,26 @@
     }
   }
 
+  private struct QuestionAnswerStyle: ButtonStyle {
+    var small: Bool
+    @ScaledMetric(relativeTo: .body) private var labelSize: CGFloat = 17
+
+    init(small: Bool) { self.small = small }
+
+    func makeBody(configuration: Configuration) -> some View {
+      let shape = RoundedRectangle(cornerRadius: 14)
+      configuration.label
+        .font(.custom("InstrumentSans-SemiBold", fixedSize: min(labelSize, small ? 21 : 25)))
+        .lineLimit(1).minimumScaleFactor(0.85)
+        .foregroundStyle(MissionInk.ink)
+        .padding(.horizontal, small ? 2 : 7)
+        .frame(maxWidth: .infinity, minHeight: small ? 44 : 50)
+        .background(MissionInk.rgb(0x373b3a), in: shape)
+        .overlay(shape.strokeBorder(MissionInk.rgb(0x868987)))
+        .opacity(configuration.isPressed ? 0.74 : 1)
+    }
+  }
+
   struct AreaQuestion: View {
     var place: MissionPlace
     var small: Bool
@@ -82,7 +102,7 @@
     var body: some View {
       VStack(spacing: 0) {
         HStack {
-          Text("Scan this area too?").font(Ink.face(17, true)).lineLimit(2).minimumScaleFactor(0.85)
+          Text("Scan this area too?").font(Ink.face(17, true)).lineLimit(1).minimumScaleFactor(0.8)
           Spacer()
           MissionWave(small: true)
         }.frame(minHeight: 30)
@@ -97,13 +117,11 @@
           Text("\(place.cost)% battery").foregroundStyle(Ink.mute)
         }.padding(.top, small ? 4 : 9).padding(.bottom, small ? 7 : 12)
         HStack(spacing: 10) {
-          Button("Not now") { reply(.no) }.buttonStyle(
-            MissionButton(primary: false, height: small ? 44 : 50)
-          )
-          .accessibilityInputLabels(["Not now", "No"])
-          Button("Scan it too") { reply(.yes) }.buttonStyle(MissionButton(height: small ? 44 : 50))
+          Button("Not now") { reply(.no) }
+            .accessibilityInputLabels(["Not now", "No"])
+          Button("Scan it too") { reply(.yes) }
             .accessibilityInputLabels(["Scan it too", "Yes"])
-        }
+        }.buttonStyle(QuestionAnswerStyle(small: small))
         Button("Don’t ask") { reply(.mute) }.frame(minHeight: 44).foregroundStyle(Ink.mute)
       }.padding(.horizontal, small ? 10 : 14).padding(.top, small ? 6 : 12)
         .background(Ink.panel.opacity(0.96), in: RoundedRectangle(cornerRadius: 20))
