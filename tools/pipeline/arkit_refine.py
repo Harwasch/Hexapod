@@ -402,6 +402,11 @@ def refine(
         phase="final",
         held=held,
     )
+    # A match left behind its camera counts as an error near the largest float: ten of them in
+    # 23,534 once refused a good solve on its average.
+    report["behindCamera"] = pycolmap.ObservationManager(
+        model
+    ).filter_observations_with_negative_depth()
     ids = sorted(original.reg_image_ids())
     if model.num_points3D() == 0:
         raise ValueError("refinement lost every triangulated point")

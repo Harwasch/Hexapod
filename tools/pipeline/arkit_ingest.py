@@ -561,8 +561,7 @@ def _photos_say(
     path right to a few centimetres has fewer matches than the phone's smooth one until then
     (0.74 of them on two scans whose phone path was 18% and 7% off in depth).
 
-    When refining the corrected path is refused, or the phone's path it lost to has the wrong
-    size, it gets one more try with the phone's headings held.
+    The corrected path gets one more try with the phone's headings held when `_worth_holding`.
     Refining it freely is not repeatable: of two runs that differed only in the random seed
     one was refused, and that room was built 22% too small on the phone's path. Held, eight
     runs out of eight were accepted, within half a point of each other."""
@@ -607,12 +606,13 @@ def _photos_say(
         }
         for name, future in running.items():
             judge(name, future)
-        chosen = "true" if _borne_out(said["true"], said["phone"]) else "phone"
-        if said["true"]["status"] == "fallback" or (
-            chosen == "phone" and said["true"]["status"] == "accepted" and _far_off(said["phone"])
-        ):
+        true, phone = said["true"], said["phone"]
+        chosen = "true" if _borne_out(true, phone) else "phone"
+        if _worth_holding(true, phone):
             judge("held", pool.submit(solve, "held", tracked, True))
-            if _borne_out(said["held"], said["phone"]):
+            if _borne_out(said["held"], phone) and (
+                chosen == "phone" or _nearer(said["held"], true)
+            ):
                 chosen = "held"
     if not solved:
         running["phone"].result()
@@ -637,6 +637,20 @@ def _borne_out(true: dict[str, Any], phone: dict[str, Any]) -> bool:
         and true["error"] <= BLURRIER * phone["error"]
         and (true["off"] is None or phone["off"] is None or true["off"] <= phone["off"] + FURTHER)
     )
+
+
+def _worth_holding(true: dict[str, Any], phone: dict[str, Any]) -> bool:
+    """Whether the corrected path may do better with the phone's headings held: refining it
+    was refused, or it lost to a phone path of the wrong size, or it won but is off itself."""
+    if true["status"] != "accepted":
+        return bool(true["status"] == "fallback")
+    if _borne_out(true, phone):
+        return true["off"] is not None and true["off"] > RIGHT
+    return _far_off(phone)
+
+
+def _nearer(held: dict[str, Any], true: dict[str, Any]) -> bool:
+    return None not in (held["off"], true["off"]) and held["off"] + FURTHER <= true["off"]
 
 
 def _far_off(path: dict[str, Any]) -> bool:

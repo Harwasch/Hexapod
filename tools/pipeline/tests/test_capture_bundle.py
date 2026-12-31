@@ -1135,6 +1135,23 @@ def test_the_photos_can_refuse_a_corrected_path(true: Any, phone: Any, corrected
     assert arkit_ingest._borne_out(true, phone) is corrected
 
 
+@pytest.mark.parametrize(
+    ("true", "phone", "again"),
+    [
+        (said(100, 0.01), said(100, 0.26), False),  # it won and is right: nothing more to do
+        (said(100, 0.15), said(100, 0.31), True),  # it won, still 15% off
+        (said(60, 0.11), said(100, 0.25), True),  # it lost to a path of the wrong size
+        (said(60, 0.11), said(100, 0.03), False),  # the phone's own path is good
+        (said(100, 0.40, status="fallback"), said(100, 0.03), True),
+        (said(100, None), said(100, None), False),
+        ({"status": "failed"}, said(100, 0.25), False),
+        (said(100, 0.15, status="disabled"), said(100, 0.31), False),
+    ],
+)
+def test_the_corrected_path_is_held_when_it_may_help(true: Any, phone: Any, again: bool) -> None:
+    assert arkit_ingest._worth_holding(true, phone) is again
+
+
 def test_a_failed_path_correction_leaves_the_phones_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1152,7 +1169,9 @@ def test_a_failed_path_correction_leaves_the_phones_path(
     assert len(meta["arkit"]) == 10 and "phoneTransform" not in meta["arkit"][0]
 
 
-@pytest.mark.parametrize("wrong", [None, "matches", "crash", "refused", "refused twice", "size"])
+@pytest.mark.parametrize(
+    "wrong", [None, "matches", "crash", "refused", "refused twice", "size", "won"]
+)
 def test_the_pose_step_refines_both_paths_and_keeps_the_one_the_photos_bear_out(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wrong: str | None
 ) -> None:
@@ -1179,13 +1198,15 @@ def test_the_pose_step_refines_both_paths_and_keeps_the_one_the_photos_bear_out(
     def refined(ctx: Any, rows: Any, out: Path, *_: Any, held: bool = False) -> Any:
         last = rows[-1]["transform"][3]
         tries.append((last > 2, held))
+        if held:
+            (out / "held").touch()
         if wrong == "crash" and last > 2:
             raise ValueError("no usable points")
         (out / "points3D.bin").write_text(str(last))
         model = SimpleNamespace(
             registered=12, points3d=1, mean_reprojection_error=1.0, cameras=[], images=[]
         )
-        if wrong == "size":
+        if wrong in ("size", "won"):
             return model, arkit_refine.empty_report("accepted")
         refused = last > 2 and (wrong == "refused twice" or (wrong == "refused" and not held))
         return model, arkit_refine.empty_report("fallback" if refused else "disabled")
@@ -1200,7 +1221,7 @@ def test_the_pose_step_refines_both_paths_and_keeps_the_one_the_photos_bear_out(
         true = float((poses / "points3D.bin").read_text()) > 2
         return {
             "observations": 60 if true and wrong in ("matches", "size") else 100,
-            "off": off[true, wrong == "size", poses.parent.name == "path-held"],
+            "off": off[true, wrong in ("size", "won"), poses.parent.name == "path-held"],
         }
 
     ctx.run = run
@@ -1210,10 +1231,12 @@ def test_the_pose_step_refines_both_paths_and_keeps_the_one_the_photos_bear_out(
     monkeypatch.setattr("sfm.vocab_tree_path", lambda: None)
     outcome = arkit_ingest.pose(ctx)
     path = json.loads(str(outcome.metrics["truePath"]))
-    corrected = wrong in (None, "refused", "size")
+    corrected = wrong in (None, "refused", "size", "won")
     assert path["corrected"] is corrected
-    # Refused, or beaten by a path of the wrong size, it is tried again once, headings held.
-    again = [(True, True)] if wrong in ("refused", "refused twice", "size") else []
+    # Refused, beaten by a path of the wrong size, or off itself: once more, headings held.
+    again = [(True, True)] if wrong in ("refused", "refused twice", "size", "won") else []
     assert sorted(tries[:2]) == [(False, False), (True, False)] and tries[2:] == again
     kept = float((tmp_path / "poses" / "points3D.bin").read_text())
     assert kept == pytest.approx(11 * (0.2 if corrected else 0.1))
+    held = wrong in ("refused", "size", "won")
+    assert (tmp_path / "poses" / "held").exists() is held
