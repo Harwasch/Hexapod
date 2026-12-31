@@ -30,6 +30,7 @@ class Replay:
     def __init__(self, scene, index):
         self.poses = scene["cameras"]
         self.score = scene["coverage"]
+        self.tracker = scene.get("tracker", "stand-in")
         self.period = scene.get("period", 0.7)
         boxes = scene["boxes"]
         (left, _, top), (right, _, bottom) = boxes[0]
@@ -168,6 +169,7 @@ class Replay:
         pen.text((1213, 94), f"{elapsed//60:02}:{elapsed%60:02}",
                  font=font(25, "UbuntuMono-R"), fill=MUTE, anchor="rm")
         pen.text((731, 539), f"{100*self.score[i]:.2f}%", font=font(38), fill=INK, anchor="lm")
+        pen.text((733, 577), self.tracker, font=font(16), fill=MUTE, anchor="lm")
         pen.rounded_rectangle((904, 534, 1213, 541), 4, fill="#2d3030")
         pen.rounded_rectangle((904, 534, 904 + 309*self.score[i], 541), 4, fill=TEAL)
         height = self.poses[i]["position"][1] - self.poses[0]["position"][1]

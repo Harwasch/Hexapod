@@ -35,3 +35,26 @@ import Testing
   #expect(Summary.world(outdoor: true, seed: 100) == 11)
   #expect(Summary.world(outdoor: false, seed: 200) == 7)
 }
+
+@Test func landingDepthNeedsCurrentStereoAndFreshness() {
+  let world = SimulatedWorld(home: 0, seed: 9)
+  let p = P(0, 1.67, 0)
+  let pose = SimulatedWorld.pose(at: p, yaw: 0, pitch: -1.48)
+  var model = Stereo()
+  let empty = model.sample(world, truth: pose, estimate: pose, bound: 0.06, time: 0)
+  #expect(empty.metres.allSatisfy { $0 == 0 })
+  var scan = world.spinScan(rgb: false)
+  model.sweep(world, scan: &scan)
+  let paired = model.sample(world, truth: pose, estimate: pose, bound: 0.06, time: 1)
+  #expect(paired.metres.filter { $0 > 0 }.count > 1000)
+  let glare = model.sample(world, truth: pose, estimate: pose, bound: 0.06, time: 2, glare: true)
+  #expect(glare.metres.allSatisfy { $0 == 0 })
+  var audit = Breakdown()
+  #expect(audit.forced)
+  audit.landingReason = "explorer"
+  #expect(audit.forced)
+  audit.shaftAge = 0.12
+  #expect(!audit.forced)
+  audit.landingReason = "battery"
+  #expect(audit.forced)
+}

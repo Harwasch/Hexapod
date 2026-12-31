@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -eu
+# The internal loopback initializer only exists in Linux debug configurations.
+# Keep DEBUG and testability, optimise the CPU renderer and tracker.
+swift test --package-path tools/drone/e2e --jobs 2 --disable-sandbox --no-parallel \
+  --scratch-path "$PWD/.swift-scratch/Sortie" -c release \
+  -Xswiftc -DDEBUG -Xswiftc -enable-testing

@@ -5,6 +5,7 @@ const out = process.argv[2],
   fast = process.argv.includes("--draft");
 const browser = await chromium.launch({ args: ["--disable-gpu", "--renderer-process-limit=2"] });
 const errors = [];
+const questionsOnly = process.argv.includes("--questions");
 try {
   for (const [width, height] of [
     [393, 852],
@@ -30,15 +31,20 @@ try {
         );
         await p.goto(url.href);
         await p.evaluate(() => document.fonts.ready);
-        const states = fast
-          ? ["mission", "outline", "volume", "question", "unanswered", "remaining"]
-          : await p.evaluate(
-              "Object.keys(guide.stages).concat(['typed','second','complete','question','offline','unanswered','accepted','declined','silent','searching','confirm','joining','missing','ready','launch','turn','lock','explore','lost','low','home','blocked','reconnect','unknown','land','stop','copy','wifi','retry','done'])",
-            );
-        if (place === "property") states.push(fast ? "wires" : "grounds");
+        const states = questionsOnly
+          ? ["question", "offline", "accepted", "voice-answer", "declined", "silent", "unanswered"]
+          : fast
+            ? ["mission", "outline", "volume", "question", "unanswered", "remaining"]
+            : await p.evaluate(
+                "Object.keys(guide.stages).concat(['typed','second','complete','question','offline','unanswered','accepted','declined','silent','searching','confirm','joining','missing','ready','launch','turn','lock','explore','lost','low','home','blocked','reconnect','unknown','land','stop','copy','wifi','retry','done'])",
+              );
+        if (!questionsOnly && place === "property") states.push(fast ? "wires" : "grounds");
         for (const id of states) {
           if (id === "wires" && place !== "property") continue;
-          await p.evaluate((id) => globalThis.inspectStage(id), id);
+          if (id === "voice-answer") {
+            await p.evaluate('inspectStage("question"); guide.spoken("yes")');
+            assert.equal(await p.evaluate("guide.answer"), "yes");
+          } else await p.evaluate((id) => globalThis.inspectStage(id), id);
           if (errors.length) throw Error(errors.join("\n"));
           if (id === "question" || id === "offline") {
             assert.equal(
