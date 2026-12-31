@@ -572,7 +572,7 @@ public actor DroneExplorer: DroneExploring {
       hypot($0.position.x - home.x, $0.position.z - home.z) <= 1.5
     } ?? false
     if trackerAware && inbound && (nearHome || inspectingPad) && !landing && wish.phase != .done,
-      !pose.forApproach(at: now) || pose.camera?.sane != true || !pose.usableLock
+      !pose.usableLock || (pose.camera != nil && (!pose.forApproach(at: now) || pose.camera?.sane != true))
     {
       finalLook.cancel()
       camera = PassCamera()
@@ -597,7 +597,7 @@ public actor DroneExplorer: DroneExploring {
       wish = crossing
       if wish.phase == .land || wish.phase == .hover { return wish }
     }
-    let finalApproach = inbound && crossing == nil && transit == nil
+    let finalApproach = inbound && pose.camera != nil && crossing == nil && transit == nil
       && hypot(body.position.x - home.x, body.position.z - home.z) <= 1.5
       && (inspectingPad || path.count <= 1)
     let stage = cameraPass(at: body.position, wish: wish, profile: profile)

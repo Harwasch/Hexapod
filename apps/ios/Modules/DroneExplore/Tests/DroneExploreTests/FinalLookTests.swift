@@ -29,10 +29,15 @@ import Testing
   #expect(!step(0.1, height: 1.4, pitch: -0.87, clear: false))
   #expect(step(1, height: 1.4, pitch: -0.87))
   #expect(step(1.5, height: 1.4, pitch: -1.48))
+  #expect(step(2.0, height: 1.4, pitch: -1.1))
   #expect(step(2.5, height: 1.4, pitch: -0.87))
   #expect(!step(2.6, height: 1.24, pitch: -1.48))
   #expect(!step(2.7, height: 1.4, pitch: -0.87))
   #expect(!step(4, height: .nan, pitch: -0.87))
+  look = FinalLook()
+  #expect(step(5, height: 1.4, pitch: -0.87))
+  #expect(!step(5.51, height: 1.4, pitch: -0.87))
+  #expect(!step(5.6, height: 1.4, pitch: -0.87))
 }
 
 @Test func lowPadClimbNeedsProvedAirAndNeverLatchesOnTimeout() async throws {
