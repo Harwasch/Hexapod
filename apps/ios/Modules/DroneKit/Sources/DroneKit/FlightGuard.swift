@@ -83,6 +83,11 @@ public struct FlightGuardCore: Sendable {
     boundary = MissionGuard(controls)
   }
 
+  fileprivate mutating func resumeRecovery() {
+    airborne = true
+    landing = .aircraft
+  }
+
   public var mission: Mission? { boundary.mission }
 
   private func mayApproveOnGround(at now: Double) -> Bool {
@@ -727,6 +732,8 @@ public actor FlightGuard {
   private var space: any FreeSpace = Closed()
   private var returnBudget = ReturnBudget.noKnownWayHome
   private var running = false
+  private var recovery: UnresolvedFlight?
+  private var released = false
   private var permit: LandingPermit?
   private var lastPitch: Double?
   public private(set) var decision: FlightGuardCore.Decision?
@@ -747,6 +754,32 @@ public actor FlightGuard {
     self.clock = manual ? (clock ?? uptime) : uptime
     self.drone = drone
     core = FlightGuardCore(profile: drone.profile, controls: controls)
+  }
+
+  /// Call on a fresh guard before connect(). Nil means there is no saved Neo 2
+  /// flight. Throws on a corrupt journal or competing radio owner.
+  public func claimUnresolvedFlight() async throws -> UnresolvedFlight? {
+    guard !running, !released, recovery == nil else { throw DroneFailure.refused("Busy") }
+    guard let aircraft = drone as? Neo2Drone,
+      let receipt = try await aircraft.claimUnresolvedFlight() else { return nil }
+    recovery = receipt
+    core.resumeRecovery()
+    return receipt
+  }
+
+  /// Only for a person who has physically verified touchdown while disconnected.
+  /// Ends supervision without inventing grounded telemetry. Retire this guard.
+  public func confirmGroundByPersonPress(_ receipt: UnresolvedFlight) async throws {
+    guard receipt === recovery, let aircraft = drone as? Neo2Drone else {
+      throw DroneFailure.refused("Wrong flight")
+    }
+    try await aircraft.confirmGroundByPersonPress(receipt)
+    permit?.revoke()
+    recovery = nil
+    released = true
+    running = false
+    pending = nil
+    decision = nil
   }
 
   public var mission: Mission? { core.mission }
@@ -773,6 +806,7 @@ public actor FlightGuard {
   }
 
   public func observe(_ sample: Telemetry) {
+    guard !released else { return }
     permit?.revoke()
     let critical = sample.batteryCritical || telemetry.batteryCritical
     let demanded = telemetry.landingDemanded || sample.landingDemanded || sample.flight == .landing
@@ -827,7 +861,7 @@ public actor FlightGuard {
 
   @discardableResult
   public func takeOff() async throws -> FlightGuardCore.Decision {
-    guard !running else { throw DroneFailure.refused("Already supervising") }
+    guard !released, !running, recovery == nil else { throw DroneFailure.refused("Already supervising") }
     let result = decide(.takeOff)
     if result.landing { supervise() }
     guard result.action == .takeOff else {
@@ -858,6 +892,7 @@ public actor FlightGuard {
   }
 
   private func interrupt(_ command: FlightGuardCore.OperatorCommand) async {
+    guard !released else { return }
     if command == .stop || command == .landHere { (drone as? any MotionRevoking)?.revokeMotion() }
     let result = decide(command)
     if !result.landed { supervise() }
@@ -905,6 +940,7 @@ public actor FlightGuard {
   }
 
   private func apply(_ result: FlightGuardCore.Decision) async {
+    guard !released else { return }
     if result.landed { running = false }
     if result.action == .land || result.action == .forceLand || result.action == .confirmLanding {
       let authorization = LandingPermit(clock: clock)

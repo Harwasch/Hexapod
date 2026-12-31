@@ -6,6 +6,8 @@ public actor Neo2Drone: Drone, MotionRevoking, ProtectedDescent {
   private let journal: RecoveryJournal
   private var unresolved: Bytes?
   private var recovering = false
+  private var claim: UnresolvedFlight?
+  private var lastAirborne = -Double.infinity
   private let owner = UUID()
   private let gate = SendGate()
   nonisolated func revokeMotion() { gate.revoke(stop: true) }
@@ -55,8 +57,9 @@ public actor Neo2Drone: Drone, MotionRevoking, ProtectedDescent {
 
   #if os(Linux) && DEBUG
   // Test target only. No such initializer on Apple platforms or in release builds.
-  init(loopbackBLE: any Neo2BLE, loopbackUDP: any Neo2UDP) {
-    journal = RecoveryJournal(file: nil)
+  init(loopbackBLE: any Neo2BLE, loopbackUDP: any Neo2UDP,
+    journal: RecoveryJournal = RecoveryJournal(file: nil)) {
+    self.journal = journal
     ble = loopbackBLE
     udp = loopbackUDP
     service = Service(identity: identity)
@@ -70,13 +73,45 @@ public actor Neo2Drone: Drone, MotionRevoking, ProtectedDescent {
 
   public var rawProximity: Data? { observations.ring }
 
+  // Acquire before opening the radio. Hold the same exclusive owner through
+  // transport retries, including when no aircraft can answer after relaunch.
+  func claimUnresolvedFlight() throws -> UnresolvedFlight? {
+    guard events == nil, claim == nil, RadioOwner.shared.acquire(owner) else {
+      throw DroneFailure.refused("Already connected")
+    }
+    defer { if claim == nil { RadioOwner.shared.release(owner) } }
+    guard let peer = try journal.pending() else { return nil }
+    unresolved = peer
+    recovering = true
+    landing = true
+    revokeMotion()
+    let receipt = UnresolvedFlight()
+    claim = receipt
+    return receipt
+  }
+
+  func confirmGroundByPersonPress(_ receipt: UnresolvedFlight) async throws {
+    guard receipt === claim, let peer = unresolved, !service.ready(now),
+      now - lastAirborne > 0.5, try journal.pending() == peer
+    else { throw DroneFailure.refused("Recovery not releasable") }
+    try journal.clear()
+    claim = nil
+    unresolved = nil
+    observations = Observations(order: observations.order)
+    lifted = false
+    await close()
+  }
+
   public func connect() -> AsyncStream<DroneEvent> {
-    guard events == nil, RadioOwner.shared.acquire(owner) else {
+    guard events == nil, claim != nil || RadioOwner.shared.acquire(owner) else {
       return AsyncStream { $0.yield(.link(.lost("Already connected"))); $0.finish() }
     }
-    do { unresolved = try journal.pending() }
-    catch {
-      RadioOwner.shared.release(owner)
+    do {
+      let saved = try journal.pending()
+      if claim != nil && saved != unresolved { throw DroneFailure.refused("Changed flight") }
+      unresolved = saved
+    } catch {
+      if claim == nil { RadioOwner.shared.release(owner) }
       return AsyncStream { $0.yield(.link(.lost("Recovery data"))); $0.finish() }
     }
     let (stream, output) = AsyncStream.makeStream(of: DroneEvent.self, bufferingPolicy: .bufferingNewest(2))
@@ -246,6 +281,8 @@ public actor Neo2Drone: Drone, MotionRevoking, ProtectedDescent {
         commands[p.seq]?.response = status
       }
       if var sample = observations.receive(p, at: arrival) {
+        if sample.motorsOn == true || sample.flight == .flying || sample.flight == .landing
+          || sample.flight == .takingOff { lastAirborne = now }
         if sample.motorsOn == true && unresolved == nil {
           unresolved = service.peer
           recovering = true
@@ -259,7 +296,11 @@ public actor Neo2Drone: Drone, MotionRevoking, ProtectedDescent {
         }
         if touchdown.observe(sample), unresolved != nil, (0...0.5).contains(now - sample.receivedAt),
           lifted || now - (takeOffAt ?? now) >= 8 {
+          if journal.file != nil, try journal.pending() != unresolved {
+            throw DroneFailure.refused("Changed flight")
+          }
           try journal.clear()
+          claim = nil
           unresolved = nil
         }
         if sample.motorsOn == true { lifted = true }
@@ -386,9 +427,12 @@ public actor Neo2Drone: Drone, MotionRevoking, ProtectedDescent {
     service = Service(identity: identity)
     commands.removeAll()
     takeOffAt = nil
+    let generation = connection
     await udp.close()
+    guard connection == generation else { return }
     await ble.close()
-    if retry {
+    guard connection == generation else { return }
+    if retry && unresolved != nil {
       // Keep the stream, owner and original watchdog alive across transport generations.
       let id = connection
       reader = Task {

@@ -71,3 +71,47 @@ private actor PhoneDrone: Drone {
   let waiting = f.step(3.2)
   #expect(waiting.needsHelp && waiting.helpReason == .confirmationRequested)
 }
+
+#if os(Linux) && DEBUG
+private actor OfflineRadio: Neo2BLE, Neo2UDP {
+  func open() throws -> AsyncStream<Data> { throw DroneFailure.notConnected }
+  func open(host: String, port: UInt16) throws -> AsyncStream<Data> { throw DroneFailure.notConnected }
+  func join(ssid: String, passphrase: String) throws { throw DroneFailure.notConnected }
+  func write(_ message: Data) throws { throw DroneFailure.notConnected }
+  func send(_ datagram: Data) throws { throw DroneFailure.notConnected }
+  func close() {}
+}
+
+@Test func restartedFlightHasOneOwnerAndOneGroundPress() async throws {
+  let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: file) }
+  let journal = RecoveryJournal(file: file)
+  let peer = [UInt8(0), 0, 36] + Bytes(repeating: 5, count: 20)
+  let other = [UInt8(0), 0, 36] + Bytes(repeating: 6, count: 20)
+  func adapter() -> Neo2Drone {
+    Neo2Drone(loopbackBLE: OfflineRadio(), loopbackUDP: OfflineRadio(), journal: journal)
+  }
+  let radio = adapter()
+  let pilot = FlightGuard(drone: radio)
+  #expect(try await pilot.claimUnresolvedFlight() == nil)
+  try journal.mark(peer)
+  let claim = try #require(try await pilot.claimUnresolvedFlight())
+  let rival = FlightGuard(drone: adapter())
+  await #expect(throws: DroneFailure.self) { try await rival.claimUnresolvedFlight() }
+  await #expect(throws: DroneFailure.self) { try await rival.confirmGroundByPersonPress(claim) }
+  _ = await radio.connect()
+  await #expect(throws: DroneFailure.self) { try await radio.disconnect() }
+  try journal.mark(other)
+  await #expect(throws: DroneFailure.self) { try await pilot.confirmGroundByPersonPress(claim) }
+  #expect(try journal.pending() == other)
+  try journal.mark(peer)
+  try await pilot.confirmGroundByPersonPress(claim)
+  #expect(try journal.pending() == nil)
+  #expect(await pilot.decision?.landed != true)
+  await #expect(throws: DroneFailure.self) { try await pilot.confirmGroundByPersonPress(claim) }
+  try journal.mark(peer)
+  let later = try #require(try await rival.claimUnresolvedFlight())
+  await #expect(throws: DroneFailure.self) { try await rival.confirmGroundByPersonPress(claim) }
+  try await rival.confirmGroundByPersonPress(later)
+}
+#endif
