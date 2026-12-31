@@ -399,9 +399,9 @@ def test_incomplete_purge(
     for enabled in (False, True):
         settings.data_export = enabled
         assert (
-            place_retention.purge(
-                db, end, write=True, stores=[], settings=settings, eraser=Fake()
-            )["accounts"]
+            place_retention.purge(db, end, write=True, stores=[], settings=settings, eraser=Fake())[
+                "accounts"
+            ]
             == 0
         )
         db.commit()

@@ -12,7 +12,7 @@ from types import TracebackType
 from typing import Any, BinaryIO, Self
 from uuid import UUID, uuid4
 
-from sqlalchemy import LargeBinary, func, or_, select
+from sqlalchemy import LargeBinary, and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
@@ -479,6 +479,27 @@ def build(
         ),
     )
     hidden_target = or_(
+        # Events can outlive both the object and its receipt.
+        and_(
+            AuditEvent.action.like("scan.%"),
+            ~select(SceneScan.id)
+            .join(Scene)
+            .where(
+                SceneScan.id == AuditEvent.target_id,
+                SceneScan.deleted_at.is_(None),
+                Scene.deleted_at.is_(None),
+            )
+            .exists(),
+        ),
+        and_(
+            AuditEvent.action.like("place.%"),
+            ~select(Scene.id)
+            .where(
+                Scene.id == AuditEvent.target_id,
+                Scene.deleted_at.is_(None),
+            )
+            .exists(),
+        ),
         AuditEvent.target_id.in_(select(Scene.id).where(Scene.deleted_at.is_not(None))),
         AuditEvent.target_id.in_(
             select(SceneScan.id)
@@ -635,23 +656,29 @@ def work(
     if not settings.rights or not stores:
         return False
     db.info.setdefault("audit", {"actor_kind": "system"})
-    job = db.scalar(
-        select(DataExport)
-        .where(
-            or_(DataExport.state == "Preparing", DataExport.expires_at <= utcnow()),
-            or_(DataExport.lease_until.is_(None), DataExport.lease_until <= utcnow()),
+    # A live stream whose lease has elapsed must not hold up later requests.
+    busy: list[UUID] = []
+    while True:
+        job = db.scalar(
+            select(DataExport)
+            .where(
+                or_(DataExport.state == "Preparing", DataExport.expires_at <= utcnow()),
+                or_(DataExport.lease_until.is_(None), DataExport.lease_until <= utcnow()),
+                DataExport.id.not_in(busy),
+            )
+            .order_by(DataExport.created_at, DataExport.id)
+            .limit(1)
+            .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True)
         )
-        .order_by(DataExport.created_at)
-        .limit(1)
-        .with_for_update(skip_locked=True)
-        .execution_options(populate_existing=True)
-    )
-    if not job:
-        return False
-    job_id = job.id
-    if not claim_writer(db, job_id):
-        db.rollback()
-        return False
+        if not job:
+            return False
+        job_id = job.id
+        if not claim_writer(db, job_id):
+            busy.append(job_id)
+            db.rollback()
+            continue
+        break
     lease = utcnow() + timedelta(minutes=15)
     job.lease_until = lease
     db.commit()

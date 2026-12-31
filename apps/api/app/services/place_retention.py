@@ -146,12 +146,13 @@ def purge(
 
     With `stores`, a purged place also loses every file of its uploads and
     builds, and gets a DeletionReceipt (services/full_delete.py). Purging a
-    place without its stores leaves its files behind, so production always
-    passes them (scripts/purge_deleted.py). One whose build still runs is left for the
+    place under the data rights policy requires its stores. One whose build still runs is left for the
     next pass (counted as `waiting`). `keep_owner` leaves one account's deleted places
     and visits alone, however old.
     """
     settings = settings or get_settings()
+    if write and settings.rights and not stores:
+        return {"places": 0, "scans": 0, "elements": 0, "accounts": 0}
     if write:
         full_delete.lock_erasures(db)
     now = now or utcnow()

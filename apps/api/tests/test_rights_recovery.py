@@ -738,3 +738,16 @@ def test_redaction_upgrade(db: Session) -> None:
     assert other.target_id is None and other.ip and other.user_agent and other.actor_id
     assert actor.action == "person.updated" and other.action == "membership.removed"
     db.rollback()
+
+
+def test_team_waits_for_storage(rights: TestClient, settings: Settings, db: Session) -> None:
+    h = fresh(rights)
+    tenant = team(rights, h)
+    org = UUID(tenant["X-Organization"])
+    room = Scene(owner_id=org, name="Recording")
+    db.add(room)
+    db.commit()
+    key = room.id
+    assert rights.delete(V + "/organization", headers=tenant).is_success
+    result = place_retention.purge(db, utcnow() + timedelta(days=9), write=True, settings=settings)
+    assert not result["places"] and db.get(Scene, key) is not None

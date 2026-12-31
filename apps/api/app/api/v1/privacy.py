@@ -10,6 +10,8 @@ from fastapi.responses import StreamingResponse
 from pydantic import Field, StrictBool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from starlette.routing import Match, Mount
+from starlette.types import Scope
 
 from app.api.deps import DbSession, SettingsDep, Storage
 from app.api.gate import lock_member
@@ -408,3 +410,15 @@ def recovery(request: Request) -> Response:
         )
     finally:
         session.close()
+
+
+class RecoveryMount(Mount):
+    """Match only the two exit operations, leaving all other routes untouched."""
+
+    def matches(self, scope: Scope) -> tuple[Match, Scope]:
+        if (scope.get("method"), scope.get("path")) not in {
+            ("GET", self.path + "/pending"),
+            ("POST", self.path + "/cancel"),
+        }:
+            return Match.NONE, {}
+        return super().matches(scope)

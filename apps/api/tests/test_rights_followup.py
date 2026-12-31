@@ -245,23 +245,24 @@ def test_second_stage(rights: TestClient, db: Session, settings: Settings) -> No
     db.commit()
     assert consents.openai_allowed(db, settings, run)
     from app.models.account import Person
-    from app.models.privacy import Consent,RunPermission
-    decision=db.get_one(Consent,db.get_one(RunPermission,run.id).consent_id)
-    decision.document="Other"
+    from app.models.privacy import Consent, RunPermission
+
+    decision = db.get_one(Consent, db.get_one(RunPermission, run.id).consent_id)
+    decision.document = "Other"
     db.flush()
-    assert not consents.openai_allowed(db,settings,run)
+    assert not consents.openai_allowed(db, settings, run)
     db.rollback()
-    for row in (db.get_one(Person,person),db.get_one(Account,org)):
-        row.deleted_at=utcnow()
+    for row in (db.get_one(Person, person), db.get_one(Account, org)):
+        row.deleted_at = utcnow()
         db.flush()
-        assert not consents.openai_allowed(db,settings,run)
+        assert not consents.openai_allowed(db, settings, run)
         db.rollback()
-    for attr in ("owner_id","scene_id","id"):
-        original=getattr(run,attr)
+    for attr in ("owner_id", "scene_id", "id"):
+        original = getattr(run, attr)
         with db.no_autoflush:
-            setattr(run,attr,uuid4())
-            assert not consents.openai_allowed(db,settings,run)
-            setattr(run,attr,original)
+            setattr(run, attr, uuid4())
+            assert not consents.openai_allowed(db, settings, run)
+            setattr(run, attr, original)
         db.rollback()
     settings.openai_version = "second"
     assert not consents.openai_allowed(db, settings, run)
@@ -273,8 +274,8 @@ def test_second_stage(rights: TestClient, db: Session, settings: Settings) -> No
     db.rollback()
     assert rights.post(P, headers=h, json={"type": "openai", "enabled": False}).is_success
     assert not consents.openai_allowed(db, settings, run)
-    assert rights.post(P,headers=h,json={"type":"openai","enabled":True}).is_success
-    assert not consents.openai_allowed(db,settings,run)
+    assert rights.post(P, headers=h, json={"type": "openai", "enabled": True}).is_success
+    assert not consents.openai_allowed(db, settings, run)
     settings.data_export = False
     assert consents.openai_allowed(db, settings, run)
 
@@ -420,3 +421,96 @@ def test_lease_overrun(
         )
         == 1
     )
+
+
+@pytest.mark.parametrize("event", ["place.deleted", "scan.deleted"])
+def test_hidden_after_purge(
+    event: str, rights: TestClient, db: Session, settings: Settings, storage: S3Storage
+) -> None:
+    h = fresh(rights)
+    person = UUID(profile(rights, h)["id"])
+    org = home(rights, h)
+    unknown = uuid4()
+    db.add(
+        AuditEvent(
+            actor_id=person,
+            actor_kind="person",
+            target_id=unknown,
+            account_id=org,
+            action=event,
+            at=utcnow(),
+        )
+    )
+    db.commit()
+    assert rights.post(P, headers=h, json={"type": "export"}).is_success
+    assert data_export.work(db, settings, [storage])
+    job = db.scalars(select(DataExport)).one()
+    with ZipFile(
+        io.BytesIO(storage.get_object(data_export.prefix(job) + str(job.parts[0]) + ".zip"))
+    ) as z:
+        assert str(unknown).encode() not in z.read("activity.json")
+
+
+def test_rollback_no_ticket(rights: TestClient, settings: Settings) -> None:
+    from app.main import create_app
+
+    h = fresh(rights)
+    settings.data_export = False
+    app = create_app(settings)
+    app.dependency_overrides.update(rights.app.dependency_overrides)  # type: ignore[attr-defined]
+    with TestClient(app, follow_redirects=False) as off:
+        for path in (P, P + "/", P + "/cancel", P + "/pending", P + "/records"):
+            assert off.get(path, headers=h).status_code == 404
+            assert off.post(path, headers=h, json={}).status_code == 404
+
+
+def test_busy_writer_skipped(
+    rights: TestClient,
+    db: Session,
+    storage: S3Storage,
+    settings: Settings,
+    sessions: sessionmaker[Session],
+) -> None:
+    for name in ("busy", "ready"):
+        h = fresh(rights, name)
+        assert rights.post(P, headers=h, json={"type": "export"}).is_success
+    first, second = db.scalars(select(DataExport).order_by(DataExport.created_at))
+    expired = first.lease_until = utcnow() - timedelta(seconds=2)
+    db.commit()
+    with sessions() as writer:
+        assert data_export.claim_writer(writer, first.id)
+        assert data_export.work(db, settings, [storage])
+        db.expire_all()
+        assert first.lease_until == expired and second.state == "Ready"
+
+
+@pytest.mark.parametrize("conflict", ["busy", "replaced"])
+def test_writer_rechecks_lease(
+    rights: TestClient,
+    db: Session,
+    storage: S3Storage,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    conflict: str,
+) -> None:
+    h = fresh(rights)
+    assert rights.post(P, headers=h, json={"type": "export"}).is_success
+    row = db.scalars(select(DataExport)).one()
+    key = data_export.prefix(row) + "work"
+    storage.put_object(key, b"partial", "application/zip")
+    calls = 0
+
+    def claim(session: Session, job_id: UUID) -> bool:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return True
+        if conflict == "busy":
+            return False
+        session.get_one(DataExport, job_id).lease_until = utcnow() + timedelta(hours=1)
+        session.flush()
+        return True
+
+    monkeypatch.setattr(data_export, "claim_writer", claim)
+    assert not data_export.work(db, settings, [storage])
+    assert calls == 2 and row.state == "Preparing" and storage.head_object(key) is not None
