@@ -58,7 +58,7 @@ from app.models.agent_run import AgentRun
 from app.models.base import utcnow
 from app.models.draw import DrawView
 from app.models.enums import CaptureKind, CaptureStatus, RunStatus, UploadStatus
-from app.models.privacy import AccountErasure, ExpiredPrincipal, Notice
+from app.models.privacy import AccountErasure, DataExport, ExpiredPrincipal, Notice
 from app.models.scan_request import ScanRequest
 from app.models.scene import Scene, SceneEvent, ScenePreview, SceneScan
 from app.models.scene_library import LibraryEntry
@@ -654,6 +654,8 @@ def erase_home(
     prefixes.update(f"sites/{site}/" for site in sites)
     for asset in db.scalars(select(Asset.id).where(Asset.site_id.in_(sites))):
         prefixes.add(f"staging/assets/{asset}/")
+    # The worker holds this claim while writing. Take it before listing its last parts.
+    db.scalar(select(DataExport.id).where(DataExport.person_id == person.id).with_for_update())
     prefixes.add(f"exports/{person.id}/")
     if person.photo_key:
         if not person.photo_key.startswith(f"people/{person.id}/"):

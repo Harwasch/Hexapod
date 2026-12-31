@@ -13,7 +13,7 @@ from collections.abc import Callable
 from datetime import datetime
 
 from sqlalchemy import func, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.config import Settings
 from app.models import Capture, Site
@@ -170,7 +170,16 @@ def deliver(
     """One committed notice per transaction. A relay outage leaves it queued."""
     if not settings.rights:
         return False
-    row = db.scalar(select(Notice).order_by(Notice.id).limit(1).with_for_update(skip_locked=True))
+    # Several relays may drain the queue, in order for any one recipient.
+    prior = aliased(Notice)
+    waiting = select(prior.id).where(prior.email == Notice.email, prior.id < Notice.id).exists()
+    row = db.scalar(
+        select(Notice)
+        .where(~waiting)
+        .order_by(Notice.id)
+        .limit(1)
+        .with_for_update(skip_locked=True)
+    )
     if not row:
         return False
     deadline = (row.at + place_retention.RETENTION).isoformat()

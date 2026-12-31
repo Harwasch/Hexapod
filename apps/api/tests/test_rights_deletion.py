@@ -391,3 +391,55 @@ def test_place_storage(
         place_retention.purge(db, write=True, stores=[storage], settings=settings)
     db.rollback()
     assert db.scalar(select(Scene)) and not db.scalar(select(DeletionReceipt))
+
+
+def test_notice_order(db: Session, settings: Settings) -> None:
+    from sqlalchemy import delete
+
+    from app.services import account_deletion
+
+    db.execute(delete(Notice))
+    db.add_all([Notice(email=EMAIL, event="requested"), Notice(email=EMAIL, event="cancelled")])
+    db.commit()
+    db.scalar(select(Notice).order_by(Notice.id).limit(1).with_for_update())
+    with Session(db.get_bind()) as sender:
+        sender.execute(text("SET LOCAL lock_timeout='1s'"))
+        assert not account_deletion.deliver(sender, settings, lambda *_: None)
+    db.rollback()
+    assert account_deletion.deliver(db, settings, lambda *_: None)
+
+
+def test_erase_waits_for_export(
+    rights: TestClient, db: Session, storage: S3Storage, settings: Settings
+) -> None:
+    from sqlalchemy.exc import OperationalError
+
+    from app.models.privacy import DataExport
+    from app.services import data_export
+
+    h = fresh(rights, "parallel")
+    assert rights.post(P, headers=h, json={"type": "export"}).is_success
+    assert rights.post(P, headers=h, json={"type": "delete"}).is_success
+    job = db.scalars(select(DataExport).with_for_update()).one()
+    key = data_export.prefix(job) + "part"
+    storage.put_object(key, b"unfinished", "application/zip")
+    with Session(db.get_bind()) as erasing:
+        erasing.execute(text("SET LOCAL lock_timeout='1s'"))
+        with pytest.raises(OperationalError, match="lock timeout"):
+            full_delete.finish_accounts(
+                erasing,
+                utcnow() + timedelta(days=8),
+                stores=[storage],
+                settings=settings,
+                eraser=Fake(),
+            )
+    assert storage.head_object(key)
+    db.rollback()
+    assert (
+        full_delete.finish_accounts(
+            db, utcnow() + timedelta(days=8), stores=[storage], settings=settings, eraser=Fake()
+        )
+        == 1
+    )
+    db.commit()
+    assert not storage.head_object(key)
