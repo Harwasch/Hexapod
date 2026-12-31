@@ -389,7 +389,21 @@ final class RecordingDirectories: @unchecked Sendable {
   static let shared = RecordingDirectories()
   private let lock = NSLock()
   private var paths = Set<String>()
-  var hasActive: Bool { lock.withLock { !paths.isEmpty } }
+  private var choosing = 0
+  var hasActive: Bool { lock.withLock { choosing > 0 || !paths.isEmpty } }
+
+  /// Root selection can finish a pending move. Never hold the inventory lock
+  /// and this lock together while resolving the path.
+  func reserve(root: () -> URL) -> URL {
+    lock.withLock { choosing += 1 }
+    let directory = root().appendingPathComponent(UUID().uuidString)
+    lock.withLock {
+      paths.insert(directory.path)
+      choosing -= 1
+    }
+    return directory
+  }
+
   func begin(_ url: URL) { lock.withLock { _ = paths.insert(url.path) } }
   func end(_ url: URL) { lock.withLock { _ = paths.remove(url.path) } }
   func contains(_ url: URL) -> Bool { lock.withLock { paths.contains(url.path) } }

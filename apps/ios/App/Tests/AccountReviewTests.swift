@@ -161,17 +161,19 @@ extension AccountReviewTests {
     let server = PhoneServer([(200, #"{"terms":[],"deletionAt":"2030-01-01"}"#)])
     let (_, keeper) = try fixture(server)
     let account = PhoneAccount(keeper: keeper, configuration: .init(baseURL: web), transport: server, discover: true)
-    account.recording = { true }
+    let directories = RecordingDirectories.shared
+    let first = directories.reserve { web }
     try? await account.reload()
     #expect(await server.requests.isEmpty)
-    account.recording = { false }
+    directories.end(first)
     await server.pause("pending", method: "GET", after: 0)
     let refresh = Task {
       try? await account.reload()
       await server.done()
     }
     try await server.waitForPause()
-    account.recording = { true }
+    let second = directories.reserve { web }
+    defer { directories.end(second) }
     await server.release()
     await refresh.value
     #expect(account.pending == nil && account.profile == profile)

@@ -715,7 +715,7 @@ final class AccountKeeper: @unchecked Sendable {
     try await admit(session)
   }
 
-  @ObservationIgnored var recording: () -> Bool = {
+  private func recording() -> Bool {
     RoomActivity.shared.recording || RecordingDirectories.shared.hasActive
   }
 

@@ -53,9 +53,11 @@
       onPhase?(.starting)
       let id = UUID()
       generation = id
+      let directory = RecordingDirectories.shared.reserve { LaunchMode.current.captureRoot }
       starting = Task {
         defer { if generation == id { starting = nil } }
-        let directory = LaunchMode.current.captureRoot.appendingPathComponent(UUID().uuidString)
+        defer { if self.directory != directory { RecordingDirectories.shared.end(directory) } }
+        guard generation == id, !Task.isCancelled else { return }
         do {
           var system = utsname()
           uname(&system)
@@ -73,8 +75,6 @@
             if status == .waitingForMesh { enableMesh?() }
             try await Task.sleep(for: .milliseconds(50))
           }
-          RecordingDirectories.shared.begin(directory)
-          defer { if self.directory != directory { RecordingDirectories.shared.end(directory) } }
           let worker = try await ScanRecordingWorker.create(directory: directory, device: device,
             model: model, recordVideo: video, target: target)
           worker.journal.record(.meshEnabled(ingress.camera.usesMesh))

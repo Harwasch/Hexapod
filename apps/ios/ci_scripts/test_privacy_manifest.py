@@ -227,3 +227,13 @@ class ManifestTests(unittest.TestCase):
     def test_inventory_exclusion(self):
         homes = (APP / "Support/RecordingHomes.swift").read_text()
         self.assertIn("try CaptureInventory.relocating", homes)
+
+    def test_camera_reserves_before_start(self):
+        source = (APP / "SharedSessionRecorder.swift").read_text()
+        start = source.split("func toggleRecording()", 1)[1].split("func pollFailure()", 1)[0]
+        self.assertIn(
+            "RecordingDirectories.shared.reserve { LaunchMode.current.captureRoot }", start
+        )
+        self.assertLess(start.index("shared.reserve"), start.index("starting = Task"))
+        self.assertIn("if self.directory != directory { RecordingDirectories.shared.end(directory)", start)
+        self.assertIn("if let directory { RecordingDirectories.shared.end(directory)", source)

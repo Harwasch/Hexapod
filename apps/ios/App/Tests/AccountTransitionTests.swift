@@ -252,3 +252,27 @@ extension AccountTransitionTests {
     #expect(try homes.root(for: previous).path == homes.root(for: keeper.session).path)
   }
 }
+
+extension AccountTransitionTests {
+  @Test func cameraOwnsRootFromSelectionToEnd() async throws {
+    defer { clean() }
+    let a = app(login("first", issuer: old, hosted: false) + admitted(files.person)
+      + [(200, #"{"terms":[],"deletionAt":"2030-01-01"}"#)])
+    try await verify(a)
+    let directories = RecordingDirectories.shared
+    let root = try homes.root(for: keeper.session)
+    let directory = directories.reserve {
+      #expect(directories.hasActive)
+      return root
+    }
+    defer { directories.end(directory) }
+    #expect(directory.deletingLastPathComponent().path == root.path)
+    #expect(directories.contains(directory))
+    try await a.reload()
+    #expect(a.pending?.blocked == false)
+    directories.end(directory)
+    #expect(!directories.hasActive)
+    try await a.reload()
+    #expect(a.pending?.deletionAt != nil)
+  }
+}
