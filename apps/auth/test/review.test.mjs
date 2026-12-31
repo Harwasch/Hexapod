@@ -180,6 +180,40 @@ test("link and unlink require a fresh verified person and enabled provider in th
   ])
     await assert.rejects(run(changes), { status: 403 });
 });
+test("a person can always disconnect their own connection, whatever the team or switch says", async () => {
+  const run = (input, info, { fresh = true, env = {} } = {}) => {
+    const removed = [];
+    const query = async (q, args) => {
+      if (q.startsWith("DELETE FROM account")) removed.push(args);
+      return { rowCount: 1, rows: [{ info: { org, person, ...info }, ok: fresh }] };
+    };
+    return security(
+      { query, connect: async () => ({ query, release: () => undefined }) },
+      new Request(site, {
+        method: "POST",
+        headers: { "x-organization": org, "x-person": person },
+      }),
+      env,
+      "/security",
+      input,
+      { session: { id: "sid" }, user: { id: "u" } },
+      null,
+    ).then((reply) => [reply.status, removed]);
+  };
+  const input = { type: "unlink", provider: "former" };
+  for (const info of [
+    {},
+    { provider: "other" },
+    { suspended: true },
+    { missing: "company_login_required" },
+    { missing: "two_step_required" },
+  ])
+    assert.deepEqual(await run(input, info), [204, [["u", "former"]]]);
+  for (const provider of ["credential", "", undefined, {}])
+    await assert.rejects(run({ ...input, provider }), { status: 400 });
+  await assert.rejects(run(input, {}, { fresh: false }), { status: 401 });
+  await assert.rejects(run({ type: "revokeSession" }, { suspended: true }), { status: 403 });
+});
 test("directory validation covers every address and only exempts actual removals", async () => {
   const token = crypto.randomUUID(),
     config = { AUTH_DIRECTORY: JSON.stringify([{ id: "d", token }]) },

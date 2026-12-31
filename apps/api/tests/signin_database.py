@@ -152,6 +152,86 @@ def exercises(db: psycopg.Connection[Any], rows: list[dict[str, Any]]) -> None:
             q("""UPDATE auth."user" SET email='new@example.com' WHERE id='a'""")
             check("exists(select from auth.verification where id='v')", False)
 
+        # A company login lasts exactly as long as the membership behind it.
+        with db.transaction(force_rollback=True):
+            check("signin_company('a','office')")
+            check("signin_company('a','other')", False)
+            check("signin_company('b','office')", False)
+            check("signin_company('unopened','office')")
+            check("auth.company_member('b','office')", False)
+            for update in [
+                "UPDATE people SET deleted_at=now()",
+                "UPDATE signin_links SET revoked=true WHERE hosted",
+                f"UPDATE signin_policy SET account_id='{alt}'",
+                "UPDATE accounts SET deleted_at=now()",
+            ]:
+                with db.transaction(force_rollback=True):
+                    q(update)
+                    check("signin_company('a','office')", False)
+            connect = """INSERT INTO auth.account(id,"userId","providerId","accountId","updatedAt")
+                VALUES('{0}-{1}','{0}','{1}','{0}-{1}',now())"""
+            login = """INSERT INTO auth."session"(id,"userId",token,"loginAt",method,"expiresAt",
+                "updatedAt") VALUES('{0}-{1}','{0}','{0}-{1}',now(),'{1}',now()+interval '1 hour',now())"""
+            fails(connect.format("b", "office"))
+            fails(login.format("b", "sso:office"))
+            for uid in ["a", "b"]:
+                q(connect.format(uid, "google"))
+                q(login.format(uid, "primary"))
+            q(f"INSERT INTO memberships VALUES('{org}','{friend}','viewer',now())")
+            check("signin_company('b','office')")
+            for uid in ["a", "b"]:
+                q(connect.format(uid, "office"))
+                q(login.format(uid, "sso:office"))
+
+            def ways(uid: str) -> Any:
+                return val(f"""SELECT (SELECT count(*) FROM auth.account WHERE "userId"='{uid}')
+                    +10*(SELECT count(*) FROM auth."session" WHERE "userId"='{uid}')""")
+
+            before = {uid: ways(uid) for uid in ["a", "b"]}
+            for ending, ended in [
+                (f"DELETE FROM memberships WHERE person_id='{friend}'", ["b"]),
+                (f"UPDATE accounts SET deleted_at=now() WHERE id='{org}'", ["a", "b"]),
+                (f"UPDATE accounts SET deleted_at=now() WHERE id='{alt}'", []),
+                (f"UPDATE accounts SET suspended_at=now() WHERE id='{org}'", []),
+            ]:
+                with db.transaction(force_rollback=True):
+                    q(ending)
+                    for uid, had in before.items():
+                        assert had - ways(uid) == (11 if uid in ended else 0), ending
+        # Two-step proof lasts exactly as long as the second step.
+        with db.transaction(force_rollback=True):
+            login = """INSERT INTO auth."session"(id,"userId",token,"loginAt",method,"expiresAt",
+                "updatedAt") VALUES('{0}{1}','{0}','{0}{1}',now(),'{1}',now()+interval '1 hour',now())"""
+            for method in ["totp", "backup:sso:office"]:
+                fails(login.format("a", method))
+            q("""UPDATE auth."user" SET "twoFactorEnabled"=true""")
+            q("""INSERT INTO auth."twoFactor"(id,secret,"backupCodes","userId",verified)
+                VALUES('a','test','test','a',true),('b','test','test','b',false)""")
+            q("""INSERT INTO auth.passkey(id,"userId","publicKey","credentialID",counter,
+                "deviceType","backedUp") VALUES('a','a','t','a',0,'t',false),('b','a','t','b',0,'t',false)""")
+            q("UPDATE auth.passkey SET counter=counter")
+            for uid, method in [("a", "totp"), ("a", "passkey"), ("b", "backup"), ("b", "primary")]:
+                q(login.format(uid, method))
+
+            def left() -> Any:
+                return val("""SELECT string_agg("userId"||':'||method,' ' ORDER BY "userId",method)
+                    FROM auth."session" WHERE id<>'one'""")
+
+            everything = "a:passkey a:totp b:backup b:primary"
+            for ending, remains in [
+                (
+                    """UPDATE auth."user" SET "twoFactorEnabled"=false WHERE id='a'""",
+                    "b:backup b:primary",
+                ),
+                ("""UPDATE auth."user" SET "twoFactorEnabled"=true""", everything),
+                ("""DELETE FROM auth."twoFactor" WHERE id='a'""", "b:backup b:primary"),
+                ("""DELETE FROM auth."twoFactor" WHERE id='b'""", everything),
+                ("DELETE FROM auth.passkey WHERE id='a'", everything),
+                ("DELETE FROM auth.passkey", "a:totp b:backup b:primary"),
+            ]:
+                with db.transaction(force_rollback=True):
+                    q(ending)
+                    assert left() == remains, ending
         q(
             """INSERT INTO auth."user"(id,name,email,"emailVerified") VALUES('pending','Sample',
         'pending@example.com',false)"""

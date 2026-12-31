@@ -125,7 +125,8 @@ export async function security(db, req, env, path, input, session, call) {
       info.denied ||
       info.person !== person ||
       info.org !== org ||
-      (info.suspended && req.method !== "GET")
+      // A team's state never holds a person to their own connection.
+      (info.suspended && req.method !== "GET" && input.type !== "unlink")
     )
       refuse(403);
     return info;
@@ -133,12 +134,13 @@ export async function security(db, req, env, path, input, session, call) {
   const info = await context();
   if (info.missing && (req.method !== "GET" || path !== "/security")) {
     const allowed =
-      info.missing === "company_login_required"
+      (input.type === "unlink" && path === "/security") ||
+      (info.missing === "company_login_required"
         ? input.type === "link" && input.provider === info.provider && path === "/security"
         : info.missing === "two_step_required" &&
           (path === "/security/two-step/enroll" ||
             input.type === "enable" ||
-            path.startsWith("/passkey/"));
+            path.startsWith("/passkey/")));
     if (!allowed) refuse(403, info.missing);
   }
   if (path.startsWith("/passkey/")) {
@@ -165,6 +167,11 @@ export async function security(db, req, env, path, input, session, call) {
       'SELECT id FROM "session" WHERE "userId"=$1 AND "expiresAt">now() ORDER BY "createdAt" DESC',
       [user.id],
     );
+    const { rows: linked } = await db.query(
+      `SELECT DISTINCT "providerId" AS name FROM account
+       WHERE "userId"=$1 AND "providerId"<>'credential' ORDER BY 1`,
+      [user.id],
+    );
     if (info.policy) {
       if (env.SSO !== "true") {
         delete info.policy.company;
@@ -179,6 +186,7 @@ export async function security(db, req, env, path, input, session, call) {
       provider: env.SSO === "true" ? info.provider : undefined,
       twoStep: user.twoFactorEnabled === true,
       policy: info.policy,
+      connections: linked.map((entry) => entry.name),
       passkeys: keys.map((k) => ({
         id: k.id,
         name: k.name || "Passkey",
@@ -195,8 +203,13 @@ export async function security(db, req, env, path, input, session, call) {
   if (["disable", "email", "password", "enable"].includes(action))
     await fresh(db, action === "enable" ? "disable" : action, s.id);
   switch (action) {
-    case "link":
-    case "unlink": {
+    case "unlink":
+      if (!input.provider || typeof input.provider !== "string" || input.provider === "credential")
+        refuse(400);
+      await fresh(db, "disable", s.id);
+      await unlink(db, user, input.provider, refuse);
+      break;
+    case "link": {
       const provider = input.provider;
       if (!provider || typeof provider !== "string") refuse(400);
       const google = provider === "google";
@@ -215,10 +228,6 @@ export async function security(db, req, env, path, input, session, call) {
           refuse(403);
       }
       await fresh(db, "disable", s.id);
-      if (action === "unlink") {
-        await unlink(db, user, provider, refuse);
-        break;
-      }
       if (!user.emailVerified) refuse(403);
       const callbackURL = env.AUTH_ORIGIN + "/scene.html";
       return call(
@@ -377,8 +386,13 @@ export async function handle(req, env, db, path, transport, createAuth = betterA
           ? { action: "link", userId: intent.user, profile: "preserve" }
           : { action: "reject", code: "ADDRESS_MISMATCH" };
       const {
-        rows: [{ uid }],
-      } = await db.query("SELECT first_company($1,$2) AS uid", [address, provider]);
+        rows: [{ uid, closed }],
+      } = await db.query(
+        `SELECT first_company($1,$2) AS uid,EXISTS(SELECT FROM "user" u JOIN account a ON a."userId"=u.id
+           WHERE u.email=$1 AND a."providerId"=$2 AND NOT company_member(u.id,$2)) AS closed`,
+        [address, provider],
+      );
+      if (closed) return { action: "reject", code: "NOT_A_MEMBER" };
       return uid ? { action: "link", userId: uid, profile: "preserve" } : { action: "continue" };
     },
   };
@@ -520,6 +534,7 @@ export async function handle(req, env, db, path, transport, createAuth = betterA
     const session = await auth.api.getSession({ headers });
     if (!session) refuse(401);
     previous.current = session.session;
+    previous.lowered = path === "/security" && input.type === "disable";
     return security(db, req, env, path, input, session, call);
   }
   if (sends(path) && transport.after) {

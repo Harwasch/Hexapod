@@ -112,6 +112,7 @@ export function samlResponse(url, kind, acs) {
   if (kind === "independent") xml = xml.replaceAll("saml@example.com", "independent@example.com");
   if (kind === "first") xml = xml.replaceAll("saml@example.com", "first@example.com");
   if (kind === "domain") xml = xml.replaceAll("saml@example.com", "other@outside.example.com");
+  if (kind.startsWith("as:")) xml = xml.replaceAll("saml@example.com", kind.slice(3));
   const canonicalizationAlgorithm = "http://www.w3.org/2001/10/xml-exc-c14n#",
     sig = new SignedXml({
       privateKey,

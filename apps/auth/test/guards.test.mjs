@@ -613,6 +613,26 @@ test("a replacement during a verification callback preserves the original eviden
   assert.equal(+result.data.loginAt, 0);
 });
 
+test("a login that gave up its second step keeps only its first proof and its clock", async () => {
+  for (const [method, left] of [
+    ["totp", "primary"],
+    ["backup", "primary"],
+    ["passkey", "primary"],
+    ["totp:sso:work", "sso:work"],
+    ["social:google", "social:google"],
+  ]) {
+    const current = { userId: "same", loginAt: new Date(0), method };
+    const create = (lowered) =>
+      options({ AUTH_ORIGIN: site }, null, null, [], "/security", {
+        current,
+        lowered,
+      }).databaseHooks.session.create.before({ userId: "same" });
+    assert.equal((await create(true)).data.method, left);
+    assert.equal((await create(true)).data.loginAt, current.loginAt);
+    assert.equal((await create(false)).data.method, method);
+  }
+});
+
 test("organization headers must be canonical UUIDs", async () => {
   for (const id of ["-".repeat(36), "a".repeat(36)]) {
     await assert.rejects(

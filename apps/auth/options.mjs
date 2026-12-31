@@ -159,6 +159,10 @@ export function options(env, database, send, providers, path, previous) {
             if (prior && prior.userId !== session.userId) return false;
             // Only a completed primary login or a pending challenge starts a new clock.
             let method = prior?.method ?? "primary";
+            // The replacement of a login that gave up its second step proves the first
+            // one only. A company login stays marked, so leaving the company still ends it.
+            if (prior && previous.lowered)
+              method = method.replace(/^(?:totp|backup|passkey)(?::|$)/, "") || "primary";
             if (!prior) {
               if (path === "/two-factor/verify-totp") method = "totp";
               if (path === "/two-factor/verify-backup-code") method = "backup";

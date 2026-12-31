@@ -56,6 +56,13 @@ lists what must still be rehearsed.
 | Limit by address and IP, grouping IPv6 by /64. Use the Node peer and bind locally by default. Reserve minute, hourly and daily mail and wrong-code budgets atomically. Keep other sign-in methods independent. Expire counters and proofs.               | J8, J44, J217–J222, J233–J234, J244–J247, J251–J267, J357–J358                            | mail and wrong code budgets survive minute and hour rollover, a routed IPv6 prefix has a single minute allowance                      |
 | Queue the lookup and delivery after replying equally for known and unknown addresses. Use the common sender with a local console, memory fixture or configured HTTPS gateway. Never log codes or tokens.                                                 | J159–J165, J243                                                                           | reset and verification reply independently of mail delivery, configured mail uses only the HTTPS gateway and fails on delivery errors |
 
+## Departures, recovery and outages
+
+| Rule                                                                                                                                                                          | Checks                         | Representative test                                     |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ | ------------------------------------------------------- |
+| A company login lasts as long as the membership behind it, and leaving by any path ends it in the same transaction. A person can disconnect their own login without the team. | D138–D153, J360–J363, F13, W55 | a company connection ends with membership on every path |
+| Turning two-step login off, or losing its last factor by any path, takes the proof away everywhere: other logins end and the current one keeps only its first proof.          | D154–D160, J364, J365, F14     | turning two-step off takes its proof away everywhere    |
+
 ## Running the checks
 
 Run the [service tests](../apps/auth/README.md#local-checks) on Node and local

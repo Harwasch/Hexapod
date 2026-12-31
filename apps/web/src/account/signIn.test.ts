@@ -324,6 +324,24 @@ it("offers email proof then a fresh provider connection without losing the perso
     );
   }
 });
+it("lists the connections a person can disconnect", async () => {
+  const read = (connections: unknown) => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(
+          Response.json({ person, org, twoStep: false, sessions: [], passkeys: [], connections }),
+        ),
+    );
+    return adapter().security.read();
+  };
+  vi.stubEnv("VITE_SSO", "true");
+  expect((await read(["google", "work"])).connections).toEqual(["google", "work"]);
+  for (const wrong of ["google", [1], [""]]) await expect(read(wrong)).rejects.toThrow();
+  vi.stubEnv("VITE_SSO", "false");
+  expect((await read(["google", "work"])).connections).toEqual(["google"]);
+});
 it("limits connection hints to enabled providers and exact trusted origins", async () => {
   const assign = vi.fn(),
     origin = "https://app.example.com";

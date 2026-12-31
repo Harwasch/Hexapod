@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { randomUUID, createHash } from "node:crypto";
 import { URI } from "otpauth";
 import { samlResponse } from "./provider.mjs";
+import { companyTests } from "./company.mjs";
 export async function tests({ origin, idp, mail, scim, restart, db, breached }) {
   const base = origin + "/auth",
     pw = randomBytes(18).toString("hex"),
@@ -27,7 +28,10 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
     await c.ok("/sign-in/email-otp", { email, otp: await delivered(email) });
     return c;
   }
+  // Narrow a local run to the independent flows whose names match.
+  const only = process.env.AUTH_FLOW && new RegExp(process.env.AUTH_FLOW);
   async function test(name, f) {
+    if (only && !only.test(name)) return;
     try {
       await db.query("DELETE FROM auth.budget");
       await f();
@@ -144,7 +148,7 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
       r = await c.hit("/sign-in/email-otp", { email: otpEmail, otp });
     ensure(r.status >= 400 && r.status < 500 && !(await c.session()), r.why);
   });
-  async function link(c, org) {
+  async function link(c, org, role) {
     const user = (await c.ok("/get-session")).user;
     const principal = createHash("sha256")
         .update(origin + "\0" + user.id)
@@ -172,9 +176,10 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
     await db.query("INSERT INTO public.memberships VALUES($1,$2,$3,now())", [
       org,
       person,
-      ["directory", "first", "saml", "enroll"].includes(user.email.split("@")[0])
-        ? "viewer"
-        : "owner",
+      role ??
+        (["directory", "first", "saml", "enroll"].includes(user.email.split("@")[0])
+          ? "viewer"
+          : "owner"),
     ]);
     if (org !== home)
       await db.query("INSERT INTO public.memberships VALUES($1,$2,'owner',now())", [home, person]);
@@ -292,6 +297,10 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
       userName: "directory@example.com",
       active: true,
     };
+  if (!org) {
+    org = randomUUID();
+    await db.query("INSERT INTO public.accounts(id,created_at) VALUES($1,now())", [org]);
+  }
   await db.query(
     "insert into signin_policy(account_id,entitled_plan,verified_domain,provider,directory) values($1,'default','example.com','saml','directory')",
     [org],
@@ -1074,6 +1083,22 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
         replies.filter((r) => r.status === 400).length === 1,
       "IP race",
     );
+  });
+  await db.query("UPDATE signin_policy SET require_company=false,require_two=false");
+  await companyTests({
+    test,
+    client,
+    ensure,
+    byCode,
+    link,
+    start,
+    db,
+    mail,
+    delivered,
+    org,
+    base,
+    origin,
+    directory: { path, cred, entry: person },
   });
   console.info("TOTAL", pass, "passed", fail, "failed");
   if (fail) process.exitCode = 1;

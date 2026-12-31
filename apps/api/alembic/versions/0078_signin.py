@@ -224,9 +224,56 @@ def upgrade() -> None:
     REVOKE ALL ON FUNCTION signin_owners(uuid) FROM PUBLIC
     """)
 
+    op.execute("""
+    CREATE FUNCTION signin_company(uid text, pid text) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$
+      -- Before the app is first opened there is no person and nothing private yet.
+      SELECT NOT EXISTS(SELECT FROM public.signin_links WHERE hosted AND subject=uid)
+        OR EXISTS(SELECT FROM public.signin_links l JOIN public.people p ON p.id=l.person_id
+           JOIN public.memberships m ON m.person_id=p.id JOIN public.accounts a ON a.id=m.account_id
+           JOIN public.signin_policy policy ON policy.account_id=a.id
+           WHERE l.hosted AND l.subject=uid AND NOT l.revoked AND p.deleted_at IS NULL
+             AND a.deleted_at IS NULL AND policy.provider=pid)
+    $$;
+    REVOKE ALL ON FUNCTION signin_company(text,text) FROM PUBLIC;
+    -- Any way out of a team ends its login in the same transaction. The sign-in
+    -- schema is optional, so look its routine up instead of depending on it.
+    CREATE FUNCTION signin_departed(org uuid, person uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+    DECLARE uid text; pid text;
+    BEGIN
+      IF NOT EXISTS(SELECT FROM pg_proc f JOIN pg_namespace n ON n.oid=f.pronamespace
+                    WHERE n.nspname='auth' AND f.proname='end_company') THEN RETURN; END IF;
+      SELECT provider INTO pid FROM public.signin_policy WHERE account_id=org;
+      IF pid IS NULL THEN RETURN; END IF;
+      FOR uid IN SELECT l.subject FROM public.signin_links l
+          LEFT JOIN public.memberships m ON m.person_id=l.person_id AND m.account_id=org
+          WHERE l.hosted AND (l.person_id=person OR (person IS NULL AND m.person_id IS NOT NULL))
+          ORDER BY l.subject
+      LOOP EXECUTE 'SELECT auth.end_company($1,$2)' USING uid,pid; END LOOP;
+    END $$;
+    REVOKE ALL ON FUNCTION signin_departed(uuid,uuid) FROM PUBLIC;
+    CREATE FUNCTION signin_left() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+    BEGIN PERFORM public.signin_departed(OLD.account_id,OLD.person_id); RETURN NULL; END $$;
+    CREATE TRIGGER signin_left AFTER DELETE ON memberships
+      FOR EACH ROW EXECUTE FUNCTION signin_left();
+    CREATE FUNCTION signin_closed() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+    BEGIN PERFORM public.signin_departed(NEW.id,NULL); RETURN NULL; END $$;
+    CREATE TRIGGER signin_closed AFTER UPDATE OF deleted_at ON accounts
+      FOR EACH ROW WHEN (OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL)
+      EXECUTE FUNCTION signin_closed()
+    """)
+
 
 def downgrade() -> None:
+    op.execute("DROP TRIGGER signin_left ON memberships; DROP TRIGGER signin_closed ON accounts")
     for f in (
+        "signin_left",
+        "signin_closed",
+        "signin_departed",
+        "signin_company",
         "signin_subject",
         "signin_owners",
         "signin_context",
