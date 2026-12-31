@@ -48,3 +48,24 @@ private func down(_ p: Point, time: Double, relative: Double, bound: Double) -> 
     routes.best(survey: survey, visited: [p], returnPath: [p], infill: true, currentBound: 0.09))
   #expect(!routes.path(to: next.position).isEmpty)
 }
+
+@Test func padArrivalDoesNotDependOnAnObsoleteCruiseHeight() {
+  let world = SimulatedWorld()
+  var map = Volume(space: world.space, launch: world.launch.position)
+  let p = Point(0.0085, 1.579, 0.0674)
+  let home = Point(0, 1.26, 0)
+  let box = Point(0.4, 0.22, 0.4)
+  #expect(map.padApproach(from: p, home: home, box: box) == nil)
+  for x: Int32 in -5...5 {
+    for z: Int32 in -5...5 {
+      map.pad.insert(Key(x, 0, z))
+      for y: Int32 in 8...13 { map.mark(Key(x, y, z), solid: false) }
+    }
+  }
+  #expect(!map.clear(p, home, box))
+  let above = Point(0, p.y, 0)
+  #expect(map.padApproach(from: p, home: home, box: box) == above)
+  #expect(map.landingShaft(at: p, halfExtents: box) == .unknown)
+  map.mark(Key(above), solid: true)
+  #expect(map.padApproach(from: p, home: home, box: box) == nil)
+}

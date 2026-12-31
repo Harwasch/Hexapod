@@ -543,7 +543,12 @@ public actor DroneExplorer: DroneExploring {
     if let first = routeHome.first, map.clear(p, first, box),
       zip(routeHome, routeHome.dropFirst()).allSatisfy({ map.clear($0, $1, box) })
     {
-      returnSeconds = FlightBudget.travel(from: p, path: routeHome) + 12
+      returnSeconds =
+        FlightBudget.travel(from: p, path: routeHome) + 12 + abs(
+          (routeHome.last ?? home).y - home.y) / 0.18
+    } else if let above = map.padApproach(from: p, home: home, box: box) {
+      routeHome = [above]
+      returnSeconds = FlightBudget.travel(from: p, path: routeHome) + 12 + abs(p.y - home.y) / 0.18
     } else if map.clear(p, home, box) {
       routeHome = [home]
       returnSeconds = FlightBudget.travel(from: p, path: routeHome) + 12
@@ -585,7 +590,10 @@ public actor DroneExplorer: DroneExploring {
         sinceProgress = now
       }
     }
-    if returning, (p - home).length < 0.06 || inspectingPad {
+    if returning,
+      (p - home).length < 0.06 || inspectingPad
+        || (routeHome.count == 1 && (p - routeHome[0]).length < 0.06)
+    {
       inspectingPad = true
       return inspectPad(map, pose: pose, body: body, profile: profile, telemetry: t, now: now)
     }
