@@ -12,7 +12,7 @@ import { createRoot } from "react-dom/client";
 import "./admin.css";
 import "@/shared/product.css";
 
-import { staffLogin } from "@/state/browserAccess";
+import "@/state/browserAccess";
 
 import { startErrorReporting } from "@/lib/errorReport";
 
@@ -22,6 +22,7 @@ const container = document.getElementById("root");
 if (!container) throw new Error("#root element missing");
 
 const root = createRoot(container);
+const staffLogin = import.meta.env.VITE_STAFF_LOGIN === "true";
 if (staffLogin) {
   void import("./StaffConsole").then(({ StaffConsole }) =>
     root.render(

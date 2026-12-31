@@ -41,7 +41,7 @@
 // lines, 1 when one does not, 2 when the build directory or an entry is missing -- a check
 // that silently passed on an empty directory would be worse than none.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
@@ -244,6 +244,27 @@ export function checkBundle(root, log = console, site = null) {
   let status = 0;
   const every = [GLOBE_PAGE, EMBED_PAGE, ...CESIUM_FREE_PAGES];
   const kept = site ? site.pages.map((name) => `${name}.html`) : every;
+  if (
+    kept.includes("admin.html") &&
+    (process.env.STAFF_LOGIN === "true" || process.env.VITE_STAFF_LOGIN === "true")
+  ) {
+    // Also check emitted chunks outside the page's import graph.
+    const assets = join(root, "assets");
+    let staff = false;
+    for (const file of readdirSync(assets)) {
+      if (!file.endsWith(".js")) continue;
+      const source = readFileSync(join(assets, file), "utf8");
+      if (source.includes("Staff sign-in")) staff = true;
+      if (/Write token|Use token|Paste the token|API_WRITE_TOKEN/.test(source)) {
+        log.error(`  Legacy token prompt in ${file}`);
+        status = 1;
+      }
+    }
+    if (!staff) {
+      log.error("  Staff sign-in missing");
+      status = 1;
+    }
+  }
   // The app's root is its list of places, not a globe.
   const placesAtRoot = site?.name === "app";
   if (placesAtRoot) kept.push(GLOBE_PAGE);
