@@ -122,3 +122,8 @@ bias only after independent calibration. Simulation assumes an aggregate upper b
 comes from the simulated obstacle response and has no measured aerodynamic validation.
 Repeat with superimposed drafts, yaw and braking. Fail `airflow` on any exceedance of
 either bound or the combined envelope.
+
+The clearance stress plant had 220 ms velocity response and 0.9 m/s² brakes. Reserving
+1.2 m/s² alone allowed contact. The simulated Neo 2 guard now limits braking credit to
+0.9 m/s² in both stop distance and time. Both values are assumed. Hardware needs measured
+lower bounds under the simultaneous load, airflow and latency tests above.

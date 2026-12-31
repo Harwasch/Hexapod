@@ -32,3 +32,19 @@ import Testing
   f.pose.velocityError = .nan
   #expect(issueTransition(f).reason == .stale)
 }
+
+@Test func reserveTheWeakerStopAtTheJamb() {
+  var f = Fixture(core: testCore(neoProfile))
+  f.prime()
+  f.pose.velocity = [0,0,-0.3]
+  f.telemetry.velocity = f.pose.velocity
+  f.pose.velocityError = 0.01
+  f.wish.velocity = [0,0,-0.3]
+  // Nominal brake requires about 0.61 m here. The weaker stop also
+  // needs the full gust during the extra 83 ms of braking.
+  var room = TransitionRoom()
+  room.high.x = 0.64
+  #expect(issueTransition(f, room: room).sticks == .neutral)
+  room.high.x = 0.70
+  #expect(issueTransition(f, room: room).sticks.forward > 0)
+}
