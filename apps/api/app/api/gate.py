@@ -57,6 +57,7 @@ from app.services import (
     organizations,
     phone_key,
     place_keys,
+    signin,
     usage,
 )
 from app.services.errors import ForbiddenError, NotFoundError, UnauthorizedError
@@ -86,6 +87,8 @@ class Caller:
     role: str = ""
     suspended: bool = False
     shared_place: uuid.UUID | None = None
+    signin_session: str | None = None
+    signin_method: str = ""
 
     @property
     def founder(self) -> bool:
@@ -593,6 +596,7 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
             selected = request.headers.getlist("x-organization")
             if len(selected) > 1:
                 raise NotFoundError("organization", "")
+            login = signin.method(db, claims) if settings.auth_self_hosted else ""
             person, org, role, email = organizations.resolve(
                 db,
                 settings,
@@ -608,6 +612,8 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
                 email=email,
                 role=role,
                 suspended=org.suspended_at is not None,
+                signin_session=str(claims.get("sid", "")) if settings.auth_self_hosted else None,
+                signin_method=login,
             )
         customer = customer_auth.account_for(
             session(), settings, claims, admit=lambda: _admit(request, settings, session())
@@ -804,6 +810,8 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
             org = db.get_one(Account, owner)
             if org.deleted_at or (org.suspended_at and operation[0] != "GET"):
                 raise NotFoundError("place", place)
+            if caller.signin_session is not None:
+                signin.allowed(db, owner, "viewer", caller.signin_method, caller.email)
             if grant.person_id is None:
                 grant.person_id = caller.person_id
                 audit.context(db, request)

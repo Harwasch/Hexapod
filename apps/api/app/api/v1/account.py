@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
-from sqlalchemy import CursorResult, select, update
+from sqlalchemy import CursorResult, select, text, update
 
 from app.api.deps import DbSession, SettingsDep, limit_pairing
 from app.api.gate import Caller, caller_of, lock_member
@@ -30,7 +30,7 @@ from app.models.account import (
 )
 from app.models.base import utcnow
 from app.models.scene import Scene
-from app.services import account_deletion, audit, customer_auth, organizations, place_keys
+from app.services import account_deletion, audit, customer_auth, organizations, place_keys, signin
 from app.services.errors import ConflictError, ForbiddenError, NotFoundError, UnauthorizedError
 
 router = APIRouter(tags=["account"])
@@ -213,6 +213,7 @@ def delete_me(db: DbSession, caller: SignedIn) -> dict[str, str]:
     if caller.person_id:
         org = lock_member(db, caller)
         person = db.get_one(Person, caller.person_id, with_for_update=True)
+        signin.fresh(db, caller.signin_session, "delete")
         organizations.sole_personal(db, org, person)
         if db.scalar(
             select(Membership.account_id).where(
@@ -220,6 +221,8 @@ def delete_me(db: DbSession, caller: SignedIn) -> dict[str, str]:
             )
         ):
             raise ConflictError("Leave your teams first.")
+        if caller.signin_session is not None:
+            db.execute(text("SELECT auth.end_sessions(:person)"), {"person": person.id})
         person.deleted_at = utcnow()
         audit.record(db, org.id, "person.deleted", person.id)
     when = account_deletion.request(db, caller.owner_id)  # type: ignore[arg-type]

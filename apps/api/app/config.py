@@ -6,11 +6,12 @@ repository root. Secrets are never defaulted to real values.
 
 from __future__ import annotations
 
+import json
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
-from pydantic import Field, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -35,6 +36,33 @@ def repo_root_for(config_module: PurePosixPath | Path) -> Path:
 
 
 REPO_ROOT = repo_root_for(Path(__file__).resolve())
+
+
+class AuthIssuer(BaseModel):
+    issuer: str
+    audience: str
+    jwks: str
+    hosted: bool = False
+
+    @field_validator("issuer", "jwks")
+    @classmethod
+    def public_endpoint(cls, value: str) -> str:
+        from urllib.parse import urlsplit
+
+        u = urlsplit(value)
+        if (
+            not u.hostname
+            or u.username
+            or u.password
+            or u.fragment
+            or u.query
+            or not (
+                u.scheme == "https"
+                or (u.scheme == "http" and u.hostname in {"localhost", "127.0.0.1"})
+            )
+        ):
+            raise ValueError("Invalid sign-in endpoint")
+        return value
 
 
 class Settings(BaseSettings):
@@ -202,6 +230,13 @@ class Settings(BaseSettings):
     # Independent rollouts. Only the organization routes are installed by this API.
     organizations: bool = False
     auth_self_hosted: bool = False
+    auth_issuers: list[AuthIssuer] = Field(default_factory=list)
+
+    @field_validator("auth_issuers", mode="before")
+    @classmethod
+    def issuer_list(cls, value: object) -> object:
+        return json.loads(value) if isinstance(value, str) else value
+
     data_export: bool = False
     billing: Literal["off", "test", "live"] = "off"
     staff_login: bool = False

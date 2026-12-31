@@ -11,7 +11,7 @@ from uuid import UUID
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import AwareDatetime
-from sqlalchemy import Select, delete, select
+from sqlalchemy import Select, delete, select, text
 from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, SettingsDep
@@ -28,7 +28,7 @@ from app.models.account import (
 from app.models.base import utcnow
 from app.models.scene import Scene
 from app.schemas import organizations as schema
-from app.services import audit, invite_mail, place_keys, usage
+from app.services import audit, invite_mail, place_keys, signin, usage
 from app.services import organizations as teams
 from app.services.entitlements import limits
 from app.services.errors import ConflictError, ForbiddenError, InvalidInputError, NotFoundError
@@ -153,6 +153,8 @@ def change(
     if not row:
         raise NotFoundError("member", person_id)
     check_role(caller, row.role)
+    if role == "owner" or row.role == "owner":
+        signin.fresh(db, caller.signin_session, "transfer")
     if role:
         check_role(caller, role)
     if (
@@ -255,6 +257,8 @@ def invite(
 ) -> schema.OrganizationInviteRead:
     org = lock_member(db, caller)
     check_role(caller, value.role)
+    if value.role == "owner":
+        signin.fresh(db, caller.signin_session, "transfer")
     row = db.scalar(
         select(OrganizationInvite).where(
             OrganizationInvite.account_id == org.id, OrganizationInvite.email == value.email
@@ -282,7 +286,10 @@ def pending(db: Session, caller: SignedIn, invite_id: UUID) -> OrganizationInvit
 def resend(
     caller: SignedIn, invite_id: UUID, db: DbSession, request: Request
 ) -> schema.OrganizationInviteRead:
-    return send(request, db, pending(db, caller, invite_id))
+    row = pending(db, caller, invite_id)
+    if row.role == "owner":
+        signin.fresh(db, caller.signin_session, "transfer")
+    return send(request, db, row)
 
 
 @router.delete("/invites/{invite_id}", status_code=204)
@@ -313,6 +320,14 @@ def accept_invite(
     if not row:
         raise NotFoundError("invitation", "")
     person = db.get_one(Person, caller.person_id, with_for_update=True)
+    if caller.signin_session is not None:
+        if row.role == "owner":
+            signin.fresh(db, caller.signin_session, "transfer")
+        if db.scalar(
+            text("SELECT 1 FROM signin_removed WHERE account_id=:org AND person_id=:person"),
+            {"org": org.id, "person": person.id},
+        ):
+            raise NotFoundError("invitation", "")
     if person.deleted_at or person.email != caller.email:
         raise NotFoundError("invitation", "")
     if db.get(Membership, (org.id, person.id)):

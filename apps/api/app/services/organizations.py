@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.models.account import FOUNDER_ACCOUNT_ID, Account, Membership, Person
 from app.models.base import utcnow
-from app.services import audit, customer_auth
+from app.services import audit, customer_auth, signin
 from app.services.errors import ConflictError, ForbiddenError, NotFoundError, UnauthorizedError
 from app.services.identity import principal_id
 
@@ -49,9 +49,14 @@ def resolve(
         else None
     )
     configured = customer_auth.is_founder(settings, principal, email)
-    query = select(Person).where(Person.principal_id == principal)
+    linked = signin.alias(db, principal, claims) if settings.auth_self_hosted else None
+    query = select(Person).where(
+        Person.id == linked if linked else Person.principal_id == principal
+    )
     person = db.scalar(query)
     if person is None:
+        if linked:
+            raise UnauthorizedError("Sign in again.")
         # Concurrent first requests share the same signup transaction boundary.
         db.execute(
             text("SELECT pg_advisory_xact_lock(hashtextextended(:principal,0))"),
@@ -102,6 +107,10 @@ def resolve(
     if result is None:
         raise NotFoundError("organization", "")
     org, role = result
+    if settings.auth_self_hosted:
+        if not linked:
+            signin.bind(db, principal, person.id, claims)
+        signin.allowed(db, org.id, role, signin.method(db, claims), email)
     if person.last_account_id != org.id:
         person.last_account_id = org.id
     if email and person.email != email:

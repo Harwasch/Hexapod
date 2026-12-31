@@ -40,7 +40,7 @@ class Customer:
 
 
 def enabled(settings: Settings) -> bool:
-    return bool(settings.customer_auth_base_url)
+    return settings.auth_self_hosted or bool(settings.customer_auth_base_url)
 
 
 def origin(settings: Settings) -> str:
@@ -65,19 +65,55 @@ def claims_of(token: str, settings: Settings) -> dict[str, object]:
     if not enabled(settings) or not token or len(token) > 16_384:
         raise UnauthorizedError("Sign in to continue.")
     issuer = settings.customer_auth_issuer or origin(settings)
+    audience = settings.customer_auth_audience or issuer
+    url = jwks_url(settings)
+    hosted = False
     try:
-        key = _jwks(jwks_url(settings)).get_signing_key_from_jwt(token)
+        if settings.auth_self_hosted:
+            # The unverified issuer is only an index into server configuration.
+            entries = settings.auth_issuers
+            if (
+                not settings.organizations
+                or sum(e.hosted for e in entries) != 1
+                or len({e.issuer for e in entries}) != len(entries)
+            ):
+                raise UnauthorizedError("Sign-in is unavailable.")
+            hint = jwt.decode(token, options={"verify_signature": False}).get("iss")
+            entry = next((e for e in entries if e.issuer == hint), None)
+            if not entry:
+                raise UnauthorizedError("Unknown issuer.")
+            issuer, audience, url, hosted = entry.issuer, entry.audience, entry.jwks, entry.hosted
+        key = _jwks(url).get_signing_key_from_jwt(token)
         claims: dict[str, object] = jwt.decode(
             token,
             key.key,
             algorithms=ALGORITHMS,
-            audience=settings.customer_auth_audience or issuer,
+            audience=audience,
             issuer=issuer,
             options={"require": ["exp", "iat", "sub", "iss", "aud"]},
             leeway=10,
         )
-    except jwt.PyJWTError as error:
+    except (jwt.PyJWTError, TypeError, ValueError, OverflowError) as error:
         raise UnauthorizedError("Your sign-in has expired. Sign in again.") from error
+    if settings.auth_self_hosted:
+        iat, exp = claims.get("iat"), claims.get("exp")
+        if (
+            type(iat) is not int
+            or type(exp) is not int
+            or not 0 < exp - iat <= 900
+            or (
+                hosted
+                and (
+                    not isinstance(claims.get("sid"), str)
+                    or not claims["sid"]
+                    or not isinstance(claims.get("email"), str)
+                    or type(claims.get("emailVerified")) is not bool
+                )
+            )
+        ):
+            raise UnauthorizedError("Invalid sign-in.")
+        if not hosted:
+            claims.pop("sid", None)
     subject = claims.get("sub")
     if not isinstance(subject, str) or not subject or len(subject) > 512:
         raise UnauthorizedError("Your sign-in has expired. Sign in again.")
