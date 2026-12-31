@@ -175,7 +175,9 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
       // track along the optical axis. Reject a correction outside both
       // the calibrated motion and the local landmark constraints.
       if (s.local.metric >= 15 && s.local.fit.cells >= 5 && norm(offset) > .07 &&
-          norm(fixed.pose.p - s.local.fit.pose.p) > .06 + 2 * s.chain.sigma())
+          (norm(fixed.pose.p - s.local.fit.pose.p) > .06 + 2 * s.chain.sigma() ||
+           (s.local.metric >= 40 && s.local.fit.bearings >= 80 &&
+            norm(fixed.pose.p - s.local.fit.pose.p) > .07)))
         return {};
       if (norm(offset) < 0.08)
         fixed.pose.p = fixed.pose.p + offset * 0.18;

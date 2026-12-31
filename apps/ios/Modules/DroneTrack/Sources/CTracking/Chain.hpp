@@ -59,15 +59,16 @@ inline RayMatch trace(const Observation &view, Pose pose, V ray, const Patch &pa
 
 // Sample distributed features, favouring contrast on both axes. A
 // large smooth region cannot borrow support from one busy foreground.
-inline std::vector<Pixel> sites(const Image &frame) {
+inline std::vector<Pixel> sites(const Image &frame, int columns = 24, int rows = 14) {
   std::vector<Pixel> points;
   int w = frame.k.w, h = frame.k.h;
-  for (int j = 0; j < 14; j++)
-    for (int i = 0; i < 24; i++) {
+  for (int j = 0; j < rows; j++)
+    for (int i = 0; i < columns; i++) {
       Pixel best{};
       int maximum = 0;
-      for (int y = std::max(10, j * h / 14 + 2); y < std::min(h - 10, (j + 1) * h / 14); y += 4)
-        for (int x = std::max(10, i * w / 24 + 2); x < std::min(w - 10, (i + 1) * w / 24); x += 4) {
+      for (int y = std::max(10, j * h / rows + 2); y < std::min(h - 10, (j + 1) * h / rows); y += 4)
+        for (int x = std::max(10, i * w / columns + 2); x < std::min(w - 10, (i + 1) * w / columns);
+             x += 4) {
           auto p = frame.pixels.data() + w * y + x;
           int a = std::abs(p[-3] - p[3]) + std::abs(p[w * 3 - 3] - p[w * 3 + 3]);
           int b = std::abs(p[-3 * w] - p[3 * w]) + std::abs(p[3 - w * 3] - p[3 + w * 3]);
@@ -273,6 +274,14 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
   if (time - last.time > 0.24)
     return {};
   auto grid = sites(frame);
+  // A close doorway can leave just a narrow strip of wall in view.
+  // Spend unused patch slots on a finer, still spatially distributed
+  // sample, without increasing work on fully textured pictures.
+  if (grid.size() < 130) {
+    auto fine = sites(frame, 36, 21);
+    if (fine.size() > grid.size() && fine.size() <= 336)
+      grid = std::move(fine);
+  }
   Pose pose = exposure(last, frame, prediction, grid);
   // Reproject the previous submap first. Unlike pairwise flow, these
   // points have a metric depth determined before this frame arrived.

@@ -71,6 +71,7 @@ def score():
     misses = []
     homes = []
     longest = 0
+    far_gap = 0
     for i in range(8):
         rows = load(f"full/route-{i}")
         homes.extend(rows)
@@ -80,6 +81,9 @@ def score():
             if not report(label, leg) or not leg[-1]["actual"] < 0.12:
                 misses.append(label)
             longest = max(longest, gap(leg, True))
+            for beyond, group in groupby(leg, lambda r: r["far"]):
+                if beyond:
+                    far_gap = max(far_gap, gap(list(group), True))
             print(
                 f"Return {100 * leg[-1]['actual']:.2f} cm",
                 f"longest gap textured/all {gap(leg, True)/10:.1f}/{gap(leg, False)/10:.1f} s",
@@ -95,6 +99,8 @@ def score():
     for label, rows in (("Far", far), ("Far textured", texture)):
         if not report(label, rows):
             misses.append(label)
+    print(f"Longest textured far gap {far_gap / 10:.1f} s")
+    report("Far locked", [r for r in far if r["usable"]])
     if mean(r["usable"] for r in texture) < 0.95:
         misses.append("95% usable lock")
     if longest > 20:
@@ -105,8 +111,17 @@ def score():
     for i in range(8, 12):
         rows = load(f"full/site-{i}")
         sites.extend(rows)
-        report(f"Site {i}", rows)
+        if not report(f"Site {i}", rows):
+            misses.append(f"Site {i}")
+        print(f"Return {100 * rows[-1]['actual']:.2f} cm")
+        if any(r["sky"] for r in rows):
+            misses.append(f"Sky depth at site {i}")
     report("Mixed sites", sites)
+    distant = [r for r in sites if r["far"]]
+    report("Mixed sites beyond 5 m", distant)
+    report("Glare", [r for r in sites if r["glare"]])
+    if mean(r["depth"] for r in sites) < 0.1:
+        misses.append("1 Hz mixed depth")
     isolated = load("timing/route-6")
     if len(isolated) != 700:
         raise ValueError("Incomplete timing run")
