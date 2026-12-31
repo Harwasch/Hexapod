@@ -201,6 +201,7 @@ class Settings(BaseSettings):
 
     # Independent rollouts. Only the organization routes are installed by this API.
     csp_reports: bool = False
+    docs_csp: Literal["off", "report", "enforce"] = "off"
     database_outages: bool = False
     tenant_rls: bool = False
     organizations: bool = False

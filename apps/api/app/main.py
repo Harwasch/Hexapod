@@ -356,6 +356,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "application/octet-stream"),
     )
 
+    if settings.docs_csp != "off":
+        from app.services.docs_csp import docs_policy
+
+        docs_header = "Content-Security-Policy"
+        if settings.docs_csp == "report":
+            docs_header += "-Report-Only"
+        docs_value = docs_policy()
+
     reports = TokenBucket(Limit(burst=20, per_minute=10))
 
     @app.middleware("http")
@@ -459,6 +467,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> Response:
         started = time.perf_counter()
         response = await call_next(request)
+        if settings.docs_csp != "off" and request.url.path in (
+            app.docs_url,
+            app.swagger_ui_oauth2_redirect_url,
+        ):
+            response.headers[docs_header] = docs_value
         elapsed_ms = (time.perf_counter() - started) * 1000
         response.headers["Server-Timing"] = f"app;dur={elapsed_ms:.1f}"
         if request.url.path.startswith(("/api/v1/land", "/api/v1/research", "/api/v1/workspaces")):

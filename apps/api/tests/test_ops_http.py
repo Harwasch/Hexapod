@@ -84,3 +84,30 @@ def test_cold_start(monkeypatch: pytest.MonkeyPatch) -> None:
         assert http.get("/api/v1/sites").status_code == 503
         assert http.get("/api/v1/sites").status_code == 200
         assert check.call_count == 3
+
+
+def test_docs_headers() -> None:
+    import base64
+    import hashlib
+    import re
+
+    for mode in ("off", "report", "enforce"):
+        settings = Settings(_env_file=None)
+        if mode != "off":
+            settings.docs_csp = mode  # type: ignore[assignment]
+        with TestClient(create_app(settings)) as http:
+            for path in ("/api/v1/docs", "/docs/oauth2-redirect"):
+                r = http.get(path)
+                names = [name for name in r.headers if name.startswith("content-security-policy")]
+                if mode == "off":
+                    assert not names
+                    continue
+                assert names == [
+                    "content-security-policy-report-only"
+                    if mode == "report"
+                    else "content-security-policy"
+                ]
+                policy = r.headers[names[0]]
+                assert "default-src 'none'" in policy and "report-uri /api/v1/csp-report" in policy
+                (script,) = re.findall("<script>(.*?)</script>", r.text, re.S)
+                assert base64.b64encode(hashlib.sha256(script.encode()).digest()).decode() in policy
