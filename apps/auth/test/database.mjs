@@ -1,3 +1,4 @@
+import { returnTrip } from "./return.mjs";
 import assert from "node:assert/strict";
 import pg from "pg";
 import { migrate } from "../migrate.mjs";
@@ -62,6 +63,8 @@ export async function database(url) {
     await c.end();
   }
   console.info("PASS isolated roles and repeat migrations");
+  await returnTrip(admin);
+  console.info("PASS return after login, changes, new signups, erasure and conflicts");
   const old = "https://old.example.com",
     next = "https://new.example.com",
     user = id();

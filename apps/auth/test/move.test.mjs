@@ -214,3 +214,32 @@ test("an earlier issuer link survives import and rollback", async () => {
   assert.match(sql, /principal_id=\$2 AND NOT \$3/);
   assert.deepEqual(args, [b, a, true]);
 });
+test("import identifies all refused rows without addresses and supports explicit exclusions", async () => {
+  const pair = {
+    ...data,
+    users: [user, { ...user, id: "other", email: "other@example.com" }, { ...user, id: "" }],
+  };
+  await assert.rejects(
+    move(fixture({ people: [] }), pair, "dry-run"),
+    (e) =>
+      e.message.includes("row 1: never opened") &&
+      e.message.includes("row 2: never opened") &&
+      e.message.includes("row 3: invalid") &&
+      !e.message.includes("@"),
+  );
+  for (const [people, skip, reason] of [
+    [[], "neverOpened", "never opened"],
+    [[{ ...source, deleted_at: new Date() }], "deleted", "deleted"],
+  ]) {
+    const notes = [];
+    const db = fixture({ people });
+    assert.equal(
+      await move(db, { ...data, skip: { [skip]: true } }, "dry-run", (message) =>
+        notes.push(message),
+      ),
+      0,
+    );
+    assert.deepEqual(notes, ["row 1: " + reason]);
+    assert(!db.statements.some(([s]) => s.startsWith("INSERT")));
+  }
+});
