@@ -78,6 +78,10 @@ struct RecordingHomes: Sendable {
   private func recover(_ checkpoint: () throws -> Void = {}) throws {
     guard fm.fileExists(atPath: journal.path) else { return }
     let move = try JSONDecoder().decode(Move.self, from: Data(contentsOf: journal))
+    try CaptureInventory.relocating { try finish(move, checkpoint) }
+  }
+
+  private func finish(_ move: Move, _ checkpoint: () throws -> Void) throws {
     let target = try base(move.destination)
     for scope in move.sources {
       let source = try base(scope)

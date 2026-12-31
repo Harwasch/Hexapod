@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import Upload
 @testable import AppSupport
 
 struct AccountHomesTests {
@@ -157,5 +158,40 @@ extension AccountHomesTests {
     try homes.activate(previous: legacy, current: selected)
     #expect(try CaptureInventory.list(at: homes.root(for: selected), forPlaces: true).isEmpty)
     #expect(try CaptureInventory.list(at: homes.root(for: current), forPlaces: true).map(\.id) == ["personal"])
+  }
+}
+
+extension AccountHomesTests {
+  @Test func partialBundleRetainsItsDelegateAndPayload() throws {
+    defer { try? fm.removeItem(at: support) }
+    let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures/bundles/yard-small/bundle")
+    let homes = RecordingHomes(support: support)
+    let root = try homes.root(for: legacy)
+    let scan = UUID()
+    let folder = root.appendingPathComponent(scan.uuidString)
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    try fm.copyItem(at: fixture, to: folder)
+    let directory = LocalCapture(directory: folder, upload: nil).uploadDirectory
+    try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+    var state = try UploadState(name: "Example", totalBytes: 6 << 20)
+    state.bundleID = scan
+    state.apiBase = "https://example.com/api/v1"
+    state.captureID = UUID().uuidString
+    state.fileID = UUID().uuidString
+    state.partSize = 5 << 20
+    try state.acknowledge(part: 1, etag: "part")
+    try state.save(to: directory.appendingPathComponent("upload.json"))
+    let before = try #require(CaptureInventory.backgroundCapture(at: root, identifier: state.sessionIdentifier))
+    #expect(before.upload == state)
+    try homes.activate(previous: legacy, current: current)
+    let home = try homes.root(for: current)
+    let row = try #require(CaptureInventory.backgroundCapture(at: home, identifier: state.sessionIdentifier))
+    #expect(row.upload == state)
+    #expect(try CaptureInventory.backgroundCapture(at: root, identifier: state.sessionIdentifier) == nil)
+    StoredScans.clear(row)
+    #expect(fm.fileExists(atPath: row.directory.appendingPathComponent("rgb.mov").path))
+    #expect(try Data(contentsOf: row.directory.appendingPathComponent("frames.jsonl")) ==
+      Data(contentsOf: fixture.appendingPathComponent("frames.jsonl")))
   }
 }

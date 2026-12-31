@@ -164,3 +164,7 @@ class ManifestTests(unittest.TestCase):
         self.assertIn("version: current.privacy?.versions?", (support / "PhoneAccount.swift").read_text())
         self.assertIn("GuestConsent.shared.accept(", (APP / "CameraScreen.swift").read_text())
         self.assertIn("await PhoneAccount.shared.discoverServices()", (APP / "HexApp.swift").read_text())
+
+    def test_inventory_exclusion(self):
+        homes = (APP / "Support/RecordingHomes.swift").read_text()
+        self.assertIn("try CaptureInventory.relocating", homes)

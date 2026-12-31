@@ -29,6 +29,11 @@ enum CaptureInventory {
   private static let lock = NSLock()
   private static let check = NSLock()
 
+  /// Exclude inspection and receipt writes while companion directories change roots.
+  static func relocating(_ move: () throws -> Void) rethrows {
+    try lock.withLock(move)
+  }
+
   static func folders(_ parent: URL) throws -> [URL] {
     let fm = FileManager.default
     guard fm.fileExists(atPath: parent.path) else { return [] }
