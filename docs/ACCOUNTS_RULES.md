@@ -277,6 +277,18 @@ and checks the original tests before changing one rule at a time.
 [Source tests](legal/sources.test.mjs) check the mapping of every paragraph,
 sentence counts and the presence of the referenced files and symbols.
 
+A127 keeps a visitor’s request and video during ordinary account cleanup. `test_join_off::test_keep_visitor_video` checks it. A separate data rights request covers the visitor’s records in `test_rights_deletion::test_erase`.
+
+Preserve ownerless submissions when removing an old sign-in binding. J18 uses `test_join_off::test_keep_visitor_video`.
+
+Read capture expiry in the list query. J19 uses `test_join_off::test_capture_reads`.
+
+Include recording expiry when refreshing an archive under lock. J20 uses `test_join_off::test_capture_reads`.
+
+Read expiry with a resumed bundle. J21 uses `test_join_off::test_capture_reads`.
+
+Use the release active scene query with the new switches off. J22 uses `test_join_off::test_active_scenes_cost`.
+
 Stop before changing the release schema if a reader holds the required tables. J23 uses `test_organization_migration::test_backup_pauses_before_changes`.
 
 Build indexes on existing tables concurrently. J24 uses `test_organization_migration::test_online_upgrade_can_resume`.

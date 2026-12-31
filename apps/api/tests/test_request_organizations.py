@@ -150,7 +150,7 @@ def test_legacy_submission(inbox: TestClient, db: Session) -> None:
     assert inbox.delete(V + "/me", headers=h).is_success
     db.expire_all()
     assert full_delete.finish_accounts(db, utcnow() + timedelta(days=8)) == 1
-    assert not db.scalar(select(ScanRequest))
+    assert db.scalar(select(ScanRequest.id)) == row.id
 
 
 def test_visitor_request(inbox: TestClient, db: Session) -> None:

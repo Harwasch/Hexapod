@@ -564,12 +564,16 @@ def active_scenes(
     if present:
         presence.CAMERAS.saw(db, [sensor for _, sensor in present])
     # stopped_at ends recording only. A parked phone or fixed camera may still observe.
+    candidates = select(Sensor.scene_id).join(Scene, Scene.id == Sensor.scene_id)
+    if settings.tenant_rls or settings.rights:
+        candidates = candidates.where(Sensor.id.not_in(deleted_sensors(db)))
+    else:
+        candidates = candidates.outerjoin(SceneScan, SceneScan.sensor_id == Sensor.id).where(
+            SceneScan.deleted_at.is_(None)
+        )
     stmt = (
-        select(Sensor.scene_id)
-        .join(Scene, Scene.id == Sensor.scene_id)
-        .where(
+        candidates.where(
             Scene.deleted_at.is_(None),
-            Sensor.id.not_in(deleted_sensors(db)),
             ~Sensor.retired,
             tuple_(Sensor.scene_id, Sensor.id).in_(present),
         )

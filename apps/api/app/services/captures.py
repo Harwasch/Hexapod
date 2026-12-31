@@ -18,7 +18,7 @@ from datetime import UTC, datetime, timedelta
 import segno
 from pydantic import ValidationError
 from sqlalchemy import select, true, update
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, selectinload, undefer
 
 from app.config import Settings
 from app.models import Artifact, Capture, CaptureDevice, CaptureFile, Job, JobStep, Site
@@ -177,8 +177,21 @@ def create_capture(
         db.flush()
         db.add(CaptureDevice(capture_id=capture.id, device_hash=device))
     db.commit()
-    db.refresh(capture)
+    refresh_capture(db, capture)
     return capture
+
+
+def refresh_capture(db: Session, capture: Capture) -> None:
+    """Read expiry with the locked or newly created row, keeping historical inserts deferred."""
+    db.expire(capture)
+    db.refresh(
+        capture,
+        attribute_names=[
+            field.key
+            for field in Capture.__mapper__.column_attrs
+            if not field.deferred or field.key == "recording_expired_at"
+        ],
+    )
 
 
 def list_captures(
@@ -187,7 +200,7 @@ def list_captures(
     """Newest first: a capture panel is about what was just uploaded."""
     stmt = (
         select(Capture)
-        .options(selectinload(Capture.files))
+        .options(selectinload(Capture.files), undefer(Capture.recording_expired_at))
         .where(Capture.owner_id.in_(owners), ~Capture.metadata_.has_key("liveScan"))
         .order_by(Capture.created_at.desc(), Capture.id.desc())
         .limit(limit)
@@ -197,7 +210,7 @@ def list_captures(
 
 
 def get_capture(db: Session, capture_id: uuid.UUID) -> Capture:
-    capture = db.get(Capture, capture_id)
+    capture = db.get(Capture, capture_id, options=[undefer(Capture.recording_expired_at)])
     if capture is None:
         raise NotFoundError("capture", capture_id)
     return capture

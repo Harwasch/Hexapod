@@ -7,7 +7,7 @@ import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy import select, text, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, undefer
 
 from app.config import Settings
 from app.models import Capture, CaptureFile, Job
@@ -49,7 +49,9 @@ def begin(
         raise InvalidInputError("unsupported capture bundle version")
     requested = MODEL_FORMAT if version == 2 else FORMAT
     slug = f"hex-{bundle_id}"
-    existing = db.scalar(select(Capture).where(Capture.slug == slug))
+    existing = db.scalar(
+        select(Capture).options(undefer(Capture.recording_expired_at)).where(Capture.slug == slug)
+    )
     if phone_settings is not None:
         if existing is not None:
             phone_access.controlled_capture(db, existing.id, device)
@@ -106,7 +108,7 @@ def bind(db: Session, capture: Capture, device: str | None) -> None:
 def locked_capture(db: Session, capture_id: uuid.UUID) -> Capture:
     capture = captures.get_capture(db, capture_id)
     db.execute(select(Capture.id).where(Capture.id == capture_id).with_for_update())
-    db.refresh(capture)
+    captures.refresh_capture(db, capture)
     if capture.recording_expired_at:
         raise ConflictError("Recording expired.", code="recording_expired")
     if capture.kind != CaptureKind.VIDEO or capture.metadata_.get("bundleFormat") not in FORMATS:

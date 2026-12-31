@@ -680,8 +680,10 @@ def purge_requests(
         made = ScanRequest.requested_by == person.id
         if receipts:
             made &= ScanRequest.owner_id.is_(None)
+        else:
+            made &= ScanRequest.owner_id.is_not(None)
         owned = owned | made
-    if addresses:
+    if receipts and addresses:
         # Visitor forms were never an authenticated assertion of organization membership.
         owned = owned | (
             ScanRequest.owner_id.is_(None) & func.lower(ScanRequest.email).in_(addresses)
