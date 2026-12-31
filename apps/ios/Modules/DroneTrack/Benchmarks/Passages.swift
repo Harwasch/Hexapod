@@ -28,6 +28,16 @@ enum Doorways {
     let path = Passage.doorway
 
     func view(_ t: Double) -> Pose {
+      if route == 5 {
+        // Brake over 1 s, creep at one quarter of the source
+        // rate for 1.5 s, then ease to hover in the unscanned room.
+        let u = min(1, max(0, t - 9.3))
+        let w = min(0.5, max(0, t - 11.8))
+        let tick =
+          min(t, 9.3) + u - 0.375 * u * u
+          + 0.25 * min(1.5, max(0, t - 10.3)) + 0.25 * w * (1 - w)
+        return path.view(world, at: tick)
+      }
       if route == 0 || route == 4 { return path.view(world, at: t) }
       let p = path.view(world, at: t).position
       let f = min(1, max(0, (t - 8) / 4))

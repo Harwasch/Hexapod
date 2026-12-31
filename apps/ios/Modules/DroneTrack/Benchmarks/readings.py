@@ -6,7 +6,7 @@ from statistics import median
 import sys
 from validate import slow_flight
 
-SITES = {"optics": 150, "door": 150, "ranch": 360}
+SITES = {"optics": 150, "door": 150, "ranch": 360, "creep": 150}
 MODES = ("realistic", "missing", "zero", "encoded", "drift", "wrong", "camera")
 
 
@@ -21,7 +21,7 @@ def report(directory):
           "position/velocity misses, maps")
     empty = False
     for site, count in SITES.items():
-        for mode in MODES:
+        for mode in (("realistic",) if site == "creep" else MODES):
             name = f"{site}-{mode}"
             rows = read(directory / f"{name}.csv")
             if not rows or any(not 0 <= r["i"] < count for r in rows):

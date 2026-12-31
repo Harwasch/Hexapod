@@ -62,20 +62,21 @@ extension Doorways {
   static func sensorComparison(_ root: String) async throws {
     let codec = try Codec()
     var failures = 0
-    for site in ["optics", "door", "ranch"] {
+    for site in ["optics", "door", "ranch", "creep"] {
+      let passage = site == "door" || site == "creep"
       let ranch = site == "ranch"
-      let seed: UInt64 = ranch ? 1 : (site == "door" ? 101 : 2)
+      let seed: UInt64 = ranch ? 1 : (passage ? 101 : 2)
       let world =
         try ranch
         ? SimulatedWorld(site: .property, seed: seed).launching(at: [20, 32.5])
         : SimulatedWorld(home: 1, seed: seed)
       var start = world
-      if site == "door" { start.closeDoor() }
+      if passage { start.closeDoor() }
       var spin = ninthSpin(start)
       spin.keyframes.removeAll { $0.depth.positionBound == 0.06 }
       let rows: [PathSample]
-      if site == "door" {
-        rows = (0..<150).map { sample(world, $0, 0) }
+      if passage {
+        rows = (0..<150).map { sample(world, $0, site == "door" ? 0 : 5) }
       } else {
         let data = try String(contentsOfFile: root + "/" + site + ".jsonl", encoding: .utf8)
         rows = try data.split(separator: "\n").prefix(ranch ? 360 : 150).map {
@@ -86,6 +87,12 @@ extension Doorways {
       var optics = try VirtualCamera(seed: seed)
       var random = seed
       for (i, row) in rows.enumerated() {
+        if passage && i >= 30
+          && world.clearance(
+            at: row.body.position, halfExtents: SimulatedWorld.profile.halfExtents) <= 0
+        {
+          throw DroneFailure.refused("Collision on scripted passage")
+        }
         let view = world.render(camera: row.camera, time: row.time)
         let image = try optics.expose(view, outdoor: ranch).0
         var f = try codec.decode(image)
@@ -103,9 +110,9 @@ extension Doorways {
           Exposure(
             frame: link.lost == 0 ? f : nil, receipt: f.time, telemetry: row.rawTelemetry,
             truth: row.body, ranges: ranges, speed: v,
-            region: site == "door" && Passage.doorway.region(world, row, view)))
+            region: passage && Passage.doorway.region(world, row, view)))
       }
-      for fault in Fault.allCases {
+      for fault in Fault.allCases where site != "creep" || fault == .realistic {
         failures += try await runFault(DroneTracker(), site, fault, spin, frames, root, world)
       }
     }
