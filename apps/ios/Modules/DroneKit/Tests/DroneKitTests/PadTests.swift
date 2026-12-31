@@ -151,7 +151,7 @@ struct PadImage {
   f.wish.phase = .goHome
   let crossing = f.step(0)
   #expect(crossing.gimbalPitch == -50 * Double.pi / 180)
-  #expect(crossing.sticks.forward > 0 && crossing.sticks.forward <= 0.23)
+  #expect(Float(crossing.sticks.forward) > 0 && Float(crossing.sticks.forward) <= 0.23)
   f.telemetry.velocity = [0, 0, -0.1]
   f.wish.phase = .land
   let braking = f.step(0.1)
@@ -170,7 +170,7 @@ struct PadImage {
   f.telemetry.gimbalPitch = -1
   let ready = f
   let look = f.step(0)
-  #expect(!look.landing && look.sticks.right > 0 && look.sticks.right <= 0.1)
+  #expect(!look.landing && Float(look.sticks.right) > 0 && Float(look.sticks.right) <= 0.1)
   #expect(look.sticks.turn == 0 && look.sticks.up == 0 && look.sticks.forward == 0)
   f.pose.body?.position.x = 0.08
   #expect(f.step(1.5).sticks.right < 0)
@@ -364,7 +364,7 @@ private func lateReturn() -> Fixture {
   _ = f.step(0)
   let d = f.step(0.05)
   #expect(d.reason == .noWayHome && d.needsHelp)
-  #expect(d.sticks.turn > 0 && d.sticks.turn <= 0.04)
+  #expect(Float(d.sticks.turn) > 0 && Float(d.sticks.turn) <= 0.04)
   #expect(d.sticks.up == 0 && d.sticks.right == 0 && d.sticks.forward == 0)
   for i in 0...4 {
     var bad = f

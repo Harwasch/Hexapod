@@ -147,13 +147,13 @@ struct Fixture {
 @Test func speedClearanceAndRotation() {
   var f = Fixture()
   f.prime()
-  #expect(f.step(1).sticks.forward == 0.5)
+  #expect(Float(f.step(1).sticks.forward) == 0.5)
   let c = 0.5.squareRoot()
   f = Fixture()
   f.pose.body?.rotation = SIMD4(0, c, 0, c)
   f.prime()
   f.pose.confidence = 0.6
-  #expect(abs(f.step(2).sticks.right - 0.3) < 1e-10)
+  #expect(Float(f.step(2).sticks.right) == 0.3)
   f.space.distance = 0.02
   let slowed = f.step(3).sticks.right
   #expect(slowed > 0 && slowed < 0.06)
@@ -215,8 +215,8 @@ struct Fixture {
   f.prime()
   f.wish.velocity = SIMD3(3, 4, 0)
   let s = f.step(0).sticks
-  #expect(abs(s.right * 2 - 0.9) < 1e-10)
-  #expect(abs(s.up * 2 - 1.2) < 1e-10)
+  #expect(Float(s.right * 2) == 0.9)
+  #expect(Float(s.up * 2) == 1.2)
   f.telemetry.height = nil
   #expect(f.step(1).sticks == .neutral)
 }
