@@ -11,6 +11,7 @@ from pathlib import Path
 from homes import compare
 from passages import summarize
 from survey import assess
+from rooms import compare as paired
 
 
 class Scoring(unittest.TestCase):
@@ -58,6 +59,32 @@ class Scoring(unittest.TestCase):
             return assess(self.root)
         self.assertTrue(check(50))
         self.assertFalse(check(51))
+
+    def test_per_picture_limits(self):
+        def clip(name, edit=None):
+            with (self.root / f"{name}.csv").open("w") as f:
+                fields = "seed i band speed lock bound error radius delta".split()
+                w = csv.DictWriter(f, fields)
+                w.writeheader()
+                for seed in (1, 3, 5, 7):
+                    for i, band in enumerate(["rest", "slow", "transition"] * 4):
+                        r = dict(seed=seed, i=i, band=band, speed=0 if not i % 3 else .3,
+                                 lock=1, bound=.16, error=.01, radius=.24, delta=.03)
+                        if edit and seed == 5 and i == 4:
+                            r.update(edit)
+                        w.writerow(r)
+
+        clip("old")
+        clip("current")
+        self.assertTrue(paired(self.root))
+        for edit in [dict(lock=0), dict(bound=.16001), dict(radius=.241),
+                     dict(error=.17), dict(delta=.25), dict(radius="nan"),
+                     dict(error="nan"), dict(delta="NA")]:
+            clip("current", edit)
+            self.assertFalse(paired(self.root), edit)
+        clip("current", dict(i=1))
+        with self.assertRaises(ValueError):
+            paired(self.root)
 
     def test_individual_home_regression(self):
         for branch in ("base", "candidate"):
