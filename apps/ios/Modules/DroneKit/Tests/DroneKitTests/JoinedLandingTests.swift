@@ -168,3 +168,18 @@ private final class ProjectedFloor: FreeSpace, @unchecked Sendable {
     #expect((d.action == .land && !d.needsHelp) == (height == 1.9))
   }
 }
+
+@Test func joinedCreditExcludesHelpAndMapOnly() {
+  for mode: FlightGuardCore.PadPicture in [.required, .notConnected] {
+    for blocked in [false, true] {
+      var f = Fixture(core: testCore(padPicture: mode))
+      f.prime()
+      if blocked { f.space.shaft = .blocked }
+      f.telemetry.batteryPercent = 20
+      let d = f.step(0)
+      #expect(d.action == .land)
+      #expect(d.verifiedLanding == (mode == .required && !blocked))
+      #expect(d.needsHelp == blocked)
+    }
+  }
+}

@@ -41,6 +41,9 @@ public struct FlightGuardCore: Sendable {
     public fileprivate(set) var carriedProof = false
     public fileprivate(set) var driftEmergency = false
     public var needsHelp: Bool { helpReason != nil }
+    /// Credit for an ordinary simulated landing request with picture
+    /// evidence. A request alone is never proof of touchdown.
+    public var verifiedLanding: Bool { action == .land && !mapOnly && helpReason == nil }
     public var landed: Bool { reason == .landed && !landing }
   }
 
@@ -1087,10 +1090,10 @@ private struct DescentProof: Sendable {
     radius: Double, launch: Double, shaft: LandingShaft) -> Bool {
     guard (0...4).contains(now - view.time), (0...0.5).contains(now - last) else { return false }
     switch shaft {
-    case .blocked: return false
-    case .clear(let y, _):
-      guard abs(y - view.surface.centre.y) <= view.surface.error + view.surface.relief else { return false }
-    case .unknown: break
+    case .blocked, .unknown: return false
+    case .clear(let y, let seen):
+      guard abs(y - view.surface.centre.y) <= view.surface.error + view.surface.relief,
+        seen >= 0, (0...0.5).contains(now - seen) else { return false }
     }
     drift += (now - last) * (hypot(speed.x, speed.z) + hypot(0.05, 0.05))
     last = now
