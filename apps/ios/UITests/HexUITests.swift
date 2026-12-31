@@ -828,7 +828,7 @@ import XCTest
 
 extension HexUITests {
   func testCustomerAccountHasNoTestingCredentials() {
-    launch("yard-small", boards: ["-hex.testflight.debugEnabled", "NO"])
+    launch("yard-small", boards: ["-uiTestAccount", "-uiTestEmail", "-hex.testflight.debugEnabled", "NO"])
     tap("home.settings", shot: "Settings")
     tap("settings.account", shot: "Sign in")
     visible("account.email")
@@ -859,5 +859,46 @@ extension HexUITests {
     visible("account.cancelDeletion")
     XCTAssertFalse(app.buttons["places.new"].exists)
     XCTAssertFalse(app.buttons["account.delete"].exists)
+    tap("account.cancelDeletion", shot: "Cancel deletion")
+    visible("places.new")
+  }
+
+  func testTermsBlockPlacesUntilAgreement() {
+    launch("yard-small", boards: ["-uiTestAccount", "-uiTestTerms"])
+    visible("account.agree")
+    XCTAssertFalse(app.buttons["places.new"].exists)
+    XCTAssertTrue(app.links["Terms 2"].exists)
+    tap("account.agree", shot: "Accept current terms")
+    visible("places.new")
+  }
+
+  func testViewerAccountOmitsTeamAndBilling() {
+    launch("yard-small", boards: ["-uiTestAccount", "-uiTestViewer"])
+    tap("home.settings", shot: "Settings")
+    tap("settings.account", shot: "Viewer")
+    tap("account.manage", shot: "Account")
+    visible("account.Privacy")
+    XCTAssertFalse(app.buttons["account.Team"].exists)
+    XCTAssertFalse(app.buttons["account.Plan"].exists)
+  }
+
+  func testTwoStepCanSwitchToBackupOrCancel() {
+    launch("yard-small", boards: ["-uiTestAccount", "-uiTestEmail"])
+    tap("home.settings", shot: "Settings")
+    tap("settings.account", shot: "Sign in")
+    visible("account.email")
+    app.textFields["account.email"].tap()
+    app.textFields["account.email"].typeText("test@example.com")
+    tap("account.send", shot: "Email code")
+    visible("account.code")
+    app.secureTextFields["account.code"].tap()
+    app.secureTextFields["account.code"].typeText("123456")
+    tap("account.verify", shot: "Authenticator")
+    visible("account.factor")
+    XCTAssertFalse(app.buttons["account.manage"].exists)
+    tap("account.backup", shot: "Backup code")
+    XCTAssertEqual(app.buttons["account.backup"].label, "Use authenticator")
+    tap("account.restart", shot: "Cancel")
+    visible("account.email")
   }
 }
