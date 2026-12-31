@@ -626,6 +626,12 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   if (s->ephemeral)
     fit.inliers.clear();
   s->last = Observation{std::move(frame), fit.pose, std::move(fit.inliers), time};
+  // Different landmarks enter each fit. Differential uncertainty
+  // follows their range and the number of independent image regions,
+  // not the number of depth pixels the map will contain.
+  const double regions = std::sqrt(std::max(1., fit.cells / 2.));
+  s->last->angular = fit.rms / regions;
+  s->last->endpoint = range * std::hypot(spinSigma, fit.rms / s->last->image.k.fx) / regions;
   auto &landmarks = s->local.landmarks;
   if (!s->mapped && s->drift == 0)
     landmarks = s->last->points;

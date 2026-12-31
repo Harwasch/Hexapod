@@ -322,8 +322,23 @@ camera mount. There are no speed, altitude or attitude inputs in this replay.
 On this replay, 726/766 frames locked. Median and 95th-percentile
 position errors were 1.18 and 2.94 cm. The measured relative depth RMS
 was **10.17% against 7.79% claimed** on 1,922 valid comparisons.
-This underestimation on recorded data remains open. No real flight
-or transparent obstacle clearance has been demonstrated.
+A single range of 5.77 m against 1.27 m at frame 223 accounted for
+most of the excess squared error. The revised estimator uses the
+transverse baseline of the actual stereo pair and propagates pose and
+angle uncertainty from both endpoints. It rejects unresolved rays and
+isolated ranges. A split distribution reserves one mixed pixel with
+50% relative error. This is a contamination model, not a free-space proof.
+
+| Freiburg frames | Maps | Comparisons before → after | RMS measured → stated | Maps ≤10% before → after | Views above stated RMS |
+| --------------- | ---: | -------------------------: | --------------------: | -----------------------: | ---------------------: |
+| 30–539          |   50 |              1,423 → 1,243 |        6.35% → 13.16% |                  50 → 16 |                      2 |
+| 540–795         |   23 |                  499 → 499 |        4.57% → 10.14% |                  23 → 17 |                      0 |
+
+The later segment was reserved before changing the model, from a sequence
+whose aggregate had already been seen. All 73 maps remain below 25%.
+The full revised pixel-weighted RMS is 5.90% against 12.37%. Two early
+views exceed their one-sigma estimates. No real flight or transparent
+obstacle clearance has been demonstrated.
 
 The two short simulated depth regressions in round 5 produced 9 and
 4 maps against a minimum of 10 in 10 seconds. The revised scheduling
