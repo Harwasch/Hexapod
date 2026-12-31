@@ -138,14 +138,18 @@ def own_place(db: DbSession, caller: Caller, scene_id: UUID) -> Scene:
 @router.get("/me")
 def me(db: DbSession, settings: SettingsDep, caller: SignedIn) -> Me:
     account = db.get(Account, caller.owner_id)
-    places = db.scalars(
-        select(Scene.id).where(Scene.owner_id == caller.owner_id, Scene.deleted_at.is_(None))
-    ).all()
+    places = (
+        []
+        if caller.missing_policy
+        else db.scalars(
+            select(Scene.id).where(Scene.owner_id == caller.owner_id, Scene.deleted_at.is_(None))
+        ).all()
+    )
     confirmed = caller.age_confirmed
     return Me(
         account_id=caller.owner_id,
         email=caller.email if caller.person_id else account.email if account else None,
-        places=0 if caller.missing_policy else len(places),
+        places=len(places),
         age_confirmed=confirmed,
         min_age=settings.customer_min_age,
         founder=caller.owner_id == FOUNDER_ACCOUNT_ID,

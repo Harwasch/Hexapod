@@ -823,9 +823,11 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
                 select(
                     PlaceShare,
                     Account,
-                    func.signin_allowed(Account.id, "viewer", caller.signin_method, caller.email)
+                    func.signin_requirement(
+                        Account.id, "viewer", caller.signin_method, caller.email
+                    ).label("signin_allowed_after")
                     if caller.signin_session is not None
-                    else literal(True),
+                    else literal(None),
                 )
                 .join(Account, Account.id == PlaceShare.account_id)
                 .join(Scene, Scene.id == PlaceShare.scene_id)
@@ -838,7 +840,7 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
             ).first()
             if not match:
                 raise NotFoundError("place", place)
-            grant, org, allowed = match
+            grant, org, required_step = match
             if (
                 grant.person_id not in (None, caller.person_id)
                 or RANK[grant.role] < RANK[share_role]
@@ -846,8 +848,8 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
                 raise NotFoundError("place", place)
             if org.deleted_at or (org.suspended_at and operation[0] != "GET"):
                 raise NotFoundError("place", place)
-            if not allowed:
-                raise ForbiddenError("Use your organization's sign-in method.")
+            if required_step:
+                raise ForbiddenError("Use your organization's sign-in method.", code=required_step)
             if grant.person_id is None:
                 claimed = db.scalar(
                     update(PlaceShare)

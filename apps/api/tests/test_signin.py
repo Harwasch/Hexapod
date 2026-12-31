@@ -555,6 +555,13 @@ def test_personal_delete_ends_hosted_sessions(api: TestClient, db: Session) -> N
     db.commit()
     try:
         assert api.post(ME + "/age", headers=h, json={"confirmed": True}).is_success
+        org = api.get("/api/v1/people/me", headers=h).json()["organization"]["id"]
+        db.execute(
+            text("INSERT INTO signin_policy(account_id,require_two) VALUES(:org,true)"),
+            dict(org=org),
+        )
+        db.commit()
+        assert api.get("/api/v1/scenes", headers=h).json()["code"] == "two_step_required"
         assert api.delete(ME, headers=h).status_code == 202
         assert not db.scalar(text("SELECT sid FROM signin_sessions WHERE sid=:sid"), dict(sid=sid))
     finally:
@@ -649,6 +656,7 @@ def test_shared_place_applies_source_policy(api: TestClient, db: Session, engine
     )
     db.commit()
     assert api.get(path, headers=b).status_code == 403
+    assert api.get(path, headers=b).json()["code"] == "two_step_required"
 
 
 def test_first_use_respects_a_competing_identity_binding(db: Session) -> None:
@@ -704,6 +712,10 @@ def test_personal_access_and_team_fallback(api: TestClient, db: Session) -> None
     db.commit()
     assert api.get(profile, headers=h).json()["organization"] == person["organization"]
     selected = h | {"X-Organization": str(team)}
+    from tests.test_organization_rules import place
+
+    place(db, team)
+    assert api.get(ME, headers=selected).json()["places"] == 0
     for path in [ME, profile, "/api/v1/organizations"]:
         assert api.get(path, headers=selected).status_code == 200
     for path in ["/api/v1/entitlements", "/api/v1/scenes"]:
