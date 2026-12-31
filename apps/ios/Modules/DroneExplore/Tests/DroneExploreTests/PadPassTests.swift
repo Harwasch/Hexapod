@@ -8,17 +8,22 @@ import Testing
 @Test func padPassIsBoundedAndNeedsARealBaseline() {
   var pass = PadPass()
   let p = Point(0, 1.26, 0)
-  #expect(pass.start(at: 0, position: p, home: p, yaw: 0, final: false))
+  let launch = pass.start(at: 0, position: p, home: p, yaw: 0, final: false)
+  #expect(launch)
   #expect(pass.destination(at: 2, position: p, home: p).x > 0.18)
   #expect(pass.destination(at: 3, position: p + Point(0.21, 0, 0), home: p).x < -0.18)
   #expect(pass.destination(at: 7, position: p, home: p) == p)
   #expect(pass.expired(at: 8))
   pass.finish()
-  #expect(!pass.start(at: 9, position: p, home: p, yaw: 0, final: false))
+  let repeatPass = pass.start(at: 9, position: p, home: p, yaw: 0, final: false)
+  #expect(!repeatPass)
   pass.rearm(away: 1.4, station: 1)
-  #expect(!pass.start(at: 10, position: p + Point(1, 0, 0), home: p, yaw: 0, final: false))
-  #expect(pass.start(at: 11, position: p, home: p, yaw: 0, final: false))
-  #expect(pass.start(at: 13, position: p, home: p, yaw: 0, final: true))
+  let stillAway = pass.start(at: 10, position: p + Point(1, 0, 0), home: p, yaw: 0, final: false)
+  #expect(!stillAway)
+  let revisit = pass.start(at: 11, position: p, home: p, yaw: 0, final: false)
+  #expect(revisit)
+  let arrival = pass.start(at: 13, position: p, home: p, yaw: 0, final: true)
+  #expect(arrival)
   #expect(!pass.expired(at: 26.99))
   #expect(pass.expired(at: 27))
 }
@@ -82,7 +87,8 @@ private func stall(_ explorer: isolated DroneExplorer) throws {
     if i == 0 { #expect(wish.phase == .goHome) }
     if i == 11 {
       #expect(wish.phase == .land)
-      #expect(explorer.awaitingGuardLanding)
+      let pending = explorer.awaitingGuardLanding
+      #expect(pending)
     }
   }
 }
