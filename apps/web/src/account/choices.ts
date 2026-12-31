@@ -1,14 +1,34 @@
 const rights =
   import.meta.env.VITE_ORGANIZATIONS === "true" && import.meta.env.VITE_DATA_EXPORT === "true";
-let accepted = false;
+let accepted: string | undefined;
 
 export function recordingHeaders(): Record<string, string> {
   if (!rights) return {};
-  const version = import.meta.env.VITE_RECORDING_VERSION as string | undefined;
-  if (!version || (!accepted && !window.confirm("Allow recording?")))
+  if (!accepted) throw Error("Recording declined");
+  return { "X-Recording-Consent": accepted };
+}
+
+export async function guestRecording(): Promise<Record<string, string>> {
+  if (!rights) return {};
+  const response = await fetch(
+    (import.meta.env.VITE_API_BASE_URL ?? "") + "/api/v1/privacy/capabilities",
+    {
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+    },
+  );
+  if (!response.ok) throw Error("Recording unavailable");
+  const data = (await response.json()) as { versions?: { recording?: unknown } };
+  const version = data.versions?.recording;
+  if (
+    typeof version !== "string" ||
+    !version ||
+    (accepted !== version && !window.confirm("Allow recording?"))
+  )
     throw Error("Recording declined");
-  accepted = true;
-  return { "X-Recording-Consent": version };
+  accepted = version;
+  return recordingHeaders();
 }
 
 type Provider = "provider" | "openai" | "drawProvider";
@@ -36,15 +56,15 @@ export async function consent(types: Provider[] | "recording") {
   if (types === "recording") {
     if (!data.recording) {
       if (!window.confirm("Allow recording?")) throw Error("Recording declined");
-      await api.choice({ type: "recording", enabled: true });
+      await api.choice({ type: "recording", version: data.versions.recording, enabled: true });
     }
-    accepted = true;
+    accepted = data.versions.recording;
     return;
   }
   await chooseProviders(
     data,
     types,
-    (type) => api.choice({ type, enabled: true }),
+    (type) => api.choice({ type, version: data.versions[type], enabled: true }),
     (question) => window.confirm(question),
   );
 }

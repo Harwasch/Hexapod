@@ -1,4 +1,4 @@
-import { consent, recordingHeaders } from "@/account/choices";
+import { consent, guestRecording } from "@/account/choices";
 import {
   ConnectionState,
   LocalVideoTrack,
@@ -73,7 +73,7 @@ export async function joinPlace(access: Access, signal?: AbortSignal): Promise<J
       headers: {
         "Content-Type": "application/json",
         ...accessHeaders(access),
-        ...(access.key && recordingHeaders()),
+        ...(access.key && (await guestRecording())),
       },
       body: JSON.stringify({ device: deviceId(), name: deviceName() }),
     },

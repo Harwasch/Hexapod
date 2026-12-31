@@ -48,6 +48,7 @@ function setup(deletion = false) {
     if (init.method === "POST") return new Response(null, { status: 204 });
     return Response.json({
       retention: null,
+      versions: { provider: "first", openai: "second", drawProvider: "third" },
       recording: false,
       openai: { name: "OpenAI", enabled: false },
     });
@@ -75,8 +76,10 @@ it("binds independent decisions to the current sign-in and organization after ne
   await privacy.agree(pending.terms);
   expect((await privacy.read("org")).openai?.name).toBe("OpenAI");
   for (const type of ["provider", "openai", "drawProvider"] as const) {
-    await privacy.change("org", { type, enabled: true });
-    expect(body(calls.mock.calls.at(-1)?.[1].body)).toEqual({ type, enabled: true });
+    const version = (await privacy.read("org")).versions?.[type];
+    expect(version).toBeTruthy();
+    await privacy.change("org", { type, version, enabled: true });
+    expect(body(calls.mock.calls.at(-1)?.[1].body)).toEqual({ type, version, enabled: true });
   }
   const before = calls.mock.calls.length;
   await expect(privacy.read("")).rejects.toThrow();

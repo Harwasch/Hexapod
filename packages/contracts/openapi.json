@@ -6599,6 +6599,18 @@
             ],
             "title": "Type",
             "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
           }
         },
         "required": [
@@ -26476,9 +26488,17 @@
                 "type": "null"
               }
             ]
+          },
+          "versions": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Versions",
+            "type": "object"
           }
         },
         "required": [
+          "versions",
           "recording",
           "retention"
         ],
@@ -60098,6 +60118,30 @@
           }
         ],
         "summary": "Cancel",
+        "tags": [
+          "privacy"
+        ]
+      }
+    },
+    "/api/v1/privacy/capabilities": {
+      "get": {
+        "description": "Public rollout settings only. The relative link opens on the configured web origin.",
+        "operationId": "capabilities_api_v1_privacy_capabilities_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Capabilities Api V1 Privacy Capabilities Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Capabilities",
         "tags": [
           "privacy"
         ]

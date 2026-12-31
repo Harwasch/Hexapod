@@ -240,7 +240,11 @@ function Session({
 }: Props & { session: string; renewal?: number }) {
   const receipt = useSyncExternalStore(subscribe, current);
   const flags = enabled();
-  const [screen, go] = useState<Screen>();
+  const [screen, go] = useState<Screen | undefined>(() =>
+    session && flags.privacy && new URLSearchParams(location.search).get("account") === "privacy"
+      ? "Privacy"
+      : undefined,
+  );
   const tenant = useRef<string>(undefined);
   function signInAgain() {
     go(undefined);

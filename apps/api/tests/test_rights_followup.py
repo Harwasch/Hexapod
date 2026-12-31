@@ -34,7 +34,9 @@ def test_access(
     h = fresh(rights)
     alt = fresh(rights, "alt")
     org = home(rights, h)
-    assert rights.post(P, headers=h, json={"type": "provider", "enabled": True}).is_success
+    assert rights.post(
+        P, headers=h, json={"type": "provider", "version": "2", "enabled": True}
+    ).is_success
     if mode == "terms":
         settings.legal_live = True
         settings.terms_version = settings.privacy_version = "next"
@@ -44,7 +46,10 @@ def test_access(
         db.get_one(Account, org).suspended_at = utcnow()
         db.commit()
     assert rights.get(P, headers=h).is_success
-    for forbidden in ({"type": "recording", "enabled": True}, {"type": "retention", "days": 30}):
+    for forbidden in (
+        {"type": "recording", "version": "1", "enabled": True},
+        {"type": "retention", "days": 30},
+    ):
         assert rights.post(P, headers=h, json=forbidden).status_code == 403
     assert rights.post(P, headers=h, json={"type": "provider", "enabled": False}).is_success
     assert rights.post(P, headers=h, json={"type": "export"}).is_success
@@ -207,7 +212,10 @@ def test_export_lease(
             assert not data_export.work(db, settings, [storage])
 
             def choices() -> None:
-                for body in [{"type": "export"}, {"type": "recording", "enabled": True}]:
+                for body in [
+                    {"type": "export"},
+                    {"type": "recording", "version": "1", "enabled": True},
+                ]:
                     assert rights.post(P, headers=h, json=body).is_success
 
             pool.submit(choices).result(10)
@@ -228,7 +236,9 @@ def test_second_stage(rights: TestClient, db: Session, settings: Settings) -> No
     scene = Scene(owner_id=org, name="Room")
     db.add(scene)
     db.commit()
-    assert rights.post(P, headers=h, json={"type": "provider", "enabled": True}).is_success
+    assert rights.post(
+        P, headers=h, json={"type": "provider", "version": "2", "enabled": True}
+    ).is_success
     assert "openai" not in rights.get(P, headers=h).json()
     settings.openai_version = "first"
     assert rights.get(P, headers=h).json()["openai"] == {"name": "OpenAI", "enabled": False}
@@ -238,7 +248,9 @@ def test_second_stage(rights: TestClient, db: Session, settings: Settings) -> No
     consents.authorize_stage(db, settings, run, person)
     assert not consents.openai_allowed(db, settings, run)
     db.commit()
-    assert rights.post(P, headers=h, json={"type": "openai", "enabled": True}).is_success
+    assert rights.post(
+        P, headers=h, json={"type": "openai", "version": "first", "enabled": True}
+    ).is_success
     assert rights.get(P, headers=h).json()["openai"]["enabled"]
     assert not consents.openai_allowed(db, settings, run)
     consents.authorize_stage(db, settings, run, person)
@@ -274,7 +286,9 @@ def test_second_stage(rights: TestClient, db: Session, settings: Settings) -> No
     db.rollback()
     assert rights.post(P, headers=h, json={"type": "openai", "enabled": False}).is_success
     assert not consents.openai_allowed(db, settings, run)
-    assert rights.post(P, headers=h, json={"type": "openai", "enabled": True}).is_success
+    assert rights.post(
+        P, headers=h, json={"type": "openai", "version": "first", "enabled": True}
+    ).is_success
     assert not consents.openai_allowed(db, settings, run)
     settings.data_export = False
     assert consents.openai_allowed(db, settings, run)
@@ -358,7 +372,11 @@ def test_bind_finishing_stage(
     db.add_all([scene, AgentCredit(owner_id=org, source="grant", reference=str(uuid4()))])
     db.commit()
     for name in ("provider", "openai"):
-        assert rights.post(P, headers=h, json={"type": name, "enabled": True}).is_success
+        assert rights.post(
+            P,
+            headers=h,
+            json={"type": name, "version": "2" if name == "provider" else "first", "enabled": True},
+        ).is_success
     db.info["audit"] = {"actor_id": person, "actor_kind": "person"}
     consents.bind(db, settings, person, scene.id)
     monkeypatch.setattr(agent_runs, "_spawn", lambda *a: None)

@@ -241,16 +241,18 @@ Run `tests/check_account_rules.py` with these IDs from the API directory.
 | J15 | Use the same last Owner decisions in Privacy and Account.             | `join_deletion::test_paid_exit`             |
 | J16 | Erase the linked hosted sign-in when the hold ends.                   | `join_deletion::test_hosted_purge`          |
 
-| Rule | ID | Test |
-| --- | --- | --- |
+| Rule                                                   | ID  | Test                                                   |
+| ------------------------------------------------------ | --- | ------------------------------------------------------ |
 | Require a current session to cancel a hosted deletion. | J17 | `join_deletion::test_pending_requires_current_session` |
 
-| Rule | ID | Test |
-| --- | --- | --- |
-| Require guest permission before recording. | U40 | `does not start a recording or contact a provider before consent` |
-| Ask for each processor separately. | U41 | `asks each provider independently and posts only affirmative decisions` |
-| Retry completion on the original recording. | U42 | `retries completion on the original recording after a storage outage` |
-| Bind each Privacy change to its organization. | U43 | `binds independent decisions to the current sign-in and organization after new terms` |
+| Rule                                                      | ID  | Test                                                                                  |
+| --------------------------------------------------------- | --- | ------------------------------------------------------------------------------------- |
+| Require guest permission before recording.                | U40 | `does not start a recording or contact a provider before consent`                     |
+| Ask for each processor separately.                        | U41 | `asks each provider independently and posts only affirmative decisions`               |
+| Retry completion on the original recording.               | U42 | `retries completion on the original recording after a storage outage`                 |
+| Bind each Privacy change to its organization.             | U43 | `binds independent decisions to the current sign-in and organization after new terms` |
+| Skip recording prompts and requests while rights are off. | U44 | `keeps the release recording request unchanged when rights are off`                   |
+| Ask again when the displayed version changes.             | U45 | `asks again after a change to the recording version`                                  |
 
 ## Legal pages (section 8)
 

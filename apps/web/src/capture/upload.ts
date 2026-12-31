@@ -1,4 +1,4 @@
-import { recordingHeaders } from "@/account/choices";
+import { consent, guestRecording, recordingHeaders } from "@/account/choices";
 /** After Stop: the full recording, and the device's own poses when it had them, go up as
  * one capture of the place, for the finished build. */
 import type { components } from "@twin/contracts";
@@ -153,6 +153,8 @@ class Uploader {
 }
 
 export async function uploadRecording(u: Upload): Promise<void> {
+  if (u.access.key) await guestRecording();
+  else await consent("recording");
   const place = encodeURIComponent(u.access.placeId);
   const response = await fetch(
     `${apiBase}/places/${place}/browser-camera/${u.sensorId}/recordings`,

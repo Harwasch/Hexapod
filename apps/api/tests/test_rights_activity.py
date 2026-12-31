@@ -59,7 +59,9 @@ def test_lifecycle_activity(
     h = fresh(rights, "person")
     org = home(rights, h)
     for enabled in [True, False]:
-        assert rights.post(P, headers=h, json={"type": "recording", "enabled": enabled}).is_success
+        assert rights.post(
+            P, headers=h, json={"type": "recording", "version": "1", "enabled": enabled}
+        ).is_success
     assert rights.post(P, headers=h, json={"type": "export"}).is_success
     account = db.get_one(Account, org)
     account.kind = "team"
@@ -146,9 +148,13 @@ def test_archive_subject(
         )
     db.commit()
     assert rights.post(
-        P, headers=h, json={"type": "recording", "enabled": True, "surface": "phone"}
+        P,
+        headers=h,
+        json={"type": "recording", "version": "1", "enabled": True, "surface": "phone"},
     ).is_success
-    assert rights.post(P, headers=other, json={"type": "provider", "enabled": True}).is_success
+    assert rights.post(
+        P, headers=other, json={"type": "provider", "version": "2", "enabled": True}
+    ).is_success
     assert rights.post(P, headers=h, json={"type": "export"}).is_success
     assert data_export.work(db, settings, [storage])
     job = db.scalars(select(DataExport)).one()

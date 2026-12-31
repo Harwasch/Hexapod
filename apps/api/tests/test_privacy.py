@@ -136,7 +136,14 @@ def test_consent(rights: TestClient, db: Session, settings: Settings) -> None:
         "enabled": False,
     }
     for kind in ["recording", "provider"]:
-        assert rights.post(P, headers=h, json={"type": kind, "enabled": True}).status_code == 204
+        assert (
+            rights.post(
+                P,
+                headers=h,
+                json={"type": kind, "version": "2" if kind == "provider" else "1", "enabled": True},
+            ).status_code
+            == 204
+        )
     now = rights.get(P, headers=h).json()
     assert now["provider"]["enabled"] and now["recording"]
     assert rights.get(P, headers=other).json()["recording"] is False
@@ -154,7 +161,9 @@ def test_consent(rights: TestClient, db: Session, settings: Settings) -> None:
     ).tuples().all() == [("Anthropic", "2", "web", True), ("Recording", "1", "web", True)]
     settings.provider_version = ""
     assert "provider" not in rights.get(P, headers=h).json()
-    assert not rights.post(P, headers=h, json={"type": "provider", "enabled": True}).is_success
+    assert not rights.post(
+        P, headers=h, json={"type": "provider", "version": "2", "enabled": True}
+    ).is_success
 
 
 def test_grants_and_policy(rights: TestClient, db: Session, settings: Settings) -> None:
@@ -254,7 +263,12 @@ def test_provider(rights: TestClient, settings: Settings, db: Session) -> None:
     base = V + f"/scenes/{scene.id}/agent"
     assert rights.get(base + "/options", headers=h).json() == {"options": []}
     assert rights.put(base + "/enabled", headers=h, json={"enabled": True}).status_code == 403
-    assert rights.post(P, headers=h, json={"type": "provider", "enabled": True}).status_code == 204
+    assert (
+        rights.post(
+            P, headers=h, json={"type": "provider", "version": "2", "enabled": True}
+        ).status_code
+        == 204
+    )
     assert rights.put(base + "/enabled", headers=h, json={"enabled": True}).is_success
     from app.services.consents import permitted
 
@@ -339,7 +353,12 @@ def test_pending_provider_is_inert(rights: TestClient, settings: Settings, db: S
         api.post(base + "/runs", headers=h, json={"route": "ours"}).json()["code"]
         == "provider_disabled"
     )
-    assert api.post(P, headers=h, json={"type": "provider", "enabled": True}).status_code == 204
+    assert (
+        api.post(
+            P, headers=h, json={"type": "provider", "version": "2", "enabled": True}
+        ).status_code
+        == 204
+    )
     assert api.put(base + "/enabled", headers=h, json={"enabled": True}).is_success
     assert api.get(base + "/enabled", headers=h).json()["enabled"]
     settings.provider_version = "updated"
@@ -358,6 +377,11 @@ def test_privacy_gate(rights: TestClient, db: Session, settings: Settings) -> No
     from tests.test_scan_lockdown import fill, routes
 
     operations = [(m, p, r) for m, p, r in routes(rights) if p.startswith(P)]
+    assert len(operations) == 8
+    public = P + "/capabilities"
+    assert [(m, p) for m, p, _ in operations if p == public] == [("GET", public)]
+    assert rights.get(public).is_success
+    operations = [(m, p, r) for m, p, r in operations if p != public]
     assert len(operations) == 7
     auth = login(rights, "member")
     own = home(rights, auth)
@@ -448,7 +472,9 @@ def test_provider_scope(
     db.add(place)
     db.commit()
     base = V + f"/scenes/{place.id}/agent"
-    assert rights.post(P, headers=h, json={"type": "provider", "enabled": True}).is_success
+    assert rights.post(
+        P, headers=h, json={"type": "provider", "version": "2", "enabled": True}
+    ).is_success
     assert rights.put(base + "/enabled", headers=h, json={"enabled": True}).is_success
     other["X-Organization"] = str(org)
     assert (
@@ -501,7 +527,9 @@ def test_alert_permission(rights: TestClient, db: Session, settings: Settings) -
     assert rights.post(path, headers=h, json=value).status_code == 403
     check = AlertCheck.model_validate({"sensorId": sensor.id, "frames": stills()})
     assert check_alerts(place.id, check, db, settings, None) == []
-    assert rights.post(P, headers=h, json={"type": "provider", "enabled": True}).is_success
+    assert rights.post(
+        P, headers=h, json={"type": "provider", "version": "2", "enabled": True}
+    ).is_success
     assert rights.get(path, headers=h).json()["available"]
     made = rights.post(path, headers=h, json=value)
     assert made.status_code == 201
@@ -595,7 +623,14 @@ def test_unconfigured(rights: TestClient, settings: Settings) -> None:
     settings.recording_version = ""
     assert "provider" not in rights.get(P, headers=h).json()
     for kind in ("provider", "recording"):
-        assert rights.post(P, headers=h, json={"type": kind, "enabled": True}).status_code == 409
+        assert (
+            rights.post(
+                P,
+                headers=h,
+                json={"type": kind, "version": "2" if kind == "provider" else "1", "enabled": True},
+            ).status_code
+            == 409
+        )
     settings.legal_live = True
     assert rights.get(P + "/pending", headers=h).status_code == 409
     assert rights.get(V + "/scenes", headers=h).status_code == 409
@@ -604,9 +639,13 @@ def test_unconfigured(rights: TestClient, settings: Settings) -> None:
 def test_conflicting_documents(rights: TestClient, settings: Settings, db: Session) -> None:
     h = login(rights, "same")
     settings.provider_version = settings.recording_version
-    assert rights.post(P, headers=h, json={"type": "recording", "enabled": True}).is_success
+    assert rights.post(
+        P, headers=h, json={"type": "recording", "version": "1", "enabled": True}
+    ).is_success
     assert not rights.get(P, headers=h).json()["provider"]["enabled"]
-    assert rights.post(P, headers=h, json={"type": "recording", "enabled": True}).is_success
+    assert rights.post(
+        P, headers=h, json={"type": "recording", "version": "1", "enabled": True}
+    ).is_success
     assert db.scalar(text("SELECT count(*) FROM consents")) == 1
     assert db.scalar(
         select(AuditEvent).where(

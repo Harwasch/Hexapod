@@ -1149,6 +1149,8 @@ def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
                 raise ForbiddenError("Provider delivery only.")
             return
         if settings.rights:
+            if operation == ("GET", V1 + "/privacy/capabilities"):
+                return
             if operation == ("POST", V1 + "/privacy/records") and (
                 caller.kind != "operator" or settings.staff_login
             ):

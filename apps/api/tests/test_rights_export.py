@@ -97,7 +97,9 @@ def test_export(rights: TestClient, db: Session, storage: S3Storage, settings: S
         select(Person.id).where(Person.email == "visitor@example.com")
     ).one()
     db.commit()
-    assert api.post(P, headers=h, json={"type": "recording", "enabled": True}).is_success
+    assert api.post(
+        P, headers=h, json={"type": "recording", "version": "1", "enabled": True}
+    ).is_success
     assert api.post(P, headers=h, json={"type": "export"}).status_code == 204
     assert api.get(P, headers=h).json()["export"] == {"state": "Preparing", "parts": []}
     from app.services import data_export
@@ -274,9 +276,12 @@ def test_routes(rights: TestClient, settings: Settings, db: Session) -> None:
     from tests.test_scan_lockdown import routes
 
     operations = {(m, p) for m, p, _ in routes(rights)}
-    assert len(operations) == 504
+    assert len(operations) == 505
     expected = {(m, p) for m, p in operations if p.startswith(P)}
-    assert expected == set(gate.PRIVACY_ROUTES) | {("POST", P + "/records")}
+    assert expected == set(gate.PRIVACY_ROUTES) | {
+        ("POST", P + "/records"),
+        ("GET", P + "/capabilities"),
+    }
     assert set(gate.PRIVACY_ROUTES.values()) == {"viewer"}
     assert retention_schedule.start_privacy(settings, lambda: db) is None
 

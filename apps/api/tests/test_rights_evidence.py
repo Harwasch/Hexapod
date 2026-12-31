@@ -311,12 +311,14 @@ def test_draw_choice(
     settings.data_export = True
     assert offered() == []
     assert "drawProvider" not in rights.get(P, headers=founder).json()
-    decision = {"type": "drawProvider", "enabled": True}
+    decision = {"type": "drawProvider", "version": "first", "enabled": True}
     assert rights.post(P, headers=founder, json=decision).status_code == 409
     settings.draw_provider_version = "first"
     assert "drawProvider" not in rights.get(P, headers=customer).json()
     assert rights.post(P, headers=customer, json=decision).status_code == 403
-    assert rights.post(P, headers=founder, json={"type": "provider", "enabled": True}).is_success
+    assert rights.post(
+        P, headers=founder, json={"type": "provider", "version": "2", "enabled": True}
+    ).is_success
     assert rights.get(P, headers=founder).json()["drawProvider"] == {
         "name": "World Labs",
         "enabled": False,

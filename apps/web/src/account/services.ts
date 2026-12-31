@@ -43,6 +43,7 @@ export interface Privacy {
   cancel(): Promise<void>;
   agree(terms: Terms[]): Promise<void>;
   read(org: string): Promise<{
+    versions?: Record<string, string>;
     recording: boolean;
     provider?: { name: string; enabled: boolean };
     openai?: { name: string; enabled: boolean };
@@ -59,7 +60,11 @@ export interface Privacy {
   change(
     org: string,
     action:
-      | { type: "recording" | "provider" | "openai" | "drawProvider"; enabled: boolean }
+      | {
+          type: "recording" | "provider" | "openai" | "drawProvider";
+          version?: string | undefined;
+          enabled: boolean;
+        }
       | { type: "retention"; days: 30 | 90 | 365 | null }
       | { type: "support"; place: string | null; hours: 24 | 72 }
       | { type: "revoke"; id: string }

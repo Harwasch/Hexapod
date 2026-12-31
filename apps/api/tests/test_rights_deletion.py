@@ -170,7 +170,9 @@ def test_erase(rights: TestClient, settings: Settings, db: Session, storage: S3S
     db.add_all([keep, place, team_scene, site, upload, report])
     db.commit()
     public.put_object(f"sites/{site.id}/thumbnail.jpg", b"erase", "image/jpeg")
-    assert rights.post(P, headers=h, json={"type": "recording", "enabled": True}).is_success
+    assert rights.post(
+        P, headers=h, json={"type": "recording", "version": "1", "enabled": True}
+    ).is_success
     assert rights.post(
         P, headers=h, json={"type": "support", "place": str(place.id), "hours": 24}
     ).is_success

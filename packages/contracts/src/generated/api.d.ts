@@ -3382,6 +3382,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/privacy/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Capabilities
+         * @description Public rollout settings only. The relative link opens on the configured web origin.
+         */
+        get: operations["capabilities_api_v1_privacy_capabilities_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/privacy/export/{part}": {
         parameters: {
             query?: never;
@@ -9433,6 +9453,8 @@ export interface components {
              * @enum {string}
              */
             type: "drawProvider" | "openai" | "provider" | "recording";
+            /** Version */
+            version?: string | null;
         };
         /** Claim */
         Claim: {
@@ -16260,6 +16282,10 @@ export interface components {
             /** Retention */
             retention: (30 | 90 | 365) | null;
             support?: components["schemas"]["PrivacySupport"] | null;
+            /** Versions */
+            versions: {
+                [key: string]: string;
+            };
         };
         /** PrivacySupport */
         PrivacySupport: {
@@ -34789,6 +34815,28 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    capabilities_api_v1_privacy_capabilities_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
             };
         };
     };

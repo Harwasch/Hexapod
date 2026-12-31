@@ -33,7 +33,12 @@ def test_read_only_export(
         org.billing_state = {"test": {"plan": "company"}}
     db.commit()
     assert rights.post(P, headers=h, json={"type": "export"}).status_code == 204
-    assert rights.post(P, headers=h, json={"type": "recording", "enabled": True}).status_code == 403
+    assert (
+        rights.post(
+            P, headers=h, json={"type": "recording", "version": "1", "enabled": True}
+        ).status_code
+        == 403
+    )
     assert data_export.work(db, settings, [storage])
     assert db.scalars(select(DataExport)).one().state == "Ready"
 
@@ -77,6 +82,25 @@ def test_delete_during_export(
     assert rights.post(P, headers=h, json={"type": "export"}).status_code == 204
     upload = storage.upload_file
     deleted = []
+    locked = []
+    original = data_export.home
+
+    def check_lock(current: Session, person: Person) -> Account:
+        if deleted:
+            # Another transaction cannot change the person between the final
+            # authority check and publication. An unrelated lock is not enough.
+            from sqlalchemy.exc import OperationalError
+
+            with Session(db.get_bind()) as other:
+                try:
+                    other.execute(
+                        select(Person).where(Person.id == person.id).with_for_update(nowait=True)
+                    )
+                except OperationalError as error:
+                    locked.append(getattr(error.orig, "sqlstate", None))
+        return original(current, person)
+
+    monkeypatch.setattr(data_export, "home", check_lock)
 
     def during(*args: object, **kwargs: object) -> None:
         upload(*args, **kwargs)  # type: ignore[arg-type]
@@ -85,6 +109,7 @@ def test_delete_during_export(
     monkeypatch.setattr(storage, "upload_file", during)
     assert data_export.work(db, settings, [storage])
     assert deleted == [204]
+    assert locked == ["55P03"]
     assert not storage.list_objects("exports/").objects
     assert db.scalars(select(DataExport)).one().state == "Failed"
 

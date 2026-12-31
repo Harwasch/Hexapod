@@ -27,6 +27,7 @@ export const privacy: Privacy = {
   },
   async read(org) {
     const {
+      versions,
       recording,
       retention,
       provider,
@@ -37,6 +38,7 @@ export const privacy: Privacy = {
       export: job,
     } = await bound(org).privacy();
     return {
+      versions,
       recording,
       retention,
       ...(provider && { provider }),

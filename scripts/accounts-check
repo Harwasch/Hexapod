@@ -23,12 +23,11 @@ done
 export BILLING="$billing" VITE_BILLING="$billing" BILLING_LIVE=false TENANT_RLS="$rls"
 export STRIPE_SECRET_KEY='' STRIPE_WEBHOOK_SECRET='' BILLING_PLANS='{}'
 if [ "$enabled" = true ]; then
-  export VITE_RECORDING_VERSION=test
   export TERMS_VERSION=test PRIVACY_VERSION=test RECORDING_VERSION=test
   export OPENAI_VERSION=test DRAW_PROVIDER_VERSION=test PROVIDER_VERSION=test
   export API_SERVICE_KEYS="live=$(python3 -c 'import secrets;print(secrets.token_hex(32))')"
 else
-  unset API_SERVICE_KEYS VITE_RECORDING_VERSION TERMS_VERSION PRIVACY_VERSION RECORDING_VERSION
+  unset API_SERVICE_KEYS TERMS_VERSION PRIVACY_VERSION RECORDING_VERSION
   unset OPENAI_VERSION DRAW_PROVIDER_VERSION PROVIDER_VERSION
 fi
 export PGHOST=127.0.0.1 PGPORT="${PGPORT:?Choose a disposable cluster port}" PGUSER="${PGADMIN:?Choose its owner}"
@@ -103,7 +102,9 @@ if [ "$suite" = rules ]; then
       python tests/check_ops_rules.py
       python tests/check_staff_rules.py
       python tests/check_join_web.py
-      signin_rules ;;
+      signin_rules
+      (cd ../.. && node --import ./scripts/test_loopback/network.mjs docs/legal/mutate.mjs) ;;
+    legal) (cd ../.. && node --import ./scripts/test_loopback/network.mjs docs/legal/mutate.mjs) ;;
     signin) shift; signin_rules "$@" ;;
     account|ops|staff) kind=$1; shift; python "tests/check_${kind}_rules.py" "$@" ;;
     web) shift; python tests/check_join_web.py "$@" ;;

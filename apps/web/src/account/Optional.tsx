@@ -403,7 +403,13 @@ function PrivacyPage({
                 <Toggle
                   label="Recording"
                   on={data.recording}
-                  change={() => change({ type: "recording", enabled: !data.recording })}
+                  change={() =>
+                    change({
+                      type: "recording",
+                      version: data.versions?.recording,
+                      enabled: !data.recording,
+                    })
+                  }
                 />
                 {(["provider", "openai", "drawProvider"] as const).map((type) => {
                   const provider = data[type];
@@ -412,7 +418,9 @@ function PrivacyPage({
                       key={type}
                       label={provider.name}
                       on={provider.enabled}
-                      change={() => change({ type, enabled: !provider.enabled })}
+                      change={() =>
+                        change({ type, version: data.versions?.[type], enabled: !provider.enabled })
+                      }
                     />
                   ) : null;
                 })}

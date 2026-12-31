@@ -154,3 +154,9 @@ Keep the previous behavior for a new deletion when rights are off. R411 uses `te
 Keep team recording references until storage returns even during rollback. R412 uses `test_pending_team`.
 
 Finish the requested team sweep even during rollback. R413 uses `test_pending_team`.
+
+Do not cache the public recording and provider versions. R414 uses `test_recording_choice::test_public_choice`.
+
+Bind a recording or processor agreement to the version displayed. R415 uses `test_recording_choice::test_displayed`.
+
+Publish the current recording version. R416 uses `test_recording_choice::test_public_choice`.

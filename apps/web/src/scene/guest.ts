@@ -1,4 +1,4 @@
-import { recordingHeaders } from "@/account/choices";
+import { guestRecording } from "@/account/choices";
 /** A visitor's own scan, before any sign-in.
  *
  * The API gives an empty place and one key for it, good for a day. This browser keeps the
@@ -65,7 +65,7 @@ export async function startGuest(signal?: AbortSignal): Promise<Guest> {
   const made = await post<components["schemas"]["GuestScan"]>(
     "/guest-scans",
     {},
-    recordingHeaders(),
+    await guestRecording(),
     signal,
   );
   const guest = { placeId: made.placeId, key: made.key, until: Date.parse(made.expiresAt) };

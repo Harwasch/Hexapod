@@ -16,6 +16,7 @@ from starlette.types import Scope
 from app.api.deps import DbSession, SettingsDep, Storage
 from app.api.gate import lock_member
 from app.api.v1.account import SignedIn, delete_me, own_place
+from app.config import Settings
 from app.models.account import FOUNDER_ACCOUNT_ID, AccessLog, Account, Person, SupportGrant
 from app.models.base import utcnow
 from app.models.privacy import AccountErasure
@@ -26,6 +27,36 @@ from app.services.errors import ConflictError, ForbiddenError, NotFoundError
 
 router = APIRouter(prefix="/privacy", tags=["privacy"])
 Surface = Literal["web", "phone"]
+
+
+def versions(settings: Settings) -> dict[str, str]:
+    return {
+        "recording": settings.recording_version,
+        "provider": settings.provider_version,
+        "openai": settings.openai_version,
+        "drawProvider": settings.draw_provider_version,
+    }
+
+
+@router.get("/capabilities")
+def capabilities(response: Response, settings: SettingsDep) -> dict[str, Any]:
+    """Public rollout settings only. The relative link opens on the configured web origin."""
+    response.headers["Cache-Control"] = "no-store"
+    return {
+        "guestScans": settings.guest_scans,
+        "organizations": settings.organizations,
+        "authSelfHosted": settings.auth_self_hosted,
+        "dataExport": settings.rights,
+        "legalLive": settings.legal_live,
+        "billing": settings.billing != "off",
+        "versions": versions(settings),
+        "purposes": {
+            "provider": "Anthropic — modeling and alerts",
+            "openai": "OpenAI — modeling review and finish",
+            "drawProvider": "World Labs — Draw views",
+        },
+        "delete_on_web": "/scene.html?account=privacy",
+    }
 
 
 class Document(Model):
@@ -41,6 +72,7 @@ class Agreement(Model):
 class Choice(Model):
     type: Literal["recording", "provider", "openai", "drawProvider"]
     enabled: StrictBool
+    version: str | None = Field(default=None, max_length=64)
     surface: Surface = "web"
 
 
@@ -126,6 +158,7 @@ class ExportStatus(Model):
 
 
 class PrivacyRead(Model):
+    versions: dict[str, str]
     recording: bool
     retention: Literal[30, 90, 365] | None
     provider: ProviderChoice | None = None
@@ -217,6 +250,7 @@ def privacy(
     org = db.get_one(Account, caller.owner_id)
     person = caller.person_id
     result: dict[str, Any] = {
+        "versions": versions(settings),
         "recording": bool(
             consents.current(db, person, consents.RECORDING, settings.recording_version)
         ),
@@ -290,6 +324,8 @@ def change(
             "openai": (consents.OPENAI, settings.openai_version),
             "drawProvider": (consents.DRAW_PROVIDER, settings.draw_provider_version),
         }[value.type]
+        if value.enabled and (not version or value.version != version):
+            raise ConflictError("Review the current choice.")
         consents.decide(db, org.id, person.id, name, version, value.surface, value.enabled)
     elif isinstance(value, Retention):
         if caller.role != "owner":
