@@ -180,7 +180,9 @@ for (const width of [390, 1440]) {
       if (name === "Add staff") await label("Person ID").fill(person);
       if (name === "Change role")
         await page.getByRole("combobox", { name: "Role" }).selectOption({ label: "Remove" });
-      await page.getByRole("combobox", { name: "Reason" }).selectOption("recovery");
+      await page
+        .getByRole("combobox", { name: "Reason" })
+        .selectOption(name === "Delete account" ? "customer_request" : "recovery");
       await dialog.getByRole("button").last().click();
       await expect(dialog).toHaveCount(0);
     }

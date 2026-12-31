@@ -12,8 +12,8 @@ def test_staff_inventory() -> None:
     rows = rules()
     ids = {r["id"] for r in rows}
     assert len(ids) == len(rows)
-    assert {f"S{i}" for i in range(118)} | {f"W{i}" for i in range(17)} <= ids
-    listed = set()
+    assert {f"S{i}" for i in range(121)} | {f"W{i}" for i in range(17)} <= ids
+    listed: set[str] = set()
     doc = Path("../../docs/STAFF_RULES.md").read_text()
     for prefix, start, end in re.findall(r"\b([SW])(\d+)(?:\u2013[SW](\d+))?", doc):
         listed.update(f"{prefix}{i}" for i in range(int(start), int(end or start) + 1))

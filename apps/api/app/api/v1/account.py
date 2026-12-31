@@ -18,6 +18,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 from sqlalchemy import CursorResult, select, text, update
+from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, SettingsDep, limit_pairing
 from app.api.gate import Caller, caller_of, lock_member
@@ -232,11 +233,15 @@ def confirm_age(
     return me(db, settings, caller)
 
 
-def require_fresh_sign_in(caller: SignedIn, db: DbSession, request: Request) -> None:
+def require_fresh_sign_in(
+    caller: Caller, db: Session | None = None, request: Request | None = None
+) -> None:
     if caller.signin_session is None:
         if caller.auth_time is None or not -10 <= utcnow().timestamp() - caller.auth_time <= 300:
             raise ForbiddenError("Sign in again. A recent sign-in must be verified.")
         return
+    if db is None or request is None:
+        raise ForbiddenError("Sign in again.")
     action = "delete" if request.method == "DELETE" else "transfer"
     signin.fresh(
         db,
@@ -277,16 +282,15 @@ def delete_me(
         raise ForbiddenError("The founder account can't be deleted from here.")
     assert caller.owner_id
     account_id = caller.owner_id
-    mail: list[tuple[str, UUID]] = []
+    mail: list[UUID] = []
     if caller.person_id:
         if settings.staff_login:
             from app.services.staff import require_customer
 
             require_customer(db, caller.person_id)
         require_fresh_sign_in(caller, db, request)
-        org = lock_member(db, caller)
         plan = account_deletion.plan_exit(
-            db, settings, org, caller.person_id, value or schema.DeletePerson()
+            db, settings, account_id, caller.person_id, value or schema.DeletePerson()
         )
         if isinstance(plan, schema.DecisionsRequired):
             return JSONResponse(plan.model_dump(mode="json", by_alias=True), status_code=409)
@@ -295,10 +299,9 @@ def delete_me(
         if caller.signin_session is not None:
             db.execute(text("SELECT auth.end_sessions(:person)"), {"person": caller.person_id})
     when = account_deletion.request(db, account_id)
-    db.flush()
-    for email, team_id in mail:
-        invite_mail.delivery(request).ownership(email, team_id)
     db.commit()
+    if mail:
+        invite_mail.notify_owners(db, settings, request, mail)
     return {"purgeAfter": when.isoformat()}
 
 

@@ -5,7 +5,7 @@ import sys
 
 from app.config import get_settings
 from app.db import get_session_factory
-from app.services.organizations import check_sync, sync
+from app.services.organizations import SyncReport, check_sync, sync
 
 
 def main() -> None:
@@ -16,10 +16,13 @@ def main() -> None:
     args = parser.parse_args()
     settings = get_settings()
     with get_session_factory()() as db:
-        count = sync(db, settings, write=args.apply)
+        report = SyncReport()
+        count = sync(db, settings, write=args.apply, report=report)
         if args.apply:
             check_sync(db, settings)
             db.commit()
+        count -= report.unbound
+        sys.stdout.write(f"Unbound keys: {report.unbound}\n")
         sys.stdout.write(f"Legacy bindings {'updated' if args.apply else 'pending'}: {count}\n")
 
 

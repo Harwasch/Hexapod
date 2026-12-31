@@ -293,10 +293,13 @@ def resend(op: Op, value: schema.StaffInvite, request: Request, settings: Settin
 @router.post("/assign")
 @router.post("/retire")
 def recover(op: Op, value: schema.StaffMember, request: Request, settings: SettingsDep) -> None:
-    org = organization(op, value)
     who = value.person_id
     if who == op.person:
         raise ConflictError("Choose another person.")
+    if op.action == "retire":
+        # Follow the same organization-before-person lock order as self-deletion.
+        account_deletion.lock_exit(op.db, who)
+    org = organization(op, value)
     if not op.db.get(Membership, (org.id, who)):
         raise NotFoundError("member", "")
     context = op.db.info["audit"]
@@ -309,7 +312,10 @@ def recover(op: Op, value: schema.StaffMember, request: Request, settings: Setti
         staff.require_customer(op.db, who)
         if op.db.get_one(Person, who).legacy_account_id != org.id:
             raise NotFoundError("personal organization", "")
-        account_deletion.request_involuntary(op.db, settings, who, staff=op.person)
+        account_deletion.request_involuntary(
+            op.db, settings, who, staff=op.person, reason=value.reason
+        )
+        op.db.execute(text("SELECT auth.end_sessions(:person)"), {"person": who})
     op.db.info["audit"] = context
     op.finish(value, org.id, who)
 

@@ -133,3 +133,6 @@
 {"id": "W14", "rule": "Storage merge", "path": "../web/src/state/settings.ts", "old": "merge: (saved, current) => forBrowser(", "new": "merge: (saved, current) => (", "nth": 1, "test": "keeps the staff session out of persisted settings"}
 {"id": "W15", "rule": "No cookies", "path": "../web/src/admin/staffApi.ts", "old": "credentials: \"omit\"", "new": "credentials: \"include\"", "nth": 1, "test": "asks for a reason and only offers authorized operations"}
 {"id": "W16", "rule": "Staff entry", "path": "../web/src/admin/main.tsx", "old": "if (staffLogin) {", "new": "if (false) {", "nth": 1, "test": "loads only the staff console when enabled"}
+{"id": "S118", "rule": "End sessions", "path": "app/api/v1/staff.py", "old": "op.db.execute(text(\"SELECT auth.end_sessions(:person)\"), {\"person\": who})", "new": "pass", "nth": 1, "test": "staff::test_recovery"}
+{"id": "S119", "rule": "Deletion reason", "path": "app/api/v1/staff.py", "old": "staff=op.person, reason=value.reason", "new": "staff=op.person, reason=\"scim\"", "nth": 1, "test": "staff::test_recovery"}
+{"id": "S120", "rule": "Hosted freshness", "path": "app/api/v1/account.py", "old": "if db is None or request is None:\n        raise ForbiddenError(\"Sign in again.\")", "new": "if db is None or request is None:\n        return", "nth": 1, "test": "staff::test_hosted_freshness_requires_context"}

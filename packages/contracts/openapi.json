@@ -34268,7 +34268,8 @@
               "scim",
               "suspension",
               "privacy",
-              "access"
+              "access",
+              "customer_request"
             ],
             "title": "Reason",
             "type": "string"
@@ -34479,7 +34480,8 @@
               "scim",
               "suspension",
               "privacy",
-              "access"
+              "access",
+              "customer_request"
             ],
             "title": "Reason",
             "type": "string"
@@ -34515,7 +34517,8 @@
               "scim",
               "suspension",
               "privacy",
-              "access"
+              "access",
+              "customer_request"
             ],
             "title": "Reason",
             "type": "string"
@@ -34546,7 +34549,8 @@
               "scim",
               "suspension",
               "privacy",
-              "access"
+              "access",
+              "customer_request"
             ],
             "title": "Reason",
             "type": "string"
@@ -34578,7 +34582,8 @@
               "scim",
               "suspension",
               "privacy",
-              "access"
+              "access",
+              "customer_request"
             ],
             "title": "Reason",
             "type": "string"
@@ -34677,7 +34682,8 @@
               "scim",
               "suspension",
               "privacy",
-              "access"
+              "access",
+              "customer_request"
             ],
             "title": "Reason",
             "type": "string"
@@ -34755,7 +34761,8 @@
               "scim",
               "suspension",
               "privacy",
-              "access"
+              "access",
+              "customer_request"
             ],
             "title": "Reason",
             "type": "string"
@@ -34810,7 +34817,8 @@
               "scim",
               "suspension",
               "privacy",
-              "access"
+              "access",
+              "customer_request"
             ],
             "title": "Reason",
             "type": "string"
@@ -34929,7 +34937,8 @@
               "scim",
               "suspension",
               "privacy",
-              "access"
+              "access",
+              "customer_request"
             ],
             "title": "Reason",
             "type": "string"

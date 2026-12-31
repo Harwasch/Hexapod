@@ -11,7 +11,15 @@ from app.schemas.scene import SceneRead
 
 StaffRole = Literal["support", "operator", "admin"]
 Reason = Literal[
-    "support", "billing", "abuse", "recovery", "scim", "suspension", "privacy", "access"
+    "support",
+    "billing",
+    "abuse",
+    "recovery",
+    "scim",
+    "suspension",
+    "privacy",
+    "access",
+    "customer_request",
 ]
 
 

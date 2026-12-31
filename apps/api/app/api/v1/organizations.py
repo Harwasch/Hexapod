@@ -16,7 +16,8 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, SettingsDep
 from app.api.gate import LINK_PREFIX, RANK, lock_member
-from app.api.v1.account import SignedIn, own_place, require_fresh_sign_in
+from app.api.v1 import account
+from app.api.v1.account import SignedIn, own_place
 from app.models.account import (
     FOUNDER_ACCOUNT_ID,
     Account,
@@ -63,6 +64,10 @@ def describe(org: Account, role: str) -> schema.OrganizationRead:
             plan=org.plan,
         )
     )
+
+
+def require_fresh_sign_in(caller: SignedIn, db: DbSession, request: Request) -> None:
+    account.require_fresh_sign_in(caller, db, request)
 
 
 @router.get("/people/me")
@@ -172,6 +177,7 @@ def cancel_deletion(caller: SignedIn, db: DbSession) -> schema.OrganizationRead:
             Membership.person_id == caller.person_id,
             Person.deleted_at.is_(None),
         )
+        .with_for_update(of=Person)
     )
     if org.kind != "team" or not member or member.role != "owner" or org.suspended_at:
         raise NotFoundError("organization", "")
@@ -180,6 +186,7 @@ def cancel_deletion(caller: SignedIn, db: DbSession) -> schema.OrganizationRead:
     for place in db.scalars(
         select(Scene)
         .where(Scene.owner_id == org.id, Scene.deleted_at == org.deleted_at)
+        .order_by(Scene.id)
         .with_for_update()
     ):
         place_retention.restore_place(db, place, now)
@@ -265,6 +272,11 @@ def change(
     check_role(caller, row.role)
     if role == "owner" or row.role == "owner":
         signin.fresh(db, caller.signin_session, "transfer", legacy_time=caller.auth_time)
+    person = db.get_one(Person, person_id, with_for_update=True)
+    if person.deleted_at:
+        raise NotFoundError("member", person_id)
+    if org.suspended_at and org.principal_id == person.principal_id:
+        raise ForbiddenError("Organization suspended.")
     if role:
         check_role(caller, role)
     if (
@@ -280,19 +292,14 @@ def change(
                 Membership.role == "owner",
             )
         )
-    ):
-        if (
+        and not (
             org.suspended_at
             and not role
             and person_id == caller.person_id
             and org.id != FOUNDER_ACCOUNT_ID
-        ):
-            account_deletion.mark_for_staff(db, org)
-        else:
-            raise ConflictError("Keep at least one Owner.")
-    person = db.get_one(Person, person_id, with_for_update=True)
-    if person.deleted_at:
-        raise NotFoundError("member", person_id)
+        )
+    ):
+        raise ConflictError("Keep at least one Owner.")
     if caller.signin_session is not None and role == "owner":
         signin.check_recovery(db, org.id, person.id)
     if role == "owner" and row.role != "owner":
@@ -317,6 +324,7 @@ def change(
                 teams.new_home(db, person)
         audit.record(db, org.id, "membership.removed", person_id)
         teams.remove_grants(db, org.id, person)
+        account_deletion.settle_team(db, org, involuntary=bool(org.suspended_at))
     result = member_read(person, row)
     db.commit()
     return result

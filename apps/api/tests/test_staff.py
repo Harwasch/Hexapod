@@ -442,6 +442,25 @@ def test_invitation(api: TestClient, db: Session, sent: list[str]) -> None:
     assert "staff.resend" in {e.action for e in events(db, actor)}
 
 
+@pytest.fixture
+def end_sessions(db: Session) -> Iterator[None]:
+    db.execute(text("CREATE SCHEMA auth"))
+    db.execute(
+        text("""CREATE FUNCTION auth.end_sessions(person uuid) RETURNS int LANGUAGE sql AS $$
+       DELETE FROM public.signin_sessions WHERE subject IN
+       (SELECT subject FROM public.signin_links WHERE person_id=person) RETURNING 1 $$""")
+    )
+    db.commit()
+    try:
+        yield
+    finally:
+        db.rollback()
+        db.execute(text("DROP FUNCTION auth.end_sessions(uuid)"))
+        db.execute(text("DROP SCHEMA auth"))
+        db.commit()
+
+
+@pytest.mark.usefixtures("end_sessions")
 def test_recovery(api: TestClient, db: Session) -> None:
     from app.models.account import Account, Membership
 
@@ -472,14 +491,27 @@ def test_recovery(api: TestClient, db: Session) -> None:
     assert act("retire", team.id, who) == 404
     assert act("assign", other, who) == 404
     assert act("retire", team.id, actor) == 409
-    assert act("retire", org, who) == 200
+    assert act("retire", org, who) == 409
+    reason = {"reason": "customer_request"}
+    assert api.post(
+        S + "retire", headers=h, json={**reason, "organizationId": str(org), "personId": str(who)}
+    ).is_success
+    assert not db.scalar(
+        text(
+            "SELECT sid FROM signin_sessions JOIN signin_links USING(subject) WHERE person_id=:id"
+        ),
+        {"id": who},
+    )
+    assert {"staff.retire", "person.deleted"} <= {
+        e.action for e in events(db, actor) if e.detail == reason
+    }
     db.refresh(team)
     assert team.owner_required
     assert act("assign", team.id, actor) == 409
     assert act("assign", team.id, new) == 200
     db.refresh(team)
     assert not team.owner_required and db.get_one(Membership, (team.id, new)).role == "owner"
-    assert {"staff.retire", "organization.recovered", "staff.assign"} <= {
+    assert {"organization.recovered", "staff.assign"} <= {
         e.action for e in events(db, actor) if e.detail == WHY
     }
     assert api.post(S + "directory", headers=h, json=WHY).json()[0]["id"] == str(actor)
@@ -828,6 +860,7 @@ def test_session_bound(api: TestClient, db: Session) -> None:
         check_session(db, actor, row.sid, "totp")
 
 
+@pytest.mark.usefixtures("end_sessions")
 def test_recovery_guards(api: TestClient, db: Session) -> None:
     from app.models.account import Account, Membership
     from app.models.signin import SigninPolicy
@@ -852,7 +885,8 @@ def test_recovery_guards(api: TestClient, db: Session) -> None:
         api.post(
             S + "retire",
             headers=h,
-            json=value | {"personId": str(staff), "organizationId": str(home)},
+            json=value
+            | {"reason": "suspension", "personId": str(staff), "organizationId": str(home)},
         ).status_code
         == 409
     )
@@ -931,3 +965,14 @@ def test_generated_meter(api: TestClient, db: Session, monkeypatch: pytest.Monke
     for bad in (True, -1):
         record(bad)
         assert detail() is None
+
+
+def test_hosted_freshness_requires_context() -> None:
+    from app.api.gate import Caller
+    from app.api.v1.account import require_fresh_sign_in
+    from app.services.errors import ForbiddenError
+
+    with pytest.raises(ForbiddenError):
+        require_fresh_sign_in(
+            Caller("customer", None, signin_session="hosted", auth_time=int(utcnow().timestamp()))
+        )

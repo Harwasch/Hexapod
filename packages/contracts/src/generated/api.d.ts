@@ -18776,7 +18776,7 @@ export interface components {
              * Reason
              * @enum {string}
              */
-            reason: "support" | "billing" | "abuse" | "recovery" | "scim" | "suspension" | "privacy" | "access";
+            reason: "support" | "billing" | "abuse" | "recovery" | "scim" | "suspension" | "privacy" | "access" | "customer_request";
             /**
              * Reference
              * Format: uuid
@@ -18856,7 +18856,7 @@ export interface components {
              * Reason
              * @enum {string}
              */
-            reason: "support" | "billing" | "abuse" | "recovery" | "scim" | "suspension" | "privacy" | "access";
+            reason: "support" | "billing" | "abuse" | "recovery" | "scim" | "suspension" | "privacy" | "access" | "customer_request";
         };
         /** StaffMember */
         StaffMember: {
@@ -18874,7 +18874,7 @@ export interface components {
              * Reason
              * @enum {string}
              */
-            reason: "support" | "billing" | "abuse" | "recovery" | "scim" | "suspension" | "privacy" | "access";
+            reason: "support" | "billing" | "abuse" | "recovery" | "scim" | "suspension" | "privacy" | "access" | "customer_request";
         };
         /** StaffOrganization */
         StaffOrganization: {
@@ -18887,7 +18887,7 @@ export interface components {
              * Reason
              * @enum {string}
              */
-            reason: "support" | "billing" | "abuse" | "recovery" | "scim" | "suspension" | "privacy" | "access";
+            reason: "support" | "billing" | "abuse" | "recovery" | "scim" | "suspension" | "privacy" | "access" | "customer_request";
         };
         /** StaffPage */
         StaffPage: {
@@ -18900,7 +18900,7 @@ export interface components {
              * Reason
              * @enum {string}
              */
-            reason: "support" | "billing" | "abuse" | "recovery" | "scim" | "suspension" | "privacy" | "access";
+            reason: "support" | "billing" | "abuse" | "recovery" | "scim" | "suspension" | "privacy" | "access" | "customer_request";
         };
         /** StaffPerson */
         StaffPerson: {
@@ -18930,7 +18930,7 @@ export interface components {
              * Reason
              * @enum {string}
              */
-            reason: "support" | "billing" | "abuse" | "recovery" | "scim" | "suspension" | "privacy" | "access";
+            reason: "support" | "billing" | "abuse" | "recovery" | "scim" | "suspension" | "privacy" | "access" | "customer_request";
         };
         /** StaffRequest */
         StaffRequest: {
@@ -18964,7 +18964,7 @@ export interface components {
              * Reason
              * @enum {string}
              */
-            reason: "support" | "billing" | "abuse" | "recovery" | "scim" | "suspension" | "privacy" | "access";
+            reason: "support" | "billing" | "abuse" | "recovery" | "scim" | "suspension" | "privacy" | "access" | "customer_request";
             /** Role */
             role: ("support" | "operator" | "admin") | null;
         };
@@ -18981,7 +18981,7 @@ export interface components {
              * Reason
              * @enum {string}
              */
-            reason: "support" | "billing" | "abuse" | "recovery" | "scim" | "suspension" | "privacy" | "access";
+            reason: "support" | "billing" | "abuse" | "recovery" | "scim" | "suspension" | "privacy" | "access" | "customer_request";
         };
         /** StaffSession */
         StaffSession: {
@@ -19029,7 +19029,7 @@ export interface components {
              * Reason
              * @enum {string}
              */
-            reason: "support" | "billing" | "abuse" | "recovery" | "scim" | "suspension" | "privacy" | "access";
+            reason: "support" | "billing" | "abuse" | "recovery" | "scim" | "suspension" | "privacy" | "access" | "customer_request";
         };
         /**
          * StatedAccuracy

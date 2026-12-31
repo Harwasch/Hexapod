@@ -27,7 +27,13 @@ const reasons = [
   "access",
 ];
 
-function Reason({ recovery = false }: { recovery?: boolean }) {
+function Reason({ action }: { action?: Action }) {
+  const choices =
+    action === "assign"
+      ? ["recovery", "scim", "suspension"]
+      : action === "retire"
+        ? ["customer_request", "scim", "suspension"]
+        : reasons;
   return (
     <label>
       Reason
@@ -35,9 +41,13 @@ function Reason({ recovery = false }: { recovery?: boolean }) {
         <option value="" disabled>
           Choose
         </option>
-        {(recovery ? ["recovery", "scim", "suspension"] : reasons).map((value) => (
+        {choices.map((value) => (
           <option key={value} value={value}>
-            {value === "scim" ? "SCIM" : value.slice(0, 1).toUpperCase() + value.slice(1)}
+            {value === "customer_request"
+              ? "Customer request"
+              : value === "scim"
+                ? "SCIM"
+                : value.slice(0, 1).toUpperCase() + value.slice(1)}
           </option>
         ))}
       </select>
@@ -177,7 +187,7 @@ function Confirm({
             </label>
           </>
         )}
-        <Reason recovery={action === "assign"} />
+        <Reason action={action} />
         <div className="staff-line">
           <button type="button" onClick={close}>
             Cancel
