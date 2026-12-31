@@ -1,6 +1,7 @@
 {
   "extends": "@twin/config/tsconfig.node.json",
   "compilerOptions": {
+    "allowJs": true,
     "types": ["node"],
     "module": "ESNext",
     "moduleResolution": "bundler",

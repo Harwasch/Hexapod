@@ -1,0 +1,57 @@
+<p id="scope">
+  This notice covers the Teloverse places site, including browser scans. The entries depend on how
+  you sign in and which features you use.
+</p>
+<h2>Sign-in cookies</h2>
+<p id="neon">
+  With managed sign-in, <code>__Secure-neon-auth.session_token</code> keeps you signed in. The
+  sign-in proxy forwards cookies beginning with <code>__Secure-neon-auth.</code> to Neon.
+</p>
+<p id="session">
+  With Teloverse sign-in, <code>__Secure-teloverse.session_token</code> identifies your session.
+  <code>__Secure-teloverse.dont_remember</code> signals a session-only choice.
+</p>
+<p id="provider">
+  <code>__Host-teloverse.provider</code> ties a sign-in return to this browser for five minutes.
+  <code>__Secure-teloverse.state</code> checks the return from an external login.
+</p>
+<p id="challenge">
+  <code>__Secure-teloverse.two_factor</code> tracks a two-step check for five minutes.
+  <code>__Secure-teloverse.better-auth-passkey</code> links a passkey check to its challenge.
+</p>
+<p id="known">
+  <code>__Host-teloverse.known</code> recognizes a familiar browser for sign-in attempt limits for
+  up to 180 days. It can survive sign-out and cannot sign you in by itself.
+</p>
+<h2>Local storage</h2>
+<p id="guest">
+  <code>worldops.guest</code> keeps the place reference and access key for an unsaved scan so you
+  can return to it. <code>worldops.camera.device</code> recognizes this browser as a capture device.
+</p>
+<p id="settings">
+  <code>twin.settings.v1</code> keeps display settings and any saved access key.
+  <code>account-separate</code> remembers that you chose to keep your account separate from an
+  existing key.
+</p>
+<p id="timeline"><code>twin.timeline.v1</code> remembers which timeline rows you hid.</p>
+<h2>Tab storage and cached pictures</h2>
+<p id="pair">
+  <code>scene-pairing:</code> keeps the pairing code for a place.
+  <code>worldops.camera.key:</code> holds camera access for that place. Each name ends with the
+  place identifier.
+</p>
+<p id="follow">
+  <code>scene-follow:</code> with a place identifier remembers the last live visit opened.
+  <code>scene-undo</code> holds the name and identifier of a deleted place for undo.
+</p>
+<p id="bridge">
+  <code>bridge-return</code> carries a sign-in return across navigation.
+  <code>twin.embed.memoryReduced</code> remembers a lower memory setting in the embedded globe.
+</p>
+<p id="cache">The <code>place-cards.v1</code> browser cache saves place previews for reuse.</p>
+<h2>Your controls</h2>
+<p id="controls">
+  Use your browser’s site data controls to remove cookies and saved settings. Save guest scans
+  first. Clearing browser data can end a session or remove your way back to an unsaved scan. Storage
+  periods, provider cookies and choices are [BROWSER STORAGE PERIODS AND CHOICES].
+</p>

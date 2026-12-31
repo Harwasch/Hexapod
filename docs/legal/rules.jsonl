@@ -1,0 +1,30 @@
+{"id": "L0", "rule": "explicit opt-in", "path": "apps/web/scripts/legal.mjs", "old": "env.LEGAL_LIVE !== \"true\"", "new": "false", "test": "off and other sites", "nth": 1}
+{"id": "L1", "rule": "globe excluded", "path": "apps/web/scripts/legal.mjs", "old": "site === \"globe\"", "new": "false", "test": "off and other sites", "nth": 1}
+{"id": "L2", "rule": "embedded excluded", "path": "apps/web/scripts/legal.mjs", "old": " || embedded", "new": "", "test": "off and other sites", "nth": 1}
+{"id": "L3", "rule": "release identifier", "path": "apps/web/scripts/legal.mjs", "old": "!/^[\\w.-]{1,64}$/.test(version)", "new": "false", "test": "live requires approval", "nth": 1}
+{"id": "L4", "rule": "no draft version", "path": "apps/web/scripts/legal.mjs", "old": " || /draft/i.test(version)", "new": "", "test": "live requires approval", "nth": 1}
+{"id": "L5", "rule": "field required", "path": "apps/web/scripts/legal.mjs", "old": "typeof value !== \"string\"", "new": "false", "test": "each blank", "nth": 1}
+{"id": "L6", "rule": "nonempty", "path": "apps/web/scripts/legal.mjs", "old": "!value.trim()", "new": "false", "test": "each blank", "nth": 1}
+{"id": "L7", "rule": "no placeholders or line breaks", "path": "apps/web/scripts/legal.mjs", "old": "/[[\\]\\r\\n]/.test(value)", "new": "false", "test": "each blank", "nth": 1}
+{"id": "L8", "rule": "real contact syntax", "path": "apps/web/scripts/legal.mjs", "old": "!/^[A-Za-z0-9._+-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+$/.test(fields[\"SECURITY EMAIL\"])", "new": "false", "test": "only a valid contact", "nth": 1}
+{"id": "L9", "rule": "effective date", "path": "apps/web/scripts/legal.mjs", "old": "!dateOnly(fields[\"EFFECTIVE DATE\"])", "new": "false", "test": "only a valid contact", "nth": 1}
+{"id": "L10", "rule": "expiry date", "path": "apps/web/scripts/legal.mjs", "old": "!dateOnly(fields[\"SECURITY EXPIRY\"])", "new": "false", "test": "only a valid contact", "nth": 1}
+{"id": "L11", "rule": "future expiry", "path": "apps/web/scripts/legal.mjs", "old": "Date.parse(fields[\"SECURITY EXPIRY\"]) <= Date.now()", "new": "false", "test": "only a valid contact", "nth": 1}
+{"id": "L12", "rule": "exact approval", "path": "apps/web/scripts/legal.mjs", "old": "env.LEGAL_REVIEW !== review", "new": "false", "test": "approval covers", "nth": 1}
+{"id": "L13", "rule": "escape approval text", "path": "apps/web/scripts/legal.mjs", "old": "escape(fields[key])", "new": "fields[key]", "test": "app build replaces", "nth": 1}
+{"id": "L14", "rule": "draft label", "path": "apps/web/scripts/legal.mjs", "old": "\"Draft \u00b7 \"", "new": "\"\"", "test": "drafts are complete", "nth": 1}
+{"id": "L15", "rule": "version", "path": "apps/web/scripts/legal.mjs", "old": " + version + ", "new": " + \"\" + ", "test": "drafts are complete", "nth": 1}
+{"id": "L16", "rule": "date", "path": "apps/web/scripts/legal.mjs", "old": " + date;", "new": " + \"\";", "test": "drafts are complete", "nth": 1}
+{"id": "L17", "rule": "mail contact field", "path": "apps/web/scripts/legal.mjs", "old": "Contact: mailto:", "new": "Missing: ", "test": "drafts are complete", "nth": 1}
+{"id": "L18", "rule": "expiry field", "path": "apps/web/scripts/legal.mjs", "old": "Expires: ", "new": "Missing: ", "test": "drafts are complete", "nth": 1}
+{"id": "L19", "rule": "licence link", "path": "docs/legal/terms.html", "old": "/licences.txt", "new": "/removed", "test": "drafts are complete", "nth": 1}
+{"id": "L20", "rule": "no scripts", "path": "apps/web/scripts/legal.mjs", "old": "<body>", "new": "<body><script></script>", "test": "drafts are complete", "nth": 1}
+{"id": "L21", "rule": "site integration", "path": "apps/web/vite.config.ts", "old": "legalPages(process.env, site, embedded)", "new": "false", "test": "app build replaces", "nth": 1}
+{"id": "L22", "rule": "privacy output", "path": "apps/web/scripts/legal.mjs", "old": "privacy: \"Privacy\",", "new": "", "test": "drafts are complete", "nth": 1}
+{"id": "L23", "rule": "terms output", "path": "apps/web/scripts/legal.mjs", "old": "terms: \"Terms\",", "new": "", "test": "drafts are complete", "nth": 1}
+{"id": "L24", "rule": "cookies output", "path": "apps/web/scripts/legal.mjs", "old": "cookies: \"Cookies\",", "new": "", "test": "drafts are complete", "nth": 1}
+{"id": "L25", "rule": "subprocessors output", "path": "apps/web/scripts/legal.mjs", "old": "subprocessors: \"Subprocessors\",", "new": "", "test": "drafts are complete", "nth": 1}
+{"id": "L26", "rule": "dpa output", "path": "apps/web/scripts/legal.mjs", "old": "dpa: \"Data Processing Addendum\",", "new": "", "test": "drafts are complete", "nth": 1}
+{"id": "L27", "rule": "acceptable-use output", "path": "apps/web/scripts/legal.mjs", "old": "\"acceptable-use\": \"Acceptable Use\",", "new": "", "test": "drafts are complete", "nth": 1}
+{"id": "L28", "rule": "security output", "path": "apps/web/scripts/legal.mjs", "old": "security: \"Security\",", "new": "", "test": "drafts are complete", "nth": 1}
+{"id": "L29", "rule": "security.txt output", "path": "apps/web/scripts/legal.mjs", "old": "\".well-known/security.txt\"", "new": "\"removed\"", "test": "drafts are complete", "nth": 1}

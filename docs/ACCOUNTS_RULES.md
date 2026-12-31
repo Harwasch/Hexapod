@@ -251,3 +251,26 @@ Run `tests/check_account_rules.py` with these IDs from the API directory.
 | Ask for each processor separately. | U41 | `asks each provider independently and posts only affirmative decisions` |
 | Retry completion on the original recording. | U42 | `retries completion on the original recording after a storage outage` |
 | Bind each Privacy change to its organization. | U43 | `binds independent decisions to the current sign-in and organization after new terms` |
+
+## Legal pages (section 8)
+
+[Removal inventory](legal/rules.jsonl) and [scratch runner](legal/mutate.mjs).
+The named checks are in [legal.test.mjs](../apps/web/scripts/legal.test.mjs).
+Run `node docs/legal/mutate.mjs` with PIECE set. It writes legal-removals.tsv
+and checks the original tests before changing one rule at a time.
+
+| Rule                                                                                                                              | Checks  | Representative test    |
+| --------------------------------------------------------------------------------------------------------------------------------- | ------- | ---------------------- |
+| LEGAL_LIVE defaults off and accepts only true. Exclude the globe and embedded sites.                                              | L0–L2   | off and other sites    |
+| Require a release version that is not marked Draft.                                                                               | L3–L4   | live requires approval |
+| Every field must contain text without blanks or injected lines.                                                                   | L5–L7   | each blank             |
+| Require a security email, a calendar date and a future expiry.                                                                    | L8–L11  | only a valid contact   |
+| Publish only the exact reviewed output.                                                                                           | L12     | approval covers        |
+| Treat approved values as text.                                                                                                    | L13     | app build replaces     |
+| Show Draft, version and date until approval. Include the contact and expiry fields in security.txt.                               | L14–L18 | drafts are complete    |
+| Terms links to /licences.txt. Every legal page works without scripts.                                                             | L19–L20 | drafts are complete    |
+| Apply the gate to the app build. With it off keep the old pages and omit all new files.                                           | L21, L0 | app build replaces     |
+| Include Privacy, Terms, Cookies, Subprocessors, Data Processing Addendum, Acceptable Use, Security and /.well-known/security.txt. | L22–L29 | drafts are complete    |
+
+[Source tests](legal/sources.test.mjs) check the mapping of every paragraph,
+sentence counts and the presence of the referenced files and symbols.

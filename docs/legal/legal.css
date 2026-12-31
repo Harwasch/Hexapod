@@ -1,0 +1,87 @@
+@font-face {
+  font-family: "Instrument Sans";
+  src: url("/fonts/instrument-sans-v4-latin.woff2") format("woff2");
+  font-weight: 400 700;
+  font-display: swap;
+}
+:root {
+  color-scheme: dark;
+  background: #0c0d0e;
+  color: #d5d6d8;
+  font:
+    17px/1.6 "Instrument Sans",
+    system-ui,
+    sans-serif;
+}
+body {
+  max-width: 41rem;
+  margin: auto;
+  padding: 0 clamp(22px, 6vw, 56px) 4rem;
+  overflow-wrap: anywhere;
+}
+header,
+nav {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 0.9rem;
+}
+header,
+footer {
+  font-size: 0.88rem;
+  color: #b5b7bb;
+  padding: 1.5rem 0;
+}
+header {
+  justify-content: space-between;
+  border-bottom: 1px solid #343537;
+}
+strong,
+h1,
+h2,
+a {
+  color: #fafafa;
+}
+strong {
+  font-size: 1.2rem;
+  letter-spacing: -0.04em;
+}
+h1 {
+  font-size: clamp(2.25rem, 7vw, 3.6rem);
+  letter-spacing: -0.045em;
+  line-height: 1.06;
+  margin: 0.85em 0 0.5em;
+}
+h2 {
+  font-size: 1.35rem;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  margin: 1.7em 0 0;
+}
+p {
+  margin: 0.65rem 0;
+}
+code {
+  font-size: 0.88em;
+  color: white;
+}
+a {
+  text-underline-offset: 0.22em;
+}
+a:focus-visible {
+  outline: 2px solid white;
+  outline-offset: 4px;
+}
+nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+[aria-current] {
+  text-decoration: none;
+  color: #b5b7bb;
+}
+footer {
+  border-top: 1px solid #343537;
+  margin-top: 3rem;
+}
