@@ -57,6 +57,7 @@ const config = {
   AUTH_DATABASE_URL: url.href,
   AUTH_SECRET: randomBytes(32).toString("hex"),
   AUTH_MAIL: "console",
+  BILLING: "test",
 };
 const deliver = makeSender(config);
 const app = await vite({
@@ -66,6 +67,8 @@ const app = await vite({
   define: {
     "import.meta.env.VITE_ORGANIZATIONS": '"true"',
     "import.meta.env.VITE_AUTH_SELF_HOSTED": '"true"',
+    "import.meta.env.VITE_DATA_EXPORT": '"true"',
+    "import.meta.env.VITE_LEGAL_LIVE": '"true"',
     "import.meta.env.VITE_BILLING": '"test"',
     "import.meta.env.VITE_API_BASE_URL": '""',
   },
@@ -74,7 +77,18 @@ const app = await vite({
 });
 let visitNumber = 0;
 const server = createServer(async (req, res) => {
-  if (req.url.startsWith("/api/")) {
+  const upload = /^\/storage\/([a-f0-9-]{36})$/.exec(req.url);
+  if (upload && req.method === "PUT") {
+    const bytes = [];
+    for await (const chunk of req) bytes.push(chunk);
+    if (Buffer.concat(bytes).toString() !== "0123456789") {
+      res.writeHead(400);
+    } else {
+      channel.write(JSON.stringify(["part", upload[1]]) + "\n");
+      res.writeHead(200, { ETag: await take("part") });
+    }
+    res.end();
+  } else if (req.url.startsWith("/api/")) {
     req.headers["x-journey-client"] = "192.0.2." + String(visitNumber);
     const upstream = request(
       { socketPath, path: req.url, method: req.method, headers: req.headers },
@@ -122,48 +136,77 @@ async function signIn(page, email) {
   await page.getByLabel("Code", { exact: true }).fill(await take(email));
   await button(page, "Sign in").click();
   await button(page, "I'm 18 or older").click();
+  await page.getByLabel("Accept Terms").check();
+  await page.getByLabel("Accept Privacy").check();
+  await button(page, "Accept").click();
 }
 async function visit(browser, width) {
   visitNumber++;
   const viewport = { width, height: 900 };
   const page = await browser.newPage({ viewport });
   await local(page.context());
-  await page.goto(origin + "/scene.html");
-  await page.getByRole("heading", { name: "Sign in" }).waitFor();
-  const capture = await page.evaluate(async () => {
-    const { startGuest } = await import("/src/scene/guest.ts");
-    const guest = await startGuest();
-    async function post(path, key, body) {
-      const r = await fetch("/api/v1/" + path, {
-        method: "POST",
-        headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (!r.ok) throw Error("Recording refused " + r.status);
-      return r.json();
-    }
-    const path = "places/" + guest.placeId + "/browser-camera";
-    const camera = await post(path, guest.key, { device: crypto.randomUUID().replaceAll("-", "") });
-    const recording = await post(path + "/" + camera.sensorId + "/recordings", guest.key, {
-      startedAt: new Date().toISOString(),
-      durationS: 12,
-    });
-    await post("captures/" + recording.captureId + "/files", recording.token, {
-      filename: "recording.mp4",
-      contentType: "video/mp4",
-      bytes: 10,
-    });
-    return { id: recording.captureId, place: guest.placeId };
+  let permissions = 0;
+  page.on("dialog", async (dialog) => {
+    if (dialog.message() === "Allow recording?") {
+      permissions++;
+      await dialog.accept();
+    } else await dialog.dismiss();
   });
+  const started = page.waitForResponse((r) => r.url().endsWith("/api/v1/guest-scans"));
+  await page.goto(origin + "/scan.html");
+  const response = await started;
+  if (!permissions || response.status() !== 201) throw Error("Visitor scan refused");
+  console.info("Visitor consent verified");
+  await page.waitForURL((url) => url.pathname === "/scene.html" && !!url.hash);
+  const place = new URL(page.url()).hash.slice(1);
+  // Only the storage transport is substituted. Browser registration, part
+  // completion and the claim go through the application's production clients.
+  const recording = page.waitForResponse((r) => r.url().endsWith("/recordings"));
+  await page.evaluate(async (placeId) => {
+    const { guestOf } = await import("/src/scene/guest.ts");
+    const { joinPlace } = await import("/src/capture/session.ts");
+    const { uploadRecording } = await import("/src/capture/upload.ts");
+    const guest = guestOf(placeId);
+    const seat = await joinPlace(guest);
+    await uploadRecording({
+      access: guest,
+      sensorId: seat.sensorId,
+      recording: new Blob(["0123456789"], { type: "video/mp4" }),
+      startedAt: Date.now() - 12_000,
+      duration: 12,
+      seeds: [],
+      width: 320,
+      height: 240,
+      onProgress() {},
+    });
+  }, place);
+  console.info("Recording finished");
+  const capture = { id: (await (await recording).json()).captureId, place };
   channel.write(JSON.stringify(["finish", capture.id]) + "\n");
   await take("finish");
-  await signIn(page, randomUUID() + "@example.com");
+  const owner = randomUUID() + "@example.com";
+  const name = "Person" + randomUUID().replaceAll("-", "");
+  await page.reload();
+  await button(page, "Save and get the detailed scan").click();
+  let claimed = false;
+  page.on("response", (r) => {
+    if (r.url().endsWith("/guest-scans/claim") && r.ok()) claimed = true;
+  });
+  await Promise.all([
+    page.waitForEvent("framenavigated", {
+      predicate: (frame) => claimed && frame === page.mainFrame(),
+    }),
+    signIn(page, owner),
+  ]);
+  console.info("Terms accepted");
+  await page.goto(origin + "/scene.html");
   await button(page, "Account").waitFor();
   console.info("Signed in");
-  await page.evaluate(async (id) => {
-    const { claimGuest, guestOf } = await import("/src/scene/guest.ts");
-    await claimGuest(guestOf(id));
-  }, capture.place);
+  await page.evaluate(async (name) => {
+    const { client } = await import("/src/account/api.ts");
+    const { customerToken } = await import("/src/scene/account.ts");
+    await client(customerToken()).rename(name);
+  }, name);
   channel.write(JSON.stringify(["build", capture.id]) + "\n");
   await take("build");
   console.info("Build queued");
@@ -211,11 +254,30 @@ async function visit(browser, width) {
   if (!(await grant.textContent()).includes(outsider))
     throw Error("Share recipient not identified");
   console.info("Activity verified");
-  await back();
+  await page.goto(origin + "/scene.html?account=privacy");
+  await button(modal, "Request export").click();
+  await button(modal, "Refresh").waitFor();
+  channel.write(JSON.stringify(["export", null]) + "\n");
+  await take("export");
+  await button(modal, "Refresh").click();
+  const zip = page.waitForEvent("download");
+  await button(modal, "Download 1").click();
+  const archive = await zip;
+  const stream = await archive.createReadStream();
+  let signature = "";
+  for await (const block of stream) {
+    if (signature.length < 2) signature += Buffer.from(block).subarray(0, 2).toString();
+  }
+  if (!signature.startsWith("PK") || (await archive.failure())) throw Error("Missing archive");
+  await archive.delete();
+  console.info("Export verified");
   await button(page, "Delete account").click();
   const confirm = () => button(page.getByRole("alertdialog"), "Delete account").click();
   await confirm();
-  await modal.getByRole("combobox").selectOption({ index: 1 });
+  await modal
+    .getByRole("combobox")
+    .filter({ hasText: "Choose new Owner" })
+    .selectOption({ index: 1 });
   await button(page, "Continue").click();
   const pending = page.waitForResponse(
     (r) =>
@@ -229,10 +291,14 @@ async function visit(browser, width) {
   if (org.id !== team || org.role !== "owner") throw Error("Handover failed");
   await button(second, "Account").click();
   await expect(second.getByRole("button", { name: /Owner$/ })).toBeVisible();
+  channel.write(JSON.stringify(["erase", [owner, name]]) + "\n");
+  await take("erase");
+  console.info("Erasure verified");
   await second.close();
   await page.close();
 }
 async function local(context) {
+  await context.routeWebSocket("**/*", (socket) => socket.close());
   await context.route("**/*", (route) =>
     new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
   );
@@ -251,9 +317,20 @@ try {
   if (!existsSync(socketPath)) throw Error("API not ready");
   server.listen(port, "127.0.0.1");
   await once(server, "listening");
-  for (const engine of [chromium, webkit]) {
+  for (const engine of [webkit, chromium]) {
     if (process.argv[2] && process.argv[2] !== "all" && engine.name() !== process.argv[2]) continue;
-    const browser = await engine.launch();
+    const browser = await engine.launch(
+      engine === chromium
+        ? {
+            args: [
+              "--use-gl=angle",
+              "--use-angle=swiftshader",
+              "--enable-unsafe-swiftshader",
+              "--ignore-gpu-blocklist",
+            ],
+          }
+        : {},
+    );
     try {
       for (const width of [360, 1440]) {
         console.info(engine.name(), width);
@@ -278,5 +355,9 @@ try {
 } finally {
   server.close();
   await app.close();
-  api.kill();
+  if (api.exitCode === null && api.signalCode === null) {
+    const stopped = once(api, "exit");
+    api.kill();
+    await stopped;
+  }
 }

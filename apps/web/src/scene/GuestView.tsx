@@ -317,7 +317,24 @@ export default function GuestView({
               title="Save your scan"
               before={leave}
               retry={() => {
-                if (signedIn()) void save();
+                if (!signedIn()) return;
+                if (
+                  guest &&
+                  import.meta.env.VITE_ORGANIZATIONS === "true" &&
+                  import.meta.env.VITE_DATA_EXPORT === "true"
+                ) {
+                  // Resume inside the account gate, once any pending terms are accepted.
+                  setStep("saving");
+                  void leave().then(
+                    () => location.reload(),
+                    (reason: unknown) => {
+                      setError(refused(reason));
+                      setStep("look");
+                    },
+                  );
+                  return;
+                }
+                void save();
               }}
             />
           </div>
