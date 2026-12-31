@@ -53,6 +53,10 @@ def test_live_draw(api: TestClient, db: Session, operation: str) -> None:
     head.owner_id = GUEST_ACCOUNT_ID
     db.commit()
     assert api.get(path, headers=worker).status_code == 404
+    # The release's founder-only check also applies before activation.
+    state(api).settings.organizations = False
+    assert api.get(path, headers=worker).status_code == 404
+    state(api).settings.organizations = True
     head.owner_id = FOUNDER_ACCOUNT_ID
     head.deleted_at = utcnow()
     db.commit()
@@ -346,7 +350,7 @@ def test_snapshot_cost(db: Session, engine: Engine, monkeypatch: pytest.MonkeyPa
 
     def reads(on: bool) -> int:
         monkeypatch.setattr(get_settings(), "organizations", on)
-        seen = []
+        seen: list[str] = []
 
         def count(conn: object, cursor: object, stmt: str, *args: object) -> None:
             seen.append(stmt.split()[0].lstrip("("))

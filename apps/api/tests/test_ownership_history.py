@@ -68,12 +68,19 @@ def test_owner_consent_is_atomic(api: TestClient, db: Session, sent: list[str]) 
             raise ConflictError("Mail unavailable.")
 
     state(api).invite_sender = Offline()
-    assert api.request("DELETE", V + "/me", headers=a, json=decision).status_code == 409
+    settings = state(api).settings
+    original = settings.customer_owned_teams
+    settings.customer_owned_teams = 0
+    assert api.request("DELETE", V + "/me", headers=a, json=decision).status_code == 429
     assert profile(api, b)["organization"]["role"] == "editor"
     assert profile(api, t)["organization"]["role"] == "owner"
     assert "organization.transferred" not in actions(db, org)
-    state(api).settings.customer_owned_teams = 0
-    assert api.request("DELETE", V + "/me", headers=a, json=decision).status_code == 429
+    settings.customer_owned_teams = original
+    assert api.request("DELETE", V + "/me", headers=a, json=decision).status_code == 202
+    assert profile(api, b)["organization"]["role"] == "owner"
+    assert api.get(V + "/me", headers=t).status_code == 401
+    assert "organization.transferred" in actions(db, org)
+    assert db.get_one(Membership, (org, who)).ownership_notice_id
 
 
 def test_personal_handover(api: TestClient, db: Session, sent: list[str]) -> None:

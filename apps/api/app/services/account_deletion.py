@@ -11,7 +11,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from app.config import Settings
@@ -19,6 +19,7 @@ from app.models.account import (
     FOUNDER_ACCOUNT_ID,
     Account,
     Membership,
+    OrganizationInvite,
     Person,
     PlaceKey,
     SupportGrant,
@@ -42,10 +43,18 @@ def request(db: Session, account_id: uuid.UUID, now: datetime | None = None) -> 
     for place in db.scalars(
         select(Scene)
         .where(Scene.owner_id == account_id, Scene.deleted_at.is_(None))
+        .order_by(Scene.id)
         .with_for_update()
     ):
         place_retention.delete_place(db, place, now)
     audit.record(db, account_id, "account.deleted", account_id)
+    if audit.enabled(db):
+        for invite in db.scalars(
+            delete(OrganizationInvite)
+            .where(OrganizationInvite.account_id == account_id)
+            .returning(OrganizationInvite.id)
+        ):
+            audit.record(db, account_id, "invite.revoked", invite)
     for model, action in ((PlaceKey, "key.revoked"), (SupportGrant, "support.revoked")):
         stmt = (
             update(model)
@@ -60,9 +69,43 @@ def request(db: Session, account_id: uuid.UUID, now: datetime | None = None) -> 
     return now + place_retention.RETENTION
 
 
-def mark_for_staff(db: Session, org: Account) -> None:
-    org.owner_required = True
-    audit.record(db, org.id, "organization.owner_required", org.id)
+def settle_team(
+    db: Session, org: Account, *, involuntary: bool = False, now: datetime | None = None
+) -> None:
+    """Caller holds the organization lock. An empty team has nobody to recover it."""
+    if org.kind != "team" or org.deleted_at or org.id == FOUNDER_ACCOUNT_ID:
+        return
+    db.flush()
+    roles = set(
+        db.scalars(
+            select(Membership.role)
+            .join(Person)
+            .where(Membership.account_id == org.id, Person.deleted_at.is_(None))
+        )
+    )
+    if not roles:
+        org.owner_required = False
+        request(db, org.id, now)
+    elif involuntary and "owner" not in roles and not org.owner_required:
+        org.owner_required = True
+        audit.record(db, org.id, "organization.owner_required", org.id)
+
+
+def schedule_empty_teams(db: Session, now: datetime) -> None:
+    live = (
+        select(Membership.person_id)
+        .join(Person)
+        .where(Membership.account_id == Account.id, Person.deleted_at.is_(None))
+    )
+    for org in db.scalars(
+        select(Account)
+        .where(Account.kind == "team", Account.deleted_at.is_(None), ~live.exists())
+        .order_by(Account.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ):
+        # A concurrent acceptance could have committed while the lock was pending.
+        settle_team(db, org, now=now)
 
 
 def other_members(db: Session, org: Account, person_id: uuid.UUID) -> list[schema.Successor]:
@@ -77,18 +120,20 @@ def other_members(db: Session, org: Account, person_id: uuid.UUID) -> list[schem
     ]
 
 
+def replacement_home(db: Session, person: Person, org: Account) -> Account:
+    """A converted shared home keeps its own places and its principal's suspension."""
+    organizations.new_home(db, person)
+    home = db.get_one(Account, person.legacy_account_id)
+    home.suspended_at, home.suspension_reason = org.suspended_at, org.suspension_reason
+    return home
+
+
 def remove_involuntary(db: Session, org_id: uuid.UUID, person_id: uuid.UUID) -> None:
     """SCIM, staff and final erasure have no authority to choose a successor."""
     org = db.get_one(Account, org_id, with_for_update=True, populate_existing=True)
     row = db.get(Membership, (org_id, person_id), populate_existing=True)
     if not row:
         return
-    if (
-        not org.deleted_at
-        and row.role == "owner"
-        and not any(member.role == "owner" for member in other_members(db, org, person_id))
-    ):
-        mark_for_staff(db, org)
     organizations.revoke_issued(db, org_id, person_id)
     db.delete(row)
     audit.record(db, org_id, "membership.removed", person_id)
@@ -97,9 +142,11 @@ def remove_involuntary(db: Session, org_id: uuid.UUID, person_id: uuid.UUID) -> 
     if not org.deleted_at and person.legacy_account_id == org.id:
         org.principal_id = org.email = None
         org.kind = "team"
+        audit.record(db, org.id, "organization.converted", org.id)
         db.flush()
         if not person.deleted_at:
-            organizations.new_home(db, person)
+            replacement_home(db, person, org)
+    settle_team(db, org, involuntary=True)
     if org.id == FOUNDER_ACCOUNT_ID:
         person.founder_granted = False
         if not person.legacy_account_id and not person.deleted_at:
@@ -141,38 +188,89 @@ def assign_owner(
     audit.record(db, org_id, "organization.recovered", person_id, recovery=(staff, reason))
 
 
-def plan_exit(
-    db: Session, settings: Settings, home: Account, person_id: uuid.UUID, value: schema.DeletePerson
-) -> schema.DecisionsRequired | tuple[Account, list[tuple[str, uuid.UUID]]]:
-    """Lock organizations before people, as for member changes and invitations."""
-    rows = list(
-        db.execute(
-            select(Account, Membership)
-            .join(Membership)
-            .where(Membership.person_id == person_id, Account.deleted_at.is_(None))
+def lock_exit(
+    db: Session, person_id: uuid.UUID, value: schema.DeletePerson | None = None
+) -> tuple[Person, dict[uuid.UUID, Account], dict[uuid.UUID, Membership]]:
+    """Lock every organization, including pending restorations, before locking people."""
+    account_ids = select(Membership.account_id).where(Membership.person_id == person_id)
+    orgs = {
+        org.id: org
+        for org in db.scalars(
+            select(Account)
+            .where(Account.id.in_(account_ids))
             .order_by(Account.id)
             .with_for_update()
             .execution_options(populate_existing=True)
         )
-    )
-    person = db.get_one(Person, person_id, with_for_update=True, populate_existing=True)
+    }
+    people = {person_id}
+    if value:
+        choices = {item.person_id for item in value.teams if isinstance(item, schema.HandOver)}
+        if choices:
+            people.update(
+                db.scalars(
+                    select(Membership.person_id).where(
+                        Membership.account_id.in_(orgs), Membership.person_id.in_(choices)
+                    )
+                )
+            )
+    locked = {
+        p.id: p
+        for p in db.scalars(
+            select(Person)
+            .where(Person.id.in_(people))
+            .order_by(Person.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    }
+    person = locked.get(person_id)
+    if not person:
+        raise NotFoundError("person", "")
+    # Creation and invite acceptance take the person lock. Never proceed on
+    # an older membership set or acquire a new organization out of order.
+    members = {
+        m.account_id: m
+        for m in db.scalars(
+            select(Membership)
+            .where(Membership.person_id == person_id)
+            .order_by(Membership.account_id)
+            .execution_options(populate_existing=True)
+        )
+    }
+    if orgs.keys() != members.keys():
+        raise ConflictError("Memberships changed. Try again.")
+    return person, orgs, members
+
+
+def plan_exit(
+    db: Session,
+    settings: Settings,
+    home_id: uuid.UUID,
+    person_id: uuid.UUID,
+    value: schema.DeletePerson,
+) -> schema.DecisionsRequired | tuple[Account, list[uuid.UUID]]:
+    person, orgs, members = lock_exit(db, person_id, value)
+    home = orgs.get(home_id)
+    if not home or home.deleted_at or members[home_id].role != "owner":
+        raise NotFoundError("membership", "")
     if person.deleted_at or home.kind != "personal" or home.principal_id != person.principal_id:
         raise ConflictError("Choose your personal organization.")
     decisions = []
-    alone = []
     exits = []
-    for org, row in rows:
+    for org in orgs.values():
+        if org.deleted_at:
+            continue
+        row = members[org.id]
         others = other_members(db, org, person_id)
         if org.id == home.id and not others:
             continue
         exits.append((org, row))
-        if row.role != "owner" or any(m.role == "owner" for m in others) or org.suspended_at:
+        if row.role != "owner" or any(m.role == "owner" for m in others):
             continue
         if org.id == FOUNDER_ACCOUNT_ID:
             raise ConflictError("Transfer founder access first.")
-        if not others:
-            alone.append(org)
-        else:
+        if others and not org.suspended_at:
             decisions.append(
                 schema.TeamDecision(organization_id=org.id, name=org.name, members=others)
             )
@@ -186,14 +284,10 @@ def plan_exit(
             org.principal_id = org.email = None
             org.kind = "team"
             db.flush()
-            organizations.new_home(db, person)
-            home = db.get_one(Account, person.legacy_account_id)
+            home = replacement_home(db, person, org)
             audit.record(db, org.id, "organization.converted", org.id)
-        if org.suspended_at:
-            remove_involuntary(db, org.id, person.id)
-            continue
         choice = choices.get(org.id)
-        if org in alone or isinstance(choice, schema.CloseTeam):
+        if isinstance(choice, schema.CloseTeam):
             request(db, org.id)
         elif isinstance(choice, schema.HandOver):
             if choice.person_id == person.id:
@@ -201,21 +295,27 @@ def plan_exit(
             recipient = promote(db, settings, org, choice.person_id)
             if not recipient.email:
                 raise ConflictError("Choose a member with a verified email.")
-            mail.append((recipient.email, org.id))
+            notice = uuid.uuid4()
+            db.get_one(Membership, (org.id, recipient.id)).ownership_notice_id = notice
+            mail.append(notice)
             audit.record(db, org.id, "organization.transferred", recipient.id)
-        if not org.deleted_at and row.role != "viewer":
+        if row.role == "owner":
             row.role = "viewer"
             audit.record(db, org.id, "membership.role", person.id, role="viewer")
         organizations.revoke_issued(db, org.id, person.id)
     person.deleted_at = utcnow()
     audit.record(db, home.id, "person.deleted", person.id)
+    for org, _ in exits:
+        settle_team(db, org, involuntary=bool(org.suspended_at))
     return home, mail
 
 
 def cancel_person(db: Session, person_id: uuid.UUID) -> None:
     """Data-rights cancellation restores the personal home only. Transfers stand."""
-    person = db.get_one(Person, person_id, with_for_update=True)
-    home = db.get_one(Account, person.legacy_account_id, with_for_update=True)
+    person, orgs, members = lock_exit(db, person_id)
+    if not person.legacy_account_id or person.legacy_account_id not in orgs:
+        raise ConflictError("Personal account unavailable.")
+    home = orgs[person.legacy_account_id]
     now = utcnow()
     place_retention.restorable(person.deleted_at, now)
     if home.kind != "personal" or home.principal_id != person.principal_id:
@@ -224,9 +324,14 @@ def cancel_person(db: Session, person_id: uuid.UUID) -> None:
     for scene in db.scalars(
         select(Scene)
         .where(Scene.owner_id == home.id, Scene.deleted_at == home.deleted_at)
+        .order_by(Scene.id)
         .with_for_update()
     ):
         place_retention.restore_place(db, scene, now)
+    for account_id, member in members.items():
+        if account_id != home.id and member.role == "owner":
+            member.role = "viewer"
+            audit.record(db, account_id, "membership.role", person.id, role="viewer")
     home.deleted_at = person.deleted_at = None
     audit.record(db, home.id, "person.restored", person.id, person=person.id)
 
@@ -242,25 +347,28 @@ def retire_memberships(db: Session, person: Person, home_id: uuid.UUID) -> None:
 
 
 def request_involuntary(
-    db: Session, settings: Settings, person_id: uuid.UUID, *, staff: uuid.UUID
+    db: Session, settings: Settings, person_id: uuid.UUID, *, staff: uuid.UUID, reason: str
 ) -> datetime:
     """Staff service entry point after staff authentication. The caller commits."""
     if not settings.organizations:
         raise ForbiddenError("Organizations unavailable.")
-    home = db.scalar(
-        select(Account)
-        .join(Person, Person.legacy_account_id == Account.id)
-        .where(Person.id == person_id, Person.principal_id == Account.principal_id)
-        .with_for_update()
-    )
-    if not home or home.id == FOUNDER_ACCOUNT_ID or home.deleted_at:
+    if reason not in {"scim", "suspension", "customer_request"}:
+        raise ConflictError("Choose a staff deletion reason.")
+    person, orgs, _ = lock_exit(db, person_id)
+    home = orgs.get(person.legacy_account_id) if person.legacy_account_id else None
+    if (
+        not home
+        or home.id == FOUNDER_ACCOUNT_ID
+        or home.deleted_at
+        or home.principal_id != person.principal_id
+        or person.deleted_at
+    ):
         raise ConflictError("Personal account unavailable.")
-    person = db.get_one(Person, person_id, populate_existing=True)
     db.info["audit"] = {"actor_kind": "staff", "actor_id": staff}
     retire_memberships(db, person, home.id)
     if other_members(db, home, person.id):
         remove_involuntary(db, home.id, person.id)
         home = db.get_one(Account, person.legacy_account_id)
     person.deleted_at = utcnow()
-    audit.record(db, home.id, "person.deleted", person.id)
+    audit.record(db, home.id, "person.deleted", person.id, recovery=(staff, reason))
     return request(db, home.id, person.deleted_at)

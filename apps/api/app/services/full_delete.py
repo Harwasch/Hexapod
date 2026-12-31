@@ -507,20 +507,21 @@ def finish_accounts(
     done = 0
     from app.services import place_retention
 
+    if audit.enabled(db):
+        from app.services.account_deletion import schedule_empty_teams
+
+        schedule_empty_teams(db, now)
+    personal: ColumnElement[bool] = Account.principal_id.is_not(None)
+    if audit.enabled(db):
+        personal &= (Account.deleted_at <= now - place_retention.RETENTION) | ~select(
+            Person.id
+        ).where(Person.principal_id == Account.principal_id).exists()
     pending = (
         select(Account)
         .where(
             Account.deleted_at.is_not(None),
             or_(
-                (
-                    Account.principal_id.is_not(None)
-                    & (
-                        (Account.deleted_at <= now - place_retention.RETENTION)
-                        | ~select(Person.id)
-                        .where(Person.principal_id == Account.principal_id)
-                        .exists()
-                    )
-                ),
+                personal,
                 (Account.kind == "team")
                 & (Account.deleted_at <= now - place_retention.RETENTION)
                 & ~select(DeletionReceipt.id)
@@ -528,6 +529,7 @@ def finish_accounts(
                 .exists(),
             ),
         )
+        .order_by(Account.id)
         .with_for_update()
     )
     for account in db.scalars(pending):
@@ -563,6 +565,8 @@ def finish_accounts(
             db.execute(delete(InviteDelivery).where(InviteDelivery.account_id == account.id))
             audit.record(db, account.id, "organization.purged", account.id)
         else:
+            if person:
+                audit.record(db, account.id, "person.purged", person.id)
             erase_identity(db, person, addresses)
             audit.record(db, account.id, "account.purged", account.id)
         account.settings = {}
@@ -609,7 +613,9 @@ def erase_identity(db: Session, person: Person | None, addresses: set[str]) -> N
         from app.services.account_deletion import remove_involuntary
 
         for tenant in db.scalars(
-            select(Membership.account_id).where(Membership.person_id == person.id)
+            select(Membership.account_id)
+            .where(Membership.person_id == person.id)
+            .order_by(Membership.account_id)
         ):
             remove_involuntary(db, tenant, person.id)
         db.flush()

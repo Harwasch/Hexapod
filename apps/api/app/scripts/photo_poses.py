@@ -230,9 +230,11 @@ def backfill(
     return Counter(row.status for row in rows)
 
 
-def undo(db: Session, job_id: UUID, *, apply: bool = False) -> int:
+def undo(db: Session, job_id: UUID, *, apply: bool = False, selected: Target | None = None) -> int:
     """Remove one build's rows. Its photos go back to the phone's own positions."""
     current = target(db, job_id, lock=apply)
+    if selected and current != selected:
+        raise ValueError("Photo source unavailable")
     mine = PhotoPose.job_id == job_id
     if current:
         mine = mine & (PhotoPose.capture_id == current.capture)
@@ -245,10 +247,19 @@ def undo(db: Session, job_id: UUID, *, apply: bool = False) -> int:
     return found
 
 
-def recover(db: Session, storage: ObjectStorage, job_id: UUID, *, apply: bool) -> Counter[str]:
+def recover(
+    db: Session,
+    storage: ObjectStorage,
+    job_id: UUID,
+    *,
+    apply: bool,
+    selected: Target | None = None,
+) -> Counter[str]:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         expected = target(db, job_id)
+        if selected and expected != selected:
+            raise ValueError("Photo source unavailable")
         archive = fetch(db, storage, job_id, root)
         db.rollback()  # the archive read above locks its capture
         return backfill(db, job_id, root, archive, apply=apply, expected=expected)
@@ -267,13 +278,25 @@ def main(argv: list[str] | None = None) -> None:
     say = sys.stdout.write
     failed = False
     with get_session_factory()() as db:
+        # Resolve the complete batch before the first per-job commit.
+        selected: dict[UUID, Target | None] = {}
+        if audit.enabled(db):
+            try:
+                selected = {key: target(db, key) for key in args.job}
+            except Exception:
+                raise SystemExit("Photo source unavailable") from None
+            if len({item.owner for item in selected.values() if item}) > 1:
+                raise SystemExit("Choose jobs from one organization")
+            db.rollback()
         for key in args.job:
             try:
                 if args.undo:
-                    count = undo(db, key, apply=args.apply)
+                    count = undo(db, key, apply=args.apply, selected=selected.get(key))
                     say(f"{key}: {'removed' if args.apply else 'would remove'} {count}\n")
                     continue
-                found = recover(db, get_storage(), key, apply=args.apply)
+                found = recover(
+                    db, get_storage(), key, apply=args.apply, selected=selected.get(key)
+                )
             except Exception as error:
                 # A database or validation error quotes the row, and so a position.
                 db.rollback()

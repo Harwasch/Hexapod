@@ -156,8 +156,8 @@ def _publish(
         raise MeshRefusedError("the scan was deleted or moved while publishing")
     if audit.enabled(db) and not active_scan_owner(db, scan, capture_id):
         raise MeshRefusedError("Scan no longer available")
-    job = db.get(Job, job_id)
-    if audit.enabled(db) and job and job.capture_id != capture_id:
+    job = db.get(Job, job_id) if audit.enabled(db) else None
+    if job and job.capture_id != capture_id:
         raise MeshRefusedError("Build unavailable")
     phone = db.get(Sensor, scan.sensor_id, populate_existing=True)
     if not phone or phone.scene_id != head.id or phone.retired:
@@ -234,8 +234,10 @@ def _publish(
                 removed.append(key)
     audit.record(db, head.owner_id, "scan.mesh.published", scan.id)
     db.flush()
-    if not focus and round_of is None and job and job.recipe == "photo-mesh":
-        photo_poses.publish(db, scan, job_id, first, directory)
+    if not focus and round_of is None:
+        job = job or db.get(Job, job_id)
+        if job and job.recipe == "photo-mesh":
+            photo_poses.publish(db, scan, job_id, first, directory)
     return {
         "scene": str(head.id),
         "version": head.version,

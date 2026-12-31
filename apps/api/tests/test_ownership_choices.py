@@ -45,6 +45,7 @@ def test_only_member(api: TestClient, db: Session) -> None:
     assert db.get_one(Person, who).deleted_at
     org = db.get_one(Account, p.owner_id)
     assert p.deleted_at and org.deleted_at == p.deleted_at
+    db.info["audit"] = {"actor_kind": "system"}  # The worker also has organizations on.
     full_delete.finish_accounts(db, utcnow() + timedelta(days=6))
     assert db.get(Person, who)
     assert org.name == "Team"

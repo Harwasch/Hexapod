@@ -271,22 +271,20 @@ def delete_me(
         raise ForbiddenError("The founder account can't be deleted from here.")
     assert caller.owner_id
     account_id = caller.owner_id
-    mail: list[tuple[str, UUID]] = []
+    mail: list[UUID] = []
     if caller.person_id:
         require_fresh_sign_in(caller)
-        org = lock_member(db, caller)
         plan = account_deletion.plan_exit(
-            db, settings, org, caller.person_id, value or schema.DeletePerson()
+            db, settings, account_id, caller.person_id, value or schema.DeletePerson()
         )
         if isinstance(plan, schema.DecisionsRequired):
             return JSONResponse(plan.model_dump(mode="json", by_alias=True), status_code=409)
         home, mail = plan
         account_id = home.id
     when = account_deletion.request(db, account_id)
-    db.flush()
-    for email, team_id in mail:
-        invite_mail.delivery(request).ownership(email, team_id)
     db.commit()
+    if mail:
+        invite_mail.notify_owners(db, settings, request, mail)
     return {"purgeAfter": when.isoformat()}
 
 

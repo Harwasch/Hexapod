@@ -2,6 +2,8 @@
 
 import gzip
 import json
+import logging
+import os
 from pathlib import Path
 from unittest.mock import Mock
 from uuid import UUID
@@ -283,14 +285,96 @@ def test_correction_write_lock(
 
 
 @pytest.mark.parametrize("case", ["deleted", "mismatch"])
-def test_publish_sidecar(db: Session, tmp_path: Path, case: str) -> None:
+def test_publish_sidecar(db: Session, engine: Engine, tmp_path: Path, case: str) -> None:
     _, scan, capture = personal_scan(db)
     _, _, foreign = personal_scan(db)
     key = build(db, foreign.id if case == "mismatch" else capture.id).id
     if case == "deleted":
         scan.deleted_at = utcnow()
     db.add(pose(key, capture.id))
-    db.flush()
+    db.commit()  # release the new job's foreign-key locks before testing publication
     sidecar(tmp_path)
     photo_poses.publish(db, scan, key, False, tmp_path)
     assert db.scalar(select(PhotoPose.frame_us)) == 1
+    # Refusing a mismatched job should never lock the other tenant's capture.
+    with Session(engine) as other:
+        assert other.get_one(Capture, foreign.id, with_for_update={"nowait": True})
+
+
+def test_old_publisher(db: Session, tmp_path: Path) -> None:
+    from app.models.scene import SceneEvent
+
+    head, scan, capture = personal_scan(db)
+    _, moved, _ = personal_scan(db)
+    moved.deleted_at = utcnow()
+    db.add(
+        SceneEvent(
+            scene_id=head.id,
+            time=utcnow(),
+            version=1,
+            kind="departed",
+            element_refs=[],
+            payload={"scan": {"id": str(moved.id), "sensorId": str(scan.sensor_id)}},
+        )
+    )
+    key = build(db, capture.id).id
+    sidecar(tmp_path, key)
+    with pytest.raises(ValueError, match="unavailable"):
+        correction.backfill(db, key, tmp_path)
+
+
+def test_one_command_one_tenant(
+    db: Session, engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy.orm import sessionmaker
+
+    _, _, a = personal_scan(db)
+    _, _, b = personal_scan(db)
+    first = build(db, a.id).id
+    second = build(db, b.id).id
+    db.add_all([pose(first, a.id), pose(second, b.id)])
+    db.commit()
+    monkeypatch.setattr(os, "nice", lambda _: 0)
+    monkeypatch.setattr(correction, "die_first", lambda: None)
+    monkeypatch.setattr(logging, "disable", lambda: None)
+    monkeypatch.setattr(correction, "get_session_factory", lambda: sessionmaker(engine))
+    with pytest.raises(SystemExit) as result:
+        correction.main(["--job", str(first), "--job", str(second), "--apply", "--undo"])
+    assert result.value.code
+    assert set(db.scalars(select(PhotoPose.job_id))) == {first, second}
+    correction.main(["--job", str(first), "--apply", "--undo"])
+    assert list(db.scalars(select(PhotoPose.job_id))) == [second]
+
+
+@pytest.mark.parametrize("action", ["undo", "recover"])
+def test_command_holds_selection(
+    db: Session, engine: Engine, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    from sqlalchemy.orm import sessionmaker
+
+    head, _, capture = personal_scan(db)
+    job_id = build(db, capture.id).id
+    db.add(pose(job_id, capture.id))
+    db.commit()
+    monkeypatch.setattr(os, "nice", lambda _: 0)
+    monkeypatch.setattr(correction, "die_first", lambda: None)
+    monkeypatch.setattr(logging, "disable", lambda: None)
+    monkeypatch.setattr(correction, "get_session_factory", lambda: sessionmaker(engine))
+    storage = Mock()
+    storage.head_object.return_value = None
+    monkeypatch.setattr(correction, "get_storage", lambda: storage)
+    original = getattr(correction, action)
+
+    def transfer(*args: object, **kwargs: object) -> object:
+        head.owner_id = capture.owner_id = GUEST_ACCOUNT_ID
+        db.commit()
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(correction, action, transfer)
+    with pytest.raises(SystemExit) as result:
+        correction.main(
+            ["--job", str(job_id), "--apply"] + (["--undo"] if action == "undo" else [])
+        )
+    assert result.value.code
+    assert db.scalar(select(PhotoPose))
+    storage.head_object.assert_not_called()
