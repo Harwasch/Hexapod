@@ -250,10 +250,14 @@ import Testing
     var f = Fixture()
     f.prime()
     f.showPad = false
+    _ = f.step(0)
+    f.pose.body?.position.y = min(0.6, h - 1)
+    f.telemetry.height = 1 + (f.pose.body?.position.y ?? 0)
+    _ = f.step(0.4)
     f.pose.body?.position.y = h - 1
     f.telemetry.height = h
     f.wish.phase = .land
-    #expect((f.step(0.5).gimbalPitch == -1) == (1.2...2.2).contains(h))
+    #expect((f.step(0.8).gimbalPitch == -1) == (1.2...2.2).contains(h))
   }
 }
 
@@ -273,6 +277,7 @@ import Testing
   #expect(f.step(0.95).landing)
   f.telemetry.attitude?.y = 0
   #expect(f.step(1).landing)
+  #expect(f.step(1.25).sticks == .neutral)
   #expect(f.step(1.51).sticks.forward > 0)
   f.pose.state = .lost
   f.space.distance = 0

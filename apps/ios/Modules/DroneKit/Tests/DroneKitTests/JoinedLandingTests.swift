@@ -42,8 +42,16 @@ private final class ProjectedFloor: FreeSpace, @unchecked Sendable {
       profile.gimbalRange = -1.48...1.05
       profile.halfExtents = [0.14,0.06,0.14]
       profile.wind = 0.45
-      var f = Fixture(core: testCore(profile, padPicture: .notConnected))
+      profile.lens.fx = 0.55
+      profile.lens.fy = 0.55 * 16 / 9
+      let controls = testControls
+      var core = FlightGuardCore(profile: profile, controls: controls)
+      let draft = testDraft()
+      let shown = core.previewMission(draft, at: 0)!
+      #expect(core.confirmByPersonPress(shown, current: draft, using: controls, at: 0) != nil)
+      var f = Fixture(core: core)
       f.prime()
+      _ = f.step(0)
       let floor = ProjectedFloor()
       floor.pitch = -50 * .pi / 180
       f.pose.velocityError = 0.01
@@ -125,12 +133,13 @@ private final class ProjectedFloor: FreeSpace, @unchecked Sendable {
   var f = Fixture()
   f.prime()
   f.showPad = false
+  _ = f.step(-0.1)
   f.pose.body?.position.y = 0.9
   f.telemetry.height = 1.9
   f.wish.phase = .land
   var looks = 0, previous = false
   for tick in 0...400 {
-    let steep = f.step(Double(tick)/20).gimbalPitch == -1
+    let steep = f.step(0.5 + Double(tick)/20).gimbalPitch == -1
     if steep && !previous { looks += 1 }
     previous = steep
   }
@@ -147,24 +156,25 @@ private final class ProjectedFloor: FreeSpace, @unchecked Sendable {
     profile.wind = 0.45
     var f = Fixture(core: testCore(profile))
     f.prime()
+    _ = f.step(0)
     f.pose.error = 0.01
     f.pose.velocityError = 0.02
     f.pose.body?.position.y = height - 1
     f.telemetry.height = height
     f.showPad = false
     f.wish.phase = .land
-    let pitch = f.step(0).gimbalPitch ?? 0
-    var image = PadImage(time: 1.5, position: [0,height-1,0])
+    let pitch = f.step(0.5).gimbalPitch ?? 0
+    var image = PadImage(time: 2, position: [0,height-1,0])
     image.camera.rotation = [sin(pitch/2),0,0,cos(pitch/2)]
     image.frame.lens = profile.lens
     image.width = 0.70
     image.air = 3
     f.pose.camera = image.camera
-    f.pose.time = 1.5
+    f.pose.time = 2
     f.telemetry.gimbalPitch = pitch
-    f.telemetry.receivedAt = 1.6
-    let d = f.core.step(now: 1.6, wish: f.wish, pose: f.pose, telemetry: f.telemetry,
-      pictureAt: 1.5, space: f.space, appAt: 1.6, returnSeconds: 1, landingView: image.match())
+    f.telemetry.receivedAt = 2.1
+    let d = f.core.step(now: 2.1, wish: f.wish, pose: f.pose, telemetry: f.telemetry,
+      pictureAt: 2, space: f.space, appAt: 2.1, returnSeconds: 1, landingView: image.match())
     #expect((d.action == .land && !d.needsHelp) == (height == 1.9))
   }
 }
@@ -239,4 +249,81 @@ private final class ProjectedFloor: FreeSpace, @unchecked Sendable {
   f.pose.state = .lost
   #expect(f.step(6).action == .none)
   #expect(f.step(10).action == .land)
+}
+
+private actor PadDrone: Drone {
+  nonisolated let profile: DroneProfile
+  private(set) var target = 0.0
+  private(set) var landed = false
+  init() {
+    var p = testProfile
+    p.lens.fx = 0.55
+    p.lens.fy = 0.55 * 16 / 9
+    p.gimbalRange = -1.48...1.05
+    p.halfExtents = [0.14,0.06,0.14]
+    p.wind = 0.45
+    profile = p
+  }
+  func connect() -> AsyncStream<DroneEvent> { AsyncStream { $0.finish() } }
+  func disconnect() {}
+  func takeOff() {}
+  func land() { landed = true }
+  func forceLand() { Issue.record("Unexpected override") }
+  func setSticks(_ sticks: Sticks) {}
+  func setGimbal(pitch: Double) { target = pitch }
+  func setRecording(_ on: Bool) {}
+}
+
+@Test func appDefaultGuardReachesFloorWithActualGimbalCommands() async throws {
+  // Exercise Mission.swift's exact factory call, including the default
+  // connection and independent actor watchdog. The plant is simulated.
+  for height in [1.3, 1.45, 1.9] {
+    let aircraft = PadDrone()
+    let controls = MissionControls(aircraftCeiling: 10, legalCeiling: 10, tieError: 0)
+    let pilot = FlightGuard(drone: aircraft, controls: controls)
+    let draft = testDraft()
+    let shown = try #require(await pilot.previewMission(draft))
+    try #require(await pilot.confirmByPersonPress(shown, current: draft, using: controls) != nil)
+    func now() -> Double { ProcessInfo.processInfo.systemUptime }
+    func frame(_ stamp: Double, _ h: Double, _ pitch: Double, _ phase: FlightWish.Phase) async {
+      let floor = ProjectedFloor()
+      floor.pitch = pitch
+      floor.look(height: h, time: stamp)
+      let pose = PoseEstimate(time: stamp, state: .locked,
+        body: Pose(position: [0,h-1,0], rotation: [0,0,0,1]), error: 0.01, confidence: 1,
+        velocityError: 0.01)
+      await pilot.observe(.init(receivedAt: stamp, flight: h == 0 ? .grounded : .flying,
+        motorsOn: h > 0, batteryPercent: 90, height: h, velocity: .zero, attitude: .zero))
+      await pilot.update(wish: .init(phase: phase, gimbalPitch: -1.48), pose: pose,
+        pictureAt: stamp, space: floor, returnSeconds: 1)
+    }
+    await frame(now() - 0.25, 0, 0, .hover)
+    await frame(now(), 0, 0, .hover)
+    try await pilot.takeOff()
+    let start = now()
+    var pitch = 0.0
+    var last = start
+    while now() - start < 7 {
+      try await Task.sleep(for: .milliseconds(25))
+      let time = now()
+      let target = await aircraft.target
+      let rate = 1.5 * (time - last)
+      pitch += min(rate, max(-rate, target - pitch))
+      last = time
+      let h = min(height, (time - start) * 1.4)
+      await frame(time, h, pitch, h < height ? .goHome : .land)
+      if await aircraft.landed { break }
+    }
+    let decision = await pilot.decision
+    #expect(await aircraft.landed)
+    #expect(decision?.mapOnly == true && decision?.helpReason == nil)
+    // Finish the actor's independent watchdog with ground telemetry.
+    let end = now()
+    while now() - end < 2 {
+      await frame(now(), 0, 0, .hover)
+      try await Task.sleep(for: .milliseconds(60))
+      if await pilot.decision?.landed == true { break }
+    }
+    #expect(await pilot.decision?.landed == true)
+  }
 }
