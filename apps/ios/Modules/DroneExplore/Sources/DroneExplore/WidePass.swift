@@ -14,6 +14,12 @@ struct WidePass {
   var strips = [Strip]()
   var observed = Detail()
   var near = false
+  var crossingFrom: Flat?
+  var cameraBias = 0.0
+  var triedSince: Double?
+  var legStart = Point.zero
+  var lastHeadingError = Double.infinity
+  var blockedSide: Flat?
   var closeHeight = 0.0
   var nextShortcut = 0.0
   var lastAnchor: Point?
@@ -37,6 +43,7 @@ struct WidePass {
   mutating func replace(with mission: Mission, ceiling: Double) {
     lanes = []
     strips = []
+    blockedSide = nil
     near = false
     closest = .infinity
     desiredHeight = max(home.y, min(ceiling - 2.8, home.y + 8.5))
@@ -52,7 +59,7 @@ struct WidePass {
       let long = xs.max()! - xs.min()! >= zs.max()! - zs.min()!
       let a = long ? xs : zs
       let b = long ? zs : xs
-      let inset = min(8, (a.max()! - a.min()!) * 0.09)
+      let inset = min(5, (a.max()! - a.min()!) * 0.09)
       let left = a.min()! + inset
       let right = a.max()! - inset
       let lo = b.min()!
@@ -79,11 +86,12 @@ struct WidePass {
       near = !strips.contains { !$0.near }
       let index = strips.first { $0.near == near }!.area
       var best = -Double.infinity
-      var winner = 0
+      var winner = strips.firstIndex { $0.near == near && $0.area == index }!
       for i in strips.indices where strips[i].near == near && strips[i].area == index {
         let result = strips[i].value(from: p, observed: observed, speed: speed)
         guard let begin = result.waypoints.first else { continue }
         let leg = begin - p.flat
+        if let blockedSide, (blockedSide * leg).sum() > 1 { continue }
         // Charge the transit between strips separately. Avoid skipping
         // the clear adjacent aisle to pursue a distant high-gain strip.
         let cost = result.score / (1 + (leg * leg).sum() / 80)
@@ -94,7 +102,14 @@ struct WidePass {
         }
       }
       strips.remove(at: winner)
-      if best <= 0 { lanes = [] }
+      if best <= 0 {
+        lanes = []
+      } else {
+        crossingFrom = p.flat
+        cameraBias = 0
+        legStart = p
+        triedSince = nil
+      }
     }
   }
 
@@ -193,7 +208,18 @@ struct WidePass {
       let flat = lane - p.flat
       let run = (flat * flat).sum().squareRoot()
       if run < 0.65 {
+        if lanes.count == 2 {
+          // Aim the longer axis of the frame into new territory on
+          // an outside strip. Flight direction stays on the proved line.
+          let d = lanes[1] - p.flat
+          let lateral = Flat(-d.y, d.x)
+          let side = ((p.flat - home.flat) * lateral).sum()
+          let length = (d * d).sum().squareRoot()
+          cameraBias = abs(side) > 2 * length ? (side > 0 ? 0.53 : -0.53) : 0
+        }
         lanes.removeFirst()
+        legStart = p
+        triedSince = nil
         closest = .infinity
         advanced = now
         turnUntil = now + 0.5
@@ -212,14 +238,20 @@ struct WidePass {
     }
     // A camera need not turn through 180 degrees when backing up
     // through a freshly mapped lane. Keep observing the same landmarks.
-    let bearing = atan2(delta.x, -delta.z)
+    let bearing = atan2(delta.x, -delta.z) + (returning ? 0 : cameraBias)
     let angle =
       hypot(delta.x, delta.z) > 1 && !(returning && abs(wrapped(bearing - body.yaw)) > 2.65)
       ? bearing : body.yaw
     let turn = wrapped(angle - body.yaw)
     if abs(turn) > 0.12 || now < turnUntil {
+      if abs(turn) < lastHeadingError - 0.08 {
+        advanced = now
+        lastHeadingError = abs(turn)
+      }
       return .init(phase: .turn, turn: max(-0.85, min(0.85, turn * 1.5)), gimbalPitch: -0.08)
     }
+    lastHeadingError = .infinity
+    if triedSince == nil { triedSince = now }
     var direction = delta / range
     func limit(_ v: Point) -> Double {
       var best = 0.0
@@ -251,13 +283,33 @@ struct WidePass {
         direction = v
       }
     }
-    if !returning, speed < 0.38, lanes.count == 2, now - advanced > 1.2 {
+    // Count only actual attempts to progress. A slow turn or an
+    // initial cautious lift says nothing about the next swath.
+    let pinched = now - max(advanced, triedSince ?? now) > 1.2 && speed < 0.38
+    if !returning && pinched && (legStart - p).length > 4 && lanes.count == 1 {
+      lanes = []
+      advanced = now
+      closest = .infinity
+      return hover
+    }
+    if !returning, pinched, lanes.count == 2 {
       // Survey along the usable side of a blocked connector. Ignore
       // a phantom diagonal through the next bank of equipment.
       let across = lanes[1] - lanes[0]
       let end = lanes[1]
       let aim = abs(across.x) > abs(across.y) ? Flat(end.x, p.z) : Flat(p.x, end.y)
-      lanes = [aim]
+      let axis = across / (across * across).sum().squareRoot()
+      let step = Flat(-axis.y, axis.x)
+      let crossed = ((p.flat - (crossingFrom ?? p.flat)) * step).sum()
+      let toward = ((lanes[0] - p.flat) * step).sum()
+      blockedSide = toward > 0 ? step : -step
+      legStart = p
+      triedSince = nil
+      if abs(crossed) < 2.25 {
+        lanes = []
+      } else {
+        lanes = [aim]
+      }
       closest = .infinity
       advanced = now
       return hover
