@@ -43,6 +43,7 @@ def request(db: Session, account_id: uuid.UUID, now: datetime | None = None) -> 
     for place in db.scalars(
         select(Scene)
         .where(Scene.owner_id == account_id, Scene.deleted_at.is_(None))
+        .order_by(Scene.id)
         .with_for_update()
     ):
         place_retention.delete_place(db, place, now)
@@ -119,6 +120,14 @@ def other_members(db: Session, org: Account, person_id: uuid.UUID) -> list[schem
     ]
 
 
+def replacement_home(db: Session, person: Person, org: Account) -> Account:
+    """A converted shared home keeps its own places and its principal's suspension."""
+    organizations.new_home(db, person)
+    home = db.get_one(Account, person.legacy_account_id)
+    home.suspended_at, home.suspension_reason = org.suspended_at, org.suspension_reason
+    return home
+
+
 def remove_involuntary(db: Session, org_id: uuid.UUID, person_id: uuid.UUID) -> None:
     """SCIM, staff and final erasure have no authority to choose a successor."""
     org = db.get_one(Account, org_id, with_for_update=True, populate_existing=True)
@@ -136,7 +145,7 @@ def remove_involuntary(db: Session, org_id: uuid.UUID, person_id: uuid.UUID) -> 
         audit.record(db, org.id, "organization.converted", org.id)
         db.flush()
         if not person.deleted_at:
-            organizations.new_home(db, person)
+            replacement_home(db, person, org)
     settle_team(db, org, involuntary=True)
     if org.id == FOUNDER_ACCOUNT_ID:
         person.founder_granted = False
@@ -275,9 +284,7 @@ def plan_exit(
             org.principal_id = org.email = None
             org.kind = "team"
             db.flush()
-            organizations.new_home(db, person)
-            home = db.get_one(Account, person.legacy_account_id)
-            home.suspended_at, home.suspension_reason = org.suspended_at, org.suspension_reason
+            home = replacement_home(db, person, org)
             audit.record(db, org.id, "organization.converted", org.id)
         choice = choices.get(org.id)
         if isinstance(choice, schema.CloseTeam):
@@ -317,6 +324,7 @@ def cancel_person(db: Session, person_id: uuid.UUID) -> None:
     for scene in db.scalars(
         select(Scene)
         .where(Scene.owner_id == home.id, Scene.deleted_at == home.deleted_at)
+        .order_by(Scene.id)
         .with_for_update()
     ):
         place_retention.restore_place(db, scene, now)

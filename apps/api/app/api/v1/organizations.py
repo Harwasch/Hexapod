@@ -170,6 +170,7 @@ def cancel_deletion(caller: SignedIn, db: DbSession) -> schema.OrganizationRead:
     for place in db.scalars(
         select(Scene)
         .where(Scene.owner_id == org.id, Scene.deleted_at == org.deleted_at)
+        .order_by(Scene.id)
         .with_for_update()
     ):
         place_retention.restore_place(db, place, now)

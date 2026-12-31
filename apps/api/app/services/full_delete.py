@@ -511,7 +511,7 @@ def finish_accounts(
         from app.services.account_deletion import schedule_empty_teams
 
         schedule_empty_teams(db, now)
-    personal = Account.principal_id.is_not(None)
+    personal: ColumnElement[bool] = Account.principal_id.is_not(None)
     if audit.enabled(db):
         personal &= (Account.deleted_at <= now - place_retention.RETENTION) | ~select(
             Person.id
@@ -529,6 +529,7 @@ def finish_accounts(
                 .exists(),
             ),
         )
+        .order_by(Account.id)
         .with_for_update()
     )
     for account in db.scalars(pending):

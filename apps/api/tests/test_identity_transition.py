@@ -106,6 +106,10 @@ def test_legacy_return(api: TestClient, db: Session, method: str) -> None:
         organizations.check_sync(db, s)
         db.commit()
         assert organizations.sync(db, s, write=True) == 0
+        assert (
+            db.scalar(select(Person.email).where(Person.legacy_account_id == UUID(new_home)))
+            == "second@example.com"
+        )
     after = profile(api, b)
     assert after["id"] != before["id"]
     assert after["email"] == "second@example.com" and after["homeOrganizationId"] == new_home

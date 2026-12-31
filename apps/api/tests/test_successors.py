@@ -1,5 +1,6 @@
 """A departing owner chooses the successor. Notice delivery follows the commit."""
 
+from typing import Any
 from uuid import UUID
 
 import pytest
@@ -47,6 +48,7 @@ def test_named_owner(api: TestClient, db: Session, sent: list[str], variant: str
     if variant == "explicit":
         assert r.status_code == 202
         assert calls == [("c@example.com", org)]
+        assert db.get_one(Membership, (org, me)).role == "viewer"
     else:
         assert r.status_code == (404 if variant == "deleted" else 409)
         assert not calls
@@ -59,13 +61,27 @@ def test_named_owner(api: TestClient, db: Session, sent: list[str], variant: str
 
 
 @pytest.mark.parametrize("mode", ["success", "offline", "missing", "demoted", "deleted", "off"])
-def test_notice(api: TestClient, db: Session, sent: list[str], mode: str, engine: Engine) -> None:
+def test_notice(
+    api: TestClient,
+    db: Session,
+    sent: list[str],
+    mode: str,
+    engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     a = home(api)
     me = UUID(profile(api, a)["id"])
     t = team(api, a)
     org = UUID(t["X-Organization"])
     recipient = UUID(profile(api, join(api, sent, t, "b", "admin"))["id"])
     observed: list[bool] = []
+    original = invite_mail.notify_owners
+
+    def notify(session: Session, *args: Any) -> None:
+        assert not session.in_transaction()
+        original(session, *args)
+
+    monkeypatch.setattr(invite_mail, "notify_owners", notify)
 
     class Mail:
         def ownership(self, email: str, team_id: UUID) -> None:
@@ -148,6 +164,7 @@ def test_random_source(
     api: TestClient, db: Session, sent: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import secrets
+
     from tests.test_organization_rules import place
     from tests.test_organizations import issue
 

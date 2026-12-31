@@ -103,7 +103,9 @@ def test_crossed_homes(api: TestClient, db: Session, engine: Engine, sent: list[
             assert [r.result().status_code for r in requests] == [202, 202]
     finally:
         event.remove(engine, "before_cursor_execute", synchronize)
-    assert len(queries) == 2 and all("ORDER BY accounts.id" in sql for sql in queries)
+    assert len(queries) == 2 and all(
+        "ORDER BY accounts.id" in sql and "DESC" not in sql for sql in queries
+    )
     assert not db.scalar(
         select(Account).where(Account.kind == "team", Account.deleted_at.is_(None))
     )
