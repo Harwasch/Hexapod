@@ -24,6 +24,8 @@ struct DTState {
   double candidateTime = -1e10;
   bool recovering = false;
   std::optional<Pose> trusted;
+  double proposedTime = -1e10;
+  Pose proposal;
   V candidateCorrection{};
   Chain chain;
   std::optional<Registration> search;
@@ -62,6 +64,7 @@ void dt_reset(DTState *s) {
   s->guide = {};
   s->recovering = false;
   s->trusted.reset();
+  s->proposedTime = -1e10;
   s->candidateTime = -1e10;
   s->field = {};
   s->retry = false;
@@ -512,8 +515,10 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
       auto fixed = lock(global.pose, 4);
       if (fixed.count())
         return fixed;
-      if (!guess.valid)
-        flow = global;
+      if (!guess.valid) {
+        s.drift = 0;
+        return global;
+      }
     }
   }
   error = std::max(error, s.spinError);
@@ -548,7 +553,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   auto armOffset = flip(prior.offset);
   auto oldCentre = s->guide.centre.p - s->guide.centre.q * armOffset;
   auto guess = s->guide.advance(prior, time);
-  if (s->last && time - s->last->time <= .24 && s->interval > 0 && !prior.grounded) {
+  if (s->last && time - s->last->time <= .24 && s->interval > 0 && !prior.grounded && s->chain.connected) {
     const Pose &prev = s->last->pose;
     const double dt = time - s->last->time;
     Pose optical = prev;
@@ -586,22 +591,31 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   s->usablePicture = true;
   double error = 0;
   auto fit = update(*s, frame, time, error, guess);
-  // On a wide loop a single resection cannot reset the gauge.
-  // Verify its correction on a subsequent independent picture.
-  // A large or inconsistent correction remains an unconfirmed guess.
-  if (s->chain.commonVariance >= .01 && !s->control && !s->mapped && s->drift == 0 &&
-      !prior.grounded && fit.support()) {
+  // A global resection after loss can lie outside the old search
+  // budget. Hold it privately until a second strong exposure agrees.
+  // Check physical continuity again at publication in Tracker.swift.
+  bool distant = !s->last && s->trusted && norm(fit.pose.p - s->trusted->p) > .15;
+  if (!s->control && !s->mapped && !prior.grounded && fit.support() &&
+      (distant || (s->chain.commonVariance >= .01 && s->drift == 0))) {
     V correction = fit.pose.p - guess.camera.p;
-    if (!guess.valid || fit.cells < 6 || fit.count() < 32 || fit.rms > 1.25 ||
-        incompatible(fit.pose, guess.camera)) {
+    bool predicted = guess.valid && !incompatible(fit.pose, guess.camera);
+    double dt = time - s->proposedTime;
+    bool continuous = dt > 0 && dt <= .35 &&
+                      norm(fit.pose.p-s->proposal.p) < .045 + dt * 1.5 &&
+                      norm((fit.pose.q.inverse()*s->proposal.q).v) < .025 + dt;
+    bool repeated = predicted && time - s->candidateTime <= .35 &&
+                    norm(correction - s->candidateCorrection) < .035;
+    if (fit.cells < 6 || fit.count() < 32 || fit.rms > 1.25) {
       fit = {};
-      s->candidateTime = -1e10;
+      s->candidateTime = s->proposedTime = -1e10;
     } else {
-      bool repeated =
-          time - s->candidateTime <= .35 && norm(correction - s->candidateCorrection) < .035;
-      s->candidateTime = time;
+      s->candidateTime = predicted ? time : -1e10;
       s->candidateCorrection = correction;
-      if (!repeated) {
+      s->proposedTime = time;
+      s->proposal = fit.pose;
+      if (!predicted && !continuous) {
+        fit = {};
+      } else if (!repeated && !continuous && s->chain.commonVariance >= .01) {
         s->mapped = true;
         s->drift = std::sqrt(s->chain.commonVariance);
       }
@@ -616,15 +630,11 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
       change = guess.camera.p - guess.camera.q * armOffset - oldCentre;
     // Visual scale uncertainty is not calibrated away by agreeing
     // velocity packets. A reversal cannot erase a correlated bias.
+    if (s->mapped)
+      s->chain.scaleNoise = std::max(s->chain.scaleNoise, s->local.scale);
     s->chain.step(change, 0);
     if (s->mapped || s->drift > 0)
       s->drift = std::max(s->drift, s->chain.sigma());
-  }
-  if (!s->last && s->trusted && fit.support() && norm(fit.pose.p - s->trusted->p) > .15 &&
-      !s->control && !s->mapped) {
-    // A global match across a blackout is a proposal, not a jump.
-    if (!guess.valid || incompatible(fit.pose, guess.camera))
-      fit = {};
   }
   if (guess.valid)
     s->pair = Observation{frame, guess.camera, {}, time};
@@ -944,6 +954,8 @@ void dt_commit(DTState *s, double time, double sigma, int trusted) {
       s->local.metric >= 15 && norm(s->local.fit.pose.p - s->last->pose.p) < .025) {
     auto &v = c.recent.back();
     for (auto m : s->local.landmarks) {
+      if (m.scaleSigma == 0)
+        continue;
       if (v.points.size() >= 260)
         break;
       auto q = v.pose.local(m.point);

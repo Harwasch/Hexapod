@@ -106,13 +106,15 @@ struct Chain {
   // Local matches can constrain motion relative to it but cannot
   // observe it. Even a return to a local key must retain this floor.
   double commonVariance = 0, gainDistance = 0, sinceSpin = 0;
+  double scaleNoise = .03;
   double growth(double d, double calibrated) const {
-    double increment = d * std::max(.003, .03 * std::exp(-calibrated));
+    double increment = d * std::max(scaleNoise, .03 * std::exp(-calibrated));
     return .00012 * d + increment * (2 * gainDistance + increment);
   }
   void commit(double time, double sigma, bool anchored) {
     if (anchored) {
       sinceSpin = gainDistance = commonVariance = 0;
+      scaleNoise = .03;
     }
     commonVariance = std::max(commonVariance, sigma * sigma);
     if (!recent.empty() && recent.back().time == time)
@@ -186,14 +188,14 @@ struct Chain {
   void step(V delta, double calibrated) {
     double d = norm(delta);
     commonVariance += growth(d, calibrated);
-    gainDistance += d * std::max(.003, .03 * std::exp(-calibrated));
+    gainDistance += d * std::max(scaleNoise, .03 * std::exp(-calibrated));
     sinceSpin += d;
     // Shared scale error grows linearly. It cannot be divided down
     // by the number of observed rays. Use a wider prior while metric
     // chords are too short to estimate the speed calibration.
     // A common velocity gain acts on the displacement vector. When
     // reversing it cancels, while independent noise grows on both legs.
-    scaleDrift = scaleDrift + delta * std::max(.003, .03 * std::exp(-calibrated));
+    scaleDrift = scaleDrift + delta * std::max(scaleNoise, .03 * std::exp(-calibrated));
     length += d;
     // Independent short-baseline triangulation noise is accumulated in
     // variance. Shared scale/heading error is added separately below.
@@ -434,6 +436,7 @@ struct Local {
   Fit fit;
   Matches landmarks;
   int metric = 0;
+  double scale = 0;
   bool partial = false;
   double portion = 0;
 };
@@ -461,6 +464,9 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
   if (measured.count() >= 15 && measured.cells >= 4 && norm(measured.pose.p - pose.p) < 0.07 &&
       norm((measured.pose.q.inverse() * pose.q).v) < 0.035) {
     result.metric = measured.count();
+    for (const auto &m : measured.inliers)
+      result.scale += m.scaleSigma * m.scaleSigma;
+    result.scale = std::sqrt(result.scale / result.metric);
     pose = measured.pose;
     result.fit = std::move(measured);
     result.fit.rms = result.fit.rms * result.fit.rms * result.metric;
@@ -471,7 +477,7 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
     if (&v == &last)
       break;
     double d = norm(v.pose.p - pose.p);
-    if (!v.points.empty() && d > .065 && d < 0.35 && norm((v.pose.q.inverse() * pose.q).v) < .12) {
+    if (!v.points.empty() && d > .065 && d < .60 && norm((v.pose.q.inverse() * pose.q).v) < .18) {
       base = &v;
       break;
     }
@@ -533,7 +539,7 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
           trace(older, pose, ray, patch).pixel.x > 0)
         confirmed++;
     }
-    if (mid && (a.rho == 0 || a.disparity < 2.5) && b.disparity >= 6)
+    if (mid && b.disparity >= 6 && a.disparity < .4 * b.disparity)
       a = trace(*mid, pose, ray, patch);
     if (a.rho == 0 || a.disparity < 2.5 || b.rho == 0 || b.disparity < 6 ||
         std::abs(a.rho - b.rho) > .18 * b.rho)
@@ -548,7 +554,12 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
     fit.rms += frame.k.project(r).squared(p);
     // A stereo point inherits the worse endpoint. Never treat a
     // re-observation of this stretch as independent scale evidence.
-    result.landmarks.push_back({point, p, std::sqrt(chain.commonVariance)});
+    // One pixel of correspondence error, plus the differential
+    // baseline error of two endpoints (10 mm each). Preserve it as
+    // common scale uncertainty when this cohort carries the camera.
+    double length = norm(base->pose.p - pose.p);
+    double scale = std::hypot(1. / b.disparity, std::sqrt(.0002) / length);
+    result.landmarks.push_back({point, p, std::sqrt(chain.commonVariance), scale});
   }
   int cells = 0;
   for (bool x : occupied)
@@ -573,8 +584,17 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
     fit.bearings = valid;
     fit.rms += residual;
   }
-  for (int i = 0; i < result.metric && result.landmarks.size() < 180; i++)
-    result.landmarks.push_back(fit.inliers[i]);
+  // Preserve long-lived ranges instead of retriangulating the entire
+  // map through each new short, correlated baseline. Reserve at least
+  // one third of the slots for points entering at the edges.
+  Matches keep;
+  int older = std::min(120, result.metric);
+  for (int i = 0; i < older; ++i)
+    keep.push_back(fit.inliers[i * result.metric / older]);
+  size_t fresh = std::min<size_t>(180 - older, result.landmarks.size());
+  for (size_t i = 0; i < fresh; ++i)
+    keep.push_back(result.landmarks[i * result.landmarks.size() / fresh]);
+  result.landmarks = std::move(keep);
   fit.rms = std::sqrt(fit.rms / std::max(1, fit.count() + fit.bearings));
   return result;
 }
