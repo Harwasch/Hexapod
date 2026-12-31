@@ -12,7 +12,9 @@ These are release procedures. Keep approvals, configuration values, evidence and
 
 ## Tenant isolation
 
-0082 adds an invoker function. It leaves policy activation to an operator. At integration point its predecessor to the release head. Check a forward upgrade and a read and write from the previous release before switching over.
+0082 adds an invoker function. It leaves policy activation to an operator. Upgrade 0091 through 0077, 0078, 0079, 0080, 0081 and 0082 on a direct connection. Use the [prepared return](ACCOUNTS_GO_LIVE.md) for the previous runtime. Before starting, close outside reporting sessions that prepare `SELECT *` against tables gaining columns. PostgreSQL requires a fresh plan for a changed result shape. Reconnect them afterwards. Test the previous runtime’s reads, writes and workers on an upgraded copy.
+
+The installer takes the required table locks without waiting in a queue. If a long reader prevents the initial step, finish the query or backup first. Retry with the same command after any interruption. A completed metadata step, batch or index can remain in place before its revision number advances. Do not stamp the database manually. Validate ownership again before enabling teams.
 
 1. On a database with no overlapping policies, provision the dedicated `teloverse_tenant` NOLOGIN role with no ownership, memberships, superuser, create or bypass powers. Use a dedicated application login with no inherited role privileges. Allow it to SET ROLE to this role without inheritance. Keep the migration, identity, retention and worker credentials separate. Verify the public schema is writable only by trusted migration roles.
 2. In `apps/api`, run `uv run alembic upgrade head`, then as table owner run `uv run python -m app.scripts.tenant_security install` against the direct URL. Use a low lock timeout in a change window. The installer refuses overlapping policies. Check the scope list against all tenant tables in the combined release. Check each role's effective grants including memberships and PUBLIC. Rerun the policy coverage and restore drills on that schema.

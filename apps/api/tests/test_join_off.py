@@ -39,3 +39,17 @@ def test_rollback_absence(locked: TestClient) -> None:
         result = locked.request(method, "/api/v1/privacy/" + name)
         assert result.status_code == absent.status_code == 404
         assert result.content == absent.content
+
+
+def test_previous_image_path() -> None:
+    """The prepared rollback uses the same database installer as a normal release."""
+    import tomllib
+    from pathlib import Path
+
+    root = Path("../..")
+    config = tomllib.loads((root / "fly.toml").read_text())
+    assert config["deploy"]["release_command"] == "alembic upgrade head"
+    assert all("alembic" not in startup for startup in config["processes"].values())
+    guide = (root / "docs/ACCOUNTS_GO_LIVE.md").read_text()
+    assert "`codex/accounts-way-back`" in guide and "`alembic upgrade head`" in guide
+    assert "--skip-release-command" not in guide
