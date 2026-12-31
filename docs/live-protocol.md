@@ -592,6 +592,13 @@ block is empty now. The same bytes are stored as `mesh:<sensor>:<anchor>`. While
 viewer ignores that sensor's `mesh` and `mesh.preview.v1`, and goes back to them after 20 s
 without one.
 
+**Corrected path.** Topic `path.v1`, lossy, from a `worker:` participant to viewers only, after each
+depth the builder fused: JSON with `sensor`, `ms`, `told` and `centre` (three metres each), `swing`
+(xyzw) and `factor`. A phone's own path can come out short, so the fused surface and the stored photos
+stand on a corrected one. A viewer draws the phone's live camera, video and stills there too: place
+`centre + factor * swing(place - told)`, turn `swing * turn`. No message, no change. The phone itself,
+its recording and the finished build keep the phone's own poses.
+
 **Finer depth.** Topic `depth.fine.v1`, reliable, five a second while a scan records, from the
 phone for the fused surface: `<BQHH11f` (version 1, exposure ms, width, height, pose, lens as
 fractions of the picture), then a raw deflate stream. It holds two planes, all low bytes and then

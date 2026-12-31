@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
 
+from buildup.track import Track
 from link import ms
 from protocol import Packet
 
@@ -32,6 +33,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 TOPIC = "shape.v1"
+#: Where the phone really is, for what a viewer draws at the phone's own pose.
+PATH = "path.v1"
 #: Finer depth with its own pose and lens, and what the LiDAR is sure of (LiveLink FineDepth.swift).
 FINE = "depth.fine.v1"
 #: While these come, the 80 x 60 preview depths of the same phone are not needed, ms.
@@ -182,6 +185,8 @@ class Look:
 @dataclass
 class Subject:
     volume: Volume
+    # Where the phone really was, by its LiDAR. Surface and photos both stand on it.
+    track: Track = field(default_factory=Track)
     waiting: deque[Look] = field(default_factory=lambda: deque(maxlen=WAITING))
     # Worker ms of the last finer depth.
     fine: int = -FRESH
@@ -204,6 +209,8 @@ class Shapes:
     make: Callable[[], Volume]
     archive: MeshArchive
     send: Callable[[bytes], Awaitable[None]]
+    # Tells viewers the newest correction of a phone's path.
+    tell: Callable[[bytes], Awaitable[None]] | None = None
     subjects: dict[str, Subject] = field(default_factory=dict)
     # The phone's own batches stored in this scan before its first depth.
     early: dict[str, set[int]] = field(default_factory=dict)
@@ -244,6 +251,11 @@ class Shapes:
         subject.fine = ms()
         self.take(subject, look)
 
+    def place(self, sensor: str, stamp: int, pose: np.ndarray) -> np.ndarray:
+        """Where the camera really was, on the same path as this sensor's surface."""
+        subject = self.subjects.get(sensor)
+        return subject.track.place(stamp, pose) if subject else pose
+
     def subject(self, sensor: str) -> Subject:
         subject = self.subjects.get(sensor)
         if subject is None:
@@ -267,7 +279,7 @@ class Shapes:
             if pose is None and camera:
                 pose = self.pose(camera, look.ms)
             if pose is not None:
-                frames.append((pose, look.k, look.depth, look.weight, look.sure))
+                frames.append((look.ms, pose, look.k, look.depth, look.weight, look.sure))
             elif camera and ms() - look.came < PATIENCE:
                 subject.waiting.append(look)
         return frames
@@ -293,8 +305,9 @@ class Shapes:
     def work(self, subject: Subject, frames: list[tuple], final: bool) -> list[tuple[Coords, Mesh]]:
         """Off the loop: it also carries the phones."""
         began = time.perf_counter()
-        for frame in frames:
-            subject.volume.integrate(*frame)
+        for stamp, told, k, depth, weight, sure in frames:
+            pose = subject.track.add(stamp, told, k, depth, sure)
+            subject.volume.integrate(pose, k, depth, weight, sure)
         found: list[tuple[Coords, Mesh]] = []
         while more := subject.volume.dirty(4 * BLOCKS):
             found += [(b, (v, t)) for b, v, t in more]
@@ -315,6 +328,8 @@ class Shapes:
             else:
                 parts.pop(block, None)
             subject.changed.setdefault(whole)  # Keeps its turn when it changed before.
+        if frames and self.tell and subject.track.marks:
+            await self.tell(subject.track.marks[-1].message(sensor))
         now = time.monotonic()
         due = [block for block in subject.changed if final or self.rested(subject, block, now)]
         # What is not on screen yet comes first.
@@ -386,6 +401,7 @@ class Shapes:
             "frames": subject.frames,
             "blocks": sum(map(len, subject.shown.values())),
             "msPerFrame": round(1000 * subject.spent / max(1, subject.frames), 1),
+            "factor": round(subject.track.path.factor, 3),
         }
         print(json.dumps(line), flush=True)
 

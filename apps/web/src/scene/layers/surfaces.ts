@@ -2,6 +2,7 @@ import * as T from "three";
 import { decode } from "@twin/live";
 import type { Cutaway } from "../cutaway";
 import type { Triangle } from "./layer";
+import { onPath, type Mark } from "../path";
 import { occupancy, trim, type Keys, type Look } from "./occupancy";
 import { depthGrid } from "./patch";
 
@@ -172,7 +173,13 @@ export function roomSurfaces(
     }
   }
 
-  async function receive(identity: string, sid: string, topic: string, bytes: Uint8Array) {
+  async function receive(
+    identity: string,
+    sid: string,
+    topic: string,
+    bytes: Uint8Array,
+    mark?: Mark,
+  ) {
     const local = identity.startsWith("preview:");
     if (!local && !identity.startsWith("sensor:")) return;
     if (
@@ -218,7 +225,7 @@ export function roomSurfaces(
       const pending = session.pending;
       const half = pending.get(ms) ?? {};
       if ("kind" in data) half.depth = data.indices;
-      else half.still = data;
+      else half.still = { ...data, pose: onPath(data.pose, mark) };
       pending.set(ms, half);
       if (pending.size > 48) pending.delete(pending.keys().next().value ?? -1);
       const { depth, still } = half;
