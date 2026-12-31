@@ -212,6 +212,16 @@ class Settings(BaseSettings):
     invite_from: str | None = None
     auth_self_hosted: bool = False
     data_export: bool = False
+    recording_version: str = Field(default="", max_length=64)
+    provider_version: str = Field(default="", max_length=64)
+    terms_version: str = Field(default="", max_length=64)
+    privacy_version: str = Field(default="", max_length=64)
+    request_retention_days: int | None = Field(default=None, ge=1, le=3650)
+
+    @property
+    def rights(self) -> bool:
+        return self.organizations and self.data_export
+
     billing: Literal["off", "test", "live"] = "off"
     staff_login: bool = False
     sso: bool = False
@@ -250,6 +260,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_land_identity(self) -> Settings:
+        if self.rights and self.customer_min_age < 18:
+            raise ValueError("Minimum age is 18")
         if self.land_auth_mode == "oidc":
             if (
                 not self.land_oidc_audience

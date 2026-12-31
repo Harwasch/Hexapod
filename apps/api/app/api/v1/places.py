@@ -667,6 +667,10 @@ def start_phone(
         )
         db.add_all([source, device])
         db.flush()
+        if settings.rights and not gate.caller_of(request).person_id:
+            from app.services import consents
+
+            consents.record_guest(db, settings, source.id, "phone")
         if phone and digest and value.place_id is None:
             browser_pairing.remember(db, digest, source.id, paired=False)
         scan = SceneScan(

@@ -27,7 +27,7 @@ from app.models.scene_library import LibraryEntry
 from app.schemas import modeling as m
 from app.schemas.agent_run import AgentSwitch
 from app.schemas.scene import ElementCreate, RevisionCreate, RevisionRead
-from app.services import agent_runs, model_edits, model_geometry, model_proposals
+from app.services import agent_runs, consents, model_edits, model_geometry, model_proposals
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.model_ratchet import assess
 from app.services.scene_history import MODEL_PREFIX, visible_elements
@@ -192,6 +192,9 @@ def set_enabled(
     head = scene(db, scene_id, lock=True)
     if value.route and value.text_version != agent_runs.CONSENT_TEXT[value.route]:
         raise ConflictError("Consent wording changed", code="consent_required")
+    settings = request.app.state.settings
+    if settings.rights and value.enabled:
+        consents.bind(db, settings, caller_of(request).person_id, scene_id)
     head.agent_enabled = value.enabled
     caller = caller_of(request)
     kinds = {"customer": "customer", "anonymous": "open"}

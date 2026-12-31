@@ -1,0 +1,137 @@
+"""A decision is current only for the exact document and version shown."""
+
+from uuid import UUID
+
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
+
+from app.config import Settings
+from app.models.account import Membership, Person
+from app.models.base import utcnow
+from app.models.privacy import AgentPermission, Consent
+from app.models.scene import Scene
+from app.services import audit
+from app.services.errors import ConflictError, ForbiddenError
+
+PROVIDER = "Anthropic"
+RECORDING = "Recording"
+
+
+def current(db: Session, person: UUID | None, document: str, version: str) -> Consent | None:
+    if not person or not version:
+        return None
+    return db.scalar(
+        select(Consent).where(
+            Consent.person_id == person,
+            Consent.document == document,
+            Consent.version == version,
+            Consent.withdrawn_at.is_(None),
+        )
+    )
+
+
+def pending(db: Session, settings: Settings, person: UUID) -> list[dict[str, str]]:
+    if not settings.legal_live:
+        return []
+    docs = {"Terms": settings.terms_version, "Privacy": settings.privacy_version}
+    if not all(docs.values()):
+        raise ConflictError("Documents unavailable.")
+    return [
+        {"document": name, "version": version, "path": "/" + name.lower()}
+        for name, version in docs.items()
+        if not current(db, person, name, version)
+    ]
+
+
+def decide(
+    db: Session, org: UUID, person: UUID, document: str, version: str, surface: str, enabled: bool
+) -> None:
+    if enabled and not version:
+        raise ConflictError("Document unavailable.")
+    previous = db.scalar(
+        select(Consent)
+        .where(
+            Consent.person_id == person,
+            Consent.document == document,
+            Consent.withdrawn_at.is_(None),
+        )
+        .with_for_update()
+    )
+    if previous:
+        if enabled and previous.version == version:
+            return
+        previous.withdrawn_at = utcnow()
+        audit.record(db, org, "consent.withdrawn", previous.id)
+        if document == PROVIDER:
+            from app.services import agent_runs
+
+            for scene in db.scalars(
+                select(Scene)
+                .join(AgentPermission)
+                .where(AgentPermission.consent_id == previous.id)
+                .with_for_update()
+            ):
+                scene.agent_enabled = False
+                agent_runs.cancel_place(db, scene.id)
+            db.execute(delete(AgentPermission).where(AgentPermission.consent_id == previous.id))
+        db.flush()
+    if enabled:
+        row = Consent(person_id=person, document=document, version=version, surface=surface)
+        db.add(row)
+        db.flush()
+        audit.record(db, org, "consent.given", row.id)
+
+
+def permitted(db: Session, settings: Settings, scene_id: UUID) -> bool:
+    if not settings.rights:
+        return True
+    return bool(
+        settings.provider_version
+        and db.scalar(
+            select(Consent.id)
+            .join(AgentPermission)
+            .join(Scene)
+            .join(Person, Person.id == Consent.person_id)
+            .join(
+                Membership,
+                (Membership.person_id == Person.id) & (Membership.account_id == Scene.owner_id),
+            )
+            .where(
+                Scene.id == scene_id,
+                Consent.withdrawn_at.is_(None),
+                Consent.version == settings.provider_version,
+                Consent.document == PROVIDER,
+                Person.deleted_at.is_(None),
+                Membership.role.in_(("owner", "admin", "editor")),
+            )
+        )
+    )
+
+
+def bind(db: Session, settings: Settings, person: UUID | None, scene_id: UUID) -> None:
+    consent = current(db, person, PROVIDER, settings.provider_version)
+    if not consent:
+        raise ForbiddenError("Provider consent required.")
+    db.merge(AgentPermission(scene_id=scene_id, consent_id=consent.id))
+
+
+def record_guest(db: Session, settings: Settings, scene: UUID, surface: str) -> None:
+    if not settings.rights:
+        return
+    previous = db.scalar(
+        select(Consent)
+        .where(
+            Consent.guest_id == scene, Consent.document == RECORDING, Consent.withdrawn_at.is_(None)
+        )
+        .with_for_update()
+    )
+    if previous:
+        if previous.version == settings.recording_version:
+            return
+        previous.withdrawn_at = utcnow()
+        db.flush()
+    db.add(
+        Consent(
+            guest_id=scene, document=RECORDING, version=settings.recording_version, surface=surface
+        )
+    )

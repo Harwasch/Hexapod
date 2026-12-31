@@ -20,6 +20,7 @@ from app.models.scene import Scene
 from app.schemas import agent_run as s
 from app.services import agent_machines, place_keys
 from app.services import agent_money as money
+from app.services.consents import permitted
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError, UnauthorizedError
 from app.services.place_keys import PlaceGrant
 from app.storage import ObjectStorage
@@ -115,6 +116,8 @@ def _allowance(db: Session, settings: Settings, owner: UUID) -> int | None:
 
 
 def options(db: Session, settings: Settings, place: Scene) -> s.RunOptions:
+    if not permitted(db, settings, place.id):
+        return s.RunOptions(options=[])
     return _options(db, settings, place, _consents(db, place))
 
 
@@ -245,6 +248,8 @@ def create(
         or place.owner_id != owner
     ):
         raise NotFoundError("scene", scene_id)
+    if not permitted(db, settings, place.id):
+        raise ConflictError("Provider unavailable.")
     route = value.route
     if value.client and route != "computer":
         raise InvalidInputError("Only computer accepts a client")
@@ -444,6 +449,7 @@ def check_enabled(db: Session, settings: Settings, run: AgentRun) -> None:
         not place
         or place.deleted_at
         or not place.agent_enabled
+        or not permitted(db, settings, run.scene_id)
         or not offered(settings, run.owner_id)
     ):
         finish(db, run, "cancelled", "agent_disabled")
@@ -542,6 +548,7 @@ def sweep(db: Session, settings: Settings) -> None:
                 not place
                 or place.deleted_at
                 or not place.agent_enabled
+                or not permitted(db, settings, run.scene_id)
                 or not offered(settings, run.owner_id)
             ):
                 finish(db, run, "cancelled", "agent_disabled")

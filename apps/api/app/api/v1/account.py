@@ -199,7 +199,7 @@ def confirm_age(
     account = db.get(Account, caller.owner_id)
     if caller.person_id and account:
         person = db.get_one(Person, caller.person_id)
-        if person.age_confirmed_at is None:
+        if person.age_confirmed_at is None or (settings.rights and (person.age_minimum or 0) < 18):
             person.age_confirmed_at = utcnow()
             person.age_minimum = settings.customer_min_age
             audit.record(db, account.id, "person.age", person.id)
@@ -287,13 +287,17 @@ def support(scene_id: UUID, db: DbSession, caller: SignedIn) -> list[SupportRead
 
 @router.post("/places/{scene_id}/support", status_code=201)
 def allow_support(
-    scene_id: UUID, value: SupportRequest, db: DbSession, caller: SignedIn
+    scene_id: UUID, value: SupportRequest, db: DbSession, caller: SignedIn, settings: SettingsDep
 ) -> SupportRead:
     """The owner's yes for us to open this place, for a few hours or days."""
     if caller.person_id:
         lock_member(db, caller)
     if caller.kind != "customer":
         raise ForbiddenError("Only a customer can let us in.")
+    if settings.rights and value.hours not in (24, 72):
+        from app.services.errors import InvalidInputError
+
+        raise InvalidInputError("Choose 24 or 72 hours.")
     place = own_place(db, caller, scene_id)
     now = utcnow()
     row = SupportGrant(

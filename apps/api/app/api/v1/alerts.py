@@ -12,7 +12,7 @@ from app.api.v1.scenes import append, operator, scene, sensor
 from app.models.base import utcnow
 from app.models.scene import SceneAlert
 from app.schemas import scene as s
-from app.services import alert_spend, alerts
+from app.services import alert_spend, alerts, consents
 from app.services.errors import ConflictError, ForbiddenError, NotFoundError
 
 logger = logging.getLogger(__name__)
@@ -34,7 +34,7 @@ def find(db: DbSession, scene_id: UUID, alert_id: UUID) -> SceneAlert:
 def read_alerts(scene_id: UUID, db: DbSession, settings: SettingsDep) -> s.Alerts:
     place = scene(db, scene_id)
     return s.Alerts(
-        available=alerts.allowed(settings, place),
+        available=alerts.allowed(settings, place) and consents.permitted(db, settings, scene_id),
         paused_until=alerts.paused_until(db, settings, place),
         alerts=[s.AlertRead.model_validate(row) for row in alerts.of(db, scene_id)],
     )
@@ -45,7 +45,7 @@ def add_alert(
     scene_id: UUID, value: s.AlertCreate, db: DbSession, settings: SettingsDep
 ) -> s.AlertRead:
     place = scene(db, scene_id, lock=True)
-    if not alerts.allowed(settings, place):
+    if not alerts.allowed(settings, place) or not consents.permitted(db, settings, scene_id):
         raise ForbiddenError("Alerts are off for this place")
     if len(alerts.of(db, scene_id)) >= alerts.MAX_ALERTS:
         raise ConflictError("Too many alerts")
@@ -87,6 +87,8 @@ def check_alerts(
     worker, so an alert removed while the model was thinking leaves no mark."""
     place = scene(db, scene_id)
     sensor(db, scene_id, value.sensor_id)
+    if not consents.permitted(db, settings, scene_id):
+        return []
     if ask is None or not alerts.allowed(settings, place):
         raise ForbiddenError("Alerts are off for this place")
     rows = alerts.of(db, scene_id)

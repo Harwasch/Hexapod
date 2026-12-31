@@ -38,6 +38,7 @@ from app.schemas.scene import Grant
 from app.services import (
     browser_scan,
     captures,
+    consents,
     guest_scans,
     handoff,
     live_wake,
@@ -180,6 +181,8 @@ def join_browser_camera(
     response.headers["Cache-Control"] = "no-store"
     place = scene(db, scene_id, lock=True)
     guest_scans.admit_camera(db, settings, place)
+    if not caller.person_id:
+        consents.record_guest(db, settings, place.id, "web")
     digest = device_digest(scene_id, value.device)
     row = db.scalar(
         select(Sensor).where(
@@ -279,6 +282,7 @@ def start_guest_scan(db: DbSession, settings: SettingsDep, response: Response) -
     """An empty place for a visitor who has not signed up. No token. 404 while switched off."""
     response.headers["Cache-Control"] = "no-store"
     place, row, key = guest_scans.create(db, settings)
+    consents.record_guest(db, settings, place.id, "web")
     db.commit()
     # The live room sleeps when idle: it starts while the visitor answers the camera prompt.
     live_wake.WAKER.nudge(settings)

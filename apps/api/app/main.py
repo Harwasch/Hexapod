@@ -380,6 +380,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "Accept",
             "Authorization",
             "X-Workspace-ID",
+            *(["X-Recording-Consent"] if settings.rights else []),
             *(["X-Organization"] if settings.organizations else []),
             "Last-Event-ID",
         ],
@@ -527,6 +528,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         from app.api.v1.organizations import router as organizations_router
 
         app.include_router(organizations_router, prefix=api_v1.prefix)
+        if settings.rights:
+            from app.api.v1.privacy import router as privacy_router
+
+            app.include_router(privacy_router, prefix=api_v1.prefix)
     app.include_router(scenes_router, prefix="/v1", include_in_schema=False)
     app.include_router(places_router, prefix="/v1", include_in_schema=False)
     app.include_router(ask_router, prefix="/v1", include_in_schema=False)

@@ -1,0 +1,194 @@
+"""Personal choices and the selected organization's retention and support settings."""
+
+from datetime import timedelta
+from typing import Annotated, Any, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Body
+from pydantic import Field, StrictBool
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.api.deps import DbSession, SettingsDep
+from app.api.gate import lock_member
+from app.api.v1.account import SignedIn, own_place
+from app.models.account import AccessLog, Account, Person, SupportGrant
+from app.models.base import utcnow
+from app.models.scene import Scene
+from app.schemas.organizations import Model
+from app.services import audit, consents
+from app.services.errors import ConflictError, ForbiddenError, NotFoundError
+
+router = APIRouter(prefix="/privacy", tags=["privacy"])
+Surface = Literal["web", "phone"]
+
+
+class Document(Model):
+    document: Literal["Terms", "Privacy"]
+    version: str = Field(min_length=1, max_length=64)
+
+
+class Agreement(Model):
+    terms: list[Document] = Field(min_length=1, max_length=2)
+    surface: Surface
+
+
+class Choice(Model):
+    type: Literal["recording", "provider"]
+    enabled: StrictBool
+    surface: Surface = "web"
+
+
+class Retention(Model):
+    type: Literal["retention"]
+    days: Literal[30, 90, 365] | None
+
+
+class Support(Model):
+    type: Literal["support"]
+    place: UUID | None
+    hours: Literal[24, 72]
+
+
+class Revoke(Model):
+    type: Literal["revoke"]
+    id: UUID
+
+
+@router.get("/pending")
+def pending(db: DbSession, settings: SettingsDep, caller: SignedIn) -> dict[str, Any]:
+    assert caller.person_id
+    return {"terms": consents.pending(db, settings, caller.person_id)}
+
+
+def locked_person(db: Session, person_id: UUID) -> Person:
+    person = db.get(Person, person_id, with_for_update=True, populate_existing=True)
+    if not person or person.deleted_at:
+        raise ForbiddenError("Account unavailable.")
+    return person
+
+
+@router.post("/agree", status_code=204)
+def agree(value: Agreement, db: DbSession, settings: SettingsDep, caller: SignedIn) -> None:
+    assert caller.person_id and caller.owner_id
+    locked_person(db, caller.person_id)
+    expected = consents.pending(db, settings, caller.person_id)
+    if sorted((t.document, t.version) for t in value.terms) != sorted(
+        (t["document"], t["version"]) for t in expected
+    ):
+        raise ConflictError("Documents changed.")
+    for t in value.terms:
+        consents.decide(
+            db, caller.owner_id, caller.person_id, t.document, t.version, value.surface, True
+        )
+    db.commit()
+
+
+def places(db: Session, org: Account) -> dict[UUID, str]:
+    return dict(
+        db.execute(
+            select(Scene.id, Scene.name)
+            .where(Scene.owner_id == org.id, Scene.deleted_at.is_(None))
+            .order_by(Scene.id)
+        )
+        .tuples()
+        .all()
+    )
+
+
+def support(db: Session, org: Account) -> dict[str, Any]:
+    names = places(db, org)
+    grants = db.scalars(
+        select(SupportGrant).where(
+            SupportGrant.owner_id == org.id,
+            SupportGrant.revoked_at.is_(None),
+            SupportGrant.expires_at > utcnow(),
+        )
+    )
+    visits = db.scalars(
+        select(AccessLog).where(AccessLog.owner_id == org.id).order_by(AccessLog.at.desc())
+    )
+    return {
+        "places": [{"id": key, "name": name} for key, name in names.items()],
+        "grants": [
+            {"id": g.id, "name": names.get(g.scene_id, "Deleted place"), "expiresAt": g.expires_at}
+            for g in grants
+        ],
+        "visits": [
+            {"id": str(v.id), "name": names.get(v.scene_id, "Deleted place"), "at": v.at}
+            for v in visits
+        ],
+    }
+
+
+@router.get("")
+def privacy(db: DbSession, settings: SettingsDep, caller: SignedIn) -> dict[str, Any]:
+    org = db.get_one(Account, caller.owner_id)
+    person = caller.person_id
+    result: dict[str, Any] = {
+        "recording": bool(
+            consents.current(db, person, consents.RECORDING, settings.recording_version)
+        ),
+        "retention": org.settings.get("rawDays"),
+    }
+    if settings.provider_version:
+        result["provider"] = {
+            "name": consents.PROVIDER,
+            "enabled": bool(
+                consents.current(db, person, consents.PROVIDER, settings.provider_version)
+            ),
+        }
+    if caller.role in ("owner", "admin"):
+        result["support"] = support(db, org)
+    return result
+
+
+@router.post("", status_code=204)
+def change(
+    value: Annotated[Choice | Retention | Support | Revoke, Body(discriminator="type")],
+    db: DbSession,
+    settings: SettingsDep,
+    caller: SignedIn,
+) -> None:
+    assert caller.person_id
+    org = lock_member(db, caller)
+    person = locked_person(db, caller.person_id)
+    if isinstance(value, Choice):
+        name, version = (
+            (consents.RECORDING, settings.recording_version)
+            if value.type == "recording"
+            else (consents.PROVIDER, settings.provider_version)
+        )
+        consents.decide(db, org.id, person.id, name, version, value.surface, value.enabled)
+    elif isinstance(value, Retention):
+        if caller.role != "owner":
+            raise ForbiddenError("Owner required.")
+        org.settings = {**org.settings, "rawDays": value.days}
+        audit.record(db, org.id, "retention.changed", org.id)
+    else:
+        if caller.role not in ("owner", "admin"):
+            raise ForbiddenError("Admin required.")
+        now = utcnow()
+        if isinstance(value, Support):
+            ids = places(db, org)
+            if value.place and value.place not in ids:
+                raise NotFoundError("place", value.place)
+            for key in [value.place] if value.place else ids:
+                own_place(db, caller, key)
+                grant = SupportGrant(
+                    owner_id=org.id,
+                    scene_id=key,
+                    reason="Support",
+                    created_at=now,
+                    expires_at=now + timedelta(hours=value.hours),
+                )
+                db.add(grant)
+                db.flush()
+                audit.record(db, org.id, "support.granted", grant.id)
+        else:
+            row = db.get(SupportGrant, value.id, with_for_update=True)
+            if not row or row.owner_id != org.id or row.revoked_at:
+                raise NotFoundError("grant", value.id)
+            row.revoked_at = now
+            audit.record(db, org.id, "support.revoked", row.id)
+    db.commit()

@@ -52,6 +52,7 @@ from app.models.base import utcnow
 from app.models.scene import Scene, SceneScan
 from app.services import (
     audit,
+    consents,
     customer_auth,
     handoff,
     identity,
@@ -613,7 +614,12 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
             return Caller(
                 "customer",
                 org.id,
-                age_confirmed=person.age_confirmed_at is not None,
+                age_confirmed=person.age_confirmed_at is not None
+                and (
+                    not settings.rights
+                    or (person.age_minimum or 0) >= 18
+                    or org.id == FOUNDER_ACCOUNT_ID
+                ),
                 person_id=person.id,
                 email=email,
                 role=role,
@@ -679,7 +685,30 @@ def service_of(settings: Settings, supplied: str) -> str | None:
 
 LINK_PREFIX = "tv_view_"
 RANK = {"owner": 4, "admin": 3, "editor": 2, "viewer": 1}
+PRIVACY_ROUTES = {
+    ("GET", V1 + "/privacy"): "viewer",
+    ("POST", V1 + "/privacy"): "viewer",
+    ("GET", V1 + "/privacy/pending"): "viewer",
+    ("POST", V1 + "/privacy/agree"): "viewer",
+}
+_RECORDING = _compile(
+    [
+        ("POST", V1 + "/guest-scans"),
+        ("POST", V1 + "/phone/captures"),
+        ("POST", V1 + "/places/phone"),
+        ("POST", V1 + "/scenes/phone"),
+        ("POST", V1 + "/places/pairing"),
+        ("POST", _PLACE + "/pairing"),
+        ("POST", V1 + "/places/pairing/redeem"),
+        ("POST", _PLACE + "/browser-camera"),
+        ("POST", _PLACE + "/browser-camera/{sensor_id}/recordings"),
+        ("PUT", V1 + "/captures/bundles/{bundle_id}"),
+        ("PUT", V1 + "/captures/bundles/{bundle_id}/segments/{segment_id}"),
+        ("PUT", V1 + "/captures/{capture_id}/bundle-upload"),
+    ]
+)
 ORGANIZATION_ROUTES = {
+    **PRIVACY_ROUTES,
     ("POST", V1 + "/shares/open"): "viewer",
     ("GET", V1 + "/people/me"): "viewer",
     ("PATCH", V1 + "/people/me"): "viewer",
@@ -870,6 +899,34 @@ def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
         if not template.startswith(V1 + "/"):
             template = "/api" + template if template.startswith("/v1/") else V1 + template
         operation = (method, template.replace("{place_id}", "{scene_id}"))
+        if settings.rights:
+            if (
+                caller.person_id
+                and operation
+                not in {
+                    ("GET", V1 + "/privacy/pending"),
+                    ("POST", V1 + "/privacy/agree"),
+                    ("GET", V1 + "/me"),
+                    ("POST", V1 + "/me/age"),
+                }
+                and settings.legal_live
+                and consents.pending(lazy(), settings, caller.person_id)
+            ):
+                raise ForbiddenError("Agreement required.")
+            if _matches(_RECORDING, method, path):
+                if caller.person_id:
+                    agreed = bool(
+                        consents.current(
+                            lazy(), caller.person_id, consents.RECORDING, settings.recording_version
+                        )
+                    )
+                else:
+                    agreed = bool(
+                        settings.recording_version
+                        and request.headers.get("x-recording-consent") == settings.recording_version
+                    )
+                if not agreed:
+                    raise ForbiddenError("Recording consent required.")
         if operation == ("POST", V1 + "/shares/open") and caller.kind == "anonymous":
             return
         if operation in ORGANIZATION_ROUTES and (caller.kind != "customer" or not caller.person_id):
