@@ -74,6 +74,7 @@ POLICIES = {
     ),
     **dict.fromkeys(["capture_devices", "capture_files", "scan_entities", "jobs"], CAPTURE),
     "job_steps": "job_id IN (SELECT id FROM public.jobs)",
+    "photo_poses": f"{CAPTURE} AND job_id IN (SELECT id FROM public.jobs)",
     "artifacts": "job_step_id IN (SELECT id FROM public.job_steps)",
     "bundle_segments": """bundle_id IN (SELECT id FROM public.scene_scans) OR
         EXISTS (SELECT 1 FROM public.captures WHERE slug='hex-'||bundle_id::text)""",

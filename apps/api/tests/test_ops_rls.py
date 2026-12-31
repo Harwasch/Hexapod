@@ -172,6 +172,7 @@ def test_coverage(engine: Engine) -> None:
                 "scan_entities",
                 "jobs",
                 "job_steps",
+                "photo_poses",
                 "artifacts",
                 "bundle_segments",
                 "ask_runs",
@@ -412,3 +413,22 @@ def test_edit_cost(api: TestClient, db: Session, engine: Engine, protected: None
     assert changed.is_success and changed.json()["keepImproving"]
     assert sum("teloverse_scope" in s for s in statements) == 1
     assert api.get(path, headers=a).json()["keepImproving"]
+
+
+def test_camera_parents(engine: Engine, db: Session, protected: None) -> None:
+    from app.models.scene import PhotoPose
+    from app.services.tenant_scope import bind
+    from tests.test_photo_poses import build
+    from tests.test_pose_organizations import personal_scan, pose
+
+    _, _, one = personal_scan(db)
+    _, _, other = personal_scan(db)
+    job = build(db, one.id)
+    second = build(db, other.id)
+    db.add_all([pose(job.id, one.id), pose(job.id, other.id), pose(second.id, one.id)])
+    db.commit()
+    with Session(engine) as session:
+        bind(session, one.owner_id, None)
+        assert session.execute(select(PhotoPose.job_id, PhotoPose.capture_id)).all() == [
+            (job.id, one.id)
+        ]
