@@ -84,12 +84,12 @@ def instrument(work):
         raise RuntimeError("Expected F's Direction.Tick layout at 7faac9177")
     text = text.replace(
         "let visited, routeCount: Int?",
-        """let visited, routeCount: Int?
-    let request: String
+        """let request: String
     let coarseAtTick: Double
     let viewpoints: Int?
     let settlingSeconds: Double?
-    let returnReason, padWaitReason, searchReason, routeIssue: String?""",
+    let returnReason, padWaitReason, searchReason, routeIssue: String?
+    let visited, routeCount: Int?""",
         1,
     )
     text = text.replace(

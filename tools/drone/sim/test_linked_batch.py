@@ -67,3 +67,19 @@ class ActivityTests(unittest.TestCase):
             self.assertTrue((root / "DroneKit/Neo2/SimulatedReceiver.swift").exists())
             with self.assertRaises(ValueError):
                 stage_readings(root, "DroneKit", "HEAD")
+
+    def test_tick_fields_and_initializer_have_identical_order(self):
+        import shutil
+        import tempfile
+        from pathlib import Path
+        from linked_batch import instrument
+
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "Sources/Compare"
+            target.mkdir(parents=True)
+            for name in ("Direction.swift", "Loss.swift"):
+                shutil.copy(Path("tools/drone/e2e/Sources/Sortie") / name, target)
+            instrument(Path(temp))
+            code = (target / "Direction.swift").read_text()
+            self.assertLess(code.index("let request: String"), code.index("let visited, routeCount"))
+            self.assertLess(code.index("request: Refusal.request"), code.index("visited: (view."))
