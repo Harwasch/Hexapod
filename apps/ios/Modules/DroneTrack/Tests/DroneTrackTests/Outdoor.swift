@@ -5,121 +5,66 @@ import Testing
 
 @testable import DroneTrack
 
-// The test pilot knows the simulated site. Only the tracking actor is blind.
-private struct SiteGeometry: FreeSpace {
-  let world: SimulatedWorld
-  let now: Double
-  var ceiling: Double? { world.space.ceiling }
-  func landingShaft(at p: XYZ, halfExtents h: XYZ) -> LandingShaft {
-    let floor = world.groundHeight(x: p.x)
-    let foot = XYZ(p.x, floor, p.z)
-    guard
-      !world.boxes.dropFirst().contains(where: { $0.intersects(from: p, to: foot, halfExtents: h) })
-    else { return .blocked }
-    return .clear(surfaceHeight: floor, seenAt: now)
+// CaptureSites records collision-checked flights of the original simulated
+// pilot. Only this renderer and scorer see truth. The estimator receives the
+// decoded luma, pressure height, body speed, heading, gimbal and GPS fixes.
+private struct SiteSample {
+  let time, exposure: Double
+  let body, camera: Pose
+  let speed, gps: XYZ
+  let gpsError: Double
+  let telemetry: Telemetry
+  let glare, jump: Bool
+}
+
+private func samples(_ key: String) throws -> [SiteSample] {
+  let dir =
+    ProcessInfo.processInfo.environment["TRACK_PATHS"] ?? FileManager.default
+    .homeDirectoryForCurrentUser.path + "/.cache/drone-scan/out/c/replay/path"
+  let bytes = try Data(contentsOf: URL(fileURLWithPath: dir + "/" + key + ".f64"))
+  guard bytes.count.isMultiple(of: 31 * 8), (248...2_480_000).contains(bytes.count) else {
+    throw DroneFailure.refused("Truncated capture")
   }
-  func freeTravel(from p: XYZ, along v: XYZ, halfExtents h: XYZ, limit: Double) -> Double {
-    let end = p + v * limit
-    if end.y < p.y && end.y - h.y <= world.groundHeight(x: end.x) + h.x * abs(world.slope) {
-      return 0
-    }
-    if world.boxes.dropFirst().contains(where: { $0.intersects(from: p, to: end, halfExtents: h) })
-    {
-      return 0
-    }
-    return limit
+  let data = bytes.withUnsafeBytes { b in
+    stride(from: 0, to: b.count, by: 8).map { b.loadUnaligned(fromByteOffset: $0, as: Double.self) }
+  }
+  guard data.allSatisfy({ abs($0) < 10000 }) else { throw DroneFailure.refused("Invalid capture") }
+  return stride(from: 0, to: data.count, by: 31).map { i in
+    func v(_ j: Int) -> XYZ { XYZ(data[i + j], data[i + j + 1], data[i + j + 2]) }
+    func pose(_ j: Int) -> Pose { Pose(position: v(6), rotation: SIMD4(v(j), data[i + j + 3])) }
+    let t = Telemetry(
+      receivedAt: data[i + 2], flight: .flying, height: data[i + 3],
+      velocity: v(12), attitude: v(15), gimbalPitch: data[i + 4], sourceOrder: UInt64(i / 31 + 1))
+    return SiteSample(
+      time: data[i], exposure: data[i + 1], body: pose(21), camera: pose(25),
+      speed: v(9), gps: v(18), gpsError: data[i + 5], telemetry: t, glare: data[i + 29] > 0,
+      jump: data[i + 30] > 0)
   }
 }
 
-private func path(_ site: SimulatedWorld.Site) -> [XYZ] {
-  let home = XYZ(0, 1.32, 0)
-  switch site {
-  case .factory: return [XYZ(1, 2.5, 0), XYZ(40, 2.5, 0), XYZ(40, 2.5, 4), XYZ(0, 2.5, 4), home]
-  case .property: return [XYZ(0, 3, 0), XYZ(-28, 3, 0), XYZ(-28, 3, 5), XYZ(0, 3, 5), home]
-  case .barn: return [XYZ(0, 1.38, -4.45), XYZ(1.35, 1.65, -4.45), XYZ(0, 1.4, -3), home]
-  case .courtyard:
-    return [XYZ(1.8, 1.55, -2), XYZ(1.8, 2.8, 1.7), XYZ(-1.8, 2.25, 1.7), XYZ(-1.8, 1.6, -2), home]
+// Offline upper bound with exact geometry, never a proof for the aircraft.
+// Distance to a fixed obstacle is 1-Lipschitz. Subtract half a sample
+// spacing to cover the continuous swept path between samples.
+private func clearance(_ world: SimulatedWorld, _ pose: PoseEstimate, at time: Double) -> (
+  Double, Double
+) {
+  guard pose.usableLock, let p = pose.body?.position else { return (0, 0) }
+  let v = pose.velocity ?? .zero
+  let speed = distance(v)
+  let length = 0.5
+  let d = speed > 0.01 ? v * (length / speed) : .zero
+  let hull = distance(SimulatedWorld.profile.halfExtents) + 0.08
+  var gap = Double.infinity
+  for i in 0...10 {
+    let q = p + d * (Double(i) / 10)
+    let free = min(world.space.ceiling - q.y, world.clearance(at: q, halfExtents: .zero))
+    gap = min(gap, free)
   }
-}
-
-private func survey(_ drone: isolated SimulatedDrone, _ site: SimulatedWorld.Site) throws
-  -> [SimulationState]
-{
-  let world = drone.state().truth.world
-  var guardCore = FlightGuardCore(profile: drone.profile)
-  _ = drone.connect()
-  let points = path(site)
-  var target = 0
-  var launched = false
-  var finished = false
-  var start = 0.0
-  var returnTime = 0.0
-  var frames = [SimulationState]()
-  for step in 0..<8800 {
-    let s = drone.advance()
-    guard !s.contact else { throw DroneFailure.refused("Contact at \(s.truth.body.position)") }
-    let p = s.truth.body
-    let yaw = -2 * atan2(p.rotation.y, p.rotation.w)
-    let truth = PoseEstimate(
-      time: s.now, state: .locked, body: p, camera: s.truth.camera, velocity: s.truth.velocity,
-      error: 0, confidence: 1)
-    var wish = FlightWish(phase: .hover, gimbalPitch: -0.86)
-    if s.flight == .flying && s.telemetry.flight == .flying {
-      if start == 0 { start = s.now }
-      let elapsed = s.now - start
-      if elapsed > 8 && !s.faults.contains(.gust) { drone.inject(.gust) }
-      if elapsed > 14 && !s.faults.contains(.gpsJump) { drone.inject(.gpsJump) }
-      if site != .factory && (9..<15).contains(elapsed) {
-        // Pause the route and deliberately face the simulated sun.
-        let angle = 1.15 - yaw
-        wish = FlightWish(
-          phase: .turn, turn: 2 * atan2(sin(angle), cos(angle)), gimbalPitch: 0.48)
-      } else if target == points.count {
-        if returnTime == 0 { returnTime = s.now }
-        wish = FlightWish(
-          phase: s.now - returnTime > 5 ? .land : .turn, turn: 2 * atan2(-sin(yaw), cos(yaw)),
-          gimbalPitch: -0.86)
-      } else if elapsed >= 2 {
-        let delta = points[target] - p.position
-        let d = distance(delta)
-        let angle = atan2(delta.x, -delta.z) - yaw
-        let turn = hypot(delta.x, delta.z) > 0.18 ? 2 * atan2(sin(angle), cos(angle)) : 0
-        let pitch =
-          (site != .factory && elapsed > 5 && elapsed < 9)
-          ? 0.48 : -0.55 + 0.29 * sin(elapsed * 0.36)
-        wish = FlightWish(
-          phase: .explore, velocity: delta * min(1.6, 0.5 / max(0.001, d)), turn: turn,
-          gimbalPitch: pitch)
-        if d < 0.095 { target += 1 }
-      }
-      if step % 2 == 0, s.video != nil { frames.append(s) }
-    }
-    let cmd = guardCore.step(
-      now: s.now, wish: wish, pose: truth, telemetry: s.telemetry, pictureAt: s.now,
-      space: SiteGeometry(world: world, now: s.now), appAt: s.now,
-      command: launched ? .none : .takeOff, returnSeconds: 240)
-    if cmd.landed && launched {
-      finished = true
-      break
-    }
-    switch cmd.action {
-    case .none: break
-    case .takeOff:
-      try drone.takeOff()
-      launched = true
-    case .land: try drone.land()
-    case .confirmLanding: throw DroneFailure.refused("Unexpected landing confirmation")
-    case .forceLand: try drone.forceLand()
-    }
-    drone.setSticks(cmd.sticks)
-    if let angle = cmd.gimbalPitch { try drone.setGimbal(pitch: angle) }
-  }
-  let last = drone.state()
-  guard finished, target == points.count, last.flight == .grounded, !frames.isEmpty else {
-    throw DroneFailure.refused("Incomplete \(site) leg \(target) at \(last.truth.body.position)")
-  }
-  try drone.disconnect()
-  return frames
+  gap = max(0, gap - hull - length / 20)
+  let limit = pose.motionLimit(
+    age: time - pose.time, clearance: gap, travel: length,
+    braking: SimulatedWorld.profile.fullStick!.braking!, cap: 0.5, wind: 0.36)
+  return (gap, limit)
 }
 
 private func illuminate(_ view: inout CameraFrame, _ time: Double) {
@@ -137,58 +82,68 @@ private func illuminate(_ view: inout CameraFrame, _ time: Double) {
   view.luma = y
 }
 
-private func outdoorRun(_ site: SimulatedWorld.Site, _ out: String) async throws {
+private func outdoorRun(_ site: SimulatedWorld.Site, _ out: String, high: Bool) async throws {
   let world = SimulatedWorld(site: site, seed: 313)
-  let states = try await survey(SimulatedDrone(world: world), site)
+  let key = "\(high ? "high" : "site")-\(site.rawValue)"
+  let states = try samples(key)
   let anchor = try #require(
     GPSMeasurement(
-      time: 0, latitude: 43, longitude: -115, altitude: 500, horizontalError: 0.1,
-      verticalError: 0.2))
+      time: 0, latitude: 43, longitude: -115, altitude: 500,
+      horizontalError: 0.1, verticalError: 0.2))
   let tie = try #require(
     GlobeTie(origin: anchor, spinOrigin: .zero, heading: 0.36, headingError: 0.003))
-  try await score(DroneTracker(globeTie: tie), site, out, tie, states)
+  // SimulatedDrone samples noiseless body speed, yaw and barometric height.
+  // Include nonzero sensor errors and decoder timing uncertainty anyway.
+  let noise = try #require(
+    MotionNoise(
+      speed: 0.03, bias: 0.001, scale: 0.005, height: 0.035,
+      heading: 0.006, yawWalk: 0.0003))
+  try await score(DroneTracker(globeTie: tie, motionNoise: noise), world, key, out, tie, states)
 }
 
 private func score(
-  _ tracker: isolated DroneTracker, _ site: SimulatedWorld.Site, _ out: String, _ tie: GlobeTie,
-  _ states: [SimulationState]
+  _ tracker: isolated DroneTracker, _ world: SimulatedWorld, _ key: String,
+  _ out: String, _ tie: GlobeTie, _ states: [SiteSample]
 ) throws {
-  try tracker.begin(
-    scan: states[0].truth.world.spinScan(rgb: false), profile: SimulatedWorld.profile)
+  try tracker.begin(scan: world.spinScan(rgb: false), profile: SimulatedWorld.profile)
   var csv =
-    "flight,t,x,y,z,px,py,pz,confidence,error,ms,rss,returning,speed,state,delay,depth,usable,far,textured,glare,jump,sky,keys,points,loops,rays,metric,anchor,path,sigma,gain,bx,bz\n"
+    "flight,t,x,y,z,px,py,pz,confidence,error,ms,rss,returning,speed,state,delay,depth,usable,far,textured,glare,jump,sky,keys,points,loops,rays,metric,anchor,path,sigma,gain,bx,bz,cue,bound,clearance,limit,age,field,distant,velocityError,stamp,cpuMS\n"
   var worst = 0.0
   var falseSky = 0
   var maps = 0
   var locked = 0
   var glare = 0
-
   var depthErrors = [Double]()
   var depthClaims = [Double]()
   for (i, s) in states.enumerated() {
-    guard let video = s.video else { continue }
-    if video.glare { glare += 1 }
-    var view = video.picture(rgb: false)
-    view.picture.time = s.now
-    illuminate(&view.picture, s.now)
-    let fix = s.gps
-    if i % 5 == 0, let coord = tie.globe(position: fix.position, time: s.now, error: fix.error) {
-      tracker.observeGPS(coord)
+    if s.glare { glare += 1 }
+    var view = world.render(camera: s.camera, time: s.exposure, rgb: false)
+    view.picture.time = s.time
+    illuminate(&view.picture, s.time)
+    if i % 5 == 0, let fix = tie.globe(position: s.gps, time: s.time, error: s.gpsError) {
+      tracker.observeGPS(fix)
     }
+    let cpu = cpuTime()
     let start = DispatchTime.now().uptimeNanoseconds
     let pose = tracker.track(view.picture, telemetry: s.telemetry)
     let depth = tracker.takeDepth()
     let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
-    let p = video.body.position
+    let cpuMS = cpuTime() - cpu
+    let p = s.body.position
     let q = pose.body?.position ?? XYZ(repeating: .nan)
     let e = distance(p - q)
-
+    let age = s.time - pose.time
+    let bound = pose.positionBound(age: age)
+    let (gap, limit) = clearance(world, pose, at: s.time)
     if pose.usableLock {
+      #expect((pose.source == .camera) == (tracker.evidence == .camera))
+      #expect(pose.source != .gps || (pose.camera == nil && bound.isFinite))
       worst = max(worst, e)
       locked += 1
     }
     var sky = 0
     if let depth {
+      #expect(depth.positionBound == bound && bound.isFinite)
       maps += 1
       #expect((0...1).contains(depth.texture ?? .nan))
       for (j, d) in depth.metres.enumerated() where d > 0 {
@@ -206,25 +161,29 @@ private func score(
     falseSky += sky
     let stats = tracker.mapStats!
     csv +=
-      "0,\(s.now),\(p.x),\(p.y),\(p.z),\(q.x),\(q.y),\(q.z),\(pose.confidence),\(pose.error),\(ms),0,0,\(distance(video.velocity)),\(pose.state.rawValue),\(s.now-video.time),\(depth == nil ? 0:1),\(pose.usableLock ? 1:0),\(distance(p)>5 ? 1:0),\(hasTexture(view.picture) ? 1:0),\(video.glare ? 1:0),\(s.faults.contains(.gpsJump) ? 1:0),\(sky),\(stats.keyframes),\(stats.landmarks),\(stats.loops),\(stats.bearings),\(stats.metric),\(stats.anchored),\(stats.path),\(stats.sigma),\(stats.speedScale),\(stats.bias.x),\(stats.bias.z)\n"
+      "0,\(s.time),\(p.x),\(p.y),\(p.z),\(q.x),\(q.y),\(q.z),\(pose.confidence),\(pose.error),\(ms),0,0,\(distance(s.speed)),\(pose.state.rawValue),\(s.time-s.exposure),\(depth == nil ? 0:1),\(pose.usableLock ? 1:0),\(distance(p)>5 ? 1:0),\(hasTexture(view.picture) ? 1:0),\(s.glare ? 1:0),\(s.jump ? 1:0),\(sky),\(stats.keyframes),\(stats.landmarks),\(stats.loops),\(stats.bearings),\(stats.metric),\(stats.anchored),\(stats.path),\(stats.sigma),\(stats.speedScale),\(stats.bias.x),\(stats.bias.z),\(tracker.evidence.rawValue),\(bound),\(gap),\(limit),\(age),\(tracker.fieldBearings),\(tracker.distantBearings),\(pose.velocityError),\(depth?.positionBound ?? -1),\(cpuMS)\n"
   }
-  try csv.write(toFile: out + "/site-\(site.rawValue).csv", atomically: true, encoding: .utf8)
+  try csv.write(toFile: out + "/\(key).csv", atomically: true, encoding: .utf8)
   let log = FlightLog()
   print(
-    "site", site, states.count, "lock", locked, "worst", worst, "maps", maps, "sky", falseSky,
+    "site", key, states.count, "lock", locked, "worst", worst, "maps", maps, "sky", falseSky,
     "depth", depthErrors.count, log.percentile(depthErrors, 0.5), log.percentile(depthClaims, 0.5))
   #expect(locked > 0 && maps > 0)
   #expect(worst <= 0.2)
   #expect(log.percentile(depthErrors, 0.5) < log.percentile(depthClaims, 0.5))
   #expect(falseSky == 0)
-  if site != .factory { #expect(glare > 0) }
+  if world.home != SimulatedWorld.Site.factory.rawValue { #expect(glare > 0) }
 }
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["OUTDOOR_OUT"] != nil))
 func outdoor() async {
-  for site in SimulatedWorld.Site.allCases {
-    do { try await outdoorRun(site, ProcessInfo.processInfo.environment["OUTDOOR_OUT"]!) } catch {
-      Issue.record("Outdoor \(site) failed \(error)")
+  let out = ProcessInfo.processInfo.environment["OUTDOOR_OUT"]!
+  for high in [true, false] {
+    for site in SimulatedWorld.Site.allCases {
+      if high && site != .property && site != .factory { continue }
+      do { try await outdoorRun(site, out, high: high) } catch {
+        Issue.record("Outdoor \(site) high=\(high) failed \(error)")
+      }
     }
   }
 }

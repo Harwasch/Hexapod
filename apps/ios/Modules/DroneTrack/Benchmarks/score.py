@@ -14,7 +14,7 @@ def load(name):
     with (ROOT / f"{name}.csv").open() as stream:
         rows = []
         for row in csv.DictReader(stream):
-            values = {k: float(v) for k, v in row.items() if k != "state"}
+            values = {k: float(v) for k, v in row.items() if k not in ("state", "cue")}
             values["actual"] = math.dist(
                 [values[k] for k in "xyz"], [values["p" + k] for k in "xyz"]
             )

@@ -19,7 +19,7 @@ private func residentKB() -> Int {
   return 0
 }
 
-private func cpuTime() -> Double {
+func cpuTime() -> Double {
   #if os(Linux)
     var t = timespec()
     clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t)

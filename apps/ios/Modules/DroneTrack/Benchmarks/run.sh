@@ -26,7 +26,7 @@ fi
 args+=(--scratch-path "$scratch/DroneTrack")
 case "$2" in
   suite) TRACK_TUM="$OUT/tum.bin" TRACK_OUT="$R/full" "${args[@]}" ;;
-  outdoor) OUTDOOR_OUT="$R/full" "${args[@]}" --filter outdoor ;;
+  outdoor) OUTDOOR_OUT="$R/full" taskset -c 2 "${args[@]}" --filter outdoor ;;
   time) LONG_OUT="$R/timing" LIMIT=700 HOMES=6 taskset -c 2 "${args[@]}" --filter longFlights ;;
   6|125|0347) LONG_OUT="$R/full" HOMES="$2" "${args[@]}" --filter longFlights ;;
   *) exit 2 ;;
