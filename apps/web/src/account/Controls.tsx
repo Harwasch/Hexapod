@@ -111,13 +111,16 @@ export function Page({
   close,
   heading,
   back,
+  settings = false,
 }: {
   children: (revision: number) => ReactNode;
   close?: () => void;
   heading: string;
   back?: () => void;
+  settings?: boolean;
 }) {
   const online = useSyncExternalStore(network, () => navigator.onLine);
+  const [finish, setFinish] = useState<Action["finish"]>();
   const [confirm, setConfirm] = useState<Action>();
   const [signIn, offer] = useState<() => void>();
   const [status, setStatus] = useState("");
@@ -153,7 +156,8 @@ export function Page({
       .then(() => {
         if (!active.current) return;
         setStatus(action.success ?? "");
-        if (action.after) action.after();
+        if (action.finish) setFinish(() => action.finish);
+        else if (action.after) action.after();
         else refresh((n) => n + 1);
       })
       .catch((error: unknown) => {
@@ -197,7 +201,7 @@ export function Page({
             </button>
           )}
         </div>
-        <div className="tv-content">
+        <div className={settings ? "tv-content tv-settings" : "tv-content"}>
           <h1 id="tv-heading" tabIndex={-1}>
             {heading}
           </h1>
@@ -215,11 +219,19 @@ export function Page({
             }}
           >
             <div className="tv-body" inert={busy}>
-              {online ? children(revision) : <State state="Offline" />}
+              {finish ? null : online ? children(revision) : <State state="Offline" />}
             </div>
           </Actions.Provider>
         </div>
       </div>
+      {finish && (
+        <Dialog confirm>
+          {finish(() => {
+            setFinish(undefined);
+            refresh((n) => n + 1);
+          })}
+        </Dialog>
+      )}
       {confirm && online && (
         <Dialog confirm close={() => setConfirm(undefined)}>
           <h2 id="tv-question">{confirm.confirm}</h2>

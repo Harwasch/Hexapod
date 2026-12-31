@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { encode } from "uqr";
 import { ownsFounder } from "../scene/account";
 import { date, field, useAction } from "./actions";
 import type { Schema } from "./access";
@@ -24,6 +25,61 @@ export function Optional({ workspace, screen, limits, changed }: Options) {
   return null;
 }
 
+function Authenticator({ uri, secret }: { uri: string; secret: string }) {
+  const { size, data } = encode(uri, { border: 4, ecc: "M" });
+  const modules = data
+    .map((row, y) =>
+      row.map((on, x) => (on ? "M" + String(x) + " " + String(y) + "h1v1h-1z" : "")).join(""),
+    )
+    .join("");
+  return (
+    <div className="tv-setup">
+      <svg
+        role="img"
+        aria-label="Authenticator QR code"
+        viewBox={"0 0 " + String(size) + " " + String(size)}
+        shapeRendering="crispEdges"
+      >
+        <path d={modules} fill="var(--ground)" />
+      </svg>
+      <div>
+        <h3>Setup key</h3>
+        <code>{secret}</code>
+      </div>
+    </div>
+  );
+}
+
+function BackupCodes({ codes, done }: { codes: string[]; done: () => void }) {
+  const [saved, check] = useState(false);
+  const [notice, set] = useState("");
+  const lines = codes.join("\n");
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(lines);
+      set("Copied");
+    } catch {
+      set("Copy failed");
+    }
+  }
+  return (
+    <>
+      <h2 id="tv-question">Backup codes</h2>
+      <pre>{lines}</pre>
+      <button onClick={() => void copy()}>Copy</button>
+      <span className="tv-muted" role="status">
+        {notice}
+      </span>
+      <label className="tv-saved">
+        <input type="checkbox" checked={saved} onChange={(e) => check(e.target.checked)} />I saved
+        my codes
+      </label>
+      <button className="tv-main" disabled={!saved} onClick={done}>
+        Done
+      </button>
+    </>
+  );
+}
 function SecurityPage({ workspace, service }: { workspace: Workspace; service: Security }) {
   const { allowed, profile } = workspace;
   const org = profile.organization.id;
@@ -101,11 +157,15 @@ function SecurityPage({ workspace, service }: { workspace: Workspace; service: S
               <p>Off</p>
             ) : setup ? (
               <>
-                <h3>Setup key</h3>
-                <code>{setup.secret}</code>
-                <h3>Backup codes</h3>
-                <code>{setup.backupCodes.join(" ")}</code>
-                <Form submit={(f) => change({ type: "enable", code: field(f, "code") })}>
+                <Authenticator uri={setup.uri} secret={setup.secret} />
+                <Form
+                  submit={(f) =>
+                    act({
+                      run: () => service.change(org, { type: "enable", code: field(f, "code") }),
+                      finish: (done) => <BackupCodes codes={setup.backupCodes} done={done} />,
+                    })
+                  }
+                >
                   <label>
                     App code
                     <input
@@ -123,7 +183,20 @@ function SecurityPage({ workspace, service }: { workspace: Workspace; service: S
               <button
                 className="tv-main"
                 onClick={() =>
-                  act({ run: async () => set(await service.enroll()), after: () => undefined })
+                  act({
+                    run: async () => {
+                      const enrollment = await service.enroll();
+                      if (
+                        !enrollment.uri.startsWith("otpauth://totp/") ||
+                        enrollment.uri.length > 1024 ||
+                        !enrollment.secret ||
+                        !enrollment.backupCodes.length
+                      )
+                        throw Error();
+                      set(enrollment);
+                    },
+                    after: () => undefined,
+                  })
                 }
               >
                 Set up

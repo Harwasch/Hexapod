@@ -1,4 +1,4 @@
-import { createContext, useContext } from "react";
+import { createContext, useContext, type ReactNode } from "react";
 export interface Action {
   run: () => Promise<unknown>;
   confirm?: string;
@@ -7,6 +7,7 @@ export interface Action {
   signIn?: () => void;
   success?: string;
   after?: () => void;
+  finish?: (done: () => void) => ReactNode;
 }
 export const Actions = createContext<(action: Action) => void>(() => {
   throw new Error("Missing action provider");

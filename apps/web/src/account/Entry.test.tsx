@@ -401,3 +401,65 @@ it("permits an admin to grant support while retaining owner-only retention", asy
     expect(change).toHaveBeenCalledWith("lake", { type: "support", place: null, hours: 24 }),
   );
 });
+it("keeps sign out after the settings links in reading and keyboard order", async () => {
+  await open();
+  expect(
+    screen.getByRole("navigation").compareDocumentPosition(screen.getByText("Sign out")) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+});
+it("names the actor and target in the summary and only expands real detail", async () => {
+  await open();
+  click("Activity");
+  const summary = await screen.findByText("Sky Lane invited finn@example.com");
+  expect(summary.closest("summary")).not.toBeNull();
+  fireEvent.click(summary);
+  expect(within(summary.closest("details")!).getByText(/Role.*Viewer/)).toBeInTheDocument();
+  expect(screen.getByText("Sky Lane created Lake Studio").closest("details")).toBeNull();
+});
+it("uses the provider name supplied with consent", async () => {
+  const fake = await open();
+  const privacy = fake.services.privacy!;
+  const read = privacy.read.bind(privacy);
+  privacy.read = async (id) => ({
+    ...(await read(id)),
+    provider: { name: "Field Computing", enabled: true },
+  });
+  click("Privacy");
+  expect(await screen.findByRole("switch", { name: "Field Computing" })).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
+  expect(screen.queryByText("Example AI")).toBeNull();
+});
+it("keeps setup local and requires saved backup codes to finish enrollment", async () => {
+  const fake = await open("empty");
+  const change = vi.spyOn(fake.services.security!, "change");
+  const copy = vi.fn(() => Promise.resolve());
+  const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: copy }, configurable: true });
+  try {
+    click("Security");
+    fireEvent.click(await screen.findByText("Set up"));
+    const qr = await screen.findByRole("img", { name: "Authenticator QR code" });
+    expect(qr.tagName).toBe("svg");
+    expect(qr.querySelector("path")).not.toBeNull();
+    expect(qr.outerHTML).not.toContain("otpauth:");
+    expect(fake.writes).toHaveLength(0);
+    fireEvent.change(screen.getByLabelText("App code"), { target: { value: "123456" } });
+    click("Verify");
+    const saved = await screen.findByRole("checkbox", { name: "I saved my codes" });
+    expect(screen.queryByText("Setup key")).toBeNull();
+    expect(screen.getByRole("button", { name: "Done" })).toBeDisabled();
+    click("Copy");
+    await waitFor(() => expect(copy).toHaveBeenCalledWith("example-one\nexample-two"));
+    fireEvent.click(saved);
+    click("Done");
+    await screen.findByText("On");
+    expect(change).toHaveBeenCalledWith("lake", { type: "enable", code: "123456" });
+    expect(screen.queryByText(/example-one/)).toBeNull();
+  } finally {
+    if (original) Object.defineProperty(navigator, "clipboard", original);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  }
+});

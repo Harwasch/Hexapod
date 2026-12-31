@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, ChevronRight, LogOut } from "lucide-react";
+import { Check, ChevronRight } from "lucide-react";
 import { canManage, type Access, type Role, type Schema } from "./access";
 import { date, field, title, useAction } from "./actions";
 import { Email, Form, Load, Name, Toggle } from "./Controls";
@@ -11,15 +11,7 @@ export interface Workspace {
   allowed: Access;
   select: (id?: string) => Promise<void>;
 }
-export function Account({
-  workspace,
-  choose,
-  logout,
-}: {
-  workspace: Workspace;
-  choose: () => void;
-  logout: () => Promise<void>;
-}) {
+export function Account({ workspace, choose }: { workspace: Workspace; choose: () => void }) {
   const act = useAction();
   const { profile, api, allowed, select } = workspace;
   const org = profile.organization;
@@ -66,10 +58,6 @@ export function Account({
           Leave team
         </button>
       )}
-      <button className="tv-logout" onClick={() => act({ run: logout })}>
-        <LogOut aria-hidden />
-        Sign out
-      </button>
     </>
   );
 }
@@ -549,7 +537,60 @@ function Place({ workspace, places }: { workspace: Workspace; places: Schema["Sc
   );
 }
 
-export function Activity({ api }: { api: Client }) {
+const verbs = new Map(
+  Object.entries({
+    "invite.sent": "invited",
+    "invite.accepted": "accepted an invitation to",
+    "invite.revoked": "revoked an invitation for",
+    "membership.joined": "joined",
+    "membership.removed": "removed",
+    "membership.role": "changed the role of",
+    "organization.created": "created",
+    "organization.deleted": "scheduled deletion of",
+    "organization.restored": "restored",
+    "organization.transferred": "transferred ownership to",
+    "organization.updated": "updated",
+    "link.opened": "opened link",
+    "link.created": "created link",
+    "link.shortened": "shortened link",
+    "share.granted": "granted access",
+    "share.revoked": "revoked access",
+    "activity.exported": "exported activity for",
+    "person.updated": "updated the profile of",
+    "key.revoked": "revoked key",
+  }),
+);
+
+async function events({ api, profile }: Workspace, query: string) {
+  const rows = await api.activity(query);
+  if (!rows.length) return [];
+  const [members, invites] = await Promise.all([api.members(), api.invites()]);
+  const org = profile.organization;
+  const labels = new Map([[org.id, org.name]]);
+  for (const person of members) labels.set(person.id, person.name || (person.email ?? person.id));
+  for (const invite of invites) labels.set(invite.id, invite.email);
+  return rows.map((row) => {
+    const actor =
+      row.actorId && row.actorKind === "person"
+        ? (labels.get(row.actorId) ?? row.actorId)
+        : [title(row.actorKind), row.actorId].filter(Boolean).join(" ");
+    const target =
+      (row.action === "membership.joined" && row.targetId === row.actorId) ||
+      row.action === "invite.accepted"
+        ? org.name
+        : row.targetId && (labels.get(row.targetId) ?? row.targetId);
+    const verb = verbs.get(row.action) ?? "· " + row.action.replaceAll(".", " ");
+    const summary = [actor, verb, target].filter(Boolean).join(" ");
+    const detail = Object.entries(row.detail)
+      .filter(([, value]) => value.trim())
+      .map(([key, value]) => title(key) + " " + (key === "role" ? title(value) : value));
+    if (row.ip) detail.push(row.ip);
+    if (row.userAgent) detail.push(row.userAgent);
+    return { id: row.id, summary, at: row.at, detail };
+  });
+}
+export function Activity({ workspace }: { workspace: Workspace }) {
+  const { api } = workspace;
   const [filter, setFilter] = useState("");
   const [before, page] = useState<number>();
   const act = useAction();
@@ -597,33 +638,33 @@ export function Activity({ api }: { api: Client }) {
           <button>Apply</button>
         </Form>
       </details>
-      <Load key={params.toString()} read={() => api.activity("?" + params.toString())}>
+      <Load key={params.toString()} read={() => events(workspace, "?" + params.toString())}>
         {(rows) => (
           <>
             {!rows.length ? (
               <p>No activity</p>
             ) : (
               <>
-                {rows.map((row) => (
-                  <details key={row.id}>
-                    <summary>
-                      {title(row.action.replaceAll(".", " "))}
-                      <span className="tv-muted">{date(row.at)}</span>
-                    </summary>
-                    <p>
-                      {title(row.actorKind)} {row.actorId}
-                    </p>
-                    {row.targetId && <p>Target {row.targetId}</p>}
-                    <p>
-                      {row.ip} {row.userAgent}
-                    </p>
-                    {Object.entries(row.detail).map(([key, value]) => (
-                      <p key={key}>
-                        {title(key)} {value}
-                      </p>
-                    ))}
-                  </details>
-                ))}
+                {rows.map((row) => {
+                  const content = (
+                    <div>
+                      <span>{row.summary}</span>
+                      <div className="tv-muted">{date(row.at)}</div>
+                    </div>
+                  );
+                  return row.detail.length ? (
+                    <details key={row.id}>
+                      <summary>{content}</summary>
+                      {row.detail.map((line, i) => (
+                        <p key={i}>{line}</p>
+                      ))}
+                    </details>
+                  ) : (
+                    <div className="tv-row" key={row.id}>
+                      {content}
+                    </div>
+                  );
+                })}
                 <button
                   className="tv-main"
                   onClick={() =>

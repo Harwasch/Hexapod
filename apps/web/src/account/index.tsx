@@ -4,6 +4,7 @@ import {
   CircleUser,
   History,
   LockKeyhole,
+  LogOut,
   Share2,
   ShieldCheck,
   Users,
@@ -176,6 +177,15 @@ function Entry(props: Props) {
     </Gate>
   );
 }
+function Logout({ changed }: Pick<Props, "changed">) {
+  const act = useAction();
+  return (
+    <button className="tv-logout" onClick={() => act({ run: signOut, after: changed })}>
+      <LogOut aria-hidden />
+      Sign out
+    </button>
+  );
+}
 function Session({ session, ...props }: Props & { session: string }) {
   const receipt = useSyncExternalStore(subscribe, current);
   const flags = enabled();
@@ -220,6 +230,7 @@ function Session({ session, ...props }: Props & { session: string }) {
       {screen && (
         <Page
           key={screen}
+          settings
           heading={screen}
           close={() => go(undefined)}
           back={screen === "Account" ? undefined : () => go("Account")}
@@ -236,7 +247,7 @@ function Session({ session, ...props }: Props & { session: string }) {
               }}
             >
               {(data) => {
-                const { api, allowed } = data;
+                const { allowed } = data;
                 const workspace = { ...data, select };
                 const pages: Record<Screen, boolean> = {
                   Account: true,
@@ -257,14 +268,7 @@ function Session({ session, ...props }: Props & { session: string }) {
                       {!pages[screen] ? (
                         <State state="Unavailable" />
                       ) : screen === "Account" ? (
-                        <Account
-                          workspace={workspace}
-                          choose={() => go("Choose organization")}
-                          logout={async () => {
-                            await signOut();
-                            props.changed();
-                          }}
-                        />
+                        <Account workspace={workspace} choose={() => go("Choose organization")} />
                       ) : screen === "Team" ? (
                         <Team
                           workspace={workspace}
@@ -278,7 +282,7 @@ function Session({ session, ...props }: Props & { session: string }) {
                       ) : screen === "Share place" ? (
                         <Share workspace={workspace} />
                       ) : screen === "Activity" ? (
-                        <Activity api={api} />
+                        <Activity workspace={workspace} />
                       ) : (
                         <Optional
                           {...{ screen, workspace, limits: data.limits, changed: props.changed }}
@@ -300,6 +304,7 @@ function Session({ session, ...props }: Props & { session: string }) {
                         );
                       })}
                     </nav>
+                    {screen === "Account" && <Logout changed={props.changed} />}
                   </>
                 );
               }}

@@ -14,7 +14,7 @@ export interface Security {
       directory?: string;
     };
   }>;
-  enroll(): Promise<{ secret: string; backupCodes: string[] }>;
+  enroll(): Promise<{ secret: string; uri: string; backupCodes: string[] }>;
   change(
     org: string,
     action:

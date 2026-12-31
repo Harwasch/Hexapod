@@ -85,6 +85,7 @@ export function fixture(mode: string) {
     if (controls.state === "error") throw Error();
   }
   const done = () => wait();
+  let twoStep = !empty;
   const services: Services = {
     security: {
       challenge: () => Promise.resolve(pending === "challenge"),
@@ -95,7 +96,7 @@ export function fixture(mode: string) {
       read: async () => {
         await wait();
         return {
-          twoStep: !empty,
+          twoStep,
           passkeys: empty ? [] : [{ id: "first", name: "Personal phone" }],
           sessions: empty
             ? []
@@ -113,8 +114,16 @@ export function fixture(mode: string) {
         };
       },
       enroll: () =>
-        Promise.resolve({ secret: "EXAMPLE", backupCodes: ["example-one", "example-two"] }),
-      change: done,
+        Promise.resolve({
+          secret: "JBSWY3DPEHPK3PXP",
+          uri: "otpauth://totp/Teloverse:sky%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=Teloverse",
+          backupCodes: ["example-one", "example-two"],
+        }),
+      change: async (_, action) => {
+        await wait();
+        if (action.type === "enable") twoStep = true;
+        if (action.type === "disable") twoStep = false;
+      },
     },
     privacy: {
       pending: () =>
@@ -206,7 +215,7 @@ export function fixture(mode: string) {
             {
               id: "one",
               role: "viewer",
-              email: "river@example.com" as string | null,
+              email: "river@example.com",
               expiresAt: null,
             },
             { id: "two", role: "viewer", email: null, expiresAt },
@@ -317,16 +326,27 @@ export function fixture(mode: string) {
       "/scenes": empty ? [] : rows,
       "/activity": empty
         ? []
-        : ["invite.sent", "membership.joined", "share.granted", "organization.created"].map(
-            (action, id) => ({
-              id,
-              action,
-              accountId: team.id,
-              actorKind: "person",
-              at,
-              detail: {},
-            }),
-          ),
+        : [
+            {
+              action: "invite.sent",
+              actorId: "sky",
+              targetId: "invite",
+              detail: { role: "viewer" },
+            },
+            {
+              action: "membership.joined",
+              actorId: "jules",
+              targetId: "jules",
+              detail: { role: "editor" },
+            },
+            {
+              action: "membership.role",
+              actorId: "sky",
+              targetId: "jules",
+              detail: { role: "editor" },
+            },
+            { action: "organization.created", actorId: "sky", targetId: team.id, detail: {} },
+          ].map((event, id) => ({ ...event, id, accountId: team.id, actorKind: "person", at })),
     };
     return Response.json(results[path] ?? {});
   };
