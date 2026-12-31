@@ -72,9 +72,13 @@ private actor Rig: Drone, DroneTracking, DroneExploring, DroneDecoder, MissionGu
   }
   func launch() async {
     launches += 1
+    if released { return }
     await withCheckedContinuation { ack = $0 }
   }
+  /// For good, also when it comes before the wait it ends.
+  private var released = false
   func release() {
+    released = true
     ack?.resume()
     ack = nil
     blocked?.resume()
@@ -82,7 +86,7 @@ private actor Rig: Drone, DroneTracking, DroneExploring, DroneDecoder, MissionGu
   }
   func begin(scan: SpinScan, profile: DroneProfile) {}
   func track(_ frame: CameraFrame, telemetry: Telemetry?) async -> PoseEstimate {
-    if frame.time > 1 {
+    if frame.time > 1, !released {
       blockedFrame = true
       await withCheckedContinuation { blocked = $0 }
     }
@@ -111,14 +115,19 @@ private func unit(_ time: Double) -> DroneEvent {
   .video(VideoUnit(codec: .hevc, receivedAt: time, keyframe: true, annexB: Data([1])))
 }
 
-private func eventually(
+struct TimedOut: Error {}
+
+/// Ends the test when it gives up: whatever comes next could wait for something that never happens.
+/// Generous, because a busy test machine can leave a task waiting for seconds.
+func eventually(
   isolation: isolated (any Actor)? = #isolation, _ check: () async -> Bool
 ) async throws {
-  for _ in 0..<100 {
+  let end = ContinuousClock.now + .seconds(20)
+  while ContinuousClock.now < end {
     if await check() { return }
     try await Task.sleep(for: .milliseconds(5))
   }
-  Issue.record("Timed out")
+  throw TimedOut()
 }
 
 func temporaryJournal() -> FlightJournal {

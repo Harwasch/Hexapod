@@ -41,14 +41,6 @@ private actor SlowPhone: Neo2UDP {
   }
 }
 
-private func until(_ check: () async -> Bool) async throws {
-  for _ in 0..<400 {
-    if await check() { return }
-    try await Task.sleep(for: .milliseconds(5))
-  }
-  Issue.record("Timed out")
-}
-
 @Test func stopDuringSuspendedSend() async throws {
   let socket = FakeSocket()
   let link = DatagramLink()
@@ -58,7 +50,7 @@ private func until(_ check: () async -> Bool) async throws {
   let now = ProcessInfo.processInfo.systemUptime
   let launch = gate.ticket(until: now + 30, moving: true)
   let sending = Task { try await phone.send(Data([1]), submission: launch) }
-  try await until { await phone.holding }
+  try await eventually { await phone.holding }
   gate.revoke(stop: true)
   try await phone.send(Data([2]), submission: gate.ticket(until: now + 30))
   await phone.release()
@@ -80,7 +72,7 @@ private func until(_ check: () async -> Bool) async throws {
   let id = link.attach(socket)
   link.ready(id, true)
   let first = Task { try await link.send(Data([2])) }
-  try await until { socket.sent.withLock { $0.count } == 1 }
+  try await eventually { socket.sent.withLock { $0.count } == 1 }
   time.withLock { $0 = 1.3 }
   await #expect(throws: DroneFailure.timedOut) { try await link.send(Data([3])) }
   link.drop(id + 1)

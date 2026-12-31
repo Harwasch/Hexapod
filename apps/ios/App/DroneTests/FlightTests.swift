@@ -119,6 +119,7 @@ private actor Aircraft: Drone, DroneTracking, DroneExploring, DroneDecoder {
   func hold() { holdLaunch = true }
   func forgetMotion() { moved = false }
   func release() {
+    holdLaunch = false
     held?.resume()
     held = nil
   }
@@ -172,14 +173,23 @@ private actor Aircraft: Drone, DroneTracking, DroneExploring, DroneDecoder {
   func track(_ frame: CameraFrame, telemetry: Telemetry?) -> PoseEstimate {
     var pose = testPose
     pose.position.y += telemetry?.height ?? 0
+    camera = (frame.time, pose)
     return PoseEstimate(
       time: frame.time, state: .locked, body: pose, camera: pose, error: 0.02, confidence: 0.9)
   }
-  func takeDepth() -> DepthView? { nil }
+  private var camera: (time: Double, pose: Pose)?
+  func takeDepth() -> DepthView? {
+    camera.map {
+      DepthView(
+        time: $0.time, width: 8, height: 8, metres: Array(repeating: 2, count: 64), lens: testLens,
+        camera: $0.pose, relativeError: 0.05)
+    }
+  }
   func begin(scan: SpinScan, space: ScanSpace, profile: DroneProfile, resume: Data?) {}
   private(set) var area: Mission?
   func configure(mission: Mission, aircraftCeiling: Double, legalCeiling: Double) { area = mission }
-  func observe(_ depth: DepthView) {}
+  private(set) var depth: DepthView?
+  func observe(_ depth: DepthView) { self.depth = depth }
   func wish(pose: PoseEstimate, telemetry: Telemetry, now: Double) -> FlightWish {
     FlightWish(phase: .explore, velocity: World(0.2, 0, 0))
   }
@@ -240,10 +250,12 @@ private struct Stage {
   }
 
   private func wait(_ check: () async -> Bool) async throws {
-    for _ in 0..<5000 {
+    let end = ContinuousClock.now + .seconds(20)
+    while ContinuousClock.now < end {
       if await check() { return }
       try await Task.sleep(for: .milliseconds(1))
     }
+    throw TimedOut()
   }
 
   /// 40 ms of flight: one report, one picture, each fully handled before time moves again.
@@ -272,6 +284,7 @@ private struct Stage {
       if await check() { return }
     }
     Issue.record("Timed out in the wait at line \(line)")
+    throw TimedOut()
   }
   func pump(for seconds: Double) async throws {
     for _ in 0..<Int(seconds / 0.04) { try await step() }
@@ -326,7 +339,8 @@ private func flying() async throws -> Stage {
 }
 
 @Test func relaunchWithUnresolvedFlight() async throws {
-  let journal = try await flying().journal
+  let crashed = try await flying()
+  let journal = crashed.journal
   let left = try #require(journal.pending())
   let s = Stage(flow: .unresolved(leg: left.leg), journal: journal)
   await s.aircraft.fly()
@@ -346,6 +360,16 @@ private func flying() async throws -> Stage {
   #expect(await s.aircraft.moved == false)
   #expect(journal.pending() == nil)
   try await s.mission.close()
+  try await crashed.land()
+}
+
+@Test func depthSaysHowFarOffItsCameraMayBe() async throws {
+  let s = try await flying()
+  let depth = try #require(await s.aircraft.depth)
+  // Three times the pose's 2 cm.
+  #expect(abs((depth.positionBound ?? 0) - 0.06) < 1e-9)
+  s.mission.stop()
+  try await s.land()
 }
 
 @Test func oneFalseGroundReportIsNotLanded() async throws {
@@ -423,6 +447,7 @@ private func flying() async throws -> Stage {
   // Another guard's outline, though it looks the same.
   let other = try await ready()
   #expect(await s.mission.slide(1, shown: await other.screen.last?.area) == false)
+  try await other.mission.close()
   // Presented again within the minute, so an old picture of it no longer counts.
   try await s.pump { await s.screen.last?.area !== shown }
   #expect(await s.mission.slide(1, shown: shown) == false)
