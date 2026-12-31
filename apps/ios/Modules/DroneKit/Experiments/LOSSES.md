@@ -1,5 +1,61 @@
 # Loss of camera position in simulation
 
+## Deadline for losing the camera on the joined guard
+
+I recommend **five seconds after the proved hold first fails**, shortened by
+a net-motion alarm, the hard reserve, loss of supervision or an aircraft
+demand. No separate fence trigger. A single fix cannot restart this clock.
+The old sustained-speed rule below is retained here only as historical evidence.
+
+| Extra seconds | Exits | Wall contacts | Person 2/5 | Person 1/20 | Person 1/50 | Worst outside m | Longest travel m | Recovered if transient |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 1.58 | 2.76 | 164.15 | 20.52 | 8.21 | 1.43 | 2.78 | 0.00 |
+| 5 | 2.21 | 4.01 | 186.06 | 23.26 | 9.30 | 2.08 | 3.04 | 958.24 |
+| 10 | 2.57 | 4.53 | 201.91 | 25.24 | 10.10 | 2.08 | 3.04 | 958.24 |
+| 20 | 2.85 | 5.26 | 245.91 | 30.74 | 12.30 | 2.08 | 3.04 | 958.24 |
+| 30 | 2.91 | 5.57 | 281.54 | 35.19 | 14.08 | 2.08 | 3.04 | 958.24 |
+
+Run `python3 Experiments/deadlines.py` from DroneKit. The first five outcome
+columns are expected counts per 1,000 permanent losses. Distances are sample
+maxima, **not bounds**. The last column is a separate sensitivity test per
+1,000 temporary losses. Give the camera a fix at 2 s followed by 0.5 s of stable
+fixes. Count a recovery only if still inside, clear and without a LAND by 2.5 s.
+Give no credit for the rest of that flight. No assumed frequency of temporary
+losses enters the other columns.
+
+For permanent losses immediate descent wins every compared rate. It pre-empts
+all recoveries in the transient case. Five seconds is the shortest positive
+option and buys all the recoveries seen here. Against zero, it costs 0.63 exits,
+1.25 contacts and 2.74 extra person overlaps per 1,000 permanent losses at 1/20.
+Longer waits increase each rate. A different arrival distribution or more
+temporary faults could change the choice.
+
+Assumed simulation with 2,000 paired draws, equally cycling room, corner,
+ranch edge, working/weak/lost hold and k of 1 or 3 per second. Weight the
+hold groups 95/4/1 percent. Use the earlier geometry, first-order response,
+0.35 s cancellation delay, 0.25 s descent delay and 0.35 m/s descent below.
+Draught is uniform 0.03–0.45 m/s at random heading, persisting through
+touchdown. The 20 Hz speed measurements have a common ±9% gain error,
+a phase-shifted sinusoid up to 0.025 m/s per axis, uniform ±0.015 noise and
+0.1 m/s rounding, including zero. Sum signed readings on each horizontal
+axis over two seconds. Require an average outside ±0.09 m/s on at least
+one axis to distinguish motion from zero. A sub-bin drift can still be
+indistinguishable from rest. The deadline covers this case. The model has
+no radio gaps, vertical draught, rotation, altitude correction or prior
+command. Its expanding sphere includes the floor and closest edge.
+Real map and mission checks may exhaust the guard budget sooner.
+
+Given a visitor, arrival is uniform from 30 s before to 60 s after loss,
+independent of policy. The person sits for 120 s at the aircraft's horizontal
+location on arrival (the starting point before loss). Count a 0.35 m person
+plus the 0.207 m hull at touchdown, excluding earlier wall contacts. Multiply
+that conditional risk by the three stated presence probabilities. This
+deliberately tests a person directly beneath the flight, not random occupancy
+of an entire room. No real aircraft, human detection or contact probabilities
+are validated here.
+
+## Earlier comparison before the joined guard
+
 **The fence trigger cuts the worst observed excursion from 14.00 to 1.29 m,
 but increases landings on people for every stay duration tested.** Across the same
 2,000 outages it prevented 14 exits and added 49, 39 and 10 person overlaps for
