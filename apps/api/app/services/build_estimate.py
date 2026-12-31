@@ -22,13 +22,14 @@ from statistics import median
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, func, select
+from sqlalchemy import ColumnElement, func, select, text
 from sqlalchemy.orm import Session
 
 from app.models import CaptureFile, Job
 from app.models.enums import RunStatus
 from app.models.job import JobStep
 from app.services.scan_build import MESH_RECIPE
+from app.services.tenant_totals import scoped
 
 #: Finished builds a forecast is made from: few, so a faster recipe shows soon.
 BUILDS = 3
@@ -236,7 +237,15 @@ def forecast(db: Session, job: Job, steps: Sequence[JobStep]) -> Forecast:
     same = _finished(db, job, Job.recipe == job.recipe, Job.recipe_version == job.recipe_version)
     past, sizes = _read(db, job, [row for row in same if _shape(row) == shape])
     rough = not past
-    if rough:
+    if rough and scoped(db):
+        # Keep local per-tool timings when available. For a cold start the
+        # database returns medians already scaled to this job.
+        for stage, seconds, approximate in db.execute(
+            text("SELECT * FROM public.teloverse_forecast(:job)"), {"job": job.id}
+        ):
+            past[stage] = [Past(seconds, None, None, ())]
+            rough = approximate
+    elif rough:
         past, sizes = _read(db, job, _finished(db, job, Job.recipe == job.recipe))
     if not past:
         past, sizes = _read(db, job, _finished(db, job, Job.recipe == MESH_RECIPE))

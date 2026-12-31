@@ -68,3 +68,5 @@ The [removal script](../apps/api/tests/check_ops_rules.py) uses the account runn
 | Retry failed reads after an hour. Publish independent counters through database and archive failures. Alert on unknown erasure status. | O353–O356 | `test_partial_sample` |
 | Append activity for the bound account without reading any activity under a place pin. Reject other accounts. Install and retire separate policies. | O357–O363 | `test_pinned_audit`, `test_share_audit`, `test_installation` |
 | A live capture follows its visible scan. Check the final round through the HTTP build with live builds enabled and deny sibling access. | O364–O365 | `test_live_build` |
+| A cold start can use scaled stage medians for the current job. Restrict the target to its account and place and return only requested stages. Distinguish comparable and rough timings. | O366–O372 | `test_forecast` |
+| Install the numeric forecast with a fixed search path and tenant-only grant. Remove it on rollback. | O373–O376 | `test_installation` |

@@ -125,12 +125,115 @@ def test_live_build(
                 assert scoped.get(Capture, live.id) is None
 
 
+def test_forecast(api: TestClient, db: Session, protected: None) -> None:
+    from datetime import timedelta
+
+    from app.models import Capture, Job
+    from app.models.enums import RunStatus
+    from app.models.job import JobStep
+    from app.services.build_estimate import forecast
+
+    now = utcnow()
+    org = UUID(profile(api, login(api, "builder"))["organization"]["id"])
+    old = UUID(profile(api, login(api, "earlier"))["organization"]["id"])
+    head = place(db, org)
+    sibling = place(db, org)
+    for i, seconds in enumerate([200, 100, 300, 800, 0]):
+        at = now - timedelta(hours=4 - i)
+        capture = Capture(
+            id=uuid4(),
+            owner_id=old if seconds else org,
+            slug=uuid4().hex,
+            name="Sample",
+            kind="video",
+            metadata_={"sceneId": str(head.id)},
+            attribution=[],
+        )
+        db.add(capture)
+        db.flush()
+        job = Job(
+            id=uuid4(),
+            capture_id=capture.id,
+            recipe="photo-mesh",
+            recipe_version="1",
+            status=RunStatus.COMPLETE if seconds else RunStatus.NOT_STARTED,
+            created_at=at,
+            finished_at=at + timedelta(seconds=seconds) if seconds else None,
+            params={"mesh": {"focus": i, "color": i != 3}},
+        )
+        job.steps = [
+            JobStep(
+                stage_id="mesh",
+                impl="x",
+                ordinal=0,
+                metrics={"frames": 50 if seconds else 100, "note": "private"},
+                started_at=at,
+                finished_at=job.finished_at,
+            )
+        ]
+        if seconds:
+            job.steps.append(
+                JobStep(
+                    stage_id="unrelated",
+                    impl="x",
+                    ordinal=1,
+                    metrics={},
+                    started_at=at,
+                    finished_at=job.finished_at,
+                )
+            )
+        db.add(job)
+        if seconds:
+            previous = job.id
+    db.commit()
+    expected = forecast(db, job, job.steps)
+    assert expected.seconds("mesh") == 300
+    for pin in [None, head.id]:
+        with Session(db.get_bind()) as scoped:
+            bind(scoped, org, pin)
+            observed = forecast(scoped, job, job.steps)
+            assert not observed.rough and observed.seconds("mesh") == expected.seconds("mesh")
+            rows = scoped.execute(
+                text("select * from public.teloverse_forecast(:id)"), {"id": job.id}
+            )
+            assert list(rows.keys()) == ["stage", "seconds", "rough"]
+            assert rows.tuples().all() == [("mesh", 300, False)]
+            assert not scoped.scalar(
+                text("select * from public.teloverse_forecast(:id)"), {"id": previous}
+            )
+            assert not scoped.get(Job, previous)
+    with Session(db.get_bind()) as scoped:
+        bind(scoped, org, sibling.id)
+        assert not scoped.scalar(
+            text("select * from public.teloverse_forecast(:id)"), {"id": job.id}
+        )
+    job.recipe_version = "2"
+    db.commit()
+    with Session(db.get_bind()) as scoped:
+        bind(scoped, org, head.id)
+        cold = forecast(scoped, job, job.steps)
+        assert cold.rough and cold.seconds("mesh") == 450
+
+
 def test_installation(engine: Engine) -> None:
     from app.scripts.tenant_security import install, uninstall
 
     with engine.connect() as c:
         c.exec_driver_sql("CREATE ROLE teloverse_tenant NOLOGIN")
         install(c)
+        signatures = (
+            "public.teloverse_forecast(uuid)",
+        )
+        for signature in signatures:
+            assert c.scalar(
+                text("""
+            SELECT prosecdef AND EXISTS (SELECT FROM unnest(proconfig) AS cfg
+               WHERE replace(cfg,' ','')='search_path=pg_catalog,pg_temp')
+               AND NOT EXISTS(SELECT FROM aclexplode(proacl) WHERE grantee=0)
+               AND has_function_privilege('teloverse_tenant',oid,'execute')
+               FROM pg_proc WHERE oid=to_regprocedure(:signature)"""),
+                dict(signature=signature),
+            )
         assert (
             c.scalar(
                 text(
@@ -140,4 +243,9 @@ def test_installation(engine: Engine) -> None:
             == 2
         )
         uninstall(c)
+        for signature in signatures:
+            assert (
+                c.scalar(text("SELECT to_regprocedure(:signature)"), dict(signature=signature))
+                is None
+            )
         assert not c.scalar(text("SELECT count(*) FROM pg_policies WHERE tablename='audit_events'"))

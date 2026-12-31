@@ -6,6 +6,7 @@ from sqlalchemy import Connection, text
 
 from app.db import get_engine
 from app.models.account import GUEST_ACCOUNT_ID
+from app.scripts.tenant_forecast import install_forecast
 from app.services.tenant_totals import install_totals
 
 TENANT = "nullif(current_setting('teloverse.tenant',true),'')::uuid"
@@ -161,6 +162,7 @@ def install(c: Connection) -> None:
         )
         c.exec_driver_sql(f"ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY")
     install_totals(c)
+    install_forecast(c)
     sequences(c, grant=True)
     # Only the ids already present in a movement event of the pinned source.
     c.execute(
@@ -191,6 +193,7 @@ def uninstall(c: Connection) -> None:
     c.exec_driver_sql("DROP POLICY append_event ON public.audit_events")
     c.exec_driver_sql("DROP POLICY retain_events ON public.audit_events")
     sequences(c, grant=False)
+    c.exec_driver_sql("DROP FUNCTION public.teloverse_forecast(uuid)")
     c.exec_driver_sql("DROP FUNCTION public.teloverse_total(text,timestamptz,uuid,text)")
     c.execute(text("DROP FUNCTION public.teloverse_hidden()"))
 
