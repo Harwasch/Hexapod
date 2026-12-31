@@ -1,0 +1,106 @@
+"""Compare first-party Swift data paths and required reasons with the app resource."""
+
+import plistlib
+import re
+import unittest
+from pathlib import Path
+
+IOS = Path(__file__).resolve().parents[1]
+APP = IOS / "App"
+RESOURCE = APP / "PrivacyInfo.xcprivacy"
+
+REASONS = {
+    "UserDefaults": ("CA92.1", r"UserDefaults|@AppStorage"),
+    "FileTimestamp": ("C617.1", r"creationDate|modificationDate|contentModificationDate|attributesOfItem"),
+    "DiskSpace": ("E174.1", r"volumeAvailableCapacity|systemFreeSize|attributesOfFileSystem|statfs"),
+    "SystemBootTime": ("35F9.1", r"systemUptime|mach_absolute_time|kern\.boottime"),
+    "ActiveKeyboards": ("3EC4.1", r"activeInputModes"),
+}
+
+DATA = {
+    "EmailAddress": r"email-otp|InvitationInput",
+    "Name": r'write\("people/me".*"name"',
+    "UserID": r"X-Person",
+    "DeviceID": r"X-Hex-Phone-Instance",
+    "PreciseLocation": r"PlaceLocation\(latitude:",
+    "PhotosorVideos": r"rgb\.mov",
+    "EnvironmentScanning": r"mesh\.ply",
+    "OtherUserContent": r"AskRequest",
+    "ProductInteraction": r"privacy/agree",
+    "PerformanceData": r"reportUpload\(",
+    "AudioData": r"publish\(audioTrack:|setMicrophone\(enabled: true|AVAssetWriterInput\(mediaType: \.audio",
+    "Contacts": r"CNContactStore",
+    "PaymentInfo": r"PKPaymentRequest",
+    "Health": r"HKHealthStore",
+}
+
+
+def sources():
+    files = [*APP.glob("*.swift"), *(APP / "Support").glob("*.swift")]
+    files.extend((IOS / "Modules").glob("*/Sources/**/*.swift"))
+    return "\n".join(path.read_text() for path in files)
+
+
+class ManifestTests(unittest.TestCase):
+    def test_reasons(self):
+        manifest = plistlib.loads(RESOURCE.read_bytes())
+        swift = sources()
+        expected = {
+            "NSPrivacyAccessedAPICategory" + name: [reason]
+            for name, (reason, evidence) in REASONS.items()
+            if re.search(evidence, swift)
+        }
+        actual = {
+            row["NSPrivacyAccessedAPIType"]: row["NSPrivacyAccessedAPITypeReasons"]
+            for row in manifest["NSPrivacyAccessedAPITypes"]
+        }
+        self.assertEqual(actual, expected)
+
+    def test_data(self):
+        manifest = plistlib.loads(RESOURCE.read_bytes())
+        swift = sources()
+        expected = {
+            "NSPrivacyCollectedDataType" + name
+            for name, evidence in DATA.items()
+            if re.search(evidence, swift)
+        }
+        rows = manifest["NSPrivacyCollectedDataTypes"]
+        self.assertEqual({row["NSPrivacyCollectedDataType"] for row in rows}, expected)
+        self.assertFalse(manifest["NSPrivacyTracking"])
+        self.assertFalse(manifest["NSPrivacyTrackingDomains"])
+        self.assertNotRegex(swift, r"ATTrackingManager|ASIdentifierManager")
+        for row in rows:
+            self.assertTrue(row["NSPrivacyCollectedDataTypeLinked"])
+            self.assertFalse(row["NSPrivacyCollectedDataTypeTracking"])
+            self.assertEqual(row["NSPrivacyCollectedDataTypePurposes"], ["NSPrivacyCollectedDataTypePurposeAppFunctionality"])
+
+    def test_credentials_and_provider_entry_points(self):
+        home = (APP / "HomeScreen.swift").read_text()
+        self.assertIn("if testingAvailable && testing { credentials", home)
+        providers = (APP / "Support/PieceProviders.swift").read_text()
+        self.assertIn("transport: ProviderAccess(", providers)
+        self.assertIn("AccountKeeper.shared.session?.allowsProvider != false", providers)
+        account = (APP / "Support/PhoneAccount.swift").read_text()
+        self.assertIn("kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly", account)
+        self.assertNotRegex(account, r"NSLog|print\(|UserDefaults|@AppStorage")
+        self.assertIn("config.urlCache = nil", account)
+        self.assertIn("completionHandler(nil)", account)
+
+    def test_customer_controls(self):
+        settings = (APP / "AccountScreen.swift").read_text()
+        self.assertIn("if team.managesPeople", settings)
+        self.assertIn("team.canInvite", settings)
+        self.assertIn("if account.auth?.hosted == true", settings)
+        self.assertIn("if let privacy = account.privacy", settings)
+        self.assertIn("choice.name", settings)
+        self.assertIn("impact.eraseAt", settings)
+        self.assertIn("ExitTeam.decisions", settings)
+        self.assertIn("account.resolvePending()", settings)
+        self.assertIn("account.webDeletion", settings)
+        self.assertNotRegex(settings.lower(), r"checkout|purchase|upgrade|\bprice\b|billing/open")
+        legacy = (APP / "AccountSection.swift").read_text()
+        self.assertIn("account.webDeletion", legacy)
+        self.assertIn("account.factor(", legacy)
+        self.assertIn("account.profile != nil", legacy)
+        self.assertIn("account.remove(", legacy)
+        self.assertIn("PhoneAccount.shared.pending", (APP / "HexApp.swift").read_text())

@@ -9,6 +9,9 @@ import SwiftUI
   @State private var busy = false
   @State private var failure: String?
   @State private var deleting = false
+  @State private var manage = false
+  @State private var backup = false
+  @Environment(\.openURL) private var openURL
   @FocusState private var editing: Bool
   @Environment(\.webAuthenticationSession) private var browser
 
@@ -21,10 +24,12 @@ import SwiftUI
       switch account.step {
       case .signedOut: signIn
       case .lapsed(let last): signIn.onAppear { if email.isEmpty { email = last } }
-      case .code(let sent): enter(sent)
+      case .code(let sent):
+        if account.challenged { challenge } else { enter(sent) }
       case .age(_, let minimum): age(minimum)
       case .signedIn(_, let founder): signedIn(founder)
       }
+      if busy { ProgressView().accessibilityLabel("Loading") }
       if let failure {
         Text(failure).font(.instrument(.body, strong: true)).foregroundStyle(HexStyle.ink)
           .accessibilityIdentifier("account.error")
@@ -32,9 +37,11 @@ import SwiftUI
     }
     .padding(.horizontal, 14).padding(.bottom, 8)
     .disabled(busy).opacity(busy ? 0.6 : 1)
+    .sheet(isPresented: $manage) { AccountScreen(account: account) }
     .confirmationDialog("Delete account and all your places?", isPresented: $deleting,
       titleVisibility: .visible) {
-      Button("Delete account", role: .destructive) { run { try await account.deleteAccount() } }
+      Button("Delete account", role: .destructive) { run { let teams = try await account.remove([])
+        if !teams.isEmpty { manage = true } } }
     }
   }
 
@@ -53,19 +60,39 @@ import SwiftUI
 
   @ViewBuilder private func enter(_ sent: String) -> some View {
     Text(sent).font(.instrument(.body, strong: true)).foregroundStyle(HexStyle.mute)
-    TextField("Code", text: $code)
+    SecureField("Code", text: $code)
       .keyboardType(.numberPad).textContentType(.oneTimeCode)
       .frame(minHeight: 44).focused($editing).accessibilityIdentifier("account.code")
       .onAppear { editing = true }
     action("Sign in", "account.verify", enabled: code.filter(\.isNumber).count >= 6) {
       run {
-        try await account.verify(code)
+        let value = code
         code = ""
+        try await account.verify(value)
         await CaptureUploadQueue.shared.resumeQueued(models: .shared)
       }
     }
     plain("Send again", "account.resend") { run { try await account.sendCode(sent) } }
     plain("Use another email", "account.restart") { run { await account.signOut() } }
+  }
+
+  @ViewBuilder private var challenge: some View {
+    SecureField(backup ? "Backup code" : "Authenticator code", text: $code)
+      .textInputAutocapitalization(.never).autocorrectionDisabled()
+      .textContentType(.oneTimeCode).keyboardType(backup ? .asciiCapable : .numberPad)
+      .frame(minHeight: 48).focused($editing).accessibilityIdentifier("account.factor")
+    action("Sign in", "account.check", enabled: !code.isEmpty) {
+      run {
+        let value = code
+        code = ""
+        try await account.factor(value, backup: backup)
+      }
+    }
+    plain(backup ? "Use authenticator" : "Use backup code", "account.backup") {
+      backup.toggle()
+      code = ""
+    }
+    plain("Cancel", "account.restart") { run { code = ""; await account.signOut() } }
   }
 
   @ViewBuilder private func age(_ minimum: Int) -> some View {
@@ -75,8 +102,11 @@ import SwiftUI
   }
 
   @ViewBuilder private func signedIn(_ founder: Bool) -> some View {
+    if account.profile != nil {
+      action("Manage account", "account.manage") { manage = true }
+    }
     plain("Sign out", "account.signOut") { run { await account.signOut() } }
-    if !founder {
+    if !founder && account.profile == nil {
       Button("Delete account") { deleting = true }
         .foregroundStyle(HexStyle.ink).frame(minHeight: 44)
         .accessibilityIdentifier("account.delete")
@@ -122,6 +152,14 @@ import SwiftUI
       defer { busy = false }
       do { try await work() } catch AccountError.code {
         failure = "Wrong or expired code"
+      } catch AccountError.web {
+        if let url = account.webDeletion { openURL(url) } else { failure = "Unavailable" }
+      } catch AccountError.fresh {
+        failure = "Sign in again"
+      } catch AccountError.refused(503) {
+        failure = "Temporarily unavailable"
+      } catch is URLError {
+        failure = "Offline"
       } catch AccountError.tooMany {
         failure = "Too many tries. Wait a few minutes."
       } catch is ASWebAuthenticationSessionError {

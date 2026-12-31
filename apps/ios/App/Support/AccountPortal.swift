@@ -179,3 +179,10 @@ struct AccountPortal: Sendable {
     throw AccountError.refused(response.statusCode)
   }
 }
+
+extension AccountPortal {
+  func download(_ part: UUID, job: PhonePrivacy.Export) throws -> URLRequest {
+    guard job.state == "Ready", job.parts.contains(part) else { throw AccountError.unavailable }
+    return request("privacy/export/" + part.uuidString)
+  }
+}

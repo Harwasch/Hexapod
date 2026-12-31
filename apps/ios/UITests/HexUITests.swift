@@ -542,7 +542,7 @@ import XCTest
   }
 
   func testPlaceStates() {
-    launch("yard-small", settings: ["hex.settings.advanced"])
+    launch("yard-small", settings: ["hex.settings.advanced", "hex.testflight.debugEnabled"])
     visible("places.new")
     screenshot("No places")
     XCTAssertFalse(app.buttons["places.pair"].exists)
@@ -779,7 +779,7 @@ import XCTest
   // Full suite only. On Simulator the sign-in label has intermittently stayed
   // at "Sign in". The in-process fixture API needs no credential for other flows.
   func testSettingsAndKeychainSignIn() {
-    launchFixture()
+    launchFixture(settings: ["hex.testflight.debugEnabled"])
     tap("home.settings", shot: "Account settings")
     XCTAssertFalse(app.secureTextFields["settings.token"].exists)
     tap("settings.account", shot: "Account")
@@ -823,5 +823,41 @@ import XCTest
     XCTAssertTrue(providers.contains("deep:cloud") || providers.contains("deep:offline"), providers)
     XCTAssertFalse(providers.contains("fake"))
     screenshot("Real providers")
+  }
+}
+
+extension HexUITests {
+  func testCustomerAccountHasNoTestingCredentials() {
+    launch("yard-small", boards: ["-hex.testflight.debugEnabled", "NO"])
+    tap("home.settings", shot: "Settings")
+    tap("settings.account", shot: "Sign in")
+    visible("account.email")
+    XCTAssertFalse(app.secureTextFields["settings.token"].exists)
+    XCTAssertFalse(app.buttons["settings.signIn"].exists)
+  }
+
+  func testAccountScreens() {
+    launch("yard-small", boards: ["-uiTestAccount"])
+    tap("home.settings", shot: "Settings")
+    tap("settings.account", shot: "Signed in")
+    tap("account.manage", shot: "Account")
+    for page in ["Security", "Team", "Organization", "Plan", "Privacy"] {
+      tap("account." + page, shot: page)
+      visible("account.title." + page)
+      if page == "Plan" {
+        XCTAssertFalse(app.links.firstMatch.exists)
+        XCTAssertFalse(app.buttons["Buy"].exists)
+      }
+      if page == "Team" { visible("invite.email") }
+      if page == "Privacy" { visible("choice.provider") }
+      tap("account.back", shot: "Account")
+    }
+  }
+
+  func testPendingDeletionOnlyOffersCancellation() {
+    launch("yard-small", boards: ["-uiTestAccount", "-uiTestDeletion"])
+    visible("account.cancelDeletion")
+    XCTAssertFalse(app.buttons["places.new"].exists)
+    XCTAssertFalse(app.buttons["account.delete"].exists)
   }
 }

@@ -160,3 +160,41 @@ extension AccountAccessTests {
     #expect(keeper.session == original)
   }
 }
+
+extension AccountAccessTests {
+  @Test func providerCheckPrecedesTransmission() async throws {
+    let server = PhoneServer([(200, #"{"recording":true,"provider":{"name":"Example","enabled":false}}"#),
+      (200, #"{"recording":true,"provider":{"name":"Example","enabled":true}}"#)])
+    let keeper = AccountKeeper(store: VolatileStore())
+    var session = AccountSession(cookies: [:], jwt: "test", email: "test@example.com")
+    session.profile = try JSONDecoder().decode(PhoneProfile.self, from: Data(profile.utf8))
+    session.pending = PendingPrivacy(terms: [], deletionAt: nil)
+    try keeper.set(session)
+    let gate = ProviderAccess(keeper: keeper, scope: keeper.scope, api: web, transport: server)
+    var request = URLRequest(url: web)
+    request.setValue("Bearer test", forHTTPHeaderField: "Authorization")
+    await #expect(throws: AccountError.unavailable) { try await gate.authorize(request) }
+    #expect(await server.requests.isEmpty)
+    session.privacy = try JSONDecoder().decode(PhonePrivacy.self,
+      from: Data(#"{"recording":true,"provider":{"name":"Example","enabled":true}}"#.utf8))
+    try keeper.set(session)
+    await #expect(throws: AccountError.unavailable) { try await gate.authorize(request) }
+    let allowed = try await gate.authorize(request)
+    #expect(allowed.value(forHTTPHeaderField: "X-Organization") == org.uuidString.lowercased())
+    try keeper.set(nil)
+    await #expect(throws: AccountError.unavailable) { try await gate.authorize(request) }
+  }
+
+  @Test func serverConsentOverridesLocalChoice() {
+    var session = AccountSession(cookies: [:], jwt: "test", email: "test@example.com")
+    #expect(ScanConsent.allowed(session, local: true))
+    #expect(!ScanConsent.allowed(session, local: false))
+    session.pending = PendingPrivacy(terms: [], deletionAt: nil)
+    #expect(!ScanConsent.allowed(session, local: true))
+    session.privacy = PhonePrivacy(recording: true, provider: nil, openai: nil,
+      drawProvider: nil, deletion: nil, export: nil)
+    #expect(ScanConsent.allowed(session, local: false))
+    session.lapsed = true
+    #expect(!ScanConsent.allowed(session, local: true))
+  }
+}

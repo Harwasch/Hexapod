@@ -957,7 +957,7 @@ private struct ReconstructionStatus: View {
       if account {
         if PhoneAccount.shared.auth != nil { AccountSection(account: .shared) }
         // The shared key is for our own builds, not customers.
-        if testingAvailable || PhoneAccount.shared.auth == nil { credentials.padding(.horizontal, 14) }
+        if testingAvailable && testing { credentials.padding(.horizontal, 14) }
       }
       divider
       if let connect {

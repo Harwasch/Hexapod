@@ -224,10 +224,14 @@ private struct CameraHeaderLayout: Layout {
     .sheet(isPresented: $showConsent, onDismiss: {
       if ScanConsent.accepted() { record() } else { model.scanRequested = false }
     }) {
-      ScanConsentSheet(agree: {
-        ScanConsent.accept()
-        showConsent = false
-      }, decline: { showConsent = false })
+      if let session = AccountKeeper.shared.session, !session.allowsRecording {
+        RecordingDecision { showConsent = false }
+      } else {
+        ScanConsentSheet(agree: {
+          ScanConsent.accept()
+          showConsent = false
+        }, decline: { showConsent = false })
+      }
     }
     .sheet(isPresented: $showSites) { CameraSitePicker(siteID: model.siteID) { model.chooseSite(id: $0, name: $1) } }
     .sheet(isPresented: $showPicker, onDismiss: {

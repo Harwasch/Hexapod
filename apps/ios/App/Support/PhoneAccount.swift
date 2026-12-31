@@ -99,7 +99,7 @@ struct NeonAuth: Sendable {
 
   /// Cookies are carried by hand, so the shared session never sends or stores them.
   struct CookielessTransport: APITransport {
-    private static let session: URLSession = {
+    static let session: URLSession = {
       let config = URLSessionConfiguration.ephemeral
       config.httpShouldSetCookies = false
       config.httpCookieAcceptPolicy = .never
@@ -345,8 +345,13 @@ final class AccountKeeper: @unchecked Sendable {
 
 /// Sign-in state for Settings, and the refresh that keeps uploads authorised.
 @MainActor @Observable final class PhoneAccount {
-  static let shared = PhoneAccount(
-    keeper: .shared, configuration: ServiceConfiguration(defaults: .standard), discover: !LaunchMode.current.isUITest)
+  static let shared: PhoneAccount = {
+    #if DEBUG
+      if let fixture = PhoneAccount.fixture() { return fixture }
+    #endif
+    return PhoneAccount(keeper: .shared, configuration: ServiceConfiguration(defaults: .standard),
+      discover: !LaunchMode.current.isUITest)
+  }()
 
   enum Step: Equatable {
     case signedOut
@@ -643,5 +648,42 @@ final class AccountKeeper: @unchecked Sendable {
     privacy = session?.privacy
     scope = keeper.scope
     step = Self.step(session)
+  }
+}
+
+extension PhoneAccount {
+  func change(_ kind: ConsentKind, enabled: Bool) async throws {
+    guard let current = keeper.session, let choice = current.privacy?.choice(kind),
+      !choice.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      throw AccountError.unavailable
+    }
+    let client = try client()
+    try await client.choose(kind, enabled: enabled)
+    guard keeper.session == current else { throw CancellationError() }
+    var next = current
+    next.privacy = try await client.privacy()
+    guard keeper.session == current else { throw CancellationError() }
+    try keep(next)
+  }
+
+  func download(_ part: UUID) async throws -> URL {
+    guard let current = keeper.session, let job = current.privacy?.export else {
+      throw AccountError.unavailable
+    }
+    let request = try client().download(part, job: job)
+    let (file, response) = try await NeonAuth.CookielessTransport.session.download(for: request)
+    defer { try? FileManager.default.removeItem(at: file) }
+    guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+      http.mimeType == "application/zip", keeper.session == current else { throw AccountError.unavailable }
+    let folder = LaunchMode.current.captureRoot.deletingLastPathComponent().appendingPathComponent("Exports")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let result = folder.appendingPathComponent("Teloverse-" + UUID().uuidString + ".zip")
+    try FileManager.default.moveItem(at: file, to: result)
+    return result
+  }
+
+  var webDeletion: URL? {
+    guard web?.scheme == "https" else { return nil }
+    return web?.appendingPathComponent("scene.html")
   }
 }

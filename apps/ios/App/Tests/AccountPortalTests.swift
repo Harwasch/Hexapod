@@ -124,3 +124,17 @@ extension AccountPortalTests {
     #expect(await server.requests.count == 1)
   }
 }
+
+extension AccountPortalTests {
+  @Test func exportIsPrivateAndBoundToPublishedParts() throws {
+    let api = client(PhoneServer())
+    let job = PhonePrivacy.Export(state: "Ready", parts: [user], expiresAt: nil)
+    let request = try api.download(user, job: job)
+    #expect(request.url?.path == "/api/v1/privacy/export/" + user.uuidString)
+    #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture")
+    #expect(throws: AccountError.unavailable) { try api.download(UUID(), job: job) }
+    #expect(throws: AccountError.unavailable) {
+      try api.download(user, job: .init(state: "Preparing", parts: [user], expiresAt: nil))
+    }
+  }
+}

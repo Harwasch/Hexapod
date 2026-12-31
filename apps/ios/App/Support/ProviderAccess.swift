@@ -1,0 +1,38 @@
+import Cloud
+import Foundation
+import Networking
+#if canImport(FoundationNetworking)
+  import FoundationNetworking
+#endif
+
+/// Recheck on every connection, including retries made by an existing answerer.
+struct ProviderAccess: SSETransport {
+  let keeper: AccountKeeper
+  let scope: String
+  let api: URL
+  var transport: any APITransport = NeonAuth.CookielessTransport()
+
+  func authorize(_ request: URLRequest) async throws -> URLRequest {
+    var request = request
+    let current = keeper.session
+    guard scope == (current?.scope ?? "Guest") else { throw AccountError.unavailable }
+    guard let session = current else { return request }
+    guard session.allowsProvider,
+      request.value(forHTTPHeaderField: "Authorization") == "Bearer " + session.jwt
+    else { throw AccountError.unavailable }
+    let organization = session.profile?.organization.id
+    if session.pending != nil {
+      let portal = AccountPortal(api: api, jwt: session.jwt, organization: organization, transport: transport)
+      let decision = try await portal.privacy().provider
+      guard decision?.enabled == true, decision?.name == session.privacy?.provider?.name,
+        keeper.session == current else { throw AccountError.unavailable }
+    }
+    request.setValue(organization?.uuidString.lowercased(), forHTTPHeaderField: "X-Organization")
+    return request
+  }
+
+  func connect(_ request: URLRequest) async throws -> SSEConnection {
+    let approved = try await authorize(request)
+    return try await URLSessionSSETransport().connect(approved)
+  }
+}

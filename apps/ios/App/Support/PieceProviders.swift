@@ -155,10 +155,11 @@ enum ProviderError: Error, CustomStringConvertible {
       }
     #endif
     deep.register("cloud") {
-      guard let base = config.cloudBase, config.cloudConfigured else {
+      guard let base = config.cloudBase, let api = config.apiRoot, config.cloudConfigured else {
         throw ProviderError.unavailable("cloud configuration")
       }
-      return CloudAnswerer(baseURL: base, writeToken: config.writeToken)
+      return CloudAnswerer(baseURL: base, writeToken: config.writeToken,
+        transport: ProviderAccess(keeper: .shared, scope: config.scope, api: api))
     }
     // Developer off/fake selects the provider first. Only real follows the user setting.
     // Keep one real camera renderer across provider reapplication; probes stay isolated.
@@ -240,7 +241,7 @@ enum ProviderError: Error, CustomStringConvertible {
 struct ServiceConfiguration: Sendable {
   let baseURL: URL?
   private let tokenOverride: String?
-  private let scope = AccountKeeper.shared.scope
+  let scope = AccountKeeper.shared.scope
   var writeToken: String { tokenOverride ?? AccountKeeper.shared.token(for: scope) }
   let webBaseURL: URL?
   /// Customer sign-in (Neon Auth). Nil hides it.
@@ -267,7 +268,9 @@ struct ServiceConfiguration: Sendable {
     webBaseURL = URL(string: setting("hex.web.baseURL", "HEX_WEB_BASE_URL"))
     authBaseURL = URL(string: setting("hex.auth.baseURL", "HEX_AUTH_BASE_URL"))
   }
-  var cloudConfigured: Bool { cloudBase != nil && !writeToken.isEmpty }
+  var cloudConfigured: Bool {
+    cloudBase != nil && !writeToken.isEmpty && AccountKeeper.shared.session?.allowsProvider != false
+  }
   var cloudBase: URL? {
     guard var url = baseURL, ["http", "https"].contains(url.scheme), url.host != nil else {
       return nil

@@ -23,7 +23,13 @@ struct HexApp: App {
 
   var body: some Scene {
     WindowGroup {
-      HomeScreen()
+      Group {
+        if PhoneAccount.shared.pending?.blocked == true {
+          AccountScreen(account: .shared)
+        } else {
+          HomeScreen()
+        }
+      }
         .id(PhoneAccount.shared.scope)
         .preferredColorScheme(.dark)
         .transaction { transaction in
@@ -48,10 +54,16 @@ struct HexApp: App {
         // A sign-in's token lasts 15 minutes; a long scan or upload outlives several.
         .task(id: scenePhase) {
           guard scenePhase != .background, !LaunchMode.current.isUITest else { return }
+          await PhoneAccount.shared.refresh()
+          try? await PhoneAccount.shared.reload()
           while !Task.isCancelled {
             await PhoneAccount.shared.refresh()
             try? await Task.sleep(for: .seconds(60))
           }
+        }
+        .task(id: PhoneAccount.shared.scope) {
+          guard !LaunchMode.current.isUITest, PhoneAccount.shared.pending?.blocked != true else { return }
+          await CaptureUploadQueue.shared.resumeQueued(models: .shared)
         }
         // Uploaded scans leave the phone: after each finished pass, and when a scan ends.
         .onChange(of: StoredScanTrigger(active: scenePhase == .active, recording: RoomActivity.shared.recording,

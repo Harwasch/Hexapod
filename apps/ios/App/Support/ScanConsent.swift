@@ -12,7 +12,12 @@ enum ScanConsent {
     if LaunchMode.current.isUITest && !ProcessInfo.processInfo.arguments.contains("-uiTestAskConsent") {
       return true
     }
-    return defaults.integer(forKey: key) >= version
+    return allowed(AccountKeeper.shared.session, local: defaults.integer(forKey: key) >= version)
+  }
+
+  static func allowed(_ session: AccountSession?, local: Bool) -> Bool {
+    guard let session else { return local }
+    return session.allowsRecording && (session.pending != nil || local)
   }
 
   static func accept(in defaults: UserDefaults = .standard, at date: Date = Date()) {
