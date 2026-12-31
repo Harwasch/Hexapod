@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from check_account_rules import First, mutate  # type: ignore[import-not-found]
+from check_account_rules import First, check_clean, mutate  # type: ignore[import-not-found]
 
 
 def check(rule: dict[str, Any], root: Path, log: Path) -> bool:
@@ -124,12 +124,41 @@ def main() -> None:
             )
         for path in (
             "apps/api/alembic.ini",
+            "tools/pipeline/tests/fullres_scene.py",
             "apps/api/pyproject.toml",
             ".github/dependabot.yml",
             ".github/workflows/ci.yml",
         ):
             (root / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(repo / path, root / path)
+        cases = [rule for rule in inventory if rule["id"] in selected]
+        if any(r["test"] == "pages::source" for r in cases):
+            for site in ("web", "home"):
+                src = repo / "apps" / site
+                dest = root / "apps" / site
+                for folder in ("src", "public"):
+                    shutil.copytree(
+                        src / folder, dest / folder, ignore=shutil.ignore_patterns(".env*")
+                    )
+                for html in src.glob("*.html"):
+                    shutil.copyfile(html, dest / html.name)
+        nodes = {
+            "tests/test_" + r["test"].replace("::", ".py::")
+            for r in cases
+            if r["test"].startswith("ops_")
+        }
+        if nodes:
+            api = root / "apps/api"
+            locks = piece / "ops-locks"
+            locks.mkdir(exist_ok=True)
+            (api / ".pytest_cache").symlink_to(locks, target_is_directory=True)
+            os.chdir(api)
+            sys.path.insert(0, str(api))
+            check_clean(nodes, api, piece / ("baseline-" + cases[0]["id"] + ".log"))
+            # For the catalogue walks, share only imports that precede the installer.
+            if all(r["path"] == "apps/api/app/scripts/tenant_security.py" for r in cases):
+                importlib.import_module("tests.conftest")
+                assert "app.scripts.tenant_security" not in sys.modules
         for rule in inventory:
             key = rule["id"]
             if key in selected:
