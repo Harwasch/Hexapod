@@ -30,8 +30,9 @@ def cast(centre: np.ndarray, rays: np.ndarray) -> np.ndarray:
     return np.asarray(hit.min(0))
 
 
-def scan(short: np.ndarray, seed: int = 1):  # type: ignore[no-untyped-def]
-    """True places, the phone's shorter ones, its turns and its LiDAR."""
+def scan(short: np.ndarray, seed: int = 1, creep: float = 0.0):  # type: ignore[no-untyped-def]
+    """True places, the phone's shorter ones, its turns and its LiDAR; `creep`: how many
+    degrees the phone's heading has gone wrong by the end."""
     rng = np.random.default_rng(seed)
     x, y = np.meshgrid(np.arange(128) + 0.5, np.arange(96) + 0.5)
     rays = np.dstack([(x - LENS[2]) / LENS[0], (y - LENS[3]) / LENS[1], np.ones_like(x)])
@@ -52,6 +53,13 @@ def scan(short: np.ndarray, seed: int = 1):  # type: ignore[no-untyped-def]
         depths.append(depth.astype(np.float32))
     places = np.array(true)
     steps = np.diff(places, axis=0) * short[:, None]
+    for n, angle in enumerate(np.radians(np.linspace(0, creep, FRAMES))):
+        wrong = np.array(
+            [[np.cos(angle), 0, np.sin(angle)], [0, 1, 0], [-np.sin(angle), 0, np.cos(angle)]]
+        )
+        turns[n] = wrong @ turns[n]
+        if n:
+            steps[n - 1] = wrong @ steps[n - 1]
     told = np.concatenate([places[:1], places[0] + np.cumsum(steps, 0)])
     return places, told, turns, depths
 
@@ -63,7 +71,9 @@ def parts(*factors: float) -> np.ndarray:
 
 def walked(told: np.ndarray, turns: list[np.ndarray], depths: list[np.ndarray]) -> np.ndarray:
     path = LivePath()
-    return np.array([path.add(d, LENS, t, c) for d, t, c in zip(depths, turns, told, strict=True)])
+    return np.array(
+        [path.add(d, LENS, t, c)[1] for d, t, c in zip(depths, turns, told, strict=True)]
+    )
 
 
 @pytest.mark.parametrize(
@@ -98,14 +108,27 @@ def test_a_blank_wall_moves_nothing_along_itself() -> None:
     wall = np.full((96, 128), 2.0, np.float32)
     for n in range(20):
         told = np.array([0.05 * n, 0.0, 0.0])
-        assert np.allclose(path.add(wall, LENS, np.eye(3), told), told, atol=0.002)
+        assert np.allclose(path.add(wall, LENS, np.eye(3), told)[1], told, atol=0.002)
 
 
 def test_a_pose_between_two_frames_goes_along() -> None:
     _, told, turns, depths = scan(parts(1 / 1.2))
     path = LivePath()
     for n in range(80):
-        last = path.add(depths[n], LENS, turns[n], told[n])
+        _, last = path.add(depths[n], LENS, turns[n], told[n])
     step = told[80] - told[79]
-    assert np.allclose(path.place(told[79] + step / 2) - last, path.factor * step / 2)
+    _, between = path.place(turns[79], told[79] + step / 2)
+    assert np.allclose(between - last, path.factor * path.swing @ step / 2)
     assert path.factor == pytest.approx(1.2, abs=0.03)
+
+
+def test_a_creeping_heading_is_put_right_too() -> None:
+    true, told, turns, depths = scan(parts(1 / 1.1), creep=2.0)
+    path = LivePath()
+    placed = [path.add(d, LENS, t, c) for d, t, c in zip(depths, turns, told, strict=True)]
+    straight = scan(parts(1.0))[2]
+    off = [
+        np.degrees(np.arccos((np.trace(a.T @ b) - 1) / 2)) for (a, _), b in zip(placed, straight)
+    ]
+    assert max(off) < 0.5
+    assert np.linalg.norm(np.array([c for _, c in placed]) - true, axis=1).max() < 0.03
