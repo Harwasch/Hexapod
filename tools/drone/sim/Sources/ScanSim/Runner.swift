@@ -108,7 +108,7 @@ func run(
     try await explorer.configure(mission: mission, aircraftCeiling: 15, legalCeiling: 12)
   }
   var scan = world.spinScan(rgb: false, extended: true)
-  if wide { stereo.sweep(world, scan: &scan) }
+  stereo.sweep(world, scan: &scan)
   try await explorer.begin(
     scan: scan, space: world.space, profile: drone.profile,
     resume: campaign.checkpoint)
@@ -158,21 +158,13 @@ func run(
     }
     let begin = ProcessInfo.processInfo.systemUptime
     if integrate, let video, let camera = pose.camera {
-      let bound = pose.positionBound(age: state.now - pose.time)
+      // The map uses the pose at exposure. The guard adds motion age separately.
+      let bound = pose.positionBound(age: 0)
       if wide {
         var d = stereo.sample(
           video.world, truth: video.camera, estimate: camera, bound: bound, time: video.time,
           glare: video.glare)
         d.texture = video.texture
-        if (state.truth.body.position - world.launch.position).norm < 2
-          && video.camera.rotate(.init(0, 0, -1)).y < -0.95
-        {
-          let depth = noise.view(video, estimate: camera)
-          d.width = depth.width
-          d.height = depth.height
-          d.metres = depth.metres
-          d.clearRanges = nil
-        }
         await explorer.observe(d)
       } else {
         var d = noise.view(video, estimate: camera)
@@ -212,6 +204,16 @@ func run(
         state.truth.body.position,
         Int((wide ? campaign.plan.coarse : campaign.surface.coverage) * 100), wish.velocity,
         decision.sticks)
+      if wide, let p = pose.body?.position {
+        let dirs = [P(-1, 0, 0), P(1, 0, 0), P(0, 0, -1), P(0, 0, 1), P(0, 1, 0), P(0, -1, 0)]
+        let h =
+          P(0.278, 0.14, 0.278)
+          + pose.sweepBound(
+            age: state.now - pose.time, speed: 0.1, braking: 1.2, wind: drone.profile.wind)
+        print(
+          "Air", h, dirs.map { map.freeTravel(from: p, along: $0, halfExtents: h, limit: 50) },
+          "shaft", map.landingShaft(at: p, halfExtents: P(repeating: h.x)))
+      }
     }
     lastPhase = wish.phase
     if state.connected {

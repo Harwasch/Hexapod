@@ -115,7 +115,10 @@ public actor DroneExplorer: DroneExploring {
     if let plan, plan.mission.usesStrips {
       fresh.volume.atlas = SurveyGrid(space)
       pass = WidePass(
-        mission: plan.mission, home: scan.launch.position + Point(0, 1.2, 0),
+        mission: plan.mission,
+        home: scan.launch.position
+          + Point(
+            0, min(2.06, (min(space.ceiling, plan.ceiling) - scan.launch.position.y) * 0.5), 0),
         ceiling: min(space.ceiling, plan.ceiling))
     }
     for f in scan.keyframes { fresh.observe(f.depth, spin: true) }
@@ -364,6 +367,18 @@ public actor DroneExplorer: DroneExploring {
       }
       return .init(phase: .hover, gimbalPitch: profile.gimbalRange.lowerBound)
     }
+    if !returning && !path.isEmpty && now - sinceProgress > 6,
+      visited.allSatisfy({ ($0 - p).length > 0.5 }), remaining > returnSeconds + 65
+    {
+      // The last part of an approach can close after fresh observations.
+      // Take the available angle, then replan from the measured station.
+      target = .init(position: p, yaw: body.yaw, pitch: 0, score: 1)
+      path = []
+      sinceProgress = now
+      aligned = true
+      pitches = []
+      sweep = 0
+    }
     if now - sinceProgress > 10 {
       if returning {
         if case .clear = map.landingShaft(at: p, halfExtents: box) { return land() }
@@ -416,7 +431,15 @@ public actor DroneExplorer: DroneExploring {
     if path.isEmpty || !map.clear(p, path[0], box) {
       if remaining < returnSeconds + 50 { headHome() }
       if !returning {
-        let routes = Routes(map: map, box: box, from: p, home: home)
+        // A photographic station is useful only if the controller can
+        // actually settle there. Include wind and velocity uncertainty
+        // even at the last slow approach, including at a body corner.
+        let settled = pose.sweepBound(
+          age: max(0.16, now - pose.time), speed: 0.1,
+          braking: profile.fullStick?.braking ?? 0, wind: profile.wind)
+        guard settled.isFinite else { return hover }
+        let station = Point(radius, profile.halfExtents.y, radius) + 0.08 + settled
+        let routes = Routes(map: map, box: station, from: p, home: home)
         path = []
         if let next = routes.best(
           survey: survey, visited: visited, returnPath: routeHome,

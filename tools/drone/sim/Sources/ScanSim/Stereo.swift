@@ -18,6 +18,7 @@ struct Stereo {
     }
   }
   var history = [Witness]()
+  var anchors = [Witness]()
   static let width = 96, height = 54
 
   static func lower(_ z: Double, baseline: Double, focal: Double) -> Double {
@@ -44,12 +45,20 @@ struct Stereo {
     d.camera = estimate
     d.positionBound = bound
     d.texture = glare ? 0.12 : 0.72
-    d.relativeError = 0.025
+    let pad =
+      !handheld && current.front.y < -0.94 && (current.origin - world.launch.position).norm < 3
+    d.relativeError = handheld ? 0.008 : pad ? 0.014 : 0.025
     var ranges = [Float](repeating: 0, count: w * h)
     var confidence = ranges
-    let near = history.reversed().filter {
+    // Keep launch keyframes. A long straight leg has nearly zero
+    // transverse baseline in the centre of the image. Discarding the
+    // off-axis references leaves a blind hole precisely on that line.
+    let compatible = history.reversed().filter {
       ($0.origin - current.origin).norm >= 0.15 && ($0.front * current.front).sum() > 0.3
-    }.prefix(16)
+    }
+    var near = Array(compatible.prefix(6))
+    near += anchors.filter { ($0.front * current.front).sum() > 0.3 }
+    near += compatible.dropFirst(6).enumerated().compactMap { i, w in i % 4 == 0 ? w : nil }
     for i in d.metres.indices {
       let z = Double(d.metres[i])
       guard z > 0 else { continue }
@@ -68,9 +77,27 @@ struct Stereo {
         guard depth > 0 else { continue }
         let x = cx + fx * (point * prior.right).sum() / depth
         let y = cy - fy * (point * prior.up).sum() / depth
-        guard x >= 0, x < Double(w), y >= 0, y < Double(h),
-          abs(Double(prior.depths[Int(y) * w + Int(x)]) - depth) < 0.04 * depth
-        else { continue }
+        guard x >= 0, x < Double(w), y >= 0, y < Double(h) else { continue }
+        let nearest = Double(prior.depths[Int(y) * w + Int(x)])
+        guard nearest > 0 else { continue }
+        if abs(nearest - depth) >= 0.04 * depth {
+          // Inverse depth is affine over a planar patch. At grazing
+          // angles nearest-neighbour lookup loses even a flat floor.
+          guard x >= 0.5, y >= 0.5, x < Double(w) - 0.5, y < Double(h) - 0.5 else { continue }
+          let a = Int(x - 0.5)
+          let b = Int(y - 0.5)
+          let f = x - 0.5 - Double(a)
+          let g = y - 0.5 - Double(b)
+          let k = b * w + a
+          let d0 = 1 / Double(prior.depths[k])
+          let d1 = 1 / Double(prior.depths[k + 1])
+          let d2 = 1 / Double(prior.depths[k + w])
+          let d3 = 1 / Double(prior.depths[k + w + 1])
+          let inverse = (d0 * (1 - f) + d1 * f) * (1 - g) + (d2 * (1 - f) + d3 * f) * g
+          guard abs(inverse * depth - 1) < 0.001,
+            abs(d0 + d3 - d1 - d2) * depth < 0.001
+          else { continue }
+        }
         baseline = b
         if baseline >= 2 { break }
       }
@@ -81,8 +108,8 @@ struct Stereo {
       confidence[i] = ranges[i] > 0 && !glare ? 0.95 : 0
       // Only report a hit when the matched disparity supports the
       // declared relative error. Clear ranges can extend farther.
-      let precise = lower >= z / (1 + 3 * d.relativeError)
-      let noise = handheld ? 0 : 0.012 * sin(Double(i) * 55.17 + time * 43)
+      let precise = handheld ? z * ray.norm <= 5 : lower >= z / (1 + 3 * d.relativeError)
+      let noise = handheld ? 0 : (pad ? 0.006 : 0.012) * sin(Double(i) * 55.17 + time * 43)
       d.metres[i] = precise && !glare ? Float(z * (1 + noise)) : 0
     }
     if history.last.map({
@@ -91,6 +118,7 @@ struct Stereo {
       history.append(current)
       if history.count > 80 { history.removeFirst() }
     }
+    if handheld { anchors.append(current) }
     d.clearRanges = ClearRanges(metres: ranges, confidence: confidence)
     return d
   }
@@ -98,13 +126,16 @@ struct Stereo {
   /// A person walks pairs of overlapping views around the pad. Skip any
   /// position without an unobstructed walk to it in the simulated scene.
   mutating func sweep(_ world: SimulatedWorld, scan: inout SpinScan) {
+    let room = min(world.space.outline[2].x, world.space.outline[2].y)
+    let radius = min(3.5, 0.48 * room)
     for i in 0..<8 {
       let yaw = Double(i) * Double.pi / 4
       let forward = P(sin(yaw), 0, -cos(yaw))
       let right = P(cos(yaw), 0, sin(yaw))
       for pitch in [0.0, -0.54, 0.52] {
-        for offset in [-1.5, -0.5, 0.5, 1.5] {
-          let p = world.launch.position + P(0, 1.97, 0) - 3.5 * forward + offset * right
+        let offsets = radius < 2 ? [-0.45, 0.45] : [-1.5, -0.5, 0.5, 1.5]
+        for offset in offsets {
+          let p = world.launch.position + P(0, 1.97, 0) - radius * forward + offset * right
           let head = world.launch.position + P(0, 1, 0)
           guard
             !world.boxes.dropFirst().contains(where: {

@@ -94,7 +94,7 @@ struct SurveyGrid: Sendable {
     let ey = spread(dy)
     let ez = spread(dz)
     let reach = min(
-      28.0, Double(rays.metres.filter { $0.isFinite && $0 > 0 && $0 <= 100 }.max() ?? 0))
+      56.0, Double(rays.metres.filter { $0.isFinite && $0 > 0 && $0 <= 100 }.max() ?? 0))
     guard reach > 0 else { return }
     let L = Self.bin(centre.x - reach)
     let R = Self.bin(centre.x + reach)

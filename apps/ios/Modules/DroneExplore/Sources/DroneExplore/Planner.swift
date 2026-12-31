@@ -138,7 +138,10 @@ struct Routes {
       // plus the two-sigma exclusion band that must stay closed.
       let floor = map.terrain[Key(p).column] ?? map.padHeight
       guard (p.y - floor) * 5 * map.rangeError <= 2 * Key.size else { continue }
-      guard shortlist.contains(Key(p).tile), distance >= 1.05 * scale else { continue }
+      guard shortlist.contains(Key(p).tile) else { continue }
+      // Where a full station baseline does not fit, require explicit
+      // parallax on a measured, unfinished surface in the view search.
+      var measuredParallax = false
       guard checkpoints.allSatisfy({ map.canSeePassage(from: p, through: $0, home: anchor) }) else {
         continue
       }
@@ -172,7 +175,10 @@ struct Routes {
             if state == .unknown {
               if map.allowed[key.column] != false && abs(tilt) < 0.6 { gain = 2 }
             } else if let s = survey.sightings[key] {
-              if !s.covered && (s.direction * ray).sum() < cos(15 * .pi / 180) { gain = 1.6 }
+              if !s.covered && (s.direction * ray).sum() < cos(15 * .pi / 180) {
+                gain = 1.6
+                if map.scans(key.centre) { measuredParallax = true }
+              }
             } else {
               gain = 1
             }
@@ -194,6 +200,9 @@ struct Routes {
             pitch = tilt
           }
         }
+      }
+      guard distance >= 1.05 * scale || (measuredParallax && distance >= Self.spacing * 2) else {
+        continue
       }
       // Prefer a useful baseline, and penalize travel and hovering near boundaries.
       let cost = Double(costs[k] ?? 0) * Self.spacing

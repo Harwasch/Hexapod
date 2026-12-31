@@ -192,7 +192,8 @@ struct WidePass {
         return hover
       }
       let wanted = near ? closeHeight : desiredHeight
-      goal = Point(lane.x, p.y + min(max(-run * 0.16, wanted - p.y), run * 0.16), lane.y)
+      let climb = min(run, 7) * 0.16
+      goal = Point(lane.x, p.y + min(max(-climb, wanted - p.y), climb) * run / min(run, 7), lane.y)
     }
     let delta = goal - p
     let range = delta.length
@@ -201,7 +202,12 @@ struct WidePass {
       closest = range
       advanced = now
     }
-    let angle = hypot(delta.x, delta.z) > 1.0 ? atan2(delta.x, -delta.z) : body.yaw
+    // A camera need not turn through 180 degrees when backing up
+    // through a freshly mapped lane. Keep observing the same landmarks.
+    let bearing = atan2(delta.x, -delta.z)
+    let angle =
+      hypot(delta.x, delta.z) > 1 && !(returning && abs(wrapped(bearing - body.yaw)) > 2.65)
+      ? bearing : body.yaw
     let turn = wrapped(angle - body.yaw)
     if abs(turn) > 0.12 || now < turnUntil {
       return .init(phase: .turn, turn: max(-0.85, min(0.85, turn * 1.5)), gimbalPitch: -0.08)
@@ -263,7 +269,9 @@ struct WidePass {
     }
     let cycle = (now - start).truncatingRemainder(dividingBy: 8)
     let overview = min(1.24, 0.58 + (p.y - home.y) * 0.09)
-    let pitch = returning ? -0.85 : speed < 0.2 || cycle < 1.8 ? -0.08 : near ? -1.30 : -overview
+    let homePitch = deltaHome.length < 4 ? profile.gimbalRange.lowerBound : -0.85
+    let pitch =
+      returning ? homePitch : speed < 0.2 || cycle < 1.8 ? -0.08 : near ? -1.30 : -overview
     let move = min(speed, range * 1.2)
     speedRule = move < speed ? "standoff" : "clearance"
     return .init(
