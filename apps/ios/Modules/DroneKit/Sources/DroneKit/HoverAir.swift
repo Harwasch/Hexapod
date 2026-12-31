@@ -4,6 +4,7 @@ import Foundation
 /// next gust. The independent full-wind emergency envelope remains mandatory.
 struct HoverAir: Sendable {
   private var origin: SIMD3<Double>?
+  private var station: SIMD3<Double>?
   private var started = 0.0
   private var lastPose = -Double.infinity
   private var lastMotion = -Double.infinity
@@ -21,7 +22,7 @@ struct HoverAir: Sendable {
   }
 
   mutating func observe(position: SIMD3<Double>, poseAt: Double, motionAt: Double,
-    now: Double, hovering: Bool, speed: Double, error: Double)
+    now: Double, hovering: Bool, speed: Double, error: Double, direction: SIMD3<Double> = .zero)
   {
     let sample = speed + max(error, 0.03) // assumed controller error, never average the sensors
     guard sample.isFinite, sample < 0.45, speed >= 0, error.isFinite, error >= 0,
@@ -34,6 +35,14 @@ struct HoverAir: Sendable {
     }
     if let bound {
       guard now - fixedAt < 4, sample <= bound else { reset(); return }
+      // A passage uses a near-side reading in line with the opening.
+      // Never carry an estimate around a corner or across a side step.
+      if let station, direction != .zero {
+        let delta = position - station
+        let along = (delta * direction).sum()
+        let off = delta - direction * along
+        guard along >= -0.03, (off * off).sum() <= 0.05 * 0.05 else { reset(); return }
+      }
       lastPose = poseAt
       lastMotion = motionAt
       return
@@ -64,6 +73,7 @@ struct HoverAir: Sendable {
     let upper = sum / 16 + 0.45 * sqrt(log(1 / alpha) / 32)
     let estimate = max(0.20, upper) // assumed floor, m/s
     guard estimate < 0.45, sample <= estimate else { reset(); return }
+    station = position
     bound = estimate
     fixedAt = now
   }

@@ -42,6 +42,8 @@ var neoProfile: DroneProfile {
   f.wish.velocity = [0, 0, -0.1]
   var room = TransitionRoom()
   room.high.x = 0.397
+  #expect(issueTransition(f, room: room).sticks == .neutral) // wash as well as room air
+  room.high.x = 0.439
   #expect(issueTransition(f, room: room).sticks.forward > 0)
   var biased = f
   biased.telemetry.attitude = [0, 0.151, 0]
