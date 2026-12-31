@@ -41,7 +41,7 @@ def number(
 def install_totals(c: Connection) -> None:
     c.exec_driver_sql("""
         CREATE FUNCTION public.teloverse_total(metric text, observed timestamptz, subject uuid, bucket text)
-        RETURNS numeric LANGUAGE plpgsql STABLE SECURITY DEFINER
+        RETURNS numeric LANGUAGE plpgsql VOLATILE SECURITY DEFINER
         SET search_path=pg_catalog,pg_temp SET timezone='UTC' AS $$
         DECLARE since timestamptz := observed - interval '24 hours';
         BEGIN
@@ -87,7 +87,8 @@ def install_totals(c: Connection) -> None:
             SELECT count(*) FROM public.usage_events WHERE owner_id=subject AND kind='scan' AND at>since);
           WHEN 'place_limit' THEN RETURN (
             SELECT (bucket::jsonb->>public.signin_plan(a))::bigint FROM public.accounts a
-            WHERE id=nullif(current_setting('teloverse.tenant',true),'')::uuid);
+            WHERE id=nullif(current_setting('teloverse.tenant',true),'')::uuid
+            FOR UPDATE);
           WHEN 'places' THEN RETURN (
             SELECT count(*) FROM public.scenes WHERE owner_id=subject AND deleted_at IS NULL);
           WHEN 'sender' THEN RETURN (

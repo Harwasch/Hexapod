@@ -53,13 +53,15 @@ def bind(db: Session, tenant: UUID, place: UUID | None, *, snapshot: bool = Fals
                 text("""SELECT public.teloverse_scope(:tenant,:place),
                         set_config('teloverse.run_key',:run_key,true),
                         set_config('teloverse.person',:person,true),
-                        set_config('teloverse.camera',:camera,true)"""),
+                        set_config('teloverse.camera',:camera,true),
+                        set_config('teloverse.billing',:billing,true)"""),
                 {
                     "tenant": tenant,
                     "place": place,
                     "person": person,
                     "run_key": run_key,
                     "camera": camera,
+                    "billing": getattr(db.info.get("billing"), "billing", "off"),
                 },
             )
 

@@ -60,7 +60,7 @@ def request_session(request: Request, db: Annotated[Session, Depends(_db)]) -> S
 
         audit.context(db, request)
         if request.app.state.settings.billing != "off":
-            if request.app.state.settings.auth_self_hosted:
+            if request.app.state.settings.auth_self_hosted and "tenant_scope" not in db.info:
                 from sqlalchemy import func, select
 
                 db.scalar(

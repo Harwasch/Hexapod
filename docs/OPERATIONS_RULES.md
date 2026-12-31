@@ -79,7 +79,9 @@ The [removal script](../apps/api/tests/check_ops_rules.py) uses the account runn
 | Retire only an active run key for this organization and place. Check validity without taking a key lock ahead of the scene lock.                                                                                                        | O431–O435                  | `test_key_pin`                                                                |
 | Take the table lock before changing privileges during installation and rollback so maintenance can finish first.                                                                                                                        | O436–O437                  | `test_maintenance_order`                                                      |
 
-| Rule | ID | Test |
-| --- | --- | --- |
+| Rule                                                                 | ID   | Test                                   |
+| -------------------------------------------------------------------- | ---- | -------------------------------------- |
 | Pinned rooms can check availability only for their own organization. | O438 | `ops_pinned::test_device_availability` |
-| A pinned device follows suspension without reading the account row. | O439 | `ops_pinned::test_device_availability` |
+| A pinned device follows suspension without reading the account row.  | O439 | `ops_pinned::test_device_availability` |
+| Check the effective plan inside a place-scoped transaction.          | O440 | `join_rls::test_pinned_limit`          |
+| Lock the account before counting places in a restore.                | O441 | `join_rls::test_pinned_limit`          |
