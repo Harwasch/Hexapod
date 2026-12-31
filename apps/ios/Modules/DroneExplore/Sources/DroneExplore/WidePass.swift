@@ -61,7 +61,9 @@ struct WidePass {
     for (index, area) in sorted.enumerated() {
       let xs = area.outline.map(\.x)
       let zs = area.outline.map(\.y)
-      let long = xs.max()! - xs.min()! >= zs.max()! - zs.min()!
+      // For nearly square parcels avoid a right-angle turn away from
+      // the sweep's forward axis for negligible extra line length.
+      let long = xs.max()! - xs.min()! > 1.05 * (zs.max()! - zs.min()!)
       let a = long ? xs : zs
       let b = long ? zs : xs
       let inset = min(5, (a.max()! - a.min()!) * 0.09)
@@ -72,12 +74,25 @@ struct WidePass {
       func point(_ x: Double, _ z: Double) -> Flat { long ? Flat(x, z) : Flat(z, x) }
       for close in [false, true] {
         let swath = close ? 3.5 : pitch
-        let count = max(1, min(256, Int(ceil((hi - lo) / swath))))
+        // A central line starts on the best observed baseline.
+        let count = max(1, min(255, Int(ceil((hi - lo) / swath)))) | 1
         let spacing = (hi - lo) / Double(count)
         for k in 0..<count {
           let row = lo + spacing * (0.5 + Double(k))
-          let a = point(left, row)
-          let b = point(right, row)
+          func endpoint(_ boundary: Double) -> Flat? {
+            var u = boundary
+            let middle = (left + right) / 2
+            let step = u < middle ? 1.0 : -1.0
+            for _ in 0..<64 {
+              let candidate = point(u, row)
+              let centre = Point(candidate.x, close ? closeHeight : desiredHeight, candidate.y)
+              if mission.allows(centre, halfExtents: .init(repeating: 1.8)) { return candidate }
+              u += step
+              if (u - middle) * step > 0 { break }
+            }
+            return nil
+          }
+          guard let a = endpoint(left), let b = endpoint(right), a != b else { continue }
           strips.append(Strip(start: a, end: b, width: spacing, near: close, area: index))
         }
       }
@@ -117,6 +132,23 @@ struct WidePass {
         triedSince = nil
       }
     }
+  }
+
+  mutating func aimAcross(from p: Point, toward end: Flat) {
+    // Aim the longer axis of the frame into new territory on
+    // an outside strip. Flight direction stays on the proved line.
+    let d = end - p.flat
+    let lateral = Flat(-d.y, d.x)
+    let side = ((p.flat - home.flat) * lateral).sum()
+    let length = (d * d).sum().squareRoot()
+    // When the strip is closer than a full view width, the
+    // inward half already has parallax from the previous pass.
+    // Look across the lane so the new edge stays in frame longer.
+    broadside =
+      !near && abs(side) > 2 * length
+      && abs(side) < 2.1 * desiredHeight * length
+    let bias = broadside ? 1.29 : 0.53
+    cameraBias = abs(side) > 2 * length ? (side > 0 ? bias : -bias) : 0
   }
 
   mutating func wish(
@@ -221,20 +253,7 @@ struct WidePass {
       let run = (flat * flat).sum().squareRoot()
       if run < 0.65 {
         if lanes.count == 2 {
-          // Aim the longer axis of the frame into new territory on
-          // an outside strip. Flight direction stays on the proved line.
-          let d = lanes[1] - p.flat
-          let lateral = Flat(-d.y, d.x)
-          let side = ((p.flat - home.flat) * lateral).sum()
-          let length = (d * d).sum().squareRoot()
-          // When the strip is closer than a full view width, the
-          // inward half already has parallax from the previous pass.
-          // Look across the lane so the new edge stays in frame longer.
-          broadside =
-            !near && abs(side) > 2 * length
-            && abs(side) < 2.1 * desiredHeight * length
-          let bias = broadside ? 1.29 : 0.53
-          cameraBias = abs(side) > 2 * length ? (side > 0 ? bias : -bias) : 0
+          aimAcross(from: p, toward: lanes[1])
         }
         lanes.removeFirst()
         legStart = p
@@ -287,7 +306,12 @@ struct WidePass {
           age: age, speed: requested, braking: brake, wind: profile.wind)
         let proof = min(
           range, requested * (0.35 + age) + requested * requested / (2 * brake) + 0.05)
-        let free = map.freeTravel(from: p, along: v, halfExtents: nominal + clearance, limit: proof)
+        // Leave room for the uncertainty increase if the next look
+        // down loses a landmark. Only outbound planning spends this
+        // smaller envelope. The guard proves the actual return afresh.
+        let relock = !returning && now < horizonUntil && pose.confidence >= 0.65 ? 0.18 : 0.0
+        let free = map.freeTravel(
+          from: p, along: v, halfExtents: nominal + clearance + relock, limit: proof)
         guard free > 0 else { continue }
         best = max(
           best,
@@ -380,6 +404,7 @@ struct WidePass {
       if abs(crossed) < 2.25 {
         lanes = []
       } else {
+        aimAcross(from: p, toward: aim)
         lanes = [aim]
       }
       closest = .infinity
@@ -415,7 +440,7 @@ struct WidePass {
         gimbalPitch: -0.14)
     }
     let cycle = (now - start).truncatingRemainder(dividingBy: 8)
-    let overview = now < horizonUntil ? 0.43 : min(1.24, 0.58 + (p.y - home.y) * 0.09)
+    let overview = now < horizonUntil ? 0.56 : min(1.24, 0.58 + (p.y - home.y) * 0.09)
     let homePitch = deltaHome.length < 4 ? profile.gimbalRange.lowerBound : -0.85
     let pitch: Double
     if returning {
