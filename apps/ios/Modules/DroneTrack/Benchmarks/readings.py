@@ -26,6 +26,11 @@ def report(directory):
             if not rows or any(not 0 <= r["i"] < count for r in rows):
                 raise ValueError(name)
             locks = [r for r in rows if r["lock"]]
+            for r in rows:
+                if r["depth"] and not 0 <= r["depthRMS"] <= r["claim"] < float("inf"):
+                    failures.append((name, int(r["i"]), "depthRMS", r["depthRMS"], r["claim"]))
+                if r["sky"]:
+                    failures.append((name, int(r["i"]), "sky", r["sky"], 0))
             if not locks:
                 empty = True
                 print(name, f"0/{count}", "NO FIX")

@@ -53,6 +53,7 @@ private struct Exposure {
   let receipt: Double
   let telemetry: Telemetry
   let truth: Pose
+  let ranges: [Float]
   let speed: P
   let region: Bool
 }
@@ -93,10 +94,15 @@ extension Doorways {
         let a = rows[max(0, i - 1)]
         let b = rows[min(rows.count - 1, i + 1)]
         let v = (b.body.position - a.body.position) / (b.time - a.time)
+        let ranges = (0..<64 * 36).map { j in
+          let x = (2 * (j % 64) + 1) * view.depth.width / 128
+          let y = (2 * (j / 64) + 1) * view.depth.height / 72
+          return view.depth.metres[y * view.depth.width + x]
+        }
         frames.append(
           Exposure(
             frame: link.lost == 0 ? f : nil, receipt: f.time, telemetry: row.rawTelemetry,
-            truth: row.body, speed: v,
+            truth: row.body, ranges: ranges, speed: v,
             region: site == "door" && Passage.doorway.region(world, row, view)))
       }
       for fault in Fault.allCases {
@@ -111,7 +117,8 @@ extension Doorways {
     _ spin: SpinScan, _ frames: [Exposure], _ root: String, _ world: SimulatedWorld
   ) throws -> Int {
     try tracker.begin(scan: spin, profile: SimulatedWorld.profile)
-    var csv = "i,region,anchor,lock,error,bound,speed,dv,velocityBound,depth,keys,metric\n"
+    var csv =
+      "i,region,anchor,lock,error,bound,speed,dv,velocityBound,depth,keys,metric,rays,depthRMS,claim,sky,ms\n"
     var locks = 0
     var misses = 0
     var velocityMisses = 0
@@ -122,9 +129,29 @@ extension Doorways {
     for (i, r) in frames.enumerated() {
       let info = fault.read(&receiver, r)
       guard let f = r.frame else { continue }
+      let start = DispatchTime.now().uptimeNanoseconds
       let pose = tracker.track(f, telemetry: info)
       let depth = tracker.takeDepth()
+      let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
       let stats = tracker.mapStats!
+      var squared = 0.0
+      var count = 0
+      var sky = 0
+      if let depth {
+        guard depth.width == 64, depth.height == 36, depth.time == f.time else {
+          throw DroneFailure.refused("Unexpected depth view")
+        }
+        for (z, d) in zip(depth.metres, r.ranges) where z > 0 {
+          if d > 0 {
+            let relative = Double((z - d) / d)
+            squared += relative * relative
+            count += 1
+          } else {
+            sky += 1
+          }
+        }
+      }
+      let rms = count == 0 ? Double.nan : sqrt(squared / Double(count))
       let e = ((pose.body?.position ?? P(repeating: .nan)) - r.truth.position).norm
       let dv = ((pose.velocity ?? .zero) - r.speed).norm
       let radius = pose.positionBound(age: 0)
@@ -136,7 +163,7 @@ extension Doorways {
         if !(dv <= vb) { velocityMisses += 1 }
       }
       csv +=
-        "\(i),\(r.region ? 1:0),\(stats.anchored),\(pose.usableLock ? 1:0),\(e),\(radius),\(r.speed.norm),\(dv),\(vb),\(depth == nil ? 0:1),\(stats.keyframes),\(stats.metric)\n"
+        "\(i),\(r.region ? 1:0),\(stats.anchored),\(pose.usableLock ? 1:0),\(e),\(radius),\(r.speed.norm),\(dv),\(vb),\(depth == nil ? 0:1),\(stats.keyframes),\(stats.metric),\(count),\(rms),\(depth?.relativeError ?? .nan),\(sky),\(ms)\n"
     }
     try csv.write(toFile: root + "/" + name + ".csv", atomically: true, encoding: .utf8)
     print("Simulated", name, locks, frames.count, far, "misses", misses, velocityMisses)
