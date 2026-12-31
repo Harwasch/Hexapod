@@ -1,3 +1,4 @@
+import "../../../scripts/test_loopback/network.mjs";
 import { createServer } from "node:http";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -114,7 +115,9 @@ async function restart() {
   ];
   child = spawn(
     mode === "pages" ? resolve("node_modules/.bin/wrangler") : process.execPath,
-    mode === "pages" ? pages : ["node.mjs"],
+    mode === "pages"
+      ? pages
+      : ["--import", resolve("../../scripts/test_loopback/network.mjs"), "node.mjs"],
     {
       cwd: dir,
       stdio: "ignore",

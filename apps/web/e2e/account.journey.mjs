@@ -1,3 +1,4 @@
+import "../../../scripts/test_loopback/network.mjs";
 // Standalone Playwright run on one loopback port. The API never exposes a test route.
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";

@@ -41,3 +41,15 @@ if (!window.ResizeObserver) {
 if (!Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = () => undefined;
 }
+
+// Test doubles replace fetch locally. No unhandled request can leave the machine.
+const local = globalThis.fetch;
+globalThis.fetch = async function loopbackFetch(input, init) {
+  const url = new URL(
+    typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+    "http://localhost/",
+  );
+  if (!["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))
+    throw Error("Test attempted outside network");
+  return local(input, { ...init, redirect: "error" });
+};

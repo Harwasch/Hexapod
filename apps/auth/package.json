@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "start": "node node.mjs",
-    "test": "node --test --test-concurrency=1 test/*.test.mjs",
+    "test": "node --import ../../scripts/test_loopback/network.mjs --test --test-concurrency=1 test/*.test.mjs",
     "migrate": "node migrate.mjs",
     "integration": "node test/integration.mjs"
   },
