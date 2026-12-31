@@ -10,6 +10,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { mock, cert } from "./provider.mjs";
 import { tests } from "./flows.mjs";
 import { database } from "./database.mjs";
+import { pages, stop } from "./local.mjs";
 
 const app = Number(process.env.E2E_PORT),
   mode = process.argv[2];
@@ -88,43 +89,21 @@ writeFileSync(
   { mode: 0o600 },
 );
 let child;
-async function stop() {
-  if (!child || child.exitCode !== null || child.signalCode) return;
-  const closed = once(child, "exit");
-  process.kill(-child.pid, "SIGTERM");
-  await closed;
-}
 async function restart() {
-  await stop();
-  const pages = [
-    "pages",
-    "dev",
-    "static",
-    "--ip",
-    "127.0.0.1",
-    "--port",
-    String(app),
-    "--inspector-port",
-    "0",
-    "--compatibility-date",
-    "2026-09-01",
-    "--compatibility-flags",
-    "nodejs_compat",
-    "--log-level",
-    "error",
-  ];
-  child = spawn(
-    mode === "pages" ? resolve("node_modules/.bin/wrangler") : process.execPath,
+  await stop(child);
+  child =
     mode === "pages"
-      ? pages
-      : ["--import", resolve("../../scripts/test_loopback/network.mjs"), "node.mjs"],
-    {
-      cwd: dir,
-      stdio: "ignore",
-      detached: true,
-      env: { ...process.env, PORT: String(app), WRANGLER_SEND_METRICS: "false" },
-    },
-  );
+      ? pages(dir, app)
+      : spawn(
+          process.execPath,
+          ["--import", resolve("../../scripts/test_loopback/network.mjs"), "node.mjs"],
+          {
+            cwd: dir,
+            stdio: "ignore",
+            detached: true,
+            env: { ...process.env, PORT: String(app) },
+          },
+        );
   for (let i = 0; i < 150; i++) {
     if (child.exitCode !== null) break;
     const r = await fetch(origin + "/auth/challenge").catch(() => null);
@@ -140,7 +119,7 @@ try {
   await restart();
   await tests({ origin, idp, scim, breached, db: admin, mail, restart, checks });
 } finally {
-  await stop();
+  await stop(child);
   server.closeAllConnections();
   server.close();
   await admin.end();

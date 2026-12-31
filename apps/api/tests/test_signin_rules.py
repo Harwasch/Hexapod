@@ -36,3 +36,12 @@ def test_signin_rules_in_guide() -> None:
             for n in range(int(first), int(end or first) + 1):
                 indexed.add(f"{key}{n}")
     assert indexed == {r["id"] for r in rules()}
+
+
+def test_local_runtime_is_in_mutation_copy(tmp_path: Path) -> None:
+    from tests.check_signin_rules import copy_client
+
+    root = copy_client(tmp_path, False)
+    for name in ("test/local.test.mjs", "test/local.mjs"):
+        assert (root / name).read_bytes() == (Path("../auth") / name).read_bytes()
+    assert (tmp_path / "scripts/test_loopback/network.mjs").is_file()

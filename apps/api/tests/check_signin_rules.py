@@ -43,7 +43,9 @@ def copy_client(root: Path, web: bool) -> Path:
             ["vitest.*.ts", "src/**/*.ts", "src/**/*.tsx", "src/**/*.css", "src/**/*.json"]
         )
     else:
-        patterns.extend(["*.mjs", "bootstrap.sql", "test/*.test.mjs", "sql/*.sql"])
+        patterns.extend(
+            ["*.mjs", "bootstrap.sql", "test/local.mjs", "test/*.test.mjs", "sql/*.sql"]
+        )
         for name in ["package.json", "wrangler.toml"]:
             shutil.copy(Path("../..") / name, root / name)
         for route in ["neon-auth", "r2"]:
