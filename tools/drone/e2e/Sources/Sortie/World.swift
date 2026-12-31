@@ -31,6 +31,8 @@ struct Site {
     switch name {
     case "straight": world = SimulatedWorld(pastureSeed: seed)
     case "glass": world = SimulatedWorld(home: 4, seed: seed)
+    case "homes" where (1...8).contains(seed):
+      world = SimulatedWorld(home: Int(seed % 8), seed: seed)
     case "home":
       guard (0...7).contains(layout) else { throw DroneFailure.refused("Unknown layout") }
       world = SimulatedWorld(home: layout, seed: seed)

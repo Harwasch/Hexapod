@@ -44,7 +44,7 @@ def in_docker(image, bin_dir, mounts):
 def compile_pilot(out, refs, image):
     from compare import build, prepare, revision, simulator_ref, sources
 
-    refs = {key: revision(value) for key, value in refs.items()}
+    refs = {key: revision(value) for key, value in refs.items() if value is not None}
     refs["F"] = revision("HEAD")
     refs["S"] = simulator_ref(refs["A"], refs["S"])
     old = out / "refs.json"
@@ -60,7 +60,9 @@ def compile_pilot(out, refs, image):
         work.mkdir()
         prepare(work)
         sources(work / "Sources", "DroneSimulated", refs["S"])
-        binary = build(work, refs["C"], refs["G"], out, refs["A"])
+        binary = build(
+            work, refs["C"], refs["G"], out, refs["A"], ground=refs.get("ground")
+        )
         old.write_text(json.dumps(refs, indent=2))
         shutil.copy2(binary, out / "pilot")
 
@@ -341,6 +343,9 @@ def main():
         ("simulator", "S"),
     ):
         parser.add_argument("--" + flag, dest=name, default="HEAD")
+    parser.add_argument(
+        "--ground", help="Registered ground check ref. Requires a PadPicture guard."
+    )
     parser.add_argument("--jobs", type=int, default=len(os.sched_getaffinity(0)))
     parser.add_argument("--docker", metavar="IMAGE", help="build with this Swift image")
     parser.add_argument(
@@ -391,7 +396,11 @@ def main():
     if not 1 <= args.seconds <= limit or args.jobs < 1:
         parser.error("Invalid duration or job count")
     out = args.out.resolve()
-    compile_pilot(out, {key: getattr(args, key) for key in "ACGS"}, args.docker)
+    if args.ground and (survey or straight):
+        parser.error("Ground checks need a guarded flight")
+    compile_pilot(
+        out, {key: getattr(args, key) for key in (*"ACGS", "ground")}, args.docker
+    )
     with ThreadPoolExecutor(args.jobs) as pool:
         list(pool.map(lambda key: fly(out, key, args.seconds, args.readings), keys))
     sys.exit(report(out, keys, args.stall))

@@ -7,6 +7,24 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+def registered(t):
+    stamp = t.get("viewTime")
+    since = t.get("proofSince")
+    return (
+        t.get("mapOnly") is False
+        and t.get("lock") is True
+        and type(t.get("n")) is int
+        and t["n"] >= 0
+        and t.get("twiceSeen") == 64
+        and type(stamp) in (float, int)
+        and stamp == t.get("stamp")
+        and type(since) in (float, int)
+        and 0 <= since < stamp
+        and 0 <= t["time"] - stamp <= 0.15
+        and t["time"] - since <= 1
+    )
+
+
 def trigger(t):
     audit = t["descent"]
     why = audit["latch"]
@@ -106,7 +124,19 @@ class Ending:
         proof = audit.get("evidence", "unknown")
         if t.get("help") == "landingSiteUnverified" and proof != "no LandingView":
             proof = "unverified"
-        if proof == "proved shaft":
+        if proof == "registered picture":
+            if not registered(t) or self.action != "land" or t.get("help"):
+                raise ValueError("Uncorroborated landing proof")
+            self.proof = proof
+        elif proof == "carried proof":
+            if (
+                self.action != "confirmLanding"
+                or t.get("mapOnly") is not False
+                or t.get("carriedProof") is not True
+            ):
+                raise ValueError("Uncorroborated carried proof")
+            self.proof = proof
+        elif proof == "proved shaft":
             age = audit.get("shaftAge")
             if (
                 age is None
@@ -116,7 +146,7 @@ class Ending:
             ):
                 raise ValueError("Uncorroborated landing proof")
             self.proof = proof
-        elif proof in ("unverified", "no LandingView"):
+        elif proof in ("unverified", "no LandingView", "view supplied"):
             self.proof = "forced · " + proof
         else:
             self.proof = "unknown"

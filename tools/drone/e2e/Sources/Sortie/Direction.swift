@@ -79,6 +79,18 @@ final class DirectionLog {
     let pictureFlight: Telemetry.Flight?
     let pictureSpeed, clearance: Double?
     let cameraLock: Bool
+    // Scoring only, after the live decision. The pilot never reads this log.
+    let cameraResidual: P?
+    let exposureRotation, trackedRotation: SIMD4<Double>?
+    let mapOnly, carriedProof: Bool?
+    let homeLegs: Int?
+    let routeStamp, viewTime: Double?
+    let proofSince: Double?
+    let twiceSeen: Int?
+    let groundCheck: String?
+    let visiblePad: [SIMD2<Double>]?
+    let lastClearSquare: SIMD3<Double>?
+    let minimumHeight, lastClearAge: Double?
   }
   // Mirror only inside explorer isolation. The comparison must also compile
   // against the pre-settling explorer. Absence of drift state is explicit.
@@ -165,7 +177,17 @@ final class DirectionLog {
       completedViews: view.descendant("viewpoints") as? Int, pictureFlight: pictureFlight,
       pictureSpeed: exposure.map { hypot($0.velocity.x, $0.velocity.z) },
       clearance: exposure.map { $0.world.clearance(at: $0.body.position, halfExtents: .zero) },
-      cameraLock: estimate?.source == .camera && estimate?.camera != nil)
+      cameraLock: estimate?.source == .camera && estimate?.camera != nil,
+      cameraResidual: input.mapOnly == nil
+        ? nil : exposure.flatMap { e in estimate?.camera.map { $0.position - e.camera.position } },
+      exposureRotation: input.mapOnly == nil ? nil : exposure?.camera.rotation,
+      trackedRotation: input.mapOnly == nil ? nil : estimate?.camera?.rotation,
+      mapOnly: input.mapOnly, carriedProof: input.carriedProof,
+      homeLegs: input.homeLegs, routeStamp: input.routeStamp, viewTime: input.viewTime,
+      proofSince: input.proofSince, twiceSeen: input.twiceSeen,
+      groundCheck: input.groundCheck, visiblePad: input.visiblePad,
+      lastClearSquare: input.lastClearSquare, minimumHeight: input.minimumHeight,
+      lastClearAge: input.lastClearAge)
     var data = try encoder.encode(sample)
     data.append(10)
     try file.write(contentsOf: data)
@@ -316,8 +338,14 @@ struct LandingAudit: Encodable {
     // during identical guard replay. A clear-looking map alone cannot
     // prove the landing. The stricter guard also requires a live view.
     self.shaftAge = shaftAge
-    if emergency != nil {
-      evidence = "no LandingView"
+    if input.carriedProof == true {
+      evidence = "carried proof"
+    } else if input.mapOnly == false && input.hasView && decision.action == .land
+      && decision.helpReason == nil
+    {
+      evidence = "registered picture"
+    } else if emergency != nil {
+      evidence = input.hasView ? "view supplied" : "no LandingView"
     } else if decision.helpReason == .landingSiteUnverified {
       evidence = "unverified"
     } else if let shaftAge, (0...0.5).contains(shaftAge), decision.action != .none,

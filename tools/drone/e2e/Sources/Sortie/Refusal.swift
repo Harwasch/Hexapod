@@ -15,12 +15,44 @@ struct GuardInputs {
   let command: FlightGuardCore.OperatorCommand
   let budget: ReturnBudget
   let profile: DroneProfile
+  var mapOnly, carriedProof: Bool?
+  var proofSince: Double?
+  var twiceSeen: Int?
+  var groundCheck: String?
+  var visiblePad: [SIMD2<Double>]?
+  var lastClearSquare: SIMD3<Double>?
+  var minimumHeight, lastClearAge: Double?
+  var homeLegs: Int?
+  var routeStamp: Double?
+  var viewTime: Double?
+  #if SORTIE_ROUTE || SORTIE_GROUND
+    var homeRoute: FlightGuardCore.HomeRoute?
+
+    var landingView: LandingView? = nil
+    var hasView: Bool { landingView != nil }
+  #else
+    var hasView: Bool { false }
+  #endif
 
   func replay(_ wish: FlightWish, recording: (any FreeSpace)? = nil) -> FlightGuardCore.Decision {
     var copy = prior
-    return copy.step(
-      now: now, wish: wish, pose: pose, telemetry: telemetry, pictureAt: pose.time,
-      space: recording ?? map, appAt: appAt, command: command, returnBudget: budget)
+    return apply(&copy, wish, recording: recording)
+  }
+
+  // Exactly one call site for the live step and every read-only replay.
+  func apply(_ core: inout FlightGuardCore, _ wish: FlightWish, recording: (any FreeSpace)? = nil)
+    -> FlightGuardCore.Decision
+  {
+    #if SORTIE_ROUTE || SORTIE_GROUND
+      return core.step(
+        now: now, wish: wish, pose: pose, telemetry: telemetry, pictureAt: pose.time,
+        space: recording ?? map, appAt: appAt, command: command, returnBudget: budget,
+        landingView: landingView, homeRoute: homeRoute)
+    #else
+      return core.step(
+        now: now, wish: wish, pose: pose, telemetry: telemetry, pictureAt: pose.time,
+        space: recording ?? map, appAt: appAt, command: command, returnBudget: budget)
+    #endif
   }
 }
 

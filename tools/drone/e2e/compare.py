@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -201,13 +202,99 @@ def simulator_ref(guard, simulator):
     return simulator
 
 
-def build(work, tracker, explorer, output, guard=None):
+def source(commit, path):
+    try:
+        return subprocess.check_output(
+            ["git", "show", f"{commit}:{MODULES}/{path}"], stderr=subprocess.PIPE
+        )
+    except subprocess.CalledProcessError as error:
+        raise ValueError(f"Missing source {path} in {commit}") from error
+
+
+def install_ground(root, revision):
+    """Add the matcher, leaving C's tracking ABI and A's decision code intact."""
+    dt = root / "DroneTrack"
+    kit = root / "DroneKit"
+    cpp = root / "CTracking"
+    base = "DroneTrack/Sources/"
+    check = source(revision, base + "DroneTrack/LandingCheck.swift")
+    if b"func observe(" not in check or b"RegisteredGround" not in check:
+        raise ValueError("Expected the registered, two-observation ground check")
+    for name in (
+        "LandingCheck",
+        "LandingHistory",
+        "LandingVisibility",
+        "GroundReferences",
+        "SpinPad",
+    ):
+        file = f"DroneTrack/{name}.swift"
+        (root / file).write_bytes(source(revision, base + file))
+    # Old trackers expose the same camera and uncertainty fields but lack
+    # the predicate used by the picture check. Do not replace a newer one.
+    if not any(
+        "func preciseCameraLock(" in path.read_text() for path in dt.glob("*.swift")
+    ):
+        (dt / "Precision.swift").write_bytes(
+            source(revision, base + "DroneTrack/Precision.swift")
+        )
+    bridge = "DroneKit/RegisteredLanding.swift"
+    (kit / "RegisteredLanding.swift").write_bytes(
+        source(revision, "DroneKit/Sources/" + bridge)
+    )
+    (cpp / "GroundRegistration.cpp").write_bytes(
+        source(revision, base + "CTracking/GroundRegistration.cpp")
+    )
+    # Only DTGround and its function declaration cross this bridge. DTPrior
+    # changes between C revisions, so never splice a complete foreign header.
+    path = "CTracking/include/CTracking.h"
+    header = (root / path).read_text()
+    pattern = r"typedef struct \{[^{}]*\} DTGround;\s*DTGround dt_ground\([^;{}]*\);"
+    match = re.search(pattern, source(revision, base + path).decode())
+    if not match:
+        raise ValueError("Missing registered ground ABI")
+    if "DTGround dt_ground(" not in header:
+        split = header.rindex("#ifdef __cplusplus")
+        (root / path).write_text(header[:split] + match.group() + "\n" + header[split:])
+    elif match.group() not in header:
+        raise ValueError("Conflicting ground declarations")
+
+
+def wire(root, ground):
+    guard = (root / "DroneKit/FlightGuard.swift").read_text()
+    explorer = (root / "DroneExplore/Explorer.swift").read_text()
+    flags = []
+    if (
+        "public struct HomeRoute:" in guard
+        and "var homeRoute: ExplorerHomeRoute?" in explorer
+    ):
+        flags.append("-DSORTIE_ROUTE")
+    if ground:
+        if not (
+            "public enum PadPicture" in guard
+            and "landingView: LandingView?" in guard
+            and (root / "DroneKit/LandingView.swift").exists()
+        ):
+            raise ValueError(
+                "Selected guard cannot require a registered landing picture"
+            )
+        try:
+            install_ground(root, ground)
+        except ValueError as error:
+            raise ValueError(f"Invalid --ground ref. {error}") from error
+        flags.append("-DSORTIE_GROUND")
+    return [arg for flag in flags for arg in ("-Xswiftc", flag)]
+
+
+def build(work, tracker, explorer, output, guard=None, *, ground=None):
     root = work / "Sources"
     if guard:
         sources(root, "DroneKit", guard)
     aircraft(root)
     sources(root, "DroneTrack", tracker)
     sources(root, "DroneExplore", explorer)
+    if ground is None and (root / "DroneTrack/LandingHistory.swift").exists():
+        ground = tracker
+    flags = wire(root, ground)
     with (output / "build.log").open("w") as log:
         try:
             subprocess.run(
@@ -226,6 +313,7 @@ def build(work, tracker, explorer, output, guard=None):
                     "-Xswiftc",
                     "-enable-testing",
                     *feedback_flags(root),
+                    *flags,
                 ],
                 stdout=log,
                 stderr=subprocess.STDOUT,
@@ -376,6 +464,8 @@ def main():
         "--simulator", default="HEAD", help="One simulator for both arms"
     )
     parser.add_argument("--before-guard", default="HEAD")
+    parser.add_argument("--before-ground")
+    parser.add_argument("--ground")
     parser.add_argument("--seed", type=int, default=2)
     parser.add_argument(
         "--seconds", type=int, default=20, choices=range(1, 91), metavar="1..90"
@@ -453,7 +543,11 @@ def main():
             )
             lines.append(f"- {arm.title()} C {tracker} G {explorer} A {guard}")
             mode = args.mode if arm == "after" else args.before_mode or args.mode
-            binary = build(work, tracker, explorer, dst, guard)
+            check = args.ground if arm == "after" else args.before_ground
+            ground = revision(check) if check else None
+            if ground:
+                lines.append(f"- {arm.title()} ground {ground}")
+            binary = build(work, tracker, explorer, dst, guard, ground=ground)
             measurements.append(
                 {
                     name: passage(binary, dst, name, args.without)

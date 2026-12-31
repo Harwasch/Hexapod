@@ -99,6 +99,18 @@ private func checkOrders(_ map: any FreeSpace) throws {
   order.update(now: 1.01, pose: p, telemetry: t, map: map, budget: .seconds(30), ask: next)
   #expect(order.wish.phase == .hover && asked == 0)
   t.flight = .flying
+  for postWish in [false, true] {
+    var trial = PhoneOrder()
+    var quote = ReturnBudget.noKnownWayHome
+    let called = trial.update(
+      now: 1.01, pose: p, telemetry: t, map: map, budget: quote, postWish: postWish
+    ) {
+      quote = .seconds(17)
+      return move
+    }
+    #expect(called && trial.wish == move)
+    #expect(trial.budget == (postWish ? ReturnBudget.seconds(17) : ReturnBudget.noKnownWayHome))
+  }
   var fix = p
   fix.time = 1.1
   order.update(now: 1.15, pose: fix, telemetry: t, map: map, budget: .seconds(22), ask: next)

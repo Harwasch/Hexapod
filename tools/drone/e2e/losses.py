@@ -7,6 +7,8 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ends import registered
+
 
 def number(x):
     if type(x) not in (float, int) or not math.isfinite(x):
@@ -182,15 +184,19 @@ def analyze(folder, *, required=False):
                 active["duration"] = now + step - active["start"]
             if survey:
                 continue
-            if required or "mapOnly" in t:
+            if t.get("homeLegs") is not None:
+                if t.get("n") is None or not lock or t.get("routeStamp") != stamp:
+                    raise ValueError(f"Wrong return quote at tick {i}")
+                result.ground["routes"] += 1
+            if result.required or "mapOnly" in t:
                 result.required = True
                 if t.get("mapOnly") is not False:
                     raise ValueError(f"Required picture disconnected at tick {i}")
                 result.ground["ticks"] += 1
                 result.ground["carried"] += int(t.get("carriedProof") is True)
-                result.ground["views"] += int(t.get("groundCheck") == "matched")
-                if t.get("homeLegs"):
-                    result.ground["routes"] += 1
+                if "viewTime" in t and not registered(t):
+                    raise ValueError(f"Wrong landing proof at tick {i}")
+                result.ground["views"] += int("viewTime" in t)
             if t.get("reason") != "blocked":
                 continue
             cause = (t.get("causes") or ["unclassified"])[0]
@@ -234,7 +240,7 @@ def tables(results):
         "|---|---|---:|---:|---|",
     ]
     pad = [
-        "### Required landing picture",
+        "### Return and landing inputs",
         "",
         "| Flight | Required ticks | Matched pictures | Carried proof ticks | Detour quotes |",
         "|---|---:|---:|---:|---:|",
@@ -256,7 +262,7 @@ def tables(results):
             blocked.append(
                 f"| [{name}]({name}/blocked.jsonl) | {cause} | {len(events)} | {first['i']} | {first['comparison']} |"
             )
-        if d.required:
+        if d.required or d.ground.get("routes"):
             g = d.ground
             pad.append(
                 f"| {name} | {g['ticks']} | {g['views']} | {g['carried']} | {g['routes']} |"

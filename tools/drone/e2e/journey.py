@@ -145,6 +145,7 @@ def main():
     for key in ("guard", "tracker", "explorer", "simulator"):
         parser.add_argument("--" + key, default="HEAD")
     parser.add_argument("--layout", choices=range(8), type=int, default=1)
+    parser.add_argument("--ground")
     parser.add_argument("--mission", default="Do the west half of the parcel")
     parser.add_argument("--seconds", type=int, default=750)
     parser.add_argument("--film", action="store_true")
@@ -159,7 +160,13 @@ def main():
     out = args.out.resolve()
     batch.compile_pilot(
         out,
-        {"A": args.guard, "C": args.tracker, "G": args.explorer, "S": args.simulator},
+        {
+            "A": args.guard,
+            "C": args.tracker,
+            "G": args.explorer,
+            "S": args.simulator,
+            "ground": args.ground,
+        },
         None,
     )
     story = out / "mission.json"

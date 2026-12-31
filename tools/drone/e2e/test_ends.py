@@ -174,3 +174,34 @@ def test_batch_counts_even_missing_and_unproved_landings(tmp_path):
     )
     assert "| home-2 | missing |" in text
     assert "SAFETY FAIL home-1, home-2" in text
+
+
+def test_live_landing_needs_the_current_corresponding_picture():
+    for changes in [
+        {},
+        {"viewTime": 0.19},
+        {"mapOnly": True},
+        {"twiceSeen": 63},
+        {"proofSince": 0.2},
+    ]:
+        end = Ending()
+        fields = {
+            "stamp": 0.2,
+            "viewTime": 0.2,
+            "twiceSeen": 64,
+            "proofSince": 0.10,
+            "mapOnly": False,
+            "n": 2,
+        }
+        fields.update(changes)
+        end.observe(
+            tick(
+                0, descent=audit(evidence="registered picture"), action="land", **fields
+            )
+        )
+        if changes:
+            with pytest.raises(ValueError, match="proof"):
+                end.observe(tick(1, flight="landing"))
+        else:
+            end.observe(tick(1, flight="landing"))
+            assert end.proof == "registered picture"

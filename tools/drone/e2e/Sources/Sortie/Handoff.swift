@@ -50,18 +50,31 @@ struct PhoneOrder {
   var space: (any FreeSpace)?
   var budget = ReturnBudget.noKnownWayHome
 
+  // Hold a route only for the fix which priced it. A watchdog tick still
+  // checks the very same quote, while the next exposure invalidates it.
+  #if SORTIE_ROUTE
+    var route: FlightGuardCore.HomeRoute?
+  #endif
+
+  @discardableResult
   mutating func update(
-    now: Double, pose: PoseEstimate, telemetry: Telemetry, map: any FreeSpace, budget: ReturnBudget,
-    ask: () -> FlightWish
-  ) {
+    now: Double, pose: PoseEstimate, telemetry: Telemetry, map: any FreeSpace,
+    budget: @autoclosure () -> ReturnBudget,
+    postWish: Bool = false, ask: () -> FlightWish
+  ) -> Bool {
     guard now >= appAt, pose.time > lastFrame, pose.time >= 0, telemetry.receivedAt >= 0,
       (0...0.5).contains(now - pose.time),
       (0...0.5).contains(now - telemetry.receivedAt)
-    else { return }
+    else { return false }
     lastFrame = pose.time
     appAt = now
     self.space = map
-    self.budget = budget
-    wish = pose.usableLock && telemetry.flight == .flying ? ask() : FlightWish(phase: .hover)
+    let asked = pose.usableLock && telemetry.flight == .flying
+    // Historical pairs latched the previous quote. Keep the control
+    // byte-exact. Joined explorers update their route inside wish().
+    if !postWish { self.budget = budget() }
+    wish = asked ? ask() : FlightWish(phase: .hover)
+    if postWish { self.budget = budget() }
+    return asked
   }
 }
