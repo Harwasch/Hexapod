@@ -366,6 +366,14 @@ The pre-Auto comparison comes from an earlier run on this host.
 | Auto      | Repeat | Poll     |    2.00 |         3.24 |   8.26 |      3 |           0 |
 | Auto      | Repeat | Notice   |    0.05 |         1.29 |   6.31 |      3 |           0 |
 
+At one CPU (`HEAVY_CPUS=1 heavy ...`), 2026-12-30, request to bundle and
+finish: first draw 25.57/30.61 s before and 26.23/31.25 s with Auto, mostly
+reading the scan. Repeat 9.03/14.07 s before and 1.36/6.38 s with Auto.
+Repeats reuse live depth because the simulated cameras do not change. When
+they do, live depth took about 0.8 s for three cameras.
+
+`/draw/snapshot` takes 11 queries. Photo poses add one.
+
 Estimated Atlas traffic per minute using measured Postgres queries per
 API call. Assume one warm draw every 12 seconds with notices, one visible
 thumbnail, one deletion check and one idle poll between draws. The timing
