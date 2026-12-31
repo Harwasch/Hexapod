@@ -72,21 +72,24 @@ class DroneMap(CamelModel):
                 shape.distance(Polygon(a.outline)) <= target.error + a.error for a in self.avoid
             ):
                 raise ValueError("Excluded discovery")
-            for allowed in self.may_fly:
+
+            floor, ceiling = target.floor, target.ceiling
+            error = target.error
+
+            def fits(allowed: MissionOutline) -> bool:
                 boundary = Polygon(allowed.outline)
-                gap = allowed.error + target.error
+                gap = allowed.error + error
                 if (
                     allowed.floor is not None
                     and allowed.ceiling is not None
-                    and (
-                        target.floor <= allowed.floor + gap
-                        or target.ceiling >= allowed.ceiling - gap
-                    )
+                    and (floor <= allowed.floor + gap or ceiling >= allowed.ceiling - gap)
                 ):
-                    continue
-                if boundary.contains(shape) and shape.distance(boundary.boundary) > gap:
-                    break
-            else:
+                    return False
+                return bool(boundary.contains(shape) and shape.distance(boundary.boundary) > gap)
+
+            # The property edge may be supplied independently of the flight envelope.
+            parcels = [a for a in self.scan + self.may_fly if a.source == "parcel"]
+            if not any(map(fits, self.may_fly)) or (parcels and not any(map(fits, parcels))):
                 raise ValueError("Outside flight boundary")
         return self
 

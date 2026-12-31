@@ -142,6 +142,11 @@ def test_exact_outline_only(client: TestClient, board: tuple[str, dict[str, Any]
     ]
     for change in edits:
         assert client.put(url, json=info | change).status_code == 422
+    # A wider flight envelope cannot waive the parcel supplied in scan.
+    candidates = info["mayFly"]
+    outside = info["scan"][0] | dict(source="parcel")
+    value = info | dict(scan=[outside], mayFly=[candidates[0] | dict(source="spin")])
+    assert client.put(url, json=value).status_code == 422
     assert client.get(url).json()["answer"] is None
     assert client.post(url + "/answer", json=YES).json()["won"]
     assert len(client.get(url).json()["areas"]["scan"]) == 1
