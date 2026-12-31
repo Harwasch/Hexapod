@@ -9919,6 +9919,11 @@ export interface components {
              * Format: date-time
              */
             now: string;
+            /**
+             * Phonedecided
+             * @default false
+             */
+            phoneDecided?: boolean;
             /** Pictureversion */
             pictureVersion?: number | null;
         };
@@ -9979,6 +9984,8 @@ export interface components {
             done: string[];
             /** Found */
             found: components["schemas"]["MissionOutline"][];
+            /** Heightlimit */
+            heightLimit?: number | null;
             /** Leg */
             leg: number;
             /** Mayfly */
@@ -10033,6 +10040,11 @@ export interface components {
         /** DroneReceipt */
         DroneReceipt: {
             answer: components["schemas"]["DroneAnswer"];
+            /**
+             * Phonedecided
+             * @default false
+             */
+            phoneDecided?: boolean;
             /** Won */
             won: boolean;
         };

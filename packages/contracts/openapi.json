@@ -9520,6 +9520,11 @@
             "title": "Now",
             "type": "string"
           },
+          "phoneDecided": {
+            "default": false,
+            "title": "Phonedecided",
+            "type": "boolean"
+          },
           "pictureVersion": {
             "anyOf": [
               {
@@ -9721,6 +9726,19 @@
             "title": "Found",
             "type": "array"
           },
+          "heightLimit": {
+            "anyOf": [
+              {
+                "maximum": 1000000.0,
+                "minimum": -1000000.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Heightlimit"
+          },
           "leg": {
             "maximum": 255.0,
             "minimum": 0.0,
@@ -9916,6 +9934,11 @@
         "properties": {
           "answer": {
             "$ref": "#/components/schemas/DroneAnswer"
+          },
+          "phoneDecided": {
+            "default": false,
+            "title": "Phonedecided",
+            "type": "boolean"
           },
           "won": {
             "title": "Won",
