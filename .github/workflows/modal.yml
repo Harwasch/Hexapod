@@ -139,17 +139,23 @@ jobs:
           import time
           import modal
 
-          began = time.monotonic()
-          call = modal.Cls.from_name("worldops-live-vision", "Vision")().window.spawn([], False, False)
-          try:
-              call.get(timeout=100)
-              print("GPU answered after", round(time.monotonic() - began, 1), "s")
-          except BaseException as error:
-              print("GPU", type(error).__module__, type(error).__name__, str(error)[:200])
-              call.cancel(terminate_containers=True)
+          app = modal.App("limit-ping-gpu")
+
+          def look():
+              return "ok"
+
+          kinds = {k: app.function(gpu=k, timeout=60, serialized=True, name=k.lower())(look) for k in ("L4", "T4", "A10")}
+          with app.run():
+              began = time.monotonic()
+              calls = {k: f.spawn() for k, f in kinds.items()}
+              for k, call in calls.items():
+                  try:
+                      call.get(timeout=max(1, 75 - (time.monotonic() - began)))
+                      print("GPU", k, "answered within", round(time.monotonic() - began, 1), "s")
+                  except BaseException as error:
+                      print("GPU", k, type(error).__name__, str(error)[:200])
           PY
-          uv run --no-project --with modal==1.5.5 python gpu.py
-          uvx modal==1.5.5 container list --json | jq -r '.[] | to_entries | map(select(.key | test("app.?name|start"; "i")) | .value | tostring) | "NOW " + join("  ")'
+          uv run --no-project --python 3.12 --with modal==1.5.5 python gpu.py || true
           cat > ping.py <<'PY'
           import modal
 
