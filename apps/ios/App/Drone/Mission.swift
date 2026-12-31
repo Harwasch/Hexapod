@@ -26,6 +26,9 @@ protocol MissionGuard: Sendable {
     _ shown: ShownMission, current: Mission, using controls: MissionControls
   ) async -> Mission?
   func withdrawArea(_ id: String) async
+  /// Before the radio opens. Nil when the drone's adapter remembers no open flight.
+  func claimUnresolvedFlight() async throws -> UnresolvedFlight?
+  func confirmGroundByPersonPress(_ receipt: UnresolvedFlight) async throws
   func observe(_ sample: Telemetry) async
   func steer(
     _ wish: FlightWish, pose: PoseEstimate, at: Double, space: any FreeSpace, home: ReturnBudget
@@ -106,6 +109,7 @@ actor DroneMission {
   private var exploring: Mission?
   private var asked: FlightBoard.Question?
   private var spent: String?
+  private var receipt: UnresolvedFlight?
   private var surveying: Task<Void, Never>?
   private var shownAt = -Double.infinity
   private var approvedAt: Double?
@@ -168,6 +172,7 @@ actor DroneMission {
     if display.flow.stage.needsStop { stop() } else { display.flow.pair() }
     publish()
     watching = Task { [weak self, aircraft] in
+      await self?.claim()
       while !Task.isCancelled {
         for await event in await aircraft.connect() {
           guard !Task.isCancelled else { return }
@@ -184,6 +189,12 @@ actor DroneMission {
         await self.refresh()
       }
     }
+  }
+
+  /// The adapter keeps its own record of an open flight. Without its receipt nobody could close it.
+  private func claim() async {
+    guard display.flow.stage == .unresolved else { return }
+    receipt = try? await safety.claimUnresolvedFlight()
   }
 
   /// The stream is over. An adapter that gives up while its drone may still fly is asked again.
@@ -355,8 +366,13 @@ actor DroneMission {
 
   /// For a drone that cannot answer any more. Someone has seen it on the ground.
   @discardableResult func confirmGround() async -> Bool {
-    guard [.reconnecting, .unresolved].contains(display.flow.stage), display.flow.grounded()
-    else { return false }
+    guard [.reconnecting, .unresolved].contains(display.flow.stage) else { return false }
+    if let receipt {
+      // Refused while the drone still answers: then its own word on the landing counts.
+      guard (try? await safety.confirmGroundByPersonPress(receipt)) != nil else { return false }
+      self.receipt = nil
+    }
+    guard display.flow.grounded() else { return false }
     await finish()
     return true
   }
