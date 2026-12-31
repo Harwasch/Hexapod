@@ -23,7 +23,7 @@ async function launch() {
   await wait("joining");
   await page.mouse.up();
   await wait("place");
-  await page.mouse.click(190, 428);
+  await click("Place drone at centre");
   await wait("ready");
   await slide(54, 770, 155);
   await wait("ready");
@@ -32,26 +32,30 @@ async function launch() {
   await wait("explore");
 }
 try {
-  await page.goto(new URL("index.html", import.meta.url).href);
+  await page.goto(new URL("index.html?classic", import.meta.url).href);
   await page.evaluate("globalThis.currentScreen=()=>state");
+  await page.waitForTimeout(900);
   await click("Start scan");
   await wait("space");
   const edge = await page.getByLabel("Right edge").boundingBox();
   await slide(edge.x + 22, edge.y + 22, edge.x - 12);
   assert.ok(await page.evaluate("edges[1]<0"));
   await page.getByRole("switch").click();
+  await page.waitForTimeout(1200);
   await click("Continue");
   await launch();
   await wait("swap");
+  await page.waitForTimeout(900);
   await click("Swap battery");
+  await page.waitForTimeout(800);
   await click("Continue");
   await launch();
-  await click("Stop");
-  await wait("stop");
+  await wait("home");
   await wait("swap");
+  await page.waitForTimeout(900);
   await click("Copy files");
   await wait("done");
-  await page.waitForTimeout(1200);
+  await page.waitForTimeout(4500);
   await click("Done");
   await wait("spin");
   assert.deepEqual(errors, []);

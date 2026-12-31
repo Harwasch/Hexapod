@@ -1,4 +1,4 @@
-/* global renderRoom */
+/* global renderRoom, aircraft, rehearsal, missionGuide */
 const $ = (s) => document.querySelector(s),
   main = $("main"),
   world = $("#world"),
@@ -19,18 +19,27 @@ const screens = {
   explore: [3, "Exploring", null, "low", 6000],
   lost: [3, "Lock lost", null, "land", 2100],
   low: [3, "Low battery", null, "land", 1800],
+  home: [3, "Returning", null, "land", 1800],
+  blocked: [3, "Ground blocked", "Land here", "land"],
+  reconnect: [3, "Reconnecting", null, "stop", 3000],
+  unknown: [3, "Landing unconfirmed", "Reconnect", "reconnect"],
   land: [3, "Landing", null, "swap", 2100],
   stop: [3, "Stopping", null, "land", 1400],
   swap: [4, "Landed", "Copy files", "copy"],
   battery: [4, "Swap battery", "Continue", "searching"],
   copy: [4, "Copying files", null, "wifi", 3200],
   wifi: [4, "Waiting for Wi-Fi", null, "done", 2200],
+  retry: [4, "Check files", "Copy files", "copy"],
   done: [4, "Saved", "Done", "spin"],
 };
 const params = new URLSearchParams(location.search);
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches || params.has("reduce");
 const fixed = params.has("still");
-if (params.has("large")) document.documentElement.style.setProperty("--type", 1.45);
+if (reduced || fixed) main.dataset.reduced = "";
+if (params.has("large")) {
+  main.dataset.large = "";
+  document.documentElement.style.setProperty("--type", 1.45);
+}
 if (reduced) document.getAnimations().forEach((a) => a.cancel());
 const icon = (path) =>
   `<svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="${path}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>`;
@@ -40,7 +49,16 @@ let state,
   last = 0,
   doorways = false,
   angle = 0,
-  coverage = 0.18,
+  pitch = 0,
+  zoom = 1,
+  released = 0,
+  pose,
+  previous,
+  battery = 84,
+  covered = 0,
+  entered = 0,
+  boxOffset = 0,
+  coverage = 0,
   resume = false,
   flight = false,
   drag,
@@ -49,18 +67,25 @@ function buzz(ms = 10) {
   navigator.vibrate?.(ms);
 }
 function next() {
+  if (guide.advance()) return;
   if (state === "joining" && params.has("miss")) {
     params.delete("miss");
     show("missing");
     return;
   }
-  if (state === "explore" && params.has("lose")) {
-    params.delete("lose");
-    show("lost");
+
+  if (state === "explore" && params.has("reconnect")) {
+    params.delete("reconnect");
+    show("reconnect");
+    return;
+  }
+  if (["home", "low", "stop"].includes(state) && params.has("blocked")) {
+    params.delete("blocked");
+    show("blocked");
     return;
   }
   if (state === "explore" && resume) {
-    show("land");
+    show("home");
     return;
   }
   if (state === "battery") resume = true;
@@ -68,16 +93,42 @@ function next() {
 }
 function show(id) {
   if (!Object.hasOwn(screens, id)) return;
+  previous = fixed ? null : pose;
+  if (id === "launch") {
+    covered = coverage;
+    battery = 84;
+  }
+  if (id === "low") battery = 16;
+  if (!fixed && state === "explore" && id === "low") coverage = 0.63;
+  if (fixed) {
+    coverage = ["spin", "ready", "launch", "turn", "lock"].includes(id)
+      ? 0
+      : ["low", "land", "swap", "battery", "copy", "wifi", "retry"].includes(id)
+        ? 0.63
+        : 0.35;
+    battery = ["land", "low", "blocked"].includes(id) ? 16 : 84;
+  }
   state = id;
+  main.dataset.state = id;
+  world.style.clipPath = "";
+  fingers.clear();
+  boxOffset = 0;
+  if (!flight) {
+    zoom = 1;
+    angle = pitch = released = 0;
+  }
+  if (id === "done") entered = performance.now();
   start = performance.now();
   last = 0;
   drag = null;
   const [step, title, action] = screens[id];
   if (id === "spin") {
     home = [0.48, 1.55];
-    coverage = 0.18;
+    coverage = 0;
     resume = false;
     angle = 0;
+    covered = 0;
+    pose = null;
     edges.fill(0);
     doorways = false;
   }
@@ -109,7 +160,8 @@ function show(id) {
   $("#craft").className = id;
   $("#craft svg").style.width = id === "place" ? "21%" : "";
   $(".hold").style.animation = reduced ? "none" : "";
-  $("aside").style.display = flight && id !== "launch" ? "block" : "none";
+  $("aside").style.display =
+    flight && !["unknown", "reconnect", "launch"].includes(id) ? "block" : "none";
   $("#edges").replaceChildren();
   const foot = $("footer");
   foot.replaceChildren();
@@ -123,6 +175,31 @@ function show(id) {
     };
     foot.append(b);
     return b;
+  }
+  if (id === "blocked") {
+    const box = document.createElement("button");
+    box.className = "obstacle";
+    box.setAttribute("aria-label", "Move box");
+    box.onpointerdown = (e) => {
+      box.setPointerCapture(e.pointerId);
+      drag = e.clientX;
+    };
+    box.onpointermove = (e) => {
+      if (!box.hasPointerCapture(e.pointerId)) return;
+      boxOffset = e.clientX - drag;
+      draw(performance.now());
+    };
+    box.onlostpointercapture = () => {
+      if (Math.abs(boxOffset) > 54) next();
+      else {
+        boxOffset = 0;
+        draw(performance.now());
+      }
+    };
+    box.onclick = (e) => {
+      if (!e.detail) next();
+    };
+    $("#edges").append(box);
   }
   if (id === "space") {
     for (let i = 0; i < 4; i++) {
@@ -154,6 +231,7 @@ function show(id) {
       () => {
         doorways = !doorways;
         toggle.setAttribute("aria-checked", doorways);
+        draw(performance.now());
       },
       "panel",
     );
@@ -161,7 +239,10 @@ function show(id) {
     toggle.setAttribute("aria-checked", doorways);
     toggle.innerHTML += '<i class="switch"></i>';
   }
-  if (flight || ["scanning", "copy", "wifi", "swap"].includes(id)) {
+  if (
+    (flight && !["unknown", "reconnect", "launch"].includes(id)) ||
+    ["scanning", "copy", "wifi", "swap"].includes(id)
+  ) {
     foot.innerHTML = '<div class="stats"></div><progress aria-label="Progress" max="1"></progress>';
   }
   if (id === "swap" && !resume) button("Swap battery", () => show("battery"), "panel");
@@ -216,22 +297,54 @@ function show(id) {
     if (id === "done") b.innerHTML = icon("M4 12l5 5 11-11") + action;
   }
   if (flight) {
-    const stop = button("Stop", () => {
-      if (!["land", "stop"].includes(state)) show("stop");
-    });
+    if (action) foot.lastChild.className = "panel secondary";
+    function requestStop() {
+      if (state === "unknown") show("reconnect");
+      else if (!["land", "stop", "reconnect", "blocked"].includes(state)) show("stop");
+    }
+    const stop = button("Stop", requestStop);
     stop.innerHTML =
       '<svg width="16" height="16" aria-hidden="true"><rect width="16" height="16" rx="4" /></svg>Stop';
     stop.onpointerdown = () => {
       buzz(35);
-      if (!["land", "stop"].includes(state)) show("stop");
+      requestStop();
     };
   }
+  guide.mount(id);
+  if (id === "mission") {
+    coverage = covered = 0;
+    pose = null;
+  }
+  if (guide.active && (id === "ready" || fixed)) home = guide.home;
   draw(start);
 }
 function adjust(i, val) {
   const dir = i === 0 || i === 3 ? 1 : -1;
   edges[i] = dir * Math.max(-12, Math.min(main.clientWidth * 0.24, val * dir));
   draw(performance.now());
+}
+let dragAngle = 0,
+  dragPitch = 0,
+  dragZoom = 1;
+const fingers = new Map();
+function grip() {
+  const [a, b] = fingers.values();
+  if (!a) {
+    released = performance.now();
+    dragAngle = angle;
+    dragPitch = pitch;
+    dragZoom = zoom;
+    drag = null;
+    return;
+  }
+  drag = {
+    x: a[0],
+    y: a[1],
+    angle,
+    pitch,
+    zoom,
+    dist: b ? Math.hypot(a[0] - b[0], a[1] - b[1]) : 0,
+  };
 }
 world.onpointerdown = (e) => {
   if (state === "place") {
@@ -243,25 +356,38 @@ world.onpointerdown = (e) => {
       buzz();
       next();
     }
-  } else if (state !== "space") {
+  } else if (screens[state][0] >= 3) {
     world.setPointerCapture(e.pointerId);
-    drag = [e.clientX, angle];
+    fingers.set(e.pointerId, [e.clientX, e.clientY]);
+    grip();
   }
 };
 world.onpointermove = (e) => {
-  if (drag && world.hasPointerCapture(e.pointerId)) {
-    angle = drag[1] + (e.clientX - drag[0]) * 0.01;
-    draw(performance.now());
+  if (!fingers.has(e.pointerId)) return;
+  fingers.set(e.pointerId, [e.clientX, e.clientY]);
+  const [a, b] = fingers.values();
+  if (b && drag.dist)
+    zoom = Math.max(
+      0.64,
+      Math.min(2, (drag.zoom * Math.hypot(a[0] - b[0], a[1] - b[1])) / drag.dist),
+    );
+  else {
+    angle = drag.angle + (a[0] - drag.x) * 0.009;
+    pitch = drag.pitch + (a[1] - drag.y) * 0.004;
   }
+  draw(performance.now());
 };
-world.onlostpointercapture = () => (drag = null);
+world.onlostpointercapture = (e) => {
+  fingers.delete(e.pointerId);
+  grip();
+};
 function draw(now) {
   last = now;
   const w = main.clientWidth,
     h = main.clientHeight,
-    x = w * 0.5,
-    y = h * 0.475;
-  const [step, , , , duration] = screens[state];
+    x = w * 0.5;
+  const [step, , , , base] = screens[state];
+  const duration = guide.active && state === "explore" ? 13500 : base;
   const t = fixed ? 0.55 : Math.min(1, (now - start) / (duration || 5000));
   const phase = reduced || fixed ? 0 : now / 1200;
   const pair = step === 2 && state !== "place",
@@ -271,9 +397,17 @@ function draw(now) {
     world.width = w * 2;
     world.height = h * 2;
   }
+  if (guide.paint(phase, t)) {
+    if (t === 1 && duration && !fixed) next();
+    return;
+  }
   let art = "";
-  const scale = map ? Math.min((w - 74) / 5.2, h * 0.072) : Math.min(w * 0.127, h * 0.06);
-  const yaw = map ? 0 : angle + 0.55 + 0.07 * Math.sin(phase * 0.36);
+  if (!fingers.size && released) {
+    const decay = reduced ? 0 : Math.exp(-Math.max(0, now - released - 650) / 360);
+    angle = dragAngle * decay;
+    pitch = dragPitch * decay;
+    zoom = 1 + (dragZoom - 1) * decay;
+  }
   if (pair) {
     world.getContext("2d").clearRect(0, 0, w * 2, h * 2);
     if (state !== "missing")
@@ -293,8 +427,62 @@ function draw(now) {
       }
     }
   } else {
-    if (state === "explore") coverage = (resume ? 0.63 : 0.22) + t * (resume ? 0.37 : 0.41);
-    if (state === "launch" || state === "turn" || state === "lock") coverage = resume ? 0.63 : 0.18;
+    const flying = step === 3;
+    if (state === "explore") {
+      coverage = covered + ((resume || guide.again ? 1 : 0.63) - covered) * t;
+      battery = Math.round(84 - (resume || guide.again ? 44 : 68) * t);
+    }
+    if (flying) pose = rehearsal(state, t, home, previous);
+    const relative = flying ? pose.y / 1.32 : 0;
+    const floor = flying ? guide.ground(pose.z) : 0;
+    const altitude = guide.active
+      ? relative * Math.min(1.32, Math.max(0, guide.limit / guide.unit - floor) * 0.76)
+      : pose?.y;
+    const model = flying ? { ...pose, y: floor + altitude } : null;
+    const saved = state === "done";
+    const follow = flying ? Math.min(1, pose.y / 1.32) : 0;
+    const returning = ["low", "home"].includes(state);
+    const blocked = state === "blocked";
+    const pullback = returning ? Math.min(1, t * 5) : 0;
+    const distance = returning ? Math.hypot(home[0] - pose.x, home[1] - pose.z) * pullback : 0;
+    const yaw = map
+      ? 0
+      : angle +
+        (flying
+          ? 0.86 + 0.07 * Math.sin(phase * 0.24) - 0.12 * pose.z
+          : (saved ? 0.74 : 0.55) +
+            (saved && !reduced && !fixed
+              ? 0.58 * Math.sin((now - entered) / 5800)
+              : 0.07 * Math.sin(phase * 0.36)));
+    const tilt = map
+      ? Math.PI / 2
+      : Math.min(1.4, Math.max(0.32, pitch + (flying ? 1.04 - 0.36 * follow : 0.65)));
+    const width = 5.2 * Math.abs(Math.cos(yaw)) + 4.4 * Math.abs(Math.sin(yaw));
+    const scale = map
+      ? Math.min((w - 44) / 5.2, (h < 730 ? h * 0.372 : h * 0.43) / 4.4)
+      : zoom *
+        (flying
+          ? h * (0.31 - 0.108 * follow - Math.min(0.06, distance * 0.03))
+          : Math.min((w - 24) / width, (h * 0.38) / 6));
+    const centre = flying ? [pose.x, model.y, pose.z] : [0, 1.15, 0];
+    const focus = guide.focus();
+    const middle = map
+      ? h < 730
+        ? h * 0.465
+        : h * 0.475
+      : flying
+        ? h *
+          (blocked
+            ? 0.39
+            : 0.51 -
+              0.052 * follow -
+              focus * (h < 730 ? 0.145 : 0.104) -
+              Math.min(0.065, distance * 0.06))
+        : h * (state === "swap" ? 0.445 : 0.485);
+    const cx = flying
+      ? w * (blocked ? 0.34 : 0.5 - 0.065 * follow) +
+        (returning ? (home[1] - pose.z) * Math.sin(yaw) * scale * 0.47 * pullback : 0)
+      : x;
     const orbit = state === "scanning" ? t * 2 * Math.PI : 0;
     const view = spin
       ? { eye: [0.34, 1.43, 1.21], tilt: 0.28, yaw: 0.53 + (reduced ? 0 : orbit), scale: w * 1.45 }
@@ -303,19 +491,27 @@ function draw(now) {
         : {};
     const project = renderRoom(world, {
       yaw,
-      tilt: map ? Math.PI / 2 : 0.65,
+      tilt,
+      centre: !flying && guide.cloud ? [0, 0.24, 0] : centre,
+      cloud: guide.cloud,
       scale: scale * 2,
-      cx: w,
-      cy: 2 * (map ? y : y + scale * 0.85),
-      fill: flight || step === 4 ? 0.31 + 0.69 * coverage : 1,
+      cx: cx * 2,
+      cy: 2 * middle,
+      fill: flying || (step === 4 && !saved) ? 0.58 + 0.42 * coverage : 1,
       ...view,
     });
     if (map) {
       const l = x - 2.6 * scale + edges[3],
         r = x + 2.6 * scale + edges[1],
-        a = y - 2.2 * scale + edges[0],
-        b = y + 2.2 * scale + edges[2];
-      art += `<rect x="${l}" y="${a}" width="${r - l}" height="${b - a}" stroke="#f5f4f0" stroke-width="2" fill="#f5f4f010"/>`;
+        a = middle - 2.2 * scale + edges[0],
+        b = middle + 2.2 * scale + edges[2];
+      world.style.clipPath = `inset(${a}px ${w - r}px ${h - b}px ${l}px)`;
+      const door = r - (r - l) * 0.21;
+      const spot = project(home[0], 0, home[1]);
+      art += `<path d="M${door + 24} ${b}H${r}V${a}H${l}V${b}H${door - 24}${doorways ? "" : "h48"}" stroke="#f5f4f0" stroke-width="2" fill="none"/>
+        <g transform="translate(${spot})"><circle r="16" stroke="#f5f4f0" stroke-width="2" fill="#101515aa"/><path d="M-5 -6V6M5 -6V6M-5 0H5" stroke="#f5f4f0" stroke-width="2"/></g>`;
+      if (doorways)
+        art += `<g class="door" transform="translate(${door} ${b}) scale(1 ${h < 730 ? 0.58 : 1})" fill="none" stroke="#f5f4f0"><path d="M-24 0v42M24 0A48 48 0 0 1 -24 48" stroke-dasharray="3 3"/><path d="M-24 0v46M0 -8v26m-6 -6 6 6 6 -6" stroke-width="2.5"/></g>`;
       [
         [(l + r) / 2, a],
         [r, (a + b) / 2],
@@ -333,37 +529,54 @@ function draw(now) {
       art += `<g transform="translate(${x} ${h * 0.5})" fill="none" stroke="#f5f4f0"><circle r="${radius}" opacity=".45"/><circle r="${radius}" stroke-width="4" pathLength="100" stroke-dasharray="${state === "scanning" ? 100 * t : 18} 100" stroke-linecap="round" transform="rotate(-90)"/>`;
       if (spin) art += '<path d="M-8 0h16M0 -8v16" stroke-width="2"/>';
       art += "</g>";
-    } else if (step === 3) {
-      const a = coverage * 6.28,
-        fly = flight && state !== "launch" && state !== "land";
-      const [dx, dz] = fly ? [Math.sin(a) * 1.1, Math.cos(a) * 1.4] : home;
-      const [px, py] = project(dx, fly ? 1.32 : 0.12, dz),
-        [, ground] = project(dx, 0, dz);
-      if (fly && state !== "lost") {
-        const route = Array.from({ length: 32 }, (_, i) => {
-          const b = a * (i / 31);
-          return project(Math.sin(b) * 1.1, 0.03, Math.cos(b) * 1.4).join(",");
-        });
-        art += `<polyline points="${route.join(" ")}" stroke="#f5f4f0" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="2 5" fill="none"/>
-        <path transform="translate(${px} ${py}) rotate(${state === "turn" && !reduced ? t * 360 : -35})" d="M0 0L-44 -64Q0 -92 44 -64Z" fill="#f5f4f033"/>`;
+    } else if (flying) {
+      art +=
+        '<defs><linearGradient id="fade" x2="0" y2="1"><stop stop-color="#0e0f0f" stop-opacity=".94"/><stop offset=".24" stop-color="#0e0f0f" stop-opacity=".58"/><stop offset=".42" stop-color="#0e0f0f" stop-opacity=".08"/><stop offset=".6" stop-color="#0e0f0f" stop-opacity=".13"/><stop offset=".83" stop-color="#0e0f0f" stop-opacity=".84"/><stop offset="1" stop-color="#0e0f0f" stop-opacity=".98"/></linearGradient></defs><rect width="100%" height="100%" fill="url(#fade)"/>';
+      art += aircraft({
+        project,
+        pose: model,
+        yaw,
+        tilt,
+        scale,
+        phase,
+        state,
+        home,
+        boxOffset,
+        ground: floor,
+        homeY: guide.ground(home[1]),
+      });
+      if (state === "blocked") {
+        const [bx, by] = project(pose.x, floor, pose.z);
+        const box = $(".obstacle");
+        box.style.left = bx - 32 + boxOffset + "px";
+        box.style.top = by - 44 + "px";
       }
-      art += `<path d="M${px} ${py}V${ground}" stroke="#fff" stroke-dasharray="3 3"/><g transform="translate(${px} ${py})"><circle r="26" fill="#0e0f0f50" stroke="#fff7"/><circle r="16" fill="#f5f4f0"/><path d="M0 -10L8 8 0 5 -8 8Z" transform="rotate(${state === "turn" && !reduced ? t * 360 : -35})" fill="#0e0f0f"/></g>`;
-      if (fly || state === "land")
+      const glyph = {
+        lost: "M-5 -10h-5v5M5 -10h5v5M-5 10h-5v-5M5 10h5v-5M-11 -11l22 22",
+        stop: "M-7 -7H7V7H-7Z",
+        low: "M-11 -6H8V6H-11ZM12 -2v4M-7 -3v6",
+        reconnect: "M-11 -3Q0 -14 11 -3M-7 2Q0 -5 7 2M-2 7Q0 5 2 7",
+        unknown: "M-6 -5a6 6 0 1 1 9 5q-3 2 -3 4M0 9v1",
+        lock: "M-5 -10h-5v5M5 -10h5v5M-5 10h-5v-5M5 10h5v-5M0 -2v4M-2 0h4",
+      }[state];
+      if (glyph)
+        art += `<g transform="translate(${cx} ${middle - 68})"><circle r="21" fill="#171b1bea" stroke="#fff4"/><path d="${glyph}" fill="${state === "stop" ? "#f5f4f0" : "none"}" stroke="${["low", "lost", "unknown"].includes(state) ? "#ffcf87" : "#f5f4f0"}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></g>`;
+      if ($("aside").style.display === "block")
         renderRoom($("#feed"), {
-          eye: [dx, 1.32, dz],
-          yaw: 0.58 + 0.22 * Math.sin(phase),
+          cloud: guide.cloud,
+          eye: [pose.x, model.y, pose.z],
+          yaw: pose.bearing,
           tilt: 0.26,
           cx: 144,
           cy: 96,
           scale: 180,
-          fill: 1,
         });
     }
   }
   overlay.innerHTML = art;
   if (state === "done" || state === "battery") {
     const badge = state === "done" ? "M-10 0l7 7 14-15" : "M-10 -6h18v12h-18zM12 -2v4M-6 0h5";
-    overlay.innerHTML += `<g transform="translate(${x} ${h * 0.694})"><circle r="23" stroke="#ffffff38" fill="#1c1e1e"/><path d="${badge}" fill="none" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke="#f5f4f0"/></g>`;
+    overlay.innerHTML += `<g transform="translate(${x} ${h * 0.744})"><circle r="23" stroke="#ffffff38" fill="#1c1e1e"/><path d="${badge}" fill="none" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke="#f5f4f0"/></g>`;
   }
   if ($(".stats")) {
     const p = state === "copy" || state === "scanning" ? t : state === "wifi" ? 1 : coverage;
@@ -376,29 +589,63 @@ function draw(now) {
             ? "On iPhone"
             : state === "swap"
               ? "Scanned"
-              : state === "launch"
-                ? "Ready"
-                : "1.3 m";
+              : (guide.active
+                  ? (pose.y / 1.32) *
+                    Math.min(
+                      1.32 * guide.unit,
+                      Math.max(0, guide.limit - guide.ground(pose.z) * guide.unit) * 0.76,
+                    )
+                  : pose.y
+                ).toFixed(1) + " m";
+    const percent = state === "copy" || state === "swap" || (flight && p > 0);
     $(".stats").innerHTML =
-      `<span class="${state === "scanning" || state === "explore" ? "rec" : ""}">${text}</span><span>${Math.floor(p * 100)}%</span>` +
+      `<span class="${state === "scanning" || state === "explore" ? "rec" : ""}">${text}</span>` +
+      (percent ? `<span>${Math.round(p * 100)}%</span>` : "") +
       (flight
-        ? "<span>" +
-          icon("M2 7h17v10H2zM22 10v4") +
-          (["land", "low"].includes(state) ? 16 : 84) +
-          "%</span>"
+        ? `<span class="${battery <= 20 ? "low" : ""}">${icon("M2 7h17v10H2zM22 10v4M5 10v4" + (battery > 60 ? "M8 10v4M11 10v4M14 10v4" : battery > 20 ? "M8 10v4" : ""))}${battery}%</span>`
         : "");
     $("progress").value = p;
   }
-  if (t === 1 && duration && !fixed) next();
+  if (!fixed && state === "explore" && params.has("lose") && now - start >= 2500) {
+    params.delete("lose");
+    show("lost");
+  } else if (t === 1 && duration && !fixed) next();
 }
 function tick(time) {
   if (!fixed && time - last > 60 && (!reduced || screens[state][4] || drag)) draw(time);
   requestAnimationFrame(tick);
 }
+const guide = missionGuide({ params, show, next, icon });
+Object.assign(screens, guide.stages);
+if (fixed) globalThis.inspectStage = guide.preview;
 window.addEventListener("resize", () => draw(performance.now()));
 window.onhashchange = () => show(location.hash.slice(1));
-show(location.hash.slice(1) || "spin");
+const first = location.hash.slice(1);
+if (
+  first &&
+  (guide.stages[first] ||
+    [
+      "question",
+      "offline",
+      "accepted",
+      "declined",
+      "silent",
+      "unanswered",
+      "typed",
+      "second",
+      "complete",
+      "grounds",
+    ].includes(first))
+)
+  guide.preview(first);
+else
+  show(first || (params.has("unknown") ? "unknown" : params.has("classic") ? "spin" : "mission"));
 requestAnimationFrame(tick);
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden && flight && state !== "land" && state !== "stop") show("stop");
+  if (
+    document.hidden &&
+    flight &&
+    !["land", "stop", "unknown", "reconnect", "blocked"].includes(state)
+  )
+    show("stop");
 });

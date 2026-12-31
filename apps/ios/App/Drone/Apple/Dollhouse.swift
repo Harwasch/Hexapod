@@ -13,14 +13,15 @@
     var eye: World? = nil
     var pitch: Double = 0.65
     var tilt: Double { overhead ? .pi / 2 : pitch }
-    var originY: Double { size.height * 0.475 + (overhead ? 0 : sampleScale * 0.85) }
+    var anchor = PlanPoint(0.5, 0.5)
+    var originY: Double { size.height * anchor.y }
 
     func project(_ p: World) -> CGPoint {
       let v = p - centre
       let x = v.x * cos(yaw) - v.z * sin(yaw)
       let z = v.z * cos(yaw) + v.x * sin(yaw)
       return CGPoint(
-        x: size.width / 2 + x * sampleScale,
+        x: size.width * anchor.x + x * sampleScale,
         y: originY + sampleScale * (z * sin(tilt) - v.y * cos(tilt)))
     }
   }
@@ -59,11 +60,14 @@
           float y = p.y*rot.z-z*rot.w, d = z*rot.z+p.y*rot.w;
           bool perspective = flags.y > 0;
           float k = perspective ? view.z/max(.15f,-d) : view.z;
-          float2 xy = float2(x*k, y*k-view.w)*2/view.xy;
-          bool known = raw.w<=flags.x;
-          if ((!perspective && raw.w<0) || (!known && i%6!=0) || (perspective && d>-.15)) xy.x = 3;
-          float size = perspective ? clamp(k*.035f,1.5f,14.f) : (known ? 1.7f : .9f);
-          return {float4(xy,.5f-d*.004f,1),size*origin.w,known ? points[i].color : float4(.32,.34,.33,1)};
+          float2 xy = float2(x*k+flags.z, y*k-view.w)*2/view.xy;
+          if ((!perspective && raw.w<0) || (perspective && d>-.15)) xy.x = 5;
+          bool pending = raw.w>flags.x, edge = pending && raw.w<flags.x+.032;
+          float4 sample = points[i].color;
+          float grey = 30.f/255.f + dot(sample.rgb,float3(.13));
+          float3 tint = edge && sample.w<.23 ? float3(235,230,214)/255.f : float3(grey);
+          float span = edge ? 1.f : max(1.5f,k*(perspective ? .05f : .038f));
+          return {float4(xy,.5f-d*.004f,1),ceil(span*origin.w),float4(pending ? tint : sample.rgb,1)};
         }
         fragment float4 paint(Pixel in [[stage_in]]) { return in.tint; }
         """
@@ -117,7 +121,8 @@
           SIMD4(Float(c.size.width), Float(c.size.height), Float(c.sampleScale), Float(offset)),
           SIMD4(Float(cos(c.yaw)), Float(sin(c.yaw)), Float(cos(c.tilt)), Float(sin(c.tilt))),
           SIMD4(Float(centre.x), Float(centre.y), Float(centre.z), Float(contentScaleFactor)),
-          SIMD4(Float(c.fraction), c.eye == nil ? 0 : 1, 0, 0),
+          SIMD4(
+            Float(c.fraction), c.eye == nil ? 0 : 1, Float(c.size.width * (c.anchor.x - 0.5)), 0),
         ]
         render.setRenderPipelineState(state)
         render.setDepthStencilState(depth)

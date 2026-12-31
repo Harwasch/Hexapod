@@ -347,3 +347,46 @@ progress::-webkit-progress-value {
     transition: none !important;
   }
 }
+.stats .low {
+  color: #ffcf87;
+}
+.secondary {
+  justify-content: center;
+}
+[data-state="unknown"] #world,
+[data-state="reconnect"] #world {
+  filter: grayscale(1) brightness(0.5);
+}
+[data-state="lost"] #world {
+  filter: saturate(0.25) brightness(0.72);
+}
+[data-state="stop"] #world {
+  filter: saturate(0.5);
+}
+[data-state="unknown"] h1 {
+  font-size: min(34px, 8.4vw);
+}
+[data-state="blocked"] aside {
+  bottom: 36%;
+}
+#edges .obstacle {
+  width: 64px;
+  height: 64px;
+  cursor: grab;
+}
+#edges .obstacle:before {
+  display: none;
+}
+[data-state="done"] {
+  background: radial-gradient(ellipse at 52% 51%, #594634 0%, #252420 33%, var(--bg) 65%);
+}
+[data-state="done"] #world {
+  filter: drop-shadow(0 20px 20px #000b);
+}
+@media (max-height: 730px) {
+  [data-state="blocked"] aside {
+    bottom: 40%;
+    width: 96px;
+    height: 64px;
+  }
+}
