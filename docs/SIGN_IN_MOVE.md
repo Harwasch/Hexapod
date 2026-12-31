@@ -5,40 +5,45 @@ rehearsal in both directions before approving the change.
 
 ## What people will notice
 
-1. The website asks you to sign in again. Use a code sent to your email, or the
-   Google account you already connected. Your places, teams and account stay
-   together. Stop and contact support if they look different.
-2. If you want a password, set one with an email code. We don't copy passwords.
-   You can add a passkey or an authenticator app and save backup codes.
-3. If Google or company sign-in needs connecting, prove your address, sign in
-   the usual way, then confirm the connection with that provider. Changing your
-   email takes a button press in **both** inboxes. Other devices sign out.
-4. Each Owner needs a tested passkey before requiring either two-step or
-   company sign-in. Check how many members still need to connect. A member
-   who hasn't finished can still open their own account and other teams.
-5. Existing phone apps can keep signing in during the move. New people join
-   on the web. For deletion the phone may need to open the website so the
-   person can sign in again and confirm. Test this on installed versions first.
+1. The website asks you to sign in again, with a code sent to your email (now
+   **eight digits**) or the Google account you already connected. Your places,
+   teams and account stay together. Contact support if they look different.
+2. Passwords aren't copied. Set one with an email code. You can add a passkey or
+   an authenticator app and save backup codes.
+3. To connect Google, Apple or a company login, prove your address, sign in, then
+   confirm with that provider. Apple's hidden addresses can't be matched. Changing
+   your email takes a button press in **both** inboxes within five minutes.
+4. Each Owner needs a tested passkey before requiring two-step or company
+   sign-in. A member who hasn't finished can still open their own account.
+5. **The old way in stays open during the move.** Old passwords and phone apps keep
+   working, without two-step, until that person changes their password or email
+   or turns on two-step. Then an old phone app needs the update. New people join
+   on the web, and deleting an account may send a phone to the website.
+6. A stranger can use up an address's email codes for a day. That blocks codes
+   only in a browser the person hasn't used before. Their usual browser, a
+   passkey, a password, Google and company login keep working.
 
 ## What can go wrong and how to go back
 
-Missing mail, a missing Google connection or an untested company login can
-leave someone unable to get in. Pause the move if anyone sees the wrong places,
-can't get in or can't delete their account. Keep the old service available
-until all supported phones have moved and the return rehearsal still passes.
+Missing mail, a missing Google connection or an untested company login can keep
+someone out. Stop the move if anyone sees the wrong places or can't get in.
 
-After anyone has signed in, **pause access, run the return script and check
-the result before turning off the new sign-in switch**. The script includes
-new people and changed addresses. Deleted accounts stay deleted. Everyone
-signs in again. Plan to use email codes and set passwords again. Only matching
-previous Google connections remain. New connections, passkeys, backup codes,
-two-step and company sign-in do not go back. The old service cannot enforce
-the new team rules. Keep affected teams closed until their Owners approve.
+**Going back shuts everyone out for a while.** The person running the move, with
+the database rights for it, closes the site and all sign-in, runs the return
+script, checks its counts, then turns the old service back on. We don't know yet
+how long that takes. A full practice run, there and back on a copy, must time it
+first. Afterwards everyone signs in again, with an email code or by setting a
+password again.
 
-The return option ends when we retire the old service or lose the ability to
-update it safely. We tested with made-up accounts and a local copy of the
-expected tables. **We haven't proved permission to write those tables on the
-managed service.** If we cannot rehearse that step, do not start the move.
+- **Kept:** places, scans and teams made meanwhile, new people and changed
+  addresses, also when two people swapped or reused one. Deletions stay.
+- **Lost:** new Google, Apple and company connections, passkeys, backup codes and
+  two-step. The old service can't enforce the new team rules, so those teams stay
+  closed until their Owners agree.
+
+Going back stops being possible when we retire the old service. So far we tested
+with made-up accounts and a local copy of its tables. **We haven't proved that we
+may write to the real ones.** If we can't practise that, don't start the move.
 
 ## Operator checklist
 
@@ -78,13 +83,15 @@ managed service.** If we cannot rehearse that step, do not start the move.
 5. Before use only, `node apps/auth/move.mjs rollback` with the original input
    undoes untouched imports. After use, stop writes and logins. Preserve both
    stores. Confirm the same database contains the expected `neon_auth` tables
-   with compatible IDs and columns, intact issuer links and every active
-   person represented. Resolve unverified addresses and users who haven't
-   opened the app separately. Check for any deleted people or outstanding
+   with compatible IDs (text or `uuid`) and columns, intact issuer links and every
+   active person represented. Unverified leftovers at the old service don't stop
+   the return: they give up an address that a verified person now holds. Check for any deleted people or outstanding
    holds, including people excluded from import. Keep the old provider closed
    until their identities have been removed there too.
 6. Feed just the two origins to `node apps/auth/move.mjs return-dry-run`,
-   `return`, then `return-check`. The transaction preserves subjects, rebinds
+   `return`, then `return-check`. Addresses are first set aside, then given to their
+   present holders, so reused and swapped ones don't collide. A refusal names the
+   subject ID, so keep the output protected. The transaction preserves subjects, rebinds
    personal records, removes obsolete old credentials and sessions, and keeps
    the alias ledger. Check counts, tombstones and IDs independently. Drain
    outstanding bearers through expiry and clock tolerance. Switch
