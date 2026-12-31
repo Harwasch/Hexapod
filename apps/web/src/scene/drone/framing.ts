@@ -98,6 +98,16 @@ export function framing(host: HTMLElement, session: Session) {
     camera.updateProjectionMatrix();
     session.view.look(view.eye.toArray(), view.target.toArray());
   }
+  // Keep the live view itself. Other scene tools update its methods in place.
+  const resetStage = session.view.reset.bind(session.view);
+  function reset() {
+    manual = false;
+    fit();
+  }
+  session.view.reset = () => {
+    resetStage();
+    reset();
+  };
   host.dataset.droneFit = "true";
   const observer = new ResizeObserver(fit);
   observer.observe(host);
@@ -116,11 +126,9 @@ export function framing(host: HTMLElement, session: Session) {
       question = asking;
       fit();
     },
-    reset() {
-      manual = false;
-      fit();
-    },
+    reset,
     dispose() {
+      session.view.reset = resetStage;
       observer.disconnect();
       unsubscribe();
       for (const event of events) host.removeEventListener(event, stop);

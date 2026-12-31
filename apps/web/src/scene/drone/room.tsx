@@ -175,13 +175,6 @@ export function join(...[host, initial, update, failed]: Parameters<typeof conne
   );
   return {
     ...session,
-    view: {
-      ...session.view,
-      reset() {
-        session.view.reset();
-        fit?.reset();
-      },
-    },
     dispose() {
       closed = true;
       fit?.dispose();
