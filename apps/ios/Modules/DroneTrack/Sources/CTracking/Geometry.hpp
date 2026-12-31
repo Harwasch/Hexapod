@@ -67,6 +67,7 @@ struct Match {
   double poseSigma = 0;
   // Relative range uncertainty carried by a triangulated point.
   double scaleSigma = 0;
+  double birth = -1;
 };
 using Matches = std::vector<Match>;
 

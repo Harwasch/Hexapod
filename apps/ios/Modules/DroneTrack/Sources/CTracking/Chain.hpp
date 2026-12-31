@@ -91,6 +91,7 @@ struct Link {
 };
 
 struct Chain {
+  DTAudit audit{};
   std::deque<Link> map;
   // Keep original phone points with the appearance they had in the
   // aircraft camera. They must survive eviction and graph deformation.
@@ -212,8 +213,10 @@ struct Chain {
       return;
     if (!recent.empty() && view.time - recent.back().time > 0.26)
       recent.clear();
-    if (recent.size() >= 8)
+    if (recent.size() >= 8) {
+      audit.evicted += int(recent.front().points.size());
       recent.pop_front();
+    }
     Matches retained;
     size_t n = std::min<size_t>(landmarks.size(), 180);
     retained.reserve(n);
@@ -255,6 +258,7 @@ struct Chain {
         }
       }
       if (key) {
+        audit.controlSearch++;
         lastControl = time;
         const auto &v = key->view;
         auto points = follow(v.image, v.pose, v.points, frame, guess, 9, .85);
@@ -302,6 +306,7 @@ struct Chain {
     }
     if (!near)
       return {};
+    audit.localSearch++;
     lastLoop = time;
     auto &v = near->view;
     auto m = follow(v.image, v.pose, v.points, frame, guess, 9, 0.85);
@@ -456,6 +461,7 @@ inline Fit resect(const Chain &chain, const Image &frame, Pose seed) {
 }
 
 struct Local {
+  DTAudit audit{};
   Fit fit;
   Matches landmarks;
   int metric = 0;
@@ -529,6 +535,11 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
       }
     }
   }
+  auto &audit = result.audit;
+  if (base)
+    audit.baseline = norm(base->pose.p - pose.p);
+  for (auto &m : result.fit.inliers)
+    audit.surviving += m.birth >= 0;
   auto &fit = result.fit;
   fit.pose = pose;
   bool occupied[12] = {};
@@ -615,9 +626,18 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
     }
     if (mid && b.disparity >= 6 && a.disparity < .4 * b.disparity)
       a = trace(*mid, pose, ray, patch);
-    if (a.rho == 0 || a.disparity < 2.5 || b.rho == 0 || b.disparity < 6 ||
-        std::abs(a.rho - b.rho) > .18 * b.rho)
+    if (!b.pixel.x || !a.pixel.x) {
+      audit.failed++;
       continue;
+    }
+    if (a.rho == 0 || a.disparity < 2.5 || b.rho == 0 || b.disparity < 6) {
+      audit.parallax++;
+      continue;
+    }
+    if (std::abs(a.rho - b.rho) > .18 * b.rho) {
+      audit.disagree++;
+      continue;
+    }
     double rho = (a.rho * a.disparity + b.rho * b.disparity) / (a.disparity + b.disparity);
     V point = pose.world(ray * (1 / rho));
     V prior = base->pose.world(base->image.k.ray(b.pixel) * base->pose.local(point).z);
@@ -633,12 +653,15 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
     // common scale uncertainty when this cohort carries the camera.
     double length = norm(base->pose.p - pose.p);
     double scale = std::hypot(1. / b.disparity, std::sqrt(.0002) / length);
-    result.landmarks.push_back({point, p, std::sqrt(chain.commonVariance), scale});
+    result.landmarks.push_back({point, p, std::sqrt(chain.commonVariance), scale, time});
+    audit.made++;
   }
   int cells = 0;
   for (bool x : occupied)
     cells += x;
   double yaw = -yawSum / (weight + 1e-6);
+  audit.paired = valid;
+  audit.tried = checked;
   result.portion = double(valid) / std::max(1, checked);
   // A doorway can clip the good region to a strip. Retain temporal
   // continuity only on independently confirmed correspondences. A strip

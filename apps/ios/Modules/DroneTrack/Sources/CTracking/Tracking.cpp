@@ -112,6 +112,9 @@ bool incompatible(Pose a, Pose b) {
 Fit localize(DTState &s, const Image &frame, double time) {
   if (!s.search)
     s.search.emplace(frame, s.guide.previous, time);
+  auto &audit = s.chain.audit;
+  audit.attempted++;
+  auto cursor = s.search->cursor;
   // Leave headroom for local matching during recovery.
   int budget = 16;
   if (s.spin.size() > 8) {
@@ -123,7 +126,9 @@ Fit localize(DTState &s, const Image &frame, double time) {
   if (s.search->cursor == 0 && !s.retry && !s.chain.connected &&
       std::isfinite(s.guide.previous.yaw) && s.spin.size() > 8)
     s.search->paired = budget / 2;
-  if (!s.search->advance(s.spin, budget)) {
+  auto complete = s.search->advance(s.spin, budget);
+  audit.compared += int(s.search->cursor - cursor);
+  if (!complete) {
     // While acquiring with heading, prefer a new exposure to spending
     // several more frames on a strong but ambiguous provisional match.
     // Always complete the next sweep so an early mirror cannot starve
@@ -136,6 +141,9 @@ Fit localize(DTState &s, const Image &frame, double time) {
   }
   s.retry = false;
   auto fit = s.search->finish(s.spin, frame, s.guide.previous, time);
+  audit.candidates += int(s.search->fits.size());
+  audit.support = s.search->support;
+  audit.fresh = fit.count();
   const bool sliced = time > s.search->time;
   s.search.reset();
   // Do not skip the exposure at the end of an unsuccessful sweep.
@@ -616,6 +624,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   if (s->creditTime >= 0)
     s->depthCredit = std::clamp(s->depthCredit + 3 * (time - s->creditTime), 0., 6.);
   s->creditTime = time;
+  s->chain.audit = {};
   s->usablePicture = false;
   s->geometry = s->qualityPenalty = 0;
   s->precise = false;
@@ -1107,6 +1116,30 @@ double dt_projected_bound(const DTState *s, double base, double distance) {
 }
 
 double dt_endpoint(const DTState *s) { return s->precise ? s->differential : INFINITY; }
+
+DTAudit dt_audit(const DTState *s) {
+  const auto &c = s->chain;
+  auto d = c.audit;
+  if (!s->usablePicture) return d;
+  auto &l = s->local.audit;
+  d.baseline = l.baseline;
+  d.tried = l.tried;
+  d.paired = l.paired;
+  d.failed = l.failed;
+  d.parallax = l.parallax;
+  d.disagree = l.disagree;
+  d.made = l.made;
+  d.surviving = l.surviving;
+  d.inherited = 3 * std::sqrt(c.commonVariance);
+  d.recent = int(c.recent.size());
+  d.controls = int(c.controls.size());
+  if (!c.recent.empty() && c.recent.back().time == s->creditTime) {
+    for (const auto &m : c.recent.back().points)
+      d.kept += m.birth == s->creditTime;
+    d.archived = !c.map.empty() && c.map.back().view.time == s->creditTime;
+  }
+  return d;
+}
 
 DTMapStats dt_stats(const DTState *s) {
   const auto &c = s->chain;

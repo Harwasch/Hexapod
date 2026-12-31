@@ -471,6 +471,7 @@ public actor DroneTracker: DroneTracking {
 
   // Read only after the timed call. These counters let replay tests
   // distinguish registrations from propagation through the local map.
+  var audit: DTAudit? { engine.map { dt_audit($0.handle) } }
   var mapStats: DTMapStats? { engine.map { dt_stats($0.handle) } }
 
   /// Score a proposed optical pose, in spin coordinates, at the 480x270

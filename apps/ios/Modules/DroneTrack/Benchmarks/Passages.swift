@@ -128,14 +128,22 @@ enum Doorways {
     try csv.write(toFile: path + "/\(seed)-\(route).csv", atomically: true, encoding: .utf8)
     let availability = score.percent.map { String(format: "%.1f%%", $0) } ?? "no region"
     let failures = misses + score.failures(seed: seed)
-    print("Doorway", seed, route, score.locks, score.count, "misses", misses,
-      "worst", score.locks == 0 ? "—" : String(greatest), availability, failures == 0 ? "PASS" : "FAIL")
+    print(
+      "Doorway", seed, route, score.locks, score.count, "misses", misses,
+      "worst", score.locks == 0 ? "—" : String(greatest), availability,
+      failures == 0 ? "PASS" : "FAIL")
     return failures
   }
 
   static func main() async throws {
     print("Simulated · real DroneTracker", AircraftReadings.Mode.selected.rawValue)
     let path = CommandLine.arguments[1]
+    if path == "--cuts" {
+      try await cuts(
+        DroneTracker(), CommandLine.arguments[2], CommandLine.arguments[3], CommandLine.arguments[4]
+      )
+      return
+    }
     if path == "--ranch" {
       for mode in CommandLine.arguments.dropFirst(4) {
         try await ranch(DroneTracker(), mode, CommandLine.arguments[2], CommandLine.arguments[3])

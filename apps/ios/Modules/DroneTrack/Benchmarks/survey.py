@@ -63,14 +63,24 @@ def assess(folder):
         "return fixes", len(returned), "worst m", home,
     )
     precision = leg_lengths(ticks, records)
-    return full and precision and not bad and count >= 0.90 * total and home <= 1
+    # Four returns over the pad at the scheduled turn or descent.
+    # This is a test of the path, even when the optics miss the ground.
+    late = False
+    for start in (1800, 3520, 5240, 6960):
+        next_fix = next((r["n"] for r in locks if r["n"] >= start), math.inf)
+        delay = (next_fix - start) / 10
+        print(folder.name, "pad crossing", start, "next lock s", delay)
+        late |= delay > 5
+    return full and precision and not bad and not late and count >= 0.90 * total and home <= 1
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument("count", type=int, choices=(1, 2, 4, 20))
+    parser.add_argument("--plain", action="store_true")
     args = parser.parse_args()
-    passed = [assess(args.root / f"survey-{cue}-{n}") for cue in ("camera", "gps")
+    passed = [assess(args.root / f"survey-{cue}{n}")
+              for cue in (("",) if args.plain else ("camera-", "gps-"))
               for n in range(1, args.count + 1)]
     raise SystemExit(not all(passed))

@@ -67,6 +67,14 @@ typedef struct {
 } DTLandmark;
 int dt_forecast(const DTState *, DTPose, DTLens, DTLandmark *, int, int *, int *);
 double dt_endpoint(const DTState *);
+// Exposure-local replay counters. No scoring inputs enter the estimator.
+typedef struct {
+  double baseline, inherited;
+  int tried, paired, failed, parallax, disagree, made, kept, surviving;
+  int recent, archived, evicted, controls, attempted, compared, candidates, support, fresh;
+  int controlSearch, localSearch, revised, place, verified;
+} DTAudit;
+DTAudit dt_audit(const DTState *);
 DTMapStats dt_stats(const DTState *);
 DTState *dt_create(void);
 void dt_free(DTState *);
