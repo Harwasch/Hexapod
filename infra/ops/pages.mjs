@@ -20,7 +20,7 @@ function apiOrigin(env) {
   return checked(env.OPS_API);
 }
 
-export function policy(site, env) {
+export function policy(site, env, entry = "") {
   const mode = env.CSP_MODE ?? "off";
   if (mode === "off") return "";
   if (!["report", "enforce"].includes(mode)) throw new Error("Expected report, enforce or off");
@@ -29,11 +29,18 @@ export function policy(site, env) {
   const assets = [api, ...origins.filter((s) => s.startsWith("https:"))].filter(Boolean).join(" ");
   const home = site === "home";
   // The only inline program is the phone handoff in public/signed-in.html.
+  const hints = home
+    ? [...entry.matchAll(/<link rel="preconnect" href="([^"]+)"/g)].map(([, url]) => checked(url))
+    : [];
   const script = home
     ? "https://js.stripe.com"
     : "'wasm-unsafe-eval' 'sha256-LGN+F/oMCv+aWEpcKqOc64FungC+itwci1JwQgLnNq8='";
-  const maps = home ? "" : "https://tile.openstreetmap.org https://*.cesium.com";
-  const extra = home ? "https://api.stripe.com" : "https://nominatim.openstreetmap.org";
+  const maps = home
+    ? ""
+    : "https://tile.openstreetmap.org https://tile.googleapis.com https://*.cesium.com";
+  const extra = home
+    ? "https://api.stripe.com"
+    : "https://nominatim.openstreetmap.org https://overpass-api.de";
   const directives = [
     "default-src 'none'",
     "base-uri 'none'",
@@ -47,7 +54,8 @@ export function policy(site, env) {
     home
       ? "frame-src 'self' https://js.stripe.com https://hooks.stripe.com"
       : "frame-src 'self' blob:",
-    "connect-src 'self' blob: data: " + [maps, extra, api, ...origins].filter(Boolean).join(" "),
+    "connect-src 'self' blob: data: " +
+      [maps, extra, api, ...hints, ...origins].filter(Boolean).join(" "),
     ("img-src 'self' data: blob: " + maps + " " + assets).trim(),
     ("media-src 'self' blob: " + assets).trim(),
     "report-uri " + api + "/api/v1/csp-report",
@@ -60,7 +68,13 @@ export function policy(site, env) {
 
 export function prepare(dir, site, env) {
   if (!["home", "web"].includes(site)) throw new Error("Expected home or web");
-  const line = policy(site, env);
+  const line = policy(
+    site,
+    env,
+    site === "home" && env.CSP_MODE && env.CSP_MODE !== "off"
+      ? readFileSync(join(dir, "index.html"), "utf8")
+      : "",
+  );
   if (line) {
     const path = join(dir, "_headers");
     const original = readFileSync(path, "utf8");
