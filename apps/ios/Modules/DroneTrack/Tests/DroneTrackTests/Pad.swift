@@ -77,6 +77,7 @@ private func replayPad(_ tracker: isolated DroneTracker, _ path: String) throws 
     try tracker.begin(scan: scan, profile: SimulatedWorld.profile)
     print(scan.keyframes.count, tracker.startCheck)
     var lockStart: Double?
+    var previous: PoseEstimate?
     var longest = 0.0
     var locked = 0
     var worst = 0.0
@@ -89,7 +90,15 @@ private func replayPad(_ tracker: isolated DroneTracker, _ path: String) throws 
         lockStart = nil
         continue
       }
-      if lockStart == nil { lockStart = s.time }
+      if let old = previous, let prior = old.body,
+        (0...0.5).contains(s.time - old.time), distance(body.position - prior.position) <= 0.05,
+        abs((body.rotation * prior.rotation).sum()) >= cos(0.05)
+      {
+        if lockStart == nil { lockStart = s.time }
+      } else {
+        lockStart = s.time
+      }
+      previous = pose
       longest = max(longest, s.time - lockStart!)
       locked += 1
       let error = distance(body.position - s.truth)
@@ -100,10 +109,8 @@ private func replayPad(_ tracker: isolated DroneTracker, _ path: String) throws 
       }
       #expect(error <= bound, "phone frame \(i), encoded image \(s.index)")
     }
-    if pass == 2 {
-      #expect(tracker.startCheck.goodEnough)
-      #expect(longest >= 0.2 && locked * 10 >= frames.count * 9)
-    }
+    #expect(tracker.startCheck.goodEnough)
+    #expect(longest >= 0.2 && locked * 10 >= frames.count * 9)
     print(
       "ninth", "stationary seconds", longest, scan.keyframes.count, frames.count, "locked", locked,
       "worst ratio", worst)
