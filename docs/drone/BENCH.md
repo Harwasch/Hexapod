@@ -122,15 +122,47 @@ from −50° to −84.8° at 1.5 rad/s takes 0.41 s of the one second. Level on 
 to fit the actual square before committing. Ideal nadir minima from the review are
 1.03/1.15/1.25/1.52 m (best/good/typical/poor). At the actual pitch stop the shorter
 side reaches only 0.40 times height. Use projection of all corners including error.
-If no full view fits at 1.2–1.5 m, withhold the wish and seek another pass.
+The joined simulation permits the final look from 1.2 to 2.2 m, in both
+connection modes. The higher endpoint is a camera command only. The explorer
+must first prove any climb and its full stop inside the area and below the
+ceiling. The guard never climbs to manufacture evidence. Require a pose no
+older than 0.15 s. Allow up to three one-second looks per visit with two seconds
+for wall tracking between attempts. A stationary arrival with a steep request
+over the pad can spend one of them. Save the other two for landing. A new
+visit requires moving more than 40 cm horizontally from the first look.
+
+At the simulated pitch stop of −1.48 rad, let a = 0.5 / (0.55 × 16/9).
+The rear limit for a centred square is (a sin(1.48) − cos(1.48)) divided by
+(sin(1.48) + a cos(1.48)), or 0.4016 times height above the nearest possible
+surface. With 1 cm each of depth error, relief and registration drift, reduce
+height by 3 cm. At 1.45 m the rear limit is 57.0 cm, at 1.9 m it is 75.1 cm.
+For a level, stationary, aligned aircraft with no extra FC displacement reserve,
+include both horizontal half-counts through braking, 8 cm buffer, body radius,
+position, velocity, wind, registration and depth. These are calculated examples.
+
+| Position σ m | Velocity σ m/s | Age s | Required half-width m | Minimum height m |
+| ---: | ---: | ---: | ---: | ---: |
+| 0.01 | 0.01 | 0 | 0.532 | 1.354 |
+| 0.01 | 0.01 | 0.06 | 0.594 | 1.508 |
+| 0.01 | 0.02 | 0.10 | 0.651 | 1.652 |
+| 0.03 | 0.05 | 0.12 | 0.786 | 1.988 |
+
+Use the exact projection and actual sweep for every frame. A larger square,
+yaw, motion or extra uncertainty may still refuse. At 1.9 m the assumed gap
+to ground is 5.83 s, enough for a person to move 8.2 m. No exposure is
+stitched to an older frame. A higher look earns no extra confirmation time.
 
 A successful matched LAND can cover a fresh, acknowledged aircraft confirmation at
 0–0.35 m for at most 4 s from exposure, from at most 1.5 m up. Require continuous
 tracking and the original square to contain both the current footprint and accumulated
-lateral travel including rounding. A blocked shaft, inconsistent height, loss of lock
-or observation gap over 0.5 s cancels this exception. It never authorizes another LAND
+lateral travel including rounding. Every intervening shaft must still be clear with an observation no older
+than 0.5 s. Unknown or blocked support, inconsistent height, loss of lock or
+an observation gap over 0.5 s permanently cancels this exception. It never authorizes another LAND
 or force. Without proof, ask for a person even at reserve while continuing ordinary
 LAND for aircraft demands. Confirmations using this exception report `carriedProof`.
+For picture credit require `Decision.verifiedLanding` on the LAND tick and
+check touchdown separately. Map-only, help and confirmation requests do not
+earn picture credit. A still-clear map cannot detect a new arrival between updates.
 
 A sideways look is limited to 12 cm at 0.10 m/s, returning after 1.5 s and ending at
 3 s. It needs measured downward pitch, a proved sweep and over 25 s beyond the return
@@ -139,7 +171,8 @@ including both horizontal 0.05 m/s half-bins to the measured square.
 
 A late return can take an optional `FlightGuardCore.HomeRoute` from the explorer for the same
 pose time, with one to 32 world points ending above launch and separate conservative travel
-and landing times in seconds. Without points only a direct level path is considered. The
+and landing times in seconds. Without points try a direct level path. On a homeward wish around a corner,
+also try the horizontal projection onto that heading followed by a leg to home. The
 guard rechecks the whole path, including confirmed area and braking, and prices each leg at
 most 0.22 m/s with two seconds plus reaction and braking time. Allow at least 20 s for pad
 inspection and landing. Arrival is within 10 cm horizontally, at 0.65–2.2 m above launch.
@@ -151,18 +184,35 @@ distance divided by its guard-limited speed (at most 0.22 m/s), plus 2 s, 0.35 s
 observation age and speed divided by braking. Supply at least this travel price
 and at least 20 s for inspection and descent. Start the return 2 s before the
 price reaches reserve. Supply points for detours. The guard uses the same proved
-price for both checks and rechecks before every movement. The old 12 s touchdown
+travel cost for both checks and rechecks before every movement. The full
+price starts the return. A delayed return may consume the inspection time
+if the complete travel cost still fits strictly before the hard reserve. The old 12 s touchdown
 and observed survey pace in the pinned explorer underprice this return.
 
 ### Camera outage in simulation
 
 On fresh aircraft readings, level the camera and neutralize the sticks. From the last
 consistent exposure let elapsed seconds be t. Expand the body radius by 8 cm, the
-initial three-sigma position error and t times the peak speed bound plus a new
+initial three-sigma position error, any additional controller displacement
+charged at the last fix, and t times the peak speed bound plus a new
 sustained draught of at least 0.45 m/s. Also include the last command through 0.35 s
 reaction and braking. The simulated receiver rotates after rounding. Bound speed by
 the larger of visual speed plus three sigma and (controller norm + √3 × 0.09) / 0.91.
 Each axis pays 0.05 m/s rounding, 0.025 residual and 0.015 noise. All assumptions
 need measurement. Use a frozen map and confirmed area from that exposure. The current
-map and area can only shorten the hold. Require a continuous 0.2 s of consistent
-fixes to resume. A frozen frame or one good frame does not renew the budget.
+map and area can only shorten the hold. Require a continuous 0.5 s of
+consistent fixes before resetting a lost-camera hold. If the clearance expires,
+ask for help and allow up to five more seconds before ordinary LAND even
+over unverified ground. Earlier aircraft, supervision and reserve demands win.
+There is no independent fence trigger. See DroneKit Experiments/LOSSES.md.
+
+With the camera lost, use the signed velocity integral in the controller grid
+over two seconds. Require a horizontal component outside ±0.09 m/s on average.
+The half-count, bias and noise allowance applies independently on each axis.
+A common positive scale cannot change whether the interval includes zero.
+Reject packet gaps above 0.2 s. Net drift can force earlier LAND. With a good
+camera during a refused move, require eight seconds and net visual displacement
+as well as a failed descent corridor check. For a lost hover only, oppose height
+change beyond two 14 cm endpoint uncertainties, with a simulated 0.25 m/s cap,
+braking and a clear vertical path to the anchor. Never override Stop. Height
+feedback cannot prove horizontal clearance or prevent every collision.
