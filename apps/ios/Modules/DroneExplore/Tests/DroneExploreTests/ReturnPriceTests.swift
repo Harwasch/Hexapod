@@ -52,7 +52,8 @@ private func checkRouteClock(_ e: isolated DroneExplorer) throws {
   let t = Telemetry(receivedAt: 1, flight: .flying, motorsOn: true, batteryPercent: 24)
   var pose = PoseEstimate(time: 1, state: .locked, body: body, error: 0.01, confidence: 1)
   _ = e.wish(pose: pose, telemetry: t, now: 1)
-  let route = try #require(e.homeRoute)
+  let current = e.homeRoute
+  let route = try #require(current)
   #expect(e.currentReturnBudget == .seconds(route.total))
   let timestamp = route.make { stamp, _, _, _ in stamp }
   #expect(timestamp == pose.time)
