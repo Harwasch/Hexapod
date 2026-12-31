@@ -505,7 +505,29 @@
         <div id="paid" hidden>
           <h1 tabindex="-1" id="done">Your spot is reserved</h1>
           <p class="terms" id="unpaid" hidden></p>
-          <a class="pill big" href="#home">Done</a>
+          <div id="show-us" hidden>
+            <h2>Show us your space</h2>
+            <div id="to-phone">
+              <span
+                id="film-code"
+                role="img"
+                aria-label="QR code that opens the link on your phone"
+              ></span>
+              <div>
+                <p>Open this link on your phone and take a quick video.</p>
+                <button type="button" id="film-link" aria-label="Copy the link">
+                  <span></span><b>Copy</b>
+                </button>
+              </div>
+            </div>
+            <a class="pill big" id="film-here">Take a quick video</a>
+            <p class="kept">We keep the video with your request.</p>
+          </div>
+          <p id="got-film" role="status" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg>We
+            have your video
+          </p>
+          <a class="pill big" id="leave" href="#home">Done</a>
         </div>
       </form>
     </main>
