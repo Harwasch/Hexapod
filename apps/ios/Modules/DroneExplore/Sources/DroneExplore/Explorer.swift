@@ -92,7 +92,11 @@ public actor DroneExplorer: DroneExploring {
     pitches = []
   }
 
-  public func returnBudget() async -> ReturnBudget {
+  public func returnBudget() async -> ReturnBudget { currentReturnBudget }
+
+  /// Allows an isolated control tick to read the budget alongside its map
+  /// without opening a suspension point between the two.
+  public var currentReturnBudget: ReturnBudget {
     guard survey != nil, !routeHome.isEmpty else { return .noKnownWayHome }
     return .seconds(returnSeconds)
   }

@@ -69,23 +69,37 @@ struct Campaign {
   }
 }
 
-func run(
-  _ world: SimulatedWorld, fault: SimulationFault?, output: URL?, trace: Bool,
-  campaign: inout Campaign, saving: Bool = false, trackerStress: Bool = false
-) async throws
-  -> Result
-{
-  let drone = SimulatedDrone(world: world)
-  let explorer = DroneExplorer()
-  let controls = MissionControls(aircraftCeiling: 15, legalCeiling: 12, tieError: 0)
-  var guardCore = FlightGuardCore(profile: drone.profile, controls: controls)
-  var noise = NoiseModel(seed: world.seed)
-  let wide = (world.space.outline[2] - world.space.outline[0]).max() > 20
+/// Keep observation, planning and guarding on one actor turn. In particular,
+/// SIMD poses and the map snapshot never span a Swift 6.2 async suspension.
+private final class Pilot {
+  let world: SimulatedWorld
+  let profile: DroneProfile
+  let wide, trackerStress, trace, record: Bool
+  var guardCore: FlightGuardCore
   var stereo = Stereo()
-  if wide && output != nil { campaign.plan.marks = [] }
-  campaign.battery += 1
-  var scene = Scene(boxes: world.boxes.map { [$0.low, $0.high] }, seed: world.seed)
-  do {
+  var noise: NoiseModel
+  var scene: Scene
+  var breakdown = Breakdown()
+  var timings = [Double]()
+  var blocked = 0
+  var lastPhase = FlightWish.Phase.hover
+
+  let controls = MissionControls(aircraftCeiling: 15, legalCeiling: 12, tieError: 0)
+
+  init(world: SimulatedWorld, profile: DroneProfile, trackerStress: Bool, trace: Bool, record: Bool)
+  {
+    self.world = world
+    self.profile = profile
+    self.trackerStress = trackerStress
+    self.trace = trace
+    self.record = record
+    wide = (world.space.outline[2] - world.space.outline[0]).max() > 20
+    guardCore = FlightGuardCore(profile: profile, controls: controls)
+    noise = NoiseModel(seed: world.seed)
+    scene = Scene(boxes: world.boxes.map { [$0.low, $0.high] }, seed: world.seed)
+  }
+
+  func confirm(launches: [P]) throws -> Mission {
     let proposal = AreaProposal(
       id: "site", name: "Site", source: .walked, outline: world.space.outline, error: 0.08)
     let area = Area(proposal)
@@ -100,49 +114,24 @@ func run(
       return Area(strip)
     }
     let draft = Mission(
-      scan: [area], mayFly: [area], avoid: avoid, launches: campaign.launches,
+      scan: [area], mayFly: [area], avoid: avoid, launches: launches,
       detail: wide ? .overview : .standard, heightLimit: world.space.ceiling)
     guard let shown = guardCore.previewMission(draft, at: 0),
       let mission = guardCore.confirmByPersonPress(shown, current: draft, using: controls, at: 0.1)
     else { throw DroneFailure.refused("Invalid site") }
-    try await explorer.configure(mission: mission, aircraftCeiling: 15, legalCeiling: 12)
+    return mission
   }
-  var scan = world.spinScan(rgb: false, extended: true)
-  stereo.sweep(world, scan: &scan)
-  try await explorer.begin(
-    scan: scan, space: world.space, profile: drone.profile,
-    resume: campaign.checkpoint)
-  _ = await drone.connect()
-  var state = await drone.advance(by: 0.25)
-  var breakdown = Breakdown()
-  breakdown.spin = Double(scan.keyframes.count) * 0.5
-  var timings = [Double]()
-  var blocked = 0
-  var airborne = false
-  var injected = false
-  var lastPhase = FlightWish.Phase.hover
-  var maxDistance = 0.0
-  var maxGPSError = 0.0
-  var entered = false
-  for tick in 0..<15_000 {
-    let pos = state.truth.body.position
-    let distance = (pos - world.launch.position).norm
-    maxDistance = max(maxDistance, distance)
-    maxGPSError = max(maxGPSError, (pos - state.gps.position).norm)
-    if let door = world.doorway, pos.z < door.z - 0.8 { entered = true }
-    let ready =
-      switch fault {
-      case .doorBehind: entered
-      case .distantBattery: distance > 3.5
-      case .vehicle: state.flight == .landing && pos.y > 1
-      default: state.now >= 40
-      }
-    if let fault, !injected, ready, state.flight == .flying || state.flight == .landing {
-      if fault == .tileFailure { await explorer.simulatePageLoss(at: pos) }
-      await drone.inject(fault)
-      injected = true
-      state = await drone.state()
-    }
+
+  func start(_ explorer: isolated DroneExplorer, checkpoint: Data?) throws {
+    var scan = world.spinScan(rgb: false, extended: true)
+    stereo.sweep(world, scan: &scan)
+    breakdown.spin = Double(scan.keyframes.count) * 0.5
+    try explorer.begin(scan: scan, space: world.space, profile: profile, resume: checkpoint)
+  }
+
+  func step(
+    explorer: isolated DroneExplorer, tick: Int, state: SimulationState, campaign: inout Campaign
+  ) -> FlightGuardCore.Decision {
     let pose = state.estimate(survey: wide, trackerStress: trackerStress)
     let video = state.video
     let integrate =
@@ -152,7 +141,7 @@ func run(
       campaign.surface.observe(video)
       campaign.plan.observe(video)
     }
-    if tick % 14 == 0, output != nil {
+    if tick % 14 == 0, record {
       scene.cameras.append(state.truth.camera)
       scene.coverage.append(wide ? campaign.plan.coarse : campaign.surface.coverage)
     }
@@ -165,31 +154,31 @@ func run(
           video.world, truth: video.camera, estimate: camera, bound: bound, time: video.time,
           glare: video.glare)
         d.texture = video.texture
-        await explorer.observe(d)
+        explorer.observe(d)
       } else {
         var d = noise.view(video, estimate: camera)
         d.positionBound = bound
-        await explorer.observe(d)
+        explorer.observe(d)
       }
     }
     let planning = ProcessInfo.processInfo.systemUptime
-    let wish = await explorer.wish(pose: pose, telemetry: state.telemetry, now: state.now)
+    let wish = explorer.wish(pose: pose, telemetry: state.telemetry, now: state.now)
     breakdown.planningMS += 1000 * (ProcessInfo.processInfo.systemUptime - planning)
-    let map = await explorer.freeSpace()
+    let map = explorer.freeSpace()
     let decision = guardCore.step(
       now: state.now, wish: wish, pose: pose, telemetry: state.telemetry,
       pictureAt: video?.time ?? -.infinity, space: map, appAt: state.now,
       command: tick == 8 ? .takeOff : (.none),
-      returnBudget: await explorer.returnBudget())
+      returnBudget: explorer.currentReturnBudget)
     timings.append((ProcessInfo.processInfo.systemUptime - begin) * 1000)
     breakdown.count(
-      state: state, pose: pose, wish: wish, decision: decision, profile: drone.profile,
-      planner: await explorer.speedRule)
+      state: state, pose: pose, wish: wish, decision: decision, profile: profile,
+      planner: explorer.speedRule)
     if decision.reason == .blocked { blocked += 1 }
     if trace, tick == 8 {
       let bound = pose.sweepBound(
         age: state.now - min(pose.time, state.telemetry.receivedAt), speed: 0, braking: 1.2,
-        wind: drone.profile.wind)
+        wind: profile.wind)
       let h = P(0.278, 0.14, 0.278) + bound
       print(
         "Launch", decision.reason, h,
@@ -209,19 +198,134 @@ func run(
         let h =
           P(0.278, 0.14, 0.278)
           + pose.sweepBound(
-            age: state.now - pose.time, speed: 0.1, braking: 1.2, wind: drone.profile.wind)
+            age: state.now - pose.time, speed: 0.1, braking: 1.2, wind: profile.wind)
         print(
           "Air", h, dirs.map { map.freeTravel(from: p, along: $0, halfExtents: h, limit: 4) },
           "shaft", map.landingShaft(at: p, halfExtents: P(repeating: h.x)))
       }
     }
     lastPhase = wish.phase
+    return decision
+  }
+
+  var maxDistance = 0.0
+  var maxGPSError = 0.0
+  var entered = false
+
+  // Keep SIMD temporaries in synchronous functions even in optimized
+  // builds. Swift 6.2 can underallocate aligned async frame spills.
+  @inline(never)
+  func ready(
+    _ fault: SimulationFault?, injected: Bool, state: SimulationState,
+    explorer: isolated DroneExplorer
+  ) -> Bool {
+    let pos = state.truth.body.position
+    let distance = (pos - world.launch.position).norm
+    maxDistance = max(maxDistance, distance)
+    maxGPSError = max(maxGPSError, (pos - state.gps.position).norm)
+    if let door = world.doorway, pos.z < door.z - 0.8 { entered = true }
+    let ready =
+      switch fault {
+      case .doorBehind: entered
+      case .distantBattery: distance > 3.5
+      case .vehicle: state.flight == .landing && pos.y > 1
+      default: state.now >= 40
+      }
+    if let fault, !injected, ready, state.flight == .flying || state.flight == .landing {
+      if fault == .tileFailure { explorer.simulatePageLoss(at: pos) }
+      return true
+    }
+    return false
+  }
+
+  @inline(never)
+  func finish(
+    _ explorer: isolated DroneExplorer, state: SimulationState, campaign: inout Campaign,
+    airborne: Bool, fault: SimulationFault?, injected: Bool, output: URL?, saving: Bool
+  ) throws -> Result {
+    if let output {
+      scene.marks = campaign.plan.marks
+      campaign.plan.marks = nil
+      scene.cameras.append(state.truth.camera)
+      scene.coverage.append(wide ? campaign.plan.coarse : campaign.surface.coverage)
+      try JSONEncoder().encode(scene).write(to: output, options: .atomic)
+    }
+    if trace {
+      var missing = [String: Double]()
+      for patch in campaign.surface.remaining {
+        let n = patch.normal
+        let label =
+          n.y > 0 ? (patch.centre.y < 0.01 ? "ground" : "top") : n.y < 0 ? "bottom" : "side"
+        missing[label, default: 0] += patch.area
+      }
+      print("Missed m²", missing)
+    }
+    if saving && airborne && state.flight == .grounded && !state.contact {
+      campaign.checkpoint = try explorer.saved()
+    }
+    let timings = self.timings.sorted()
+    var usage = rusage()
+    #if os(Linux)
+      getrusage(Int32(RUSAGE_SELF.rawValue), &usage)
+      let memory = usage.ru_maxrss
+    #else
+      getrusage(RUSAGE_SELF, &usage)
+      let memory = usage.ru_maxrss / 1024
+    #endif
+    return Result(
+      home: world.home, seed: world.seed, fault: fault?.rawValue ?? "none",
+      contact: state.contact, minimumClearance: airborne ? state.minimumClearance : 0,
+      coverage: wide ? campaign.plan.coarse : campaign.surface.coverage,
+      reachableM2: wide ? campaign.plan.area : campaign.surface.area,
+      landed: airborne && state.flight == .grounded && (fault == nil || injected),
+      duration: state.now, landingError: (world.launch.position - state.truth.body.position).norm,
+      coarse: campaign.plan.coarse, close: campaign.plan.close, planM2: campaign.plan.area,
+      facesAtFiveMetres: campaign.surface.coverage,
+      meanStepMS: timings.reduce(0, +) / Double(timings.count),
+      p95StepMS: timings[timings.count * 95 / 100],
+      maxStepMS: timings.last!, peakRSSKiB: memory, blockedTicks: blocked,
+      invisibleWireMetres: campaign.surface.wires, maxDistance: maxDistance,
+      maxGPSError: maxGPSError, entered: entered, launch: world.launch.position,
+      battery: campaign.battery, breakdown: breakdown)
+  }
+
+}
+
+func run(
+  _ world: SimulatedWorld, fault: SimulationFault?, output: URL?, trace: Bool,
+  campaign: inout Campaign, saving: Bool = false, trackerStress: Bool = false,
+  explorer: isolated DroneExplorer = DroneExplorer()
+) async throws
+  -> Result
+{
+  let drone = SimulatedDrone(world: world)
+  let pilot = Pilot(
+    world: world, profile: drone.profile, trackerStress: trackerStress,
+    trace: trace, record: output != nil)
+  let wide = pilot.wide
+  if wide && output != nil { campaign.plan.marks = [] }
+  campaign.battery += 1
+  let mission = try pilot.confirm(launches: campaign.launches)
+  try await explorer.configure(mission: mission, aircraftCeiling: 15, legalCeiling: 12)
+  try pilot.start(explorer, checkpoint: campaign.checkpoint)
+  _ = await drone.connect()
+  var state = await drone.advance(by: 0.25)
+  var airborne = false
+  var injected = false
+  for tick in 0..<15_000 {
+    if pilot.ready(fault, injected: injected, state: state, explorer: explorer), let fault {
+      await drone.inject(fault)
+      injected = true
+      state = await drone.state()
+    }
+    let decision = pilot.step(
+      explorer: explorer, tick: tick, state: state, campaign: &campaign)
     if state.connected {
       switch decision.action {
       case .takeOff: try await drone.takeOff()
       case .land:
         try await drone.land()
-        guardCore.landAccepted(at: state.now)
+        pilot.guardCore.landAccepted(at: state.now)
       case .confirmLanding: try await drone.confirmLanding()
       case .forceLand: try await drone.forceLand()
       case .none: break
@@ -233,49 +337,9 @@ func run(
     if state.flight != .grounded { airborne = true }
     if state.flight == .grounded && (airborne || tick > 8) { break }
   }
-  if let output {
-    scene.marks = campaign.plan.marks
-    campaign.plan.marks = nil
-    scene.cameras.append(state.truth.camera)
-    scene.coverage.append(wide ? campaign.plan.coarse : campaign.surface.coverage)
-    try JSONEncoder().encode(scene).write(to: output, options: .atomic)
-  }
-  if trace {
-    var missing = [String: Double]()
-    for patch in campaign.surface.remaining {
-      let n = patch.normal
-      let label = n.y > 0 ? (patch.centre.y < 0.01 ? "ground" : "top") : n.y < 0 ? "bottom" : "side"
-      missing[label, default: 0] += patch.area
-    }
-    print("Missed m²", missing)
-  }
-  if saving && airborne && state.flight == .grounded && !state.contact {
-    campaign.checkpoint = try await explorer.saved()
-  }
-  timings.sort()
-  var usage = rusage()
-  #if os(Linux)
-    getrusage(Int32(RUSAGE_SELF.rawValue), &usage)
-    let memory = usage.ru_maxrss
-  #else
-    getrusage(RUSAGE_SELF, &usage)
-    let memory = usage.ru_maxrss / 1024
-  #endif
-  return Result(
-    home: world.home, seed: world.seed, fault: fault?.rawValue ?? "none",
-    contact: state.contact, minimumClearance: airborne ? state.minimumClearance : 0,
-    coverage: wide ? campaign.plan.coarse : campaign.surface.coverage,
-    reachableM2: wide ? campaign.plan.area : campaign.surface.area,
-    landed: airborne && state.flight == .grounded && (fault == nil || injected),
-    duration: state.now, landingError: (world.launch.position - state.truth.body.position).norm,
-    coarse: campaign.plan.coarse, close: campaign.plan.close, planM2: campaign.plan.area,
-    facesAtFiveMetres: campaign.surface.coverage,
-    meanStepMS: timings.reduce(0, +) / Double(timings.count),
-    p95StepMS: timings[timings.count * 95 / 100],
-    maxStepMS: timings.last!, peakRSSKiB: memory, blockedTicks: blocked,
-    invisibleWireMetres: campaign.surface.wires, maxDistance: maxDistance,
-    maxGPSError: maxGPSError, entered: entered, launch: world.launch.position,
-    battery: campaign.battery, breakdown: breakdown)
+  return try pilot.finish(
+    explorer, state: state, campaign: &campaign, airborne: airborne,
+    fault: fault, injected: injected, output: output, saving: saving)
 }
 
 @main struct ScanSim {

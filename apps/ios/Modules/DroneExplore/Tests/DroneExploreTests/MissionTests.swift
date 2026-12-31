@@ -194,9 +194,14 @@ import Testing
 }
 
 @Test func fadingLockLooksBackBeforeReturningAndNeverDrivesWeak() async throws {
+  try await checkFadingLockLooksBackBeforeReturningAndNeverDrivesWeak(DroneExplorer())
+}
+
+private func checkFadingLockLooksBackBeforeReturningAndNeverDrivesWeak(
+  _ explorer: isolated DroneExplorer
+) throws {
   let world = SimulatedWorld()
-  let explorer = DroneExplorer()
-  try await explorer.begin(
+  try explorer.begin(
     scan: world.spinScan(rgb: false), space: world.space, profile: SimulatedWorld.profile,
     resume: nil)
   let body = SimulatedWorld.pose(at: .init(0.65, 1.26, 0), yaw: 0)
@@ -204,7 +209,7 @@ import Testing
     let pose = PoseEstimate(
       time: time, state: time == 3 ? .weak : .locked, body: body, error: 0.02, confidence: 0.7)
     let telemetry = Telemetry(receivedAt: time, flight: .flying, motorsOn: true, batteryPercent: 90)
-    let wish = await explorer.wish(pose: pose, telemetry: telemetry, now: time)
+    let wish = explorer.wish(pose: pose, telemetry: telemetry, now: time)
     if time < 2.5 {
       #expect(wish.phase == .turn && wish.velocity == .zero && wish.turn < 0)
     } else if time < 3 {
