@@ -201,8 +201,12 @@ extension SimulatedWorld {
       for y in 0..<h {
         for x in 0..<w where z[y * w + x] == 0 {
           let ray = start + dx * Double(x) + dy * Double(y)
-          let tx = ((ray.x > 0 ? 1.0 : -1.0) * (extent.x + 8) - cam.origin.x) / ray.x
-          let tz = ((ray.z > 0 ? 1.0 : -1.0) * (extent.y + 8) - cam.origin.z) / ray.z
+          let tx =
+            ray.x == 0
+            ? Double.infinity : ((ray.x > 0 ? 1.0 : -1.0) * (extent.x + 8) - cam.origin.x) / ray.x
+          let tz =
+            ray.z == 0
+            ? Double.infinity : ((ray.z > 0 ? 1.0 : -1.0) * (extent.y + 8) - cam.origin.z) / ray.z
           let t = min(tx, tz)
           guard t.isFinite, t > 0, t < 1000 else { continue }
           let p = cam.origin + t * ray
