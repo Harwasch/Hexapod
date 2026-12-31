@@ -60,3 +60,30 @@ class OperationsConfig(unittest.TestCase):
                     self.assertTrue(ran <= set(FAST))
                 elif change == "pnpm-lock.yaml":
                     self.assertIn("web", ran)
+
+
+class TeamsDeploy(unittest.TestCase):
+    def test_api_and_web_use_the_same_switch_and_sign_in(self):
+        for suffix, prefix in [("", ""), ("-staging", "STAGING_")]:
+            with self.subTest(suffix=suffix):
+                path = ROOT / f".github/workflows/deploy{suffix}.yml"
+                jobs = yaml.safe_load(path.read_text())["jobs"]
+                api = next(
+                    s for s in jobs["api"]["steps"] if s.get("name") == "fly deploy"
+                )
+                steps = jobs["web"]["steps"]
+                build = next(s for s in steps if "@twin/web build" in s.get("run", ""))
+                flag = "${{ vars." + prefix + "VITE_ORGANIZATIONS }}"
+                self.assertEqual(build["env"].get("VITE_ORGANIZATIONS"), flag)
+                self.assertEqual(api["env"].get("ORGANIZATIONS"), flag)
+                self.assertIn('--env "ORGANIZATIONS=', api["run"])
+                self.assertIn("unset VITE_ORGANIZATIONS", build["run"])
+                self.assertIn("CUSTOMER_AUTH_BASE_URL", build["run"])
+                self.assertIn("export VITE_NEON_AUTH_URL=/neon-auth", build["run"])
+                self.assertTrue(
+                    any(
+                        "NEON_AUTH_URL =" in s.get("run", "")
+                        and "CUSTOMER_AUTH_BASE_URL" in s["run"]
+                        for s in steps
+                    )
+                )
