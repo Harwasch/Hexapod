@@ -15,6 +15,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import react from "@vitejs/plugin-react";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 
+import { legalPages } from "./scripts/legal.mjs";
 import { redirects, SITE_PAGES, siteFrom, type Site } from "./src/sites";
 
 const cesiumSource = fileURLToPath(new URL("./node_modules/cesium/Build/Cesium", import.meta.url));
@@ -224,6 +225,7 @@ export default defineConfig({
     cesiumDevAssets(),
     cesiumBuildAssets(),
     tileProxyDev(),
+    legalPages(process.env, site, embedded),
     ...(site ? [siteFiles(site)] : []),
   ],
   define: {
