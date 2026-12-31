@@ -79,6 +79,9 @@ def test_a_mark_reads_the_same_on_the_website() -> None:
     turn = Rotation.from_rotvec([0, np.pi / 2, 0])
     mark = Mark(5, np.array([1.0, 0, 0]), np.array([2.0, 0, 1]), turn.as_matrix(), 1.1)
     np.testing.assert_allclose(mark.place(np.array([2, 0.5, 0])), [2, 0.55, -0.1], atol=1e-9)
+    sensor, read = Mark.read(mark.message("a"))
+    assert (sensor, read.ms, read.factor) == ("a", 5, 1.1)
+    np.testing.assert_allclose(read.place(np.array([2, 0.5, 0])), [2, 0.55, -0.1], atol=1e-5)
     told = json.loads(mark.message("a"))
     np.testing.assert_allclose(told.pop("swing"), [0, 0.5**0.5, 0, 0.5**0.5], atol=1e-6)
     assert told == {"sensor": "a", "ms": 5, "told": [1, 0, 0], "centre": [2, 0, 1], "factor": 1.1}

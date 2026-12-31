@@ -3,7 +3,7 @@
 import asyncio
 import io
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import cached_property
@@ -14,6 +14,7 @@ import numpy as np
 from PIL import Image
 
 from buildup.geometry import to_sensor
+from buildup.track import Mark, corrected
 from draw.contract import TARGET, Camera, SkippedSensor, SkipReason
 
 Row = dict[str, Any]
@@ -392,7 +393,7 @@ class Ring:
             cal = next((c for start, c in versions if start <= stamp), None)
             self.frames[sid][stamp] = replace(raw, calibration=cal)
 
-    def pick(self, sid: str, instant: int) -> Frame | SkipReason:
+    def pick(self, sid: str, instant: int, path: Sequence[Mark] = ()) -> Frame | SkipReason:
         frames = self.frames.get(sid)
         if not frames:
             return "no_frame"
@@ -406,6 +407,10 @@ class Ring:
             raw = frames[t]
             # Test native pixels (before phone rotation). Reconvert only the winner.
             if raw.is_sharp():
+                if path and raw.moving and raw.pose is not None and raw.sender_ms is not None:
+                    # Its surface and stored photos stand on the corrected path.
+                    pose = corrected(path, raw.sender_ms, np.asarray(raw.pose))
+                    raw = replace(raw, pose=tuple(pose.tolist()))
                 item = raw.place(sid)
                 if isinstance(item, Frame):
                     return replace(item, capture_sharpness=raw.sharp)
@@ -421,14 +426,24 @@ class Evidence:
     simulated_sensors: frozenset[str]
 
 
-def collect(ring: Ring, roster: list[Row], instant: int, hidden: str | None) -> Evidence:
+def collect(
+    ring: Ring,
+    roster: list[Row],
+    instant: int,
+    hidden: str | None,
+    paths: Mapping[str, Sequence[Mark]] | None = None,
+) -> Evidence:
     """Separate the held camera before coverage, depth, or context assembly."""
     live, skipped = [], []
     held = None
     for sensor in roster:
         sid = sensor["id"]
         phone = sensor.get("kind") == "phone"
-        item = "unplaced" if phone and not sensor.get("placed") else ring.pick(sid, instant)
+        item = (
+            "unplaced"
+            if phone and not sensor.get("placed")
+            else ring.pick(sid, instant, (paths or {}).get(sid, ()))
+        )
         if sid == hidden:
             if isinstance(item, Frame):
                 held = replace(item, depth=None)

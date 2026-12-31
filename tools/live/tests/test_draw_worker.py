@@ -14,6 +14,7 @@ import pytest
 from PIL import Image
 
 from buildup.geometry import COLORS
+from buildup.track import Mark
 from draw import build, depth, frames, worker
 from draw.contract import Camera, DrawBundle, DrawError, render
 from draw.frames import Capture, Frame, Ring, collect
@@ -2081,3 +2082,45 @@ async def test_video_arriving_during_incomplete_join_read(monkeypatch):
     await video
     assert "b" in room.roster
     assert client.get.await_count == 2
+
+
+def path_mark(stamp, factor, centre=(0.0, 0.0, 0.0)):
+    return Mark(stamp, np.zeros(3), np.array(centre), np.eye(3), factor)
+
+
+def test_a_scanning_phones_picture_stands_on_the_corrected_path(monkeypatch):
+    room = Room()
+    monkeypatch.setattr("draw.room.ms", lambda: 3100)
+    phone = replace(RAW, sender_ms=3000, moving=True, pose=(2, *POSE[1:]))
+    room.ring.add("a", phone, 3100)
+    roster = [{"id": "a", "kind": "browser"}]
+
+    def hear(data, who="worker:x"):
+        room.data(MagicMock(participant=MagicMock(identity=who), topic="path.v1", data=data))
+
+    def x():
+        return collect(room.ring, roster, 3000, None, room.paths).live[0].camera.to_pose7()[0]
+
+    assert x() == 2  # Nothing heard, nothing moved.
+    hear(path_mark(2900, 1.1).message("a"))
+    assert x() == pytest.approx(2.2)
+    # Heard after the picture. It belongs between the two, not to the newest.
+    hear(path_mark(3100, 1.3).message("a"))
+    assert x() == pytest.approx(2.4) and x() == pytest.approx(2.4)
+    assert room.ring.frames["a"][3000].pose[0] == 2
+    # Late, foreign and broken ones change nothing.
+    hear(path_mark(3050, 1.9).message("a"))
+    hear(path_mark(3200, 1.9).message("a"), "sensor:a")
+    for bad in (b"{", b"[]", b"{}", path_mark(3200, 5).message("a")):
+        hear(bad)
+    assert x() == pytest.approx(2.4)
+    room.leave(MagicMock(identity="sensor:a"))
+    assert not room.paths
+
+
+def test_a_fixed_camera_never_moves_with_a_path():
+    ring = Ring()
+    ring.add("a", replace(RAW, sender_ms=3000), 3100)
+    fixed = ring.pick("a", 3000)
+    moved = ring.pick("a", 3000, (path_mark(2900, 1.5, (1.0, 0, 0)),))
+    assert moved.camera.to_pose7() == fixed.camera.to_pose7()

@@ -4,7 +4,7 @@ import asyncio
 import json
 import struct
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 from functools import partial
 
@@ -12,6 +12,8 @@ import numpy as np
 from livekit import rtc
 
 from buildup.geometry import decoded_rgb, full_range_rgb
+from buildup.shape import PATH
+from buildup.track import KEPT, Mark
 from buildup.worker import Camera, VideoPairing, yuv_planes
 from draw.frames import Capture, Planes, Ring, Row, Video
 from link import join, ms, post
@@ -41,6 +43,8 @@ class Room:
         self.colors = FrameColors()
         self.clocks: dict[str, tuple[int, float]] = {}
         self.moving: dict[str, bool] = {}
+        # Where the live builder says a scanning phone really was (`path.v1`).
+        self.paths: dict[str, tuple[Mark, ...]] = {}
 
     def connected(self, person: rtc.RemoteParticipant) -> None:
         if person.identity.startswith("sensor:") and self.refresh:
@@ -58,6 +62,7 @@ class Room:
             self.cameras.pop(sid, None)
             self.clocks.pop(sid, None)
             self.moving.pop(sid, None)
+            self.paths.pop(sid, None)
             self.ring.leave(sid)
 
     @contextmanager
@@ -103,6 +108,14 @@ class Room:
                     self.requested.set()
                 elif self.view and getattr(p.participant, "attributes", {}).get("draw") == "1":
                     self.view(p.participant.identity, p.topic == "draw-open")
+            return
+        if p.topic == PATH:
+            if p.participant and p.participant.identity.startswith("worker:"):
+                with suppress(KeyError, TypeError, ValueError, OverflowError):
+                    sid, mark = Mark.read(p.data)
+                    marks = self.paths.get(sid, ())
+                    if not marks or mark.ms > marks[-1].ms:
+                        self.paths[sid] = (*marks[1 - KEPT :], mark)
             return
         if not p.participant or not p.participant.identity.startswith("sensor:"):
             return

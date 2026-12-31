@@ -956,8 +956,10 @@ async def run(
     archive = MeshArchive(builder.writer)
     cameras: dict[str, Camera] = {}
 
-    async def show(data: bytes, topic: str = TOPIC, reliable: bool = True) -> None:
-        viewers = [i for i in room.remote_participants if i.startswith("viewer:")]
+    async def show(
+        data: bytes, topic: str = TOPIC, reliable: bool = True, to: tuple[str, ...] = ("viewer:",)
+    ) -> None:
+        viewers = [i for i in room.remote_participants if i.startswith(to)]
         if not viewers:
             return
         # Who joins later reads the stored blocks.
@@ -967,7 +969,10 @@ async def run(
             )
 
     # Lossy: the next one, a fifth of a second later, says it all again.
-    shapes = Shapes(Fusion, archive, show, lambda data: show(data, PATH, reliable=False))
+    # Draw is a worker, and places a scanning phone's live picture with it.
+    shapes = Shapes(
+        Fusion, archive, show, lambda data: show(data, PATH, False, ("viewer:", "worker:"))
+    )
     tasks: set[asyncio.Future[None]] = set()
 
     async def add(frame: Frame) -> None:
