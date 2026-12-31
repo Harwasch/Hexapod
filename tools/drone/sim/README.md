@@ -60,13 +60,21 @@ The camera frequently lost useful texture when pointing down. These
 are measured planning and observation losses. They do not establish
 a physical limit. No 90% multibattery result is established.
 
+The small-site check scored 88.56% in the yard (seed 8) and 84.55% in
+the studio (seed 9) on the earlier all-face measure. Both landed within
+5 cm without contact. These are regressions against 92.46% and 94.32%
+from before the guard revision. The current guard needs a wider stopping
+envelope. At the pad, the camera did not establish a discretionary landing
+across that full footprint and the flights used the reserve-triggered
+landing. Keep those misses visible in the summary.
+
 ### Several batteries
 
 Append the same battery count to both commands for a separate multibattery
 series. Each battery gets a fresh guard, air map, launch sweep and simulated
 confirmation. Detail sightings persist across launches. The scorer keeps
-the same denominator and accumulates unique observations. A safety
-failure stops that seed early and the summary reports the missing rows.
+the same denominator and accumulates unique observations. Contact or an uncompleted landing
+stops that seed early and the summary reports the missing rows.
 
 ```bash
 tools/drone/sim/batch outdoor 1 2 campaign 3
