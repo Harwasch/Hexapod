@@ -13,7 +13,7 @@ struct PadPass {
   private var crossed = false
   private var lower: Point?
   private var lastStep = -Double.infinity
-  var pitch: Double { final ? -1.48 : -0.72 }
+  var pitch: Double { final ? PadView.pitch : -0.72 }
 
   mutating func rearm(away: Double, station: Int) {
     if !active && away > 1 && station > lastStation {
