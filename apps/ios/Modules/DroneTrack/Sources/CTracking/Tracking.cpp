@@ -103,7 +103,14 @@ Fit localize(DTState &s, const Image &frame, double time) {
   }
   s.retry = false;
   auto fit = s.search->finish(s.spin, frame, s.guide.previous, time);
+  const bool sliced = time > s.search->time;
   s.search.reset();
+  // Do not skip the exposure at the end of an unsuccessful sweep.
+  // During the initial turn this can be the only picture aligned with
+  // the next reference. Start its descriptor pass on the next call.
+  if (sliced && !fit.count() && !s.guide.valid && !s.chain.connected &&
+      std::isfinite(s.guide.previous.yaw))
+    s.search.emplace(frame, s.guide.previous, time);
   return fit;
 }
 
