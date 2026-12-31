@@ -308,7 +308,8 @@ struct Survey {
     if (centres.size() >= 3)
       for (auto a : centres)
         for (auto b : centres)
-          if (std::hypot(camera.local(a).x-camera.local(b).x,camera.local(a).y-camera.local(b).y) > .35)
+          if (std::hypot(camera.local(a).x - camera.local(b).x,
+                         camera.local(a).y - camera.local(b).y) > .35)
             ready = true;
     if (sparse && !ready)
       stats.step = left > -.65 ? -1 : right < .65 ? 1 : 2;

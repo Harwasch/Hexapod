@@ -353,6 +353,13 @@ public actor DroneTracker: DroneTracking {
       let rmsSpeed = hypot(sqrt((fused * fused).sum()), result.velocityError)
       result.error = hypot(result.error, rmsSpeed * 0.08 / sqrt(3))
     }
+    // Compare complete capture errors after timing compensation. Adding
+    // timing again to the inherited term on every picture would charge
+    // the same jitter hundreds of times. A local fit cannot reduce it.
+    result.error = max(result.error, dt_floor(engine.handle))
+    result.confidence = min(result.confidence, 0.05 / result.error)
+    if result.confidence <= 0.5 { result.state = .weak }
+    dt_commit(engine.handle, t, result.error, result.usableLock ? 1 : 0)
     if !result.usableLock {
       pending = nil
       result.state = .weak

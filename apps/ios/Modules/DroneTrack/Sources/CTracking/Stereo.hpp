@@ -145,8 +145,17 @@ struct Window {
   unsigned attempts = 0;
   // First failed depth gate for recording diagnostics. The optical pose
   // and the depth measurement have separate acceptance criteria.
-  enum Reason { noLock, cadence, shortBaseline, noOverlap, noSecondView,
-                noMatch, measured, uncertain, flatPatch };
+  enum Reason {
+    noLock,
+    cadence,
+    shortBaseline,
+    noOverlap,
+    noSecondView,
+    noMatch,
+    measured,
+    uncertain,
+    flatPatch
+  };
   Reason reason = noLock;
   void append(const Observation &view, size_t capacity = 12) {
     if (!history.empty() && view.time - history.back().time < 0.12)
@@ -245,7 +254,8 @@ struct Window {
     double baseline = 0, mid = 0;
     for (auto &ref : history) {
       double d = norm(ref.pose.p - now.pose.p);
-      if (publish && d > .10 && d < limit) reason=noOverlap;
+      if (publish && d > .10 && d < limit)
+        reason = noOverlap;
       if (d > 0.10 && d < limit && d > baseline &&
           norm((ref.pose.q.inverse() * now.pose.q).v) < 0.21) {
         baseline = d;
@@ -262,7 +272,8 @@ struct Window {
         near = &ref;
       }
     }
-    if (publish) reason=noSecondView;
+    if (publish)
+      reason = noSecondView;
     if (!near)
       return 0;
     // Interleave depth sites across updates. Keep the output grid and
@@ -358,10 +369,11 @@ struct Window {
     }
     if (tracked >= 16)
       lastTracks = now.time;
-    if (publish) reason=peaks<16 ? noMatch : consistent<16 ? uncertain : flatPatch;
+    if (publish)
+      reason = peaks < 16 ? noMatch : consistent < 16 ? uncertain : flatPatch;
     if (count < 16)
       return 0;
-    reason=measured;
+    reason = measured;
     // Keep the working baseline while it still resolves this surface.
     // A failed measurement advances to the next working distance.
     if (field)
