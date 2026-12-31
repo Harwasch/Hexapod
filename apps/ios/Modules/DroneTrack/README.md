@@ -259,10 +259,16 @@ Only **110 (5.82%)** supplied camera fixes. There were 1,673 coasting,
 91 GPS-only and 16 unavailable. The guard now reserves at least 1.5 m
 for GPS and charges motion uncertainty and wind during braking.
 
-- **Ranch, 10 m** — 463 camera fixes in 1,890 pictures (24.50%, including
-  344 local stereo fits), 1,321 coasting, 90 GPS-only and 16 unavailable.
+- **Ranch, 10 m** — 462 camera fixes in 1,890 pictures (24.44%, including
+  417 local stereo fits), 1,323 coasting, 90 GPS-only and 15 unavailable.
+  Depth averaged 2.51 Hz. The offline motion check passed on 55.34%.
+  The longest textured camera gap was 74.1 s. Re-lock on the final
+  approach took 1.4 s.
 - **Factory, 3 m** — 1,192 camera fixes in 1,983 pictures (60.11%, including
-  845 local stereo fits), 767 coasting, 8 GPS-only and 16 unavailable.
+  906 local stereo fits), 774 coasting, 1 GPS-only and 16 unavailable.
+  Depth averaged 2.27 Hz. The offline motion check passed on 97.63%.
+  The longest textured camera gap was 4.7 s. The camera locked on the
+  first textured frame of final approach.
 
 Each camera count includes local visual tracking and spin registration.
 A new local fit still shares the uncertainty of its map. For example,
@@ -313,10 +319,15 @@ subsequent poses and depths from the tracker.
 The handheld Kinect points down at a desk. The replay assumes a fixed −45°
 camera mount. There are no speed, altitude or attitude inputs in this replay.
 
-Round 5 follow-up remains open for the two short indoor depth runs.
-After stricter skyline checks, the 10-second home 4 and yard replays
-produced 9 and 4 maps against the minimum of 10. Retrying on a second
-baseline recovered the short suite once. Repeatability remains open.
+On this replay, 726/766 frames locked. Median and 95th-percentile
+position errors were 1.18 and 2.94 cm. The measured relative depth RMS
+was **10.17% against 7.79% claimed** on 1,922 valid comparisons.
+This underestimation on recorded data remains open. No real flight
+or transparent obstacle clearance has been demonstrated.
+
+The two short simulated depth regressions in round 5 produced 9 and
+4 maps against a minimum of 10 in 10 seconds. The revised scheduling
+produced 22 for home 4 and 15 for the yard in both final runs.
 All percentages above describe tracking or offline clearance. Earlier
 ScanSim surface coverage results used a stand-in tracker.
 
@@ -346,13 +357,13 @@ accumulated speed-scale error, which is correlated over the path, and
 independent triangulation variance. A local loop can correct coordinates
 without resetting the floor. A verified fixed anchor can reset it.
 
-| Seed 2 | Camera locks | Median error | Median bound | Bound / error | Beyond bound |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Before, new room | 53 / 53 | 18.75 cm | 18.23 cm | 0.97 | 28 |
-| Timing only, new room | 53 / 53 | 4.31 cm | 17.65 cm | 4.09 | 0 |
-| Both changes, new room | 53 / 53 | 4.31 cm | 20.25 cm | 4.70 | 0 |
-| Before, fixed anchors | 80 / 80 | 0.31 cm | 10.28 cm | 32.68 | 0 |
-| Both changes, fixed anchors | 80 / 80 | 0.31 cm | 10.22 cm | 32.56 | 0 |
+| Seed 2                      | Camera locks | Median error | Median bound | Bound / error | Beyond bound |
+| --------------------------- | -----------: | -----------: | -----------: | ------------: | -----------: |
+| Before, new room            |      53 / 53 |     18.75 cm |     18.23 cm |          0.97 |           28 |
+| Timing only, new room       |      53 / 53 |      4.31 cm |     17.65 cm |          4.09 |            0 |
+| Both changes, new room      |      53 / 53 |      4.31 cm |     20.25 cm |          4.70 |            0 |
+| Before, fixed anchors       |      80 / 80 |      0.31 cm |     10.28 cm |         32.68 |            0 |
+| Both changes, fixed anchors |      80 / 80 |      0.31 cm |     10.22 cm |         32.56 |            0 |
 
 Seeds 101–120 were held out, four per path in repeating order. Straight,
 left, right and doorway-turn paths last 15 s each. The 30 s path adds a
@@ -386,16 +397,16 @@ Map publication earns three credits per second up to a two-second
 reserve. This allows a short burst after hover while bounding sustained
 map traffic. Suppressed publications count under cadence.
 
-| Gate | Before | Revised |
-| --- | ---: | ---: |
-| Missing delivery | 31 | 31 |
-| No lock | 37 | 29 |
-| Skipped by cadence | 22 | 18 |
-| Short metric baseline | 1,567 | 1,571 |
-| Insufficient overlap | 7 | 8 |
-| No second view | 3 | 4 |
-| Failed match or uncertainty | 0 | 0 |
-| Measured | 8 | 14 |
+| Gate                        | Before | Revised |
+| --------------------------- | -----: | ------: |
+| Missing delivery            |     31 |      31 |
+| No lock                     |     37 |      29 |
+| Skipped by cadence          |     22 |      18 |
+| Short metric baseline       |  1,567 |   1,571 |
+| Insufficient overlap        |      7 |       8 |
+| No second view              |      3 |       4 |
+| Failed match or uncertainty |      0 |       0 |
+| Measured                    |      8 |      14 |
 
 The scorer in `Benchmarks/depth.py` counts a moving picture when truth
 has moved at least 3 cm from any of the preceding five positions. Of
@@ -473,17 +484,16 @@ was 0.686. Maximum frame CPU time was 13.94 ms on one desktop core.
 The camera could acquire during scripted ascent even when the pad
 had failed. These numbers cannot establish safe takeoff.
 
-| Pad | Plain | Arm | Both steps |
-| --- | ---: | ---: | ---: |
-| Factory aisle | 18 / 404 | 13 / 416 | 2 / 372 |
-| Factory centre | 3 / 199 | 4 / 300 | 10 / 400 |
-| Ranch | 100 / 500 | 100 / 500 | 69 / 477 |
-| Home 1 | 100 / 500 | 100 / 500 | 100 / 500 |
+| Pad            |     Plain |       Arm | Both steps |
+| -------------- | --------: | --------: | ---------: |
+| Factory aisle  |  18 / 404 |  13 / 416 |    2 / 372 |
+| Factory centre |   3 / 199 |   4 / 300 |   10 / 400 |
+| Ranch          | 100 / 500 | 100 / 500 |   69 / 477 |
+| Home 1         | 100 / 500 | 100 / 500 |  100 / 500 |
 
 Each entry gives usable pictures on the pad (of 100) and during the
 scripted climb and hover (of 500). In the factory centre, steps raised
-the median number of projected triangulations beyond 15 m from 10 to
-143. A 1 m height transfer at 8% radial error alone costs 8 cm RMS
+the median number of projected triangulations beyond 15 m from 10 to 143. A 1 m height transfer at 8% radial error alone costs 8 cm RMS
 before reprojection, timing and pose error. At quality 0.8 this already
 limits confidence to 0.50. The geometry precheck is insufficient in
 that hall. Prefer a pad facing a textured object in LiDAR range. Wide
@@ -528,14 +538,14 @@ For the original home recording the decoded pivot loss fell from
 546/1,675 to 3/1,675. The later optics recording behaved differently.
 There, five of the ten fast pitch changes lacked a decoded lock.
 
-| Trace | Locked | Missing | Few corners | Pivot | Other |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Home decoded | 1,036 → 1,615 | 31 | 1 | 546 → 3 | 61 → 25 |
-| Home raw | 881 → 1,643 | 0 | 1 | 702 → 4 | 91 → 27 |
-| Aisle decoded | 0 → 0 | 0 | 0 | 0 | 100 |
-| Aisle raw | 0 → 0 | 0 | 0 | 0 | 100 |
-| Centre decoded | 0 → 4 | 1 | 0 | 0 | 99 → 95 |
-| Centre raw | 0 → 1 | 0 | 0 | 0 | 100 → 99 |
+| Trace          |        Locked | Missing | Few corners |   Pivot |    Other |
+| -------------- | ------------: | ------: | ----------: | ------: | -------: |
+| Home decoded   | 1,036 → 1,615 |      31 |           1 | 546 → 3 |  61 → 25 |
+| Home raw       |   881 → 1,643 |       0 |           1 | 702 → 4 |  91 → 27 |
+| Aisle decoded  |         0 → 0 |       0 |           0 |       0 |      100 |
+| Aisle raw      |         0 → 0 |       0 |           0 |       0 |      100 |
+| Centre decoded |         0 → 4 |       1 |           0 |       0 |  99 → 95 |
+| Centre raw     |         0 → 1 |       0 |           0 |       0 | 100 → 99 |
 
 Of F’s original 207 decoded dropout spells, camera tracking recovered
 some pictures in 193 and every picture in 175. With the original losses
@@ -572,3 +582,32 @@ the current estimate assuming continued matching. Budget for the entire
 return leg. Even a view with 24 fixed points across five regions cannot
 reset the bound until live camera confirmation. Neither forecast supplies
 evidence of free space or a substitute for FlightGuard.
+
+## Simulated endurance and limits
+
+When at least 32 steady, fixed spin observations span 60 seconds, the
+tracker fits the drift of telemetry yaw against measured optical heading.
+It rejects jumps, high residual variance and rates above 0.002 rad/s.
+This only corrects predicted increments. It cannot lower the position
+error floor. Home 2's 95th-percentile error fell from 18.63 to 7.15 cm
+and the third battery of home 6 went from 14.76 to 5.70 cm.
+
+The real tracker locked on 27,148 of 31,094 long home and yard pictures.
+Across returned poses, median and 95th-percentile errors were 2.18 and
+6.31 cm. Worst usable error was 12.37 cm. All returns were within
+1.35 cm. In textured far rooms 4,870/5,632 pictures locked (86.47%).
+The longest textured far-room gap was 15.9 seconds. These miss the 95%
+and two-second targets. Depth averaged 1.94 Hz over entire routes, 1.75 Hz
+over all far frames and 2.20 Hz over locked far frames. The older mixed
+factory route also missed the position median target at 6.43 cm.
+No reported positions in the calibration audit exceeded their bounds.
+Surface coverage in previous ScanSim results used a stand-in tracker.
+A scripted trajectory can continue where FlightGuard would halt.
+
+On the isolated 700-frame desktop run, p95 and maximum wall times were
+5.99 and 9.79 ms. The 40 additional seeded replays had 22 frames over
+25 ms, worst wall time 43.62 ms, worst CPU time 13.36 ms. This misses a
+hard wall-time deadline. Across three batteries the process grew from
+43.4 to 61.1 MiB resident by 15 minutes and peaked at 61.2 MiB including
+the harness. The map retained at most 96 keyframes. Median CPU time
+in the first and last minute was 2.96 and 3.00 ms. Phone timing is unknown.
