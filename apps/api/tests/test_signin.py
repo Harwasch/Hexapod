@@ -405,3 +405,210 @@ def test_hosted_erasure_waits_then_calls_narrow_function(
         )
     assert finish_accounts(db) == 1
     assert db.scalar(text("SELECT revoked FROM signin_links WHERE person_id=:who"), args)
+
+
+def test_trust_configuration_and_claim_types(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pydantic import ValidationError
+
+    for field in ("issuer", "jwks"):
+        for url in [
+            "http://example.com",
+            "https://name@example.com",
+            "https://example.com/#x",
+            "https://example.com/?x",
+        ]:
+            with pytest.raises(ValidationError):
+                AuthIssuer.model_validate(HOST | {field: url})
+    monkeypatch.setattr(customer_auth, "_jwks", lambda url: _Jwks())
+    good = token("active", email="active@example.com", iss=SITE, aud=SITE, sid="valid")
+    for key, value in [
+        ("organizations", False),
+        ("auth_issuers", [AuthIssuer.model_validate(OLD)]),
+        (
+            "auth_issuers",
+            [AuthIssuer.model_validate(HOST), AuthIssuer.model_validate(OLD | {"issuer": SITE})],
+        ),
+        (
+            "auth_issuers",
+            [AuthIssuer.model_validate(HOST), AuthIssuer.model_validate(OLD | {"hosted": True})],
+        ),
+    ]:
+        with pytest.raises(UnauthorizedError):
+            customer_auth.claims_of(good, config().model_copy(update={key: value}))
+    now = int(time.time())
+    defaults: dict[str, object] = dict(iss=SITE, aud=SITE, sid="valid")
+    for field, bad in [
+        ("sid", ""),
+        ("sid", 1),
+        ("exp", float(now + 500)),
+        ("iat", float(now)),
+        ("exp", now),
+        ("emailVerified", "false"),
+    ]:
+        with pytest.raises(UnauthorizedError):
+            customer_auth.claims_of(
+                token("active", email="active@example.com", **(defaults | {str(field): bad})),
+                config(),
+            )
+    with pytest.raises(UnauthorizedError):
+        customer_auth.claims_of(
+            token("active", iss=SITE, aud=SITE, sid="a", emailVerified=True), config()
+        )
+    assert "sid" not in customer_auth.claims_of(token("legacy", sid="x"), config())
+
+
+def test_session_and_link_must_identify_the_same_person(api: TestClient, db: Session) -> None:
+    from app.services.identity import principal_id
+
+    sid, sub = uuid4().hex, uuid4().hex
+    h = bearer(token(sub, email="current@example.com", iss=SITE, aud=SITE, sid=sid))
+    args = {"sid": sid, "sub": sub, "principal": principal_id(SITE, sub)}
+    db.execute(
+        text(
+            "INSERT INTO signin_sessions VALUES (:sid,:sub,now(),now()+interval '1 day','primary')"
+        ),
+        args,
+    )
+    db.commit()
+    assert api.post(ME + "/age", headers=h, json={"confirmed": True}).is_success
+    assert db.scalar(text("SELECT person_id FROM signin_links WHERE principal_id=:principal"), args)
+    for column, value in [
+        ("revoked", "true"),
+        ("subject", "'other'"),
+        ("hosted", "false"),
+        ("person_id", "gen_random_uuid()"),
+    ]:
+        db.execute(
+            text(
+                f"UPDATE signin_links SET {column}={value} WHERE principal_id=:principal RETURNING person_id"
+            ),
+            args,
+        )
+        # Use the original person when restoring the binding.
+        db.commit()
+        assert api.get(ME, headers=h).status_code == 401, column
+        db.execute(
+            text("""UPDATE signin_links SET revoked=false,subject=:sub,hosted=true,
+             person_id=(SELECT id FROM people WHERE principal_id=:principal) WHERE principal_id=:principal"""),
+            args,
+        )
+        db.commit()
+    for change in ["expires_at=now()", "subject='someone'", "sid='different'"]:
+        db.execute(text(f"UPDATE signin_sessions SET {change} WHERE sid=:sid"), args)
+        db.commit()
+        assert api.get(ME, headers=h).status_code == 401, change
+        db.execute(
+            text(
+                "UPDATE signin_sessions SET expires_at=now()+interval '1 day',subject=:sub,sid=:sid "
+                "WHERE sid IN (:sid,'different')"
+            ),
+            args,
+        )
+        db.commit()
+
+
+def test_personal_delete_ends_hosted_sessions(api: TestClient, db: Session) -> None:
+    sid, sub = uuid4().hex, uuid4().hex
+    h = bearer(token(sub, email="delete@example.com", iss=SITE, aud=SITE, sid=sid))
+    db.execute(
+        text(
+            "INSERT INTO signin_sessions VALUES (:sid,:sub,now(),now()+interval '1 day','primary')"
+        ),
+        dict(sid=sid, sub=sub),
+    )
+    db.execute(text("CREATE SCHEMA auth"))
+    db.execute(
+        text("""CREATE FUNCTION auth.end_sessions(person uuid) RETURNS int LANGUAGE sql AS $$
+       DELETE FROM public.signin_sessions WHERE subject IN
+       (SELECT subject FROM public.signin_links WHERE person_id=person) RETURNING 1 $$""")
+    )
+    db.commit()
+    try:
+        assert api.post(ME + "/age", headers=h, json={"confirmed": True}).is_success
+        assert api.delete(ME, headers=h).status_code == 202
+        assert not db.scalar(text("SELECT sid FROM signin_sessions WHERE sid=:sid"), dict(sid=sid))
+    finally:
+        db.execute(text("DROP FUNCTION auth.end_sessions(uuid)"))
+        db.execute(text("DROP SCHEMA auth"))
+        db.commit()
+
+
+def test_team_recovery_and_directory_boundaries(api: TestClient, db: Session) -> None:
+    from app.services import place_keys
+
+    def login(name: str) -> tuple[dict[str, str], str, str]:
+        sid, sub = uuid4().hex, uuid4().hex
+        db.execute(
+            text(
+                "INSERT INTO signin_sessions VALUES (:sid,:sub,now(),now()+interval '1 day','passkey')"
+            ),
+            dict(sid=sid, sub=sub),
+        )
+        db.commit()
+        h = bearer(token(sub, email=name + "@example.com", iss=SITE, aud=SITE, sid=sid))
+        assert api.post(ME + "/age", headers=h, json={"confirmed": True}).is_success
+        return h, api.get("/api/v1/people/me", headers=h).json()["id"], sub
+
+    a, who, _ = login("one")
+    b, other, uid = login("two")
+    org = api.post("/api/v1/organizations", headers=a, json={"name": "Sample"}).json()["id"]
+    a["X-Organization"] = org
+    secret = uuid4().hex + uuid4().hex[:11]
+    args = dict(org=org, person=other, who=who, digest=place_keys.digest(secret))
+    db.execute(text("INSERT INTO signin_policy(account_id,require_two) VALUES(:org,true)"), args)
+    db.execute(
+        text("""INSERT INTO organization_invites VALUES(gen_random_uuid(),:org,
+      'two@example.com','owner',:who,:digest,now()+interval '1 day')"""),
+        args,
+    )
+    db.commit()
+
+    def accept() -> int:
+        return api.post("/api/v1/invites/accept", headers=b, json={"token": secret}).status_code
+
+    assert accept() == 409
+    db.execute(text("UPDATE organization_invites SET role='admin' WHERE token_hash=:digest"), args)
+    db.execute(text("INSERT INTO signin_removed VALUES(:org,:person)"), args)
+    db.commit()
+    assert accept() == 404
+    db.execute(text("DELETE FROM signin_removed WHERE account_id=:org"), args)
+    db.commit()
+    assert accept() == 200
+    assert (
+        api.patch("/api/v1/memberships/" + other, headers=a, json={"role": "owner"}).status_code
+        == 409
+    )
+
+    def transfer() -> int:
+        return api.post(
+            "/api/v1/organization/transfer", headers=a, json={"personId": other}
+        ).status_code
+
+    assert transfer() == 409
+    db.execute(text("INSERT INTO signin_recovery VALUES(:sub)"), dict(sub=uid))
+    db.commit()
+    assert transfer() == 200
+    assert api.delete("/api/v1/organization", headers=b).status_code == 202
+
+
+def test_shared_place_applies_source_policy(api: TestClient, db: Session) -> None:
+    from tests.test_organization_rules import place
+
+    a = bearer(token(uuid4().hex, email="owner@example.com"))
+    b = bearer(token(uuid4().hex, email="other@example.com"))
+    for h in (a, b):
+        assert api.post(ME + "/age", headers=h, json={"confirmed": True}).is_success
+    org = api.get("/api/v1/people/me", headers=a).json()["organization"]["id"]
+    p = place(db, org)
+    assert api.post(
+        f"/api/v1/places/{p.id}/shares",
+        headers=a,
+        json={"email": "other@example.com", "role": "viewer"},
+    ).is_success
+    path = f"/api/v1/scenes/{p.id}"
+    assert api.get(path, headers=b).status_code == 200
+    db.execute(
+        text("INSERT INTO signin_policy(account_id,require_two) VALUES(:org,true)"), dict(org=org)
+    )
+    db.commit()
+    assert api.get(path, headers=b).status_code == 403
