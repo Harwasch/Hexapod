@@ -195,6 +195,28 @@ extension SimulatedWorld {
           }
         }
       }
+      // Distant, textured tree line outside the survey. A finite
+      // background can support parallax. Rays above it stay unknown.
+      let extent = space.outline[2]
+      for y in 0..<h {
+        for x in 0..<w where z[y * w + x] == 0 {
+          let ray = start + dx * Double(x) + dy * Double(y)
+          let tx =
+            ray.x == 0
+            ? Double.infinity : ((ray.x > 0 ? 1.0 : -1.0) * (extent.x + 8) - cam.origin.x) / ray.x
+          let tz =
+            ray.z == 0
+            ? Double.infinity : ((ray.z > 0 ? 1.0 : -1.0) * (extent.y + 8) - cam.origin.z) / ray.z
+          let t = min(tx, tz)
+          guard t.isFinite, t > 0, t < 1000 else { continue }
+          let p = cam.origin + t * ray
+          let crown = 12 + 2 * sin(0.6 * p.x + 0.35 * p.z) + grain(p.x, p.z, seed)
+          if p.y >= -2, p.y < crown {
+            z[y * w + x] = Float(t)
+            faces[y * w + x] = -2
+          }
+        }
+      }
       if shade {
         for y in 0..<h {
           let base = start + dy * Double(y)
@@ -207,6 +229,10 @@ extension SimulatedWorld {
               ? V(163, 209, 236)
               : boxes[f / 3].colour(p, axis: f % 3, seed: seed).clamped(
                 lowerBound: .zero, upperBound: V(repeating: 255))
+            if f == -2 {
+              let noise = grain(p.x * 2 + p.z * 2, p.y * 3, seed)
+              c = V(75, 108, 81) * (1 + noise * 0.48)
+            }
             if wind != .zero {
               let ray = base + dx * Double(x)
               let sun = (ray * V(0.8, 0.48, -0.36)).sum() / (ray * ray).sum().squareRoot()
@@ -224,8 +250,9 @@ extension SimulatedWorld {
     }
     let picture = CameraFrame(
       time: time, width: w, height: h, luma: luma, rgb: rgb ? pixels : nil, lens: lens)
-    let depth = DepthView(
+    var depth = DepthView(
       time: time, width: w, height: h, metres: z, lens: lens, camera: pose, relativeError: 0)
+    depth.positionBound = 0
     return (.init(picture: picture, depth: depth), faces)
   }
 }
