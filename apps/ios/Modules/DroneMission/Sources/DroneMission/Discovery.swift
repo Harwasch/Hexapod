@@ -18,10 +18,22 @@ public struct MissionCell: Sendable {
   public let travelPercent: Double
   public let roof: Bool
   public let passage: Passage?
+  /// Heights the drone could stop at here with everything the guard keeps around it. Nil where it
+  /// would fit but may not go.
+  public let station: ClosedRange<Double>?
   public init(x: Int, z: Int, level: Int = 0, lower: Double, upper: Double,
     roof: Bool, coverage: Double, batteryPercent: Double, passage: Passage? = nil,
     travelPercent: Double = 0)
   {
+    self.init(x: x, z: z, level: level, lower: lower, upper: upper, roof: roof, coverage: coverage,
+      batteryPercent: batteryPercent, passage: passage, travelPercent: travelPercent,
+      station: lower < upper ? lower...upper : nil)
+  }
+  public init(x: Int, z: Int, level: Int = 0, lower: Double, upper: Double,
+    roof: Bool, coverage: Double, batteryPercent: Double, passage: Passage? = nil,
+    travelPercent: Double = 0, station: ClosedRange<Double>?)
+  {
+    self.station = station
     self.travelPercent = travelPercent
     (self.x, self.z, self.level, self.lower, self.upper) = (x, z, level, lower, upper)
     (self.roof, self.coverage, self.batteryPercent, self.passage) = (roof, coverage, batteryPercent, passage)
@@ -36,13 +48,17 @@ public struct AreaDiscovery: Sendable {
   private var previous: [Grid: String] = [:]
   private var serial = 0
   private var scale: Double?
+  /// From the last look: ground beyond the outlines that the drone sees but can't get to.
+  public private(set) var closed: [FoundArea] = []
   public init() {}
 
   /// With a mission, ground beyond its outlines becomes areas of its own. Their outline is one the
   /// drone can fly in, from ground it is already allowed on through the passage that leads there.
+  /// What has no such way is left out and kept in `closed`.
   public mutating func discover(_ map: some MissionMap, mission: Mission? = nil,
-    halfExtents: SIMD3<Double> = .zero) -> [FoundArea]
+    halfExtents: SIMD3<Double> = .zero, clearance: Double = 0.2) -> [FoundArea]
   {
+    closed = []
     let step = map.step
     guard step.isFinite, step > 0, scale == nil || step == scale else { return [] }
     var grid = [Grid: MissionCell]()
@@ -84,6 +100,7 @@ public struct AreaDiscovery: Sendable {
     })
     var remaining = Set(grid.keys).subtracting(portals.keys)
     var parts: [[Grid]] = []
+    var share: [Grid: Double] = [:]
     for start in remaining.sorted(by: before) where remaining.remove(start) != nil {
       var queue = [start], index = 0
       while index < queue.count {
@@ -101,7 +118,11 @@ public struct AreaDiscovery: Sendable {
       if lower < upper || beyond.contains(start), let ring = contour(Set(queue), step: step), ring.count <= 512 {
         parts.append(queue)
       } else {
-        parts.append(contentsOf: rectangles(queue, grid))
+        // Pieces of one room are flown on one trip, so each pays its share of the way.
+        for piece in rectangles(queue, grid) {
+          share[piece[0]] = Double(piece.count) / Double(queue.count)
+          parts.append(piece)
+        }
       }
     }
     var next: [Grid: String] = [:], used = Set<String>(), result: [FoundArea] = []
@@ -153,13 +174,16 @@ public struct AreaDiscovery: Sendable {
       var area = AreaProposal(id: id, name: kind.rawValue.capitalized, source: .found,
         outline: outline, error: step / 2, floor: lower, ceiling: upper)
       // A first glimpse through a doorway isn't worth a question yet.
-      if outside, let mission, Double(part.count) * step * step >= 1,
-        let way = flyable(part, grid, beyond, ways, mission, halfExtents, step, like: area)
-      { area = way }
-      if area.isValid {
-        result.append(FoundArea(area: area, kind: kind, coverage: coverage / Double(part.count),
-          batteryPercent: min(100, cost + travel)))
+      let large = Double(part.count) * step * step >= 1
+      var way: AreaProposal?
+      if outside, large, let mission {
+        way = flyable(part, grid, beyond, ways, mission, Mission.swept(halfExtents, clearance), step, like: area)
       }
+      area = way ?? area
+      guard area.isValid else { continue }
+      let found = FoundArea(area: area, kind: kind, coverage: coverage / Double(part.count),
+        batteryPercent: min(100, cost + travel * (share[start] ?? 1)))
+      if !outside || way != nil { result.append(found) } else if large { closed.append(found) }
     }
     previous = next
     return result
@@ -180,18 +204,17 @@ public struct AreaDiscovery: Sendable {
   /// is wider by exactly that. It starts at the nearest cell the drone may already be in, and never
   /// takes in other unconfirmed ground on the way except a passage or a scrap of floor.
   private func flyable(_ part: [Grid], _ grid: [Grid: MissionCell], _ beyond: Set<Grid>,
-    _ ways: Set<Grid>, _ mission: Mission, _ halfExtents: SIMD3<Double>,
+    _ ways: Set<Grid>, _ mission: Mission, _ box: SIMD3<Double>,
     _ step: Double, like area: AreaProposal) -> AreaProposal?
   {
-    let box = Mission.swept(halfExtents)
-    var queue = part.sorted(by: before), from: [Grid: Grid] = [:], index = 0
-    var seen = Set(part)
+    var queue = part.filter { grid[$0]!.station != nil }.sorted(by: before), from: [Grid: Grid] = [:], index = 0
+    var seen = Set(queue)
     var way: [Grid]?
     while way == nil, index < queue.count {
-      let p = queue[index], cell = grid[p]!
+      let p = queue[index], here = grid[p]!.station!
       index += 1
       if !beyond.contains(p), mission.allows([(Double(p.x) + 0.5) * step,
-        (cell.lower + cell.upper) / 2, (Double(p.z) + 0.5) * step], halfExtents: box)
+        (here.lowerBound + here.upperBound) / 2, (Double(p.z) + 0.5) * step], halfExtents: box)
       {
         var path = [p]
         while let last = from[path.last!] { path.append(last) }
@@ -199,7 +222,7 @@ public struct AreaDiscovery: Sendable {
       }
       for d in Self.offsets {
         let n = p &+ d
-        guard let next = grid[n], next.lower < cell.upper, cell.lower < next.upper,
+        guard let next = grid[n]?.station, next.overlaps(here),
           !beyond.contains(n) || ways.contains(n), seen.insert(n).inserted else { continue }
         from[n] = p
         queue.append(n)

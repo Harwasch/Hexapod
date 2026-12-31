@@ -12,8 +12,9 @@ public struct ExplorationMap: MissionMap, Sendable {
 /// What an area takes from the battery, from finished flights in the simulator. The cells of an area
 /// add up, so each pays only for its own piece of floor. The way there and back is paid once.
 private enum Cost {
-  /// Homes 0, 3 and 4 took 260 to 430 s for the floor their map leaves the drone.
-  static let closeUp = 24.0
+  /// Homes 0, 3 and 4 took about 345, 277 and 410 s for the 17.2, 12.9 and 19.3 m² where the middle
+  /// of the drone fits. Measure again if the footprint in `topView` changes.
+  static let closeUp = 20.0
   /// The factory battery covered 2,275 m² from above, and 767 m² of it close by, in 576 s.
   static let overview = 576.0 / 2275
   static let strips = 576.0 / 767
@@ -23,8 +24,56 @@ private enum Cost {
   }
 }
 
+/// Where the planner could stop if a person allowed all the ground there is. The same stops and the
+/// same test it flies by, so a question is only asked about places it can then plan a way to.
+private struct Stops {
+  private var index: StationIndex
+  private let home: Point
+  private let box: Point
+  private let range: ClosedRange<Double>
+
+  init(_ volume: Volume, home: Point, profile: DroneProfile) {
+    let radius = hypot(profile.halfExtents.x, profile.halfExtents.z)
+    box = Point(radius, profile.halfExtents.y, radius) + profile.clearance
+    self.home = home
+    // The heights Routes goes to.
+    range = volume.space.floor + 0.68...max(volume.space.floor + 0.68, volume.space.ceiling - 0.53)
+    var free = volume
+    free.mission = nil
+    free.parcel = nil
+    free.lintels = []
+    for key in free.allowed.keys { free.allowed[key] = true }
+    index = StationIndex(free)
+  }
+
+  /// The tallest run of stops within `heights` at the one stop this cell holds.
+  mutating func heights(at centre: Flat, _ heights: ClosedRange<Double>) -> ClosedRange<Double>? {
+    let step = Routes.spacing
+    // Always the same side when two stops are as near. Away from zero left out the stop at home, and
+    // with it the middle of a doorway straight ahead.
+    let place = home.flat + ((centre - home.flat) / step + 0.5 + 1e-6).rounded(.down) * step
+    var best: ClosedRange<Double>?
+    var run: ClosedRange<Double>?
+    let first = ((heights.lowerBound - home.y) / step).rounded(.up)
+    for y in stride(from: home.y + first * step, through: heights.upperBound, by: step) {
+      guard range.contains(y), index.fits(Point(place.x, y, place.y), box) else {
+        run = nil
+        continue
+      }
+      let next = (run?.lowerBound ?? y)...y
+      run = next
+      if best.map({ $0.upperBound - $0.lowerBound < next.upperBound - next.lowerBound }) ?? true {
+        best = next
+      }
+    }
+    return best
+  }
+}
+
 extension Survey {
-  func topView(profile: DroneProfile) -> ExplorationMap {
+  /// Without `home`, the stops the planner would use are left out of account.
+  func topView(profile: DroneProfile, home: Point? = nil) -> ExplorationMap {
+    var stops = home.map { Stops(volume, home: $0, profile: profile) }
     let step = Key.size * 2
     let radius = hypot(profile.halfExtents.x, profile.halfExtents.z) + 0.13
     let margin = Int32(ceil(radius / Key.size))
@@ -88,7 +137,9 @@ extension Survey {
             lower: lower, upper: upper, roof: (highest ?? .min) >= hi,
             coverage: quality,
             batteryPercent: Cost.percent(Cost.closeUp * step * step * (1 - quality), profile),
-            travelPercent: Cost.percent(2 * distance / 0.22, profile)))
+            travelPercent: Cost.percent(2 * distance / 0.22, profile),
+            station: home == nil
+              ? lower...upper : stops?.heights(at: centre.flat, lower...upper)))
       }
     }
     return ExplorationMap(cells: cells)
@@ -103,6 +154,7 @@ extension SurveyGrid {
     let radius = hypot(profile.halfExtents.x, profile.halfExtents.z) + 0.13
     let h = profile.halfExtents.y + 0.13
     let margin = Int(ceil(radius / Self.cell))
+    let wide = Int(ceil((radius - 0.13 + profile.clearance) / Self.cell))
     let pace = volume.mission?.detail == .overview ? Cost.overview : Cost.strips
     let samples = volume.mission?.detail == .overview ? detail.overview : detail.close
     var cells = [MissionCell]()
@@ -121,6 +173,13 @@ extension SurveyGrid {
           mask &= neighbour.open & ~neighbour.blocked
         }
       }
+      var roomy = mask
+      for a in (x - wide)...(x + wide) where roomy != 0 {
+        for b in (z - wide)...(z + wide) {
+          let near = columns[Self.id(a, b)]
+          roomy &= near.map { $0.open & ~$0.blocked } ?? 0
+        }
+      }
       let p = Flat(Double(x) + 0.5, Double(z) + 0.5) * Self.cell
       let score = samples[Detail.index(p)]?.covered == true ? 1.0 : 0.0
       let delta = p - volume.launch.flat
@@ -130,6 +189,7 @@ extension SurveyGrid {
         let from = mask.trailingZeroBitCount
         let end = from + (~(mask >> from)).trailingZeroBitCount
         mask &= UInt64.max << end
+        let whole = roomy & (UInt64.max << from) & ~(UInt64.max << end)
         let lower = base + Double(from) * Self.cell + h
         let upper = min(volume.space.ceiling, base + Double(end) * Self.cell) - h
         let level = Int(floor((lower - volume.launch.y) / 3 + 0.25))
@@ -144,7 +204,8 @@ extension SurveyGrid {
             x: x, z: z, level: level, lower: lower, upper: upper,
             roof: (column.blocked >> end) != 0, coverage: score,
             batteryPercent: Cost.percent(pace * Self.cell * Self.cell * (1 - score), profile),
-            travelPercent: Cost.percent(2 * distance / 0.5, profile)))
+            travelPercent: Cost.percent(2 * distance / 0.5, profile),
+            station: whole == 0 ? nil : lower...upper))
       }
     }
     return ExplorationMap(cells: cells)

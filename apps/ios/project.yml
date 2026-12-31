@@ -30,6 +30,8 @@ packages:
     path: Modules/DroneMission
   DroneExplore:
     path: Modules/DroneExplore
+  DroneTrack:
+    path: Modules/DroneTrack
   Networking:
     path: Modules/Networking
   LiveLink:
@@ -98,6 +100,7 @@ targets:
       - package: DroneKit
       - package: DroneMission
       - package: DroneExplore
+      - package: DroneTrack
       - package: Networking
       - package: LiveLink
       - package: LiveKit

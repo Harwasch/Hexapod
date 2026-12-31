@@ -13,10 +13,16 @@ struct FlightOffer: Sendable {
 /// Cuts the growing map into areas away from the flight's own actor, however long that takes.
 actor AreaWatch {
   private var cutter = AreaDiscovery()
-  private let halfExtents: World
-  init(halfExtents: World) { self.halfExtents = halfExtents }
+  private let profile: DroneProfile
+  init(_ profile: DroneProfile) { self.profile = profile }
 
-  func areas(_ map: any MissionMap & Sendable, mission: Mission) -> [FoundArea] {
+  struct Look: Sendable {
+    let areas: [FoundArea]
+    /// Seen, but this drone can't get in with the wind it has to allow for. Never asked about.
+    let closed: [FoundArea]
+  }
+
+  func look(_ map: any MissionMap & Sendable, mission: Mission) -> Look {
     let scan = mission.scan.map(\.proposal)
     let step = map.step
     let cells = map.cells
@@ -41,7 +47,9 @@ actor AreaWatch {
         batteryPercent: min(100, max(0, count > 0 ? cost + travel : 0)))
     }
     let known = Set(scan.map(\.id))
-    return planned + cutter.discover(map, mission: mission, halfExtents: halfExtents).filter { !known.contains($0.id) }
+    let found = cutter.discover(
+      map, mission: mission, halfExtents: profile.halfExtents, clearance: profile.clearance)
+    return Look(areas: planned + found.filter { !known.contains($0.id) }, closed: cutter.closed)
   }
 }
 
@@ -51,8 +59,10 @@ struct FlightTalk: Sendable {
   private var events = MissionEvents()
   private var waiting = [String]()
 
-  init(_ mission: Mission, halfExtents: World, property: [AreaProposal] = []) {
-    guide = MissionGuide(mission: mission, halfExtents: halfExtents, property: property)
+  init(_ mission: Mission, _ profile: DroneProfile, property: [AreaProposal] = []) {
+    guide = MissionGuide(
+      mission: mission, halfExtents: profile.halfExtents, clearance: profile.clearance,
+      property: property)
   }
 
   static func phase(_ stage: DroneStage) -> MissionGuide.Phase {

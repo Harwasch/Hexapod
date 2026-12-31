@@ -205,7 +205,7 @@ public actor DroneExplorer: DroneExploring {
     if let grid = survey.volume.atlas, let pass {
       return grid.topView(volume: survey.volume, profile: profile, detail: pass.observed)
     }
-    return survey.topView(profile: profile)
+    return survey.topView(profile: profile, home: home)
   }
 
   public var speedRule: String { pass?.speedRule ?? "local planner" }

@@ -149,7 +149,7 @@ private func service(_ wire: Wire, patience: Double = 8) -> MissionService {
   let path = "/mission/" + start.scanId.uuidString.lowercased()
   let place = try site()
   func board() -> FlightBoard {
-    var talk = FlightTalk(FlightPlan(place).draft, halfExtents: testProfile.halfExtents)
+    var talk = FlightTalk(FlightPlan(place).draft, testProfile)
     talk.tick(.turn, now: 0)
     return FlightBoard(
       talk, areas: [FoundArea(area: area, kind: .room, coverage: 0, batteryPercent: 3)],

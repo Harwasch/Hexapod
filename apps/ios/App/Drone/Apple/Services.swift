@@ -5,43 +5,67 @@
   import Foundation
   import Voice
 
+  /// What the spin settles for the rest of the flight. Nil after a restart: then there is only a
+  /// drone to land, with no scan and no place to report to.
+  @MainActor private final class SpinRecord {
+    let start: PreviewStart
+    let registration: Data
+    let place: @Sendable () async throws -> UUID
+    let preview: PreviewSender
+    let service: MissionService
+    var lens: Lens?
+
+    init(
+      _ directory: URL, api: URL?, root: URL, jpeg: @escaping PreviewSender.JPEG,
+      credential: @escaping @Sendable () async throws -> String
+    ) throws {
+      guard let spin = UUID(uuidString: directory.lastPathComponent) else {
+        throw URLError(.badURL)
+      }
+      start = PreviewStart(scanId: UUID(), spinScanId: spin, name: "DJI Neo 2", simulated: false)
+      registration = try JSONEncoder().encode(start)
+      try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+      try registration.write(
+        to: root.appendingPathComponent(start.scanId.uuidString + ".json"), options: .atomic)
+      let place: @Sendable () async throws -> UUID = {
+        for _ in 0..<8 {
+          if let id = ScanVisit.read(directory)?.sceneID { return id }
+          try await Task.sleep(for: .milliseconds(500))
+        }
+        throw URLError(.resourceUnavailable)
+      }
+      self.place = place
+      let cellular = CellularPreview(api: api, scene: place, credential: credential)
+      preview = PreviewSender(
+        start: start, transport: cellular,
+        weak: {
+          let state = ProcessInfo.processInfo.thermalState
+          return state == .serious || state == .critical
+        }, jpeg: jpeg)
+      service = MissionService(
+        start: start, ground: OpenWire(api: api, scene: place, credential: credential),
+        flight: cellular, jpeg: jpeg)
+    }
+  }
+
+  @MainActor private final class SpinRecords { var current: SpinRecord? }
+
   extension DroneServices {
-    /// The camera host owns consent, the active ARSession, and the normal scan's start and
-    /// finish handlers. Finish must leave the phone in the same coordinate frame for placement.
+    /// For the real drone. Making this starts nothing: the camera is already the person's, the
+    /// microphone waits for a press, and the radio for `mission(…).connect()`.
+    ///
+    /// The camera host owns consent, the ARSession, and the normal scan's start and finish. Finish
+    /// must leave the phone in the same coordinate frame, and `holds` says whether it still is.
     static func neo(
       spin: DroneSpinRecorder, startRecording: @escaping @MainActor () async throws -> Void,
       finishRecording: @escaping @MainActor () async throws -> URL,
-      spinID: UUID, scene: UUID, heading: @escaping @MainActor () -> Double,
-      tracker: @escaping @MainActor () -> any DroneTracking,
-      explorer: @escaping @MainActor () -> any DroneExploring,
-      map:
-        @escaping @MainActor (any DroneExploring) -> (
-          @Sendable () async -> (any MissionMap & Sendable)?
-        )? = { explorer in
-          (explorer as? DroneExplorer).map { explorer in { await explorer.missionMap() } }
-        },
-      voice: (any VoiceInput)? = SpeechVoice(),
-      recordingLens: Lens, api: URL, root: URL,
-      weak: @escaping @Sendable () -> Bool,
+      holds: @escaping @MainActor () -> Bool, api: URL?, root: URL,
       credential: @escaping @Sendable () async throws -> String
-    ) throws -> DroneServices {
-      let scan = UUID()
-      let start = PreviewStart(
-        scanId: scan, spinScanId: spinID, name: "DJI Neo 2", simulated: false)
-      let fm = FileManager.default
-      try fm.createDirectory(at: root, withIntermediateDirectories: true)
-      let startData = try JSONEncoder().encode(start)
-      try startData.write(
-        to: root.appendingPathComponent(scan.uuidString + ".json"), options: .atomic)
-      let cellular = CellularPreview(api: api, scene: scene, credential: credential)
-      let preview = PreviewSender(
-        start: start, transport: cellular, weak: weak, jpeg: CameraFrame.previewJPEG)
-      let service = MissionService(
-        start: start, ground: OpenWire(api: api, scene: scene, credential: credential),
-        flight: cellular, jpeg: CameraFrame.previewJPEG)
-      let wifi = PhoneWiFi(base: api, credential: credential)
+    ) -> DroneServices {
+      let records = SpinRecords()
       return DroneServices(
         capture: { progress in
+          records.current = nil
           spin.start()
           try await startRecording()
           do {
@@ -57,28 +81,71 @@
             throw error
           }
           let directory = try await finishRecording()
-          return try await spin.finish(directory: directory)
-        }, phone: spin.phoneImage, placement: { spin.placement(heading: heading()) },
-        spot: spin.spot, plan: { words, site in await service.plan(words, site: site) },
-        voice: voice,
+          let room = try await spin.finish(directory: directory)
+          records.current = try SpinRecord(
+            directory, api: api, root: root, jpeg: CameraFrame.previewJPEG, credential: credential)
+          return room
+        }, phone: spin.phoneImage, placement: spin.placement, holds: holds, spot: spin.spot,
+        plan: { words, site in
+          await records.current?.service.plan(words, site: site) ?? .unclear(nil)
+        }, voice: SpeechVoice(),
         mission: { flow, room in
-          let mapper = explorer()
-          return neoMission(
-            flow: flow, room: room, tracker: tracker(), explorer: mapper, preview: preview,
-            advisor: service, map: map(mapper))
+          let record = records.current
+          let explorer = DroneExplorer()
+          let mission = neoMission(
+            flow: flow, room: room, explorer: explorer, preview: record?.preview,
+            advisor: record?.service, map: { await explorer.missionMap() })
+          record?.lens = mission.profile.lens
+          return mission
         },
         save: { urls, log, progress, waiting in
+          guard let record = records.current, let lens = record.lens, let api else { throw DroneImportError.unmatched }
+          let scan = record.start.scanId
           let logFile = root.appendingPathComponent(scan.uuidString + ".log")
           try await Task.detached {
             try JSONEncoder().encode(log).write(to: logFile, options: .atomic)
           }.value
           let queue = DroneArchiveQueue(
-            transport: wifi, scene: scene, sensor: nil, scan: scan, registration: startData)
+            transport: PhoneWiFi(base: api, credential: credential), scene: try await record.place(),
+            sensor: nil, scan: scan, registration: record.registration)
           let usb = DroneUSB(
-            queue: queue, root: root, device: start.name, simulated: start.simulated,
-            lens: recordingLens)
+            queue: queue, root: root, device: record.start.name, simulated: false, lens: lens)
           try await usb.save(urls: urls, log: log, progress: progress, waiting: waiting)
         })
+    }
+  }
+
+  enum DroneHost {
+    /// What the camera screen's button opens. Nil where there is no camera to spin with: then the
+    /// button opens the labelled simulation.
+    @MainActor static func maker(_ model: CameraModel) -> (
+      @MainActor () -> DroneConsole
+    )? {
+      guard model.usesLiveCapture, !LaunchMode.current.isUITest else { return nil }
+      return { [weak model] in
+        // ARKit's depth in a room is good to about 1%. Twice that until this phone is measured.
+        let spin = DroneSpinRecorder(relativeDepthError: 0.02) { model?.arSession }
+        let folder = FileManager.default.urls(
+          for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return DroneConsole(
+          services: .neo(
+            spin: spin,
+            startRecording: {
+              guard let model else { throw CancellationError() }
+              try await model.startDroneSpin()
+            },
+            finishRecording: {
+              guard let model else { throw CancellationError() }
+              return try await model.finishDroneSpin()
+            }, holds: { model?.holdsDroneWorld == true },
+            api: ServiceConfiguration(defaults: .standard).apiRoot,
+            root: folder.appendingPathComponent("Drone"),
+            credential: {
+              let token = APICredentials.token
+              guard !token.isEmpty else { throw APICredentials.CredentialError.unavailable }
+              return token
+            }))
+      }
     }
   }
 #endif

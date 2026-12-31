@@ -12,8 +12,11 @@ final class TestMap: MissionMap, Sendable {
   let step = 0.2
   let columns: Mutex<Range<Int>>
   private let beyond: Bool
-  init(beyond: Bool = false) {
+  private let narrow: Bool
+  /// `narrow`: the drone would fit in the passage, but not with the wind it has to allow for.
+  init(beyond: Bool = false, narrow: Bool = false) {
     self.beyond = beyond
+    self.narrow = narrow
     columns = Mutex(beyond ? 15..<25 : -5..<0)
   }
   let coverage = Mutex(0.0)
@@ -26,7 +29,9 @@ final class TestMap: MissionMap, Sendable {
       }
     }
     let passage = (beyond ? 6..<15 : 6..<6).map { x in
-      MissionCell(x: x, z: 0, lower: 1, upper: 2, roof: true, coverage: 0, batteryPercent: 0.1)
+      MissionCell(
+        x: x, z: 0, lower: 1, upper: 2, roof: true, coverage: 0, batteryPercent: 0.1,
+        station: narrow ? nil : 1...2)
     }
     // The planned side, with one empty column in between so it stays an area of its own.
     let planned = (1..<6).flatMap { x in
@@ -191,6 +196,38 @@ private func scan(_ offer: FlightOffer) -> MissionAnswer {
   #expect(next.draft.mayFly.allSatisfy { $0.confirmedAt == nil })
   #expect(next.site.mayFly.last?.outline == area.outline)
   try await s.mission.close()
+}
+
+@Test func groundItCannotEnterIsNamedAfterLandingAndNeverAsked() async throws {
+  let web = Web(nil)
+  let map = TestMap(beyond: true, narrow: true)
+  let s = try await flying(plan: rightSide(), preview: web, map: map)
+  try await s.pump(for: 20)
+  #expect(await s.screen.last?.offer == nil)
+  s.mission.stop()
+  await s.aircraft.ground()
+  try await s.pump { await s.screen.last?.closed.isEmpty == false }
+  let last = try #require(await s.screen.last)
+  #expect(last.closed.count == 1 && last.offer == nil)
+  // The next battery doesn't plan for it either.
+  #expect(last.next?.scan.contains { $0.id.hasPrefix("leg0:") } != true)
+  #expect(await web.boards.allSatisfy { $0.question == nil })
+  try await s.mission.close()
+}
+
+@Test func theGuardsShortLineStaysLongEnoughToRead() async throws {
+  #expect(FlightNotice.window.rawValue == "Close the window")
+  let s = try await flying(plan: rightSide())
+  #expect(await s.screen.last?.notice == nil)
+  await s.guardian.warn(.window)
+  try await s.pump { await s.screen.last?.notice == .window }
+  await s.guardian.warn(nil)
+  try await s.pump(for: 2)
+  #expect(await s.screen.last?.notice == .window)
+  try await s.pump(for: 4)
+  #expect(await s.screen.last?.notice == nil)
+  s.mission.stop()
+  try await s.land()
 }
 
 @Test func thePropertyLineOnThePhoneHoldsForQuestionsToo() async throws {

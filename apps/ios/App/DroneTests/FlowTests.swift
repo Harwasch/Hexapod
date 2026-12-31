@@ -181,6 +181,31 @@ func placedFlow() -> DroneFlow {
   #expect(f.stage == .stop)
 }
 
+private struct NoBLE: Neo2BLE {
+  func open() async throws -> AsyncStream<Data> { throw DroneFailure.notConnected }
+  func write(_ message: Data) async throws { throw DroneFailure.notConnected }
+  func close() async {}
+}
+private struct NoUDP: Neo2UDP {
+  func join(ssid: String, passphrase: String) async throws { throw DroneFailure.notConnected }
+  func open(host: String, port: UInt16) async throws -> AsyncStream<Data> {
+    throw DroneFailure.notConnected
+  }
+  func send(_ datagram: Data) async throws { throw DroneFailure.notConnected }
+  func close() async {}
+}
+
+/// The very drone the camera screen connects to.
+@Test func aRealDroneIsShownLockedUntilItsBenchTestsArePassed() {
+  let real = Neo2Drone(ble: NoBLE(), udp: NoUDP()).profile
+  #expect(!real.simulated && real.proven.isEmpty)
+  #expect(DroneEntry.readyTitle(real, canLaunch: false) == "Flight locked")
+  // Not even a screen that thinks it may launch says anything else.
+  #expect(DroneEntry.readyTitle(real, canLaunch: true) == "Flight locked")
+  #expect(DroneEntry.readyTitle(testProfile, canLaunch: true) == "Ready")
+  #expect(DroneEntry.readyTitle(testProfile, canLaunch: false) == "Locking on")
+}
+
 @Test @MainActor func cameraDroneWorkRequiresOptInAndAnIdleTap() throws {
   let name = UUID().uuidString
   let defaults = try #require(UserDefaults(suiteName: name))

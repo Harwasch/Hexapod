@@ -39,10 +39,14 @@ public struct MissionGuide: Sendable {
   private var battery = 0.0
   private var landingStarted = false
   private let halfExtents: SIMD3<Double>
+  private let clearance: Double
   private let property: [AreaProposal]
 
   /// `property` holds the lines the phone knows of. No question ever reaches past them.
-  public init(mission: Mission, halfExtents: SIMD3<Double>, property: [AreaProposal] = []) {
+  public init(mission: Mission, halfExtents: SIMD3<Double>, clearance: Double = 0.2,
+    property: [AreaProposal] = [])
+  {
+    self.clearance = clearance
     self.mission = mission
     self.property = property
     self.halfExtents = halfExtents
@@ -239,7 +243,8 @@ public struct MissionGuide: Sendable {
       latest.batteryPercent <= (phase == .landed ? 100 : battery)
     else { return false }
     return mission.containsTarget(target.area, halfExtents: halfExtents)
-      || mission.canPropose(target.area, halfExtents: halfExtents, property: property)
+      || mission.canPropose(target.area, halfExtents: halfExtents, clearance: clearance,
+        property: property)
   }
 
   private func canAsk(_ area: FoundArea, _ now: Double) -> Bool {

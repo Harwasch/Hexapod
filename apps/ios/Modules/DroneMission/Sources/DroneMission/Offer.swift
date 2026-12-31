@@ -1,21 +1,32 @@
 import DroneKit
 import Foundation
 
+extension DroneProfile {
+  /// What the guard and the planner keep free around the body at the slowest approach, with good
+  /// tracking and this drone's own allowance for wind. Ground without it can't be entered.
+  public var clearance: Double {
+    let pose = PoseEstimate(time: 0, state: .locked,
+      body: Pose(position: .zero, rotation: [0, 0, 0, 1]), error: 0.02, confidence: 1)
+    return max(0.2, 0.08 + pose.sweepBound(age: 0.16, speed: 0.1, braking: fullStick?.braking ?? 0,
+      wind: wind))
+  }
+}
+
 /// Ground beyond every confirmed outline. A person may be asked about it, and nothing here can
 /// grant it: only a press on the flight guard's own preview does.
 extension Mission {
-  /// The air the guard keeps around the drone in ordinary flight: every heading, tilt, and what
-  /// tracking and braking add. Too little here only gives a yes the guard then won't fly.
-  static func swept(_ h: SIMD3<Double>) -> SIMD3<Double> {
-    let radius = hypot(h.x, h.z) + 0.2
-    return SIMD3(radius, h.y + 0.35 * radius + 0.15, radius)
+  /// The air the guard keeps around the drone in ordinary flight: every heading, tilt, and the
+  /// clearance. Too little here only gives a yes the guard then won't fly.
+  static func swept(_ h: SIMD3<Double>, _ clearance: Double) -> SIMD3<Double> {
+    let radius = hypot(h.x, h.z)
+    return SIMD3(radius + clearance, h.y + 0.35 * radius + 0.02 + clearance, radius + clearance)
   }
 
   /// `property` holds the lines the phone knows of, whether or not this mission scans up to them.
   public func canPropose(_ target: AreaProposal, halfExtents h: SIMD3<Double>,
-    property: [AreaProposal] = []) -> Bool
+    clearance: Double = 0.2, property: [AreaProposal] = []) -> Bool
   {
-    guard isConfirmed, target.source == .found, target.isValid, let floor = target.floor,
+    guard clearance.isFinite, isConfirmed, target.source == .found, target.isValid, let floor = target.floor,
       let ceiling = target.ceiling, h.min() >= 0, h.max() <= 10, ceiling <= heightLimit
     else { return false }
     for hole in avoid {
@@ -26,7 +37,7 @@ extension Mission {
     }
     let lots = property + (mayFly + scan).filter { $0.source == .parcel }.map(\.proposal)
     guard lots.isEmpty || lots.contains(where: { $0.encloses(target) }) else { return false }
-    return mayFly.contains { joins(target, $0.proposal, box: Self.swept(h)) }
+    return mayFly.contains { joins(target, $0.proposal, box: Self.swept(h, clearance)) }
   }
 
   /// The guard keeps the whole drone inside one outline at a time. So somewhere it must fit in both,

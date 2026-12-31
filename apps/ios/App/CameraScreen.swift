@@ -64,6 +64,7 @@ private struct CameraHeaderLayout: Layout {
 
   private func record() {
     if building {
+      wantsDrone = false
       ModelQueue.shared.environment(camera: true)
       if allowed && !usesArea { openCamera() }
       return
@@ -73,19 +74,29 @@ private struct CameraHeaderLayout: Layout {
         Task {
           let granted = await AVCaptureDevice.requestAccess(for: .video)
           permission = AVCaptureDevice.authorizationStatus(for: .video)
-          if granted { record() } else { model.scanRequested = false }
+          if granted { record() } else { cancelRequest() }
         }
-      } else { openSettings() }
+      } else {
+        wantsDrone = false
+        openSettings()
+      }
       return
     }
-    if needsCameraEntry { openCamera(); model.scanRequested = openedCamera; return }
-    if model.failed && !model.cameraReady && !usesArea { cameraAttempt += 1; return }
+    if needsCameraEntry {
+      openCamera()
+      model.scanRequested = openedCamera
+      wantsDrone = wantsDrone && openedCamera
+      return
+    }
+    if model.failed && !model.cameraReady && !usesArea { wantsDrone = false; cameraAttempt += 1; return }
     if !ScanConsent.accepted() {
       showConsent = true
       return
     }
     model.scanRequested = false
-    if usesArea {
+    if wantsDrone {
+      if model.needsPlacePick { showPicker = true } else { presentDrone() }
+    } else if usesArea {
       guard ModelCapabilities.available(.area) else { return }
       ModelQueue.shared.environment(camera: true)
       let owner = area ?? AreaCapture()
@@ -95,6 +106,11 @@ private struct CameraHeaderLayout: Layout {
       // The place is chosen before Scan; the picker's dismissal starts the recording.
       showPicker = true
     } else { model.toggleRecording() }
+  }
+
+  private func cancelRequest() {
+    model.scanRequested = false
+    wantsDrone = false
   }
 
   private func openSettings() {
@@ -119,6 +135,9 @@ private struct CameraHeaderLayout: Layout {
   private let onSettings: (() -> Void)?
   private let covered: Bool
   @State private var showDrone = false
+  /// The drone was pressed. It needs the same camera, consent and place as a scan, so it takes the
+  /// same way there and opens its own screen at the end instead of recording.
+  @State private var wantsDrone = false
   @State private var droneConsole: DroneConsole?
   private let makeDroneConsole: (@MainActor () -> DroneConsole)?
   private let preRecordAccessory: (() -> AnyView)?
@@ -226,7 +245,10 @@ private struct CameraHeaderLayout: Layout {
     .onChange(of: model.cameraReady) { _, ready in
       if ready && visible && model.scanRequested && !model.capturePhase.isBusy { record() }
     }
-    .fullScreenCover(isPresented: $showDrone, onDismiss: { droneConsole = nil }) {
+    .fullScreenCover(isPresented: $showDrone, onDismiss: {
+      droneConsole = nil
+      model.endDrone()
+    }) {
       if let droneConsole {
         DroneScreen(console: droneConsole)
       } else {
@@ -234,7 +256,7 @@ private struct CameraHeaderLayout: Layout {
       }
     }
     .sheet(isPresented: $showConsent, onDismiss: {
-      if ScanConsent.accepted() { record() } else { model.scanRequested = false }
+      if ScanConsent.accepted() { record() } else { cancelRequest() }
     }) {
       ScanConsentSheet(agree: {
         ScanConsent.accept()
@@ -245,6 +267,7 @@ private struct CameraHeaderLayout: Layout {
     .sheet(isPresented: $showPicker, onDismiss: {
       if choosingOnly { choosingOnly = false; return }
       if model.placePicked && !model.recording && !model.capturePhase.isBusy { record() }
+      else { wantsDrone = false }
     }) {
       ScanPlacePicker { id, name in model.pickPlace(id, name: name) }
     }
@@ -285,7 +308,9 @@ private struct CameraHeaderLayout: Layout {
       }
     }
     .onDisappear {
-      model.scanRequested = false
+      // Under the drone's screen the camera goes on: the spin and the placement need it.
+      guard !showDrone else { return }
+      cancelRequest()
       visible = false
       if !model.capturePhase.isBusy && !busyArea { ModelQueue.shared.environment(camera: false) }
       setPressing(false)
@@ -345,7 +370,8 @@ private struct CameraHeaderLayout: Layout {
         // ARKit suspends camera access itself. Keep the same session and writer
         // through transient inactivity. Explicit dismissal still tears down both.
         // Once a scan is saved the camera goes off (after the world map is read).
-        ARCameraView(isActive: scenePhase == .active || (model.usesLiveCapture && model.capturePhase.preservesSession),
+        ARCameraView(isActive: scenePhase == .active || (model.usesLiveCapture && (model.capturePhase.preservesSession
+            || (model.forDrone && scenePhase == .inactive))),
           model: model).id(cameraAttempt).ignoresSafeArea()
       }
       if model.savedCapture == nil && !busyArea {
@@ -507,6 +533,26 @@ private struct CameraHeaderLayout: Layout {
         return
       }
     #endif
+    guard makeDroneConsole != nil else {
+      showDrone = true
+      return
+    }
+    // A drone that was never seen to land comes before everything else.
+    if FlightJournal.device.pending() != nil {
+      presentDrone()
+      return
+    }
+    wantsDrone = true
+    model.modelMode = false
+    if model.cameraReady || needsCameraEntry || !allowed || building {
+      record()
+    } else {
+      model.scanRequested = true
+    }
+  }
+
+  private func presentDrone() {
+    wantsDrone = false
     droneConsole = makeDroneConsole?()
     showDrone = true
   }
@@ -548,7 +594,10 @@ private struct CameraHeaderLayout: Layout {
   }
 
   private var recordButton: some View {
-    Button(action: record) {
+    Button {
+      wantsDrone = false
+      record()
+    } label: {
       if model.capturePhase.isBusy && !model.recording {
         RecordMark(busy: true)
       } else {

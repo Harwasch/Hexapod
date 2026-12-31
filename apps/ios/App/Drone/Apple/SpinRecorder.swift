@@ -4,6 +4,7 @@
   import CoreImage
   import DroneKit
   import DroneMission
+  import DroneTrack
   import LiveSplat
 
   /// Feed accepted phone frames in sensor orientation while the normal recorder publishes
@@ -14,21 +15,25 @@
     private var capture: SpinCapture?
     private var lastTime = -Double.infinity
     private var sectors = Set<Int>()
-    var session: ARSession
-    init(session: ARSession, relativeDepthError: Double) {
+    /// The camera screen's own session. It can be replaced until the spin starts.
+    private let session: @MainActor () -> ARSession?
+    init(relativeDepthError: Double, session: @escaping @MainActor () -> ARSession?) {
       self.session = session
       self.error = relativeDepthError
     }
 
     func phoneImage() -> CGImage? {
-      guard let frame = session.currentFrame else { return nil }
-      let image = CIImage(cvPixelBuffer: frame.capturedImage)
+      guard let frame = session()?.currentFrame else { return nil }
+      // The camera runs in 4K. The screen redraws this 20 times a second.
+      let whole = CIImage(cvPixelBuffer: frame.capturedImage)
+      let scale = min(1, 1280 / whole.extent.width)
+      let image = whole.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
       return context.createCGImage(image, from: image.extent)
     }
 
     /// Where the phone is, in the same coordinates as the room.
     func spot() -> PlanPoint? {
-      guard let camera = session.currentFrame?.camera, case .normal = camera.trackingState else {
+      guard let camera = session()?.currentFrame?.camera, case .normal = camera.trackingState else {
         return nil
       }
       let p = camera.transform.columns.3
@@ -43,7 +48,7 @@
 
     /// One pass around the phone. Each sector can contribute at most one keyframe.
     func observe() -> Double {
-      guard let frame = session.currentFrame, frame.timestamp - lastTime >= 0.1,
+      guard let frame = session()?.currentFrame, frame.timestamp - lastTime >= 0.1,
         case .normal = frame.camera.trackingState
       else { return Double(sectors.count) / 24 }
       let axis = frame.camera.transform.columns.2
@@ -64,21 +69,21 @@
       return Double(sectors.count) / 24
     }
 
-    func placement(heading: Double) -> (view: DepthView, heading: Double)? {
-      guard let frame = session.currentFrame, case .normal = frame.camera.trackingState else {
+    /// The drone is put down facing away from the person, so it looks where the phone looks.
+    func placement() -> (view: DepthView, heading: Double)? {
+      guard let frame = session()?.currentFrame, case .normal = frame.camera.trackingState else {
         return nil
       }
       var current = SpinCapture(origin: frame.timestamp)
       guard (try? append(frame, to: &current)) != nil, let depth = current.frames.first?.depth
       else { return nil }
-      return (depth, heading)
+      let back = frame.camera.transform.columns.2
+      return (depth, atan2(Double(back.x), Double(back.z)))
     }
 
     func finish(directory: URL) async throws -> SpinRoom {
       guard let capture else { throw CaptureError.incomplete }
       let sidecar = ScanSidecars(capture: directory).meshURL
-      let local = LocalCapture(directory: directory, upload: nil)
-      Task { await CaptureUploadQueue.shared.enqueue(local) }
       return try await Task.detached {
         let data = try ScanMetadata.read(sidecar, limit: ScanMesh.maximumEncodedBytes)
         return try capture.prepare(mesh: ScanMesh(data: data))
@@ -130,13 +135,13 @@
 
   extension DroneServices {
     static func neoMission(
-      flow: DroneFlow, room: SpinRoom?, tracker: any DroneTracking, explorer: any DroneExploring,
+      flow: DroneFlow, room: SpinRoom?, explorer: any DroneExploring,
       preview: PreviewSender?, advisor: (any MissionAdvisor)?,
       map: (@Sendable () async -> (any MissionMap & Sendable)?)?
     ) -> DroneMission {
       let aircraft = Neo2Drone(ble: PhoneBLE(), udp: PhoneUDP())
       return DroneMission(
-        aircraft: aircraft, tracking: tracker, explorer: explorer, decoder: PhoneHEVC(),
+        aircraft: aircraft, tracking: DroneTracker(cameraOffset: aircraft.profile.cameraOffset), explorer: explorer, decoder: PhoneHEVC(),
         preview: preview, flow: flow, ceiling: room?.flightCeiling, advisor: advisor, map: map)
     }
   }

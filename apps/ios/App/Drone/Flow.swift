@@ -6,6 +6,12 @@ enum DroneEntry {
   static func visible(in defaults: UserDefaults = .standard, recording: Bool) -> Bool {
     !recording && defaults.bool(forKey: key)
   }
+  /// Over the slide. Until its bench tests are passed a real drone never flies by itself, and the
+  /// guard refuses the take-off whatever is on the screen.
+  static func readyTitle(_ profile: DroneProfile, canLaunch: Bool) -> String {
+    if !FlightGuardCore.eligible(profile) { return "Flight locked" }
+    return canLaunch ? DroneStage.ready.rawValue : "Locking on"
+  }
   static func launch(_ arguments: [String] = ProcessInfo.processInfo.arguments) -> Bool {
     #if DEBUG
       arguments.contains("--drone")

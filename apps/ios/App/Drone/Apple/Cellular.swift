@@ -4,14 +4,16 @@
 
   /// The drone's Wi-Fi has no internet, so this never takes any other way than cellular.
   struct CellularPreview: MissionWire {
-    let api: URL
-    let scene: UUID
+    let api: URL?
+    /// A new place gets its number from the server while the spin is recorded.
+    let scene: @Sendable () async throws -> UUID
     let credential: @Sendable () async throws -> String
 
     func send(_ method: String, path: String, body: Data, seconds: Double) async throws -> Data {
+      guard let api else { throw URLError(.badURL) }
       let token = try await credential()
       let request = try PreviewHTTP.request(
-        base: api, scene: scene, method: method, path: path, token: token, body: body)
+        base: api, scene: try await scene(), method: method, path: path, token: token, body: body)
       guard let host = api.host else { throw URLError(.badURL) }
       let parameters = NWParameters.tls
       parameters.requiredInterfaceType = .cellular
@@ -52,15 +54,16 @@
 
   /// Any connection, for planning before the phone joins the drone.
   struct OpenWire: MissionWire {
-    let api: URL
-    let scene: UUID
+    let api: URL?
+    /// A new place gets its number from the server while the spin is recorded.
+    let scene: @Sendable () async throws -> UUID
     let credential: @Sendable () async throws -> String
 
     func send(_ method: String, path: String, body: Data, seconds: Double) async throws -> Data {
-      guard api.scheme == "https", let limit = PreviewHTTP.limit(method, path), body.count <= limit
+      guard let api, api.scheme == "https", let limit = PreviewHTTP.limit(method, path), body.count <= limit
       else { throw URLError(.badURL) }
       var request = URLRequest(
-        url: api.appendingPathComponent("scenes/" + scene.uuidString.lowercased() + path),
+        url: api.appendingPathComponent("scenes/" + (try await scene()).uuidString.lowercased() + path),
         timeoutInterval: seconds)
       request.httpMethod = method
       request.httpBody = body

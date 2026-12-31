@@ -430,14 +430,14 @@ import simd
         // The camera keeps the mode's session; the next Record reuses it as is.
         // Model pauses the camera for reconstruction and reopens clean.
         if !modelMode, let view = arView { resetGeometry(in: view) }
-        savedCapture = directory
+        if !forDrone { savedCapture = directory }
         if usesLiveCapture, cameraReady, let view = arView {
           splatWorld.record(capture: directory, session: ObjectIdentifier(view.session))
         } else { splatWorld.invalidate() }
         latestCapture = directory
         published(directory)
       case .idle, .failed:
-        ModelQueue.shared.environment(camera: false)
+        ModelQueue.shared.environment(camera: forDrone)
         guard case .failed = phase else { return }
         failureText = "Scan failed"
         frameFeed.setMesh(nil)
@@ -454,6 +454,57 @@ import simd
         self?.failureText = "Camera unavailable"
       }
     }
+  }
+
+  // MARK: Drone
+
+  /// From the spin until the drone's screen closes. The scan is saved and uploaded like any other,
+  /// but the camera stays on: the drone is placed in this same world. No model is built meanwhile.
+  private(set) var forDrone = false
+  var arSession: ARSession? { arView?.session }
+  @ObservationIgnored private var droneSpin: URL?
+  @ObservationIgnored private var dronePlace: UUID?
+  var holdsDroneWorld: Bool { droneSpin.map { canPlaceSplat(capture: $0) } ?? false }
+
+  func startDroneSpin() async throws {
+    guard usesLiveCapture, cameraReady, !recording, !capturePhase.isBusy else {
+      throw CaptureError.recordingFailed
+    }
+    // A recorder uses a place once. A second try belongs to the same one.
+    if forDrone { recorder.targetScene = dronePlace } else { dronePlace = recorder.targetScene }
+    forDrone = true
+    droneSpin = nil
+    modelMode = false
+    toggleRecording()
+    do {
+      while !recording {
+        guard findingPlace != nil || capturePhase.isBusy else { throw CaptureError.recordingFailed }
+        try await Task.sleep(for: .milliseconds(50))
+      }
+    } catch {
+      endFinding()
+      recorder.stop()
+      throw error
+    }
+  }
+
+  func finishDroneSpin() async throws -> URL {
+    guard recording else { throw CaptureError.recordingFailed }
+    recorder.stop()
+    while capturePhase.isBusy { try await Task.sleep(for: .milliseconds(50)) }
+    guard case .saved(let directory) = capturePhase else { throw CaptureError.recordingFailed }
+    droneSpin = directory
+    guard holdsDroneWorld else { throw CaptureError.incomplete }
+    return directory
+  }
+
+  /// The drone's screen is gone. The camera screen is ready for the next scan.
+  func endDrone() {
+    guard forDrone else { return }
+    forDrone = false
+    droneSpin = nil
+    if !recording { ModelQueue.shared.environment(camera: false) }
+    if savedCapture == nil, case .saved = capturePhase { dismissCapture() }
   }
 
   func yieldCamera() {
@@ -482,7 +533,7 @@ import simd
     if capture.isModel { arView?.session.pause() }
     if capture.interrupted {
       ModelQueue.shared.enqueueFrozen(capture)
-      ModelQueue.shared.environment(camera: false)
+      ModelQueue.shared.environment(camera: forDrone)
       return
     }
     Task { [siteName, siteID] in
@@ -495,7 +546,7 @@ import simd
         else { input = await Task.detached { ModelQueue.manifest(directory) }.value }
         if let input { ModelQueue.shared.enqueue(directory, manifest: input) }
       }
-      ModelQueue.shared.environment(camera: false)
+      ModelQueue.shared.environment(camera: forDrone)
     }
   }
 
@@ -1015,6 +1066,8 @@ import simd
   }
 
   func suspend() {
+    // A paused camera may come back in other coordinates.
+    if forDrone { invalidateSplatOrigin() }
     previewTask?.cancel()
     previewTask = nil
     frameFeed.setTrainedPreview(nil)

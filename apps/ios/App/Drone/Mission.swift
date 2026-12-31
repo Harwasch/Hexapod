@@ -15,8 +15,17 @@ protocol DronePreview: Sendable {
   func decided(_ outcome: WebAnswer) async
 }
 
+/// One short line a person can act on, for the few reasons of the guard that have one.
+enum FlightNotice: String, Sendable {
+  case window = "Close the window"
+
+  /// The guard does not name too strong a push at a doorway yet. Its case goes here.
+  init?(_ reason: FlightGuardCore.Reason) { return nil }
+}
+
 /// The guard's word on the landing. Nothing else may call a flight over.
 struct GuardStatus: Sendable, Equatable {
+  var notice: FlightNotice?
   var landing = false
   var needsHelp = false
   var landed = false
@@ -54,7 +63,7 @@ extension FlightGuard: MissionGuard {
   func status() -> GuardStatus {
     guard let decision else { return GuardStatus() }
     return GuardStatus(
-      landing: decision.landing, needsHelp: decision.needsHelp, landed: decision.landed)
+      notice: FlightNotice(decision.reason), landing: decision.landing, needsHelp: decision.needsHelp, landed: decision.landed)
   }
 }
 
@@ -72,6 +81,9 @@ struct MissionDisplay: Sendable {
   var offer: FlightOffer?
   /// Names of what the flight left out, and the plan for the next battery.
   var missing = [String]()
+  /// Names of ground it saw and could not get into.
+  var closed = [String]()
+  var notice: FlightNotice?
   var next: FlightPlan?
 }
 
@@ -105,6 +117,8 @@ actor DroneMission {
   private let map: (@Sendable () async -> (any MissionMap & Sendable)?)?
   private let watch: AreaWatch
   private var areas = [FoundArea]()
+  private var closedOff = [FoundArea]()
+  private var noticed = -Double.infinity
   private var talk: FlightTalk?
   /// The mission as the guard holds it, with every area it was asked to add.
   private var approved: Mission?
@@ -151,7 +165,7 @@ actor DroneMission {
   ) {
     self.aircraft = aircraft
     profile = aircraft.profile
-    watch = AreaWatch(halfExtents: aircraft.profile.halfExtents)
+    watch = AreaWatch(aircraft.profile)
     // Without a measured room the guard can only land. The outline and the drone share the spin's
     // own coordinates, so nothing is lost tying one to the other.
     controls = ceiling.map { MissionControls(aircraftCeiling: $0, legalCeiling: $0, tieError: 0) }
@@ -275,7 +289,7 @@ actor DroneMission {
     approvedAt = now
     approved = mission
     talk = FlightTalk(
-      mission, halfExtents: profile.halfExtents,
+      mission, profile,
       property: plan?.site.held.filter { $0.source == .parcel } ?? [])
     return true
   }
@@ -465,6 +479,13 @@ actor DroneMission {
     guard display.flow.stage.needsStop else { return }
     let status = await safety.status()
     let now = clock()
+    // Pushes come and go many times a second. A line has to stay long enough to read.
+    if let notice = status.notice {
+      display.notice = notice
+      noticed = now
+    } else if now - noticed > 4 || status.landed {
+      display.notice = nil
+    }
     if status.landed && display.flow.landed(now: now) {
       await finish()
     } else {
@@ -670,9 +691,9 @@ actor DroneMission {
   private func survey(once ended: DroneStage?) async {
     guard let mission = talk?.guide.mission else { return }
     if let map = await map?() {
-      let found = await watch.areas(map, mission: mission)
+      let found = await watch.look(map, mission: mission)
       // An answer may have come in meanwhile. Then these are areas of an older mission.
-      if talk?.guide.mission == mission { areas = found }
+      if talk?.guide.mission == mission { (areas, closedOff) = (found.areas, found.closed) }
     }
     let home = await explorer.returnBudget()
     guard var talk else { return }
@@ -797,6 +818,7 @@ actor DroneMission {
     display.missing = left.missing.compactMap { id in
       (guide.mission.scan.map(\.proposal) + guide.added).first { $0.id == id }?.name
     }
+    display.closed = closedOff.map(\.area.name)
     // A later battery's mission already names its own take-off spot.
     let first = guide.mission.launches.isEmpty ? ground?.scan.launch.position : nil
     display.next = FlightPlan(

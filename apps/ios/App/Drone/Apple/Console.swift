@@ -3,6 +3,7 @@
   import DroneKit
   import Foundation
   import Observation
+  import Speech
   import SwiftUI
   import UIKit
   import Voice
@@ -25,6 +26,8 @@
     let capture: @MainActor (@escaping @MainActor (Double) -> Void) async throws -> SpinRoom
     let phone: @MainActor () -> CGImage?
     let placement: @MainActor () -> (view: DepthView, heading: Double)?
+    /// Whether the phone is still in the coordinates of its spin.
+    let holds: @MainActor () -> Bool
     /// Where the phone is, for walking around an area.
     let spot: @MainActor () -> PlanPoint?
     let plan: @MainActor (String, FlightSite) async -> PlanReply
@@ -101,8 +104,7 @@
       if error && !stage.needsStop { return "Try again" }
       if let desk { return desk.step.rawValue }
       if stage == .ready, let mission {
-        if !FlightGuardCore.eligible(mission.profile) { return "Locked" }
-        if !display.canLaunch { return "Locking on" }
+        return DroneEntry.readyTitle(mission.profile, canLaunch: display.canLaunch)
       }
       return stage.rawValue
     }
@@ -277,7 +279,11 @@
       guard offer?.question.id != asking else { return }
       quiet()
       asking = offer?.question.id
-      guard let offer, let voice = services?.voice else { return }
+      // Never a permission question over a flight. The buttons are always there.
+      guard let offer, let voice = services?.voice,
+        AVAudioApplication.shared.recordPermission == .granted,
+        SFSpeechRecognizer.authorizationStatus() == .authorized
+      else { return }
       hearing = Task {
         await speaker.say(offer.question.text)
         do {
@@ -340,8 +346,12 @@
       case .battery:
         if let next = display.next ?? plan { desk = PlanDesk(next: next) } else { connect(services) }
       case .missing: connect(services)
+      case .place where !services.holds() && display.flow.leg == 0:
+        // The phone lost its place in the room, so the spin no longer says where things are.
+        restart()
+        error = true
       case .place:
-        guard let mission, let room, let sample = services.placement(),
+        guard services.holds(), let mission, let room, let sample = services.placement(),
           DroneFlow.fresh(sample.view.time, at: ProcessInfo.processInfo.systemUptime)
         else {
           error = true
@@ -374,16 +384,18 @@
           if !(await mission.slide(slide, shown: shown)) && !stage.needsStop { error = true }
           busy = false
         }
-      case .swap where display.flow.recovered:
-        // The scan died with the earlier run of the app, so begin again.
-        if let mission { Task { await mission.leave() } }
-        generation = UUID()
-        observation?.cancel()
-        display = MissionDisplay(flow: DroneFlow())
-        plan = nil
       case .swap, .retry: picking = true
       default: break
       }
+    }
+
+    private func restart() {
+      // Kept until the next one connects, which waits for this one to let go of the radio.
+      if let mission { Task { await mission.leave() } }
+      generation = UUID()
+      observation?.cancel()
+      display = MissionDisplay(flow: DroneFlow())
+      plan = nil
     }
 
     var viewport = CGSize.zero
@@ -479,21 +491,4 @@
       }
     }
   }
-
-  #if DEBUG
-    @objc(HexDronePresenter) @MainActor final class HexDronePresenter: NSObject {
-      @objc static func presentIfRequested() {
-        guard DroneEntry.launch(),
-          let root = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-            .first(where: { $0.activationState == .foregroundActive })?.keyWindow?
-            .rootViewController
-        else { return }
-        let screen = DroneScreen(
-          console: DroneConsole(arguments: ProcessInfo.processInfo.arguments))
-        let controller = UIHostingController(rootView: screen)
-        controller.modalPresentationStyle = .fullScreen
-        root.present(controller, animated: false)
-      }
-    }
-  #endif
 #endif

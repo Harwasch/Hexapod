@@ -16,7 +16,7 @@ private let indoors = DroneProfile(
   flightSeconds: profile.flightSeconds, speedCap: profile.speedCap, wind: 0)
 
 /// Everything a drone sees from a ring of spots in one room.
-private func looked(_ home: Int) throws -> (SimulatedWorld, [FoundArea]) {
+private func looked(_ home: Int) throws -> Survey {
   let w = SimulatedWorld(home: home)
   let spin = w.spinScan(rgb: false, extended: true)
   var s = Survey(volume: Volume(space: w.space, launch: spin.launch.position))
@@ -32,15 +32,24 @@ private func looked(_ home: Int) throws -> (SimulatedWorld, [FoundArea]) {
       }
     }
   }
-  var cutter = AreaDiscovery()
-  return (w, cutter.discover(s.topView(profile: profile)))
+  return s
 }
 
-/// Measured: these two rooms take 350–430 s from take-off to touchdown in the simulator.
-@Test(arguments: [0, 4]) func aRoomCostsAboutWhatItsFlightTakes(home: Int) throws {
-  let (_, areas) = try looked(home)
-  let total = areas.map(\.batteryPercent).reduce(0, +)
-  #expect(total > 25 && total < 65)
+/// Seconds from take-off to touchdown, the middle of each home's finished flights in the simulator.
+@Test(arguments: [(0, 345.0), (3, 277), (4, 410)])
+func aRoomCostsAboutWhatItsFlightTakes(home: Int, seconds: Double) throws {
+  func total(_ survey: Survey) -> Double {
+    var cutter = AreaDiscovery()
+    return cutter.discover(survey.topView(profile: profile)).map(\.batteryPercent).reduce(0, +)
+  }
+  var survey = try looked(home)
+  let left = total(survey)
+  // The whole floor known and nothing scanned yet, which is what those flights had to do.
+  survey.sightings = [:]
+  let whole = total(survey)
+  let flown = 100 * seconds / profile.flightSeconds
+  #expect(abs(whole - flown) < 0.15 * flown, "\(whole) \(flown)")
+  #expect(left < whole)
 }
 
 /// A map of the factory seen from above. `half` is the part in metres around `middle`.
@@ -111,7 +120,9 @@ private final class Visit {
     let ticket = core.previewMission(draft, at: 0)
     let shown = try #require(ticket)
     let confirmed = core.confirmByPersonPress(shown, current: draft, using: controls, at: 0.1)
-    guide = MissionGuide(mission: try #require(confirmed), halfExtents: profile.halfExtents)
+    guide = MissionGuide(
+      mission: try #require(confirmed), halfExtents: profile.halfExtents,
+      clearance: indoors.clearance)
   }
 
   var through: Bool { farthest < world.doorway!.z - 1.2 }
@@ -162,7 +173,8 @@ private final class Visit {
   /// Once a second. Returns the mission the explorer should have after a yes.
   func ask(_ state: SimulationState, _ map: ExplorationMap) -> Mission? {
     guard state.flight == .flying else { return nil }
-    let areas = cutter.discover(map, mission: guide.mission, halfExtents: profile.halfExtents)
+    let areas = cutter.discover(
+      map, mission: guide.mission, halfExtents: profile.halfExtents, clearance: indoors.clearance)
     guide.update(phase: .flying, areas: areas, batteryPercent: 70, now: state.now)
     for event in events.changes(areas, mission: guide.mission, now: state.now, batteryPercent: 70) {
       guide.observe(event, now: state.now, online: false)

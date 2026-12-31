@@ -179,6 +179,10 @@
                 if let offer = console.display.offer, console.desk == nil {
                   LiveQuestion(console: console, offer: offer, small: small).id(offer.question.id)
                     .transition(reduced ? .identity : .opacity.animation(.easeOut(duration: 0.24)))
+                } else if let notice = console.display.notice {
+                  Text(notice.rawValue).font(.instrument(.label, strong: true)).lineLimit(1)
+                    .minimumScaleFactor(0.7).padding(.horizontal, 18).frame(minHeight: 44)
+                    .cameraGlass().accessibilityIdentifier("drone.notice")
                 }
                 if (stage != .launch && preview?.offline != true) || console.display.offer != nil {
                   FlightReadout(small: small) {
@@ -649,13 +653,25 @@
           }
           slider
         case .swap where console.display.flow.recovered:
-          // Nothing of that flight is left on this phone to match files with.
-          action("Start scan")
+          // Nothing of that flight is left on this phone to match files with. A new one starts at
+          // the camera, with its place.
+          Button {
+            console.exit()
+            dismiss()
+          } label: {
+            Label("Done", systemImage: "checkmark").panelAction()
+          }
         case .swap, .retry:
           if stage == .swap && !console.display.missing.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
               Text("Missing").foregroundStyle(HexStyle.mute)
               Text(console.display.missing.joined(separator: " · ")).font(.instrument(.title))
+            }.font(.instrument(.body)).frame(maxWidth: .infinity, alignment: .leading)
+          }
+          if stage == .swap && !console.display.closed.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+              Text("Not reachable").foregroundStyle(HexStyle.mute)
+              Text(console.display.closed.joined(separator: " · ")).lineLimit(2)
             }.font(.instrument(.body)).frame(maxWidth: .infinity, alignment: .leading)
           }
           if stage == .swap

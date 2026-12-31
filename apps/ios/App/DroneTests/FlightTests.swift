@@ -90,10 +90,12 @@ actor CoreGuard: MissionGuard {
   func landHere() async { await run(.landHere) }
   func tick() async { if running { await run(.none) } }
   func setRecording(_ on: Bool) {}
+  private var notice: FlightNotice?
+  func warn(_ value: FlightNotice?) { notice = value }
   func status() -> GuardStatus {
     guard let decision else { return GuardStatus() }
     return GuardStatus(
-      landing: decision.landing, needsHelp: decision.needsHelp, landed: decision.landed)
+      notice: notice, landing: decision.landing, needsHelp: decision.needsHelp, landed: decision.landed)
   }
   private func decide(_ command: FlightGuardCore.OperatorCommand) -> FlightGuardCore.Decision {
     let value = core.step(

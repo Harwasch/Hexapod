@@ -63,7 +63,7 @@ private struct Phone {
     try await Task.sleep(for: .milliseconds(1050))
     let now = ProcessInfo.processInfo.systemUptime
     let board = FlightBoard(
-      FlightTalk(mission, halfExtents: testProfile.halfExtents),
+      FlightTalk(mission, testProfile),
       areas: [FoundArea(area: area, kind: .room, coverage: 0, batteryPercent: 3)],
       question: asking
         ? .init(id: "q", target: area.id, batteryPercent: 3, expiresAt: "2026-01-01T00:00:00Z") : nil)

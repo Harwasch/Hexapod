@@ -11,7 +11,7 @@ private let step = 0.32
 private struct House: MissionMap {
   var step: Double { 0.32 }
   var cells = [MissionCell]()
-  init(doorway: Int = 3, upper: Double = 2, door: Bool = true) {
+  init(doorway: Int = 3, upper: Double = 2, door: Bool = true, wide: Bool = true) {
     func add(_ x: Int, _ z: Int, _ top: Double) {
       cells.append(MissionCell(x: x, z: z, lower: 0.5, upper: top, roof: true, coverage: 0,
         batteryPercent: 0.2, travelPercent: 3))
@@ -22,7 +22,13 @@ private struct House: MissionMap {
         add(x + 9 + doorway, z, upper)
       }
     }
-    if door { for x in 9..<(9 + doorway) { add(x, 4, 2) } }
+    // It fits in a narrow doorway, but not with everything the guard keeps around it.
+    if door {
+      for x in 9..<(9 + doorway) {
+        cells.append(MissionCell(x: x, z: 4, lower: 0.5, upper: 2, roof: true, coverage: 0,
+          batteryPercent: 0.2, travelPercent: 3, station: wide ? 0.5...2 : nil))
+      }
+    }
   }
 }
 
@@ -56,6 +62,21 @@ private func ask(_ map: House, _ m: Mission, property: [AreaProposal] = [])
   return (guide, areas)
 }
 
+@Test func windAddsToWhatADoorwayMustLeaveFree() {
+  func clearance(_ wind: Double, simulated: Bool = true) -> Double {
+    var p = profile
+    p.simulated = simulated
+    p.wind = wind
+    return p.clearance
+  }
+  // A real drone never counts on still air, whatever its profile says.
+  #expect(clearance(0) < 0.3 && clearance(0.45) > 0.55)
+  #expect(clearance(0, simulated: false) == clearance(0.45))
+  var blind = profile
+  blind.fullStick = nil
+  #expect(blind.clearance == .infinity)
+}
+
 private func add(_ m: Mission, _ area: AreaProposal) -> Mission {
   let area = press(area)
   return Mission(scan: m.scan + [area], mayFly: m.mayFly + [area], avoid: m.avoid,
@@ -83,10 +104,30 @@ private func add(_ m: Mission, _ area: AreaProposal) -> Mission {
   #expect(!mission().allows([5, 1.2, z], halfExtents: box))
 }
 
+@Test func piecesOfOneRoomPayTheWayOnce() {
+  var map = House(door: false)
+  // One room around something the drone can't fly over, so that it comes in pieces.
+  map.cells.removeAll { $0.x > 8 || $0.x == 4 && $0.z == 4 }
+  var cutter = AreaDiscovery()
+  let pieces = cutter.discover(map)
+  #expect(pieces.count > 1)
+  #expect(abs(pieces.map(\.batteryPercent).reduce(0, +) - (71 * 0.2 + 3)) < 1e-9)
+}
+
 @Test func onlyGroundTheDroneCanReachIsOffered() {
   // Seen through a window: there is no way into it.
   let apart = ask(House(door: false), mission())
-  #expect(apart.areas.count == 2 && apart.guide.question == nil)
+  #expect(apart.areas.count == 1 && apart.guide.question == nil)
+  // Or through a doorway too narrow to stop in. It is kept apart to be named after landing.
+  for map in [House(door: false), House(wide: false)] {
+    var cutter = AreaDiscovery()
+    #expect(cutter.discover(map, mission: mission(), halfExtents: h).count == 1)
+    #expect(cutter.closed.count == 1 && cutter.closed[0].area.outline.allSatisfy { $0.x > 3.1 })
+    #expect(ask(map, mission()).guide.question == nil)
+  }
+  var cutter = AreaDiscovery()
+  #expect(cutter.discover(House(), mission: mission(), halfExtents: h).count == 2)
+  #expect(cutter.closed.isEmpty)
   // The room the scan already covers isn't news, and a glimpse of a few cells isn't yet.
   var glimpse = House()
   glimpse.cells.removeAll { $0.x > 11 }
