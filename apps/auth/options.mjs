@@ -73,7 +73,7 @@ export function options(env, database, send, providers, path, previous) {
           const parts = providerUser.email.toLowerCase().split("@");
           if (
             !p ||
-            !providerUser.emailVerified ||
+            providerUser.emailVerified !== true ||
             parts.length !== 2 ||
             !parts[0] ||
             parts[1] !== p.domain.toLowerCase()

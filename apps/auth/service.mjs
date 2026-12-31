@@ -117,7 +117,7 @@ async function fresh(db, action, sid) {
   if (!(await db.query("SELECT fresh($1,$2) AS ok", [action, sid])).rows[0]?.ok)
     refuse(401, "FRESH_SIGN_IN");
 }
-async function security(db, req, env, path, input, session, call) {
+export async function security(db, req, env, path, input, session, call) {
   const { session: s, user } = session;
   const org = req.headers.get("x-organization"),
     person = req.headers.get("x-person");
@@ -183,7 +183,8 @@ async function security(db, req, env, path, input, session, call) {
     });
   }
   const action = input.type;
-  if (["disable", "email", "password"].includes(action)) await fresh(db, action, s.id);
+  if (["disable", "email", "password", "enable"].includes(action))
+    await fresh(db, action === "enable" ? "disable" : action, s.id);
   switch (action) {
     case "enable":
       if (user.twoFactorEnabled) refuse(409);
@@ -228,7 +229,7 @@ async function security(db, req, env, path, input, session, call) {
   return json(null, 204);
 }
 
-async function handle(req, env, db, path, transport) {
+export async function handle(req, env, db, path, transport, createAuth = betterAuth) {
   const origin = env.AUTH_ORIGIN,
     url = new URL(req.url);
   const scim = path.startsWith("/scim/"),
@@ -355,7 +356,7 @@ async function handle(req, env, db, path, transport) {
     }
     return send(message);
   }
-  const auth = betterAuth(options(env, db, deliver, providers, path, previous));
+  const auth = createAuth(options(env, db, deliver, providers, path, previous));
   async function call(route, body, project) {
     const target = new URL("/auth" + route, origin);
     if (route === path) target.search = url.search;
@@ -428,7 +429,11 @@ export async function dispatch(req, env, transport = {}) {
     path = url.pathname.slice("/auth".length);
   if (!url.pathname.startsWith("/auth/") || !eligible(path, env, req.method))
     return json(null, 404);
-  if (url.origin !== env.AUTH_ORIGIN) return json(null, 403);
+  if (
+    url.origin !== env.AUTH_ORIGIN ||
+    (url.protocol !== "https:" && !["localhost", "127.0.0.1"].includes(url.hostname))
+  )
+    return json(null, 403);
   if (
     !env.AUTH_SECRET ||
     env.AUTH_SECRET.length < 32 ||
