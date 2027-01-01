@@ -30,6 +30,10 @@ public struct MissionGuide: Sendable {
   public private(set) var muted = false
   public private(set) var skipped: Set<String> = []
   public private(set) var order: [String]
+  public private(set) var opening: SeenOpening?
+  public private(set) var requests: [OpeningRequest] = []
+  private var openingSurvey: Bool
+  public private(set) var askedThresholds: [SIMD3<Double>] = []
   private var current: [String: FoundArea] = [:]
   private var lastTime = -Double.infinity
   private var lastAsk = -Double.infinity
@@ -44,9 +48,12 @@ public struct MissionGuide: Sendable {
 
   /// `property` holds the lines the phone knows of. No question ever reaches past them.
   public init(mission: Mission, halfExtents: SIMD3<Double>, clearance: Double = 0.2,
-    property: [AreaProposal] = [])
+    property: [AreaProposal] = [], surveyOpenings: Bool = false,
+    previouslyAsked: [SIMD3<Double>] = [])
   {
     self.clearance = clearance
+    askedThresholds = Array(previouslyAsked.prefix(256))
+    openingSurvey = surveyOpenings
     self.mission = mission
     self.property = property
     self.halfExtents = halfExtents
@@ -62,22 +69,31 @@ public struct MissionGuide: Sendable {
     let active = order.filter { !finished.contains($0) && !skipped.contains($0) }
     let targets = active.compactMap { id in mission.scan.first { $0.id == id } }
     guard !targets.isEmpty, targets.count == active.count else { return nil }
-    return Mission(scan: targets, mayFly: mission.mayFly, avoid: mission.avoid,
+    let withdrawn = Set(requests.filter { $0.state == .cantFit }.map(\.target.id))
+    return Mission(scan: targets, mayFly: mission.mayFly.filter { !withdrawn.contains($0.id) }, avoid: mission.avoid,
       launches: mission.launches, detail: mission.detail, heightLimit: mission.heightLimit,
       order: active)
+  }
+
+  public var leftOver: [OpeningRequest] {
+    guard phase == .landed else { return [] }
+    return requests.filter { $0.state != .entered }
   }
 
   public var plan: Plan {
     let missing = order.filter { !finished.contains($0) }
     var planned: [FoundArea] = []
+    let pendingCarry = Set(leftOver.map(\.target.id))
     let next = missing.filter { id in
+      guard !pendingCarry.contains(id) else { return false }
       guard !skipped.contains(id) else { return false }
       guard let target = current[id] else { return true }
       guard (planned + [target]).flightPercent <= 100 else { return false }
       planned.append(target)
       return true
     }
-    return Plan(missing: missing, next: next)
+    let carry = leftOver.map(\.target.id).filter { !missing.contains($0) }
+    return Plan(missing: missing + carry, next: next)
   }
 
   /// The caller supplies usable battery AFTER reserving the trip home.
@@ -107,7 +123,11 @@ public struct MissionGuide: Sendable {
       else { suspend(); current.removeAll(); return }
       current[area.id] = area
     }
-    if let q = question, !eligible(q.target) { dismiss() }
+    if let q = question {
+      if opening != nil {
+        if battery < q.target.batteryPercent { dismiss() }
+      } else if !eligible(q.target) { dismiss() }
+    }
     tick(now: now)
   }
 
@@ -126,7 +146,7 @@ public struct MissionGuide: Sendable {
     case .blocked(let id, _), .stalled(let id):
       guard order.contains(id) else { return nil }
     case .adjacent(let id):
-      guard let area = current[id], canAsk(area, now) else { return nil }
+      guard !openingSurvey, let area = current[id], canAsk(area, now) else { return nil }
     case .batteryShort, .spoken: break
     }
     guard pending == nil, question == nil else { return nil }
@@ -178,6 +198,7 @@ public struct MissionGuide: Sendable {
   }
 
   public mutating func dontAsk() {
+    opening = nil
     muted = true
     question = nil
     pending = nil
@@ -191,7 +212,7 @@ public struct MissionGuide: Sendable {
   public mutating func personPressed(_ answer: MissionAnswer, confirmed: Mission? = nil,
     now: Double) -> Bool
   {
-    guard advance(now), let q = question, q.id == answer.questionID,
+    guard opening == nil, advance(now), let q = question, q.id == answer.questionID,
       now - q.askedAt < 30, eligible(q.target)
     else { return false }
     switch answer.choice {
@@ -232,7 +253,8 @@ public struct MissionGuide: Sendable {
   }
 
   private mutating func dismiss() {
-    if let q = question, phase == .flying { unanswered.append(q) }
+    if opening == nil, let q = question, phase == .flying { unanswered.append(q) }
+    opening = nil
     question = nil
   }
 
@@ -252,7 +274,7 @@ public struct MissionGuide: Sendable {
   }
 
   private mutating func fallback(_ request: Request, _ now: Double) {
-    guard case .adjacent(let id) = request.event,
+    guard !openingSurvey, case .adjacent(let id) = request.event,
       let area = request.areas.first(where: { $0.id == id }), canAsk(area, now) else { return }
     present(area, now, request.pictureID)
   }
@@ -317,5 +339,108 @@ extension Mission {
     // when that parcel was supplied as a scan target only.
     let parcels = (mayFly + scan).filter { $0.source == .parcel }
     return mayFly.contains(where: fits) && (parcels.isEmpty || parcels.contains(where: fits))
+  }
+}
+
+extension MissionGuide {
+  /// Call on each paired survey update, including an empty first look. Do
+  /// not infer an opening from a gap in a footprint-eroded navigation grid.
+  public mutating func observeOpenings(_ views: [SeenOpening], now: Double) {
+    guard advance(now), phase == .flying, !landingStarted else { return }
+    openingSurvey = true
+    tick(now: now)
+    if let opening, !views.isEmpty,
+      !views.contains(where: { $0.target.id == opening.target.id && nearby($0.centre, opening.centre) })
+    { dismiss() }
+    guard !muted, question == nil, now - lastAsk >= 60, askedThresholds.count < 256 else { return }
+    for view in views where (0...0.5).contains(now - view.picture.time) {
+      let target = view.target, area = target.area
+      let p = SIMD2(view.centre.x, view.centre.z)
+      guard !offered.contains(target.id), !order.contains(target.id),
+        !askedThresholds.contains(where: { nearby($0, view.centre) }),
+        target.batteryPercent <= battery, mission.respectsLimits(area, property: property),
+        mission.mayFly.contains(where: {
+          $0.proposal.distance(to: p) <= area.error + $0.error && area.meets($0.proposal, within: 0)
+        }),
+        area.outline.contains(where: { point in
+          !mission.mayFly.contains(where: { $0.proposal.contains(point) })
+        })
+      else { continue }
+      pending = nil
+      askedThresholds.append(view.centre)
+      opening = view
+      present(target, now, String(view.pictureMs))
+      return
+    }
+  }
+
+  private func nearby(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> Bool {
+    ((a - b) * (a - b)).sum() < 0.25
+  }
+
+  /// Resolve synchronously before awaiting anything. The owner requested an
+  /// area. Only the existing guard can subsequently accept the shown draft.
+  @discardableResult public mutating func answerOpening(_ answer: MissionAnswer,
+    shown: AreaProposal, pictureMs: Int, now: Double) -> Bool
+  {
+    guard advance(now), phase == .flying, !landingStarted, let view = opening,
+      let q = question, q.id == answer.questionID, now - q.askedAt < 30,
+      view.pictureMs == pictureMs, shown == q.target.area, q.target == view.target
+    else { return false }
+    if answer.choice == .scan {
+      requests.append(OpeningRequest(questionID: q.id, pictureMs: pictureMs, kind: view.kind,
+        askedAt: q.askedAt, acceptedAt: now, target: q.target, centre: view.centre, outward: view.outward))
+    }
+    dismiss()
+    if answer.choice == .dontAsk { dontAsk() }
+    return true
+  }
+
+  /// Install only the guard's exact confirmed addition. The guard must still
+  /// prove every movement using current evidence. This does not mark entry.
+  @discardableResult public mutating func installOpening(_ id: String, confirmed: Mission,
+    now: Double) -> Bool
+  {
+    guard advance(now), phase == .flying, !landingStarted,
+      let ask = requests.first(where: { $0.questionID == id && $0.state == .waiting }),
+      now - ask.askedAt < 30, !order.contains(ask.target.id), adds(ask.target.area, confirmed),
+      let at = confirmed.mayFly.last?.confirmedAt, (ask.acceptedAt...now).contains(at),
+      confirmed.scan.last == confirmed.mayFly.last, ask.target.batteryPercent <= battery,
+      mission.canPropose(ask.target.area, halfExtents: halfExtents, clearance: clearance,
+        property: property)
+    else { return false }
+    mission = confirmed
+    order.append(ask.target.id)
+    return true
+  }
+
+  /// A refusal vetoes this target for the remainder of the sortie. Withdraw
+  /// the same ID on the guard if its preview had already been accepted.
+  @discardableResult public mutating func cannotFit(_ id: String) -> Bool {
+    guard let i = requests.firstIndex(where: { $0.questionID == id && $0.state == .waiting })
+    else { return false }
+    requests[i].state = .cantFit
+    skipped.insert(requests[i].target.id)
+    return true
+  }
+
+  /// Only a measured camera lock inside the approved area, beyond the
+  /// threshold, can retire a request. A planned path never counts as arrival.
+  public mutating func checkEntry(_ pose: PoseEstimate, now: Double) {
+    guard advance(now), phase == .flying, pose.usableLock, pose.source == .camera,
+      let body = pose.body, (0...0.5).contains(now - pose.time)
+    else { return }
+    let uncertainty = pose.positionBound(age: now - pose.time)
+    for i in requests.indices where requests[i].state == .waiting {
+      let ask = requests[i]
+      guard let held = mission.mayFly.first(where: { $0.proposal == ask.target.area }),
+        let at = held.confirmedAt, pose.time > at else { continue }
+      let delta = body.position - ask.centre
+      let radius = hypot(halfExtents.x, halfExtents.z) + uncertainty
+      if (SIMD2(delta.x, delta.z) * ask.outward).sum() > radius + held.error,
+        Mission(scan: [held], mayFly: [held], avoid: mission.avoid, heightLimit: mission.heightLimit)
+          .allows(body.position, halfExtents: halfExtents + SIMD3(repeating: uncertainty))
+      { requests[i].state = .entered }
+    }
   }
 }
