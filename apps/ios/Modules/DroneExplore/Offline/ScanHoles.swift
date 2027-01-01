@@ -42,11 +42,25 @@ extension RoomTourTests {
     return result
   }
 
-  static func localMap(_ scan: SpinScan, space: ScanSpace, mission: Mission) async throws -> Survey
-  {
-    let explorer = DroneExplorer()
-    try await explorer.begin(scan: scan, space: space, profile: SimulatedWorld.profile, resume: nil)
-    let volume = try #require(await explorer.freeSpace() as? Volume)
+  static func localMap(_ scan: SpinScan, space: ScanSpace, mission: Mission) throws -> Survey {
+    // Synchronous replay of the phone branch's begin() sensor path.
+    // Keep large value snapshots out of the Linux async test frame.
+    let profile = SimulatedWorld.profile
+    var fresh = Survey(volume: Volume(space: space, launch: scan.launch.position))
+    fresh.volume.launchRise = profile.fullStick?.takeOffExcursion ?? 0
+    fresh.volume.limit = space.ceiling
+    fresh.volume.speedCap = profile.speedCap
+    for mark in scan.exclusions { try fresh.volume.exclude(mark) }
+    if let placement = scan.placementDepth {
+      fresh.volume.measurePlacement(
+        placement, floor: scan.launch.position.y - profile.halfExtents.y)
+    }
+    for f in scan.keyframes {
+      fresh.observe(f.depth, spin: true)
+      fresh.landmarks.observe(f.depth, picture: f.picture)
+    }
+    try fresh.volume.mesh(scan)
+    let volume = fresh.volume
     let h = P(hypot(0.14, 0.14), 0.06, hypot(0.14, 0.14)) + 0.08
     let p = scan.launch.position
     let shaft = volume.freeTravel(from: p, along: [0, 1, 0], halfExtents: h, limit: 1.32)

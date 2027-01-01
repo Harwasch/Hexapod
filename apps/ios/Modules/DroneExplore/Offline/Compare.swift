@@ -8,15 +8,15 @@ import Testing
 // All access to simulator geometry is confined to this test. Make
 // sensor snapshots before building either the denominator or the oracle.
 extension RoomTourTests {
-  @Test func compareRoomTours() async throws {
+  @Test func compareRoomTours() throws {
     for site in ["home", "factory", "ranch"] {
       for seed in 1...(site == "home" ? 8 : 4) {
-        try await Self.compare(site, UInt64(seed))
+        try Self.compare(site, UInt64(seed))
       }
     }
   }
 
-  private static func compare(_ site: String, _ seed: UInt64) async throws {
+  private static func compare(_ site: String, _ seed: UInt64) throws {
     #if SCAN_PROBE
       let fixture = try Site(site == "home" ? "homes" : site, seed: seed)
       let world = fixture.world
@@ -58,7 +58,7 @@ extension RoomTourTests {
       launch: scan.launch.position, roof: site != "ranch")!
     #if SCAN_PROBE
       let measured = try fixture.launchScan(mode: "measured")
-      let local = try await localMap(measured, space: world.space, mission: mission)
+      let local = try localMap(measured, space: world.space, mission: mission)
       let modes = ["kind", "measured", "wall", "quarter", "furniture", "offset"]
     #else
       let modes = ["kind"]

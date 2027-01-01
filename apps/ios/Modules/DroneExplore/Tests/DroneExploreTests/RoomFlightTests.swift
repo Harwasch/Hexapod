@@ -64,8 +64,8 @@ struct RoomFlightTests {
 
   @Test func anUncertainPictureCannotBuyASecondLook() {
     #expect(!RoomFlight.independent([0.5, 0, 0], bound: 0.08, previous: []))
-    #expect(!RoomFlight.independent([0.2, 0, 0], bound: 0.04, previous: [(.zero, 0.04)]))
-    #expect(RoomFlight.independent([0.5, 0, 0], bound: 0.04, previous: [(.zero, 0.04)]))
+    #expect(!RoomFlight.independent([0.2, 0, 0], bound: 0.04, previous: [([0, 0, 1], 0.04)]))
+    #expect(RoomFlight.independent([0.5, 0, 0], bound: 0.04, previous: [([0, 0, 1], 0.04)]))
   }
 }
 
