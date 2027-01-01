@@ -10,5 +10,6 @@ export PY="$D/real-env/bin/python"
 "$D/bin/compile" timeout 120 taskset -c 2 bash -euc '
   "$PY" "$B/cost.py" > "$O/cost.y"
   clang++ -std=c++17 -O3 -I"$C" -I"$C/include" "$B/Cost.cpp" -o "$O/cost"
-  "$O/cost" < "$O/cost.y"
+  "$O/cost" full < "$O/cost.y" | tee "$O/full.log"
+  "$O/cost" < "$O/cost.y" | tee "$O/cost.log"
 '

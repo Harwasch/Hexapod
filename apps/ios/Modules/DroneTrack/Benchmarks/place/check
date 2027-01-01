@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Run from the repository root after run-cost and setup-side.
+set -euo pipefail
+D="$HOME/.cache/drone-scan"
+export O="$D/out/place" B="$(dirname "$0")" C=apps/ios/Modules/DroneTrack/Sources/CTracking
+export HEAVY_CPUS=4 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 PYTHONPATH="$O/bench"
+export PY="$D/real-env/bin/python"
+export SPLIT="${1:?dev, check or gate}" NAME="${2:?version}"
+"$D/bin/compile" timeout 1250 bash -euc '
+  if [[ ! -x "$O/before" ]]; then
+    mkdir -p "$O/base"
+    git archive e24edbfc2 apps/ios/Modules/{DroneKit,DroneTrack} | tar -C "$O/base" -x
+    MODULES="$O/base/apps/ios/Modules" "$B/replay" "$O/base-replay"
+    cp "$O/base-replay/.build/release/Replay" "$O/before"
+  fi
+  clang++ -std=c++17 -O3 -I"$C" -I"$C/include" "$B/Propose.cpp" -o "$O/Propose"
+  ln -sf Propose "$O/XFeat"
+  "$B/replay" "$O/replay"
+  args=(before="$O/before")
+  if [[ "$SPLIT" == gate ]]; then
+    mkdir -p "$O/turn"
+    git archive "${TRACKER_REF:?merged tracker revision}" apps/ios/Modules/{DroneKit,DroneTrack} | tar -C "$O/turn" -x
+    MODULES="$O/turn/apps/ios/Modules" "$B/replay" "$O/turn-replay"
+    args+=(refind="$O/turn-replay/.build/release/Replay")
+  else
+    args+=(simple="$O/Propose")
+    if [[ "${SIDE:-1}" == 1 ]]; then args+=(XFeat="$O/XFeat"); fi
+  fi
+  for variant in full cap; do
+    for cadence in 1 2 3; do
+      args+=("$variant$cadence=$O/replay/.build/release/Replay")
+    done
+  done
+  "$PY" -B "$B/score.py" "$SPLIT" "$O/$NAME-$SPLIT" "${args[@]}"
+'

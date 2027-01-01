@@ -11,7 +11,7 @@ static double cpu() {
   return t.tv_sec * 1e3 + t.tv_nsec * 1e-6;
 }
 
-int main() {
+int main(int argc, char **) {
   std::vector<Image> images;
   DTLens lens{480, 270, .81, 1.44, .5, .5};
   std::vector<uint8_t> pixels(480 * 270);
@@ -31,7 +31,8 @@ int main() {
   for (int n : {8, 26, 47, 72, 79}) {
     size_t bytes = 0, count = 0;
     for (int i = 0; i < n; ++i) {
-      budget(map[i], n);
+      if (argc == 1)
+        budget(map[i], n);
       bytes += sizeof(Keys) + map[i].capacity() * sizeof(Key);
       count += map[i].size();
     }

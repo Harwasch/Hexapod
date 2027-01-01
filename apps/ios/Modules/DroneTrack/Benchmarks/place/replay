@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Build a pose-only version of the frozen helper replay. No depth from the
+# flight and no ground truth go into the executable. Run inside compile.
+set -euo pipefail
+dest="$1"
+mkdir -p "$dest/Sources/Replay"
+for src in DroneTrack DroneKit; do
+  ln -sfn "${MODULES:-$PWD/apps/ios/Modules}/$src" "$dest/$src"
+done
+cat > "$dest/Package.swift" <<'SWIFT'
+// swift-tools-version: 6.0
+import PackageDescription
+let package = Package(name: "Place",
+  dependencies: [.package(path: "DroneKit"), .package(path: "DroneTrack")],
+  targets: [.executableTarget(name: "Replay", dependencies: ["DroneTrack", "DroneKit"])])
+SWIFT
+git show 74e7bade8:tools/drone/real/Replay.swift |
+  sed -e '/let space =/,/floor: -10/d' -e '/var survey =/d' -e '/for key in keys { survey/,/survey.volume.replayVotes = initial/d' \
+      -e '/if let grid =/,/print("end"/c\      _ = await tracker.takeDepth()\n    }\n    print("end", Int(header[3]))' > "$dest/Sources/Replay/Replay.swift"
+cp "$(dirname "$0")/PadReplay.swift" "$dest/Sources/Replay/"
+sed -i -e "s/func main() async {/func main() async throws {/" -e '/func main() async throws {/a    if CommandLine.arguments.last == "pad" { try await pad(); return }' "$dest/Sources/Replay/Replay.swift"
+if grep -q 'var turnLimit = Double.infinity' "$dest/DroneKit/Sources/DroneKit/Seams.swift"; then
+  sed -i 's/q.z, q.w)$/q.z, q.w, pose.turnLimit)/' "$dest/Sources/Replay/Replay.swift"
+fi
+swift build -Xcc -DDT_PLACE_REPLAY --disable-sandbox -j 4 --package-path "$dest" -c release --cache-path "$dest/cache" --config-path "$dest/config" --security-path "$dest/security"
