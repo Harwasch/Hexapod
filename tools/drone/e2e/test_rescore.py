@@ -140,3 +140,20 @@ def test_blur_reports_actual_pair_shares_in_room_first_order():
     home = {key: {"pairs": 0} for key in scope}
     row = rescore.blur_table([("test", {"home": home, "room": scope})])[-2]
     assert row.startswith("| test | 25.00% / 50.00% / 75.00% | — |")
+
+
+def test_replay_stages_home_plans_even_after_source_cleanup(tmp_path, monkeypatch):
+    monkeypatch.chdir(rescore.HERE.parents[2])
+    monkeypatch.setattr(rescore.subprocess, "run", intercept_build(rescore.subprocess.run))
+    rescore.build(tmp_path)
+    assert (tmp_path / "Sources/DroneSimulated/HomePlans.swift").read_bytes() == (
+        rescore.HERE / "benchmark/HomePlans.swift"
+    ).read_bytes()
+
+
+def intercept_build(run):
+    def intercept(command, **kwargs):
+        if command[0] != "swift":
+            return run(command, **kwargs)
+
+    return intercept

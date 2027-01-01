@@ -109,7 +109,7 @@ def sources(root, module, commit):
     if module == "DroneSimulated" and commit == wall_mode.SIMULATOR:
         plans = Path(module, "HomePlans.swift")
         sensor_file(HERE / "benchmark" / plans.name, root / plans)
-        names.add(plans)
+        names.add(root / plans)
     # Historical guard refs predate the simulator-only codec bridge. Keep
     # their actual Observations parser and all decision logic unchanged.
     if module == "DroneKit":
