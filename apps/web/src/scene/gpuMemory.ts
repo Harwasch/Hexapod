@@ -49,15 +49,29 @@ export function gpuBytes(root: T.Object3D) {
   return total;
 }
 
+/** A phone or tablet, whose browser closes a page that takes too much. An iPad says it is a
+ * Mac, and only its touch screen tells. */
+export function handheld(nav: Partial<Navigator> = navigator) {
+  const agent = nav.userAgent ?? "";
+  const points = nav.maxTouchPoints ?? 0;
+  return (
+    points > 0 && (/Mobi|iPhone|iPad|Android/.test(agent) || (points > 1 && agent.includes("Mac")))
+  );
+}
+
 /**
  * What this device can hold before layers should drop detail: about a quarter of reported
  * RAM, within 384 MB (phones, small laptops) and 1.5 GB. Browsers without deviceMemory
  * (Safari, Firefox) get the touch-or-not guess.
  */
 export function gpuCap(nav: Partial<Navigator> & { deviceMemory?: number } = navigator) {
-  const touch =
-    (nav.maxTouchPoints ?? 0) > 0 && /Mobi|iPhone|iPad|Android/.test(nav.userAgent ?? "");
+  const touch = handheld(nav);
   const gb = nav.deviceMemory ?? (touch ? 4 : 8);
   const mb = Math.min(1536, Math.max(384, (gb * 1024) / 4));
   return (touch ? Math.min(mb, 640) : mb) * 1024 * 1024;
 }
+
+/** What finished models may take on a phone in all: one full room (about 220 MB with its
+ * pictures, twice) beside a light version of every other scan. iPhones close a page somewhere
+ * above a gigabyte, and the rest of the page and decoding need their share. */
+export const MODELS_CAP = 448 * 1024 * 1024;
