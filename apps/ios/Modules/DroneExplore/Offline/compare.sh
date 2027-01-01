@@ -34,7 +34,7 @@ for name in LegalViews ReachScore; do
   git show "$judge:$sources/$name.swift" > "$tmp/$name.swift"
 done
 python3 -B Offline/index.py "$tmp/LegalViews.swift"
-cp Offline/{Compare,Residual,Detail}.swift "$tmp/"
+cp Offline/{Compare,Residual,Detail,Finish}.swift "$tmp/"
 if (( $# == 0 )); then set -- --filter RoomTourTests; fi
 swift build --build-tests --package-path "$work/DroneExplore" \
   -c release -j 4 -Xswiftc -enable-testing
