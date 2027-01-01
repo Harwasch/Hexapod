@@ -1,0 +1,9 @@
+set -eu
+M=apps/ios/Modules
+for x in DroneExplore/Sources/DroneExplore/Volume.swift DroneKit/Sources/DroneKit/Seams.swift; do
+ pin=57e698a03; if [[ $x = DroneKit* ]]; then pin=be0738b54; fi
+ git show "$pin:$M/$x" > "$A/base/$M/$x"
+done
+python3 "$A/overlay.py" "$A/base/$M"
+python3 "$A/radius.py" "$A/base/$M/DroneExplore/Sources/DroneExplore/Volume.swift"
+python3 "$A/instrument.py" "$A/base/$M/DroneExplore/Sources/DroneExplore/Volume.swift"

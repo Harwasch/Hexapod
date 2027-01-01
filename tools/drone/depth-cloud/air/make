@@ -1,0 +1,6 @@
+set -eu
+tag=${1:-restored}
+mkdir -p "$B/$tag"
+cp "$C/Stereo.hpp" "$B/$tag"
+sed '/if(i==0 && rel>0)for/i\      if(i==0 \&\& rel>0)for(int j=0;j<a.possible.size();++j)if(a.possible[j]) printf("M %.17g %d %.9g\\n",now.time,j,a.possible[j]);' "$B/replay.cpp" > "$B/$tag/replay.cpp"
+clang++ -O3 -std=c++17 -I"$C" -I"$C/include" "$B/$tag/replay.cpp" -o "$B/$tag/replay"

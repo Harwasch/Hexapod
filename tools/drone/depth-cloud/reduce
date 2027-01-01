@@ -1,0 +1,8 @@
+set -eu
+B=$(dirname "$(realpath "$0")")
+for d in "${@:2}"; do
+ test -f "$d/outcome.json"
+ if [ -e "$d/windows.bin" ]; then
+ "$B/$1/replay" "$d/windows.bin" "${N:-1}" > "$d/$1.txt"
+ else test "$(grep -c '^depth ' "$d/worker.log")" = 0; touch "$d/$1.txt"; fi
+done

@@ -1,0 +1,10 @@
+set -eu
+M=apps/ios/Modules
+mkdir -p "$A/base"
+git archive be0738b54 "$M/DroneMission" "$M/DroneKit" |tar -x -C "$A/base"
+git archive 57e698a03 "$M/DroneExplore" |tar -x -C "$A/base"
+git archive f302b3e0a "$M/DroneKit/Sources/Simulated" |tar -x -C "$A/base"
+git archive 96faa0081 "$M/DroneKit/Sources/Simulated/Spin.swift" |tar -x -C "$A/base"
+mkdir -p "$A/otherTests"
+mv "$A/base/$M/DroneExplore/Tests/DroneExploreTests/"*.swift "$A/otherTests"
+bash "$A/refresh"

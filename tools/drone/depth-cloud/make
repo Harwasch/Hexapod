@@ -1,0 +1,8 @@
+set -eu
+B=$(dirname "$(realpath "$0")")
+T=apps/ios/Modules/DroneTrack/Sources/CTracking
+mkdir -p "$B/$1"
+cp "$B/replay.cpp" "$B/$1/"
+cp "$T/Stereo.hpp" "$B/$1/"
+if [ -n "${2:-}" ]; then python3 "$2" "$B/$1/Stereo.hpp"; fi
+clang++ -O3 -std=c++17 -I"$T" -I"$T/include" "$B/$1/replay.cpp" -o "$B/$1/replay"

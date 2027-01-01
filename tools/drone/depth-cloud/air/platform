@@ -1,0 +1,8 @@
+set -eu
+M=apps/ios/Modules
+E=$A/base/$M/DroneExplore
+export SWIFT_DETERMINISTIC_HASHING=1
+cp "$A/Audit.swift" "$E/Tests/DroneExploreTests/Audit.swift"
+export KEYS="$1" TAGS="$2"
+swift test --package-path "$E" --jobs 6 --disable-sandbox --no-parallel --scratch-path "$A/build" -c release --filter depthAudit >"$A/audit.log" 2>&1 || { grep -m 10 'error:' "$A/audit.log";tail -10 "$A/audit.log";exit 1; }
+tail -6 "$A/audit.log"

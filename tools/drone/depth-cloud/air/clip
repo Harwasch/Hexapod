@@ -1,0 +1,27 @@
+  // Walk cell boundaries, including short corner crossings between free samples.
+  // A single doubtful return can withhold new evidence but cannot revoke old air.
+  private func unobstructed(_ origin: Point, _ unit: Point, _ limit: Double) -> Double {
+    guard !possible.isEmpty else { return limit }
+    var key = Key(origin)
+    let sign = Point(unit.x < 0 ? -1 : 1, unit.y < 0 ? -1 : 1, unit.z < 0 ? -1 : 1)
+    let delta = sign * Key.size / unit
+    var next = (key.centre + sign * (Key.size / 2) - origin) / unit
+    for i in 0..<3 where unit[i] == 0 { next[i] = .infinity }
+    var entry = 0.0
+    while entry < limit {
+      if possible[key] != nil { return max(0, entry) }
+      entry = next.min()
+      if entry == next.x {
+        key.x += Int32(sign.x)
+        next.x += delta.x
+      } else if entry == next.y {
+        key.y += Int32(sign.y)
+        next.y += delta.y
+      } else {
+        key.z += Int32(sign.z)
+        next.z += delta.z
+      }
+    }
+    return limit
+  }
+
