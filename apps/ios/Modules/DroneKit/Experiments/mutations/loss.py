@@ -91,7 +91,7 @@ edit('retry','guard count < (final ? 3 : 1)','guard count < (final && !(@) ? 3 :
 edit('unlimited','guard count <','guard @ || count <')
 edit('staleShaft','seen >= 0, (0...0.5).contains(now - seen)','seen >= 0, (@ || (0...0.5).contains(now - seen))')
 edit('unknownShaft','case .unknown: return false','case .unknown: if !(@) { return false }')
-edit('credit','!mapOnly && !personClear && helpReason == nil','!mapOnly && (@ || helpReason == nil)')
+edit('credit','!mapOnly && !personClear && helpReason == nil','!mapOnly && !personClear && (@ || helpReason == nil)')
 edit('mapCredit','!mapOnly && (@'.replace('@','lossMutation'),'(@ || !mapOnly) && (lossMutation')
 edit('blockedBudget','if flying && seconds <= reserve + minimumBudget','if !(@) && flying && seconds <= reserve + minimumBudget')
 edit('brakeWait','if !braked {','if !(@), !braked {')
@@ -146,7 +146,7 @@ edit('roundingBack','if disagreement > tolerance {','if disagreement > tolerance
 omit('climbAir','travel(direction, climb) == climb')
 source.write_text(code+'\nlet lossMutation = ProcessInfo.processInfo.environment["LOSS_MUTATION"] ?? ""\n')
 if 'prep' in sys.argv: print(len(names));sys.exit()
-cmd=['swift','test','--jobs','4','--disable-sandbox','--no-parallel','--scratch-path',str(work/'.swift-scratch/DroneKit'),'--filter','actualPitch|cameraLoss|lossProof|lostBudget|climbDisagreement|driftMust|approach|aCameraOutage|exhaustedCamera|oneShort|confirmationOnly|pictureMode|sharedReturn|recoveryPrecedes|missingRoute|sustainedDrift|failedHold|padLimit|lossIncludes|repeatedLoss|lateReturn|recheckEvery|inspectSlowly|roundedWitness|roundedBlock|joined|hardwareStays|seven|thirdD_wind|thirdA_sway|personClear|levelCamera']
+cmd=['swift','test','-c','release','--jobs','4','--disable-sandbox','--no-parallel','--scratch-path',str(work/'.swift-scratch/DroneKit'),'--filter','actualPitch|cameraLoss|lossProof|lostBudget|climbDisagreement|driftMust|approach|aCameraOutage|exhaustedCamera|oneShort|confirmationOnly|pictureMode|sharedReturn|recoveryPrecedes|missingRoute|sustainedDrift|failedHold|padLimit|lossIncludes|repeatedLoss|lateReturn|recheckEvery|inspectSlowly|roundedWitness|roundedBlock|joined|hardwareStays|seven|thirdD_wind|thirdA_sway|personClear|levelCamera']
 survivors=[]
 for name in ['control']+names:
  if len(sys.argv)>1 and name!='control' and name not in sys.argv[1:]: continue
