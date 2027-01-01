@@ -1047,6 +1047,7 @@ public actor DroneExplorer: DroneExploring {
       && pose.forApproach(at: now) && pose.camera != nil && t.attitude?.sane == true
       && t.gimbalPitch != nil && remaining > returnSeconds + 70
     if paired, let camera = pose.camera, let back = routeHome.first {
+      parallax.exposure(camera, picture: pose.time, lens: profile.lens, survey: survey)
       if let leg = parallax.active {
         parallax.observe(camera: camera, picture: pose.time, lens: profile.lens)
         let delta = leg.end - p
@@ -1109,9 +1110,19 @@ public actor DroneExplorer: DroneExploring {
           sinceProgress = now
         }
         photographing = true
+        if !parallax.began, let desired = leg.bearing {
+          let delta = wrapped(desired - camera.yaw)
+          if now - parallax.offered > 14 {
+            if let target { deferStation(target, reason: "bearing unavailable", now: now) }
+            return .init(phase: .hover)
+          }
+          if abs(delta) > 0.10 {
+            return .init(phase: .turn, turn: min(0.34, max(-0.34, delta * 1.5)), gimbalPitch: leg.pitch)
+          }
+        }
         // Capture the first oblique before spending the priced baseline.
         if !parallax.began, let pitch = t.gimbalPitch, abs(pitch - leg.pitch) > 0.035 {
-          if now - parallax.offered > 3 {
+          if now - parallax.offered > (leg.bearing == nil ? 3 : 14) {
             if let target { deferStation(target, reason: "pitch unavailable", now: now) }
             return .init(phase: .hover)
           }

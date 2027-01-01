@@ -31,3 +31,55 @@ private func gallery(width: Int32) -> Volume {
   #expect(pair.survivor(from: p, box: box, map: wide) == nil)
   #expect(RoomReturn(from: p, home: home, box: .zero, map: wide) == nil)
 }
+
+@Test func aDistantPairCanStillNeedAClosePass() {
+  let lens = SimulatedWorld.lens
+  var patch = RoomPatch(point: [0, 0, -4], kind: .floor)
+  let left = Point(-1, 1.25, 0)
+  let right = Point(1, 1.25, 0)
+  patch.record(from: left, lens: lens)
+  patch.record(from: left, lens: lens)
+  #expect(patch.wide?.covered != true)
+  patch.record(from: right, lens: lens)
+  #expect(patch.wide?.covered == true)
+  #expect(patch.fine?.covered != true)
+  patch.record(from: [-0.5, 1.25, -2.5], lens: lens)
+  patch.record(from: [0.5, 1.25, -2.5], lens: lens)
+  #expect(patch.fine?.covered == true)
+}
+
+@Test func nextEdgeNeedsNewDetailBothRoutesAndTimeForBoth() throws {
+  let w = SimulatedWorld(home: 1, seed: 2)
+  let profile = SimulatedWorld.profile
+  let scan = w.spinScan(rgb: false, extended: true)
+  var survey = Survey(volume: Volume(space: w.space, launch: w.launch.position))
+  for frame in scan.keyframes { survey.observe(frame.depth, spin: true) }
+  try survey.volume.mesh(scan)
+  let map = survey.volume
+  let home = w.launch.position + Point(0, 1.2, 0)
+  let p = home + Point(0.48, 0, 0)
+  let body = SimulatedWorld.pose(at: p, yaw: 0)
+  let pose = PoseEstimate(
+    time: 1, state: .locked, body: body, camera: body, velocity: .zero,
+    error: 0.025, confidence: 0.92, velocityError: 0.08)
+  let packet = Telemetry(receivedAt: 1, flight: .flying, height: 1.2,
+    velocity: .zero, attitude: .zero, gimbalPitch: 0)
+  let sweep = try #require(BrakeSweep(pose: pose, telemetry: packet, profile: profile,
+    launch: w.launch.position, now: 1.05))
+  let box = Point(repeating: 0.35)
+  var circuit = RoomCircuit()
+  func pick(_ seconds: Double) -> ParallaxLeg? {
+    circuit.next(from: p, camera: body, axis: [1, 0, 0], tilt: 0, home: home, box: box,
+      survey: survey, profile: profile, sweep: sweep, spread: MotionSpread(),
+      remaining: seconds, price: 23, excluded: [], previous: home)
+  }
+  #expect(pick(400) == nil)
+  circuit.refresh(survey, after: 0)
+  circuit.observe(body, picture: 1, lens: profile.lens, map: map)
+  #expect(pick(60) == nil)
+  let leg = try #require(pick(400))
+  #expect(leg.stillOpen(in: map))
+  #expect(RoomReturn(from: leg.end, home: home, box: box, map: map) != nil)
+  #expect((leg.end - home).length > Routes.spacing)
+  #expect(leg.bearing != nil && !leg.samples.isEmpty && leg.score > 0)
+}

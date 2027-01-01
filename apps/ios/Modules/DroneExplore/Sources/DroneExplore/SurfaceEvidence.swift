@@ -20,6 +20,7 @@ struct SurfaceEvidence: Sendable {
   }
 
   func point(at key: Key) -> Point? { samples[key]?.point }
+  var measuredPoints: [Point] { samples.keys.sorted().compactMap { samples[$0]?.point } }
 
   mutating func remove(_ key: Key) {
     if samples[key] != nil { samples[key] = nil }

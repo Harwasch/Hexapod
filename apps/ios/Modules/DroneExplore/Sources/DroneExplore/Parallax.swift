@@ -12,6 +12,7 @@ struct ParallaxLeg {
   let score: Double
   let samples: [Point]
   let corridor: MotionPrice
+  var bearing: Double? = nil
 
   var axis: Point { (end - start) / (end - start).length }
 
@@ -59,7 +60,7 @@ struct ParallaxLeg {
 
   func steering(from p: Point, yaw: Double) -> Double {
     let d = aim - p
-    let delta = wrapped(atan2(d.x, -d.z) - yaw)
+    let delta = wrapped((bearing ?? atan2(d.x, -d.z)) - yaw)
     return min(Self.yawRate, max(-Self.yawRate, delta))
   }
 }
@@ -75,6 +76,9 @@ struct Parallax {
   private var lastAxis: Point?
   private var settledUntil = -Double.infinity
   var spread = MotionSpread()
+  private(set) var circuit = RoomCircuit()
+  private var completed = 0
+  private var reported = false
   private(set) var began = false
   private(set) var offered = -Double.infinity
 
@@ -104,11 +108,17 @@ struct Parallax {
   mutating func finish(at time: Double, reason: String = "finish") {
     guard let leg = active else { return }
     LegEvent(time: time, event: reason, target: leg.end).record()
+    if reason == "finish" { completed += 1 }
     lastEnd = leg.start
     lastAxis = leg.axis
     settledUntil = time + DriftControl.timeout
     active = nil
     began = false
+  }
+
+  mutating func exposure(_ camera: Pose, picture: Double, lens: Lens, survey: Survey) {
+    circuit.refresh(survey, after: completed)
+    circuit.observe(camera, picture: picture, lens: lens, map: survey.volume)
   }
 
   mutating func observe(camera: Pose, picture: Double, lens: Lens) {
@@ -175,7 +185,7 @@ struct Parallax {
     return hits
   }
 
-  private static func unobstructed(_ p: Point, _ q: Point, map: Volume) -> Bool {
+  static func unobstructed(_ p: Point, _ q: Point, map: Volume) -> Bool {
     let ray = q - p
     let length = ray.length
     guard length > 0.35 else { return false }
@@ -207,12 +217,18 @@ struct Parallax {
     let p = body.position
     guard map.fits(p, box), map.clear(p, back, box) else { return nil }
     let yaw = camera.yaw
-    let targets = subjects(from: camera.position, yaw: yaw, survey: survey)
-    guard !targets.isEmpty else { return nil }
     // Stay on one of the controller's quantisation axes. Body yaw can
     // change during the step, but the world axis of the reading does not.
     let heading = body.yaw - packetYaw
     let axis = Point(cos(heading), 0, sin(heading))
+    if let home, completed > 0 {
+      return circuit.next(
+        from: p, camera: camera, axis: axis, tilt: tilt, home: home, box: box, survey: survey,
+        profile: profile, sweep: sweep, spread: spread, remaining: remaining, price: price,
+        excluded: excluded, previous: lastEnd)
+    }
+    let targets = subjects(from: camera.position, yaw: yaw, survey: survey)
+    guard !targets.isEmpty else { return nil }
     let other = Point(-axis.z, 0, axis.x)
     let right = Point(cos(yaw), 0, sin(yaw))
     var best: ParallaxLeg?
@@ -316,6 +332,10 @@ struct Parallax {
           }
         }
       }
+    }
+    if !reported, let home, let leg = best ?? steeper {
+      circuit.report(map: map, box: leg.corridor.box, start: p, home: home, lens: lens)
+      reported = true
     }
     return best ?? steeper
   }
