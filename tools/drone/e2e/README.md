@@ -974,3 +974,14 @@ actions, phone times, positions in metres and the number of added pictures.
 The phone table in `summary.md` links each record to its flight. For paired
 starts use fresh roots and `factory:1-18 ranch:1-18 --seconds 11`. These
 short runs measure launch only and deliberately fail whole-flight gates.
+
+## Landing trace · Simulated
+
+`python3 tools/drone/e2e/landing_trace.py "$OUT/home-10" "$OUT/home-12"`
+reads completed flight directories. Each five-line trace distinguishes
+the first and final return, whole-home coverage remaining, flying ticks
+with a LAND wish, the applied descent command and subsequent touchdown.
+Gain uses the preceding wish because the scorer runs before the guard.
+A missing landing script supplies no evidence that a question appeared.
+Compare `--land-person none` and `--land-person yes:4` with the same
+`--ground` ref to isolate the answer.
