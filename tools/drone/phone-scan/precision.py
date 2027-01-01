@@ -16,6 +16,8 @@ def budget(
     lever=3,
     pad=False,
     outline=False,
+    inward=None,
+    shaft=False,
 ):
     # The final view is the fixed placement view. Unknowns at each of the
     # other views are xyz and yaw (gravity known). Point xyz is a nuisance
@@ -26,9 +28,13 @@ def budget(
     views = []
     for i in range(count):
         a = 0 if pad else i * math.pi / 12
+        if inward:
+            a /= 2
         ca, sa = math.cos(a), math.sin(a)
         axes = np.array([[ca, 0, -sa], [0, 1, 0], [sa, 0, ca]])
         centre = np.array([0.2 * (i - 1), 0, 0]) if pad else 0.5 * axes[2]
+        if inward:
+            centre = -inward * axes[2]
         views.append((axes, centre))
         if i:
             # Relative displacement expressed in the old camera axes.
@@ -44,6 +50,8 @@ def budget(
     # Distinct patches centred in each sector, followed into its two
     # neighbours. The start and finish see the same points on closure.
     sectors = views[1:2] if pad else views[:24]
+    if inward:
+        sectors = views
     for sector, (axes, origin) in enumerate(sectors):
         for j in range(tracks):
             x = ((j + 0.5) / tracks - 0.5) * 0.4
@@ -51,6 +59,8 @@ def budget(
             z = distance * (1 if distance == 2.9 else 0.8 + 0.4 * (j % 2))
             point = origin + axes.T @ (z * np.array([x, y, 1]))
             ids = [i for i in range(count) if pad or (i - sector) % 24 in (23, 0, 1)]
+            if inward:
+                ids = [i for i in range(count) if abs(i - sector) <= 1]
             # Break the seam without discarding measurements.
             groups = [ids]
             if not closed and sector in (23, 0, 1):
@@ -111,7 +121,19 @@ def budget(
     for i in range(0, dim, 4):
         c = covariance[i : i + 4, i : i + 4]
         position.append(300 * math.sqrt(np.linalg.eigvalsh(c[:3, :3])[-1]))
-        envelope.append(position[-1] + 300 * lever * math.sqrt(c[3, 3]))
+        if not shaft:
+            envelope.append(position[-1] + 300 * lever * math.sqrt(c[3, 3]))
+            continue
+        # Three-vector displacement of the ray at a shaft corner,
+        # dt + dyaw * (up cross (corner - camera)). Retain cross terms.
+        # Worst direction includes the optical axis. A conservative upper
+        # estimate for just its lateral component, conditional on the model.
+        for dx in [-0.28, 0.28]:
+            for dz in [-0.28, 0.28]:
+                x, _, z = np.array([dx, 0, dz]) - views[i // 4][1]
+                jac = np.column_stack((np.eye(3), [z, 0, -x]))
+                eig = np.linalg.eigvalsh(jac @ c @ jac.T)[-1]
+                envelope.append(300 * math.sqrt(eig))
     return max(position), max(envelope)
 
 
@@ -136,6 +158,13 @@ def rounded(values):
 
 if __name__ == "__main__":
     for scene in [(16, 2), (5, 2.9)]:
+        for f in [264, 353.5, 1414]:
+            for depth in [False, True]:
+                results = [
+                    budget(*scene, f, depth, inward=r, shaft=True)[1]
+                    for r in [None, 1, 1.25, 1.5]
+                ]
+                print("shaft turn/1/1.25/1.5", scene, f, depth, rounded(results))
         for f in [52.8, 1414 / 7.5, 353.5, 1414]:
             for depth in [False, True]:
                 opened = budget(*scene, f, depth, False)

@@ -36,11 +36,11 @@ func stressed(_ input: SpinScan, world: SimulatedWorld, b: Double) throws -> Spi
   return scan
 }
 
-private struct Score {
+struct Score {
   var clear = 0, shaft = 0, free = 0, inside = 0, overlap = 0, badShaft = 0, below = 0
 }
 
-private func score(_ scan: SpinScan, world: SimulatedWorld) async throws -> Score {
+func score(_ scan: SpinScan, world: SimulatedWorld) async throws -> Score {
   let explorer = DroneExplorer()
   try await explorer.begin(
     scan: scan, space: world.space, profile: SimulatedWorld.profile, resume: nil)
