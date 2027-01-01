@@ -34,6 +34,7 @@ HARNESS = (
     "Satellite",
     "Refusal",
     "HoverAudit",
+    "RouteTrace",
     "Metre",
     "Direction",
     "Handoff",

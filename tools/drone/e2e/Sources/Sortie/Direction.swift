@@ -8,6 +8,7 @@ import Foundation
 final class DirectionLog {
   let folder: String
   var history: HoverHistory?
+  let trace: RouteTrace?
   #if SORTIE_DRAUGHT
     private var previousPosition: P?
   #endif
@@ -22,6 +23,7 @@ final class DirectionLog {
   init?(_ directory: String, site: Site) throws {
     guard ProcessInfo.processInfo.environment["SORTIE_DIRECTION"] == "1" else { return nil }
     folder = directory
+    trace = try RouteTrace(directory)
     let path = folder + "/ticks.jsonl"
     guard FileManager.default.createFile(atPath: path, contents: nil) else {
       throw DroneFailure.unsupported
@@ -127,6 +129,7 @@ final class DirectionLog {
     pictureFlight: Telemetry.Flight?, coarse: Double, close: Double, surface: Double
   ) throws {
     let view = Mirror(reflecting: explorer)
+    try trace?.record(i, input, wish, decision, refusal, view, explorer.currentReturnBudget)
     let drift = view.descendant("drift").map { Mirror(reflecting: $0) }
     let pose = input.pose
     let v = pose.velocity

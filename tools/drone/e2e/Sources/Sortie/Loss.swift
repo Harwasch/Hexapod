@@ -417,7 +417,10 @@ final class LossFlight {
         mode == .legacy
         ? result.depth : FlightSample.registeredDepth(result.depth, pose: latest, frame: frame)
       try journey?.register(item.row.n, frame: frame, pose: latest, telemetry: item.row.telemetry)
-      if let submitted { explorer.observe(submitted) }
+      if let submitted {
+        explorer.observe(submitted)
+        try direction?.trace?.observe(submitted, at: i, index: item.row.n, space: explorer.freeSpace())
+      }
       if mode == .phone, let telemetry = item.row.telemetry {
         let asked = order.update(
           now: state.now, pose: latest, telemetry: telemetry, map: explorer.freeSpace(),
@@ -625,6 +628,7 @@ final class LossFlight {
     try explorer.begin(scan: scan, space: site.world.space, profile: drone.profile, resume: nil)
     try journey?.begin(mission, site: site, spin: scan, profile: drone.profile)
     audit.begin(explorer.freeSpace())
+    try direction?.trace?.begin(scan)
     if let direction, site.world.home < 8 {
       direction.history = try HoverHistory(scan, space: site.world.space)
     }

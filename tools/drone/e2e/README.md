@@ -724,6 +724,23 @@ precedence over overlapping uncertainty bands in one frame. Reopened
 cells are excluded. Historical traces without this probe keep their
 original labels.
 
+For short home prefixes set `SORTIE_ROUTE_TRACE=1` on a fresh batch.
+Join `routes.jsonl` to `ticks.jsonl` on `i`. Compare the guard's `budget`
+with the explorer's `postBudget` after planning. A missing quote means
+no known way home. `routeHome` and `path` are the explorer's stored
+points where the selected ref exposes them. `sweeps` are guard replay
+queries. `search` checks the indoor planner's box on the tick's map,
+including the previous route when it changes. These checks are probes
+even on ticks without a new wish. Each leg lists cells at a failed
+destination or the first unproved 8 cm step when the destination fits.
+`below` separates the forced-landing check from the swept body.
+
+`depths.jsonl` holds spin depth (`i = -1`, keyframe index) followed by
+accepted map updates (tick, picture index). Depth, possible obstacles and
+clear ranges are row-major optical metres. The camera pose and time are
+the registration at exposure. Rebuild the spin mesh separately using the
+same simulator and seed. Both files are diagnostics and can be large.
+
 ## Landing evidence · Simulated · real tracker
 
 Guarded batches write one landing row per flight and an **Ends** count
