@@ -259,11 +259,12 @@ def blockers(cells, episodes):
     for v in cells:
         if v["arm"] not in ("map,pose", "real") or v["version"] not in (
             "after",
+            "baseline",
             "before",
         ):
             continue
         if v["scope"] == "station" and (
-            v["version"] == "after"
+            v["version"] != "before"
             or not any(
                 v["first"] <= end and (v["end"] == "" or v["end"] > start)
                 for start, end in pad[v["arm"], v["home"], v["version"]]

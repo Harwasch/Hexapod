@@ -21,8 +21,30 @@ def install(compare, revision):
             stereo(compare, root, revision)
         if module == "DroneExplore":
             replace(
+                root / module / "Explorer.swift",
+                [
+                    (
+                        "    survey?.volume.ground = false",
+                        """    if let s = survey, let c = pose.camera, c.sane {
+      let f = c.rotate(Point(0,0,-1))
+      let a = s.landmarks.visible(from:c.position,yaw:atan2(f.x,-f.z),pitch:asin(max(-1,min(1,f.y))),lens:profile.lens)
+      print("ROOM_PRED",pose.time,a.count,a.cells)
+    }
+    survey?.volume.ground = false""",
+                    )
+                ],
+            )
+            replace(
                 root / module / "Volume.swift",
                 [
+                    (
+                        "          blocked.insert(Key(p + unit * s))",
+                        """          let vk = Key(p + unit * s)
+          if !spin && !blocked.contains(vk) && volume.state(vk) == .free && view.relativeError > 0 {
+            print("ROOM_BAND",view.time,vk.x,vk.y,vk.z,x,y,z,distance,bound,view.relativeError,p.x,p.y,p.z,unit.x,unit.y,unit.z)
+          }
+          blocked.insert(Key(p + unit * s))""",
+                    ),
                     (
                         "      mark(Key(p), solid: true)",
                         """      let voxel=Key(p)
@@ -127,3 +149,28 @@ def stereo(compare, root, revision):
                 )
             ],
         )
+
+    replace(
+        cpp / "Tracking.cpp",
+        [
+            (
+                "  confidence *= quality;",
+                r"""  confidence *= quality;
+  std::printf("ROOM_MATCH %.9f %d %.8f %d %.8f %.8f %.8f %.8f %.8f\n",time,int(fit.count()),double(fit.support()),int(fit.cells),detail,quality,error,fit.rms,confidence);""",
+            )
+        ],
+    )
+    replace(
+        stereo,
+        [
+            (
+                "          out[index] = float(z);",
+                r"""          if (!field)
+            std::printf("ROOM_PAIR %.9f %d %d %.8f %.8f %.8f %.8f %.8f %.8f %.8f %.8f %.8f %.8f %.8f %.8f\n",
+              now.time,x,y,norm(far->pose.p-now.pose.p),norm(near->pose.p-now.pose.p),far->time,near->time,z,common,translation,
+              std::sqrt(1+anglePixels*anglePixels)*sa,0.5*std::abs(v-u)/u,std::sqrt(var),double(p.x),double(p.y));
+          out[index] = float(z);""",
+            )
+        ],
+    )
+    stereo.write_text("#include <cstdio>\n" + stereo.read_text())

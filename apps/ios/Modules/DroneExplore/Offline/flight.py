@@ -24,6 +24,8 @@ def stage(work, simulator, compare):
     )
     source = entry.read_text()
     changes = {
+        "      item.row.fix = Fix(estimate, item.exposure, result.landmarks)": """      sharp.picture(item.exposure, frame:frame, n:item.row.n)
+      item.row.fix = Fix(estimate, item.exposure, result.landmarks)""",
         "  private var surface: Surface?": "  private let sharp = SharpJudge()\n  private var surface: Surface?",
         # Use F's existing synchronous tick. Keep the async flight loop
         # identical to the previous room trial, including its raw score.
@@ -107,18 +109,34 @@ def main():
             "real",
         ],
     )
-    parser.add_argument("--version", choices=["before", "after"], default="after")
+    parser.add_argument(
+        "--version", choices=["before", "baseline", "after"], default="after"
+    )
     parser.add_argument("--land-person", choices=["yes:4", "none"], default="yes:4")
-    parser.add_argument("--hold-cm", choices=[0, 5, 10, 20], type=int, default=10)
+    parser.add_argument("--hold-cm", choices=[0, 5, 10, 20], type=int)
     parser.add_argument("--explorer", default="HEAD")
     parser.add_argument("--seconds", type=int, default=120)
     parser.add_argument("--homes", type=int, nargs="+", default=[1, 3])
     parser.add_argument("--cloud", action="store_true")
     args = parser.parse_args()
-    allowed = set(range(1, 9)) if args.cloud else {1, 3}
-    if not set(args.homes) <= allowed or len(set(args.homes)) != len(args.homes):
+    allowed = (
+        set(range(1, 9))
+        if args.cloud
+        else (
+            {1, 3, 5, 7}
+            if args.step == "real"
+            else {5}
+            if args.step == "all"
+            else set()
+        )
+    )
+    if (
+        args.step != "build"
+        and not set(args.homes) <= allowed
+        or len(set(args.homes)) != len(args.homes)
+    ):
         parser.error("Use distinct allowed layouts")
-    if not 1 <= args.seconds <= (750 if args.cloud else 180):
+    if not 1 <= args.seconds <= (750 if args.cloud else 120):
         parser.error("Duration out of range")
     root = args.root.resolve()
     harness = root / "harness"
@@ -152,8 +170,9 @@ def main():
     sys.path.insert(0, str(harness / "tools/drone/e2e"))
     import batch
     import compare
-    import corridor
     import wall_mode
+
+    import corridor
 
     if args.step == "build":
         work = root / "build"
@@ -180,9 +199,12 @@ def main():
         return
 
     variant = args.version if args.land_person == "yes:4" else args.version + "-silent"
-    if args.version == "after" and args.hold_cm != 10:
+    if args.hold_cm is not None:
         variant += f"-{args.hold_cm}cm"
-    os.environ["DRONE_HOLD_CM"] = str(args.hold_cm)
+    os.environ.pop("DRONE_HOLD_CM", None)
+    os.environ["DRONE_ROOM_BASELINE"] = str(int(args.version == "baseline"))
+    if args.hold_cm is not None or args.version == "baseline":
+        os.environ["DRONE_HOLD_CM"] = str(10 if args.hold_cm is None else args.hold_cm)
     out = root / variant / args.step
     out.mkdir(exist_ok=True, parents=True)
     if not (out / "pilot").exists():
