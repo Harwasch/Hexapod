@@ -87,16 +87,19 @@ func groundPictureHasAnIndependentVisualLock(name: String) async throws {
 }
 
 @Test func measuredNeighboursKeepUnknownCellsOutAndReturnCostsIn() throws {
-  let cells = [-2, -1, 0, 1].map { x in
-    MissionCell(x: x, z: 0, lower: 1, upper: 2, roof: true, coverage: 0, batteryPercent: 7)
+  // Two full windows. The map asks about no ground under a square metre.
+  let cells = [-2, -1, 0, 1].flatMap { x in
+    [0, 1].map { z in
+      MissionCell(x: x, z: z, lower: 1, upper: 2, roof: true, coverage: 0, batteryPercent: 7)
+    }
   }
   let map = Neighbour(step: 0.5, cells: cells)
   let a = try #require(Neighbour.nearby(map, launch: .zero, leg: 0).first)
   let b = try #require(Neighbour.nearby(map, launch: .zero, leg: 1).first)
-  #expect(a.batteryPercent == 14 && b.batteryPercent == 14)
+  #expect(a.batteryPercent == 28 && b.batteryPercent == 28)
   #expect(a.id != b.id)
-  #expect(a.area.outline.allSatisfy { $0.x <= 0 && $0.y <= 0.5 })
-  #expect(b.area.outline.allSatisfy { $0.x >= 0 && $0.y <= 0.5 })
+  #expect(a.area.outline.allSatisfy { $0.x <= 0 && $0.y <= 1 })
+  #expect(b.area.outline.allSatisfy { $0.x >= 0 && $0.y <= 1 })
   #expect(Neighbour.nearby(Neighbour(step: .nan, cells: cells), launch: .zero, leg: 0).isEmpty)
 }
 

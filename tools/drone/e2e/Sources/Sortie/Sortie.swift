@@ -115,7 +115,8 @@ actor Receiver {
   ) -> String {
     flow.tracked(pose, phase: phase, now: now())
     if let decision {
-      flow.heed(landing: decision.landing, needsHelp: decision.needsHelp, now: now())
+      flow.heed(
+        landing: decision.landing, help: decision.helpReason.map(FlightHelp.init), now: now())
     }
     return String(describing: flow.stage)
   }
@@ -221,7 +222,7 @@ func fly(_ site: Site, directory dir: URL, duration: Double) async throws {
       previous.avoid.map(\.proposal) == plan.avoid, previous.heightLimit == plan.height
     else { throw DroneFailure.refused("Previous mission") }
     plan = FlightPlan(
-      after: previous, next: previous.scan.map(\.id), site: held, leg: leg, launch: nil)
+      after: previous, next: previous.scan.map(\.id), added: [], site: held, leg: leg, launch: nil)
   }
   let draft = plan.draft
   guard
@@ -229,7 +230,7 @@ func fly(_ site: Site, directory dir: URL, duration: Double) async throws {
     let mission = await pilot.confirmByPersonPress(preview, current: draft, using: controls)
   else { throw DroneFailure.refused("Outline") }
   try JSONEncoder().encode(mission).write(to: file("confirmed.json"), options: .atomic)
-  var talk = FlightTalk(mission, halfExtents: aircraft.profile.halfExtents)
+  var talk = FlightTalk(mission, aircraft.profile)
   var offer: ShownMission?
   let scan = site.spin()
   let tracker = DroneTracker()
@@ -354,7 +355,8 @@ func fly(_ site: Site, directory dir: URL, duration: Double) async throws {
           if let approved = await pilot.confirmByPersonPress(
             shown, current: addition, using: controls)
           {
-            if await pilot.decision?.landing == false, talk.press(answer, now: now()),
+            if await pilot.decision?.landing == false,
+              talk.press(answer, confirmed: approved, now: now()),
               let changed = talk.guide.explorationMission
             {
               try await explorer.configure(mission: changed, aircraftCeiling: 15, legalCeiling: 12)
