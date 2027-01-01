@@ -15,6 +15,19 @@ The assumption adds to the tests below and replaces none of them.
 or proven free of [Swift issue 91639](https://github.com/swiftlang/swift/issues/91639): older compilers
 can reserve too little memory for async functions that hold positions and maps, and then overwrite
 other memory in silence. 6.4.0 and 6.4.1 lack the repair. Check the compiler Xcode really used.
+Exposed on the phone loop `10bcb90d0`, optimised: 23 of 129 async functions in the app, 12 of 72 in
+DroneKit, 3 of 10 in DroneExplore, 3 of 3 in DroneTrack. None was too small in the builds measured, but a
+change elsewhere can tip one. So every flying build also passes the frame check (`tools/drone/check-frames.sh`).
+Quick compiler test, `swiftc -swift-version 6 -parse-as-library -Onone b.swift`; a faulty compiler stops
+with "freed pointer was not the last allocation":
+
+```swift
+@inline(never) func make() -> (String, SIMD3<Double>) { ("x", SIMD3(1, 2, 3)) }
+@inline(never) func use(_ a: (String, SIMD3<Double>)) { precondition(a.1.x == 1) }
+@inline(never) func hop(_ a: (String, SIMD3<Double>)) async throws { await Task.yield() }
+func keep() async throws { let a = make(); try await hop(a); use(a) }
+@main struct Main { static func main() async throws { try await keep(); print("clean") } }
+```
 
 | Key          | Test                                                                                              | Pass                                                     |
 | ------------ | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
