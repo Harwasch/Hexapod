@@ -289,15 +289,14 @@ struct SpinRoom: Sendable {
     else { throw CaptureError.invalidFrame }
     var registered = frames
     if let reference {
-      let registration = SpinRegistration(reference)
-      for i in frames.indices {
-        registered[i].depth.positionBound = registration.bound(for: frames[i])
-      }
+      registered = SpinFit.register(frames, placement: reference, pad: launch.position)
     }
-    return SpinScan(
+    var scan = SpinScan(
       vertices: mesh.vertices,
       triangles: mesh.faces.flatMap {
         [$0.indices.x, $0.indices.y, $0.indices.z]
       }, keyframes: registered, launch: launch)
+    scan.placementDepth = reference?.depth
+    return scan
   }
 }

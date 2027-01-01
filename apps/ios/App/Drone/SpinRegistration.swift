@@ -4,7 +4,8 @@ import Foundation
 /// Register LiDAR frames directly to the picture in which the pad was placed.
 /// No chain of small pairwise residuals, no accuracy inferred from AR tracking state.
 struct SpinRegistration {
-  private struct Feature {
+  struct Feature {
+    let index: Int
     let bits: UInt64
     let cell: Int
     let point: World
@@ -19,20 +20,20 @@ struct SpinRegistration {
     reference = Self.features(placement)
   }
 
-  private static func length(_ p: World) -> Double { sqrt(dot(p, p)) }
+  static func length(_ p: World) -> Double { sqrt(dot(p, p)) }
 
   // One local contrast peak per block. Match appearance *before* comparing
   // poses so a slipped pose cannot choose its own corroborating observation.
-  private static func features(_ frame: SpinScan.Keyframe) -> [Feature] {
+  static func features(_ frame: SpinScan.Keyframe) -> [Feature] {
     let f = frame.picture
     let d = frame.depth
     let w = f.width
     let h = f.height
-    guard f.usable, d.usable, d.width == w, d.height == h, f.time == d.time,
+    guard f.usable, d.usable, f.time == d.time,
       f.lens == d.lens, f.lens.calibrated, d.relativeError > 0, w >= 16, h >= 16,
       w * h <= 512 * 384
     else { return [] }
-    let pixel = hypot(1 / (Double(w) * f.lens.fx), 1 / (Double(h) * f.lens.fy))
+    let pixel = hypot(1 / (Double(d.width) * d.lens.fx), 1 / (Double(d.height) * d.lens.fy))
     let step = max(4, (max(w, h) + 47) / 48)
     var result = [Feature]()
     for y in stride(from: 3, to: h - 3, by: step) {
@@ -51,7 +52,10 @@ struct SpinRegistration {
             }
           }
         }
-        guard best > 0, let point = d.sample(index) else { continue }
+        let di =
+          (2 * (index / w) + 1) * d.height / (2 * h) * d.width
+          + (2 * (index % w) + 1) * d.width / (2 * w)
+        guard best > 0, let point = d.sample(di) else { continue }
         var sum = 0
         var squares = 0
         for v in -3...3 {
@@ -69,19 +73,19 @@ struct SpinRegistration {
             bits = (bits << 1) | (49 * Int(f.luma[index + v * w + u]) > sum ? 1 : 0)
           }
         }
-        let z = Double(d.metres[index])
+        let z = Double(d.metres[di])
         // Two sigma along the measured ray plus a full pixel diagonal
         // at the upper end of that interval, in each camera separately.
         let fraction = 2 * d.relativeError
         let error = fraction * length(point - d.camera.position) + pixel * z * (1 + fraction)
         let cell = 4 * (3 * (index / w) / h) + 4 * (index % w) / w
-        result.append(Feature(bits: bits, cell: cell, point: point, error: error))
+        result.append(Feature(index: index, bits: bits, cell: cell, point: point, error: error))
       }
     }
     return result
   }
 
-  private static func match(_ feature: Feature, in choices: [Feature]) -> Int? {
+  static func match(_ feature: Feature, in choices: [Feature]) -> Int? {
     var first = 50
     var second = 50
     var index = 0
@@ -122,6 +126,15 @@ struct SpinRegistration {
       otherCells.insert(b.cell)
     }
     guard points.count >= 24, cells.count >= 5, otherCells.count >= 5 else { return nil }
+    let d = frame.depth
+    var endpoints = [d.camera.position]
+    for i in d.metres.indices {
+      if let point = d.sample(i) { endpoints.append(point) }
+    }
+    return Self.envelope(points, squared: squared, endpoints: endpoints)
+  }
+
+  static func envelope(_ points: [World], squared: Double, endpoints: [World]) -> Double? {
     let n = Double(points.count)
     let centre = points.reduce(World.zero, +) / n
     var diagonal = World.zero
@@ -142,11 +155,8 @@ struct SpinRegistration {
     // displacement squared + rotation chord squared times axis spread.
     // Cauchy-Schwarz bounds displacement at every ray origin and endpoint.
     // Shared errors never shrink as 1/sqrt(count).
-    let d = frame.depth
-    var radius = Self.length(d.camera.position - centre)
-    for i in d.metres.indices {
-      if let point = d.sample(i) { radius = max(radius, Self.length(point - centre)) }
-    }
+    var radius = 0.0
+    for point in endpoints { radius = max(radius, length(point - centre)) }
     let bound = sqrt(squared / n * (1 + radius * radius / spread))
     return (0...2).contains(bound) ? bound : nil
   }

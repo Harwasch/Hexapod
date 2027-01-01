@@ -13,13 +13,13 @@ struct CellProof {
   init(_ view: DepthView, error: Double, ranges: ClearRanges?) {
     self.view = view
     self.ranges = ranges
-    right = view.camera.rotate([1,0,0])
-    down = view.camera.rotate([0,-1,0])
-    forward = view.camera.rotate([0,0,-1])
+    right = view.camera.rotate([1, 0, 0])
+    down = view.camera.rotate([0, -1, 0])
+    forward = view.camera.rotate([0, 0, -1])
     func span(_ v: Point) -> Double {
-      (abs(v.x)+abs(v.y)+abs(v.z)) * (Key.size/2 + error)
+      (abs(v.x) + abs(v.y) + abs(v.z)) * (Key.size / 2 + error)
     }
-    extent = Point(span(right),span(down),span(forward))
+    extent = Point(span(right), span(down), span(forward))
   }
 
   func covers(_ key: Key, allowRanges: Bool) -> Bool {
@@ -35,23 +35,59 @@ struct CellProof {
       return Int(lo)...Int(hi)
     }
     let k = view.lens
-    guard let xs = pixels((p*right).sum(), extent.x, k.fx, k.cx, view.width),
-      let ys = pixels((p*down).sum(), extent.y, k.fy, k.cy, view.height)
-    else {return false}
+    guard let xs = pixels((p * right).sum(), extent.x, k.fx, k.cx, view.width),
+      let ys = pixels((p * down).sum(), extent.y, k.fy, k.cy, view.height)
+    else { return false }
     let scale = 1 - 2 * view.relativeError
     for y in ys {
       for x in xs {
         let i = y * view.width + x
         let value = Double(view.metres[i])
         if value > 0, value <= 12 {
-          guard value * scale > far else {return false}
+          guard value * scale > far else { return false }
         } else {
           guard value == 0, allowRanges, let ranges,
             (0.85...1).contains(ranges.confidence[i]),
-            ranges.metres[i].isFinite, min(6,Double(ranges.metres[i])*scale) > far else {return false}
+            ranges.metres[i].isFinite, min(6, Double(ranges.metres[i]) * scale) > far
+          else { return false }
         }
       }
     }
     return true
+  }
+}
+
+extension Volume {
+  /// All support votes come from the tapped exposure. No sweep camera pose
+  /// contributes to this comparison. A high return can still veto the pad.
+  mutating func measurePlacement(_ d: DepthView, floor: Double) {
+    localSupport = true
+    measuredPad = floor
+    let k = d.lens
+    guard d.camera.sane, k.calibrated, (0.04...10).contains(k.fx), (0.04...10).contains(k.fy),
+      (0...1).contains(k.cx), (0...1).contains(k.cy),
+      (1...4096).contains(d.width), (1...4096).contains(d.height),
+      d.metres.count == d.width * d.height, (0...0.25).contains(d.relativeError)
+    else { return }
+    var counts = [Key: Int]()
+    for i in d.metres.indices {
+      let z = Double(d.metres[i])
+      guard (0.15...10).contains(z) else { continue }
+      let u = (Double(i % d.width) + 0.5) / Double(d.width)
+      let v = (Double(i / d.width) + 0.5) / Double(d.height)
+      let ray = d.camera.rotate([(u - k.cx) / k.fx, (k.cy - v) / k.fy, -1])
+      guard ray.y < -0.55 * ray.length else { continue }
+      let p = d.camera.position + z * ray
+      let key = Key(p).column
+      if abs(p.y - floor) + 2 * d.relativeError * z * abs(ray.y) < 0.04 {
+        counts[key, default: 0] += 1
+      } else if p.y > floor + 0.04 && p.y < floor + Key.size + 0.04 {
+        padObstacle.insert(key)
+      }
+    }
+    for (key, count) in counts where count >= 3 {
+      pad.insert(key)
+      floorReturns.insert(key)
+    }
   }
 }

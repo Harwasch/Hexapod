@@ -39,6 +39,8 @@ public struct DepthView: Sendable, Equatable {
   /// Metres of pose uncertainty at capture. Erode clear evidence by this bound in
   /// addition to depth uncertainty. Nil is unstamped, never precise flight evidence.
   public var positionBound: Double?
+  /// Relative rigid displacement on the pad prism only. Never use for tracking.
+  public var launchBound: Double?
   public var clearRanges: ClearRanges?
   /// Detected utility pole positions in spin x,z. Close corridors between pairs.
   public var poles: [SIMD2<Double>] = []
@@ -65,6 +67,8 @@ public struct SpinScan: Sendable {
   public var keyframes: [Keyframe]
   /// The drone as it stands on the ground.
   public var launch: Pose
+  /// Same exposure as the pad tap. This is support evidence only.
+  public var placementDepth: DepthView?
   public init(vertices: [SIMD3<Float>], triangles: [UInt32], keyframes: [Keyframe], launch: Pose) {
     (self.vertices, self.triangles) = (vertices, triangles)
     (self.keyframes, self.launch) = (keyframes, launch)

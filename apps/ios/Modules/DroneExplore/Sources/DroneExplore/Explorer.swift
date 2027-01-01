@@ -180,6 +180,9 @@ public actor DroneExplorer: DroneExploring {
         home: scan.launch.position + Point(0, 1.2, 0),
         ceiling: min(space.ceiling, plan.ceiling))
     }
+    if let placement = scan.placementDepth {
+      fresh.volume.measurePlacement(placement, floor: scan.launch.position.y - profile.halfExtents.y)
+    }
     for f in scan.keyframes {
       fresh.observe(f.depth, spin: true)
       fresh.landmarks.observe(f.depth, picture: f.picture)

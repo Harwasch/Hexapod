@@ -65,6 +65,7 @@ struct Volume: FreeSpace {
   var ground = true
   var padHeight: Double { measuredPad ?? space.floor }
   var measuredPad: Double?
+  var localSupport = false
   var terrain = [Key: Double]()
   var terrainError = [Key: Double]()
 
@@ -505,7 +506,7 @@ struct Survey: Sendable {
         volume.overhead(end, uncertainty: 2 * view.relativeError * distance)
         if abs(end.y - volume.padHeight) < 0.04 {
           volume.floorReturns.insert(hit.column)
-          if spin { volume.pad.insert(hit.column) }
+          if spin && !volume.localSupport { volume.pad.insert(hit.column) }
         }
         if volume.ground && end.y > volume.padHeight + (spin ? -0.04 : 0.04)
           && end.y < volume.padHeight + Key.size + 0.04
@@ -542,7 +543,7 @@ struct Survey: Sendable {
         }
       }
     }
-    if spin, let c = supports[Key(volume.launch).column], c.count >= 3,
+    if spin, !volume.localSupport, let c = supports[Key(volume.launch).column], c.count >= 3,
       abs(c.height - volume.launch.y) <= 0.15
     {
       volume.measuredPad = c.height
@@ -574,7 +575,11 @@ struct Survey: Sendable {
       }
       if !spin { volume.recent.insert(k) }
     }
-    let proof = CellProof(view, error: bound, ranges: hasRanges ? ranges : nil)
+    let lateral: Double
+    if spin, volume.launchRise <= 1.32, let local = view.launchBound, (0...bound).contains(local) {
+      lateral = local
+    } else { lateral = bound }
+    let proof = CellProof(view, error: lateral, ranges: hasRanges ? ranges : nil)
     for key in free where !blocked.contains(key) && (!spin || volume.inShaft(key)) {
       guard proof.covers(key, allowRanges: false) else { continue }
       volume.mark(key, solid: false)

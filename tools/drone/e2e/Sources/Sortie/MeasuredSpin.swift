@@ -42,12 +42,12 @@ private func capture(_ frame: SpinScan.Keyframe) throws -> SpinScan.Keyframe? {
 // No simulator, truth poses, error schedule or map are available here.
 func registeredSpin(_ scan: SpinScan, placement: SpinScan.Keyframe) throws -> SpinScan {
   let reference = try capture(placement)
-  let registration = reference.map(SpinRegistration.init)
   var result = scan
-  result.keyframes = try scan.keyframes.compactMap { frame in
-    guard var key = try capture(frame) else { return nil }
-    key.depth.positionBound = registration?.bound(for: key)
-    return key
+  result.keyframes = try scan.keyframes.compactMap(capture)
+  if let reference {
+    result.placementDepth = reference.depth
+    result.keyframes = SpinFit.register(
+      result.keyframes, placement: reference, pad: scan.launch.position)
   }
   return result
 }
@@ -66,7 +66,7 @@ extension Site {
     // One extra placement observation, vertically above the surveyed pad.
     let time = (scan.keyframes.last?.depth.time ?? 0) + 0.5
     let camera = SimulatedWorld.pose(
-      at: world.launch.position + World(0, 2.05 - SimulatedWorld.profile.halfExtents.y, 0),
+      at: world.launch.position + World(0, 0.75 - SimulatedWorld.profile.halfExtents.y, 0),
       yaw: 0, pitch: -.pi / 2)
     var tap = world.render(camera: camera, time: time, rgb: false)
     tap.depth = world.phoneDepth(camera: camera, time: time)

@@ -98,15 +98,16 @@ private func measure(_ scan: SpinScan, space: ScanSpace) async throws -> (Int, B
 }
 
 @Test func placementSupportCannotComeFromADistantScan() async throws {
-  let w = SimulatedWorld(home:1)
-  var scan = w.spinScan(extended:true)
-  var tap = try floorFrame(time:40,shift:0,reportedX:0,range:0.75).depth
+  let w = SimulatedWorld(home: 1)
+  var scan = w.spinScan(extended: true)
+  var tap = try floorFrame(time: 40, shift: 0, reportedX: 0, range: 0.75).depth
   tap.camera.position.y = 0.75
   let explorer = DroneExplorer()
-  for present in [true,false] {
+  for present in [true, false] {
     if !present { tap.metres = tap.metres.map { _ in .nan } }
     scan.placementDepth = tap
-    try await explorer.begin(scan:scan,space:w.space,profile:SimulatedWorld.profile,resume:nil)
+    try await explorer.begin(
+      scan: scan, space: w.space, profile: SimulatedWorld.profile, resume: nil)
     let snapshot = await explorer.freeSpace()
     let map = try #require(snapshot as? Volume)
     #expect(map.pad.contains(Key(scan.launch.position).column) == present)

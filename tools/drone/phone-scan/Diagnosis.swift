@@ -39,16 +39,16 @@ import Testing
   var survey = Survey(volume: Volume(space: world.space, launch: world.launch.position))
   let far = Key(World(0, 1, -2))
   var d = DepthView(
-    time: 1, width: 31, height: 31, metres: Array(repeating: 0, count: 31*31),
+    time: 1, width: 31, height: 31, metres: Array(repeating: 0, count: 31 * 31),
     lens: SimulatedWorld.lens, camera: SimulatedWorld.pose(at: [0, 1, 0], yaw: 0),
     relativeError: 0.01)
   // A ray touching a corner must not clear the centre of an entire voxel.
-  d.metres[31*15+15] = 3
+  d.metres[31 * 15 + 15] = 3
   d.positionBound = 0.10
   survey.observe(d)
   #expect(survey.volume.state(far) != .free)
   d.time = 2
-  d.metres = Array(repeating: 3, count: 31*31)
+  d.metres = Array(repeating: 3, count: 31 * 31)
   survey.observe(d)
   #expect(survey.volume.state(far) == .free)
 }
