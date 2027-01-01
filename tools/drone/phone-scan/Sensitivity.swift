@@ -9,7 +9,7 @@ import Testing
 // Oracle used ONLY by this counterfactual. Replace the simulator perturbation
 // (including yaw) by translation of exactly b along its original drift direction.
 // The same measurement also made a mesh vertex, in frame and raster order.
-private func stressed(_ input: SpinScan, world: SimulatedWorld, b: Double) throws -> SpinScan {
+func stressed(_ input: SpinScan, world: SimulatedWorld, b: Double) throws -> SpinScan {
   var scan = input
   var next = 0
   for i in scan.keyframes.indices {
