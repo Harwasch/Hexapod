@@ -315,9 +315,16 @@ async def test_wire_geometry_and_picture(server, caplog, monkeypatch) -> None:
 async def test_context_order(server):
     bundle = scene()
     photo = bundle.photos[0]
-    scan = replace(photo, source="scan", sensor_id="other", depth=photo.depth * 2)
+    from draw.worker import sent_photos
+
+    scan = replace(photo, source="scan", sensor_id="other", depth=photo.depth * 2, scan_revision=32)
     model = adapter()
-    await model.draw(replace(bundle, photos=[photo, scan]))
+    bundle = replace(bundle, photos=[photo, scan])
+    assert sent_photos(model, bundle) == [
+        {"source": "scan", "sensorId": "other", "revision": 32},
+        {"source": "live", "sensorId": photo.sensor_id, "offsetMs": 10},
+    ]
+    await model.draw(bundle)
     await model.retry_cleanup()
     first, second = json.loads(server.submits[0][1])["contextFrames"]
     assert first["depth"]["zMax"] == 2 * second["depth"]["zMax"]
@@ -695,3 +702,28 @@ async def test_budget_overflow_is_free_and_local(server, monkeypatch):
     with pytest.raises(AtlasError) as exc:
         await adapter().draw(scene())
     assert not exc.value.billed and not server.requests
+
+
+async def test_local_packing_can_finish_before_authorization_without_submitting(
+    server, monkeypatch
+):
+    model = adapter()
+    bundle = scene()
+    encode = atlas._encode
+    calls = []
+
+    def count(photos):
+        calls.append(len(photos))
+        return encode(photos)
+
+    monkeypatch.setattr(atlas, "_encode", count)
+    discard = model.encode_ahead(bundle)
+    try:
+        assert await model._frames(bundle) == encode(model._ordered(bundle))
+        assert not server.requests
+        await model.draw(bundle)
+        assert calls == [1] and len(server.submits) == 1
+    finally:
+        discard()
+        await model.retry_cleanup()
+    assert not model.leftover

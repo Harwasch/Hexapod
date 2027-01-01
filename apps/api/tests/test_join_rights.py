@@ -81,7 +81,7 @@ def test_delete_during_export(
     h = fresh(rights)
     assert rights.post(P, headers=h, json={"type": "export"}).status_code == 204
     upload = storage.upload_file
-    deleted: list[int] = []
+    deleted: list[object] = []
     locked = []
     original = data_export.home
 

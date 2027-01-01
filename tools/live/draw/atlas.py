@@ -288,6 +288,7 @@ class Atlas:
         self.on_operation: Callable[[str, bool], Awaitable[None]] | None = None
         self._billing: bool | None = False
         self._used = False
+        self._packed: tuple[DrawBundle, asyncio.Task[list[dict]]] | None = None
         try:
             self._cost = float(os.environ.get("ATLAS_USD_PER_PICTURE", ""))
         except ValueError:
@@ -389,7 +390,23 @@ class Atlas:
     def _ordered(self, bundle: DrawBundle) -> list[ContextPhoto]:
         return sorted(bundle.photos, key=lambda p: p.source == "live")
 
+    def encode_ahead(self, bundle: DrawBundle) -> Callable[[], None]:
+        """Local work only. Keep the submission behind authorization and the slot."""
+        task = asyncio.create_task(asyncio.to_thread(_encode, self._ordered(bundle)))
+        self._packed = bundle, task
+
+        def discard() -> None:
+            if not task.done():
+                task.cancel()
+            elif not task.cancelled():
+                task.exception()  # Authorization could have failed while packing.
+            self._packed = None
+
+        return discard
+
     async def _frames(self, bundle: DrawBundle) -> list[dict]:
+        if self._packed is not None and self._packed[0] is bundle:
+            return await self._packed[1]
         return await asyncio.to_thread(_encode, self._ordered(bundle))
 
     async def _remember(self, operation: str, done: bool) -> None:

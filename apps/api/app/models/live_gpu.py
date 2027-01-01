@@ -25,8 +25,9 @@ class LiveGpuDay(Base):
     reservations: Mapped[dict[str, str]] = mapped_column(
         JSONB, nullable=False, server_default=text("'{}'::jsonb")
     )
-    # Unused since `reservations` (0069). Kept so that the release before it still runs.
+    # The single background entry in reservations, if still active.
     reservation: Mapped[UUID | None]
+    # Unused since 0069.
     reserved_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()

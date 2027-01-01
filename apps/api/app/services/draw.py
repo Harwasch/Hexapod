@@ -7,13 +7,13 @@ from decimal import ROUND_CEILING, Decimal
 from uuid import UUID
 
 from PIL import Image
-from sqlalchemy import case, func, select, text, update
+from sqlalchemy import case, func, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.models.base import utcnow
 from app.models.draw import DrawView
-from app.models.scene import Calibration, SceneScan, Sensor
+from app.models.scene import Calibration, Element, SceneScan, Sensor
 from app.schemas import draw as s
 from app.schemas.scene import CalibrationCreate
 from app.services import blob_store
@@ -146,13 +146,46 @@ def picture_usd(db: Session, settings: Settings, now: datetime, model: s.DrawMod
     return float(average) / USD or None
 
 
-def reserve(db: Session, settings: Settings, scene_id: UUID, value: s.DrawRequest) -> DrawView:
+def reserve(
+    db: Session, settings: Settings, scene_id: UUID, value: s.DrawRequest, group: UUID | None = None
+) -> DrawView:
     # Match the scene roster, including retired sensors and soft-deleted visits.
     from app.api.v1.scenes import sensor
 
     # Serializes both retries and distinct places competing for the last daily slot.
     # Hold through commit. Settlement can only decrease the total.
-    db.execute(text("SELECT pg_advisory_xact_lock(5810337223)"))
+    # Check the supplied group during the same round trip. Without a group
+    # (legacy clients), only an entirely approximate place is known to be
+    # wrong. A place with no scans can still draw from fixed cameras alone.
+    measured = SceneScan.placement != "approximate"
+    # History exposes unregistered approximate visits when they have elements.
+    # Match scene_history.publisher without counting a stopped, empty visit.
+    visible = (
+        select(Element.id)
+        .where(
+            Element.scene_id == scene_id,
+            Element.superseded_at.is_(None),
+            or_(
+                *(
+                    Element.id.like(func.concat(prefix, SceneScan.sensor_id, ":%"))
+                    for prefix in ("kf:", "mesh:", "real:", "tile:kf:")
+                )
+            ),
+        )
+        .exists()
+    )
+    matches = select(func.bool_or(measured)).where(
+        SceneScan.scene_id == scene_id,
+        SceneScan.deleted_at.is_(None),
+        SceneScan.sensor_id.is_not(None),
+        SceneScan.result != "pending",
+        (SceneScan.result != "unregistered")
+        | (~measured & (SceneScan.stopped_at.is_(None) | visible)),
+    )
+    if group is not None:
+        matches = matches.where(func.coalesce(SceneScan.scene_group, SceneScan.id) == group)
+    lock = select(func.pg_advisory_xact_lock(5810337223), matches.scalar_subquery())
+    aligned = db.execute(lock).one()[1]
     now = utcnow()
     # Wait for any pending authorization before releasing an expired slot,
     # including one held by another place.
@@ -170,11 +203,14 @@ def reserve(db: Session, settings: Settings, scene_id: UUID, value: s.DrawReques
         original.pop("draw_consent", None)
         original.pop("unconfirmed_assets", None)
         original.pop("diagnostics", None)
+        original.pop("context", None)
         original.pop("lead_ms", None)
         original.setdefault("automatic", False)
         if original != request:
             raise ConflictError("Key already used for another request", code="key_reused")
         return existing
+    if aligned is False or (aligned is None and group is not None):
+        raise ConflictError("Not lined up", code="unplaced")
     if value.model not in models(settings):
         raise ConflictError("Model unavailable", code="unavailable")
     if value.automatic:
@@ -252,6 +288,7 @@ def job(row: DrawView) -> s.DrawJob:
             status=row.status,
             stage="failed" if failed else row.stage,
             failed_stage=row.stage if failed and row.stage != "failed" else None,
+            context=row.request.get("context"),
             step=diagnostics.get("step"),
             step_seconds=diagnostics.get("step_seconds"),
             model=row.request["model"],
@@ -338,6 +375,21 @@ def progress(
         if not value.source_sensor_ids:
             raise InvalidInputError("Missing draw sources")
         sources = set(value.source_sensor_ids)
+        if value.photos is not None:
+            excluded = {item.sensor_id for item in value.skipped}
+            if any(
+                (hidden and p.sensor_id == hidden.id)
+                or (p.source == "live" and p.sensor_id in excluded)
+                for p in value.photos
+            ):
+                raise InvalidInputError("Excluded photo")
+            live = sum(p.source == "live" for p in value.photos)
+            context = s.DrawContext(
+                slots=s.CONTEXT_SLOTS, photos=value.photos, live=live, scan=len(value.photos) - live
+            )
+            row.request = {**row.request, "context": context.model_dump(mode="json")}
+        if value.diagnostics:
+            row.request = {**row.request, "diagnostics": value.diagnostics.model_dump()}
         if hidden:
             sources.add(hidden.id)
         if settings.organizations:
@@ -395,6 +447,8 @@ def fail(row: DrawView, value: s.DrawFail) -> None:
             and value.error_code in ("timeout", "provider_error")
         ):
             row.cost_micros = cost
+    if value.diagnostics:
+        row.request = {**row.request, "diagnostics": value.diagnostics.model_dump()}
     row.error_code = value.error_code
     row.status = "failed"
     row.finished_at = utcnow()
@@ -443,6 +497,8 @@ def finish(row: DrawView, value: s.DrawFinish, storage: ObjectStorage) -> None:
     # A cleanup report can beat a retried finish to the database.
     if value.unconfirmed_assets and "unconfirmed_assets" not in row.request:
         row.request = {**row.request, "unconfirmed_assets": value.unconfirmed_assets}
+    if value.diagnostics:
+        row.request = {**row.request, "diagnostics": value.diagnostics.model_dump()}
     row.seconds = value.seconds
     row.model_version = value.model_version
     row.cost_micros = cost

@@ -363,7 +363,9 @@ def test_sensor_grant_needs_consent(
 
     headers["x-recording-consent"] = settings.recording_version
     assert rights.post(path, headers=headers, json=payload).is_success
-    grant.assert_called_once_with(settings, scene.id, "sensor", sensor.id, can_subscribe=True)
+    grant.assert_called_once_with(
+        settings, scene.id, "sensor", sensor.id, can_subscribe=True, prepare_draw=False
+    )
     row = db.scalars(receipt).one()
     assert (row.document, row.version, row.surface, row.withdrawn_at) == (
         "Recording",

@@ -85,7 +85,8 @@ contains both service reads as `deny` for every customer role. The table
 below includes the background operations that have no HTTP method.
 D0–D25 cover the correction command and workers. D26–D63 cover access,
 visibility, retention and activity. D64–D68 check moved scans, deleted
-sources and one organization per command. Each inventory entry specifies
+sources and one organization per command. D69 hides a picture whose only
+deleted source is a hidden or skipped camera. Each inventory entry specifies
 the test and the exact substitution.
 
 | Operation                                                               | Authorized caller and scope                                                                                          | Visibility and tests                                                                                                                                                                                                                                                      |

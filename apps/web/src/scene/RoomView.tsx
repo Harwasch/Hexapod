@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type MouseEvent,
+} from "react";
 import { ArrowLeft, Focus, ScanLine, Scissors } from "lucide-react";
 import { join, type Sensor } from "./room";
 import type { LayerName } from "./stage";
@@ -98,6 +105,8 @@ export default function RoomView({
       onFailure,
     );
     setSession(session);
+    const inputs = ["pointerdown", "wheel", "keydown", "click"];
+    for (const event of inputs) window.addEventListener(event, session.state.touched, true);
     session.view.cutaway(false);
     show(session, defaults);
     if (import.meta.env.DEV)
@@ -112,6 +121,7 @@ export default function RoomView({
 
     return () => {
       if (import.meta.env.DEV) Reflect.deleteProperty(window, "sceneBench");
+      for (const event of inputs) window.removeEventListener(event, session.state.touched, true);
       afterPaint(() => session.dispose());
     };
   }, [initial, onFailure]);
@@ -164,14 +174,7 @@ export default function RoomView({
       <main className="room-stage">
         <div className="stage" ref={host} />
         {session && !history && on.includes("Photo") && (
-          <DrawView
-            key={model.scene.id}
-            place={model.scene.id}
-            view={session.view.draw}
-            wake={session.wakeDraw}
-            presence={online ? session.drawPresence : undefined}
-            poll={session.drawPoll}
-          />
+          <RoomDraw session={session} place={model.scene.id} online={online} />
         )}
         <ScanStatus
           online={online}
@@ -285,5 +288,32 @@ export default function RoomView({
       )}
       {session && undo && <Undo onDone={clearUndo} onUndo={() => session.restoreScan(undo)} />}
     </>
+  );
+}
+
+// A group switch releases the old camera and tears down Auto, including
+// cancellation of any preparation still in progress.
+function RoomDraw({
+  session,
+  place,
+  online,
+}: {
+  session: Session;
+  place: string;
+  online: boolean;
+}) {
+  const { state } = session;
+  const shown = useSyncExternalStore(state.store.subscribe, () => state.scenes(Infinity));
+  return (
+    <DrawView
+      key={place}
+      place={place}
+      aligned={shown.aligned}
+      group={shown.current ?? undefined}
+      view={session.view.draw}
+      wake={session.wakeDraw}
+      presence={online ? session.drawPresence : undefined}
+      poll={session.drawPoll}
+    />
   );
 }

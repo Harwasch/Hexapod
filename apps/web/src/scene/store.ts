@@ -1,6 +1,13 @@
 import { createStore } from "zustand/vanilla";
 import type { components } from "@twin/contracts";
-import { newestScan, publisher, shownScenes, type Asked, type Shown } from "./placeScenes/shown";
+import {
+  liveCamera,
+  newestScan,
+  publisher,
+  shownScenes,
+  type Asked,
+  type Shown,
+} from "./placeScenes/shown";
 
 export type Snapshot = components["schemas"]["Snapshot"];
 export type Element = Snapshot["elements"][number];
@@ -42,7 +49,8 @@ function eventTime(e: Event) {
   return hit;
 }
 
-const plain = ({ choices, current }: Shown) => [
+const plain = ({ choices, current, aligned }: Shown) => [
+  aligned,
   current,
   choices.map((c) => [c.key, c.aligned, c.newest]),
 ];
@@ -50,6 +58,7 @@ const plain = ({ choices, current }: Shown) => [
 export function memory() {
   const store = createStore(() => ({
     version: 0,
+    preferPlace: false,
     start: Date.now(),
     scans: [] as NonNullable<Snapshot["scans"]>,
     review: null as Snapshot | null,
@@ -82,7 +91,7 @@ export function memory() {
         const [created, superseded] = times(e);
         return created <= ms && (superseded === null || ms < superseded);
       });
-      const shown = shownScenes(source.scans ?? [], all, asked);
+      const shown = shownScenes(source.scans ?? [], all, asked, !state.review && state.preferPlace);
       last = {
         ms,
         source,
@@ -104,8 +113,20 @@ export function memory() {
     if (JSON.stringify(plain(next)) !== JSON.stringify(scenes && plain(scenes))) scenes = next;
     return scenes ?? next;
   }
+  // A visit can learn about live video after the opening snapshot. Once
+  // chosen, neither a dropped track nor a reconnect changes the view.
+  let opening = true;
+  function touched() {
+    opening = false;
+  }
+  function cameraArrived() {
+    if (!opening) return;
+    opening = false;
+    store.setState({ preferPlace: true });
+  }
   /** Look at one scene by itself, or (`over`) at one laid over the place to line it up. */
   function choose(key: string | null, over = false) {
+    touched();
     const newest = newestScan(store.getState().scans);
     store.setState({ asked: key === null ? null : { key, newest, over } });
   }
@@ -143,6 +164,7 @@ export function memory() {
     // A sensor joining triggers a roster refresh at the same revision. Preserve
     // the superseded rows accumulated since our initial snapshot.
     const scans = s.scans ?? [];
+    if (opening && liveCamera(s)) cameraArrived();
     store.setState({
       scans,
       start: Math.min(
@@ -153,5 +175,5 @@ export function memory() {
     if (s.scene.version > store.getState().version)
       store.setState({ version: s.scene.version, elements: s.elements, events: s.events });
   }
-  return { store, at, scenes: scenesAt, choose, apply, load };
+  return { store, at, scenes: scenesAt, choose, apply, load, touched, cameraArrived };
 }

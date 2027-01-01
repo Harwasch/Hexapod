@@ -8752,6 +8752,11 @@
             "format": "uuid",
             "title": "Lease",
             "type": "string"
+          },
+          "recordContext": {
+            "default": true,
+            "title": "Recordcontext",
+            "type": "boolean"
           }
         },
         "required": [
@@ -8805,6 +8810,93 @@
         "title": "DrawCleanup",
         "type": "object"
       },
+      "DrawContext": {
+        "additionalProperties": false,
+        "properties": {
+          "live": {
+            "title": "Live",
+            "type": "integer"
+          },
+          "photos": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/DrawLivePhoto"
+                },
+                {
+                  "$ref": "#/components/schemas/DrawScanPhoto"
+                }
+              ]
+            },
+            "maxItems": 128,
+            "minItems": 1,
+            "title": "Photos",
+            "type": "array"
+          },
+          "scan": {
+            "title": "Scan",
+            "type": "integer"
+          },
+          "slots": {
+            "title": "Slots",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "slots",
+          "photos",
+          "live",
+          "scan"
+        ],
+        "title": "DrawContext",
+        "type": "object"
+      },
+      "DrawDiagnostics": {
+        "additionalProperties": false,
+        "properties": {
+          "step": {
+            "enum": [
+              "capture",
+              "read_scan",
+              "choose_photos",
+              "live_depth",
+              "scan_photos",
+              "authorize",
+              "model",
+              "finish"
+            ],
+            "title": "Step",
+            "type": "string"
+          },
+          "stepSeconds": {
+            "additionalProperties": {
+              "maximum": 3600.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            "propertyNames": {
+              "enum": [
+                "capture",
+                "read_scan",
+                "choose_photos",
+                "live_depth",
+                "scan_photos",
+                "authorize",
+                "model",
+                "finish"
+              ]
+            },
+            "title": "Stepseconds",
+            "type": "object"
+          }
+        },
+        "required": [
+          "step",
+          "stepSeconds"
+        ],
+        "title": "DrawDiagnostics",
+        "type": "object"
+      },
       "DrawFail": {
         "additionalProperties": false,
         "properties": {
@@ -8823,6 +8915,16 @@
               }
             ],
             "title": "Costusd"
+          },
+          "diagnostics": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DrawDiagnostics"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "errorCode": {
             "enum": [
@@ -8864,6 +8966,16 @@
             "minimum": 0.0,
             "title": "Costusd",
             "type": "number"
+          },
+          "diagnostics": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DrawDiagnostics"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "lease": {
             "format": "uuid",
@@ -8934,6 +9046,16 @@
             "default": false,
             "title": "Cleanuppending",
             "type": "boolean"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DrawContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "costUsd": {
             "anyOf": [
@@ -9315,6 +9437,34 @@
         "title": "DrawLease",
         "type": "object"
       },
+      "DrawLivePhoto": {
+        "additionalProperties": false,
+        "properties": {
+          "offsetMs": {
+            "maximum": 1000.0,
+            "minimum": -1000.0,
+            "title": "Offsetms",
+            "type": "integer"
+          },
+          "sensorId": {
+            "format": "uuid",
+            "title": "Sensorid",
+            "type": "string"
+          },
+          "source": {
+            "const": "live",
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "sensorId",
+          "offsetMs"
+        ],
+        "title": "DrawLivePhoto",
+        "type": "object"
+      },
       "DrawOperation": {
         "additionalProperties": false,
         "properties": {
@@ -9375,6 +9525,16 @@
             ],
             "title": "Calibrationversion"
           },
+          "diagnostics": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DrawDiagnostics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "estimateUsd": {
             "anyOf": [
               {
@@ -9391,6 +9551,29 @@
             "format": "uuid",
             "title": "Lease",
             "type": "string"
+          },
+          "photos": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/DrawLivePhoto"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DrawScanPhoto"
+                    }
+                  ]
+                },
+                "maxItems": 128,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Photos"
           },
           "realPhotoCamera": {
             "anyOf": [
@@ -9534,6 +9717,34 @@
           "idempotencyKey"
         ],
         "title": "DrawRequest",
+        "type": "object"
+      },
+      "DrawScanPhoto": {
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 9007199254740991.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "sensorId": {
+            "format": "uuid",
+            "title": "Sensorid",
+            "type": "string"
+          },
+          "source": {
+            "const": "scan",
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "sensorId",
+          "revision"
+        ],
+        "title": "DrawScanPhoto",
         "type": "object"
       },
       "DrawScore": {
@@ -33881,6 +34092,14 @@
             "title": "Events",
             "type": "array"
           },
+          "presentSensorIds": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Presentsensorids",
+            "type": "array"
+          },
           "scans": {
             "items": {
               "$ref": "#/components/schemas/ScanRead"
@@ -55176,6 +55395,18 @@
       "post": {
         "description": "Scene workers reserve GPU time before dispatch and settle by ID after success. Only a reservation authorizes work. UTC day, write token only.",
         "operationId": "charge_live_gpu_api_v1_live_gpu_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "background",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Background",
+              "type": "boolean"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -67785,6 +68016,23 @@
               "format": "uuid",
               "title": "Scene Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sceneGroup",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Scenegroup"
             }
           }
         ],

@@ -51,7 +51,7 @@ for (const [width, height] of [
     const jobs: Job[] = [];
     const requests: Request[] = [];
     let finish = false;
-    await page.route(new RegExp(base + "(?:/|$)"), (route) => {
+    await page.route(new RegExp(base + "(?:[/?]|$)"), (route) => {
       const req = route.request();
       expect(req.headers().authorization).toBeTruthy();
       const path = new URL(req.url()).pathname.slice(base.length);
@@ -95,6 +95,15 @@ for (const [width, height] of [
           modelVersion: null,
           errorCode: null,
           skipped: [],
+          context: {
+            slots: 128,
+            live: 1,
+            scan: 1,
+            photos: [
+              { source: "scan", sensorId: randomUUID(), revision: 1 },
+              { source: "live", sensorId: randomUUID(), offsetMs: -12 },
+            ],
+          },
           pictureUrl: null,
           realPhotoUrl: null,
           realPhotoOffsetMs: null,
@@ -133,6 +142,17 @@ for (const [width, height] of [
       ]) {
         const box = (await page.locator(selector).boundingBox())!;
         expect(box.y).toBeGreaterThanOrEqual(bar.y + bar.height);
+      }
+      if (["result", "history", "hidden-camera", "auto"].includes(name)) {
+        const context = page.getByRole("img", { name: /1 live, 1 scan, 126 empty/ });
+        await expect(context).toBeVisible();
+        const rect = (await context.boundingBox())!;
+        expect(rect.width).toBeGreaterThanOrEqual(256);
+        expect(rect.y).toBeGreaterThanOrEqual(bar.y + bar.height);
+        for (const selector of [".scan-status", ".after-stop"]) {
+          const control = (await page.locator(selector).boundingBox())!;
+          expect(rect.y + rect.height).toBeLessThanOrEqual(control.y);
+        }
       }
       await page.screenshot({ path: `test-results/draw-view/${width}-${name}.png` });
     };

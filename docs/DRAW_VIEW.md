@@ -9,6 +9,22 @@ camera-to-place [x, y, z, qx, qy, qz, qw]. In `tools/live/draw/contract.py`,
 Pixel centres start at (0.5, 0.5). Add 0.5 to OpenCV principal coordinates
 before scaling. Depth is planar Z in metres, zero unknown.
 
+Fixed cameras register against place-space keyframes. Phones contribute live
+poses only with measured registration or relocalization. When one is present,
+open the place frame unless the newest scan is still recording. Use the
+snapshot's recent room discovery when available, including for a gallery
+render. In the room, the first fresh placed camera can still select the place
+until the viewer interacts. Losing a stream leaves that choice alone.
+
+An approximate group, even when laid over the place for alignment, disables
+both submission modes. A group change ends Auto. The browser sends the shown
+group as the optional `sceneGroup` query parameter on submission. Old APIs
+ignore it. The reservation lock query also checks the supplied group against
+current scans. A pose alone from an older client cannot
+identify a group. Without a measured anchor, a visible approximate scan
+also blocks Draw when registration ended as `unregistered`. Fixed cameras
+alone still qualify.
+
 After a queued response the browser sends `{}` on the reliable
 `draw-ready` topic in the existing place room. Viewer grants already
 allow data. A notice carries no job information or authority. The worker
@@ -36,13 +52,26 @@ frame still works. The worker drains video continuously, converting to RGB only
 from claim through instant + 1 second. It releases the 192 MiB ring after
 collection.
 
-The worker stays warm for 60 seconds after an automatic draw. It renews
+Only viewer tokens with the API’s immutable `draw=1` attribute can start
+or renew preparation. It uses the same owner check as the Draw routes.
+Older tokens still support draws on demand.
+
+Opening the view starts the same bounded ring before a claim. It renews
 the six-second Watch boost every four seconds and keeps up to two seconds
 of frames in the same 192 MiB budget. A claim with `warm: true` puts the
 instant one second before claim, so the full matching window has elapsed.
 The API stores `lead_ms` in the request JSON. Missing fields on workers or
 rows mean +4000 ms. Cooling discards the ring and prepared live inputs
-and ends boost renewals.
+and ends boost renewals. At first fill, wait on frame arrivals for up to
+two seconds before claiming. The warm window ends at claim, so a later
+exposure cannot be substituted. Follow the returned instant even if an
+older API ignores the hint. Workers without the hint still get +4 s.
+Without presence notices, Auto retains the previous 60 s cooldown.
+
+An unknown sensor joining or publishing video triggers a shared roster read.
+During selection the worker pauses the ring through calibration reads.
+It keeps raw planes and a sharpness score, converting on one separate
+thread and converting selected frames again for use.
 
 On either path the ring picks the nearest sharp frame
 within ±1 second, earlier on ties. It uses clock-corrected sender timestamps,
@@ -69,7 +98,8 @@ once, bilinear RGB and nearest depth, without border extension.
 Opening the enabled photo view sends [room notices](live-protocol.md#control-and-memory).
 The first active viewer starts one snapshot and its previews. Renewals keep
 the scan for all viewers without HTTP polling. Reopens coalesce within 20 s.
-No claim, video boost, depth service or paid work starts here.
+No extra claims or job reads. Opening also starts Watch and can buy an
+empty depth call. It cannot submit a picture.
 
 A draw shares an outstanding snapshot GET or checks the current snapshot.
 It joins the preview read if the filtered cache key matches. Hiding a fixed
@@ -83,6 +113,50 @@ speculation below 768 MiB available to the host or cgroup. The last viewer
 leaving, going idle or expiring cancels unused work and frees the cache.
 An active draw finishes first. With no viewer, automatic draws keep their
 scan through cooldown.
+
+### Depth readiness and cost
+
+Use the existing 20 s viewer notices to stay inside the 30 s scale-down
+window. Two manual draws saw starts of 6.5 s from a memory snapshot
+and 19.5 s loading from disk and writing a new snapshot. The GPU is
+already paid through the next notice after a successful touch.
+Opening alone would leave the next change after 30 s cold. The notices
+do not distinguish movement from resting. Coalesce viewers within 18 s,
+skip during a draw or for 9 s after real depth, and stop on last close,
+disconnect, inactivity or 60 s notice expiry. Close returns a pending grant
+unused. An empty call already dispatched finishes and settles normally.
+For a lost reply, timeout or cancellation after dispatch, charge at least
+60 s from dispatch plus the 30 s tail, using elapsed time if longer.
+This applies to live 3D calls too.
+
+Require a recent RGB frame notice for a registered non-phone camera
+without depth in the existing roster and no local scan. The empty call
+uses a separate one-shot lease on the same meter. It reserves once and
+settles immediately, at most three pairs of budget writes per normal
+open minute. A refusal stops speculative requests until a reopen or real
+depth succeeds. The optional `background=true` query on `POST /live/gpu`
+makes admission yield to any outstanding reservation and protects the
+last 180 s of the daily allowance. All four foreground slots remain available.
+Older APIs ignore `background=true` and count the start against the shared slots and cap.
+A draw joins the running GPU start for up to the deployed call limit
+of 60 s. It authorizes and settles independently, so it skips the
+speculative budget round trips (each limited to 5 s).
+
+At [Modal list rates](https://modal.com/pricing) recorded in
+[providers.py](../tools/pipeline/providers.py) in September 2026,
+$0.000222/s L4 + 2 × $0.0000131/s CPU + 16 × $0.00000222/s memory
+is $0.00028372/s or **$0.0170 per open minute** at reserved resources.
+A simulated disk start with immediate close after completion costs about
+$0.0142 including the call and idle time (19.5 + 0.5 + 30 s). For a single
+unattended opening, 15 normal touches through 280 s cost about $0.088.
+In the worst case a final call starts at the five-minute boundary and
+runs the full 60 s before the 30 s tail. That gives 300 + 60 + 30 = 390 s
+of continuous occupancy, or 390 × $0.00028372 ≈ **$0.111**.
+Activity extends the opening indefinitely.
+There is no fixed maximum for an active viewer across days. The default
+shared daily allowance is 7,200 estimated seconds (about $2.04).
+A lost settlement can debit the whole 180 s reservation. Estimates
+assume one container and exclude Atlas.
 
 ## Choosing photos
 
@@ -179,9 +253,25 @@ pixels replace the colour even when the depth still fits. Reuse an estimate
 only for the same calibration version, resolution and window when the
 whole-frame change from the original estimate stays below the threshold
 used by Auto. A different scan invalidates the scale fit. Moving cameras
-and measured depth bypass this cache. No GPU calls run between draws.
-Capture, scan reads and approved depth overlap. Winning originals can
-download during depth estimation.
+and measured depth bypass this cache.
+
+Send all windows needing estimates in selection order in one dense call,
+with one lease and one meter entry. DA3METRIC runs separately for each
+JPEG because equal input sizes do not establish equality under joint
+inference. Each numbered array (`metric_raw_0`, `metric_raw_1`, …) keeps
+its own native resolution. A single JPEG still returns `metric_raw`.
+An older server returns that same key for a joint prediction across
+several JPEGs. Discard it, request each window separately and stay
+on single-window calls for that connection. Live 3D uses the separate
+`dense=False` path.
+
+Auto reads the target, roster and scan concurrently. With all fixed live
+windows guaranteed to fit, the same exact target, projections and scan
+can reuse the guide, visibility and winning scan windows. Rank current
+live pixels and check sources again. Reuse assembled scan pixels only
+for the same revision, geometry and window. Fit live scales while decoding
+and filling scans. Pack Atlas locally while waiting for the slot and
+authorization. Submission still requires both.
 
 ## Auto
 
@@ -234,6 +324,8 @@ Use the returned camera for the held PNG, generation and overlay.
 collection or drawing and one waiting. A new automatic request replaces
 the waiter under the reservation lock and releases its reservation. A
 retry with the same key reads the original job, including on old rows.
+Deleting a source scan hides the picture from history, reads, cancellation
+and retries. The key stays reserved until purge.
 The API rejects automatic requests with a hidden camera. Cancellation
 before authorization costs zero. An authorized automatic draw finishes
 and settles normally even if its viewer leaves.
@@ -267,9 +359,23 @@ Job reads check the loaded row first. Only an overdue active job triggers
 the expiry update, which checks the deadlines again in the database.
 Manual draws report `step` and elapsed `stepSeconds` on step changes and
 heartbeats. A refused report against an older API retries with just the
-lease. Auto keeps step timings in the worker log and sends only the lease
-on heartbeats. Failed jobs retain `failedStage` alongside the failed status
+lease. Auto sends only the lease on heartbeats and includes step timings
+in authorization and settlement. Failed jobs retain `failedStage` alongside the failed status
 and stage.
+
+## Picture context
+
+A claim with `recordContext` accepts up to 128 photo references at authorization.
+The existing job JSON holds the ordered references and counts. Each window gets
+a slot with its source kind, sensor ID and either a scan revision or a signed
+live offset in milliseconds. Atlas places scans before live photos. WorldVerse
+keeps reference file order even when the path starts at a later photo.
+The picture bar shows live in green and scan in amber. Older jobs have no bar.
+
+An older worker can omit the record. A worker with an older claim leaves out
+both the record and the new timings. If a rollout switches API versions and
+rejects these fields with 400 or 422, retry just the refused write on the same
+lease. A purge removes the record if the job survives deletion of a source.
 
 ## Atlas privacy
 
@@ -307,7 +413,7 @@ cost and leftovers.
    hand-over. Verify that Alembic reports a single head. Keep
    existing room, private storage and wake settings. Verify `LIVE_GPU_DAILY_SECONDS`
    allows dense depth.
-2. Deploy `infra/modal/live_vision.py` for its additive dense option. For
+2. Deploy `infra/modal/live_vision.py` for independent dense estimates in one call. For
    WorldVerse, follow the [weight checks and fill](WORLDVERSE.md) before
    deploying `infra/modal/worldverse.py`. Match `WORLDVERSE_APP` on both sides.
 3. Roll out the scene-room services image with the supervisor and workers.
@@ -331,6 +437,7 @@ To undo, clear `DRAW_MODELS`, drain or cancel jobs, then set `DRAW_VIEW=off`.
 Restore the prior web and bridge builds and scene services image, remove
 draw-only worker settings, restore live vision and stop the new WorldVerse
 app. Remove its `<app name>-inbox` volume and keep the weights for rollback.
+Finish running pictures before undoing the API. Older versions can reject retries with saved context.
 Restore prior API settings and image.
 Leave the additive table in place to retain history. Downgrading past 0075
 drops it and requires a backup first.
@@ -364,8 +471,9 @@ PYTHONPATH="$before/tools/live" heavy uv run python -P sim/draw_bench.py --auto
 
 The simulation measures claim through finish with three fixed 1280×720
 cameras, 400 scan photos, 320,000 triangles and 150 ms per preview.
-The depth stand-in waits 250 ms per call and the picture stand-in waits
-5 s. HTTP controls and settlement stay in memory. Step durations overlap.
+The depth stand-in now waits 0.5 s for one call plus 0.08 s per extra
+window. The historical runs below used 250 ms per window. The picture
+stand-in waits 5 s. HTTP controls and settlement stay in memory. Step durations overlap.
 For request-to-claim time add either 50 ms for a simulated room notice
 or two seconds for arrival halfway between polls. Both totals use the
 same measured work. Neither includes browser rest, result polling or decode.
@@ -389,7 +497,72 @@ reading the scan. Repeat 9.03/14.07 s before and 1.36/6.38 s with Auto.
 Repeats reuse live depth because the simulated cameras do not change. When
 they do, live depth took about 0.8 s for three cameras.
 
-### Opening the view early
+### First manual picture with six fixed-camera windows
+
+Run `heavy uv run python -m sim.draw_bench --profile --manual --scans 200 --live 6`.
+The default models a 19.5 s disk start. Use `--cold 6.5` for snapshot restore
+and `--lead 0` to click immediately instead of waiting 12 s after opening.
+Both starts were observed in production. Their relative frequency is unknown.
+
+Simulated seconds on a shared host, one run per case, with the scan already
+indexed. Totals run from enqueue through the settlement notice. The empty
+start overlaps other work. With a disk start, the previous 15 s timeout
+forced the simulated first real call to start over.
+
+| Start    | Open before click | Depth before | Depth after | Total before | Total after |
+| -------- | ----------------: | -----------: | ----------: | -----------: | ----------: |
+| Snapshot |              12 s |         3.40 |        1.28 |        22.99 |       17.12 |
+| Disk     |              12 s |        24.70 |        8.02 |        40.53 |       23.63 |
+| Disk     |               0 s |        36.66 |       20.06 |        52.27 |       35.44 |
+
+The simulation uses 0.5 s per call (`--modal`) and 0.08 s for each extra
+inference, based on observed ranges of 0.4–0.6 s per single-window call and
+0.06–0.1 s of GPU work. Six calls become one, so simulated warm service
+time falls from 6 × 0.5 = 3 s to 0.5 + 5 × 0.08 = 0.9 s. The larger
+reply's transfer time has not been measured. Compare `live_depth` directly.
+In the snapshot runs, scan photo assembly alone varied from 5.20 to 1.52 s.
+The bench excludes budget requests, browser display and subsequent cleanup.
+
+### Draw latency with inline pictures (historical, before grouped depth calls)
+
+Three 2304×1296 simulated fixed cameras, 320k triangles, scan already
+indexed, 12 s open before requesting. The repeat changes low colour bits
+at the same target. Steps overlap, especially selection and depth.
+
+| Worker | Draw        | Photos | Capture | Read | Depth | Choose | Assemble | Model | Finish | Total |
+| ------ | ----------- | -----: | ------: | ---: | ----: | -----: | -------: | ----: | -----: | ----: |
+| Before | Manual      |     10 |    5.80 |  .41 | 11.52 |   1.12 |     1.86 | 12.34 |    .79 | 33.06 |
+| Before | Auto first  |      6 |    5.62 |  .15 |  3.53 |   1.77 |     1.31 |  6.03 |    .66 | 17.80 |
+| Before | Auto repeat |      6 |     .28 |  .15 |   .06 |   1.49 |      .25 |  5.39 |    .64 |  8.52 |
+| After  | Manual      |     10 |     .40 |  .40 |  1.07 |    .69 |      .60 | 12.33 |    .77 | 15.92 |
+| After  | Auto first  |      6 |     .19 |  .19 |   .88 |    .93 |     1.18 |  5.50 |    .64 |  9.06 |
+| After  | Auto repeat |      6 |     .28 |  .28 |   .05 |   .002 |      .01 |  5.31 |    .65 |  6.78 |
+| After  | Auto moved  |      6 |     .17 |  .17 |   .04 |    .60 |      .26 |  5.33 |    .66 |  7.52 |
+
+These are single shared-host runs with simulated services. Production
+reported 33 s with nine photos and 7–8 s for repeat Auto. The model
+column includes transport and local work. **Guesses** are 125 ms API
+round trip, 50 ms per notice, 250 ms per warm depth call, 10.4 s extra
+cold (2.6 s for partially warm Auto), 25 Mbit/s, a 1.2 MB padded JPEG
+response and 11 s manual or 4.2 s Auto generation. Production bandwidth,
+slot contention and time available before clicking are unknown.
+No calibration history was needed.
+The prior manual run had a longer scan read in production (1.3 s).
+The bench excludes the budget round trips, provider deletion and display.
+Use `--api`, `--modal`, `--cold`, `--mbps`, `--picture-kb`, `--atlas`,
+`--lead`, `--live` and `--camera` to vary these inputs.
+
+Before, repeat Auto spent 1.49 s choosing and .25 s assembling.
+After, of 6.78 s, Atlas generation took **4.23 s**, input upload .40 s,
+response .52 s and finish .65 s. Enqueue, claim, authorization and the
+operation ID took .13 s each, both notices .10 s together. The roster,
+target and snapshot overlapped (.28 s), rectification took .03 s and
+encoding .16 s (.08 s log depth, overlapping authorization). No slot wait.
+Output decode took .007 s. The 10 s manual and 4–5 s repeat targets
+are outside this scenario even before local processing. Moving the target
+reruns selection. Opening late can add the unfinished startup time.
+
+### Opening the view early (historical, before video and GPU warm-up)
 
 Run `HEAVY_CPUS=1 HEAVY_MEM=4G heavy uv run python -m sim.draw_bench --early ready`
 from `tools/live`. Repeat with `joining`, `alone`, `normal` and `low`. Each run
@@ -428,7 +601,7 @@ frames (39.3 of 44.0 fps). Low priority was not repeated there. It took
 Opening the photo view adds one snapshot (11 queries) and the selected
 scan's previews once per cold open. The table excludes that initial read.
 
-Estimated Atlas traffic per minute using measured Postgres queries per
+Historical Atlas traffic per minute before depth readiness and scan-window reuse using measured Postgres queries per
 API call. Assume one warm draw every 12 seconds with notices, one visible
 thumbnail, one deletion check and one idle poll between draws. The timing
 bench uses a stand-in and excludes provider cleanup.

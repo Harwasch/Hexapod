@@ -736,3 +736,71 @@ test("open view renews slowly until hidden, idle or closed", async () => {
   expect(send.mock.calls).toEqual([[true], [false]]);
   expect(fetcher).toHaveBeenCalledTimes(2);
 });
+
+test("changing groups stops Auto, cancels preparation and disables both ways to submit", async () => {
+  const group = crypto.randomUUID();
+  fetcher.mockResolvedValueOnce(Response.json(status)).mockResolvedValueOnce(Response.json([]));
+  const { rerender } = render(<DrawView place={place} group={group} view={view} />);
+  await advance();
+  fetcher.mockResolvedValueOnce(Response.json({ ...active, automatic: true }));
+  await click("Auto");
+  await advance(500);
+  expect(fetcher.mock.calls.at(-1)?.[0]).toBe(base + "?sceneGroup=" + group);
+  fetcher.mockResolvedValueOnce(Response.json({}));
+  rerender(<DrawView place={place} view={view} group="other" aligned={false} />);
+  await advance(5000);
+  expect(button("Draw this view")).toBeDisabled();
+  expect(button("Auto")).toBeDisabled();
+  expect(button("Auto")).toHaveAttribute("aria-pressed", "false");
+  expect(screen.getByText("Not lined up")).toBeVisible();
+  await click("Draw this view");
+  await click("Auto");
+  rerender(<DrawView place={place} group={group} view={view} />);
+  await advance(2000);
+  expect(button("Auto")).toHaveAttribute("aria-pressed", "false");
+  expect(
+    fetcher.mock.calls.filter(([, spec]) => spec.method === "POST").map(([url]) => url),
+  ).toEqual([base + "?sceneGroup=" + group, base + "/jobs/" + id + "/cancel"]);
+});
+
+const context: NonNullable<Job["context"]> = {
+  slots: 128,
+  live: 2,
+  scan: 1,
+  photos: [
+    { source: "live", sensorId: sensor, offsetMs: -20 },
+    { source: "scan", sensorId: sensor, revision: 9 },
+    { source: "live", sensorId: sensor, offsetMs: 15 },
+  ],
+};
+test.each(["manual", "history", "Auto"])(
+  "the %s bar shows ordered slots only on a recorded picture",
+  async (mode) => {
+    const recorded = { ...job, context };
+    await mount([recorded, { ...job, id: crypto.randomUUID() }]);
+    const bar = () => screen.queryByRole("img", { name: /2 live, 1 scan, 125 empty of 128/ });
+    expect(bar()).toBeNull();
+    if (mode === "history") {
+      fetcher.mockResolvedValueOnce(new Response("picture"));
+      await click("Atlas 1");
+    } else {
+      fetcher
+        .mockResolvedValueOnce(Response.json({ ...recorded, automatic: mode === "Auto" }))
+        .mockResolvedValueOnce(Response.json(status))
+        .mockResolvedValueOnce(new Response("picture"));
+      await click(mode === "Auto" ? "Auto" : "Draw this view");
+      await advance(500);
+    }
+    expect(bar()).toBeVisible();
+    expect(bar()?.textContent).toBe("");
+    const paths = bar()!.querySelectorAll("path");
+    expect(paths).toHaveLength(3);
+    expect(paths[0]?.getAttribute("d")).toMatch(/^M0 .*M6 /);
+    expect(paths[1]?.getAttribute("d")).toMatch(/^M3 /);
+    expect(paths[2]?.getAttribute("d")?.match(/M/g)).toHaveLength(125);
+    fetcher.mockResolvedValueOnce(new Response("earlier"));
+    await click("Atlas 2");
+    expect(bar()).toBeNull();
+    expect(screen.queryByRole("img", { name: /Context photos/ })).toBeNull();
+  },
+);

@@ -15,6 +15,8 @@ export interface Shown {
   /** Empty while all of the place is drawn together. */
   choices: readonly SceneChoice[];
   current: string | null;
+  /** Whether the stage camera is in the place frame, including single-group places. */
+  aligned: boolean;
   /** Sensors whose surfaces and photos are not drawn. */
   hidden: ReadonlySet<string>;
 }
@@ -38,6 +40,42 @@ export function publisher(id: string) {
   return kind === "mesh" || kind === "kf" || kind === "real" ? second : undefined;
 }
 
+interface Camera {
+  id: string;
+  kind?: string;
+  calibration?: Snapshot["sensors"][number]["calibration"];
+}
+
+// Match draw.placed and draw.placed_phones. Fixed cameras register against
+// place-space keyframes. A phone needs its own measured tracking transform.
+export function placedCamera(sensor: Camera, scans: readonly Scan[]) {
+  if (sensor.kind === "phone")
+    return scans.some(
+      (s) =>
+        s.sensorId === sensor.id &&
+        ["new", "matched", "confirmed", "moved", "relocalized"].includes(s.result) &&
+        (s.placement === "locked" || s.placement === "relocalized"),
+    );
+  const cal = sensor.calibration;
+  return (
+    cal?.registration === "registered" &&
+    !!cal.resolution &&
+    Math.min(...cal.resolution, ...cal.intrinsics.slice(0, 2)) > 0
+  );
+}
+
+export function liveCamera(snapshot: Snapshot) {
+  const present = new Set(snapshot.presentSensorIds);
+  return (
+    !!present.size &&
+    snapshot.sensors.some((s) =>
+      [s.id, ...(s.aliases ?? [])].some(
+        (id) => present.has(id) && placedCamera({ ...s, id }, snapshot.scans ?? []),
+      ),
+    )
+  );
+}
+
 const groupOf = (scan: Scan) => scan.sceneGroup ?? scan.id;
 const older = (a: Scan, b: Scan) =>
   Date.parse(a.startedAt) - Date.parse(b.startedAt) || (a.id < b.id ? -1 : 1);
@@ -45,23 +83,39 @@ const older = (a: Scan, b: Scan) =>
 /**
  * A scan placed by compass and GPS alone can be metres and any turn off. Drawn over the
  * place it reads as a second, broken room, so such a scene is only ever drawn by itself.
- * Without a choice, the newest scan with something to see decides.
+ * A recording follows the newest scan as it grows. Otherwise, a placed camera
+ * favours the place frame over the newest visible scan.
  */
 export function shownScenes(
   scans: readonly Scan[],
   elements: readonly Element[],
   asked: Asked | null,
+  preferPlace = false,
 ): Shown {
   const placed = scans
     .filter((s) => s.sensorId && s.result !== "pending" && s.result !== "unregistered")
     .sort(older);
   // place_graph.anchor_of: the oldest scan measured into the place frame.
   const anchor = placed.find((s) => s.placement === "locked") ?? placed[0];
-  if (!anchor) return { choices: [], current: null, hidden: NONE };
+  if (!anchor) {
+    // History also draws approximate visits that stopped before registration.
+    // They do not create a new choice or change which elements are visible.
+    const loose = scans.some(
+      (s) =>
+        s.sensorId &&
+        s.result === "unregistered" &&
+        s.placement === "approximate" &&
+        (!s.stoppedAt || elements.some((e) => publisher(e.id) === s.sensorId)),
+    );
+    return { choices: [], current: null, aligned: !loose, hidden: NONE };
+  }
   const main = groupOf(anchor);
   const loose = new Set(placed.filter((s) => s.placement === "approximate").map(groupOf));
+  // With no locked anchor the fallback can itself be GPS-only. One measured scan is
+  // enough: the worker leaves the approximate ones out by themselves.
+  const aligned = placed.some((s) => groupOf(s) === main && s.placement !== "approximate");
   loose.delete(main);
-  if (!loose.size) return { choices: [], current: main, hidden: NONE };
+  if (!loose.size) return { choices: [], current: main, aligned, hidden: NONE };
   const members = new Map<string, Scan[]>([[main, []]]);
   for (const scan of placed) {
     const key = loose.has(groupOf(scan)) ? groupOf(scan) : main;
@@ -80,13 +134,19 @@ export function shownScenes(
   const newest = placed.findLast(visible);
   const picked = choices.find((c) => c.key === asked?.key);
   const automatic = choices.find((c) => newest?.sensorId && c.sensors.has(newest.sensorId));
-  const current = picked ?? automatic ?? choices.find((c) => c.aligned);
+  const place = choices.find((c) => c.aligned);
+  const current = picked ?? (preferPlace && newest?.stoppedAt ? place : automatic) ?? place;
   const hidden = new Set(
     choices
       .filter((c) => c !== current && !(picked && asked?.over && c.aligned))
       .flatMap((c) => [...c.sensors]),
   );
-  return { choices, current: current?.key ?? null, hidden: hidden.size ? hidden : NONE };
+  return {
+    choices,
+    current: current?.key ?? null,
+    aligned: aligned && current === place,
+    hidden: hidden.size ? hidden : NONE,
+  };
 }
 
 export const newestScan = (scans: readonly Scan[]) =>

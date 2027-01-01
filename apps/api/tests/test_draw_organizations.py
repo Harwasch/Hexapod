@@ -208,6 +208,7 @@ def test_draw_evidence(api: TestClient, db: Session, field: str) -> None:
     db.commit()
     assert api.get(url + "/jobs", headers=h).json() == []
     assert api.post(url + "/claim", headers=worker, json={"warm": True}).json() is None
+    assert api.post(f"{url}/jobs/{row.id}/cancel", headers=h).status_code == 404
 
 
 def test_draw_lifecycle(

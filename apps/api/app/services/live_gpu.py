@@ -30,7 +30,9 @@ CALL_SECONDS = 180
 MAX_CALLS = 4
 
 
-def reserve(row: LiveGpuDay, now: datetime, cap: float, key: UUID) -> GpuState:
+def reserve(
+    row: LiveGpuDay, now: datetime, cap: float, key: UUID, *, background: bool = False
+) -> GpuState:
     if cap <= 0:
         return "off"
     # A dead worker's call stops counting once its time is over.
@@ -39,11 +41,22 @@ def reserve(row: LiveGpuDay, now: datetime, cap: float, key: UUID) -> GpuState:
         for k, until in (row.reservations or {}).items()
         if datetime.fromisoformat(until) > now
     }
-    if len(running) >= MAX_CALLS:
+    # Speculative starts yield even to a single scan and leave the last
+    # reservation available for real work. Both checks run under the day lock.
+    # At most one speculative reservation. Keep the UUID -> ISO map readable
+    # by previous APIs, using the spare single-call column to identify it.
+    foreground = sum(key != str(row.reservation) for key in running)
+    if foreground >= MAX_CALLS or (background and running):
         return "busy"
     until = now + timedelta(seconds=CALL_SECONDS)
-    if now.date() != row.day or until.date() != row.day or row.seconds + CALL_SECONDS > cap:
+    if (
+        now.date() != row.day
+        or until.date() != row.day
+        or row.seconds + (2 if background else 1) * CALL_SECONDS > cap
+    ):
         return "capped"
+    if background or str(row.reservation) not in running:
+        row.reservation = key if background else None
     row.reservations = running | {str(key): until.isoformat()}
     row.seconds += CALL_SECONDS
     row.calls += 1
@@ -52,6 +65,8 @@ def reserve(row: LiveGpuDay, now: datetime, cap: float, key: UUID) -> GpuState:
 
 def settle(row: LiveGpuDay, key: UUID, seconds: float) -> None:
     if str(key) in (row.reservations or {}):
+        if row.reservation == key:
+            row.reservation = None
         row.seconds = max(0.0, row.seconds - CALL_SECONDS) + seconds
         # A new dict: SQLAlchemy does not see a change inside one.
         row.reservations = {k: v for k, v in row.reservations.items() if k != str(key)}
@@ -91,6 +106,7 @@ def charge(
     calls: int = 0,
     *,
     day: date | None = None,
+    background: bool = False,
     reserve_id: UUID | None = None,
     settle_id: UUID | None = None,
 ) -> GpuBudget:
@@ -106,7 +122,9 @@ def charge(
     if booking:
         row = db.get_one(LiveGpuDay, result.day, populate_existing=True)
         if reserve_id is not None:
-            admission = reserve(row, result.checked_at.astimezone(UTC), cap, reserve_id)
+            admission = reserve(
+                row, result.checked_at.astimezone(UTC), cap, reserve_id, background=background
+            )
         elif settle_id is not None:
             settle(row, settle_id, seconds)
         used = row.seconds

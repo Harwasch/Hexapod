@@ -2,16 +2,16 @@
 
 from collections.abc import Iterable
 from datetime import timedelta
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import aliased
 
 from app.api.deps import DbSession, RequireWriteToken, SettingsDep, Storage
 from app.api.gate import caller_of
-from app.api.v1.scenes import SnapshotReader, scene, sensor, snapshot
+from app.api.v1.scenes import SnapshotReader, draw_enabled, draw_owner, scene, sensor, snapshot
 from app.config import get_settings
 from app.models import Capture
 from app.models.account import FOUNDER_ACCOUNT_ID, Account
@@ -38,13 +38,12 @@ def enabled(
         # The original lease may finish provider cleanup even after the room closes.
         # Non-settlement progress below still requires the active room.
         return
-    if settings.draw_view != "owner" or scene(db, scene_id).owner_id != FOUNDER_ACCOUNT_ID:
+    if not draw_enabled(settings, scene(db, scene_id)):
         raise NotFoundError("draw", scene_id)
 
 
 def founder(request: Request) -> None:
-    caller = caller_of(request)
-    if caller.kind not in ("operator", "customer") or caller.owner_id != FOUNDER_ACCOUNT_ID:
+    if not draw_owner(caller_of(request)):
         raise ForbiddenError("Founder only")
 
 
@@ -122,11 +121,14 @@ def shown(db: DbSession, scene_id: UUID, rows: Iterable[DrawView]) -> list[DrawV
     return [row for row in rows if not gone.intersection(row.source_sensor_ids)]
 
 
-def find_shown(db: DbSession, scene_id: UUID, draw_id: UUID, *, lock: bool = False) -> DrawView:
-    row = find(db, scene_id, draw_id, lock=lock)
-    if not shown(db, scene_id, [row]):
-        raise NotFoundError("draw", draw_id)
+def require_shown(db: DbSession, row: DrawView) -> DrawView:
+    if (row.source_sensor_ids or audit.enabled(db)) and not shown(db, row.scene_id, [row]):
+        raise NotFoundError("draw", row.id)
     return row
+
+
+def find_shown(db: DbSession, scene_id: UUID, draw_id: UUID, *, lock: bool = False) -> DrawView:
+    return require_shown(db, find(db, scene_id, draw_id, lock=lock))
 
 
 def leased(
@@ -213,7 +215,12 @@ def draw_status(
 
 @router.post("", dependencies=owner, status_code=202)
 def request_draw(
-    request: Request, scene_id: UUID, value: s.DrawRequest, settings: SettingsDep, db: DbSession
+    request: Request,
+    scene_id: UUID,
+    value: s.DrawRequest,
+    settings: SettingsDep,
+    db: DbSession,
+    scene_group: Annotated[UUID | None, Query(alias="sceneGroup")] = None,
 ) -> s.DrawJob:
     decision = None
     if settings.rights and value.model == "atlas":
@@ -222,15 +229,15 @@ def request_draw(
         )
         if not decision:
             raise ForbiddenError("World Labs consent required.")
-    row = draw.reserve(db, settings, scene_id, value)
-    if decision and row in db.new:
+    row = draw.reserve(db, settings, scene_id, value, scene_group)
+    created = row in db.new
+    if created and decision:
         row.request = {**row.request, "draw_consent": str(decision.id)}
-    if settings.organizations:
-        if row in db.new:
-            db.flush()
-            audit.record(db, FOUNDER_ACCOUNT_ID, "draw.requested", row.id)
-        elif not shown(db, scene_id, [row]):
-            raise NotFoundError("draw", row.id)
+    if created and settings.organizations:
+        db.flush()
+        audit.record(db, FOUNDER_ACCOUNT_ID, "draw.requested", row.id)
+    # Resolve the key first, even when the original picture is now hidden.
+    require_shown(db, row)
     db.commit()
     if row.status == "queued":
         live_wake.WAKER.nudge(settings)
@@ -240,8 +247,7 @@ def request_draw(
 @router.post(one + "/cancel", dependencies=owner)
 def cancel_draw(scene_id: UUID, draw_id: UUID, db: DbSession) -> s.DrawJob:
     draw.expire(db, utcnow(), scene_id)
-    lookup = find_shown if audit.enabled(db) else find
-    row = lookup(db, scene_id, draw_id, lock=True)
+    row = find_shown(db, scene_id, draw_id, lock=True)
     # An automatic cancellation can race authorization. Let an authorized
     # worker settle normally even when the viewer has already moved on.
     if row.status == "drawing" and row.request.get("automatic"):

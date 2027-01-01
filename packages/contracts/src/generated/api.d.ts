@@ -10310,6 +10310,11 @@ export interface components {
              * Format: uuid
              */
             lease: string;
+            /**
+             * Recordcontext
+             * @default true
+             */
+            recordContext?: boolean;
         };
         /** DrawClaimRequest */
         DrawClaimRequest: {
@@ -10339,12 +10344,36 @@ export interface components {
             /** Unconfirmedassets */
             unconfirmedAssets: number;
         };
+        /** DrawContext */
+        DrawContext: {
+            /** Live */
+            live: number;
+            /** Photos */
+            photos: (components["schemas"]["DrawLivePhoto"] | components["schemas"]["DrawScanPhoto"])[];
+            /** Scan */
+            scan: number;
+            /** Slots */
+            slots: number;
+        };
+        /** DrawDiagnostics */
+        DrawDiagnostics: {
+            /**
+             * Step
+             * @enum {string}
+             */
+            step: "capture" | "read_scan" | "choose_photos" | "live_depth" | "scan_photos" | "authorize" | "model" | "finish";
+            /** Stepseconds */
+            stepSeconds: {
+                [key: string]: number;
+            };
+        };
         /** DrawFail */
         DrawFail: {
             /** Billed */
             billed: boolean;
             /** Costusd */
             costUsd?: number | null;
+            diagnostics?: components["schemas"]["DrawDiagnostics"] | null;
             /**
              * Errorcode
              * @enum {string}
@@ -10360,6 +10389,7 @@ export interface components {
         DrawFinish: {
             /** Costusd */
             costUsd: number;
+            diagnostics?: components["schemas"]["DrawDiagnostics"] | null;
             /**
              * Lease
              * Format: uuid
@@ -10395,6 +10425,7 @@ export interface components {
              * @default false
              */
             cleanupPending?: boolean;
+            context?: components["schemas"]["DrawContext"] | null;
             /** Costusd */
             costUsd: number | null;
             /**
@@ -10484,6 +10515,21 @@ export interface components {
                 [key: string]: number;
             } | null;
         };
+        /** DrawLivePhoto */
+        DrawLivePhoto: {
+            /** Offsetms */
+            offsetMs: number;
+            /**
+             * Sensorid
+             * Format: uuid
+             */
+            sensorId: string;
+            /**
+             * Source
+             * @constant
+             */
+            source: "live";
+        };
         /** DrawOperation */
         DrawOperation: {
             /**
@@ -10507,6 +10553,7 @@ export interface components {
             atlasFrames?: number | null;
             /** Calibrationversion */
             calibrationVersion?: number | null;
+            diagnostics?: components["schemas"]["DrawDiagnostics"] | null;
             /** Estimateusd */
             estimateUsd?: number | null;
             /**
@@ -10514,6 +10561,8 @@ export interface components {
              * Format: uuid
              */
             lease: string;
+            /** Photos */
+            photos?: (components["schemas"]["DrawLivePhoto"] | components["schemas"]["DrawScanPhoto"])[] | null;
             realPhotoCamera?: components["schemas"]["DrawCamera"] | null;
             /** Realphotooffsetms */
             realPhotoOffsetMs?: number | null;
@@ -10567,6 +10616,21 @@ export interface components {
              * @enum {string}
              */
             model: "atlas" | "worldverse";
+        };
+        /** DrawScanPhoto */
+        DrawScanPhoto: {
+            /** Revision */
+            revision: number;
+            /**
+             * Sensorid
+             * Format: uuid
+             */
+            sensorId: string;
+            /**
+             * Source
+             * @constant
+             */
+            source: "scan";
         };
         /** DrawScore */
         DrawScore: {
@@ -18848,6 +18912,8 @@ export interface components {
             elements: components["schemas"]["ElementRead"][];
             /** Events */
             events: components["schemas"]["SceneEventRead"][];
+            /** Presentsensorids */
+            presentSensorIds?: string[];
             /** Scans */
             scans?: components["schemas"]["ScanRead"][];
             scene: components["schemas"]["SceneRead"];
@@ -21092,14 +21158,18 @@ export type SchemaDrawCamera = components['schemas']['DrawCamera'];
 export type SchemaDrawClaim = components['schemas']['DrawClaim'];
 export type SchemaDrawClaimRequest = components['schemas']['DrawClaimRequest'];
 export type SchemaDrawCleanup = components['schemas']['DrawCleanup'];
+export type SchemaDrawContext = components['schemas']['DrawContext'];
+export type SchemaDrawDiagnostics = components['schemas']['DrawDiagnostics'];
 export type SchemaDrawFail = components['schemas']['DrawFail'];
 export type SchemaDrawFinish = components['schemas']['DrawFinish'];
 export type SchemaDrawJob = components['schemas']['DrawJob'];
 export type SchemaDrawLease = components['schemas']['DrawLease'];
+export type SchemaDrawLivePhoto = components['schemas']['DrawLivePhoto'];
 export type SchemaDrawOperation = components['schemas']['DrawOperation'];
 export type SchemaDrawProgress = components['schemas']['DrawProgress'];
 export type SchemaDrawRecovery = components['schemas']['DrawRecovery'];
 export type SchemaDrawRequest = components['schemas']['DrawRequest'];
+export type SchemaDrawScanPhoto = components['schemas']['DrawScanPhoto'];
 export type SchemaDrawScore = components['schemas']['DrawScore'];
 export type SchemaDrawSensor = components['schemas']['DrawSensor'];
 export type SchemaDrawSkipped = components['schemas']['DrawSkipped'];
@@ -31185,7 +31255,9 @@ export interface operations {
     };
     charge_live_gpu_api_v1_live_gpu_post: {
         parameters: {
-            query?: never;
+            query?: {
+                background?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -39632,7 +39704,9 @@ export interface operations {
     };
     request_draw_api_v1_scenes__scene_id__draw_post: {
         parameters: {
-            query?: never;
+            query?: {
+                sceneGroup?: string | null;
+            };
             header?: never;
             path: {
                 scene_id: string;

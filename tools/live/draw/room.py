@@ -3,18 +3,31 @@
 import asyncio
 import json
 import struct
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import replace
+from functools import partial
 
 import numpy as np
 from livekit import rtc
 
-from buildup.geometry import full_range_rgb
+from buildup.geometry import decoded_rgb, full_range_rgb
+from buildup.shape import PATH
+from buildup.track import KEPT, Mark
 from buildup.worker import Camera, VideoPairing, yuv_planes
-from draw.frames import Capture, Ring, Row
+from draw.frames import Capture, Planes, Ring, Row, Video
 from link import join, ms, post
 from protocol import Packet, offset
 from register.streams import FrameColors, follow_video
+
+
+def legacy_rgb(planes: Planes) -> np.ndarray:
+    # Preserve LiveKit's default conversion for senders without colour notices.
+    h, w = planes[0].shape
+    data = np.concatenate(planes, axis=None)
+    frame = rtc.VideoFrame(w, h, rtc.VideoBufferType.I420, memoryview(data))
+    rgb = frame.convert(rtc.VideoBufferType.RGB24)
+    return np.frombuffer(rgb.data, np.uint8).reshape(h, w, 3)
 
 
 class Room:
@@ -25,10 +38,20 @@ class Room:
         self.ring = Ring()
         self.until = 0
         self.roster: dict[str, Row] = {}
+        self.refresh: Callable[[str], asyncio.Task[None]] | None = None
         self.cameras: dict[str, Camera] = {}
         self.colors = FrameColors()
         self.clocks: dict[str, tuple[int, float]] = {}
         self.moving: dict[str, bool] = {}
+        # Where the live builder says a scanning phone really was (`path.v1`).
+        self.paths: dict[str, tuple[Mark, ...]] = {}
+
+    def connected(self, person: rtc.RemoteParticipant) -> None:
+        if person.identity.startswith("sensor:") and self.refresh:
+            sid = person.identity[7:]
+            if sid not in self.roster:
+                self.cameras.setdefault(sid, Camera())
+                self.refresh(sid)
 
     def leave(self, person: rtc.RemoteParticipant) -> None:
         if self.view and person.identity.startswith("viewer:"):
@@ -39,7 +62,35 @@ class Room:
             self.cameras.pop(sid, None)
             self.clocks.pop(sid, None)
             self.moving.pop(sid, None)
+            self.paths.pop(sid, None)
             self.ring.leave(sid)
+
+    @contextmanager
+    def pause(self) -> Iterator[Ring]:
+        # Detach the only buffered window. Neither renewal nor late packets can
+        # evict frames while a claim or its calibration reads are in flight.
+        ring = self.ring
+        paused = self.ring = Ring(budget=0)
+        try:
+            yield ring
+        finally:
+            if self.ring is paused:  # Close or cooldown may have discarded it.
+                self.ring = ring
+
+    def placed_rgb(self) -> set[str]:
+        """Existing roster and live room signals only. No speculative sensor GET."""
+        return {
+            sid
+            for sid, camera in self.cameras.items()
+            if camera.last_frame
+            and (not camera.received or ms() - camera.received < 6000)
+            and not camera.depths
+            and (row := self.roster.get(sid))
+            and row.get("kind") != "phone"
+            and (cal := row.get("calibration"))
+            and cal.get("registration") == "registered"
+            and cal.get("resolution")
+        }
 
     def corrected(self, sid: str, stamp: int) -> int:
         return round(stamp - self.clocks.get(sid, (0, 0))[1])
@@ -55,8 +106,16 @@ class Room:
             if p.participant and p.participant.identity.startswith("viewer:") and p.data == b"{}":
                 if p.topic == "draw-ready":
                     self.requested.set()
-                elif self.view:
+                elif self.view and getattr(p.participant, "attributes", {}).get("draw") == "1":
                     self.view(p.participant.identity, p.topic == "draw-open")
+            return
+        if p.topic == PATH:
+            if p.participant and p.participant.identity.startswith("worker:"):
+                with suppress(KeyError, TypeError, ValueError, OverflowError):
+                    sid, mark = Mark.read(p.data)
+                    marks = self.paths.get(sid, ())
+                    if not marks or mark.ms > marks[-1].ms:
+                        self.paths[sid] = (*marks[1 - KEPT :], mark)
             return
         if not p.participant or not p.participant.identity.startswith("sensor:"):
             return
@@ -82,8 +141,11 @@ class Room:
                         self.ring.add(sid, self.paired(raw, camera, stamp), now)
                 else:
                     camera.last_frame = int(notice["ms"])
+                    camera.received = now
             elif p.topic == "budget":
-                fixed = json.loads(p.data).get("fixed")
+                budget = json.loads(p.data)
+                camera.scanning = budget.get("level") == "Scan"
+                fixed = budget.get("fixed")
                 if isinstance(fixed, bool):
                     self.moving[sid] = not fixed
             elif p.topic in ("pose", "depth"):
@@ -122,9 +184,11 @@ class Room:
         pairing = VideoPairing(sid)
         camera = self.cameras.setdefault(sid, Camera())
         try:
+            if sid not in self.roster and self.refresh:
+                await asyncio.shield(self.refresh(sid))
             async for event in stream:
                 sensor = self.roster.get(sid)
-                if not self.until or not sensor or ms() > self.until:
+                if not self.until or not self.ring.budget or not sensor or ms() > self.until:
                     continue
                 phone = sensor["kind"] == "phone"
                 moving = phone or self.moving.get(sid, sensor["kind"] == "browser")
@@ -138,16 +202,19 @@ class Room:
                     continue
                 stamp = self.corrected(sid, remote)
                 orientation = None
+                planes = planes or yuv_planes(event.frame)
                 if phone:
                     orientation = (None, 0 if event.rotation else None)
-                    rgb = full_range_rgb(*(planes or yuv_planes(event.frame)))
+                    pixels = Video(planes, lambda p: full_range_rgb(*p))
+                elif color := self.colors.by_sensor.get(sid):
+                    pixels = Video(planes, partial(decoded_rgb, color=color))
                 else:
-                    rgb = self.colors.rgb(sid, event.frame)
+                    pixels = Video(planes, legacy_rgb)
                 frame = Capture(
-                    stamp, rgb, None, moving, sender_ms=remote, phone_orientation=orientation
+                    stamp, pixels, None, moving, sender_ms=remote, phone_orientation=orientation
                 )
                 self.ring.add(sid, self.paired(frame, camera, remote), ms())
-                del frame, rgb, planes
+                del frame, pixels, planes
         finally:
             await stream.aclose()
 
@@ -185,6 +252,7 @@ class Room:
         tasks: set[asyncio.Task] = set()
         follow_video(room, tasks, self.video)
         room.on("data_received", self.data)
+        room.on("participant_connected", self.connected)
         room.on("participant_disconnected", self.leave)
         try:
             await join(room, await post(scene + "/token", {"role": "worker"}), "draw")

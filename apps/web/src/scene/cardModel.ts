@@ -1,6 +1,6 @@
 import { placeHeaders, read, sceneBase, sceneHeaders } from "./api";
 import { isManifest } from "./lod";
-import { publisher, shownScenes } from "./placeScenes/shown";
+import { liveCamera, publisher, shownScenes } from "./placeScenes/shown";
 import { modelPrefix, type Element, type Snapshot } from "./store";
 
 export type SurfaceSource =
@@ -51,7 +51,7 @@ export async function cardModel(
   const { version } = snapshot.scene;
   const current = snapshot.elements.filter((e) => !e.supersededAt);
   // One room on the card: a scan that has not been lined up is not drawn over the others.
-  const { hidden } = shownScenes(snapshot.scans ?? [], current, null);
+  const { hidden } = shownScenes(snapshot.scans ?? [], current, null, liveCamera(snapshot));
   const active = current.filter((e) => !hidden.has(publisher(e.id) ?? ""));
   const candidates = [
     { kind: "agent", rows: active.filter(committed) },
