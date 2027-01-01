@@ -96,7 +96,7 @@
     private var samples = [FlightSample]()
     private var cloud = DroneCloud()
     private var generation = UUID()
-    var stage: DroneStage { display.flow.stage }
+    var stage: DroneStage { display.flow.shown }
     var simulated: Bool { services == nil || simulatedAircraft }
     var canSlide: Bool { services == nil || display.canLaunch }
     var isFixture: Bool { services == nil }

@@ -187,6 +187,7 @@
       case .wifi where finished(2.2): flow.saved()
       default: break
       }
+      flow.watch(now: time)
       if flow.stage != previous {
         elapsed = 0
         fraction = 0

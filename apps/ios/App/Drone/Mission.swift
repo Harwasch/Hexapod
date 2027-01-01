@@ -712,7 +712,7 @@ actor DroneMission {
   }
 
   private func refresh() async {
-    let previous = display.flow.stage
+    let previous = (display.flow.stage, display.flow.shown)
     await heed()
     let now = clock()
     if display.flow.stage == .ready {
@@ -725,8 +725,8 @@ actor DroneMission {
       display.picture = nil
       display.body = nil
       publish()
-    } else if display.flow.stage != previous || display.notice != notice.shown || display.canLaunch
-      || lookDown(now)
+    } else if (display.flow.stage, display.flow.shown) != previous
+      || display.notice != notice.shown || display.canLaunch || lookDown(now)
     {
       publish()
     }

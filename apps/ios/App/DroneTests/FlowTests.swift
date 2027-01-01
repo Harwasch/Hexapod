@@ -537,3 +537,60 @@ private func asked() throws -> (check: LandingCheck, question: LandingQuestion) 
   action()?()
   #expect(opened == 1)
 }
+
+/// In the air and exploring at 2 s.
+private func exploring() -> DroneFlow {
+  var f = placedFlow()
+  f.receive(sample(1), now: 1)
+  _ = f.slide(1, now: 1)
+  f.receive(sample(2, .flying), now: 2)
+  f.tracked(estimate(2), phase: .explore, now: 2)
+  return f
+}
+
+@Test func theTitleStaysWhileItHoversBetweenMoves() {
+  var f = exploring()
+  for i in 1...60 {
+    let now = 2 + Double(i) * 0.05
+    f.receive(sample(now, .flying), now: now)
+    f.tracked(estimate(now), phase: i % 10 == 0 ? .explore : .hover, now: now)
+    #expect(f.title == "Exploring")
+  }
+  #expect(f.stage == .explore)
+  f.receive(sample(5.1, .flying), now: 5.1)
+  f.tracked(estimate(5.1), phase: .goHome, now: 5.1)
+  #expect(f.title == "Returning")
+}
+
+@Test(arguments: [PoseEstimate.State.searching, .lost])
+func aMissingPositionIsSaidAfterASecond(state: PoseEstimate.State) {
+  var f = exploring()
+  func look(_ now: Double, _ pose: PoseEstimate) {
+    f.receive(sample(now, .flying), now: now)
+    f.tracked(pose, phase: .hover, now: now)
+  }
+  func blind(_ now: Double) { look(now, PoseEstimate(time: now, state: state)) }
+  // It blinks: 0.9 s without one, then one picture with it.
+  for start in [2.0, 3.0, 4.0] {
+    for i in 1...10 { blind(start + Double(i) * 0.09) }
+    #expect(f.title == "Exploring")
+    look(start + 0.95, estimate(start + 0.95))
+  }
+  for i in 0...10 { blind(5 + Double(i) * 0.1) }
+  #expect(f.title == "Exploring")
+  blind(6.1)
+  #expect(f.title == (state == .lost ? "Lock lost" : "Locking on") && f.shown == f.stage)
+  look(6.2, estimate(6.2))
+  #expect(f.title == "Exploring")
+}
+
+@Test func aLandingNeverWaitsForTheTitle() {
+  var f = exploring()
+  f.tracked(PoseEstimate(time: 2.1, state: .lost), phase: .hover, now: 2.1)
+  #expect(f.stage == .lost && f.title == "Exploring")
+  f.heed(landing: true, help: nil, now: 2.1)
+  #expect(f.shown == f.stage && f.title != "Exploring")
+  f = exploring()
+  f.stop()
+  #expect(f.title == "Stopping")
+}

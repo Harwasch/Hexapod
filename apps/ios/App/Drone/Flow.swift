@@ -144,8 +144,18 @@ struct DroneFlow: Sendable {
   private var stuck = false
   /// Why the guard is waiting for a person, while the screen says so.
   private(set) var help: FlightHelp?
+  /// What the drone was last seen doing. It hovers many times a second between two moves.
+  private var doing: DroneStage?
+  private var missing: Double?
+  private var gone = false
+  /// The stage for the screen. Without a position it says so only after a second, and a hover is part
+  /// of what the drone is doing. Nothing else waits, and a landing never does.
+  var shown: DroneStage {
+    guard [.lock, .lost].contains(stage), !interrupted, !gone, let doing else { return stage }
+    return doing
+  }
   /// The words at the top while flying.
-  var title: String { stage.waitsForPerson ? (help?.rawValue ?? stage.rawValue) : stage.rawValue }
+  var title: String { shown.waitsForPerson ? (help?.rawValue ?? shown.rawValue) : shown.rawValue }
   /// Landing a drone left over from an earlier run. There is no scan to save afterwards.
   private(set) var recovered = false
 
@@ -310,6 +320,23 @@ struct DroneFlow: Sendable {
   }
 
   mutating func refresh(now: Double) {
+    judge(now: now)
+    watch(now: now)
+  }
+
+  /// A position counts as missing from the first picture without one, or once the last is too old.
+  mutating func watch(now: Double) {
+    switch stage {
+    case .launch, .turn, .explore, .home: doing = stage
+    case .lock, .lost: break
+    default: doing = nil
+    }
+    let placed = tracking == .locked && stage != .lost
+    missing = placed || doing == nil || stage == .launch ? nil : missing ?? now
+    gone = missing.map { now - $0 > 1 } ?? false
+  }
+
+  private mutating func judge(now: Double) {
     guard stage.needsStop, !interrupted, let t = telemetry else { return }
     guard now >= lastClock && Self.fresh(t.receivedAt, at: now) else {
       stage = .lost
