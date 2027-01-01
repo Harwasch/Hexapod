@@ -24,6 +24,22 @@ struct ParallaxLeg {
   static let angle = 15 * Double.pi / 180
   static let yawRate = 0.09
 
+  /// Estimate where the bottom-centre ray's floor band starts, measured
+  /// across the leg. Leave one voxel for rounding at the corridor face.
+  /// This only ranks photographs. Oblique edge rays, slope and a change
+  /// in depth quality can still close a leg and must still be honoured.
+  static func floorPitch(
+    lens: Lens, height: Double, half: Double, relative: Double, bound: Double
+  ) -> Double {
+    guard height.isFinite, height > bound, half.isFinite, half > 0,
+      (0...0.25).contains(relative), bound.isFinite, bound >= 0,
+      lens.calibrated, (0.04...10).contains(lens.fy), (0...1).contains(lens.cy)
+    else { return 0 }
+    let lower = atan((1 - lens.cy) / lens.fy)
+    let edge = atan2((height - bound) * (1 - 2 * relative), half + Key.size + bound)
+    return max(-0.31, min(0, lower - edge))
+  }
+
   // Sine rule in the triangle formed by the object and the two optical
   // centres. A perpendicular step needs R tan(15°), not a fixed distance.
   static func baseline(ray: Point, along unit: Point) -> Double? {
@@ -200,6 +216,8 @@ struct Parallax {
     let other = Point(-axis.z, 0, axis.x)
     let right = Point(cos(yaw), 0, sin(yaw))
     var best: ParallaxLeg?
+    var steeper: ParallaxLeg?
+    let level = map.terrain[Key(camera.position).column] ?? map.padHeight
     for unit in [axis, -axis, other, -other] where abs((unit * right).sum()) >= 0.70 {
       if opposes(unit, at: now) { continue }
       let cap = sweep.speed(along: unit, request: 0.20, in: map)
@@ -215,6 +233,10 @@ struct Parallax {
             available: available, speed: speed)
         }
         guard cap >= speed else { continue }
+        let oblique = ParallaxLeg.floorPitch(
+          lens: lens, height: camera.position.y - level, half: corridor.box.x,
+          relative: map.rangeError, bound: pose.positionBound(age: now - pose.time))
+        let pitches = [oblique, -0.15, 0.0, -0.31]
         for n in 5...18 {
           let length = Double(n) * Key.size / 2
           if length > available { break }
@@ -223,7 +245,7 @@ struct Parallax {
             lastEnd.map({ (end - $0).length > Routes.spacing }) ?? true,
             corridor.permits(from: p, to: end, in: map)
           else { continue }
-          for pitch in [-0.31, -0.15, 0.0] where profile.gimbalRange.contains(pitch) {
+          for pitch in pitches where profile.gimbalRange.contains(pitch) {
             let front = Point(sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch))
             let up = right.cross(front)
             let start = camera.position
@@ -276,15 +298,18 @@ struct Parallax {
               from: end, yaw: heading, pitch: pitch, lens: lens)
             let fraction = Double(retained.count) / Double(points.count)
             let score = gain * fraction * (0.5 + support.score) / seconds
-            if score > (best?.score ?? 0) {
-              best = ParallaxLeg(
-                start: p, end: end, aim: aim, pitch: pitch, speed: speed,
-                score: score, samples: retained, corridor: corridor)
+            let leg = ParallaxLeg(
+              start: p, end: end, aim: aim, pitch: pitch, speed: speed,
+              score: score, samples: retained, corridor: corridor)
+            if pitch < oblique {
+              if score > (steeper?.score ?? 0) { steeper = leg }
+            } else if score > (best?.score ?? 0) {
+              best = leg
             }
           }
         }
       }
     }
-    return best
+    return best ?? steeper
   }
 }

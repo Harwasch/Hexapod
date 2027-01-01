@@ -89,3 +89,21 @@ private func motionSweep(_ speed: Double = 0, age: Double = 0.12) throws -> Brak
   #expect(!plan.opposes([0, 0, 1], at: 1.4))
   #expect(!plan.opposes(start - end, at: 3.4))
 }
+
+@Test func nearFloorBandIsPricedBeforeChoosingTheOblique() throws {
+  let lens = SimulatedWorld.lens
+  let lower = atan((1 - lens.cy) / lens.fy)
+  let h = 1.25, half = 0.95, sigma = 0.08, bound = 0.10
+  let pitch = ParallaxLeg.floorPitch(
+    lens: lens, height: h, half: half, relative: sigma, bound: bound)
+  func front(_ tilt: Double) -> Double {
+    (h - bound) * (1 - 2 * sigma) / tan(lower - tilt) - bound
+  }
+  #expect(front(-0.31) < half + Key.size)
+  #expect(pitch < 0 && pitch > -0.31)
+  #expect(front(pitch) >= half + Key.size - 1e-9)
+  #expect(ParallaxLeg.floorPitch(
+    lens: lens, height: h, half: half, relative: 0.11, bound: bound) > pitch)
+  #expect(ParallaxLeg.floorPitch(
+    lens: lens, height: .nan, half: half, relative: sigma, bound: bound) == 0)
+}
