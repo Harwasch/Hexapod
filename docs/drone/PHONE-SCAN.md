@@ -1,8 +1,100 @@
 # Opening phone scan · Swift simulation
 
-**Owner decision, 2027-01-01 17:08 UTC.** The person confirms the column. The phone can object. Measurement-based launch clearance is retired. The narrowest home sweep needed 67.658 cm (about 68 cm) on each side. Only 83 of 1,051,104 cells had even one complete view at zero added pose error. Both phone types captured distances in all 54 earlier scenes.
+**Owner decision, 2027-01-01 17:08 UTC.** The person confirms the column. The phone can object. Measurement-based launch clearance is retired. Both measured modes launched **0/44** with the new flow. The narrowest home sweep needed 67.658 cm (about 68 cm) on each side. Only 83 of 1,051,104 cells had even one complete view at zero added pose error. Both phone types captured distances in all 54 earlier scenes.
 Neither proved a complete shaft. Fixing the map also removed six simulated launches.
 The tracker and the map have separate vetoes.
+
+## The person confirms · simulation only
+
+The [inspection](../../apps/ios/Modules/DroneKit/Sources/DroneKit/LaunchInspection.swift) is a separate one-start record. It can never turn a ray, a missed detection, a confirmation or a mark into a free cell. No app switch is enabled.
+
+**Objections first.** Use 75 pictures in 14.8 s at 5 Hz, 256×192, focal length 128 px, horizontal blur and ±3 luma counts of noise. Require 75% sharp and lit, at least 12 pictures. Sample every seventh interior pixel. At least 4,150 samples must measure 32–246 and at least 25 of those have a two-pixel gradient ≥16. These are proposed gates. An unusable picture cannot complete a view. At least three consecutive usable frames support local parallax or a moving edge. Compare two early down-looking pictures on the pad plane. Depth contributes an additional veto only.
+
+[Blind trial](../../tools/drone/phone-scan/ObjectionTests.swift) uses the old 40 positions for comparison, plus 40 per object with new positions and backgrounds. The thresholds were frozen before the new scores. Eight box proxies, half the glass completely invisible. Stop the pass before the 8.5 cm phone envelope hits an object. Count an object only if an alarm ray intersects it, excluding invisible glass. An unrelated veto still blocks. Separately clear only the test column in 216 synthetic controls across homes, factory and ranch, three lighting gains and three wall treatments where walls exist.
+
+
+**Without LiDAR, treat the person as the only check.** Human reliability remains unmeasured. The picture cues missed 190/320 held-out objects and objected in 56/72 empty factories. A failed inspection blocks the button independently of an alarm. Do not count it as an object found.
+
+| Per 40 | Original pictures | Original + depth | Held parallax | Held edges | Held change | Held pictures found / missed | Held + depth found / missed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 mm wall-coloured cord | 12 | 37 | 5 | 8 | 1 | 11 / 29 | 39 / 1 |
+| Lamp | 21 | 32 | 10 | 7 | 0 | 12 / 28 | 36 / 4 |
+| Shelf edge | 11 | 36 | 21 | 11 | 0 | 24 / 16 | 39 / 1 |
+| Open door | 28 | 28 | 23 | 23 | 0 | 26 / 14 | 35 / 5 |
+| Hand proxy | 13 | 37 | 14 | 2 | 0 | 15 / 25 | 38 / 2 |
+| Glass shelf | 0 | 18 | 0 | 0 | 0 | 0 / 40 | 18 / 22 |
+| Pole | 29 | 35 | 12 | 16 | 0 | 22 / 18 | 39 / 1 |
+| Branch | 6 | 36 | 17 | 11 | 0 | 20 / 20 | 39 / 1 |
+| Found / 320 | 120 | 259 | 102 | 78 | 1 | 130 | 283 |
+| Empty vetoes / 216 | 60 | 61 | 17 | 57 | 0 | 60 | 61 |
+
+Parallax plus change found 103 with 17 empty vetoes, edges plus change 79 with 57, parallax plus edges 130 with 60. Depth alone found 283 with two. No post-hoc veto removed. Empty controls supplied 16,035/16,200 usable pictures. On positive held-out passes a further 35 picture vetoes and four combined vetoes missed the object they were meant to detect.
+
+In the separate wrong-confirmation model, 53 held-out objects intersected the calm vertical climb. Of those, 38 produced no picture veto and 23 no combined veto. Even after excluding phone encounters, six and three remained. Across silent collisions, the aircraft centre rose 21–115 cm before impact at 0.34–0.60 m/s, 0.009–0.029 J translational only. [Guard replay](../../apps/ios/Modules/DroneKit/Tests/DroneKitTests/LaunchInspectionTests.swift) held reported height at 40 cm, with or without 30 cm/s lateral drift for 1.3 s. Sticks stayed neutral. Drift initially returned blocked. Both requested landing at the eight-second takeoff timeout. Neither demonstrated an immediate stop or successful landing.
+
+
+**Motion.** Film the pad from above, lower to one side, look across while moving to the other side. Raise the phone, sweep back, tip up and withdraw. Keep the screen facing you. One hand moves 80 cm across at 31–98 cm above the starting centre. The shorter reach simulations use 68 or 56 cm travel and peak at 88 or 78 cm. A request up to 48 cm half-width and 180 cm top shortens this to 12 s. These are simulated reaches only. The child case measures geometry, with no assumption that a child can safely perform this task.
+
+Use the narrowest complete observed sweep per seed rounded **out** in cm. Actual requests always have to fit. The horizontal half-width / top pairs below include the upper cap at the 132 cm climb limit. No request means no confirmation.
+
+- Homes 1–8 use 73/196, 71/195, 70/195, 72/197, 71/195, 71/195, 79/206, 70/194.
+- Factory 1 and 7 use 91/210 and 81/204. All others unknown.
+- Ranch 1–18 use 74/198, 73/199, 73/196, 73/195, unknown, 74/195, 74/200, 75/196, 76/196, 76/198, 73/196, 75/193, 75/197, 75/196, 76/200, 74/196, 75/195, 74/195.
+
+The inspection grid partitions those dimensions into bins no larger than 16 cm. Passed means a bounded phone centre inside a bin at an exposure. No credit for an assumed hand. Viewed means a lit, in-frame centre within 1.75 m including uncertainty and a distinct background patch consistent in three images or at least eight depth samples behind the reticle with no nearer return. These are fallible visibility checks. Patch matches can land on the wrong surface. Pose errors include 2% scale, 0.7 mm/s horizontal drift and bounded vertical drift. A simulated 8.5 cm envelope stops sampling before phone contact. It can overestimate contact. The ideal frustum count ignores occlusion and lighting and never enables the button. Require the phone to withdraw beyond the edge and its uncertainty. Verify independently that the person stepped clear. The simulator has no body tracker.
+
+
+At 81 cm half-width and 204 cm top in a separate textured fixture, 1,573 bins. Entries give phone passes, then view-only and still missing for pictures and depth. All of these withheld confirmation.
+
+| Path | Phone | Pictures viewed / missing | Depth viewed / missing |
+| --- | ---: | ---: | ---: |
+| Standard | 16 | 1,411 / 146 | 1,554 / 3 |
+| Short | 14 | 1,375 / 184 | 1,552 / 7 |
+| Child reach | 21 | 1,333 / 219 | 1,533 / 19 |
+| Tilt +14° | 16 | 1,351 / 206 | 1,543 / 14 |
+| Twice as fast | 15 | 1,108 / 450 | 1,518 / 40 |
+| Cut corners | 16 | 1,397 / 160 | 1,543 / 15 |
+| Halfway | 14 | 666 / 893 | 896 / 663 |
+| Face away | 16 | 536 / 1,021 | 804 / 753 |
+| Dark | 16 | 0 / 1,557 | 0 / 1,557 |
+| Beside pad | 0 | 0 / 1,573 | 0 / 1,573 |
+
+Standard ideal framing reached all 1,573. At 91 cm half-width it missed seven of 2,016. The 40 cm half-width example at 12 s left 26/275 missing with pictures and none with depth. No smaller measured guard request is assumed. [Tests](../../tools/drone/phone-scan/ReviewTests.swift) also reject the previous start, a 10 cm move, a second press or second phone and every invalidation.
+
+
+**Start attempts.** Disposable build, 60 s limit. All runs ended grounded at 10.30 s. No flight coverage, contact or post-start data. At 5 Hz, the 27 sized scenes produced these totals over their inspection bins.
+
+| Site | Phone passed | Pictures viewed / missing | Depth viewed / missing | Confirmable pictures / depth | Starts pictures / depth |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Homes | 121 | 7,570 / 1,227 | 8,637 / 160 | 0 / 4 | 0/8, 0/8 |
+| Factory | 28 | 1,996 / 1,565 | 2,947 / 614 | 0 / 0 | 0/18, 0/18 |
+| Ranch | 204 | 12,038 / 9,858 | 16,326 / 5,570 | 0 / 0 | 0/18, 0/18 |
+
+Sampling the same motion at 15 Hz for visibility while keeping objection pictures at 5 Hz improved completion. In the 81 cm fixture the 1,573 cells split into 21 passed, 1,505 viewed and 47 missing with pictures, or 21 / 1,551 / 1 with depth. Short reach missed 56 / 1 and child reach 60 / 10. Even the 40 cm example left six missing with pictures. No complete picture-only movement established.
+
+| Site at 15 Hz | Phone passed | Pictures viewed / missing | Depth viewed / missing | Confirmable pictures / depth | Starts pictures / depth |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Homes | 136 | 8,301 / 481 | 8,679 / 103 | 0 / 6 | 0/8, 0/8 |
+| Factory | 34 | 2,536 / 1,019 | 3,285 / 270 | 0 / 0 | 0/18, 0/18 |
+| Ranch | 229 | 15,494 / 6,377 | 17,300 / 4,571 | 0 / 0 | 0/18, 0/18 |
+
+Depth enabled home 1, 2, 3, 5, 6 and 8 confirmations. Home 4 lacked one cell and 7 lacked 102. Pictures lacked 29–165 in every home. The owner wording “Works on every iPhone” is unsupported.
+
+One factory and one ranch veto per mode. Neither measured tracker input achieved lock on any seed. With legacy tracker input, depth confirmations on homes 1, 3, 6 and 8 produced four blocked attempts at 1.25 s. Actual half-widths at that tick for 1, 3 and 8 were 88.4, 78.2 and 76.3 cm against 73, 70 and 70 inspected. Home 6 issued no vertical sweep. The guard must check the actual sweep again. The earlier unconditional experiment below used different dimensions and repeated attempts.
+
+**Handoff to the guard.** Use one serial `LaunchReviewConsumer` per aircraft. Match the guard-issued start ID, mission revision, tracking epoch, phone, aircraft and column against current observations. Check expiry and revocation on every use. Consume atomically on the real attempt, never in preview. Retire even on refusal. The test double accepts only vertical ascent contained by `LaunchColumn.containsClimb`. End at the first exit, completion or landing. Outside, require ordinary evidence. Never reuse on battery change. Keep all guard and pad checks. The [disposable simulator](../../tools/drone/phone-scan/owner.py) supplies a copied snapshot solely on that attempt. No production guard implementation here.
+
+Pad motion, tracking interruption, device change, touch, mission change, a person or an objection revoke the response. A new pass is mandatory. Reject nonmonotone samples, gaps over 300 ms, excessive speed, unknown error or error above 4 cm. Allow three seconds from last inspection to attempt for stepping back and tapping, at most 18 s from the first picture. The intrusion time remains unmeasured. Wiring real event sources and synchronising two real phones remain open.
+
+**[Screen](../../apps/ios/Modules/DroneKit/Sources/DroneKit/LaunchInspectionView.swift).** Dashed column, cyan path, orange missing parts without words, red objection. One line at a time. “Step back”, “Air above clear?”, “Confirmed”, “Clear this and repeat” or “Scan again”. Suggested site copy is “Check above the drone. Thin cords can be missed.”
+
+### Apple witnesses to test later
+
+[ARKit](https://developer.apple.com/documentation/arkit/verifying-device-support-and-user-permission) starts at A9, including iPhone 6s. This package targets [iOS 26](https://support.apple.com/guide/iphone/iphone-models-compatible-with-ios-26-iphe3fa5df43/26), iPhone 11 or SE 2 and later. Query support at runtime. [Raw features](https://developer.apple.com/documentation/arkit/arframe/rawfeaturepoints) fluctuate. [Scene depth](https://developer.apple.com/documentation/arkit/arconfiguration/framesemantics-swift.struct/scenedepth) needs LiDAR. [People occlusion](https://developer.apple.com/documentation/arkit/occluding-virtual-content-with-people) starts at A12 (XS/XR). Apple gives no guaranteed rate or isolated-hand recall.
+
+[Apple’s Core ML catalogue](https://developer.apple.com/machine-learning/models/) lists third-party image models. DETR ResNet50 F16 segmentation takes 51 ms on iPhone 14 and 43 ms on 15 Plus, both without LiDAR. Depth Anything V2 Small F16 takes 33.90 ms on 15 Pro Max and 26.21 ms on 16 Pro. No minimum handset or non-Pro depth timing established by these examples. [Apple Depth Pro](https://machinelearning.apple.com/research/depth-pro) reports 0.3 s on a GPU, no comparable phone result. None contributed to these counts.
+
+For a later offline test, use an inert model in controlled fixtures. Try SE 2, 11, 14, 15 Plus and a LiDAR control. Check model load, then replay the same positive and empty passes blind. Record p50/p95 end-to-end delay, dropped frames and thermal slowdown over ten repeats. Score each witness and union by object and empty room, including unresolved views. No customer pictures or flight.
 
 ## How much air the guard needs
 
@@ -344,12 +436,12 @@ Use Swift 6.2, full git history, Python 3.12 with NumPy, Pillow and PyAV. Set OU
 
 ```sh
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 SWIFT_DETERMINISTIC_HASHING=1
-export PHONE_ORIGINS="$OUT/origins"
+export PHONE_ORIGINS="$OUT/origins" PHONE_TOUCH
 python3 tools/drone/phone-scan/column.py "$OUT/guard" --jobs 4
-PHONE_GUARD="$OUT/guard" PHONE_HAND="$OUT/guard" PHONE_NATIVE=0 PHONE_WALL=1 \
-  bash tools/drone/phone-scan/run.sh --filter 'nativeGaps|passCells|stereoPhysics'
-python3 tools/drone/phone-scan/column_report.py "$OUT/guard"
-PHONE_OBJECTS=1 bash tools/drone/phone-scan/run.sh --filter 'confirmationIsLimited|objectionAudit'
+PHONE_OBJECTIONS=1 bash tools/drone/phone-scan/run.sh --filter 'pictureObjections|opticalSilence' | tee "$OUT/alarms.log"
+python3 tools/drone/phone-scan/inspection_report.py "$OUT/alarms.log"
+bash tools/drone/phone-scan/run.sh --filter 'inspectionMovement|denserInspection|oneClimbOneAircraft|staleOrIncomplete|changedOrExpired|launchReview|confirmationIsLimited'
+swift test --package-path apps/ios/Modules/DroneKit -j 4 --no-parallel -c release --filter launchReviewInterruptedAscent
 python3 tools/drone/phone-scan/column.py "$OUT/measured" --confirm "$OUT/guard" --mode measured --jobs 4 --seconds 60
 for mode in pictures control; do
   python3 tools/drone/phone-scan/column.py "$OUT/$mode" --confirm "$OUT/guard" --mode "$mode" --jobs 4 --seconds 60 --reuse "$OUT/measured"
@@ -357,6 +449,8 @@ done
 bash tools/drone/phone-scan/freeze.sh
 bash tools/drone/phone-scan/run.sh --filter fixedTouches
 ```
+
+For 15 Hz add `--review-hz 15` to both measured and pictures trials in new output directories. Keep the same guard traces. Earlier measurement and unconditional confirmation results are historical at `630821f3c`.
 
 ### Earlier trials
 
