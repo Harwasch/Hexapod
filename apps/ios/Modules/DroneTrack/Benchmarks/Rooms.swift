@@ -98,8 +98,75 @@ enum PairedRooms {
       csv +=
         "\(seed),\(r.index),\(band),\(pose.usableLock ? 1:0),\(error),\(pose.positionBound(age:0)),\(delta),\(3*max(0.01,pose.velocityError)),\(speed),\(extra)\n"
     }
+    try interruption(tracker, world, spin, records, pixels, name)
     return csv
   }
+
+  // Two opposite, indistinguishable trajectories. An exposure at rest
+  // is followed by a 300 ms picture interval. On one path acceleration
+  // is -1.5, +1.5, +3 m/s² on the successive 100 ms segments. On
+  // the other it has the opposite sign. After 200 ms both have speed
+  // zero and displacement ±15 mm. The final 100 ms exactly cancels
+  // that displacement but leaves velocities ±0.30 m/s. Only the
+  // packet at 200 ms survives the interruption. Test instantaneous
+  // exposure (short shutter on a static scene), with F's actual
+  // delivered image pair. No blurred intermediate images are used.
+  private static func interruption(
+    _ tracker: isolated DroneTracker, _ world: SimulatedWorld, _ spin: SpinScan,
+    _ records: [Record], _ pixels: Data, _ name: String
+  ) throws {
+    try tracker.begin(scan: spin, profile: SimulatedWorld.profile)
+    var sensor = AircraftReadings(world: world, mode: .realistic)
+    let step = 0.1
+    let count = 480 * 270
+    var sample = -5
+    var previous = -1
+    for (index, r) in records.enumerated() where r.index <= 45 || r.index == 48 {
+      let last = r.index == 48
+      let stop = last ? 94 : r.index * 2
+      while sample <= stop {
+        let t = Double(sample) / 20
+        if sample <= 90 || sample == 94 {
+          let (q, v) = path(t, world)
+          sensor.enqueue(
+            Telemetry(
+              receivedAt: t + 0.25, flight: t < 1 ? .grounded : t < 4 ? .takingOff : .flying,
+              motorsOn: t >= 1, batteryPercent: 100 - t / 7.2,
+              height: q.y - world.launch.position.y, velocity: v, attitude: .zero, gimbalPitch: 0))
+        }
+        sample += 1
+      }
+      let packet = sensor.receive(at: Double(r.index) / 10 + 0.25)
+      let picture = CameraFrame(
+        time: r.time, width: 480, height: 270,
+        luma: Array(pixels[index * count..<(index + 1) * count]), lens: r.lens)
+      let result = tracker.track(picture, telemetry: packet)
+      _ = tracker.takeDepth()
+      if last {
+        let age = r.time - packet.receivedAt
+        guard previous == 45, let stamp = sensor.packet?.sampledAt,
+          abs(stamp - 4.95) < 1e-8, (0...0.15).contains(age),
+          result.usableLock, let estimate = result.velocity
+        else {
+          print("Simulated endpoint", name, world.seed, "unavailable", age)
+          return
+        }
+        let limit = 3 * max(0.01, result.velocityError)
+        let end = P(3 * step, 0, 0)
+        let worst = max((end - estimate).norm, (-end - estimate).norm)
+        print("Simulated endpoint", name, world.seed, "age", age, "limit", limit, "worst", worst)
+        #if CURRENT
+          guard worst <= limit else {
+            throw DroneFailure.refused("Endpoint outside velocity limit")
+          }
+        #endif
+        return
+      }
+      previous = r.index
+    }
+    print("Simulated endpoint", name, world.seed, "missing exposure")
+  }
+
   static func main() async throws {
     let dir = CommandLine.arguments[1]
     let name = CommandLine.arguments[2]
