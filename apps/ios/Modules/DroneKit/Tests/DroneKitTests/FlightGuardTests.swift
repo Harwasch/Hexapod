@@ -449,7 +449,9 @@ struct Fixture {
   var blocked = f
   #expect(f.step(1).action == .confirmLanding)
   blocked.space.shaft = .blocked
-  #expect(blocked.step(1).action == .land)
+  // A question that answers our own LAND gets no second LAND over somebody.
+  let asked = blocked.step(1)
+  #expect(asked.action == .none && asked.helpReason == .somethingBelow)
   #expect(blocked.step(1.1, .landHere).action == .confirmLanding)
   #expect(blocked.step(2.2, .landHere).action == .land)
   #expect(blocked.step(3.3).action != .forceLand)

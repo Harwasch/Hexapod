@@ -481,10 +481,12 @@ private func flicker(drift: Double, half: Double, minutes: Double = 10, seed: UI
 @Test func hardwareStaysLockedUntilTheHoldTimeIsMeasured() {
   var profile = testProfile
   profile.simulated = false
-  profile.proven = FlightGuardCore.requiredProof.subtracting(["hold-time"])
-  #expect(!FlightGuardCore.eligible(profile))
-  profile.proven.insert("hold-time")
-  #expect(FlightGuardCore.eligible(profile))
+  for key in ["hold-time", "land-start", "land-speed", "land-stop"] {
+    profile.proven = FlightGuardCore.requiredProof.subtracting([key])
+    #expect(!FlightGuardCore.eligible(profile), "\(key)")
+    profile.proven.insert(key)
+    #expect(FlightGuardCore.eligible(profile), "\(key)")
+  }
 }
 
 /// Slow sway with rounded, biased readings trips the position witness while

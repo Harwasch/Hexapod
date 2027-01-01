@@ -60,7 +60,7 @@ public struct FlightGuardCore: Sendable {
   public static let requiredProof: Set<String> = [
     "open-air", "gps", "slope", "wires", "sections",
     "link", "land", "link-loss", "lens", "sticks", "ring", "files", "track", "room",
-    "hold-time", "land-start", "land-speed",
+    "hold-time", "land-start", "land-speed", "land-stop",
   ]
   /// Assumed until measured: the longest an aircraft takes to show that it
   /// follows a LAND (s), and the slowest it then comes down (m/s).
@@ -292,7 +292,8 @@ public struct FlightGuardCore: Sendable {
       result = descend(now, t, down: false, canPush: true, clear: currentClear)
     }
     result.driftEmergency = driftEmergency
-    if below != nil, noRoom || (result.landing && result.helpReason == .landingSiteUnverified) {
+    if below != nil, noRoom || (result.landing
+      && [.landingSiteUnverified, .confirmationRequested].contains(result.helpReason)) {
       result.helpReason = .somethingBelow
     }
     // Every tick that asks the aircraft to stand still has a place, whoever
@@ -751,7 +752,9 @@ public struct FlightGuardCore: Sendable {
     if let forced {
       emergency = true
       roomEmergency = false
-      mustLand = mustLand || forced == .aircraft || forced == .battery
+      // Its answer to our own LAND is no demand of the aircraft.
+      mustLand = mustLand || depleted || unattended || t.landingDemanded || t.batteryCritical
+        || (mandatory && !lastLand.isFinite)
       landing = landing ?? forced
     }
     if landing == nil {

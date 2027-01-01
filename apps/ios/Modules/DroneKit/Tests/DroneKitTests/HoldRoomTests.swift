@@ -373,3 +373,41 @@ private struct Flight {
     #expect(first != nil && after == 0 && told > 150, "silent \(silent): \(first ?? -1) \(after) \(told)")
   }
 }
+
+/// It follows the LAND and is on its way down when something shows up below.
+/// No command is known to stop it (bench key "land-stop"), so nothing is sent,
+/// no second LAND, no confirmation and no stick, and the alarm says why. The
+/// battery and a demand of the aircraft are as before.
+@Test func holdBelowDuringTheDescentOnlyAlarms() {
+  enum Case: CaseIterable { case none, asks, demands, battery }
+  for what in Case.allCases {
+    var a = Flight(), first: Double?, sent = [FlightGuardCore.Action](), told = 0, ticks = 0, sticks = 0
+    a.space.clear = true
+    while a.t < 20 {
+      if abs(a.t - 3) < 0.01 { a.command = .land }
+      if let first {
+        a.f.telemetry.flight = .landing
+        // It stops 60 cm up by itself and waits there.
+        a.y = max(-0.4, -0.25 * (a.t - first))
+        if a.t > first + 1 { a.space.clear = false; a.space.solid = true }
+        if a.t > first + 3 {
+          if what == .asks { a.f.telemetry.confirmationRequestedAt = 1 + a.t }
+          if what == .demands { a.f.telemetry.landingDemanded = true }
+          if what == .battery { a.f.telemetry.batteryPercent = 1 }
+        }
+      }
+      let t = a.t, d = a.tick()
+      if d.action == .land, first == nil { first = t; a.f.core.landAccepted(at: 1 + t) }
+      if let first, t > first + 1.1 {
+        ticks += 1
+        if d.helpReason == .somethingBelow { told += 1 }
+        if d.action != .none { sent.append(d.action) }
+        if d.sticks != .neutral { sticks += 1 }
+      }
+    }
+    let row = "\(what): \(sent) told \(told) of \(ticks) sticks \(sticks)"
+    #expect(first != nil && sticks == 0 && !sent.contains(.confirmLanding) && !sent.contains(.forceLand), "\(row)")
+    #expect(sent.isEmpty == (what == .none || what == .asks), "\(row)")
+    #expect(told == ticks, "\(row)")
+  }
+}
