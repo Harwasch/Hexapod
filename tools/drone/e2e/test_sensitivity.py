@@ -92,3 +92,14 @@ def test_last_grounded_tick_retains_landing_contact(tmp_path):
     (tmp_path / "ticks.jsonl").write_text("\n".join(map(json.dumps, ticks)))
     row = sensitivity.observe(tmp_path, "ranch:1", "real", "default", {})
     assert row["minimum"] == 0 and row["first_zero"] == 1
+
+
+def test_wind_summary_uses_only_flown_single_changes_and_keeps_counterexamples():
+    def flight(wind, hit, launched=True, **extra):
+        return dict(site="homes:1", arm="real", launched=launched, contact=hit,
+                    assumptions=dict(overrides=dict(wind=wind, **extra)))
+    records = [flight(0.05, True, brake=0.9), flight(0.1, False), flight(0.2, True),
+               flight(0.15, False, False), flight(0.25, False)]
+    assert sensitivity.wind_summary(records) == [
+        dict(site="homes:1", arm="real", first=0.2, lower=0.1, higher_clear=[0.25])
+    ]

@@ -113,6 +113,21 @@ def aggregate(records):
     return sorted(rows, key=lambda r: (-r["loss"], r["arm"], r["case"]))
 
 
+def wind_summary(records):
+    tests = {}
+    for r in records:
+        delta = r["assumptions"]["overrides"]
+        if r["launched"] and set(delta) == {"wind"}:
+            tests.setdefault((r["site"], r["arm"]), []).append((delta["wind"], r["contact"]))
+    result = []
+    for (site, arm), samples in sorted(tests.items()):
+        first = min((v for v, hit in samples if hit), default=None)
+        lower = max((v for v, hit in samples if not hit and (first is None or v < first)), default=None)
+        higher = sorted(v for v, hit in samples if not hit and first is not None and v > first)
+        result.append(dict(site=site, arm=arm, first=first, lower=lower, higher_clear=higher))
+    return result
+
+
 def report(root, records):
     rows = aggregate(records)
     lines = [
@@ -134,6 +149,17 @@ def report(root, records):
             f"{row['refused']} | {row['contact']} | {row['wrong']} / {row['sure']} | "
             f"{row['launched']} / {row['flights']} |"
         )
+    winds = wind_summary(records)
+    if winds:
+        lines += ["", "## Sustained +X drift in m/s", "",
+                  "Only launched wind-only trials. First means lowest tested with contact.",
+                  "A higher value can change the flight or force an earlier landing.",
+                  "No tested interval establishes a safe limit.", "",
+                  "| Site | Arm | Highest lower value without contact | First contact | Higher values without contact |",
+                  "|---|---|---:|---:|---|"]
+        for w in winds:
+            higher = ", ".join(map(str, w["higher_clear"])) or "—"
+            lines.append(f"| {w['site']} | {w['arm']} | {w['lower'] or '—'} | {w['first'] or '—'} | {higher} |")
     lines += ["", "## Contacts at tested values", ""]
     for r in records:
         if r["contact"]:
@@ -153,7 +179,7 @@ def report(root, records):
         for r in other:
             lines.append(f"| {r['case']} | {r['arm']} | {r['site']} | {r['home_surface']:.3%} | "
                          f"{r['home_coarse']:.3%} | {r['home_close']:.3%} |")
-    (root / "sensitivity.json").write_text(json.dumps(dict(rows=rows, flights=records), indent=2))
+    (root / "sensitivity.json").write_text(json.dumps(dict(rows=rows, wind=winds, flights=records), indent=2))
     (root / "sensitivity.md").write_text("\n".join(lines) + "\n")
 
 
