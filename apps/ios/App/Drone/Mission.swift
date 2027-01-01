@@ -221,6 +221,8 @@ struct MissionDisplay: Sendable {
   var log = [FlightSample]()
   var checkpoint: Data?
   var canLaunch = false
+  /// "Nobody in here" is all that is missing, for the slide or to go on.
+  var asksEmpty = false
   /// Where the drone may fly. Draw exactly this while Ready: the slide is the person's yes to it.
   var area: ShownMission?
   var offer: FlightOffer?
@@ -243,7 +245,9 @@ struct MissionDisplay: Sendable {
   var next: FlightPlan?
   private(set) var asking: String?
   /// The words at the top. Under a question they stay while the position comes and goes.
-  var title: String { asking ?? flow.title }
+  var title: String {
+    asking ?? (asksEmpty && flow.stage.needsStop ? DroneStage.held.rawValue : flow.title)
+  }
   mutating func settleTitle() {
     if clear == nil {
       asking = nil
@@ -311,6 +315,8 @@ actor DroneMission {
   private var guardLands = false
   /// A person's yes has gone to the guard. Then it may still need another.
   private var approvedLanding = false
+  private let asksEmpty: Bool
+  private let empty = Mutex(EmptyRoomCheck())
   /// iOS stops the video decoder off screen, so pictures from then on prove nothing.
   private let away = Mutex(false)
   private let output: AsyncStream<MissionSnapshot>.Continuation
@@ -346,7 +352,7 @@ actor DroneMission {
     decoder: any DroneDecoder, preview: (any DronePreview)? = nil, flow: DroneFlow,
     journal: FlightJournal? = nil, ceiling: Double? = nil, advisor: (any MissionAdvisor)? = nil,
     map: (@Sendable () async -> (any MissionMap & Sendable)?)? = nil,
-    doors: (any DoorWatch)? = nil,
+    doors: (any DoorWatch)? = nil, emptyRoom: Bool = EmptyRoom.asks,
     clock: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime },
     guardFactory: @Sendable (any Drone, MissionControls?) -> any MissionGuard = {
       FlightGuard.app(drone: $0, controls: $1)
@@ -366,6 +372,7 @@ actor DroneMission {
     self.advisor = advisor
     self.map = map
     self.doors = doors
+    asksEmpty = emptyRoom
     self.clock = clock
     // A simulated drone does not outlive the app.
     self.journal = journal ?? (aircraft.profile.simulated ? nil : .device)
@@ -514,6 +521,10 @@ actor DroneMission {
 
   /// Read at the moment of the slide, not when the screen was last drawn.
   private func launchable(at now: Double) -> Bool {
+    prepared(at: now) && (!asksEmpty || empty.withLock { $0.holds(now: now) })
+  }
+
+  private func prepared(at now: Double) -> Bool {
     guard prepared, !hasStarted, !cancelled.withLock({ $0 }), display.flow.stage == .ready,
       display.area != nil || approvedAt != nil, FlightGuardCore.eligible(profile),
       DroneFlow.fresh(lastLock, at: now), let t = display.flow.telemetry
@@ -531,6 +542,7 @@ actor DroneMission {
     let now = clock()
     guard launchable(at: now), display.flow.slide(fraction, now: now) else { return false }
     hasStarted = true
+    empty.withLock { $0.forget() }
     // Without a record on disk a restart would forget this flight, so then there is no flight.
     guard mark() else {
       hasStarted = false
@@ -573,6 +585,7 @@ actor DroneMission {
     stops.withLock { $0 += 1 }
     cancelled.withLock { $0 = true }
     if background { away.withLock { $0 = true } }
+    empty.withLock { $0.forget() }
     Task.detached(priority: .high) { [safety] in
       if background { await safety.land() } else { await safety.stop() }
     }
@@ -581,6 +594,32 @@ actor DroneMission {
 
   /// The app is on screen again. The landing goes on, now with pictures of the ground.
   nonisolated func resume() { away.withLock { $0 = false } }
+
+  // MARK: Nobody in here
+
+  /// Another app is in front, so nobody is looking at the room any more.
+  nonisolated func leftScreen() { empty.withLock { $0.forget() } }
+
+  /// For a later detector. The drone hovers where it is until the person with the phone has looked. A
+  /// detector that sees nobody has nothing to say here.
+  nonisolated func personSeen() {
+    guard asksEmpty else { return }
+    let now = clock()
+    empty.withLock { $0.saw(now: now) }
+    Task { await publish() }
+  }
+
+  /// The tap on "Nobody in here". `pressed` is its moment on this mission's clock.
+  @discardableResult func roomIsEmpty(pressed: Double) -> Bool {
+    guard asksEmpty else { return false }
+    let now = clock()
+    let counts = empty.withLock { $0.say(pressed: pressed, now: now, flying: hasStarted) }
+    publish()
+    return counts
+  }
+
+  /// Somebody was seen, and nobody has looked yet.
+  private var interrupted: Bool { empty.withLock { $0.interrupted } }
 
   // MARK: Clear to land?
 
@@ -697,6 +736,8 @@ actor DroneMission {
       asked = nil
     }
     display.canLaunch = launchable(at: now)
+    display.asksEmpty =
+      asksEmpty && (flying ? interrupted : prepared(at: now) && !display.canLaunch)
     if lookDown(now) { display.clear = landing.question }
     display.settleTitle()
     display.notice = notice.shown
@@ -915,7 +956,7 @@ actor DroneMission {
   /// The same calls in the same order as the simulated flights in tools/drone/e2e.
   private func guide(_ observation: Observation) async {
     guard prepared else { return }
-    let asking = !cancelled.withLock({ $0 }) && observation.pose.state == .locked
+    let asking = !cancelled.withLock({ $0 }) && !interrupted && observation.pose.state == .locked
       && observation.telemetry.flight == .flying
     let asked = asking ? clock() : nil
     let order = await plan(observation, asked: asked)
@@ -928,7 +969,7 @@ actor DroneMission {
     if down { wantedDown = now }
     // Over the pad it is still on its way home, until the landing begins.
     record(observation, phase: down ? .goHome : order.wish.phase, now: now)
-    let stopped = cancelled.withLock { $0 }
+    let stopped = cancelled.withLock { $0 } || interrupted
     await steer(observation, stopped ? order.holding : down ? order.waiting : order)
     sendPreview(observation, now: now)
     let progress = await explorer.progress()

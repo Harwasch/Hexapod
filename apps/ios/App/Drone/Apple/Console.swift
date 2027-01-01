@@ -105,7 +105,8 @@
       if error && !stage.needsStop { return "Try again" }
       if let desk { return desk.step.rawValue }
       if stage == .ready, let mission {
-        return DroneEntry.readyTitle(mission.profile, canLaunch: display.canLaunch)
+        return DroneEntry.readyTitle(
+          mission.profile, canLaunch: display.canLaunch || display.asksEmpty)
       }
       return display.title
     }
@@ -166,6 +167,7 @@
     #endif
 
     func stop(background: Bool = false) {
+      if background { mission?.leftScreen() }
       guard stage.needsStop || (stage == .ready && busy) else { return }
       if background, let mission {
         away = true
@@ -179,6 +181,12 @@
           reflect()
         }
       #endif
+    }
+
+    func roomIsEmpty() {
+      let pressed = ProcessInfo.processInfo.systemUptime
+      guard let mission else { return }
+      Task { await mission.roomIsEmpty(pressed: pressed) }
     }
 
     /// The person looked: the ground under the drone is free. `question` is the one on the screen.

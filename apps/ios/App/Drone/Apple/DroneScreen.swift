@@ -588,6 +588,7 @@
     @ViewBuilder private var controls: some View {
       if stage.needsStop {
         if previewStage == nil && !console.isFixture {
+          if console.display.asksEmpty { nobody }
           if stage == .reconnecting || stage == .unresolved {
             Button {
               impact(.medium)
@@ -648,7 +649,7 @@
               "\(limit - (console.room?.floor ?? 0), format: .number.precision(.fractionLength(1))) m max"
             ).font(.counter(.body))
           }
-          slider
+          if console.display.asksEmpty { nobody } else { slider }
         case .swap where console.display.flow.recovered:
           // Nothing of that flight is left on this phone to match files with. A new one starts at
           // the camera, with its place.
@@ -722,6 +723,14 @@
     }
     private func impact(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {
       UIImpactFeedbackGenerator(style: style).impactOccurred()
+    }
+    private var nobody: some View {
+      Button {
+        impact(.medium)
+        console.roomIsEmpty()
+      } label: {
+        Text("Nobody in here").panelAction()
+      }.disabled(console.busy).accessibilityIdentifier("drone.empty")
     }
     private var slider: some View {
       // The outline of this very drawing goes with the slide, not whatever is newest by then.

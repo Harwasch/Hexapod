@@ -364,7 +364,8 @@ struct Stage {
   init(
     flow: DroneFlow, journal: FlightJournal = temporaryJournal(),
     advisor: (any MissionAdvisor)? = nil, preview: (any DronePreview)? = nil, map: TestMap? = nil,
-    doors: (any DoorWatch)? = nil, clock: TestClock = TestClock()
+    doors: (any DoorWatch)? = nil, emptyRoom: Bool = EmptyRoom.asks,
+    clock: TestClock = TestClock()
   ) {
     self.clock = clock
     aircraft = Aircraft(clock)
@@ -373,7 +374,8 @@ struct Stage {
     mission = DroneMission(
       aircraft: aircraft, tracking: aircraft, explorer: aircraft, decoder: aircraft,
       preview: preview, flow: flow, journal: journal, ceiling: 3, advisor: advisor,
-      map: map.map { map in { @Sendable in map } }, doors: doors, clock: { [clock] in clock.now },
+      map: map.map { map in { @Sendable in map } }, doors: doors, emptyRoom: emptyRoom,
+      clock: { [clock] in clock.now },
       guardFactory: { [aircraft, clock] _, controls in
         let guardian = CoreGuard(aircraft, clock, controls)
         made.withLock { $0 = guardian }
@@ -452,13 +454,14 @@ struct Stage {
 func ready(
   _ flow: DroneFlow? = nil, plan: FlightPlan? = nil, advisor: (any MissionAdvisor)? = nil,
   preview: (any DronePreview)? = nil, map: TestMap? = nil, doors: (any DoorWatch)? = nil,
-  clock: TestClock = TestClock()
+  emptyRoom: Bool = EmptyRoom.asks, clock: TestClock = TestClock()
 ) async throws -> Stage {
   var first = DroneFlow()
   first.start()
   first.mapped()
   let s = Stage(
-    flow: flow ?? first, advisor: advisor, preview: preview, map: map, doors: doors, clock: clock)
+    flow: flow ?? first, advisor: advisor, preview: preview, map: map, doors: doors,
+    emptyRoom: emptyRoom, clock: clock)
   await s.mission.connect()
   try await s.pump(pictures: false) { await s.screen.stage == .place }
   let room = try SpinRoom(mesh: testBox(), centre: World(0, 1.5, 0), frames: [])
