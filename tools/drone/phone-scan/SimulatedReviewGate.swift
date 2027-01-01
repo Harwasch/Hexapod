@@ -12,7 +12,8 @@ final class SimulatedReviewGate: LaunchReviewConsumer {
 
   func take(_ response: LaunchResponse, current: LaunchReviewContext, at time: Double) -> Bool {
     guard !retired, receipt == nil, current == expected, response.context == current,
-      !response.withdrawn, time >= response.confirmedAt, time < response.expires else { return false }
+      !response.attempted, !response.withdrawn, time >= response.confirmedAt, time < response.expires else { return false }
+    response.recordAttempt()
     receipt = response
     last = time
     return true

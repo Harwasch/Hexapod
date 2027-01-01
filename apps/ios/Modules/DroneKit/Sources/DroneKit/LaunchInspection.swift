@@ -72,6 +72,11 @@ public final class LaunchResponse {
     self.expires = expires
   }
   fileprivate func withdraw() { withdrawn = true }
+  public private(set) var attempted = false
+
+  /// Retire the response on the guard's serial executor even if the
+  /// corresponding start subsequently fails. No flight decision here.
+  public func recordAttempt() { attempted = true }
 }
 
 /// Guard seam. Implement once at the aircraft, never once per phone or guard

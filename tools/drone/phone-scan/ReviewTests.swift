@@ -48,6 +48,7 @@ private func reviewed(_ c: LaunchReviewContext, missing: Bool = false) -> Launch
   #expect(!gate.take(receipt,current:other,at:3.2))
   #expect(gate.take(receipt,current:c,at:3.2))
   #expect(!gate.take(receipt,current:c,at:3.2))
+  #expect(!SimulatedReviewGate(c).take(receipt,current:c,at:3.2))
   let second = try #require(reviewed(other).confirm(other,at:3.1))
   #expect(!gate.take(second,current:other,at:3.2))
   let p = c.column.pad, h = ReviewPoint(0.7,0.6,0.7), end = p+ReviewPoint(0,1.32,0)
