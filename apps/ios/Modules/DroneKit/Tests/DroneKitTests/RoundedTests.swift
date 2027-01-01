@@ -82,12 +82,12 @@ private func packet(_ height: Int16 = 10, forward: Int16 = 0, right: Int16 = 0,
     var alarm: Double?
     for i in 0...1200 {
       let t = Double(i) / 10
-      let drift = Int16((t / 60).rounded())
+      let drift = Int16((t / 30).rounded())
       f.telemetry = try packet(fault == 2 ? 10 + drift : 10, yaw: fault == 3 ? 140 : 0,
         order: UInt64(i + 1))
       switch fault {
-      case 0: f.pose.body?.position.y = min(0.15, 0.05*t) // barometer stuck
-      case 1: f.pose.body?.position.y = -0.15 // camera wrong
+      case 0: f.pose.body?.position.y = min(0.25, 0.05*t) // barometer stuck
+      case 1: f.pose.body?.position.y = -0.25 // camera wrong
       case 4: f.pose.velocity = [0, 0, -0.11]
       default: break
       }
@@ -99,7 +99,7 @@ private func packet(_ height: Int16 = 10, forward: Int16 = 0, right: Int16 = 0,
       }
     }
     #expect(alarm != nil, "fault \(fault)")
-    if fault == 2 { #expect((alarm ?? 0) > 89) }
+    if fault == 2 { #expect((alarm ?? 0) > 74) }
   }
 }
 

@@ -553,7 +553,7 @@ private func flicker(drift: Double, half: Double, minutes: Double = 10, seed: UI
       limit: Double) -> Double { u.x < -0.5 ? 0 : limit }
   }
   for drift in [0.06, 0.07, 0.08, 0.12] {
-    for open in [true, false] {
+    for (open, half) in [(true, 2.5), (true, 1.0), (false, 1.0)] {
       var profile = testProfile
       profile.flightSeconds = 2400
       var f = Fixture(core: testCore(profile))
@@ -567,7 +567,7 @@ private func flicker(drift: Double, half: Double, minutes: Double = 10, seed: UI
         f.pose.time = 1 + t
         f.pose.body?.position = [x, 0, 0]
         f.pose.velocity = [v, 0, 0]
-        let space: any FreeSpace = open ? Walls(half: 1) : Behind()
+        let space: any FreeSpace = open ? Walls(half: half) : Behind()
         let d = f.core.step(now: 1 + t, wish: .init(phase: .hover), pose: f.pose, telemetry: f.telemetry,
           pictureAt: 1 + t, space: space, appAt: 1 + t, returnSeconds: 0)
         if d.sticks.right != 0 { leans += 1 }
@@ -579,7 +579,10 @@ private func flicker(drift: Double, half: Double, minutes: Double = 10, seed: UI
         far = max(far, abs(x))
         if !open && far > 0.5 { break }
       }
-      if open { #expect(!lands && far < 0.2 && leans > 20 && fastest <= 0.2, "\(drift) \(far)") }
+      // Standing still against the draught proves nothing to the controller, so
+      // that steering is charged, and the charge ends in LAND before the wall.
+      if half > 2 { #expect(far + drift * 3.2 + 0.1 < half && leans > 20 && fastest <= 0.2, "\(drift) \(far)") }
+      else if open { #expect(far < 0.55 && leans > 20 && fastest <= 0.2, "\(drift) \(far)") }
       else { #expect(leans == 0, "\(drift)") }
     }
   }
@@ -637,6 +640,44 @@ private func flicker(drift: Double, half: Double, minutes: Double = 10, seed: UI
       else if height < 1.45 { #expect(highest < 1.9, "\(height) \(highest)") }
     }
   }
+}
+
+/// Wider bodies need more height. Just below 2.2 m the climb still happens and
+/// stops there. Above that it never starts.
+@Test func joinedPadClimbEndsNearItsCeiling() {
+  var tops = [Double]()
+  for step in 0...40 {
+    var profile = testProfile
+    profile.lens.fx = 0.55
+    profile.lens.fy = 0.55 * 16 / 9
+    profile.gimbalRange = -1.48...1.05
+    let half = 0.3 + Double(step) * 0.01
+    profile.halfExtents = [half, 0.06, half]
+    var f = Fixture(core: testCore(profile, padPicture: .notConnected))
+    f.prime()
+    _ = f.step(0)
+    f.pose.velocityError = 0.01
+    var y = 0.6, v = 0.0, highest = 0.0
+    for tick in 0..<600 {
+      let t = 2 + Double(tick) / 20
+      f.pose.time = t
+      f.pose.body?.position.y = y
+      f.pose.velocity = [0, v, 0]
+      f.telemetry.receivedAt = t
+      f.telemetry.height = 1 + y
+      f.telemetry.velocity = [0, v, 0]
+      let d = f.core.step(now: t, wish: .init(phase: .land, gimbalPitch: -1.48), pose: f.pose,
+        telemetry: f.telemetry, pictureAt: t, space: Walls(half: 5), appAt: t, returnSeconds: 1)
+      if d.action == .land { break }
+      v = d.sticks.up
+      y += v / 20
+      highest = max(highest, 1 + y)
+    }
+    tops.append(highest)
+    #expect(highest <= 2.2, "\(half) \(highest)")
+  }
+  print("Pad climb tops", tops.map { ($0 * 100).rounded() / 100 })
+  #expect(tops.contains { $0 > 2.1 } && tops.last! < 1.65, "\(tops)")
 }
 
 /// Under 5 cm/s the controller reads zero. A draught with an honest camera
@@ -716,9 +757,8 @@ private func flicker(drift: Double, half: Double, minutes: Double = 10, seed: UI
         v = drift * min(1, t / 4) + d.sticks.right
         x += v / 20
       }
-      // At 12 cm/s the rounded speed loses 2 cm/s, so the witness refuses.
-      if open && drift < 0.1 { #expect(land == nil && abs(x) < 0.5, "\(drift) \(x)") }
-      else if open { #expect(land == nil || abs(x) + drift * 3.2 + 0.1 < 2.5, "\(drift) \(x)") }
+      // Steering hides the growing draught and is charged, until half a metre.
+      if open { #expect(land == nil || abs(x) + drift * 3.2 + 0.1 < 2.5, "\(drift) \(x)") }
       else { #expect(land != nil && abs(x) + drift * 3.2 + 0.1 < 1.2, "\(drift) \(x)") }
     }
   }

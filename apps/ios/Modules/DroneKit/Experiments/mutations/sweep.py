@@ -28,7 +28,7 @@ edit('recoverClean','guard clean, (sweepMutation','guard (@ || clean), (sweepMut
 change('skewLower','delta - latency + 0.055','delta + 0.055')
 change('skewUpper','delta - 0.025 + 0.085','delta - 0.025')
 change('skewDelay','max(delay, skew)','0')
-edit('allowHeight','localized = bias.accepts(motion: t.receivedAt, fix: pose.time,\n        height: excess(heightResidual, readings.heightError)','localized = bias.accepts(motion: t.receivedAt, fix: pose.time,\n        height: @ ? heightResidual : excess(heightResidual, readings.heightError)')
+edit('allowHeight','localized = bias.accepts(motion: t.receivedAt, fix: pose.time,\n        height: heightExcess','localized = bias.accepts(motion: t.receivedAt, fix: pose.time,\n        height: @ ? heightResidual : heightExcess')
 edit('allowYaw','yaw: excess(yawResidual, 2 * readings.angleError),\n','yaw: @ ? yawResidual : excess(yawResidual, 2 * readings.angleError),\n')
 change('sustained','proved >= 2','false')
 change('integral','x * (proved - old)','0')

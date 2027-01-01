@@ -219,7 +219,8 @@ private let small = Cell(lo: [-2.5,-0.95,-2.5], hi: [2.5,1.6,2.5], fast: 0.3, ba
     var rig = Rig(small, c); let o = fly(&rig, 620, from: 5, push: { t in [t > 5 ? d : 0,0,0] }) { _, _ in idle }
     print("3C flicker lost", lost, "seen", seen, "drift", d, o, "gone", o.r(far(rig.x.p, .zero))) } }
 }
-@Test(.enabled(if: attacks)) func thirdD_return() {
+/// A refused return that loses ground goes down. It never blows on to the wall.
+@Test func thirdD_windReturn() {
   for wind in [0.0, 0.02, 0.05, 0.08] { for D in [2.0, 5.0, 8.0] { for early in [15.0, 5.0, 0.0] {
     var m = wide; m.lo = [-12,-0.95,-9]; m.hi = [12,4,9]
     var rig = Rig(m, Sense(), draft: testDraft(rectangle(x: -12...12, z: -12...12))); let plan = D/0.22 + 14
@@ -230,8 +231,11 @@ private let small = Cell(lo: [-2.5,-0.95,-2.5], hi: [2.5,1.6,2.5], fast: 0.3, ba
       if !turned { return FlightWish(phase: .explore, velocity: [max(-0.22, min(0.22, D - p.x)),0,0]) }
       return abs(p.x) < 0.06 ? FlightWish(phase: .hover) : FlightWish(phase: .goHome, velocity: [max(-0.22, -p.x),0,0]) }
       extra: { t, r in r.budget = abs(r.x.p.x)/0.22 + 14 }
-    _ = gate; print("3D straight wind", wind, "D", D, "starts", early, "s before the explorer's price: LAND", o.r(o.land), "at x", o.r(rig.x.p.x))
+    _ = gate; if attacks { print("3D straight wind", wind, "D", D, "starts", early, "s before the explorer's price: LAND", o.r(o.land), "at x", o.r(rig.x.p.x)) }
+    #expect(o.land >= 0 && o.contact < 0 && rig.x.p.x < D + 1, "wind \(wind) from \(D), \(early) s early: LAND \(o.land) at x \(rig.x.p.x)")
   } } }
+}
+@Test(.enabled(if: attacks)) func thirdD_return() {
   for early in [15.0, 10, 7, 4, 2] { for lose in [0.0, 5.0] {
     var rig = Rig(wide, Sense()); rig.space = Bend(); let D = 3.0
     rig.level = (144 + 60 + 2*D/0.2 + 2*D/0.22 + 16 + early)/7.2; var turned = false, wait = 0.0

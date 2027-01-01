@@ -78,7 +78,7 @@ omit('area','area.allows(position, position, box: box)')
 sub('for space in [map, current] {\n      guard let ceiling = space.ceiling, max','for space in [self.map, current] {\n      guard let ceiling = space.ceiling, max')
 edit('current' ,'for space in [map, current]','for space in (@ ? [map] : [map, current])')
 change('map','[map, current]','[current]')
-omit('ceiling','position.y + radius + 0.001 < ceiling')
+omit('ceiling','position.y + box.y + 0.001 < ceiling')
 change('minimumSpeed','0.09 * elapsed + 1e-9','0.0')
 edit('direction','v.yawed(yaw) * dt','(@ ? SIMD3(abs(v.x),abs(v.y),abs(v.z)) : v.yawed(yaw)) * dt')
 edit('continuous','if !(0...0.2).contains(dt)','if !(@) && !(0...0.2).contains(dt)')
@@ -122,13 +122,20 @@ edit('climbNever','if let up = ascend(.explorer','if !(@), let up = ascend(.expl
 edit('frozenSupervised','live && !frozen','live && (@ || !frozen)')
 edit('lostPlace','held.z - position.z) > 0.5 {','held.z - position.z) > (@ ? 50 : 0.5) {')
 edit('blindFree','if !confirmed { blindSpeed','if !confirmed, !(@) { blindSpeed')
-edit('blindUncharged','let unseen = blind.length','let unseen = @ ? 0 : blind.length')
+edit('blindUncharged','let unseen = blind.most','let unseen = @ ? 0 : blind.most')
+edit('blindNet','minus += pointwiseMax(-step, .zero)','plus -= @ ? pointwiseMax(-step, .zero) : .zero; minus += @ ? .zero : pointwiseMax(-step, .zero)')
+edit('confirmedForever','return time - last <= 2','return time - last <= (@ ? 1e9 : 2)')
+edit('returnDrifts','return lostGround.length > 0.5','return lostGround.length > (@ ? 50 : 0.5)')
+edit('climbAgain','return count < 2 }','return @ || count < 2 }')
+edit('gapAlarm','room = max(0.2, heightLimit)','room = @ ? readings.heightError : max(0.2, heightLimit)')
+edit('gapNoAlarm','return abs(wide) < abs(raw) ? wide : raw','return @ ? 0 : abs(wide) < abs(raw) ? wide : raw')
+edit('gapFree','gap: permitsMotion ? heightGap : 0','gap: permitsMotion && !(@) ? heightGap : 0')
 edit('heightSigma','min(0.25, 0.06 + launchError','min(0.25, (@ ? 0.2 : 0.06) + launchError')
 edit('roundingBack','if disagreement > tolerance {','if disagreement > tolerance + (@ ? readings.halfStep * (time - anchorTime) : 0) {')
 omit('climbAir','travel(direction, climb) == climb')
 source.write_text(code+'\nlet lossMutation = ProcessInfo.processInfo.environment["LOSS_MUTATION"] ?? ""\n')
 if 'prep' in sys.argv: print(len(names));sys.exit()
-cmd=['swift','test','--jobs','4','--disable-sandbox','--no-parallel','--scratch-path',str(work/'.swift-scratch/DroneKit'),'--filter','actualPitch|cameraLoss|lossProof|lostBudget|climbDisagreement|driftMust|approach|aCameraOutage|exhaustedCamera|oneShort|confirmationOnly|pictureMode|sharedReturn|recoveryPrecedes|missingRoute|sustainedDrift|failedHold|padLimit|lossIncludes|repeatedLoss|lateReturn|recheckEvery|inspectSlowly|roundedWitness|roundedBlock|joined|hardwareStays']
+cmd=['swift','test','--jobs','4','--disable-sandbox','--no-parallel','--scratch-path',str(work/'.swift-scratch/DroneKit'),'--filter','actualPitch|cameraLoss|lossProof|lostBudget|climbDisagreement|driftMust|approach|aCameraOutage|exhaustedCamera|oneShort|confirmationOnly|pictureMode|sharedReturn|recoveryPrecedes|missingRoute|sustainedDrift|failedHold|padLimit|lossIncludes|repeatedLoss|lateReturn|recheckEvery|inspectSlowly|roundedWitness|roundedBlock|joined|hardwareStays|seven|thirdD_wind|personClear|levelCamera']
 survivors=[]
 for name in ['control']+names:
  if len(sys.argv)>1 and name!='control' and name not in sys.argv[1:]: continue
