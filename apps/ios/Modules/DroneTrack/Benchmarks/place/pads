@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Inside compile. Make measured phone scans from the pinned phone branch.
+set -euo pipefail
+ref=f37566915
+root="$O/pad-feed"
+src="$root/Sources"
+mkdir -p "$src"/{Compare,DroneSupport}
+for module in DroneKit DroneTrack Capture LiveSplat; do
+  git archive "$ref:apps/ios/Modules/$module/Sources" | tar -x -C "$src"
+done
+mkdir -p "$src/DroneSimulated"
+mv "$src"/Simulated/* "$src/DroneSimulated/"
+rmdir "$src/Simulated"
+for f in Spin SpinPictures SpinFit SpinRegistration; do
+  git show "$ref:apps/ios/App/Drone/$f.swift" > "$src/DroneSupport/$f.swift"
+done
+base="$ref:tools/drone/e2e/Sources"
+git archive "$base" COptics | tar -x -C "$src"
+git show "$base/Sortie/MeasuredSpin.swift" | sed '/^  func launchScan(/,/^  }/d' > "$src/Compare/MeasuredSpin.swift"
+git show "$base/Sortie/Optics.swift" > "$src/Compare/Optics.swift"
+{
+  git show "$ref:tools/drone/sim/Sources/ScanSim/Surface.swift" | sed '/^\/\/\/ Independent/,$d'
+  git show "$base/Sortie/World.swift" | sed -n '/^extension SpinScan {/,/^}/p'
+  echo 'enum ScanPerson {'
+  git show "$base/Sortie/ScanPerson.swift" | sed -n '/^  static func walkable/,/^  }/p'
+  echo '}'
+} > "$src/Compare/Geometry.swift"
+cp "$B/PadFeed.swift" "$src/Compare/"
+git show "$ref:tools/drone/e2e/benchmark/Package.swift" |
+  sed -e '/\.target(name: "DroneMission"/d' -e '/\.target(name: "DroneExplore"/d' \
+      -e 's/"DroneMission", //g' -e 's/"DroneExplore", //g' > "$root/Package.swift"
+swift build -j 4 -c release --disable-sandbox --package-path "$root" --cache-path "$O/cache" \
+  --config-path "$O/config" --security-path "$O/security" -Xswiftc -enable-testing
+fifo=$(mktemp -d "$TMPDIR/place.XXXXXXXX")
+trap 'rm -f "$fifo/in"; rmdir "$fifo"' EXIT
+mkfifo "$fifo/in"
+"$O/before" pad < "$fifo/in" > "$O/pad-before.txt" &
+pid=$!
+"$root/.build/release/Compare" | tee "$fifo/in" | "$O/replay/.build/release/Replay" pad > "$O/pad-after.txt"
+wait "$pid"
+for file in "$O"/pad-{before,after}.txt; do test "$(wc -l < "$file")" -eq 44; done
+wc -l "$O"/pad-{before,after}.txt
