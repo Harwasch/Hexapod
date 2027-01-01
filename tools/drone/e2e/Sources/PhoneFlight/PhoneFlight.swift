@@ -64,6 +64,7 @@ final class Rig: @unchecked Sendable {
     let tracker = "DroneTracker"
     let delivery = "phone"
     let loop = "phone"
+    let stillAir = PhoneAircraft.stillAir
     let seed: UInt64
     let launch: Double?
     let time: Double

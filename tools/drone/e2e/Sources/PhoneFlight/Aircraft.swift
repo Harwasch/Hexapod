@@ -29,9 +29,22 @@ final class PhoneAircraft: Drone, @unchecked Sendable {
   private(set) var launch: Double?
   private(set) var moment: Moment
 
+  /// Only to try the loop itself: PHONE_STILL_AIR=1 describes an aircraft that no wind moves, a
+  /// millimetre larger, so a guard without the joined landing doesn't ask for proof against draughts.
+  /// The simulated air stays as it is. Such a flight says nothing about safety, and its outcome says so.
+  static let stillAir = ProcessInfo.processInfo.environment["PHONE_STILL_AIR"] == "1"
+
+  private static func still(_ p: DroneProfile) -> DroneProfile {
+    DroneProfile(
+      model: p.model + ", still air", simulated: p.simulated, halfExtents: p.halfExtents + 0.001,
+      lens: p.lens, gimbalRange: p.gimbalRange, fullStick: p.fullStick,
+      flightSeconds: p.flightSeconds, proven: p.proven, cameraOffset: p.cameraOffset,
+      speedCap: p.speedCap, wind: 0)
+  }
+
   init(_ world: SimulatedWorld, _ time: VirtualTime) async {
     plant = SimulatedDrone(world: world, clock: .virtual)
-    profile = plant.profile
+    profile = Self.stillAir ? Self.still(plant.profile) : plant.profile
     self.time = time
     moment = await plant.step(to: 0)
   }
