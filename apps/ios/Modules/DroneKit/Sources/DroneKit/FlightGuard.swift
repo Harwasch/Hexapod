@@ -132,6 +132,9 @@ public struct FlightGuardCore: Sendable {
   private var seenDrift = SeenDrift()
   private var blind = BlindSteering()
   private var blindSpeed = SIMD3<Double>.zero
+  /// Commanded travel, now and since the hover place was set.
+  private var planned = SIMD3<Double>.zero
+  private var journey = SIMD3<Double>.zero
   static let blindLimit = 0.5
   private var leaning = false
   private var leant = false
@@ -241,10 +244,18 @@ public struct FlightGuardCore: Sendable {
     leaning = false
     if now.isFinite {
       let dt = max(0, min(0.5, now - lastTime))
-      blind.add(blindSpeed * dt)
+      blind.add(seenDrift.pay(blindSpeed * dt))
+      if let held = hoverAt {
+        // A commanded step takes the place along. Only a journey ends it, so
+        // many small steps cannot hide what the air does in between.
+        (hoverAt, journey) = (held + planned * dt, journey + planned * dt)
+        if journey.length > Self.blindLimit { hoverAt = nil }
+      }
+      if hoverAt == nil { journey = .zero }
       wander.steered(dt)
     }
     blindSpeed = .zero
+    planned = .zero
     // The same pixels under a new time are no new picture. Nil is unknown.
     var pictureAt = pictureAt
     if profile.simulated, let pictureMark {
@@ -277,13 +288,13 @@ public struct FlightGuardCore: Sendable {
         result.sticks.forward * full.forward).length
       // Leaning back is no planned travel. Losing ground anyway stays visible.
       if (result.sticks.right != 0 || result.sticks.forward != 0) && !leaning {
-        // The short step aside for a pad look comes back to the same place.
-        if lookDistance == nil { hoverAt = nil }
         quietFrom = now + 0.35 + lastCommandSpeed / (full.braking ?? .infinity)
       }
       let body = SIMD3(result.sticks.right * full.right, 0, -result.sticks.forward * full.forward)
       wander.command = pose.body.map { $0.rotation.rotate(body) } ?? .zero
       wander.leaning = leaning
+      // The short step aside for a pad look comes back to the same place.
+      if !leaning, lookDistance == nil { planned = SIMD3(wander.command.x, 0, wander.command.z) }
       if lastCommandSpeed > (holdProof?.command ?? 0) { holdProof?.command = lastCommandSpeed }
     }
     result.mapOnly = padPicture == .notConnected
@@ -917,22 +928,22 @@ public struct FlightGuardCore: Sendable {
     }
     if hoverAt != nil, let v = t.velocity, let offset = headingOffset,
       let dt = priorMotion.map({ t.receivedAt - $0.receivedAt }), (0...0.2).contains(dt) {
-      seenDrift.add(v.yawed(yaw + offset) * dt, at: t.receivedAt)
+      seenDrift.add(v.yawed(yaw + offset) * dt, against: leant ? wander.command : .zero)
     }
     // Go back to the place the aircraft was told to keep. Prove the whole way
     // or stay neutral. Never on a doubted fix. Below 5 cm/s the controller
     // reads zero, so a draught and a sliding camera look the same. Steering
     // then may move a still aircraft away unseen: charge every metre of it,
-    // ask for help, and stop after half a metre. Only drift the controller
-    // itself reported in the last two seconds steers free. A slide under a
-    // lasting draught of a whole count stays hidden.
+    // ask for help, and stop after half a metre. Only as many metres as the
+    // controller itself reported on the way out are free on the way back. A
+    // slide under a lasting draught of a whole count stays hidden.
     func holdBack(_ reason: Reason = .blocked, pitch: Double? = nil) -> Decision? {
       guard profile.simulated, flying, !coarse, tracked, let held = hoverAt else { return nil }
       let back = SIMD3(held.x - position.x, 0, held.z - position.z)
       let noise = pose.positionBound(age: 0) + 0.02
       guard back.length > (leant ? noise / 2 : noise), back.length <= 0.5 else { return nil }
       let unit = back / back.length
-      let confirmed = seenDrift.confirms(away: -unit, distance: back.length, at: time)
+      let confirmed = seenDrift.owes(back)
       guard confirmed || blind.most(adding: unit * 0.05) < Self.blindLimit else { return nil }
       let way = max(back.length, stop(0.2))
       let local = space.speedLimit(at: position, along: unit)
@@ -941,7 +952,7 @@ public struct FlightGuardCore: Sendable {
       if !blocked, travel(unit, way) == way {
         pace = pose.motionLimit(age: age, clearance: proofRadius(way), travel: way, braking: brake,
           cap: min(0.2, back.length, cruise, local, full.right, full.forward), wind: profile.wind)
-      } else if pose.time - (firstFix ?? pose.time) >= Self.firmSeconds,
+      } else if journey == .zero, pose.time - (firstFix ?? pose.time) >= Self.firmSeconds,
         flown.covers(from: position, to: position + back, at: pose.time) {
         // The margins around the body are closed, by a cell beside it or by
         // the drift itself. The aircraft was in this very air seconds ago. Ask
@@ -960,7 +971,7 @@ public struct FlightGuardCore: Sendable {
       guard pace > 0 else { return nil }
       let v = body.rotation.boundedVelocity(unit, speed: pace)
       leaning = true
-      if !confirmed { blindSpeed = unit * pace }
+      blindSpeed = unit * pace
       return Decision(reason: reason, sticks: Sticks(right: v.x / full.right,
         up: v.y / full.up, forward: -v.z / full.forward, turn: 0), gimbalPitch: pitch,
         helpReason: !confirmed && unseen > Self.blindLimit / 2 ? .landingSiteUnverified : nil)
@@ -1157,9 +1168,9 @@ public struct FlightGuardCore: Sendable {
     let lower = profile.simulated ? max(profile.gimbalRange.lowerBound, -55 * Double.pi / 180) : profile.gimbalRange.lowerBound
     let pitch = inspecting ? inspectionPitch : wish.gimbalPitch.map { min(profile.gimbalRange.upperBound, max(lower, $0)) }
 
-    // A planned turn goes on until it has lost a quarter metre, then it waits.
-    let astray = hoverAt.map { hypot($0.x - position.x, $0.z - position.z) > 0.25 } == true
-    if speed == 0, !turning || leant || astray, let back = holdBack(.explorer, pitch: pitch) { return back }
+    // A planned turn waits meanwhile. Nine centimetres of slow drift that the
+    // controller reads as zero would cost the position its proof.
+    if speed == 0, let back = holdBack(.explorer, pitch: pitch) { return back }
 
     // Invert reaction*v + v²/(2*a) <= free. A common scale preserves the checked direction
     // when a single body axis saturates.
@@ -1443,22 +1454,31 @@ private struct BlindSteering: Sendable {
   }
 }
 
-/// Controller travel over the last second and a half of a hover. A draught
-/// seen once proves nothing later: two seconds, then ask again. Standing
-/// still against our own steering is no proof. A slide looks the same.
-private struct SeenDrift: Sendable {
-  private var steps = [(time: Double, step: SIMD3<Double>)]()
-  private var last = -Double.infinity
+/// How far the controller itself says the aircraft was carried from its place.
+/// Each metre pays for one metre of steering back, whenever that happens. The
+/// rest answers only the camera, and a sliding camera looks the same. Standing
+/// still against our own steering is no proof of a wind and pays nothing.
+struct SeenDrift: Sendable {
+  private var out = SIMD3<Double>.zero
 
-  mutating func add(_ step: SIMD3<Double>, at time: Double) {
-    guard time > (steps.last?.time ?? -.infinity) else { return }
-    steps.append((time, SIMD3(step.x, 0, step.z)))
-    steps.removeAll { $0.time < time - 1.5 }
+  mutating func add(_ step: SIMD3<Double>, against steering: SIMD3<Double>) {
+    let step = SIMD3(step.x, 0, step.z)
+    guard steering != .zero else { out += step; return }
+    let away = steering / -steering.length
+    out += away * max(0, (step * away).sum())
   }
-  mutating func confirms(away: SIMD3<Double>, distance: Double, at time: Double) -> Bool {
-    let travel = steps.reduce(0) { $0 + ($1.step * away).sum() }
-    if travel >= 0.5 * min(distance, 0.1) { last = time }
-    return time - last <= 2
+  /// Is part of this way back paid for? Never more than the camera shows.
+  mutating func owes(_ back: SIMD3<Double>) -> Bool {
+    if out.length > back.length { out *= back.length / out.length }
+    return -(out * back).sum() > 1e-9
+  }
+  /// Spend it on this step. Returns what nothing has paid for.
+  mutating func pay(_ step: SIMD3<Double>) -> SIMD3<Double> {
+    let length = step.length
+    guard length > 0 else { return .zero }
+    let free = min(length, max(0, -(out * step).sum() / length))
+    out += step * (free / length)
+    return step * (1 - free / length)
   }
 }
 

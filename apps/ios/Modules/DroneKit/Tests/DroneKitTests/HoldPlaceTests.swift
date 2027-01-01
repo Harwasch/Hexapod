@@ -32,7 +32,7 @@ func holdPlaceWhileRefused(blocked: Bool, drift: Double) {
       var f = Fixture(core: testCore(profile))
       f.prime()
       f.pose.velocityError = 0.01
-      var x = 0.0, v = 0.0, far = 0.0, leans = 0, late = 0, land: Double?
+      var x = 0.0, v = 0.0, far = 0.0, leans = 0, late = 0, closed = 0, land: Double?
       for tick in 0..<2400 where land == nil {
         let t = Double(tick) / 20
         let after = t >= 8
@@ -48,7 +48,7 @@ func holdPlaceWhileRefused(blocked: Bool, drift: Double) {
           pose: f.pose, telemetry: f.telemetry, pictureAt: 1 + t, space: space, appAt: 1 + t,
           returnSeconds: blocked ? 0 : nil)
         #expect(d.sticks.forward == 0 && d.sticks.right <= 0 && d.sticks.right >= -0.2)
-        if d.sticks.right != 0 { leans += 1; if after { late += 1 } }
+        if d.sticks.right != 0 { leans += 1; if after { late += 1 }; if t > 2.5 { closed += 1 } }
         if d.action == .land { land = t }
         v = drift + d.sticks.right
         x += v / 20
@@ -56,7 +56,8 @@ func holdPlaceWhileRefused(blocked: Bool, drift: Double) {
       }
       let row = "\(event) \(blocked ? "blocked" : "noWayHome") \(phase) \(drift): \(far) LAND \(land ?? -1) leans \(leans) late \(late)"
       if attacks { print("HOLD", row) }
-      #expect(far < 0.6 && leans > 15, "\(row)")
+      // Most of it after the margins closed: that wait holds its place too.
+      #expect(far < 0.6 && leans > 15 && closed > 15, "\(row)")
       // The descent goes on drifting. It must still end short of the wall.
       if event == .wall { #expect(far + drift * 3.2 + 0.14 < 1, "\(row)") }
       if event == .lost { #expect(late == 0 && land != nil && land! < 20, "\(row)") }
@@ -114,7 +115,7 @@ func holdPlaceWhileRefused(blocked: Bool, drift: Double) {
 /// Waiting over a pad for proof or a person used to let the aircraft go: two
 /// calm homes ended 106 and 142 cm from their start.
 @Test func holdPlaceWhileALandingWaits() {
-  for person in [false, true] {
+  for command in [FlightGuardCore.OperatorCommand.none, .land, .stop] {
     for drift in [0.005, 0.01] {
       var profile = testProfile
       profile.flightSeconds = 2400
@@ -128,19 +129,20 @@ func holdPlaceWhileRefused(blocked: Bool, drift: Double) {
         f.pose.time = 1 + t
         f.pose.body?.position = [x, 0, 0]
         f.pose.velocity = [v, 0, 0]
-        let d = f.core.step(now: 1 + t, wish: .init(phase: person ? .hover : .land), pose: f.pose,
+        let d = f.core.step(now: 1 + t, wish: .init(phase: command == .none ? .land : .hover), pose: f.pose,
           telemetry: f.telemetry, pictureAt: 1 + t, space: Beside(), appAt: 1 + t,
-          command: person && t == 1 ? .land : .none, returnSeconds: 0)
+          command: t == 1 ? command : .none, returnSeconds: 0)
         if d.action == .land { land = t }
         v = drift + d.sticks.right
         x += v / 20
         far = max(far, abs(x))
       }
-      let row = "person \(person) \(drift): \(far) LAND \(land ?? -1)"
+      let row = "\(command) \(drift): \(far) LAND \(land ?? -1)"
       if attacks { print("HOLD wait", row) }
       #expect(far < 0.6, "\(row)")
-      // Half a metre of unconfirmed steering comes first. Then it drifts.
-      #expect((land ?? 600) > 0.5 / drift, "\(row)")
+      // Half a metre of unconfirmed steering comes first, then half a metre of
+      // drift. Without a hold in this wait it would be the drift alone.
+      #expect((land ?? 600) > 0.8 / drift, "\(row)")
     }
   }
 }

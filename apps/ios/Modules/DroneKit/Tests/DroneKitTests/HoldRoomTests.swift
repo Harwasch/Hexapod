@@ -73,6 +73,25 @@ private struct Flight {
   } }
 }
 
+/// Explore at zero speed is a hover, whatever its name. Small steps and a
+/// long turn take no place away.
+@Test(arguments: ["explore", "home", "turn", "steps"]) func holdRoomWhateverTheWishIsCalled(name: String) {
+  for closed in [false, true] {
+    var a = Flight(), land: Double?, leans = 0
+    while a.t < 90, land == nil {
+      if a.t > 3 { a.wind = 0.03 }
+      if closed { a.space.upwind = a.x - 0.2 }
+      let step = name == "steps" && a.t.truncatingRemainder(dividingBy: 2) < 0.04
+      let d = a.tick(name == "home" ? .init(phase: .goHome) : name == "turn" ? .init(phase: .explore, turn: 0.5)
+        : step || name == "explore" ? .init(phase: .explore, velocity: step ? [0, 0, -0.02] : .zero) : .init(phase: .hover))
+      if d.action == .land { land = a.x }
+      if d.sticks.right != 0 || d.sticks.forward != 0, !step { leans += 1 }
+    }
+    #expect(abs(a.x) < 0.6 && land != nil, "\(name) closed \(closed): \(a.x)")
+    #expect(closed == (leans == 0), "\(name) closed \(closed): \(leans)")
+  }
+}
+
 /// The way down still fits when it begins, at any distance from the place.
 @Test func holdRoomLandsWhileTheDescentStillFits() {
   for wind in [0.06, 0.12, 0.2] { for wall in [0.8, 1, 1.25, 1.5] { for gap in [0.0, 0.3] {
@@ -108,6 +127,52 @@ private struct Flight {
       if d.action != .none { break }
     }
     #expect(abs(a.x) < 0.1, "\(a.x)")
+  }
+}
+
+/// Every steering after a wind ended is charged once the wind stays silent,
+/// so gusts cannot pay for a sliding camera again and again.
+@Test func holdRoomChargesASlideBehindEveryGust() {
+  var a = Flight(), land: Double?
+  a.slide = 0.045
+  while a.t < 300, land == nil {
+    a.wind = a.t.truncatingRemainder(dividingBy: 6) < 0.6 ? 0.2 : 0
+    if a.tick().action == .land { land = a.t }
+  }
+  #expect(land != nil, "still up, truly at \(a.x)")
+  #expect(abs(a.x) < 1, "\(a.x)")
+}
+
+/// A Stop that waits with the margins closed and the aircraft 20 cm off. The
+/// way back through air it was just in keeps every check of its own.
+@Test func holdRoomTightWayBackKeepsItsChecks() {
+  enum Case: CaseIterable { case open, unsure, near, vague, roof, fence, lost }
+  for what in Case.allCases {
+    var a = Flight(area: rectangle(x: -0.5...10)), leans = 0, soon = 0, fastest = 0.0
+    a.space.tight = true
+    while a.t < 11.5 {
+      if abs(a.t - 1) < 0.01 { a.command = .stop }
+      // A whole count, so the controller and the camera agree on it.
+      a.wind = a.t > 7.5 && a.t < 9.47 ? 0.1 : 0
+      a.space.upwind = a.t < 9.47 ? a.x - 0.2 : what == .near || what == .vague ? -0.2 : -20
+      if a.t > 9.47 {
+        if what == .unsure { a.f.pose.confidence = 0.7 }
+        if what == .vague { a.f.pose.error = 0.04 }
+        if what == .roof { a.space.roof = 0.05 }
+      }
+      if abs(a.t - 9.3) < 0.01, what == .fence { a.f.core.tightenTie(error: 0.35, displacement: 0) }
+      a.lost = what == .lost && (9.47..<9.8).contains(a.t)
+      let t = a.t, d = a.tick()
+      if d.sticks.right != 0 { leans += 1; if t < 10.7 { soon += 1 } }
+      fastest = max(fastest, abs(d.sticks.right))
+    }
+    let row = "\(what): \(leans) ticks, \(soon) soon, \(fastest) m/s, off \(a.x)"
+    switch what {
+    case .open, .near: #expect(soon > 15 && fastest > 0.1 && fastest <= 0.15, "\(row)")
+    case .unsure: #expect(soon > 15 && fastest <= 0.105, "\(row)")
+    case .vague, .roof, .fence: #expect(leans == 0, "\(row)")
+    case .lost: #expect(soon == 0 && leans > 0, "\(row)")
+    }
   }
 }
 
