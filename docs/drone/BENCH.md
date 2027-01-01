@@ -154,6 +154,46 @@ the fastest allowed approach through a second full stop, sensor errors and drift
 recovery. Confirm on fresh runs that the aircraft stops again before that reserve is spent.
 Without a reviewed distance and proof of continued separation, keep `transition` absent.
 
+### Accidental contact
+
+**Proposal, not decided.** Paper plan only. This separate lab test cannot pass `transition`,
+excuse contact in any flight test or change [any flight rule](PEOPLE.md#accidental-contact).
+Never use a person or animal, even for a slow pass. No free flight into a target.
+
+Use a remotely operated, enclosed impact rig with an interlock, independent catch and
+emergency stop. Verify containment with inert loads first. Keep everyone outside.
+Weigh the complete Neo 2 with battery, both guards and transceiver. Check all catches.
+Use a calibrated three-axis force plate behind a replaceable compliant pad and pressure
+sensor. Measure pad stiffness and repeat with a hard backing. Record force at ≥20 kHz,
+check bandwidth against known pulses and film at ≥1,000 fps on the same clock.
+Log approach vectors, rotor speeds, peak resultant force, local pressure, impulse,
+contact time, guard deformation, rebound and any second hit. Include instrument error.
+
+- Start unpowered. Repeat with propellers running at hover and highest in-service speed.
+  Keep braking enabled. Use a guided release that adds no driving force or carriage mass
+  at impact. Verify speed and rotor state on video. An early stop leaves that case untested.
+- Test nose, tail, both sides, top, bottom, corners and exposed seams, square and at 45°.
+  Reproduce the five [closing speeds](PEOPLE.md#accidental-contact) from 1.5 to 1.9 m/s.
+  Move the plate at 1.4 m/s into a hovering drone. Also test 0.1–0.5 m/s against a still plate.
+- Drop through 1.5 and 2 m onto a still target and one moving horizontally at 1.4 m/s.
+  Repeat each orientation. Measure actual impact speed. If running rotors slow the fall,
+  the powered result cannot cover a faster fall. Never defeat a protection to complete a run.
+- At each opening use loose and anchored synthetic hair, thin artificial skin and soft
+  adult and child finger probes. Test straight and glancing contact with guards flexed
+  as far as measured in impacts. Check for blade marks, cuts, pinching, winding and pulling.
+
+Require ten valid repeats per combination across at least three units. Inspect after every
+hit, replace damaged parts and keep every failure. Stop at the first failure. Repeat after
+any design change. A single cut, snag, pull, pinch, blade touch, broken or shifted guard,
+loose part, clipped signal or missing trace blocks a pass.
+
+For a mechanical screen only, reject any peak plus uncertainty ≥65 N. This is a proposed
+early rejection rule based on the comparison in PEOPLE, with no claim of safety below it.
+Before any pass require independent, predeclared limits for force, pressure and impulse
+for the actual body site and contact type. Every hit including rebound must be below all
+limits with error included. No validated limits means no pass. Face and eye strikes remain
+excluded. Material tests cannot establish safety for children or clear the aircraft for contact.
+
 ## Required evidence for `outline`
 
 [DJI specifies](https://www.dji.com/neo-2/specs) 167 × 171 × 54 mm with propeller guards and

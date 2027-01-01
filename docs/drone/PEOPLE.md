@@ -2,7 +2,7 @@
 
 People may be there. **Real autonomy stays locked.** The Neo 2 must stop for them with its own
 sensors under [our controls](BENCH.md#braking-for-people), even when the phone misses them.
-DJI explicitly warns that walking people can go undetected. This aircraft may fail the test.
+DJI says its vision system cannot detect walkers. This aircraft may fail the test.
 **Seeing nobody never proves that nobody is there.** Checking a room once cannot clear the next second.
 
 ## What the phone and aircraft must do
@@ -37,11 +37,11 @@ Every row requires the stop, hold and phone alert above. S and W are distances i
 | -------------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | Sitting                          | Phone sees head or torso. Vision or front laser may see chair first.      | S while still. Reserve W for rising. Hold until the seated rule passes. Furniture can hide a reach.                  |
 | Standing                         | Phone sees body or legs. Aircraft may see a broad surface.                | S now, W for a first step. Stay stopped even if they stand still. Plain clothes may vanish.                          |
-| Walking past                     | Phone sees a crossing. Side vision may see motion.                        | Allow W from either side of the whole path. Wait for the crossing to clear. A person can pass between pictures.      |
-| Entering a door                  | Phone or front sensors may see a shoulder only after it clears the jamb.  | Keep W from the nearest possible emergence. Hold short if unseen. A wall range says nothing about the hidden step.   |
+| Walking past                     | Phone may see a crossing. Give side vision no credit for walkers.         | Allow W from either side of the whole path. Wait for the crossing to clear. A person can pass between pictures.      |
+| Entering a door                  | Phone or front laser might catch a shoulder beyond the jamb.              | Keep W from the nearest possible emergence. Hold short if unseen. A wall range says nothing about the hidden step.   |
 | Child                            | Phone may see a small head. Downward infrared may see a surface below.    | Block flight over them. W covers walking only. Low, crawling or running children and reaching hands remain unproved. |
 | Pet                              | A separate animal detector might see it. Low returns may look like floor. | Hold for exit. W only up to 1.4 m/s. A dash or jump has no proved bound.                                             |
-| Behind or beside, out of picture | Only onboard rear or side vision could warn. No rear or side laser.       | No phone deadline. Require a measured onboard stop and alert even in hover. Neither is proved.                       |
+| Behind or beside, out of picture | Vision excludes walkers. No rear or side laser.                           | No phone deadline. Require a measured onboard stop and alert even in hover. Neither is proved.                       |
 
 No scan camera angle or phone model can recover an unseen approach, a body below the frame or a
 miss between frames. Only independent onboard sensing and braking here or on another aircraft
@@ -101,7 +101,7 @@ mirrors, glass, thin wires, branches and poles. The front laser also misses glas
 poorly reflecting targets. Partial vision loss can change bypass to braking. Loss of positioning
 can remove precise hover and braking altogether. Stay in good daylight with a clear pilot view.
 
-The specs give people as an example of a reflecting surface. The FAQ excludes walkers.
+[DJI’s FAQ](https://www.dji.com/uk/neo-2/faq?set_region=GB) says “The vision system cannot detect certain objects or surfaces, including … moving obstacles (e.g., walking people, moving vehicles) …”
 The manual says the aircraft cannot avoid moving people or animals in its gesture and
 tracking instructions (§§3.1, 3.3). The general sensing warning also lists walkers (§4.4).
 Tracking someone for a shot gives no promise of stopping for them. Keep clear of crowds.
@@ -119,6 +119,46 @@ block the front laser (manual p. 74). Guarded size is 147 × 171 × 41 mm withou
 | DJI remote with transceiver                                                                                                 | Normal or Cine with working vision and Brake selected is the documented baseline. Bypass can steer around. Sport, FPV Manual and Easy ACRO disable avoidance. Check goggles separately.                                       |
 | Palm, gesture, tracking or return                                                                                           | No general stop guarantee. Spotlight follows the setting, ActiveTrack and orbit can bypass, return can climb. Landing protection is separate. Never force through an obstacle.                                                |
 | [DJI developer products](https://developer.dji.com/)                                                                        | No Neo 2 on the [Mobile SDK list](https://developer.dji.com/doc/mobile-sdk-tutorial/en/) or documented custom flight SDK route found. Other models' virtual sticks, a simulated flight or a DJI Fly stop cannot qualify ours. |
+
+## Accidental contact
+
+**Proposal, not decided.** Limiting harm is the last layer. It never permits contact.
+Stop on sight, hold, alert, keep away and leave braking on. No speed, distance, hold or restart
+rule changes. Even a perfect [bench result](BENCH.md#accidental-contact) cannot unlock flight.
+
+[DJI lists](https://www.dji.com/uk/neo-2/specs?set_region=GB) 160 g with transceiver. Assume both guards fitted.
+The weight line omits guard status. [Manual p. 97](https://dl.djicdn.com/downloads/DJI_Neo_2/UM/20251210/DJI_Neo_2_User_Manual_v1.2_en.pdf#page=97)
+lists the pair at 8.1 g. If extra, 168.1 g raises energy 5.1% and spring peaks 2.5%. Weigh before testing.
+
+Use m = 0.160 kg. Head-on speed c = v + 1.4 m/s. For a vertical fall from rest through h metres
+to contact, v = √(2 × 9.81h), ignoring drag and thrust. Walking is perpendicular, so c = √(v² + 1.4²).
+Kinetic energy is ½mv² in the room and ½mc² relative to the walker. Neither measures injury.
+
+| Travel or fall | v m/s | c m/s | Room J | Walker frame J | Peak N at c |
+| -------------- | ----: | ----: | -----: | -------------: | ----------: |
+| Fly            |   0.1 |   1.5 | 0.0008 |         0.1800 |      19–190 |
+| Fly            |   0.2 |   1.6 | 0.0032 |         0.2048 |      20–202 |
+| Fly            |   0.3 |   1.7 | 0.0072 |         0.2312 |      22–215 |
+| Fly            |   0.4 |   1.8 | 0.0128 |         0.2592 |      23–228 |
+| Fly            |   0.5 |   1.9 | 0.0200 |         0.2888 |      24–240 |
+| Fall 1.5 m     |  5.42 |  5.60 | 2.3544 |         2.5112 |      71–709 |
+| Fall 2 m       |  6.26 |  6.42 | 3.1392 |         3.2960 |      81–812 |
+
+Assume a square hit on a heavy target and an ideal spring of combined stiffness k = 1–100 kN/m.
+Peak = c√(mk), contact time = π√(m/k), about 4–40 ms. These examples cannot bound real peaks.
+
+[arXiv 2602.05922, Tables I–II, 2026-02-05](https://arxiv.org/pdf/2602.05922#page=6) reports mean frontal
+peaks of 84.4–230.4 N against a wall, 250–410 g at 3–4 m/s, rotors off, four trials per setup.
+Mean durations were 17.2–41.4 ms. Our falls are faster and our level hits slower. No direct scaling.
+The paper cites 65 N for the face. [ISO/TS 15066:2016](https://www.iso.org/standard/62996.html) covers industrial robots.
+[Table A.2](https://www.diag.uniroma1.it/~deluca/pHRI_elective/ISO_TS_15066_2016_en.pdf#page=29) lists 65 N for quasi-static jaw force only. Face contact is prohibited (§5.5.5.3).
+No transient limit applies. The model spans 65 N in level flight and exceeds it for both falls.
+Neither source establishes safety for eyes, hair, fingers, children or running propellers.
+
+US reference only. [FAA](https://www.faa.gov/faq/do-faa-rules-and-regulations-apply-commercial-uas-or-drone-operations-conducted-indoors-only) says Part 107 does not apply wholly inside a home.
+[14 CFR 107.110](https://www.ecfr.gov/current/title-14/chapter-I/subchapter-F/part-107/subpart-D/section-107.110) requires Category 1 aircraft to stay ≤0.55 lb fully loaded with no exposed rotating parts that would lacerate skin.
+Mass fits. Laceration protection with guards remains unproved. [107.120](https://www.ecfr.gov/current/title-14/chapter-I/subchapter-F/part-107/subpart-D/section-107.120) Category 2 compares injury severity
+with a rigid object transferring 11 ft·lbf (14.9 J). Injury must be less severe. Energy alone cannot qualify it.
 
 ## If the Neo 2 fails
 
