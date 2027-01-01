@@ -1,0 +1,37 @@
+import json
+import shutil
+from pathlib import Path
+
+import owner
+import pytest
+
+
+def test_prism_includes_origin_displacement_and_top(tmp_path):
+    for site in ["homes", "factory", "ranch"]:
+        sub = tmp_path / (site + "-1")
+        sub.mkdir()
+        (sub / "ticks.jsonl").write_text(json.dumps({"truth":[2,0.032,-5]}))
+        (sub / "sweeps.txt").write_text("1 2.033 0.048 -5.002 0.13 0.06 0.3 0 0 0 0.54 0.501 0.54 1.32\n")
+    assert owner.limits(tmp_path) == dict.fromkeys(["homes","factory","ranch"],[0.58,1.84])
+
+
+def test_empty_trace_cannot_set_an_owner_volume(tmp_path):
+    with pytest.raises(ValueError):
+        owner.limits(tmp_path)
+
+
+def test_owner_experiment_uses_only_temporary_copies(tmp_path):
+    base = Path("apps/ios/Modules/DroneExplore/Sources/DroneExplore")
+    files=[base/"Volume.swift",base/"Explorer.swift",Path("tools/drone/e2e/Sources/Sortie/Loss.swift")]
+    copies=[]
+    for src in files:
+        dst = tmp_path/("Compare" if src.name=="Loss.swift" else "DroneExplore")/src.name
+        dst.parent.mkdir(exist_ok=True)
+        shutil.copy(src,dst)
+        copies.append(dst)
+    owner.stage(tmp_path)
+    for src,dst in zip(files,copies):
+        assert src.read_bytes() != dst.read_bytes()
+        assert "simulatedConsent" not in src.read_text()
+    assert "confirmation?.encloses" in copies[0].read_text()
+    assert 'env["TEST_CONFIRMED"] == "yes"' in copies[2].read_text()

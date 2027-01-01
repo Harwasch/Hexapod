@@ -241,13 +241,35 @@ private func gap(_ root: String, _ name: String) throws {
     let columns = Set(keys.map { $0.column })
     let support = columns.filter { volume.pad.contains($0) && !volume.padObstacle.contains($0) }
       .count
-    // Upper limit even if every pose were perfect and no veto applied.
+    // Audit at the physical pose, keeping the sensor data. This is an
+    // upper comparison only. Also isolate missing pixels from geometry.
+    let perfect = zip(input, physical.keyframes).map { frame, real in
+      var d = frame.depth
+      d.camera = real.depth.camera
+      return CellProof(d, error: 0, ranges: nil)
+    }
+    let dense = physical.keyframes.map { frame in
+      var d = world.depth(camera: frame.depth.camera, lens: nativeLens, width: 256, height: 192)
+      d.relativeError = 0.02
+      for i in d.metres.indices {
+        guard let p = d.sample(i), SpinRegistration.length(p - d.camera.position) <= 5 else {
+          d.metres[i] = .nan
+          continue
+        }
+      }
+      return CellProof(d, error: 0, ranges: nil)
+    }
+    var physicalCount = 0
+    var denseCount = 0
+    // Zero additional uncertainty at reported poses, no veto applied.
     // Unlike a histogram, retain each voxel and the witnessing frame.
     let views = input.map { $0.depth }
     let proof = views.map { CellProof($0, error: 0, ranges: nil) }
     var rows = ""
     var any = 0
     for key in keys {
+      if perfect.contains(where: { $0.covers(key, allowRanges: false) }) { physicalCount += 1 }
+      if dense.contains(where: { $0.covers(key, allowRanges: false) }) { denseCount += 1 }
       var best = -1
       var witness = -1
       for i in views.indices where proof[i].covers(key, allowRanges: false) {
@@ -273,7 +295,9 @@ private func gap(_ root: String, _ name: String) throws {
     }
     try rows.write(
       toFile: root + "/\(name)-\(seed)/cells-mm.txt", atomically: true, encoding: .utf8)
-    print("gap", name, seed, column.side, column.top, keys.count, any, columns.count, support)
+    print(
+      "gap", name, seed, column.side, column.top, keys.count, any, columns.count, support,
+      physicalCount, denseCount)
     if native {
       let fit = SpinFit.register(input, placement: tap, pad: pad, calibration: .stress)
       let valid = fit.compactMap { $0.depth.launchBound }
