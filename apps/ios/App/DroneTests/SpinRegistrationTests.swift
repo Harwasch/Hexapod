@@ -127,6 +127,9 @@ private func registered(_ frame: SpinScan.Keyframe, blank: Bool = false) throws 
   let c = try floorFrame(time: 3, shift: 8, reportedX: 8.0 / 48)
   let fit = SpinFit.register([a, b, c], placement: tap, pad: testPose.position)
   #expect(fit.count == 3)
+  print(
+    "textured joint", fit.map { $0.depth.positionBound ?? -1 },
+    fit.map { $0.depth.launchBound ?? -1 })
   #expect(fit[0].depth.camera.position.x < 0.51)
   #expect(fit[0].depth.positionBound != nil)
   let slipped = try floorFrame(time: 1, shift: 24, reportedX: 1)

@@ -85,7 +85,10 @@ extension Volume {
       let error = 2 * d.relativeError * z * abs(ray.y)
       samples.append((p, error))
       let delta = p - launch
-      if (0.18...0.35).contains(hypot(delta.x, delta.z)), error < 0.04 {
+      // Keep only the centre of each quadrant. One sliver across an axis cannot support both sides.
+      if (0.18...0.35).contains(hypot(delta.x, delta.z)), error < 0.04,
+        min(abs(delta.x), abs(delta.z)) >= 0.5 * max(abs(delta.x), abs(delta.z))
+      {
         ring[(delta.x < 0 ? 1 : 0) + (delta.z < 0 ? 2 : 0)].append(p.y)
       }
     }
