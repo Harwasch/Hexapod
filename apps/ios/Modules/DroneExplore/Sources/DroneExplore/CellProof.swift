@@ -23,6 +23,9 @@ struct CellProof {
   }
 
   func covers(_ key: Key, allowRanges: Bool) -> Bool {
+    // The phone matcher has measured wrong-surface outliers beyond two sigma.
+    // A scale check cannot certify its endpoints. Keep these returns as vetoes.
+    guard !view.pictureOnly else { return false }
     let p = key.centre - view.camera.position
     let z = (p * forward).sum()
     let near = z - extent.z
@@ -64,7 +67,7 @@ extension Volume {
     localSupport = true
     measuredPad = floor
     let k = d.lens
-    guard d.camera.sane, k.calibrated, (0.04...10).contains(k.fx), (0.04...10).contains(k.fy),
+    guard !d.pictureOnly, d.camera.sane, k.calibrated, (0.04...10).contains(k.fx), (0.04...10).contains(k.fy),
       (0...1).contains(k.cx), (0...1).contains(k.cy),
       (1...4096).contains(d.width), (1...4096).contains(d.height),
       d.metres.count == d.width * d.height, (0...0.25).contains(d.relativeError)
