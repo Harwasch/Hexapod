@@ -18,7 +18,9 @@ public struct FlightGuardCore: Sendable {
   }
 
   public enum PadPicture: Sendable { case notConnected, required }
-  public enum OperatorCommand: Sendable { case none, takeOff, stop, land, landHere }
+  /// groundClear: a person sees that the ground below is clear. It lands here
+  /// like a proved pad, for this one descent, and is never force.
+  public enum OperatorCommand: Sendable { case none, takeOff, stop, land, landHere, groundClear }
   public enum Action: Sendable { case none, takeOff, land, confirmLanding, forceLand }
   public enum Reason: Sendable {
     case stopped, operatorLand, aircraft, silent, stale, blocked, battery, locked, noWayHome
@@ -40,10 +42,12 @@ public struct FlightGuardCore: Sendable {
     public fileprivate(set) var mapOnly = false
     public fileprivate(set) var carriedProof = false
     public fileprivate(set) var driftEmergency = false
+    /// The ground below rests on a person's word, not on a proof.
+    public fileprivate(set) var personClear = false
     public var needsHelp: Bool { helpReason != nil }
     /// Credit for an ordinary simulated landing request with picture
     /// evidence. A request alone is never proof of touchdown.
-    public var verifiedLanding: Bool { action == .land && !mapOnly && helpReason == nil }
+    public var verifiedLanding: Bool { action == .land && !mapOnly && !personClear && helpReason == nil }
     public var landed: Bool { reason == .landed && !landing }
   }
 
@@ -130,6 +134,8 @@ public struct FlightGuardCore: Sendable {
   private var driftWatch = NetMotion()
   private var outage = CameraOutage()
   private var currentClear = false
+  private var personClear: PersonClear?
+  private var vouched = false
   private var exhaustion = Double.infinity
   private var climbTo: Double?
   private var look: (time: Double, origin: SIMD3<Double>, side: SIMD3<Double>)?
@@ -522,6 +528,26 @@ public struct FlightGuardCore: Sendable {
       }
     } else { clear = false }
     currentClear = clear
+    // A person's word replaces only the proof of clear ground. The place must
+    // be known, the sides free, and nothing seen below. In a descent the
+    // aircraft no longer counts as flying, so follow the camera from place to place.
+    if down || command == .stop || command == .takeOff { personClear = nil }
+    vouched = false
+    let known = flying ? tracked : motion && localized && fresh(pose.time) && fresh(pictureAt)
+      && pose.usableLock && permitsMotion && start != nil && t.flight == .landing
+    if profile.simulated, !coarse, !needsVisualLock, known, footprint.valid,
+      let p = pose.body?.position, p.valid, let h = t.height {
+      var blocked = false
+      if case .blocked = space.landingShaft(at: p, halfExtents: footprint) { blocked = true }
+      let error = pose.positionBound(age: 0) + unseen
+      if command == .groundClear, !blocked,
+        boundary.allows(p, p, box: footprint),
+        space.freeTravel(from: p, along: [0, 1, 0], halfExtents: footprint, limit: 0.001) == 0.001 {
+        personClear = PersonClear(time: time, place: p, error: error, height: h)
+      }
+      if personClear?.follow(p, error: error, height: h, at: time) == false { personClear = nil }
+      vouched = personClear != nil && !blocked
+    } else if personClear?.waits(at: time) == false { personClear = nil }
     canConfirm = false
     if var proof = descentProof {
       if tracked, !coarse, motion, !needsVisualLock, let p = pose.body?.position,
@@ -543,7 +569,7 @@ public struct FlightGuardCore: Sendable {
       exhaustion = min(exhaustion, time + profile.flightSeconds * (level / 100))
     }
     let depleted = start != nil && !down && exhaustion <= time + reserve
-    if command == .land { seeking = .operatorLand }
+    if command == .land || command == .groundClear { seeking = .operatorLand }
     // Watch the link and position even during a latched hold. A bad planner
     // wish can stop motion, but it cannot count as two seconds of lost position.
     // A camera that stands still while the controller reports travel is
@@ -810,9 +836,9 @@ public struct FlightGuardCore: Sendable {
     let available = profile.flightSeconds * (battery / 100)
     let seconds = min(available, exhaustion - time)
     let returnSpeed = min(cap > 0 ? cap : 0.5, full.right, full.up, full.forward) * pose.confidence
-    if let seeking, clear {
+    if let seeking, clear || vouched {
       landing = seeking
-      return descend(time, t, down: down, canPush: flying, clear: true)
+      return descend(time, t, down: down, canPush: flying, clear: clear)
     }
     // This dominates translation, turn, diversion and boundary recovery.
     // Stop, LAND, aircraft demands and the battery deadline still win.
@@ -1208,20 +1234,21 @@ public struct FlightGuardCore: Sendable {
     let waiting = t.confirmationRequestedAt != nil
     let unattended = now - (firstLand ?? now) >= 3 && now - (progress ?? firstLand ?? now) >= 3
     if waiting { decision.helpReason = .confirmationRequested }
-    else if !clear { decision.helpReason = .landingSiteUnverified }
+    else if !clear && !vouched { decision.helpReason = .landingSiteUnverified }
     else if unattended {
       decision.helpReason = accepted == nil ? .landingUnacknowledged : .descentStalled
     }
     // Recheck every attempt, including retries after an ACK. At the return
     // threshold ask for help while time remains. At hard reserve do not wait.
-    guard clear || person || emergency else {
+    decision.personClear = vouched && !clear
+    guard clear || vouched || person || emergency else {
       if profile.simulated { decision.gimbalPitch = inspectionPitch }
       return decision
     }
     if let request = t.confirmationRequestedAt, (0...0.5).contains(now - request),
-      canPush, t.flight == .landing, accepted != nil, (clear || person || canConfirm),
+      canPush, t.flight == .landing, accepted != nil, (clear || vouched || person || canConfirm),
       (person || now - lastLand >= 1) {
-      decision.carriedProof = canConfirm && !clear && !person
+      decision.carriedProof = canConfirm && !clear && !vouched && !person
       decision.action = .confirmLanding
       lastLand = now
     } else if person && !waiting && canPush && accepted != nil {
@@ -1229,10 +1256,43 @@ public struct FlightGuardCore: Sendable {
       lastLand = now
     } else if now - lastLand >= 1 && (lastLand == -.infinity || now - (progress ?? lastLand) >= 1) {
       firstLand = firstLand ?? now
+      // Force needs the guard's own proof. A person's word is not enough.
       decision.action = !waiting && stalled && stationary && clear && Self.eligible(profile) ? .forceLand : .land
       lastLand = now
     }
     return decision
+  }
+}
+
+/// A person's word about the ground below one place. Ends 0.3 m sideways with
+/// both stated errors counted in, on a climb, after 30 s without a new press,
+/// or two seconds after the place was last known.
+private struct PersonClear: Sendable {
+  let time: Double
+  private let place: SIMD3<Double>
+  private let error: Double
+  private var last: SIMD3<Double>
+  private var lastTime: Double
+  private var low: SIMD2<Double>
+
+  init(time: Double, place: SIMD3<Double>, error: Double, height: Double) {
+    self.time = time
+    self.place = place
+    self.error = error
+    last = place
+    lastTime = time
+    low = [place.y, height]
+  }
+  func waits(at now: Double) -> Bool { now - time <= 30 && now - lastTime <= 2 }
+  mutating func follow(_ p: SIMD3<Double>, error e: Double, height: Double, at now: Double) -> Bool {
+    // A count is 10 cm and the pressure may wander 7 cm.
+    guard waits(at: now), hypot(p.x - place.x, p.z - place.z) + error + e <= 0.3,
+      (p - last).length <= 2 * (now - lastTime) + error + e + 0.05,
+      p.y <= low.x + 0.15 + e, height <= low.y + 0.25 else { return false }
+    last = p
+    lastTime = now
+    low = [min(low.x, p.y), min(low.y, height)]
+    return true
   }
 }
 
@@ -1961,6 +2021,9 @@ public actor FlightGuard {
   /// One explicit operator press. Permission never carries over to a later request.
   public func landHere() async { await interrupt(.landHere) }
   public func land() async { await interrupt(.land) }
+  /// A person sees clear ground below. Lands here, never by force. Pressing
+  /// again only renews it. See FlightGuardCore.OperatorCommand.groundClear.
+  public func personSeesGroundClear() async { await interrupt(.groundClear) }
 
   public func setRecording(_ on: Bool) async throws {
     if on {
