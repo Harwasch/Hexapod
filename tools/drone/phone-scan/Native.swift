@@ -332,12 +332,18 @@ private func gap(_ root: String, _ name: String) throws {
             depths.append(1414 * den / num)
           }
         }
-        let raw = SpinPictures.measure(frames).flatMap { $0.depth.metres.filter { $0 > 0 } }
+        let optical = frames.map { f in
+          var frame = f
+          frame.depth.metres = frame.depth.metres.map { _ in .nan }
+          frame.depth.pictureOnly = true
+          return frame
+        }
+        let raw = SpinPictures.measure(optical).flatMap { $0.depth.metres.filter { $0 > 0 } }
         let errors = depths.map { abs($0 / z - 1) }
         print(
           "physics", textured, span, z, depths.count, errors.max() ?? -1, raw.count,
           raw.map { abs(Double($0) / z - 1) }.max() ?? -1)
-        if !textured { #expect(depths.isEmpty) }
+        if !textured { #expect(depths.isEmpty && raw.isEmpty) }
         if textured && z == 2 { #expect(!depths.isEmpty && (errors.max() ?? 1) < 0.01) }
       }
     }
