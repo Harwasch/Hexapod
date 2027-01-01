@@ -45,7 +45,9 @@ extension SimulatedWorld {
         add(V(-w, 0, z - 0.08), V(w, top, z + 0.08), .stone, 0xc7b6a3)
       }
     }
+    for i in objects.indices { objects[i].structural = true }
     func barn(_ x: Double, _ z: Double, _ width: Double, _ depth: Double, _ colour: Int) {
+      let first = objects.count
       let y = x * gradient
       let a = x - width / 2
       let b = x + width / 2
@@ -58,11 +60,13 @@ extension SimulatedWorld {
       add(V(x + 1.25, y - 0.4, z - 0.12), V(b, top, z), .oak, colour)
       add(V(x - 1.25, y + 2.65, z - 0.12), V(x + 1.25, top, z), .oak, colour)
       add(V(a - 0.18, top, z - depth - 0.18), V(b + 0.18, top + 0.2, z + 0.18), .enamel, steel)
+      for i in first..<objects.count { objects[i].structural = true }
       add(V(a + 0.2, y, z - depth + 0.23), V(a + 1.2, y + 0.82, z - depth + 1.1), .oak, 0xc88a46)
     }
     switch site {
     case .factory:
       add(V(-w, h, -d), V(w, h + 0.2, d), .enamel, 0xdaded9)
+      objects[objects.count - 1].structural = true
       for x in stride(from: -50.0, through: 50, by: 10) {
         add(V(x - 0.12, 5.3, -d), V(x + 0.12, h, d), .enamel, steel)
         for z in [-22.0, -9, 9, 22] {
@@ -79,6 +83,7 @@ extension SimulatedWorld {
       barn(22, 30, 12, 16, 0x477376)
       add(V(12, 0, -26), V(27, 4.5, -14), .plaster, 0xf9e1b1)
       add(V(11.5, 4.5, -26.5), V(27.5, 5, -13.5), .stone, steel)
+      for i in objects.indices.suffix(2) { objects[i].structural = true }
       for x in [-40.0, 40] {
         add(V(x - 0.12, x * gradient, 39), V(x + 0.12, 7, 39.25), .oak, steel)
       }

@@ -28,10 +28,28 @@ private func grain(_ u: Double, _ v: Double, _ seed: UInt64) -> Double {
   return Double((x ^ (x >> 16)) & 255) / 255 - 0.5
 }
 
+// The plane and its outward normal identify the finish, even across
+// coplanar pieces around a doorway. Never hash a hit point or a camera pose.
+struct SurfaceGrain: Equatable {
+  let seed: UInt64
+  var u = 0.0, v = 0.0
+
+  init(_ seed: UInt64) { self.seed = seed }
+
+  init(_ seed: UInt64, plane: Double, axis: Int, upper: Bool) {
+    let face = UInt64(2 * axis + (upper ? 2 : 1))
+    var rng = Noise(state: seed ^ plane.bitPattern ^ (face &* 0x9e37_79b9_7f4a_7c15))
+    self.seed = UInt64((rng.sample() + 1) * 0x1p52)
+    u = rng.sample()
+    v = rng.sample()
+  }
+}
+
 extension SimBox {
-  fileprivate func colour(_ p: V, axis: Int, seed: UInt64) -> V {
-    let u = axis == 0 ? p.z : p.x
-    let v = axis == 1 ? p.z : p.y
+  fileprivate func colour(_ p: V, axis: Int, pattern: SurfaceGrain) -> V {
+    let seed = pattern.seed
+    let u = (axis == 0 ? p.z : p.x) + pattern.u
+    let v = (axis == 1 ? p.z : p.y) + pattern.v
     let coarse = grain(u * 4, v * 4, seed)
     let fine = grain(u * 17, v * 17, seed)
     var c = tint
@@ -51,7 +69,7 @@ extension SimBox {
       k += grain(x, y, seed) * 0.36 + grain(u * 80, v * 4, seed) * 0.18 + fine * 0.1
       if x - floor(x) < 0.02 || y - floor(y) < 0.006 { k *= 0.48 }
     case .textile: k += coarse * 0.22 + fine * 0.45
-    case .glass: k += 0.12 * v + 0.09 * sin(9 * u + 3 * v)
+    case .glass: k += 0.12 * (axis == 1 ? p.z : p.y) + 0.09 * sin(9 * u + 3 * v)
     case .brass: k += 0.4 * sin(32 * u)
     case .enamel: k += fine * 0.12
     case .art:
@@ -218,6 +236,14 @@ extension SimulatedWorld {
         }
       }
       if shade {
+        let shared = SurfaceGrain(seed)
+        let patterns: [SurfaceGrain] = walls == .same ? [] : (0..<(3 * boxes.count)).map { f in
+          let box = boxes[f / 3], axis = f % 3
+          guard box.structural else { return shared }
+          let upper = cam.origin[axis] > box.high[axis]
+          return SurfaceGrain(seed, plane: upper ? box.high[axis] : box.low[axis],
+            axis: axis, upper: upper)
+        }
         for y in 0..<h {
           let base = start + dy * Double(y)
           for x in 0..<w {
@@ -227,7 +253,7 @@ extension SimulatedWorld {
             var c =
               f < 0
               ? V(163, 209, 236)
-              : boxes[f / 3].colour(p, axis: f % 3, seed: seed).clamped(
+              : boxes[f / 3].colour(p, axis: f % 3, pattern: patterns.isEmpty ? shared : patterns[f]).clamped(
                 lowerBound: .zero, upperBound: V(repeating: 255))
             if f == -2 {
               let noise = grain(p.x * 2 + p.z * 2, p.y * 3, seed)

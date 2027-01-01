@@ -21,6 +21,7 @@ public struct SimBox: Sendable, Equatable {
   public let low, high: SIMD3<Double>
   public let finish: Finish
   let tint: V
+  var structural = false
 
   init(_ low: V, _ high: V, _ finish: Finish, _ tint: Int) {
     self.low = low
@@ -71,6 +72,8 @@ public struct SimulatedWorld: Sendable {
     // Reserve residual gust (0.361), wind (0.011), oscillation and noise (<0.06) separately.
     fullStick: .init(right: 3, up: 0.8, forward: 3, turn: 1, braking: 1.2, takeOffExcursion: 1.32),
     flightSeconds: 720, speedCap: 3, wind: 0.45)
+  public enum WallTextures: String, Sendable { case same, own }
+  public var walls: WallTextures = .same
   public let home: Int
   public let seed: UInt64
   public internal(set) var slope = 0.0
@@ -133,6 +136,8 @@ public struct SimulatedWorld: Sendable {
         add(V(-w, 0, far), V(w, 0.85, far + 0.55), .oak, accent)
       }
     }
+    // Finish the shell before placing furniture, books and artwork.
+    for i in shapes.indices { shapes[i].structural = true }
     // In the split level the right bay is the doorway. Hang the print in the far room.
     let back = split && id != 6 ? -d : far
     // A framed print, a floating shelf and individually coloured books.
