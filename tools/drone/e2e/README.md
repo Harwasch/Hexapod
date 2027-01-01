@@ -1198,7 +1198,7 @@ python3 tools/drone/e2e/ceiling_matrix.py "$OUT/ceiling" --jobs 4
 ```
 
 This runs base and all five switches on `home:1-8` for each of `f66b93ba7`
-and `02b5b025f` (96 batteries). The seeds vary within layout 1. Select
+and `02b5b025f` (96 initial batteries). The seeds vary within layout 1. Select
 `--site homes` to vary the layout too. Repeat `--explorer REF` to choose
 another set. Each build pins guard `1d917cd54`, tracker `165ab6ec4`,
 simulator `f302b3e0a`, ground check `829b2b1cb`, own walls, realistic
@@ -1243,13 +1243,17 @@ python3 tools/drone/e2e/batch.py "$OUT/ceiling-one" home:3 --ceiling all \
   two heights and six orientations. Greedy selection uses disposable
   copies of Footprint, preferring second witnesses at least 15° apart
   (2 × tan 15° ≈ 0.536 m sideways from a perpendicular 2 m view).
+  A second pass plans side, overhead and oblique views at three heights
+  using Surface's reachability, visibility and angular tests. Greedy area
+  gain prioritizes new pairs. The candidate projection gets no flight credit.
   Nearest neighbour and 2-opt shorten the route. Swept lattice bypasses
   handle furniture and doorways. The aircraft flies the route through
   normal sticks, yaw, pitch, inertia and battery drain. The tour requests
   at most 0.8 m/s and changes velocity by at most 1.2 m/s². It reserves
   return time before the hard reserve. Sampled viewpoints, order and
-  control error can leave reachable cells out. This is a feasible-route
-  experiment, not a mathematical upper bound or a guarantee of 90%.
+  control error can leave reachable cells out. The controller skips a
+  station if it cannot advance for eight seconds. This experiment does
+  not certify optimality or guarantee 90%.
 
 Read `ceiling.md` and `ceiling-report.json` per arm or `matrix.json` per
 explorer. The original Footprint, RoomCoverage and Surface scorers see the
@@ -1260,4 +1264,17 @@ surface measure. Pictures count 10 Hz captures including dropped frames.
 Airborne motion above 5 cm/s takes precedence over yaw above 0.01 rad/s,
 then hover. Refusal seconds can overlap any motion. Detailed conditions
 can overlap each other. A 90% claim requires measured whole-home coarse,
-touchdown without contact and at least 20% left.
+touchdown within a metre of the pad without contact and at least 20% left.
+The full matrix continues an unfinished battery return from the next
+station only after a safe landing and forward progress. Each battery has
+its own measurements. The cumulative horizontal and 3D scores replay
+the union of actual scored camera poses in the same static world. A
+continuation refuses a mismatched scene or route. A single `batch.py`
+run always uses just one battery.
+
+The horizontal denominator includes cells embedded in floor-to-ceiling
+solids. If the scorer's ray starts inside an occluder, no camera can score
+that cell. **Coarse cap** excludes only those cells, so it is an upper
+bound even with unlimited batteries. The room and reachable 3D denominators
+are different. A blank battery count means no qualifying flight established
+that target.

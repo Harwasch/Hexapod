@@ -84,7 +84,15 @@ private func sample(_ p: P, yaw: Double = 0, v: P = .zero) -> Exposure {
   let mission = Mission(scan: [target], mayFly: [target], launches: [site.world.launch.position],
     heightLimit: site.world.space.ceiling)
   let plan = Footprint(site.world)
-  let tour = Tour(site.world, mission: mission, plan: plan)
+  var trial = Surface(site.world)
+  let tour = Tour(site.world, mission: mission, plan: plan, surface: trial)
+  #expect(tour.horizontal > 0 && tour.horizontal < tour.views.count)
+  for stop in tour.views {
+    trial.observe(Exposure(time: 0, body: stop.camera, camera: stop.camera,
+      velocity: .zero, world: site.world))
+  }
+  print(Ceiling.warning, "candidate projection only", tour.views.count, trial.coverage)
+  #expect(trial.coverage > 0.90)
   let g = TrueGuard(world: site.world)
   #expect(tour.views.count > 1 && plan.coarse == 0)
   var p = tour.home
@@ -94,7 +102,26 @@ private func sample(_ p: P, yaw: Double = 0, v: P = .zero) -> Exposure {
       p = q
     }
   }
+  var history = try TourHistory(tour, prior: nil)
+  history.cameras = tour.views.map(\.camera)
+  history.batteries = 1
+  history.next = tour.horizontal
+  let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: file) }
+  try JSONEncoder().encode(history).write(to: file)
+  let replay = try TourHistory(tour, prior: file.path)
+  #expect(replay.score(site.world).surface == trial.coverage && tour.index == tour.horizontal)
   let returnWish = tour.wish(sample(tour.home), remaining: 34)
   #expect(tour.returning && returnWish.phase == .land)
   #expect(g.decide(returnWish, at: sample(tour.home), flight: .flying, launch: false).action == .land)
+}
+
+@Test func ceilingCannotPhotographCellsEmbeddedInTheSideWalls() throws {
+  for seed in 1...8 {
+    let site = try Site("home", seed: UInt64(seed))
+    let plan = Footprint(site.world)
+    let n = Ceiling.sealed(plan, world: site.world)
+    print(Ceiling.warning, "home", seed, "embedded", n, "of", plan.total)
+    #expect(n * 10 > plan.total)
+  }
 }

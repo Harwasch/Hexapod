@@ -227,6 +227,9 @@ private struct Outcome: Encodable {
   var ceiling: String?
   var cameraPixels, shots, tourViews, tourVisited: Int?
   var tourEnd: String?
+  var tourSkipped, horizontalViews: Int?
+  var sealedCells: Int?
+  var union: TourHistory.Union?
   var reserveReturn: Bool?
   let readings = AircraftReadings.Mode.selected.rawValue
   let requestedSeconds = Int(ProcessInfo.processInfo.environment["SORTIE_SECONDS"] ?? "750")
@@ -250,6 +253,8 @@ final class LossFlight {
   private let ceiling: Ceiling?
   private let rays: CeilingRays?
   private var tour: Tour?
+  private var history: TourHistory?
+  private var sealedCells: Int?
   private var reserveReturn = false
   private var shots = 0
   private let site: Site, directory: String
@@ -722,7 +727,14 @@ final class LossFlight {
   ) async throws {
     let mission = try confirm()
     room = RoomCoverage(plan, site: site, mission: mission)
-    if ceiling == .tour { tour = Tour(site.world, mission: mission, plan: plan) }
+    if ceiling != nil {
+      sealedCells = Ceiling.sealed(plan, world: site.world)
+    }
+    if ceiling == .tour, let surface {
+      let route = Tour(site.world, mission: mission, plan: plan, surface: surface)
+      history = try TourHistory(route, prior: ProcessInfo.processInfo.environment["SORTIE_TOUR_PREFIX"])
+      tour = route
+    }
     #if SORTIE_OPENINGS
       guard let script = ProcessInfo.processInfo.environment["SORTIE_OWNER"] else {
         throw DroneFailure.refused("Missing owner")
@@ -759,6 +771,7 @@ final class LossFlight {
       try direction?.checkpoint(i)
       if direction != nil && snapshot.state.flight == .flying && i % 5 == 0 {
         if surface == nil { surface = Surface(site.unoccupied) }
+        history?.cameras.append(snapshot.state.truth.camera)
         plan.observe(snapshot.state.truth)
         room?.observe(snapshot.state.truth)
         surface?.observe(snapshot.state.truth)
@@ -816,9 +829,18 @@ final class LossFlight {
       outcome.shots = shots
       outcome.cameraPixels = rays?.pixels
       outcome.tourViews = tour?.views.count
+      outcome.horizontalViews = tour?.horizontal
+      outcome.tourSkipped = tour?.skipped
+      outcome.sealedCells = sealedCells
       outcome.tourVisited = tour?.index
       outcome.tourEnd = tour?.returning == true ? tour?.end : nil
       outcome.reserveReturn = reserveReturn
+      if let tour, var record = history, airborne {
+        record.next = tour.index
+        record.batteries += 1
+        outcome.union = record.score(site.world)
+        try encoder.encode(record).write(to: URL(fileURLWithPath: directory + "/tour.json"))
+      }
     }
     if let person {
       try encoder.encode(person.events).write(to: URL(fileURLWithPath: directory + "/landing.json"))

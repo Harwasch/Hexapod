@@ -92,6 +92,18 @@ def measure(folder, arm):
         or ("battery return" if out.get("reserveReturn") else reason)
         or out["last"]
     )
+    safe = (
+        out["landed"]
+        and not out["contact"]
+        and (out.get("remaining") or 0) >= 20
+        and out.get("landingError", 0) <= 1
+    )
+    union = out.get("union", out)
+    number = union.get("batteries", 1)
+    sealed = out.get("sealedCells")
+    bound = None if sealed is None else 1 - sealed / out["room"]["homeCells"]
+    if bound is not None and out["coarse"] > bound + 1e-9:
+        raise ValueError("Coverage exceeds visible denominator")
     return {
         "ceiling": label(arm or "base control"),
         "flight": folder.name,
@@ -109,12 +121,13 @@ def measure(folder, arm):
         "contact": out["contact"],
         "ended": f"{end} ({trigger})",
         "first90": reached,
-        "batteriesTo90": 1
-        if reached is not None
-        and out["landed"]
-        and not out["contact"]
-        and (out.get("remaining") or 0) >= 20
-        else None,
+        "embedded": sealed,
+        "coarseUpperBound": bound,
+        "cumulative": out.get("union"),
+        "batteriesTo90": number if safe and union["coarse"] >= 0.90 else None,
+        "room90": 1 if safe and out["room"]["coarse"] >= 0.90 else None,
+        "surface90": number if safe and union["surface"] >= 0.90 else None,
+        "skipped": out.get("tourSkipped"),
     }
 
 
@@ -125,8 +138,8 @@ def report(root, keys, arm):
         "",
         "Times in seconds. Refusals overlap motion. Room uses the frozen scorer outline. See the JSON for overlapping conditions.",
         "",
-        "| Home | Coarse | Close | Room coarse | Room close | Surface | m | Moving | Turn only | Hover | Refusals | Pictures | Batteries | Left % | Contact | End | Batteries to 90% |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| Home | Coarse | Close | Room coarse | Room close | Surface | m | Moving | Turn only | Hover | Refusals | Pictures | Batteries | Left % | Contact | End | Batteries to 90% | Room 90% | 3D 90% | Coarse cap |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for key in keys:
         folder = root / key.replace(":", "-")
@@ -136,12 +149,19 @@ def report(root, keys, arm):
             ", ".join(f"{k} {t:.2f}" for k, t in sorted(v["refusals"].items())) or "—"
         )
         room = v["room"]
+        cap = v["coarseUpperBound"]
+        bound = "—" if cap is None else f"{cap:.2%}"
+        need = (
+            "impossible"
+            if cap is not None and cap < 0.90
+            else v["batteriesTo90"] or "unproven"
+        )
         lines.append(
             f"| [{key}]({folder.name}/outcome.json) | {v['coarse']:.2%} | {v['close']:.2%} | "
             f"{room['coarse']:.2%} | {room['close']:.2%} | {v['surface']:.2%} | {v['metres']:.2f} | "
             f"{v['moving']:.2f} | {v['turning']:.2f} | {v['hovering']:.2f} | {refusals} | "
             f"{v['pictures']} | {v['batteries']} | {v['remaining']} | {v['contact']} | {v['ended']} | "
-            f"{v['batteriesTo90'] or 'unproven'} |"
+            f"{need} | {v['room90'] or 'unproven'} | {v['surface90'] or 'unproven'} | {bound} |"
         )
     (root / "ceiling-report.json").write_text(
         json.dumps(rows, indent=2, allow_nan=False) + "\n"

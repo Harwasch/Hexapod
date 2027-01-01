@@ -8,7 +8,6 @@ final class Tour {
   struct Stop {
     let p: P
     let yaw, pitch: Double
-    var image = true
     var camera: Pose { SimulatedWorld.pose(at: p, yaw: yaw, pitch: pitch) }
   }
   struct View {
@@ -20,6 +19,10 @@ final class Tour {
   let home: P
   let nodes: [P]
   let views: [Stop]
+  let horizontal: Int
+  private(set) var skipped = 0
+  private var bestDistance = Double.infinity
+  private var improved = 0.0
   private(set) var index = 0
   private(set) var returning = false
   private(set) var end = "tour complete"
@@ -27,7 +30,7 @@ final class Tour {
   private var hold: Double?
   private var previous: P = .zero
 
-  init(_ world: SimulatedWorld, mission: Mission, plan: Footprint) {
+  init(_ world: SimulatedWorld, mission: Mission, plan: Footprint, surface: Surface) {
     self.world = world
     home = world.launch.position + P(0, 1.2, 0)
     nodes = RoomCoverage.flood(world, permission: mission)
@@ -37,7 +40,9 @@ final class Tour {
         $0.intersects(from: p, to: p, halfExtents: h)
       }
     }
-    views = Self.cover(safe, home: home, world: world, plan: plan)
+    let floor = Self.cover(safe, home: home, world: world, plan: plan)
+    horizontal = floor.count
+    views = floor + Self.faces(safe, home: home, world: world, initial: surface, after: floor)
   }
 
   static func cover(_ points: [P], home: P, world: SimulatedWorld, plan: Footprint) -> [Stop] {
@@ -89,13 +94,79 @@ final class Tour {
     return order(selected, from: home)
   }
 
+  // Plan for the independent 3D denominator too. In particular a camera
+  // looking only down cannot see the ceiling or the backs of cabinets.
+  static func faces(_ points: [P], home: P, world: SimulatedWorld,
+    initial: Surface, after floor: [Stop]) -> [Stop] {
+    var trial = initial
+    for stop in floor {
+      trial.observe(Exposure(time: 0, body: stop.camera, camera: stop.camera,
+        velocity: .zero, world: world))
+    }
+    let patches = trial.remaining
+    let lens = SimulatedWorld.lens
+    var views = [(Stop, [Int])]()
+    for p in points {
+      let k = SIMD3<Int>(((p - home) / 0.4).rounded(.toNearestOrAwayFromZero))
+      guard [-2, 0, 2].contains(k.y), k.x % 2 == 0, k.z % 2 == 0 else { continue }
+      let objects = world.boxes.dropFirst().filter { $0.distance(from: p) <= 5.001 }
+      let visible = patches.indices.filter { patches[$0].visible(p, objects) != nil }
+      for pitch in [-0.8, 0, 0.92] {
+        for i in 0..<4 {
+          let stop = Stop(p: p, yaw: Double(i) * .pi / 2, pitch: pitch)
+          let q = stop.camera
+          let right = q.rotate([1,0,0]), up = q.rotate([0,1,0]), front = q.rotate([0,0,-1])
+          let cells = visible.filter {
+            let ray = patches[$0].centre - p
+            let depth = (front * ray).sum()
+            return abs((right * ray).sum()) * lens.fx < depth * 0.5
+              && abs((up * ray).sum()) * lens.fy < depth * 0.5
+          }
+          if !cells.isEmpty { views.append((stop, cells)) }
+        }
+      }
+    }
+    let cosine = cos(15 * Double.pi / 180)
+    var first = patches.map(\.first)
+    var paired = [Bool](repeating: false, count: patches.count)
+    var selected = [Stop]()
+    while !views.isEmpty {
+      var best = 0.0, choice = 0
+      for (i, view) in views.enumerated() {
+        var gain = 0.0
+        for j in view.1 where !paired[j] {
+          if let other = first[j] {
+            let v = view.0.p - patches[j].centre
+            if (v * other).sum() <= v.norm * cosine { gain += patches[j].area }
+          } else { gain += 0.32 * patches[j].area }
+        }
+        if gain > best { best = gain; choice = i }
+      }
+      if best == 0 { break }
+      let (stop, cells) = views.remove(at: choice)
+      selected.append(stop)
+      for j in cells where !paired[j] {
+        let v = stop.p - patches[j].centre
+        if let other = first[j] {
+          if (v * other).sum() <= v.norm * cosine { paired[j] = true }
+        } else { first[j] = v / v.norm }
+      }
+    }
+    return order(selected, from: floor.last?.p ?? home)
+  }
+
+  func resume(at next: Int) throws {
+    guard views.indices.contains(next) else { throw DroneFailure.refused("Tour checkpoint") }
+    index = next
+  }
+
   // Nearest neighbour followed by 2-opt, with time for yaw in the edge cost.
   static func order(_ selected: [Stop], from home: P) -> [Stop] {
     func cost(_ a: Stop, _ b: Stop) -> Double {
       max((a.p - b.p).norm / 0.8, abs(atan2(sin(a.yaw-b.yaw), cos(a.yaw-b.yaw))))
     }
     var left = selected
-    let start = Stop(p: home, yaw: 0, pitch: 0, image: false)
+    let start = Stop(p: home, yaw: 0, pitch: 0)
     var route = [start]
     while !left.isEmpty {
       let current = route.last!
@@ -169,17 +240,34 @@ final class Tour {
       if index != views.count { end = "battery return" }
       path.removeAll()
     }
-    let target = returning ? Stop(p: home, yaw: 0, pitch: -1.4, image: false) : views[index]
+    let target = returning ? Stop(p: home, yaw: 0, pitch: -1.4) : views[index]
     if path.isEmpty {
+      improved = e.time
+      bestDistance = .infinity
       guard let track = route(p, target.p) else {
         if returning { end = "no return path"; return FlightWish(phase: .land) }
         index += 1
+        skipped += 1
         return FlightWish(phase: .hover)
       }
       path = track
     }
-    while path.count > 1 && (path[0] - p).norm < 0.065 { path.removeFirst() }
+    while path.count > 1 && (path[0] - p).norm < 0.065 {
+      path.removeFirst()
+      bestDistance = .infinity
+    }
     let delta = path[0] - p
+    if delta.norm < bestDistance - 0.03 {
+      improved = e.time
+      bestDistance = delta.norm
+    } else if !returning && e.time - improved > 8 {
+      path.removeAll()
+      hold = nil
+      index += 1
+      skipped += 1
+      previous = .zero
+      return FlightWish(phase: .hover)
+    }
     let angle = target.yaw - e.body.headingInMap
     let yaw = atan2(sin(angle), cos(angle))
     let pitch = asin(max(-1, min(1, e.camera.worldRate([0,0,-1]).y)))
@@ -199,5 +287,49 @@ final class Tour {
     previous += change * min(1, 1.2 * 0.05 / max(0.001, change.norm))
     return FlightWish(phase: returning ? .goHome : .explore, velocity: previous,
       turn: max(-1, min(1, 2.25 * yaw)), gimbalPitch: target.pitch)
+  }
+}
+
+// Only real 4 Hz observations enter a continuation. The ordinary outcome
+// remains per flight. The union is rescored separately in the identical lot.
+struct TourHistory: Codable {
+  var ceiling: String
+  let seed: UInt64
+  let layout: Int
+  let stops: [Pose]
+  var next = 0
+  var batteries = 0
+  var cameras = [Pose]()
+
+  init(_ tour: Tour, prior: String?) throws {
+    let views = tour.views.map(\.camera)
+    if let prior {
+      self = try JSONDecoder().decode(Self.self, from: Data(contentsOf: URL(fileURLWithPath: prior)))
+      guard ceiling == Ceiling.tour.label, seed == tour.world.seed,
+        layout == tour.world.home, stops == views, batteries > 0
+      else { throw DroneFailure.refused("Different tour") }
+      try tour.resume(at: next)
+    } else {
+      ceiling = Ceiling.tour.label
+      seed = tour.world.seed
+      layout = tour.world.home
+      stops = views
+    }
+  }
+
+  struct Union: Encodable {
+    let batteries: Int
+    let coarse, close, surface: Double
+  }
+
+  func score(_ world: SimulatedWorld) -> Union {
+    var floor = Footprint(world)
+    var faces = Surface(world)
+    for (i, camera) in cameras.enumerated() {
+      let e = Exposure(time: Double(i) / 4, body: camera, camera: camera, velocity: .zero, world: world)
+      floor.observe(e)
+      faces.observe(e)
+    }
+    return Union(batteries: batteries, coarse: floor.coarse, close: floor.close, surface: faces.coverage)
   }
 }

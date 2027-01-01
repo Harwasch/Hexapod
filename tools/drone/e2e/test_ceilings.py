@@ -88,3 +88,48 @@ def test_shared_score_and_motion_clock_include_refusals_and_reserve(tmp_path):
         assert ceilings.measure(folder, "tour")["batteriesTo90"] is None
     with pytest.raises(ValueError, match="Mixed"):
         ceilings.measure(folder, None)
+
+
+def test_battery_continuation_needs_a_real_return_and_progress(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    import ceiling_matrix
+
+    for file in ["pilot", "refs.json"]:
+        (tmp_path / file).write_text("fixture")
+    root = tmp_path / "tour" / "home-3"
+    root.mkdir(parents=True)
+    source = root / "tour.json"
+    source.write_text("checkpoint")
+    seen = []
+
+    def fly(out, key, *args, **kwargs):
+        seen.append(kwargs["tour_prefix"].read_text())
+        dest = out / key.replace(":", "-")
+        dest.mkdir()
+        (dest / "outcome.json").write_text('{"tourEnd":"tour complete"}')
+        return dest
+
+    monkeypatch.setattr(batch, "fly", fly)
+    monkeypatch.setattr(ceilings, "report", lambda *args: False)
+    valid = {
+        "tourEnd": "battery return",
+        "tourVisited": 2,
+        "landingError": 0.01,
+        "landed": True,
+        "contact": False,
+        "remaining": 24,
+    }
+    with ThreadPoolExecutor(1) as pool:
+        for change in [
+            {"remaining": 19},
+            {"landed": False},
+            {"contact": True},
+            {"tourVisited": 0},
+            {},
+        ]:
+            (root / "outcome.json").write_text(json.dumps(valid | change))
+            assert ceiling_matrix.continue_tours(tmp_path, ["home:3"], pool) == bool(
+                change
+            )
+    assert seen == ["checkpoint"]

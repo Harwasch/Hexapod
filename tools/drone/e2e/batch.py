@@ -6,6 +6,7 @@ batch resumes with the same command.
 """
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -172,6 +173,7 @@ def fly(
     people=None,
     scan_person=None,
     ceiling=None,
+    tour_prefix=None,
     draught=None,
     draught_start=None,
     draught_direction=None,
@@ -209,6 +211,8 @@ def fly(
         story or survey or site not in {"home", "homes", "doorway", "lowlight", "glass"}
     ):
         raise ValueError("The scripted owner needs a guarded room flight")
+    if tour_prefix and ceiling != "tour":
+        raise ValueError("Only simulated tours can continue")
     ceiling_record = None
     if ceiling:
         if (
@@ -228,6 +232,10 @@ def fly(
             "thin": thin,
             "landing": land_person,
         }
+        if tour_prefix:
+            ceiling_record["prior"] = hashlib.sha256(
+                tour_prefix.read_bytes()
+            ).hexdigest()
     if folder.exists() and treatment(folder, "ceiling", None) != ceiling_record:
         raise ValueError("Use a fresh directory for a different ceiling")
     if (folder / "outcome.json").exists():
@@ -274,6 +282,7 @@ def fly(
     )
     for field in (
         "CEILING",
+        "TOUR_PREFIX",
         "REPLAY",
         "STORY",
         "ARCHIVE",
@@ -287,6 +296,8 @@ def fly(
         env.pop("SORTIE_" + field, None)
     if ceiling:
         env["SORTIE_CEILING"] = ceiling
+        if tour_prefix:
+            env["SORTIE_TOUR_PREFIX"] = str(tour_prefix)
         (folder / "ceiling.json").write_text(json.dumps(ceiling_record))
     if script_people:
         env["SORTIE_PEOPLE"] = script_people

@@ -27,6 +27,17 @@ enum Ceiling: String {
     #endif
   }
 
+  // The scorer starts every occlusion ray here. An embedded cell cannot
+  // score from any camera, irrespective of the number of batteries.
+  static func sealed(_ plan: Footprint, world: SimulatedWorld) -> Int {
+    plan.buckets.values.reduce(0) { count, cells in
+      count + cells.filter { cell in
+        let p = cell.p + cell.n * 0.00001
+        return world.boxes.dropFirst().contains { $0.intersects(from: p, to: p) }
+      }.count
+    }
+  }
+
   static func estimate(_ e: Exposure, time: Double) -> PoseEstimate {
     PoseEstimate(time: time, state: .locked, body: e.body, camera: e.camera,
       velocity: e.velocity, error: 0.01, confidence: 1, velocityError: 0.01)

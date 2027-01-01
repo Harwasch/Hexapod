@@ -11,6 +11,56 @@ import ceilings
 import wall_mode
 
 
+def continue_tours(build, keys, pool):
+    """Continue only an unfinished, safely returned route with forward progress."""
+    prior = {key: (build / "tour" / key.replace(":", "-"), 0) for key in keys}
+    number = 1
+    failed = False
+    while prior:
+        number += 1
+        out = build / f"tour-{number}"
+        flights = {}
+        for key, (folder, start) in prior.items():
+            o = json.loads((folder / "outcome.json").read_text())
+            if o.get("tourEnd") != "battery return":
+                continue
+            if not (
+                o["landed"]
+                and not o["contact"]
+                and o["remaining"] >= 20
+                and o["landingError"] <= 1
+                and o["tourVisited"] > start
+            ):
+                print(ceilings.WARNING, key, "cannot continue", folder, flush=True)
+                failed = True
+                continue
+            if not flights:
+                out.mkdir(exist_ok=True)
+                wall_mode.record(out, "own")
+                for name in ("pilot", "refs.json"):
+                    if (out / name).exists() and (out / name).read_bytes() != (
+                        build / name
+                    ).read_bytes():
+                        raise ValueError(f"Different {name} at {out}")
+                    shutil.copy2(build / name, out / name)
+            future = pool.submit(
+                batch.fly,
+                out,
+                key,
+                750,
+                "realistic",
+                scan_person="follow",
+                land_person="none",
+                ceiling="tour",
+                tour_prefix=folder / "tour.json",
+            )
+            flights[key] = (future, o["tourVisited"])
+        prior = {key: (job.result(), start) for key, (job, start) in flights.items()}
+        if prior:
+            failed |= ceilings.report(out, list(prior), "tour")
+    return failed
+
+
 def run(root, explorers, jobs, site):
     keys = [f"{site}:{i}" for i in range(1, 9)]
     incomplete = False
@@ -61,6 +111,8 @@ def run(root, explorers, jobs, site):
                     print(ceilings.WARNING, "incomplete", out, flush=True)
                     continue
                 incomplete |= ceilings.report(out, keys, arm)
+                if arm == "tour":
+                    incomplete |= continue_tours(build, keys, pool)
         rows = []
         for file in sorted(build.glob("*/ceiling-report.json")):
             rows.extend(json.loads(file.read_text()))
