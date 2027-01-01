@@ -1,0 +1,202 @@
+arm,home,version,category,why,seconds
+all,5,baseline,aircraft,grounded,1.05
+all,5,baseline,aircraft,takingOff,2.15
+all,5,baseline,hover,bearing,14.7
+all,5,baseline,hover,capture,14.65
+all,5,baseline,hover,current,0.1
+all,5,baseline,hover,settle,5.75
+all,5,baseline,hover,settle launch,0.6
+all,5,baseline,hover,unavailable,13.6
+all,5,baseline,hover,wall sweep,35.8
+all,5,baseline,moving,travel,31.65
+real,1,baseline,aircraft,grounded,1.15
+real,1,baseline,aircraft,landing,3.0
+real,1,baseline,aircraft,takingOff,2.15
+real,1,baseline,hover,baseline,2.55
+real,1,baseline,hover,confidence,13.1
+real,1,baseline,hover,fix,4.35
+real,1,baseline,hover,home,12.8
+real,1,baseline,hover,landing,4.05
+real,1,baseline,hover,pad,1.8
+real,1,baseline,hover,settle,1.85
+real,1,baseline,hover,settle launch,0.6
+real,1,baseline,moving,travel,3.8
+real,1,baseline,refused,blocked / FC direction,1.1
+real,1,baseline,refused,blocked / brake outside envelope,0.15
+real,1,baseline,refused,blocked / clearance against error,0.05
+real,1,baseline,refused,blocked / height mismatch,3.85
+real,1,baseline,refused,blocked / hover place not proved free,9.15
+real,1,baseline,refused,blocked / visual brake,0.4
+real,1,baseline,refused,operatorLand / landing latched,0.05
+real,1,baseline,refused,stale,1.25
+real,1,baseline,refused,stale / landing latched,0.25
+real,1,baseline,refused,stale / other stale,0.9
+real,3,baseline,aircraft,grounded,1.9
+real,3,baseline,aircraft,landing,3.0
+real,3,baseline,aircraft,takingOff,2.15
+real,3,baseline,hover,brake,1.3
+real,3,baseline,hover,capture,2.15
+real,3,baseline,hover,confidence,7.1
+real,3,baseline,hover,current,13.15
+real,3,baseline,hover,fix,0.95
+real,3,baseline,hover,home,7.8
+real,3,baseline,hover,landing,4.05
+real,3,baseline,hover,pad,0.45
+real,3,baseline,hover,pitch,0.2
+real,3,baseline,hover,settle,21.2
+real,3,baseline,hover,settle launch,0.25
+real,3,baseline,moving,travel,1.3
+real,3,baseline,refused,blocked / FC brake,0.2
+real,3,baseline,refused,blocked / FC direction,0.25
+real,3,baseline,refused,blocked / clearance against error,0.3
+real,3,baseline,refused,blocked / height mismatch,10.4
+real,3,baseline,refused,blocked / hover place not proved free,13.15
+real,3,baseline,refused,blocked / visual brake,0.95
+real,3,baseline,refused,operatorLand / landing latched,0.05
+real,3,baseline,refused,stale,0.25
+real,3,baseline,refused,stale / landing latched,0.05
+real,3,baseline,refused,stale / other stale,1.0
+real,5,baseline,aircraft,grounded,1.65
+real,5,baseline,aircraft,takingOff,2.15
+real,5,baseline,hover,brake,0.1
+real,5,baseline,hover,capture,2.0
+real,5,baseline,hover,confidence,7.75
+real,5,baseline,hover,current,6.85
+real,5,baseline,hover,fix,0.6
+real,5,baseline,hover,home,12.1
+real,5,baseline,hover,pad,21.1
+real,5,baseline,hover,pitch,0.5
+real,5,baseline,hover,settle,12.65
+real,5,baseline,hover,settle launch,0.4
+real,5,baseline,moving,travel,6.65
+real,5,baseline,refused,blocked / FC brake,0.05
+real,5,baseline,refused,blocked / FC direction,1.2
+real,5,baseline,refused,blocked / clearance against error,0.2
+real,5,baseline,refused,blocked / height mismatch,27.0
+real,5,baseline,refused,blocked / hover place not proved free,10.75
+real,5,baseline,refused,blocked / visual brake,0.5
+real,5,baseline,refused,stale,0.8
+real,5,baseline,refused,stale / landing latched,1.7
+real,5,baseline,refused,stale / other stale,3.35
+real,7,baseline,aircraft,grounded,1.1
+real,7,baseline,aircraft,takingOff,2.15
+real,7,baseline,hover,baseline,3.8
+real,7,baseline,hover,confidence,0.05
+real,7,baseline,hover,current,3.0
+real,7,baseline,hover,pad,100.95
+real,7,baseline,hover,settle,1.45
+real,7,baseline,hover,settle launch,0.55
+real,7,baseline,moving,travel,4.5
+real,7,baseline,refused,blocked / FC direction,0.55
+real,7,baseline,refused,blocked / brake outside envelope,0.2
+real,7,baseline,refused,blocked / clearance against error,0.05
+real,7,baseline,refused,blocked / hover place not proved free,1.55
+real,7,baseline,refused,blocked / visual brake,0.15
+all,5,after,aircraft,grounded,1.05
+all,5,after,aircraft,takingOff,2.15
+all,5,after,hover,bearing,22.2
+all,5,after,hover,capture,14.5
+all,5,after,hover,current,0.1
+all,5,after,hover,pitch,34.0
+all,5,after,hover,proof,1.1
+all,5,after,hover,settle,6.1
+all,5,after,hover,settle launch,0.6
+all,5,after,moving,travel,38.25
+real,1,after,aircraft,grounded,1.05
+real,1,after,aircraft,takingOff,2.15
+real,1,after,hover,bearing,3.95
+real,1,after,hover,brake,0.1
+real,1,after,hover,capture,6.95
+real,1,after,hover,current,5.75
+real,1,after,hover,landmarks,0.75
+real,1,after,hover,pad,29.85
+real,1,after,hover,pitch,6.15
+real,1,after,hover,proof,1.15
+real,1,after,hover,settle,25.15
+real,1,after,hover,settle launch,0.6
+real,1,after,moving,travel,17.15
+real,1,after,refused,blocked / FC brake,0.15
+real,1,after,refused,blocked / FC direction,4.35
+real,1,after,refused,blocked / brake outside envelope,0.05
+real,1,after,refused,blocked / heading mismatch,0.5
+real,1,after,refused,blocked / height mismatch,7.15
+real,1,after,refused,blocked / hover place not proved free,3.95
+real,1,after,refused,blocked / visual brake,1.25
+real,1,after,refused,recovering / recovering,0.05
+real,1,after,refused,silent / stale by time,0.05
+real,1,after,refused,stale,1.3
+real,1,after,refused,stale / landing latched,0.25
+real,1,after,refused,stale / other stale,0.25
+real,3,after,aircraft,grounded,1.9
+real,3,after,aircraft,landing,3.05
+real,3,after,aircraft,takingOff,2.15
+real,3,after,hover,brake,1.15
+real,3,after,hover,capture,0.95
+real,3,after,hover,confidence,9.0
+real,3,after,hover,current,17.15
+real,3,after,hover,fix,1.95
+real,3,after,hover,home,8.8
+real,3,after,hover,landing,4.05
+real,3,after,hover,landmarks,0.1
+real,3,after,hover,pad,1.1
+real,3,after,hover,pitch,2.8
+real,3,after,hover,settle,23.9
+real,3,after,hover,settle launch,0.25
+real,3,after,moving,travel,2.15
+real,3,after,refused,blocked / FC brake,0.4
+real,3,after,refused,blocked / FC direction,1.4
+real,3,after,refused,blocked / clearance against error,0.15
+real,3,after,refused,blocked / height mismatch,3.9
+real,3,after,refused,blocked / hover place not proved free,27.45
+real,3,after,refused,blocked / visual brake,1.6
+real,3,after,refused,operatorLand / landing latched,0.05
+real,3,after,refused,silent / stale by time,0.05
+real,3,after,refused,stale,0.2
+real,3,after,refused,stale / landing latched,0.2
+real,3,after,refused,stale / other stale,1.1
+real,5,after,aircraft,grounded,1.65
+real,5,after,aircraft,takingOff,2.15
+real,5,after,hover,bearing,1.5
+real,5,after,hover,brake,0.45
+real,5,after,hover,capture,1.3
+real,5,after,hover,confidence,4.75
+real,5,after,hover,current,9.85
+real,5,after,hover,fix,1.75
+real,5,after,hover,home,3.75
+real,5,after,hover,pad,21.75
+real,5,after,hover,pitch,0.8
+real,5,after,hover,proof,0.3
+real,5,after,hover,settle,20.6
+real,5,after,hover,settle launch,0.4
+real,5,after,moving,travel,8.0
+real,5,after,refused,blocked / FC brake,0.25
+real,5,after,refused,blocked / FC direction,1.8
+real,5,after,refused,blocked / clearance against error,0.1
+real,5,after,refused,blocked / heading mismatch,0.45
+real,5,after,refused,blocked / hover place not proved free,9.5
+real,5,after,refused,blocked / visual brake,0.65
+real,5,after,refused,stale,0.6
+real,5,after,refused,stale / landing latched,2.35
+real,5,after,refused,stale / other stale,25.3
+real,7,after,aircraft,grounded,1.1
+real,7,after,aircraft,takingOff,2.15
+real,7,after,hover,brake,0.9
+real,7,after,hover,confidence,7.7
+real,7,after,hover,current,0.25
+real,7,after,hover,fix,0.2
+real,7,after,hover,home,6.65
+real,7,after,hover,precision,1.7
+real,7,after,hover,proof,0.55
+real,7,after,hover,settle,16.2
+real,7,after,hover,settle launch,0.55
+real,7,after,moving,travel,12.45
+real,7,after,refused,blocked / FC direction,3.65
+real,7,after,refused,blocked / brake outside envelope,0.1
+real,7,after,refused,blocked / clearance against error,0.1
+real,7,after,refused,blocked / hover place not proved free,9.35
+real,7,after,refused,blocked / other blocked,0.05
+real,7,after,refused,blocked / visual brake,0.45
+real,7,after,refused,noWayHome / noWayHome,53.95
+real,7,after,refused,stale,0.2
+real,7,after,refused,stale / landing latched,0.3
+real,7,after,refused,stale / other stale,1.45
