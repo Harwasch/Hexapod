@@ -52,6 +52,8 @@ public actor DroneExplorer: DroneExploring {
   private var sweep = 0.0
   private var previousYaw: Double?
   private var aligned = false
+  private var returnReason: String?
+  private var routeIssue: String?
   private var returning = false, landing = false
   private var rescanUntil = 0.0
   private var air = AirSurvey()
@@ -211,6 +213,8 @@ public actor DroneExplorer: DroneExploring {
     lastOrder = nil
     returning = false
     landing = false
+    returnReason = nil
+    routeIssue = nil
     rescanUntil = 0
     transit = nil
     deferred = DeferredDoors()
@@ -374,8 +378,9 @@ public actor DroneExplorer: DroneExploring {
 
   private var passageReserve: Double { Double(crossed.count) * DoorTransit.allowance }
 
-  private func headHome() {
+  private func headHome(_ reason: String) {
     if !returning {
+      returnReason = reason
       returning = true
       target = nil
       path = []
@@ -576,7 +581,7 @@ public actor DroneExplorer: DroneExploring {
       } else if drift.expired {
         // Do not spend a battery cycling through rejected starts. Recheck
         // the route home. The landing proof is still independent.
-        if pass != nil { pass?.returning = true } else { headHome() }
+        if pass != nil { pass?.returning = true } else { headHome("settle timeout") }
         regroup = false
         // Retain progress on a return leg. Re-inserting the first
         // waypoint on every failed start would reset the stall clock.
@@ -777,6 +782,7 @@ public actor DroneExplorer: DroneExploring {
       }
       return result
     }
+    routeIssue = nil
     // Follow a checked polyline, including intermediate turns. Revalidate
     // after every map change. A path to the nearer side of a door is not home.
     if returning, routeHome.count > 1, (p - routeHome[0]).length < 0.11,
@@ -803,7 +809,10 @@ public actor DroneExplorer: DroneExploring {
         (p - home).length < 5
         ? Routes(map: map, box: box, from: p, home: home).path(to: home) : []
       if routeHome.isEmpty { routeHome = map.fineReturn(from: p, to: home, box: box) }
-      if routeHome.isEmpty { return .init(phase: .hover, gimbalPitch: -1.48) }
+      if routeHome.isEmpty {
+        routeIssue = map.routeFailure(from: p, home: home, box: box)
+        return .init(phase: .hover, gimbalPitch: -1.48)
+      }
       returnSeconds = FlightBudget.travel(from: p, path: routeHome) + FlightBudget.touchdown
     }
     // Reserve half the usable confidence interval (0.5...1) for
@@ -812,7 +821,7 @@ public actor DroneExplorer: DroneExploring {
       return inspectPad(map, pose: pose, body: body, profile: profile, telemetry: t, now: now)
     }
     if trackerAware && pose.camera != nil && !pose.forApproach(at: now) {
-      headHome()
+      headHome("weak fix")
     } else if !pose.forApproach(at: now) {
       if reacquireUntil == 0 { reacquireUntil = now + 1.5 }
       if now < reacquireUntil {
@@ -821,11 +830,11 @@ public actor DroneExplorer: DroneExploring {
         return .init(
           phase: .turn, turn: max(-0.6, min(0.6, wrapped(bearing - body.yaw))), gimbalPitch: -0.45)
       }
-      headHome()
+      headHome("weak fix")
     } else {
       reacquireUntil = 0
     }
-    if remaining <= returnSeconds + 15 { headHome() }
+    if remaining <= returnSeconds + 15 { headHome("reserve") }
     if transit != nil { return .init(phase: returning ? .goHome : .explore) }
     // At the edge of measured air a new station search can be empty
     // even though the verified way back still works. Replan once from
@@ -895,7 +904,7 @@ public actor DroneExplorer: DroneExploring {
         awaitingGuardLanding = true
         return land()
       }
-      headHome()
+      headHome("no progress")
       sinceProgress = now
     }
 
@@ -953,7 +962,7 @@ public actor DroneExplorer: DroneExploring {
       if visited.count >= 5 && survey.coverage >= 0.94
         && remaining <= returnSeconds + 100
       {
-        headHome()
+        headHome("coverage")
       }
     }
 
@@ -979,7 +988,7 @@ public actor DroneExplorer: DroneExploring {
       }
     }
     if path.isEmpty || !map.clear(p, path[0], box) {
-      if remaining < returnSeconds + 50 { headHome() }
+      if remaining < returnSeconds + 50 { headHome("survey budget") }
       if !returning {
         // A photographic station is useful only if the controller can
         // actually settle there. Include wind and velocity uncertainty
@@ -1020,7 +1029,7 @@ public actor DroneExplorer: DroneExploring {
             remaining: remaining, returnSeconds: returnSeconds,
             detour: FlightBudget.travel(from: p, path: path))
         {
-          headHome()
+          headHome(path.isEmpty ? "no station" : "detour budget")
         }
       }
       if returning { path = routeHome }

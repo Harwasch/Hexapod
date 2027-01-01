@@ -96,3 +96,32 @@ extension Volume {
     return []
   }
 }
+
+extension Volume {
+  /// Recorder only, after every route search failed. Report the first
+  /// missing endpoint proof separately from a disconnected corridor.
+  func routeFailure(from p: Point, home: Point, box: Point) -> String {
+    for (name, q) in [("current", p), ("home", home)] {
+      guard fits(q, box, checkBelow: false) else {
+        let lo = Key(q - box), hi = Key(q + box)
+        for x in lo.x...hi.x {
+          for z in lo.z...hi.z {
+            for y in lo.y...hi.y {
+              let k = Key(x, y, z)
+              if !open(k, lifting: false) {
+                if !evidence.intact(k.tile) { return name + " missing tile" }
+                if allowed[k.column] == false || lintels.contains(k.column) {
+                  return name + " excluded"
+                }
+                return name + " " + String(describing: state(k))
+              }
+            }
+          }
+        }
+        return name + " boundary"
+      }
+      if !fits(q, box) { return name + " obstacle below" }
+    }
+    return "connecting sweep"
+  }
+}
