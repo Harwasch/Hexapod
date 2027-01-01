@@ -26,10 +26,10 @@ private struct Way: Sendable {
       ceiling: 2)
   }
 
-  func seen(_ time: Double, cost: Double) -> SeenOpening? {
+  func seen(_ time: Double) -> SeenOpening? {
     SeenOpening(
       kind: .door, centre: [x, 1, 0], outward: [x > 0 ? 1 : -1, 0],
-      target: FoundArea(area: area, kind: .doorway, coverage: 0, batteryPercent: cost),
+      target: FoundArea(area: area, kind: .doorway, coverage: 0, batteryPercent: 9),
       picture: CameraFrame(
         time: time, width: 16, height: 16, luma: [UInt8](repeating: 9, count: 256), lens: testLens))
   }
@@ -43,7 +43,7 @@ private actor Doors: DoorWatch {
   func look(_ frame: DoorFrame) -> [SeenOpening] {
     looks += 1
     #expect(frame.depth.time == frame.picture.time && frame.depth.positionBound != nil)
-    return ways.compactMap { $0.seen(frame.picture.time, cost: frame.batteryPercent) }
+    return ways.compactMap { $0.seen(frame.picture.time) }
   }
 }
 
@@ -344,11 +344,16 @@ func aForgedWebYesToADoorAddsNothing(index: Int) async throws {
 }
 
 @Test func aMissingMeasurementIsNoQuestion() async throws {
-  // No map, so no idea what a room costs.
+  // Pictures, but no measured depth with them.
   let doors = Doors(.normal)
-  let s = try await flying(doors: doors)
+  let s = try await ready(map: TestMap(), doors: doors)
+  await s.aircraft.unmeasure()
+  #expect(await s.slide() == true)
+  await s.aircraft.fly()
+  try await s.pump { await s.screen.stage == .explore }
   try await s.pump(for: 5)
   #expect(await doors.looks == 0)
+  #expect(await s.screen.last?.offer?.door == nil)
   s.mission.stop()
   try await s.land()
   // No watch, because nobody measured how the phone's spin fits the drone's view.

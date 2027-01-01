@@ -45,13 +45,14 @@ final class DoorFrame: Sendable {
   let depth: DepthView
   let picture: CameraFrame
   let mission: Mission
-  let floor, batteryPercent, now: Double
+  let profile: DroneProfile
+  let floor, now: Double
   init(
     _ depth: DepthView, _ picture: CameraFrame, _ mission: Mission, floor: Double,
-    batteryPercent: Double, now: Double
+    profile: DroneProfile, now: Double
   ) {
     (self.depth, self.picture, self.mission) = (depth, picture, mission)
-    (self.floor, self.batteryPercent, self.now) = (floor, batteryPercent, now)
+    (self.profile, self.floor, self.now) = (profile, floor, now)
   }
 }
 

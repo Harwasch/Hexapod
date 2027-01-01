@@ -74,7 +74,7 @@
       if survey == nil { survey = made() }
       return survey?.observe(
         frame.depth, picture: frame.picture, mission: frame.mission, floor: frame.floor,
-        kind: .door, batteryPercent: frame.batteryPercent, now: frame.now) ?? []
+        kind: .door, profile: frame.profile, now: frame.now) ?? []
     }
   }
 

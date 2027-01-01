@@ -217,8 +217,11 @@ actor Aircraft: Drone, DroneTracking, DroneExploring, DroneDecoder, OpeningRefus
       time: frame.time, state: .locked, body: pose, camera: pose, error: 0.02, confidence: 0.9)
   }
   private var camera: (time: Double, pose: Pose)?
+  private var measures = true
+  func unmeasure() { measures = false }
   func takeDepth() -> DepthView? {
-    camera.map {
+    guard measures else { return nil }
+    return camera.map {
       DepthView(
         time: $0.time, width: 8, height: 8, metres: Array(repeating: 2, count: 64), lens: testLens,
         camera: $0.pose, relativeError: 0.05)

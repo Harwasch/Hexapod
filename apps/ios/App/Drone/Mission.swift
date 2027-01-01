@@ -180,8 +180,6 @@ actor DroneMission {
   private let doors: (any DoorWatch)?
   private var looking = false
   private var sinceDoor = -Double.infinity
-  /// What a whole room took in this scan. The only measure there is for one not seen yet.
-  private var roomCost: Double?
   /// Passages the web has been told about.
   private var passed = Set<String>()
   private var outbox: Task<Void, Never>?
@@ -794,9 +792,6 @@ actor DroneMission {
   private func advance(_ stage: DroneStage, _ home: ReturnBudget) -> [MissionGuide.Request] {
     guard talk != nil else { return [] }
     let now = clock()
-    let planned = Set(plan?.draft.scan.map(\.id) ?? [])
-    let costs = areas.filter { planned.contains($0.id) }.map(\.batteryPercent)
-    if let most = costs.max(), most > 0 { roomCost = max(roomCost ?? 0, most) }
     let asking = advisor != nil && !cancelled.withLock { $0 }
     let requests =
       talk?.update(stage, areas: areas, battery: spare(home), now: now, online: asking) ?? []
@@ -816,14 +811,14 @@ actor DroneMission {
     await present()
   }
 
-  /// Nothing is looked for without a measured depth, floor and cost, or while a question is open.
+  /// Nothing is looked for without a measured depth and floor, or while a question is open.
   private func doorFrame(_ observation: Observation) -> DoorFrame? {
     guard flying, let talk, talk.guide.question == nil, !talk.guide.muted,
-      observation.pose.state == .locked, let depth = observation.depth, let ground, let roomCost
+      observation.pose.state == .locked, let depth = observation.depth, let ground
     else { return nil }
     return DoorFrame(
       depth, observation.frame, talk.guide.mission, floor: ground.space.floor,
-      batteryPercent: roomCost, now: clock())
+      profile: profile, now: clock())
   }
 
   /// A yes says that a person wants that room. Whether the drone gets in is measured, and only the
