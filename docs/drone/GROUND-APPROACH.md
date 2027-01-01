@@ -1,5 +1,97 @@
 # Simulated approach picture check
 
+## Decision for the first version
+
+**Ask the operator “Clear to land?” on all six floors.** The stop rule
+was below 30% and the best observed clean pass rate was 0%. Keep the
+automatic picture output absent when evidence is insufficient. The pinned
+guard still requires a picture. An operator confirmation would need its
+own guard input and UI. This experiment supplies neither a bypass nor an
+automatic landing authorization.
+
+The unseen local sample at `ba3758406` gave **0/50 clean proofs and 0/50
+core false clears** on the five target floors. Plain floor added 0/10
+and 0/10. At every height each target floor scored 0/2 clean and 0/2
+changed. Each of hand, animal, 5 cm toy, 5 mm cable and moved rug scored
+0/10 accepted changes on the five floors, plus 0/2 on plain. There were
+**zero passing empty counterparts**. This establishes no detection rate,
+minimum object size or safety margin. The local sample did not retest
+2 mm wire or glass. The full 12,240-trial study remains cloud-only.
+
+### Where the square fits
+
+Each row contains 300 clean exposures on wood, carpet, soil, grass and
+tiles. The first five counts after height are independent geometry
+diagnostics on the reported camera with the maximum allowed match error.
+The map column measures the spin square. It does not require every ray
+to lie in the climb picture. The unique column counts successful exterior
+registrations on the actual check, including some with a clipped square.
+
+| Camera height | Fresh fixes | Full square | Sampling | Map | All three | Unique | Clean approaches |
+| ------------: | ----------: | ----------: | -------: | --: | --------: | -----: | ---------------: |
+|        1.40 m |         297 |           0 |      297 | 297 |         0 |     66 |             0/10 |
+|        1.60 m |         293 |         125 |      293 | 293 |       125 |     61 |             0/10 |
+|        1.75 m |         297 |         245 |      297 | 297 |       245 |     71 |             0/10 |
+|        1.90 m |         297 |         256 |      297 | 297 |       256 |     67 |             0/10 |
+|        2.10 m |         294 |         258 |      145 | 294 |       132 |     65 |             0/10 |
+
+**1.90 m had the best geometric overlap**, 256/300 (85.3%). At that
+height −50° had 146/150 and −55° had 110/150. Of the 67 unique
+registrations, 58 failed the warp or reference visibility check and
+nine failed residuals. At 1.40 m the square always clipped. At 2.10 m
+the centre sampling gate excluded all 149 fresh −50° pictures. The
+measured required half-width across the five heights was 0.829–1.115 m
+before refusing oversized envelopes. The climb picture's short side
+reaches only about 0.88 m at 2.20 m, before angle and error margins.
+
+### Why no approach passed
+
+The 60 empty runs and 60 paired changes each ran for 3 s at 10 Hz with
+neutral sticks. Each pair shared the seed, climb picture, depth map,
+noise sequence, viewpoint and transferred tracker errors. The moved-rug
+counterpart kept its rug stationary. Sample seeds start at 1,300,000.
+All 60 pairs used the stopped climb. The same home 1 trace as the
+previous round supplied the approach errors. Only 3/566 observations
+met the 5 cm reference capture bound. The simulation deliberately
+sampled those three perturbations for the hover. This measures performance
+conditional on getting that fix. It cannot predict how often the pilot
+will acquire a reference. No new whole flight was run locally.
+
+Each row below accounts for every clean exposure on a floor. Exterior
+failures include ambiguous minima, weak texture and lighting. A unique
+fit proceeds to the last four veto columns. All exposures failed before
+a single usable view, so changing the two-picture rule cannot help.
+
+| Floor  | Unavailable | Exterior failed | Unique | Clipped | Warp or depth | Sampling or size | Appearance |
+| ------ | ----------: | --------------: | -----: | ------: | ------------: | ---------------: | ---------: |
+| Wood   |          38 |             254 |      8 |       2 |             4 |                0 |          2 |
+| Carpet |          29 |             161 |    110 |      27 |            62 |               14 |          7 |
+| Soil   |          37 |              59 |    204 |      73 |           100 |               15 |         16 |
+| Grass  |          44 |             249 |      7 |       3 |             2 |                2 |          0 |
+| Tiles  |          44 |             255 |      1 |       0 |             1 |                0 |          0 |
+| Plain  |          62 |             238 |      0 |       0 |             0 |                0 |          0 |
+
+Of 1,500 target-floor pictures, 946 lacked a clearly separated minimum,
+31 lacked exterior texture, one failed exterior lighting and 192 were
+unavailable. The full-window search registered 330. Of those, 105 clipped,
+168 failed a projected ray or reference boundary, one lacked depth,
+31 failed sampling or size and the remaining 25 failed appearance
+(22 residual, three local detail). All 238 attempted registrations on
+uniform floor failed texture. Repeated tiles and indistinguishable rugs
+also require a person. No score threshold was relaxed after this sample.
+
+The isolated tests recovered a 13.5 cm correction and rejected a
+one-tile shift, twin patterned runners, a moved rug, a visually different
+whole-pad replacement, an incompatible height or heading, and inconsistent
+corrections across exposures. A visually identical replacement including
+the surroundings could still fool the camera.
+
+Over 3,600 calls the thread CPU mean was 1.33 ms (1.31 ms clean).
+The worst call used **34.14 ms CPU**, and peak elapsed time was 57.13 ms.
+At least one call exceeded 5 ms in 43/120 sequences. The per-picture
+budget failed. Raw rows and gate counts are in the local
+`out/ground/round/ba3758406/sample.csv` and `sample.md`.
+
 ## Original refusal audit
 
 See [the clean-frame table](GROUND-CAUSES.md) for the replay of the
@@ -9,125 +101,133 @@ held-out test for changes made after looking at that table.
 
 ## Flight contract
 
-Run one `LandingCheck` per spin and sortie. Call `learn` only with the
-paired, registered depth and exposure on the initial climb. Call
-`observe` near landing on each delivered picture. Pass its optional
-`view` to this tick of both the guard and its replay. Otherwise pass nil.
-A direct `assess` or `compare` result is a single-frame diagnostic.
-The pinned guard d9b72dbfb must be created with `padPicture: .required`.
-Its default permits a map-only comparison. The staged pilot checks
-`mapOnly == false` on every tick.
+One `LandingCheck` belongs to one spin and one sortie. Supply the picture,
+calibrated camera pose **at exposure**, error and paired telemetry. Call
+`observe` for every delivered picture while checking the pad. Pass only
+its optional `view` to this tick of the guard and its replay. Use nil when
+absent. The direct `assess` and `compare` paths are single-picture
+diagnostics. The pinned guard `d9b72dbfb` takes `padPicture: .required`.
+Check `mapOnly == false` on every tick.
 
-1. Project the uncertainty-expanded ground square through the measured
-   exposure pose. Preserve the original clipping and 2 mm sampling vetoes.
-   Ground outside the picture is unknown. For an oblique look the target
-   is the pad ahead. The body column remains invisible.
-2. Use the plane projection to sample four strips beyond the square.
-   Discard samples inside the projected limits of either support height.
-   Require at least 64 usable anchors with at least 12 on each of three
-   sides. Reject ambiguous global alignment. Estimate differential scale
-   and shear from local corrections of at most half a pixel per axis per
-   strip. Check the pose window on the resulting warp at every pixel.
-3. Measure the median brightness error in each exterior strip. Interpolate
-   a correction at each location across the pad only if strip medians
-   agree within four codes and the average shift has magnitude 3–10.
-   A six-code change confined to the pad must remain visible. A broad
-   shadow or glare can still veto the result.
-4. Apply the [original residual and line tests](GROUND.md#simulated-codec-study)
-   to the registered pixels. The former per-block texture gate now permits
-   a low-detail block only with decoded colour, block RMS at most 9,
-   peak error at most 28, change in adjacent edge magnitude at most 24
-   and red-minus-green and blue-minus-green changes at most 18 codes.
-   Each axis also needs comparable total gradient strength. Reject overall
-   luma standard deviation below eight in the surrounding samples.
-   An additional test compares 16 by 16 patches against a one to four
-   pixel reference displacement in each cardinal direction. Reject if
-   the original subsampled RMS is at least three codes and the displaced
-   squared error is less than a third of the original. The two-pixel
-   repeat test exposed this failure with a pattern whose horizontal
-   neighbours two pixels apart usually differed by only one or two
-   codes. Never use a displaced patch to accept a picture.
-   The thresholds are simulated assumptions. A uniform pad needs landmarks
-   outside it. Equal-colour paper, a transparent surface, weak edges and
-   subpixel wires can be indistinguishable after HEVC. A pass only limits
-   visible change.
-5. Keep up to six climb and six inbound references. Group poses within
-   18 cm of height and about 5° of rotation. Require the same measured
-   time and camera for depth and colour. An inbound picture is eligible
-   only after two observations and comparison to the original spin or
-   climb, plus direct depth over the measured area. It cannot teach another
-   inbound reference or certify a larger area. A reference is chosen by
-   geometry before computing residuals. The pilot cannot assume the
-   gimbal will see the pad during the climb or that the tracker will
-   produce independent depth while stationary.
+### Takeoff request for the explorer and guard
+
+While still over the launch point, settle at **2.20 m camera height** above
+the measured pad, gimbal at its **−1.48 rad (−84.8°)** stop. Allow about
+one second to slew from level. Hold neutral for **0.5 s after settling**
+(five chances at 10 Hz). Complete within eight seconds of launch. The
+short hold is a proposed acquisition procedure. It has no measured
+success rate. The pilot consumes eligible frames but leaves motion and
+gimbal commands to the guard and explorer.
+
+- Call `learnClimb` on paired frames even when stereo has no new depth.
+  It freezes the first qualifying stopped picture. Require a locked
+  camera with capture bound ≤5 cm, speed ≤0.10 m/s, horizontal offset
+  plus bound ≤15 cm, downward optical axis, camera height 2.00–2.25 m,
+  and independent spin support. No learning after the first approach
+  observation. The stopped picture supplies appearance only. Depth
+  still comes from the spin, with two direct bounded exposures per cell.
+- Prefer this picture before any moving climb, inbound or spin picture.
+  Existing `learn` takes synchronous registered depth on the initial
+  takeoff. An inbound picture can only enter the bank after independent
+  depth and corroborated comparisons against an original reference.
+  Select before measuring residuals. Never shop for a different
+  reference after seeing a change.
+- At the stop, the shortest reach is about 0.402 times camera height,
+  about 0.88 m at 2.20 m. Near the floor, use `coverage.polygon` and
+  elapsed time since the last real proof. At −50° or −55° the target is
+  ahead. The ground under the aircraft remains invisible. A match ahead
+  cannot authorize descent over the current position.
+
+### Registration and vetoes
+
+1. Keep the guard's physical body, wind and braking envelope, including
+   navigation uncertainty. Demand independent support over that square
+   and a clear shaft. The picture correction never tightens the navigation
+   fix or changes the pose sent to the guard.
+2. Search both horizontal axes to the **aged position bound plus
+   reference bound plus 2.5 cm**, rounded out to whole reference-pixel
+   steps on the plane. The old 12 cm cutoff is gone. Reject a box above
+   40 cm radius or 96 steps per side of centre in its entirety. Use only
+   exterior anchors that remain in the reference for the whole box.
+   Require at least ten samples per quadrant and eight luma codes of
+   standard deviation in both disjoint pairs of opposite quadrants.
+3. Outside two steps of the winner every grid competitor must cost more
+   than 1.5 times the winning mean squared residual plus nine, and more
+   than 1.10 times each independent pair's cost plus four. Fit translation,
+   common scale (within 2.5%) and heading (within 0.026 rad) with no
+   independent pad motion. Reject if the two fits disagree by more than
+   1.5 steps at any corner. Use two steps plus their worst disagreement,
+   capped by refusal at 4 cm, as the match uncertainty. These are
+   simulation assumptions. Discrete uniqueness does not prove continuous
+   uniqueness or distinguish a perfect replica of the entire scene.
+4. Reproject the full support prism with the fitted camera and reference
+   plus match uncertainty. Cover each native scanline between its
+   extreme intersections with the prism. This avoids requiring support
+   for unrelated ground in the corners of a bounding rectangle. Refuse
+   clipping, holes in observed depth or a 2 mm centre line projecting
+   below 0.15 pixels on the foreshortened axis.
+5. Use exterior median light differences only when they agree within
+   four codes and their mean magnitude is 3–10. Interpolate across the
+   square. Preserve the [simulated residual and line tests](GROUND.md#simulated-codec-study).
+   Low-detail blocks need decoded colour and matching edges. Veto
+   displaced interior patches, glare, poor light or poor quality.
+   Uniform surroundings, repeating patterns or equal alternatives
+   provide no unique location. An identical replacement, clear glass,
+   matching paper and a subpixel wire can leave no visible evidence.
 
 ### Age of proof
 
-The present full comparison supplies one sighting of every cell of an
-8 by 8 grid. Each closed cell also needs a second sighting covering its
-entire extent at a compatible height within one second of the decision.
-Different earlier pictures may contribute different cells. A changed,
-blocked, ambiguous or failed comparison vetoes the full window. Repeated
-pixel buffers cannot count twice. No partial, stale or missing current
-picture can supply a view to this guard.
+A current full match needs a second sighting of every closed cell in
+an 8 by 8 grid within one second of the decision. Require distinct pixel
+buffers, the same frozen reference, camera corrections within the sum
+of their match errors, relative heading within 1° and scale within
+0.01. A changed, blocked, ambiguous or failed comparison vetoes the
+window. An inconsistent correction restarts corroboration.
+`view.time` is the live stamp. `proofSince` is the oldest required
+sighting. Two pictures 0.10 s apart with 0.08 s delivery delay rely on
+evidence up to 0.18 s old. Never refresh a proof on a partial view.
+Only the guard owns any separate carried confirmation.
 
-`view.time` remains the current picture stamp. `twiceSeen` is the number
-of corroborated cells and `proofSince` the oldest required corroborating
-exposure. For example, at a decision 0.08 s after the latest of two
-pictures separated by 0.10 s, the evidence spans 0.18 s. Record both
-ages. A prior view's age continues increasing through a blind descent.
-Only the guard owns the separate carried confirmation policy.
+## Cloud commands
 
-## One cloud command
-
-From this branch in the batch environment, with a new output directory, run
+Run in the cloud batch environment at this branch's HEAD with a fresh
+output root. The first command flies eight homes. The second runs the
+image study.
 
 ```sh
+python3 tools/drone/e2e/batch.py "$OUT/ground-$(git rev-parse --short HEAD)" homes:1-8 --guard d9b72dbfb --tracker HEAD --explorer 2db0eaff8 --simulator 70fe4e803 --jobs 4
 python3 tools/drone/e2e/ground_cloud.py "$OUT/ground-study-$(git rev-parse --short HEAD)" --jobs 4
 ```
 
-This builds F's comparison pilot, requests the required guard mode, runs
-a 60 s home 1 flight and saves the logged camera residuals. Only the offline
-study reads those residuals. It replays contiguous windows of measured
-translation and rotation errors, reported uncertainty, age and missing
-locks on synthetic approaches. The tracker ran on home 1. These are
-transferred errors and cannot reproduce changes in lock rate on different
-surfaces or pitches. The test provides an independently measured flat
-support and an open shaft to isolate appearance. It does not establish
-map availability in real flights.
+The study builds the same pinned pilot, flies home 1 for 60 s and
+transfers contiguous windows of measured translation and rotation
+errors, uncertainty, age and outages to simulated approaches. It uses
+a measured tight-fix perturbation at the reference hover, conditional
+on obtaining such a fix. No tight fix causes spin fallback and fails
+the climb study gate. Only the offline scorer reads residuals. These
+are transferred errors from one home. They cannot establish actual
+lock availability at a different pitch or on another surface.
 
-The 12,240 new sequences have disjoint seeds from the local sample and
-original study. Each looks for a proof within 30 frames at 10 Hz. Six
-floors each have approach configurations at −45°, −50° and −55°
-from 1.2, 1.5, 1.75 and 2 m, plus a steep look from 2 m. The long
-approach cases alternate between 2 and 1.75 m in blocks of four. Scenes alternate between
-a downward reference and an independently captured similar reference.
-The latter tests the benefit of an available prior view. It does not
-mean the ordinary flight learned one. The simulated plain floor has a
-uniform centre out to 63 cm and textured surroundings. The 46 by 44 cm
-patterned rug shifts by 6.7 cm, including over plain floors.
+At each of five heights and two pitches the optical axis intersects
+the pad centre at the trial midpoint. Compare stationary and
+0.12 m/s approaches for 30 pictures at 10 Hz. Use a simulated open
+shaft and eight noisy, sparse, downward phone depth maps on a 10 cm
+circle at 2.05 m. Generate the climb and all current pictures with
+simulator optics and HEVC. The plain floor is uniform throughout.
+The local sample and cloud study use disjoint seeds.
 
-- The core 6,000 changes are split equally among hand, animal, 5 cm toy,
-  5 mm cable and moved rug. Report 2 mm wire, translucent glass,
-  low-contrast paper and same-colour paper separately, 720 trials each.
-- There are 1,680 clean runs and 1,680 adverse lighting and blur controls.
-  Score by floor and reference against 90% for wood, carpet and tiles
-  and 70% for plain. A changed run counts as a false clear if any frame
-  produces a proof. A paired clean replay uses identical background,
-  trajectory and sensor seeds. Report those passing empty replays
-  separately to expose refusals due to missing visibility or lock.
-- `sequences.csv` records first proof time, age of the oldest contributing
-  frame, dominant refusal, peak CPU and wall time per call, and corresponding
-  empty trial time. The reduced-error comparison uses one quarter of the
-  pose perturbation on identical clean pictures, with the same lost locks.
-  It never supplies evidence to the scored trial.
+The 12,240 cloud trials comprise 6,000 core changes (hand, animal, 5 cm
+toy, 5 mm cable and moved rug), 720 each for 2 mm cable, glass, paper
+and camouflage, 1,680 clean trials and 1,680 lighting and blur controls.
+Additional empty replays share trajectories, sensor seeds, errors and
+backgrounds. Report how many changes had a passing empty replay.
+`sequences.csv` records the first proof, age, total CPU,
+peak CPU and elapsed times, refusal counts and coverage. `sequences.md`
+reports results. Incomplete cohorts, any accepted change or failure to
+reach 45/56 clean trials per textured floor at one common height fail
+the cloud gate. Uniform floors require an operator.
 
-The study exits unsuccessfully on incomplete seeds, a false clear in any
-change class or a missed floor target. It also scores a separate 80 cm
-square to diagnose appearance when the required aircraft envelope does
-not fit. No result on the smaller square supplies flight evidence.
-
-## Local checks
+## Previous local checks before the wide search
 
 The requested 60 s home 1 pilot at `829b2b1cb` used guard `d9b72dbfb`,
 explorer `2db0eaff8` and simulator `70fe4e803`. All 1,202 ticks recorded
@@ -207,7 +307,7 @@ would also accept that paper under the same noise and exposure. The
 glass simulation adds only four codes in the interior and 23 on the
 outer 3.1 mm rim. Real specular reflections remain unmeasured.
 
-### A limit imposed by projecting a rectangle
+### Previous limit from the bounding rectangle
 
 For an aligned camera with depression `a`, height `h`, forward pad range
 `d`, half-width `w` and vertical uncertainty `e`, the near corner sets
@@ -228,5 +328,5 @@ In 1 cm increments, the two conditions can both hold at 1.81–1.86 m
 for −45°, 1.69–1.87 m for −50° and 1.56–1.88 m for −55°. These are
 necessary conditions for the example geometry. Actual measured support
 can be smaller, and yaw and the exterior search can require more space.
-The cloud run includes 1.75 m to check this prediction. Never lift a
-veto or extrapolate unsupported ground to meet the availability targets.
+The current study instead measures coverage at five heights with a
+scanline mask. It never extrapolates unsupported ground.
