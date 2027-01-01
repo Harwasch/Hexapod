@@ -136,7 +136,6 @@ struct Routes {
       a = b
     }
     var best: Viewpoint?
-    var bestRoom = 0.0
     for (index, k) in nodes.enumerated()
     where index % max(1, nodes.count / (infill || survey.coverage > 0.90 ? 512 : 128)) == 0 {
       let p = point(k)
@@ -238,10 +237,7 @@ struct Routes {
       let score =
         total * paired * high * min(2.2, distance) * comfort * sqrt(areas[area] ?? 0)
         / (1 + 0.055 * cost)
-      guard score > 0, score >= (best?.score ?? 0), canStart(p) else { continue }
-      let room = map.spareRoom(at: p, box: box)
-      if score > (best?.score ?? 0) || room > bestRoom {
-        bestRoom = room
+      if score > (best?.score ?? 0), canStart(p) {
         best = .init(position: p, yaw: yaw, pitch: pitch, score: score)
       }
     }

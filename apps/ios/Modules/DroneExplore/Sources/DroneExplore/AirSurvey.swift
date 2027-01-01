@@ -49,12 +49,9 @@ struct AirSurvey {
       return nil
     }
     let d = spot - p
-    guard map.fits(spot, box), map.clear(p, spot, box), map.clear(spot, p, box)
-    else {
-      stop()
-      return nil
-    }
-    if quiet == nil, d.length > 0.035, now - began < 3 {
+    if quiet == nil, d.length > 0.035, now - began < 3,
+      map.clear(p, spot, box), map.clear(spot, p, box)
+    {
       return .init(phase: .explore, velocity: d * min(1.5, 0.16 / d.length))
     }
     quiet = quiet ?? now

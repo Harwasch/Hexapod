@@ -13,7 +13,7 @@ struct CloseLook {
 
   mutating func request(
     _ survey: Survey, pose: PoseEstimate, telemetry: Telemetry, profile: DroneProfile,
-    now: Double, canMove: Bool, clearance: HoverClearance = HoverClearance()
+    now: Double, canMove: Bool
   ) -> FlightWish? {
     guard target != nil || !survey.newlyClosed.isEmpty else { return nil }
     let map = survey.volume
@@ -46,7 +46,7 @@ struct CloseLook {
       let width = hypot(delta.x, delta.z)
       if width > 0.1 {
         let lateral = Point(-delta.z, 0, delta.x) / width
-        let box = clearance.required(over: sweep.stationBox(speed: 0.15))
+        let box = sweep.stationBox(speed: 0.15)
         for v in [lateral, -lateral] where map.clear(p, p + v * 0.18, box) {
           side = v
           break
@@ -69,7 +69,7 @@ struct CloseLook {
     if abs(yaw) > 0.35 {
       return FlightWish(phase: .turn, turn: min(0.26, max(-0.26, yaw)), gimbalPitch: tilt)
     }
-    let sideBox = clearance.required(over: sweep.stationBox(speed: 0.15))
+    let sideBox = sweep.stationBox(speed: 0.15)
     if side != .zero, (p - origin).length < 0.18,
       map.clear(p, origin, sideBox), map.clear(p, origin + side * 0.18, sideBox)
     {

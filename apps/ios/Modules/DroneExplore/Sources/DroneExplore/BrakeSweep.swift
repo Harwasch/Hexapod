@@ -51,17 +51,6 @@ struct BrakeSweep {
     return hull + radius(speed) + drift + Point(spread, 0, spread)
   }
 
-  /// Hover probes one millimetre upward. Its cross drift is horizontal
-  /// speed, even when the preceding translation was perfectly aligned.
-  var hoverBox: Point {
-    let drift = measured.map { stop(hypot($0.x, $0.z)) }.max() ?? 0
-    // FlightGuard prices even this short vertical probe by inverting
-    // the stop distance. At rest that still adds about a millimetre.
-    let a = brake * reaction
-    let probe = max(0, sqrt(a * a + 2 * brake * 0.001) - a)
-    return box(speed: probe, horizontal: 0, drift: drift) + Point(0, 0.001, 0)
-  }
-
   /// Before ranking destinations the bearing is unknown. Price the maximum
   /// heading spread, then check the actual direction again before moving.
   func stationBox(speed: Double) -> Point {
