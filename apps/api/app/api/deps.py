@@ -72,13 +72,18 @@ write_token_scheme = HTTPBearer(
 
 
 def cleared_by_gate(request: Request | None) -> bool:
-    """Whether app.api.gate already matched this request to a customer route or a place
-    key's scope, and owner-checked every id in its path. Those callers carry no write
+    """Whether app.api.gate already matched this request to a customer route, a place key's
+    scope or a place of this phone, and owner-checked every id in its path. Those callers carry no write
     token; the gate is their whole check, and it is deny-by-default."""
     caller = getattr(request.state, "caller", None) if request is not None else None
     cleared = bool(
         caller is not None
-        and (caller.customer_route or caller.place_key is not None or caller.kind == "service")
+        and (
+            caller.customer_route
+            or caller.place_key is not None
+            or caller.kind == "service"
+            or caller.phone_place
+        )
     )
     if (
         cleared
