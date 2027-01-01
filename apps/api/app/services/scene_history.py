@@ -181,6 +181,7 @@ def _intervals(scene_id: UUID, known: datetime) -> Subquery:
     # its own interval, without hiding subsequent observations of the same id.
     return (
         select(
+            Revision.element_id,
             Revision.version,
             Revision.effective_at,
             func.lead(Revision.effective_at)
@@ -209,7 +210,12 @@ def _elements(
     # through the session's identity map cost more than reading it.
     rows = db.execute(
         select(Element.id, Element.version, Element.created_at, Element.data, timeline.c.end_at)
-        .join(timeline, Element.version == timeline.c.version)
+        # On the id too: the table's key is (scene, id, version), so a version alone cannot
+        # use it, and Postgres compared every element with every revision's version.
+        .join(
+            timeline,
+            (Element.id == timeline.c.element_id) & (Element.version == timeline.c.version),
+        )
         .where(Element.scene_id == scene_id, *where)
         .order_by(Element.id, Element.created_at, Element.version)
     )

@@ -34,12 +34,13 @@ from uuid import UUID, uuid4
 
 import cv2
 import numpy as np
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models.base import utcnow
 from app.models.scene import (
+    Calibration,
     PlaceLink,
     Revision,
     Scene,
@@ -80,6 +81,16 @@ WORDS = 64
 #: A scan measured into its place before 0054 recorded links (a typical vision fit).
 LEGACY_M = 0.02
 LEGACY_DEG = 0.5
+#: What a photo link is unsure by, on top of its fit, while a scan's path is still to be put
+#: right: on the first two real scans that moved their cameras 20 and 24 cm (median), and the
+#: link made before it was 14 cm wrong where its fit said 6.9.
+PATH_PENDING_M = 0.2
+#: Why a photo link stepped down for a newer one of the same two scans.
+MEASURED_AGAIN = "measured again"
+#: How far photos may move a scan already in place: a path 10% short is 0.5 m out after
+#: 5 m. Further than that and past three times tracking's own doubt, the photos are doubted.
+TRACKED_REACH_M = 0.5
+TRACKED_REACH_DEG = 10.0
 #: A move smaller than this is no move: nothing is rewritten.
 STILL_M = 0.002
 STILL_DEG = 0.05
@@ -602,11 +613,75 @@ class Plan:
     merged: list[dict[str, Any]] = field(default_factory=list)
 
 
-def plan(db: Session, place: UUID, scans: list[SceneScan]) -> Plan:
-    """Where every scan of the place should be, from its links and priors."""
+def offset(
+    mover: SceneScan, others: dict[UUID, SceneScan], other: UUID, relative: Array
+) -> tuple[float, float]:
+    """How far a photo link (`mover`'s frame to `other`'s) asks `mover` to go, at the scan
+    itself, not at the far-off origin of the place: metres and degrees of heading."""
+    off = matrix(others[other].pose) @ relative @ np.linalg.inv(matrix(mover.pose))
+    here = matrix(mover.pose)[:3, 3]
+    return (
+        float(np.linalg.norm(off[:3, :3] @ here + off[:3, 3] - here)),
+        abs(math.degrees(yaw(off))),
+    )
+
+
+def by_photos(mover: SceneScan, by_id: dict[UUID, SceneScan], links: list[Edge]) -> list[Edge]:
+    """The links to settle by once `mover`'s photos were matched.
+
+    Its phone's recognition and its first seconds no longer pull: the whole walk measures it
+    better. A photo link further
+    from tracking than tracking can be wrong is a lookalike's, and is left out instead."""
+    kept, matched = [], False
+    for e in links:
+        if e.kind == "vision" and mover.id in (e.a, e.b):
+            other = e.b if e.a == mover.id else e.a
+            relative = e.transform if e.a == mover.id else np.linalg.inv(e.transform)
+            shift, turn = offset(mover, by_id, other, relative)
+            if shift > max(TRACKED_REACH_M, 3 * (mover.uncertainty_m or 0.0)) or turn > max(
+                TRACKED_REACH_DEG, 3 * (mover.uncertainty_deg or 0.0)
+            ):
+                continue
+            matched = True
+        kept.append(e)
+    if not matched:
+        return kept
+    return [e for e in kept if not (e.kind in ("relocalized", "start") and e.a == mover.id)]
+
+
+def movable(movers: set[UUID], fixed: list[UUID], links: list[Edge]) -> set[UUID]:
+    """The `movers` with a photo link to a scan that stays, and the scans that hang on
+    nothing but their tracking frames."""
+    stay = set(fixed) - movers
+    vision = [(e.a, e.b) for e in links if e.kind == "vision"]
+    out = {
+        k
+        for k in movers & set(fixed)
+        if any((a == k and b in stay) or (b == k and a in stay) for a, b in vision)
+    }
+    while True:
+        more = {
+            e.a
+            for e in links
+            if e.kind == "relocalized"
+            and e.b in out
+            and e.a in fixed
+            and all(x.kind == "relocalized" for x in links if e.a in (x.a, x.b))
+        } - out
+        if not more:
+            return out
+        out |= more
+
+
+def plan(db: Session, place: UUID, scans: list[SceneScan], movers: set[UUID] | None = None) -> Plan:
+    """Where every scan of the place should be, from its links and priors. Scans measured
+    into the place stay where they are, except `movers`, just matched by their photos."""
     by_id = {x.id: x for x in scans}
     links = edges(db, place, by_id)
     anchor = anchor_of(scans)
+    movers = (movers or set()) - ({anchor.id} if anchor is not None else set())
+    for k in movers:
+        links = by_photos(by_id[k], by_id, links)
     if anchor is not None:
         # Scans measured into the place before links were recorded (0054) have none: tie
         # them to the founding scan where they are, at a vision fit's typical sigma.
@@ -647,6 +722,8 @@ def plan(db: Session, place: UUID, scans: list[SceneScan]) -> Plan:
                 for k in groups[keep]
                 if current[k].placement in ("locked", "relocalized") or k == anchor.id
             ]
+            loose = movable(movers, fixed_ids, links)
+            fixed_ids = [k for k in fixed_ids if k not in loose]
         else:
             # The larger scene stays, then the one with the older first scan.
             keep = min(
@@ -1010,11 +1087,16 @@ def supersede_nudges(db: Session, place: UUID, merged: list[dict[str, Any]], now
 
 
 def settle(
-    db: Session, head: Scene, reason: str, now: datetime, batch: UUID | None = None
+    db: Session,
+    head: Scene,
+    reason: str,
+    now: datetime,
+    batch: UUID | None = None,
+    movers: set[UUID] | None = None,
 ) -> dict[str, Any]:
     """Re-plan the place from its links and priors and write what changed."""
     scans = place_scans(db, head.id)
-    planned = plan(db, head.id, scans)
+    planned = plan(db, head.id, scans, movers)
     supersede_nudges(db, head.id, planned.merged, now)
     if planned.merged and reason == "realign":
         reason = "bridge"
@@ -1174,6 +1256,10 @@ class Comparison:
     candidates: list[Candidate] = field(default_factory=list)
     tried: list[dict[str, Any]] = field(default_factory=list)
     contradictions: dict[UUID, list[list[int]]] = field(default_factory=dict)
+    #: The scan's path was put right since: pairs already linked were measured again.
+    again: bool = False
+    #: Set by `apply_plan`: scans it left standing for the fixed cameras placed on them.
+    held_by_cameras: set[UUID] = field(default_factory=set)
 
 
 def _refused_and_existing(
@@ -1212,10 +1298,12 @@ def compare(
     *,
     max_scans: int | None = None,
     budget_s: float | None = None,
+    again: bool = False,
 ) -> Comparison:
     """The expensive half of a re-align, without locks: the stopped scan's keyframes
     against the `max_scans` most recent other scans of the place, each verified pair
-    solved until `budget_s` is spent. Writes nothing."""
+    solved until `budget_s` is spent. `again` also measures the pairs already linked: the
+    scan's path was put right since. Writes nothing."""
     max_scans = MAX_REALIGN_SCANS if max_scans is None else max_scans
     budget_s = REALIGN_BUDGET_S if budget_s is None else budget_s
     deadline = time.monotonic() + budget_s
@@ -1247,6 +1335,7 @@ def compare(
         {x.id: list(x.pose) for x in chosen},
         version=version,
         sensors={x.id: str(x.sensor_id) for x in chosen},
+        again=again,
     )
     others = {k: v for k, v in views.items() if k != scan.id and v}
     if not (mine and others):
@@ -1267,7 +1356,7 @@ def compare(
     refused, existing = _refused_and_existing(db, place_id, scan.id, scans)
     for turn, (other, (js, is_)) in enumerate(sorted(shortlist.items(), key=lambda kv: str(kv[0]))):
         pair = frozenset((scan.id, other))
-        if pair in refused or pair in existing:
+        if pair in refused or (pair in existing and not again):
             continue
         if time.monotonic() > deadline:
             plan.tried.append(
@@ -1440,6 +1529,7 @@ def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
     """The cheap half: lock the place, re-check what `compare` read, write the links that
     still hold and settle the place. The caller commits."""
     from app.api.v1.scenes import scene
+    from app.services import scan_build
 
     head = scene(db, plan.place_id, lock=True)
     scan = db.get(SceneScan, plan.scan_id, with_for_update=True, populate_existing=True)
@@ -1455,10 +1545,11 @@ def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
     refused, existing = _refused_and_existing(db, head.id, scan.id, scans)
     changed = changed_since(db, head.id, plan)
     held: list[tuple[Candidate, SceneScan]] = []
+    measured: set[UUID] = set()
     for candidate in plan.candidates:
         other = by_id.get(candidate.other)
         pair = frozenset((scan.id, candidate.other))
-        if other is None or pair in refused or pair in existing:
+        if other is None or pair in refused or (pair in existing and not plan.again):
             continue
         if changed & {scan.id, other.id}:
             # Its keyframes were rewritten after the read: the views may be torn.
@@ -1474,6 +1565,13 @@ def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
                 continue
             held.append((candidate, other))
             continue
+        measured.add(other.id)
+        if pair in existing:
+            replace_link(db, scan, other, now)
+        sigma, stats = candidate.sigma, candidate.stats
+        if scan_build.path_pending(db, scan) or scan_build.path_pending(db, other):
+            sigma = (math.hypot(sigma[0], PATH_PENDING_M), sigma[1])
+            stats = {**stats, "pathPending": True}
         link(
             db,
             head.id,
@@ -1481,16 +1579,33 @@ def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
             other,
             "vision",
             candidate.relative,
-            candidate.sigma,
-            candidate.stats,
+            sigma,
+            stats,
             batch,
             now,
         )
     scan.realigned_at = now
+    # Photos that matched may move a scan placed by its phone's recognition alone, and any
+    # scan once its path was put right. The founding scan never moves: when its own path
+    # was, the scans just measured against it do. Either scan of a pair can be the one that
+    # was compared, so a recognised scan moves from the other side too.
+    anchor = anchor_of(scans)
+    founding = anchor is not None and scan.id == anchor.id
+    if measured and not founding and (plan.again or scan.placement == "relocalized"):
+        movers = {scan.id}
+    elif founding and plan.again:
+        movers = measured
+    else:
+        movers = {k for k in measured if by_id[k].placement == "relocalized"}
+    # Moving a scan would leave the cameras placed on it behind, without anyone noticing.
+    plan.held_by_cameras = movers & watched(db, head.id, scans)
+    movers = movers - plan.held_by_cameras
+    if plan.held_by_cameras:
+        log.info("Not moved, fixed cameras may stand on them: %d scans", len(plan.held_by_cameras))
     if held:
         try:
             with db.begin_nested():
-                summary = settle(db, head, "realign", now, batch)
+                summary = settle(db, head, "realign", now, batch, movers)
                 for _, other in held:
                     _record_hold(db, scan, other, plan.contradictions[other.id], now)
         except Exception:
@@ -1508,9 +1623,9 @@ def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
                     batch,
                     now,
                 )
-            summary = settle(db, head, "realign", now, batch)
+            summary = settle(db, head, "realign", now, batch, movers)
     else:
-        summary = settle(db, head, "realign", now, batch)
+        summary = settle(db, head, "realign", now, batch, movers)
     summary["compared"] = plan.tried
     return summary
 
@@ -1520,6 +1635,39 @@ def realign(db: Session, place_id: UUID, scan_id: UUID) -> dict[str, Any]:
     every scan it verifiably overlaps and settle the place (`apply_plan`). The caller
     commits. The comparison takes no lock; only the write holds the place."""
     return apply_plan(db, compare(db, place_id, scan_id))
+
+
+def watched(db: Session, place: UUID, scans: list[SceneScan]) -> set[UUID]:
+    """The scans a fixed camera may have been placed on: those that began before the newest
+    saved position of one. A camera's position doesn't say which scan it was found on, and
+    doesn't follow a scan that moves."""
+    newest = db.scalar(
+        select(func.max(Calibration.created_at))
+        .join(Sensor, Sensor.id == Calibration.sensor_id)
+        .where(
+            Sensor.scene_id == place,
+            Sensor.kind != "phone",
+            Sensor.retired.is_(False),
+            Calibration.version == Sensor.calibration_version,
+            Calibration.data["registration"].as_string() == "registered",
+        )
+    )
+    return {x.id for x in scans if newest is not None and x.started_at <= newest}
+
+
+def replace_link(db: Session, scan: SceneScan, other: SceneScan, now: datetime) -> None:
+    """The pair was measured again: its older photo link steps down (`undo` puts it back)."""
+    pair = (scan.id, other.id)
+    for row in db.scalars(
+        select(PlaceLink).where(
+            PlaceLink.kind == "vision",
+            PlaceLink.removed_at.is_(None),
+            PlaceLink.a_scan_id.in_(pair),
+            PlaceLink.b_scan_id.in_(pair),
+        )
+    ):
+        row.removed_at, row.removed_reason = now, MEASURED_AGAIN
+    db.flush()
 
 
 def refresh_relocalized(db: Session, scan: SceneScan, views: list[View]) -> None:
@@ -1593,7 +1741,7 @@ def on_relocalized(
     return row
 
 
-def realign_capture(db: Session, capture_id: UUID) -> dict[str, Any] | None:
+def realign_capture(db: Session, capture_id: UUID, *, again: bool = False) -> dict[str, Any] | None:
     """The post-upload hook: re-align the scan a finished photo pass belongs to. The caller
     commits. The read ends before the write starts, so no connection sits idle inside a
     transaction for as long as the comparison takes."""
@@ -1602,7 +1750,7 @@ def realign_capture(db: Session, capture_id: UUID) -> dict[str, Any] | None:
         return None
     place, key = scan.scene_id, scan.id
     db.rollback()
-    plan = compare(db, place, key, budget_s=BUILT_BUDGET_S)
+    plan = compare(db, place, key, budget_s=BUILT_BUDGET_S, again=again)
     db.rollback()
     return apply_plan(db, plan)
 
@@ -1730,6 +1878,17 @@ def undo(db: Session, place_id: UUID, batch: UUID) -> dict[str, Any]:
     after = {r.scan_id: Placement.read(r.before) for r in rows if r.scan_id in scans}
     for edge in links:
         edge.removed_at, edge.removed_reason = now, "undone"
+        # A link this batch measured again comes back.
+        for old in db.scalars(
+            select(PlaceLink).where(
+                PlaceLink.scene_id == head.id,
+                PlaceLink.removed_reason == MEASURED_AGAIN,
+                PlaceLink.removed_at == edge.created_at,
+                PlaceLink.a_scan_id.in_((edge.a_scan_id, edge.b_scan_id)),
+                PlaceLink.b_scan_id.in_((edge.a_scan_id, edge.b_scan_id)),
+            )
+        ):
+            old.removed_at = old.removed_reason = None
     for n in nudges:
         n.undone_at = now
     if rows:

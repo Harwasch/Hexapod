@@ -1169,8 +1169,10 @@ class JobSupervisor:
         from app.services import place_graph
         from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 
+        # This pass put the scan's photos on its corrected path: measure its links again.
+        again = (job.params or {}).get("photo", {}).get("true_path") is True
         try:
-            summary = place_graph.realign_capture(db, job.capture_id)
+            summary = place_graph.realign_capture(db, job.capture_id, again=again)
             db.commit()
         except (ConflictError, InvalidInputError, NotFoundError) as error:
             db.rollback()
