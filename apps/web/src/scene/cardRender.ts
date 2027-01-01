@@ -1,13 +1,16 @@
 import * as T from "three";
-import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { paint, createCanvas, context2D } from "./cardPaint";
 import type { CardJob } from "./cardModel";
 import { coherent, openRoof, corner, pieces, sample, solid, type Solid } from "./cardFrame";
 import { CEILING_BAND, cutaway, fit } from "./cutaway";
 import { agentPhoto } from "./layers/agentPhoto";
+import { readGlb } from "./layers/glb";
 import { lodRows, release, unlit } from "./layers/meshLod";
 import { meshBundle } from "./lod";
 import { matrix, valid } from "./simulator/pose";
+
+/** A card is 768 px wide: larger pages only cost a phone its memory. */
+const PAGE = 2048;
 
 // The triangles-v1 decoder in layers/agent belongs to the DOM-based editor.
 // Read the same XYZ + sRGB records here without importing React into the worker.
@@ -54,10 +57,9 @@ async function load(root: T.Group, { source, base, headers }: CardJob, signal?: 
   } else if (source.kind === "scan") {
     const rows = lodRows(source.rows);
     const coarse = Math.min(...rows.map((row) => row.lod));
-    const loader = new GLTFLoader();
     for (const row of rows) {
       if (row.lod !== coarse) continue;
-      const node = (await loader.parseAsync(await bytes(row.url), "")).scene;
+      const node = await readGlb(await bytes(row.url), PAGE);
       root.add(node);
       unlit(node, 0);
       if (valid(row.element.pose)) node.applyMatrix4(matrix(row.element.pose));

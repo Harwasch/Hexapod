@@ -1,6 +1,8 @@
 import * as T from "three";
 import { appeared, type Element } from "../store";
 import type { Context, Factory, Layer } from "./layer";
+import { handheld, MODELS_CAP } from "../gpuMemory";
+import type * as Glb from "./glb";
 import { afterDraw, meshWith, type Skin } from "./mesh";
 import { models as emptyModels } from "./models";
 import { pastMesh, type PastMesh } from "./pastMesh";
@@ -637,14 +639,9 @@ function realWith(context: Context, past = false) {
   const { tiles, drawn, reads, failed: failedTiles } = context.models ?? emptyModels();
   /** What the live head draws: kept through a visit to the past. */
   const headKeys = () => new Set(lodRows(state.store.getState().elements).map((r) => r.key));
-  let loader: Promise<{ parse: (data: ArrayBuffer) => Promise<T.Object3D> }> | undefined;
-  const gltf = () =>
-    (loader ??= import("three/examples/jsm/loaders/GLTFLoader.js").then(({ GLTFLoader }) => {
-      const instance = new GLTFLoader();
-      return {
-        parse: async (data: ArrayBuffer) => (await instance.parseAsync(data, "")).scene,
-      };
-    }));
+  let loader: Promise<typeof Glb> | undefined;
+  const gltf = () => (loader ??= import("./glb"));
+  const small = handheld();
   async function glb(url: string, signal: AbortSignal) {
     if (/^(https?:)?\/\//.test(url)) {
       const response = await fetch(url, { signal });
@@ -659,8 +656,26 @@ function realWith(context: Context, past = false) {
     const abort = new AbortController();
     reads.set(row.key, abort);
     void Promise.all([glb(row.url, abort.signal), gltf()])
-      .then(async ([data, { parse }]) => {
-        const node = await parse(data);
+      .then(async ([data, { readGlb, contents, kept, pageSide }]) => {
+        let side = Infinity;
+        let bytes = 0;
+        if (small) {
+          // A phone's browser closes a page that takes too much memory, so what every model
+          // keeps has to fit. The coarse level always loads; a finer one that doesn't fit, not.
+          const model = contents(data);
+          let held = 0;
+          for (const { node } of tiles.values()) held += Number(node.userData.bytes ?? 0);
+          const room = MODELS_CAP - held;
+          const fits = pageSide(model, data.byteLength, room);
+          if (fits === null && row.lod > 0) {
+            if (!abort.signal.aborted) failedTiles.set(row.key, Infinity);
+            return;
+          }
+          side = fits ?? 2048;
+          bytes = kept(model, side);
+        }
+        const node = await readGlb(data, side);
+        node.userData.bytes = bytes;
         // The live view may still want a model that a closed visit to the past was reading.
         if (abort.signal.aborted || (closed && !past)) {
           release(node);
@@ -709,6 +724,8 @@ function realWith(context: Context, past = false) {
         release(node);
         tiles.delete(key);
         drawn.delete(key);
+        // Its memory is free: a model that didn't fit may now.
+        for (const [other, until] of failedTiles) if (until === Infinity) failedTiles.delete(other);
       }
     }
     for (const [key, abort] of reads) if (!keys.has(key) && !spare?.has(key)) abort.abort();
@@ -725,6 +742,8 @@ function realWith(context: Context, past = false) {
     for (const { row, node } of tiles.values()) node.visible = visibleKeys.has(row.key);
     for (const row of next) {
       if (reads.size >= LOD_READS) break;
+      // One full model at a time on a phone: each is decoded at its full size first.
+      if (small && row.lod > 0 && reads.size) break;
       if (reads.has(row.key) || (failedTiles.get(row.key) ?? 0) > Date.now()) continue;
       readTile(row);
     }
