@@ -14,6 +14,7 @@ from conftest import scene_bytes
 from noisy import noisy, perturb_training, views
 from sim.room import Box
 from test_fit import assemble
+from test_solid import soup
 
 from room_bench import __main__ as cli
 from room_bench.inputs import prepare
@@ -165,9 +166,7 @@ def test_invalid() -> None:
     data, cameras = draft([FLOOR, BOX], fixed=("crate",))
     with pytest.raises(ValueError, match="no movable"):
         physics(data, cameras)
-    mesh = assemble([BOX])
-    mesh.update_faces(np.arange(len(mesh.faces) - 1))
-    broken, _ = draft([FLOOR, BOX], target=mesh)
+    broken, _ = draft([FLOOR, BOX], target=soup())
     for tool in (overlaps, physics):
         with pytest.raises(ValueError, match="closed solid"):
             tool(broken, cameras)

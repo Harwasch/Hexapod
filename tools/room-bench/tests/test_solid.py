@@ -1,13 +1,14 @@
 import json
 import subprocess
 from pathlib import Path
+from time import perf_counter
 
 import mujoco as mj
 import numpy as np
 import pytest
 import trimesh
 
-from room_bench import solid
+from room_bench import _repair, _shapes, scene, solid
 from room_bench.model import GlbEditor, Model, Row, load_glb, move_node
 from room_bench.solid import LIMITS as L
 from room_bench.solid import check
@@ -157,25 +158,219 @@ def test_reasons(tmp_path: Path) -> None:
     assert len(bad.problems) == 2 and all(p["kind"] == "reason" for p in bad.problems)
 
 
+def soup() -> Mesh:
+    n = 4 * L.pieces
+    return Mesh(
+        np.random.default_rng(0).random((3 * n, 3)), np.arange(3 * n).reshape(-1, 3), process=False
+    )
+
+
 def test_bad_solids(tmp_path: Path) -> None:
-    opened = box()
-    opened.update_faces(np.arange(11))
-    flipped = box()
-    flipped.faces[0] = flipped.faces[0, ::-1]
     zero = box()
-    zero.vertices[:, 1] = 0
-    result = check(draft(opened=opened, flipped=flipped, zero=zero), tmp_path)
+    zero.vertices[:, :2] = 0
+    data = draft(scraps=soup(), zero=zero)
+    result = check(data, tmp_path)
     assert result.gravity == "skipped"
+    assert result.problems == check(data, tmp_path).problems
     by_name = {p["objects"][0]: p["text"] for p in result.problems}
-    assert "3 open" in by_name["opened"] and "near" in by_name["opened"]
-    assert "inconsistent" in by_name["flipped"]
-    assert "zero volume" in by_name["zero"]
+    assert by_name["scraps"].startswith("scraps can't be turned into a solid: ")
+    assert str(L.pieces) in by_name["scraps"] and "split" in by_name["scraps"]
+    assert "zero area" in by_name["zero"]
     edit = GlbEditor(draft(broken=box()))
     node = next(n for n in edit.doc["nodes"] if n.get("name") == "broken")
     pos = edit.doc["meshes"][node["mesh"]]["primitives"][0]["attributes"]["POSITION"]
     start = edit.doc["bufferViews"][edit.doc["accessors"][pos]["bufferView"]].get("byteOffset", 0)
     edit.binary[start : start + 4] = np.float32(np.inf).tobytes()
     assert "1 non-finite" in check(edit.encode(), tmp_path).summary()
+
+
+def test_seams_and_winding(tmp_path: Path) -> None:
+    mesh = box()
+    mesh.unmerge_vertices()
+    mesh.faces[0] = mesh.faces[0, ::-1]
+    mesh = Mesh(
+        mesh.vertices,
+        mesh.faces,
+        vertex_normals=np.repeat(mesh.face_normals, 3, axis=0),
+        process=False,
+    )
+    painted(mesh)
+    assert isinstance(mesh.visual, trimesh.visual.texture.TextureVisuals)
+    mesh.visual.uv[:] = np.tile([[0, 0], [1, 0], [0, 1]], (len(mesh.faces), 1))
+    data = draft(item=mesh)
+    result = check(data, tmp_path)
+    assert result.passed, result.problems
+    before, after = GlbEditor(data), GlbEditor(result.data)
+    assert after.binary.startswith(before.binary)
+    for key in ("meshes", "bufferViews", "accessors", "materials", "textures", "images"):
+        assert before.doc[key] == after.doc[key][: len(before.doc[key])]
+    model = load_glb(result.data, final=True)
+    (child,) = model.rows[1]["collision"]
+    assert len(model.meshes[child].vertices) == 8
+    assert model.meshes[child].volume == pytest.approx(box().volume)
+    assert check(result.data, tmp_path, embedded=True).passed
+
+
+def test_metric_seams(tmp_path: Path) -> None:
+    left = box(x=-0.1)
+    left.update_faces(left.face_normals[:, 1] > 0)
+    # Reuse the cache across a sub-micron change in the seam width.
+    for microns, count in [(0.9, 1), (1.1, 2)]:
+        right = left.copy().apply_translation([0.2 + microns * 1e-6 / 2, 0, 0])
+        parts, _ = _shapes.build(join(left, right), tmp_path, np.diag([2.0, 1.0, 1.0]), L)
+        assert len(parts) == count and all(p.is_volume for p in parts)
+
+
+def test_small_side_hole(tmp_path: Path) -> None:
+    mesh = box(size=(0.2, 0.008, 0.008))
+    mesh.update_faces(mesh.face_normals[:, 0] >= 0)
+    mesh.faces = np.vstack([mesh.faces, mesh.faces[0, ::-1]])
+    result = check(draft(bar=mesh), tmp_path)
+    assert result.passed, result.problems
+    model = load_glb(result.data, final=True)
+    (child,) = model.rows[1]["collision"]
+    assert model.meshes[child].volume == pytest.approx(0.2 * 0.008**2)
+
+
+def test_missing_bottom(tmp_path: Path) -> None:
+    mesh = box()
+    mesh.update_faces(mesh.face_normals[:, 1] >= 0)
+    data = draft(bin=mesh)
+    turn = np.eye(4)
+    turn[:2, :2] = [[0, -1], [1, 0]]
+    sideways = draft(bin=mesh.copy().apply_transform(turn.T))
+    for source in (data, move_node(sideways, "bin", turn)):
+        result = check(source, tmp_path)
+        assert result.passed, result.problems
+        assert len(load_glb(result.data, final=True).rows[1]["collision"]) == 1
+        assert check(result.data, tmp_path, embedded=True).passed
+    poke = check(draft(bin=mesh, block=box(x=0.198)), tmp_path)
+    assert poke.problems[0]["kind"] == "overlap"
+    assert poke.problems[0]["mm"] == pytest.approx(2, abs=MM_EPS)
+    assert check(poke.data, tmp_path, embedded=True).problems == poke.problems
+    turn = np.diag([1.0, -1.0, -1.0, 1.0])
+    turn[1, 3] = 0.2
+    inside = draft(bin=mesh, block=box(size=(0.1, 0.1, 0.1)))
+    result = check(move_node(inside, "bin", turn), tmp_path)
+    assert result.passed, result.problems
+    assert check(result.data, tmp_path, embedded=True).passed
+
+
+def test_sheets(tmp_path: Path) -> None:
+    rug = box(y=-0.2)
+    rug.update_faces(rug.face_normals[:, 1] > 0)
+    picture = box(-2.1, 1)
+    picture.update_faces(picture.face_normals[:, 0] > 0)
+    data = draft(fixed=("art",), reasons={"art": "hung"}, art=picture, rug=rug)
+    result = check(move_node(data, "rug", np.diag([-2.0, 3.0, 1.0, 1.0])), tmp_path)
+    assert result.passed, result.problems
+    model = load_glb(result.data, final=True)
+    for row, axis, sign in zip(model.rows[1:], (0, 1), (-1, 1), strict=True):
+        (child,) = row["collision"]
+        assert model.meshes[child].bounds[:, axis] == pytest.approx(
+            (model.meshes[row["name"]].bounds[0, axis] + np.sort([sign * L.sheet, 0])).astype("f4"),
+            abs=L.radius,
+        )
+    assert check(result.data, tmp_path, embedded=True).passed
+    rug.apply_translation([0, -0.002, 0])
+    assert check(draft(rug=rug), tmp_path).problems[0]["kind"] == "overlap"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_rug_on_slab(tmp_path: Path, reverse: bool) -> None:
+    floor = box(y=-0.1, size=(4, 0.1, 4))
+    rug = box(y=-0.2)
+    rug.update_faces(rug.face_normals[:, 1] > 0)
+    if reverse:
+        rug.invert()
+    result = check(draft(shell=floor, rug=rug), tmp_path)
+    assert result.passed and result.gravity == "passed", result.problems
+
+    # Replay just the saved geometry in MuJoCo, independent of the gate.
+    saved = load_glb(result.data, final=True)
+    (child,) = saved.rows[1]["collision"]
+    part = saved.meshes[child]
+    assert part.is_volume and part.bounds[:, 1] == pytest.approx([0, L.sheet])
+    spec = mj.MjSpec()
+    spec.add_mesh(name="rug", uservert=scene.from_y_up(part.vertices).ravel())
+    body = spec.worldbody.add_body()
+    body.add_freejoint()
+    body.add_geom(type=mj.mjtGeom.mjGEOM_MESH, meshname="rug", mass=saved.rows[1]["massKg"])
+    rectangles, remainder = solid._rectangles(saved.meshes["shell"])
+    assert remainder is None
+    for rect in rectangles:
+        low, high = scene.from_y_up(rect)
+        spec.worldbody.add_geom(
+            type=mj.mjtGeom.mjGEOM_BOX,
+            pos=(low + high) / 2,
+            size=np.maximum(abs(high - low) / 2, L.radius),
+            solref=L.solref,
+        )
+    model = spec.compile()
+    state = mj.MjData(model)
+    mj.mj_step(model, state, nstep=L.steps)
+    assert np.linalg.norm(state.qpos[:3]) <= L.drift
+
+    rug.apply_translation([0, -0.002, 0])
+    bad = check(draft(shell=floor, rug=rug), tmp_path)
+    assert bad.problems[0]["kind"] == "overlap"
+
+
+def test_sheet_angle() -> None:
+    # World up is local +X. Scaling changes the angle of the normal to up.
+    mesh = Mesh([[0, 0, 0], [0, 0, 1], [1, -1, 0]], [[0, 1, 2]], process=False)
+    for height, upward in [(0.5, False), (1.0, True), (2.0, True)]:
+        (part,) = _repair.validate(mesh, L, np.diag([1.0, height, 1.0]), np.array([-1.0, 0, 0]))
+        assert part.is_volume and (part.bounds[1, 0] > 1) == upward
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_open_bin(reverse: bool) -> None:
+    mesh = box()
+    mesh.update_faces(mesh.face_normals[:, 1] <= 0)
+    if reverse:
+        mesh.invert()
+    parts = _repair.validate(mesh, L)
+    assert len(parts) == 5
+    bottom = min(parts, key=lambda p: p.extents[1])
+    assert bottom.bounds[:, 1] == pytest.approx([0, L.sheet])
+
+
+def test_junction(tmp_path: Path) -> None:
+    mesh = Mesh(
+        [[0, 0, 0], [0, 0, 1], [1, 0, 0], [-1, 0, 0], [0, 1, 0]],
+        [[0, 1, 2], [1, 0, 3], [0, 1, 4]],
+        process=False,
+    )
+    result = check(draft(fixed=("tee",), reasons={"tee": "bolted"}, tee=mesh), tmp_path)
+    assert result.passed, result.problems
+    assert check(result.data, tmp_path, embedded=True).passed
+
+
+def test_curtain(tmp_path: Path) -> None:
+    from time_solid import grid
+
+    mesh = grid(160, 64)
+    x, _, y = mesh.vertices.T
+    mesh.vertices = np.column_stack((x / 12, 1.5 + y / 9, 0.04 * np.sin(2 * x)))
+    result = check(draft(fixed=("cloth",), reasons={"cloth": "hung"}, cloth=mesh), tmp_path)
+    assert result.passed, result.problems
+    assert result.timings["shapes"] < L.seconds_per_object
+    assert 1 < len(load_glb(result.data, final=True).rows[1]["collision"]) <= L.pieces
+    assert check(result.data, tmp_path, embedded=True).passed
+
+
+def test_coarse_curtain(tmp_path: Path) -> None:
+    from time_solid import grid
+
+    mesh = grid(120, 1)
+    x, _, y = mesh.vertices.T
+    x = (x + 12) / 16
+    mesh.vertices = np.column_stack((x, 1.5 + y * 1.1 / 9, 0.04 * np.sin(2 * np.pi * x / 0.25)))
+    start = perf_counter()
+    pieces, (gap, _, _) = _shapes.build(mesh, tmp_path, np.eye(3), L)
+    assert perf_counter() - start < 8
+    assert 1 < len(pieces) <= L.pieces and gap <= L.shape_gap
 
 
 def test_support_and_gravity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -272,7 +467,10 @@ def test_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(solid, "LIMITS", replace(L, seconds_per_object=L.timestep))
     result = check(draft(elbow=elbow(), other=box(-1)), tmp_path)
-    assert result.problems[0]["kind"] == "solid" and "elbow exceeded" in result.summary()
+    assert (
+        result.problems[0]["kind"] == "solid"
+        and "elbow can't be turned into a solid: exceeded" in result.summary()
+    )
 
 
 @pytest.mark.parametrize("delta", [-(L.shape_gap + L.overlap), L.shape_gap + L.overlap])
@@ -329,8 +527,6 @@ def test_end_pose(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def test_splitter_foot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Even a completed decomposition must pass the independent fit test."""
     import sys
-
-    from room_bench import _shapes
 
     bulge = L.shape_gap + L.overlap
 
@@ -486,8 +682,6 @@ def test_moved_vertices(tmp_path: Path) -> None:
 def test_timeout_checkpoint_and_cached_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from room_bench import _shapes
-
     attempts = []
 
     def interrupted(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
@@ -497,10 +691,14 @@ def test_timeout_checkpoint_and_cached_failure(
             path.with_suffix(".out").write_bytes(_shapes.pack([elbow().convex_hull]))
         raise subprocess.TimeoutExpired(command, L.seconds_per_object)
 
+    def unexpected(*args: object) -> None:
+        pytest.fail("parent retried an unbounded fit after timeout")
+
+    monkeypatch.setattr(_shapes, "measured", unexpected)
     monkeypatch.setattr(subprocess, "run", interrupted)
     for _ in range(2):
         result = check(draft(a=elbow()), tmp_path)
-        assert result.problems[0]["kind"] == "fit"
+        assert "exceeded" in result.summary()
         other = elbow()
         other.apply_scale(2)  # type: ignore[no-untyped-call]
         assert "exceeded" in check(draft(b=other), tmp_path).summary()
@@ -557,8 +755,6 @@ def test_many_partial_fixes(tmp_path: Path) -> None:
 
 
 def test_isolate_broken_geometry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from room_bench import _shapes
-
     build = _shapes.build
 
     def fail(mesh: Mesh, *args: object, **kwargs: object) -> tuple[list[Mesh], _shapes.Gap]:
@@ -688,3 +884,23 @@ def test_invalid_room_messages(tmp_path: Path) -> None:
     assert "invalid object metadata for item" in check(edit.encode(), tmp_path).summary()
     assert "truncated GLB" in check(b"", tmp_path).summary()
     assert "expected GLB 2" in check(b"x" * 40, tmp_path).summary()
+
+
+def test_corner_floor(tmp_path: Path) -> None:
+    """Things stay put on a few large triangles that don't form a rectangle."""
+    floor = Mesh(
+        [[-3, 0, -2.5], [-3, 0, 2.5], [2.2, 0, 2.5], [3, 0, 1.7], [3, 0, -2.5]],
+        [[0, 1, 2], [0, 2, 3], [0, 3, 4]],
+        process=False,
+    )
+    rug = box(y=-0.2, size=(0.8, 0.2, 0.6))
+    rug.update_faces(rug.face_normals[:, 1] > 0)
+    rng = np.random.default_rng(0)
+    items = {
+        f"item{i}": box(i % 6 - 2.4, 0, i // 6 - 1.9, (rng.uniform(0.05, 0.8), h, 0.6))
+        for i, h in enumerate([0.002, 0.03, 0.3, 1] * 6)
+    }
+    rug.apply_translation([0, 0, 2.1])
+    data = draft(shell=floor, rug=rug, **items)  # type: ignore[arg-type]
+    result = check(data, tmp_path)
+    assert result.passed, result.problems

@@ -9,9 +9,9 @@ import struct
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
+from time import perf_counter
 from typing import TYPE_CHECKING
 
 import manifold3d as mf  # type: ignore[import-not-found]
@@ -21,7 +21,7 @@ from numpy.typing import NDArray
 from scipy import ndimage
 from scipy.spatial import cKDTree
 
-from .model import RoomError
+from ._repair import ShapeError, validate
 
 if TYPE_CHECKING:
     from .solid import Limits
@@ -29,56 +29,6 @@ if TYPE_CHECKING:
 F = NDArray[np.float64]
 I = NDArray[np.int64]
 Mesh = trimesh.Trimesh
-
-
-class ShapeError(RoomError):
-    """A geometric finding about one object."""
-
-
-def components(mesh: Mesh) -> list[Mesh]:
-    # Keep separately indexed touching solids separate. Weld texture seams
-    # only if the indexed surface was open.
-    plain = Mesh(mesh.vertices, mesh.faces, process=False)
-    plain.update_faces(plain.area_faces > 0)
-    plain.remove_unreferenced_vertices()
-    if not len(plain.faces) or (np.ptp(plain.vertices, axis=0) == 0).any():
-        raise ShapeError("has zero volume, give the mesh thickness")
-    if not plain.is_watertight:
-        plain.merge_vertices()
-    if plain.body_count == 1 and plain.euler_number <= 2:
-        return [plain]
-    return list(plain.split(only_watertight=False, repair=False))
-
-
-def validate(mesh: Mesh, limits: "Limits") -> list[Mesh]:
-    v = mesh.vertices
-    bad = int((~np.isfinite(v).all(axis=1)).sum())
-    if bad or not len(mesh.faces):
-        raise ShapeError(
-            f"has {bad} non-finite vertices and {len(mesh.faces)} faces, rebuild with finite coordinates"
-        )
-    parts = components(mesh)
-    for part in parts:
-        if not part.is_watertight:
-            counts = np.bincount(part.edges_unique_inverse)
-            edges = part.edges_unique[counts != 2]
-            where = part.vertices[edges[0]].mean(0).round(4).tolist()
-            raise ShapeError(
-                f"has {int((counts == 1).sum())} open and {int((counts > 2).sum())} non-manifold edges near local {where} m, close holes and give sheets at least {limits.shape_gap * 1000:g} mm thickness"
-            )
-        with np.errstate(invalid="ignore", divide="ignore"):
-            volume = part.volume
-        if volume < 0:
-            part.invert()
-        if not part.is_winding_consistent:
-            raise ShapeError(
-                f"has inconsistent faces among {len(part.faces)} triangles, orient every closed part outwards"
-            )
-        if not part.is_volume or not (part.area_faces > 0).all():
-            raise ShapeError(
-                f"has zero volume or degenerate faces ({part.volume:.6g} m³), build from closed parts at least {limits.shape_gap * 1000:g} mm thick"
-            )
-    return parts
 
 
 def samples(mesh: Mesh, limits: "Limits") -> F:
@@ -143,7 +93,14 @@ def fit(visible: list[Mesh], pieces: list[Mesh], limits: "Limits") -> tuple[floa
     a = np.vstack([samples(p, limits) for p in visible])
     b = np.vstack([samples(p, limits) for p in pieces])
     for source, target, meshes, label in ((a, b, pieces, "missing"), (b, a, visible, "excess")):
-        if label == "excess" and len(source) > limits.samples:
+        # Cull large sets of interior cut faces early. For thin shells
+        # proximity usually resolves the sample without a parity ray.
+        culled = (
+            label == "excess"
+            and len(source) > limits.samples
+            and any(m.volume > limits.shape_gap * m.area for m in meshes)
+        )
+        if culled:
             for m in sorted(meshes, key=lambda x: -len(x.faces)):
                 use = ((source > m.bounds[0]) & (source < m.bounds[1])).all(1)
                 if use.any():
@@ -178,14 +135,24 @@ def fit(visible: list[Mesh], pieces: list[Mesh], limits: "Limits") -> tuple[floa
                 )
                 gap[ids[depth <= 0]] = 0
                 ids = ids[(depth > 0) & (depth < gap[ids])]
-            elif len(b) <= limits.samples:
-                inside = ~_outside(mesh, source[ids])
-                gap[ids[inside]] = 0
-                ids = ids[~inside]
+            # The nearest target sample bounds the search much more
+            # tightly than the nearest vertex on long, skinny triangles.
             for start in range(0, len(ids), limits.batch):
                 use = ids[start : start + limits.batch]
-                d = trimesh.proximity.closest_point(mesh, source[use])[1]  # type: ignore[no-untyped-call]
-                gap[use] = np.minimum(gap[use], d)
+                pts = source[use]
+                radius = gap[use, None]
+                faces, counts = mesh.triangles_tree.intersection_v(pts - radius, pts + radius)
+                rows = np.repeat(use, counts.astype(int))
+                for j in range(0, len(faces), limits.triangle_budget):
+                    batch = slice(j, j + limits.triangle_budget)
+                    points = source[rows[batch]]
+                    triangles = mesh.triangles[faces[batch]]
+                    closest = trimesh.triangles.closest_point(triangles, points)  # type: ignore[no-untyped-call]
+                    np.minimum.at(gap, rows[batch], np.linalg.norm(closest - points, axis=1))
+            if label == "excess" and not culled:
+                far = ids[gap[ids] > limits.shape_gap]
+                if len(far):
+                    gap[far[~_outside(mesh, source[far])]] = 0
         i = gap.argmax()
         if gap[i] > worst:
             worst, kind, point = float(gap[i]), label, source[i]
@@ -382,12 +349,7 @@ def _rings(mesh: Mesh, solid: mf.Manifold, limits: "Limits", budget: int) -> lis
     return []
 
 
-def _split(
-    mesh: Mesh,
-    limits: "Limits",
-    budget: int,
-    checkpoint: Callable[[list[Mesh]], None] | None = None,
-) -> list[Mesh]:
+def _split(mesh: Mesh, limits: "Limits", budget: int) -> list[Mesh]:
     if mesh.is_convex:
         return [mesh]
     if np.all(((mesh.triangles_center - mesh.bounds.mean(0)) * mesh.face_normals).sum(1) > 0):
@@ -437,13 +399,8 @@ def _split(
         h = p.hull()
         return *score(h), p, h
 
-    def materialize(hulls: list[mf.Manifold]) -> list[Mesh]:
-        return [_hull(np.asarray(h.to_mesh64().vert_properties)) for h in hulls]
-
     work = [rated(original)]
     while len(work) < budget:
-        if checkpoint and len(work) % 8 == 0:
-            checkpoint(materialize([entry[-1] for entry in work]))
         i = max(range(len(work)), key=lambda i: work[i][0])
         if work[i][0] <= tol:
             break
@@ -473,8 +430,6 @@ def _split(
         else:
             work.extend(rated(child) for child in children)
     hulls = [h for *_, h in work]
-    if checkpoint:
-        checkpoint(materialize(hulls))
     hulls.sort(key=lambda h: -h.volume())
     for i in range(len(hulls) - 1, 0, -1):
         bounds = np.array([h.bounding_box() for h in hulls[: i + 1]]).reshape(-1, 2, 3)
@@ -487,38 +442,55 @@ def _split(
                 hulls[j] = joint
                 hulls.pop(i)
                 break
-    return materialize(hulls)
+    return [_hull(np.asarray(h.to_mesh64().vert_properties)) for h in hulls]
+
+
+def _sheet_hulls(mesh: Mesh, limits: "Limits", budget: int) -> list[Mesh]:
+    """Split across the bends, keeping corresponding front and back vertices together."""
+    n = len(mesh.vertices) // 2
+    faces = mesh.faces[(mesh.faces < n).all(1)]
+    normals = mesh.face_normals[: len(faces)]
+    centers = mesh.triangles_center[: len(faces)]
+    work = [np.arange(len(faces))]
+    pieces = []
+    while work:
+        group = work.pop()
+        ids = np.unique(faces[group])
+        front = mesh.vertices[ids]
+        # A narrow slab bounds the error from bridging a fold. Final
+        # fit also checks the outline, cut edges and float32 rounding.
+        points = front - front.mean(0)
+        _, axes = np.linalg.eigh(points.T @ points)
+        if np.ptp(points @ axes[:, 0]) <= limits.shape_gap - limits.sheet or len(group) == 1:
+            pieces.append(_hull(np.vstack([front, mesh.vertices[ids + n]])))
+            continue
+        if len(pieces) + len(work) + 2 > budget:
+            return []
+        variation = normals[group] - normals[group].mean(0)
+        _, axes = np.linalg.eigh(variation.T @ variation)
+        axis = axes[:, -1]
+        t = centers[group] @ axis
+        levels = front @ axis
+        # Snap to a vertex row to avoid cutting down a strip's diagonal.
+        side = t > levels[np.argmin(abs(levels - np.median(t)))]
+        if side.all() or not side.any():
+            side = t > np.median(t)
+        if side.all() or not side.any():
+            return []
+        work.extend([group[side], group[~side]])
+    return pieces if len(pieces) > 1 else []
 
 
 def decompose() -> None:
     from .solid import Limits
 
     limits = Limits(**json.loads(sys.argv[3]))
+    sheets = json.loads(sys.argv[4])
     path = Path(sys.argv[1])
     parts, _ = unpack(path.read_bytes())
     scale = np.fromstring(sys.argv[2], sep=",").reshape(3, 3)
     inverse = np.linalg.inv(scale)
-    hulls = [p if p.is_convex else _hull(p.vertices) for p in parts]
-
-    def save(pieces: list[Mesh], gap: Gap | None = None) -> None:
-        tmp = path.with_suffix(".writing")
-        tmp.write_bytes(pack(pieces, gap))
-        tmp.replace(path.with_suffix(".out"))
-
-    # The parent can still measure a complete covering if the next cut or
-    # the final distance query runs out of time.
-    save(hulls)
     pieces: list[Mesh] = []
-
-    def local(group: list[Mesh]) -> list[Mesh]:
-        return (
-            group
-            if np.array_equal(scale, np.eye(3))
-            else [_hull(h.vertices @ inverse.T) for h in group]
-        )
-
-    def checkpoint(group: list[Mesh]) -> None:
-        save(pieces + local(group) + hulls[i + 1 :])
 
     for i, p in enumerate(parts):
         if p.is_convex:
@@ -526,16 +498,19 @@ def decompose() -> None:
             continue
         metric = Mesh(p.vertices @ scale.T, p.faces, process=False)
         budget = limits.pieces - len(pieces) - (len(parts) - i - 1)
-        result = _split(metric, limits, budget, checkpoint)
+        result = _sheet_hulls(metric, limits, budget) if i in sheets else []
+        if not result:
+            result = _split(metric, limits, budget)
         if len(result) > budget:
             result[budget - 1 :] = [_hull(np.vstack([h.vertices for h in result[budget - 1 :]]))]
-        result = local(result)
+        if not np.array_equal(scale, np.eye(3)):
+            result = [_hull(h.vertices @ inverse.T) for h in result]
         for j in reversed(range(len(result))):
             if result[j].is_volume and result[j].is_convex:
                 continue
             sliver = result.pop(j).vertices
             if not result:
-                result = [hulls[i]]
+                result = [_hull(p.vertices)]
                 break
             k = min(
                 range(len(result)),
@@ -543,10 +518,10 @@ def decompose() -> None:
             )
             result[k] = _hull(np.vstack([result[k].vertices, sliver]))
         pieces.extend(result)
-        save(pieces + hulls[i + 1 :])
-    pieces, _ = unpack(path.with_suffix(".out").read_bytes())
+    # Measure the float32 geometry inside the worker's time budget.
+    pieces, _ = unpack(pack(pieces))
     gap = measured(parts, pieces, scale, limits)
-    save(pieces, gap)
+    path.with_suffix(".out").write_bytes(pack(pieces, gap))
 
 
 def measured(parts: list[Mesh], pieces: list[Mesh], scale: F, limits: "Limits") -> Gap:
@@ -563,10 +538,10 @@ def measured(parts: list[Mesh], pieces: list[Mesh], scale: F, limits: "Limits") 
     return gap, kind, np.linalg.solve(scale, point)
 
 
-def _run(parts: list[Mesh], tmp: Path, scale: F, limits: "Limits") -> bytes:
+def _run(parts: list[Mesh], tmp: Path, scale: F, limits: "Limits", deadline: float) -> bytes:
     if len(parts) > limits.pieces:
         raise ShapeError(
-            f"has {len(parts)} closed parts, split into objects with at most {limits.pieces} collision pieces"
+            f"{len(parts)} closed parts, split into objects with at most {limits.pieces} collision pieces"
         )
     if all(p.is_convex for p in parts):
         return pack(parts)
@@ -583,6 +558,7 @@ def _run(parts: list[Mesh], tmp: Path, scale: F, limits: "Limits") -> bytes:
                 str(tmp.absolute()),
                 ",".join(map(str, scale.ravel())),
                 json.dumps(asdict(limits)),
+                json.dumps([i for i, p in enumerate(parts) if p.metadata.get("sheet")]),
             ],
             check=False,
             cwd=Path(__file__).resolve().parents[1],
@@ -592,35 +568,45 @@ def _run(parts: list[Mesh], tmp: Path, scale: F, limits: "Limits") -> bytes:
                 "OPENBLAS_NUM_THREADS": "1",
                 "MKL_NUM_THREADS": "1",
             },
-            timeout=limits.seconds_per_object,
+            timeout=deadline - perf_counter(),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        failure = f"collision decomposition failed (exit {job.returncode})"
     except subprocess.TimeoutExpired:
-        failure = f"exceeded {limits.seconds_per_object:g} s building collision"
+        raise ShapeError(
+            f"exceeded {limits.seconds_per_object:g} s building collision, split into closed convex parts"
+        ) from None
     output = tmp.with_suffix(".out")
-    if not output.is_file():
-        raise ShapeError(f"{failure}, split into closed convex parts")
+    if job.returncode or not output.is_file():
+        raise ShapeError(
+            f"collision decomposition failed (exit {job.returncode}), split into closed convex parts"
+        )
     data = output.read_bytes()
-    pieces, gap = unpack(data)
+    pieces, _ = unpack(data)
     if not all(h.is_volume and h.is_convex for h in pieces):
-        raise ShapeError("has a flat collision piece, split the thinnest region into closed parts")
-    if not gap[1]:
-        data = pack(pieces, measured(parts, pieces, scale, limits))
+        raise ShapeError("flat collision piece, split the thinnest region into closed parts")
     return data
 
 
-def build(mesh: Mesh, cache: Path, scale: F, limits: "Limits") -> tuple[list[Mesh], Gap]:
+def build(
+    mesh: Mesh, cache: Path, scale: F, limits: "Limits", down: F | None = None
+) -> tuple[list[Mesh], Gap]:
+    deadline = perf_counter() + limits.seconds_per_object
     # Bucket by topology, then verify *all* relative coordinates. Two
     # float32 exports can straddle a rounding boundary at any vertex.
     vertices = np.asarray(mesh.vertices)
     if not len(vertices) or not np.isfinite(vertices).all():
-        validate(mesh, limits)
+        validate(mesh, limits, scale, down)
     relative = (vertices - vertices[0]) @ scale.T
     digest = hashlib.sha256(
         repr(limits).encode() + scale.tobytes() + str(len(vertices)).encode() + mesh.faces.tobytes()
     )
+    if not mesh.is_watertight:
+        if down is None:
+            down = np.array([0.0, -1.0, 0.0])
+        # Even a sub-micron change can move a seam across the weld threshold.
+        digest.update(relative.tobytes())
+        digest.update((down + 0.0).tobytes())  # canonicalize signed zero
     prefix = digest.hexdigest()
     key = hashlib.sha256(relative.round(limits.precision - 1).tobytes()).hexdigest()
     path = cache / (prefix + key)
@@ -639,7 +625,7 @@ def build(mesh: Mesh, cache: Path, scale: F, limits: "Limits") -> tuple[list[Mes
         # Quantisation must not turn a torn seam into a valid solid, or
         # repeat a diagnostic at a stale coordinate after a move.
         if not np.array_equal(vertices, old):
-            validate(mesh, limits)
+            validate(mesh, limits, scale, down)
         payload = data[32 + vertices.size * 4 :]
         if payload.startswith(b"!failed:"):
             raise ShapeError(payload[8:].decode())
@@ -653,7 +639,7 @@ def build(mesh: Mesh, cache: Path, scale: F, limits: "Limits") -> tuple[list[Mes
     with tempfile.TemporaryDirectory(dir=cache) as folder:
         tmp = Path(folder) / "parts"
         try:
-            payload = _run(validate(mesh, limits), tmp, scale, limits)
+            payload = _run(validate(mesh, limits, scale, down), tmp, scale, limits, deadline)
         except ShapeError as exc:
             payload = b"!failed:" + str(exc).encode()
         data = vertices.astype("<f4").tobytes() + payload

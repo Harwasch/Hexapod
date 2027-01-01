@@ -21,7 +21,7 @@ import trimesh
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import ConvexHull
 
-from . import _shapes, scene
+from . import _repair, _shapes, scene
 from .dynamics import F, Hit, add_child, add_shell, y_up
 from .model import GlbEditor, RoomError, Row, move_node, objects
 from .overlaps import separation
@@ -30,6 +30,7 @@ from .overlaps import separation
 @dataclass(frozen=True)
 class Limits:
     overlap: float = 0.001
+    sheet: float = 0.0008
     shape_gap: float = 0.005
     support_gap: float = 0.005
     drift: float = 0.005
@@ -60,7 +61,9 @@ class Limits:
     advancement_steps: int = 32
     batch: int = 512
     triangle_budget: int = 250000
-    algorithm: int = 2
+    wide: float = 0.15  # longest shell triangle edge that gravity leaves to the flex
+    plate: float = 0.0001
+    algorithm: int = 4
 
 
 LIMITS = Limits()
@@ -248,6 +251,8 @@ def _room(
         linear = pose[:3, :3]
         scale = np.linalg.cholesky((linear.T @ linear).round(12)).T
         scale[scale == 0] = 0
+        # linear = orthogonal (possibly mirrored) @ scale.
+        down = np.linalg.solve(scale.T, -linear[1])
         if not embedded:
             # Coalesce concurrent copies. Otherwise two workers can publish
             # different float32 origins for the very same translated solid.
@@ -257,22 +262,22 @@ def _room(
                 np.ptp(mesh.vertices, axis=0).round(LIMITS.precision - 1).tobytes(),
             )
             with building.setdefault(bucket, Lock()):
-                return _shapes.build(mesh, cache, scale, LIMITS)
-        visible = _shapes.validate(meshes[name], LIMITS)
+                return _shapes.build(mesh, cache, scale, LIMITS, down)
+        visible = _repair.validate(meshes[name], LIMITS, scale, down)
         children = nodes[name]["extras"]["collision"]
         if not isinstance(children, list) or not children:
-            raise ValueError("has zero convex children, rebuild collision")
+            raise _repair.ShapeError("zero convex children, rebuild collision")
         if len(children) > LIMITS.pieces:
-            raise ValueError(
-                f"has {len(children)} collision children, rebuild with at most {LIMITS.pieces}"
+            raise _repair.ShapeError(
+                f"{len(children)} collision children, rebuild with at most {LIMITS.pieces}"
             )
         parts = []
         for key in children:
             local = graph.graph.get(frame_to=key, frame_from=name)[0]
             part = meshes[key].copy().apply_transform(local)
             if not part.is_volume or not part.is_convex:
-                raise ValueError(
-                    f"has an invalid {len(part.faces)}-face child {key}, rebuild collision"
+                raise _repair.ShapeError(
+                    f"invalid {len(part.faces)}-face child {key}, rebuild collision"
                 )
             parts.append(part)
         return parts, _shapes.measured(visible, parts, scale, LIMITS)
@@ -284,9 +289,11 @@ def _room(
                 parts, gap = jobs[name].result()
             except Exception as exc:  # noqa: BLE001 - isolate failures to the submitted object
                 reason = (
-                    str(exc) if isinstance(exc, _shapes.ShapeError) else "needs a valid closed mesh"
+                    str(exc)
+                    if isinstance(exc, _repair.ShapeError)
+                    else "could not close the surface, split it into simpler parts"
                 )
-                result.issue("solid", [name], f"{name} {reason}", 1e6)
+                result.issue("solid", [name], f"{name} can't be turned into a solid: {reason}", 1e6)
                 if not fallback:
                     continue
                 mesh = meshes[name]
@@ -779,6 +786,34 @@ def _trials(
     _gravity(result, spec, patches, solids, movable, contacts)
 
 
+def _add_walls(spec: mj.MjSpec, patch: trimesh.Trimesh) -> None:
+    """Resting contacts on a flex creep sideways where its triangles are larger
+    than the objects. Give those triangles a thin plate each, behind the face."""
+    edges = patch.edges_unique_length[patch.edges_unique_inverse].reshape(-1, 3)
+    longest = edges.max(1)
+    # Leave slivers narrower than a plate is thick to the flex.
+    wide = (longest > LIMITS.wide) & (patch.area_faces > longest * LIMITS.plate)
+    for i in np.flatnonzero(wide):
+        face = patch.triangles[i]
+        key = f"wall:{i}"
+        spec.add_mesh(
+            name=key,
+            uservert=scene.from_y_up(
+                np.vstack([face, face - LIMITS.plate * patch.face_normals[i]])
+            ).ravel(),
+        )
+        spec.worldbody.add_geom(
+            type=mj.mjtGeom.mjGEOM_MESH,
+            meshname=key,
+            friction=LIMITS.friction,
+            solref=LIMITS.solref,
+        )
+    if not wide.all():
+        fine = patch if not wide.any() else patch.submesh([~wide], append=True, repair=False)
+        assert isinstance(fine, trimesh.Trimesh)
+        add_shell(spec, fine, LIMITS.radius, LIMITS.solref, LIMITS.friction)
+
+
 def _gravity(
     result: Result,
     spec: mj.MjSpec,
@@ -826,7 +861,7 @@ def _gravity(
         else:
             patch = None
         if patch is not None:
-            add_shell(trial, patch, LIMITS.radius, LIMITS.solref, LIMITS.friction)
+            _add_walls(trial, patch)
         m = trial.compile()
         d = mj.MjData(m)
         mj.mj_forward(m, d)
@@ -1047,7 +1082,7 @@ def check(
                     result.issue(
                         "solid",
                         [name],
-                        f"{name} cannot form a rigid body, check its thickness and mass",
+                        f"{name} can't be turned into a solid: cannot form a rigid body, check its thickness and mass",
                         1e6,
                     )
                     del solids[name]

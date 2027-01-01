@@ -217,7 +217,9 @@ With drafts, `--route C --guided` adds a workflow and whole-room reminders to th
 builder prompts and saves a valid `choices.jsonl` under 1 MB in the run folder.
 
 With `--route A --solid`, only the host gate can submit a room to the private judge.
-`solid [model.glb] --out NEW.glb [--settle]` builds collision shapes and reports problems.
+`solid [model.glb] --out NEW.glb [--settle]` builds closed collision shapes and reports
+problems. It can cap small gaps and missing bottoms or thicken open sheets on a private
+copy, leaving the visible mesh and its textures unchanged.
 Settling can move an object up to 20 mm and turn it up to 5°. The gate remembers movable
 names across checks with `solid` and submissions with `propose`. Every fixed object except the
 shell needs `extras.fixedReason`, and a movable object that goes away needs an entry in the

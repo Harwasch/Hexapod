@@ -53,7 +53,7 @@ This machine has little memory: keep all your running scripts together under 5 G
 """
 SOLID = """
 Solid rooms
-This room will be used in a physics simulator, so every proposal is checked first. It is refused if two objects, or an object and the room, overlap by more than 1 mm, if a movable object floats, if an object is not a closed solid, if its collision shape doesn't match it, or if anything movable shifts or tips during five seconds of gravity. A refusal names the objects, the distance and the direction to move them.
+This room will be used in a physics simulator, so every proposal is checked first. It is refused if two objects, or an object and the room, overlap by more than 1 mm, if a movable object floats, if an object can't be turned into a solid, if its collision shape doesn't match it, or if anything movable shifts or tips during five seconds of gravity. A refusal names the objects, the distance and the direction to move them.
 - The kit makes the collision shapes. You don't need to.
 - Run solid [model.glb] --out NEW.glb while you place things, and early. Add --settle to let objects come to rest on what holds them up.
 - Get shapes separate, solid and at rest first. Paint textures after that.

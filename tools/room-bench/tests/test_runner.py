@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 from conftest import scene_bytes
 from test_sandbox import require_bwrap
-from test_solid import box, draft
+from test_solid import box, draft, soup
 
 from room_bench import __main__ as client
 from room_bench import bridge, egress, inputs, model, runner, sandbox
@@ -1321,9 +1321,7 @@ def test_solid_socket(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def test_solid_run(
     room: Path, tmp_path: Path, stub: sandbox.Claude, monkeypatch: pytest.MonkeyPatch, passed: bool
 ) -> None:
-    opened = box()
-    opened.update_faces(list(range(11)))
-    last = draft(first=opened, second=box(1))
+    last = draft(first=soup(), second=box(1))
     script(stub, f'Path("room.glb").write_bytes({last!r})')
 
     @contextmanager
