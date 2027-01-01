@@ -1,17 +1,18 @@
 import json
 import struct
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 import block_pack
 
 
-def tile(name: str, *children: dict) -> dict:
+def tile(name: str, *children: dict[str, Any]) -> dict[str, Any]:
     return {"content": {"uri": f"{name}.glb", "extras": {"gpuBytes": 1}}, "children": [*children]}
 
 
-def write(root: Path, tree: dict, schema: str = "blocks/1") -> None:
+def write(root: Path, tree: dict[str, Any], schema: str = "blocks/1") -> None:
     (root / "tileset.json").write_text(
         json.dumps({"asset": {"extras": {"schema": schema}}, "root": tree})
     )
