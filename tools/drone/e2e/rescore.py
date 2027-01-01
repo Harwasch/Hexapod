@@ -292,7 +292,7 @@ def table(rows):
         "",
         "Each triple gives legacy / reachable-v1 / proven unreachable. Room 3D legacy is a replay of the original patch mask. See JSON for unresolved weights.",
         "",
-        "| Flight | Home 3D | Room 3D | Home coarse | Room coarse | Home close | Room close |",
+        "| Flight | Room 3D | Home 3D | Room coarse | Home coarse | Room close | Home close |",
         "|---|---|---|---|---|---|---|",
     ]
 
@@ -310,7 +310,7 @@ def table(rows):
         values = [
             triple(v[s][m])
             for m in ("surface", "coarse", "close")
-            for s in ("home", "room")
+            for s in ("room", "home")
         ]
         lines.append(
             "| " + " | ".join([name + " " + v.get("ceiling", ""), *values]) + " |"

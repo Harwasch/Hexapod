@@ -240,3 +240,37 @@ private func sample(_ p: P, yaw: Double = 0, v: P = .zero) -> Exposure {
   let open = try LegalViews(site.world, mission: whole)
   #expect(open.status([0.8, 1, door.z - 0.12], [0,0,-1]) == .paired)
 }
+
+@Test(arguments: [Ceiling.stated, .tight, .holes])
+func ceilingDistanceSplitPreservesAllOtherFields(_ arm: Ceiling) throws {
+  let e = sample([0, 1.25, 0], yaw: 0.3)
+  let frame = e.picture().picture
+  let tracked = SimulatedWorld.pose(at: [0.12, 1.25, 0], yaw: -0.1)
+  let pose = PoseEstimate(time: frame.time, state: .locked, body: tracked, camera: tracked,
+    velocity: .zero, error: 0.05, confidence: 1)
+  let truth = e.world.depth(camera: e.camera, lens: frame.lens, width: 64, height: 36)
+  var d = truth
+  d.camera = tracked
+  d.time = frame.time
+  d.positionBound = pose.positionBound(age: 0)
+  d.relativeError = 0.085
+  d.texture = 0.21
+  d.possibleObstacles = d.metres
+  for i in d.metres.indices { d.metres[i] = i % 2 == 0 ? 0 : 17 }
+  func change(_ view: DepthView?) -> DepthView? {
+    arm.mapped(view, ideal: nil, pose: pose, exposure: e, frame: frame)
+  }
+  #expect(change(nil) == nil)
+  var expected = d
+  if arm == .tight {
+    expected.relativeError = e.picture().depth.relativeError
+    #expect(arm.label.contains("UNSAFE"))
+  } else {
+    for i in stride(from: arm == .holes ? 0 : 1, to: d.metres.count, by: 2) {
+      expected.metres[i] = truth.metres[i]
+    }
+  }
+  #expect(expected != d)
+  #expect(change(d) == expected)
+  #expect(!arm.standIn && !arm.fix && !arm.depth)
+}

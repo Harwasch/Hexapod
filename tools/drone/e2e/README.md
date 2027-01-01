@@ -1427,3 +1427,36 @@ original furniture stays in place.
 `thin-clearance.md` reports actual gaps and allowed sweeps for the three
 added objects. A nominal encounter says nothing about how close the guarded
 flight got. A grounded or diverted flight can still leave the test unexercised.
+
+### Simulated A1 distance checks
+
+These arms change only the registered depth passed to the ordinary map
+on the existing delivery tick. The tracker still sees the original
+pictures and the landing check receives the original readings. Keep
+the tracker's 64 × 36 sampling, camera, uncertainty on position,
+texture and obstacle warnings. Missing packets and whole missing depth
+frames stay missing in all three arms.
+
+- `distance-stated` substitutes optical Z from the true exposure on each
+  valid measured ray. The relative error and holes stay as measured.
+- **UNSAFE** `distance-tight` keeps every value, outlier and hole and
+  falsely declares A1's zero relative error. Count its contacts. It
+  cannot earn a coverage target.
+- `distance-holes` fills unknown pixels in received depth frames from
+  the true exposure at those pixel centres. Keep every measured value
+  and the original frame's stated relative error.
+
+There is no independent delay queue between stereo and map integration.
+`LossFlight.delivery` pairs telemetry 50 ms after exposure and waits for
+the decoded packet. The tracker produces pose and distance together.
+`tick` calls `observe` on the same tick. A zero-delay `distance-now`
+would need future telemetry and a future tracker result or a change to
+the tracking clock. The harness refuses that arm.
+
+```sh
+python3 tools/drone/e2e/ceiling_matrix.py "$OUT/distance-split" --site homes \
+  --explorer f66b93ba7 --arms distance-stated distance-tight distance-holes --jobs 4
+```
+
+The matrix runs all three arms even when an arm reports contact.
+See [the score sheet](SCORE.md) for the start-room and home reference.

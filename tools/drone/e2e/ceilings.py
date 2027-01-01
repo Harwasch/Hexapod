@@ -8,11 +8,12 @@ import exits
 
 WARNING = "CEILING, not a result"
 MATRIX = ("map", "pose", "map,pose", "all", "tour")
-ARMS = (*MATRIX, "distance", "mappose")
+SPLIT = ("distance-stated", "distance-tight", "distance-holes")
+ARMS = (*MATRIX, "distance", "mappose", *SPLIT)
 
 
 def label(arm):
-    return f"{WARNING} · {arm}"
+    return f"{WARNING} · {arm}" + (" · UNSAFE" if arm == "distance-tight" else "")
 
 
 def seal(folder, arm):
@@ -96,7 +97,8 @@ def measure(folder, arm):
         or out["last"]
     )
     safe = (
-        out["landed"]
+        arm != "distance-tight"
+        and out["landed"]
         and not out["contact"]
         and (out.get("remaining") or 0) >= 20
         and out.get("landingError", 0) <= 1
@@ -177,6 +179,12 @@ def report(root, keys, arm):
             f"{v['pictures']} | {v['batteries']} | {v['remaining']} | {v['contact']} | {v['ended']} | "
             f"{need} | {v['room90'] or 'unproven'} | {v['surface90'] or 'unproven'} | {bound} |"
         )
+    if arm in SPLIT:
+        contacts = sum(bool(v.get("contact")) for v in rows)
+        valid = sum("invalid" not in v for v in rows)
+        lines.append(f"\nContacts in {contacts} of {valid} recorded flights.")
+        if arm == "distance-tight":
+            lines.append("UNSAFE · Understated distance error. Diagnostic only. No targets awarded.")
     scores = [(v["flight"], v["reachable"]) for v in rows if v.get("reachable")]
     if scores:
         from rescore import table

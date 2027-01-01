@@ -8,11 +8,12 @@ import Foundation
 // must preserve every ordinary sensor, decision and serialized field.
 enum Ceiling: String {
   case map, pose, both = "map,pose", all, tour, distance, mappose
+  case stated = "distance-stated", tight = "distance-tight", holes = "distance-holes"
   static let warning = "CEILING, not a result"
   var depth: Bool { [.map, .both, .all, .tour].contains(self) }
   var fix: Bool { [.pose, .both, .all, .tour].contains(self) }
   var standIn: Bool { self == .all || self == .tour }
-  var label: String { Self.warning + " · " + rawValue }
+  var label: String { Self.warning + " · " + rawValue + (self == .tight ? " · UNSAFE" : "") }
 
   static func selected() throws -> Self? {
     let env = ProcessInfo.processInfo.environment
@@ -58,6 +59,23 @@ enum Ceiling: String {
       d.camera = camera
       d.positionBound = nil  // registeredDepth states the tracker's own limit
       return FlightSample.registeredDepth(d, pose: pose, frame: frame)
+    case .stated, .tight, .holes:
+      // Only registered observations. Keep the stereo grid, occlusion warnings,
+      // texture, pose bound and timing, even when the distances come from truth.
+      guard var d = view else { return nil }
+      if self == .tight {
+        d.relativeError = 0  // UNSAFE: A1's exact optical Z error on noisy stereo.
+        return d
+      }
+      // Sample at these rays, never round to a nearby 480 x 270 pixel.
+      let truth = exposure.world.depth(
+        camera: exposure.camera, lens: d.lens, width: d.width, height: d.height,
+        time: exposure.time)
+      for i in d.metres.indices {
+        let present = d.metres[i].isFinite && d.metres[i] > 0
+        if present == (self == .stated) { d.metres[i] = truth.metres[i] }
+      }
+      return d
     case .mappose:
       var d = view
       d?.camera = exposure.camera

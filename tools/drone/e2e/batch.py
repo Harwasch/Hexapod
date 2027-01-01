@@ -742,10 +742,6 @@ def report(out, keys, stall):
             stalled.append(name)
     lines += exits.tables(out / key.replace(":", "-") for key in keys)
 
-    if scores:
-        from rescore import table
-
-        lines[2:2] = table(scores)
     if guided:
         lines[2:2] = [
             "## Simulated tour order with real tracker, map and guard",
@@ -755,6 +751,10 @@ def report(out, keys, stall):
             *guided,
             "",
         ]
+    if scores:
+        from rescore import table
+
+        lines[2:2] = table(scores)
     if people_rows:
         lines.extend(encounters.table(people_rows))
     if scans:
