@@ -3,19 +3,37 @@
 # This script neither provisions compute nor transfers artifacts.
 set -euo pipefail
 out=${1:?give a fresh output directory}
-stage=${2:?choose build, all, map or real}
+stage=${2:-matrix}
 here=$(cd "$(dirname "$0")" && pwd)
 compile=${COMPILE:-"$HOME/.cache/drone-scan/bin/compile"}
 export HEAVY_CPUS=4 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
 run_unit() {
-  "$compile" timeout -k 5 875 python3 "$here/flight.py" "$out" "$stage" --cloud "$@"
+  "$compile" timeout -k 5 875 python3 "$here/flight.py" "$out" "$@" --cloud
+}
+build() {
+  run_unit build --explorer "$(git rev-parse HEAD)"
+}
+pair() {
+  for n in {1..8}; do
+    for version in before after; do
+      run_unit "$1" --version "$version" --homes "$n" --seconds 750
+      python3 "$here/seconds.py" "$out/$version/$1/homes-$n"
+    done
+  done
 }
 case $stage in
-  build) run_unit --explorer 005215afa08adec85b571ca8c513501b98854e88 ;;
-  all|map|real)
+  build) build ;;
+  all|map|map,pose|mappose|distance|pose|real) pair "$stage" ;;
+  matrix)
+    build
+    for arm in all distance map,pose real mappose pose map; do pair "$arm"; done
+    # The 10 cm/s real arm above is also the reference for these controls.
     for n in {1..8}; do
-      run_unit --homes "$n" --seconds 750
-      python3 "$here/seconds.py" "$out/$stage/homes-$n"
-    done ;;
+      for speed in 0 5 20; do
+        run_unit real --version after --hold-cm "$speed" --homes "$n" --seconds 750
+      done
+    done
+    run_unit real --version before --land-person none --homes 1 --seconds 120
+    "$compile" timeout -k 5 875 python3 "$here/report.py" "$out" ;;
   *) echo "Unknown stage" >&2; exit 2 ;;
 esac
