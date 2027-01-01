@@ -103,6 +103,23 @@ extension SimulatedDrone {
   fileprivate func stepSnapshot(_ dt: Double) -> Snapshot { Snapshot(advance(by: dt)) }
 }
 
+/// The place, held by reference in every async function of the pilot.
+final class Stage: Sendable {
+  let site: Site
+  init(_ site: Site) { self.site = site }
+  @inline(never)
+  init(_ name: String, seed: UInt64, layout: Int) throws {
+    site = try Site(name, seed: seed, layout: layout)
+  }
+}
+
+extension DroneTracker {
+  @inline(never)
+  fileprivate func begin(_ start: LossFlight.Prepared, for drone: SimulatedDrone) throws {
+    try begin(scan: start.scan.padSpin, profile: drone.profile)
+  }
+}
+
 private final class InputFrame: Sendable {
   let frame: CameraFrame
   let telemetry: Telemetry?
@@ -308,7 +325,7 @@ final class LossFlight {
   #endif
 
   // The initial scan and the site it was taken at, off the async frame.
-  private final class Prepared: Sendable {
+  fileprivate final class Prepared: Sendable {
     let site: Site
     let scan: SpinScan
     let ready: Bool
@@ -326,8 +343,9 @@ final class LossFlight {
   // synchronous step and hand over a reference.
   @inline(never)
   private static func prepare(
-    _ initial: Site, directory: String, tracker: isolated DroneTracker
+    _ stage: Stage, directory: String, tracker: isolated DroneTracker
   ) throws -> Prepared {
+    let initial = stage.site
     guard let value = ProcessInfo.processInfo.environment["SORTIE_SCAN_PERSON"] else {
       let scan = initial.spin()
       try tracker.begin(scan: scan.padSpin, profile: SimulatedWorld.profile)
@@ -344,19 +362,19 @@ final class LossFlight {
     return Prepared(try initial.placed(for: scan), scan, ready: record.ready)
   }
 
-  static func fly(_ initial: Site, directory: String, python: String, script: String) async throws {
+  static func fly(_ stage: Stage, directory: String, python: String, script: String) async throws {
     let main = DroneTracker()
-    let start = try await prepare(initial, directory: directory, tracker: main)
+    let start = try await prepare(stage, directory: directory, tracker: main)
     let flight = try LossFlight(
-      start.site, directory: directory, python: python, script: script,
-      tracker: main, ready: start.ready)
+      start, directory: directory, python: python, script: script, tracker: main)
     try await flight.run(start)
   }
 
+  @inline(never)
   private init(
-    _ site: Site, directory: String, python: String, script: String,
-    tracker: DroneTracker, ready: Bool
+    _ start: Prepared, directory: String, python: String, script: String, tracker: DroneTracker
   ) throws {
+    let site = start.site
     guard
       let mode = DeliveryMode(
         rawValue: ProcessInfo.processInfo.environment["SORTIE_MODE"] ?? "phone")
@@ -369,7 +387,7 @@ final class LossFlight {
     journey = try Journey(directory)
     self.mode = mode
     main = tracker
-    scanReady = ready
+    scanReady = start.ready
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     self.site = site
     #if SORTIE_GUIDED
@@ -748,10 +766,9 @@ final class LossFlight {
     try FileHandle.standardOutput.write(contentsOf: data)
   }
 
-  private func drive(
-    _ decision: FlightGuardCore.Decision, at time: Double, on: isolated DroneExplorer
-  ) async throws {
-    switch decision.action {
+  private func drive(on explorer: isolated DroneExplorer) async throws {
+    let time = clock
+    switch action {
     case .takeOff:
       try await drone.takeOff()
       launch = time
@@ -762,8 +779,8 @@ final class LossFlight {
     case .forceLand: try await drone.forceLand()
     case .none: break
     }
-    if let pitch = decision.gimbalPitch { try await drone.setGimbal(pitch: pitch) }
-    await drone.setSticks(decision.sticks)
+    if let pitch { try await drone.setGimbal(pitch: pitch) }
+    await drone.setSticks(sticks)
   }
 
   // Swift 6.2 can under-allocate a suspension frame containing SimulationState
@@ -775,10 +792,39 @@ final class LossFlight {
     pending.last?.row.direct = Fix(result.pose, snapshot.state.truth, result.landmarks)
   }
 
-  private func run(
-    _ start: Prepared, explorer: isolated DroneExplorer = DroneExplorer()
-  ) async throws {
-    let mission = try confirm()
+  // Swift 6.2 sizes an async frame too small when a value in it is aligned to
+  // more than 16 bytes (any SIMD3<Double>, so every pose, world, scan, mission).
+  // Which frames come out short changes with the staged modules. So no async
+  // function of the pilot holds such a value: they live in these fields or in
+  // Stage and Prepared, and only synchronous steps touch them.
+  private var mission: Mission!
+  private var decided: FlightGuardCore.Decision!
+  private var observed: Observation?
+  private var last = ""
+
+  @inline(never)
+  private func direct(_ i: Int, on explorer: isolated DroneExplorer) async throws {
+    let original = try capture(i)
+    if direction == nil { record(await raw.observe(original)) }
+  }
+
+  @inline(never)
+  private func look(_ i: Int, on explorer: isolated DroneExplorer) async {
+    if let input = delivery(i) { observed = await main.observe(input) }
+  }
+
+  private var clock: Double { @inline(never) get { snapshot.state.now } }
+  private var action: FlightGuardCore.Action { @inline(never) get { decided.action } }
+  private var pitch: Double? { @inline(never) get { decided.gimbalPitch } }
+  private var sticks: Sticks { @inline(never) get { decided.sticks } }
+
+  private func adopt(on explorer: isolated DroneExplorer) async throws {
+    try await explorer.configure(mission: mission, aircraftCeiling: 15, legalCeiling: 12)
+  }
+
+  @inline(never)
+  private func equip(_ start: Prepared) throws {
+    mission = try confirm()
     room = RoomCoverage(plan, site: site, mission: mission)
     if direction != nil, journey == nil, ["Home","Homes"].contains(site.lot.name),
       ProcessInfo.processInfo.environment["SORTIE_OWNER"] == nil,
@@ -807,8 +853,10 @@ final class LossFlight {
       // with noise in [-1, 1]. No per-exposure truth enters the comparison.
       ground = LandingCheck(scan: start.scan.padSpin, hardRangeLimit: 0.012)
     #endif
-    if direction == nil { try await raw.begin(scan: start.scan.padSpin, profile: drone.profile) }
-    try await explorer.configure(mission: mission, aircraftCeiling: 15, legalCeiling: 12)
+  }
+
+  @inline(never)
+  private func lift(_ start: Prepared, on explorer: isolated DroneExplorer) throws {
     try explorer.begin(scan: start.scan, space: site.world.space, profile: drone.profile, resume: nil)
     try journey?.begin(mission, site: site, spin: start.scan, profile: drone.profile)
     #if SORTIE_PEOPLE
@@ -819,59 +867,87 @@ final class LossFlight {
     if let direction, site.world.home < 8 {
       direction.history = try HoverHistory(start.scan, space: site.world.space)
     }
+  }
+
+  @inline(never)
+  private func judge(_ i: Int) {
+    if scoringMission != nil {
+      motion.tick(snapshot.state.truth, scored: snapshot.state.flight == .flying && i % 5 == 0)
+    }
+    if direction != nil && snapshot.state.flight == .flying && i % 5 == 0 {
+      if surface == nil { surface = Surface(site.unoccupied) }
+      if scoringMission != nil { scored.append(snapshot.state.truth.camera) }
+      history?.cameras.append(snapshot.state.truth.camera)
+      plan.observe(snapshot.state.truth)
+      room?.observe(snapshot.state.truth)
+      surface?.observe(snapshot.state.truth)
+    }
+  }
+
+  @inline(never)
+  private func follow(_ i: Int, on explorer: isolated DroneExplorer) throws -> Bool {
+    guard let updated = try journey?.update(
+      i, now: snapshot.state.now, telemetry: snapshot.state.telemetry, pose: latest,
+      landing: decided.landing, order: order, explorer: explorer,
+      core: &guardCore, controls: controls)
+    else { return false }
+    mission = updated
+    return true
+  }
+
+  #if SORTIE_OPENINGS
+    @inline(never)
+    private func ask() -> Bool {
+      guard let changed = owner?.takeMission() else { return false }
+      mission = changed
+      return true
+    }
+  #endif
+
+  @inline(never)
+  private func step(_ i: Int, applied: Bool, on explorer: isolated DroneExplorer) throws {
+    decided = try tick(i, result: observed, applied: applied, explorer: explorer)
+    if applied { last = String(describing: decided.reason) }
+  }
+
+  private var aloft: Bool { @inline(never) get { snapshot.state.flight != .grounded } }
+
+  private func run(
+    _ start: Prepared, explorer: isolated DroneExplorer = DroneExplorer()
+  ) async throws {
+    try equip(start)
+    if direction == nil { try await raw.begin(start, for: drone) }
+    try await adopt(on: explorer)
+    try lift(start, on: explorer)
     _ = await drone.connect()
     snapshot = await drone.stepSnapshot(0.25)
     var airborne = false
-    var last = ""
     let limit = ProcessInfo.processInfo.environment["SORTIE_SECONDS"].flatMap(Int.init) ?? 750
     guard (1...750).contains(limit) else { throw DroneFailure.refused("Observation length") }
     var truncated = false
     for i in 0..<(limit * 20 + 3) {
       try direction?.checkpoint(i)
-      if scoringMission != nil {
-        motion.tick(snapshot.state.truth, scored: snapshot.state.flight == .flying && i % 5 == 0)
-      }
-      if direction != nil && snapshot.state.flight == .flying && i % 5 == 0 {
-        if surface == nil { surface = Surface(site.unoccupied) }
-        if scoringMission != nil { scored.append(snapshot.state.truth.camera) }
-        history?.cameras.append(snapshot.state.truth.camera)
-        plan.observe(snapshot.state.truth)
-        room?.observe(snapshot.state.truth)
-        surface?.observe(snapshot.state.truth)
-      }
-      let finished = airborne && snapshot.state.flight == .grounded || launch == nil && i >= 200
+      judge(i)
+      let finished = airborne && !aloft || launch == nil && i >= 200
       truncated = truncated || (!finished && i >= limit * 20)
       let done = finished || truncated
       if !done && i % 2 == 0 {
-        let original = try capture(i)
-        if direction == nil {
-          let result = await raw.observe(original)
-          record(result)
-        }
+        try await direct(i, on: explorer)
       }
-      var result: Observation?
-      if let input = delivery(i) { result = await main.observe(input) }
-      let decision = try tick(i, result: result, applied: !done, explorer: explorer)
+      observed = nil
+      await look(i, on: explorer)
+      try step(i, applied: !done, on: explorer)
       if !done {
-        last = String(describing: decision.reason)
-        try await drive(decision, at: snapshot.state.now, on: explorer)
+        try await drive(on: explorer)
         #if SORTIE_OPENINGS
-          if let changed = owner?.takeMission() {
-            try await explorer.configure(mission: changed, aircraftCeiling: 15, legalCeiling: 12)
-          }
+          if ask() { try await adopt(on: explorer) }
         #endif
-        if let updated = try journey?.update(
-          i, now: snapshot.state.now, telemetry: snapshot.state.telemetry, pose: latest,
-          landing: decision.landing, order: order, explorer: explorer,
-          core: &guardCore, controls: controls)
-        {
-          try await explorer.configure(mission: updated, aircraftCeiling: 15, legalCeiling: 12)
-        }
+        if try follow(i, on: explorer) { try await adopt(on: explorer) }
       } else if pending.isEmpty {
         break
       }
       snapshot = await drone.stepSnapshot(0.05)
-      airborne = airborne || snapshot.state.flight != .grounded
+      airborne = airborne || aloft
     }
     try finish(airborne: airborne, last: last, truncated: truncated)
   }

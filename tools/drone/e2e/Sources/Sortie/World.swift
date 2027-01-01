@@ -222,15 +222,21 @@ struct Measurement: Encodable {
   var coarse, close, surface: Double
 }
 
-func simulate(_ world: SimulatedWorld) async throws {
-  let air = SimulatedDrone(world: world)
+func simulate(_ stage: Stage) async throws {
+  let air = stage.aircraft()
   _ = await air.connect()
-  try await serve(world, air: air)
+  try await serve(stage, air: air)
+}
+
+extension Stage {
+  @inline(never)
+  fileprivate func aircraft() -> SimulatedDrone { SimulatedDrone(world: site.world) }
 }
 
 // A synchronous step inside the isolated simulator avoids splitting state
 // and packet across actor hops and keeps the async frame small on Linux.
-private func serve(_ world: SimulatedWorld, air: isolated SimulatedDrone) throws {
+private func serve(_ stage: Stage, air: isolated SimulatedDrone) throws {
+  let world = stage.site.world
   var plan = Footprint(world)
   var walls = world.home < 8 ? Surface(world) : nil
   let origin = world.launch.position

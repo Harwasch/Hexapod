@@ -11,13 +11,13 @@ import Foundation
       return
     }
     let layout = ProcessInfo.processInfo.environment["SORTIE_LAYOUT"].flatMap(Int.init) ?? 1
-    let site = try Site(args[2], seed: seed, layout: layout)
+    let stage = try Stage(args[2], seed: seed, layout: layout)
     if args[1] == "survey" {
-      try await survey(site, directory: args[3], python: args[4], script: args[5])
+      try await survey(stage, directory: args[3], python: args[4], script: args[5])
     } else if args[1] == "control" {
-      try await control(site, scenario: site.passage, input: args[3], without: args[4])
+      try await control(stage, input: args[3], without: args[4])
     } else {
-      try await LossFlight.fly(site, directory: args[3], python: args[4], script: args[5])
+      try await LossFlight.fly(stage, directory: args[3], python: args[4], script: args[5])
     }
   }
 }

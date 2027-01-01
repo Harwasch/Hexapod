@@ -141,6 +141,13 @@ private struct Control: Encodable {
 }
 
 func control(
+  _ stage: Stage, input: String, without: String, tracker: isolated DroneTracker = DroneTracker()
+) throws {
+  try control(
+    stage.site, scenario: stage.site.passage, input: input, without: without, tracker: tracker)
+}
+
+func control(
   _ site: Site, scenario: Passage?, input: String, without: String,
   tracker: isolated DroneTracker = DroneTracker()
 ) throws {
