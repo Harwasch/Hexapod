@@ -1,0 +1,184 @@
+"""Simulated flights only. Change the aircraft and received evidence, never the guard."""
+
+import argparse
+import json
+import os
+import statistics
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import assumptions
+import batch
+import ceilings
+import exits
+import rescore
+import wall_mode
+
+REFS = dict(A="1d917cd54", C="165ab6ec4", G="f66b93ba7", S="f302b3e0a", ground="829b2b1cb")
+SITES = [*(f"homes:{i}" for i in range(1, 9)), "factory:1", "factory:2", "ranch:1", "ranch:2"]
+ARMS = {"real": None, "map,pose": "map,pose"}
+PROOF = ("climb_draught", "reading_delay", "turn_dropout", "brake", "stick_tau", "wind")
+
+
+def treatments(proof=False):
+    rows = assumptions.inventory()
+    worst = {k: r["worst"] for k, r in rows.items() if r["worse"] != "fixed"}
+    single = {k: {k: v} for k, v in worst.items() if not proof or k in PROOF}
+    return {
+        "default": {},
+        **single,
+        "closed-room": {"climb_draught": rows["closed_room"]["value"]},
+        "all": worst,
+        # Pinned guard assumes 1.2. Also test the later 0.9 stress reference.
+        "brake-30": {"brake": 0.84},
+        "stress-brake-30": {"brake": 0.63},
+        "wind+50": {"wind": 0.675},
+    }
+
+
+def observe(folder, site, arm, case, overrides):
+    exits.check(folder)
+    if exits.code(folder) != 0:
+        raise ValueError(f"Unverified exit in {folder}")
+    out = rescore.load(folder, "outcome")
+    label = ceilings.label(ARMS[arm]) if ARMS[arm] else None
+    if out.get("ceiling") != label or out["assumptions"]["overrides"] != overrides:
+        raise ValueError(f"Wrong treatment in {folder}")
+    gaps, wrong, sure, refused = [], 0, 0, 0
+    last = None
+    with (folder / "ticks.jsonl").open() as stream:
+        for i, line in enumerate(stream):
+            tick = json.loads(line)
+            if tick["i"] != i or tick.get("ceiling") != label:
+                raise ValueError(f"Mixed ticks in {folder}")
+            last = tick["time"]
+            if tick.get("minimum") is not None and tick["flight"] != "grounded":
+                gaps.append(tick["minimum"])
+            if tick["flight"] != "grounded" and tick["reason"] not in (
+                "explorer", "grounded", "takingOff", "landed"
+            ):
+                refused += 1
+            if tick.get("allowance") is not None and tick.get("error") is not None:
+                sure += 1
+                wrong += tick["error"] > tick["allowance"]
+    if last is None or abs(last - out["time"]) > 1e-6:
+        raise ValueError(f"Incomplete battery in {folder}")
+    home = site.startswith("homes:")
+    metrics = {}
+    for metric in ("surface", "coarse", "close"):
+        for scope in ("room", "home"):
+            if home:
+                score = out["reachable"][scope][metric]["score"]
+            else:
+                score = out[metric] if scope == "home" else None
+            metrics[scope + "_" + metric] = score
+    return dict(site=site, arm=arm, case=case, **metrics, refused=refused,
+                wrong=wrong, sure=sure, contact=out["contact"], minimum=min(gaps, default=None),
+                launched=out.get("launch") is not None, landed=out["landed"], seconds=last,
+                assumptions=out["assumptions"], reachable=out.get("reachable"))
+
+
+def aggregate(records):
+    baseline = {(r["site"], r["arm"]): r for r in records if r["case"] == "default"}
+    rows = []
+    for arm, case in sorted({(r["arm"], r["case"]) for r in records}):
+        group = [r for r in records if (r["arm"], r["case"]) == (arm, case)]
+        if sorted(r["site"] for r in group) != sorted(s for s, a in baseline if a == arm):
+            raise ValueError(f"Unmatched sites for {arm} {case}")
+        def loss(r):
+            k = "room_surface" if r["site"].startswith("homes:") else "home_surface"
+            return baseline[r["site"], arm][k] - r[k]
+        rows.append(dict(
+            arm=arm, case=case, loss=statistics.mean(map(loss, group)),
+            minimum=min((r["minimum"] for r in group if r["minimum"] is not None), default=None),
+            **{k: sum(r[k] for r in group) for k in ("refused", "wrong", "sure", "contact", "launched")},
+            flights=len(group),
+        ))
+    return sorted(rows, key=lambda r: (-r["loss"], r["arm"], r["case"]))
+
+
+def report(root, records):
+    rows = aggregate(records)
+    lines = [
+        "# Simulated sensitivity", "",
+        "Mean paired 3D loss in percentage points, one vote per site. Positive means worse.",
+        "Homes use reachable-v1 start room. Factory and ranch use legacy site surfaces.",
+        "Minimum hull clearance is in metres. Refusals count airborne control ticks.",
+        "Wrong / sure counts fixes outside the stated position bound at exposure among locked fixes.",
+        "No launch is retained as zero coverage. A missing distance is never evidence of clearance.",
+        "The map,pose arm uses truth for mapping and pose and retains the real guard.", "",
+        "| Input | Arm | Loss pp | Min m | Refusals | Contacts | Wrong / sure | Launches |",
+        "|---|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    for row in rows:
+        gap = "—" if row["minimum"] is None else f"{row['minimum']:.3f}"
+        lines.append(
+            f"| {row['case']} | {row['arm']} | {100*row['loss']:+.3f} | {gap} | "
+            f"{row['refused']} | {row['contact']} | {row['wrong']} / {row['sure']} | "
+            f"{row['launched']} / {row['flights']} |"
+        )
+    lines += ["", "## Contacts at tested values", ""]
+    for r in records:
+        if r["contact"]:
+            lines.append(f"- {r['site']} {r['arm']} {r['case']} {r['assumptions']['overrides']}")
+    if not any(r["contact"] for r in records):
+        lines.append("No contact in this sample. These runs cannot establish a safe hardware limit.")
+    lines += ["", *rescore.table([
+        (r["case"] + " " + r["arm"] + " " + r["site"], r["reachable"])
+        for r in records if r["reachable"]
+    ])]
+    other = [r for r in records if not r["reachable"]]
+    if other:
+        lines += ["## Legacy factory and ranch coverage", "",
+                  "| Input | Arm | Site | Site 3D | Coarse | Close |", "|---|---|---|---:|---:|---:|"]
+        for r in other:
+            lines.append(f"| {r['case']} | {r['arm']} | {r['site']} | {r['home_surface']:.3%} | "
+                         f"{r['home_coarse']:.3%} | {r['home_close']:.3%} |")
+    (root / "sensitivity.json").write_text(json.dumps(dict(rows=rows, flights=records), indent=2))
+    (root / "sensitivity.md").write_text("\n".join(lines) + "\n")
+
+
+def run(root, seconds, jobs, proof):
+    root = root.resolve()
+    sites = ["homes:1", "homes:4"] if proof else SITES
+    cases = treatments(proof)
+    batch.compile_pilot(root, REFS, None, "own")
+    os.environ.setdefault("SORTIE_MASK_CACHE", str(root / ".reachable-v1"))
+    tasks = []
+    with ThreadPoolExecutor(jobs) as pool:
+        for case, overrides in cases.items():
+            for arm, flag in ARMS.items():
+                out = root / case / arm
+                out.mkdir(parents=True, exist_ok=True)
+                wall_mode.record(out, "own")
+                for file in ("pilot", "refs.json"):
+                    path = out / file
+                    if not path.exists():
+                        os.link(root / file, path)
+                    elif not path.samefile(root / file):
+                        raise ValueError(f"Different {file} at {out}")
+                path = out / "inputs.json"
+                if path.exists() and json.loads(path.read_text()) != overrides:
+                    raise ValueError(f"Changed treatment at {out}")
+                path.write_text(json.dumps(overrides, sort_keys=True))
+                for site in sites:
+                    task = pool.submit(batch.fly, out, site, seconds, scan_person="follow",
+                                       land_person="none", ceiling=flag, inputs=path)
+                    tasks.append((task, site, arm, case, overrides))
+        records = []
+        for task, site, arm, case, overrides in tasks:
+            record = observe(task.result(), site, arm, case, overrides)
+            if record["assumptions"]["sha256"] != assumptions.settings()["sha256"]:
+                raise ValueError("Mixed inventories")
+            records.append(record)
+    report(root, records)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--proof", action="store_true", help="Shortlist on homes 1 and 4 only")
+    parser.add_argument("--seconds", type=int, choices=range(1, 751), metavar="SECONDS")
+    parser.add_argument("--jobs", type=int, choices=range(1, 5), default=4)
+    args = parser.parse_args()
+    run(args.out, args.seconds or (30 if args.proof else 750), args.jobs, args.proof)

@@ -1,0 +1,68 @@
+import json
+
+import pytest
+
+import assumptions
+import sensitivity
+
+
+def test_every_stress_has_a_matched_single_and_joint_trial(tmp_path):
+    cases = sensitivity.treatments()
+    assert not cases["default"]
+    assert cases["all"] == {key: r["worst"] for key, r in assumptions.inventory().items() if r["worse"] != "fixed"}
+    for name, value in cases["all"].items():
+        assert cases[name] == {name: value}
+    for name, changes in cases.items():
+        if name not in {"default", "all"}:
+            assert len(changes) == 1
+        file = tmp_path / name
+        file.write_text(json.dumps(changes))
+        assumptions.settings(file)
+    assert cases["brake-30"]["brake"] == pytest.approx(0.7 * 1.2)
+    assert cases["wind+50"]["wind"] == pytest.approx(1.5 * 0.45)
+    assert cases["stick_tau"]["stick_tau"] == pytest.approx(1.5 * 0.075)
+    assert len(sensitivity.SITES) == 12
+
+
+def test_cost_pairs_arm_site_and_room_before_legacy_site():
+    base = dict(case="default", site="homes:1", arm="real", room_surface=0.7,
+                home_surface=0.3, minimum=1, contact=False, refused=1, wrong=0, sure=1, launched=1)
+    house = base | dict(case="wind", room_surface=0.5, home_surface=0.9, minimum=0.1)
+    factory = base | dict(site="factory:1", room_surface=None)
+    records = [base, factory, house, factory | dict(case="wind", home_surface=0.2)]
+    row, standard = sensitivity.aggregate(records)
+    assert row["case"] == "wind"
+    assert row["loss"] == pytest.approx(0.15)
+    assert row["minimum"] == 0.1 and row["refused"] == 2
+    assert standard["loss"] == 0
+    with pytest.raises(ValueError, match="Unmatched"):
+        sensitivity.aggregate(records[:-1])
+
+
+def test_contacts_and_overconfident_pictures_are_never_dropped(tmp_path):
+    (tmp_path / "exit").write_text("0")
+    (tmp_path / "outcome.json").write_text(json.dumps(dict(
+        assumptions={"overrides": {}}, surface=0.1, coarse=0.2, close=0, time=1.0,
+        contact=True, launch=0.5, landed=False)))
+    tick = dict(i=0, time=1.0, flight="flying", minimum=0, reason="blocked", error=0.11, allowance=0.1)
+    (tmp_path / "ticks.jsonl").write_text(json.dumps(tick))
+    row = sensitivity.observe(tmp_path, "factory:1", "real", "default", {})
+    assert row["contact"] and row["minimum"] == 0 and row["wrong"] == row["sure"] == 1
+    assert row["refused"] == 1
+
+
+def test_only_calibration_may_be_removed_from_byte_comparison(tmp_path):
+    import check_defaults
+    old, new = tmp_path / "old", tmp_path / "new"
+    for p in (old, new):
+        p.mkdir()
+        (p / "exit").write_text("0")
+        for f in ("ticks.jsonl", "score-poses.json", "score-motion.json"):
+            (p / f).write_bytes(b"evidence")
+    record = dict(sha256=assumptions.settings()["sha256"], overrides={})
+    (new / "outcome.json").write_text(json.dumps(dict(assumptions=record, x=1), sort_keys=True, separators=(",", ":")))
+    (old / "outcome.json").write_text('{"x":1}')
+    check_defaults.compare(old, new)
+    (old / "outcome.json").write_text('{"x":2}')
+    with pytest.raises(ValueError, match="Different outcomes"):
+        check_defaults.compare(old, new)

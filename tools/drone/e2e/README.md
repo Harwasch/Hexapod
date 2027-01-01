@@ -1516,3 +1516,38 @@ JSON. Each scope and metric records the total pairs and passing counts.
 For older flights the same replay command checks motion against scored
 poses and reconstructs rates from complete ticks. Missing motion leaves
 the geometric score intact, marks blur unavailable and returns failure.
+
+## Simulated input sensitivity
+
+[Assumptions and bench crosswalk](../../../docs/drone/ASSUMPTIONS.md) is generated from
+[`assumptions.json`](../sim/assumptions.json). Use a flat JSON override such as
+`{"climb_draught":0.08}` with `batch.py --assumptions FILE`. The pinned simulator
+receives the resolved values at startup. The pilot reports the inventory SHA-256
+and numeric overrides. Reusing a battery with different assumptions fails.
+Historical non-pinned simulators cannot use aircraft overrides.
+
+The 30 s proof covers homes 1 and 4, two arms and a shortlist including all three
+mismatch tests. Compare the default traces against a fresh export of 9e85b3b3e.
+The full command runs complete batteries on homes 1–8, factory 1–2 and ranch 1–2.
+Use a new output path for each command. The build gate applies locally.
+
+```sh
+python3 tools/drone/e2e/sensitivity.py "$OUT/proof" --proof --jobs 4
+python3 tools/drone/e2e/check_defaults.py "$OUT/proof"
+python3 tools/drone/e2e/sensitivity.py "$OUT/sensitivity" --jobs 4
+```
+
+The full run changes every adjustable input separately, then sets all to their
+worst endpoints. A positive cost is the paired loss of start-room 3D percentage
+points for homes and legacy site 3D points for the larger spaces, averaged by site.
+Keep the separate site rows when comparing domains. The dense truth arm moves its
+128³-cell window with the camera on large sites. It records global hits and sees
+only the portion of a ray inside that window. The real tracker arm has no such
+substitution. Neither arm uses a route oracle. The default guard believes 1.2 m/s².
+The brake treatments cap deceleration at 0.9, 0.84 and 0.63 m/s², the latter two
+30% below the pinned and stress references. Stick response is slowed from 75 to
+112.5 ms. The residual wind test applies 0.675 m/s after climb against a 0.45 m/s
+allowance. During climb the separate 0.45 m/s unopposed draught is our choice.
+The smaller 0.08 m/s enclosed-room case is also an assumption. The direction in
+both cases is world +X. Contacts at sampled endpoints cannot establish the exact
+physical failure threshold. Reports retain all failed launches and contacts.
