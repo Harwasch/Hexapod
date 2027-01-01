@@ -15,7 +15,7 @@ private func reviewed(_ c: LaunchReviewContext, missing: Bool = false) -> Launch
   let s = LaunchInspection(c)
   for i in 0...30 {
     let f = Double(i)/30
-    s.observe(time:0.1*Double(i),phone:[0,0.18+f*0.9,f*1.1],error:0.01,
+    s.observe(time:0.1*Double(i),phone:[0,0.18+min(1,f*2)*0.9,max(0,2*f-1)*1.1],error:0.01,
       sharpAndLit:true,objection:false) { point in
         !missing || point.x < 0
       }
