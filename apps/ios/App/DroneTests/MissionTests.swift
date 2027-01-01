@@ -9,7 +9,7 @@ private struct OpenSpace: FreeSpace {
   func freeTravel(from: World, along: World, halfExtents: World, limit: Double) -> Double { limit }
 }
 
-private actor Rig: Drone, DroneTracking, DroneExploring, DroneDecoder, MissionGuard, DronePreview {
+private actor Rig: Drone, DroneTracking, FlightExplorer, DroneDecoder, MissionGuard, DronePreview {
   nonisolated let profile: DroneProfile
   var word = GuardStatus()
   func say(_ value: GuardStatus) { word = value }
@@ -67,13 +67,15 @@ private actor Rig: Drone, DroneTracking, DroneExploring, DroneDecoder, MissionGu
   func configure(mission: Mission, aircraftCeiling: Double, legalCeiling: Double) {}
   func stop() { stops += 1 }
   func land() { lands += 1 }
-  func steer(
-    _ wish: FlightWish, pose: PoseEstimate, at: Double, mark: UInt64, space: any FreeSpace,
-    home: ReturnBudget
-  ) {
-    self.home = home
+  func steer(_ order: FlightOrder, pose: PoseEstimate, at: Double, mark: UInt64) {
+    home = order.home
     steers += 1
   }
+  func verdict() -> FlightGuardCore.Reason? { nil }
+  func order(pose: PoseEstimate, telemetry: Telemetry, now: Double?) -> FlightOrder {
+    FlightOrder(FlightWish(phase: now == nil ? .hover : .turn), space: freeSpace(), home: returnBudget())
+  }
+  func observeGuard(_ reason: FlightGuardCore.Reason, at time: Double, windAllowance: Double) {}
   func launch() async {
     launches += 1
     if released { return }

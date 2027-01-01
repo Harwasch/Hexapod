@@ -102,6 +102,38 @@ enum PictureMark {
   }
 }
 
+/// The explorer's own way home with its price, for one picture. Never to be used with another.
+struct HomeQuote: Sendable, Equatable {
+  let time: Double
+  let points: [World]
+  let travelSeconds, landingSeconds: Double
+}
+
+/// Everything the explorer says about one picture, as the guard gets it. By reference for the reason
+/// given at Observation.
+final class FlightOrder: Sendable {
+  let wish: FlightWish
+  let space: any FreeSpace
+  let home: ReturnBudget
+  let route: HomeQuote?
+  init(_ wish: FlightWish, space: any FreeSpace, home: ReturnBudget, route: HomeQuote? = nil) {
+    (self.wish, self.space, self.home, self.route) = (wish, space, home, route)
+  }
+  /// After Stop the guard still needs the ground below and the way home, but no more wishes.
+  var holding: FlightOrder {
+    FlightOrder(FlightWish(phase: .hover), space: space, home: home)
+  }
+}
+
+/// The explorer as a flight needs it, called like the simulators call it.
+protocol FlightExplorer: DroneExploring {
+  /// In one go: the map, then the wish, then the budget and the way home that came with the wish.
+  /// Nil for `now` asks for no wish, and nothing in the explorer changes.
+  func order(pose: PoseEstimate, telemetry: Telemetry, now: Double?) async -> FlightOrder
+  /// What the guard made of the wish asked for at exactly `time`.
+  func observeGuard(_ reason: FlightGuardCore.Reason, at time: Double, windAllowance: Double) async
+}
+
 protocol MissionGuard: Sendable {
   func previewMission(_ draft: Mission) async -> ShownMission?
   func confirmByPersonPress(
@@ -112,10 +144,9 @@ protocol MissionGuard: Sendable {
   func claimUnresolvedFlight() async throws -> UnresolvedFlight?
   func confirmGroundByPersonPress(_ receipt: UnresolvedFlight) async throws
   func observe(_ sample: Telemetry) async
-  func steer(
-    _ wish: FlightWish, pose: PoseEstimate, at: Double, mark: UInt64, space: any FreeSpace,
-    home: ReturnBudget
-  ) async
+  func steer(_ order: FlightOrder, pose: PoseEstimate, at: Double, mark: UInt64) async
+  /// Waits for the decision on the last `steer`. Nil when there is none.
+  func verdict() async -> FlightGuardCore.Reason?
   func status() async -> GuardStatus
   /// One press of a person who looked at the ground.
   func landHere() async
@@ -127,12 +158,17 @@ protocol MissionGuard: Sendable {
 
 extension FlightGuard: MissionGuard {
   func launch() async throws { try await takeOff() }
-  /// `mark` waits for the joined guard: `update` has no `pictureMark` to take it yet.
-  func steer(
-    _ wish: FlightWish, pose: PoseEstimate, at: Double, mark: UInt64, space: any FreeSpace,
-    home: ReturnBudget
-  ) {
-    update(wish: wish, pose: pose, pictureAt: at, space: space, returnBudget: home)
+  /// The one place that waits for the joined guard. `update` then also takes `pictureMark: mark` and
+  /// `homeRoute:` from `order.route`.
+  func steer(_ order: FlightOrder, pose: PoseEstimate, at: Double, mark: UInt64) {
+    update(
+      wish: order.wish, pose: pose, pictureAt: at, space: order.space, returnBudget: order.home)
+  }
+  /// The guard decides every 50 ms and doesn't say which update a decision was about. After a little
+  /// more than that it is about the last one. A guard that says so needs no fixed wait here.
+  func verdict() async -> FlightGuardCore.Reason? {
+    try? await Task.sleep(for: .milliseconds(60))
+    return decision?.reason
   }
   func status() -> GuardStatus {
     guard let decision else { return GuardStatus() }
@@ -184,7 +220,7 @@ actor DroneMission {
   private let aircraft: any Drone
   private let safety: any MissionGuard
   private let tracking: any DroneTracking
-  private let explorer: any DroneExploring
+  private let explorer: any FlightExplorer
   private let decoder: any DroneDecoder
   private let preview: (any DronePreview)?
   private let clock: @Sendable () -> Double
@@ -245,7 +281,7 @@ actor DroneMission {
   private var log = [FlightSample]()
 
   init(
-    aircraft: any Drone, tracking: any DroneTracking, explorer: any DroneExploring,
+    aircraft: any Drone, tracking: any DroneTracking, explorer: any FlightExplorer,
     decoder: any DroneDecoder, preview: (any DronePreview)? = nil, flow: DroneFlow,
     journal: FlightJournal? = nil, ceiling: Double? = nil, advisor: (any MissionAdvisor)? = nil,
     map: (@Sendable () async -> (any MissionMap & Sendable)?)? = nil,
@@ -412,7 +448,7 @@ actor DroneMission {
     let old = latest
     for _ in 0..<20 where latest === old { try? await Task.sleep(for: .milliseconds(50)) }
     guard let latest, DroneFlow.fresh(latest.frame.time, at: clock()) else { return }
-    await steer(latest, FlightWish(phase: .hover))
+    await steer(latest, plan(latest, asked: nil))
   }
 
   /// Read at the moment of the slide, not when the screen was last drawn.
@@ -659,8 +695,9 @@ actor DroneMission {
         return
       }
       pose = estimate
+      // A broad fix may steer, but what it sees is no proof for the map.
       guard var view, view.usable, view.time == frame.time, view.camera == estimate.camera,
-        view.lens == frame.lens
+        view.lens == frame.lens, estimate.source == .camera, estimate.positionBound(age: 0) < 0.3
       else {
         depth = nil
         return
@@ -690,12 +727,9 @@ actor DroneMission {
     }
   }
 
-  private func steer(_ observation: Observation, _ wish: FlightWish) async {
-    let space = await explorer.freeSpace()
-    let home = await explorer.returnBudget()
+  private func steer(_ observation: Observation, _ order: FlightOrder) async {
     await safety.steer(
-      wish, pose: observation.pose, at: observation.frame.time, mark: observation.mark,
-      space: space, home: home)
+      order, pose: observation.pose, at: observation.frame.time, mark: observation.mark)
   }
 
   private func track(_ frame: CameraFrame, _ t: Telemetry) async -> Observation {
@@ -704,40 +738,34 @@ actor DroneMission {
     return Observation(frame, mark, t, pose, await tracking.takeDepth())
   }
 
-  /// The explorer's wish, by reference for the same reason as Observation.
-  private final class Order: Sendable {
-    let wish: FlightWish
-    init(_ wish: FlightWish) { self.wish = wish }
+  private func plan(_ observation: Observation, asked: Double?) async -> FlightOrder {
+    await explorer.order(
+      pose: observation.pose, telemetry: observation.telemetry, now: asked)
   }
 
-  private func ask(_ observation: Observation) async -> Order {
-    guard !cancelled.withLock({ $0 }), observation.pose.state == .locked,
-      observation.telemetry.flight == .flying
-    else { return Order(FlightWish(phase: .hover)) }
-    return Order(
-      await explorer.wish(
-        pose: observation.pose, telemetry: observation.telemetry, now: clock()))
-  }
-
+  /// The same calls in the same order as the simulated flights in tools/drone/e2e.
   private func guide(_ observation: Observation) async {
     guard prepared else { return }
-    let space = await explorer.freeSpace()
-    let home = await explorer.returnBudget()
-    let order = await ask(observation)
+    let asking = !cancelled.withLock({ $0 }) && observation.pose.state == .locked
+      && observation.telemetry.flight == .flying
+    let asked = asking ? clock() : nil
+    let order = await plan(observation, asked: asked)
     let now = clock()
     guard prepared, DroneFlow.fresh(observation.frame.time, at: now),
       DroneFlow.fresh(observation.telemetry.receivedAt, at: now)
     else { return }
     latest = observation
     record(observation, phase: order.wish.phase, now: now)
-    // After Stop the guard still needs the pose and the ground below, but no more wishes.
-    await safety.steer(
-      cancelled.withLock({ $0 }) ? FlightWish(phase: .hover) : order.wish, pose: observation.pose,
-      at: observation.frame.time, mark: observation.mark, space: space, home: home)
+    let stopped = cancelled.withLock { $0 }
+    await steer(observation, stopped ? order.holding : order)
     sendPreview(observation, now: now)
     let progress = await explorer.progress()
     if (0...1).contains(progress.coverage) { display.progress = progress }
     publish()
+    // The next picture waits for this, or the explorer would be asked again before it heard the answer.
+    guard let asked, !stopped, let reason = await safety.verdict() else { return }
+    // No guard spends a lower wind reading on a real drone, so the explorer gets none either.
+    await explorer.observeGuard(reason, at: asked, windAllowance: profile.wind)
   }
 
   private func record(_ observation: Observation, phase: FlightWish.Phase, now: Double) {

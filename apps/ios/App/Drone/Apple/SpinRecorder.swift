@@ -135,7 +135,7 @@
 
   extension DroneServices {
     static func neoMission(
-      flow: DroneFlow, room: SpinRoom?, explorer: any DroneExploring,
+      flow: DroneFlow, room: SpinRoom?, explorer: any FlightExplorer,
       preview: PreviewSender?, advisor: (any MissionAdvisor)?,
       map: (@Sendable () async -> (any MissionMap & Sendable)?)?, doors: (any DoorWatch)?
     ) -> DroneMission {

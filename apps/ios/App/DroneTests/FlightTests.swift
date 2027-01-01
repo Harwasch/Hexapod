@@ -10,6 +10,9 @@ import Testing
 // it rightly lands a mission that falls silent.
 
 final class TestClock: Sendable {
+  /// The calls of the flight loop, in the order they came.
+  let calls = Mutex([String]())
+  func call(_ name: String) { calls.withLock { $0.append(name) } }
   private let value = Mutex(100.0)
   var now: Double { value.withLock { $0 } }
   func advance() { value.withLock { $0 += 0.04 } }
@@ -71,12 +74,22 @@ actor CoreGuard: MissionGuard {
     if sample.receivedAt > telemetry.receivedAt { telemetry = sample }
     if !running && sample.motorsOn == true { await run(.none) }
   }
-  func steer(
-    _ wish: FlightWish, pose: PoseEstimate, at: Double, mark: UInt64, space: any FreeSpace,
-    home: ReturnBudget
-  ) {
+  /// The way home that came with the last picture, and when that picture was taken.
+  var route: (quote: HomeQuote?, picture: Double) { (quote, pictureAt) }
+  private var quote: HomeQuote?
+  private var decided = 0
+  func verdict() async -> FlightGuardCore.Reason? {
+    let mine = steers
+    for _ in 0..<500 where running && decided < mine {
+      try? await Task.sleep(for: .milliseconds(1))
+    }
+    return running && decided >= mine ? decision?.reason : nil
+  }
+  func steer(_ order: FlightOrder, pose: PoseEstimate, at: Double, mark: UInt64) {
+    clock.call("steer")
     marks.append((at, mark))
-    (self.wish, self.pose, self.space, self.home) = (wish, pose, space, home)
+    quote = order.route
+    (self.wish, self.pose, self.space, self.home) = (order.wish, pose, order.space, order.home)
     (pictureAt, appAt) = (at, clock.now)
     if !running && telemetry.flight == .grounded && decision?.landed != true { _ = decide(.none) }
     steers += 1
@@ -111,6 +124,8 @@ actor CoreGuard: MissionGuard {
       now: clock.now, wish: wish, pose: pose, telemetry: telemetry, pictureAt: pictureAt,
       space: space, appAt: appAt, command: command, returnBudget: home)
     decision = value
+    decided = steers
+    clock.call("decide")
     return value
   }
   private func run(_ command: FlightGuardCore.OperatorCommand) async {
@@ -126,12 +141,15 @@ actor CoreGuard: MissionGuard {
 
 private struct Room: FreeSpace {
   var below: LandingShaft
+  var open = true
   var ceiling: Double? { 10 }
-  func freeTravel(from: World, along: World, halfExtents: World, limit: Double) -> Double { limit }
+  func freeTravel(from: World, along: World, halfExtents: World, limit: Double) -> Double {
+    open ? limit : 0
+  }
   func landingShaft(at: World, halfExtents: World) -> LandingShaft { below }
 }
 
-actor Aircraft: Drone, DroneTracking, DroneExploring, DroneDecoder, OpeningRefusals {
+actor Aircraft: Drone, DroneTracking, FlightExplorer, DroneDecoder, OpeningRefusals {
   private(set) var refusedOpenings = Set<String>()
   func giveUp(_ area: String) { refusedOpenings.insert(area) }
   nonisolated let profile = testProfile
@@ -156,6 +174,9 @@ actor Aircraft: Drone, DroneTracking, DroneExploring, DroneDecoder, OpeningRefus
   /// The camera repeats its last picture, each time as a new one.
   func freeze() { frozen = true }
   private var blind = false
+  private var broad = false
+  /// The tracker knows where the drone is, but only roughly.
+  func blur(_ on: Bool) { broad = on }
   /// The tracker no longer knows where the drone is.
   func blindfold(_ on: Bool) { blind = on }
   func route(_ value: ReturnBudget) { budget = value }
@@ -215,6 +236,7 @@ actor Aircraft: Drone, DroneTracking, DroneExploring, DroneDecoder, OpeningRefus
   }
   func begin(scan: SpinScan, profile: DroneProfile) {}
   func track(_ frame: CameraFrame, telemetry: Telemetry?) -> PoseEstimate {
+    clock.call("track")
     if blind {
       camera = nil
       return PoseEstimate(time: frame.time, state: .lost)
@@ -223,7 +245,8 @@ actor Aircraft: Drone, DroneTracking, DroneExploring, DroneDecoder, OpeningRefus
     pose.position.y += telemetry?.height ?? 0
     camera = (frame.time, pose)
     return PoseEstimate(
-      time: frame.time, state: .locked, body: pose, camera: pose, error: 0.02, confidence: 0.9)
+      time: frame.time, state: .locked, body: pose, camera: pose, error: broad ? 0.11 : 0.02,
+      confidence: 0.9)
   }
   private var camera: (time: Double, pose: Pose)?
   private var measures = true
@@ -243,15 +266,46 @@ actor Aircraft: Drone, DroneTracking, DroneExploring, DroneDecoder, OpeningRefus
   private(set) var area: Mission?
   func configure(mission: Mission, aircraftCeiling: Double, legalCeiling: Double) { area = mission }
   private(set) var depth: DepthView?
-  func observe(_ depth: DepthView) { self.depth = depth }
+  func observe(_ depth: DepthView) {
+    clock.call("observe")
+    self.depth = depth
+  }
+  /// Like the explorer: wants to go another way once the guard refuses, and hears of a refusal only for
+  /// the wish it was last asked for.
+  private(set) var wishes = [World]()
+  private(set) var heard = [FlightGuardCore.Reason]()
+  private var askedAt = -Double.infinity
+  private var refused = false
+  private var walled = false
+  func wall() { walled = true }
+  func order(pose: PoseEstimate, telemetry: Telemetry, now: Double?) -> FlightOrder {
+    clock.call("order")
+    let space = freeSpace()
+    guard let now else {
+      return FlightOrder(FlightWish(phase: .hover), space: space, home: budget)
+    }
+    askedAt = now
+    let wish = self.wish(pose: pose, telemetry: telemetry, now: now)
+    wishes.append(wish.velocity)
+    return FlightOrder(
+      wish, space: space, home: budget,
+      route: HomeQuote(
+        time: pose.time, points: [World(0, 1, 0)], travelSeconds: 1, landingSeconds: 2))
+  }
+  func observeGuard(_ reason: FlightGuardCore.Reason, at time: Double, windAllowance: Double) {
+    clock.call("heard")
+    guard time == askedAt else { return }
+    heard.append(reason)
+    refused = reason != .explorer
+  }
   func wish(pose: PoseEstimate, telemetry: Telemetry, now: Double) -> FlightWish {
-    FlightWish(phase: .explore, velocity: World(0.2, 0, 0))
+    FlightWish(phase: .explore, velocity: refused ? World(0, 0, 0.2) : World(0.2, 0, 0))
   }
   func returnBudget() -> ReturnBudget { budget }
   func freeSpace() -> any FreeSpace {
     Room(
       below: clear
-        ? .clear(surfaceHeight: 0, seenAt: clock.now) : .blocked)
+        ? .clear(surfaceHeight: 0, seenAt: clock.now) : .blocked, open: !walled)
   }
   func progress() -> ScanProgress { ScanProgress(coverage: 0.4) }
   func saved() -> Data { Data([7]) }
@@ -586,6 +640,63 @@ func flying(
   try await s.land()
 }
 
+@Test func aRefusedMoveIsNotAskedForAgain() async throws {
+  let s = try await flying()
+  try await s.pump(for: 1)
+  #expect(await s.aircraft.wishes.last?.x == 0.2)
+  #expect(await s.aircraft.heard.last == .explorer)
+  await s.aircraft.wall()
+  try await s.pump { await s.aircraft.heard.last == .blocked }
+  let refused = await s.aircraft.wishes.count
+  try await s.pump { await s.aircraft.wishes.count > refused + 1 }
+  #expect(await s.aircraft.wishes.last?.x == 0)
+  s.mission.stop()
+  try await s.land()
+}
+
+/// As in tools/drone/e2e: the depth, then the explorer, the guard, and the guard's word back.
+@Test func everyPictureGoesThroughTheLoopInTheSameOrder() async throws {
+  let s = try await flying()
+  try await s.pump(for: 0.2)
+  s.clock.calls.withLock { $0.removeAll() }
+  try await s.pump(for: 1)
+  let calls = s.clock.calls.withLock { Array($0.drop { $0 != "track" }) }
+  let loop = ["track", "observe", "order", "steer", "decide", "heard"]
+  #expect(calls.count >= 20 * loop.count)
+  for (i, call) in calls.enumerated() { #expect(call == loop[i % loop.count], "\(i)") }
+  s.mission.stop()
+  try await s.land()
+}
+
+@Test func aRoughPositionMeasuresNothing() async throws {
+  let s = try await flying()
+  await s.aircraft.blur(true)
+  try await s.pump(for: 0.2)
+  s.clock.calls.withLock { $0.removeAll() }
+  try await s.pump(for: 0.4)
+  let calls = s.clock.calls.withLock { $0 }
+  #expect(calls.contains("order") && !calls.contains("observe"))
+  await s.aircraft.blur(false)
+  try await s.pump(for: 0.4)
+  #expect(s.clock.calls.withLock { $0.contains("observe") })
+  s.mission.stop()
+  try await s.land()
+}
+
+@Test func theWayHomeComesWithItsOwnPictureOrNotAtAll() async throws {
+  let s = try await flying()
+  try await s.pump(for: 0.4)
+  let now = await s.guardian.route
+  #expect(now.quote?.time == now.picture && now.quote?.landingSeconds == 2)
+  // No position, so no wish and no way home from an older one.
+  await s.aircraft.blindfold(true)
+  try await s.pump(for: 0.2)
+  #expect(await s.guardian.route.quote == nil)
+  await s.aircraft.blindfold(false)
+  s.mission.stop()
+  try await s.land()
+}
+
 @Test func oneStepInOnePixelIsAnotherPicture() {
   // 64 by 35 pixels and then 3 more columns, so that whole and partial groups are both tried.
   for width in [64, 67] {
@@ -660,8 +771,9 @@ func flightGuardAsksForAWayHome(home: ReturnBudget) async throws {
     report.attitude = .zero
     await safety.observe(report)
     await safety.steer(
-      FlightWish(phase: .hover), pose: estimate(now), at: now, mark: UInt64(now * 1000),
-      space: Room(below: .clear(surfaceHeight: 0, seenAt: now)), home: home)
+      FlightOrder(
+        FlightWish(phase: .hover), space: Room(below: .clear(surfaceHeight: 0, seenAt: now)),
+        home: home), pose: estimate(now), at: now, mark: UInt64(now * 1000))
     do {
       try await safety.launch()
       reason = "started"
