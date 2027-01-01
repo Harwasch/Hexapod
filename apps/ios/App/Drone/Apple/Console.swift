@@ -114,6 +114,7 @@
       init(arguments: [String]) {
         demo.miss = arguments.contains("--drone-miss")
         demo.lose = arguments.contains("--drone-lose")
+        demo.door = arguments.contains("--drone-door")
         display.progress.coverage = demo.coverage
       }
     #endif
@@ -153,6 +154,9 @@
       private func reflect() {
         display.flow = demo.flow
         display.notice = demo.notice
+        if display.offer?.question.id != demo.offer?.question.id { display.offer = demo.offer }
+        display.door = demo.note
+        display.leftOver = demo.leftOver
         display.progress.coverage = demo.coverage
         display.body = Pose(position: demo.body, rotation: SIMD4(0, 0, 0, 1))
         fraction = demo.fraction
@@ -254,13 +258,22 @@
 
     /// `offer` is the one that was on the screen under the finger, or when the words were spoken.
     func answer(_ choice: MissionAnswer.Choice, _ offer: FlightOffer) {
+      #if DEBUG
+        if isFixture {
+          demo.answer(choice)
+          reflect()
+          return
+        }
+      #endif
       guard let mission else { return }
       quiet()
       Task {
         guard
           await mission.answer(
             MissionAnswer(questionID: offer.question.id, choice: choice),
-            seen: offer.question.target.area)
+            seen: offer.question.target.area, pictureMs: offer.door?.pictureMs),
+          // Nothing is added by a yes to a door. The flight says what became of it.
+          offer.door == nil || choice != .scan
         else { return }
         let text =
           switch choice {
@@ -287,7 +300,7 @@
         SFSpeechRecognizer.authorizationStatus() == .authorized
       else { return }
       hearing = Task {
-        await speaker.say(offer.question.text)
+        await speaker.say(offer.text)
         do {
           guard !Task.isCancelled else { return }
           for try await part in try await voice.start() where part.isFinal {

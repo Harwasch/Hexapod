@@ -90,6 +90,7 @@
     let name: String
     let cost: Int
     let small: Bool
+    var door = false
     let no, yes, mute: () -> Void
     @ViewBuilder var images: () -> Images
 
@@ -102,15 +103,19 @@
         }.frame(minHeight: 30)
         HStack(spacing: 5) {
           images()
-        }.frame(height: small ? 48 : 76).clipShape(RoundedRectangle(cornerRadius: HexStyle.small))
+        }.frame(height: door ? (small ? 84 : 128) : small ? 48 : 76).clipShape(RoundedRectangle(cornerRadius: HexStyle.small))
           .padding(
             .top, small ? 2 : 7)
-        HStack {
-          Text(name)
-          Spacer()
-          Text("\(cost)% battery").foregroundStyle(HexStyle.mute)
-        }.lineLimit(1).minimumScaleFactor(0.75).padding(.top, small ? 4 : 9).padding(
-          .bottom, small ? 7 : 12)
+        if door {
+          Color.clear.frame(height: small ? 8 : 12)
+        } else {
+          HStack {
+            Text(name)
+            Spacer()
+            Text("\(cost)% battery").foregroundStyle(HexStyle.mute)
+          }.lineLimit(1).minimumScaleFactor(0.75).padding(.top, small ? 4 : 9).padding(
+            .bottom, small ? 7 : 12)
+        }
         HStack(spacing: 10) {
           Button("Not now") { no() }
             .accessibilityInputLabels(["Not now", "No"])
@@ -129,7 +134,8 @@
         .onAppear {
           UIAccessibility.post(
             notification: .announcement,
-            argument: "\(title) \(name), \(cost) percent battery. Listening for yes or no.")
+            argument: door
+              ? title : "\(title) \(name), \(cost) percent battery. Listening for yes or no.")
         }
     }
   }

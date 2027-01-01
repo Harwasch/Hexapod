@@ -110,6 +110,8 @@ struct FlightPlan: Sendable, Equatable {
   private(set) var height: Double
   /// Where earlier batteries of this scan took off.
   var launches = [World]()
+  /// Doors a person was already asked about in this room, whatever they said.
+  var asked = [World]()
 
   /// Everywhere the drone may fly.
   init(_ site: FlightSite) {
@@ -139,7 +141,7 @@ struct FlightPlan: Sendable, Equatable {
   /// What is left after a flight, for the next battery. Every outline needs a new yes.
   init(
     after flown: Mission, next: [String], added: [AreaProposal], site: FlightSite, leg: Int,
-    launch: World?
+    launch: World?, without leftOver: Set<String> = []
   ) {
     // The next battery numbers what it finds from one again.
     func kept(_ area: AreaProposal) -> AreaProposal {
@@ -149,7 +151,9 @@ struct FlightPlan: Sendable, Equatable {
     // Ground a person added beyond the first outline is shown, and asked for, again.
     var site = site
     for area in flown.mayFly.map(\.proposal) + added
-    where !site.mayFly.contains(where: { $0.id == kept(area).id || $0.covers(area) }) {
+    // A room it never got into is a new start from there, not ground for the next battery.
+    where !leftOver.contains(area.id)
+      && !site.mayFly.contains(where: { $0.id == kept(area).id || $0.covers(area) }) {
       site.mayFly.append(kept(area))
     }
     self.init(site)

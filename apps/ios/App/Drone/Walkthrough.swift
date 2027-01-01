@@ -1,5 +1,6 @@
 #if DEBUG
   import DroneKit
+  import DroneMission
   import Foundation
 
   /// DEBUG-only UI rehearsal. All flight transitions still go through the telemetry reducer.
@@ -20,6 +21,57 @@
     private var elapsed = 0.0
     var miss = false
     var lose = false
+    /// Sees an open door, asks, and doesn't fit.
+    var door = false
+    private(set) var offer: FlightOffer?
+    private(set) var note: DoorNote?
+    private var said = 0.0
+    private var room = false
+
+    private mutating func see() {
+      guard door, flow.stage == .explore, elapsed >= 1.5 else { return }
+      door = false
+      let w = 240
+      let h = 160
+      var rgb = [UInt8]()
+      for y in 0..<h {
+        for x in 0..<w {
+          let way = (84..<150).contains(x) && y > 18 && y < 132
+          let frame = (78..<156).contains(x) && y > 12 && y < 132
+          let shade = way ? 214 - y / 2 : frame ? 128 : y < 132 ? 70 + x / 12 : 48 + y / 8
+          rgb += [UInt8(shade), UInt8(shade * 96 / 100), UInt8(shade * 90 / 100)]
+        }
+      }
+      let area = AreaProposal(
+        id: "opening-1", name: "Room 2", source: .found,
+        outline: [[-0.4, -2.2], [0.4, -2.2], [0.4, -0.6], [-0.4, -0.6]], error: 0.05, floor: 0.1,
+        ceiling: 2.1)
+      offer = FlightOffer(
+        question: MissionQuestion(
+          id: "door",
+          target: FoundArea(area: area, kind: .doorway, coverage: 0, batteryPercent: 9),
+          askedAt: time), shown: nil,
+        picture: CameraFrame(
+          time: time, width: w, height: h, luma: [UInt8](repeating: 0, count: w * h), rgb: rgb,
+          lens: Lens(fx: 1, fy: 1, cx: 0.5, cy: 0.5, calibrated: true)),
+        door: DoorOffer(kind: .door, text: "Scan the next room too?", pictureMs: Int(time * 1000)))
+    }
+    mutating func answer(_ choice: MissionAnswer.Choice) {
+      guard offer != nil else { return }
+      offer = nil
+      guard choice == .scan else { return }
+      note = DoorNote(kind: .door)
+      said = time
+      room = true
+    }
+    var leftOver: [LeftOver] {
+      flow.stage.step == 5 && room ? [LeftOver(name: "Room 2", kind: .door)] : []
+    }
+    private mutating func settle() {
+      if note != nil && time - said >= 1.2 { note = DoorNote(kind: .door, fits: false) }
+      if time - said >= 6 || flow.stage != .explore { note = nil }
+      if flow.stage != .explore { offer = nil }
+    }
 
     private mutating func sample(
       _ flight: Telemetry.Flight, phase: FlightWish.Phase = .hover,
@@ -63,6 +115,8 @@
       guard seconds.isFinite, seconds > 0 else { return }
       elapsed += seconds
       time += seconds
+      see()
+      settle()
       let previous = flow.stage
       func finished(_ duration: Double) -> Bool { elapsed >= duration }
       switch previous {

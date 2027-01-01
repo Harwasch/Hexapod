@@ -13,6 +13,12 @@ protocol DronePreview: Sendable {
     telemetry: Telemetry, leg: Int, board: FlightBoard?) async -> WebAnswer?
   /// What this phone has already decided. The server only hears of it.
   func decided(_ outcome: WebAnswer) async
+  /// The last picture of a flight, on the ground, and whatever is still to be said about it.
+  func landed(frame: CameraFrame, pose: PoseEstimate, telemetry: Telemetry, leg: Int) async
+}
+
+extension DronePreview {
+  func landed(frame: CameraFrame, pose: PoseEstimate, telemetry: Telemetry, leg: Int) async {}
 }
 
 /// One short line a person can act on, for the few reasons of the guard that have one.
@@ -121,6 +127,10 @@ struct MissionDisplay: Sendable {
   var missing = [String]()
   /// Names of ground it saw and could not get into.
   var closed = [String]()
+  /// The yes to a door, while there is something to say about it.
+  var door: DoorNote?
+  /// After landing: where to carry the drone next.
+  var leftOver = [LeftOver]()
   /// Said and felt once, when it comes up.
   var notice: FlightNotice?
   /// The same, unless the words over the flight already say it.
@@ -159,6 +169,14 @@ actor DroneMission {
   private let advisor: (any MissionAdvisor)?
   private let map: (@Sendable () async -> (any MissionMap & Sendable)?)?
   private let watch: AreaWatch
+  private let doors: (any DoorWatch)?
+  private var looking = false
+  private var sinceDoor = -Double.infinity
+  /// What a whole room took in this scan. The only measure there is for one not seen yet.
+  private var roomCost: Double?
+  /// Passages the web has been told about.
+  private var passed = Set<String>()
+  private var outbox: Task<Void, Never>?
   private var areas = [FoundArea]()
   private var closedOff = [FoundArea]()
   private var notice = NoticeLine()
@@ -201,6 +219,7 @@ actor DroneMission {
     decoder: any DroneDecoder, preview: (any DronePreview)? = nil, flow: DroneFlow,
     journal: FlightJournal? = nil, ceiling: Double? = nil, advisor: (any MissionAdvisor)? = nil,
     map: (@Sendable () async -> (any MissionMap & Sendable)?)? = nil,
+    doors: (any DoorWatch)? = nil,
     clock: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime },
     guardFactory: @Sendable (any Drone, MissionControls?) -> any MissionGuard = {
       FlightGuard.app(drone: $0, controls: $1)
@@ -219,6 +238,7 @@ actor DroneMission {
     self.preview = preview
     self.advisor = advisor
     self.map = map
+    self.doors = doors
     self.clock = clock
     // A simulated drone does not outlive the app.
     self.journal = journal ?? (aircraft.profile.simulated ? nil : .device)
@@ -332,7 +352,8 @@ actor DroneMission {
     approved = mission
     talk = FlightTalk(
       mission, profile,
-      property: plan?.site.held.filter { $0.source == .parcel } ?? [])
+      property: plan?.site.held.filter { $0.source == .parcel } ?? [], doors: doors != nil,
+      asked: plan?.asked ?? [])
     return true
   }
 
@@ -495,6 +516,8 @@ actor DroneMission {
     }
     display.canLaunch = launchable(at: now)
     display.notice = notice.shown
+    // What became of a door has no place over a landing.
+    if display.door != nil && !flying { display.door = nil }
     output.yield(MissionSnapshot(display))
   }
 
@@ -542,6 +565,7 @@ actor DroneMission {
     if explored { display.checkpoint = try? await explorer.saved() }
     await survey(once: display.flow.stage)
     publish()
+    sayGoodbye()
   }
 
   func receive(_ event: DroneEvent) async {
@@ -695,10 +719,26 @@ actor DroneMission {
     display.flow.tracked(pose, phase: phase, now: now)
   }
 
+  /// A door's question goes out with the very picture it was seen in, so looking comes first and
+  /// then that same picture is sent.
   private func sendPreview(_ observation: Observation, now: Double) {
-    guard let preview, hasStarted, !sending, now - lastPreview >= 1 else { return }
-    sending = true
+    guard hasStarted, !looking, preview != nil || doors != nil,
+      now - lastPreview >= (doors == nil ? 1 : 1.2), doors != nil || !sending
+    else { return }
     lastPreview = now
+    guard doors != nil else { return send(observation) }
+    looking = true
+    Task {
+      await look(observation)
+      looking = false
+      send(observation)
+    }
+  }
+
+  private func send(_ observation: Observation) {
+    // Too slow a connection for this picture: then its question stays on the phone.
+    guard let preview, !sending else { return }
+    sending = true
     let leg = display.flow.leg
     let board = talk.map { FlightBoard($0, areas: areas, question: asked) }
     Task {
@@ -708,7 +748,8 @@ actor DroneMission {
       sending = false
       if let answer, answer.leg == leg {
         await self.answer(
-          MissionAnswer(questionID: answer.questionId, choice: answer.choice), seen: answer.shown)
+          MissionAnswer(questionID: answer.questionId, choice: answer.choice), seen: answer.shown,
+          pictureMs: answer.pictureMs)
       }
     }
   }
@@ -735,17 +776,143 @@ actor DroneMission {
       if talk?.guide.mission == mission { (areas, closedOff) = (found.areas, found.closed) }
     }
     let home = await explorer.returnBudget()
-    guard var talk else { return }
-    let now = clock()
-    let stage = ended ?? display.flow.stage
-    let asking = advisor != nil && !cancelled.withLock { $0 }
-    let requests = talk.update(
-      stage, areas: areas, battery: spare(home), now: now, online: asking)
-    talk.tick(stage, now: now)
-    self.talk = talk
-    for request in requests { consult(request) }
+    for request in advance(ended ?? display.flow.stage, home) { consult(request) }
     await present()
+    await follow()
     await redirect()
+  }
+
+  /// Not in `survey`: a guide holds doors, whose places may not live across an await.
+  private func advance(_ stage: DroneStage, _ home: ReturnBudget) -> [MissionGuide.Request] {
+    guard talk != nil else { return [] }
+    let now = clock()
+    let planned = Set(plan?.draft.scan.map(\.id) ?? [])
+    let costs = areas.filter { planned.contains($0.id) }.map(\.batteryPercent)
+    if let most = costs.max(), most > 0 { roomCost = max(roomCost ?? 0, most) }
+    let asking = advisor != nil && !cancelled.withLock { $0 }
+    let requests =
+      talk?.update(stage, areas: areas, battery: spare(home), now: now, online: asking) ?? []
+    talk?.tick(stage, now: now)
+    if let latest { talk?.passed(latest.pose, now: now) }
+    if display.door?.fits == false, now - sinceDoor >= 5 { display.door = nil }
+    return requests
+  }
+
+  // MARK: Doors
+
+  private func look(_ observation: Observation) async {
+    guard let doors, let frame = doorFrame(observation) else { return }
+    let views = await doors.look(frame)
+    guard flying else { return }
+    talk?.see(views, display.flow.stage, now: clock())
+    await present()
+  }
+
+  /// Nothing is looked for without a measured depth, floor and cost, or while a question is open.
+  private func doorFrame(_ observation: Observation) -> DoorFrame? {
+    guard flying, let talk, talk.guide.question == nil, !talk.guide.muted,
+      observation.pose.state == .locked, let depth = observation.depth, let ground, let roomCost
+    else { return nil }
+    return DoorFrame(
+      depth, observation.frame, talk.guide.mission, floor: ground.space.floor,
+      batteryPercent: roomCost, now: clock())
+  }
+
+  /// A yes says that a person wants that room. Whether the drone gets in is measured, and only the
+  /// guard lets it move. Until then, and after a refusal, the scan of this room goes on.
+  private func answerDoor(
+    _ answer: MissionAnswer, _ offer: FlightOffer, _ door: DoorOffer, seen: AreaProposal
+  ) async -> Bool {
+    let id = answer.questionID
+    guard flying,
+      talk?.answerDoor(answer, shown: seen, pictureMs: door.pictureMs, now: clock()) == true
+    else { return false }
+    spent = id
+    display.offer = nil
+    asked = nil
+    tell(
+      WebAnswer(
+        leg: display.flow.leg, questionId: id, choice: answer.choice, shown: seen,
+        pictureMs: door.pictureMs))
+    guard answer.choice == .scan else {
+      publish()
+      return true
+    }
+    guard let shown = offer.shown, talk?.fits(seen) == true else {
+      await refuse(id)
+      return true
+    }
+    display.door = DoorNote(kind: door.kind)
+    publish()
+    guard let approved, let controls,
+      let mission = await safety.confirmByPersonPress(
+        shown, current: approved.proposingAddition(seen), using: controls)
+    else {
+      await refuse(id)
+      return true
+    }
+    self.approved = mission
+    // Stop or a landing may have come in while the guard answered.
+    guard flying, talk?.install(id, mission, now: clock()) == true else {
+      await safety.withdrawArea(seen.id)
+      await refuse(id)
+      return true
+    }
+    await redirect()
+    publish()
+    return true
+  }
+
+  /// Out again, for the rest of this flight. During a landing nothing was tried, so it is only left
+  /// over.
+  private func refuse(_ id: String) async {
+    guard flying, let request = talk?.request(id), talk?.cannotFit(id) == true else {
+      publish()
+      return
+    }
+    display.door = DoorNote(kind: request.kind, fits: false)
+    sinceDoor = clock()
+    publish()
+    if approved?.mayFly.contains(where: { $0.id == request.area.id }) == true {
+      await safety.withdrawArea(request.area.id)
+    }
+    report()
+    await redirect()
+  }
+
+  private func follow() async {
+    guard doors != nil else { return }
+    if talk?.waiting == true, let explorer = explorer as? any OpeningRefusals {
+      let areas = await explorer.refusedOpenings
+      for id in talk?.refused(areas) ?? [] { await refuse(id) }
+    }
+    if talk?.waiting != true, display.door?.fits == true { display.door = nil }
+    report()
+  }
+
+  private func report() {
+    for passage in talk?.passages(leg: display.flow.leg) ?? []
+    where passed.insert(passage.questionId).inserted { tell(passage) }
+  }
+
+  /// One after the other: the web may hear how a yes ended only after the yes.
+  private func tell(_ outcome: WebAnswer) {
+    guard let preview else { return }
+    let before = outbox
+    outbox = Task {
+      await before?.value
+      await preview.decided(outcome)
+    }
+  }
+
+  private func sayGoodbye() {
+    guard doors != nil, let preview, let latest, let t = display.flow.telemetry else { return }
+    let leg = display.flow.leg
+    let before = outbox
+    outbox = Task {
+      await before?.value
+      await preview.landed(frame: latest.frame, pose: latest.pose, telemetry: t, leg: leg)
+    }
   }
 
   /// Battery left for scanning: without the reserve and the way home the guard insists on.
@@ -786,21 +953,30 @@ actor DroneMission {
       guard shown != nil else { return }
     }
     guard talk?.guide.question?.id == question.id else { return }
-    display.offer = FlightOffer(question: question, shown: shown, picture: display.picture)
+    let door = talk?.door
+    display.offer = FlightOffer(
+      question: question, shown: shown, picture: door?.picture ?? display.picture,
+      door: door?.offer)
     guard !landed else { return }
     let left = min(28, max(0, 30 - (clock() - question.askedAt)))
     asked = FlightBoard.Question(
       id: question.id, target: question.target.id,
       batteryPercent: question.target.batteryPercent,
-      expiresAt: Date(timeIntervalSinceNow: left).ISO8601Format())
+      expiresAt: Date(timeIntervalSinceNow: left).ISO8601Format(),
+      opening: door?.offer.kind.rawValue, pictureMs: door?.offer.pictureMs)
   }
 
   /// One press, from the phone, by voice or from the owner's web page. `seen` is the outline that was
   /// in front of the person. The first answer takes the question away, so there is no second.
-  @discardableResult func answer(_ answer: MissionAnswer, seen: AreaProposal) async -> Bool {
+  /// `pictureMs` names the picture of a door that was with it.
+  @discardableResult func answer(
+    _ answer: MissionAnswer, seen: AreaProposal, pictureMs: Int? = nil
+  ) async -> Bool {
     guard let offer = display.offer, offer.question.id == answer.questionID,
-      talk?.guide.question?.id == answer.questionID, offer.question.target.area == seen
+      talk?.guide.question?.id == answer.questionID, offer.question.target.area == seen,
+      offer.door?.pictureMs == pictureMs
     else { return false }
+    if let door = offer.door { return await answerDoor(answer, offer, door, seen: seen) }
     // A yes the guard refuses is used up too. The guide asks again on the ground, as a new question.
     spent = answer.questionID
     display.offer = nil
@@ -824,10 +1000,10 @@ actor DroneMission {
     }
     if landed {
       summarise()
-    } else if let preview {
-      let outcome = WebAnswer(
-        leg: display.flow.leg, questionId: answer.questionID, choice: answer.choice, shown: seen)
-      Task { await preview.decided(outcome) }
+    } else {
+      tell(
+        WebAnswer(
+          leg: display.flow.leg, questionId: answer.questionID, choice: answer.choice, shown: seen))
     }
     await redirect()
     publish()
@@ -854,13 +1030,22 @@ actor DroneMission {
   private func summarise() {
     guard let guide = talk?.guide, let plan else { return }
     let left = guide.plan
-    display.missing = left.missing.compactMap { id in
+    let carry = Set(guide.leftOver.map(\.target.id))
+    display.leftOver = guide.leftOver.map { LeftOver(name: $0.target.area.name, kind: $0.kind) }
+    display.missing = left.missing.filter { !carry.contains($0) }.compactMap { id in
       (guide.mission.scan.map(\.proposal) + guide.added).first { $0.id == id }?.name
     }
-    display.closed = closedOff.map(\.area.name)
+    // The same room, once.
+    display.closed = closedOff.filter { area in
+      !guide.leftOver.contains { left in
+        left.target.area.outline.contains { area.area.depth(of: $0) >= 0 }
+      }
+    }.map(\.area.name)
     // A later battery's mission already names its own take-off spot.
     let first = guide.mission.launches.isEmpty ? ground?.scan.launch.position : nil
     display.next = FlightPlan(
-      after: guide.mission, next: left.next, added: guide.added, site: plan.site, leg: display.flow.leg, launch: first)
+      after: guide.mission, next: left.next, added: guide.added, site: plan.site,
+      leg: display.flow.leg, launch: first, without: carry)
+    display.next?.asked = guide.askedThresholds
   }
 }

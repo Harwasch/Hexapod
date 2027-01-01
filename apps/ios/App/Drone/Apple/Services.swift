@@ -14,6 +14,10 @@
     let preview: PreviewSender
     let service: MissionService
     var lens: Lens?
+    /// Metres between the phone's spin and the drone's own view of the room, measured. Nil until it
+    /// is, and then no door is asked about: a guess could turn a glass door into an open one.
+    var registrationError: Double?
+    var doors: (any DoorWatch)?
 
     init(
       _ directory: URL, api: URL?, root: URL, jpeg: @escaping PreviewSender.JPEG,
@@ -45,6 +49,32 @@
       service = MissionService(
         start: start, ground: OpenWire(api: api, scene: place, credential: credential),
         flight: cellular, jpeg: jpeg)
+    }
+  }
+
+  extension DroneExplorer: OpeningRefusals {}
+
+  /// The survey of one spin: the doors it has numbered stay numbered over a battery swap.
+  private actor SpinDoors: DoorWatch {
+    private var survey: OpeningSurvey?
+    private let room: SpinRoom
+    private let registrationError: Double
+    init(_ room: SpinRoom, registrationError: Double) {
+      (self.room, self.registrationError) = (room, registrationError)
+    }
+    /// Only the pictures count here, not the launch place.
+    private func made() -> OpeningSurvey {
+      OpeningSurvey(
+        spin: SpinScan(
+          vertices: [], triangles: [], keyframes: room.frames,
+          launch: Pose(position: .zero, rotation: [0, 0, 0, 1])),
+        registrationBound: registrationError)
+    }
+    func look(_ frame: DoorFrame) -> [SeenOpening] {
+      if survey == nil { survey = made() }
+      return survey?.observe(
+        frame.depth, picture: frame.picture, mission: frame.mission, floor: frame.floor,
+        kind: .door, batteryPercent: frame.batteryPercent, now: frame.now) ?? []
     }
   }
 
@@ -92,9 +122,13 @@
         mission: { flow, room in
           let record = records.current
           let explorer = DroneExplorer()
+          if let record, record.doors == nil, let room, let error = record.registrationError {
+            record.doors = SpinDoors(room, registrationError: error)
+          }
           let mission = neoMission(
             flow: flow, room: room, explorer: explorer, preview: record?.preview,
-            advisor: record?.service, map: { await explorer.missionMap() })
+            advisor: record?.service, map: { await explorer.missionMap() },
+            doors: record?.doors)
           record?.lens = mission.profile.lens
           return mission
         },

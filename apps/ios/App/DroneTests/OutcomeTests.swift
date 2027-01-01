@@ -23,6 +23,13 @@ private actor Server: MissionWire {
   }
   func send(_ method: String, path: String, body: Data, seconds: Double) throws -> Data {
     guard online else { throw URLError(.notConnectedToInternet) }
+    if path.hasSuffix("/answer"),
+      let value = try? JSONDecoder().decode(WebAnswer.self, from: body), let end = value.passage
+    {
+      calls.append(end)
+      guard answer?.questionId == value.questionId else { throw URLError(.badServerResponse) }
+      return Data("{}".utf8)
+    }
     let name = path.hasSuffix("/answer") ? "answer" : method == "PUT" ? "map" : "picture"
     if name != "picture" { calls.append(name) }
     if name == "answer" {
@@ -59,14 +66,19 @@ private struct Phone {
       transport: server, weak: { false }, jpeg: { _, _ in Data([255, 216, 255, 217]) })
   }
   /// One second of flight, with or without the question still open on the phone.
-  func look(asking: Bool, flight: Telemetry.Flight = .flying, leg: Int = 0) async throws -> WebAnswer? {
+  func look(asking: Bool, flight: Telemetry.Flight = .flying, leg: Int = 0, door: Bool? = nil)
+    async throws -> WebAnswer?
+  {
     try await Task.sleep(for: .milliseconds(1050))
     let now = ProcessInfo.processInfo.systemUptime
     let board = FlightBoard(
       FlightTalk(mission, testProfile),
       areas: [FoundArea(area: area, kind: .room, coverage: 0, batteryPercent: 3)],
       question: asking
-        ? .init(id: "q", target: area.id, batteryPercent: 3, expiresAt: "2026-01-01T00:00:00Z") : nil)
+        ? .init(id: "q", target: area.id, batteryPercent: 3, expiresAt: "2026-01-01T00:00:00Z",
+          opening: door == nil ? nil : "door",
+          // The very picture that goes out with it, or one from before.
+          pictureMs: door.map { Int(now * 1000) - ($0 ? 0 : 400) }) : nil)
     return await sender.send(
       frame: CameraFrame(time: now, width: 2, height: 2, luma: [1, 2, 3, 4], lens: testLens),
       depth: DepthView(
@@ -148,4 +160,44 @@ func nothingIsSentAboutAFlightThatIsOver(flight: Telemetry.Flight, leg: Int) asy
   _ = try await p.look(asking: false, flight: flight, leg: leg)
   #expect(await !p.server.calls.contains("answer"))
   #expect(await p.server.answer == nil)
+}
+
+private func door(_ choice: MissionAnswer.Choice, passage: String? = nil) -> WebAnswer {
+  WebAnswer(
+    leg: 0, questionId: "q", choice: choice, shown: area, pictureMs: 1, passage: passage)
+}
+
+@Test func aDoorGoesOutOnlyWithItsOwnPicture() async throws {
+  let p = try Phone()
+  // The picture it was seen in never went up: the web is not asked, and hears nothing of the answer.
+  _ = try await p.look(asking: true, door: false)
+  #expect(await p.server.question == nil)
+  await p.sender.decided(door(.scan))
+  await p.sender.decided(door(.scan, passage: "cantFit"))
+  #expect(await p.server.calls == ["map"])
+
+  let q = try Phone()
+  _ = try await q.look(asking: true, door: true)
+  #expect(await q.server.question == "q")
+}
+
+@Test func howAYesEndedComesAfterTheYes() async throws {
+  let p = try Phone()
+  _ = try await p.look(asking: true, door: true)
+  await p.server.refuse(1)
+  await p.sender.decided(door(.scan))
+  await p.sender.decided(door(.scan, passage: "cantFit"))
+  _ = try await p.look(asking: false)
+  #expect(await p.server.calls == ["map", "answer", "answer", "cantFit", "map"])
+}
+
+@Test func theEndOfAYesIsToldThroughTheLanding() async throws {
+  let p = try Phone()
+  _ = try await p.look(asking: true, door: true)
+  await p.sender.decided(door(.scan))
+  await p.server.go(online: false)
+  await p.sender.decided(door(.scan, passage: "cantFit"))
+  await p.server.go(online: true)
+  _ = try await p.look(asking: false, flight: .landing)
+  #expect(await p.server.calls == ["map", "answer", "cantFit"])
 }

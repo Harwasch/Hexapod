@@ -284,11 +284,12 @@
 
     var body: some View {
       FlightQuestionCard(
-        title: offer.question.text, name: area.name, cost: cost, small: small,
+        title: offer.text, name: area.name, cost: cost, small: small, door: offer.door != nil,
         no: { console.answer(.notNow, offer) }, yes: { console.answer(.scan, offer) },
         mute: { console.answer(.dontAsk, offer) }
       ) {
-        map
+        // The picture is of the door. The plan beside it shows exactly what a yes is about.
+        if offer.door == nil { map } else { map.frame(width: small ? 72 : 96) }
         if let picture = offer.picture?.cgImage {
           Color.clear.overlay {
             Image(decorative: picture, scale: 1).resizable().scaledToFill()

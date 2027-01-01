@@ -137,12 +137,13 @@
     static func neoMission(
       flow: DroneFlow, room: SpinRoom?, explorer: any DroneExploring,
       preview: PreviewSender?, advisor: (any MissionAdvisor)?,
-      map: (@Sendable () async -> (any MissionMap & Sendable)?)?
+      map: (@Sendable () async -> (any MissionMap & Sendable)?)?, doors: (any DoorWatch)?
     ) -> DroneMission {
       let aircraft = Neo2Drone(ble: PhoneBLE(), udp: PhoneUDP())
       return DroneMission(
         aircraft: aircraft, tracking: DroneTracker(cameraOffset: aircraft.profile.cameraOffset), explorer: explorer, decoder: PhoneHEVC(),
-        preview: preview, flow: flow, ceiling: room?.flightCeiling, advisor: advisor, map: map)
+        preview: preview, flow: flow, ceiling: room?.flightCeiling, advisor: advisor, map: map,
+        doors: doors)
     }
   }
 #endif

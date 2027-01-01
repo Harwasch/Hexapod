@@ -183,6 +183,12 @@
                 } else if let offer = console.display.offer, console.desk == nil {
                   LiveQuestion(console: console, offer: offer, small: small).id(offer.question.id)
                     .transition(reduced ? .identity : .opacity.animation(.easeOut(duration: 0.24)))
+                } else if let door = console.display.door {
+                  Label(door.text, systemImage: door.fits ? "clock" : "door.left.hand.open")
+                    .font(.instrument(.label, strong: true)).lineLimit(1).minimumScaleFactor(0.7)
+                    .padding(.horizontal, 18).frame(minHeight: 44).cameraGlass()
+                    .transition(.opacity).allowsHitTesting(false)
+                    .accessibilityIdentifier("drone.door")
                 } else if let notice = console.display.line {
                   Text(notice.rawValue).font(.instrument(.label, strong: true)).lineLimit(1)
                     .minimumScaleFactor(0.7).padding(.horizontal, 18).frame(minHeight: 44)
@@ -238,6 +244,11 @@
         var words = AttributedString(value.rawValue)
         words.accessibilitySpeechAnnouncementPriority = .high
         AccessibilityNotification.Announcement(words).post()
+      }
+      .onChange(of: console.display.door) { _, value in
+        guard let value, !value.fits else { return }
+        impact(.soft)
+        UIAccessibility.post(notification: .announcement, argument: value.text)
       }
       .onChange(of: console.tick) { _, _ in
         guard let previewStage else { return }
@@ -686,6 +697,18 @@
               Text("Missing").foregroundStyle(HexStyle.mute)
               Text(console.display.missing.joined(separator: " · ")).font(.instrument(.title))
             }.font(.instrument(.body)).frame(maxWidth: .infinity, alignment: .leading)
+          }
+          if stage == .swap && !console.display.leftOver.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+              Text("Left over").foregroundStyle(HexStyle.mute)
+              ForEach(console.display.leftOver.indices, id: \.self) { i in
+                let place = console.display.leftOver[i]
+                Label(
+                  place.name, systemImage: place.kind == .door ? "door.left.hand.open" : "mappin"
+                ).font(.instrument(.title))
+              }
+            }.font(.instrument(.body)).frame(maxWidth: .infinity, alignment: .leading)
+              .accessibilityElement(children: .combine).accessibilityIdentifier("drone.leftOver")
           }
           if stage == .swap && !console.display.closed.isEmpty {
             VStack(alignment: .leading, spacing: 6) {

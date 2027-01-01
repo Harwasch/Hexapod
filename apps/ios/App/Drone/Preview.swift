@@ -8,14 +8,19 @@ struct PreviewBudget: Sendable {
   private var weakUntil = -Double.infinity
 
   // Count the whole JSON message, including base64 expansion. Never bank unused seconds.
-  mutating func reserve(bytes: Int, frame: Double, now: Double, weak: Bool) -> Bool {
-    guard now >= previous, DroneFlow.fresh(frame, at: now), frame > lastFrame else { return false }
+  /// `last`: the one picture from the ground, which may be a few seconds old.
+  mutating func reserve(
+    bytes: Int, frame: Double, now: Double, weak: Bool, last: Bool = false
+  ) -> Bool {
+    guard now >= previous,
+      last ? (0...6).contains(now - frame) : DroneFlow.fresh(frame, at: now) && frame > lastFrame
+    else { return false }
     if weak { weakUntil = now + 3 }
     let slow = now < weakUntil
     guard (1...(slow ? 75_000 : 150_000)).contains(bytes), now - previous >= (slow ? 3 : 1)
     else { return false }
     previous = now
-    lastFrame = frame
+    lastFrame = max(lastFrame, frame)
     return true
   }
 }
@@ -107,7 +112,11 @@ actor PreviewSender: DronePreview {
   private var busy = false
   private var slowUntil = 0.0
   private var published: FlightBoard?
-  private var outcome: (answer: WebAnswer, until: Double)?
+  /// In order: how a yes ended comes after the yes.
+  private var outcomes = [(answer: WebAnswer, until: Double)]()
+  /// Doors the server shows, with the picture it took just before. Any other stays on the phone.
+  private var offered = Set<String>()
+  private var heard = Set<String>()
   private var tries = 0
   private var telling: Task<Void, Never>?
   init(
@@ -124,12 +133,14 @@ actor PreviewSender: DronePreview {
   /// The phone's own decision, sent for the web to show. The server's reply is not read: whoever it
   /// thinks was first, the phone has already acted.
   func decided(_ answer: WebAnswer) async {
-    outcome = (answer, ProcessInfo.processInfo.systemUptime + 30)
-    tries = 0
+    guard answer.pictureMs == nil || offered.contains(answer.questionId) else { return }
+    if outcomes.isEmpty { tries = 0 }
+    outcomes.append((answer, ProcessInfo.processInfo.systemUptime + 30))
     await tell()
   }
 
-  /// Once at once, then with the next pictures, and never after the question's own half minute.
+  /// Once at once, then with the next pictures, and never after the question's own half minute. How
+  /// a yes ended is worth telling through the landing too.
   private func tell() async {
     if let telling { return await telling.value }
     let task = Task { await deliver() }
@@ -139,25 +150,66 @@ actor PreviewSender: DronePreview {
   }
 
   private func deliver() async {
-    guard let (answer, until) = outcome else { return }
-    tries += 1
-    let sent: Data? =
-      if let body = try? JSONEncoder().encode(answer) {
-        try? await transport.send("POST", path: address + "/answer", body: body, seconds: 3)
-      } else { nil }
-    guard outcome?.answer == answer else { return }
-    if sent != nil || tries >= 4 || ProcessInfo.processInfo.systemUptime >= until { outcome = nil }
+    while let (answer, until) = outcomes.first {
+      let ending = answer.passage != nil
+      if ending && !heard.contains(answer.questionId) {
+        outcomes.removeFirst()
+        continue
+      }
+      tries += 1
+      let sent: Data? =
+        if let body = try? JSONEncoder().encode(answer) {
+          try? await transport.send("POST", path: address + "/answer", body: body, seconds: 3)
+        } else { nil }
+      guard outcomes.first?.answer == answer else { return }
+      if sent != nil { heard.insert(answer.questionId) }
+      guard
+        sent != nil || tries >= (ending ? 12 : 4)
+          || (!ending && ProcessInfo.processInfo.systemUptime >= until)
+      else { return }
+      outcomes.removeFirst()
+      tries = 0
+    }
+  }
+
+  func landed(frame: CameraFrame, pose: PoseEstimate, telemetry: Telemetry, leg: Int) async {
+    guard let sensorID, telemetry.flight == .grounded else { return }
+    let give = ProcessInfo.processInfo.systemUptime + 5
+    while ProcessInfo.processInfo.systemUptime < give {
+      let now = ProcessInfo.processInfo.systemUptime
+      // No picture: where it stands and that it stands is all there is to say.
+      if !busy,
+        let body = PreviewPacket.make(
+          sensorID: sensorID, sequence: sequence, leg: leg,
+          epoch: Date().timeIntervalSince1970 - (now - frame.time), frame: frame,
+          telemetry: telemetry, pose: PoseEstimate(time: frame.time, state: .lost), depth: nil,
+          jpeg: nil, weak: weak()),
+        budget.reserve(bytes: body.count, frame: frame.time, now: now, weak: weak(), last: true)
+      {
+        sequence += 1
+        _ = try? await transport.send("POST", path: "/drone/versions", body: body, seconds: 3)
+        break
+      }
+      try? await Task.sleep(for: .milliseconds(200))
+    }
+    for _ in 0..<3 where !outcomes.isEmpty {
+      await tell()
+      if !outcomes.isEmpty { try? await Task.sleep(for: .seconds(1)) }
+    }
   }
 
   func send(
     frame: CameraFrame, depth: DepthView?, pose: PoseEstimate, telemetry: Telemetry, leg: Int,
     board: FlightBoard?
   ) async -> WebAnswer? {
-    if let old = outcome?.answer, old.leg != leg || telemetry.flight != .flying { outcome = nil }
+    outcomes.removeAll {
+      $0.answer.leg != leg || (telemetry.flight != .flying && $0.answer.passage == nil)
+    }
     guard !busy else { return nil }
     busy = true
     defer { busy = false }
     let begin = ProcessInfo.processInfo.systemUptime
+    var taken: Int?
     guard DroneFlow.fresh(frame.time, at: begin) else { return nil }
     do {
       if sensorID == nil {
@@ -180,26 +232,36 @@ actor PreviewSender: DronePreview {
       sequence += 1
       _ = try await transport.send("POST", path: "/drone/versions", body: body, seconds: 3)
       if ProcessInfo.processInfo.systemUptime - begin > 1 { slowUntil = now + 10 }
+      taken = image == nil ? nil : Int(frame.time * 1000)
     } catch {
       slowUntil = begin + 10
       return nil
     }
     // The server ties the map to the picture it just took. Its reply carries a tap from the web.
-    guard var board, pose.state == .locked, telemetry.flight == .flying,
-      board.question != nil || board != published
-    else { return nil }
+    if outcomes.contains(where: { $0.answer.passage != nil }) { await tell() }
+    guard var board, pose.state == .locked, telemetry.flight == .flying else { return nil }
+    if let q = board.question, let ms = q.pictureMs, !offered.contains(q.id), ms != taken {
+      board.question = nil
+    }
+    guard board.question != nil || board != published else { return nil }
     // The server takes an answer only while it still shows the question, so that goes first. If it
     // never gets through, the next map simply no longer asks.
-    if outcome != nil { await tell() }
-    guard outcome == nil else { return nil }
+    func deciding() -> Bool { outcomes.contains { $0.answer.passage == nil } }
+    if deciding() { await tell() }
+    guard !deciding() else { return nil }
     let plain = board
     board.leg = leg
     board.sequence = sequence - 1
     guard let body = try? JSONEncoder().encode(board),
       let data = try? await transport.send(
         "PUT", path: address, body: body, seconds: 3)
-    else { return nil }
+    else {
+      // It may have arrived all the same. The next map settles what the server shows.
+      published = nil
+      return nil
+    }
     published = plain
+    if let q = plain.question, q.pictureMs != nil { offered.insert(q.id) }
     let answer = try? JSONDecoder().decode(WebAnswer.Board.self, from: data).answer
     return answer?.leg == leg ? answer : nil
   }
