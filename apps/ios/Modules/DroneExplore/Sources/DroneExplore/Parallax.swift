@@ -189,7 +189,7 @@ struct Parallax {
 
   mutating func best(
     pose: PoseEstimate, packet: Telemetry, profile: DroneProfile, now: Double, survey: Survey,
-    box: Point, back: Point, remaining: Double, price: Double, excluded: [Point]
+    box: Point, back: Point, remaining: Double, price: Double, excluded: [Point], home: Point? = nil
   ) -> ParallaxLeg? {
     let lens = profile.lens
     let map = survey.volume
@@ -298,6 +298,13 @@ struct Parallax {
               from: end, yaw: heading, pitch: pitch, lens: lens)
             let fraction = Double(retained.count) / Double(points.count)
             let score = gain * fraction * (0.5 + support.score) / seconds
+            if let home {
+              guard score > ((pitch < oblique ? steeper?.score : best?.score) ?? 0),
+                let pair = RoomReturn(from: end, home: home, box: box, map: map),
+                RoomReturn(from: end + unit * corridor.stop, home: home, box: box, map: map) != nil,
+                FlightBudget.canSurvey(remaining: remaining, returnSeconds: max(price, pair.seconds),
+                  detour: seconds) else { continue }
+            }
             let leg = ParallaxLeg(
               start: p, end: end, aim: aim, pitch: pitch, speed: speed,
               score: score, samples: retained, corridor: corridor)

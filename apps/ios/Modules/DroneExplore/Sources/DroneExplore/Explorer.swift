@@ -39,6 +39,7 @@ public actor DroneExplorer: DroneExploring {
   private var pass: WidePass?
   private var plan: MissionPlan?
   private var routeHome = [Point]()
+  private var alternate: RoomReturn?
   private var exhaustion = Double.infinity
   private var lastOrder: UInt64?
   private var survey: Survey?
@@ -234,6 +235,7 @@ public actor DroneExplorer: DroneExploring {
     interval = 0.1
     rejectedAt = nil
     budget = nil
+    alternate = nil
     returnSeconds = FlightBudget.touchdown
     routeHome = [home]
     exhaustion = .infinity
@@ -615,6 +617,43 @@ public actor DroneExplorer: DroneExploring {
   }
 
   public func wish(pose: PoseEstimate, telemetry t: Telemetry, now: Double) -> FlightWish {
+    let request = steer(pose: pose, telemetry: t, now: now)
+    // Check the *shaped* command too. Guidance, quantised bends and
+    // close looks can leave the straight line used to select a station.
+    guard trackerAware, pass == nil, transit == nil, crossed.isEmpty,
+      !returning, !mandatoryReturn, !landing, !pendingLanding, !inspectingPad,
+      t.flight == .flying,
+      pose.camera != nil, pose.forApproach(at: now), let p = pose.body?.position,
+      let profile, let map = survey?.volume, !routeHome.isEmpty,
+      request.velocity.length > 0 || (request.gimbalPitch ?? 0) < 0
+    else { return request }
+    let box = routeBox(pose, profile: profile, now: now)
+    let live = BrakeSweep(pose: pose, telemetry: t, profile: profile, launch: map.launch, now: now)
+    let velocity = request.velocity
+    var stop = p
+    if velocity.length > 0 {
+      guard let live else {
+        sentMove = false
+        drift.brake()
+        return .init(phase: .hover)
+      }
+      stop += velocity * (live.motion(at: velocity.length).stop / velocity.length)
+    }
+    guard let pair = RoomReturn(from: p, home: home, box: box, map: map),
+      let future = RoomReturn(from: stop, home: home, box: box, map: map),
+      (budget ?? 0) > max(pair.seconds, future.seconds) + 15
+    else {
+      if let target, !positioning { deferStation(target, reason: "last return", now: now) }
+      sentMove = false
+      drift.brake()
+      return .init(phase: .hover, gimbalPitch: 0)
+    }
+    alternate = pair
+    returnSeconds = max(returnSeconds, pair.seconds, future.seconds)
+    return request
+  }
+
+  private func steer(pose: PoseEstimate, telemetry t: Telemetry, now: Double) -> FlightWish {
     positioning = false
     photographing = false
     sentMove = false
@@ -887,6 +926,8 @@ public actor DroneExplorer: DroneExploring {
           if let price {
             return !parallax.opposes(aim, at: now)
               && price.permits(from: p, to: node, in: map)
+              && RoomReturn(from: node, home: home, box: routeBox(pose, profile: profile, now: now),
+                map: map) != nil
               && sweep.speed(along: aim / aim.length, request: cruise, in: map) >= cruise
               && FlightBudget.canSurvey(
                 remaining: remaining, returnSeconds: returnSeconds,
@@ -1041,7 +1082,8 @@ public actor DroneExplorer: DroneExploring {
         if let leg = parallax.best(
           pose: pose, packet: t, profile: profile, now: now, survey: survey, box: surveyBox,
           back: back, remaining: remaining, price: returnSeconds,
-          excluded: deferredStations.map(\.position) + deferredStations.compactMap(\.node))
+          excluded: deferredStations.map(\.position) + deferredStations.compactMap(\.node),
+          home: home)
         {
           endSearch()
           parallax.commit(leg, now: now)
@@ -1288,6 +1330,9 @@ public actor DroneExplorer: DroneExploring {
       returnSeconds =
         FlightBudget.travel(from: p, path: routeHome) + FlightBudget.touchdown + abs(
           (routeHome.last ?? home).y - home.y) / 0.18
+    } else if let saved = alternate?.survivor(from: p, box: box, map: map) {
+      routeHome = saved
+      returnSeconds = FlightBudget.travel(from: p, path: saved) + FlightBudget.touchdown
     } else if let above = map.padApproach(from: p, home: home, box: box) {
       routeHome = [above]
       returnSeconds =
@@ -1396,7 +1441,11 @@ public actor DroneExplorer: DroneExploring {
     {
       return step
     }
-    if trackerAware && !returning && !widening && pose.source == .camera && pose.camera != nil
+    // Do not start the optional steep pad manoeuvre while surveying
+    // a room. A warning directly under the pad affects BOTH paths.
+    if trackerAware && !returning && !widening && t.attitude == nil
+      && RoomReturn(from: p, home: home, box: box, map: map) != nil
+      && pose.source == .camera && pose.camera != nil
       && map.fits(p, surveyBox)
       && pose.velocity != nil && t.velocity != nil && t.gimbalPitch != nil
       && remaining > returnSeconds + 70
