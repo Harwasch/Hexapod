@@ -50,6 +50,14 @@ D's last recorded return reason was “no progress”. The requested time
 limit stopped the run. E visited 19 viewpoints and landed 1.17 cm from
 the pad. The room is the frozen starting outline, 330 of 540 target cells.
 
+Offline replay of those saved ticks gives the following legacy / reachable-v1
+scores. Both use the home 3 target counts and unreachable shares above.
+
+| Arm                | Home 3D         | Room 3D         | Home coarse     | Room coarse     | Home close      | Room close      |
+| ------------------ | --------------- | --------------- | --------------- | --------------- | --------------- | --------------- |
+| D                  | 19.28% / 19.26% | 26.34% / 26.31% | 22.22% / 28.17% | 36.36% / 36.36% | 12.96% / 16.43% | 21.21% / 21.21% |
+| E, horizontal pass | 39.32% / 39.29% | 40.00% / 39.96% | 77.04% / 97.65% | 98.48% / 98.48% | 72.41% / 91.78% | 91.21% / 91.21% |
+
 ## What can reach 90%
 
 The original horizontal scorer counts the full rectangle. Every sight
