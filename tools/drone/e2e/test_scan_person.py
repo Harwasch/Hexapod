@@ -63,3 +63,50 @@ def test_unready_phone_cannot_authorize_launch(tmp_path):
         file.write_text(json.dumps(dict(record, events=[event | bad])))
         with pytest.raises(ValueError, match="scan"):
             batch.scan_row(tmp_path, {})
+
+
+def test_move_is_opt_in_and_requires_a_recorded_request(tmp_path, monkeypatch):
+    seen = []
+
+    def launch(command, **kwargs):
+        seen.append(kwargs["env"]["SORTIE_SCAN_PERSON"])
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(batch.subprocess, "run", launch)
+    folder = batch.fly(tmp_path, "factory:14", 11, scan_person="move")
+    assert seen == ["move"]
+    move = {
+        "action": "Move pad",
+        "prompt": "Move pad",
+        "frames": 32,
+        "check": "Face nearby texture",
+        "finished": 57,
+        "padFrom": [2, 0.06, -5],
+        "padTo": [2, 0.06, -3.5],
+    }
+    ready = {
+        "check": "Ready",
+        "prompt": "Ready",
+        "action": "ready",
+        "frames": 0,
+        "finished": 57,
+    }
+    file = folder / "scan.json"
+    record = {"policy": "move", "events": [move, ready], "ready": True}
+    file.write_text(json.dumps(record))
+    ticks = folder / "ticks.jsonl"
+    ticks.write_text(json.dumps({"truth": move["padFrom"]}))
+    with pytest.raises(ValueError, match="start"):
+        batch.scan_row(folder, {})
+    ticks.write_text(json.dumps({"truth": move["padTo"]}))
+    moves = []
+    assert "move" in batch.scan_row(folder, {"launch": 1.25}, moves)
+    file.write_text(json.dumps(dict(record, events=[ready])))
+    batch.scan_row(folder, {}, moves)
+    assert batch.move_summary(moves) == (
+        "Pad policy move · 2 records · asked 1 · moved 1 · ready 2 · took off 1/2 · took off after moving 1"
+    )
+    for bad in [{"padTo": move["padFrom"]}, {"prompt": "Step right"}, {"frames": 0}]:
+        file.write_text(json.dumps(dict(record, events=[move | bad, ready])))
+        with pytest.raises(ValueError, match="pad"):
+            batch.scan_row(folder, {})

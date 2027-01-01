@@ -20,7 +20,7 @@ extension SpinScan {
 struct Site {
   private(set) var world: SimulatedWorld
   // Occupants can obscure room surfaces, never become coverage targets.
-  let unoccupied: SimulatedWorld
+  private(set) var unoccupied: SimulatedWorld
   let passage: Passage?
   // The spin frame has no geodetic reference. The simulated compass puts the
   // east-west boundary of the south pasture through the east barn approach.
@@ -114,6 +114,16 @@ struct Site {
       }
   }
 
+  func placed(for scan: SpinScan) throws -> Site {
+    let p = scan.launch.position
+    if p == world.launch.position { return self }
+    var site = self
+    site.world = try world.launching(at: [p.x, p.z])
+    site.unoccupied = try unoccupied.launching(at: [p.x, p.z])
+    guard site.world.launch == scan.launch else { throw DroneFailure.refused("Moved pad") }
+    return site
+  }
+
   func spin() -> SpinScan {
     var world = self.world
     if passage == .doorway { world.closeDoor() }
@@ -145,6 +155,11 @@ struct Site {
         }
       }
     }
+    return Self.lowerPhone(in: world, after: scan)
+  }
+
+  static func lowerPhone(in world: SimulatedWorld, after initial: SpinScan) -> SpinScan {
+    var scan = initial
     // Lower the simulated phone to the pad before placing the aircraft.
     // Keep the same LiDAR range limit, even on the open property.
     for i in 0...5 {

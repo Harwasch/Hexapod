@@ -990,16 +990,41 @@ prompt the person waits 0.6–1.2 s, raises the phone once and takes a 45 cm
 side step in one second. One draw in eight reverses the step. These are
 seeded assumptions. Each move must clear the floor boundary and the whole
 body sweep. The tracker checks the accumulated phone pictures after each
-step. The person cannot move the pad. Unresolved advice expires at 60 s
+step. The default keeps the pad fixed. Unresolved advice expires at 60 s
 from the start of the spin. The aircraft clock starts separately.
 
-Use `--scan-person ignore` to keep just the original pictures. In both
+Use `--scan-person move` to follow the same steps and respond to **Move pad**.
+The person returns to the pad, then carries it 1.5 m back, trying left,
+right and forward in order if blocked. Both walks need full body clearance.
+The first valid spot must pass the simulator's original placement test,
+including bounds, ground height and the 1.5 m lift with 0.5 m half extents.
+The person walks at 1 m/s and spends a second each on pickup and placement.
+The 60 s budget must also cover a fresh standard simulator spin and six
+lowering views (32 frames over 15.5 s at 2 Hz). The shorter retry omits
+the extended shaft views. Old observations are discarded, and phone
+registration restarts at the new mark. The scanner, mission, aircraft and
+landing reference use the new pad. The same tracker and guard checks apply.
+The report counts requests and moves separately and checks the final
+`padTo` against the first aircraft tick.
+
+Use `--scan-person ignore` to keep just the original pictures. In all
 modes a refused scan stays on the ground. A ready scan still needs the
 live stationary lock and guard approval. `scan.json` records prompts,
 actions, phone times, positions in metres and the number of added pictures.
 The phone table in `summary.md` links each record to its flight. For paired
 starts use fresh roots and `factory:1-18 ranch:1-18 --seconds 11`. These
 short runs measure launch only and deliberately fail whole-flight gates.
+
+To repeat the 75 s factory comparison with relocation in a fresh cloud root,
+run the following from the checkout. Read the **Pad policy move** line even
+if the battery gates fail. Check for 18 records before comparing counts.
+
+```bash
+python3 tools/drone/e2e/batch.py "$OUT/move" factory:1-18 --seconds 75 --jobs 4 \
+  --guard 1d917cd54 --tracker 165ab6ec4 --explorer f66b93ba7 --simulator f302b3e0a \
+  --ground 829b2b1cb --land-person yes:4 --walls own --readings realistic --scan-person move
+grep 'Pad policy move' "$OUT/move/summary.md"
+```
 
 ## Landing trace · Simulated
 

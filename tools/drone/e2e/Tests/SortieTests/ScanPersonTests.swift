@@ -85,3 +85,49 @@ private func blankScan(_ world: SimulatedWorld) -> SpinScan {
     #expect(ignored.events.first?.action == "ignored")
   }
 }
+
+@Test func phoneMovesOnlyOnRequestAndStartsFreshAtTheValidatedPad() throws {
+  let site = try Site("factory", seed: 14)
+  let world = site.world
+  var scan = blankScan(world)
+  var person = ScanPerson(policy: .move, world: world, time: 23)
+  #expect(person.respond(check: .texture, step: .left, world: world, scan: &scan))
+  #expect(scan.launch == world.launch)
+  #expect(person.respond(check: .texture, step: .relocate, world: world, scan: &scan))
+  let moved = try site.placed(for: scan)
+  let expected = try world.launching(at: [2, -3.5])
+  #expect(moved.world.launch == expected.launch)
+  #expect(moved.unoccupied.launch == expected.launch)
+  #expect(moved.world.boxes.count == world.boxes.count)
+  let event = try #require(person.events.last)
+  #expect(event.prompt == "Move pad" && event.action == event.prompt)
+  #expect(event.padFrom == world.launch.position && event.padTo == expected.launch.position)
+  #expect(event.asked < event.reacted && event.finished > event.reacted + 19)
+  #expect(scan.keyframes.count == 32 && event.frames == 32)
+  #expect(scan.keyframes.first?.picture.time == 0 && scan.keyframes.last?.picture.time == 15.5)
+  let lowered = SimulatedWorld.pose(
+    at: expected.launch.position + P(0.008, 1.205 - 0.24 * 5.0, 0.008), yaw: 0)
+  #expect(scan.keyframes.last?.depth.camera == expected.phonePose(lowered, time: 15.5))
+  #expect(!person.ready)
+  #expect(person.respond(check: .texture, step: .right, world: moved.world, scan: &scan))
+  let next = try #require(scan.keyframes.dropFirst(32).first)
+  #expect(next.picture.time > 15.5 && next.picture.time < 20)
+}
+
+@Test func phoneChecksTheCarryPathAndLeavesAnUnfinishedScanGrounded() throws {
+  var world = try Site("factory", seed: 14).world
+  let pad = world.launch.position
+  world.movePerson(to: pad + P(0, 0, 0.75))
+  var person = ScanPerson(policy: .move, world: world, time: 34)
+  var scan = blankScan(world)
+  #expect(person.respond(check: .texture, step: .relocate, world: world, scan: &scan))
+  #expect(scan.launch.position == P(0.5, pad.y, -5))
+  for policy in [ScanPerson.Policy.follow, .ignore, .move] {
+    var late = ScanPerson(policy: policy, world: world, time: 45)
+    var original = blankScan(world)
+    #expect(!late.respond(check: .texture, step: .relocate, world: world, scan: &original))
+    #expect(!late.ready && original.launch == world.launch && original.keyframes.isEmpty)
+    let expected = policy == .move ? "timeout" : policy == .follow ? "pad fixed" : "ignored"
+    #expect(late.events.last?.action == expected)
+  }
+}

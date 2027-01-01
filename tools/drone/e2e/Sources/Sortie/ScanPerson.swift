@@ -6,13 +6,14 @@ import Foundation
 /// Simulated phone time starts with the first spin image. It never consumes
 /// aircraft battery. Only measured phone frames go to the tracker and map.
 struct ScanPerson: Encodable {
-  enum Policy: String, Encodable { case follow, ignore }
+  enum Policy: String, Encodable { case follow, ignore, move }
 
   struct Event: Encodable {
     let check, prompt, action: String
     let asked, reacted, finished: Double
     let from, to: P
     let frames: Int
+    let padFrom, padTo: P?
   }
 
   private enum CodingKeys: CodingKey { case policy, events, ready }
@@ -24,6 +25,7 @@ struct ScanPerson: Encodable {
   private var position: P
   private var random: UInt64
   private var lifted = false
+  private var scanStart = 0.0
 
   init(policy: Policy, world: SimulatedWorld, time: Double) {
     self.policy = policy
@@ -56,27 +58,66 @@ struct ScanPerson: Encodable {
     }
   }
 
+  // Carry the pad back from the original view, or to the side when blocked.
+  // Pick the first walkable, physically valid site before taking any pictures.
+  private mutating func relocate(in world: SimulatedWorld, scan: inout SpinScan) -> String {
+    let pad = world.launch.position
+    guard Self.walkable(world, from: position, to: pad) else { return "pad blocked" }
+    let offsets: [SIMD2<Double>] = [[0, 1.5], [-1.5, 0], [1.5, 0], [0, -1.5]]
+    for delta in offsets {
+      let spot = SIMD2(pad.x, pad.z) + delta
+      guard let next = try? world.launching(at: spot),
+        Self.walkable(world, from: pad, to: next.launch.position)
+      else { continue }
+      // 1 m/s, a second each to pick up and put down. A fresh standard
+      // phone spin plus lowering takes 15.5 s at the original 2 Hz.
+      let start = time + hypot(position.x - pad.x, position.z - pad.z)
+        + hypot(delta.x, delta.y) + 2
+      guard start + 15.5 <= 60 else { return "timeout" }
+      let fresh = Site.lowerPhone(in: next, after: next.spinScan())
+      guard let end = fresh.keyframes.last?.picture.time, start + end <= 60 else {
+        return "timeout"
+      }
+      scan = fresh
+      scanStart = start
+      time = start + end
+      position = next.launch.position + P(0.008, 0.005, 0.008)
+      lifted = false
+      return "Move pad"
+    }
+    return "pad blocked"
+  }
+
   mutating func respond(
     check: DroneTracker.StartCheck, step: DroneTracker.SpinStep?,
     world: SimulatedWorld, scan: inout SpinScan
   ) -> Bool {
     let from = position, asked = time, count = scan.keyframes.count
+    let pad = scan.launch.position
     var reacted = time
     var action = "ready"
     defer {
+      let moved = scan.launch.position != pad
       events.append(Event(
         check: check.rawValue, prompt: step?.rawValue ?? check.rawValue, action: action,
         asked: asked, reacted: reacted, finished: time, from: from, to: position,
-        frames: scan.keyframes.count - count))
+        frames: scan.keyframes.count - (moved ? 0 : count),
+        padFrom: moved ? pad : nil, padTo: moved ? scan.launch.position : nil))
     }
     ready = check.goodEnough
     if ready { return false }
-    guard policy == .follow else {
+    guard policy != .ignore else {
       action = "ignored"
       return false
     }
     reacted = min(60, time + Double(6 + draw() % 7) / 10)
     time = reacted
+    if step == .relocate && policy == .move {
+      action = relocate(in: world, scan: &scan)
+      if action == "Move pad" { return true }
+      time = 60
+      return false
+    }
     guard let step, step != .relocate else {
       action = step == .relocate ? "pad fixed" : "no step"
       time = 60
@@ -111,14 +152,14 @@ struct ScanPerson: Encodable {
       for _ in 0..<4 {
         position.y += 0.275
         time += 0.5
-        scan.keyframes.append(capture(position, time))
+        scan.keyframes.append(capture(position, time - scanStart))
       }
       lifted = true
     }
     for _ in 0..<2 {
       position += P(dx, world.slope * dx, 0) / 2
       time += 0.5
-      scan.keyframes.append(capture(position, time))
+      scan.keyframes.append(capture(position, time - scanStart))
     }
     return true
   }
@@ -134,6 +175,10 @@ struct ScanPerson: Encodable {
     }
     var person = ScanPerson(policy: policy, world: world, time: last.picture.time)
     repeat {
+      if scan.launch != world.launch {
+        let p = scan.launch.position
+        world = try world.launching(at: [p.x, p.z])
+      }
       do {
         try tracker.begin(scan: scan.padSpin, profile: profile)
       } catch DroneFailure.refused where tracker.spinStep != nil {

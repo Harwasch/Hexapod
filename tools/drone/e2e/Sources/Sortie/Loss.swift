@@ -246,14 +246,14 @@ final class LossFlight {
   private let codec: Codec
   private var sensor: VirtualCamera
   private var seed: UInt64
-  private let main = DroneTracker(), raw = DroneTracker()
+  private let main: DroneTracker, raw = DroneTracker()
   private let drone: SimulatedDrone
   private let controls = MissionControls(aircraftCeiling: 15, legalCeiling: 12, tieError: 0)
   private var guardCore: FlightGuardCore
   private var latest = PoseEstimate(time: 0, state: .searching)
   private var pending = [Pending]()
   private var launch: Double?
-  private var scanReady = false
+  private let scanReady: Bool
   private var plan: Footprint
   private var room: RoomCoverage?
   private var surface: Surface?
@@ -282,7 +282,38 @@ final class LossFlight {
     private var seekingPad = false
   #endif
 
-  init(_ site: Site, directory: String, python: String, script: String) throws {
+  static func fly(_ initial: Site, directory: String, python: String, script: String) async throws {
+    // Resolve the actual launch before creating the aircraft or confirming
+    // any mission. Both the map and tracker must start with this scan.
+    let main = DroneTracker()
+    let scan: SpinScan
+    let scanReady: Bool
+    if let value = ProcessInfo.processInfo.environment["SORTIE_SCAN_PERSON"] {
+      guard let policy = ScanPerson.Policy(rawValue: value) else {
+        throw DroneFailure.refused("Invalid phone scan policy")
+      }
+      let (result, record) = try await ScanPerson.prepare(
+        initial, policy: policy, tracker: main, profile: SimulatedWorld.profile)
+      scan = result
+      scanReady = record.ready
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+      try encoder.encode(record).write(to: URL(fileURLWithPath: directory + "/scan.json"))
+    } else {
+      scan = initial.spin()
+      try await main.begin(scan: scan.padSpin, profile: SimulatedWorld.profile)
+      scanReady = true
+    }
+    let flight = try LossFlight(
+      initial.placed(for: scan), directory: directory, python: python, script: script,
+      tracker: main, ready: scanReady)
+    try await flight.run(scan: scan)
+  }
+
+  private init(
+    _ site: Site, directory: String, python: String, script: String,
+    tracker: DroneTracker, ready: Bool
+  ) throws {
     guard
       let mode = DeliveryMode(
         rawValue: ProcessInfo.processInfo.environment["SORTIE_MODE"] ?? "phone")
@@ -291,6 +322,9 @@ final class LossFlight {
     }
     journey = try Journey(directory)
     self.mode = mode
+    main = tracker
+    scanReady = ready
+    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     self.site = site
     #if SORTIE_PEOPLE
       occupants = PeopleAudit(site.world)
@@ -329,7 +363,6 @@ final class LossFlight {
     #endif
     plan = Footprint(site.unoccupied)
     surface = site.world.home < 8 ? Surface(site.unoccupied) : nil
-    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
   }
 
   private func confirm() throws -> Mission {
@@ -625,24 +658,11 @@ final class LossFlight {
     pending.last?.row.direct = Fix(result.pose, snapshot.state.truth, result.landmarks)
   }
 
-  func run(explorer: isolated DroneExplorer = DroneExplorer()) async throws {
+  private func run(
+    scan: SpinScan, explorer: isolated DroneExplorer = DroneExplorer()
+  ) async throws {
     let mission = try confirm()
     room = RoomCoverage(plan, site: site, mission: mission)
-    let scan: SpinScan
-    if let value = ProcessInfo.processInfo.environment["SORTIE_SCAN_PERSON"] {
-      guard let policy = ScanPerson.Policy(rawValue: value) else {
-        throw DroneFailure.refused("Invalid phone scan policy")
-      }
-      let (result, record) = try await ScanPerson.prepare(
-        site, policy: policy, tracker: main, profile: drone.profile)
-      scan = result
-      scanReady = record.ready
-      try encoder.encode(record).write(to: URL(fileURLWithPath: directory + "/scan.json"))
-    } else {
-      scan = site.spin()
-      try await main.begin(scan: scan.padSpin, profile: drone.profile)
-      scanReady = true
-    }
     #if SORTIE_OPENINGS
       guard let script = ProcessInfo.processInfo.environment["SORTIE_OWNER"] else {
         throw DroneFailure.refused("Missing owner")

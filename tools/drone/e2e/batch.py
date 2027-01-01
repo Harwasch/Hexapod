@@ -179,7 +179,7 @@ def fly(
         raise ValueError("Invalid flight name")
     survey = site in ("survey", "survey-camera", "survey-gps", "straight")
     if scan_person is not None and (
-        scan_person not in ("follow", "ignore") or survey or story
+        scan_person not in ("follow", "ignore", "move") or survey or story
     ):
         raise ValueError("Scan person needs a guarded battery")
     if thin not in ("dark", "wall") or (
@@ -378,7 +378,7 @@ def landing_row(folder, ending):
     return f"| [{folder.name}]({folder.name}/landing.json) | {policy} | {count} | {point(asked)} | {response} | {point(down)} |"
 
 
-def scan_row(folder, outcome):
+def scan_row(folder, outcome, moves=None):
     policy = treatment(folder, "scan-person", None)
     if policy is None:
         return None
@@ -386,6 +386,15 @@ def scan_row(folder, outcome):
     events = record["events"]
     if not events or record["policy"] != policy:
         raise ValueError("Missing or mismatched phone scan")
+    changed = [e for e in events if e.get("action") == "Move pad"]
+    for event in changed:
+        if (
+            policy != "move"
+            or event["prompt"] != "Move pad"
+            or not event["frames"]
+            or event["padFrom"] == event["padTo"]
+        ):
+            raise ValueError("Invalid pad move")
     last = events[-1]
     launched = outcome.get("launch")
     if (
@@ -395,10 +404,35 @@ def scan_row(folder, outcome):
         or (policy == "ignore" and (len(events) != 1 or last["frames"]))
     ):
         raise ValueError("Invalid phone scan or launch")
+    if changed:
+        with (folder / "ticks.jsonl").open() as ticks:
+            if json.loads(ticks.readline())["truth"] != changed[-1]["padTo"]:
+                raise ValueError("Aircraft did not start on moved pad")
+    if policy == "move" and moves is not None:
+        moves.append(
+            {
+                "asked": any(e["prompt"] == "Move pad" for e in events),
+                "moved": bool(changed),
+                "ready": record["ready"],
+                "launched": launched is not None,
+                "after": bool(changed) and launched is not None,
+            }
+        )
     lift = "—" if launched is None else f"{launched:.2f}"
     return (
         f"| [{folder.name}]({folder.name}/scan.json) | {policy} | {events[0]['prompt']} "
         f"| {sum(e['frames'] for e in events)} | {last['finished']:.2f} | {last['prompt']} | {lift} |"
+    )
+
+
+def move_summary(moves):
+    def count(key):
+        return sum(m[key] for m in moves)
+
+    return (
+        f"Pad policy move · {len(moves)} records · asked {count('asked')} · "
+        f"moved {count('moved')} · ready {count('ready')} · "
+        f"took off {count('launched')}/{len(moves)} · took off after moving {count('after')}"
     )
 
 
@@ -532,6 +566,7 @@ def report(out, keys, stall):
     personal = []
     people_rows = {}
     scans = []
+    moves = []
     quality = [
         "| Flight | Readings | No gain | Views/min | " + precision.HEADER + " |",
         "|---|---|" + "---:|" * 9,
@@ -547,7 +582,7 @@ def report(out, keys, stall):
                     raise ValueError("Missing required owner record")
                 if (out / name / "people-script.json").exists():
                     people_rows[name] = encounters.audit(out / name)
-                if row := scan_row(out / name, s):
+                if row := scan_row(out / name, s, moves):
                     scans.append(row)
                 if row := landing_row(out / name, s["end"]):
                     personal.append(row)
@@ -606,6 +641,8 @@ def report(out, keys, stall):
             "|---|---|---|---:|---:|---|---:|",
             *scans,
         ]
+    if moves:
+        lines += ["", move_summary(moves)]
     if personal:
         lines += [
             "",
@@ -699,8 +736,8 @@ def main():
     )
     parser.add_argument(
         "--scan-person",
-        choices=("follow", "ignore"),
-        help="Follow phone prompts for up to 60 seconds (default) or keep the original scan.",
+        choices=("follow", "ignore", "move"),
+        help="Follow steps with a fixed pad (default), also move it on request, or ignore prompts.",
     )
     parser.add_argument(
         "--owner",
