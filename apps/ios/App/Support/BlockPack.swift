@@ -16,7 +16,7 @@ struct Block: Sendable {
   }
 
   let id, parent: Int
-  let children: [Int]
+  var children: [Int]
   let error: Double
   let box: Box
   let geometry: Double

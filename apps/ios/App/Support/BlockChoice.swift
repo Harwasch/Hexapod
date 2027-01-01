@@ -2,7 +2,7 @@ import Foundation
 
 /// The web viewer's choose.ts. Both viewers answer to the same camera paths.
 struct BlockChoice: Sendable {
-  struct View: Decodable, Sendable {
+  struct View: Decodable, Equatable, Sendable {
     let eye: SIMD3<Double>
     let planes: [SIMD4<Double>]
     let pixels: Double

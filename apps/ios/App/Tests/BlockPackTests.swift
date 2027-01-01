@@ -25,16 +25,21 @@ private func tile(box: String = "[3,-7,4.5,2,0,0,0,4,0,0,0,2.5]", error: String 
 
 /// The same 16 m floor as choose.test.ts, four bytes per block in breadth-first order.
 func blockFloor(_ depth: Int = 4) throws -> [Block] {
+  try BlockPack.readIndex(floorIndex(depth))
+}
+
+func floorIndex(_ depth: Int, rootGPU: Double? = nil) -> Data {
   func floorTile(_ depth: Int, _ id: Int, _ x: Double, _ z: Double, _ size: Double, _ error: Double) -> String {
     let h = size / 2
     let children = depth == 0 ? [] : (0..<4).map { i in
       floorTile(depth - 1, id * 4 + i + 1, x + Double(i % 2) * h, z + Double(i / 2) * h, h, error / 2)
     }
+    let gpu = (id == 0 ? rootGPU : nil) ?? (512.0 * 512 * (4.0 / 3) + 1000)
     return tile(box: "[\(x + h),\(-(z + h)),0.05,\(h),0,0,0,\(h),0,0,0,0.05]",
       error: depth == 0 ? "0" : String(error), at: "[\(id * 4),4]",
-      gpu: String(512.0 * 512 * (4.0 / 3) + 1000), textures: #"[[512,512,"ktx2"]]"#, children: children)
+      gpu: String(gpu), textures: #"[[512,512,"ktx2"]]"#, children: children)
   }
-  return try BlockPack.readIndex(pack(floorTile(depth, 0, 0, 0, 16, 0.016)))
+  return pack(floorTile(depth, 0, 0, 0, 16, 0.016))
 }
 
 @Test func blockPackReadsOnlyTheIndexAndTurnsBoxesToYUp() throws {

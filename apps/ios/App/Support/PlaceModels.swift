@@ -104,11 +104,13 @@ actor PlaceModelStore {
   static let interval: TimeInterval = 45
 
   private let root: URL
+  var blocks: BlockStore
   private let fetch: Fetch
   private var checked = [UUID: Date]()
 
-  init(cache: URL, fetch: @escaping Fetch = PlaceModelStore.download) {
+  init(cache: URL, blockLimit: Int = 500 << 20, fetch: @escaping Fetch = PlaceModelStore.download) {
     root = cache.appendingPathComponent(Self.folder)
+    blocks = BlockStore(root: root, limit: blockLimit)
     self.fetch = fetch
   }
 
@@ -216,6 +218,7 @@ actor PlaceModelStore {
 
   func forget(_ scene: UUID) {
     checked[scene] = nil
+    blocks.forget(scene)
     try? FileManager.default.removeItem(at: directory(scene))
   }
 
