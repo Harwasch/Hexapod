@@ -19,7 +19,7 @@ export function written(answer, typed) {
     const line = number ? `${number} ${street}` : street;
     return `${line}, ${town}, ${state} ${p.postcode ?? ""}`.trim();
   });
-  return [...new Set(all.filter(Boolean))].slice(0, 5);
+  return [...new Set(all.filter(Boolean))].slice(0, 4);
 }
 
 /** Makes a text field offer them in the list beside it. */

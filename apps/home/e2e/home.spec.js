@@ -589,6 +589,11 @@ test("offers US addresses while typing, by touch and by keyboard", async ({ page
     "1 Main Street, Springfield, OR 97478",
   ]);
   await expect(list).toBeInViewport({ ratio: 1 });
+  // On a phone it also has to end above the keyboard, which takes about half the height.
+  if (await page.evaluate(() => matchMedia("(pointer: coarse) and (max-width: 500px)").matches))
+    await expect
+      .poll(() => list.evaluate((e) => e.getBoundingClientRect().bottom / innerHeight))
+      .toBeLessThan(0.52);
   expect(await sideways(page)).toBeLessThanOrEqual(0);
   await field.press("ArrowDown");
   await field.press("Enter"); // takes the address, and does not send the form
@@ -614,6 +619,7 @@ test("says so when an address is not in the United States", async ({ page }) => 
   await page.goto("/#drone-scan");
   await fill(page);
   await page.getByLabel("US address").fill("10 Downing Street, London");
+  await page.getByLabel("US address").press("Tab"); // not in the list, and taken all the same
   await page.locator("#send").click();
   await expect(page.locator("#trouble")).toHaveText(
     "Please enter a full US address, with city and state.",

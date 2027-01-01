@@ -1074,7 +1074,7 @@ dialog {
 }
 .seek {
   position: relative;
-  scroll-margin-top: 76px;
+  scroll-margin-top: 14px;
   grid-column: 1/-1;
 }
 #found {
@@ -1103,6 +1103,15 @@ dialog {
 @media (hover: hover) {
   #found li[role="option"]:hover {
     background: #ffffff1a;
+  }
+}
+/* room to bring the field and its list up above a phone's keyboard */
+@media (pointer: coarse) {
+  .lines:has(#found:not([hidden])) {
+    margin-bottom: 50svh;
+  }
+  #found li {
+    padding: 9px 12px;
   }
 }
 #found .from {
