@@ -1722,10 +1722,13 @@ struct ProvedDrift: Sendable {
     for i in [0, 2] {
       var lo = -Double.infinity, hi = Double.infinity, sure = 0.0
       for old in places.dropLast().reversed() {
-        let dt = last.time - old.time, own = last.steered[i] - old.steered[i]
+        let dt = last.time - old.time
+        // Of the newest command anything from nothing to 0.35 s is missing.
+        let lag = 0.175 * (last.command[i] - old.command[i])
+        let own = last.steered[i] - old.steered[i] - lag
         let step = (last.asked[i] - old.asked[i]) / 2
         let net = last.position[i] - old.position[i] - own - step
-        let error = last.error + old.error + 0.09 * abs(own) + abs(step) + 0.35 * abs(last.command[i] - old.command[i])
+        let error = last.error + old.error + 0.09 * abs(own) + abs(step) + abs(lag)
         let a = (net - error) / dt, b = (net + error) / dt
         if a > hi || b < lo { break }
         (lo, hi) = (max(lo, a), min(hi, b))
