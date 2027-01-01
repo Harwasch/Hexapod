@@ -161,3 +161,12 @@ respectively. These are local replay times, including legacy evaluation.
 Homes 1 and 4 matched the original `d0a071b72` scorer byte for byte.
 Cached runs took 0.15 and 0.07 s respectively. Replaying saved planner
 flights on homes 1 and 5 also reproduced their recorded room surfaces.
+
+For clipped rooms with grazing rays the direction tree now splits a fixed
+cube in cyclic axis order (room planner `bc56ed1bd`). It bounds the dot product
+using the maximum squared separation and the minimum squared norm. A rounding
+guard only prevents pruning. The inclusive test at leaves is unchanged.
+Replay limits each mask to 600 seconds, including waiting on its cache key.
+Set `--plan-timeout SECONDS` (live runs use `SORTIE_MASK_SECONDS`). A timeout
+reports layout, seed and current stage or patch coordinates, exits the worker
+with 124 and leaves no partial mask. The other folders continue.

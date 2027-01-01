@@ -90,3 +90,41 @@ struct ReachMask: Codable {
     return statuses
   }
 }
+
+/// An independent timer also covers a single pathological query or a lock wait.
+/// Only the diagnostic text crosses threads. An incomplete mask is never published.
+private final class MaskProgress: @unchecked Sendable {
+  private let lock = NSLock()
+  private var current: String? = "constructing scene and legacy surface"
+  func set(_ stage: String?) {
+    lock.lock()
+    current = stage
+    lock.unlock()
+  }
+  func timeout(_ message: String) {
+    lock.lock()
+    defer { lock.unlock() }
+    guard let current else { return }
+    FileHandle.standardError.write(Data("\(message) at \(current)\n".utf8))
+    _exit(124)
+  }
+}
+
+struct MaskDeadline {
+  private let progress = MaskProgress()
+  private let work: DispatchWorkItem
+  init(_ world: SimulatedWorld) throws {
+    let setting = ProcessInfo.processInfo.environment["SORTIE_MASK_SECONDS"] ?? "600"
+    guard let seconds = Int(setting), seconds > 0, seconds <= 86400 else {
+      throw DroneFailure.refused("Expected mask deadline of 1 to 86400 seconds")
+    }
+    let message = "Mask timeout after \(seconds)s for layout \(world.home), seed \(world.seed)"
+    work = DispatchWorkItem { [progress] in progress.timeout(message) }
+    DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(seconds), execute: work)
+  }
+  func mark(_ stage: String) { progress.set(stage) }
+  func finish() {
+    progress.set(nil)
+    work.cancel()
+  }
+}

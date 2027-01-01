@@ -459,10 +459,16 @@ def main():
         "--legacy-room", action="store_true",
         help="Input came from the room planner but lacks the harness markers",
     )
+    parser.add_argument(
+        "--plan-timeout", type=int, default=600, help="Seconds per mask including lock wait"
+    )
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--cache", type=Path, help="Directory shared by all replay jobs")
     group.add_argument("--no-cache", action="store_true", help="Recompute without reading or writing masks")
     args = parser.parse_args()
+    if not 1 <= args.plan_timeout <= 86400:
+        parser.error("Expected --plan-timeout between 1 and 86400")
+    os.environ["SORTIE_MASK_SECONDS"] = str(args.plan_timeout)
     roots = [p.resolve() for p in args.roots]
     shared = args.cache.resolve() if args.cache else roots[0] / ("." + VERSION)
     os.chdir(HERE.parents[2])

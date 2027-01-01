@@ -10,13 +10,15 @@ import losses
 import rescore
 
 
-def run(binary, n, folder=None):
+def run(binary, n, folder=None, room=False):
     data = {
         "seed": n,
         "layout": n,
         "launch": [0, 0.06, 0],
         "thresholdZ": losses.room_boundary(n, n),
-        "doorX": 0 if n in (1, 3) else None,
+        "doorX": {1: 0, 2: -1.2, 3: 0, 5: 0, 6: 1.1}.get(n),
+        "roomOnly": room,
+        "legacyRoom": room,
         "extra": [],
         "cameras": [rescore.pose([x, 1.3, 0], 0, -0.6) for x in (-0.65, 0.65)],
     }

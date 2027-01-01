@@ -355,3 +355,21 @@ func ceilingDistanceSplitPreservesAllOtherFields(_ arm: Ceiling) throws {
   #expect(try changed { $0.solids[1].wire.toggle() })
   #expect(try changed { $0.solids.append(.init(low: .zero, high: [0.02, 1, 0.02], wire: false)) })
 }
+
+@Test func ceilingSortedGrazingDirectionsRetainInclusiveCutoff() {
+  let index = DirectionIndex()
+  var literal = [P]()
+  for i in 0..<4096 {
+    let t = 0.00001 * Double(i)
+    let ray = P(cos(t), sin(t), 0)
+    index.append(ray)
+    literal.append(ray)
+    if i % 32 == 0 {
+      for a in [t, t - .pi / 12, .pi / 12, t + .pi] {
+        let q = P(cos(a), sin(a), 0)
+        let linear = literal.contains { ($0 * q).sum() <= LegalViews.cosine }
+        #expect(index.paired(q, LegalViews.cosine) == linear)
+      }
+    }
+  }
+}

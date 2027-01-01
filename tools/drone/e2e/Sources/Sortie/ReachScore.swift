@@ -52,6 +52,8 @@ struct ReachScore {
   var home = Scope(), room = Scope()
 
   init(_ world: SimulatedWorld, mission: Mission, beside folder: URL? = nil, shared: URL? = nil) throws {
+    let watch = try MaskDeadline(world)
+    defer { watch.finish() }
     let legal = try LegalViews(world, mission: mission)
     self.world = world
     threshold = world.doorway?.z ?? world.space.outline[0].y
@@ -65,14 +67,21 @@ struct ReachScore {
     let exposed = patches.buckets.keys.sorted(by: order).flatMap { patches.buckets[$0]! }
       .filter { legal.exposed($0.centre, $0.normal) }
     let cells = floor.buckets.keys.sorted(by: order).flatMap { floor.buckets[$0]! }
+    watch.mark("cache lock")
     let mask = try ReachMask.load(
       ReachInputs(world, mission: mission), count: exposed.count + 2 * cells.count,
       beside: folder, shared: shared
     ) {
-      var values = exposed.map { legal.status($0.centre, $0.normal) }
+      var values = [LegalViews.Status]()
+      for (i, patch) in exposed.enumerated() {
+        watch.mark("surface patch \(i)/\(exposed.count) at \(patch.centre), normal \(patch.normal)")
+        values.append(legal.status(patch.centre, patch.normal))
+      }
       for cell in cells {
+        watch.mark("close cell at \(cell.p)")
         let close = legal.status(cell.p, cell.n, gsd: 0.0025)
         values.append(close)
+        watch.mark("coarse cell at \(cell.p)")
         values.append(close == .paired ? close : legal.status(cell.p, cell.n, gsd: 0.01))
       }
       return values
