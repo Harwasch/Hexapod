@@ -225,7 +225,9 @@ def grid_xy(feed):
 
 
 class Recording:
-    def __init__(self, seq):
+    def __init__(self, seq, whole=False):
+        import phone
+
         self.seq = seq
         self.pitch = np.radians(
             -85 if seq == "1_floor" else {"1": -45, "2": 0, "3": -85}[seq[0]]
@@ -262,20 +264,20 @@ class Recording:
             return cv2.remap(read_png(dep[ids[i]], True), *maps, cv2.INTER_NEAREST)
 
         # Split on time only, including a guard interval for asynchronous depth.
-        scan = np.unique(nearest(t, np.arange(1.15, 2.91, 0.25)))
-        scan = scan[t[scan] < 3]
-        test = np.flatnonzero(t >= 3.05)
-        images = [image(i) for i in scan]
+        scan, test = phone.split(t, whole)
         p, q, ok = pose_table(table, t[scan])
+        scan, p, q = scan[ok], p[ok], q[ok]
+        if not len(scan):
+            raise ValueError("no scan poses")
+        images = [image(i) for i in scan]
         self.keys = {}
         for mono in (False, True):
             keys = (
-                visual(images, k, self.pitch)
+                phone.metric_keys(images, k, t[scan], p, q)
                 if mono
                 else [
                     (j, p[j], q[j], depth(i).astype(np.float32) / 5000)
                     for j, i in enumerate(scan)
-                    if ok[j]
                 ]
             )
             self.keys[mono] = [
@@ -284,10 +286,9 @@ class Recording:
                 + d.astype("<f4").tobytes()
                 for j, pos, rot, d in keys
             ]
-        # Reference-only rigid change of basis into the last scan view.
-        # No scale fitting and no post-split alignment.
-        self.origin = p[-1]
-        self.align = Rotation.from_euler("x", self.pitch) * q[-1].inv()
+        self.origin = np.zeros(3)
+        self.align = Rotation.identity()
+        self.helpers = phone.packets(table, t[test] + LAG, p[-1, 1])
         self.times = t[test]
         self.pose = pose_table(table, self.times)
         self.arrival = pose_table(table, self.times + LAG)
@@ -337,6 +338,10 @@ class Recording:
             out.write(key)
         for i, frame in zip(self.indices(feed), images, strict=True):
             stamp = self.times[i] + LAG
-            packet = self.speed[i] if speed else [stamp, np.nan, np.nan, np.nan]
+            if speed == "helpers":
+                packet = self.helpers[i]
+            else:
+                partial = self.speed[i] if speed else [stamp, np.nan, np.nan, np.nan]
+                packet = [*partial, *([np.nan] * 4), self.pitch]
             out.write(doubles(stamp, *packet))
             out.write(frame)

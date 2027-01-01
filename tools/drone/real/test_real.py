@@ -20,6 +20,7 @@ import aerial_fetch
 import build
 import compose
 import fetch
+import phone
 import score
 import tum
 
@@ -125,6 +126,40 @@ class RealTests(unittest.TestCase):
         t = np.r_[np.arange(5) / 30, np.arange(9, 21) / 30]
         self.assertEqual(tum.cadence(t).tolist(), [0, 3, 5, 8, 11, 14])
 
+    def test_camera_crop_projects_off_axis(self):
+        for camera, (fx, fy, cx, cy, *_) in tum.CAMERAS.items():
+            k = tum.lens(camera, True) * [480, 270, 480, 270]
+            np.testing.assert_allclose(
+                k[:2] * [0.1, -0.3] + k[2:] - 0.5,
+                0.75 * np.array([cx + fx * 0.1 + 0.5, cy - fy * 0.3 - 60 + 0.5]) - 0.5,
+            )
+        self.assertFalse(any(tum.CAMERAS["3"][4:]))
+
+    def test_split_guard(self):
+        t = 1 + np.arange(900) / 30
+        a, b = phone.split(t, True)
+        self.assertEqual(len(np.intersect1d(a, b)), 0)
+        self.assertGreaterEqual(abs(t[a, None] - t[b]).min(), 0.25)
+        self.assertGreater(t[a[-1]], t[b[-1]] - 4.1)
+
+    def test_receipt_and_scale(self):
+        t = np.arange(201) / 100
+        table = np.zeros((201, 8))
+        table[:, 0] = t
+        table[:, 1] = 0.45 * t
+        table[:, 7] = 1
+        at = np.array([0.63, 0.64])
+        a = phone.packets(table, at, 0)
+        np.testing.assert_allclose(a[:, 0], [0.54, 0.64])
+        np.testing.assert_allclose(a[:, 1:5] * 10, np.round(a[:, 1:5] * 10))
+        table[t > 0.61, 1] = 5
+        np.testing.assert_equal(a, phone.packets(table, at, 0))
+        p = np.zeros((3, 3))
+        new, rot = phone.drift(np.array([0, 0.5, 1]), p, Rotation.identity(3))
+        np.testing.assert_equal(new[-1], p[-1])
+        self.assertGreater(np.linalg.norm(new[0]), 0)
+        self.assertEqual(rot[-1].magnitude(), 0)
+
     def test_invalid_depth_edges(self):
         a = np.full((20, 20), 5000, dtype=np.uint16)
         a[8, 8] = 0
@@ -169,7 +204,7 @@ class RealTests(unittest.TestCase):
         a = stream()
         r.truth = r.pose = r.speed = object()
         self.assertEqual(a, stream())
-        self.assertEqual(len(a), 19 * 8 + 6)
+        self.assertEqual(len(a), 24 * 8 + 6)
 
     def test_over_limit_and_false_free(self):
         pose = np.array([[0.03, 0, 0, 0, 0, 0, 0, 1.0]] * 4)

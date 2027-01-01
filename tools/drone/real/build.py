@@ -22,7 +22,7 @@ import score
 import tum
 
 OUT = Path.home() / ".cache/drone-scan/out/real"
-MODES = list(itertools.product([False, True], repeat=3))
+MODES = list(itertools.product([False, True], [False, True], ["helpers", False, True]))
 
 
 def dump(path, rows):
@@ -125,17 +125,20 @@ def benchmark(pairs):
                 return score.measure(recording, flags, refs[flags[1]], out)
 
             with ThreadPoolExecutor(max_workers=4) as pool:
-                rows.extend(pool.map(replay, MODES))
+                modes = [
+                    m for m in MODES if recording.truth is not None or m[2] != "helpers"
+                ]
+                rows.extend(pool.map(replay, modes))
             if recording.truth is not None:
                 dump(
                     folder / (seq + ".csv"),
-                    [r[0] | score.stats([r]) for r in rows[-len(MODES) :]],
+                    [r[0] | score.stats([r]) for r in rows[-len(modes) :]],
                 )
             print(
                 folder.name,
                 seq,
                 "locks / scored depths",
-                [(r[0]["locks"], len(r[2])) for r in rows[-len(MODES) :]],
+                [(r[0]["locks"], len(r[2])) for r in rows[-len(modes) :]],
                 file=sys.stderr,
                 flush=True,
             )

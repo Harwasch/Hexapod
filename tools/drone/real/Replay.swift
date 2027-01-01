@@ -2,7 +2,7 @@ import DroneKit
 import DroneTrack
 import Foundation
 
-// The input ends with luma, an arrival clock and optional body velocity.
+// The input ends with luma, an arrival clock and optional telemetry.
 // No flight pose or reference depth is present in this process.
 @main struct Replay {
   static func read(_ n: Int) -> Data {
@@ -54,10 +54,13 @@ import Foundation
     let initial = survey.volume.replayVotes.filter { survey.volume.state($0) == .free }
     survey.volume.replayVotes = initial
     for i in 0..<Int(header[3]) {
-      let t = values(5)
+      let t = values(10)
       let frame = CameraFrame(time: t[0], width: w, height: h, luma: Array(read(w*h)), lens: camera)
       let telemetry = Telemetry(receivedAt: t[1], flight: .flying,
-        velocity: t[2].isFinite ? SIMD3(t[2], t[3], t[4]) : nil, gimbalPitch: pitch)
+        height: t[5].isFinite ? t[5] : nil,
+        velocity: t[2].isFinite ? SIMD3(t[2], t[3], t[4]) : nil,
+        attitude: t[6].isFinite ? SIMD3(t[6], t[7], t[8]) : nil,
+        gimbalPitch: t[9].isFinite ? t[9] : pitch)
       let pose = await tracker.track(frame, telemetry: telemetry)
       if pose.usableLock, let c = pose.camera {
         let p = c.position, q = c.rotation

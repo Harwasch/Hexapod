@@ -1,12 +1,12 @@
 """Independent optics, motion and offline registration checks. Run through compile."""
 
+import errno
 import json
-import sys
 import os
 import subprocess
+import sys
 import tempfile
 import time
-import errno
 from pathlib import Path
 
 if not sys.flags.isolated:
@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
+
 import build
 import fetch
 import tum
@@ -103,13 +104,13 @@ def colmap(rec):
                     ).magnitude()
                 )
             rows.append(
-                dict(
-                    i=int(i),
-                    matched=int(float(m)),
-                    inliers=int(float(n)),
-                    metres=e,
-                    degrees=r,
-                )
+                {
+                    "i": int(i),
+                    "matched": int(float(m)),
+                    "inliers": int(float(n)),
+                    "metres": e,
+                    "degrees": r,
+                }
             )
         if len(rows) != len(rec.feed):
             raise ValueError("incomplete comparison")
@@ -153,21 +154,21 @@ def descriptors(images, t, p, q, ok):
             / 6
         )
         valid = i > 0 and ok[i] and ok[i - 1] and t[i] - t[i - 1] < 0.15
-        yield dict(
-            i=i,
-            t=t[i],
-            features=len(pts),
-            pairs=pairs,
-            matches=kept,
-            mean=im.mean(),
-            contrast=im.std(),
-            noise=np.median(abs(noise)) / 0.67449,
-            lap=lap.var(),
-            flat=(blocks < 5).mean(),
-            speed=speed[i - 1] if valid else np.nan,
-            turn=turn[i - 1] if valid else np.nan,
-            dt=t[i] - t[i - 1] if valid else np.nan,
-        )
+        yield {
+            "i": i,
+            "t": t[i],
+            "features": len(pts),
+            "pairs": pairs,
+            "matches": kept,
+            "mean": im.mean(),
+            "contrast": im.std(),
+            "noise": np.median(abs(noise)) / 0.67449,
+            "lap": lap.var(),
+            "flat": (blocks < 5).mean(),
+            "speed": speed[i - 1] if valid else np.nan,
+            "turn": turn[i - 1] if valid else np.nan,
+            "dt": t[i] - t[i - 1] if valid else np.nan,
+        }
 
 
 def simulation():
@@ -283,15 +284,15 @@ def projection(rec):
                 ]
             )
         )
-    row = dict(
-        seq=rec.seq,
-        depth_ms=np.median(dms),
-        depth95=np.quantile(abs(dms), 0.95),
-        gt_ms=np.median(gms),
-        gt95=np.quantile(abs(gms), 0.95),
-        missing=int((abs(dms) > 15).sum()),
-        pairs=len(errors),
-    )
+    row = {
+        "seq": rec.seq,
+        "depth_ms": np.median(dms),
+        "depth95": np.quantile(abs(dms), 0.95),
+        "gt_ms": np.median(gms),
+        "gt95": np.quantile(abs(gms), 0.95),
+        "missing": int((abs(dms) > 15).sum()),
+        "pairs": len(errors),
+    }
     data = np.concatenate(errors) if errors else np.empty((0, 6))
     row["points"] = len(data)
     for name, v in zip(["y", "px", "bad_crop", "late", "du", "dv"], data.T):

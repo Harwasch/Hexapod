@@ -139,6 +139,9 @@ def prepare(track, depth):
         "evidence.vote(key, solid: solid)",
         "\n    if !solid && state(key) == .free { replayVotes.insert(key) }",
     )
+    import probes
+
+    probes.instrument(src)
     return work
 
 

@@ -1,5 +1,6 @@
 """Scoring is outside the Swift process. All percentages use individual observations."""
 
+import os
 import subprocess
 import tempfile
 
@@ -65,10 +66,16 @@ def cells(rec, mono):
     return surface, visible | surface
 
 
-def run(exe, rec, feed, mono, speed):
+def run(exe, rec, feed, mono, speed, audit=None):
+    env = os.environ.copy()
+    if audit is not None:
+        env["REPLAY_TRACE"] = "1"
+        if rec.seq == "1_desk" and not mono:
+            env["REPLAY_CARVE"] = "1"
+
     with tempfile.TemporaryFile() as log, tempfile.TemporaryFile() as trace:
         with subprocess.Popen(
-            [exe], stdin=subprocess.PIPE, stdout=log, stderr=trace
+            [exe], stdin=subprocess.PIPE, stdout=log, stderr=trace, env=env
         ) as proc:
             try:
                 with proc.stdin:
@@ -80,12 +87,16 @@ def run(exe, rec, feed, mono, speed):
                 raise RuntimeError(trace.read()[-3000:])
         log.seek(0)
         trace.seek(0)
-        return parse(log, trace, len(rec.indices(feed)))
+        return parse(log, trace, len(rec.indices(feed)), audit)
 
 
-def parse(log, trace, n):
+def parse(log, trace, n, audit=None):
     meta = {}
     for row in trace:
+        if audit is not None and row[:2] in (b"k ", b"r ", b"v "):
+            tag, *vals = row.decode().split()
+            audit.setdefault(tag, []).append(vals)
+            continue
         kind, t, index, *terms = row.split()
         if kind != b"s" or len(terms) != 6:
             raise ValueError(row)
@@ -95,7 +106,9 @@ def parse(log, trace, n):
     refused = ended = False
     for row in log:
         kind, *fields = row.split()
-        if kind == b"p":
+        if kind == b"w" and audit is not None:
+            audit.setdefault("w", []).append(list(map(float, fields)))
+        elif kind == b"p":
             pose[int(fields[0])] = list(map(float, fields[1:]))
         elif kind == b"d":
             i, j, t, z, sigma = fields
@@ -153,7 +166,7 @@ def measure(rec, flags, ref, result):
         ],
         "mode": ("feed" if feed else "native")
         + ("-rgb" if mono else "-rgbd")
-        + ("-speed" if speed else "-none"),
+        + ("-helpers" if speed == "helpers" else "-speed" if speed else "-none"),
         "frames": len(ids),
         "locks": int(lock.sum()),
         "refused": int(refused),

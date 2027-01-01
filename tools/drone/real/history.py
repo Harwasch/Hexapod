@@ -1,19 +1,20 @@
 """Replay the historical XCTest protocol without sending test depth to Swift."""
 
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
-import subprocess
-import shutil
-import os
 
 if not sys.flags.isolated:
     raise SystemExit("use -I")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import numpy as np
 from PIL import Image
+
 import compose as c
-import tum
 import fetch
+import tum
 
 
 def executable(ref):
