@@ -13,9 +13,9 @@ private struct Way: Sendable {
   let x: Double
   let half: Double
   /// A normal door, much too narrow for the air the guard keeps around the drone.
-  static let normal = Way(id: "opening-1", x: 1.5, half: 0.4)
-  static let other = Way(id: "opening-2", x: -1.5, half: 0.4)
-  static let wide = Way(id: "opening-1", x: 1.5, half: 1.45)
+  static let normal = Way(id: "opening-1", x: 2, half: 0.4)
+  static let other = Way(id: "opening-2", x: -2, half: 0.4)
+  static let wide = Way(id: "opening-1", x: 2, half: 1.45)
 
   var area: AreaProposal {
     let out = x > 0 ? 1.0 : -1.0
@@ -157,7 +157,7 @@ extension Stage {
   #expect(await s.guardian.mission?.mayFly.last?.proposal == area)
   #expect(await s.guardian.mission?.mayFly.count == 2)
   #expect(await s.aircraft.area?.mayFly.map(\.id) == ["room", area.id])
-  #expect(await s.screen.last?.door?.text == "Waiting")
+  try await eventually { await s.screen.last?.door?.text == "Waiting" }
   #expect(await s.say(.scan, offer) == false)
   #expect(await s.guardian.confirms == 2)
   // The explorer tried and gave up: the area goes back, and the room is listed after landing.

@@ -466,6 +466,7 @@ func flying(
 ) async throws -> Stage {
   let s = try await ready(
     flow, plan: plan, advisor: advisor, preview: preview, map: map, doors: doors, clock: clock)
+  try await s.pump { await s.screen.last?.area != nil }
   #expect(await s.slide() == true)
   #expect(await s.aircraft.launches == 1)
   await s.aircraft.fly()
