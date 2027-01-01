@@ -1,0 +1,82 @@
+import DroneKit
+import Foundation
+import Testing
+@testable import DroneSimulated
+
+private let reviewColumn = LaunchColumn(pad:[0,0.032,0],halfWidth:0.81,top:2.04,rise:1.32)!
+
+private func context() -> LaunchReviewContext {
+  LaunchReviewContext(aircraft:UUID(),phone:UUID(),mission:UUID(),start:UUID(),
+    tracking:UUID(),column:reviewColumn)
+}
+
+// Isolate the handoff from the availability of real image evidence.
+private func reviewed(_ c: LaunchReviewContext, missing: Bool = false) -> LaunchInspection {
+  let s = LaunchInspection(c)
+  for i in 0...30 {
+    let f = Double(i)/30
+    s.observe(time:0.1*Double(i),phone:[0,0.18+f*0.9,f*1.1],error:0.01,
+      sharpAndLit:true,objection:false) { point in
+        !missing || point.x < 0
+      }
+  }
+  return s
+}
+
+@Test func staleOrIncompleteReviewsNeverEnableConfirmation() {
+  let c = context()
+  #expect(reviewed(c,missing:true).confirm(c,at:3.1) == nil)
+  #expect(reviewed(c).confirm(c,at:6.1) == nil)
+  for reason in LaunchInvalidation.allCases {
+    let s = reviewed(c)
+    s.invalidate(reason)
+    #expect(s.confirm(c,at:3.1) == nil)
+  }
+  let s = reviewed(c)
+  s.observe(time:3.1,phone:[0,1,1],error:0.01,sharpAndLit:true,objection:true){ _ in true }
+  #expect(s.confirm(c,at:3.2) == nil)
+}
+
+@Test func oneClimbOneAircraftOnePhone() throws {
+  let c = context()
+  let s = reviewed(c)
+  let receipt = try #require(s.confirm(c,at:3.1))
+  #expect(s.confirm(c,at:3.1) == nil)
+  let gate = SimulatedReviewGate(c)
+  var other = c
+  other.phone = UUID()
+  #expect(!gate.take(receipt,current:other,at:3.2))
+  #expect(gate.take(receipt,current:c,at:3.2))
+  #expect(!gate.take(receipt,current:c,at:3.2))
+  let second = try #require(reviewed(other).confirm(other,at:3.1))
+  #expect(!gate.take(second,current:other,at:3.2))
+  let p = c.column.pad, h = ReviewPoint(0.7,0.6,0.7), end = p+ReviewPoint(0,1.32,0)
+  #expect(gate.includes(c,p,end,h,at:3.3))
+  #expect(!gate.includes(c,p,end + ReviewPoint(0,0.01,0),h,at:3.3))
+  #expect(!gate.includes(c,p,end + ReviewPoint(0.01,0,0),h,at:3.3))
+  #expect(!gate.includes(c,p,end,h+0.15,at:3.3))
+  #expect(!gate.includes(c,end,p,h,at:3.3))
+  gate.end()
+  #expect(!gate.includes(c,p,end,h,at:3.4))
+  #expect(!gate.take(receipt,current:c,at:3.4))
+}
+
+@Test func changedOrExpiredAfterPress() throws {
+  let c = context()
+  for i in 0...7 {
+    let s = reviewed(c)
+    let receipt = try #require(s.confirm(c,at:3.1))
+    var changed = c
+    switch i {
+    case 0: changed.start = UUID()
+    case 1: changed.mission = UUID()
+    case 2: changed.tracking = UUID()
+    case 3: changed.phone = UUID()
+    case 4: changed.aircraft = UUID()
+    case 5: changed.column = LaunchColumn(pad:[0.1,0.032,0],halfWidth:0.81,top:2.04,rise:1.32)!
+    case 6: s.invalidate(.person)
+    default: break
+    }
+    #expect(!SimulatedReviewGate(c).take(receipt,current:changed,at:i == 7 ? 6.2 : 3.2))
+  }
+}
