@@ -52,6 +52,18 @@ Approve one row at a time. Rebuild the website for public settings. Keep keys pr
 For Teams, set the repository variable `STAGING_VITE_ORGANIZATIONS` to `true` on the test copy, then `VITE_ORGANIZATIONS` to `true` for live after verification. Deploy both the API and website each time. Each workflow uses that one variable for Fly’s `ORGANIZATIONS` and the web build’s `VITE_ORGANIZATIONS`. Leave any separate Fly override unset. Both sites use the sign-in service from `CUSTOMER_AUTH_BASE_URL` in `fly.toml`. Set the mail settings on each API with its own website origin. To turn Teams off, remove the variable and redeploy both.
 
 <details>
+<summary>Teams · Going live without the test copy</summary>
+
+1. Run **Deploy** with the target `preflight` on the Teams commit. It makes a fresh backup, restores it and rehearses 0083.
+2. Run **Production corrections** with `sync-organizations`, first without `apply`. Unbound keys stop working once Teams is on, so name them first. Then run it with `apply`, and once more without. It must show 0 pending.
+3. Set `VITE_ORGANIZATIONS` to `true`. Deploy the API, run the access check, then deploy the website. If someone signed up between steps 2 and 3, the API refuses to start. Remove the variable, deploy the API again and repeat from step 2.
+4. Follow **Check** below on the live site. Invitations need the mail settings on `twin-api`.
+
+**Way back.** Remove `VITE_ORGANIZATIONS`, then deploy the API and website again from the same commit. If the code itself is at fault, use `claude/accounts-teams-way-back`, which carries 0083, and keep Teams off on it.
+
+</details>
+
+<details>
 <summary>Teams · One real sign-in on the test copy</summary>
 
 Do this before Teams goes live. It uses the real sign-in service, so the test person becomes a real sign-in. Places and teams stay in the test copy’s own database. Use an address made for testing, and a second one for the invitation.

@@ -1,7 +1,10 @@
 """Check the generated bot PR path locally. No hosted run is needed."""
 
+import os
 import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 
 import yaml
 
@@ -87,3 +90,29 @@ class TeamsDeploy(unittest.TestCase):
                         for s in steps
                     )
                 )
+
+    def test_matching_owners_takes_no_ids_and_writes_only_when_confirmed(self):
+        path = ROOT / ".github/workflows/production-corrections.yml"
+        steps = yaml.safe_load(path.read_text())["jobs"]["correct"]["steps"]
+        script = next(s["run"] for s in steps if s.get("id") == "plan")
+
+        def plan(**given):
+            with tempfile.TemporaryDirectory() as folder:
+                out = Path(folder) / "out"
+                env = {"CORRECTION": "sync-organizations", "IDS": "", "UNDO": "false"}
+                env |= {"APPLY": "false", "CONFIRM": "", "GITHUB_OUTPUT": str(out)} | given
+                done = subprocess.run(
+                    ["bash", "-c", script], env=os.environ | env, capture_output=True
+                )
+                return out.read_text() if done.returncode == 0 else None
+
+        module = "module=app.scripts.sync_organizations\n"
+        self.assertEqual(plan(), module + "flags=\n")
+        self.assertIsNone(plan(APPLY="true"))
+        self.assertEqual(
+            plan(APPLY="true", CONFIRM="correct-production"), module + "flags= --apply\n"
+        )
+        one = "00000000-0000-4000-8000-000000000001"
+        self.assertIsNone(plan(IDS=one))
+        self.assertIsNone(plan(CORRECTION="photo-poses"))
+        self.assertIn("--job " + one, plan(CORRECTION="photo-poses", IDS=one))
