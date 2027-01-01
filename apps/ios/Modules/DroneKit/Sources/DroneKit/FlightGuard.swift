@@ -1410,7 +1410,9 @@ private struct HoldProof: Sendable {
 
   func fits(now: Double, profile: DroneProfile, current: any FreeSpace, area: MissionGuard) -> Bool {
     let dt = now - time
-    let radius = profile.halfExtents.length + 0.08 + error + growth(now, profile)
+    let spread = growth(now, profile)
+    let paid: Double = error + spread
+    let radius: Double = profile.halfExtents.length + 0.08 + paid
     let box = SIMD3(repeating: radius)
     guard dt >= 0, box.valid, boundary.allows(position, position, box: box),
       area.allows(position, position, box: box) else { return false }
