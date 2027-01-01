@@ -105,10 +105,15 @@ def stamp(v):
     return round(float(v), 6)
 
 
+def lines(path):
+    with path.open() as stream:
+        yield from stream
+
+
 def explain(path, output):
     version, arm, name = path.parts[-3:]
     label = {"version": version, "arm": arm, "home": int(name.split("-")[1])}
-    ticks = [json.loads(t) for t in (path / "ticks.jsonl").open()]
+    ticks = [json.loads(t) for t in lines(path / "ticks.jsonl")]
     boxes = []
     offers, looks = [], []
     images, matches, pred, pairs, band, closed, left = {}, {}, {}, {}, {}, {}, {}
@@ -117,7 +122,7 @@ def explain(path, output):
     active = {}
     files = {}
     depth_frames = set()
-    for line in (path / "worker.log").open():
+    for line in lines(path / "worker.log"):
         if not line.startswith("ROOM_"):
             continue
         tag, *v = line.split()
@@ -397,7 +402,20 @@ def explain(path, output):
             for v in ticks
             if start <= v["time"] < until and not v.get("returning")
         ]
-    for tag, when, key in looks:
+    capture_times = {v["i"]: stamp(v["time"]) for v in ticks}
+    confidence = {stamp(v.get("stamp") or -1): v["confidence"] for v in reversed(ticks)}
+    for j, (tag, when, key) in enumerate(looks):
+        until = min(when + 2.5, looks[j + 1][1] if j + 1 < len(looks) else math.inf)
+        c = [(int(x) + 0.5) * 0.16 for x in key]
+        seen = [
+            t
+            for t, row in images.items()
+            if when < capture_times[2 * int(row[1])] <= until
+            and t in times
+            and framed(list(map(float, row[2:5])), list(map(float, row[5:9])), c)
+        ]
+        locked = [t for t in seen if confidence[t] >= 0.75]
+
         votes = [
             v
             for v in events
@@ -409,6 +427,9 @@ def explain(path, output):
                 kind=tag,
                 t=when,
                 cell=" ".join(key),
+                framed=len(seen),
+                qualified=len(locked),
+                withDepth=sum(t in depth_frames for t in locked),
                 band=votes[-1]["t"] if votes else "",
                 reopened=votes[-1].get("reopened", "") if votes else "",
             )
@@ -439,7 +460,14 @@ def explain(path, output):
             clear=clear / 20,
             gap=gaps / 20,
             pad=pad / 20,
-            noWayHome=nwh / 20,
+            surveyNoWayHome=nwh / 20,
+            returnNoWayHome=sum(
+                bool(v.get("returning"))
+                and v["flight"] == "flying"
+                and v["reason"] == "noWayHome"
+                for v in ticks[:-1]
+            )
+            / 20,
             band=len(events),
             blocked=sum(bool(e["scope"]) for e in events),
             never=sum(bool(e["scope"]) and not e["rays"] for e in events),

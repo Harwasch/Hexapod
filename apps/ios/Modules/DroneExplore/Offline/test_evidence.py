@@ -1,6 +1,10 @@
+import json
 import unittest
+from collections import defaultdict
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from evidence import chances, dips, first_hit, floor_limit, rotate, through
+from evidence import chances, dips, explain, first_hit, floor_limit, rotate, through
 
 floor = [(0, "oak", [-3, -0.15, -3], [3, 0, 3])]
 desk = [(1, "oak", [-1, 0.7, -1], [1, 0.8, 1])]
@@ -40,3 +44,37 @@ class Evidence(unittest.TestCase):
             floor_limit(p, c, 0.119, 0.101), through(p, c, floor, 0.119, 0.101)[0]
         )
         self.assertGreater(floor_limit(p, [0, 0.4, -1], 0.119, 0.101), 0)
+
+    def test_delivery_after_choice_does_not_make_an_older_picture_a_witness(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "after" / "real" / "homes-1"
+            path.mkdir(parents=True)
+            ticks = [
+                {
+                    "time": i * 0.05,
+                    "i": i,
+                    "stamp": 0.18,
+                    "confidence": 0.9,
+                    "flight": "flying",
+                    "returning": i == 3,
+                    "reason": "noWayHome" if i == 3 else "explorer",
+                }
+                for i in range(5)
+            ]
+            (path / "ticks.jsonl").write_text(
+                "".join(json.dumps(a) + "\n" for a in ticks)
+            )
+            (
+                path / "worker.log"
+            ).write_text("""ROOM_IMAGE 0.18 1 0 0 0 0 0 0 1 0 0 100 false
+ROOM_SCORE 0 0 0
+ROOM_PATCH 0 1 0 0 0 0 1
+ROOM_JOINT 0.15 0 0 -10 0 0
+ROOM_FILE 1 0.5
+ROOM_FILE 2 0.6
+""")
+            out = defaultdict(list)
+            explain(path, out)
+            self.assertEqual(out["looks"][0]["framed"], 0)
+            self.assertEqual([v["n"] for v in out["file"]], [1])
+            self.assertEqual(out["audit"][0]["returnNoWayHome"], 0.05)
