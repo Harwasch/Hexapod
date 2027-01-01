@@ -1,0 +1,66 @@
+"""Isolated Swift simulator. Record the guard's own launch sweep, including failures."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "e2e"))
+import batch
+import compare
+
+
+def insert(path, token, before):
+    src = path.read_text()
+    if src.count(token) != 1:
+        raise ValueError(f"Missing unique site {token}")
+    path.write_text(src.replace(token, before + token))
+
+
+def instrument(root):
+    # Trace only in the staged test binary. No input, guard or map change.
+    insert(root / "DroneKit/FlightGuard.swift",
+           "        let d = space.freeTravel(from: position, along: unit, halfExtents: swept, limit: distance)",
+           r'''        if launching {
+          let values: [Double] = [time, position.x, position.y, position.z, sweptBody.x, sweptBody.y, margin, extra, drift, discrepancy, swept.x, swept.y, swept.z, distance]
+          let line = values.map { String($0) }.joined(separator: " ")
+          FileHandle.standardError.write(Data(("sweep " + line + "\n").utf8))
+        }
+''')
+
+
+def run():
+    p = argparse.ArgumentParser()
+    p.add_argument("out", type=Path)
+    p.add_argument("--jobs", type=int, choices=range(1, 5), default=3)
+    p.add_argument("--site", choices=["homes", "factory", "ranch"])
+    p.add_argument("--seconds", default=11, type=int, choices=range(11, 61))
+    a = p.parse_args()
+    folder = a.out.resolve()
+    refs = dict.fromkeys("ACGS", "HEAD")
+    source = compare.sources
+    def staged(root, module, commit):
+        source(root, module, commit)
+        if module == "DroneKit":
+            instrument(root)
+    compare.sources = staged
+    batch.compile_pilot(folder, refs, None)
+    sites = [a.site] if a.site else ["homes", "factory", "ranch"]
+    def trial(key):
+        d = batch.fly(folder, key, a.seconds)
+        report = json.loads((d / "outcome.json").read_text())
+        lines = set()
+        for line in (d / "worker.log").read_text().splitlines():
+            if line.startswith("sweep "):
+                lines.add(tuple(map(float,line.split()[1:])))
+        with (d / "sweeps.txt").open("w") as out:
+            for row in sorted(lines):
+                print(*row, file=out)
+        print("column",key,len(lines),report.get("launch"),report["last"],flush=True)
+    keys = [f"{name}:{seed}" for name in sites for seed in range(1, 9 if name=="homes" else 19)]
+    with ThreadPoolExecutor(a.jobs) as pool:
+        list(pool.map(trial,keys))
+
+
+if __name__ == "__main__":
+    run()
