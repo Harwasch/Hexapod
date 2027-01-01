@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Run from the repository root.
+set -euo pipefail
+D="$HOME/.cache/drone-scan"
+export O="$D/out/place" B="$(dirname "$0")" C=apps/ios/Modules/DroneTrack/Sources/CTracking
+mkdir -p "$O/bench"
+for f in phone tum; do git show "74e7bade8:tools/drone/real/$f.py" > "$O/bench/$f.py"; done
+export HEAVY_CPUS=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 PYTHONPATH="$O/bench"
+export PY="$D/real-env/bin/python"
+"$D/bin/compile" timeout 120 taskset -c 2 bash -euc '
+  "$PY" "$B/cost.py" > "$O/cost.y"
+  clang++ -std=c++17 -O3 -I"$C" -I"$C/include" "$B/Cost.cpp" -o "$O/cost"
+  "$O/cost" < "$O/cost.y"
+'
