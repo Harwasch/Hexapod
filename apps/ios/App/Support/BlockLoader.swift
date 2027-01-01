@@ -78,6 +78,7 @@ actor BlockLoader {
   var alarm: (id: UUID, deadline: TimeInterval)?
   var rest: TimeInterval = 0
   private var preparing: Ticket?
+  private var displayed = [Key]()
   var tick = 0
   var closed = false
   private(set) var ceiling: Int
@@ -118,13 +119,22 @@ actor BlockLoader {
     return refresh()
   }
 
-  // Retain the index and the viewer's reduced ceiling through backgrounding.
+  // A quick app switch keeps even the spare nodes. Under pressure choose
+  // only among standing blocks, without reserving space for future reads.
   func suspend(warnings: Int = 0) -> Frame {
     ceiling >>= warnings
     timer(.infinity)
     rest = 0
-    reconcile(Plan(spare: ceiling))
-    return Frame(prepare: nil, draw: [], levelZero: Array(inputs.indices), remove: entries.values.map(\.ticket))
+    var plan = Plan(draw: displayed, spare: ceiling)
+    for (key, entry) in entries {
+      if case .standing = entry.state {
+        plan.want.append(key)
+        plan.spare -= entry.bytes
+      }
+    }
+    if plan.spare < 0 { plan = choice(clock.now(), standingOnly: true) }
+    reconcile(plan)
+    return frame(plan, work: nil)
   }
 
   /// One handoff per frame. Showing the final sibling reveals its entire group atomically.
@@ -146,7 +156,12 @@ actor BlockLoader {
         break
       }
     }
-    let draw = plan.draw.compactMap { entries[$0]?.ticket }
+    return frame(plan, work: work)
+  }
+
+  private func frame(_ plan: Plan, work: Work?) -> Frame {
+    displayed = plan.draw
+    let draw = displayed.compactMap { entries[$0]?.ticket }
     let visible = Set(draw.map { $0.key.model })
     let remove = entries.values.compactMap { entry -> Ticket? in
       if case .dropping = entry.state { return entry.ticket }
@@ -228,6 +243,8 @@ actor BlockLoader {
     let running = Array(tasks.values)
     for task in running { task.cancel() }
     entries.removeAll()
+    displayed.removeAll()
+    preparing = nil
     indexes.removeAll()
     alarm = nil
     for task in running { await task.value }

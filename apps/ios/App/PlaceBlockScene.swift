@@ -4,9 +4,21 @@
   import UIKit
   import simd
 
+  @MainActor final class TexturedSceneView: SCNView {
+    var resized: (() -> Void)?
+    private var size = CGSize.zero
+
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      guard size != bounds.size else { return }
+      size = bounds.size
+      resized?()
+    }
+  }
+
   @MainActor final class PlaceBlockScene {
     private typealias Ticket = BlockLoader.Ticket
-    private weak var view: SCNView?
+    private weak var view: TexturedSceneView?
     private let scans: [SCNNode]
     private let coarse: [[SCNNode]]
     private let loader: BlockLoader
@@ -20,9 +32,8 @@
     private var playback: BlockPlayback?
     private var opening: Task<Void, Never>?
     private var observers = [NSObjectProtocol]()
-    private var layout: NSKeyValueObservation?
 
-    init?(view: SCNView, detail: BlockDetail, session: BlockSession) {
+    init?(view: TexturedSceneView, detail: BlockDetail, session: BlockSession) {
       // Reuse the actual placement nodes from PlaceModelScene.load, in file order.
       guard let scene = view.scene else { return nil }
       let scans = scene.rootNode.childNodes.filter { $0.camera == nil }
@@ -54,9 +65,7 @@
       }
       observe(UIApplication.didEnterBackgroundNotification) { $0.setBackground(true) }
       observe(UIApplication.didBecomeActiveNotification) { $0.setBackground(false) }
-      layout = view?.observe(\.bounds, options: [.new, .old]) { [weak self] _, change in
-        if change.newValue?.size != change.oldValue?.size { Task { @MainActor in self?.moved() } }
-      }
+      view?.resized = { [weak self] in self?.moved() }
       playback?.setBackground(UIApplication.shared.applicationState == .background)
       moved()
     }
@@ -122,7 +131,7 @@
         }
       }
       if !retired.isEmpty {
-        SCNTransaction.completionBlock = { [retired] in withExtendedLifetime(retired) {} }
+        SCNTransaction.completionBlock = { @Sendable [retired] in withExtendedLifetime(retired) {} }
       }
       SCNTransaction.commit()
       if let work = frame.prepare { prepare(work) }
@@ -130,8 +139,10 @@
 
     private func prepare(_ work: BlockLoader.Work) {
       let ticket = work.ticket
-      let task = Task.detached(priority: .userInitiated) { [faces] in
-        await PlaceBlockNode.prepare(work, faces: faces)
+      let task = Task.detached(priority: .userInitiated) { [weak view, faces] () -> PlaceBlockNode? in
+        guard let node = await PlaceBlockNode.decode(work), let view else { return nil }
+        let ready = await node.prepare(on: view, faces: faces)
+        return ready || Task.isCancelled ? node : nil
       }
       preparing = (ticket, task)
       Task { [weak self, loader] in
@@ -154,7 +165,7 @@
       opening?.cancel()
       playback?.close()
       playback = nil
-      layout = nil
+      view?.resized = nil
       for observer in observers { NotificationCenter.default.removeObserver(observer) }
       preparing?.task.cancel()
       display(.init(prepare: nil, draw: [], levelZero: Array(scans.indices), remove: Array(nodes.keys)))

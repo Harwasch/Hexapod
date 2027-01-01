@@ -786,8 +786,8 @@ No plist, entitlement, framework dependency or package change.
   response disposition, data and completion to the receiver on each task. Check routing,
   connection reuse, cancellation and rejection of a 200 before its body on Darwin.
 - [SCNView](https://developer.apple.com/documentation/scenekit/scnview) supplies pointOfView,
-  bounds and contentScaleFactor. Observe bounds with NSObject.observe and release the
-  NSKeyValueObservation at close. Use SCNNode.simdWorldTransform and SCNCamera.fieldOfView
+  bounds and contentScaleFactor. The view calls super.layoutSubviews() then reports
+  size changes while detail is active. Use SCNNode.simdWorldTransform and SCNCamera.fieldOfView
   with projectionDirection for the orbit's symmetric perspective. Check first layout,
   rotation, projection and hitTest with SCNHitTestOption.ignoreHiddenNodes on a phone.
 - SCNGeometry.sources(for:), elements, SCNGeometrySource.data and SCNGeometryElement
@@ -796,9 +796,9 @@ No plist, entitlement, framework dependency or package change.
   [MTLTexture](https://developer.apple.com/documentation/metal/mtltexture) width, height,
   pixelFormat and [allocatedSize](https://developer.apple.com/documentation/metal/mtlresource/allocatedsize).
   Verify real ETC2, EAC and ASTC allocations, mipmaps and cutaway on device.
-- MTLCreateSystemDefaultDevice and SCNRenderer.prepare(_:shouldAbortBlock:) run off
-  MainActor on detached nodes. Set lightingModel, cullMode and isDoubleSided before
-  preparation. After handoff only MainActor edits nodes. SCNTransaction.begin,
+- Decode, check and build detached nodes off MainActor. On MainActor, set cullMode
+  and isDoubleSided and call the drawing SCNView's prepare(_:completionHandler:)
+  for both cutaway states. Wait for each completion even on cancellation. SCNTransaction.begin,
   disableActions, completionBlock and commit group isHidden, addChildNode and
   removeFromParentNode changes. Check transaction completion without animation,
   renderer retention, hit testing, shader reuse and GPU release on device.
@@ -807,7 +807,8 @@ No plist, entitlement, framework dependency or package change.
   set the budget. NotificationCenter.addObserver on the main queue also handles
   didEnterBackgroundNotification and didBecomeActiveNotification. Check applicationState
   on attachment and removeObserver on dismantle. Exercise interruptions during reads,
-  GLTFKit2 loading and renderer preparation.
+  GLTFKit2 loading and view preparation. Verify that switching apps retains the
+  standing nodes and a background warning still sheds detail.
 - Linux checked the changed viewer paths against local Swift 6 stubs, offline.
-  Xcode must verify the Objective-C imports, KVO, selectors, SDK isolation and
+  Xcode must verify the Objective-C imports, selectors, SDK isolation and
   Sendable annotations, GLTFAsset.load with Data, and the complete SwiftUI body.

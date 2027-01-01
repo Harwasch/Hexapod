@@ -11,14 +11,14 @@ extension BlockLoader {
     Key(model: model, version: inputs[model]?.version ?? 0, id: id)
   }
 
-  func choice(_ now: TimeInterval) -> Plan {
+  func choice(_ now: TimeInterval, standingOnly: Bool = false) -> Plan {
     var plan = Plan(spare: ceiling)
     let standing = Set(entries.compactMap { key, entry -> Key? in
       if case .standing = entry.state { return key }
       return nil
     })
     // Reserve the index response too. An oversized index leaves this scan at level 0.
-    for i in inputs.indices where inputs[i] != nil && indexes[i] == nil {
+    for i in inputs.indices where !standingOnly && inputs[i] != nil && indexes[i] == nil {
       let index = key(i, -1), length = lengths[i] ?? BlockPack.first
       let failure = failures[file(index)]
       guard length <= plan.spare, failure?.count != 3, failures[file(key(i, 0))]?.count != 3 else { continue }
@@ -32,7 +32,11 @@ extension BlockLoader {
       let loaded: @Sendable (Int) -> Bool = {
         standing.contains(Key(model: i, version: input.version, id: $0))
       }
-      let cost: @Sendable (Block) -> Double = { Double(loaded($0.id) ? $0.residentBytes : $0.readBytes) }
+      if standingOnly && !loaded(root.id) { continue }
+      let cost: @Sendable (Block) -> Double = {
+        if loaded($0.id) { return Double($0.residentBytes) }
+        return standingOnly ? .infinity : Double($0.readBytes)
+      }
       let bytes = Int(cost(root))
       guard bytes <= plan.spare else { continue }
       plan.spare -= bytes

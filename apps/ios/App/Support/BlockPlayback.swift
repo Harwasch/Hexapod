@@ -138,3 +138,12 @@ final class BlockRetirement: Sendable {
     runner?.cancel()
   }
 }
+
+extension TexturedWalls.Faces {
+  @MainActor func prepareBoth(_ prepare: (Self) async -> Bool) async -> Bool {
+    for mode in [self == .cullBack ? Self.doubleSided : .cullBack, self] {
+      guard !Task.isCancelled, await prepare(mode) else { return false }
+    }
+    return !Task.isCancelled
+  }
+}

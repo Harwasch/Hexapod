@@ -347,8 +347,8 @@
     var detail: BlockDetail?
     var placeFocus: Int?
     func makeCoordinator() -> Controller { Controller() }
-    func makeUIView(context: Context) -> SCNView {
-      let view = SCNView(frame: .zero)
+    func makeUIView(context: Context) -> TexturedSceneView {
+      let view = TexturedSceneView(frame: .zero)
       view.backgroundColor = .clear
       view.autoenablesDefaultLighting = true
       view.isAccessibilityElement = true
@@ -362,12 +362,12 @@
       for gesture in [drag, zoom, tap] { view.addGestureRecognizer(gesture) }
       return view
     }
-    func updateUIView(_ view: SCNView, context: Context) {
+    func updateUIView(_ view: TexturedSceneView, context: Context) {
       context.coordinator.controls = controls
       context.coordinator.configure(view, scene: scene, faces: faces,
         initialOrbit: initialOrbit, preserveOrbit: preserveOrbit, detail: detail, placeFocus: placeFocus)
     }
-    static func dismantleUIView(_ view: SCNView, coordinator: Controller) {
+    static func dismantleUIView(_ view: TexturedSceneView, coordinator: Controller) {
       coordinator.stopBlocks()
       view.scene = nil
     }
@@ -388,7 +388,7 @@
         blocks = nil
       }
 
-      func configure(_ view: SCNView, scene: SCNScene, faces: TexturedWalls.Faces?,
+      func configure(_ view: TexturedSceneView, scene: SCNScene, faces: TexturedWalls.Faces?,
         initialOrbit: SplatOrbit?, preserveOrbit: Bool, detail: BlockDetail?, placeFocus: Int?) {
         self.view = view
         if view.scene !== scene || detail == nil { stopBlocks() }

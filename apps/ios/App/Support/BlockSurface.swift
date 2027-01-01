@@ -49,12 +49,11 @@ struct BlockSurface {
   }
 
   func agrees(with block: Block) -> Bool {
-    // The producer pads flat axes by 0.1 mm and rounds positions on a shared grid.
-    // Simplification can also remove an extremum by one geometric error.
-    let margin = 0.002 + min(0.05, block.error)
-    return bytes > 0 && bytes <= block.meshBytes && (0..<3).allSatisfy {
-      abs(Double(low[$0]) - block.box.low[$0]) <= margin &&
-        abs(Double(high[$0]) - block.box.high[$0]) <= margin
+    // Simplification may remove an extremum, but cannot move vertices outside.
+    return bytes > 0 && bytes <= block.meshBytes && (0..<3).allSatisfy { axis in
+      let min = block.box.low[axis], max = block.box.high[axis]
+      let a = Double(low[axis]), b = Double(high[axis])
+      return a >= min - 0.002 && b <= max + 0.002 && (max - min <= 0.05 || b - a >= (max - min) / 2)
     }
   }
 }

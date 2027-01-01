@@ -5,7 +5,7 @@
   @preconcurrency import SceneKit
   import simd
 
-  /// Built and prepared in isolation. Only the main actor uses it after handoff.
+  /// Built in isolation. Only the main actor edits it once preparation begins.
   final class PlaceBlockNode: SCNNode, @unchecked Sendable {
     private var surfaces = [SCNMaterial]()
     var retirement: BlockRetirement?
@@ -14,7 +14,7 @@
       for material in surfaces { TexturedWalls.apply(faces, to: material) }
     }
 
-    static func prepare(_ work: BlockLoader.Work, faces: TexturedWalls.Faces) async -> PlaceBlockNode? {
+    static func decode(_ work: BlockLoader.Work) async -> PlaceBlockNode? {
       guard !Task.isCancelled, work.block.accepts(work.data),
         let asset = try? await NativeMesh.load(work.data), !Task.isCancelled else { return nil }
       defer { withExtendedLifetime(asset) {} }
@@ -22,23 +22,28 @@
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
         defer { SCNTransaction.commit() }
-        guard let scene = GLTFSCNSceneSource(asset: asset.value).defaultScene,
-          let device = MTLCreateSystemDefaultDevice() else { return nil }
+        guard let scene = GLTFSCNSceneSource(asset: asset.value).defaultScene else { return nil }
         let node = PlaceBlockNode()
         for child in scene.rootNode.childNodes { node.addChildNode(child) }
         guard node.check(work.block), !Task.isCancelled else { return nil }
-        let renderer = SCNRenderer(device: device, options: nil)
-        // Warm both cutaway states before making the node available to the view.
-        for mode in [faces == .cullBack ? TexturedWalls.Faces.doubleSided : .cullBack, faces] {
-          node.apply(mode)
-          guard renderer.prepare(node, shouldAbortBlock: { Task.isCancelled }) else { return nil }
-        }
         return node
+      }
+    }
+
+    @MainActor func prepare(on view: SCNView, faces: TexturedWalls.Faces) async -> Bool {
+      await faces.prepareBoth { mode in
+        apply(mode)
+        // Cancellation cannot take the node back from SceneKit before this callback.
+        return await withCheckedContinuation { done in
+          // SceneKit may call back on its own thread: never inherit the main actor here.
+          view.prepare([self], completionHandler: { @Sendable ready in done.resume(returning: ready) })
+        }
       }
     }
 
     private func check(_ block: Block) -> Bool {
       var surface = BlockSurface(), nodes = childNodes
+      var atlas: ObjectIdentifier?
       while let node = nodes.popLast() {
         nodes += node.childNodes
         guard let geometry = node.geometry else { continue }
@@ -48,6 +53,9 @@
           let texture = material.diffuse.contents as? any MTLTexture, let picture = block.pictures.first,
           picture.accepts(width: texture.width, height: texture.height, format: texture.pixelFormat.rawValue,
             allocated: texture.allocatedSize) else { return false }
+
+        if let atlas, atlas != ObjectIdentifier(texture) { return false }
+        atlas = ObjectIdentifier(texture)
 
         // GLTFKit2 uses bytesNoCopy for indices into the asset's fallback buffer.
         // Own the indices after the asset is gone, including for CPU hit testing.
@@ -66,7 +74,7 @@
         owned.materials = [material]
         node.geometry = owned
       }
-      return surfaces.count == 1 && surface.agrees(with: block)
+      return surface.agrees(with: block)
     }
   }
 #endif

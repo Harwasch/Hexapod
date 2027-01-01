@@ -10,6 +10,7 @@ Reference (branch `claude/feat-smart-loading`, read it first): `apps/web/src/sce
 `tools/pipeline/detail_blocks.py` from branch `claude/feat-detail-blocks` if you need one.
 
 ## Build
+
 1. `App/Support/BlockPack.swift`: read the header and index, boxes to Y up, sizes. Plain
    Foundation and simd, no UIKit, so that it compiles and is tested on Linux.
 2. `App/Support/BlockChoice.swift`: `choose.ts`, line for line in Double arithmetic, including
@@ -39,6 +40,7 @@ Reference (branch `claude/feat-smart-loading`, read it first): `apps/web/src/sce
    setting, no progress for blocks.
 
 ## Done when
+
 - Linux Swift tests cover 1 to 4: bad files refused, shared cases, never over the ceiling with
   a fake fetch and random camera path, lost reads retried, cancelled reads not counted.
 - iOS-only code type-checks as far as this machine allows; list what only a Mac can prove.
@@ -47,22 +49,46 @@ Reference (branch `claude/feat-smart-loading`, read it first): `apps/web/src/sce
 ## iPhone implementation
 
 GLTFKit2 0.5.9 ships meshopt, quantization and Basis support. On iPhone its KTX2
-path puts a Metal texture straight into the diffuse material. UASTC becomes ASTC
-4×4. ETC1S uses the ETC1 RGB subset of ETC2 when opaque and ETC2 with EAC alpha
-otherwise. No extra decoder. Check the producer's indexed float mesh and KTX2
-atlas, actual triangles, dimensions, compressed format and Metal allocation.
-Bounds allow 2 mm for rounding plus up to 5 cm of the stated simplification error.
-A bad block leaves its parent or level 0 visible.
+path puts a Metal texture straight into the diffuse material. The default ETC1S
+files become ETC2, using the ETC1 RGB subset when opaque and EAC for alpha.
+UASTC becomes ASTC 4×4. No extra decoder.
+
+Check decoded triangles, dimensions, compressed format and Metal allocation.
+Vertices may lie at most 2 mm outside the box. Simplification can remove corners,
+so the mesh must span at least half of each axis longer than 5 cm. A bad block
+leaves its parent or level 0 visible.
 
 Level 0 stays resident. After it loads, detail gets 40% of available memory,
 capped at 448 MiB, halved on each warning. Count geometry twice for CPU and GPU,
 and 16 bytes per 4×4 tile at every mip plus 64 KiB per texture for layout.
 Opaque ETC uses only 8 bytes per tile. Until preparation ends, also reserve four
 file lengths for GLB, BIN, image and KTX input, two geometry copies for meshopt
-and packing, and two mip chains for inflation and transcoding. Prepare one block
-at a time. Choose at most 10 times a second, aiming at 2 pixels with scale capped at 2.
+and packing, and two mip chains for inflation and transcoding.
+
+Layout and camera changes wake the viewer. Choose at most 10 times a second,
+aiming at 2 pixels with scale capped at 2. Decode off the main actor, then prepare
+both cutaway states on the drawing view, one block at a time. Backgrounding
+stops reads, timers and preparation. Keep standing blocks visible and charged
+until pressure requires drops. A cancelled preparation stays charged through
+its callback.
 
 Xcode must check the SDK imports. A phone must confirm real peak memory,
 texture layout, projection, hit tests and smooth swaps. The transaction and node
 lifetime tell us when the scene lets go. Only device measurements can show when
 SceneKit and Metal release their private buffers.
+
+### Checks before native decoding
+
+- Match the GLB length, magic, version, JSON and BIN chunk types and extents.
+  Limit JSON to 64 KiB to bound parser work.
+- Require embedded buffers. Check every view range and the combined size of
+  fallback buffers against the mesh allowance, with 16 bytes for padding.
+- Check the single embedded atlas by its KTX2 bytes. Require Basis format,
+  matching dimensions, one 2D face, valid mip count and ranges, and bounded
+  inflated bytes. The MIME label and optional extension list do not decide.
+- Check meshopt input ranges, mode tags, counts, strides, filter requirements
+  and total decoded bytes before GLTFKit2 writes the views.
+- Check triangle positions, attribute counts, vector widths, offsets and strides.
+  Exclude sparse writes. Charge each attribute use at float width and count
+  widened or generated indices. Extra attributes and primitives can fit within
+  the same budget. All surfaces must share the atlas.
