@@ -190,3 +190,56 @@ The old-index clipped controls that completed (1 and 4) matched byte for
 byte. The linear search from `6359b1220` used the whole home. Its answers
 on 2 and 6 matched byte for byte under that same permission. Its quick
 completion does not establish a reference value for the room-only case.
+
+## Why homes:4 ends at 207 s in A and A1
+
+Both simulated runs ended at **206.50 s** (rounded to 207 s) with 71% battery,
+12.86 cm from launch, no contact and zero completed station visits. The
+requested limit was 750 s. The final command came from the guard after
+camera tracking failed during the explorer's third return attempt.
+
+| Arm | Room 3D | Home 3D | Room coarse | Home coarse | Room close | Home close |
+|---|---|---|---|---|---|---|
+| A, map | 4.12 / 4.11 | 4.12 / 4.11 | 13.93 / 13.93 | 13.93 / 13.93 | 12.69 / 12.69 | 12.69 / 12.69 |
+| A1, distance | 4.12 / 4.11 | 4.12 / 4.11 | 13.93 / 13.93 | 13.93 / 13.93 | 12.69 / 12.69 | 12.69 / 12.69 |
+
+Values are legacy / reachable-v1 percentages. For comparison, the supplied
+eight-plan E reference reached 98–100% room 3D and averaged 90.6% home 3D.
+
+The pilot at `2d7aa1cd4` recorded 4,126 consecutive ticks per arm. Comparing
+the parsed objects left only the arm label and two map diagnostics (`search`
+and `shaft`) different. All positions, poses, confidence values, wishes,
+guard actions and timestamps agreed. A supplies dense truth depth. A1 places
+true ranges using the estimated camera. Both retain the same camera tracker.
+
+- Explorer `f66b93ba7`, `PositionLimits.swift:7–13` and
+  `Explorer.swift:969–975,1061–1084`. Approach requires confidence at least
+  0.75 and a position bound of at most 20 cm. Recovery started at 40.40 s.
+  At 42.00 s the explorer was waiting for an approach fix. At 45.00 s,
+  confidence 0.74876 still missed the threshold and the explorer set
+  `returnReason` to `weak fix`.
+- `Explorer.swift:360–409,1102–1108` and `PadPass.swift:26–38`. Final pad
+  inspections ran from 58.10 to 72.15 s and, after another weak fix at
+  140.10 s (confidence 0.644), from 144.95 to 159.00 s. Each reached the
+  14 s inspection deadline without proving a fresh landing shaft. With
+  budget left, the explorer called `anotherView` and resumed.
+- At 197.70 s the explorer returned again with confidence 0.586.
+  Last usable lock was at 198.05 s. All 107 ticks from 198.10 through
+  203.40 s have zero confidence, a hover request and guard reason `stale`.
+  The guard reported an unverified landing site. At tick 3963 (198.40 s)
+  its hold proof had expired. Five seconds later, on tick 4063, it sent
+  LAND. See guard `1d917cd54`, `FlightGuard.swift:603–610,643–658,1440–1481`
+  for camera interruption and the five-second grace period.
+  The aircraft was grounded at 206.45 s and the final tick was 206.50 s.
+
+To reproduce both comparisons on the same simulated inputs, use separate
+folders and compare `homes-4/ticks.jsonl` after removing just the three
+fields above. Both `exit` files must start with zero.
+
+```sh
+for arm in map distance; do
+  python3 tools/drone/e2e/batch.py "$OUT/plan4/$arm" homes:4 --ceiling "$arm" \
+    --guard 1d917cd54 --tracker 165ab6ec4 --explorer f66b93ba7 --simulator f302b3e0a \
+    --ground 829b2b1cb --land-person none --walls own --readings realistic --seconds 750 --jobs 1
+done
+```
