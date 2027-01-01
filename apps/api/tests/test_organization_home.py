@@ -48,7 +48,19 @@ def test_personal_default(api: TestClient, db: Session, sent: list[str], role: s
 
 
 @pytest.mark.parametrize(
-    "step", ["pair", "start", "match", "history", "stop", "bundle", "capture", "progress", "viewer"]
+    "step",
+    [
+        "pair",
+        "start",
+        "match",
+        "history",
+        "stop",
+        "bundle",
+        "capture",
+        "stored",
+        "progress",
+        "viewer",
+    ],
 )
 def test_named_visit(
     api: TestClient, db: Session, sent: list[str], step: str, request: pytest.FixtureRequest
@@ -85,7 +97,13 @@ def test_named_visit(
         url = V + "/places/phone/history"
         assert scan not in api.post(url, json={}, headers=plain).text
         assert scan not in api.post(url, json={"scanIds": [scan]}, headers=explicit).text
-        assert scan in api.post(url, json={"scanIds": [scan]}, headers=plain).text
+        other = str(uuid4())
+        assert start(api, b, other)[0] == 201
+        offered = {"scanIds": [scan]}
+        visits = api.post(url, json=offered, headers=plain).json()["scans"]
+        assert [row["scanId"] for row in visits] == [scan]
+        assert api.post(V + "/organization/leave", headers=b).is_success
+        assert api.post(url, json=offered, headers=plain).json()["scans"] == []
     else:
         url = V + "/captures/bundles/" + scan
         assert api.put(url, json=BUNDLE, headers=explicit).status_code == 404
@@ -97,7 +115,7 @@ def test_named_visit(
         assert api.get(V + "/captures/" + key, headers=plain).is_success
         assert api.get(V + "/captures/" + key, headers=explicit).status_code == 404
 
-        if step == "capture":
+        if step in ("capture", "stored"):
             from typing import cast
 
             import boto3
@@ -106,11 +124,15 @@ def test_named_visit(
             from app.storage import get_storage
             from tests.conftest import WORKER_BUCKET
             from tests.test_phone_app_access import FILE
+            from tests.test_stored_captures import WHOLE, ask
 
             storage = request.getfixturevalue("storage")
             cast(FastAPI, api.app).dependency_overrides[get_storage] = lambda: storage
             base = V + "/captures/" + key
-            upload = api.put(base + "/bundle-upload", headers=plain, json=FILE)
+            body = WHOLE if step == "stored" else b"abc"
+            upload = api.put(
+                base + "/bundle-upload", headers=plain, json=FILE | {"bytes": len(body)}
+            )
             assert upload.is_success
             file = upload.json()
             parts = base + "/files/" + file["id"]
@@ -120,12 +142,19 @@ def test_named_visit(
                 Key=file["storageKey"],
                 UploadId=file["uploadId"],
                 PartNumber=1,
-                Body=b"abc",
+                Body=body,
             )["ETag"]
             done = {"parts": [{"partNumber": 1, "etag": etag}]}
             assert api.post(parts + "/complete", headers=explicit, json=done).status_code == 404
             assert api.post(parts + "/complete", headers=plain, json=done).is_success
-            assert api.post(base + "/process-bundle", headers=plain).status_code == 202
+            if step == "stored":
+                assert ask(api, explicit, key) == {}
+                assert ask(api, phone(plain), key) == {}
+                assert ask(api, plain, key) == {key: len(body)}
+                assert api.post(V + "/organization/leave", headers=b).is_success
+                assert ask(api, plain, key) == {}
+            else:
+                assert api.post(base + "/process-bundle", headers=plain).status_code == 202
 
 
 @pytest.mark.parametrize("role", ["owner", "viewer"])

@@ -1,5 +1,6 @@
 """Owner deletion and restore, phone history, upload diffs and coarse-first reads."""
 
+from collections.abc import Iterator
 from uuid import UUID
 
 from fastapi import APIRouter, Request, Response
@@ -16,7 +17,7 @@ from app.models.base import utcnow
 from app.models.scene import SceneScan
 from app.schemas import scene as s
 from app.services import phone_history as phone_history_service
-from app.services import place_lod, place_retention, stored_captures, usage
+from app.services import place_lod, place_retention, stored_captures, tenant_scope, usage
 from app.services.errors import NotFoundError
 from app.services.phone_device import device_hash
 
@@ -55,19 +56,50 @@ def named_owners(request: Request, db: Session) -> set[UUID]:
     return set(db.scalars(query))
 
 
+def phone_sources(
+    request: Request, db: Session, *, offered: bool
+) -> Iterator[tuple[Session, set[UUID]]]:
+    """Only the home scope lists by installation. Other scopes match offered IDs."""
+    if "tenant_scope" not in db.info:
+        yield db, named_owners(request, db)
+        return
+    yield db, set()
+    if not offered or not gate.caller_of(request).person_id or "x-organization" in request.headers:
+        return
+
+    settings = request.app.state.settings
+    with Session(db.get_bind()) as identity:
+        if settings.billing != "off":
+            identity.scalar(select(func.set_config("teloverse.billing", settings.billing, True)))
+        teams = named_owners(request, identity) - {gate.creator(request)}
+
+    for team in teams:
+        with Session(
+            db.get_bind(), info={"tenant_person": db.info["tenant_person"], "billing": settings}
+        ) as reader:
+            tenant_scope.bind(reader, team, None)
+            yield reader, {team}
+
+
 @router.post("/phone/history", dependencies=[RequireWriteOrPhoneKey])
 def phone_history(value: s.HistoryQuery, request: Request, db: DbSession) -> s.HistoryPage:
     """This installation's visits, newest first. Retry-safe. An offered legacy id
     is claimed for this installation on its first lookup (docs/live-protocol.md)."""
     phone = request.state.api_credential == "phone"
-    found = phone_history_service.rows(
-        db,
-        device_hash(request),
-        value,
-        phone=phone,
-        owner=gate.creator(request),
-        named=named_owners(request, db),
-    )
+    device = device_hash(request)
+    found = []
+    offered = bool(value.scan_ids or value.capture_ids)
+    for reader, named in phone_sources(request, db, offered=offered):
+        found.extend(
+            phone_history_service.rows(
+                reader,
+                device,
+                value,
+                phone=phone,
+                owner=gate.creator(request),
+                named=named,
+            )
+        )
     return phone_history_service.page(found, value.cursor)
 
 
@@ -78,17 +110,21 @@ def phone_stored(
     """Which of these scans the phone may delete its raw files of: every byte is in
     storage now. A scan left out is not confirmed, and the phone keeps it."""
     phone = request.state.api_credential == "phone"
-    return s.StoredCaptures(
-        captures=stored_captures.confirmed(
-            db,
-            storage,
-            device_hash(request),
-            value.capture_ids,
-            phone=phone,
-            owner=gate.creator(request),
-            named=named_owners(request, db),
+    device = device_hash(request)
+    captures = []
+    for reader, named in phone_sources(request, db, offered=bool(device and value.capture_ids)):
+        captures.extend(
+            stored_captures.confirmed(
+                reader,
+                storage,
+                device,
+                value.capture_ids,
+                phone=phone,
+                owner=gate.creator(request),
+                named=named,
+            )
         )
-    )
+    return s.StoredCaptures(captures=captures)
 
 
 @router.delete("/{place_id}", dependencies=operator, status_code=204)

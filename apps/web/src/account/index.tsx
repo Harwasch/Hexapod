@@ -258,7 +258,17 @@ function Entry(props: Props) {
 function Logout({ changed }: Pick<Props, "changed">) {
   const act = useAction();
   return (
-    <button className="tv-logout" onClick={() => act({ run: signOut, after: changed })}>
+    <button
+      className="tv-logout"
+      onClick={() =>
+        act(
+          // Signing out unmounts this menu. The places view still needs to refresh.
+          import.meta.env.VITE_ORGANIZATIONS === "true"
+            ? { run: () => signOut().then(changed) }
+            : { run: signOut, after: changed },
+        )
+      }
+    >
       <LogOut aria-hidden />
       Sign out
     </button>
