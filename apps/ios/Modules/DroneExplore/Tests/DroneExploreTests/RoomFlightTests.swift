@@ -155,3 +155,31 @@ extension RoomFlightTests {
     }
   }
 }
+
+extension RoomFlightTests {
+  @Test func detailRetainsCloseWorkAfterSurfaceIsPaired() throws {
+    let plan = try makePlan()
+    let floor = RoomPatch(centre: .zero, normal: Point(0, 1, 0), area: 1)
+    func camera(_ i: Int, _ x: Double, _ y: Double) -> RoomView {
+      RoomView(node: i, position: Point(x, y, 2), yaw: 0, pitch: -atan2(y, 2), hits: [0])
+    }
+    let distant = [camera(0, -0.8, 0.55), camera(1, 0.8, 0.55)]
+    let close = [camera(2, -0.8, 1.7), camera(3, 0.8, 1.7)]
+    #expect(plan.surfaceViews(close, [floor], after: distant) { _, _ in true }.count == 2)
+    #expect(plan.surfaceViews(close, [floor], after: close) { _, _ in true }.isEmpty)
+  }
+}
+
+extension RoomFlightTests {
+  @Test func detailUsesShorterBaselinesWhenTheGridIsOutsideTheProvedPart() throws {
+    let plan = try makePlan()
+    let map = Volume(space: world.space, launch: world.launch.position)
+    let views = RoomPass.walls(home: plan.home)
+    let short = try #require(
+      plan.plan(
+        RoomSketch(), map: map, detailAfter: views, surfaceDetail: true,
+        station: { ($0 - plan.home).length < 0.75 }))
+    #expect(short.views.contains { ($0.position - plan.home).length > 0.2 })
+    #expect(short.views.allSatisfy { ($0.position - plan.home).length < 0.75 })
+  }
+}

@@ -4,7 +4,7 @@ extension RoomTour {
   /// Rebuild the first sharp bearing from the actual cameras on each new
   /// sketch. A turn at the same point can never buy another bearing.
   func surfaceViews(
-    _ views: [RoomView], _ patches: [RoomPatch], after earlier: [RoomView],
+    _ views: [RoomView], _ patches: [RoomPatch], after earlier: [RoomView], fine: Bool = false,
     visible: (RoomPatch, Point) -> Bool
   ) -> [RoomView] {
     let camera = PicturePrice(focal: 3840 * profile.lens.fx, exposure: 1.0 / 120)
@@ -20,6 +20,7 @@ extension RoomTour {
       guard blur <= 1 else { return nil }
       let ray = d / r
       let resolution = camera.focal * 0.0025 * (ray * patches[j].normal).sum() / r
+      if fine && resolution < 1 { return nil }
       return Witness(ray: ray, quality: (1 + min(1, resolution)) / (1 + blur))
     }
     var first = [Point?](repeating: nil, count: patches.count)
@@ -91,6 +92,12 @@ extension RoomTour {
           gains[k] += patches[j].area * (next - value(x, prior))
         }
       }
+    }
+    // Once no more geometric pairs are available, require two views
+    // at 2.5 mm/px, including incidence. A distant pair does not retire
+    // a patch from this second price list.
+    if useful.isEmpty && !fine {
+      return surfaceViews(views, patches, after: earlier, fine: true, visible: visible)
     }
     return order.filter(useful.contains).map { views[$0] }
   }

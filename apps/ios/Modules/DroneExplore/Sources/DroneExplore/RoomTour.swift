@@ -76,13 +76,15 @@ struct RoomTour {
     let spatial = surfaceDetail && detailAfter != nil && !wide
     if spatial {
       // Reuse the actual overview baselines, even off the nominal lattice.
-      for v in detailAfter ?? []
-      where !points.contains(where: { ($0 - v.position).length < 0.14 })
-        && connects(home, v.position)
-      {
-        links[0].append(points.count)
-        links.append([0])
-        points.append(v.position)
+      for v in (detailAfter ?? []).prefix(16) {
+        for q in [v.position, home + (v.position - home) * 0.6]
+        where
+          !points.contains(where: { ($0 - q).length < 0.14 }) && connects(home, q)
+        {
+          links[0].append(points.count)
+          links.append([0])
+          points.append(q)
+        }
       }
     }
     var views = candidates(points, patches, visible, spatial: spatial, station: station)
