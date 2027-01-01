@@ -28,9 +28,10 @@ def stage(work, simulator, compare):
     source = entry.read_text()
     changes = {
         # Reuse the immutable scene mask for the raw and sharp replays.
-        "      let mask = try ReachScore(site.unoccupied, mission: scoringMission)": """      guard let mask = sharp.frozen else { throw DroneFailure.refused("Missing reachable mask") }""",
+        "      let mask = try ReachScore(site.unoccupied, mission: scoringMission)": """      sharp.reportFeed()
+      guard let mask = sharp.frozen else { throw DroneFailure.refused("Missing reachable mask") }""",
         "    if let scoringMission {": "    if scoringMission != nil {",
-        "      item.row.fix = Fix(estimate, item.exposure, result.landmarks)": """      sharp.picture(item.exposure, frame:frame, n:item.row.n)
+        "      item.row.fix = Fix(estimate, item.exposure, result.landmarks)": """      sharp.picture(item.exposure, frame:frame, n:item.row.n, flying:item.row.flight == .flying)
       item.row.fix = Fix(estimate, item.exposure, result.landmarks)""",
         "  private var surface: Surface?": "  private let sharp = SharpJudge()\n  private var surface: Surface?",
         # Use F's existing synchronous tick. Keep the async flight loop
@@ -117,17 +118,21 @@ def main():
         ],
     )
     parser.add_argument(
-        "--version", choices=["before", "baseline", "after", "surface"], default="after"
+        "--version",
+        choices=["before", "baseline", "after", "surface", "finish"],
+        default="after",
     )
     parser.add_argument("--land-person", choices=["yes:4", "none"], default="yes:4")
     parser.add_argument("--hold-cm", choices=[0, 5, 10, 20], type=int)
     parser.add_argument("--explorer", default="HEAD")
     parser.add_argument("--seconds", type=int, default=120)
-    parser.add_argument("--homes", type=int, nargs="+", default=[1, 3])
+    parser.add_argument("--homes", type=int, nargs="+", default=[1, 7])
     parser.add_argument("--cloud", action="store_true")
     args = parser.parse_args()
     allowed = (
-        set(range(1, 9)) if args.cloud else ({3, 5} if args.step == "all" else set())
+        set(range(1, 9))
+        if args.cloud
+        else ({1, 7} if args.step == "all" and args.version == "finish" else set())
     )
     if (
         args.step != "build"
@@ -135,7 +140,7 @@ def main():
         or len(set(args.homes)) != len(args.homes)
     ):
         parser.error("Use distinct allowed layouts")
-    if not 1 <= args.seconds <= (750 if args.cloud else 300):
+    if not 1 <= args.seconds <= 750:
         parser.error("Duration out of range")
     root = args.root.resolve()
     harness = root / "harness"
@@ -212,9 +217,11 @@ def main():
             shutil.copy2(root / item, out / item)
     os.environ.pop("DRONE_ROOM_TOUR", None)
     if args.step != "off":
-        os.environ["DRONE_ROOM_TOUR"] = {"before": "1", "surface": "3"}.get(
-            args.version, "2"
-        )
+        os.environ["DRONE_ROOM_TOUR"] = {
+            "before": "1",
+            "surface": "3",
+            "finish": "4",
+        }.get(args.version, "2")
 
     def run(n):
         folder = batch.fly(

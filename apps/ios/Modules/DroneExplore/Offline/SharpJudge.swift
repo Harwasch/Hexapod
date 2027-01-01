@@ -17,10 +17,14 @@ final class SharpJudge {
   func prepare(_ world: SimulatedWorld, mission: Mission) throws {
     let mask = try ReachScore(world, mission: mission)
     frozen = mask
+    if ProcessInfo.processInfo.environment["DRONE_ROOM_TOUR"] == "4" { feed = FeedSheet(mask) }
     var faces = mask.faces
     for key in faces.buckets.keys { faces.buckets[key]?.removeAll { !mask.inside($0) } }
     reachable = ContactSheet(faces, world)
   }
+
+  private var feed: FeedSheet?
+  func reportFeed() { feed?.report() }
 
   private var logged = false
 
@@ -154,7 +158,8 @@ struct ContactSheet {
 }
 
 extension SharpJudge {
-  func picture(_ e: Exposure, frame: CameraFrame, n: Int) {
+  func picture(_ e: Exposure, frame: CameraFrame, n: Int, flying: Bool) {
+    if flying { feed?.take(e, n: n) }
     let c = e.camera
     let d = c.rotate([0, 0, -1])
     let luma = Double(frame.luma.reduce(0) { $0 + Int($1) }) / Double(frame.luma.count)
@@ -166,6 +171,87 @@ extension SharpJudge {
       for (i, b) in e.world.boxes.enumerated() {
         print("ROOM_OBJECT", i, b.finish, b.low.x, b.low.y, b.low.z, b.high.x, b.high.y, b.high.z)
       }
+    }
+  }
+}
+
+/// The pilot never sees this sheet. Split failures before and after
+/// framing at the actual received exposures, using each cell's own range.
+private struct FeedSheet {
+  struct Pair {
+    var first: P?
+    var done = false
+    mutating func add(_ ray: P) {
+      if let first { if (first * ray).sum() <= cos(.pi / 12) { done = true } } else { first = ray }
+    }
+  }
+  struct Row {
+    let cell: Footprint.Cell
+    var possible = Pair(), clear = Pair(), aimed = Pair(), sharp = Pair()
+  }
+  var rows: [Row]
+  var last: Exposure?
+  init(_ mask: ReachScore) {
+    rows = mask.floor.buckets.values.joined().filter {
+      $0.p.z >= mask.threshold && mask.fine.contains($0.p)
+    }.map { Row(cell: $0) }
+  }
+  mutating func take(_ e: Exposure, n: Int) {
+    defer { last = e }
+    guard let last, e.time > last.time else { return }
+    let dt = e.time - last.time
+    let camera = e.camera
+    let dot = abs((last.camera.rotation * camera.rotation).sum())
+    let rate = 2 * acos(min(1, dot)) / dt
+    let a = last.body.rotate([0, 0, -1])
+    let b = e.body.rotate([0, 0, -1])
+    let angle = atan2(b.x, -b.z) - atan2(a.x, -a.z)
+    let yaw = abs(atan2(sin(angle), cos(angle))) / dt
+    let x = camera.rotate([1, 0, 0])
+    let y = camera.rotate([0, 1, 0])
+    let z = camera.rotate([0, 0, -1])
+    let lens = SimulatedWorld.lens
+    let f = lens.fx * 3840
+    var seen = 0
+    var blur = 0
+    for i in rows.indices {
+      let cell = rows[i].cell
+      let v = camera.position - cell.p
+      let d = v.norm
+      guard d >= 0.35, Footprint.gsd(ray: v, normal: cell.n, focal: f) <= 0.0025 else { continue }
+      let ray = v / d
+      rows[i].possible.add(ray)
+      let start = cell.p + cell.n * 0.00001
+      guard
+        !e.world.boxes.dropFirst().contains(where: {
+          $0.intersects(from: start, to: camera.position)
+        })
+      else { continue }
+      rows[i].clear.add(ray)
+      let depth = -(z * v).sum()
+      guard !e.glare, abs((x * v).sum()) * lens.fx < depth * 0.5,
+        abs((y * v).sum()) * lens.fy < depth * 0.5
+      else { continue }
+      rows[i].aimed.add(ray)
+      seen += 1
+      if dt <= 0.35 && f / 120 * (rate + e.velocity.norm / d) <= 1 {
+        rows[i].sharp.add(ray)
+      } else {
+        blur += 1
+      }
+    }
+    print("ROOM_FEED", n, e.time, yaw, rate, seen, blur)
+  }
+
+  func report() {
+    for row in rows {
+      let p = row.cell.p
+      let stage =
+        row.sharp.done
+        ? "sharp"
+        : row.aimed.done
+          ? "blur" : row.clear.done ? "framing" : row.possible.done ? "occluded" : "range-or-angle"
+      print("ROOM_TARGET", p.x, p.y, p.z, stage)
     }
   }
 }

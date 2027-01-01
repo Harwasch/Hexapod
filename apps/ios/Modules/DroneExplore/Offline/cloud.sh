@@ -27,6 +27,10 @@ pair() {
 case $stage in
   build) build ;;
   all|map|map,pose|mappose|distance|pose|real) pair "$stage" ;;
+  room6)
+    build
+    pair all after surface finish
+    "$compile" timeout -k 5 875 python3 "$here/detail_report.py" "$out" ;;
   room5)
     build
     pair all after surface
