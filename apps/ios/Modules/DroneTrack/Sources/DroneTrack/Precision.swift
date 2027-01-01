@@ -1,4 +1,5 @@
 import DroneKit
+import Foundation
 
 extension PoseEstimate {
   /// Narrow evidence gate, separate from structural lock and clearance.
@@ -30,5 +31,23 @@ extension PoseEstimate {
       camera = nil
       velocity = nil
     }
+  }
+}
+
+/// Only the fraction of a motion integral that moved the final pose
+/// can transfer a relative packet timing error into a position fix.
+struct CaptureBudget {
+  let exposure, clock: Double
+  init(
+    velocity: SIMD3<Double>?, motionSigma: Double, derivative: Bool, packet: Bool,
+    clock: Double, influence: Double
+  ) {
+    let speed = velocity.map { sqrt(($0 * $0).sum()) } ?? 0
+    // The no-derivative fallback already covers the physical speed
+    // envelope, regardless of what the packet says. Do not add that
+    // envelope twice when exactly one packet happened to arrive.
+    let rms = derivative ? hypot(speed, motionSigma) : max(motionSigma, speed)
+    exposure = rms * 0.08 / sqrt(3)
+    self.clock = packet ? speed * clock * influence : 0
   }
 }

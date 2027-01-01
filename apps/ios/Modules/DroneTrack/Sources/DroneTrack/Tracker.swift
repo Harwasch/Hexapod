@@ -410,28 +410,18 @@ public actor DroneTracker: DroneTracking {
       time: t, packet: packet, optical: velocity, fused: result.velocity,
       precise: dt_stats(engine.handle).precise != 0, noise: motionNoise, lead: prior.lag,
       clock: clock, envelope: speedEnvelope)
-    positionTerms = (fit.error, 0, 0, 0)
-    if velocity == nil {
-      // No visual derivative yet. Reserve the full motion envelope,
-      // including in the exposure error, without trusting one packet.
-      positionTerms.exposure = speedSigma * 0.08 / sqrt(3)
-      result.error = hypot(result.error, positionTerms.exposure)
-    }
     result.velocityError = speedSigma
-    // Use the second moment of the actual fused velocity. A short
-    // exposure interval can make the raw inter-frame estimate too slow.
-    // A fresh registration has no visual derivative. Its timestamp
-    // still carries the measured motion and the full clock uncertainty.
-    if let fused = result.velocity ?? packet {
-      let rmsSpeed = hypot(sqrt((fused * fused).sum()), result.velocityError)
-      // Common residual video jitter and uncertainty in aligning the
-      // motion integral are distinct. Without speed there is no offset
-      // correction, but absolute exposure uncertainty still remains.
-      let motion = packet == nil ? 0 : sqrt((fused * fused).sum()) * clock.sigma
-      positionTerms.exposure = hypot(positionTerms.exposure, rmsSpeed * 0.08 / sqrt(3))
-      positionTerms.clock = motion
-      result.error = hypot(result.error, hypot(rmsSpeed * 0.08 / sqrt(3), motion))
-    }
+    // A direct optical position is already at exposure. It is never
+    // translated to the speed packet stamp. Only the motion prior in
+    // the resection carries the relative speed/picture clock. Continue
+    // to charge the separate +/-80 ms arrival uncertainty, including
+    // at a fresh registration with no visual derivative.
+    let budget = CaptureBudget(
+      velocity: result.velocity ?? packet, motionSigma: speedSigma,
+      derivative: velocity != nil, packet: packet != nil, clock: clock.sigma,
+      influence: fit.influence)
+    positionTerms = (fit.error, budget.exposure, budget.clock, 0)
+    result.error = hypot(fit.error, hypot(budget.exposure, budget.clock))
     // Compare complete capture errors after timing compensation. Adding
     // timing again to the inherited term on every picture would charge
     // the same jitter hundreds of times. A local fit cannot reduce it.

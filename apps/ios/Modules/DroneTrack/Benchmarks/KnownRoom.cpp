@@ -203,6 +203,31 @@ static bool tiltTest() {
   if (estimate.count < 24 || norm((estimate.seed.q.inverse() * now.q).v) > .003 ||
       norm(estimate.seed.p) > 0)
     return false;
+  // The previous exposure was rejected. A failed image cannot be
+  // a witness or erase the two earlier, still fresh views.
+  Chain history;
+  history.recent.push_back({a, {}, Matches(32), .1});
+  history.recent.push_back({b, now, Matches(32), .2});
+  history.recent.push_back({b, now, {}, .3});
+  auto supported = [&] {
+    Local local;
+    local.metric = 36;
+    local.fit.inliers.resize(local.metric);
+    local.fit.cells = 4;
+    local.fit.rms = 1;
+    local.fit.pose = now;
+    angularSupport(local, history, b);
+    return local.fit.bearings >= 24 && local.landmarks.empty();
+  };
+  if (!supported())
+    return false;
+  history.recent.front().time = -.5;
+  if (supported())
+    return false;
+  history.recent.front().time = .1;
+  history.recent.front().points.clear();
+  if (supported())
+    return false;
   std::fill(b.pixels.begin(), b.pixels.end(), 100);
   if (bearingTurn(start, b, hint, {}).count)
     return false;

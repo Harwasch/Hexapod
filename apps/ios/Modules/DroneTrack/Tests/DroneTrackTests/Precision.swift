@@ -191,3 +191,18 @@ private func traverse(_ tracker: isolated DroneTracker, speed: Double) throws {
     }
   }
 }
+
+@Test func packetClockFollowsOnlyTheAppliedCorrection() {
+  func budget(_ weight: Double, packet: Bool = true, derivative: Bool = true) -> CaptureBudget {
+    CaptureBudget(
+      velocity: XYZ(0.6, 0, 0), motionSigma: derivative ? 0.2 : 1.15,
+      derivative: derivative, packet: packet, clock: 0.11, influence: weight)
+  }
+  #expect(budget(0).clock == 0)
+  #expect(budget(1).clock == 0.6 * 0.11)
+  #expect(budget(0.18).clock == 0.6 * 0.11 * 0.18)
+  #expect(budget(1, packet: false).clock == 0)
+  #expect(budget(0).exposure == budget(1).exposure)
+  #expect(budget(0, derivative: false).exposure == 1.15 * 0.08 / sqrt(3.0))
+  #expect(budget(0, derivative: false).exposure > budget(0).exposure)
+}

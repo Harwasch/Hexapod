@@ -73,9 +73,20 @@ inline void angularSupport(Local &local, const Chain &chain, const Image &live) 
   if (local.metric < 24 || fit.bearings || fit.rms > 1.25 || fit.cells < 4 ||
       chain.recent.size() < 2)
     return;
-  const auto &a = chain.recent.back();
-  const auto &b = chain.recent[chain.recent.size() - 2];
-  if (a.points.empty() || b.points.empty() || norm(a.pose.p - fit.pose.p) > .16 ||
+  // A failed exposure can occupy the newest slot but has no
+  // trusted landmarks. Skip it rather than losing both baselines.
+  auto it = chain.recent.rbegin(), end = chain.recent.rend();
+  while (it != end && it->points.empty())
+    ++it;
+  if (it == end)
+    return;
+  const auto &a = *it++;
+  while (it != end && it->points.empty())
+    ++it;
+  if (it == end)
+    return;
+  const auto &b = *it;
+  if (chain.recent.back().time - b.time > .36 || norm(a.pose.p - fit.pose.p) > .16 ||
       norm(b.pose.p - fit.pose.p) > .28 || norm((b.pose.q.inverse() * fit.pose.q).v) > .2)
     return;
   int eligible = 0, verified = 0;

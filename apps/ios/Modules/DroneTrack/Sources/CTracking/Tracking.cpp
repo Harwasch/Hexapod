@@ -41,7 +41,7 @@ struct DTState {
   bool mapped = false, pivoted = false, control = false;
   double lastAnchor = -1e10;
   bool ephemeral = false;
-  double disagreement = 0, triangulatedSigma = 0;
+  double disagreement = 0, triangulatedSigma = 0, influence = 1;
   double lastSearch = -1e10;
   double geometry = 0, qualityPenalty = 0, differential = 0;
   bool precise = false;
@@ -434,6 +434,7 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
   s.mapped = s.pivoted = s.control = false;
   s.local = {};
   s.triangulatedSigma = 0;
+  s.influence = 1;
   if (!s.pad.ready && s.survey.ready) {
     auto &p = s.guide.previous;
     if (p.grounded && std::isfinite(p.gimbal) && std::abs(p.gimbal) <= .25) {
@@ -656,8 +657,10 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
            (s.local.metric >= 40 && s.local.fit.bearings >= 80 &&
             norm(fixed.pose.p - s.local.fit.pose.p) > .07)))
         return {};
-      if (norm(offset) < 0.08)
-        fixed.pose.p = fixed.pose.p + offset * 0.18;
+      // The final fixed resection has no motion prior. Only the
+      // explicit correction below can move it toward a packet.
+      s.influence = norm(offset) < 0.08 ? .18 : 0;
+      fixed.pose.p = fixed.pose.p + offset * s.influence;
     }
     s.drift = 0;
     s.spinError = error;
@@ -1217,7 +1220,10 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
           body.ar(),
           flip(s->velocity),
           s->interval > 0 && norm(s->velocity) < 3,
-          relative > 0 ? sites(s->last->image).size() / (24. * 14) : 0};
+          relative > 0 ? sites(s->last->image).size() / (24. * 14) : 0,
+          s->mapped || s->drift > 0 || s->ephemeral ? 1.
+          : s->pivoted || prior.grounded            ? 0.
+                                                    : s->influence};
 }
 
 // A hover bridge is strictly an output. Even if a weak visual fit

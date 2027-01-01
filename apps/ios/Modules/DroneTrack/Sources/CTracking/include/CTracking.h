@@ -32,7 +32,7 @@ typedef struct {
   DTPose body;
   DTVec velocity;
   int hasVelocity;
-  double texture;
+  double texture, influence;
 } DTResult;
 typedef struct {
   int keyframes, landmarks, loops, bearings, metric, anchored;
