@@ -44,8 +44,15 @@ SCHEMA = "blocks/1"
 TEXTURE = 1024
 #: Triangles of a block that has children, and the most a leaf keeps.
 TRIANGLES = 50_000
-#: Empty pixels around each patch, filled from the patch, so mipmaps do not pick up others.
-GUTTER = 2
+#: Pixels around each patch that repeat its edge, so smaller picture sizes do not mix patches.
+#: The widest that takes at most `GUTTER_SHARE` of the picture, for models of many tiny patches.
+GUTTERS = (8, 4, 2)
+GUTTER_SHARE = 0.35
+#: Patches start on this grid: compressed pictures share colors within cells of 4 x 4.
+CELL = 4
+#: Positions are rounded to this, in metres, in one frame for all blocks. Exact in 32 bits to
+#: 2 km from the origin, so the points two blocks share stay the same point.
+GRID = 2.0**-13
 #: How much of a picture is patches, at best. Packing tries less until everything fits.
 FILL = 0.9
 JPEG_QUALITY = 90
@@ -83,6 +90,7 @@ class Packed:
     scale: float
     width: int
     height: int
+    gutter: int
     #: Left and top of each patch's picture, its gutter outside.
     at: list[tuple[int, int]]
 
@@ -94,8 +102,9 @@ def read(data: bytes) -> Model:
         raise ValueError("the model has no textured surface")
     used = sorted({p.image for p in parts})
     starts = np.cumsum([0, *(len(p.points) for p in parts)])
+    points = np.concatenate([p.points for p in parts])
     return Model(
-        np.concatenate([p.points for p in parts]),
+        np.rint(points / GRID) * GRID,
         np.concatenate([p.uv for p in parts]),
         np.concatenate([p.faces + start for p, start in zip(parts, starts, strict=False)]),
         np.concatenate([np.full(len(p.faces), used.index(p.image)) for p in parts]),
@@ -166,37 +175,54 @@ def _sizes(items: list[Patch], scale: float) -> Ints:
     return np.asarray(np.maximum(np.ceil(spans * scale - 1e-9), 1).astype(np.int64))
 
 
-def _shelves(sizes: Ints, width: int) -> tuple[list[tuple[int, int]], int]:
+def _room(sizes: Ints, gutter: int) -> Ints:
+    """What each patch takes with its gutter, in whole cells."""
+    return np.asarray(-(-(sizes + 2 * gutter) // CELL) * CELL)
+
+
+def _shelves(room: Ints, width: int) -> tuple[list[tuple[int, int]], int]:
     """Rows of boxes, tallest first. Returns positions and the height used."""
-    at = [(0, 0)] * len(sizes)
+    at = [(0, 0)] * len(room)
     x = y = row = 0
-    for index in np.lexsort((-sizes[:, 0], -sizes[:, 1])):
-        w, h = (int(v) + 2 * GUTTER for v in sizes[index])
+    for index in np.lexsort((-room[:, 0], -room[:, 1])):
+        w, h = (int(v) for v in room[index])
         if x + w > width:
             x, y, row = 0, y + row, 0
-        at[index] = (x + GUTTER, y + GUTTER)
+        at[index] = (x, y)
         x, row = x + w, max(row, h)
     return at, y + row
 
 
 def pack(items: list[Patch], limit: int) -> Packed:
     """The sharpest picture of at most `limit` px a side that holds every patch."""
-    spans = _sizes(items, 1.0)
-    scale = min(1.0, limit * math.sqrt(FILL / float((spans + 2 * GUTTER).prod(1).sum())))
-    while True:
-        sizes = _sizes(items, scale)
-        if int(sizes.max()) + 2 * GUTTER <= limit:
+    for gutter in GUTTERS:
+        packed = _packed(items, limit, gutter)
+        if packed is None:
+            continue
+        sizes = _sizes(items, packed.scale)
+        lost = 1 - float(sizes.prod(1).sum()) / float(_room(sizes, gutter).prod(1).sum())
+        # At full sharpness the gutter costs memory, not sharpness.
+        if lost <= GUTTER_SHARE or packed.scale >= 1 or gutter == GUTTERS[-1]:
+            return packed
+    raise ValueError(f"{len(items)} patches do not fit in {limit} px")
+
+
+def _packed(items: list[Patch], limit: int, gutter: int) -> Packed | None:
+    room = _room(_sizes(items, 1.0), gutter)
+    scale = min(1.0, limit * math.sqrt(FILL / float(room.prod(1).sum())))
+    while scale > 1e-3:
+        room = _room(_sizes(items, scale), gutter)
+        if int(room.max()) <= limit:
             # As narrow as the content asks, so a small part does not carry an empty picture.
-            need = math.sqrt(float((sizes + 2 * GUTTER).prod(1).sum()) / FILL)
-            width = min(limit, max(int(sizes[:, 0].max()) + 2 * GUTTER, math.ceil(need)))
-            width += -width % 4
-            for wide in (min(width, limit), limit):
-                at, height = _shelves(sizes, wide)
+            need = math.sqrt(float(room.prod(1).sum()) / FILL)
+            width = min(limit, max(int(room[:, 0].max()), math.ceil(need / CELL) * CELL))
+            for wide in (width, limit):
+                at, height = _shelves(room, wide)
                 if height <= limit:
-                    return Packed(scale, wide, height + -height % 4, at)
+                    spots = [(x + gutter, y + gutter) for x, y in at]
+                    return Packed(scale, wide, height, gutter, spots)
         scale *= 0.96
-        if scale < 1e-3:
-            raise ValueError(f"{len(items)} patches do not fit in {limit} px")
+    return None
 
 
 def _shrunk(rows: F64, size: tuple[int, int]) -> F64:
@@ -243,18 +269,22 @@ def picture(model: Model, items: list[Patch], packed: Packed) -> tuple[U8, list[
         seen = np.asarray(mask, float)[..., None] / 255
         source = model.pages[item.page][top:bottom, left:right].astype(float)
         small = _shrunk(np.concatenate([source * seen, seen], 2), (w, h))
-        color[y : y + h, x : x + w] = small[..., :3]
-        weight[y : y + h, x : x + w] = small[..., 3]
+        # Filled from this patch alone, then its edge repeated to the end of its last cell.
+        own = _filled(small[..., :3], np.where(small[..., 3] > 1e-6, small[..., 3], 0))
+        g = packed.gutter
+        wide, tall = _room(np.array([w, h]), g).tolist()
+        own = np.pad(own, ((g, tall - h - g), (g, wide - w - g), (0, 0)), "edge")
+        color[y - g : y - g + tall, x - g : x - g + wide] = own
+        weight[y - g : y - g + tall, x - g : x - g + wide] = 1
         spot = corners / [right - left, bottom - top] * [w, h] + [x, y]
         coordinates.append(spot / [packed.width, packed.height])
-    full = _filled(color, np.where(weight > 1e-6, weight, 0))
+    full = _filled(color, weight)
     return np.clip(np.rint(full), 0, 255).astype(np.uint8), coordinates
 
 
 def write_glb(points: F64, uv: F64, faces: Ints, image: bytes, kind: str) -> bytes:
     """A plain unlit GLB, for gltfpack to simplify and compress."""
-    centre = (points.min(0) + points.max(0)) / 2
-    near = (points - centre).astype("<f4")
+    near = points.astype("<f4")
     chunks = [near.tobytes(), uv.astype("<f4").tobytes(), faces.astype("<u4").tobytes(), image]
     views, size = [], 0
     for index, chunk in enumerate(chunks):
@@ -266,7 +296,7 @@ def write_glb(points: F64, uv: F64, faces: Ints, image: bytes, kind: str) -> byt
         "extensionsUsed": ["KHR_materials_unlit"],
         "scene": 0,
         "scenes": [{"nodes": [0]}],
-        "nodes": [{"mesh": 0, "translation": centre.tolist()}],
+        "nodes": [{"mesh": 0}],
         "meshes": [
             {
                 "primitives": [
@@ -352,7 +382,8 @@ class Settings:
 
 def _command(source: Path, target: Path, settings: Settings, error: float | None) -> list[str]:
     command = [settings.gltfpack, "-i", str(source), "-o", str(target)]
-    command += ["-c", "-vp", "16", "-vt", "16"]
+    # Not gltfpack's rounding: it is relative to each file, so shared points would drift apart.
+    command += ["-c", "-noq"]
     if settings.pictures == "ktx2":
         command += ["-tu" if settings.uastc else "-tc", "-tq", str(settings.quality)]
     if error is not None:
@@ -436,7 +467,9 @@ def _content(
     else:
         Image.fromarray(image).save(store, "JPEG", quality=JPEG_QUALITY, subsampling=0)
     kind = "image/png" if settings.pictures == "ktx2" else "image/jpeg"
-    raw = write_glb(points, spots[first], index.reshape(-1, 3), store.getvalue(), kind)
+    raw = write_glb(
+        points, np.rint(spots[first] * 65536) / 65536, index.reshape(-1, 3), store.getvalue(), kind
+    )
     # gltfpack's error is a share of the model's longest side.
     data = _gltfpack(raw, settings, None if leaf else pixel / float(np.ptp(points, axis=0).max()))
     path.write_bytes(data)

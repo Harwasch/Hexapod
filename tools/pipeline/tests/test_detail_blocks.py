@@ -27,7 +27,7 @@ def room() -> bytes:
 def plain(monkeypatch: pytest.MonkeyPatch) -> Settings:
     """Blocks as handed to gltfpack, which these tests do without."""
     monkeypatch.setattr(detail_blocks, "_gltfpack", lambda raw, settings, error: raw)
-    return Settings(texture=256, triangles=3000, pictures="jpeg")
+    return Settings(texture=400, triangles=6000, pictures="jpeg")
 
 
 def parts(path: Path) -> tuple[Any, Any, Any, Any]:
@@ -79,7 +79,7 @@ def test_tree_gets_sharper_and_boxes_are_z_up(room: bytes, plain: Settings, tmp_
         path = tmp_path / tile["content"]["uri"]
         assert extras["bytes"] == path.stat().st_size
         (width, height, _), *_ = extras["textures"]
-        assert max(width, height) <= 256 and width % 4 == height % 4 == 0
+        assert max(width, height) <= 400 and width % 4 == height % 4 == 0
         points, _, _, page = parts(path)
         assert page.shape[:2] == (height, width)
         box = np.array(tile["boundingVolume"]["box"])
@@ -103,34 +103,60 @@ def test_a_full_folder_is_left_alone(room: bytes, plain: Settings, tmp_path: Pat
         detail_blocks.cut(room, tmp_path, plain)
 
 
-def _outline(points: Any, faces: Any) -> Any:
-    """Edges one triangle uses, by position."""
-    _, spot = np.unique(np.rint(points * 1e4).astype(int), axis=0, return_inverse=True)
+def test_a_patch_is_surrounded_by_its_own_edge() -> None:
+    """Beside another patch too, so smaller picture sizes never mix the two."""
+    page = np.zeros((40, 80, 3), np.uint8)
+    page[4:34, 4:34], page[4:34, 44:74] = (250, 120, 0), (0, 60, 240)
+    page[4:34, 4] = (10, 10, 10)
+    square = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], float)
+    uv = np.concatenate([square * 30 + [4, 4], square * 30 + [44, 4]]) / [80, 40]
+    points = np.concatenate([np.c_[square, np.zeros(4)], np.c_[square + 2, np.zeros(4)]])
+    faces = np.array([[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]])
+    model = detail_blocks.Model(points, uv, faces, np.zeros(4, int), [page])
+    items = detail_blocks.patches(model, np.arange(4))
+    packed = detail_blocks.pack(items, 256)
+    image, _ = detail_blocks.picture(model, items, packed)
+    assert packed.gutter == 8
+    for item, (x, y) in zip(items, packed.at, strict=True):
+        assert (x - 8) % 4 == (y - 8) % 4 == 0
+        left, top, right, bottom = item.box
+        around = image[y - 8 : y + bottom - top + 8, x - 8 : x + right - left + 8]
+        want = np.pad(page[top:bottom, left:right], ((8, 8), (8, 8), (0, 0)), "edge")
+        assert (around == want).all()
+
+
+def _outline(points: Any, faces: Any) -> set[tuple[float, ...]]:
+    """Points on edges that one triangle uses, exactly as stored."""
+    used, spot = np.unique(points, axis=0, return_inverse=True)
     edges = np.sort(spot.ravel()[faces][:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), axis=1)
-    edges, which, count = np.unique(edges, axis=0, return_index=True, return_counts=True)
-    raw = faces[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2)[which[count == 1]]
-    return points[raw]
+    edges = edges[edges[:, 0] != edges[:, 1]]
+    edges, count = np.unique(edges, axis=0, return_counts=True)
+    return {tuple(p) for p in used[np.unique(edges[count == 1])].tolist()}
 
 
 @pytest.mark.skipif(shutil.which("gltfpack") is None, reason="needs gltfpack 1.3")
-def test_coarse_blocks_keep_the_outline_of_the_full_surface(room: bytes, tmp_path: Path) -> None:
-    settings = Settings(texture=256, triangles=3000, pictures="jpeg")
-    # gltfpack's compressed geometry needs its own reader, so look at the plain numbers.
+def test_coarse_blocks_share_their_outline_points_exactly(
+    room: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hair's difference shows as dark dots on a wall. Compression keeps every bit."""
     original = detail_blocks._command
-    try:
-        detail_blocks._command = lambda *a: [c for c in original(*a) if c != "-c"]
-        tileset = detail_blocks.cut(room, tmp_path, settings)
-    finally:
-        detail_blocks._command = original
-    model = detail_blocks.read(room)
-    source = {tuple(p) for p in np.rint(model.points * 500).astype(int).tolist()}
-    near = [np.array(d) for d in np.ndindex(3, 3, 3)]
-    for tile in detail_blocks.walk(tileset["root"])[1:]:
+    monkeypatch.setattr(
+        detail_blocks, "_command", lambda *a: [c for c in original(*a) if c != "-c"]
+    )
+    settings = Settings(texture=400, triangles=6000, pictures="jpeg")
+    tileset = detail_blocks.cut(room, tmp_path, settings)
+    source = {tuple(p) for p in detail_blocks.read(room).points.tolist()}
+    for tile in detail_blocks.walk(tileset["root"]):
         points, faces, _, _ = parts(tmp_path / tile["content"]["uri"])
-        for point in np.rint(_outline(points, faces).reshape(-1, 3) * 500).astype(int):
-            assert any(tuple((point + d - 1).tolist()) in source for d in near)
-    top = detail_blocks.walk(tileset["root"])
-    assert top[0]["content"]["extras"]["triangles"] < 0.5 * len(model.faces)
+        outline = _outline(points, faces)
+        assert outline <= source
+        if "children" in tile:
+            finer: set[tuple[float, ...]] = set()
+            for child in tile["children"]:
+                more, some, _, _ = parts(tmp_path / child["content"]["uri"])
+                finer |= _outline(more, some)
+            assert outline <= finer
+    assert tileset["root"]["content"]["extras"]["triangles"] < 0.5 * len(source)
 
 
 def test_pictures_are_named_for_what_they_are(room: bytes, plain: Settings, tmp_path: Path) -> None:
