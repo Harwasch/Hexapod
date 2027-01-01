@@ -1,148 +1,152 @@
-# People in the live picture
+# Flying in a room with people
 
-**Harrison, should the drone fly only in rooms someone has personally checked and confirmed empty?**
-I recommend yes. Keep the pilot outside the flight space, control every entrance and keep a clear view.
-Check again at each launch, after any break in supervision and before adding another room.
-“Scan it too” approves an outline. It says nothing about who is inside. If unsure, stay out.
+People may be there. **Real autonomy stays locked.** The Neo 2 must stop for them with its own
+sensors under [our controls](BENCH.md#braking-for-people), even when the phone misses them.
+DJI explicitly warns that walking people can go undetected. This aircraft may fail the test.
+**Seeing nobody never proves that nobody is there.** Checking a room once cannot clear the next second.
 
-The phone supplies a second chance to stop. **“Nobody seen” never means “nobody there.”**
-No result can clear space, extend a deadline, prove a doorway safe or authorize movement.
+## What the phone and aircraft must do
 
-## What the phone would do
+- Keep obstacle braking on throughout. One possible person, pet or aircraft obstacle alert is enough.
+  Cancel travel, including return and held orders. Brake, hold while safe, send neutral at 20 Hz
+  and alert the phone immediately, including direction if known. Never wait for a second frame.
+  Missing, stale or frozen pictures, detection, position or safety reports also stop travel.
+  Preserve [Stop, Land, mandatory landing and link-loss protection](PLAN.md).
+- If someone keeps approaching, hovering alone cannot protect them. Move away only along a freshly
+  proved clear path, including the entire stop, never towards anyone. No blind reverse, climb or descent.
+  Without that path, hold, warn the pilot to keep people back and seek a verified landing site.
+  If continued separation through landing cannot be assured, do not launch or enter that space.
+- Resume only after confirming that each person has left or sits still and remains tracked
+  beyond a measured distance. Recheck the route and braking first. A lost track is unresolved.
+  Any new movement stops travel again. Wait for pets to leave. No seated distance is approved yet.
+- Keep people and pets out of the 3D model, even when still. Mask them in the phone spin, preview,
+  depth and final files before fusion or upload. Withhold uncertain frames. Keep detection local.
+  Mark their space and anything hidden behind them as unknown for travel. Never save a person as
+  a permanent obstacle. Only fresh observations of free air can reopen it. Time alone cannot.
 
-Decode the live video once on the iPhone. Take colour frames before the tracker reduces them to greyscale.
-Preserve the whole frame, orientation, exposure time and sequence number. Inspect ten fresh pictures a second.
-Keep detection buffers in memory only. Disable preview uploads, remote photo questions, cloud sync and image logs
-in this mode, even after an apparent negative. Keep only timings, fault codes and counts. Test offline.
+## What can give warning
 
-1. Start with [Apple Vision revision 2](https://developer.apple.com/videos/play/wwdc2021/10040/).
-   Use [VNDetectHumanRectanglesRequest](https://developer.apple.com/documentation/vision/vndetecthumanrectanglesrequest)
-   with upper-body detection enabled. Compare full-body mode separately. Never require a face or skeleton.
-2. Compare the [11.4 MB MediaPipe person detector](https://github.com/opencv/opencv_zoo/blob/main/models/person_detection_mediapipe/person_detection_mediapipe_2023mar.onnx)
-   with [224 × 224 padded RGB input](https://raw.githubusercontent.com/opencv/opencv_zoo/main/models/person_detection_mediapipe/mp_persondet.py).
-   Run the detector each time using [ONNX Runtime for iOS with Core ML](https://onnxruntime.ai/docs/execution-providers/CoreML-ExecutionProvider.html).
-   [OpenCV Zoo covers all files here](https://github.com/opencv/opencv_zoo/blob/main/models/person_detection_mediapipe/README.md)
-   under [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0). Ship the licence, retain notices and mark changes.
-   Include the [MIT runtime notice](https://github.com/microsoft/onnxruntime/blob/main/LICENSE). Pin weights, audit dependencies and exclude GPL/AGPL.
+The phone sees one live camera view. Its earlier LiDAR spin cannot watch the room. Look for partial
+bodies as well as whole ones. A human detector gives no pet coverage. No detector is validated here.
+At 1.5 m high, level, the [uncalibrated preview](../../apps/ios/Modules/DroneKit/Sources/DroneKit/Neo2/Neo2Drone.swift)
+with vertical focal length 0.98 frames cuts off everything below about 0.99 m at 1 m distance.
+The aircraft may sense a surface without knowing what it is. Its distance ring has unverified units.
+Every row requires the stop, hold and phone alert above. S and W are distances in the next table.
 
-Compare each alone and both together. Pick thresholds on practice clips, then freeze them.
-One hit anywhere from either enabled detector must trigger a stop in FlightGuard immediately.
-Never wait for agreement, a second frame, a distance estimate or a network reply. Both can miss the same person. Never multiply their miss rates.
+| Encounter                        | Possible warning                                                          | Distance to allow and what still fails                                                                               |
+| -------------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Sitting                          | Phone sees head or torso. Vision or front laser may see chair first.      | S while still. Reserve W for rising. Hold until the seated rule passes. Furniture can hide a reach.                  |
+| Standing                         | Phone sees body or legs. Aircraft may see a broad surface.                | S now, W for a first step. Stay stopped even if they stand still. Plain clothes may vanish.                          |
+| Walking past                     | Phone sees a crossing. Side vision may see motion.                        | Allow W from either side of the whole path. Wait for the crossing to clear. A person can pass between pictures.      |
+| Entering a door                  | Phone or front sensors may see a shoulder only after it clears the jamb.  | Keep W from the nearest possible emergence. Hold short if unseen. A wall range says nothing about the hidden step.   |
+| Child                            | Phone may see a small head. Downward infrared may see a surface below.    | Block flight over them. W covers walking only. Low, crawling or running children and reaching hands remain unproved. |
+| Pet                              | A separate animal detector might see it. Low returns may look like floor. | Hold for exit. W only up to 1.4 m/s. A dash or jump has no proved bound.                                             |
+| Behind or beside, out of picture | Only onboard rear or side vision could warn. No rear or side laser.       | No phone deadline. Require a measured onboard stop and alert even in hover. Neither is proved.                       |
 
-Cancel held commands and block automatic travel including return. Brake, stream neutral at 20 Hz, alert the pilot
-and hover while safe. Keep [Stop, Land, mandatory landing and loss protections](PLAN.md) in force.
-Never dodge, descend blindly or resume on a clear frame. Require a fresh human check and explicit restart.
-An independent timer at the guard must stop motion on missing, frozen, stale, reordered or invalid video,
-a hung detector, missed deadline or lost timing. Old results must never clear a stop. Prove command expiry on the aircraft too.
+No scan camera angle or phone model can recover an unseen approach, a body below the frame or a
+miss between frames. Only independent onboard sensing and braking here or on another aircraft
+can cover those gaps. No camera sees through a closed wall. Refuse a blind corner with too little
+room even if the aircraft passes every open approach.
 
-## What the published numbers measure
+## How far both can travel before rest
 
-I found **no published rate of missed people** for either exact detector at a fixed alarm threshold in these conditions.
-[Google's comparison](https://chuoling.github.io/mediapipe/solutions/pose.html) scores 17 joints on one person
-2–4 m away. For yoga, dance and interval exercise, the shares of joints within tolerance (PCK@0.2) were
-82.7%, 91.4%, 88.6% for Apple Vision pose and 90.2%, 92.5%, 93.5% for BlazePose Lite.
-Those are different tasks. Subtracting from 100% cannot tell us how often a whole person vanished.
-The [original BlazePose detector](https://arxiv.org/pdf/2006.10204#page=2) assumes a visible head.
+[Doorway replay](../../apps/ios/Modules/DroneKit/Clearance.md) used the real tracker on simulated
+pictures. Age since receipt was 74 ms median, 91 ms at the 95th percentile. [Desktop tracking](../../apps/ios/Modules/DroneTrack/README.md)
+took up to 43.62 ms in seeded replays. Neither measures phone detection or aircraft response.
 
-For comparison, [Zhang et al., table 5](https://arxiv.org/pdf/1702.05693#page=7) report actual pedestrian miss rates
-for Faster R-CNN trained on Caltech road scenes. On the original Caltech test labels, at 50% box overlap,
-the detector missed 10.3% with up to 35% hidden and 68.3% with 35–80% hidden, for people at least 50 pixels tall.
-These are [log averages over nine settings from 0.01 to 1 false positive per image](https://pdollar.github.io/files/papers/DollarPAMI12peds.pdf).
-Neither figure predicts a phone alarm per encounter.
+On a first-look hit, allow 100 ms to a picture, 85 for transmission and decode, 40 for detection
+and 50 to send neutral, totalling 275 ms. Keep the earlier 150 ms data age allowance and the full
+[350 ms reaction reserve](../../apps/ios/Modules/DroneKit/Draught.md) even if they overlap.
+That gives T = 0.775 s (0.716 s using the replay's 91 ms instead). The separate sender test
+requires neutral within 150 + 100 ms after the last moving input. None is a measured flight limit.
 
-## What the lens misses
+Use the stressed 0.9 m/s² brake and steady speed v until braking. Time t = T + v/0.9.
+Aircraft travel S = vT + v²/1.8. An approach at u adds ut. W = S + 1.4t bounds closing
+from any angle for u up to 1.4 m/s. Hover shows time exposed even without aircraft travel.
 
-The [Neo 2 preview](../../apps/ios/Modules/DroneKit/Sources/DroneKit/Neo2/Neo2Drone.swift) has **uncalibrated**
-centred focal lengths 0.55 and 0.98 in frame units. For a rectangular pinhole view, twice atan(0.5/f)
-gives H = 84.5° and V = 54.1°. Level, that covers 23.5% of the horizon at once. In three dimensions
-the fraction is asin(sin(H/2) × sin(V/2)) / π = **9.9%**. Turning changes which directions are blind.
-[DJI's 119.8° lens specification](https://www.dji.com/uk/neo-2/specs?set_region=GB) gives no guaranteed live horizontal crop.
-Measure the usable edges in each video mode with stabilisation, tilt and distortion before relying on any angle.
+| v m/s |   t s | S m, still person | Walker m | W m, both | W m with 91 ms age |
+| ----: | ----: | ----------------: | -------: | --------: | -----------------: |
+|   0.0 | 0.775 |             0.000 |    1.085 |     1.085 |              1.002 |
+|   0.1 | 0.886 |             0.083 |    1.241 |     1.324 |              1.235 |
+|   0.2 | 0.997 |             0.177 |    1.396 |     1.573 |              1.479 |
+|   0.3 | 1.108 |             0.283 |    1.552 |     1.834 |              1.734 |
+|   0.4 | 1.219 |             0.399 |    1.707 |     2.106 |              2.000 |
+|   0.5 | 1.331 |             0.526 |    1.863 |     2.389 |              2.277 |
 
-At 1.5 m camera height, level and 1 m away, the bottom edge is about 0.99 m above the floor.
-A small child or someone lying down can be entirely below it. From above, shoulders may hide the body.
-Test sitting, crawling, lying, a head behind furniture, only legs or a reaching arm and two people crossing.
-Dark clothes, dim rooms, bright windows behind someone, motion blur and video breakup can erase detail.
-Mirrors, portraits, posters and TVs can trip a stop. Never suppress a region because it once showed a screen.
+These rounded sums are **motion only**. A 0.50 s old range costs another (v + u) × 0.50 m,
+taking 2.389 to 3.339 m at top speed. A step 1 m ahead of that wall takes it to 4.339 m.
+Do not assume that step is bounded. Add the swept hull, at least 8 cm stand-off, reach, drift,
+wash, pose, speed and range errors and protection after rest. Keep stricter guard checks.
+A missed first look has no time bound. For blind approaches substitute measured aircraft travel
+plus 1.4 × measured seconds from first exposure to onboard stop. Include time to block new motion
+even in hover. Without those measurements no safe speed follows.
 
-## From first visibility to hover
+## What DJI documents
 
-Proposed limits for a successful first look, all unproved on hardware. Allow 100 ms until exposure,
-85 ms for transmission and decode, 40 ms for the queue, preparation and all enabled detectors together,
-then at most 50 ms to the next guard tick. Alarm by **225 ms**, stop command by **275 ms**.
-At 10 pictures/s that gives detection 400 ms of elapsed work per second. A missed person has no bounded delay.
+All external links below were checked **2027-01-01**. Figures are maker claims unless labelled.
+Start with the [Neo 2 manual v1.2, 2025-12-10](https://dl.djicdn.com/downloads/DJI_Neo_2/UM/20251210/DJI_Neo_2_User_Manual_v1.2_en.pdf)
+§§2–4, [specifications](https://www.dji.com/uk/neo-2/specs?set_region=GB) and [FAQ, note 1](https://www.dji.com/uk/neo-2/faq?set_region=GB).
 
-Extend G's `~/.cache/drone-scan/out/g/speed.md` table. Keep its full 0.50 s reaction allowance
-(0.35 + 0.15 picture age) even where delays overlap. Increase reaction T to 0.775 s throughout.
-For speed v in m/s, brake time B = v/1.2, travel S = vT + v²/2.4, uncertainty U = 0.126 + 0.0675 + 0.69(T+B).
-Centre stop R = hypot(0.14,0.14) + 0.08 + U + S × (1 + sin(0.15 + 0.1T)), angle in radians.
-Keep range age d = 0.50 s separately. Person gap from the last range = R + vd + 1.4(d+T+B).
-Add 1 m for someone appearing in front of the wall. Compare strictly against wall distance after range error.
+| Direction               | Sensor and published limits                                                                                                                                        |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Front, rear, both sides | Monocular vision. Detection 0.5–15 m up to 8 m/s aircraft speed. Only front lists measurement at 0.5–10 m.                                                         |
+| Above and below         | DJI lists detection 0.5–15 m up to 3 m/s. The manual describes the all-round vision unit as horizontal and up. It separately mentions downward vision for landing. |
+| Front only              | LiDAR, 60° × 60°, measures 0.3–8 m above 10% reflectivity.                                                                                                         |
+| Below only              | Infrared, measures 0.3–8 m above 10% reflectivity. No separate speed guarantee for either active sensor.                                                           |
 
-| Speed m/s | Entry to rest T+B s | Person gap m | G wall m | Revised wall m |
-| --------: | ------------------: | -----------: | -------: | -------------: |
-|       0.0 |               0.775 |        2.791 |    3.216 |          3.791 |
-|       0.1 |               0.858 |        3.115 |    3.506 |          4.115 |
-|       0.2 |               0.942 |        3.450 |    3.805 |          4.450 |
-|       0.3 |               1.025 |        3.795 |    4.114 |          4.795 |
-|       0.4 |               1.108 |        4.150 |    4.433 |          5.150 |
-|       0.5 |               1.192 |        4.515 |    4.762 |          5.515 |
-|       0.6 |               1.275 |        4.890 |    5.101 |          5.890 |
-|       0.7 |               1.358 |        5.275 |    5.450 |          6.275 |
-|       0.8 |               1.442 |        5.671 |    5.809 |          6.671 |
-|       0.9 |               1.525 |        6.077 |    6.178 |          7.077 |
-|       1.0 |               1.608 |        6.493 |    6.557 |          7.493 |
+Vision needs texture and **over 5 lux**, with diffuse reflectivity over 20% below. No guaranteed
+minimum object size, moving-target speed, detection delay or stopping range is specified.
+The manual flags extremes below 1 or above 100,000 lux, abrupt changes, blank or black surfaces,
+mirrors, glass, thin wires, branches and poles. The front laser also misses glass and dark,
+poorly reflecting targets. Partial vision loss can change bypass to braking. Loss of positioning
+can remove precise hover and braking altogether. Stay in good daylight with a clear pilot view.
 
-Rows above the [0.5 m/s indoor cap](PLAN.md) are comparisons only. Zero shows the reserve at rest.
-Assume level head-on motion, wind 0.45 m/s and approach at 1.4 m/s. Use unrounded values.
-Never extend range deadlines. At 0.5 m/s even a fresh 4 m wall fails. If any required bound or direction lacks evidence, withhold movement.
+The specs give people as an example of a reflecting surface. The FAQ excludes walkers.
+The manual says the aircraft cannot avoid moving people or animals in its gesture and
+tracking instructions (§§3.1, 3.3). The general sensing warning also lists walkers (§4.4).
+Tracking someone for a shot gives no promise of stopping for them. Keep clear of crowds.
+[DJI recommends guards](https://dl.djicdn.com/downloads/DJI_Neo_2/SG/20260112/DJI_Neo_2_Motion_Fly_More_Combo_Safety_Guidelines_v1.2.pdf#page=4).
+Require both guards, check every catch before flight and keep fingers clear. A loose guard can
+block the front laser (manual p. 74). Guarded size is 147 × 171 × 41 mm without the transceiver,
+167 × 171 × 54 mm with it. Guards cannot prevent a strike.
 
-[DroneTrack's desktop replays](../../apps/ios/Modules/DroneTrack/README.md) reached 43.62 ms per picture.
-Phone cost is unknown. On the oldest supported iPhone compare tracking alone, each detector and both,
-with decode, map, controls and onboard recording active for three consecutive batteries, cold and hot, including low power.
-Measure queue age, dropped pictures, processor and memory use, battery drain, heat, tracker delay, lock and error,
-and guard tick gaps. Run tracking and detection off the control thread. Keep one frame in progress per detector.
-Discard backlog and stop on overruns. Prove the 100 ms frame interval and 50 ms guard interval under load.
+### Which controls keep braking?
 
-## Evidence before a first flight
+| Route                                                                                                                       | Evidence and decision                                                                                                                                                                                                         |
+| --------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Our iPhone](../../apps/ios/Modules/DroneKit/Sources/DroneKit/Neo2/Neo2Drone.swift)                                         | Bluetooth pairs. Wi-Fi carries DUML sticks over UDP with WLM QoS at 20 Hz. No DJI guarantee of Brake, alert or hold here. Prove all three on this route.                                                                      |
+| [DJI Fly on Wi-Fi](https://support.dji.com/help/content?customId=01700043608&lang=en&paperDocType=ARTICLE&re=AU&spaceId=17) | DJI documents phone joysticks. No separate promise for mobile sticks or proof settings persist into our session.                                                                                                              |
+| DJI remote with transceiver                                                                                                 | Normal or Cine with working vision and Brake selected is the documented baseline. Bypass can steer around. Sport, FPV Manual and Easy ACRO disable avoidance. Check goggles separately.                                       |
+| Palm, gesture, tracking or return                                                                                           | No general stop guarantee. Spotlight follows the setting, ActiveTrack and orbit can bypass, return can climb. Landing protection is separate. Never force through an obstacle.                                                |
+| [DJI developer products](https://developer.dji.com/)                                                                        | No Neo 2 on the [Mobile SDK list](https://developer.dji.com/doc/mobile-sdk-tutorial/en/) or documented custom flight SDK route found. Other models' virtual sticks, a simulated flight or a DJI Fly stop cannot qualify ours. |
 
-- [Open Images V7](https://storage.googleapis.com/openimages/web/factsfigures_v7.html) offers stills with occlusion and depiction labels.
-  Labels are CC BY 4.0. Verify each photo's listed CC BY 2.0 individually.
-  [COCO](https://cocodataset.org/dataset/termsofuse.htm) annotations are CC BY 4.0. Check Flickr terms and each image's rights separately.
-- [Aerial parking scenes](https://zenodo.org/records/21216709) at 40–60 m and [MOBDrone](https://zenodo.org/records/5996890)
-  over water at 10–60 m offer overhead stress tests under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
-  Credit creators, link source and licence, record changes and check privacy rights. Exclude unclear rights and
-  [Stanford Drone](https://cvgl.stanford.edu/projects/uav_data/) (CC BY-NC-SA 3.0) from product work without permission.
-  Public images cannot establish our entry timing or count toward the flight gate.
-- Film our camera on a secured stand or moving rig with propellers removed and motors disconnected.
-  Use consenting adults, marked distances, measured light, synchronised reference video and a visible clock.
-  Use child-sized dummies for staging. For real child coverage require separate consent, guardian permission,
-  assent and a supervised camera-only session. Leave that claim open if unavailable. Keep footage encrypted,
-  access limited, deletion scheduled and all real pictures out of git. Use a dummy and an empty netted enclosure for braking.
-- Two reviewers independently mark first visible pixels through disappearance, resolve disagreements and
-  count one appearance per person, including brief glimpses between samples. Keep people, rooms and sessions
-  separate across tuning and final trials. Count blind approaches separately. Never count frames as trials.
-- Count a miss if no matching person alarm arrives by 225 ms or the earlier required stop deadline.
-  Record late, never seen and fault-only stops separately. Report misses per 1,000 with raw counts by distance
-  (<1, 1–3, >3 m), visible height at detector input (<32, 32–95, ≥96 pixels), pose, angle, age group, cover,
-  light and blur. Give median, 95th, 99th and worst entry-to-alarm, command and measured rest times.
-  Check matches against marked people so a TV alarm cannot hide a missed child. Time rest by external motion tracking.
-  Count false stop episodes per empty flight-hour, including screens and reflections. Report fault stops separately.
+## If the Neo 2 fails
 
-**Proposed gate, currently unpassed.** Freeze hardware, software, thresholds and trial mix first.
-For n independent appearances with miss probability 0.001, the chance of zero misses is (1 − 0.001)ⁿ.
-Require 0.999ⁿ ≤ 0.05, so n ≥ ln(0.05)/ln(0.999) ≈ 2,994.23. With **zero misses in 2,995**,
-the one-sided 95% upper bound is 1 − 0.05^(1/2995) ≈ 0.99974 per 1,000. Count correlated takes as one trial.
-That bound covers only the sampled mix. Require separate evidence for each claimed group.
-For ten simultaneous claims use 0.05/10 per group, hence 5,296 independent appearances each with zero misses.
+Research only. Nothing purchased. No verified substitute. Both laser options see all around
+horizontally but have gaps above and below. Quoted sizes alone cannot clear a passage.
+Compare the [80 cm test door and 146 cm opening](../../apps/ios/Modules/DroneKit/Clearance.md)
+with a [224 cm lintel and 250–290 cm indoor ceilings](../../apps/ios/Modules/DroneKit/Sources/Simulated/World.swift).
+At 8 cm each side, 64 cm is the most width left in the narrow door before yaw, drift or error.
+Even the small Neo fails the present doorway proof. Check guarded height through climb and stop too.
 
-Before a first flight require the overall gate, zero late or missed visible cases, physical exclusion on blind approaches,
-zero false alarms in 30 hours of empty-room replay, no timing or tracking regressions under load and every
-injected fault stopping on time. A failure blocks release. Fix it and use fresh held-out trials.
-Make the first powered check under supervision in an empty netted test space with guards, a dummy and independent stop.
-Verify actual braking and hover against every bound, then repeat the false-alarm check over 30 empty flight-hours.
-Keep autonomous use locked pending [BENCH](BENCH.md), verified separation and all these checks.
+| Aircraft                                                                                                    | Sensing                                                                                 | Indoor size with guards and mass                                                                                                 | Custom control and live picture                                                                                                                                                       | US price and availability                                                                                                                                   | Main risk                                                        |
+| ----------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| [Sunray-150 LiDAR](https://www.yivadrone.com/products/sunray-150/)                                          | [MID-360](https://www.livoxtech.com/mid-360/specs), 360° around, −7° to +52° vertically | Indoor guards supplied. Listed 21 × 21 × 10 cm, about 1,080 g. Verify guards and laser included in size.                         | Onboard Linux, PX4, ROS/MAVROS. Front camera listed, app stream unconfirmed.                                                                                                          | [Quote only](https://yivadrone.com/pricing/), US supply unconfirmed                                                                                         | Blind low down. Planner may detour. No proved independent brake. |
+| [Mavic 3E](https://enterprise.dji.com/mavic-3-enterprise/specs)                                             | All six directions by stereo, infrared below                                            | [Guarded](https://app-store.dji.com/product/dji-mavic-3-propeller-guard) 63.4 × 54.9 × 10.85 cm, about 1,031 g. Wide rooms only. | Android controller, SDK sticks and [live frames](https://developer.dji.com/api-reference-v5/android-api/Components/IMediaDataCenter/ICameraStreamManager.html). Needs a phone bridge. | [Remaining stock $4,599](https://www.dslrpros.com/collections/dji-mavic-3-enterprise-series) plus $49 guards                                                | Guarded sensing unverified. Almost no spare width broadside.     |
+| [SU17 LiDAR](https://www.foxtechuav.com/indoor-research-drone-3d-lidar-quad-vision-320-wheelbase-su17.html) | Same MID-360 plus four positioning cameras                                              | Indoor, about 2.3 kg guarded. 44.2 × 38.8 × 17.4 cm **without** guards. Guarded span unknown.                                    | Onboard ROS velocity commands. RTSP H.264 1080p25 claimed, app link untested.                                                                                                         | [Kit $8,299](https://www.foxtechrobot.com/su17-smart-indoor-drone-for-research-and-development-with-lidar-and-visual-positioning.html), US stock unverified | Heavy. Built-in fault landing gives no obstacle stop.            |
 
-**Blind sides, obstructions, rapid or close entries and people between frames remain unprotected.**
-The camera or phone can fail and the drone can drift. Someone can walk straight into spinning rotors after a perfect stop.
-If access cannot be controlled, do not fly.
+[Android stick docs](https://developer.dji.com/api-reference-v5/android-api/Components/IVirtualStickManager/IVirtualStickManager.html)
+include Mavic 3E from firmware 7.01.10.03, unlike the [older list](https://developer.dji.com/api-reference-v5/Components/IVirtualStickManager/IVirtualStickManager.html).
+Use normal sticks for avoidance. Advanced requires velocity on all axes and yaw rate.
+DJI gives 58 g per guard side. A [dealer](https://www.terrestrialimaging.com/products/dji-mavic-3-propeller-guard)
+claims continued sensing and 232 g added, which would exceed 1,050 g takeoff weight. Verify both.
+Exclude [Mini 4 Pro](https://store.dji.com/product/dji-mini-4-pro-360-propeller-guard?vid=148791)
+because DJI says its guards disable braking. A [Matrice 4 dealer](https://www.dronefly.com/products/dji-matrice-4-series-propeller-guard)
+reports the same. [Skydio R10](https://www.skydio.com/r10/faq) has guards but the
+[real-time control interface](https://www.skydio.com/developer-tools) lists X10D.
+
+### Recommendation
+
+If Neo 2 fails, investigate the Sunray-150 LiDAR first for its small frame and programmable onboard computer.
+Before seeking a loan, verify guarded size, live frames, low targets and an onboard stop under custom commands.
+If any is missing, keep autonomy locked and use the phone scan.

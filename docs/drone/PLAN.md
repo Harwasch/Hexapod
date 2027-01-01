@@ -43,8 +43,11 @@ and screens. Change them only by a small commit on `claude/feat-drone-scan` that
 - **LAND not obeyed:** the guard forces a landing by itself only over clear, flat ground it has just seen, after an ordinary LAND was
   accepted and nothing moved. Otherwise it holds still, keeps asking to land and tells the person, who can press "Land here".
   Forcing switches off the aircraft's own landing protection, so a low battery alone never permits it.
-- **Unknown is closed.** Never fly into a voxel nobody has seen. The drone's braking and its proximity ring are extra
-  layers. The ring's units are unproven: record it, don't use it.
+- **[People may be present](PEOPLE.md).** Stop, hold and alert the phone on sight. The aircraft's own
+  braking must also [pass under our controls](BENCH.md#braking-for-people) before any real autonomy.
+  Keep people out of the 3D scan and withhold images unless they can be excluded.
+- **Unknown is closed.** Never enter unseen air. After someone moves, see it free again before using it.
+  Record the proximity ring for tests only. Its units are unproven.
 - **Glass, mirrors, blank walls, wires, below about 5 lux** are the known blind spots. Low texture lowers confidence and
   confidence slows or stops the drone.
 - **Speed:** 0.5 m/s indoors at most, 1.5 m/s outdoors at most, scaled by confidence and by the distance it can stop in.

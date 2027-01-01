@@ -1,20 +1,22 @@
 # Before a drone may fly by itself
 
-Each model passes these in order, with a person beside it and guards on. Keys are the values of
-`DroneProfile.proven`. Autonomy stays locked while any is missing.
+Each model passes these under supervision with guards on. Keys are the values of
+`DroneProfile.proven`. Autonomy stays locked while any required key is missing.
+**Withhold `transition` until [braking for people](#braking-for-people) also passes.**
+Do this before the autonomous room trial. No empty-room waiver.
 
-| Key         | Test                                                                                              | Pass                                                     |
-| ----------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
-| `link`      | Propellers still. Live video and telemetry for 10 minutes while the preview goes over mobile data | No drop, picture delay measured                          |
-| `land`      | 20 take-offs, hovers and landings                                                                 | All obeyed, or recovered by the guard                    |
-| `link-loss` | Empty or netted room. Close the app, then cut the Wi-Fi, in a low hover                           | What it does is written down, and it ends on the ground  |
-| `lens`      | Calibration board, live video and full-quality recording                                          | Below 1 px error at live size                            |
-| `sticks`    | Short steps on every axis, measured with a tape                                                   | Speed per stick known within 15%, stop distance known    |
-| `ring`      | Optional. Distance ring against a wall at 0.5 to 5 m, then glass and dark cloth                   | Units known, or the ring stays unused                    |
-| `files`     | Record at full quality in flight, bring the file off, match it to the flight log                  | Within one frame                                         |
-| `track`     | Spin scan, then a marked loop for 3 minutes                                                       | Within 20 cm, and it stops when unsure                   |
-| `room`      | One room by itself                                                                                | 90% seen from two angles, no contact, five runs in a row |
-| `spin-match` | Marked points in one room, in the phone's spin and in the drone's own view                       | Largest distance written down, at most 10 cm             |
+| Key          | Test                                                                                              | Pass                                                     |
+| ------------ | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| `link`       | Propellers still. Live video and telemetry for 10 minutes while the preview goes over mobile data | No drop, picture delay measured                          |
+| `land`       | 20 take-offs, hovers and landings                                                                 | All obeyed, or recovered by the guard                    |
+| `link-loss`  | Empty or netted room. Close the app, then cut the Wi-Fi, in a low hover                           | What it does is written down, and it ends on the ground  |
+| `lens`       | Calibration board, live video and full-quality recording                                          | Below 1 px error at live size                            |
+| `sticks`     | Short steps on every axis, measured with a tape                                                   | Speed per stick known within 15%, stop distance known    |
+| `ring`       | Optional. Distance ring against a wall at 0.5 to 5 m, then glass and dark cloth                   | Units known, or the ring stays unused                    |
+| `files`      | Record at full quality in flight, bring the file off, match it to the flight log                  | Within one frame                                         |
+| `track`      | Spin scan, then a marked loop for 3 minutes                                                       | Within 20 cm, and it stops when unsure                   |
+| `room`       | One room by itself                                                                                | 90% seen from two angles, no contact, five runs in a row |
+| `spin-match` | Marked points in one room, in the phone's spin and in the drone's own view                        | Largest distance written down, at most 10 cm             |
 
 ## Added for open air
 
@@ -77,6 +79,80 @@ low battery, radio contention, a delayed or frozen speed report and video loss a
 
 Leave the key absent on an exceedance or missing evidence. Replace unsupported assumptions with
 reviewed measured bounds and repeat the tests before considering real direction changes.
+
+### Braking for people
+
+**Unpassed.** [DJI warns about moving people](PEOPLE.md#what-dji-documents).
+Test the real, guarded Neo 2 with a human pilot through FlightGuard and our iPhone's
+20 Hz Wi-Fi DUML sticks (WLM QoS). Keep the same video load, firmware, mode, guards
+and accessories throughout. Verify Brake is active after pairing and each reconnect.
+No bypass, disabled protection, autonomous test commands or credit for DJI Fly.
+If the locked adapter cannot support a supervised test or expose the evidence, stop here.
+
+**Set up first.** Two operators outside a netted range, one on flight and independent
+Stop, one on a soft adult dummy on a guided trolley. One operator only with an automatic
+trolley and independent stops. Use hard travel limits and independent aircraft restraint
+that cannot let the two touch even on failure. Prove this unpowered. Keep lines slack and
+supports outside view. Check with an empty trolley that neither rig nor net triggers braking.
+
+Use two calibrated views at 120 fps or faster, overhead and side, a surveyed floor grid,
+a lux meter at the target and a flashing clock shared with the phone and aircraft logs.
+Record actual speeds, first line of sight, first sensor event, stick sends and acceptance,
+brake onset, phone alert, neutral, time and travel to rest, closest guard-to-target gap,
+drift through hold and landing. Include clock, position and speed error against every limit.
+
+**Freeze limits before counting.** Practise slowly with the dummy, then at test speeds.
+Measure worst stop time, travel and drift by speed and direction. For the minimum gap
+from the guards, add reach, drift and approach through recovery after rest, measurement
+error and 8 cm. This is a test floor. No human separation is approved. For the latest safe
+trigger add aircraft stop travel and 1.4 m/s × time to rest. Keep any larger
+[required gap](PEOPLE.md#how-far-both-can-travel-before-rest). Mark an independent abort
+line allowing room for both to stop. Never run if either limit cannot be kept.
+
+**One stage per afternoon.** After setup, allow 36 runs of about three minutes each plus
+battery changes. Randomise order within safe speed steps, reset between runs and keep failures.
+
+1. Soft dummy only. Try hover, then 0.1, 0.2, 0.3, 0.4 and 0.5 m/s measured over the floor.
+   At each speed approach the nose, left, right and tail, then cross in both directions.
+   Hold heading and fly forward, sideways or backwards to meet the approach. Time crossings
+   so paths would meet without braking. Move the dummy at 1.4 m/s. Arrange first visibility
+   beyond the trigger line at a marked distance. Stop the trolley before intrusion.
+2. Run all 36 encounters in each of four stages. Use plain light then plain dark clothing
+   at 300 lux, then both at 10 lux. Four repeats per speed and path give 144 runs.
+   Repeat with low child and pet shapes before claiming either. Never use children or animals.
+   Also check slow entries, a seated dummy rising and a doorway reveal near the trigger line.
+3. Only after all dummy checks pass and independent safety review confirms a safe setup
+   consistent with DJI instructions, repeat the four stages with a consenting adult.
+   The second operator walks in a physically separate lane behind a hard boundary.
+   Restraint must prevent contact even with an outstretched hand. If the barrier can
+   trigger sensing or any encounter cannot be tested safely, leave the key absent.
+
+**Every run must pass.** Require a time-stamped onboard obstacle intervention by the trigger
+line. Compare against clear runs with the same sticks. Prove the aircraft began braking
+while still receiving travel commands, before phone neutral, command expiry or pilot action.
+Keep all phone stops active. In hover require an aircraft report proving it blocked motion.
+Simply staying still or reporting an unverified range fails. Require hold without detour,
+automatic restart or approach towards the target.
+
+Proposed limits from the transition and clearance assumptions, tightened by any stricter
+measured bound. From first visibility allow 350 ms for brake onset or hover block and phone
+alert. At speed v allow a further v/0.9 seconds to rest and at most 0.35v + v²/1.8 metres
+total travel. Mark rest at the start of two seconds within the measured hover speed and
+drift limits. Check the hold through safe landing. Fail on any late or missing event, contact,
+gap at or below the floor, loss of hold, unexplained stop, rescue by rig or pilot, or missing
+trace. Stop, investigate and repeat on fresh trials. Requalify after any configuration change.
+
+With zero failures in n independent trials, the one-sided 95% upper failure bound is
+1 − 0.05^(1/n). Four passes give 52.7%, 36 give 8.0%, 144 give 2.06% and 2,995 give 0.10%
+(rounded). The larger counts cover only the tested mix, never an individual direction.
+Count correlated repeats once for confidence. Report raw counts by cell and keep dummy and
+human results separate. These stages can reject a model quickly. They cannot establish a
+safe failure rate by themselves.
+
+Before release also measure the seated restart gap with a rising and reaching dummy. Cover
+the fastest allowed approach through a second full stop, sensor errors and drift until safe
+recovery. Confirm on fresh runs that the aircraft stops again before that reserve is spent.
+Without a reviewed distance and proof of continued separation, keep `transition` absent.
 
 ## Required evidence for `outline`
 
