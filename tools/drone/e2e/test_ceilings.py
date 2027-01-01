@@ -133,3 +133,31 @@ def test_battery_continuation_needs_a_real_return_and_progress(tmp_path, monkeyp
                 change
             )
     assert seen == ["checkpoint"]
+
+
+def test_matrix_flies_the_chosen_arms_in_order(tmp_path, monkeypatch):
+    import ceiling_matrix
+
+    def compile_pilot(out, *args, **kwargs):
+        out.mkdir(parents=True, exist_ok=True)
+        for name in ("pilot", "refs.json"):
+            (out / name).write_text("fixture")
+
+    seen = []
+    monkeypatch.setattr(batch, "compile_pilot", compile_pilot)
+    monkeypatch.setattr(
+        batch, "fly", lambda out, key, *a, **kw: seen.append((out.name, kw["ceiling"]))
+    )
+    monkeypatch.setattr(ceilings, "report", lambda *args: False)
+
+    def order(*arms):
+        seen.clear()
+        ceiling_matrix.run(tmp_path / str(len(arms)), ["f66b93ba7"], 1, "home", *arms)
+        return list(dict.fromkeys(seen))
+
+    assert order(["mappose", "base", "distance"]) == [
+        ("mappose", "mappose"),
+        ("base", None),
+        ("distance", "distance"),
+    ]
+    assert [a for a, _ in order()] == ["base", "map", "pose", "map,pose", "all", "tour"]

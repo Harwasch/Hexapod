@@ -7,10 +7,10 @@ import Foundation
 // Only the Linux comparison executable instantiates this. A missing mode
 // must preserve every ordinary sensor, decision and serialized field.
 enum Ceiling: String {
-  case map, pose, both = "map,pose", all, tour
+  case map, pose, both = "map,pose", all, tour, distance, mappose
   static let warning = "CEILING, not a result"
-  var depth: Bool { self != .pose }
-  var fix: Bool { self != .map }
+  var depth: Bool { [.map, .both, .all, .tour].contains(self) }
+  var fix: Bool { [.pose, .both, .all, .tour].contains(self) }
   var standIn: Bool { self == .all || self == .tour }
   var label: String { Self.warning + " · " + rawValue }
 
@@ -38,20 +38,60 @@ enum Ceiling: String {
     }
   }
 
-  static func estimate(_ e: Exposure, time: Double) -> PoseEstimate {
+  /// Position is the truth with 1 cm. The speed is the one at exposure, so it
+  /// is off by whatever it changed by on the way here. State that as 3 sigma.
+  static func estimate(_ e: Exposure, time: Double, arriving now: P) -> PoseEstimate {
     PoseEstimate(time: time, state: .locked, body: e.body, camera: e.camera,
-      velocity: e.velocity, error: 0.01, confidence: 1, velocityError: 0.01)
+      velocity: e.velocity, error: 0.01, confidence: 1,
+      velocityError: max(0.01, (now - e.velocity).norm / 3))
+  }
+
+  /// What the map receives when only one input is ideal. The ordinary view
+  /// still goes to the ground check, and every pose stays the tracker's.
+  func mapped(_ view: DepthView?, ideal: DepthView?, pose: PoseEstimate,
+    exposure: Exposure, frame: CameraFrame) -> DepthView?
+  {
+    switch self {
+    case .distance:
+      guard var d = ideal, let camera = pose.camera else { return nil }
+      d.time = frame.time
+      d.camera = camera
+      d.positionBound = nil  // registeredDepth states the tracker's own limit
+      return FlightSample.registeredDepth(d, pose: pose, frame: frame)
+    case .mappose:
+      var d = view
+      d?.camera = exposure.camera
+      d?.positionBound = 0.01
+      return d
+    default: return view
+    }
   }
 
   static func motion(_ t: Telemetry, at e: Exposure) -> Telemetry {
     var t = t
     let yaw = e.body.headingInMap
-    let v = e.velocity
+    // A packet sampled before lift-off can arrive after it. On the ground its
+    // true speed was zero, and the guard refuses a grounded packet that moves.
+    let v = t.flight == .grounded ? .zero : e.velocity
     t.velocity = P(cos(yaw)*v.x + sin(yaw)*v.z, v.y, -sin(yaw)*v.x + cos(yaw)*v.z)
     t.height = e.body.position.y - e.world.launch.position.y
     t.attitude = [0, yaw, 0]
     t.gimbalPitch = asin(max(-1, min(1, e.camera.worldRate([0, 0, -1]).y)))
     return t
+  }
+}
+
+/// One packet has one content. The guard refuses a reading that changes under
+/// an unchanged stamp, so replace each packet once, when it arrives.
+struct CeilingMotion {
+  private var packet, shown: Telemetry?
+
+  mutating func replace(_ t: Telemetry, at e: Exposure) -> Telemetry {
+    if t != packet {
+      packet = t
+      shown = Ceiling.motion(t, at: e)
+    }
+    return shown!
   }
 }
 

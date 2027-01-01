@@ -51,7 +51,7 @@ private func sample(_ p: P, yaw: Double = 0, v: P = .zero) -> Exposure {
 
 @Test func ceilingPoseHasZeroResidualAndBothVelocityWitnessesAgree() throws {
   let e = sample([0.1,1.2,0.3], yaw: 1.2, v: [0.25,0.03,-0.5])
-  let pose = Ceiling.estimate(e, time: 1.08)
+  let pose = Ceiling.estimate(e, time: 1.08, arriving: e.velocity)
   let t = Ceiling.motion(Telemetry(receivedAt: 1.03, flight: .flying), at: e)
   #expect(pose.body == e.body && pose.camera == e.camera && pose.velocity == e.velocity)
   #expect(pose.error == 0.01 && pose.time == 1.08 && t.receivedAt == 1.03)
@@ -59,6 +59,59 @@ private func sample(_ p: P, yaw: Double = 0, v: P = .zero) -> Exposure {
   #expect((e.body.worldRate(local) - e.velocity).norm < 1e-12)
   #expect(Ceiling.both.depth && Ceiling.both.fix && !Ceiling.both.standIn)
   #expect(!Ceiling.map.fix && !Ceiling.pose.depth)
+}
+
+@Test func ceilingSpeedErrorCoversTheChangeSinceTheExposure() {
+  let e = sample([0,1,0], v: [0.2,0,0])
+  let pose = Ceiling.estimate(e, time: 1.08, arriving: [0.2,0.24,0])
+  #expect(pose.velocity == e.velocity && pose.error == 0.01)
+  #expect(abs(pose.velocityError * 3 - 0.24) < 1e-12)
+  #expect(Ceiling.estimate(e, time: 1.08, arriving: e.velocity).velocityError == 0.01)
+}
+
+@Test func ceilingKeepsOnePacketUnchangedUntilTheNext() {
+  var motion = CeilingMotion()
+  let packet = Telemetry(receivedAt: 1.03, flight: .flying)
+  let first = motion.replace(packet, at: sample([0,1,0], v: [0.2,0,0]))
+  #expect(motion.replace(packet, at: sample([0,1.1,0], v: [0.5,0,0])) == first)
+  let e = sample([0,1.2,0], v: [0.6,0,0])
+  let next = Telemetry(receivedAt: 1.08, flight: .flying)
+  #expect(motion.replace(next, at: e) == Ceiling.motion(next, at: e))
+  let late = Ceiling.motion(Telemetry(receivedAt: 1.1, flight: .grounded), at: e)
+  #expect(late.velocity == .zero && late.receivedAt == 1.1)
+}
+
+@Test func ceilingSingleInputArmsChangeOnlyTheMapView() throws {
+  #expect([Ceiling.map, .pose, .both, .all, .tour, .distance, .mappose].map(\.depth)
+    == [true, false, true, true, true, false, false])
+  #expect([Ceiling.map, .pose, .both, .all, .tour, .distance, .mappose].map(\.fix)
+    == [false, true, true, true, true, false, false])
+  let e = sample([0,1.25,0])
+  let image = e.picture()
+  let frame = image.picture
+  let tracked = SimulatedWorld.pose(at: [0.1,1.25,0], yaw: 0.02)
+  let pose = PoseEstimate(time: frame.time, state: .locked, body: tracked, camera: tracked,
+    velocity: .zero, error: 0.05, confidence: 1)
+  var measured = image.depth
+  measured.camera = tracked
+  measured.relativeError = 0.02
+  measured.metres[1000] *= 1.1
+  measured.positionBound = pose.positionBound(age: 0)
+  func view(_ arm: Ceiling, _ d: DepthView?) -> DepthView? {
+    arm.mapped(d, ideal: image.depth, pose: pose, exposure: e, frame: frame)
+  }
+  var a = try #require(view(.distance, measured))
+  #expect(a.metres == image.depth.metres && a.relativeError == image.depth.relativeError)
+  #expect(a.camera == tracked && a.positionBound == pose.positionBound(age: 0))
+  a = try #require(view(.mappose, measured))
+  #expect(a.camera == e.camera && a.positionBound == 0.01)
+  a.camera = measured.camera
+  a.positionBound = measured.positionBound
+  #expect(a == measured)
+  #expect(view(.mappose, nil) == nil)
+  for arm: Ceiling in [.map, .pose, .both, .all, .tour] { #expect(view(arm, measured) == measured) }
+  #expect(Ceiling.distance.label == "CEILING, not a result · distance")
+  #expect(Ceiling.mappose.label == "CEILING, not a result · mappose")
 }
 
 @Test func ceilingRefusesOnlyAnIntersectingPhysicalSweep() {

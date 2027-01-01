@@ -1219,7 +1219,8 @@ python3 tools/drone/e2e/ceiling_matrix.py "$OUT/ceiling" --jobs 4
 This runs base and all five switches on `home:1-8` for each of `f66b93ba7`
 and `02b5b025f` (96 initial batteries). The seeds vary within layout 1. Select
 `--site homes` to vary the layout too. Repeat `--explorer REF` to choose
-another set. Each build pins guard `1d917cd54`, tracker `165ab6ec4`,
+another set, and name arms in flying order with
+`--arms base pose distance mappose` (A1 and A2 fly only when named). Each build pins guard `1d917cd54`, tracker `165ab6ec4`,
 simulator `f302b3e0a`, ground check `829b2b1cb`, own walls, realistic
 readings, follow and no landing answer. A 750 s request allows the 720 s
 aircraft to finish. A shorter request measures only a prefix.
@@ -1243,9 +1244,19 @@ python3 tools/drone/e2e/batch.py "$OUT/ceiling-one" home:3 --ceiling all \
 - **B** `--ceiling pose` gives each received picture its true body and
   camera poses and world velocity. Paired and watchdog motion use the
   corresponding truth in body axes, including heading, height and gimbal.
-  The reported sigmas are 1 cm and 1 cm/s. The guard still grows its
-  three-sigma bounds with age. Real stereo depth, drift in the starting
+  The position sigma is 1 cm. The speed is the one at exposure, so its
+  three sigma cover the true change until arrival (at least 1 cm/s sigma).
+  Each telemetry packet is replaced once and then held, because the guard
+  refuses a reading that changes under an unchanged stamp. The guard still
+  grows its three-sigma bounds with age. Real stereo depth, drift in the starting
   phone scan, delivery timing, battery telemetry and guard checks remain.
+- **A1** `--ceiling distance` gives the ordinary map the true distances of
+  each delivered picture, without range error. Camera pose and position
+  band are the tracker's own. Nothing else changes.
+- **A2** `--ceiling mappose` keeps the measured distances and their error,
+  but files them in the map from the true camera with a 1 cm limit. The
+  guard, explorer pose, ground check and telemetry keep the tracker's view.
+  Neither A1 nor A2 uses the dense voxel traversal of A.
 - **C** `--ceiling map,pose` combines A and B. The real planner, guard,
   landing proof and lack of a person's answer can still end the scan.
 - **D** `--ceiling all` adds a simulation-only stand-in. It checks lift,
