@@ -1,0 +1,265 @@
+import DroneKit
+import Foundation
+
+/// Simulation only. A camera proposal never becomes a motion request until
+/// this picture, its reverse sweep and the independent pad route all agree.
+struct RoomFlight {
+  let planner: RoomTour
+  var sketch: RoomSketch
+  var pending: [RoomView]
+  var completed = [RoomView]()
+  var pass = 1
+  var reason = "proof"
+  var serial = 0
+  var aim: RoomView?
+  private var deadline = 0.0
+  private var stalled = 0.0
+  private var best = Double.infinity
+  private var lastImage: (Double, Double, Double)?
+  private var tried = Set<Int>()
+  private var look = 0
+  private var witness = [(Point, Double)]()
+  private var obstruction: Point?
+  private var probe = false
+  private var chosen = 0
+
+  init(planner: RoomTour, sketch: RoomSketch, map: Volume) {
+    self.planner = planner
+    self.sketch = sketch
+    pending = planner.plan(sketch, map: map)?.views ?? []
+    print("ROOM_PLAN", pending.count)
+  }
+
+  static func reversible(_ a: Point, _ b: Point, home: Point, map: Volume, box: Point) -> Bool {
+    map.clear(a, b, box) && map.clear(b, a, box) && map.clear(a, home, box)
+      && map.clear(b, home, box)
+  }
+
+  static func supports(
+    _ view: RoomView, from p: Point, yaw: Double, pitch: Double,
+    field: LandmarkField, lens: Lens
+  ) -> Bool {
+    let turn = wrapped(view.yaw - yaw)
+    let steps = max(
+      1,
+      Int(
+        ceil(max((view.position - p).length / 0.3, abs(turn) / 0.25, abs(view.pitch - pitch) / 0.2))
+      ))
+    for i in 0...steps {
+      let f = Double(i) / Double(steps)
+      guard
+        field.visible(
+          from: p + (view.position - p) * f, yaw: yaw + turn * f,
+          pitch: pitch + (view.pitch - pitch) * f, lens: lens
+        ).established
+      else { return false }
+    }
+    return true
+  }
+
+  // Offsets relative to the suspect cell. A longer ray on the same line
+  // cannot supply another crossing. Only Volume owns the reopening vote.
+  static func independent(_ offset: Point, bound: Double, previous: [(Point, Double)]) -> Bool {
+    guard (0..<0.08).contains(bound), offset.length > 0 else { return false }
+    return previous.allSatisfy { prior, error in
+      offset.cross(prior).length > (Key.size + bound + error) * max(offset.length, prior.length)
+    }
+  }
+
+  mutating func observe(_ depth: DepthView) {
+    sketch.observe(depth)
+    guard let q = obstruction, let error = depth.positionBound else { return }
+    let offset = depth.camera.position - q
+    let front = depth.camera.rotate(Point(0, 0, -1))
+    if (offset * front).sum() < -0.95 * offset.length,
+      Self.independent(offset, bound: error, previous: witness)
+    {
+      witness.append((offset, error))
+    }
+  }
+
+  mutating func skip(_ why: String, now: Double) {
+    print("ROOM_SKIP", now, why, chosen)
+    tried.insert(chosen)
+    aim = nil
+    reason = why
+  }
+
+  mutating func next(
+    survey: Survey, pose: PoseEstimate, telemetry: Telemetry,
+    body: Pose, now: Double, remaining: Double, interval: Double, minimum: Point
+  ) -> FlightWish? {
+    let p = body.position
+    let yaw = body.yaw
+    let map = survey.volume
+    let home = planner.home
+    let profile = planner.profile
+    let hold = FlightWish(phase: .hover)
+    let age = now - min(telemetry.receivedAt, pose.time)
+    let bound = pose.positionBound(age: age)
+    guard pose.forApproach(at: now), let camera = pose.camera, camera.sane,
+      let pitch = telemetry.gimbalPitch, profile.gimbalRange.contains(pitch),
+      let sweep = BrakeSweep(
+        pose: pose, telemetry: telemetry, profile: profile, launch: map.launch, now: now)
+    else {
+      reason = "approach"
+      return nil
+    }
+    var box = sweep.stationBox(speed: 0.05)
+    for axis in 0..<3 { box[axis] = max(box[axis], minimum[axis]) }
+    let back = FlightBudget.travel(from: p, path: [home]) + FlightBudget.touchdown
+    let rate = min(
+      0.6, VisualGuidance.rate(lens: profile.lens, interval: interval, lateral: 0, depth: 1))
+    guard box.sane, rate > 0, remaining > back + 50 else {
+      reason = "reserve"
+      return nil
+    }
+    let old = lastImage
+    lastImage = (pose.time, yaw, pitch)
+    func price(_ v: RoomView) -> Double {
+      abs(wrapped(v.yaw - yaw)) / rate + abs(v.pitch - pitch) / 0.35 + 3
+    }
+    func rejection(_ v: RoomView) -> String? {
+      let q = v.position
+      let d = q - p
+      guard profile.gimbalRange.contains(v.pitch),
+        FlightBudget.canSurvey(
+          remaining: remaining - price(v), returnSeconds: back,
+          detour: FlightBudget.travel(from: p, path: [q]))
+      else { return "budget" }
+      guard Self.reversible(p, q, home: home, map: map, box: box) else { return "proof" }
+      if d.length > 0.09 {
+        guard map.stationError(at: q, currentBound: bound) <= 2 * Key.size,
+          map.canSeePassage(from: q, through: p, home: home),
+          map.canSeePassage(from: q, through: (p + q) / 2, home: home)
+        else { return "precision" }
+        guard sweep.speed(along: d / d.length, request: 0.05, in: map) > 0 else { return "brake" }
+      }
+      guard
+        Self.supports(
+          v, from: p, yaw: yaw, pitch: pitch, field: survey.landmarks, lens: profile.lens)
+      else { return "landmarks" }
+      return nil
+    }
+
+    if let v = aim {
+      if now > deadline || now > stalled {
+        skip(reason, now: now)
+      } else if let why = rejection(v) {
+        skip(why, now: now)
+      }
+    }
+    if aim == nil {
+      if pending.isEmpty {
+        print("ROOM_END", now, pass, completed.count)
+        guard !completed.isEmpty, let more = planner.plan(sketch, map: map, detailAfter: completed),
+          !more.views.isEmpty, remaining > back + 55
+        else {
+          reason = "complete"
+          return nil
+        }
+        pending = more.views
+        pass += 1
+      }
+      var rejects = [String: Int]()
+      func start(_ view: RoomView, index: Int, proof: Bool) {
+        aim = view
+        probe = proof
+        chosen = index
+        serial += 1
+        best = .infinity
+        stalled = now + 2
+        deadline = now + price(view) + FlightBudget.travel(from: p, path: [view.position])
+        print("ROOM_OFFER", now, pass, index, view.position, view.yaw, view.pitch, proof)
+      }
+      // Preserve tour order among feasible views. Retry blocked views
+      // from the new baseline before shortening any candidate.
+      search: for scale in [1.0, 0.75, 0.5, 0.25] {
+        for i in pending.indices where !tried.contains(i) {
+          let v = pending[i]
+          let q = home + (v.position - home) * scale
+          let candidate = RoomView(
+            node: v.node, position: q, yaw: v.yaw, pitch: v.pitch, hits: v.hits)
+          if let why = rejection(candidate) {
+            rejects[why, default: 0] += 1
+            continue
+          }
+          start(candidate, index: i, proof: false)
+          break search
+        }
+      }
+      if aim == nil {
+        print("ROOM_WAIT", now, box, map.fits(p, box), map.fits(home, box), rejects, witness.count)
+        guard look < 3, let i = pending.indices.first(where: { !tried.contains($0) }) else {
+          reason = "no admitted leg"
+          return nil
+        }
+        let q = pending[i].position
+        if obstruction != q {
+          obstruction = q
+          witness = []
+        }
+        let d = q - p
+        let right = Point(-d.z, 0, d.x)
+        var places = [p]
+        if look > 0, right.length > 0, !witness.isEmpty {
+          let side = right * (0.36 / right.length)
+          places = [p + side, p - side]
+        }
+        for place in places {
+          let delta = q - place
+          guard delta.length > 0.1,
+            place == p || Self.independent(place - q, bound: bound, previous: witness)
+          else { continue }
+          let v = RoomView(
+            node: -1, position: place, yaw: atan2(delta.x, -delta.z),
+            pitch: asin(delta.y / delta.length))
+          guard rejection(v) == nil else { continue }
+          start(v, index: i, proof: true)
+          break
+        }
+        look += 1
+        if aim == nil {
+          reason = "proof"
+          return hold
+        }
+      }
+    }
+    guard let v = aim else { return hold }
+    let delta = v.position - p
+    let turn = wrapped(v.yaw - yaw)
+    let distance = delta.length
+    let cost = distance + abs(turn) + abs(v.pitch - pitch)
+    if cost + 0.02 < best {
+      best = cost
+      stalled = now + 2
+    }
+    let moving = distance > 0.09
+    if !moving, abs(turn) < 0.05, abs(v.pitch - pitch) < 0.04 {
+      reason = probe ? (look > 1 ? "second look" : "proof") : "capture"
+      if let old, pose.time > old.0, let visual = pose.velocity, let fc = telemetry.velocity {
+        let spin = (abs(wrapped(yaw - old.1)) + abs(pitch - old.2)) / (pose.time - old.0)
+        if PicturePrice(focal: 3840 * profile.lens.fx, exposure: 1.0 / 120).smear(
+          depth: 0.5,
+          lateral: max(visual.length, fc.length), angular: spin) <= 1
+        {
+          if !probe {
+            completed.append(
+              RoomView(node: v.node, position: p, yaw: yaw, pitch: pitch, hits: v.hits))
+            pending.remove(at: chosen)
+            tried = []
+            look = 0
+          }
+          aim = nil
+        }
+      }
+      return .init(phase: .hover, gimbalPitch: v.pitch)
+    }
+    reason = moving ? "settle" : abs(turn) > 0.05 ? "bearing" : "pitch"
+    let cap = moving ? min(0.09, rate) : rate
+    let velocity = moving ? delta * min(1.4, DriftControl.cruise / distance) : .zero
+    return .init(
+      phase: moving ? .explore : .turn, velocity: velocity,
+      turn: max(-cap, min(cap, turn * 2)), gimbalPitch: v.pitch)
+  }
+}

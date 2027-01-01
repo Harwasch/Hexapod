@@ -41,6 +41,7 @@ public actor DroneExplorer: DroneExploring {
   private var routeHome = [Point]()
   private var exhaustion = Double.infinity
   private var lastOrder: UInt64?
+  private var room: RoomFlight?
   private var survey: Survey?
   private var profile: DroneProfile?
   private var launch: Pose?
@@ -146,6 +147,10 @@ public actor DroneExplorer: DroneExploring {
     survey?.volume.limit = next.ceiling
     survey?.recount()
     if keep { return }
+    if room != nil {
+      mandatoryReturn = true
+      headHome("room changed")
+    }
     target = nil
     path = []
     pitches = []
@@ -161,6 +166,7 @@ public actor DroneExplorer: DroneExploring {
   }
 
   public func begin(scan: SpinScan, space: ScanSpace, profile: DroneProfile, resume: Data?) throws {
+    room = nil
     survey = nil
     guard space.valid, scan.launch.sane, space.allows(scan.launch.position.flat, margin: 0.25),
       scan.launch.position.y >= space.floor, scan.launch.position.y + 1.5 < space.ceiling,
@@ -206,6 +212,15 @@ public actor DroneExplorer: DroneExploring {
       fresh.sightings = data.sightings
       fresh.recount()
       visited = data.visited
+    }
+    if trackerAware, profile.simulated, pass == nil,
+      ProcessInfo.processInfo.environment["DRONE_ROOM_TOUR"] == "1", let plan,
+      let planner = RoomTour(mission: plan.mission, profile: profile, launch: scan.launch.position, roof: true),
+      !planner.wide
+    {
+      var sketch = RoomSketch()
+      for frame in scan.keyframes { sketch.observe(frame.depth) }
+      room = RoomFlight(planner: planner, sketch: sketch, map: fresh.volume)
     }
     survey = fresh
     self.profile = profile
@@ -327,6 +342,7 @@ public actor DroneExplorer: DroneExploring {
     }
     let before = survey?.last
     survey?.observe(depth)
+    if survey?.last != before { room?.observe(depth) }
     if pass != nil, let survey, survey.last != before {
       pass?.observed.observe(depth, map: survey.volume)
     }
@@ -594,6 +610,7 @@ public actor DroneExplorer: DroneExploring {
   }
 
   public func wish(pose: PoseEstimate, telemetry t: Telemetry, now: Double) -> FlightWish {
+    if room != nil && !returning { searchReason = "awaiting fix" }
     positioning = false
     sentMove = false
     attemptedLeg = false
@@ -619,11 +636,17 @@ public actor DroneExplorer: DroneExploring {
       wish = crossing
       if wish.phase == .land || wish.phase == .hover { return wish }
     }
-    let stage = cameraPass(at: body.position, wish: wish, profile: profile)
+    let touring = room != nil && !returning
+    let stage: (pass: CameraPass, pitch: Double)?
+    if touring, let room, let pitch = wish.gimbalPitch {
+      stage = (.room(room.serial), pitch)
+    } else {
+      stage = cameraPass(at: body.position, wish: wish, profile: profile)
+    }
     // Score the same pitch we intend to fly. Neither a map refresh nor a
     // recovery request can substitute another pitch mid-pass.
     if let stage { wish.gimbalPitch = stage.pitch }
-    if crossing == nil && !positioning && !padPass.active && !inspectingPad
+    if !touring && crossing == nil && !positioning && !padPass.active && !inspectingPad
       && pass?.samplingLaunch != true
       && pose.forRecovery(at: now)
       && (pass?.returning != true || wish.phase == .goHome)
@@ -655,7 +678,7 @@ public actor DroneExplorer: DroneExploring {
       wish = drift.shape(
         requested, position: body.position, visual: pose.velocity, controller: controller,
         picture: pose.time, telemetry: t.receivedAt, now: now, prove: prove)
-      if wish.phase == .hover, transit == nil, !padPass.active, !positioning,
+      if !touring, wish.phase == .hover, transit == nil, !padPass.active, !positioning,
         profile.simulated, pose.forApproach(at: now),
         let alternative = response.transition(
           requested, waited: drift.waited(at: now),
@@ -665,7 +688,9 @@ public actor DroneExplorer: DroneExploring {
         wish = alternative
       }
       if let transit { wish = transit.constrain(wish) }
-      if drift.expired && transit != nil {
+      if drift.expired && touring {
+        room?.skip("settle timeout", now: now)
+      } else if drift.expired && transit != nil {
         transit?.refuse(at: now)
       } else if drift.expired && positioning {
         air.stop()
@@ -974,6 +999,25 @@ public actor DroneExplorer: DroneExploring {
       } else {
         reacquireUntil = 0
       }
+    }
+    if room != nil && !returning {
+      target = nil
+      path = []
+      air.stop()
+      if map.clear(p, home, box) {
+        routeHome = [home]
+        returnSeconds = FlightBudget.travel(from: p, path: routeHome) + FlightBudget.touchdown
+      } else {
+        routeHome = []
+      }
+      if let wish = room?.next(survey: survey, pose: pose, telemetry: t, body: body,
+        now: now, remaining: remaining, interval: interval, minimum: box) {
+        searchReason = room?.reason
+        if let aim = room?.aim { path = [aim.position] }
+        return wish
+      }
+      mandatoryReturn = true
+      headHome(room?.reason ?? "tour")
     }
     if !air.finished && trackerAware {
       if !returning, !padPass.active, remaining > returnSeconds + 70,
