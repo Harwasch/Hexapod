@@ -26,12 +26,12 @@ struct MetrePath {
 
   func rate(_ t: Double) -> P { (position(t + 0.001) - position(t - 0.001)) / 0.002 }
 
-  func telemetry(_ t: Double) -> Telemetry {
+  private func source(_ t: Double) -> Telemetry {
     Telemetry(
       receivedAt: t + 0.25, flight: t < 1 ? .grounded : t < 3 ? .takingOff : .flying,
-      motorsOn: t >= 1, batteryPercent: 100 - t / 7.2,
-      height: position(t - 0.04).y - world.launch.position.y,
-      velocity: (position(t - 0.04) - position(t - 0.09)) / 0.05, attitude: .zero, gimbalPitch: 0)
+      motorsOn: t >= 1, batteryPercent: 100 - max(0, t) / 7.2,
+      height: position(t).y - world.launch.position.y,
+      velocity: (position(t) - position(t - 0.05)) / 0.05, attitude: .zero, gimbalPitch: 0)
   }
   struct Reading: Encodable {
     let stamp: Double
@@ -70,6 +70,8 @@ struct MetrePath {
     try tracker.begin(scan: scan, profile: SimulatedWorld.profile)
     let encoder = JSONEncoder()
     encoder.outputFormatting = .sortedKeys
+    var clock = ScriptClock(world)
+    let history = (0...340).map { clock.at($0, truth: source) }
     var raw = [Reading]()
     var pictures = [CameraFrame?]()
     var links = [LinkBudget]()
@@ -81,7 +83,7 @@ struct MetrePath {
       }
       let image = world.render(camera: SimulatedWorld.pose(at: p, yaw: 0), time: t + 0.25)
       let (frame, _) = try optics.expose(image, outdoor: !door)
-      let info = door ? Passage.doorway.sample(world, n: n).rawTelemetry : telemetry(t)
+      let info = history[n * 2]
       raw.append(Reading(tracker.track(frame, telemetry: info)))
       _ = tracker.takeDepth()
       let (bytes, decoded) = try codec.roundtrip(frame)
@@ -98,14 +100,15 @@ struct MetrePath {
       var fix: Reading?
       if var frame = pictures[n] {
         frame.time = t + 0.25 + Double(link.received) / 1000
-        fix = Reading(tracker.track(frame, telemetry: telemetry(t + 0.05)))
+        fix = Reading(tracker.track(frame, telemetry: history[n * 2 + min(link.received / 50, 2)]))
         _ = tracker.takeDepth()
       }
       let row = Observation(
         n: n, region: door ? position(t).z < world.doorway!.z - 0.12 : t >= 4,
         time: t + 0.25, now: now + 0.25, capture: position(t), velocity: rate(t),
         truth: position(now),
-        current: rate(now), raw: raw[n], fix: fix, link: link, telemetry: telemetry(now),
+        current: rate(now), raw: raw[n], fix: fix, link: link,
+        telemetry: history[Int((now * 20).rounded())],
         breeze: world.wind)
       var data = try encoder.encode(row)
       data.append(10)

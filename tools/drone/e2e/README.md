@@ -1,5 +1,64 @@
 # Simulated scan integration
 
+## One guarded scan in the CPU container
+
+Use a full clone, Swift 6.2 on Linux, zlib headers and Python with PyAV
+(including x265 and x264), NumPy and Pillow. Start with a fresh output
+directory. Use the shared compile queue for short local checks. Whole
+batteries run only in the coordinator's container.
+
+```sh
+python3 tools/drone/e2e/journey.py "$OUT/west" home:7 --layout 7 --mission "Do the west half of the parcel" --guard 70fe4e803 --tracker 70fe4e803 --explorer 2db0eaff8 --simulator 70fe4e803 --film
+```
+
+- Each ref accepts a local branch, fetched remote ref or commit, as in
+  `batch.py`. The output includes the resolved commits. The suffix of
+  `home:7` is the seed. Without `--layout`, it uses home 1 like the batch.
+  `--layout 7` selects the enclosed yard. Also accepts `factory:2` and
+  `ranch:1`. For a short prefix add `--seconds 60`.
+- The other recorded instruction is “Cover the south side of the property”.
+  Replay accepts exact sentences only. The local resolver clips the current
+  parcel with the recorded compass selection. MissionProposal, the guard's
+  preview and a scripted person press establish the scan. The phone spin
+  seeds the real tracker and explorer. The same honest telemetry, virtual
+  link, optical effects and tick schedule as the batch drive this flight.
+- The guide can ask about a measured neighbouring patch once there is
+  battery to return. Only its local ID replaces the example in the recorded
+  ask. A second scripted press after three seconds must pass the current
+  guide and the guard. A lost lock or landing can withdraw it. A flight
+  without a question stays without one on film.
+- `home-7/scene.json` records the outline, spin keyframes and simulator
+  geometry. Each newline in `events.jsonl` represents an exposure, measured
+  cell snapshot or guide action. `camera.hevc` holds the original 480 × 270
+  all-intra bitstream at 10 Hz. The real tracker sees the decoded pictures
+  that survived transport. Only its registered airborne camera poses with
+  a bound below 30 cm enter `poses.jsonl`. Packet sizes, order, timestamps
+  and the remuxed movie's presentation times are checked before writing
+  a Capture bundle. The archive is the local handover to scan ingestion.
+  Nothing is uploaded. A cutoff gets `prefix.hexcap`, a landed flight gets
+  `capture.hexcap`, and no registered pictures means no archive.
+- `journey.json` and `summary.md` give real-tracker coverage against the
+  site scorer. Flight completion, a confirmed addition, registered pictures
+  and all batch gates are required for exit zero. A prefix or a failed
+  flight still produces evidence. The batch overview puts phase seconds,
+  seconds per first blocking cause, viewpoints per minute and the landing
+  outcome on the same row.
+- Omit `--film` to run just the flight. To render the same log again at
+  low priority use `python3 tools/drone/e2e/reel.py "$OUT/west/home-7"`.
+  Add `--stills` for three frames or `--only phone` for portrait. The cutaway
+  uses simulator geometry and true route, with a magnified aircraft. The
+  map shows the explorer's free intervals at 1.3 m and the position estimate. Both
+  layouts run at real speed with the Simulated tag throughout.
+
+## Doorway replay
+
+`bash apps/ios/Modules/DroneTrack/Benchmarks/passages.sh "$OUT/door" 5 121`
+checks seeds 121–125. The e2e harness counts every in-region picture.
+Zero locks is 0% availability. An empty region has no denominator.
+Either fails the batch after all seeds write their CSVs. A bound violation
+still fails. Keep the benchmark driver and the scoring helper together
+when porting to another tracker checkout.
+
 ## Plan and seams
 
 1. Run the local mission route with recorded guide responses. Resolve known outlines in
@@ -472,14 +531,14 @@ The survey runs separately from guarded batteries. It uses the ranch spin,
 simulator renderer, camera effects, HEVC, packet model and real DroneTracker.
 A kinematic fixture flies for 720 seconds at 10 Hz regardless of tracking
 loss, battery warnings or what the explorer or guard would do. Neither is
-called. This tests the tracker only. The previous airframe can be held fixed
-with `--simulator b5ad0d072`. Seeds vary route shape, dimensions, wind and
+called. This tests the tracker only. The comparison harness supplies the shared
+receiver and pasture fixture. Seeds vary route shape, dimensions, wind and
 noise. Each of four circuits has four 36–59 m legs with six-second turns,
 a changing gimbal angle, and heights from 2 to 10 m over sloping ground.
 Residual wind and oscillations use the simulator’s velocities integrated
 on the prescribed path. Their offsets fade at touchdown. Synthetic motion
 telemetry uses body axes, relative launch height, a 50 ms velocity interval
-and 40 ms lag. No aircraft position or rendered depth goes to the tracker.
+and the same simulated Neo 2 receiver as guarded flight. No aircraft position or rendered depth goes to the tracker.
 
 Read `summary.md`, then each seed’s `survey.md` for 30 s and 50 m intervals.
 `ticks.jsonl` contains one sensor input and estimate record per exposure.
@@ -498,6 +557,7 @@ To replay a historical F trace with a built survey pilot, set `SORTIE_REPLAY`
 to its `trace.jsonl`, `SORTIE_SEED` and `SORTIE_SECONDS` to match, and pass
 `survey ranch DIR PYTHON CODEC` to the pilot. It uses the recorded trajectory,
 telemetry and delivery times, regenerating all images and tracker outputs.
+Old unmarked traces require `DRONE_READINGS=perfect-readings`.
 The batch command clears this variable so a replay cannot replace a new route.
 
 ## Pad acquisition
@@ -511,7 +571,7 @@ climb and four independent replays to a height followed by a two-second
 hold. An arrival hold cannot improve a later measurement. The row with
 target 0 contains the first 20 stationary pictures and 100 climb pictures.
 
-This is a direct real DroneTracker test matching C’s handheld comparison,
+This is a direct real DroneTracker test based on C’s handheld comparison,
 with no flight commands, link or codec. The model uses the same seeded
 phone frames and motion inputs for each paired treatment except for the
 support, the corresponding phone bend and the optional low turn. A box is
@@ -520,6 +580,10 @@ while bending. The extra phone turn takes 14.4 s plus 1 s to crouch.
 Position reliability requires six consecutive locked frames inside their
 capture bounds at 10 Hz. Drift is the distance at 45 cm/s until the first
 or sixth exposure, with no delivery delay. No result authorizes launch.
+
+For palm trials, point `python3 tools/drone/e2e/pads.py palm DIR` at the
+prepared pilot directory. It writes `palm.md` beside that directory. The
+phone ends at the held height before the simulated person enters the view.
 
 Whole batteries now use [batch.py](batch.py) in the coordinator’s container.
 The four-way direction run is historical. To score a stopped run use
@@ -558,8 +622,246 @@ times of 45 s and 1.5 s, weighted 0.8 and 0.6. Horizontal sigma per axis is
 tree taller than 2 m. Vertical sigma is 1.6 times horizontal. A two-state
 outage process uses exponential transition probabilities. Mean clear times
 range from 120 s in open air to 8 s at obstruction, with outages lasting
-1.2 to 5 s on average. The receiver and motion sample share a timestamp.
+1.2 to 5 s on average. The GPS fix requires a motion receipt within the preceding 250 ms.
 There is no independent satellite latency. These are simulated stress cases.
 C’s Outdoor.swift provides the assumed surveyed tie (43°, −115°, 500 m,
 0.36 rad bearing, 0.1 m horizontal, 0.2 m vertical and 0.003 rad bearing
-uncertainty) and motion noise settings. The motion sensor remains idealized.
+uncertainty) and motion noise settings. The motion sensor uses the shared receiver.
+
+## Joined flight comparison · Simulated · real DroneTracker
+
+Use a full clone with the candidate commits and a fresh output root.
+Run full batteries in the coordinator’s container only.
+
+```sh
+python3 tools/drone/e2e/batch.py "$OUT/base" home:1-8 --guard 70fe4e803 --simulator 70fe4e803 --tracker 70fe4e803 --explorer 2db0eaff8 --jobs 4 --stall 0.35
+python3 tools/drone/e2e/batch.py "$OUT/blocked" home:1-8 --guard 70fe4e803 --simulator 70fe4e803 --tracker 70fe4e803 --explorer 3a2f19d82 --jobs 4 --stall 0.35
+python3 tools/drone/e2e/paired.py "$OUT/base" "$OUT/blocked"
+```
+
+The joined comparison keeps the simulator’s world, body dimensions,
+integration and movement at 70fe4e803. The current harness provides
+the delayed decoder bridge, sensor model, phone spin and scoring limits.
+When a guard lacks Airframe and the simulator requires it, the harness
+announces the substitution of joined physics and records that effective
+simulator as S in refs.json. F identifies the harness. Each output root
+is tied to its resolved F, S, A, C and G commits.
+
+The report includes explorer activity, turn intervals and blocked seconds
+by first condition and request. Fields absent in older explorers show a dash.
+Gains in real-tracker coverage during turns use the previous tick’s command.
+The scorer runs at 4 Hz, so these are timing associations. No score flows
+back to the pilot. A failed gate still writes summary.md. Run paired.py on
+complete realistic home batches with matching F, S, A and C. It rejects
+unsafe trials and regressions of the median or minimum real-tracker coarse
+coverage. Inspect each pair, including idle time and distance, before joining.
+
+## Controller readings · Simulated
+
+Batch accepts `--readings realistic` (default), `missing`, `zero`, `wrong` and
+`perfect-readings`. Other runners accept the same values in `DRONE_READINGS`.
+Use separate output folders. The comparison changes controller readings only.
+Old results with exact motion cannot establish camera accuracy. A correct
+quantized reading can coincide with truth, particularly a stationary zero.
+
+DroneSimulated’s AircraftReadings uses the actual Neo 2 observation parser.
+Only the comparison mode returns unquantized inputs in process. Loopback
+still uses the physical wire steps and suppresses the motion packet when
+speed is missing because it has no validity flag. The standalone fake
+requires DroneKit’s ControllerPackets product from the test build. Set
+`CONTROLLER_PACKETS` to override the debug executable path.
+
+Readings.swift lists assumed bias, drift, timing and dropout sizes. Spin.swift
+models spatially correlated phone registration drift and sparse noisy depth.
+The local launch mark defines the origin. These are assumptions pending
+measurement, including the phone’s drift and range errors. None authorize
+flight or change the tracker’s limits.
+
+## Precision and repeated ground · real tracker
+
+Run `batch.py OUT straight:1` for C’s seed-exact pasture fixture. It climbs
+to 5 m, flies 100 m, turns in place and returns along the same strip in
+170 s. The only wall is at the pad. The four dirt patches use the stone
+grain with a soil tint. The rest uses the property’s turf.
+
+Every usable position must be inside its bound. At least 90% of pictures
+must have a usable pose and 90% of cruise pictures must have a bound below
+one fifth of true local centre clearance, capped at 30 cm indoors. A 5 m
+height in open air therefore calls for less than 1 m, and 1 m in a room
+calls for less than 20 cm. These scoring targets confer no authority to move.
+The survey also requires supported ground revisits as defined in the report.
+Guarded flights report real-tracker coverage whenever the independent scorer
+gains area. The no-gain stall check uses five flying seconds of history and
+the same share threshold as idle time.
+
+## Landing evidence · Simulated · real tracker
+
+Guarded batches write one landing row per flight and an **Ends** count
+by outcome, latch, actor, action and ground evidence. The wait starts
+when FlightGuard commits to landing. Searching for a diversion does
+not start it. It ends at the applied command that starts descent or the
+first observed automatic descent. Unfinished holds have a lower bound.
+Both distances are horizontal from the launch point.
+
+A proved shaft requires a fresh clear result in a replay that returned
+the same decision, plus the guard’s acceptance of the evidence. The
+landing candidate requires a current LandingView. Use the registered
+ground check below to connect it. A forced descent can still use ordinary LAND. The command
+column distinguishes forceLand. A battery latch can precede an emergency
+override, so read both latch and descent columns.
+
+Use `batch.py --land-person yes:4` for a simulated local observer who
+looks after four seconds. `no` taps Wait after half a second. `none`
+records the wait in silence. Omit the flag for the original silent run
+without extra log files. Use separate output directories.
+
+The question requires a stationary landing request refused for unverified
+ground. A missing position or landing wish keeps the question for up to
+one second from the last qualifying picture. Stop, a move over 30 cm
+sideways or a descent started by the guard cancels it immediately.
+After ten seconds a continuing question renews its ID when no tap is held.
+
+The earliest answer is after half a second. A tap waits up to one second
+for the same question, position and stationary refusal. The observer
+checks the true simulator launch footprint (one metre square) down to the
+floor at the tap and again before delivery. An obstruction means Wait,
+with five seconds before asking again. One clear answer sends FlightGuard’s
+`.landHere` once. It cannot confirm a later protection request or cancel
+an accepted descent. `landing.json` records IDs, press and delivery times,
+withdrawal reasons and touchdown with true positions. `losses.py` counts
+withdrawals separately from lost positions. The Ends table distinguishes
+personal confirmation from registered picture evidence.
+
+Read an existing guarded output directory without rebuilding or flying.
+
+```sh
+python3 tools/drone/e2e/ends.py "$OUT/base"
+```
+
+Legacy logs without the latch audit can identify a physical descent,
+an applied command and an explicit unverified-site warning. They
+cannot establish positive ground proof or the exact wait.
+
+## Join a return route and landing picture
+
+Run from the full checkout in the CPU container. `home:1-8` varies the
+seed in layout 1. `homes:1-8` varies both, using layouts 1 through 7 and 0.
+
+```sh
+python3 tools/drone/e2e/batch.py "$OUT/join" homes:1-8 --guard 1e0c87890 --tracker cd010040e --explorer 33d75cde3 --ground 829b2b1cb --simulator 70fe4e803 --jobs 4
+python3 tools/drone/e2e/losses.py "$OUT/join"
+```
+
+With compatible guard and explorer refs the quote is taken **after**
+`wish`. Only a detour bearing the active fix's stamp can accompany it.
+`--ground` adds the registered matcher to the selected tracker, requires a
+picture in FlightGuard and also selects post-wish pricing. It works with
+`journey.py` and with `compare` (use `--before-ground` for the other arm).
+An incompatible selection fails at build time. A tracker that contains
+the registered sequence checker already selects it automatically.
+
+Landing observations use the delivered HEVC picture, its paired pose and
+the registered spin. A missing, stale or refused view supplies nil. A
+single clean frame cannot certify the pad. The first observation in
+`proofSince` must precede `viewTime` and all 64 cells must have two
+sightings. The live decision and read-only replay share one call site.
+Required ticks, delivered proofs, guard-carried proof ticks and stamped
+route offers are counted separately. A supplied view alone makes no
+claim about the guard's decision.
+
+`losses.py` also reads existing flight folders and batches directly. The
+summary links to every loss in `losses.json` and each blocked tick in
+`blocked.jsonl`. A gap starts on the first airborne tick without a usable
+fix. A fresh fix, touchdown or the observation cutoff ends it. Drift uses
+the farthest true 3D displacement from the first lost tick. Room names
+refer to the surveyed dividing wall. FC marks a reported pitch when the
+optical pitch is absent. New `veto.jsonl` records keep the limiting guard
+probe in original units. For a rejection before a map query the example
+reports the count of probes reaching the map. Missing historical evidence
+stays unknown.
+
+## Next-room owner trials
+
+Use an explorer ref containing E's matching DroneMission and DroneExplore
+changes. Only the room containing the pad is confirmed at launch. The
+simulated owner traces its plan to the dividing wall. The permission
+boundary never supplies depth or a hint of where to look for the opening.
+
+```sh
+python3 tools/drone/e2e/batch.py "$OUT/owner" home:1-8 --owner yes --guard 1e0c87890 --tracker cd010040e --explorer codex/feat-drone-e --ground 829b2b1cb --simulator 70fe4e803 --jobs 4
+```
+
+`--owner yes,no,none,late-yes` assigns presses in discovery order.
+Additional doors get silence. Normal taps take two simulated seconds.
+A late yes uses the original card 250 ms after its 30 s timeout. A
+flight ending earlier can leave the tap unexercised. The price assumes
+one extra minute to survey a room. The registered spin supplies independent
+clearance evidence. Only the guide can recognize a question and only a
+person press on the guard's frozen preview can add its exact outline.
+
+`doors.jsonl` records presentation, reply, installation, refusal and
+guide entry. The scorer checks the true centre against the room boundary
+and installed outline at 20 Hz **before** any press on that tick, even
+during loss of position. Entry without a prior accepted yes is a hard
+failure in both the batch and offline replay. No question, a rejected
+reply and a door refused as too narrow remain distinct. The current
+split homes each have one dividing wall with a single door.
+
+## Opposite walls · Simulated · real DroneTracker
+
+`batch.py`, `journey.py` and `compare` accept `--walls same|own`. The
+default `same` preserves the historical texture. Use simulator
+`f302b3e0a` (branch `codex/feat-drone-sim-walls`, parent `70fe4e803`)
+for both arms. The phone spin, including its pad approach, and every
+onboard picture render the same world. The new mode changes the random
+seed and two texture coordinates per oriented plane. Coplanar pieces
+around the door share a finish. Geometry, grain amplitudes and scales,
+printed motifs, artwork, lighting, blur and noise keep their original
+definitions. A blank wall stays blank. Each flight records the selection
+in `walls.json`. Older recordings default to `same`. Use fresh roots.
+
+Run the four-way stationary experiment in the CPU container from a full
+checkout with both tracker commits and the simulator commit available.
+
+```sh
+python3 tools/drone/e2e/walls.py "$OUT/places" --simulator f302b3e0a
+```
+
+This reproduces C's Interrupted experiment on five views in layout 1 for
+each seed 1–8. It generates HEVC once per treatment and replays the same
+delivered pictures, receipt times and controller packets to `70fe4e803`
+and `7b0cdd3d7`. Every tracker starts fresh for each view. The cold run
+gets only the target pictures. The interrupted run also gets the four
+original pad views before the gap. Tick 0 is the start of the stationary
+target views. Tick 20 is included. A dash means no usable position by
+that deadline. All places stay in the denominator.
+
+The independent C++ check runs the baseline tracker's full-map search
+without a motion prior. A mirror-only place has a reflected veto on every
+delivered target picture. This is distinct from a final refusal after
+multiple pictures. Each treatment retains `images.csv` with per-picture
+luma, RMS contrast, mean absolute neighbour difference, C corners and
+registration support. The summary compares matching seed, spot and tick,
+since encoded packet counts can change which pictures arrive. The full
+run fails on a position or reported speed overrun, incomplete replay or
+more than 5% change in any of the four image means. It also reports the
+spread and share within 5% for individual pictures. `--places 5` runs a
+single-seed prefix without claiming equivalence.
+
+To run paired whole flights in the coordinator's container, set `OUT`
+to a fresh directory. Run both arms even if a flight gate fails.
+
+```sh
+failed=0
+for tracker in 70fe4e803 7b0cdd3d7; do
+  for walls in same own; do
+    python3 tools/drone/e2e/batch.py "$OUT/$tracker-$walls" home:1-8 --simulator f302b3e0a --walls "$walls" --guard d9b72dbfb --tracker "$tracker" --explorer 2db0eaff8 --readings realistic --jobs 4 --stall 0.35 || failed=1
+  done
+done
+test "$failed" = 0
+```
+
+The whole flights hold C's original comparison guard and explorer fixed.
+For a registered landing experiment, use the same additional `--ground`
+ref in both arms and the compatible guard and explorer in the return
+route example above.

@@ -151,7 +151,7 @@ struct Stereo {
             let pose = SimulatedWorld.pose(at: p, yaw: yaw, pitch: pitch)
             let time = Double(scan.keyframes.count) * 0.5
             let d = sample(
-              world, truth: pose, estimate: pose, bound: 0.04, time: time, handheld: true)
+              world, truth: pose, estimate: world.phonePose(pose, time: time), bound: 0.06, time: time, handheld: true)
             let picture = world.render(camera: pose, width: 96, height: 54, time: time, rgb: false)
               .picture
             scan.keyframes.append(.init(picture: picture, depth: d))

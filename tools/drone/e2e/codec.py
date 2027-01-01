@@ -1,5 +1,6 @@
 """Single-frame HEVC loop, matching the pretend Neo 2. No timer or network."""
 
+import contextlib
 import os
 import sys
 from fractions import Fraction
@@ -9,7 +10,7 @@ import av
 import numpy as np
 
 
-def main(out):
+def main(out, *, colour=False):
     encoder = av.CodecContext.create("libx265", "w")
     encoder.width, encoder.height = 480, 270
     encoder.pix_fmt = "yuv420p"
@@ -22,7 +23,11 @@ def main(out):
     decoder = av.CodecContext.create("hevc", "r")
     decoder.thread_count = 1
     sink = Path(os.devnull) if out == Path("-") else out / "decoded.gray"
-    with sink.open("wb" if out == Path("-") else "xb") as frames:
+    path = os.getenv("SORTIE_ARCHIVE")
+    with (
+        sink.open("wb" if out == Path("-") else "xb") as frames,
+        open(path, "xb") if path else contextlib.nullcontext() as archive,
+    ):
         n = 0
         while data := sys.stdin.buffer.read(480 * 270 * 3):
             rgb = np.frombuffer(data, np.uint8).reshape(270, 480, 3)
@@ -30,6 +35,8 @@ def main(out):
             frame.pts = n
             n += 1
             (packet,) = encoder.encode(frame)
+            if archive:
+                archive.write(bytes(packet))
             sys.stdout.buffer.write(packet.size.to_bytes(4, "little"))
             try:
                 (image,) = decoder.decode(packet)
@@ -42,8 +49,10 @@ def main(out):
             else:
                 frames.write(plane)
                 sys.stdout.buffer.write(b"\1" + plane)
+                if colour:
+                    sys.stdout.buffer.write(image.to_ndarray(format="rgb24").tobytes())
             sys.stdout.buffer.flush()
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    main(Path(sys.argv[1]), colour="--ground-rgb" in sys.argv[2:])

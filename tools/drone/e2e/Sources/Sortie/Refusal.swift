@@ -12,15 +12,47 @@ struct GuardInputs {
   let now, appAt: Double
   let pose: PoseEstimate
   let telemetry: Telemetry
-  let command: FlightGuardCore.OperatorCommand
+  var command: FlightGuardCore.OperatorCommand
   let budget: ReturnBudget
   let profile: DroneProfile
+  var mapOnly, carriedProof: Bool?
+  var proofSince: Double?
+  var twiceSeen: Int?
+  var groundCheck: String?
+  var visiblePad: [SIMD2<Double>]?
+  var lastClearSquare: SIMD3<Double>?
+  var minimumHeight, lastClearAge: Double?
+  var homeLegs: Int?
+  var routeStamp: Double?
+  var viewTime: Double?
+  #if SORTIE_ROUTE || SORTIE_GROUND
+    var homeRoute: FlightGuardCore.HomeRoute?
+
+    var landingView: LandingView? = nil
+    var hasView: Bool { landingView != nil }
+  #else
+    var hasView: Bool { false }
+  #endif
 
   func replay(_ wish: FlightWish, recording: (any FreeSpace)? = nil) -> FlightGuardCore.Decision {
     var copy = prior
-    return copy.step(
-      now: now, wish: wish, pose: pose, telemetry: telemetry, pictureAt: pose.time,
-      space: recording ?? map, appAt: appAt, command: command, returnBudget: budget)
+    return apply(&copy, wish, recording: recording)
+  }
+
+  // Exactly one call site for the live step and every read-only replay.
+  func apply(_ core: inout FlightGuardCore, _ wish: FlightWish, recording: (any FreeSpace)? = nil)
+    -> FlightGuardCore.Decision
+  {
+    #if SORTIE_ROUTE || SORTIE_GROUND
+      return core.step(
+        now: now, wish: wish, pose: pose, telemetry: telemetry, pictureAt: pose.time,
+        space: recording ?? map, appAt: appAt, command: command, returnBudget: budget,
+        landingView: landingView, homeRoute: homeRoute)
+    #else
+      return core.step(
+        now: now, wish: wish, pose: pose, telemetry: telemetry, pictureAt: pose.time,
+        space: recording ?? map, appAt: appAt, command: command, returnBudget: budget)
+    #endif
   }
 }
 
@@ -32,6 +64,7 @@ struct Sweep: Encodable {
 final class Recorder: FreeSpace {
   struct Calls: Sendable {
     var tracked = false
+    var shaft: LandingShaft?
     var limit: Double?
     var sweeps = [Sweep]()
   }
@@ -50,8 +83,12 @@ final class Recorder: FreeSpace {
     return result
   }
   func landingShaft(at p: P, halfExtents h: P) -> LandingShaft {
-    calls.withLock { $0.tracked = true }
-    return base.landingShaft(at: p, halfExtents: h)
+    let result = base.landingShaft(at: p, halfExtents: h)
+    calls.withLock {
+      $0.tracked = true
+      if $0.shaft == nil { $0.shaft = result }
+    }
+    return result
   }
   func nearestLandingSpot(from p: P, halfExtents h: P) -> P? {
     base.nearestLandingSpot(from: p, halfExtents: h)
@@ -209,11 +246,16 @@ struct Refusal: Encodable {
   var angle = [Double?]()
   var launchRequested: Bool
   var conditions = [String]()
+  var shaftAge: Double?
   var sweeps = [Sweep]()
   var options: OptionsAudit?
   var yawError, altitudeError, padDistance: Double?
   var queriedSpeedLimit: Double?
   var provedRequest: Double?
+  // Only the direction logger needs the decisive sweep. Retain the
+  // original numbers before discarding the brake suffix of the query log.
+  var limitingProbe: Sweep?
+  var rejectedStop: Double?
   var owner = "guard"
   var cause: String { conditions.first ?? "other" }
 
@@ -255,6 +297,11 @@ struct Refusal: Encodable {
       }
     }
     let calls = tap.calls.withLock { $0 }
+    if case .clear(let y, let seen) = calls.shaft, seen.isFinite, seen >= 0,
+      y.isFinite, y <= body.position.y, y >= body.position.y - 100
+    {
+      shaftAge = input.now - seen
+    }
     sweeps = calls.sweeps
     queriedSpeedLimit = calls.limit
     if let heights, let altitude = t.height {
@@ -311,6 +358,7 @@ struct Refusal: Encodable {
       } == true
     var end = sweeps.count - (transition ? 1 : 0)
     var brakes = [String]()
+    var failedBrakes = [String: Sweep]()
     for (index, v) in [visual, controller].enumerated().reversed() {
       guard let v, v.norm > 0 else { continue }
       let stop = (0.35 + age) * v.norm + v.norm * v.norm / (2 * brake)
@@ -319,10 +367,13 @@ struct Refusal: Encodable {
       {
         end -= 1
         if sweeps[end].proved < sweeps[end].limit {
-          brakes.append(index == 0 ? "visual brake" : "FC brake")
+          let sensor = index == 0 ? "visual brake" : "FC brake"
+          failedBrakes[sensor] = sweeps[end]
+          brakes.append(sensor)
         }
       } else {
         brakes.append("brake outside envelope")
+        if !alternatives { rejectedStop = stop }
       }
     }
     let probes = sweeps.prefix(end)
@@ -332,6 +383,9 @@ struct Refusal: Encodable {
     if let altitudeError, altitudeError > 0.1 + min(0.1, 2 * pose.error) {
       conditions.append("height mismatch")
     }
+    #if SORTIE_ROUTE || SORTIE_GROUND
+      if let yawError, yawError > 0.15 { conditions.append("heading mismatch") }
+    #endif
     if let padDistance, padDistance >= 0.05 { conditions.append("pad mismatch") }
     if input.map.ceiling?.isFinite != true { conditions.append("missing ceiling") }
     if let limit = calls.limit, limit <= 0 { conditions.append("speed limit") }
@@ -371,6 +425,16 @@ struct Refusal: Encodable {
       conditions.append(contentsOf: brakes.reversed())
     }
     if conditions.isEmpty { conditions = ["other blocked"] }
+    if !alternatives {
+      switch cause {
+      case "clearance against error", "no proved air":
+        limitingProbe = probes.min(by: { $0.limit < $1.limit })
+      case "transition map":
+        limitingProbe = sweeps.last
+      default:
+        limitingProbe = failedBrakes[cause]
+      }
+    }
     if options?.starts.contains(where: { !$0.isEmpty }) == true {
       owner = "request"
     } else if cause.contains("direction") {

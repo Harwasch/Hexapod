@@ -110,7 +110,8 @@ private func exercise(_ state: SimulationState) {
 @Test func linkedImportDoesNotFillPacketLossWithDirectLock() throws {
   let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: file) }
-  let pose = #"{"position":[0,0.06,0],"rotation":[0,0,0,1]}"#
+  let y = SimulatedWorld.profile.halfExtents.y
+  let pose = #"{"position":[0,\#(y),0],"rotation":[0,0,0,1]}"#
   let direct = #"{"lock":true,"state":"locked","confidence":0.8}"#
   let line = """
     {"n":0,"time":1,"evaluated":1.1,"body":\(pose),"camera":\(pose),"glare":false,"decoded":true,"link":{"packets":12,"lost":1},"direct":\(direct)}
@@ -126,5 +127,26 @@ private func exercise(_ state: SimulationState) {
   try Data((line + "\n" + line).utf8).write(to: file)
   #expect(throws: DroneFailure.self) {
     try Trace(linked: spec, root: file.deletingLastPathComponent())
+  }
+}
+
+@Test func bothExplorerTrackingModesSeeOnlyReceivedVelocity() async throws {
+  for mode in [AircraftReadings.Mode.realistic, .missing] {
+    let drone = SimulatedDrone(readings: mode)
+    _ = await drone.connect()
+    try await drone.takeOff()
+    let state = await drone.advance(by: 1.13)
+    let packet = try #require(await drone.controllerPacket)
+    #expect(state.telemetry.receivedAt == packet.receivedAt)
+    #expect(packet.sampledAt < packet.receivedAt && packet.receivedAt < state.now)
+    let actual = try #require(state.video).velocity
+    #expect(actual.y > 0)
+    var fitted = ModelTracker(world: state.truth.world, model: model(camera: true))
+    var legacy: any SimTracking = StandIn(survey: false)
+    for pose in [fitted.estimate(state), legacy.estimate(state)] {
+      #expect(pose.usableLock && pose.velocity == state.measuredVelocity)
+      #expect(pose.velocity != actual)
+      #expect((pose.velocity == nil) == (mode == .missing))
+    }
   }
 }

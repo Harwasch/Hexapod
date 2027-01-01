@@ -75,9 +75,10 @@ private func target(time: Double, yaw: Double = 0) -> SpinScan.Keyframe {
       #expect(site.spin().vertices.allSatisfy { Double($0.z) > door.z - 0.12 })
       #expect(passage.view(world, at: 14).position.z < door.z - 2)
     }
+    var readings = ScriptClock(world)
     var seen = false
     for n in stride(from: 30, through: 149, by: 5) {
-      let s = passage.sample(world, n: n)
+      let s = passage.sample(world, n: n, readings: &readings)
       let frame = world.render(camera: s.camera, width: 96, height: 54, time: s.time)
       if passage.region(world, s, frame) { seen = true }
       #expect(

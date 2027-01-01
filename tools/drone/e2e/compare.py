@@ -1,9 +1,11 @@
 """Build the same camera and guard with two selections of C and G sources."""
 
 import argparse
+import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -14,6 +16,7 @@ from collections import Counter
 from functools import cache
 from pathlib import Path
 
+import wall_mode
 from evidence import EFFECTS, PASSAGES, controls, fmt, passage_stats, rows
 from loss import LABELS, annotate, features, launch_report, loss_image, sampled
 from refusals import compare_table
@@ -23,6 +26,10 @@ HERE = Path(__file__).resolve().parent
 MODULES = Path("apps/ios/Modules")
 HARNESS = (
     "Loss",
+    "LandingPerson",
+    "Journey",
+    "Neighbour",
+    "Owner",
     "Survey",
     "Satellite",
     "Refusal",
@@ -45,6 +52,12 @@ def revision(ref):
         ["git", "rev-parse", "--verify", "--end-of-options", ref + "^{commit}"],
         text=True,
     ).strip()
+
+
+def sensor_file(source, destination):
+    # Keep SwiftPM's incremental build valid across explorer trials.
+    if not destination.exists() or destination.read_bytes() != source.read_bytes():
+        shutil.copyfile(source, destination)
 
 
 def sources(root, module, commit):
@@ -82,6 +95,15 @@ def sources(root, module, commit):
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.write_bytes(content)
                 changed = True
+    # Historical guard refs predate the simulator-only codec bridge. Keep
+    # their actual Observations parser and all decision logic unchanged.
+    if module == "DroneKit":
+        bridge = Path("DroneKit/Neo2/SimulatedReceiver.swift")
+        dst = root / bridge
+        if dst not in names:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            sensor_file(MODULES / "DroneKit/Sources" / bridge, dst)
+            names.add(dst)
     for target in [module, "CTracking"] if module == "DroneTrack" else [module]:
         if not any(p.is_relative_to(root / target) for p in names):
             raise ValueError(f"Missing target {target}")
@@ -105,6 +127,8 @@ def prepare(work):
         shutil.copy(HERE / f"Sources/Sortie/{name}.swift", dst)
     shutil.copytree(HERE / "Sources/COptics", root / "COptics")
     for package, sub, name in (
+        ("Capture", "CZlib", "CZlib"),
+        ("Capture", "Capture", "Capture"),
         ("DroneKit", "DroneKit", "DroneKit"),
         ("DroneKit", "Simulated", "DroneSimulated"),
         ("DroneMission", "DroneMission", "DroneMission"),
@@ -127,12 +151,190 @@ def feedback_flags(root):
     return []
 
 
-def build(work, tracker, explorer, output, guard=None):
+def aircraft(root):
+    """Keep joined integrate/move verbatim. Only the harness supplies sensors."""
+    sim = root / "DroneSimulated"
+    source = MODULES / "DroneKit/Sources/Simulated"
+    drone = sim / "SimulatedDrone.swift"
+    original = drone.read_bytes()
+    if b"readings.enqueue(" not in original:
+        # Only this reviewed pre-receiver plant can use the delivery bridge.
+        if (
+            hashlib.sha256(original).hexdigest()
+            != "d13c82744b98ec0371e07efb077f70d4e224114ea1159ff4caf981931332969e"
+        ):
+            raise ValueError("Unknown pre-receiver aircraft")
+        current = (source / drone.name).read_bytes()
+        start = b"  private func integrate("
+        end = b"  private func deliver()"
+        plant = original[original.index(start) : original.index(end)]
+        joined = current[: current.index(start)] + plant + current[current.index(end) :]
+        # Changes outside the receiver need review before comparing flights.
+        if (
+            hashlib.sha256(joined).hexdigest()
+            != "5ae2a9b72cea7de76027b20f99d7a7f8a761d5f1f5b0acdc97e9409d32d78a14"
+        ):
+            raise ValueError("Review changes to the joined aircraft delivery bridge")
+        drone.write_bytes(joined)
+    for name in ("Readings.swift", "Spin.swift", "Pasture.swift"):
+        sensor_file(source / name, sim / name)
+    bridge = Path("DroneKit/Neo2/SimulatedReceiver.swift")
+    sensor_file(source.parent / bridge, root / bridge)
+
+
+def check_walls(simulator, kind):
+    if kind == "own" and b"public enum WallTextures:" not in source(
+        simulator, "DroneKit/Sources/Simulated/World.swift"
+    ):
+        raise ValueError(
+            "Use --simulator " + wall_mode.SIMULATOR[:9] + " for --walls own"
+        )
+
+
+def simulator_ref(guard, simulator):
+    """Resolve the legacy pairing explicitly and report its actual physics."""
+    tree = f"{MODULES}/DroneKit/Sources"
+    world = subprocess.check_output(
+        ["git", "show", f"{simulator}:{tree}/Simulated/World.swift"]
+    )
+    if (
+        b"DroneProfile.neo2HalfExtents" in world
+        and subprocess.run(
+            ["git", "cat-file", "-e", f"{guard}:{tree}/DroneKit/Airframe.swift"],
+            stderr=subprocess.DEVNULL,
+            check=False,
+        ).returncode
+    ):
+        joined = revision("70fe4e803")
+        print(
+            f"Guard lacks Airframe. Using joined physics {joined} in place of {simulator}",
+            flush=True,
+        )
+        return joined
+    return simulator
+
+
+def source(commit, path):
+    try:
+        return subprocess.check_output(
+            ["git", "show", f"{commit}:{MODULES}/{path}"], stderr=subprocess.PIPE
+        )
+    except subprocess.CalledProcessError as error:
+        raise ValueError(f"Missing source {path} in {commit}") from error
+
+
+def install_ground(root, revision):
+    """Add the matcher, leaving C's tracking ABI and A's decision code intact."""
+    dt = root / "DroneTrack"
+    kit = root / "DroneKit"
+    cpp = root / "CTracking"
+    base = "DroneTrack/Sources/"
+    check = source(revision, base + "DroneTrack/LandingCheck.swift")
+    if b"func observe(" not in check or b"RegisteredGround" not in check:
+        raise ValueError("Expected the registered, two-observation ground check")
+    for name in (
+        "LandingCheck",
+        "LandingHistory",
+        "LandingVisibility",
+        "GroundReferences",
+        "SpinPad",
+    ):
+        file = f"DroneTrack/{name}.swift"
+        (root / file).write_bytes(source(revision, base + file))
+    # Old trackers expose the same camera and uncertainty fields but lack
+    # the predicate used by the picture check. Do not replace a newer one.
+    if not any(
+        "func preciseCameraLock(" in path.read_text() for path in dt.glob("*.swift")
+    ):
+        (dt / "Precision.swift").write_bytes(
+            source(revision, base + "DroneTrack/Precision.swift")
+        )
+    bridge = "DroneKit/RegisteredLanding.swift"
+    (kit / "RegisteredLanding.swift").write_bytes(
+        source(revision, "DroneKit/Sources/" + bridge)
+    )
+    (cpp / "GroundRegistration.cpp").write_bytes(
+        source(revision, base + "CTracking/GroundRegistration.cpp")
+    )
+    # Only DTGround and its function declaration cross this bridge. DTPrior
+    # changes between C revisions, so never splice a complete foreign header.
+    path = "CTracking/include/CTracking.h"
+    header = (root / path).read_text()
+    pattern = r"typedef struct \{[^{}]*\} DTGround;\s*DTGround dt_ground\([^;{}]*\);"
+    match = re.search(pattern, source(revision, base + path).decode())
+    if not match:
+        raise ValueError("Missing registered ground ABI")
+    if "DTGround dt_ground(" not in header:
+        split = header.rindex("#ifdef __cplusplus")
+        (root / path).write_text(header[:split] + match.group() + "\n" + header[split:])
+    elif match.group() not in header:
+        raise ValueError("Conflicting ground declarations")
+
+
+def wire(root, ground):
+    guard = (root / "DroneKit/FlightGuard.swift").read_text()
+    explorer = (root / "DroneExplore/Explorer.swift").read_text()
+    flags = []
+    if (
+        "public struct HomeRoute:" in guard
+        and "var homeRoute: ExplorerHomeRoute?" in explorer
+    ):
+        flags.append("-DSORTIE_ROUTE")
+    if ground:
+        if not (
+            "public enum PadPicture" in guard
+            and "landingView: LandingView?" in guard
+            and (root / "DroneKit/LandingView.swift").exists()
+        ):
+            raise ValueError(
+                "Selected guard cannot require a registered landing picture"
+            )
+        try:
+            install_ground(root, ground)
+        except ValueError as error:
+            raise ValueError(f"Invalid --ground ref. {error}") from error
+        flags.append("-DSORTIE_GROUND")
+    return [arg for flag in flags for arg in ("-Xswiftc", flag)]
+
+
+def openings(root, explorer):
+    # E ships matching guide and explorer APIs together. Never simulate
+    # the detection or splice an E detector into an older G comparison.
+    sources(root, "DroneMission", explorer)
+    text = "\n".join(
+        p.read_text()
+        for module in ["DroneMission", "DroneExplore"]
+        for p in (root / module).glob("*.swift")
+    )
+    if not all(
+        name in text
+        for name in [
+            "OpeningSurvey",
+            "answerOpening(",
+            "refusedOpenings",
+            "observeOpenings(",
+        ]
+    ):
+        raise ValueError(
+            "--owner needs an --explorer ref with E's OpeningSurvey, guide and refusal feedback"
+        )
+    return ["-Xswiftc", "-DSORTIE_OPENINGS"]
+
+
+def build(work, tracker, explorer, output, guard=None, *, ground=None, owner=False):
     root = work / "Sources"
     if guard:
         sources(root, "DroneKit", guard)
+    aircraft(root)
     sources(root, "DroneTrack", tracker)
     sources(root, "DroneExplore", explorer)
+    if ground is None and (root / "DroneTrack/LandingHistory.swift").exists():
+        ground = tracker
+    flags = wire(root, ground)
+    if "public enum WallTextures:" in (root / "DroneSimulated/World.swift").read_text():
+        flags.extend(["-Xswiftc", "-DSORTIE_WALLS"])
+    if owner:
+        flags += openings(root, explorer)
     with (output / "build.log").open("w") as log:
         try:
             subprocess.run(
@@ -151,6 +353,7 @@ def build(work, tracker, explorer, output, guard=None):
                     "-Xswiftc",
                     "-enable-testing",
                     *feedback_flags(root),
+                    *flags,
                 ],
                 stdout=log,
                 stderr=subprocess.STDOUT,
@@ -301,6 +504,8 @@ def main():
         "--simulator", default="HEAD", help="One simulator for both arms"
     )
     parser.add_argument("--before-guard", default="HEAD")
+    parser.add_argument("--before-ground")
+    parser.add_argument("--ground")
     parser.add_argument("--seed", type=int, default=2)
     parser.add_argument(
         "--seconds", type=int, default=20, choices=range(1, 91), metavar="1..90"
@@ -319,6 +524,7 @@ def main():
         action="store_true",
         help="omit camera ablations in both arms, preserving full camera simulation",
     )
+    wall_mode.option(parser)
     args = parser.parse_args()
     if not 0 <= args.seed < 2**64:
         parser.error("Seed must be an unsigned 64-bit integer")
@@ -337,6 +543,8 @@ def main():
             revision(args.guard),
         ),
     ]
+    for _, _, guard in refs:
+        simulator = simulator_ref(guard, simulator)
     sites = ["home", "factory"] if args.site == "both" else [args.site]
     scripted = args.site == "passages"
     if scripted:
@@ -361,6 +569,9 @@ def main():
                 "",
             ]
         )
+    check_walls(simulator, args.walls)
+    os.environ["SORTIE_WALLS"] = args.walls
+    wall_mode.record(out, args.walls)
     measurements = []
     with tempfile.TemporaryDirectory(prefix="compare-") as temp:
         work = Path(temp)
@@ -376,7 +587,11 @@ def main():
             )
             lines.append(f"- {arm.title()} C {tracker} G {explorer} A {guard}")
             mode = args.mode if arm == "after" else args.before_mode or args.mode
-            binary = build(work, tracker, explorer, dst, guard)
+            check = args.ground if arm == "after" else args.before_ground
+            ground = revision(check) if check else None
+            if ground:
+                lines.append(f"- {arm.title()} ground {ground}")
+            binary = build(work, tracker, explorer, dst, guard, ground=ground)
             measurements.append(
                 {
                     name: passage(binary, dst, name, args.without)
@@ -422,7 +637,7 @@ def main():
             "",
         ]
     )
-    report = "\n".join(lines)
+    report = wall_mode.label("\n".join(lines), args.walls)
     (out / "comparison.md").write_text(report)
     print(report)
 

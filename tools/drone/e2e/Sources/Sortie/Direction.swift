@@ -8,9 +8,14 @@ import Foundation
 final class DirectionLog {
   let folder: String
   private var alreadyReturning = false
-  let file: FileHandle
+  let file, veto: FileHandle
+  struct Geometry: Encodable {
+    let layout: Int
+    let thresholdZ: Double?
+    let doorX: Double?
+  }
   let encoder = JSONEncoder()
-  init?(_ directory: String) throws {
+  init?(_ directory: String, site: Site) throws {
     guard ProcessInfo.processInfo.environment["SORTIE_DIRECTION"] == "1" else { return nil }
     folder = directory
     let path = folder + "/ticks.jsonl"
@@ -18,7 +23,15 @@ final class DirectionLog {
       throw DroneFailure.unsupported
     }
     file = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+    let vetoPath = folder + "/veto.jsonl"
+    guard FileManager.default.createFile(atPath: vetoPath, contents: nil) else {
+      throw DroneFailure.unsupported
+    }
+    veto = try FileHandle(forWritingTo: URL(fileURLWithPath: vetoPath))
     encoder.outputFormatting = .sortedKeys
+    let geometry = Geometry(
+      layout: site.world.home, thresholdZ: site.world.doorway?.z, doorX: site.world.doorway?.x)
+    try encoder.encode(geometry).write(to: URL(fileURLWithPath: folder + "/site.json"))
   }
 
   // Block at a completed tick with the aircraft, pending frames, codec, tracker,
@@ -51,6 +64,9 @@ final class DirectionLog {
     let turn: Double
     let sticks: Sticks
     let goal: P?
+    let request: String
+    let settlingSeconds: Double?
+    let returnReason, padWaitReason, searchReason, routeIssue: String?
     let visited, routeCount: Int?
     let arc: Double?
     let regroup: Bool
@@ -62,6 +78,7 @@ final class DirectionLog {
     let bound: Double?
     let action, reason: String
     let landing: Bool
+    let descent: LandingAudit?
     let help: String?
     let causes: [String]
     let crossed: Bool
@@ -70,6 +87,24 @@ final class DirectionLog {
     let shaft: PadAudit?
     let search: [SearchAudit]?
     let error, allowance: Double?
+    let coarse, close, surface: Double
+    let completedViews: Int?
+    let pictureFlight: Telemetry.Flight?
+    let pictureSpeed, clearance: Double?
+    let cameraLock: Bool
+    // Scoring only, after the live decision. The pilot never reads this log.
+    let cameraPitch: Double?
+    let cameraResidual: P?
+    let exposureRotation, trackedRotation: SIMD4<Double>?
+    let mapOnly, carriedProof: Bool?
+    let homeLegs: Int?
+    let routeStamp, viewTime: Double?
+    let proofSince: Double?
+    let twiceSeen: Int?
+    let groundCheck: String?
+    let visiblePad: [SIMD2<Double>]?
+    let lastClearSquare: SIMD3<Double>?
+    let minimumHeight, lastClearAge: Double?
   }
   // Mirror only inside explorer isolation. The comparison must also compile
   // against the pre-settling explorer. Absence of drift state is explicit.
@@ -79,7 +114,9 @@ final class DirectionLog {
   func append(
     _ input: GuardInputs, i: Int, n: Int?, state: SimulationState, wish: FlightWish,
     decision: FlightGuardCore.Decision, refusal: Refusal?, explorer: isolated DroneExplorer,
-    paired: Telemetry?, exposure: Exposure?, estimate: PoseEstimate?
+    descent: LandingAudit?,
+    paired: Telemetry?, exposure: Exposure?, estimate: PoseEstimate?,
+    pictureFlight: Telemetry.Flight?, coarse: Double, close: Double, surface: Double
   ) throws {
     let view = Mirror(reflecting: explorer)
     let drift = view.descendant("drift").map { Mirror(reflecting: $0) }
@@ -106,6 +143,12 @@ final class DirectionLog {
       }
     }
     alreadyReturning = flag(view, "returning")
+    #if SORTIE_ROUTE || SORTIE_GROUND || SORTIE_OPENINGS
+      let opticalPitch: Double? = asin(min(1, max(-1, state.truth.camera.worldRate([0, 0, -1]).y)))
+    #else
+      // Keep the pre-wiring control trace byte-identical.
+      let opticalPitch: Double? = nil
+    #endif
     let sample = Tick(
       i: i, n: n, flight: state.flight, truth: p, rate: state.truth.velocity,
       gap: state.truth.world.clearance(at: p, halfExtents: input.profile.halfExtents),
@@ -122,6 +165,12 @@ final class DirectionLog {
       velocityError: pose.usableLock ? pose.velocityError : nil, estimate: pose.body?.position,
       phase: wish.phase, wish: wish.velocity, turn: wish.turn, sticks: s,
       goal: explorer.goalPosition,
+      request: Refusal.request(wish, input.telemetry),
+      settlingSeconds: view.descendant("settlingSeconds") as? Double,
+      returnReason: view.descendant("returnReason") as? String,
+      padWaitReason: view.descendant("padWaitReason") as? String,
+      searchReason: view.descendant("searchReason") as? String,
+      routeIssue: view.descendant("routeIssue") as? String,
       visited: (view.descendant("visited") as? [P])?.count,
       routeCount: (view.descendant("path") as? [P])?.count,
       arc: view.descendant("sweep") as? Double, regroup: flag(view, "regroup"),
@@ -134,7 +183,7 @@ final class DirectionLog {
       paired: paired?.velocity.flatMap { pose.body?.worldRate($0) },
       confidence: pose.confidence, bound: pose.usableLock ? pose.positionBound(age: 0) : nil,
       action: String(describing: decision.action), reason: String(describing: decision.reason),
-      landing: decision.landing,
+      landing: decision.landing, descent: descent,
       help: decision.helpReason.map { String(describing: $0) }, causes: refusal?.conditions ?? [],
       crossed: crossed, half: refusal?.sweeps.first?.half,
       pictureLag: exposure.map { input.now - $0.time },
@@ -143,7 +192,29 @@ final class DirectionLog {
         ? PadAudit(input, paired: paired) : nil,
       search: search,
       error: exposure.flatMap { e in estimate?.body.map { ($0.position - e.body.position).norm } },
-      allowance: estimate.flatMap { $0.usableLock ? $0.positionBound(age: 0) : nil })
+      allowance: estimate.flatMap { $0.usableLock ? $0.positionBound(age: 0) : nil },
+      coarse: coarse, close: close, surface: surface,
+      completedViews: view.descendant("viewpoints") as? Int, pictureFlight: pictureFlight,
+      pictureSpeed: exposure.map { hypot($0.velocity.x, $0.velocity.z) },
+      clearance: exposure.map { $0.world.clearance(at: $0.body.position, halfExtents: .zero) },
+      cameraLock: estimate?.source == .camera && estimate?.camera != nil,
+      cameraPitch: opticalPitch,
+      cameraResidual: input.mapOnly == nil
+        ? nil : exposure.flatMap { e in estimate?.camera.map { $0.position - e.camera.position } },
+      exposureRotation: input.mapOnly == nil ? nil : exposure?.camera.rotation,
+      trackedRotation: input.mapOnly == nil ? nil : estimate?.camera?.rotation,
+      mapOnly: input.mapOnly, carriedProof: input.carriedProof,
+      homeLegs: input.homeLegs, routeStamp: input.routeStamp, viewTime: input.viewTime,
+      proofSince: input.proofSince, twiceSeen: input.twiceSeen,
+      groundCheck: input.groundCheck, visiblePad: input.visiblePad,
+      lastClearSquare: input.lastClearSquare, minimumHeight: input.minimumHeight,
+      lastClearAge: input.lastClearAge)
+    if decision.reason == .blocked {
+      let row = try Veto(i, input, wish, refusal)
+      var detail = try encoder.encode(row)
+      detail.append(10)
+      try veto.write(contentsOf: detail)
+    }
     var data = try encoder.encode(sample)
     data.append(10)
     try file.write(contentsOf: data)
@@ -242,6 +313,143 @@ struct SearchAudit: Encodable {
       let uncertainty = (p.y - floor) * 5 * rangeError + capture
       if uncertainty <= 2 * Key.size { precise += 1 }
       minimum = min(minimum ?? uncertainty, uncertainty)
+    }
+  }
+}
+
+/// A landing wish may still divert. Only a latched reason in the live
+/// core commits to descent. Record its cause separately from any later
+/// safety override. This observer never provides LandingView or a command.
+struct LandingAudit: Encodable {
+  let latch, overrideReason: String?
+  let evidence: String
+  let shaftAge: Double?
+  let reserveReached: Bool?
+  let applied: Bool
+
+  init?(
+    _ input: GuardInputs, after: FlightGuardCore, decision: FlightGuardCore.Decision,
+    shaftAge: Double?, applied: Bool
+  ) {
+    guard decision.landing else { return nil }
+    self.applied = applied
+    let core = Mirror(reflecting: after)
+    let reason = core.descendant("landing", "some") as? FlightGuardCore.Reason
+    latch = reason.map { String(describing: $0) }
+    let now = input.now
+    let reserve = max(15, input.profile.flightSeconds * 0.2)
+    let remaining = core.descendant("exhaustion") as? Double
+    let emergency = core.descendant("emergency") as? Bool
+    reserveReached = remaining.map {
+      emergency == nil ? $0 - now <= reserve : $0 <= now + reserve
+    }
+    let t = input.telemetry
+    if emergency == true {
+      if t.confirmationRequestedAt != nil || t.flight == .landing || t.landingDemanded
+        || t.batteryCritical || t.landingReason != nil
+      {
+        overrideReason = "aircraft"
+      } else if reserveReached == true {
+        overrideReason = "reserve"
+      } else if !(0..<3).contains(now - input.appAt) {
+        overrideReason = "silent"
+      } else if let lost = core.descendant("lostSince", "some") as? Double, now - lost >= 2 {
+        overrideReason = "stale"
+      } else {
+        overrideReason = "unknown"
+      }
+    } else {
+      overrideReason = nil
+    }
+    // Corroborate a positive decision with the shaft actually queried
+    // during identical guard replay. A clear-looking map alone cannot
+    // prove the landing. The stricter guard also requires a live view.
+    self.shaftAge = shaftAge
+    if input.command == .landHere {
+      evidence = "person"
+    } else if input.carriedProof == true {
+      evidence = "carried proof"
+    } else if input.mapOnly == false && input.hasView && decision.action == .land
+      && decision.helpReason == nil
+    {
+      evidence = "registered picture"
+    } else if emergency != nil {
+      evidence = input.hasView ? "view supplied" : "no LandingView"
+    } else if decision.helpReason == .landingSiteUnverified {
+      evidence = "unverified"
+    } else if let shaftAge, (0...0.5).contains(shaftAge), decision.action != .none,
+      decision.helpReason != .confirmationRequested, input.pose.source == .camera
+    {
+      evidence = "proved shaft"
+    } else {
+      evidence = "unknown"
+    }
+  }
+}
+
+/// Keep the selected inequality in its original units. A guard rejection
+/// before any map call is observable as a count, never as zero metres free.
+struct Veto: Encodable {
+  let i: Int
+  let cause, measure, unit: String
+  let value: Double
+  let limit: Double?
+  let sweep: Sweep?
+
+  static func direction(_ rate: P, _ wish: FlightWish) -> (String, Double, Double?) {
+    let speed = rate.norm
+    if abs(wish.turn) > 0.1 && wish.phase != .hover {
+      return ("turn speed", speed, 0.03)
+    }
+    guard wish.velocity.norm > 0 else { return ("speed", speed, nil) }
+    let dot = (rate * (wish.velocity / wish.velocity.norm)).sum()
+    return ("along wish", dot, speed * cos(0.1))
+  }
+
+  init(_ tick: Int, _ input: GuardInputs, _ wish: FlightWish, _ refusal: Refusal?) throws {
+    func measured<T>(_ number: T?) throws -> T {
+      guard let number else { throw DroneFailure.refused("Missing veto measurement") }
+      return number
+    }
+    i = tick
+    cause = refusal?.conditions.first ?? "unclassified"
+    sweep = refusal?.limitingProbe
+    if let sweep {
+      (measure, value, limit, unit) = ("proved travel", sweep.proved, sweep.limit, "m")
+      return
+    }
+    switch cause {
+    case "height mismatch":
+      (measure, value, limit, unit) = (
+        "height residual", try measured(refusal?.altitudeError),
+        0.1 + min(0.1, 2 * input.pose.error), "m"
+      )
+    case "heading mismatch":
+      (measure, value, limit, unit) = ("yaw residual", try measured(refusal?.yawError), 0.15, "rad")
+    case "pad mismatch":
+      (measure, value, limit, unit) = (
+        "pad distance", try measured(refusal?.padDistance), 0.05, "m"
+      )
+    case "speed limit":
+      (measure, value, limit, unit) = (
+        "speed cap", try measured(refusal?.queriedSpeedLimit), 0, "m/s"
+      )
+    case "visual direction", "FC direction":
+      let rate = try measured(cause == "FC direction" ? refusal?.controller : refusal?.visual)
+      (measure, value, limit) = Self.direction(rate, wish)
+      unit = "m/s"
+    case "brake outside envelope":
+      (measure, value, limit, unit) = (
+        "required stop before map", try measured(refusal?.rejectedStop), nil, "m"
+      )
+    case "missing ceiling":
+      (measure, value, limit, unit) = ("finite ceiling", 0, 1, "count")
+    case "outside envelope":
+      (measure, value, limit, unit) = ("request probes reaching map", 0, 1, "count")
+    default:
+      (measure, value, limit, unit) = (
+        "map queries, guard condition unavailable", Double(refusal?.sweeps.count ?? 0), nil, "count"
+      )
     }
   }
 }

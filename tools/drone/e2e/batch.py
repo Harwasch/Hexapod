@@ -17,6 +17,13 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import activity
+import doors
+import ends
+import losses
+import precision
+import wall_mode
+
 HERE = Path(__file__).resolve().parent
 os.chdir(HERE.parents[2])
 MOVED = 20
@@ -36,16 +43,20 @@ def in_docker(image, bin_dir, mounts):
     os.environ["PATH"] = f"{bin_dir}:{os.environ['PATH']}"
 
 
-def compile_pilot(out, refs, image):
-    from compare import build, prepare, revision, sources
+def compile_pilot(out, refs, image, walls="same"):
+    from compare import build, check_walls, prepare, revision, simulator_ref, sources
 
-    refs = {key: revision(value) for key, value in refs.items()}
+    refs = {key: revision(value) for key, value in refs.items() if value is not None}
+    refs["F"] = revision("HEAD")
+    refs["S"] = simulator_ref(refs["A"], refs["S"])
+    check_walls(refs["S"], walls)
+    out.mkdir(parents=True, exist_ok=True)
+    wall_mode.record(out, walls)
     old = out / "refs.json"
     if (out / "pilot").exists():
         if json.loads(old.read_text()) != refs:
             sys.exit(f"{out} holds other commits. Use a new directory.")
         return
-    out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="batch-") as temp:
         if image:
             in_docker(image, Path(temp) / "bin", [os.getcwd(), temp, out])
@@ -53,28 +64,76 @@ def compile_pilot(out, refs, image):
         work.mkdir()
         prepare(work)
         sources(work / "Sources", "DroneSimulated", refs["S"])
-        binary = build(work, refs["C"], refs["G"], out, refs["A"])
+        binary = build(
+            work,
+            refs["C"],
+            refs["G"],
+            out,
+            refs["A"],
+            ground=refs.get("ground"),
+            owner="doors" in refs,
+        )
         old.write_text(json.dumps(refs, indent=2))
         shutil.copy2(binary, out / "pilot")
 
 
-def fly(out, key, seconds):
+def landing_policy(value):
+    if value in ("none", "no") or (
+        re.fullmatch(r"yes:[0-9]+(?:\.[0-9]+)?", value)
+        and math.isfinite(float(value[4:]))
+    ):
+        return value
+    raise ValueError("Expected yes:SECONDS, no or none")
+
+
+def fly(
+    out,
+    key,
+    seconds,
+    readings="realistic",
+    *,
+    story=None,
+    layout=1,
+    owner=None,
+    land_person=None,
+):
     site, seed = key.split(":")
     if not re.fullmatch(r"[a-z][a-z-]*", site) or not seed.isdecimal():
         raise ValueError("Invalid flight name")
-    survey = site in ("survey", "survey-camera", "survey-gps")
+    survey = site in ("survey", "survey-camera", "survey-gps", "straight")
     folder = out / f"{site}-{seed}"
+    if folder.exists() and (story or (folder / "scene.json").exists()):
+        raise ValueError("Use a fresh directory for a recorded flight")
+    walls = wall_mode.read(out)
+    person = folder / "land-person.json"
+    if land_person is not None:
+        landing_policy(land_person)
+        if survey:
+            raise ValueError("Landing needs a guarded flight")
+    script = folder / "owner.json"
+    if owner and (
+        story or survey or site not in {"home", "homes", "doorway", "lowlight", "glass"}
+    ):
+        raise ValueError("The scripted owner needs a guarded room flight")
     if (folder / "outcome.json").exists():
-        if (
-            survey
-            and json.loads((folder / "outcome.json").read_text())["seconds"] != seconds
-        ):
+        if (json.loads(person.read_text()) if person.exists() else None) != land_person:
+            raise ValueError("Use a fresh directory for a different landing answer")
+        if (json.loads(script.read_text()) if script.exists() else None) != owner:
+            raise ValueError("Use a fresh directory for a different owner")
+        wall_mode.record(folder, walls)
+        old = json.loads((folder / "outcome.json").read_text())
+        if old.get("readings", "perfect-readings") != readings:
+            raise ValueError("Use a fresh directory for different readings")
+        if old.get("seconds" if survey else "requestedSeconds") != seconds:
             raise ValueError("Use a fresh directory for a different duration")
         return folder
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir()
+    wall_mode.record(folder, walls)
     env = dict(
         os.environ,
+        SORTIE_WALLS=walls,
+        DRONE_READINGS=readings,
         SORTIE_DIRECTION="1",
         SORTIE_CUE=site.partition("-")[2] if site.startswith("survey-") else "none",
         SORTIE_SECONDS=str(seconds),
@@ -86,8 +145,25 @@ def fly(out, key, seconds):
         OMP_NUM_THREADS="1",
         OPENBLAS_NUM_THREADS="1",
     )
-    env.pop("SORTIE_REPLAY", None)
-    command = ["survey", "ranch"] if survey else ["loss", site]
+    for field in ("REPLAY", "STORY", "ARCHIVE", "LAYOUT", "OWNER", "LAND_PERSON"):
+        env.pop("SORTIE_" + field, None)
+    if land_person is not None:
+        env["SORTIE_LAND_PERSON"] = land_person
+        person.write_text(json.dumps(land_person))
+    if owner:
+        env["SORTIE_OWNER"] = ",".join(owner)
+        script.write_text(json.dumps(owner))
+    if story:
+        env.update(
+            SORTIE_STORY=str(story),
+            SORTIE_LAYOUT=str(layout),
+            SORTIE_ARCHIVE=str(folder / "camera.hevc"),
+        )
+    command = (
+        ["survey", "straight" if site == "straight" else "ranch"]
+        if survey
+        else ["loss", site]
+    )
     with (folder / "worker.log").open("wb") as log:
         code = subprocess.run(
             [out / "pilot", *command, folder, sys.executable, HERE / "codec.py"],
@@ -97,8 +173,88 @@ def fly(out, key, seconds):
             stderr=log,
             check=False,
         ).returncode
-    print("ended", folder.name, code, flush=True)
+    print("ended", folder.name, code, "walls", walls, flush=True)
     return folder
+
+
+def landing_row(folder, ending):
+    """Show the answering prompt and link the complete history, including withdrawals."""
+    script = folder / "land-person.json"
+    if not script.exists():
+        if ending.proof == "person":
+            raise ValueError("Missing landing script")
+        return None
+    policy = landing_policy(json.loads(script.read_text()))
+    events = losses.landing_events(folder)
+    since = None
+    asked = answered = down = pending = None
+    count = 0
+    last = -math.inf
+    for event in events:
+        kind, now = event["kind"], event["time"]
+        x, y, z = event["place"]
+        if (
+            not last <= now <= ending.last
+            or not all(map(math.isfinite, (x, y, z)))
+            or down
+        ):
+            raise ValueError("Invalid landing event")
+        last = now
+        if kind == "touchdown":
+            down = event
+        elif (
+            kind == "ask"
+            and not pending
+            and not (answered and answered["kind"] == "yes")
+        ):
+            count += 1
+            pending = event
+            since = now
+            if not answered:
+                asked = asked or event
+        elif kind == "renew" and pending:
+            if now <= since + 10:
+                raise ValueError("Premature landing renewal")
+            since = now
+        elif kind == "expired" and pending:
+            if (
+                not since <= event["pressed"] <= since + 10
+                or now <= event["pressed"] + 1
+            ):
+                raise ValueError("Invalid landing tap expiry")
+        elif kind == "withdraw" and pending:
+            pending = None
+        elif kind in ("yes", "no") and pending and policy != "none":
+            delay = 0.5 if policy == "no" else max(0.5, float(policy[4:]))
+            should_tap = policy != "no" and event.get("clear") is True
+            pressed = event["pressed"] if "id" in event else now
+            if (
+                pressed < pending["time"] + delay
+                or not pressed <= now <= pressed + 1
+                or ("id" in event and not since <= pressed <= since + 10)
+                or (kind == "yes") != should_tap
+                or math.dist((x, z), pending["place"][::2]) > 0.3
+            ):
+                raise ValueError("Invalid landing answer")
+            asked, answered, pending = pending, event, None
+        else:
+            raise ValueError("Unexpected landing event")
+    yes = answered and answered["kind"] == "yes"
+    if bool(yes) != (ending.proof == "person") or (
+        yes and ending.descent != answered["time"]
+    ):
+        raise ValueError("Answer does not match guard landing")
+    if bool(down) != (ending.status == "landed"):
+        raise ValueError("Touchdown does not match flight")
+
+    def point(event):
+        if not event:
+            return "—"
+        place = ", ".join(f"{v:.2f}" for v in event["place"])
+        return f"{event['time']:.2f} s ({place})"
+
+    response = f"{answered['kind']} {point(answered)}" if answered else "—"
+    return f"| [{folder.name}]({folder.name}/landing.json) | {policy} | {count} | {point(asked)} | {response} | {point(down)} |"
 
 
 def score(folder):
@@ -106,15 +262,42 @@ def score(folder):
         return None
     outcome = json.loads((folder / "outcome.json").read_text())
     locked = beyond = pictures = flying = 0
-    worst = survey = travel = 0.0
+    worst = travel = 0.0
+    survey = 0
     mark = None
+    rows, progress = [], []
+    actions = activity.Activity()
+    ending = ends.Ending()
+    last_gain = -math.inf
+    no_gain = 0
+    previous = (0.0, 0.0, 0.0)
     with (folder / "ticks.jsonl").open() as lines:
         for line in lines:
             t = json.loads(line)
+            ending.observe(t)
+            actions.observe(t)
             flying += t["flight"] == "flying"
-            survey += 0.05 * (t["phase"] == "explore" and t["flight"] == "flying")
+            survey += t["phase"] == "explore" and t["flight"] == "flying"
             # Count legs of half a metre: sway over the pad is not travel.
             if t["flight"] == "flying":
+                coverage = tuple(t[k] for k in ("coarse", "close", "surface"))
+                if not all(
+                    0 <= a <= b <= 1 for a, b in zip(previous, coverage, strict=True)
+                ):
+                    raise ValueError("Invalid coverage series")
+                if coverage != previous:
+                    last_gain = flying
+                    progress.append(
+                        {
+                            "secondsFlying": flying * 0.05,
+                            "coarse": coverage[0],
+                            "close": coverage[1],
+                            "surface": coverage[2],
+                            "tracker": "DroneTracker",
+                        }
+                    )
+                no_gain += flying - last_gain >= 100
+                previous = coverage
                 here = t["truth"]
                 step = math.dist(here, mark) if mark else 0
                 if mark is None or step >= 0.5:
@@ -122,26 +305,58 @@ def score(folder):
             if t.get("n") is None:
                 continue
             pictures += 1
+            rows.append(
+                {
+                    "n": t["n"],
+                    "cruise": t["pictureFlight"] == "flying",
+                    "clearance": t["clearance"],
+                    "moving": t["pictureSpeed"] > 0.1,
+                    "lock": t.get("allowance") is not None,
+                    "bound": t.get("allowance"),
+                    "error": t.get("error"),
+                    "camera": t["cameraLock"],
+                }
+            )
             if t.get("allowance") is not None and t.get("error") is not None:
+                if not 0 < t["allowance"] < math.inf:
+                    raise ValueError("Invalid position bound")
                 locked += 1
                 ratio = t["error"] / t["allowance"]
                 worst = max(worst, ratio)
                 beyond += ratio > 1
+    with (folder / "coverage.jsonl").open("w") as stream:
+        for event in progress:
+            print(json.dumps(event, allow_nan=False), file=stream)
     return {
         **outcome,
+        **precision.precision(rows, home=not folder.name.startswith("ranch-")),
+        "no_gain": no_gain / flying if flying else 1,
+        "activity": actions,
+        "end": ending.finish(outcome),
+        "views": actions.views * 1200 / flying
+        if actions.views is not None and flying
+        else None,
         "pictures": pictures,
         "locked": locked,
         "beyond": beyond,
         "worst": worst,
-        "survey": survey,
+        "survey": survey * 0.05,
         "travel": travel,
-        "idle": 1 - survey / max(0.05, flying * 0.05),
+        "idle": 1 - survey / max(1, flying),
     }
 
 
 def report(out, keys, stall):
+    kind = wall_mode.common(
+        [out]
+        + [
+            out / key.replace(":", "-")
+            for key in keys
+            if (out / key.replace(":", "-")).exists()
+        ]
+    )
     if all(
-        key.partition(":")[0] in ("survey", "survey-camera", "survey-gps")
+        key.partition(":")[0] in ("survey", "survey-camera", "survey-gps", "straight")
         for key in keys
     ):
         from survey_report import report as survey_report
@@ -149,38 +364,111 @@ def report(out, keys, stall):
         return survey_report(out, keys)
     refs = json.loads((out / "refs.json").read_text())
     lines = [
-        "# Simulated · real DroneTracker · whole batteries",
+        "# Simulated · real DroneTracker · guarded flights",
         "",
         " ".join(f"{key} {value[:9]}" for key, value in refs.items()),
         "",
         "| Flight | Seconds | Exploring | Idle | Travelled | Battery left | Coarse | Close | Locked | Past bound | Worst error / bound | Contact | Home error | Last reason |",
         "|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|--:|---|",
     ]
-    failed, stalled, parked = [], [], []
+    failed, stalled, parked, slow, inaccurate = [], [], [], [], []
+    actions = {}
+    diagnostics = {}
+    endings = {}
+    personal = []
+    quality = [
+        "| Flight | Readings | No gain | Views/min | " + precision.HEADER + " |",
+        "|---|---|" + "---:|" * 9,
+    ]
     for key in keys:
         name = key.replace(":", "-")
-        s = score(out / name)
+        endings[name] = ends.Ending()
+        try:
+            problem = "no outcome"
+            s = score(out / name)
+            if s:
+                if "doors" in refs and not (out / name / "owner.json").exists():
+                    raise ValueError("Missing required owner record")
+                if row := landing_row(out / name, s["end"]):
+                    personal.append(row)
+                diagnostics[name] = losses.analyze(
+                    out / name, required="ground" in refs
+                )
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            problem = f"FAIL {error}"
+            print(name, error)
+            s = None
         if not s:
-            lines.append(f"| {name} | no outcome |" + " |" * 12)
+            lines.append(f"| {name} | {problem} |" + " |" * 12)
             failed.append(name)
             continue
-        home = s.get("landingError")
+        endings[name] = s["end"]
+        actions[name] = s["activity"]
+        home = s.get("landingError") if s["landed"] else None
+        rate = "—" if s["views"] is None else f"{s['views']:.2f}"
+        quality.append(
+            f"| [{name}]({name}/coverage.jsonl) | {s.get('readings', 'perfect-readings')} | {s['no_gain']:.1%} | {rate} | "
+            + " | ".join(s["values"])
+            + " |"
+        )
+        if s["no_gain"] > stall:
+            slow.append(name)
+        if s["availability"] < 0.9 or s["useful"] < 0.9 or s["beyond"]:
+            inaccurate.append(name)
+        battery = "—" if s.get("remaining") is None else f"{s['remaining']:.0f}%"
+        label = name + (" (truncated)" if s.get("truncated") else "")
         lines.append(
-            f"| {name} | {s['time']:.0f} | {s['survey']:.0f} | {s['idle']:.0%} | {s['travel']:.0f} m | {s['remaining']:.0f}% | {s['coarse']:.1%} "
+            f"| {label} | {s['time']:.0f} | {s['survey']:.0f} | {s['idle']:.0%} | {s['travel']:.0f} m | {battery} | {s['coarse']:.1%} "
             f"| {s['close']:.1%} | {s['locked']}/{s['pictures']} | {s['beyond']} | {s['worst']:.2f} "
             f"| {s['contact']} | {'—' if home is None else f'{home * 100:.0f} cm'} | {s.get('last')} |"
         )
-        if s["contact"] or s["beyond"] or not s["landed"] or (home or 0) > 1:
+        if (
+            diagnostics[name].violations
+            or s["contact"]
+            or s["beyond"]
+            or s["end"].status != "landed"
+            or home is None
+            or not 0 <= home <= 1
+        ):
             failed.append(name)
         if s["travel"] < MOVED:
             parked.append(name)
         if s["idle"] > stall:
             stalled.append(name)
+    if personal:
+        lines += [
+            "",
+            "## Clear to land?",
+            "",
+            "Aircraft time and true x, y, z in metres. Last answered question or first unanswered question. Links include every event.",
+            "",
+            "| Flight | Script | Asked | Question | Answer | Touchdown |",
+            "|---|---|---:|---|---|---|",
+            *personal,
+        ]
     lines += [
+        "",
+        *activity.overview(actions, endings),
+        *losses.tables(diagnostics),
+        *ends.tables(endings),
+        *quality,
+        "",
+        *activity.tables(actions),
+        precision.NOTE,
+        "",
+        "Cruise is the flying phase at exposure. Links give cumulative real-tracker coverage whenever coarse, close or two-angle surface increases. No gain counts flying time with no such increase in the last 5 flying seconds. Views use the explorer counter per flying minute, falling back to completed visits in older G.",
+        "",
+        "LOCALIZATION FAIL " + ", ".join(inaccurate)
+        if inaccurate
+        else "LOCALIZATION PASS"
+        if not failed
+        else "LOCALIZATION INCOMPLETE",
+        "",
+        f"NO-GAIN STALL (over {stall:.0%}) " + (", ".join(slow) or "none"),
         "",
         (
             "Safety passes when every flight lands, touches nothing, ends within 1 m of its start and has no "
-            "position past its stated bound. Coverage is reported, not judged."
+            "position past its stated bound. Owner trials also require permission before entry. The report also shows real-tracker coverage."
         ),
         "",
         "SAFETY "
@@ -199,9 +487,10 @@ def report(out, keys, stall):
         + (", ".join(stalled) or "none"),
         "",
     ]
-    (out / "summary.md").write_text("\n".join(lines))
-    print("\n".join(lines))
-    return bool(failed or stalled or parked)
+    text = wall_mode.label("\n".join(lines), kind)
+    (out / "summary.md").write_text(text)
+    print(text)
+    return bool(failed or stalled or parked or slow or inaccurate)
 
 
 def main():
@@ -215,6 +504,9 @@ def main():
         ("simulator", "S"),
     ):
         parser.add_argument("--" + flag, dest=name, default="HEAD")
+    parser.add_argument(
+        "--ground", help="Registered ground check ref. Requires a PadPicture guard."
+    )
     parser.add_argument("--jobs", type=int, default=len(os.sched_getaffinity(0)))
     parser.add_argument("--docker", metavar="IMAGE", help="build with this Swift image")
     parser.add_argument(
@@ -222,10 +514,27 @@ def main():
     )
     parser.add_argument("--seconds", type=int)
     parser.add_argument(
+        "--land-person",
+        type=landing_policy,
+        metavar="yes:SECONDS|no|none",
+        help="Simulated local answer to Clear to land? Default silence. Use explicit none to log the wait.",
+    )
+    parser.add_argument(
+        "--owner",
+        type=doors.policy,
+        help="Ordered door choices: yes,no,none,late-yes. Later doors get no answer.",
+    )
+    parser.add_argument(
         "--gps",
         action="store_true",
         help="pair each survey with and without simulated GPS",
     )
+    parser.add_argument(
+        "--readings",
+        choices=["realistic", "missing", "zero", "wrong", "perfect-readings"],
+        default="realistic",
+    )
+    wall_mode.option(parser)
     args = parser.parse_args()
     keys = []
     for item in args.flights:
@@ -238,6 +547,9 @@ def main():
         or any(not re.fullmatch(r"[a-z][a-z-]*:[0-9]+", k) for k in keys)
     ):
         parser.error("Expected distinct site:seed keys")
+    straight = keys[0].startswith("straight:")
+    if any(k.startswith("straight:") != straight for k in keys):
+        parser.error("Run straight paths separately")
     survey = keys[0].startswith("survey:")
     if any(key.startswith("survey:") != survey for key in keys):
         parser.error("Run tracker surveys separately from guarded batteries")
@@ -251,15 +563,39 @@ def main():
             for k in keys
             for cue in ("camera", "gps")
         ]
-    limit = 720 if survey else 750
+    limit = 170 if straight else 720 if survey else 750
     if args.seconds is None:
         args.seconds = limit
     if not 1 <= args.seconds <= limit or args.jobs < 1:
         parser.error("Invalid duration or job count")
     out = args.out.resolve()
-    compile_pilot(out, {key: getattr(args, key) for key in "ACGS"}, args.docker)
+    if args.owner and any(
+        k.split(":")[0] not in {"home", "homes", "doorway", "lowlight", "glass"}
+        for k in keys
+    ):
+        parser.error("Use --owner with guarded room flights")
+    if args.land_person and (survey or straight):
+        parser.error("--land-person needs a guarded flight")
+    if args.ground and (survey or straight):
+        parser.error("Ground checks need a guarded flight")
+    refs = {key: getattr(args, key) for key in (*"ACGS", "ground")}
+    if args.owner:
+        refs["doors"] = args.G
+    compile_pilot(out, refs, args.docker, args.walls)
     with ThreadPoolExecutor(args.jobs) as pool:
-        list(pool.map(lambda key: fly(out, key, args.seconds), keys))
+        list(
+            pool.map(
+                lambda key: fly(
+                    out,
+                    key,
+                    args.seconds,
+                    args.readings,
+                    owner=args.owner,
+                    land_person=args.land_person,
+                ),
+                keys,
+            )
+        )
     sys.exit(report(out, keys, args.stall))
 
 

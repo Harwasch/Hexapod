@@ -35,7 +35,8 @@ import Testing
 
 @Test func delayedWeakPoseIsNotTheNextImagesReceiptTime() throws {
   let route = SurveyRoute(try Site("ranch", seed: 2).world)
-  var input = route.sample(83)
+  var readings = ScriptClock(route.world)
+  var input = route.sample(83, readings: &readings)
   input.fix = DeliveryTime(time: 8.513)  // G's last lock, before this exposure
   var seed: UInt64 = 2
   var packet = LinkBudget(bytes: 31000, seed: &seed)
@@ -94,4 +95,42 @@ import Testing
   #expect(throws: DroneFailure.self) { try a.sample(at: open, time: 5, world: world) }
   #expect(throws: DroneFailure.self) { try a.sample(at: open, time: .nan, world: world) }
   #expect(throws: DroneFailure.self) { try a.sample(at: [.nan, 0, 0], time: 601, world: world) }
+}
+
+@Test func surveyMotionIsDelayedAndQuantizedEvenOnAPrescribedLeg() throws {
+  let route = SurveyRoute(try Site("ranch", seed: 4).world)
+  var measured = ScriptClock(route.world, mode: .realistic)
+  var ideal = ScriptClock(route.world, mode: .perfect)
+  for i in 190...240 {
+    let r = route.sample(i, readings: &measured)
+    let t = route.sample(i, readings: &ideal)
+    let v = r.rawTelemetry
+    #expect(v.receivedAt < r.time)
+    #expect(v.velocity != t.rawTelemetry.velocity)
+    #expect(v.height != t.rawTelemetry.height)
+    #expect(v.attitude != t.rawTelemetry.attitude)
+    let h = try #require(v.height) * 10
+    #expect(abs(h - h.rounded()) < 1e-8)
+  }
+}
+
+@Test func straightFixtureRepeatsAnUnmarkedHundredMetreLeg() throws {
+  let scene = try Site("straight", seed: 8).world
+  let route = SurveyRoute(scene)
+  #expect(route.duration == 170 && route.shape == "straight")
+  #expect(scene.boxes == SimulatedWorld(pastureSeed: 8).boxes)
+  #expect(scene.boxes != SimulatedWorld(pastureSeed: 9).boxes)
+  #expect(scene.boxes.contains { $0.finish == .stone })
+  #expect(scene.boxes[0].finish == .turf)
+  #expect(abs(route.point(82).position.z - scene.launch.position.z + 100) < 1e-8)
+  #expect(route.point(170).position == scene.launch.position)
+  let p = route.point(43).camera
+  #expect(
+    scene.render(camera: p).picture == SimulatedWorld(pastureSeed: 8).render(camera: p).picture)
+  var peak = 0.0
+  for i in 1...1700 {
+    let t = Double(i) / 10
+    peak = max(peak, (route.point(t).position - route.point(t - 0.1).position).norm * 10)
+  }
+  #expect(peak < SimulatedWorld.profile.speedCap)
 }

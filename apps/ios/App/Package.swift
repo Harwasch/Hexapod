@@ -17,7 +17,11 @@
     ],
     targets: [
       .target(
-        name: "DroneSupport", dependencies: ["DroneKit", "DroneMission", "Capture", "LiveSplat", "LiveLink", "Upload"],
+        name: "DroneSupport",
+        dependencies: [
+          "DroneKit", .product(name: "DroneSimulated", package: "DroneKit"), "DroneMission",
+          "Capture", "LiveSplat", "LiveLink", "Upload",
+        ],
         path: "Drone", exclude: ["Apple"]),
       .testTarget(
         name: "DroneSupportTests", dependencies: ["DroneSupport", "DroneKit", "DroneMission", "Capture", "LiveSplat"],
