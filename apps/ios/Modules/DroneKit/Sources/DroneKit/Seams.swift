@@ -41,6 +41,9 @@ public struct DepthView: Sendable, Equatable {
   public var positionBound: Double?
   /// Relative rigid displacement on the pad prism only. Never use for tracking.
   public var launchBound: Double?
+  /// Camera-local obstructions. May veto clearance but cannot cast free rays.
+  public var warnings: [SIMD3<Double>] = []
+  public var pictureOnly = false
   public var clearRanges: ClearRanges?
   /// Detected utility pole positions in spin x,z. Close corridors between pairs.
   public var poles: [SIMD2<Double>] = []

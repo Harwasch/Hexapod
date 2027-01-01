@@ -138,7 +138,7 @@ def prepare(work):
         shutil.copytree(MODULES / package / "Sources" / sub, root / name)
     support = root / "DroneSupport"
     support.mkdir()
-    for name in ("Spin.swift", "SpinRegistration.swift", "SpinFit.swift"):
+    for name in ("Spin.swift", "SpinRegistration.swift", "SpinFit.swift", "SpinPictures.swift"):
         shutil.copy(MODULES.parent / "App/Drone" / name, support)
 
 

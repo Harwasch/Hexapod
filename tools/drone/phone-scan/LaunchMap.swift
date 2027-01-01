@@ -81,7 +81,9 @@ private func measure(_ scan: SpinScan, space: ScanSpace) async throws -> (Int, B
   let site = try Site("home", seed: 1, layout: 1)
   #expect(throws: DroneFailure.self) { try site.launchScan(mode: "typo") }
   var input = try site.launchScan(mode: "legacy")
-  var tap = try #require(input.keyframes.first)
+  var tap = try #require(input.keyframes.last)
+  tap.depth.time += 1
+  tap.picture.time += 1
   tap.depth.metres = Array(repeating: 0, count: tap.depth.metres.count)
   for i in input.keyframes.indices { input.keyframes[i].depth.positionBound = 0 }
   let scan = try registeredSpin(input, placement: tap)

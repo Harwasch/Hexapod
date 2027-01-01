@@ -71,15 +71,18 @@ struct SpinCapture {
   init(origin: Double) { self.origin = origin }
 
   mutating func append(
-    _ frame: CaptureFrame, luma: [UInt8], depth: Data, mask: Data,
-    relativeError: Double
+    _ frame: CaptureFrame, luma: [UInt8], depth: Data? = nil, mask: Data? = nil,
+    relativeError: Double = 0.02
   ) throws {
     let k = frame.intrinsics
     let w = frame.imageWidth
     let h = frame.imageHeight
     let t = frame.timestamp + origin
-    guard frame.trackingState == "normal", let ref = frame.depth,
-      imageSize(w, h), imageSize(ref.width, ref.height), ref.width * h == ref.height * w,
+    let pictureOnly = frame.depth == nil
+    let ref = frame.depth ?? DepthReference(file: "", confidence: "", width: 64, height: 36)
+    guard frame.trackingState == "normal",
+      imageSize(w, h), imageSize(ref.width, ref.height),
+      pictureOnly || ref.width * h == ref.height * w,
       luma.count == w * h, k.count == 9, k.allSatisfy(\.isFinite), k[8] == 1,
       k[1] == 0, k[3] == 0, k[6] == 0, k[7] == 0, origin >= 0, t.isFinite,
       frame.timestamp >= 0, t > (frames.last?.picture.time ?? -1),
@@ -90,20 +93,30 @@ struct SpinCapture {
       fx: k[0] / Double(w), fy: k[4] / Double(h), cx: k[2] / Double(w),
       cy: k[5] / Double(h), calibrated: true)
     guard lens.usable else { throw CaptureError.invalidFrame }
-    var values = try DepthCodec.metres(depth, width: ref.width, height: ref.height, name: ref.file)
-    let confidence = try DepthCodec.mask(
-      mask, width: ref.width, height: ref.height, name: ref.confidence)
-    for i in values.indices
-    where !(1...2).contains(confidence[i]) || !(0.15...10).contains(values[i]) {
-      values[i] = .nan
+    let values: [Float]
+    if pictureOnly {
+      guard depth == nil, mask == nil else { throw CaptureError.invalidFrame }
+      values = Array(repeating: 0, count: ref.width * ref.height)
+    } else {
+      guard let depth, let mask else { throw CaptureError.invalidFrame }
+      var decoded = try DepthCodec.metres(
+        depth, width: ref.width, height: ref.height, name: ref.file)
+      let confidence = try DepthCodec.mask(
+        mask, width: ref.width, height: ref.height, name: ref.confidence)
+      for i in decoded.indices
+      where !(1...2).contains(confidence[i]) || !(0.15...10).contains(decoded[i]) {
+        decoded[i] = .nan
+      }
+      guard decoded.contains(where: \.isFinite) else { throw CaptureError.invalidFrame }
+      values = decoded
     }
-    guard values.contains(where: \.isFinite) else { throw CaptureError.invalidFrame }
     frames.append(
       .init(
         picture: CameraFrame(time: t, width: w, height: h, luma: luma, lens: lens),
         depth: DepthView(
           time: t, width: ref.width, height: ref.height, metres: values, lens: lens,
           camera: pose, relativeError: relativeError)))
+    frames[frames.count - 1].depth.pictureOnly = pictureOnly
     bytes += luma.count + values.count * 4
   }
 
@@ -135,9 +148,11 @@ struct SpinCapture {
     return pose.sound ? pose : nil
   }
 
-  func prepare(mesh: ScanMesh) throws -> SpinRoom {
+  func prepare(mesh: ScanMesh?) throws -> SpinRoom {
     guard let centre = frames.first?.depth.camera.position else { throw CaptureError.incomplete }
-    return try SpinRoom(mesh: mesh, centre: centre, frames: frames)
+    let measured = SpinPictures.measure(frames)
+    let surface = try mesh ?? SpinPictures.surface(measured)
+    return try SpinRoom(mesh: surface, centre: centre, frames: measured)
   }
 }
 
@@ -283,13 +298,16 @@ struct SpinRoom: Sendable {
     return result
   }
 
-  func scan(launch: Pose, reference: SpinScan.Keyframe? = nil) throws -> SpinScan {
+  func scan(launch: Pose, reference: SpinScan.Keyframe? = nil, profile: DroneProfile? = nil) throws
+    -> SpinScan
+  {
     guard launch.sound, contains(launch.position, margin: 0),
       (floor...ceiling).contains(launch.position.y)
     else { throw CaptureError.invalidFrame }
     var registered = frames
     if let reference {
-      registered = SpinFit.register(frames, placement: reference, pad: launch.position)
+      registered = SpinPictures.registered(
+        frames, placement: reference, launch: launch, profile: profile)
     }
     var scan = SpinScan(
       vertices: mesh.vertices,
@@ -297,6 +315,10 @@ struct SpinRoom: Sendable {
         [$0.indices.x, $0.indices.y, $0.indices.z]
       }, keyframes: registered, launch: launch)
     scan.placementDepth = reference?.depth
+    if let tap = reference?.depth, tap.pictureOnly,
+      profile.flatMap({SpinPictures.outline(tap,launch:launch,profile:$0)}) == nil {
+      scan.placementDepth?.metres = tap.metres.map { _ in .nan }
+    }
     return scan
   }
 }

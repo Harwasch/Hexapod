@@ -526,7 +526,7 @@ def main():
     )
     parser.add_argument(
         "--phone-scan",
-        choices=["legacy", "measured"],
+        choices=["legacy", "measured", "pictures"],
         default="legacy",
         help="measured replays reported poses through the app's capture and registration",
     )
@@ -601,8 +601,8 @@ def main():
         parser.error("--land-person needs a guarded flight")
     if args.ground and (survey or straight):
         parser.error("Ground checks need a guarded flight")
-    if args.phone_scan == "measured" and (survey or straight):
-        parser.error("--phone-scan measured needs a guarded flight")
+    if args.phone_scan != "legacy" and (survey or straight):
+        parser.error("A phone scan needs a guarded flight")
     if args.loop == "phone":
         if args.owner or args.ground:
             parser.error("--loop phone has no doors and no separate ground check")

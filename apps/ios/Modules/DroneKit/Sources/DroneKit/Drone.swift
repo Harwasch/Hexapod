@@ -122,6 +122,10 @@ public struct StickCalibration: Sendable, Equatable, Codable {
 public struct DroneProfile: Sendable, Equatable, Codable {
   public var model: String
   public var simulated: Bool
+  /// Installed full width and measured manufacturing tolerance, in metres.
+  /// Collision padding is not a scale calibration.
+  public var outlineWidth: Double?
+  public var outlineTolerance: Double?
   /// Half extents of the airframe with guards, metres.
   public var halfExtents: SIMD3<Double>
   public var lens: Lens
@@ -168,6 +172,7 @@ public struct DroneProfile: Sendable, Equatable, Codable {
     self.model = model
     self.simulated = simulated
     self.halfExtents = halfExtents
+    if halfExtents == Self.neo2HalfExtents { outlineWidth = Self.neo2Width }
     self.lens = lens
     self.gimbalRange = gimbalRange
     self.fullStick = fullStick

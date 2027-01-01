@@ -409,8 +409,9 @@
         operation = Task {
           defer { busy = false }
           do {
+            let profile = mission.profile
             let scan = try await Task.detached {
-              try room.scan(launch: pose, reference: sample.reference)
+              try room.scan(launch: pose, reference: sample.reference, profile:profile)
             }.value
             try Task.checkCancellation()
             try await mission.place(

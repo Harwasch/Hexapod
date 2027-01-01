@@ -63,6 +63,10 @@ typedef struct {
 } DTLandmark;
 int dt_forecast(const DTState *, DTPose, DTLens, DTLandmark *, int, int *, int *);
 DTMapStats dt_stats(const DTState *);
+typedef struct DTPhone DTPhone;
+DTPhone *dt_phone_create(void);
+void dt_phone_free(DTPhone *);
+double dt_phone_read(DTPhone *, DTLens, const uint8_t *, DTPose, double, float *, float *);
 DTState *dt_create(void);
 void dt_free(DTState *);
 int dt_add(DTState *, DTLens, const uint8_t *, DTLens, const float *, DTPose, double, double,

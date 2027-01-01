@@ -13,7 +13,7 @@ extension Lens {
 }
 
 extension Pose {
-  fileprivate var checked: DTPose? {
+  var checked: DTPose? {
     let q = rotation
     guard (position * position).sum() < 1e8, abs((q * q).sum() - 1) < 0.001 else { return nil }
     return DTPose(

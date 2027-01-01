@@ -17,7 +17,7 @@
       return false
       #else
       guard #available(iOS 26.0, *), ARWorldTrackingConfiguration.isSupported else { return false }
-      return ARWorldTrackingConfiguration.supportsFrameSemantics([.sceneDepth, .smoothedSceneDepth])
+      return true
       #endif
     }
     static var supportsTriangles: Bool {
@@ -207,7 +207,11 @@
     /// Build and register the session for the current mode (ScanCameraPlan).
     func scanConfiguration(fourK: Bool, meshRejected: Bool) -> ARWorldTrackingConfiguration {
       let configuration = ARWorldTrackingConfiguration()
-      configuration.frameSemantics = [.sceneDepth, .smoothedSceneDepth]
+      if ARWorldTrackingConfiguration.supportsFrameSemantics([.sceneDepth, .smoothedSceneDepth]) {
+        configuration.frameSemantics = [.sceneDepth, .smoothedSceneDepth]
+      } else if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
+        configuration.frameSemantics = [.sceneDepth]
+      }
       configuration.worldAlignment = .gravity
       let (fourKFormat, fourKKind) = CaptureCamera.videoFormat()
       let plan = ScanCameraPlan.make(model: modelMode, meshAllowed: meshAllowed && !meshRejected,

@@ -9,7 +9,7 @@ pkg=$work/package
 src=$pkg/Sources/DroneSupport
 tests=$pkg/Tests/SpinTests
 mkdir -p "$src" "$tests"
-for module in DroneKit DroneMission DroneExplore LiveSplat Capture; do
+for module in DroneTrack DroneKit DroneMission DroneExplore LiveSplat Capture; do
   ln -s "$PWD/apps/ios/Modules/$module" "$work/$module"
 done
 cat > "$pkg/Package.swift" <<'SWIFT'
@@ -17,17 +17,17 @@ cat > "$pkg/Package.swift" <<'SWIFT'
 import PackageDescription
 let package = Package(
   name: "SpinProbe",
-  dependencies: ["DroneKit", "LiveSplat", "Capture", "DroneExplore"].map { .package(path: "../" + $0) },
+  dependencies: ["DroneTrack", "DroneKit", "LiveSplat", "Capture", "DroneExplore"].map { .package(path: "../" + $0) },
   targets: [
-    .target(name: "DroneSupport", dependencies: ["DroneKit", "LiveSplat", "Capture"]),
+    .target(name: "DroneSupport", dependencies: ["DroneTrack", "DroneKit", "LiveSplat", "Capture"]),
     .testTarget(name: "SpinTests", dependencies: [
-      "DroneSupport", "DroneExplore", "DroneKit", "Capture", "LiveSplat",
+      "DroneSupport", "DroneTrack", "DroneExplore", "DroneKit", "Capture", "LiveSplat",
       .product(name: "DroneSimulated", package: "DroneKit"),
     ]),
   ])
 SWIFT
-cp apps/ios/App/Drone/Spin{,Registration,Fit}.swift "$src/"
-cp apps/ios/App/DroneTests/Spin{,Registration}Tests.swift tools/drone/phone-scan/{LaunchMap,Sensitivity,Diagnosis}.swift "$tests/"
+cp apps/ios/App/Drone/Spin{,Registration,Fit,Pictures}.swift "$src/"
+cp apps/ios/App/DroneTests/Spin{,Registration,Picture}Tests.swift tools/drone/phone-scan/{LaunchMap,Sensitivity,Diagnosis}.swift "$tests/"
 # Reuse Site.spin verbatim, including ranch walking views and the six low views.
 sim=tools/drone/sim/Sources/ScanSim
 sortie=tools/drone/e2e/Sources/Sortie

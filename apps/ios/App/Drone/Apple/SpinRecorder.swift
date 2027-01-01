@@ -46,7 +46,7 @@
       sectors.removeAll()
     }
 
-    /// One pass around the phone. Each sector can contribute at most one keyframe.
+    /// Keep overlapping pictures through a half circle and repeated headings after translation.
     func observe() -> Double {
       guard let frame = session()?.currentFrame, frame.timestamp - lastTime >= 0.1,
         case .normal = frame.camera.trackingState
@@ -54,9 +54,14 @@
       let axis = frame.camera.transform.columns.2
       guard axis.x.isFinite, axis.z.isFinite else { return Double(sectors.count) / 24 }
       let angle = atan2(Double(axis.x), Double(axis.z))
-      let sector = Int(floor(12 * angle / Double.pi)) + 12
-      let index = sector % 24
-      if !sectors.contains(index) {
+      let index = (Int(floor(24 * angle / Double.pi)) + 24) % 48
+      let p = frame.camera.transform.columns.3
+      let moved =
+        capture?.frames.last.map {
+          SpinRegistration.length(
+            $0.depth.camera.position - World(Double(p.x), Double(p.y), Double(p.z))) >= 0.12
+        } ?? true
+      if !sectors.contains(index) || moved || frame.timestamp - lastTime >= 0.5 {
         do {
           if capture == nil { capture = SpinCapture(origin: frame.timestamp) }
           guard var next = capture else { return 0 }
@@ -64,7 +69,8 @@
           capture = next
           lastTime = frame.timestamp
           sectors.insert(index)
-        } catch { /* Wait for a tracked frame with measured depth. */  }
+          if next.frames.count >= 120 && sectors.count < 24 { start() }
+        } catch { /* wait for a usable camera picture */  }
       }
       return Double(sectors.count) / 24
     }
@@ -78,37 +84,54 @@
       guard (try? append(frame, to: &current)) != nil, let reference = current.frames.first
       else { return nil }
       let back = frame.camera.transform.columns.2
-      return (reference, atan2(Double(back.x), Double(back.z)))
+      guard let input = capture?.frames else { return nil }
+      let measured = SpinPictures.measure(Array(input.suffix(12)) + [reference])
+      guard let last = measured.last else { return nil }
+      return (last, atan2(Double(back.x), Double(back.z)))
     }
 
     func finish(directory: URL) async throws -> SpinRoom {
       guard let capture else { throw CaptureError.incomplete }
       let sidecar = ScanSidecars(capture: directory).meshURL
       return try await Task.detached {
+        guard FileManager.default.fileExists(atPath: sidecar.path) else {
+          return try capture.prepare(mesh: nil)
+        }
         let data = try ScanMetadata.read(sidecar, limit: ScanMesh.maximumEncodedBytes)
-        return try capture.prepare(mesh: ScanMesh(data: data))
+        let mesh = try ScanMesh(data: data)
+        return try capture.prepare(mesh: mesh.faces.isEmpty ? nil : mesh)
       }.value
     }
 
     private func append(_ frame: ARFrame, to capture: inout SpinCapture) throws {
       let image = frame.capturedImage
-      guard let lidar = frame.sceneDepth, let confidence = lidar.confidenceMap,
-        CVPixelBufferGetPlaneCount(image) == 2,
+      guard CVPixelBufferGetPlaneCount(image) == 2,
         CVPixelBufferLockBaseAddress(image, .readOnly) == kCVReturnSuccess
       else { throw CaptureError.invalidFrame }
       defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
-      let depth = lidar.depthMap
-      let w = CVPixelBufferGetWidth(depth)
-      let h = CVPixelBufferGetHeight(depth)
       let width = CVPixelBufferGetWidthOfPlane(image, 0)
       let height = CVPixelBufferGetHeightOfPlane(image, 0)
       let row = CVPixelBufferGetBytesPerRowOfPlane(image, 0)
       guard
         let base = CVPixelBufferGetBaseAddressOfPlane(image, 0)?.assumingMemoryBound(
           to: UInt8.self),
-        imageSize(width, height), imageSize(w, h), row >= width, width * h == height * w
+        imageSize(width, height), row >= width
       else { throw CaptureError.invalidFrame }
-      // Match the LiDAR resolution and scale the calibration, preserving the raw sensor axes.
+      let w = min(480, width)
+      let h = max(1, Int((Double(height * w) / Double(width)).rounded()))
+      var ref: DepthReference?
+      var values: Data?
+      var mask: Data?
+      if let scene = frame.sceneDepth, let confidence = scene.confidenceMap {
+        let depth = scene.depthMap
+        let dw = CVPixelBufferGetWidth(depth)
+        let dh = CVPixelBufferGetHeight(depth)
+        if dw * h == dh * w, imageSize(dw, dh) {
+          values = try DepthCodec.depth.encode(depth, width: dw, height: dh)
+          mask = try DepthCodec.confidence.encode(confidence, width: dw, height: dh)
+          ref = DepthReference(file: "frame.f32z", confidence: "mask.u8z", width: dw, height: dh)
+        }
+      }
       var luma = [UInt8](repeating: 0, count: w * h)
       for y in 0..<h {
         let sy = (2 * y + 1) * height / (2 * h)
@@ -118,7 +141,6 @@
       let scale = Double(w) / Double(width)
       let m = frame.camera.transform
       let transform = (0..<16).map { Double(m[$0 % 4][$0 / 4]) }
-      let ref = DepthReference(file: "frame.f32z", confidence: "mask.u8z", width: w, height: h)
       let camera = CaptureFrame(
         index: capture.frames.count, timestamp: frame.timestamp - capture.origin,
         transform: transform,
@@ -127,9 +149,7 @@
           0, Double(k[1][1]) * scale, Double(k[2][1]) * scale, 0, 0, 1,
         ],
         imageWidth: w, imageHeight: h, trackingState: "normal", depth: ref)
-      try capture.append(
-        camera, luma: luma, depth: DepthCodec.depth.encode(depth, width: w, height: h),
-        mask: DepthCodec.confidence.encode(confidence, width: w, height: h), relativeError: error)
+      try capture.append(camera, luma: luma, depth: values, mask: mask, relativeError: error)
     }
   }
 
@@ -141,7 +161,8 @@
     ) -> DroneMission {
       let aircraft = Neo2Drone(ble: PhoneBLE(), udp: PhoneUDP())
       return DroneMission(
-        aircraft: aircraft, tracking: DroneTracker(cameraOffset: aircraft.profile.cameraOffset), explorer: explorer, decoder: PhoneHEVC(),
+        aircraft: aircraft, tracking: DroneTracker(cameraOffset: aircraft.profile.cameraOffset),
+        explorer: explorer, decoder: PhoneHEVC(),
         preview: preview, flow: flow, ceiling: room?.flightCeiling, advisor: advisor, map: map,
         doors: doors)
     }

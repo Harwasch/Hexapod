@@ -9,7 +9,7 @@ let package = Package(
     .target(name: "Capture", dependencies: ["CZlib"]),
     .target(name: "DroneKit"),
     .target(name: "LiveSplat", dependencies: ["Capture"], resources: [.process("Shaders")]),
-    .target(name: "DroneSupport", dependencies: ["Capture", "DroneKit", "LiveSplat"]),
+    .target(name: "DroneSupport", dependencies: ["Capture", "DroneKit", "LiveSplat", "DroneTrack"]),
     .target(name: "DroneSimulated", dependencies: ["DroneKit"]),
     .target(name: "DroneMission", dependencies: ["DroneKit"]),
     .target(name: "DroneExplore", dependencies: ["DroneKit", "DroneMission"]),

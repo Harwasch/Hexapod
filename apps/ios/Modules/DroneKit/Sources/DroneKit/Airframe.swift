@@ -3,7 +3,8 @@ import Foundation
 public extension DroneProfile {
   /// DJI Neo 2 with guards and digital transceiver, 167 L × 171 W × 54 H mm.
   /// Assumed installation tolerance per face. Verify about the actual tracked origin.
-  static let neo2HalfExtents = SIMD3<Double>(0.0855, 0.027, 0.0835) + SIMD3(repeating: 0.005)
+  static let neo2Width = 0.171
+  static let neo2HalfExtents = SIMD3<Double>(neo2Width / 2, 0.027, 0.0835) + SIMD3(repeating: 0.005)
 
   /// Level support over a continuous yaw interval, also used by simulated contact detection.
   func yawEnvelope(heading: Double, uncertainty: Double) -> SIMD3<Double> {

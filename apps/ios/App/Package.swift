@@ -11,7 +11,7 @@
     ],
     dependencies: [
       .package(path: "../Modules/Networking"), .package(path: "../Modules/DroneKit"),
-      .package(path: "../Modules/DroneMission"), .package(path: "../Modules/DroneExplore"),
+      .package(path: "../Modules/DroneTrack"), .package(path: "../Modules/DroneMission"), .package(path: "../Modules/DroneExplore"),
       .package(path: "../Modules/LiveLink"), .package(path: "../Modules/EntitySchema"),
       .package(path: "../Modules/Capture"), .package(path: "../Modules/Voice"),
       .package(path: "../Modules/Router"), .package(path: "../Modules/Perception"),
@@ -24,7 +24,7 @@
         name: "DroneSupport",
         dependencies: [
           "DroneKit", .product(name: "DroneSimulated", package: "DroneKit"), "DroneExplore",
-          "DroneMission",
+          "DroneTrack", "DroneMission",
           "Capture", "LiveSplat", "LiveLink", "Upload",
         ],
         path: "Drone", exclude: ["Apple"]),
