@@ -41,9 +41,23 @@ from app.config import Settings
 from app.models import Asset, Capture, Job, Site
 from app.models.account import FOUNDER_ACCOUNT_ID, AccessLog, SupportGrant
 from app.models.base import utcnow
-from app.models.scene import Scene, SceneScan
-from app.services import customer_auth, handoff, identity, phone_key, place_keys, usage
-from app.services.errors import ForbiddenError, NotFoundError, UnauthorizedError
+from app.models.scene import PhonePlace, Scene, SceneScan
+from app.services import (
+    browser_pairing,
+    customer_auth,
+    handoff,
+    identity,
+    phone_key,
+    place_keys,
+    usage,
+)
+from app.services.errors import (
+    ForbiddenError,
+    InvalidInputError,
+    NotFoundError,
+    UnauthorizedError,
+)
+from app.services.phone_device import device_hash
 from app.services.ratelimit import client_key, limits_of
 
 Kind = Literal[
@@ -61,6 +75,8 @@ class Caller:
     place_key: place_keys.PlaceGrant | None = None
     #: A machine with its own narrow key (SERVICE_SCOPES), instead of the operator token.
     service: str | None = None
+    #: A phone that isn't signed in, reading a place made on it or paired with it (PHONE_PLACE_READS).
+    phone_place: bool = False
     #: Places opened under a customer's SupportGrant, for the access log.
     granted: dict[uuid.UUID, uuid.UUID] = field(default_factory=dict)
     #: A customer who has not yet confirmed their age reaches only _BEFORE_AGE.
@@ -136,6 +152,17 @@ _WORKSPACE = re.compile(V1 + r"/(land|research|workspaces|invitations)(/|$)")
 _SCENE = V1 + "/scenes/{scene_id}"
 _PLACE = V1 + "/places/{scene_id}"
 _SCAN = _SCENE + "/scans/{scan_id}"
+#: What the phone app draws a place from: its finished model, photos and timeline. Every copy
+#: of the app carries the same phone key, so the key opens these only for an installation the
+#: place was made on or paired with (browser_pairing.places); joining a place by its id is not
+#: enough. A person signed in on the phone has CUSTOMER_ROUTES instead.
+PHONE_PLACE_READS = _compile(
+    [
+        ("GET", _SCENE + "/snapshot"),
+        ("GET", _SCENE + "/previews/{version}"),
+        ("GET", _SCENE + "/activity"),
+    ]
+)
 #: What a signed-in customer may do. Every id in these paths is owner-checked below,
 #: and list routes filter by owner (scenes.scenes, scenes.active_scenes).
 # A support grant or the live service's broad scene scope cannot install,
@@ -647,7 +674,7 @@ def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
     if (
         caller.kind in ("device", "browser", "agent")
         and settings.api_write_token
-        and not _credential_holds(request, settings, caller, method, path)
+        and not _credential_holds(request, settings, lazy, caller, method, path)
     ):
         # Nobody verified it, so it is worth no more than no credential at all.
         caller = request.state.caller = Caller("anonymous", None)
@@ -702,7 +729,12 @@ def _bearer(request: Request) -> str:
 
 
 def _credential_holds(
-    request: Request, settings: Settings, caller: Caller, method: str, path: str
+    request: Request,
+    settings: Settings,
+    lazy: LazyDb,
+    caller: Caller,
+    method: str,
+    path: str,
 ) -> bool:
     """Whether this route's handler, or this gate, verifies the bearer behind `caller`."""
     if caller.kind == "agent":
@@ -716,15 +748,27 @@ def _credential_holds(
     if settings.land_auth_mode == "oidc" and _WORKSPACE.match(path):
         identity.verify_token(_bearer(request), settings)
         return True
-    if not _matches(PHONE_READS, method, path):
+    of_place = _matches(PHONE_PLACE_READS, method, path)
+    if not of_place and not _matches(PHONE_READS, method, path):
         return False
     if settings.scan_lockdown == "off" or not phone_key.enabled(settings):
         return False
     try:
         check_phone_key(request, settings, _bearer(request))
-    except UnauthorizedError:
+        if of_place:
+            caller.phone_place = _phone_sees(lazy, request)
+            return caller.phone_place
+    except (UnauthorizedError, InvalidInputError):
         return False
     return True
+
+
+def _phone_sees(lazy: LazyDb, request: Request) -> bool:
+    place, device = _uuid(request.path_params.get("scene_id")), device_hash(request)
+    if place is None or device is None:
+        return False
+    seen = browser_pairing.places(device).where(PhonePlace.scene_id == place)
+    return lazy().scalar(seen) is not None
 
 
 def _check_owners(
