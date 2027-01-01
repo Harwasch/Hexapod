@@ -432,6 +432,7 @@ public actor DroneExplorer: DroneExploring {
 
   private func headHome(_ reason: String) {
     if !returning {
+      if room != nil { sinceProgress = lastTime }
       returnReason = reason
       endSearch()
       returning = true
@@ -1001,6 +1002,7 @@ public actor DroneExplorer: DroneExploring {
       }
     }
     if room != nil && !returning {
+      sinceProgress = now
       target = nil
       path = []
       air.stop()

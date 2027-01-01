@@ -1,3 +1,4 @@
+import DroneKit
 import Foundation
 
 struct RoomView {
@@ -5,6 +6,18 @@ struct RoomView {
   let position: Point
   let yaw, pitch: Double
   var hits = [Int]()
+
+  func sees(_ patch: RoomPatch, lens: Lens) -> Bool {
+    let d = patch.centre - position
+    guard (0.35...5).contains(d.length), (d * patch.normal).sum() < -0.15 * d.length else {
+      return false
+    }
+    let right = Point(cos(yaw), 0, sin(yaw))
+    let front = Point(sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch))
+    let depth = (front * d).sum()
+    return abs((right * d).sum()) * lens.fx < 0.5 * depth
+      && abs((right.cross(front) * d).sum()) * lens.fy < 0.5 * depth
+  }
 
   func independent(of other: RoomView, at p: Point) -> Bool {
     let a = position - p

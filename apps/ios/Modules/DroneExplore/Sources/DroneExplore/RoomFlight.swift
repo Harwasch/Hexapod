@@ -24,6 +24,11 @@ struct RoomFlight {
   private var blockedSince: Double?
   private var admitted: Point?
   private var chosen = 0
+  private var ready: Double?
+  private var grouped = false
+  private var bands = [RoomView]()
+  private var sweeping = false
+  private var overview = [RoomView]()
 
   init(planner: RoomTour, sketch: RoomSketch, map: Volume) {
     self.planner = planner
@@ -82,7 +87,13 @@ struct RoomFlight {
 
   mutating func skip(_ why: String, now: Double) {
     print("ROOM_SKIP", now, why, chosen)
-    tried.insert(chosen)
+    if sweeping {
+      let node = aim?.node
+      bands.removeAll { $0.node == node }
+      sweeping = false
+    } else {
+      tried.insert(chosen)
+    }
     aim = nil
     reason = why
   }
@@ -111,7 +122,7 @@ struct RoomFlight {
     for axis in 0..<3 { box[axis] = max(box[axis], minimum[axis]) }
     let back = FlightBudget.travel(from: p, path: [home]) + FlightBudget.touchdown
     let rate = min(
-      0.6, VisualGuidance.rate(lens: profile.lens, interval: interval, lateral: 0, depth: 1))
+      0.68, VisualGuidance.rate(lens: profile.lens, interval: interval, lateral: 0, depth: 1))
     guard box.sane, rate > 0, remaining > back + 50 else {
       reason = "reserve"
       return nil
@@ -139,7 +150,12 @@ struct RoomFlight {
       }
       guard
         Self.supports(
-          v, from: p, yaw: yaw, pitch: pitch, field: survey.landmarks, lens: profile.lens)
+          RoomView(node: v.node, position: p, yaw: v.yaw, pitch: v.pitch),
+          from: p, yaw: yaw, pitch: pitch, field: survey.landmarks, lens: profile.lens),
+        Self.supports(
+          v, from: p, yaw: v.yaw, pitch: v.pitch, field: survey.landmarks, lens: profile.lens),
+        Self.supports(
+          v, from: home, yaw: v.yaw, pitch: v.pitch, field: survey.landmarks, lens: profile.lens)
       else { return "landmarks" }
       return nil
     }
@@ -180,9 +196,10 @@ struct RoomFlight {
         print("ROOM_PAD", now, box, map.fits(p, box), map.fits(home, box))
         return nil
       }
-      if pending.isEmpty {
+      if pending.isEmpty && bands.isEmpty {
         print("ROOM_END", now, pass, completed.count)
-        guard !completed.isEmpty, let more = planner.plan(sketch, map: map, detailAfter: completed),
+        guard !completed.isEmpty || !overview.isEmpty,
+          let more = planner.plan(sketch, map: map, detailAfter: completed),
           !more.views.isEmpty, remaining > back + 55
         else {
           reason = "complete"
@@ -205,9 +222,58 @@ struct RoomFlight {
         print("ROOM_REJECTIONS", rejects)
         print("ROOM_OFFER", now, pass, index, view.position, view.yaw, view.pitch, proof)
       }
+      // The full tour may price dozens of translations through as-yet
+      // unseen corners. First regroup those directions at well-separated
+      // proved stations, then re-cover the outstanding patches.
+      if !grouped {
+        if ready == nil { ready = now + 0.5 }
+        if let ready, now < ready {
+          reason = "settle launch"
+          return hold
+        }
+        let stations = planner.groups(pending) { q in
+          guard Self.reversible(p, q, home: home, map: map, box: box),
+            map.stationError(at: q, currentBound: bound) <= 2 * Key.size
+          else { return false }
+          return (0..<12).filter { k in
+            survey.landmarks.visible(
+              from: q, yaw: Double(k) * Double.pi / 6, pitch: 0, lens: profile.lens
+            ).established
+          }.count >= 9
+        }
+        if !stations.isEmpty {
+          print("ROOM_GROUPS", stations.map(\.position))
+          var tilt = pitch
+          for station in stations {
+            bands += station.sweep(start: yaw, pitch: tilt)
+            tilt = tilt < 0 ? 0.43 : -0.43
+          }
+        }
+        grouped = true
+      }
+      while let arc = bands.first {
+        let travelling = (arc.position - p).length > 0.16
+        for fraction in [1.0, 0.75, 0.5, 0.0] {
+          let candidate = RoomView(
+            node: arc.node, position: travelling ? arc.position : p,
+            yaw: arc.yaw, pitch: arc.pitch * fraction)
+          if let why = rejection(candidate) {
+            rejects[why, default: 0] += 1
+            if why != "landmarks" { break }
+            continue
+          }
+          sweeping = true
+          start(candidate, index: -1, proof: false)
+          bands.removeFirst()
+          break
+        }
+        if aim != nil { break }
+        bands.removeFirst()
+      }
       // Preserve tour order among feasible views. Retry blocked views
       // from the new baseline before shortening any candidate.
       search: for scale in [1.0, 0.75, 0.5, 0.25] {
+        if aim != nil { break }
         for i in pending.indices where !tried.contains(i) {
           let v = pending[i]
           let q = home + (v.position - home) * scale
@@ -267,8 +333,24 @@ struct RoomFlight {
       best = cost
       stalled = now + 2
     }
-    let moving = distance > 0.09
-    if !moving, abs(turn) < 0.05, abs(v.pitch - pitch) < 0.04 {
+    let align = distance > 0.09 && abs(turn) > 0.18
+    let moving = distance > 0.09 && !align
+    if sweeping && distance <= 0.12 && abs(turn) < 0.24 && abs(v.pitch - pitch) < 0.09 {
+      overview.append(RoomView(node: v.node, position: p, yaw: yaw, pitch: pitch))
+      sweeping = false
+      aim = nil
+      reason = "overview"
+      if bands.isEmpty {
+        print("ROOM_BANDS", now, overview.count)
+        if let remaining = planner.plan(sketch, map: map, coveredBy: overview) {
+          pending = remaining.views
+        }
+      } else if bands.first?.node == v.node && abs((bands.first?.pitch ?? 0) - v.pitch) < 0.12 {
+        return .init(phase: .turn, turn: max(-rate, min(rate, turn * 4)), gimbalPitch: v.pitch)
+      }
+      return .init(phase: .hover, gimbalPitch: v.pitch)
+    }
+    if !sweeping, !moving, abs(turn) < 0.05, abs(v.pitch - pitch) < 0.04 {
       reason = probe ? (look > 1 ? "second look" : "proof") : "capture"
       if let old, pose.time > old.0, let visual = pose.velocity, let fc = telemetry.velocity {
         let spin = (abs(wrapped(yaw - old.1)) + abs(pitch - old.2)) / (pose.time - old.0)
@@ -289,7 +371,7 @@ struct RoomFlight {
       return .init(phase: .hover, gimbalPitch: v.pitch)
     }
     reason = moving ? "settle" : abs(turn) > 0.05 ? "bearing" : "pitch"
-    let cap = moving ? min(0.09, rate) : rate
+    let depth = survey.landmarks.visible(from: p, yaw: yaw, pitch: pitch, lens: profile.lens).range
     var speed = 0.05
     if moving {
       for trial in [0.55, 0.36, 0.22, 0.12] {
@@ -300,9 +382,14 @@ struct RoomFlight {
         }
       }
     }
+    speed = min(speed, max(0.25, depth) * rate)
     let velocity = moving ? delta * min(1.6, speed / distance) : .zero
+    let lateral = abs((Point(cos(yaw), 0, sin(yaw)) * velocity).sum())
+    let cap = min(
+      moving ? 0.09 : rate,
+      VisualGuidance.rate(lens: profile.lens, interval: interval, lateral: lateral, depth: depth))
     return .init(
       phase: moving ? .explore : .turn, velocity: velocity,
-      turn: max(-cap, min(cap, turn * 2)), gimbalPitch: v.pitch)
+      turn: max(-cap, min(cap, turn * (sweeping ? 4 : 2))), gimbalPitch: v.pitch)
   }
 }
