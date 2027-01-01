@@ -242,3 +242,26 @@ private func room() -> Survey {
   v.positionBound = 0.175
   #expect(!crosses(v))
 }
+
+@Test func backgroundBesideALegCannotAuthorizeASweep() {
+  // Simulate a return grid that resolves only the wall behind a 35 mm
+  // leg. Repeat the reviewer's three guard boxes and 91 swept origins.
+  var s = room()
+  for i in 0..<12 {
+    let camera = SimulatedWorld.pose(at: Point(0.5 * sin(Double(i)), 1.2, 1.3), yaw: 0)
+    var v = DepthView(time: Double(i), width: 64, height: 36,
+      metres: (0..<(64 * 36)).map { ($0 + $0 / 64 + i).isMultiple(of: 2) ? 3.3 : 0 },
+      lens: SimulatedWorld.lens, camera: camera, relativeError: 0.06)
+    v.positionBound = 0.08
+    s.observe(v)
+  }
+  for extra in [0.08, 0.16, 0.24] {
+    let h = Point(0.198, 0.06, 0.198) + extra
+    for x in -3...3 {
+      for y in 0...12 {
+        let p = Point(Double(x) * 0.04, 0.9 + Double(y) * 0.05, 0.13)
+        #expect(s.volume.freeTravel(from: p, along: [0, 0, -1], halfExtents: h, limit: 0.6) < 0.6)
+      }
+    }
+  }
+}
