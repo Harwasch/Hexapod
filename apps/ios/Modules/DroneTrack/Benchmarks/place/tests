@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Inside the compile queue. Test the real worker as well as the fixed replay clock.
+set -euo pipefail
+T=apps/ios/Modules/DroneTrack
+C="$T/Sources/CTracking"
+B="$T/Benchmarks/place"
+O="$HOME/.cache/drone-scan/out/place"
+clang++ -std=c++17 -O3 -pthread -I"$C" -I"$C/include" "$B/CarryTests.cpp" -o "$O/carry"
+"$O/carry"
+filter='placeSearchAttacks|repeatedTextureCannotLocalize|movingForegroundReducesTrust|stationaryRecoveryNeedsFreshAgreement|ambiguousReturnCannotOverrideLoss|copiesCannotConfirmAReturn|hostileInputCannotCarryALock|repeatedSweepsWithHeadingStillRejectTwins|aLostFrameCannotAuthorizeATeleport|twinRoomsGiveNoProof|aSearchCannotConfirmItself|theTurningLimitHolds'
+args=(--disable-sandbox --package-path "$T" -j 4 --scratch-path "$O/test" --no-parallel -c release --cache-path "$O/cache" --config-path "$O/config" --security-path "$O/security")
+swift test "${args[@]}" -Xcc -DDT_PLACE_REPLAY -Xswiftc -DPLACE_REPLAY --filter "$filter"
+swift test "${args[@]}" --filter placeSearchAttacks
