@@ -104,11 +104,14 @@ public struct OpeningSurvey: Sendable {
     prior.removeAll { depth.time - $0.time > 6 }
     var result: [SeenOpening] = []
     var remaining = 1600
+    let walls = kind == .door ? view.walls(floor: floor) : []
     for area in mission.mayFly where area.source != .parcel {
+      if kind == .door && !area.includes(view.eye) { continue }
       let ring = area.outline
-      for i in ring.indices {
-        let start = ring[i]
-        let delta = ring[(i + 1) % ring.count] - start
+      let edges =
+        kind == .door ? walls : ring.indices.map { (ring[$0], ring[($0 + 1) % ring.count]) }
+      for (start, end) in edges {
+        let delta = end - start
         let length = sqrt((delta * delta).sum())
         guard length > 0.6 else { continue }
         let side = delta / length
@@ -116,8 +119,7 @@ public struct OpeningSurvey: Sendable {
         let toEdge = start - view.eye.flat
         if (toEdge * out).sum() < 0 { out = -out }
         let range = (toEdge * out).sum()
-        guard (1...5).contains(range), (view.forward.flat * out).sum() > 0.55,
-          area.error <= 0.12
+        guard (1...5).contains(range), (view.forward.flat * out).sum() > 0.55
         else { continue }
         let foot = -(toEdge * side).sum()
         let low = max(0, foot - 4)
@@ -126,7 +128,7 @@ public struct OpeningSurvey: Sendable {
         let count = Int((high - low) / 0.06)
         remaining -= count
         guard remaining >= 0 else { return result }
-        let error = max(area.error, view.error(at: range))
+        let error = max(kind == .door ? 0 : area.error, view.error(at: range))
         guard error <= 0.12 else { continue }
         func at(_ index: Int) -> Flat { start + side * (low + 0.06 * Double(index)) }
         var first: Int?
@@ -155,7 +157,8 @@ public struct OpeningSurvey: Sendable {
           } else {
             guard left >= 2, right + 2 <= count,
               view.post(at(left - 2), floor: floor, kind: kind),
-              view.post(at(right + 2), floor: floor, kind: kind)
+              view.post(at(right + 2), floor: floor, kind: kind),
+              kind != .door || view.wallAround(mid, side: side, half: half, floor: floor)
             else { continue }
           }
           // Oblique rays near the jambs can meet a corridor wall. Only
@@ -170,9 +173,11 @@ public struct OpeningSurvey: Sendable {
             }
           }
           guard half >= (kind == .land ? 1 : 0.27) else { continue }
+          let beyond = Point(mid.x, floor + 1, mid.y) + Point(out.x, 0, out.y) * 0.6
+          // A drawing across a wall is not a confirmation of a passage.
           guard
             !mission.mayFly.contains(where: {
-              $0.includes(Point(mid.x, floor + 1, mid.y) + Point(out.x, 0, out.y) * 0.6)
+              (kind != .door || $0.id != area.id || $0.source == .found) && $0.includes(beyond)
             })
           else { continue }
           guard witnessed(mid, side: side, half: half, floor: floor, out: out, view: view)
@@ -203,9 +208,17 @@ public struct OpeningSurvey: Sendable {
             key = anchors.count
             anchors.append(centre)
           }
-          // A bounded initial target on the far side, back into the current
-          // room for overlap. Never silently grow it to the rest of the floor.
-          let near = mid - out * min(1.6, range)
+          // Include any intervening strip in the frozen proposal. Extend
+          // towards the camera only as far as our measured approach.
+          var strip = 0.0
+          if kind == .door {
+            while strip < range {
+              let p = mid - out * strip
+              if area.includes([p.x, floor + 1, p.y]) { break }
+              strip = min(range, strip + 0.06)
+            }
+          }
+          let near = mid - out * min(strip + 1.6, range)
           let far = mid + out * 1.2
           let uncertainty = max(error, match.error) + 0.03
           // Keep the preview inside the current vertical band, including
@@ -225,14 +238,14 @@ public struct OpeningSurvey: Sendable {
           // Price the visible new ground and the trip. The overlapping
           // strip inside the current room is already in the scan budget.
           let travel = Cost.percent(2 * ((centre - view.eye).length + 1.2) / 0.22, profile)
-          let work = Cost.percent(Cost.closeUp * 2 * span * 1.2, profile)
+          let work = Cost.percent(Cost.closeUp * 2 * span * (1.2 + strip), profile)
           let found = FoundArea(
             area: target, kind: kind == .door ? .doorway : kind == .gate ? .gate : .ground,
             coverage: 0, batteryPercent: min(100, work + travel), travelPercent: travel)
           if let opening = SeenOpening(
             kind: kind, centre: centre, outward: out, target: found, picture: picture)
           {
-            result.append(opening)
+            if !result.contains(where: { $0.target.id == target.id }) { result.append(opening) }
           }
         }
       }
@@ -270,6 +283,72 @@ public struct OpeningSurvey: Sendable {
     }
 
     func error(at distance: Double) -> Double { bound + 2 * distance * depth.relativeError }
+
+    /// Reconstruct vertical planes from horizontal runs of depth returns.
+    /// Neither the bearing nor the distance comes from the person's drawing.
+    func walls(floor: Double) -> [(Flat, Flat)] {
+      let lens = depth.lens
+      let step = max(1, depth.width / 96)
+      let span = max(4, depth.width / 12)
+      var walls: [(Flat, Flat)] = []
+      for row in [depth.height / 2, depth.height / 3, 2 * depth.height / 3] {
+        let v = ((Double(row) + 0.5) / Double(depth.height) - lens.cy) / lens.fy
+        func point(_ column: Int) -> Flat? {
+          let d = Double(depth.metres[row * depth.width + column])
+          guard (0.1...30).contains(d) else { return nil }
+          let u = ((Double(column) + 0.5) / Double(depth.width) - lens.cx) / lens.fx
+          let p = eye + (forward + right * u + down * v) * d
+          return (0.15...2.1).contains(p.y - floor) ? p.flat : nil
+        }
+        for col in stride(from: 0, to: depth.width - span, by: step) {
+          guard let a = point(col), let b = point(col + span),
+            let middle = point(col + span / 2)
+          else { continue }
+          let delta = b - a
+          let length = sqrt((delta * delta).sum())
+          guard (0.16...1.5).contains(length) else { continue }
+          let side = delta / length
+          let normal = Flat(side.y, -side.x)
+          let distance = ((a - eye.flat) * normal).sum()
+          guard (1...5).contains(distance), (forward.flat * normal).sum() > 0.55,
+            abs(((middle - a) * normal).sum()) < 0.04,
+            !walls.contains(where: { start, end in
+              abs(((start - a) * normal).sum()) < 0.12 && abs(((end - a) * normal).sum()) < 0.12
+            }),
+            post(middle, floor: floor, kind: .door)
+          else { continue }
+          let foot = eye.flat + normal * distance
+          walls.append((foot - side * 4, foot + side * 4))
+          if walls.count == 10 { return walls }
+        }
+      }
+      return walls
+    }
+
+    /// Two cupboard fronts can look like jambs. Require the wall across
+    /// the head of the door or tall continuous returns well past both posts
+    /// when the head is cropped. A visible end above either post vetoes it.
+    func wallAround(_ p: Flat, side: Flat, half: Double, floor: Double) -> Bool {
+      func wall(_ x: Double, _ y: Double) -> Bool {
+        guard let hit = sample(p + side * x, floor + y) else { return false }
+        return abs(hit.measured - hit.z) <= 0.12
+      }
+      for y in [2.05, 2.2, 2.35, 2.5] {
+        if [-half * 0.7, 0, half * 0.7].allSatisfy({ wall($0, y) }) { return true }
+      }
+      for sign in [-1.0, 1.0] {
+        for offset in [0.15, 0.55, 1.05] {
+          let x = sign * (half + offset)
+          guard wall(x, 0.65), wall(x, 1.65), wall(x, 2.1) else { return false }
+          for y in [2.25, 2.45] {
+            if let hit = sample(p + side * x, floor + y), hit.measured > hit.z + 0.12 {
+              return false
+            }
+          }
+        }
+      }
+      return true
+    }
 
     struct Hit {
       let z, measured, independent, y: Double

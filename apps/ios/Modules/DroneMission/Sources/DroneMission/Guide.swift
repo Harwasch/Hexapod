@@ -399,10 +399,13 @@ extension MissionGuide {
       guard !offered.contains(target.id), !order.contains(target.id), !alreadyAsked(area),
         !askedThresholds.contains(where: { nearby($0, view.centre) }),
         target.batteryPercent <= battery, mission.respectsLimits(area, property: property),
+        // The measured wall separates the rooms. The shown strip must
+        // still meet the existing permission, even if the jamb does not.
         mission.mayFly.contains(where: {
-          $0.proposal.distance(to: p) <= area.error + $0.error && area.meets($0.proposal, within: 0)
+          (view.kind == .door || $0.proposal.distance(to: p) <= area.error + $0.error)
+            && area.meets($0.proposal, within: 0)
         }),
-        area.outline.contains(where: { point in
+        view.kind == .door || area.outline.contains(where: { point in
           !mission.mayFly.contains(where: { $0.proposal.contains(point) })
         })
       else { continue }

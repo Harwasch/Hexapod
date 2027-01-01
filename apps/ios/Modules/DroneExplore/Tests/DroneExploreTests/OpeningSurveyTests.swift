@@ -1,6 +1,7 @@
 import DroneKit
 import DroneMission
 import DroneSimulated
+import Foundation
 import Testing
 
 @testable import DroneExplore
@@ -8,7 +9,8 @@ import Testing
 /// Pinhole ray casts into seeded rooms. The independent range sensor
 /// returns the pane even when visual depth reconstructs a virtual room.
 private enum World: CaseIterable, Sendable {
-  case open, closed, glass, mirror, window, picture, unknown, two, gate, land, uniform
+  case open, closed, glass, mirror, window, cupboards, plain, picture, unknown, two, gate, land,
+    uniform
   var kind: SeenOpening.Kind {
     switch self {
     case .gate: .gate
@@ -35,7 +37,11 @@ private enum World: CaseIterable, Sendable {
         let y = 1 + dy * position.z
         let gap = self == .two ? abs(abs(x) - 1) < width / 2 : abs(x) < width / 2
         let field = self == .land || self == .uniform
-        let opening = field || (gap && y > 0 && y < 2.12)
+        // Same aperture at eye height, but cupboards have open air above
+        // them. A hand-drawn division in an empty room has no jambs at all.
+        let opening =
+          field || self == .plain || (self == .cupboards && y > 1.9)
+          || (gap && y > 0 && y < 2.12)
         let opaque = self == .closed || self == .picture || (self == .window && y < 0.85)
         let plane = position.z
         let ground = dy < 0 ? -1 / dy : Double.infinity
@@ -228,5 +234,62 @@ private struct Travel: FreeSpace {
         #expect((area.ceiling ?? 2) < 2 - area.error - bounded.error)
       }
     }
+  }
+}
+
+@Test(arguments: [-0.5, 0.5, 0.0, 1.7])
+func openingSurveyUsesTheWallInsteadOfTheDrawing(_ offset: Double) throws {
+  // Positive z stops short of the wall. Rotate the third drawing by 5°
+  // around a corner so its near edge misses the door in both angle and range.
+  let angle = offset == 0 ? Double.pi / 36 : 0
+  let ring = room.outline.map { p -> Flat in
+    let x = p.x + 4
+    return [x * cos(angle) - p.y * sin(angle) - 4, x * sin(angle) + p.y * cos(angle) + offset]
+  }
+  let drawn = AreaProposal(
+    id: "drawn", name: "Front", source: .drawn,
+    outline: ring, error: 0.08)
+  let front = try #require(drawn.confirmedByPersonPress(shown: drawn, at: 0))
+  let mission = Mission(scan: [front], mayFly: [front], heightLimit: 2.6)
+  for world in [World.open, .closed, .window, .cupboards, .plain, .glass, .mirror] {
+    var guide = MissionGuide(
+      mission: mission, halfExtents: [0.12, 0.06, 0.12], surveyOpenings: true)
+    var survey = OpeningSurvey()
+    for t in [1.0, 2.0] {
+      let (d, p) = world.scene(31, eye: t == 1 ? -0.2 : 0.2, at: t)
+      let seen = survey.observe(
+        d, picture: p, mission: mission, floor: 0,
+        kind: .door, profile: SimulatedWorld.profile, now: t)
+      guide.update(phase: .flying, areas: [], batteryPercent: 70, now: t)
+      guide.observeOpenings(seen, now: t)
+      if world != .open || t == 1 {
+        #expect(seen.isEmpty)
+        #expect(guide.question == nil)
+      }
+    }
+    guard world == .open else { continue }
+    let opening = try #require(guide.opening)
+    let q = try #require(guide.question)
+    #expect(abs(opening.centre.z) < 0.03)
+    #expect(abs(opening.outward.x) < 0.03)
+    #expect(guide.explorationMission?.mayFly == [front])
+    let shown = q.target.area
+    let signed = try #require(shown.confirmedByPersonPress(shown: shown, at: 3))
+    #expect(signed.includes([0, 1, -0.8]))
+    if offset > 0 {
+      #expect(!mission.allows([0, 1, 0], halfExtents: .zero))
+      #expect(signed.includes([0, 1, offset / 2]))
+      #expect(signed.includes([0, 1, offset + 0.12]))
+    }
+    let yes = MissionAnswer(questionID: q.id, choice: .scan)
+    let different = AreaProposal(
+      id: shown.id, name: shown.name, source: .found,
+      outline: [[-1, -1], [1, -1], [1, 0], [-1, 0]], error: shown.error,
+      floor: shown.floor, ceiling: shown.ceiling)
+    let changed = guide.answerOpening(yes, shown: different, pictureMs: 2000, now: 3)
+    #expect(!changed)
+    let accepted = guide.answerOpening(yes, shown: shown, pictureMs: 2000, now: 3)
+    #expect(accepted)
+    #expect(guide.requests.first?.target.area == shown && guide.mission == mission)
   }
 }
