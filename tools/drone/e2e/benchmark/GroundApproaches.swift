@@ -34,8 +34,8 @@ enum GroundApproaches {
     let height: Double
     let seed, pitch: Int
     let speed: Double
-    var angle: Double { pitch == -85 ? GroundStudy.nadir : Double(pitch) * .pi / 180 }
-    var distance: Double { pitch == -85 ? 0 : 0.94 * height }
+    var angle: Double { Double(pitch) * .pi / 180 }
+    var distance: Double { height / tan(-angle) }
   }
 
   static func expose(_ scene: Scene, _ object: String, _ time: Double, _ x: Double,
@@ -43,9 +43,9 @@ enum GroundApproaches {
     throws -> SpinScan.Keyframe
   {
     var key = GroundStudy.render(scene.floor, object, scene.seed, height, time, x, pitch: angle,
-      ahead: distance, surround: true)
+      ahead: distance, surround: false)
     var sensor = try VirtualCamera(seed: UInt64(seed))
-    if object == "blur" || scene.speed > 0 {
+    if object == "blur" || (time >= 8 && scene.speed > 0) {
       var previous = key
       previous.picture.time -= 0.1
       previous.depth.camera.position.z += scene.speed * 0.1
@@ -58,15 +58,15 @@ enum GroundApproaches {
     return key
   }
 
-  static func reference(_ s: Scene, index: Int, similar: Bool, codec: Codec) throws -> SpinScan.Keyframe {
+  static func reference(_ s: Scene, index: Int, codec: Codec) throws -> SpinScan.Keyframe {
     // The simulated phone has eight downward captures on a 10 cm
     // circle at 2.05 m. The aircraft pitch stop does not apply to it.
     let theta = Double(index) * .pi / 4
-    let x = similar ? 0.003 : 0.10 * sin(theta)
+    let x = 0.10 * sin(theta)
     let seed = s.seed * 73 + index
     var key = try expose(s, s.object == "moved" ? "mat" : "clean", 0.08 * Double(index + 1),
-      x, similar ? s.distance : -0.10 * cos(theta), similar ? s.angle : -Double.pi / 2,
-      similar ? s.height : 2.05, seed, codec)
+      x, -0.10 * cos(theta), -Double.pi / 2,
+      2.05, seed, codec)
     let original = key.depth.metres
     key.depth.width = 96
     key.depth.height = 54
@@ -85,86 +85,92 @@ enum GroundApproaches {
     return key
   }
 
-  static func trial(_ scene: Scene, _ scan: SpinScan, _ errors: [ErrorSample],
-    object: String, codec: Codec) throws -> (Double, Double, String, Int, Int, Double, Double, String)
-  {
-    var detector = LandingCheck(scan: scan, hardRangeLimit: 0.012)
-    var reduced = detector
-    var diagnostic = -1.0
+  static func estimate(_ key: SpinScan.Keyframe, _ e: ErrorSample, speed: Double) -> PoseEstimate {
+    guard let offset = e.offset, let rotation = e.rotation
+    else { return PoseEstimate(time: key.picture.time, state: .lost) }
+    var camera = key.depth.camera
+    camera.position += offset
+    camera.rotation = product(camera.rotation, rotation)
+    return PoseEstimate(time: key.picture.time, state: .locked, body: Pose(position: camera.position,
+      rotation: [0, 0, 0, 1]), camera: camera, velocity: [0, 0, -speed],
+      error: e.sigma, confidence: 0.9, velocityError: e.velocitySigma)
+  }
+
+  struct Results {
     var first = -1.0, age = -1.0
-    var history = LandingHistory()
-    var patch = -1.0
-    var patchCounts: [String: Int] = [:]
-    let pad = SpinPad(frames: Array(scan.keyframes.prefix(8)), home: .zero, limit: 0.012)
-    let reference = scan.keyframes.last!
-    let y = pad?.height(at: .zero) ?? .nan
-    let square = pad?.surface(centre: [0, y, 0], width: 0.40, top: scene.height + 0.4)
     var counts: [String: Int] = [:]
-    var maxCPU = 0, maxElapsed = 0
+    var cpu = 0, elapsed = 0, total = 0
+    var seen = 0, fits = 0, resolves = 0, mapped = 0, overlap = 0, unique = 0
+    var minWidth = 10.0, maxWidth = 0.0
+    var status: String {
+      first >= 0 ? "matched" : counts.keys.sorted().max { counts[$0]! < counts[$1]! }!
+    }
+
+    // Measure three necessary conditions independently on the reported
+    // pose. Use the maximum allowed match uncertainty for this diagnostic.
+    // The actual check projects again after fitting. These counts never
+    // enter a decision.
+    mutating func geometry(_ frame: CameraFrame, _ fix: PoseEstimate, _ age: Double,
+      _ pad: SpinPad?, _ bound: Double)
+    {
+      let profile = SimulatedWorld.profile
+      guard (0...0.15).contains(age), fix.preciseCameraLock(age: age),
+        let camera = fix.camera, let y = pad?.height(at: .zero) else { return }
+      let centre = SIMD3(0, y, 0)
+      let width = sqrt((profile.halfExtents * profile.halfExtents).sum()) + 0.08
+        + fix.sweepBound(age: age, speed: 0, braking: profile.fullStick!.braking,
+          wind: profile.wind) + 0.05 + bound
+      minWidth = min(minWidth, width)
+      maxWidth = max(maxWidth, width)
+      seen += 1
+      let shape = pad?.surface(centre: centre, width: width, top: camera.position.y + width)
+      let vertical = bound + 0.04 + (shape.map { $0.relief + $0.error } ?? 0.10)
+      let visible = LandingCoverage(frame: frame, pose: fix, centre: centre, halfWidth: width,
+        verticalError: vertical)?.full == true
+      let d = camera.position - centre
+      let forward = camera.padRotate([0, 0, -1])
+      let depth = -(forward * d).sum()
+      let f = min(Double(frame.width) * frame.lens.fx, Double(frame.height) * frame.lens.fy)
+      let enough = 0.002 * f * d.y / (sqrt((d * d).sum()) * depth) >= 0.15
+      if visible { fits += 1 }
+      if enough { resolves += 1 }
+      if shape != nil { mapped += 1 }
+      if visible && enough && shape != nil { overlap += 1 }
+    }
+  }
+
+  static func trial(_ scene: Scene, _ check: LandingCheck, _ errors: [ErrorSample],
+    _ pad: SpinPad?, _ bound: Double, object: String, codec: Codec) throws -> Results
+  {
+    var detector = check, result = Results()
     let start = scene.seed % (errors.count - 29)
     for i in 0..<30 {
       let e = errors[start + i]
-      let t = 2 + Double(i) / 10
+      let t = 8 + Double(i) / 10
       let d = scene.distance + scene.speed * (1.5 - Double(i) / 10)
       let key = try expose(scene, object, t, 0, d, scene.angle, scene.height,
         scene.seed * 73 + 10 + i, codec)
-      var fix = PoseEstimate(time: t, state: .lost)
-      if let offset = e.offset, let rotation = e.rotation {
-        var camera = key.depth.camera
-        camera.position += offset
-        camera.rotation = product(camera.rotation, rotation)
-        fix = PoseEstimate(time: t, state: .locked, body: Pose(position: camera.position,
-          rotation: [0, 0, 0, 1]), camera: camera, velocity: [0, 0, -scene.speed],
-          error: e.sigma, confidence: 0.9, velocityError: e.velocitySigma)
-      }
+      let fix = estimate(key, e, speed: scene.speed)
       let cpu = GroundStudy.cpuMicroseconds()
       let wall = DispatchTime.now().uptimeNanoseconds
-      let result = detector.observe(key.picture, pose: fix, now: t + e.age,
+      let item = detector.observe(key.picture, pose: fix, now: t + e.age,
         telemetry: Telemetry(receivedAt: t, flight: .flying), profile: SimulatedWorld.profile,
         map: Shaft(time: t), since: 1)
-      maxElapsed = max(maxElapsed, Int((DispatchTime.now().uptimeNanoseconds - wall) / 1000))
-      maxCPU = max(maxCPU, GroundStudy.cpuMicroseconds() - cpu)
-      counts[result.status.rawValue, default: 0] += 1
-      if first < 0, let proof = result.proofSince, result.view != nil, t + e.age <= 5 {
-        first = t + e.age - 2
-        age = t + e.age - proof
+      result.elapsed = max(result.elapsed, Int((DispatchTime.now().uptimeNanoseconds - wall) / 1000))
+      let used = GroundStudy.cpuMicroseconds() - cpu
+      result.cpu = max(result.cpu, used)
+      result.total += used
+      let reason = item.searchRejection > 0 ? "search-\(item.searchRejection)"
+        : item.firstVeto == 0 ? item.status.rawValue : "\(item.status.rawValue)-\(item.firstVeto)"
+      result.counts[reason, default: 0] += 1
+      if item.registered { result.unique += 1 }
+      result.geometry(key.picture, fix, e.age, pad, bound)
+      if result.first < 0, let proof = item.proofSince, item.view != nil, t + e.age <= 11 {
+        result.first = t + e.age - 8
+        result.age = t + e.age - proof
       }
-      // An independent, smaller diagnostic square reveals image failures
-      // hidden by the flight envelope. Never supply it to the guard.
-      if patch < 0, let square, let pad {
-        let comparison = LandingCheck.inspect(key.picture, pose: fix, now: t + e.age,
-          reference: reference, surface: square, drift: 0.012, pad: pad)
-        let failure = comparison.statistics.failure
-        let label = comparison.view == nil ? String(failure) : "clear"
-        patchCounts[label, default: 0] += 1
-        let proof = history.record(key.picture, now: t + e.age, area: comparison.view?.surface,
-          changed: failure >= 4)
-        if proof.since != nil && t + e.age <= 5 { patch = t + e.age - 2 }
-      }
-      if scene.object == "clean", diagnostic < 0 {
-        // Counterfactual sensor improvement on the same decoded pictures.
-        // Preserve lock outages and the recorded age. This track never
-        // enters the scored decision or the pilot.
-        var better = fix
-        if let offset = e.offset, let q = e.rotation {
-          var camera = key.depth.camera
-          camera.position += offset * 0.25
-          let v = q * (q.w < 0 ? -0.25 : 0.25) + SIMD4<Double>(0, 0, 0, 0.75)
-          camera.rotation = product(camera.rotation, v / sqrt((v * v).sum()))
-          better.camera = camera
-          better.body?.position = camera.position
-          better.error = max(0.01, e.sigma * 0.25)
-        }
-        let alternate = reduced.observe(key.picture, pose: better, now: t + e.age,
-          telemetry: Telemetry(receivedAt: t, flight: .flying), profile: SimulatedWorld.profile,
-          map: Shaft(time: t), since: 1)
-        if alternate.view != nil && t + e.age <= 5 { diagnostic = t + e.age - 2 }
-      }
-      if first >= 0 && patch >= 0 && (scene.object != "clean" || diagnostic >= 0) { break }
     }
-    let status = counts.keys.sorted().max { counts[$0]! < counts[$1]! }!
-    let reason = patchCounts.keys.sorted().max { patchCounts[$0]! < patchCounts[$1]! } ?? "depth"
-    return (first, age, first >= 0 ? "matched" : status, maxCPU, maxElapsed, diagnostic, patch, reason)
+    return result
   }
 
   static func run(_ mode: String, _ python: String, _ script: String) throws {
@@ -174,23 +180,41 @@ enum GroundApproaches {
     let errors = try JSONDecoder().decode([ErrorSample].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
     let scenes = try JSONDecoder().decode([Scene].self, from: Data(contentsOf: URL(fileURLWithPath: tasks)))
     guard errors.count >= 30 else { throw DroneFailure.unsupported }
+    // Conditional on obtaining a stopped high-quality fix. Use recorded
+    // perturbations here too. If there is no such fix report spin fallback.
+    let tight = errors.filter { $0.offset != nil && $0.sigma * 3 <= 0.05 && (0...0.15).contains($0.age) }
     let codec = try Codec("-", python, script, colour: true)
-    print("seed,floor,height,pitch,reference,speed,object,seconds,age,status,cpu,us,paired,reduced,patch,reason")
+    print("seed,floor,height,pitch,reference,speed,object,seconds,age,status,cpu,us,paired,total,seen,fits,resolves,mapped,overlap,unique,minWidth,maxWidth,counts")
     for scene in scenes {
-      var keys = try (0..<8).map { try reference(scene, index: $0, similar: false, codec: codec) }
-      if scene.reference == "similar" {
-        keys.append(try reference(scene, index: 8, similar: true, codec: codec))
-      }
+      let keys = try (0..<8).map { try reference(scene, index: $0, codec: codec) }
       let scan = SpinScan(vertices: [], triangles: [], keyframes: keys,
         launch: Pose(position: .zero, rotation: [0, 0, 0, 1]))
-      let result = try trial(scene, scan, errors, object: scene.object, codec: codec)
-      var paired = -1.0
-      if mode == "sequences" && scene.object != "clean" {
-        paired = try trial(scene, scan, errors, object: scene.object == "moved" ? "mat" : "clean",
-          codec: codec).0
+      let pad = SpinPad(frames: keys, home: .zero, limit: 0.012)
+      var detector = LandingCheck(scan: scan, hardRangeLimit: 0.012)
+      var bound = 0.012, source = "spin"
+      let empty = scene.object == "moved" ? "mat" : "clean"
+      if !tight.isEmpty && scene.reference == "climb" {
+        let key = try expose(scene, empty, 6, 0, 0, GroundStudy.nadir, 2.20, scene.seed * 73 + 9, codec)
+        let fix = estimate(key, tight[scene.seed % tight.count], speed: 0)
+        if detector.learnClimb(key.picture, pose: fix,
+          telemetry: Telemetry(receivedAt: 6, flight: .flying), since: 1) {
+          bound = fix.positionBound(age: 0)
+          source = "climb"
+        }
       }
-      print("\(scene.seed),\(scene.floor),\(scene.height),\(scene.pitch),\(scene.reference),\(scene.speed),"
-        + "\(scene.object),\(result.0),\(result.1),\(result.2),\(result.3),\(result.4),\(paired),\(result.5),\(result.6),\(result.7)")
+      func emit(_ object: String, _ r: Results, _ paired: Double) {
+        let counts = r.counts.keys.sorted().map { "\($0)=\(r.counts[$0]!)" }.joined(separator: "|")
+        print("\(scene.seed),\(scene.floor),\(scene.height),\(scene.pitch),\(source),\(scene.speed),"
+          + "\(object),\(r.first),\(r.age),\(r.status),\(r.cpu),\(r.elapsed),\(paired),"
+          + "\(r.total),\(r.seen),\(r.fits),\(r.resolves),\(r.mapped),\(r.overlap),\(r.unique),"
+          + "\(r.minWidth),\(r.maxWidth),\(counts)")
+      }
+      let r = try trial(scene, detector, errors, pad, bound, object: scene.object, codec: codec)
+      if scene.object != "clean" {
+        let pair = try trial(scene, detector, errors, pad, bound, object: empty, codec: codec)
+        emit(scene.object, r, pair.first)
+        if mode == "sample" { emit("clean", pair, -1) }
+      } else { emit(scene.object, r, -1) }
     }
     try codec.finish()
   }

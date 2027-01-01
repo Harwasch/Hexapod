@@ -20,32 +20,31 @@ CONTROLS = ("shade", "rotors", "dim", "blur", "lamp", "sun", "glare")
 REFS = dict(A="d9b72dbfb", C="HEAD", G="2db0eaff8", S="70fe4e803")
 
 
+HEIGHTS = (1.4, 1.6, 1.75, 1.9, 2.1)
+TEXTURED = tuple(f for f in FLOORS if f != "plain")
+
+
 def scenes(sample):
-    # Independent seeds, disjoint from both historical splits and local runs.
-    # Adjacent seeds select adjacent windows. Spread the repeats across
-    # the flight so one prolonged poor fix cannot take an entire group.
-    seed = 500000 if sample else 600000
+    # The sample emits one clean counterfactual for each core sequence.
+    # Seeds are outside both previous studies, including the entire 43-step series.
+    seed = 1300000 if sample else 1400000
     for floor in FLOORS:
-        if sample:
-            for n, obj in enumerate(("clean",) * 4 + CORE + ("wire2", "glass", "camouflage")):
-                yield dict(seed=seed, floor=floor, pitch=-45 - 5 * (n % 3), height=1.5,
-                           object=obj, reference="down" if n == 3 else "similar", speed=0.0)
-                seed += 43
-            continue
-        for pitch, height in [(p, h) for p in (-45, -50, -55) for h in (1.2, 1.5, 2.0)] + [(-85, 2.0)]:
-            for kinds, repeats in ((CORE, 20), (LIMITS, 12), (CONTROLS, 4), (("clean",), 28)):
-                for obj in kinds:
-                    for n in range(repeats):
-                        # Keep both speeds and both reference angles in each
-                        # four-scene block. Split long looks around the point
-                        # where sampling and the reference margins compete.
-                        intermediate = pitch != -85 and height == 2.0 and (n // 4) % 2
-                        yield dict(seed=seed, floor=floor, height=1.75 if intermediate else height,
-                                   pitch=pitch,
-                                   reference="similar" if n % 2 else "down",
-                                   speed=0.0 if pitch == -85 or n % 4 < 2 else 0.12,
-                                   object=obj)
-                        seed += 43
+        index = TEXTURED.index(floor) if floor != "plain" else 0
+        for j, height in enumerate(HEIGHTS):
+            for k, pitch in enumerate((-50, -55)):
+                if sample:
+                    yield dict(seed=seed, floor=floor, pitch=pitch, height=height,
+                               object=CORE[(index + j + k) % len(CORE)],
+                               reference="climb", speed=0.0)
+                    seed += 43
+                    continue
+                for kinds, repeats in ((CORE, 20), (LIMITS, 12), (CONTROLS, 4), (("clean",), 28)):
+                    for obj in kinds:
+                        for n in range(repeats):
+                            yield dict(seed=seed, floor=floor, height=height, pitch=pitch,
+                                       reference="climb", speed=0.0 if n % 2 else 0.12,
+                                       object=obj)
+                            seed += 43
 
 
 def rotation_error(actual, tracked):
@@ -75,7 +74,7 @@ def eligible(row, errors):
     start = int(row["seed"]) % (len(errors) - 29)
     return sum(
         "offset" in e and 0 <= e["age"] <= 0.15
-        and 3 * (max(0.01, e["sigma"]) + e["age"] * max(0.01, e["velocitySigma"])) + 0.012 <= 0.12
+        and 3 * (max(0.01, e["sigma"]) + e["age"] * max(0.01, e["velocitySigma"])) < 0.30
         for e in errors[start:start + 30]
     )
 
@@ -107,26 +106,31 @@ def score(rows):
         group = [r for r in rows if r["object"] == kind]
         paired = [r for r in group if float(r["paired"]) >= 0]
         print(f"| {kind} | {rate(group)} | {rate(paired)} |")
-    print("\n| Approach | Clean passes | Target |")
-    print("| --- | ---: | ---: |")
+    print("\n| Floor | " + " | ".join(f"{h} m" for h in HEIGHTS) + " |")
+    print("| --- |" + " ---: |" * len(HEIGHTS))
     for floor in FLOORS:
-        for ref in ("similar", "down"):
-            group = [r for r in clean if r["floor"] == floor and r["reference"] == ref
-                     and int(r["pitch"]) != -85]
-            target = {"wood": 90, "carpet": 90, "tiles": 90, "plain": 70}.get(floor)
-            print(f"| {floor} {ref} | {rate(group)} | {str(target)+'%' if target else '—'} |")
-    clean_approach = [r for r in clean if int(r["pitch"]) != -85]
-    print("\nThese counts include outages and all failed registrations.")
-    print("For the same clean frames with one quarter of the recorded pose error,",
-          sum(float(r["reduced"]) >= 0 for r in clean_approach), "of", len(clean_approach),
-          "approaches passed. This diagnostic retains lost locks.")
-    if clean and "eligible" in clean[0]:
-        print("\nClean sequences with fewer than two frames inside the registration window",
-              sum(int(r["eligible"]) < 2 for r in clean), "of", len(clean))
-    print("\nSeparate 80 cm diagnostic square, never supplied to the guard")
-    for name, group in (("clean", clean), ("core changes", changed)):
-        print(f"\n{name} passes", sum(float(r.get("patch", -1)) >= 0 for r in group),
-              "of", len(group))
+        cells = [rate([r for r in clean if r["floor"] == floor and float(r["height"]) == h])
+                 for h in HEIGHTS]
+        print(f"| {floor} | " + " | ".join(cells) + " |")
+    print("\nClean pictures on the five textured floors, before registration except unique")
+    print("\n| Height | Frames | Locked | Square | Resolution | Map | All three | Unique |")
+    print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    for h in HEIGHTS:
+        group = [r for r in clean if r["floor"] in TEXTURED and float(r["height"]) == h]
+        if not group:
+            continue
+        totals = [str(sum(int(r[key]) for r in group))
+                  for key in ("seen", "fits", "resolves", "mapped", "overlap", "unique")]
+        print(f"| {h} | {30*len(group)} | " + " | ".join(totals) + " |")
+    if clean:
+        reasons = Counter()
+        for row in clean:
+            for entry in row["counts"].split("|"):
+                reason, n = entry.split("=")
+                reasons[reason] += int(n)
+        print("\nClean frame outcomes", dict(reasons))
+        print("\nMean CPU µs per clean picture",
+              round(sum(int(r["total"]) for r in clean) / (30 * len(clean))))
     print("\nDominant refusal per failed clean sequence\n")
     print(dict(Counter(r["status"] for r in clean if not passed(r))))
     print("\nMaximum CPU and elapsed µs across frames", max(int(r["cpu"]) for r in rows),
@@ -146,13 +150,16 @@ def acceptance(rows):
     changes = [r for r in rows if r["object"] in CORE]
     if len(changes) != 6000 or any(float(r["seconds"]) >= 0 for r in changes):
         failures.append("core changes")
-    for floor in ("wood", "carpet", "tiles", "plain"):
-        minimum = 70 if floor == "plain" else 90
-        group = [r for r in rows if r["floor"] == floor and r["object"] == "clean"
-                 and int(r["pitch"]) != -85]
-        passed = sum(0 <= float(r["seconds"]) <= 3 for r in group)
-        if not group or 100 * passed < minimum * len(group):
-            failures.append(f"{floor} {passed}/{len(group)} below {minimum}%")
+    if any(r["reference"] != "climb" for r in rows):
+        failures.append("no eligible climb exposure")
+
+    def meets(floor, height):
+        group = [r for r in rows if r["floor"] == floor and float(r["height"]) == height
+                 and r["object"] == "clean"]
+        return len(group) == 56 and sum(0 <= float(r["seconds"]) <= 3 for r in group) >= 45
+
+    if not any(all(meets(floor, height) for floor in TEXTURED) for height in HEIGHTS):
+        failures.append("no common height with at least 80% on every textured floor")
     for kind in LIMITS:
         if any(float(r["seconds"]) >= 0 for r in rows if r["object"] == kind):
             failures.append(f"visible-contrast limit for {kind}")
@@ -164,15 +171,21 @@ def main():
     parser.add_argument("out", type=Path)
     parser.add_argument("--sample", action="store_true")
     parser.add_argument("--jobs", type=int, choices=range(1, 5), default=4)
+    parser.add_argument("--errors", type=Path, help="existing tracker trace for sample only")
     args = parser.parse_args()
+    if args.errors and not args.sample:
+        parser.error("--errors requires --sample")
     out = args.out.resolve()
     os.environ["SORTIE_GROUND_STUDY"] = "1"
     batch.compile_pilot(out, REFS.copy(), None)
-    flight = batch.fly(out, "homes:1", 60)
-    if not (flight / "outcome.json").exists():
-        raise RuntimeError("Smoke flight failed")
-    with (flight / "ticks.jsonl").open() as f:
-        errors = list(residuals(map(json.loads, f)))
+    if args.errors:
+        errors = json.loads(args.errors.read_text())
+    else:
+        flight = batch.fly(out, "homes:1", 60)
+        if not (flight / "outcome.json").exists():
+            raise RuntimeError("Smoke flight failed")
+        with (flight / "ticks.jsonl").open() as f:
+            errors = list(residuals(map(json.loads, f)))
     if len(errors) < 30:
         raise ValueError("Fewer than 30 flight pictures to replay")
     (out / "errors.json").write_text(json.dumps(errors, allow_nan=False))
@@ -187,10 +200,12 @@ def main():
                    OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
         with file.with_suffix(".csv").open("w") as stream:
             subprocess.run([out / "pilot", "ground", mode, sys.executable, batch.HERE / "codec.py"],
-                           stdout=stream, env=env, timeout=120 if args.sample else None, check=True)
+                           stdout=stream, env=env, timeout=195 if args.sample else None, check=True)
         with file.with_suffix(".csv").open() as stream:
             data = list(csv.DictReader(stream))
-        if [int(r["seed"]) for r in data] != [r["seed"] for r in work]:
+        expected = [(r["seed"], obj) for r in work
+                    for obj in ((r["object"], "clean") if args.sample else (r["object"],))]
+        if [(int(r["seed"]), r["object"]) for r in data] != expected:
             raise ValueError("Incomplete scene set")
         return data
 

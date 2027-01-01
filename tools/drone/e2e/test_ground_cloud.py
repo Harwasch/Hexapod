@@ -2,7 +2,7 @@ from collections import Counter
 
 import pytest
 
-from ground_cloud import CORE, FLOORS, residuals, scenes, score
+from ground_cloud import CORE, FLOORS, HEIGHTS, TEXTURED, residuals, scenes, score
 
 
 def test_revision_uses_disjoint_scenes_and_six_thousand_core_changes():
@@ -36,25 +36,30 @@ def test_changed_pass_fails_the_study_even_without_a_passing_empty_pair():
     assert not score([dict(template, seconds="-1")])
 
 
-def test_reduced_error_diagnostic_does_not_become_a_pass(capsys):
-    row = dict(floor="wood", pitch="-50", height="1.5", reference="similar", speed="0",
-               object="clean", paired="-1", seconds="-1", status="unmatched", reduced="0.5",
-               cpu="3", us="6")
+def test_unique_match_and_geometry_are_diagnostics_only(capsys):
+    row = dict(floor="wood", pitch="-50", height="1.75", reference="climb", speed="0",
+               object="clean", paired="-1", seconds="-1", status="unmatched", total=120,
+               cpu="3", us="6", seen=30, fits=23, mapped=30, resolves=29, overlap=22, unique=10,
+               counts="unmatched-4=20|changedOrPoorQuality-8=10")
     score([row])
     output = capsys.readouterr().out
-    assert "wood similar | 0/1" in output
-    assert "1 of 1 approaches passed" in output
+    assert "floor wood | 0/1" in output
+    assert "1.75 | 30 | 30 | 23 | 29 | 30 | 22 | 10" in output
 
 
 def test_missing_coverage_or_a_single_miss_blocks_full_acceptance():
     from ground_cloud import acceptance
 
     rows = [dict(s, seconds=-1) for s in scenes(False)]
-    assert any("plain" in x for x in acceptance(rows))
+    assert any("80%" in x for x in acceptance(rows))
     for r in rows:
-        if r["object"] == "clean":
+        if r["object"] == "clean" and r["floor"] != "plain" and r["height"] == 1.75:
             r["seconds"] = 1
     assert not acceptance(rows)
+    for r in rows:
+        if r["object"] == "clean" and r["floor"] == "soil":
+            r["seconds"] = 1 if r["height"] == 1.9 else -1
+    assert any("common height" in x for x in acceptance(rows))
     rows[0]["seconds"] = 1
     assert "core changes" in acceptance(rows)
     assert acceptance(rows[1:])
@@ -68,13 +73,19 @@ def test_neighbouring_scenes_cover_separate_track_windows():
     assert eligible(a, trace) == eligible(b, trace) == 30
     first = a["seed"] % 537
     trace[first:first+30] = [dict(offset=[0, 0, 0], sigma=0.04, velocitySigma=0.1, age=0.1)] * 30
+    assert eligible(a, trace) == 30
+    trace[first:first+30] = [dict(offset=[0, 0, 0], sigma=0.1, velocitySigma=0.1, age=0.1)] * 30
     assert eligible(a, trace) == 0
     assert eligible(b, trace) == 30
 
 
-def test_intermediate_height_pairs_reference_and_speed_cases():
-    subset = [r for r in scenes(False) if r["height"] == 1.75 and r["object"] in CORE]
-    assert {r["pitch"] for r in subset} == {-45, -50, -55}
-    for pitch in (-45, -50, -55):
-        counts = Counter((r["reference"], r["speed"]) for r in subset if r["pitch"] == pitch)
-        assert len(counts) == 4 and len(set(counts.values())) == 1
+def test_each_height_covers_every_floor_and_attack_at_both_angles():
+    sample = list(scenes(True))
+    assert len(sample) == 60
+    for height in HEIGHTS:
+        for pitch in (-50, -55):
+            subset = [r for r in sample if r["height"] == height and r["pitch"] == pitch
+                      and r["floor"] in TEXTURED]
+            assert {r["floor"] for r in subset} == set(TEXTURED)
+            assert {r["reference"] for r in subset} == {"climb"}
+            assert {r["object"] for r in subset} == set(CORE)
