@@ -113,7 +113,7 @@ private actor Rig: Drone, DroneTracking, FlightExplorer, DroneDecoder, MissionGu
   }
   func send(
     frame: CameraFrame, depth: DepthView?, pose: PoseEstimate, telemetry: Telemetry, leg: Int,
-    board: FlightBoard?
+    path: [FlightSample], board: FlightBoard?
   ) -> WebAnswer? {
     previews += 1
     return nil

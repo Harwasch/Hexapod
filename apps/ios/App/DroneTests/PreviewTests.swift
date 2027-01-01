@@ -24,6 +24,37 @@ import Testing
   #expect(budget.reserve(bytes: 1, frame: 8, now: 9, weak: false) == false)
 }
 
+@Test func previewCarriesTheWayBetweenPictures() throws {
+  let frame = CameraFrame(time: 10, width: 2, height: 2, luma: [1, 2, 3, 4], lens: testLens)
+  let depth = DepthView(
+    time: 10, width: 2, height: 2, metres: [1, 1, 1, 1], lens: testLens, camera: testPose,
+    relativeError: 0.02)
+  // Thirty positions a second for eight seconds, the last one this picture's own.
+  let path = (0...240).map { n in
+    FlightSample(leg: n < 60 ? 0 : 1, time: 2 + Double(n) / 30, camera: testPose, body: testPose)
+  }
+  func times(since: Int) throws -> [Int] {
+    let data = try #require(
+      PreviewPacket.make(
+        sensorID: UUID(), sequence: 1, leg: 1, epoch: 100, frame: frame, telemetry: sample(10),
+        pose: estimate(10), depth: depth, jpeg: Data([255, 216, 255, 217]), weak: false,
+        path: path, since: since))
+    let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let points = json["path"] as? [[String: Any]] ?? []
+    #expect(points.allSatisfy { ($0["body"] as? [Double])?.count == 7 })
+    return points.compactMap { $0["deviceMs"] as? Int }
+  }
+  let second = try times(since: 9000)
+  #expect(second.count == 4)
+  #expect(second.allSatisfy { (9001..<10000).contains($0) })
+  #expect(zip(second, second.dropFirst()).allSatisfy { $1 - $0 >= 200 })
+  // After lost pictures the whole way since the last one goes, as far as the server takes it.
+  let long = try times(since: -1)
+  #expect((17...20).contains(long.count) && long[0] >= 6000)
+  #expect(zip(long, long.dropFirst()).allSatisfy { $1 - $0 <= 300 })
+  #expect(try times(since: 9950).isEmpty)
+}
+
 @Test func previewMatchesReceiver() throws {
   let frame = CameraFrame(time: 1, width: 2, height: 2, luma: [1, 2, 3, 4], lens: testLens)
   var depth = DepthView(

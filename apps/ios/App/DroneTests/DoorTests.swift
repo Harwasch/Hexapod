@@ -59,7 +59,7 @@ private actor Page: DronePreview {
   }
   func send(
     frame: CameraFrame, depth: DepthView?, pose: PoseEstimate, telemetry: Telemetry, leg: Int,
-    board: FlightBoard?
+    path: [FlightSample], board: FlightBoard?
   ) -> WebAnswer? {
     guard let board else { return nil }
     boards.append((Int(frame.time * 1000), board))

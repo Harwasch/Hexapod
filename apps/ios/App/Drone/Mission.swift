@@ -21,9 +21,10 @@ struct DecodedPicture: Sendable {
 }
 
 protocol DronePreview: Sendable {
+  /// `path`: where the drone was measured on this leg, oldest first.
   func send(
     frame: CameraFrame, depth: DepthView?, pose: PoseEstimate,
-    telemetry: Telemetry, leg: Int, board: FlightBoard?) async -> WebAnswer?
+    telemetry: Telemetry, leg: Int, path: [FlightSample], board: FlightBoard?) async -> WebAnswer?
   /// What this phone has already decided. The server only hears of it.
   func decided(_ outcome: WebAnswer) async
   /// The last picture of a flight, on the ground, and whatever is still to be said about it.
@@ -978,10 +979,11 @@ actor DroneMission {
     sending = true
     let leg = display.flow.leg
     let board = talk.map { FlightBoard($0, areas: areas, question: asked) }
+    let path = Array(log.suffix(PreviewPacket.reach).filter { $0.leg == leg })
     Task {
       let answer = await preview.send(
         frame: observation.frame, depth: observation.depth, pose: observation.pose,
-        telemetry: observation.telemetry, leg: leg, board: board)
+        telemetry: observation.telemetry, leg: leg, path: path, board: board)
       sending = false
       if let answer, answer.leg == leg {
         await self.answer(

@@ -33,18 +33,25 @@ struct PreviewStart: Encodable, Sendable {
 }
 
 struct PreviewPacket: Encodable, Sendable {
+  struct Point: Encodable, Sendable {
+    let deviceMs: Int
+    let body: [Double]
+  }
+  /// Four seconds of positions at up to 60 a second.
+  static let reach = 240
   let sensorId: UUID
   let sequence, leg, capturedMs, deviceMs: Int
   let batteryPercent: Double?
   let flight: Telemetry.Flight
   let tracking: PoseEstimate.State
   var body, camera: [Double]?
+  var path: [Point]?
   var previewBase64: Data?
 
   static func make(
     sensorID: UUID, sequence: Int, leg: Int, epoch: Double,
     frame: CameraFrame, telemetry: Telemetry, pose: PoseEstimate, depth: DepthView?,
-    jpeg: Data?, weak: Bool
+    jpeg: Data?, weak: Bool, path: [FlightSample] = [], since: Int = -1
   ) -> Data? {
     guard (0...255).contains(leg), (0...Int(Int32.max)).contains(sequence),
       (0...9e12).contains(epoch), (0...9e12).contains(frame.time), frame.usable,
@@ -86,6 +93,18 @@ struct PreviewPacket: Encodable, Sendable {
         ]
       }
       packet.body = rigid(body)
+      // Five a second are enough to draw the way. Older than the last picture that arrived is
+      // already drawn, and the server takes at most four seconds.
+      var points = [Point]()
+      for sample in path.reversed() {
+        let at = Int((sample.time * 1000).rounded(.down))
+        guard at > since, ms - at <= 4000, points.count < 20 else { break }
+        guard (points.last?.deviceMs ?? ms) - at >= 200, sample.leg == leg, sample.body.sound
+        else { continue }
+        points.append(
+          Point(deviceMs: at, body: rigid(sample.body).map { ($0 * 1e5).rounded() / 1e5 }))
+      }
+      packet.path = points.isEmpty ? nil : points.reversed()
       packet.camera = rigid(camera)
       guard
         let patch = PlaceFrame(
@@ -110,6 +129,8 @@ actor PreviewSender: DronePreview {
   private var sensorID: UUID?
   private var sequence = 0
   private var busy = false
+  /// The last picture the server surely has.
+  private var arrived = -1
   private var slowUntil = 0.0
   private var published: FlightBoard?
   /// In order: how a yes ended comes after the yes.
@@ -200,7 +221,7 @@ actor PreviewSender: DronePreview {
 
   func send(
     frame: CameraFrame, depth: DepthView?, pose: PoseEstimate, telemetry: Telemetry, leg: Int,
-    board: FlightBoard?
+    path: [FlightSample], board: FlightBoard?
   ) async -> WebAnswer? {
     outcomes.removeAll {
       $0.answer.leg != leg || (telemetry.flight != .flying && $0.answer.passage == nil)
@@ -226,11 +247,12 @@ actor PreviewSender: DronePreview {
           sensorID: sensorID, sequence: sequence, leg: leg,
           epoch: Date().timeIntervalSince1970 - (now - frame.time), frame: frame,
           telemetry: telemetry,
-          pose: pose, depth: depth, jpeg: image, weak: slow),
+          pose: pose, depth: depth, jpeg: image, weak: slow, path: path, since: arrived),
         budget.reserve(bytes: body.count, frame: frame.time, now: now, weak: slow)
       else { return nil }
       sequence += 1
       _ = try await transport.send("POST", path: "/drone/versions", body: body, seconds: 3)
+      if image != nil { arrived = Int(frame.time * 1000) }
       if ProcessInfo.processInfo.systemUptime - begin > 1 { slowUntil = now + 10 }
       taken = image == nil ? nil : Int(frame.time * 1000)
     } catch {

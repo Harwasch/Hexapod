@@ -84,7 +84,8 @@ private struct Phone {
       depth: DepthView(
         time: now, width: 2, height: 2, metres: [1, 1, 1, 1], lens: testLens, camera: testPose,
         relativeError: 0.02),
-      pose: estimate(now), telemetry: sample(now, flight), leg: leg, board: board)
+      pose: estimate(now), telemetry: sample(now, flight), leg: leg, path: [],
+      board: board)
   }
 }
 

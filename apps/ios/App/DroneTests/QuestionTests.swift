@@ -82,7 +82,7 @@ private actor Web: DronePreview {
   init(_ change: (@Sendable (WebAnswer) -> WebAnswer)?) { self.change = change }
   func send(
     frame: CameraFrame, depth: DepthView?, pose: PoseEstimate, telemetry: Telemetry, leg: Int,
-    board: FlightBoard?
+    path: [FlightSample], board: FlightBoard?
   ) async -> WebAnswer? {
     guard let board else { return nil }
     boards.append(board)
