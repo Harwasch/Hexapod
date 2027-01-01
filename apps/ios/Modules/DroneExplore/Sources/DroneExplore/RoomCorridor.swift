@@ -12,7 +12,8 @@ struct RoomCorridor {
     guard box.sane, box.min() > 0, box.max() < 5 else { return }
     var closed = [Key: String]()
     let status: String
-    if map.clear(p, home, box) {
+    let currentRequired = kind != "quote" && !map.fits(p, box)
+    if !currentRequired && map.clear(p, home, box) {
       status = "clear"
     } else {
       status = !map.fits(p, box) ? "current" : !map.fits(home, box) ? "pad" : "route"
@@ -39,7 +40,8 @@ struct RoomCorridor {
             }
             // Volume.freeTravel permits leaving an existing obstacle
             // below us. The destination still has to pass Volume.fits.
-            if x >= leaving.x, x <= leavingHigh.x, z >= leaving.z, z <= leavingHigh.z,
+            if !currentRequired, x >= leaving.x, x <= leavingHigh.x, z >= leaving.z,
+              z <= leavingHigh.z,
               !(x >= end.x && x <= endHigh.x && z >= end.z && z <= endHigh.z)
             {
               continue

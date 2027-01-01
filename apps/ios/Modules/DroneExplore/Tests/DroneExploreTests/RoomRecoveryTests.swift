@@ -47,12 +47,12 @@ struct RoomRecoveryTests {
 
   @Test func sharpnessNeedsAFullStationaryPicture() {
     var exposure = RoomShutter()
-    #expect(!exposure.ready(time: 1, yaw: 0, pitch: 0, speed: 0))
-    #expect(!exposure.ready(time: 1.1, yaw: 0.02, pitch: 0, speed: 0))
-    #expect(!exposure.ready(time: 1.2, yaw: 0.02, pitch: 0, speed: 0))
-    #expect(!exposure.ready(time: 1.2, yaw: 0.02, pitch: 0, speed: 0))
-    #expect(exposure.ready(time: 1.5, yaw: 0.02, pitch: 0, speed: 0))
-    #expect(!exposure.ready(time: 1.6, yaw: 0.02, pitch: 0, speed: 0.04))
+    #expect(exposure.ready(time: 1, yaw: 0, pitch: 0, speed: 0) == false)
+    #expect(exposure.ready(time: 1.1, yaw: 0.02, pitch: 0, speed: 0) == false)
+    #expect(exposure.ready(time: 1.2, yaw: 0.02, pitch: 0, speed: 0) == false)
+    #expect(exposure.ready(time: 1.2, yaw: 0.02, pitch: 0, speed: 0) == false)
+    #expect(exposure.ready(time: 1.5, yaw: 0.02, pitch: 0, speed: 0) == true)
+    #expect(exposure.ready(time: 1.6, yaw: 0.02, pitch: 0, speed: 0.04) == false)
   }
 }
 
@@ -60,11 +60,11 @@ extension RoomRecoveryTests {
   @Test func threeAttemptsPerPlaceAndCellEvenAcrossAHold() {
     var tries = RoomAttempts()
     let k = Key(1, 3, -2)
-    for _ in 1...3 { #expect(tries.claim(k, from: .zero)) }
-    #expect(!tries.claim(k, from: [0.03, 0, -0.02]))
-    #expect(tries.claim(Key(1, 4, -2), from: .zero))
-    #expect(tries.claim(k, from: [0.5, 0, 0]))
-    #expect(!tries.claim(k, from: .zero))
+    for _ in 1...3 { #expect(tries.claim(k, from: .zero) == true) }
+    #expect(tries.claim(k, from: [0.03, 0, -0.02]) == false)
+    #expect(tries.claim(Key(1, 4, -2), from: .zero) == true)
+    #expect(tries.claim(k, from: [0.5, 0, 0]) == true)
+    #expect(tries.claim(k, from: .zero) == false)
   }
 
   @Test func waitingCannotBuyBackBatteryByRepeatingAPercentage() {
@@ -151,5 +151,14 @@ extension RoomRecoveryTests {
     #expect(RoomBaseline.range(at: p + Point(0, 0, 2), in: d) == nil)
     d.metres[40] = 0.4
     #expect(RoomBaseline.range(at: target, in: d) == false)
+  }
+}
+
+extension RoomRecoveryTests {
+  @Test func stayOnTheVerifiedBearingWhenTheFirstCornerIsCutShort() {
+    let home = Point(0, 1.26, 0)
+    let proposed = RoomPass.walls(home: home)[0]
+    #expect(RoomPass.canSweep(first: proposed, admitted: proposed.position))
+    #expect(!RoomPass.canSweep(first: proposed, admitted: home + Point(-0.72, 0, 0)))
   }
 }

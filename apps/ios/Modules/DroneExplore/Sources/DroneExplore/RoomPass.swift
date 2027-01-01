@@ -38,6 +38,13 @@ struct RoomPass {
   private var gapSince: Double?
   private var captureStarted = false
   private var wallSweep = false
+  private var sweepWalls: Bool?
+
+  // A backed-off launch station means we lost the planned baseline.
+  // Preserve the verified heading and use just the vertical sweep then.
+  static func canSweep(first: RoomView, admitted: Point) -> Bool {
+    (first.position - admitted).length <= 0.09
+  }
   private var nextBaseline = 0.0
   private let probeSpeed: Double
   var clock = RoomClock()
@@ -364,6 +371,7 @@ struct RoomPass {
     }
     if !testedLaunch, let latest, (0...0.5).contains(now - latest.time) {
       testedLaunch = true
+      print("ROOM_RANGE_CHECK", now, probeSpeed, box.x, box.y)
       // Use one missing launch range on an actual tracked bearing. Hold
       // heading fixed and try to regain the same pixel's depth after
       // reprojecting the point, without any translation on a weak fix.
@@ -387,7 +395,13 @@ struct RoomPass {
           var attempt = RoomBaseline(
             origin: p, tip: q, key: key, now: now, speed: probeSpeed, cause: .landmarks)
           attempt.landmark = target
-          guard admitted(attempt), attemptsAtCell.claim(key, from: p) else { continue }
+          guard admitted(attempt), attemptsAtCell.claim(key, from: p) else {
+            let full = sweep.stationBox(speed: max(0.05, probeSpeed))
+            print(
+              "ROOM_RANGE_VETO", now, key.x, key.y, key.z, full.x, full.y, map.fits(p, full),
+              map.fits(q, full), map.clear(p, home, full))
+            continue
+          }
           print("ROOM_BASE", now, "start", probeSpeed, key.x, key.y, key.z, p, q, "landmark")
           baseline = attempt
           break
@@ -525,7 +539,8 @@ struct RoomPass {
             // Sweep toward the next wall during an upper/lower tilt.
             // Keep the original or wider bearing if support runs out.
             let paired =
-              pass == 1 && completed.last.map { $0.node / 2 == v.node / 2 } == true
+              sweepWalls == true && pass == 1
+              && completed.last.map { $0.node / 2 == v.node / 2 } == true
               && (p - q).length <= 0.09 && abs(wrapped(v.yaw - yaw)) < 0.1
             for shift in paired ? [-0.10, 0.0, -0.24, 0.24] : [0.0, -0.24, 0.24] {
               for fraction in [1.0, 0.75, 0.5] {
@@ -541,6 +556,7 @@ struct RoomPass {
                 selection = i
                 proof = box
                 shutter = RoomShutter()
+                if sweepWalls == nil { sweepWalls = Self.canSweep(first: v, admitted: q) }
                 wallSweep = paired && shift == -0.10
                 captureStarted = false
                 best = .infinity
@@ -579,8 +595,10 @@ struct RoomPass {
     if delta.length <= 0.09, abs(error) < 0.045, abs(v.pitch - pitch) < 0.04 {
       if !captureStarted {
         captureStarted = true
-        deadline = max(deadline, now + 4)
-        progress = max(progress, now + 4)
+        // One settle window per moving camera axis, once per aim.
+        let settledBy = now + (sweepWalls == true ? 4 : 2)
+        deadline = max(deadline, settledBy)
+        progress = max(progress, settledBy)
       }
       reason = "capture"
       if shutter.ready(time: pose.time, yaw: yaw, pitch: pitch, speed: measured) {
