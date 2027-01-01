@@ -170,3 +170,23 @@ Replay limits each mask to 600 seconds, including waiting on its cache key.
 Set `--plan-timeout SECONDS` (live runs use `SORTIE_MASK_SECONDS`). A timeout
 reports layout, seed and current stage or patch coordinates, exits the worker
 with 124 and leaves no partial mask. The other folders continue.
+
+### Clipped planner replay on homes 2 and 6
+
+Clean export `ca0e617c4`, two identical synthetic exposures per comparison,
+confirmed starting room only. Home 2 completed in 11.844 s without a cache
+and 11.957 s creating one. Home 6 took 55.661 and 53.874 s. Each pair of
+outputs was byte-identical. Run `bash tools/drone/e2e/check_replay.sh --clipped`
+under the build gate to exercise both plans plus cache reuse and repair.
+
+The previous index from `4a75d8a07` timed out at 90 s on both clipped plans.
+It reported the upward face at (1.888, 0.850, −5.226) on plan 2 and the
+ceiling at (−2.440, 2.594, −5.134) on plan 6. Views of these far-room patches
+are tightly constrained by the doorway. The prior index split each group
+based on the first 64 samples, allowing a sorted sweep to crowd a single
+leaf. Fixed spatial splits and the tighter lower bound avoid that scan.
+
+The old-index clipped controls that completed (1 and 4) matched byte for
+byte. The linear search from `6359b1220` used the whole home. Its answers
+on 2 and 6 matched byte for byte under that same permission. Its quick
+completion does not establish a reference value for the room-only case.

@@ -1,5 +1,6 @@
 """Run with check_replay.sh against a clean archive and empty cache."""
 
+import argparse
 import json
 import os
 import subprocess
@@ -35,24 +36,30 @@ def run(binary, n, folder=None, room=False):
     return output
 
 
-def check(binary, n):
-    expected = run(binary, n)
+def check(binary, n, room=False):
+    expected = run(binary, n, room=room)
     assert json.loads(expected)["flight"]["room"]["surface"]["seen"] > 0
     folder = Path.cwd() / f"homes-{n}"
-    assert run(binary, n, folder) == expected
+    assert run(binary, n, folder, room) == expected
     (saved,) = folder.glob("*.mask")
     modified = saved.stat().st_mtime_ns
-    assert run(binary, n, folder) == expected
+    assert run(binary, n, folder, room) == expected
     assert modified == saved.stat().st_mtime_ns
     saved.unlink()
-    assert run(binary, n, folder) == expected
+    assert run(binary, n, folder, room) == expected
     assert saved.read_bytes() == (Path("shared") / saved.name).read_bytes()
     saved.write_bytes(b"incomplete")
-    assert run(binary, n, folder) == expected
+    assert run(binary, n, folder, room) == expected
     assert saved.read_bytes() == (Path("shared") / saved.name).read_bytes()
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--clipped", action="store_true")
+    args = parser.parse_args()
     replay = rescore.build(Path.cwd() / "clean")
     for plan in (1, 4):
         check(replay, plan)
+    if args.clipped:
+        for plan in (2, 6):
+            check(replay, plan, room=True)
