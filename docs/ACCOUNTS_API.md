@@ -172,7 +172,8 @@ sync retires unresolved keys. Guest keys remain separate. Off preserves legacy
 account erasure at the next eligible purge. On gives people seven days.
 
 Configure `INVITE_SMTP_HOST`, `INVITE_SMTP_PORT`, `INVITE_FROM` and an HTTPS
-`PUBLIC_WEB_BASE` for a trusted SMTP relay with implicit TLS. Development uses
+`PUBLIC_WEB_BASE` for a mail service with implicit TLS. Set `INVITE_SMTP_USER` and
+`INVITE_SMTP_PASSWORD` together when it asks for a login. Development uses
 a console sender for diagnostics only. Invitations require delivery. Delivery budgets per rolling day are
 `INVITE_ORGANIZATION_PER_DAY` (100), `INVITE_SENDER_PER_DAY` (30) and
 `INVITE_ADDRESS_PER_DAY` (10), including resends, refusals and place mail.

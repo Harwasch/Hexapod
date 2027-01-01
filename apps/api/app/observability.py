@@ -113,6 +113,9 @@ class Redactor:
                 settings.stripe_webhook_secret.get_secret_value()
                 if settings.stripe_webhook_secret
                 else None,
+                settings.invite_smtp_password.get_secret_value()
+                if settings.invite_smtp_password
+                else None,
                 settings.agent_write_token,
                 settings.api_handoff_secret,
                 settings.api_phone_key_hash,

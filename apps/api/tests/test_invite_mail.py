@@ -6,6 +6,7 @@ from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -137,3 +138,28 @@ def test_share_mail(api: TestClient, db: Session, relay: MagicMock, outcome: str
         assert letter["To"] == data["email"]
         assert letter.get_content().strip().endswith(f"https://example.com/scene.html#{scene.id}")
         assert api.post(V + "/invites", headers=owner, json=data).status_code == 429
+
+
+def test_mail_login(api: TestClient, relay: MagicMock, caplog: pytest.LogCaptureFixture) -> None:
+    owner = login(api, "a")
+    settings = state(api).settings
+    session = relay.return_value.__enter__.return_value
+    issue(api, owner, "b")
+    session.login.assert_not_called()
+    settings.invite_smtp_user = "mailer"
+    settings.invite_smtp_password = SecretStr("mail-secret")
+    session.reset_mock()
+    issue(api, owner, "c")
+    assert [call[0] for call in session.method_calls] == ["login", "send_message"]
+    session.login.assert_called_once_with("mailer", "mail-secret")
+    session.reset_mock()
+    session.login.side_effect = smtplib.SMTPAuthenticationError(535, b"mail-secret")
+    body = {"email": "d@example.com", "role": "viewer"}
+    refused = api.post(V + "/invites", headers=owner, json=body)
+    assert refused.status_code == 409 and refused.json()["code"] == "delivery_refused"
+    # Half a login is a mistake in the settings, not a service without one.
+    session.login.side_effect = None
+    settings.invite_smtp_password = None
+    assert api.post(V + "/invites", headers=owner, json=body).json()["code"] == "delivery_refused"
+    session.send_message.assert_not_called()
+    assert "mail-secret" not in refused.text + caplog.text + repr(settings)

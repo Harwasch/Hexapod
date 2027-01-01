@@ -52,10 +52,14 @@ class AddressRefusedError(DeliveryRefusedError):
 
 
 class SMTP:
-    """Local relay over verified TLS. Delivery failures never include message contents."""
+    """A mail service over verified TLS. Delivery failures never include message contents."""
 
-    def __init__(self, host: str, port: int, origin: str, site: str) -> None:
-        self.host, self.port, self.origin, self.site = host, port, origin, site
+    def __init__(self, settings: Settings) -> None:
+        if not settings.invite_smtp_host or not settings.invite_from:
+            raise DeliveryRefusedError()
+        self.host, self.port = settings.invite_smtp_host, settings.invite_smtp_port
+        self.origin, self.site = settings.invite_from, settings.public_web_base
+        self.user, self.password = settings.invite_smtp_user, settings.invite_smtp_password
 
     def send(self, email: str, secret: str) -> None:
         self.deliver(email, "Teloverse invitation", f"{self.site.rstrip('/')}/#invite={secret}")
@@ -91,6 +95,10 @@ class SMTP:
             with smtplib.SMTP_SSL(
                 self.host, self.port, context=ssl.create_default_context(), timeout=10
             ) as relay:
+                if self.user or self.password:
+                    if not self.user or not self.password:
+                        raise DeliveryRefusedError()
+                    relay.login(self.user, self.password.get_secret_value())
                 sending = True
                 relay.send_message(msg)
         except smtplib.SMTPRecipientsRefused as error:
@@ -113,12 +121,7 @@ class SMTP:
 
 def configured(settings: Settings) -> Sender:
     if settings.invite_smtp_host and settings.invite_from:
-        return SMTP(
-            settings.invite_smtp_host,
-            settings.invite_smtp_port,
-            settings.invite_from,
-            settings.public_web_base,
-        )
+        return SMTP(settings)
     if settings.is_production:
         raise DeliveryRefusedError()
     return ConsoleSender()

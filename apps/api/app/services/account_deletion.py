@@ -607,12 +607,7 @@ def deliver(
         if send:
             send(row.email, message)
         elif settings.invite_smtp_host and settings.invite_from:
-            relay = invite_mail.SMTP(
-                settings.invite_smtp_host,
-                settings.invite_smtp_port,
-                settings.invite_from,
-                settings.public_web_base,
-            )
+            relay = invite_mail.SMTP(settings)
             relay.deliver(row.email, "Teloverse account deletion", message)
         else:
             raise ConflictError("Configure the mail relay.")
