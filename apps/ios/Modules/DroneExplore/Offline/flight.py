@@ -61,6 +61,32 @@ def stage(work, simulator, compare):
   @inline(never) private func fly(_ explorer: isolated DroneExplorer) async throws {
     _ = await drone.connect()""",
     )
+    # Keep both the room geometry and the ground check synchronous.
+    begin = source.index(
+        "    let mission = try confirm()", source.index("  private func run(")
+    )
+    suspend = source.index("    if direction == nil { try await raw.begin(", begin)
+    resume = source.index("    try explorer.begin(", suspend)
+    end = source.index("    try await fly(explorer)", resume)
+    source = (
+        source[:begin]
+        + "    let mission = try initialise(start)\n"
+        + source[suspend:resume]
+        + """    try publish(start, mission, explorer)
+    try await fly(explorer)
+  }
+
+  @inline(never) private func initialise(_ start: Prepared) throws -> Mission {
+"""
+        + source[begin:suspend]
+        + """    return mission
+  }
+
+  @inline(never) private func publish(_ start: Prepared, _ mission: Mission, _ explorer: isolated DroneExplorer) throws {
+"""
+        + source[resume:end]
+        + source[end + len("    try await fly(explorer)\n") :]
+    )
     entry.write_text(source)
 
 
@@ -83,6 +109,7 @@ def main():
     )
     parser.add_argument("--version", choices=["before", "after"], default="after")
     parser.add_argument("--land-person", choices=["yes:4", "none"], default="yes:4")
+    parser.add_argument("--hold-cm", choices=[0, 5, 10, 20], type=int, default=10)
     parser.add_argument("--explorer", default="HEAD")
     parser.add_argument("--seconds", type=int, default=120)
     parser.add_argument("--homes", type=int, nargs="+", default=[1, 3])
@@ -153,6 +180,9 @@ def main():
         return
 
     variant = args.version if args.land_person == "yes:4" else args.version + "-silent"
+    if args.version == "after" and args.hold_cm != 10:
+        variant += f"-{args.hold_cm}cm"
+    os.environ["DRONE_HOLD_CM"] = str(args.hold_cm)
     out = root / variant / args.step
     out.mkdir(exist_ok=True, parents=True)
     if not (out / "pilot").exists():
