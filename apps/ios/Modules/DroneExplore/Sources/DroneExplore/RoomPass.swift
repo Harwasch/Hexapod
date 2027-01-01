@@ -47,7 +47,7 @@ struct RoomPass {
   }
   private var nextBaseline = 0.0
   private let probeSpeed: Double
-  private let probeEnabled, joint: Bool
+  private let probeEnabled, joint, surfaceDetail: Bool
   private var selectedLook: RoomView?
   private var sparse = RoomLook.Shortage()
   private(set) var hint: String?
@@ -71,7 +71,8 @@ struct RoomPass {
     return views
   }
 
-  init(home: Point) {
+  init(home: Point, surfaceDetail: Bool = false) {
+    self.surfaceDetail = surfaceDetail
     let env = ProcessInfo.processInfo.environment
     let speed = RoomLook.probe(env["DRONE_HOLD_CM"])
     probeEnabled = speed != nil
@@ -333,7 +334,7 @@ struct RoomPass {
     // Rehearse a level transit as well as the requested photograph.
     // With stereo live, tipping down in transit can draw a floor band
     // across the launch columns before reaching a second station.
-    let levelTransit = joint && completed.isEmpty && pass == 1
+    let levelTransit = joint && !surfaceDetail && completed.isEmpty && pass == 1
     if let cause = episodes.active, cause.group == "B",
       episodes.record(cause, at: now) == .retrace, let prior = behind
     {
@@ -509,7 +510,14 @@ struct RoomPass {
       }
       if pending.isEmpty {
         print("ROOM_END", now, pass, completed.count)
-        guard let detail = planner.plan(sketch, map: map, detailAfter: completed),
+        guard
+          let detail = planner.plan(
+            sketch, map: map, detailAfter: completed, surfaceDetail: surfaceDetail,
+            station: { q in
+              RoomFlight.reversible(p, q, home: home, map: map, box: box)
+                && ((q - p).length <= 0.09
+                  || map.stationError(at: q, currentBound: bound) <= 2 * Key.size)
+            }),
           !detail.views.isEmpty
         else {
           reason = "complete"

@@ -133,3 +133,25 @@ extension RoomFlightTests {
     #expect(map.state(missing) == .unknown)
   }
 }
+
+extension RoomFlightTests {
+  @Test func detailRepairsVerticalAndOverheadPairs() throws {
+    let plan = try makePlan()
+    for (point, normal, pitch) in [
+      (Point(0, 0, -2), Point(0, 0, 1), 0.0),
+      (Point(0, 1, -1), Point(0, -1, 0), Double.pi / 4),
+    ] {
+      let patch = RoomPatch(centre: point, normal: normal, area: 1)
+      let a = RoomView(node: 0, position: .zero, yaw: 0, pitch: pitch, hits: [0])
+      let b = RoomView(node: 1, position: Point(0.85, 0, 0), yaw: 0, pitch: pitch, hits: [0])
+      func selected(_ views: [RoomView], _ earlier: [RoomView], visible: Bool = true) -> [Int] {
+        plan.surfaceViews(views, [patch], after: earlier) { _, _ in visible }.map(\.node)
+      }
+      #expect(selected([a, b], [a]) == [1])
+      #expect(selected([a, b], [a, b]).isEmpty)
+      #expect(selected([b], [a], visible: false).isEmpty)
+      #expect(selected([a], [a]).isEmpty)
+      #expect(selected([a, b], []).count == 2)
+    }
+  }
+}

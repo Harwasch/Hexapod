@@ -37,6 +37,7 @@ struct RoomTour {
   // obstacles. Even an optimistic shortcut must respect the whole permission.
   func solve(
     _ patches: [RoomPatch], detailAfter: [RoomView]? = nil, coveredBy: [RoomView] = [],
+    surfaceDetail: Bool = false, station: (Point) -> Bool = { _ in true },
     clear: (Point, Point) -> Bool,
     visible: (RoomPatch, Point) -> Bool
   ) -> RoomRoute? {
@@ -72,7 +73,19 @@ struct RoomTour {
       }
       i += 1
     }
-    var views = candidates(points, patches, visible)
+    let spatial = surfaceDetail && detailAfter != nil && !wide
+    if spatial {
+      // Reuse the actual overview baselines, even off the nominal lattice.
+      for v in detailAfter ?? []
+      where !points.contains(where: { ($0 - v.position).length < 0.14 })
+        && connects(home, v.position)
+      {
+        links[0].append(points.count)
+        links.append([0])
+        points.append(v.position)
+      }
+    }
+    var views = candidates(points, patches, visible, spatial: spatial, station: station)
     if !coveredBy.isEmpty {
       var first = [Int: RoomView]()
       var done = Set<Int>()
@@ -91,7 +104,12 @@ struct RoomTour {
       }
       for i in views.indices { views[i].hits.removeAll(where: done.contains) }
     }
-    let selected = detailAfter.map { detail(views, patches, after: $0) } ?? cover(views, patches)
+    let selected =
+      detailAfter.map {
+        spatial
+          ? surfaceViews(views, patches, after: $0, visible: visible)
+          : detail(views, patches, after: $0)
+      } ?? cover(views, patches)
     let ordered = RoomRoute.order(selected, from: home, rate: turnRate)
     var path = [home]
     var previous = 0
@@ -141,12 +159,12 @@ struct RoomTour {
 
   private func candidates(
     _ points: [Point], _ patches: [RoomPatch],
-    _ visible: (RoomPatch, Point) -> Bool
+    _ visible: (RoomPatch, Point) -> Bool, spatial: Bool, station: (Point) -> Bool
   ) -> [RoomView] {
     func tile(_ p: Point) -> SIMD2<Int> { SIMD2<Int>((p.flat / 5).rounded(.down)) }
     let bins = Dictionary(grouping: patches.indices, by: { tile(patches[$0].centre) })
     var views = [RoomView]()
-    for (i, p) in points.enumerated() {
+    for (i, p) in points.enumerated() where !spatial || station(p) {
       var local = [Int]()
       for x in -1...1 {
         for z in -1...1 {
@@ -160,9 +178,10 @@ struct RoomTour {
           }
         }
       }
-      for pitch in [-1.45, -0.78, 0.0, 0.96] where profile.gimbalRange.contains(pitch) {
-        for k in 0..<(pitch < -1 ? 2 : 4) {
-          let yaw = Double(k) * .pi / 2
+      let tilts = spatial ? [-1.32, -0.81, -0.4, 0, 0.43, 0.9] : [-1.45, -0.78, 0.0, 0.96]
+      for pitch in tilts where profile.gimbalRange.contains(pitch) {
+        for k in 0..<(pitch < -1 ? 2 : spatial ? 8 : 4) {
+          let yaw = Double(k) * .pi / (spatial && pitch >= -1 ? 4 : 2)
           let right = Point(cos(yaw), 0, sin(yaw))
           let front = Point(sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch))
           let up = right.cross(front)

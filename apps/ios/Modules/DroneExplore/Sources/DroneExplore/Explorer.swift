@@ -218,14 +218,14 @@ public actor DroneExplorer: DroneExploring {
     }
     if trackerAware, profile.simulated, pass == nil,
       let mode = ProcessInfo.processInfo.environment["DRONE_ROOM_TOUR"],
-      mode == "1" || mode == "2", let plan,
+      mode == "1" || mode == "2" || mode == "3", let plan,
       let planner = RoomTour(mission: plan.mission, profile: profile, launch: scan.launch.position, roof: true),
       !planner.wide
     {
       var sketch = RoomSketch()
       for frame in scan.keyframes { sketch.observe(frame.depth) }
       room = RoomFlight(planner: planner, sketch: sketch, map: fresh.volume)
-      if mode == "2" { room?.revised = RoomPass(home: planner.home) }
+      if mode != "1" { room?.revised = RoomPass(home: planner.home, surfaceDetail: mode == "3") }
     }
     survey = fresh
     self.profile = profile
