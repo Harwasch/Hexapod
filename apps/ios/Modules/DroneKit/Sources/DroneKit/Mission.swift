@@ -183,10 +183,15 @@ public struct FoundArea: Sendable, Equatable, Codable, Identifiable {
   public enum Kind: String, Sendable, Codable { case room, level, building, ground, doorway, gate, gap }
   public let area: AreaProposal
   public let kind: Kind
-  public let coverage, batteryPercent: Double
+  /// `batteryPercent` is for a flight to this area alone. `travelPercent` is the part of it that is
+  /// the way there and back, which areas next to each other share.
+  public let coverage, batteryPercent, travelPercent: Double
   public var id: String { area.id }
-  public init(area: AreaProposal, kind: Kind, coverage: Double, batteryPercent: Double) {
-    (self.area, self.kind, self.coverage, self.batteryPercent) = (area, kind, coverage, batteryPercent)
+  public init(area: AreaProposal, kind: Kind, coverage: Double, batteryPercent: Double,
+    travelPercent: Double = 0)
+  {
+    (self.area, self.kind, self.coverage) = (area, kind, coverage)
+    (self.batteryPercent, self.travelPercent) = (batteryPercent, travelPercent)
   }
 }
 

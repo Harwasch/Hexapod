@@ -303,3 +303,35 @@ private struct Grid: MissionMap {
     #expect(!spansX || !spansZ)
   }
 }
+
+/// The way there is 10 of the 12 percent. Rooms the drone flies on into share it.
+@Test func areasThatTouchShareOneWayThere() throws {
+  func room(_ id: String, _ x: Double, travel: Double = 10) -> FoundArea {
+    FoundArea(area: found(id, x: x).area, kind: .room, coverage: 0, batteryPercent: 2 + travel,
+      travelPercent: travel)
+  }
+  let row = [room("a", 0), room("c", 4, travel: 14), room("b", 2)]
+  #expect(row.flightPercent == 2 * 3 + 14)
+  #expect([room("a", 0), room("far", 30)].flightPercent == 24)
+  #expect([FoundArea]().flightPercent == 0)
+
+  let m = Mission(scan: row.map { press($0.area) }, mayFly: [press(proposal())], heightLimit: 4)
+  var events = MissionEvents()
+  #expect(events.changes(row, mission: m, now: 1, batteryPercent: 20).isEmpty)
+  #expect(events.changes(row, mission: m, now: 2, batteryPercent: 19) == [.batteryShort])
+}
+
+@Test func thePlanCountsASharedWayOnce() {
+  func room(_ id: String, _ x: Double) -> FoundArea {
+    FoundArea(area: found(id, x: x).area, kind: .room, coverage: 0, batteryPercent: 45,
+      travelPercent: 30)
+  }
+  let near = [room("a", 0), room("b", 2), room("c", 4)]
+  let apart = [room("a", 0), room("b", 20), room("c", 40)]
+  for (areas, next) in [(near, ["a", "b", "c"]), (apart, ["a", "b"])] {
+    let m = Mission(scan: areas.map { press($0.area) }, mayFly: [press(proposal())], heightLimit: 4)
+    var g = MissionGuide(mission: m, halfExtents: h)
+    g.update(phase: .flying, areas: areas, batteryPercent: 90, now: 0)
+    #expect(g.plan.next == next)
+  }
+}
