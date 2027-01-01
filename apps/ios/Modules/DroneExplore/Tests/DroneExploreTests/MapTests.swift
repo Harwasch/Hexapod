@@ -25,7 +25,9 @@ import Testing
   let w = SimulatedWorld()
   var s = Survey(volume: Volume(space: w.space, launch: w.launch.position))
   let camera = SimulatedWorld.pose(at: Point(0, 1, 0), yaw: 0)
-  func see(_ time: Double, _ z: Float) {
+  func see(_ time: Double, _ z: Float, from shift: Double = 0) {
+    var camera = camera
+    camera.position.z += shift
     s.observe(
       measured(
         time: time, width: 1, height: 1, metres: [z], lens: SimulatedWorld.lens,
@@ -41,6 +43,10 @@ import Testing
   for t in [0, 1, 2, 3, 4] { see(Double(t), 2) }
   #expect(s.volume.state(near) == .solid)
   see(5, 2)
+  #expect(s.volume.state(near) == .solid)
+  see(6, 2, from: 0.3)
+  #expect(s.volume.state(near) == .solid)
+  see(7, 2, from: 0.6)
   #expect(s.volume.state(near) == .free)
 }
 

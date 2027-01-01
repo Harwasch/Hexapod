@@ -6,6 +6,18 @@ extension Key {
   var bit: UInt64 { 1 << Int(((x & 3) << 4) | ((z & 3) << 2) | (y & 3)) }
 }
 
+/// Keep the classification with the page, including when it goes cold.
+/// Only a band over previously clear air can be cleared by one better ray.
+struct RayOrigin: Sendable, Codable {
+  let position: Point
+  let bound: Double
+}
+
+private struct Recheck: Sendable, Codable {
+  var fringe: Double?
+  var witnesses = [RayOrigin]()
+}
+
 /// 2.56 m pages. An entirely observed clear 64 cm cube takes one bit.
 /// Mixed cubes refine to 16 cm without propagating evidence to neighbours.
 private struct Tile: Codable, Sendable {
@@ -17,6 +29,7 @@ private struct Tile: Codable, Sendable {
   }
   var clear: UInt64 = 0
   var fine: [Int: Block] = [:]
+  private var rechecks: [Int: Recheck] = [:]
 
   func read(_ k: Key) -> Int8 {
     if clear & (1 << k.block) != 0 { return 1 }
@@ -24,7 +37,9 @@ private struct Tile: Codable, Sendable {
     return b.open & k.bit != 0 ? 1 : b.solid & k.bit != 0 ? -1 : 0
   }
 
-  mutating func vote(_ k: Key, solid: Bool) {
+  mutating func vote(
+    _ k: Key, solid: Bool, band: Double?, origin: RayOrigin?, through: Double?
+  ) {
     let flag: UInt64 = 1 << k.block
     if clear & flag != 0 {
       if !solid { return }
@@ -33,12 +48,37 @@ private struct Tile: Codable, Sendable {
     }
     let bit = k.bit
     var b = fine[k.block] ?? Block()
+    let index = k.block * 64 + bit.trailingZeroBitCount
     if solid {
+      // Any endpoint or mesh hit dominates, in either arrival order.
+      if let band, b.open & bit != 0 || rechecks[index]?.fringe != nil {
+        rechecks[index] = Recheck(fringe: min(band, rechecks[index]?.fringe ?? .infinity))
+      } else {
+        rechecks[index] = nil
+      }
       b.open &= ~bit
       b.solid |= bit
       b.once &= ~bit
       b.twice &= ~bit
+    } else if b.solid & bit != 0, let origin {
+      var check = rechecks[index] ?? Recheck()
+      let clearer = (through ?? .infinity) < (check.fringe ?? 0)
+      if !clearer {
+        // A second pixel or hovering frame cannot supply another baseline.
+        guard check.witnesses.allSatisfy({
+          ($0.position - origin.position).length >= 0.18 + $0.bound + origin.bound
+        }) else { return }
+        if check.witnesses.count < 2 {
+          check.witnesses.append(origin)
+          rechecks[index] = check
+          return
+        }
+      }
+      rechecks[index] = nil
+      b.open |= bit
+      b.solid &= ~bit
     } else if b.solid & bit == 0 || b.twice & bit != 0 {
+      if b.solid & bit != 0 { rechecks[index] = nil }
       b.open |= bit
       b.solid &= ~bit
     } else if b.once & bit == 0 {
@@ -119,7 +159,9 @@ struct Tiles: Sendable {
     failed.insert(id)
   }
 
-  mutating func vote(_ key: Key, solid: Bool) {
+  mutating func vote(
+    _ key: Key, solid: Bool, band: Double? = nil, origin: RayOrigin? = nil, through: Double? = nil
+  ) {
     let id = key.tile
     if hot[id] == nil {
       if failed.contains(id) { return }
@@ -131,7 +173,8 @@ struct Tiles: Sendable {
         hot[id] = tile
       }
     }
-    hot[id, default: Tile()].vote(key, solid: solid)
+    hot[id, default: Tile()].vote(
+      key, solid: solid, band: band, origin: origin, through: through)
   }
 
   mutating func focus(near position: Point) {

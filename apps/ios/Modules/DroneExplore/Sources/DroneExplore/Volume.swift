@@ -61,11 +61,13 @@ struct Volume: FreeSpace {
     return n > 0 ? .free : .solid
   }
 
-  mutating func mark(_ key: Key, solid: Bool) {
+  mutating func mark(
+    _ key: Key, solid: Bool, band: Double? = nil, origin: RayOrigin? = nil, through: Double? = nil
+  ) {
     if !solid, allowed[key.column] == nil {
       allowed[key.column] = space.allows(key.centre.flat, margin: Key.size / sqrt(2))
     }
-    evidence.vote(key, solid: solid)
+    evidence.vote(key, solid: solid, band: band, origin: origin, through: through)
     if solid {
       firstRange.removeValue(forKey: key)
       weak.remove(key)
@@ -438,6 +440,10 @@ struct Survey: Sendable {
     let axis = view.camera.rotate(.init(0, 0, -1))
     var free = Set<Key>()
     var blocked = Set<Key>()
+    var hits = Set<Key>()
+    var bands = [Key: Double]()
+    var through = [Key: Double]()
+    let origin = spin ? nil : RayOrigin(position: p, bound: bound)
     // Decimation drops the last row of an even-sized nadir image, the
     // only returns covering the near edge at the mechanical pitch limit.
     let detailed = spin || (axis.y < -0.94 && (p - volume.launch).length < 2.5)
@@ -498,15 +504,27 @@ struct Survey: Sendable {
             sightings[hit] = Sight(direction: unit)
           }
         }
+        let error = distance * (2 * view.relativeError) + bound
         var s = 0.0
         while s < edge {
-          free.insert(Key(p + unit * s))
+          let cell = Key(p + unit * s)
+          free.insert(cell)
+          // The conservative free portion must extend past the farthest
+          // corner of this cell, not merely clip its near face.
+          if !spin, volume.state(cell) == .solid,
+            (cell.centre - p).length + Key.size * sqrt(3) / 2 < edge
+          {
+            through[cell] = min(through[cell] ?? .infinity, error)
+          }
           s += Key.size * 0.65
         }
         blocked.insert(hit)
+        if !spin { hits.insert(hit) }
         s = edge
         while s <= distance * (1 + 2 * view.relativeError) + bound {
-          blocked.insert(Key(p + unit * s))
+          let cell = Key(p + unit * s)
+          blocked.insert(cell)
+          if !spin { bands[cell] = min(bands[cell] ?? .infinity, error) }
           s += Key.size * 0.5
         }
       }
@@ -544,11 +562,13 @@ struct Survey: Sendable {
       if !spin { volume.recent.insert(k) }
     }
     for key in free where !blocked.contains(key) {
-      volume.mark(key, solid: false)
+      volume.mark(key, solid: false, origin: origin, through: through[key])
       volume.weak.remove(key)
     }
     for key in candidates where !blocked.contains(key) { volume.agree(key, from: p) }
-    for key in blocked { volume.mark(key, solid: true) }
+    for key in blocked {
+      volume.mark(key, solid: true, band: hits.contains(key) ? nil : bands[key])
+    }
     volume.evidence.focus(near: p)
   }
 }
