@@ -15,8 +15,17 @@ extension Mission {
   public func canPropose(_ target: AreaProposal, halfExtents h: SIMD3<Double>,
     property: [AreaProposal] = []) -> Bool
   {
+    guard h.x.isFinite, h.y.isFinite, h.z.isFinite, h.min() >= 0, h.max() <= 10
+    else { return false }
+    guard respectsLimits(target, property: property) else { return false }
+    return mayFly.contains { joins(target, $0.proposal, box: Self.swept(h)) }
+  }
+
+  /// A visible opening need not fit the airframe. Asking still requires
+  /// the same property, exclusion and height checks as proposing a route.
+  func respectsLimits(_ target: AreaProposal, property: [AreaProposal]) -> Bool {
     guard isConfirmed, target.source == .found, target.isValid, let floor = target.floor,
-      let ceiling = target.ceiling, h.min() >= 0, h.max() <= 10, ceiling <= heightLimit
+      let ceiling = target.ceiling, ceiling <= heightLimit, property.allSatisfy(\.isValid)
     else { return false }
     for hole in avoid {
       let margin = target.error + hole.error
@@ -25,8 +34,7 @@ extension Mission {
       if target.meets(hole.proposal, within: margin) { return false }
     }
     let lots = property + (mayFly + scan).filter { $0.source == .parcel }.map(\.proposal)
-    guard lots.isEmpty || lots.contains(where: { $0.encloses(target) }) else { return false }
-    return mayFly.contains { joins(target, $0.proposal, box: Self.swept(h)) }
+    return lots.isEmpty || lots.contains(where: { $0.encloses(target) })
   }
 
   /// The guard keeps the whole drone inside one outline at a time. So somewhere it must fit in both,
