@@ -25,10 +25,12 @@ def stage(work, simulator, compare):
     source = entry.read_text()
     changes = {
         "  private var surface: Surface?": "  private let sharp = SharpJudge()\n  private var surface: Surface?",
-        "      try direction?.checkpoint(i)": """      try direction?.checkpoint(i)
-      sharp.sample(snapshot.state.truth, tick:i,
-        scoring:direction != nil && snapshot.state.flight == .flying && i % 5 == 0,
-        original:surface,footprint:room)""",
+        # Use F's existing synchronous tick. Keep the async flight loop
+        # identical to the previous room trial, including its raw score.
+        "    let arriving = pending.first?.due == i ? pending.removeFirst() : nil": """    sharp.sample(state.truth, tick:i,
+      scoring:direction != nil && state.flight == .flying && i % 5 == 0,
+      original:surface,footprint:room)
+    let arriving = pending.first?.due == i ? pending.removeFirst() : nil""",
         "let area = Area(site.lot)": "let area = Area(site.startingRoom)",
         "    room = RoomCoverage(plan, site: site, mission: mission)": """    room = RoomCoverage(plan, site: site, mission: mission)
     if let z = site.world.doorway?.z, var clipped = surface {
@@ -43,50 +45,6 @@ def stage(work, simulator, compare):
         if source.count(old) != 1:
             raise ValueError(old)
         source = source.replace(old, new)
-    # Keep SIMD values and large optional scores out of the Swift async
-    # frame. Check the compiled binary with F's unmodified memory gate.
-    for start, stop, method, call in [
-        (
-            "    if let z = site.world.doorway?.z, var clipped",
-            "    if ceiling != nil {",
-            "clipRoom()",
-            "    clipRoom()",
-        ),
-        (
-            "      sharp.sample(",
-            "      let finished = airborne",
-            "judge(_ i: Int)",
-            "      judge(i)",
-        ),
-    ]:
-        begin = source.index(start)
-        end = source.index(stop, begin)
-        helper = (
-            "  @inline(never) private func "
-            + method
-            + " {\n"
-            + source[begin:end]
-            + "  }\n"
-        )
-        source = source[:begin] + call + "\n" + source[end:]
-        where = source.index("  private var snapshot: Snapshot!")
-        source = source[:where] + helper + source[where:]
-    # The snapshot pointer also spilled beyond the end of run's async
-    # frame on Swift 6.2. Isolate both actor hops in a small async call.
-    step = "snapshot = await drone.stepSnapshot("
-    if source.count(step) != 2:
-        raise ValueError("unexpected simulation steps")
-    source = source.replace(step, "await advance(explorer, ")
-    where = source.index("  private var snapshot: Snapshot!")
-    source = (
-        source[:where]
-        + """
-  @inline(never) private func advance(_ explorer: isolated DroneExplorer, _ dt: Double) async {
-    snapshot = await drone.stepSnapshot(dt)
-  }
-"""
-        + source[where:]
-    )
     entry.write_text(source)
 
 

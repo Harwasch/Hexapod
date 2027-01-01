@@ -15,11 +15,11 @@ final class SharpJudge {
   func sample(_ e: Exposure, tick: Int, scoring: Bool, original: Surface?, footprint: RoomCoverage?)
   {
     defer { last = (e.time, e.camera) }
-    guard scoring, let last, e.time > last.time else { return }
     if surface == nil {
       surface = original
       room = footprint
     }
+    guard scoring, let last, e.time > last.time else { return }
     let dot = abs((last.camera.rotation * e.camera.rotation).sum())
     let rate = 2 * acos(min(1, dot)) / (e.time - last.time)
     let pixels = 3840 * SimulatedWorld.lens.fx / 120 * (e.velocity.norm / 0.5 + rate)
