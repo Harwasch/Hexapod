@@ -77,7 +77,26 @@ def compile_pilot(out, refs, image, walls="same"):
         shutil.copy2(binary, out / "pilot")
 
 
-def fly(out, key, seconds, readings="realistic", *, story=None, layout=1, owner=None):
+def landing_policy(value):
+    if value in ("none", "no") or (
+        re.fullmatch(r"yes:[0-9]+(?:\.[0-9]+)?", value)
+        and math.isfinite(float(value[4:]))
+    ):
+        return value
+    raise ValueError("Expected yes:SECONDS, no or none")
+
+
+def fly(
+    out,
+    key,
+    seconds,
+    readings="realistic",
+    *,
+    story=None,
+    layout=1,
+    owner=None,
+    land_person=None,
+):
     site, seed = key.split(":")
     if not re.fullmatch(r"[a-z][a-z-]*", site) or not seed.isdecimal():
         raise ValueError("Invalid flight name")
@@ -86,12 +105,19 @@ def fly(out, key, seconds, readings="realistic", *, story=None, layout=1, owner=
     if folder.exists() and (story or (folder / "scene.json").exists()):
         raise ValueError("Use a fresh directory for a recorded flight")
     walls = wall_mode.read(out)
+    person = folder / "land-person.json"
+    if land_person is not None:
+        landing_policy(land_person)
+        if survey:
+            raise ValueError("Landing needs a guarded flight")
     script = folder / "owner.json"
     if owner and (
         story or survey or site not in {"home", "homes", "doorway", "lowlight", "glass"}
     ):
         raise ValueError("The scripted owner needs a guarded room flight")
     if (folder / "outcome.json").exists():
+        if (json.loads(person.read_text()) if person.exists() else None) != land_person:
+            raise ValueError("Use a fresh directory for a different landing answer")
         if (json.loads(script.read_text()) if script.exists() else None) != owner:
             raise ValueError("Use a fresh directory for a different owner")
         wall_mode.record(folder, walls)
@@ -119,8 +145,11 @@ def fly(out, key, seconds, readings="realistic", *, story=None, layout=1, owner=
         OMP_NUM_THREADS="1",
         OPENBLAS_NUM_THREADS="1",
     )
-    for field in ("REPLAY", "STORY", "ARCHIVE", "LAYOUT", "OWNER"):
+    for field in ("REPLAY", "STORY", "ARCHIVE", "LAYOUT", "OWNER", "LAND_PERSON"):
         env.pop("SORTIE_" + field, None)
+    if land_person is not None:
+        env["SORTIE_LAND_PERSON"] = land_person
+        person.write_text(json.dumps(land_person))
     if owner:
         env["SORTIE_OWNER"] = ",".join(owner)
         script.write_text(json.dumps(owner))
@@ -146,6 +175,71 @@ def fly(out, key, seconds, readings="realistic", *, story=None, layout=1, owner=
         ).returncode
     print("ended", folder.name, code, "walls", walls, flush=True)
     return folder
+
+
+def landing_row(folder, ending):
+    """Show the answering prompt and link the complete history, including withdrawals."""
+    script = folder / "land-person.json"
+    if not script.exists():
+        if ending.proof == "person":
+            raise ValueError("Missing landing script")
+        return None
+    policy = landing_policy(json.loads(script.read_text()))
+    events = json.loads((folder / "landing.json").read_text())
+    asked = answered = down = pending = None
+    count = 0
+    last = -math.inf
+    for event in events:
+        kind, now = event["kind"], event["time"]
+        x, y, z = event["place"]
+        if (
+            not last <= now <= ending.last
+            or not all(map(math.isfinite, (x, y, z)))
+            or down
+        ):
+            raise ValueError("Invalid landing event")
+        last = now
+        if kind == "touchdown":
+            down = event
+        elif (
+            kind == "ask"
+            and not pending
+            and not (answered and answered["kind"] == "yes")
+        ):
+            count += 1
+            pending = event
+            if not answered:
+                asked = asked or event
+        elif kind == "withdraw" and pending:
+            pending = None
+        elif kind in ("yes", "no") and pending and policy != "none":
+            delay = 0.5 if policy == "no" else max(0.5, float(policy[4:]))
+            should_tap = policy != "no" and event.get("clear") is True
+            if (
+                now < pending["time"] + delay
+                or (kind == "yes") != should_tap
+                or math.dist((x, z), pending["place"][::2]) > 0.3
+            ):
+                raise ValueError("Invalid landing answer")
+            asked, answered, pending = pending, event, None
+        else:
+            raise ValueError("Unexpected landing event")
+    yes = answered and answered["kind"] == "yes"
+    if bool(yes) != (ending.proof == "person") or (
+        yes and ending.descent != answered["time"]
+    ):
+        raise ValueError("Answer does not match guard landing")
+    if bool(down) != (ending.status == "landed"):
+        raise ValueError("Touchdown does not match flight")
+
+    def point(event):
+        if not event:
+            return "—"
+        place = ", ".join(f"{v:.2f}" for v in event["place"])
+        return f"{event['time']:.2f} s ({place})"
+
+    response = f"{answered['kind']} {point(answered)}" if answered else "—"
+    return f"| [{folder.name}]({folder.name}/landing.json) | {policy} | {count} | {point(asked)} | {response} | {point(down)} |"
 
 
 def score(folder):
@@ -266,6 +360,7 @@ def report(out, keys, stall):
     actions = {}
     diagnostics = {}
     endings = {}
+    personal = []
     quality = [
         "| Flight | Readings | No gain | Views/min | " + precision.HEADER + " |",
         "|---|---|" + "---:|" * 9,
@@ -279,6 +374,8 @@ def report(out, keys, stall):
             if s:
                 if "doors" in refs and not (out / name / "owner.json").exists():
                     raise ValueError("Missing required owner record")
+                if row := landing_row(out / name, s["end"]):
+                    personal.append(row)
                 diagnostics[name] = losses.analyze(
                     out / name, required="ground" in refs
                 )
@@ -323,6 +420,17 @@ def report(out, keys, stall):
             parked.append(name)
         if s["idle"] > stall:
             stalled.append(name)
+    if personal:
+        lines += [
+            "",
+            "## Clear to land?",
+            "",
+            "Aircraft time and true x, y, z in metres. Last answered question or first unanswered question. Links include every event.",
+            "",
+            "| Flight | Script | Asked | Question | Answer | Touchdown |",
+            "|---|---|---:|---|---|---|",
+            *personal,
+        ]
     lines += [
         "",
         *activity.overview(actions, endings),
@@ -391,6 +499,12 @@ def main():
     )
     parser.add_argument("--seconds", type=int)
     parser.add_argument(
+        "--land-person",
+        type=landing_policy,
+        metavar="yes:SECONDS|no|none",
+        help="Simulated local answer to Clear to land? Default silence. Use explicit none to log the wait.",
+    )
+    parser.add_argument(
         "--owner",
         type=doors.policy,
         help="Ordered door choices: yes,no,none,late-yes. Later doors get no answer.",
@@ -445,6 +559,8 @@ def main():
         for k in keys
     ):
         parser.error("Use --owner with guarded room flights")
+    if args.land_person and (survey or straight):
+        parser.error("--land-person needs a guarded flight")
     if args.ground and (survey or straight):
         parser.error("Ground checks need a guarded flight")
     refs = {key: getattr(args, key) for key in (*"ACGS", "ground")}
@@ -455,7 +571,12 @@ def main():
         list(
             pool.map(
                 lambda key: fly(
-                    out, key, args.seconds, args.readings, owner=args.owner
+                    out,
+                    key,
+                    args.seconds,
+                    args.readings,
+                    owner=args.owner,
+                    land_person=args.land_person,
                 ),
                 keys,
             )

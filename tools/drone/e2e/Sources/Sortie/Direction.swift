@@ -365,7 +365,9 @@ struct LandingAudit: Encodable {
     // during identical guard replay. A clear-looking map alone cannot
     // prove the landing. The stricter guard also requires a live view.
     self.shaftAge = shaftAge
-    if input.carriedProof == true {
+    if input.command == .landHere {
+      evidence = "person"
+    } else if input.carriedProof == true {
       evidence = "carried proof"
     } else if input.mapOnly == false && input.hasView && decision.action == .land
       && decision.helpReason == nil

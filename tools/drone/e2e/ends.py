@@ -124,6 +124,15 @@ class Ending:
         elif not audit and t.get("reason"):
             self.who += " · " + t["reason"]
         proof = audit.get("evidence", "unknown")
+        if proof == "person":
+            if (
+                audit.get("latch") != "operatorLand"
+                or self.action != "land"
+                or audit.get("overrideReason")
+            ):
+                raise ValueError("Invalid personal landing confirmation")
+            self.proof = "person"
+            return
         if t.get("help") == "landingSiteUnverified" and proof != "no LandingView":
             proof = "unverified"
         if proof == "registered picture":

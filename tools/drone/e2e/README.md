@@ -710,6 +710,22 @@ ground check below to connect it. A forced descent can still use ordinary LAND. 
 column distinguishes forceLand. A battery latch can precede an emergency
 override, so read both latch and descent columns.
 
+Use `batch.py --land-person yes:4` for a simulated local observer who
+looks after four seconds. `no` taps Wait after half a second. `none`
+records the wait in silence. Omit the flag for the original silent run
+without extra log files. Use separate output directories.
+
+The question requires a stationary landing request refused for unverified
+ground. Moving over 30 cm sideways or losing the refusal cancels the
+question. The earliest answer is after half a second. The observer checks
+the true simulator launch footprint (one metre square) down to the floor
+at the tap. An obstruction means Wait, with five seconds before asking
+again. One clear answer sends FlightGuard’s `.landHere` once. It cannot
+confirm a later protection request or cancel an accepted descent.
+`landing.json` records all questions, withdrawals, answers and touchdown
+with aircraft time and true positions. The Ends table distinguishes
+personal confirmation from registered picture evidence.
+
 Read an existing guarded output directory without rebuilding or flying.
 
 ```sh

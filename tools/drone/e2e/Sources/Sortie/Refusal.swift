@@ -12,7 +12,7 @@ struct GuardInputs {
   let now, appAt: Double
   let pose: PoseEstimate
   let telemetry: Telemetry
-  let command: FlightGuardCore.OperatorCommand
+  var command: FlightGuardCore.OperatorCommand
   let budget: ReturnBudget
   let profile: DroneProfile
   var mapOnly, carriedProof: Bool?

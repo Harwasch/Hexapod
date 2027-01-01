@@ -258,6 +258,7 @@ final class LossFlight {
   private let audit = Audit()
   private let metre: MetreLog?
   private let direction: DirectionLog?
+  private let person: LandingPerson?
   private let mode: DeliveryMode
   private var order = PhoneOrder()
   #if SORTIE_ROUTE || SORTIE_GROUND
@@ -287,6 +288,7 @@ final class LossFlight {
     self.site = site
     self.directory = directory
     metre = try MetreLog(directory)
+    person = try ProcessInfo.processInfo.environment["SORTIE_LAND_PERSON"].map(LandingPerson.init)
     direction = try DirectionLog(directory, site: site)
     sensor = try VirtualCamera(
       seed: site.world.seed, without: ProcessInfo.processInfo.environment["SORTIE_WITHOUT"] ?? "")
@@ -472,6 +474,7 @@ final class LossFlight {
       input.lastClearAge = lastClear.map { state.now - $0.time }
       input.lastClearSquare = lastClear?.square
     #endif
+    person?.update(&input, wish: wish, state: state, applied: applied, launched: launch != nil)
     let decision = input.apply(&guardCore, wish)
     #if SORTIE_GROUND
       guard !decision.mapOnly else { throw DroneFailure.refused("Missing pad picture requirement") }
@@ -662,6 +665,9 @@ final class LossFlight {
       remaining: state.telemetry.batteryPercent, coarse: plan.coarse, close: plan.close,
       landingError: (state.truth.body.position - site.world.launch.position).norm,
       surface: surface?.coverage, last: last, truncated: truncated, delivery: mode.rawValue)
+    if let person {
+      try encoder.encode(person.events).write(to: URL(fileURLWithPath: directory + "/landing.json"))
+    }
     try encoder.encode(outcome).write(to: URL(fileURLWithPath: directory + "/outcome.json"))
   }
 }
