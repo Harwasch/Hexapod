@@ -279,6 +279,7 @@ public struct FlightGuardCore: Sendable {
         if journey.length > Self.blindLimit { hoverAt = nil }
       }
       if hoverAt == nil { journey = .zero }
+      wander.braking = profile.fullStick?.braking ?? 0
       wander.steered(dt)
     }
     blindSpeed = .zero
@@ -744,7 +745,7 @@ public struct FlightGuardCore: Sendable {
     }
     if tracked, flying, !coarse, let p = pose.body?.position { flown.add(pose.time, p) }
     standAt = candidate && flying && !coarse ? pose.body?.position : nil
-    if let p = standAt { wander.add(pose.time, p, error: pose.positionBound(age: 0)) }
+    if let p = standAt { wander.add(pose.time, p, error: pose.positionBound(age: 0), age: time - pose.time) }
     // Told to stand still and carried off half a metre: down. Ahead of every
     // early return, so no veto and no wait can hide it. Without a firm place,
     // fixes half a second apart must agree, gaps between or not.
@@ -2050,9 +2051,13 @@ private struct CameraOutage: Sendable {
 /// What carries the aircraft besides its own commands, from the places the
 /// camera put it at in the last 20 seconds, through any number of losses.
 struct ProvedDrift: Sendable {
-  private var places = [(time: Double, position: SIMD3<Double>, error: Double,
-    steered: SIMD3<Double>, asked: SIMD3<Double>, command: SIMD3<Double>)]()
-  private var steered = SIMD3<Double>.zero, asked = SIMD3<Double>.zero
+  /// Own travel as commanded 0, 0.05 ... 2 s before the picture.
+  private typealias Own = [(steered: SIMD3<Double>, asked: SIMD3<Double>)]
+  private var places = [(time: Double, position: SIMD3<Double>, error: Double, own: Own, reach: Double)]()
+  private var clock = 0.0, steered = SIMD3<Double>.zero, asked = SIMD3<Double>.zero
+  private var trail = [(time: 0.0, steered: SIMD3<Double>.zero, asked: SIMD3<Double>.zero, speed: 0.0)]
+  /// The braking every stopping distance counts with.
+  var braking = 0.6
   /// Commanded velocity in the world, and whether it only leans on the wind.
   var command = SIMD3<Double>.zero
   var leaning = false
@@ -2061,18 +2066,36 @@ struct ProvedDrift: Sendable {
   }
 
   mutating func steered(_ dt: Double) {
+    guard dt > 0 else { return }
     if leaning { steered += command * dt } else { asked += command * dt }
+    clock += dt
+    trail.append((clock, steered, asked, command.length))
+    trail.removeAll { $0.time < clock - 3 }
   }
-  mutating func add(_ time: Double, _ p: SIMD3<Double>, error: Double) {
+  private func own(_ back: Double) -> (steered: SIMD3<Double>, asked: SIMD3<Double>) {
+    let at = clock - back
+    guard let i = trail.lastIndex(where: { $0.time <= at }) else { return (trail[0].steered, trail[0].asked) }
+    guard i + 1 < trail.count else { return (trail[i].steered, trail[i].asked) }
+    let (a, b) = (trail[i], trail[i + 1]), part = (at - a.time) / (b.time - a.time)
+    return (a.steered + (b.steered - a.steered) * part, a.asked + (b.asked - a.asked) * part)
+  }
+  /// `age` is how old the picture is that gave the place.
+  mutating func add(_ time: Double, _ p: SIMD3<Double>, error: Double, age: Double = 0) {
     guard time > (places.last?.time ?? -.infinity) else { return }
     // Five places a second are enough, but the newest always counts.
     if places.count > 1, time - places[places.count - 2].time < 0.2 { places.removeLast() }
-    places.append((time, p, error, steered, asked, command))
+    // It coasts no longer than the guard's own stop from the fastest command.
+    // What moves it after that is wind.
+    let fastest = trail.map(\.speed).max() ?? 0
+    places.append((time, p, error, (0...40).map { own(max(0, age) + Double($0) * 0.05) },
+      0.35 + fastest / (2 * max(0.1, braking))))
     places.removeAll { $0.time < time - 20 }
   }
   /// Fastest steady speed on each axis that fits the places, newest first,
-  /// with both stated errors, the 9 % scale error of a command and the 0.35 s
-  /// until it takes effect. A planned step may have gone any part of its way.
+  /// with both stated errors, the 9 % scale error of a command and the time
+  /// until it takes effect, the same at both places. So a single refused step
+  /// in flight is no stop, and no number of them adds up: only the two ends
+  /// count. A planned step may have gone any part of its way.
   /// A pair that cannot fit ends the search: the wind was another one then.
   /// The pair that proves the most drift sets the bound, because an older calm
   /// may fit too and would hide a wind that has just begun. Zero unless the
@@ -2084,13 +2107,15 @@ struct ProvedDrift: Sendable {
       var lo = -Double.infinity, hi = Double.infinity, sure = 0.0
       for old in places.dropLast().reversed() {
         let dt = last.time - old.time
-        // Of the newest command anything from nothing to 0.35 s is missing.
-        let lag = 0.175 * (last.command[i] - old.command[i])
-        let own = last.steered[i] - old.steered[i] - lag
-        let step = (last.asked[i] - old.asked[i]) / 2
-        let net = last.position[i] - old.position[i] - own - step
-        let error = last.error + old.error + 0.09 * abs(own) + abs(step) + abs(lag)
-        let a = (net - error) / dt, b = (net + error) / dt
+        var least = Double.infinity, most = -Double.infinity, leant = 0.0
+        let reach = Int((max(last.reach, old.reach) / 0.05).rounded(.up))
+        for (new, was) in zip(last.own, old.own).prefix(reach + 1) {
+          let own = new.steered[i] - was.steered[i], step = new.asked[i] - was.asked[i]
+          (least, most) = (min(least, own + min(0, step)), max(most, own + max(0, step)))
+          leant = max(leant, abs(own))
+        }
+        let net = last.position[i] - old.position[i], error = last.error + old.error + 0.09 * leant
+        let a = (net - most - error) / dt, b = (net - least + error) / dt
         if a > hi || b < lo { break }
         (lo, hi) = (max(lo, a), min(hi, b))
         if max(lo, -hi) > sure { (sure, out[i]) = (max(lo, -hi), lo > 0 ? hi : lo) }

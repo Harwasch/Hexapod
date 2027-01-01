@@ -35,6 +35,8 @@ private struct Flight {
   var slip = 0.0
   /// Added to the controller alone, and a packet without its speed.
   var misread = 0.0, silent = false
+  /// Ticks until a stick is answered, and the most it can brake.
+  var delay = 0, brake = Double.infinity, queue = [Double](), own = 0.0
   init(area: AreaProposal = rectangle()) {
     var profile = testProfile
     profile.flightSeconds = 2400
@@ -64,7 +66,11 @@ private struct Flight {
     proofs?.tilt(d.gimbalPitch, 0.05)
     command = .none
     // Full stick is 1 m/s and 1 rad/s here.
-    v = wind + d.sticks.right * c + d.sticks.forward * s
+    let asked = d.sticks.right * c + d.sticks.forward * s
+    queue.append(asked)
+    let due = queue.count > delay ? queue[queue.count - 1 - delay] : 0
+    own = delay == 0 ? due : own + max(-brake / 20, min(brake / 20, (due - own) / 2))
+    v = wind + own
     w = d.sticks.right * s - d.sticks.forward * c
     climb = d.sticks.up
     y += climb / 20
@@ -242,6 +248,134 @@ private struct Flight {
     d.add(t, [0.2 * (t < 8 ? t : 16 - t), 0, 0], error: 0.03)
   }
   #expect(d.drift.x < -0.15 && d.drift.x > -0.25, "\(d.drift)")
+}
+
+/// A refused step in flight is no stop: the travel under way is our own, not
+/// wind. Places come from a picture that is older than the command.
+private func coast(leg: Double, refused: Int, every: Int = 99, wind: Double = 0, from: Double = 99,
+  delay: Double = 0.15, age: Double = 0.2, until end: Double = 7) -> (calm: Double, found: Double?) {
+  var d = ProvedDrift(), x = 0.0, v = 0.0, old = [Double](), seen = [(Double, Double)]()
+  var calm = 0.0, found: Double?
+  for i in 0..<Int(end * 20) {
+    let t = Double(i) / 20, step = i - 60
+    d.steered(0.05)
+    seen.append((t, x))
+    let k = i - Int((age * 20).rounded())
+    if k >= 0 { d.add(seen[k].0, [seen[k].1, 0, 0], error: 0.03, age: age) }
+    if t < from { calm = max(calm, abs(d.drift.x)) } else if found == nil, abs(d.drift.x) > wind / 2 { found = t - from }
+    // A leg of two seconds from 1 s on, with steps refused at its end.
+    let flies = i >= 20 && step < 0 && !(step >= -8 - refused && (step + 8 + refused) % every < refused)
+    d.command = [flies ? leg : 0, 0, 0]
+    old.append(d.command.x)
+    let due = i - Int((delay * 20).rounded())
+    v += ((due >= 0 ? old[due] : 0) - v) * 0.5
+    x += (v + (t >= from ? wind : 0)) * 0.05
+  }
+  return (calm, found)
+}
+
+@Test(arguments: [0.1, 0.3, 0.47]) func driftCountsNoCoasting(leg: Double) {
+  for refused in [0, 1, 2, 7] { for every in [99, 2 * max(1, refused)] { for age in [0.1, 0.2] {
+    let run = coast(leg: leg, refused: refused, every: every, age: age)
+    #expect(run.calm == 0, "leg \(leg) refused \(refused) every \(every) age \(age): \(run.calm)")
+  } } }
+}
+
+/// A wind that begins in that pause is found as soon as after a clean stop.
+@Test(arguments: [0.06, 0.12, 0.2]) func driftFindsTheWindAfterARefusedStep(wind: Double) {
+  for from in [2.6, 3.0, 3.3] {
+    let clean = coast(leg: 0.47, refused: 0, wind: wind, from: from)
+    let short = coast(leg: 0.47, refused: 1, wind: wind, from: from)
+    let still = coast(leg: 0, refused: 0, wind: wind, from: from)
+    #expect(short.found != nil && short.found! <= (still.found ?? 0) + 0.2, "\(from) \(still) \(clean) \(short)")
+  }
+}
+
+/// A leg of 1.5 s, one or more refused steps in it, then a stop in a small
+/// space. What comes then begins exactly at the first refused step.
+private struct Pause {
+  var wind = 0.0, gust = 99.0, onset = 0.0, refused = 1, every = 99.0, closed = false, brake = 1.5, leg = 0.4, delay = 3
+  var seen: ((inout Flight, Double) -> Void)?
+  struct Out: CustomStringConvertible {
+    var land: Double?, near = 9.0, rest = 0.0, leans = 0, peak = 0.0, told = 0
+    var description: String {
+      String(format: "LAND %.2f near %.2f rest %.2f peak %.2f leans %d told %d", land ?? -1, near, rest, peak, leans, told)
+    }
+  }
+  func fly(_ end: Double = 14, wall: Double = 1.2) -> Out {
+    var a = Flight(), out = Out(), ticks = 0
+    (a.delay, a.brake) = (delay, brake)
+    let go = 3.0, stop = 4.5, first = 4.2
+    while a.t < end {
+      let since = a.t - first + 1e-9
+      a.space.tight = since >= 0 && since.truncatingRemainder(dividingBy: every) < Double(refused) * 0.05 - 1e-6
+      a.wind = since >= onset && since < onset + gust ? wind : 0
+      if since >= 0 { ticks += 1; if closed { a.space.upwind = a.x - 0.2 } }
+      // The wall is where the aircraft would have come to rest, plus `wall`.
+      if since < 0 { a.space.wall = 20 } else if ticks == 1 { a.space.wall = a.x + 0.15 + wall; a.space.upwind = -20 }
+      if since >= 0 { seen?(&a, since) }
+      let d = a.tick(.init(phase: .explore, velocity: a.t >= go && a.t < stop ? [leg, 0, 0] : .zero))
+      out.peak = max(out.peak, abs(a.own))
+      if since >= 0 {
+        // Where it would be after the slowest descent, if LAND came now.
+        out.near = min(out.near, a.space.wall - 0.1 - a.x)
+        if d.sticks.right != 0 { out.leans += 1 }
+        if d.helpReason == .somethingBelow { out.told += 1 }
+      }
+      if d.action == .land {
+        out.land = since
+        out.near = min(out.near, a.space.wall - 0.1 - a.x - max(0, a.wind) * (1.5 + 1 / 0.25))
+        break
+      }
+    }
+    out.rest = a.x
+    return out
+  }
+}
+
+/// A step refused in flight, a few of them or one every half second: it brakes
+/// and stays, and the coasting lands nobody.
+@Test(arguments: [1, 2, 5]) func refusedStepInFlightIsNoLanding(refused: Int) {
+  for every in [99, 0.5, 1] { for brake in [0.7, 1.5] { for delay in [2, 4, 5] { for wall in [0.7, 0.9] {
+    let out = Pause(refused: refused, every: every, brake: brake, leg: 0.5, delay: delay).fly(wall: wall)
+    #expect(out.land == nil && out.peak > 0.2, "\(refused) every \(every) brake \(brake) delay \(delay): \(out)")
+  } } } }
+}
+
+/// A wind that begins at that very step is no coasting. Both ways, alone or
+/// with more refused steps that could hide it, and as a gust on the brake.
+@Test(arguments: [0.03, 0.06, 0.1, 0.12, 0.15]) func refusedStepHidesNoWind(wind: Double) {
+  for sign in [1.0, -1] { for every in [99, 0.5] { for closed in [false, true] {
+    let still = Pause(wind: wind * sign, refused: 0, closed: closed).fly(40)
+    let out = Pause(wind: wind * sign, every: every, closed: closed).fly(40)
+    print("PAUSE", wind * sign, every, closed, out, "without", still)
+    #expect(out.near > min(0, still.near) - 0.02, "\(wind * sign) every \(every) closed \(closed): \(out)")
+  } }
+  // With the coasting, before, at and after the brake at 0.3 s.
+  for onset in [-0.5, 0.3, 0.6, 1] { for refused in [0, 1] {
+    let out = Pause(wind: wind * sign, onset: onset, refused: refused, closed: true).fly(40)
+    print("PAUSE onset", wind * sign, onset, refused, out)
+    #expect(out.near > 0, "\(wind * sign) from \(onset) refused \(refused): \(out)")
+  } }
+  let gust = Pause(wind: wind * sign, gust: 1).fly(20)
+  print("PAUSE gust", wind * sign, gust)
+  #expect(gust.near > 0, "gust \(wind * sign): \(gust)")
+  }
+}
+
+/// Anything else that begins in such a pause keeps its own answer.
+@Test func refusedStepKeepsEveryOtherAnswer() {
+  for refused in [0, 1] {
+    let dead = Pause(refused: refused, seen: { a, _ in a.lost = true }).fly()
+    print("PAUSE dead", refused, dead)
+    #expect(dead.land.map { $0 < 6.5 } == true, "\(dead)")
+    let person = Pause(wind: 0.1, refused: refused, closed: true, seen: { a, _ in a.space.solid = true }).fly()
+    print("PAUSE person", refused, person)
+    #expect(person.land == nil && person.told > 0, "\(person)")
+    let slide = Pause(refused: refused, seen: { a, _ in a.slide = 0.1 }).fly(40)
+    print("PAUSE slide", refused, slide)
+    #expect(slide.near > 0, "\(slide)")
+  }
 }
 
 /// An aircraft that starts a landing late and takes any stick for a refusal.
