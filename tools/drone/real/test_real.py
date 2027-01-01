@@ -1,9 +1,12 @@
 import io
+import os
 import sys
 import tarfile
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -11,12 +14,38 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+import compose
 import fetch
 import score
 import tum
 
 
 class RealTests(unittest.TestCase):
+    def test_shared_observation_and_warning_contract(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(os.environ),
+            patch.object(compose, "CACHE", Path(tmp)),
+        ):
+            for tracker, depth in [
+                ("723170cf7", "b0046a143"),
+                ("e24edbfc2", "43a572592"),
+            ]:
+                src = (
+                    compose.prepare(compose.resolve(tracker), compose.resolve(depth))
+                    / "Sources"
+                )
+                self.assertIn("double lag", (src / "CTracking/Stereo.hpp").read_text())
+                self.assertIn(
+                    "possibleObstacles:", (src / "DroneKit/Seams.swift").read_text()
+                )
+                self.assertIn(
+                    "dt_possible(", (src / "CTracking/include/CTracking.h").read_text()
+                )
+                self.assertEqual(
+                    (src / "DroneTrack/StereoGrid.swift").exists(), depth == "43a572592"
+                )
+
     def test_members(self):
         def member(path, kind=tarfile.REGTYPE):
             m = tarfile.TarInfo(path)

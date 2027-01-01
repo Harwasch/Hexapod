@@ -26,7 +26,7 @@ def insert(path, marker, extra):
     path.write_text(text.replace(marker, marker + extra))
 
 
-def build(track, depth):
+def prepare(track, depth):
     work = CACHE / (track[:10] + "-" + depth[:10])
     os.environ["SWIFTPM_MODULECACHE_OVERRIDE"] = os.environ[
         "CLANG_MODULE_CACHE_PATH"
@@ -66,7 +66,17 @@ def build(track, depth):
         )
     )
     stereo = cpp / "Stereo.hpp"
-    stereo.write_text("#include <cstdio>\n" + source("CTracking/Stereo.hpp"))
+
+    # Chain.hpp owns the per-observation lag carried through the window.
+    def observation(text):
+        start = text.index("struct Observation {")
+        return text[start : text.index("\n};", start)]
+
+    distance = source("CTracking/Stereo.hpp")
+    stereo.write_text(
+        "#include <cstdio>\n"
+        + distance.replace(observation(distance), observation(stereo.read_text()))
+    )
     insert(
         stereo,
         "out[index] = float(z);",
@@ -91,6 +101,15 @@ def build(track, depth):
             else:
                 with file.open("a") as out:
                     out.write("\n" + line + "\n")
+    seams = src / "DroneKit/Seams.swift"
+    if "var possibleObstacles:" not in seams.read_text():
+        contract = git(
+            "show", depth + ":" + BASE + "DroneKit/Sources/DroneKit/Seams.swift"
+        )
+        field = next(
+            line for line in contract.splitlines() if "var possibleObstacles:" in line
+        )
+        insert(seams, "public var clearRanges: ClearRanges?", "\n" + field)
     tracker = swift / "Tracker.swift"
     other = source("DroneTrack/Tracker.swift")
 
@@ -120,6 +139,11 @@ def build(track, depth):
         "evidence.vote(key, solid: solid)",
         "\n    if !solid && state(key) == .free { replayVotes.insert(key) }",
     )
+    return work
+
+
+def build(track, depth):
+    work = prepare(track, depth)
     subprocess.run(
         [
             "swift",
