@@ -474,7 +474,11 @@ def score(folder):
             print(json.dumps(event, allow_nan=False), file=stream)
     return {
         **outcome,
-        **precision.precision(rows, home=not folder.name.startswith("ranch-")),
+        **precision.precision(
+            rows,
+            home=not folder.name.startswith("ranch-"),
+            contact=outcome.get("contact") is True,
+        ),
         "no_gain": no_gain / flying if flying else 1,
         "activity": actions,
         "end": ending.finish(outcome),

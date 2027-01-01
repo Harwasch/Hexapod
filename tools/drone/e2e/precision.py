@@ -15,7 +15,7 @@ def fraction(n, count):
     return f"{n}/{count} ({n / count:.1%})" if count else "—"
 
 
-def precision(rows, home=False):
+def precision(rows, home=False, *, contact=False):
     gap = longest = locks = tight = flying = save = narrow = 0
     bounds, errors = [], []
     for i, r in enumerate(rows):
@@ -23,7 +23,9 @@ def precision(rows, home=False):
             raise ValueError("Missing or reordered picture")
         if r["cruise"]:
             flying += 1
-            if not 0 < r["clearance"] < math.inf:
+            # A body can cover the camera during a recorded strike. Count
+            # that exposure as untight, and retain the safety failure.
+            if not (0 < r["clearance"] < math.inf or (contact and r["clearance"] == 0)):
                 raise ValueError("No positive clearance in flight")
         if not r["lock"]:
             gap += 1

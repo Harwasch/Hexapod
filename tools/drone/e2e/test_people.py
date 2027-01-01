@@ -253,3 +253,33 @@ def test_people_join_changes_only_the_opt_in_physics_branch(tmp_path):
     assert b"world.people!.advance(" in src[start:stop]
     new[drone] = src[:start] + b"      " + src[stop:]
     assert new == old
+
+
+def test_zero_clearance_is_a_scored_miss_when_contact_is_recorded(tmp_path):
+    folder = tmp_path / "home-7"
+    folder.mkdir()
+    frame = {
+        "n": 0,
+        "i": 0,
+        "time": 9.75,
+        "flight": "flying",
+        "phase": "hover",
+        "truth": [0, 1.2, 0],
+        "coarse": 0.0,
+        "close": 0,
+        "surface": 0,
+        "pictureFlight": "flying",
+        "clearance": 0,
+        "pictureSpeed": 0.02,
+        "cameraLock": True,
+        "allowance": 0.1,
+        "error": 0.02,
+    }
+    (folder / "ticks.jsonl").write_text(json.dumps(frame))
+    result = folder / "outcome.json"
+    result.write_text('{"contact":true}')
+    score = batch.score(folder)
+    assert score["contact"] and score["useful"] == 0
+    result.write_text('{"contact":false}')
+    with pytest.raises(ValueError, match="clearance"):
+        batch.score(folder)
