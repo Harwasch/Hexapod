@@ -124,17 +124,39 @@ extension Survey {
         }
       }
       if let bottom { intervals.append((bottom, maxY + 1)) }
+      // Sightlines over a fence prove air, but the fence itself is not
+      // a floor. For exposed air above unseen ground or a new storey,
+      // look for a downward return in this 2 x 2 discovery cell.
+      func storey(_ height: Double) -> Int {
+        Int(floor((height - volume.launch.y) / 3.0 + 0.25))
+      }
+      func hasSurface(below bottom: Double, level: Int) -> Bool {
+        for u in x...x + 1 {
+          for v in z...z + 1 {
+            let key = Key(u, 0, v)
+            if level == 0 && volume.floorReturns.contains(key) { return true }
+            if let sample = volume.support[key], sample.count > 0, sample.high <= bottom,
+              sample.high - sample.low < Key.size, storey(sample.height + vertical) == level
+            { return true }
+          }
+        }
+        return false
+      }
       var used = Set<Int>()
       for (lo, hi) in intervals {
-        let lower = max(volume.space.floor, Double(lo) * Key.size) + vertical
+        let bottom = max(volume.space.floor, Double(lo) * Key.size)
+        let lower = bottom + vertical
         let upper = min(volume.space.ceiling, Double(hi) * Key.size) - vertical
         guard lower < upper else { continue }
-        let level = Int(floor((lower - volume.launch.y) / 3.0 + 0.25))
+        let roof = (highest ?? .min) >= hi
+        let level = storey(lower)
+        guard (level == 0 && (roof || lo == minY)) || hasSurface(below: bottom, level: level)
+        else { continue }
         guard used.insert(level).inserted else { continue }
         cells.append(
           MissionCell(
             x: Int(column.x), z: Int(column.z), level: level,
-            lower: lower, upper: upper, roof: (highest ?? .min) >= hi,
+            lower: lower, upper: upper, roof: roof,
             coverage: quality,
             batteryPercent: Cost.percent(Cost.closeUp * step * step * (1 - quality), profile),
             travelPercent: Cost.percent(2 * distance / 0.22, profile),

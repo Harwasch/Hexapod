@@ -42,9 +42,52 @@ private func looked(_ home: Int, each: (SimulatedWorld, Survey) throws -> Void =
 @Test(arguments: 0..<8) func aHomeIsAFewAreas(home: Int) throws {
   let survey = try looked(home)
   var cutter = AreaDiscovery()
-  let areas = cutter.discover(survey.topView(profile: profile))
+  let map = survey.topView(profile: profile)
+  let areas = cutter.discover(map)
+  if home == 7 {
+    // The fence is 1.8 m tall. Rays reach the trees eight metres
+    // beyond it, but there is no second storey above this yard.
+    #expect(areas.allSatisfy { $0.kind != .level })
+    let bounds = survey.volume.space.outline[2]
+    for area in areas {
+      for point in area.area.outline {
+        #expect(abs(point.x) <= bounds.x + map.step && abs(point.y) <= bounds.y + map.step)
+      }
+    }
+  }
   #expect((1...(home == 7 ? 3 : 1)).contains(areas.count))
   #expect(Set(areas.map(\.id)).count == areas.count)
+}
+
+/// A line of sight to a distant tree across a fence is air, not a floor
+/// in the sky. A measured terrace at that same height is a real area.
+@Test func anOpenViewNeedsGroundBelowIt() {
+  let space = ScanSpace(
+    outline: [[-4, -4], [4, -4], [4, 4], [-4, 4]], floor: 0, ceiling: 4,
+    throughDoorways: false)
+  var survey = Survey(volume: Volume(space: space, launch: [0, 0.06, 0]))
+  for x in Int32(-10)...10 {
+    for z in Int32(-10)...10 {
+      // Seeing the pad far below does not establish another storey.
+      survey.volume.floorReturns.insert(Key(x, 0, z))
+      for y in Int32(15)...23 { survey.volume.mark(Key(x, y, z), solid: false) }
+    }
+  }
+  #expect(survey.topView(profile: profile).cells.isEmpty)
+  #expect(survey.volume.state(Key(0, 18, 0)) == .free)
+  for x in Int32(-10)...10 {
+    for z in Int32(-10)...10 { survey.volume.mark(Key(x, 14, z), solid: true) }
+  }
+  // Solid hits alone (e.g. the side of the fence) do not establish ground.
+  #expect(survey.topView(profile: profile).cells.isEmpty)
+  for x in Int32(-10)...10 {
+    for z in Int32(-10)...10 {
+      survey.volume.support[Key(x, 0, z), default: Support(seen: 1)].add(2.35, sigma: 0)
+    }
+  }
+  let cells = survey.topView(profile: profile).cells
+  #expect(!cells.isEmpty)
+  #expect(cells.allSatisfy { $0.level == 1 })
 }
 
 /// All the questions while the map grows, for a person who confirmed one room, or half of the only
