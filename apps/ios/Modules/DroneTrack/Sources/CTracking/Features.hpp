@@ -18,10 +18,10 @@ using Features = std::vector<Feature>;
 struct Image {
   Camera k;
   std::vector<uint8_t> pixels;
-  explicit Image(DTLens lens, const uint8_t *src) : k(lens) {
+  explicit Image(DTLens lens, const uint8_t *src, int longest = 480) : k(lens) {
     // Bound retained keyframe memory independently of decoder output size.
     int w = k.w, h = k.h;
-    double factor = std::max(w, h) / 480.;
+    double factor = std::max(w, h) / double(longest);
     if (factor <= 1) {
       pixels.assign(src, src + w * h);
       return;
