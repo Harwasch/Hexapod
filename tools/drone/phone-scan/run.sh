@@ -39,7 +39,7 @@ sortie=tools/drone/e2e/Sources/Sortie
 } > "$tests/Site.swift"
 cp "$sim/Stereo.swift" "$sortie/MeasuredSpin.swift" "$sortie/ScanPerson.swift" "$tests/"
 swift test --package-path "$pkg" -j 4 --cache-path "$work/cache" --config-path "$work/config" --security-path "$work/security" \
-  --disable-sandbox --no-parallel -c release -Xswiftc -enable-testing | tee "$work/results"
+  --disable-sandbox --no-parallel -c release -Xswiftc -enable-testing "$@" | tee "$work/results"
 if [[ ${PHONE_SENSITIVITY:-} == 1 ]]; then
   # One line per site, seed, mode and bound. Keep individual observations
   # above so a missing map or a failure can be traced back to the fixture.
