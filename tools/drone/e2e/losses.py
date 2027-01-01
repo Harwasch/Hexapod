@@ -171,6 +171,10 @@ def rows(path):
 @dataclass
 class Slip:
     profile: dict
+    blowing: int = 0
+    steering: int = 0
+    land_after: float | None = None
+    land_reason: str = "—"
     contact: bool = False
     unasked: float = 0
     unwished: float = 0
@@ -213,10 +217,25 @@ class Slip:
             self.touchdown = math.dist(where, self.launch)
         self.airborne = airborne
         sticks = t["sticks"]
-        horizontal = number(sticks["right"]) or number(sticks["forward"])
+        horizontal = math.hypot(number(sticks["right"]), number(sticks["forward"]))
         motion = vector(t["wish"])[::2]
         self.neutral = None if horizontal else self.neutral or where
         self.still = None if any(motion) else self.still or where
+        # Only flying accepts sticks. Use the output on this tick, even
+        # when the explorer wished for a hover or motion was vetoed.
+        if not t.get("descent", {}).get("applied", True):
+            return
+        if t["flight"] == "flying" and any(rate):
+            self.blowing += 1
+            self.steering += int(horizontal > 0)
+        if (
+            self.land_after is None
+            and t["flight"] in ("takingOff", "flying")
+            and t.get("action") in ("land", "forceLand")
+            and t["time"] >= number(self.profile["start"])
+        ):
+            self.land_after = t["time"] - self.profile["start"]
+            self.land_reason = t["reason"]
 
     def row(self, name):
         spec = self.profile
@@ -227,9 +246,16 @@ class Slip:
             kind = f"gust {number(spec['gust']):g} s"
         direction = f"{number(spec['degrees']):g}°" if "degrees" in spec else "wall"
         down = "—" if self.touchdown is None else f"{self.touchdown:.3f}"
+        steering = (
+            f"{self.steering}/{self.blowing} ({self.steering / self.blowing:.1%})"
+            if self.blowing
+            else "—"
+        )
+        delay = "—" if self.land_after is None else f"{self.land_after:.2f}"
         return (
             f"| [{name}]({name}/ticks.jsonl) | {kind} | {100 * spec['speed']:g} | {direction} | {number(spec['start']):g} "
-            f"| {'yes' if self.contact else 'no'} | {self.unasked:.3f} | {self.unwished:.3f} | {down} |"
+            f"| {'yes' if self.contact else 'no'} | {self.unasked:.3f} | {self.unwished:.3f} | {down} "
+            f"| {steering} | {delay} | {self.land_reason} |"
         )
 
 
@@ -423,11 +449,13 @@ def tables(results):
         draughts = [
             "### Residual draught · Simulated · real tracker",
             "",
-            "| Flight | Profile | cm/s | Toward | Start s | Contact | Largest unasked m | No horizontal wish m | Landing from start m |",
-            "|---|---|---:|---|---:|---|---:|---:|---:|",
+            "| Flight | Profile | cm/s | Toward | Start s | Contact | Largest unasked m | No horizontal wish m | Landing from start m | Steering / windy ticks | Start to LAND s | Guard reason |",
+            "|---|---|---:|---|---:|---|---:|---:|---:|---:|---:|---|",
             *draughts,
             "",
             "Largest unasked is peak horizontal displacement from the start of any continuous interval with neutral horizontal sticks, including braking. The next column uses the explorer’s wish instead. Landing distance requires actual touchdown.",
+            "",
+            "Steering counts nonzero right or forward sticks on flying ticks with nonzero draught. LAND uses the first applied land or forceLand command after the configured start, even after a gust ends. The reason is the guard’s decision on that tick.",
             "",
         ]
     spells = [

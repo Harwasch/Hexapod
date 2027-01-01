@@ -170,3 +170,53 @@ def test_cli_selects_reviewed_simulator_only_for_active_draught(tmp_path, monkey
             batch.main()
         assert done.value.code == 0
     assert seen == ["HEAD", "HEAD", draught.SIMULATOR]
+
+
+def test_steering_uses_live_horizontal_sticks_and_first_applied_land(tmp_path):
+    folder = tmp_path / "homes-7"
+    folder.mkdir()
+    (folder / "draught.json").write_text(json.dumps(draught.parse("gust:25:0.2@0.08")))
+    trace = []
+    for i in range(10):
+        trace.append(
+            {
+                "i": i,
+                "time": i / 20,
+                "flight": "flying",
+                "lock": True,
+                "truth": [0, 1, 0],
+                "movement": [0, 0, 0],
+                "contact": False,
+                "draught": [0.25 if 2 <= i <= 5 else 0, 0, 0],
+                "sticks": {
+                    "right": -0.1 if i in (1, 3, 6) else 0,
+                    "forward": 0.1 if i == 5 else 0,
+                    "up": 1,
+                    "turn": 1,
+                },
+                "wish": [1, 0, 0],
+                "reason": "noWayHome",
+                "action": "none",
+            }
+        )
+    trace[4]["descent"] = {"latch": "blocked", "applied": True}
+    trace[7].update(action="land", descent={"applied": False})
+    trace[8].update(action="forceLand", reason="stale", descent={"applied": True})
+    trace[9].update(action="land", reason="battery", flight="landing")
+
+    def report():
+        (folder / "ticks.jsonl").write_text(
+            "".join(json.dumps(t) + "\n" for t in trace)
+        )
+        lines = losses.replay(tmp_path).splitlines()
+        return next(line for line in lines if "(homes-7/ticks.jsonl)" in line)
+
+    assert "| 2/4 (50.0%) | 0.32 | stale |" in report()
+    trace[8].update(action="none")
+    assert "| 2/4 (50.0%) | — | — |" in report()
+    trace[4].update(action="land", reason="blocked")
+    assert "| 2/4 (50.0%) | 0.12 | blocked |" in report()
+    trace[3]["sticks"]["right"] = trace[5]["sticks"]["forward"] = 0
+    assert "| 0/4 (0.0%) | 0.12 | blocked |" in report()
+    del trace[2:]
+    assert report().endswith("| — | — | — | same |")
