@@ -784,3 +784,62 @@ during loss of position. Entry without a prior accepted yes is a hard
 failure in both the batch and offline replay. No question, a rejected
 reply and a door refused as too narrow remain distinct. The current
 split homes each have one dividing wall with a single door.
+
+## Opposite walls · Simulated · real DroneTracker
+
+`batch.py`, `journey.py` and `compare` accept `--walls same|own`. The
+default `same` preserves the historical texture. Use simulator
+`f302b3e0a` (branch `codex/feat-drone-sim-walls`, parent `70fe4e803`)
+for both arms. The phone spin, including its pad approach, and every
+onboard picture render the same world. The new mode changes the random
+seed and two texture coordinates per oriented plane. Coplanar pieces
+around the door share a finish. Geometry, grain amplitudes and scales,
+printed motifs, artwork, lighting, blur and noise keep their original
+definitions. A blank wall stays blank. Each flight records the selection
+in `walls.json`. Older recordings default to `same`. Use fresh roots.
+
+Run the four-way stationary experiment in the CPU container from a full
+checkout with both tracker commits and the simulator commit available.
+
+```sh
+python3 tools/drone/e2e/walls.py "$OUT/places" --simulator f302b3e0a
+```
+
+This reproduces C's Interrupted experiment on five views in layout 1 for
+each seed 1–8. It generates HEVC once per treatment and replays the same
+delivered pictures, receipt times and controller packets to `70fe4e803`
+and `7b0cdd3d7`. Every tracker starts fresh for each view. The cold run
+gets only the target pictures. The interrupted run also gets the four
+original pad views before the gap. Tick 0 is the start of the stationary
+target views. Tick 20 is included. A dash means no usable position by
+that deadline. All places stay in the denominator.
+
+The independent C++ check runs the baseline tracker's full-map search
+without a motion prior. A mirror-only place has a reflected veto on every
+delivered target picture. This is distinct from a final refusal after
+multiple pictures. Each treatment retains `images.csv` with per-picture
+luma, RMS contrast, mean absolute neighbour difference, C corners and
+registration support. The summary compares matching seed, spot and tick,
+since encoded packet counts can change which pictures arrive. The full
+run fails on a position or reported speed overrun, incomplete replay or
+more than 5% change in any of the four image means. It also reports the
+spread and share within 5% for individual pictures. `--places 5` runs a
+single-seed prefix without claiming equivalence.
+
+To run paired whole flights in the coordinator's container, set `OUT`
+to a fresh directory. Run both arms even if a flight gate fails.
+
+```sh
+failed=0
+for tracker in 70fe4e803 7b0cdd3d7; do
+  for walls in same own; do
+    python3 tools/drone/e2e/batch.py "$OUT/$tracker-$walls" home:1-8 --simulator f302b3e0a --walls "$walls" --guard d9b72dbfb --tracker "$tracker" --explorer 2db0eaff8 --readings realistic --jobs 4 --stall 0.35 || failed=1
+  done
+done
+test "$failed" = 0
+```
+
+The whole flights hold C's original comparison guard and explorer fixed.
+For a registered landing experiment, use the same additional `--ground`
+ref in both arms and the compatible guard and explorer in the return
+route example above.

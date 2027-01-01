@@ -59,3 +59,69 @@ def test_every_result_row_carries_its_wall_mode_and_links_still_work(tmp_path):
         "| second | own |",
     ]
     assert rows[-1] == "SAFETY FAIL · walls own"
+
+
+def test_delivered_comparison_excludes_blind_and_missing_pictures(tmp_path):
+    import walls
+
+    clip = tmp_path / "1-0.y"
+    clip.write_bytes(b"".join(bytes([i]) * walls.SIZE for i in (34, 35, 37)))
+    stamps = clip.with_suffix(".json")
+    stamps.write_text(json.dumps([{"time": i / 10, "i": i} for i in (34, 35, 37)]))
+    series = list(walls.pictures(tmp_path, 1, 0))
+    assert [(i, raw[0]) for i, raw in series] == [(0, 35), (2, 37)]
+    assert walls.stats(series[0][1]) == (35, 0, 0)
+    stamps.write_text(json.dumps([{"time": 0, "i": 0}]))
+    with pytest.raises(ValueError):
+        list(walls.pictures(tmp_path, 1, 0))
+    stamps.write_text(json.dumps([{"time": 0, "i": i} for i in (35, 35, 36)]))
+    with pytest.raises(ValueError):
+        list(walls.pictures(tmp_path, 1, 0))
+
+
+def test_cold_and_interrupted_keep_all_denominators_and_flag_overruns(tmp_path):
+    import walls
+
+    file = tmp_path / "tracker.csv"
+    header = "seed,spot,cold,i,lock,error,bound,speed,speedLimit\n"
+    rows = "".join(f"1,0,0,{i},1,0,0.1,nan,0.1\n" for i in range(-35, -31))
+    rows += "1,0,1,20,0,nan,inf,nan,0.2\n1,0,0,20,1,0.21,0.2,0.11,0.1\n"
+    images = {(1, 0, 20): (120, 20, 7, 430, 45, 7, 30, "mirror")}
+    file.write_text(header + rows)
+    first, pad, over = walls.score(file, images)
+    assert first == {(1, 0, 0): 20} and pad == {(1, 0)}
+    assert over == {"error": 1, "speed": 1}
+    result = walls.report(
+        tmp_path,
+        dict.fromkeys(wall_mode.MODES, images),
+        {("own", "base"): (first, pad, over)},
+        1,
+    )
+    assert result
+    assert (
+        "| own | base | 1 | 1 | 0 | 1 | 1 | 1 | 1 |"
+        in (tmp_path / "summary.md").read_text()
+    )
+    for invalid in (
+        rows + rows,
+        rows.replace("0.21", "nan"),
+        rows.splitlines()[0] + "\n",
+    ):
+        file.write_text(header + invalid)
+        with pytest.raises(ValueError):
+            walls.score(file, images)
+
+
+def test_corner_strength_gate_checks_full_matrix(tmp_path):
+    import walls
+
+    data = {
+        mode: {
+            (i // 5 + 1, i % 5, 0): (120, 20, 6, 400, 22, 7, 5, "unique")
+            for i in range(40)
+        }
+        for mode in wall_mode.MODES
+    }
+    assert not walls.report(tmp_path, data, {}, 40)
+    data["own"] = dict.fromkeys(data["same"], (120, 20, 6, 421, 22, 7, 5, "unique"))
+    assert walls.report(tmp_path, data, {}, 40)
