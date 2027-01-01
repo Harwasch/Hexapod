@@ -70,6 +70,16 @@ struct SpinCapture {
   private var bytes = 0
   init(origin: Double) { self.origin = origin }
 
+  // Keep the first and latest positions while thinning a long native
+  // recording. Leave space for approach and placement without raising the cap.
+  mutating func thinNative() {
+    guard frames.count >= 34, frames.first!.picture.width >= 1280 else { return }
+    frames = frames.enumerated().compactMap { i, frame in
+      i.isMultiple(of: 2) || i == frames.count - 1 ? frame : nil
+    }
+    bytes = frames.reduce(0) { $0 + $1.picture.luma.count + 4 * $1.depth.metres.count }
+  }
+
   mutating func append(
     _ frame: CaptureFrame, luma: [UInt8], depth: Data? = nil, mask: Data? = nil,
     relativeError: Double = 0.02

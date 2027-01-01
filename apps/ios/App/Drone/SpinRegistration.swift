@@ -7,6 +7,7 @@ struct SpinRegistration {
   struct Feature {
     let index: Int
     let bits: UInt64
+    let context: UInt64
     let cell: Int
     let point: World
     let error: Double
@@ -31,7 +32,7 @@ struct SpinRegistration {
     let h = f.height
     guard f.usable, d.usable, f.time == d.time,
       f.lens == d.lens, f.lens.calibrated, d.relativeError > 0, w >= 16, h >= 16,
-      w * h <= 512 * 384
+      w * h <= 1920 * 1440
     else { return [] }
     let pixel = hypot(1 / (Double(d.width) * d.lens.fx), 1 / (Double(d.height) * d.lens.fy))
     let step = max(4, (max(w, h) + 47) / 48)
@@ -55,7 +56,22 @@ struct SpinRegistration {
         let di =
           (2 * (index / w) + 1) * d.height / (2 * h) * d.width
           + (2 * (index % w) + 1) * d.width / (2 * w)
-        guard best > 0, let point = d.sample(di) else { continue }
+        guard best > 0, var point = d.sample(di) else { continue }
+        if w >= 1280 {
+          // Project on the measured optical feature ray, not the centre of
+          // its much larger depth pixel. Refuse unresolved discontinuities.
+          let z = Double(d.metres[di])
+          guard di % d.width > 0, di % d.width + 1 < d.width, di >= d.width,
+            di + d.width < d.metres.count,
+            [di - 1, di + 1, di - d.width, di + d.width].allSatisfy({
+              abs(Double(d.metres[$0]) - z) <= 2 * d.relativeError * z
+            })
+          else { continue }
+          let uv =
+            (PlanPoint(Double(index % w), Double(index / w)) + 0.5)
+            / PlanPoint(Double(w), Double(h))
+          point = d.camera.position + z * d.ray(uv)
+        }
         var sum = 0
         var squares = 0
         for v in -3...3 {
@@ -73,13 +89,26 @@ struct SpinRegistration {
             bits = (bits << 1) | (49 * Int(f.luma[index + v * w + u]) > sum ? 1 : 0)
           }
         }
+        var context: UInt64 = 0
+        if w >= 1280 {
+          let x = index % w
+          let y = index / w
+          guard x >= 15, x + 15 < w, y >= 15, y + 15 < h else { continue }
+          for v in -3...3 {
+            for u in -3...3 {
+              context = (context << 1) | (49 * Int(f.luma[index + (v * w + u) * 5]) > sum ? 1 : 0)
+            }
+          }
+        }
         let z = Double(d.metres[di])
         // Two sigma along the measured ray plus a full pixel diagonal
         // at the upper end of that interval, in each camera separately.
         let fraction = 2 * d.relativeError
         let error = fraction * length(point - d.camera.position) + pixel * z * (1 + fraction)
         let cell = 4 * (3 * (index / w) / h) + 4 * (index % w) / w
-        result.append(Feature(index: index, bits: bits, cell: cell, point: point, error: error))
+        result.append(
+          Feature(
+            index: index, bits: bits, context: context, cell: cell, point: point, error: error))
       }
     }
     return result
@@ -90,7 +119,9 @@ struct SpinRegistration {
     var second = 50
     var index = 0
     for i in choices.indices {
-      let distance = (feature.bits ^ choices[i].bits).nonzeroBitCount
+      let distance =
+        (feature.bits ^ choices[i].bits).nonzeroBitCount
+        + (feature.context ^ choices[i].context).nonzeroBitCount
       if distance < first {
         second = first
         first = distance

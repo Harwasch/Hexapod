@@ -92,6 +92,7 @@
         do {
           if capture == nil { capture = SpinCapture(origin: frame.timestamp) }
           guard var next = capture else { return 0 }
+          next.thinNative()
           try append(frame, to: &next)
           capture = next
           lastTime = frame.timestamp
@@ -157,7 +158,7 @@
           to: UInt8.self),
         imageSize(width, height), row >= width
       else { throw CaptureError.invalidFrame }
-      let w = min(480, width)
+      let w = min(1920, width, 1440 * width / height)
       let h = max(1, Int((Double(height * w) / Double(width)).rounded()))
       var ref: DepthReference?
       var values: Data?
