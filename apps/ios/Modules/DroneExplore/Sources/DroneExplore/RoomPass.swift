@@ -330,6 +330,10 @@ struct RoomPass {
         .landmarks, missing: nil, current: p, yaw: yaw, pitch: pitch, field: field, lens: lens,
         range: profile.gimbalRange, now: now, rate: rate, canHold: true)
     }
+    // Rehearse a level transit as well as the requested photograph.
+    // With stereo live, tipping down in transit can draw a floor band
+    // across the launch columns before reaching a second station.
+    let levelTransit = joint && completed.isEmpty && pass == 1
     if let cause = episodes.active, cause.group == "B",
       episodes.record(cause, at: now) == .retrace, let prior = behind
     {
@@ -365,10 +369,6 @@ struct RoomPass {
       reason = "settle launch"
       return hold
     }
-    // Rehearse a level transit as well as the requested photograph.
-    // With stereo live, tipping down in transit can draw a floor band
-    // across the launch columns before reaching a second station.
-    let levelTransit = joint && completed.isEmpty && pass == 1
     func rejected(_ v: RoomView, footprint: Point? = nil) -> String? {
       let checkBox = footprint ?? box
       let q = v.position
