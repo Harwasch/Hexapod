@@ -1296,7 +1296,7 @@ def test_deleted_source_hidden_on_replay_and_cancel(replay: bool) -> None:
     db.scalars.return_value = [source]
     with pytest.raises(NotFoundError):
         if replay:
-            routes.request_draw(row.scene_id, value, Settings(), db)
+            routes.request_draw(MagicMock(), row.scene_id, value, Settings(), db)
         else:
             routes.cancel_draw(row.scene_id, row.id, db)
     db.add.assert_not_called()

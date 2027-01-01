@@ -226,3 +226,9 @@ Count the import against the scan budget. R447 uses `test_phone_import::test_loc
 Count existing uploads against storage before accepting a transfer. R448 uses `test_phone_import::test_import_storage`.
 
 Remove shared phone control from the imported recording. R449 uses `test_phone_import::test_import_storage`.
+
+Keep a cleanup ticket open while no storage is configured. R450 uses `test_billing_retirement::test_storage_retries`.
+
+Run live cleanup rounds only with storage configured. R451 uses `test_rights_recovery::test_rounds_are_independent`.
+
+Check that a cleanup round left nothing behind. R452 uses `test_rights_recovery::test_rounds_are_independent`.
