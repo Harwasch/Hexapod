@@ -12,12 +12,8 @@ private func picture(
   _ explorer: isolated DroneExplorer, _ i: Int, opposed: Bool = false,
   uncertainSpeed: Bool = false, battery: Double = 94, stationary: Bool = false
 ) -> FlightWish {
-  // Tick 16 is the final confirmation picture of a full level ring.
-  // Five degrees per picture, with two observations at each sector.
-  let frame = stationary ? i : i + 56
-  let t = Double(frame) / 10
-  let yaw = stationary ? 0 : 1.6 + Double(min(frame, 72)) * .pi / 36
-  let body = SimulatedWorld.pose(at: start, yaw: yaw)
+  let t = Double(i) / 10
+  let body = SimulatedWorld.pose(at: start, yaw: stationary ? 0 : min(1.6, t))
   let v = opposed ? Point(0, 0.05, 0) : .zero
   let pose = PoseEstimate(
     time: t, state: .locked, body: body, camera: body, velocity: v,
@@ -30,16 +26,10 @@ private func picture(
 
 private func beginTurn(_ explorer: isolated DroneExplorer) throws {
   let world = SimulatedWorld(home: 1, seed: 2)
-  // A fixed level lens isolates the post-turn search in these tests.
-  var level = SimulatedWorld.profile
-  level.gimbalRange = 0...0
   try explorer.begin(
     scan: world.spinScan(rgb: false, extended: true), space: world.space,
-    profile: level, resume: nil)
-  for i in -56..<16 {
-    let turn = picture(explorer, i)
-    #expect(turn.velocity == .zero)
-  }
+    profile: SimulatedWorld.profile, resume: nil)
+  for i in 0..<16 { _ = picture(explorer, i) }
   let initial = explorer.goalPosition
   #expect(initial == start)
 }

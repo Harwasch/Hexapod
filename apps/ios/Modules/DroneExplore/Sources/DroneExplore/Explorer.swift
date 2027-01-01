@@ -80,8 +80,6 @@ public actor DroneExplorer: DroneExploring {
   private var controllerLeg = ControllerLeg()
   private var clearance = HoverClearance()
   private var widening = false
-  private var stationTurn = StationTurn()
-  private var photographing = false
   private var tightSince: Double?
   private var measuredAt = -Double.infinity
   private var feedbackAt = -Double.infinity
@@ -117,6 +115,8 @@ public actor DroneExplorer: DroneExploring {
   private var drift = DriftControl()
   private var response = GuardResponse()
   private var sentMove = false
+  private var dwelling = 0.0
+  private var dwellPicture: Double?
   private var steeringGoal: Point?
 
   public init(trackerAware: Bool = true) { self.trackerAware = trackerAware }
@@ -225,6 +225,8 @@ public actor DroneExplorer: DroneExploring {
     drift = DriftControl()
     response = GuardResponse()
     sentMove = false
+    dwelling = 0
+    dwellPicture = nil
     steeringGoal = nil
     interval = 0.1
     rejectedAt = nil
@@ -255,7 +257,6 @@ public actor DroneExplorer: DroneExploring {
     closeLook = CloseLook()
     controllerLeg = ControllerLeg()
     clearance = HoverClearance()
-    stationTurn = StationTurn()
     tightSince = nil
     widening = false
     measuredAt = -.infinity
@@ -608,7 +609,6 @@ public actor DroneExplorer: DroneExploring {
   public func wish(pose: PoseEstimate, telemetry t: Telemetry, now: Double) -> FlightWish {
     positioning = false
     sentMove = false
-    photographing = false
     attemptedLeg = false
     let previous = lastPose?.time
     var wish = navigate(pose: pose, telemetry: t, now: now)
@@ -619,7 +619,7 @@ public actor DroneExplorer: DroneExploring {
     // Do not interrupt loss recovery, a passage or any landing obligation.
     // The new bearing has its own clock and cannot reset survey progress.
     if !returning, !mandatoryReturn, !pendingLanding, !positioning, !inspectingPad, !widening,
-      !photographing, !padPass.active, transit == nil, crossed.isEmpty, pass == nil, levelUntil == 0,
+      !padPass.active, transit == nil, crossed.isEmpty, pass == nil, levelUntil == 0,
       reacquireUntil == 0, (budget ?? 0) > returnSeconds + 70,
       t.flight == .flying, t.motorsOn == true, pose.source == .camera,
       let look = closeLook.request(
@@ -675,8 +675,7 @@ public actor DroneExplorer: DroneExploring {
         wish, survey: survey, body: body, pose: pose, lens: profile.lens,
         box: discretionary ? clearance.required(over: sideBox) : sideBox, interval: interval,
         now: now,
-        canDetour: !photographing && !widening && !returning && pass?.returning != true
-          && (budget ?? 0) > returnSeconds + 32
+        canDetour: !widening && !returning && pass?.returning != true && (budget ?? 0) > returnSeconds + 32
           && ((searchUntil == 0 && !turnOnly) || !pose.forApproach(at: now)),
         crossingSpeed: DriftControl.cruise, profile: pass == nil ? nil : profile)
       // Survey approaches can take a longer route to avoid low-speed
@@ -782,9 +781,6 @@ public actor DroneExplorer: DroneExploring {
   private func cameraPass(at point: Point, wish: FlightWish, profile: DroneProfile)
     -> (pass: CameraPass, pitch: Double)?
   {
-    if photographing, let station = stationTurn.position {
-      return (stationTurn.pitch == 0 ? .level : .station(station), stationTurn.pitch)
-    }
     if levelUntil > 0 || searchUntil > 0 { return (.level, 0) }
     guard let goal = goalPosition else { return nil }
     if padPass.active && !padPass.final { return (.sampling, padPass.pitch) }
@@ -880,7 +876,6 @@ public actor DroneExplorer: DroneExploring {
     path = plan.path
     slowLeg = plan.slow
     guidance.arcStart = nil
-    stationTurn = StationTurn()
     target = plan.view
     routeHome = plan.back
   }
@@ -985,6 +980,7 @@ public actor DroneExplorer: DroneExploring {
       if trackerAware {
         recovery.lost(at: now)
         previousYaw = nil
+        dwellPicture = nil
       }
       return hover
     }
@@ -1053,6 +1049,7 @@ public actor DroneExplorer: DroneExploring {
       }
       if action != .resume && !(inspectingPad && padPass.expired(at: now)) {
         previousYaw = nil
+        dwellPicture = nil
         if action == .hold || transit != nil { return hover }
         // Only VisualGuidance may replace this zero-motion request with
         // a checked retreat. A prolonged failure still triggers return.
@@ -1306,57 +1303,51 @@ public actor DroneExplorer: DroneExploring {
     tightSince = nil
     if !returning, let view = target, path.isEmpty {
       widening = false
-      if trackerAware, let optical = pose.camera {
-        let measured = t.gimbalPitch ?? asin(max(-1, min(1, optical.rotate(Point(0, 0, -1)).y)))
-        let lower = remaining > returnSeconds + 50 && profile.gimbalRange.contains(-0.46)
-          && stationTurn.sector >= 6 && stationTurn.pitch == 0
-          && StationTurn.supportsLower(from: p, survey: survey, lens: profile.lens)
-        let step = stationTurn.next(
-          at: view.position, yaw: body.yaw, measured: measured, picture: pose.time, now: now,
-          lens: profile.lens, lower: lower)
-        sinceProgress = max(sinceProgress, stationTurn.progress)
-        switch step {
-        case .look(let wish):
-          photographing = true
-          return wish
-        case .interrupted:
-          stationTurn = StationTurn()
-          deferStation(view, reason: "station turn stalled", now: now)
-          return hover
-        case .complete:
-          stationTurn = StationTurn()
+      if pitches.isEmpty {
+        dwelling = 0
+        dwellPicture = nil
+        let limits = profile.gimbalRange
+        // F's linked flight never left the pad during four in-place
+        // sweeps. Get a transverse baseline before asking for a steep
+        // tilt. Subsequent views start with the highest-scoring bearing.
+        let moving = trackerAware && pose.camera != nil
+        let choices =
+          moving
+          ? (visited.isEmpty ? [0.0] : [min(0.35, max(-0.48, view.pitch))])
+          : [0.0, -0.78, -1.38, 0.91]
+        pitches = choices.sorted { abs($0 - view.pitch) < abs($1 - view.pitch) }
+          .map { max(limits.lowerBound, min(limits.upperBound, $0)) }
+        previousYaw = nil
+        aligned = view.score == 0
+      }
+      if !aligned {
+        let delta = wrapped(view.yaw - body.yaw)
+        if abs(delta) > 0.2 {
+          return .init(phase: .turn, turn: max(-0.8, min(0.8, delta * 2)), gimbalPitch: pitches[0])
         }
-      } else {
-        if pitches.isEmpty {
-          let limits = profile.gimbalRange
-          pitches = [0.0, -0.78, -1.38, 0.91]
-            .sorted { abs($0 - view.pitch) < abs($1 - view.pitch) }
-            .map { max(limits.lowerBound, min(limits.upperBound, $0)) }
-          previousYaw = nil
-          aligned = view.score == 0
+        aligned = true
+      }
+      if let dwellPicture {
+        dwelling += min(0.2, max(0, pose.time - dwellPicture))
+      }
+      dwellPicture = pose.time
+      if let previousYaw {
+        let delta = wrapped(body.yaw - previousYaw)
+        if abs(delta) < 0.6 {
+          sweep += delta
+          if delta > 0.005 || (trackerAware && delta > 0.002) { sinceProgress = now }
         }
-        if !aligned {
-          let delta = wrapped(view.yaw - body.yaw)
-          if abs(delta) > 0.2 {
-            return .init(phase: .turn, turn: max(-0.8, min(0.8, delta * 2)), gimbalPitch: pitches[0])
-          }
-          aligned = true
-        }
-        if let previousYaw {
-          let delta = wrapped(body.yaw - previousYaw)
-          if abs(delta) < 0.6 {
-            sweep += delta
-            if delta > 0.005 { sinceProgress = now }
-          }
-        }
-        previousYaw = body.yaw
-        if sweep >= 2 * Double.pi {
-          pitches.removeFirst()
-          sweep = 0
-        }
-        if let tilt = pitches.first {
-          return .init(phase: .turn, turn: 0.81, gimbalPitch: tilt)
-        }
+      }
+      previousYaw = body.yaw
+      let arc = trackerAware && pose.camera != nil ? Double.pi / 2 : 2 * Double.pi
+      if sweep >= arc
+        && (!trackerAware || pose.camera == nil || dwelling >= BearingCommitment.dwell)
+      {
+        pitches.removeFirst()
+        sweep = 0
+      }
+      if let tilt = pitches.first {
+        return .init(phase: visited.isEmpty ? .turn : .explore, turn: 0.81, gimbalPitch: tilt)
       }
       visited.append(p)
       target = nil
