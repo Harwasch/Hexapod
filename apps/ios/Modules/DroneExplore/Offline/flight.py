@@ -9,7 +9,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-HARNESS = "cc0af8577319eba74ec9faffaa9eb21bb0ee582b"
+HARNESS = "40ac3ce00ffba0a87001d19b9590fded92b5a544"
 
 
 def stage(work, simulator, compare):
@@ -18,8 +18,17 @@ def stage(work, simulator, compare):
     # Use F's starting-room proposal with the same preview and confirmation.
     # Only clip the independent score. Record snapshots at F's own cadence.
     entry = work / "Sources/Compare/Loss.swift"
+    shutil.copy2(
+        Path(__file__).with_name("SharpJudge.swift"),
+        entry.with_name("SharpJudge.swift"),
+    )
     source = entry.read_text()
     changes = {
+        "  private var surface: Surface?": "  private let sharp = SharpJudge()\n  private var surface: Surface?",
+        "      try direction?.checkpoint(i)": """      try direction?.checkpoint(i)
+      sharp.sample(snapshot.state.truth, tick:i,
+        scoring:direction != nil && snapshot.state.flight == .flying && i % 5 == 0,
+        original:surface,footprint:room)""",
         "let area = Area(site.lot)": "let area = Area(site.startingRoom)",
         "    room = RoomCoverage(plan, site: site, mission: mission)": """    room = RoomCoverage(plan, site: site, mission: mission)
     if let z = site.world.doorway?.z, var clipped = surface {
@@ -40,7 +49,22 @@ def stage(work, simulator, compare):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    parser.add_argument("step", choices=["build", "off", "all", "map", "real"])
+    parser.add_argument(
+        "step",
+        choices=[
+            "build",
+            "off",
+            "all",
+            "map",
+            "distance",
+            "pose",
+            "mappose",
+            "map,pose",
+            "real",
+        ],
+    )
+    parser.add_argument("--version", choices=["before", "after"], default="after")
+    parser.add_argument("--land-person", choices=["yes:4", "none"], default="yes:4")
     parser.add_argument("--explorer", default="HEAD")
     parser.add_argument("--seconds", type=int, default=120)
     parser.add_argument("--homes", type=int, nargs="+", default=[1, 3])
@@ -49,7 +73,7 @@ def main():
     allowed = set(range(1, 9)) if args.cloud else {1, 3}
     if not set(args.homes) <= allowed or len(set(args.homes)) != len(args.homes):
         parser.error("Use distinct allowed layouts")
-    if not 1 <= args.seconds <= (750 if args.cloud else 120):
+    if not 1 <= args.seconds <= (750 if args.cloud else 180):
         parser.error("Duration out of range")
     root = args.root.resolve()
     harness = root / "harness"
@@ -66,6 +90,17 @@ def main():
             subprocess.run(["tar", "-x", "-C", harness], stdin=proc.stdout, check=True)
         if proc.returncode:
             raise RuntimeError("Incomplete harness archive")
+        # F's batch preflight accepts only silence in a ceiling arm.
+        # Permit the specific comparison reply in this isolated launcher.
+        # Swift's landing person still waits for an actual question.
+        launcher = harness / "tools/drone/e2e/batch.py"
+        rule = 'land_person not in ("none", None)'
+        original = launcher.read_text()
+        if original.count(rule) != 1:
+            raise ValueError("unexpected ceiling policy")
+        launcher.write_text(
+            original.replace(rule, 'land_person not in ("none", None, "yes:4")')
+        )
     os.environ["GIT_DIR"] = subprocess.check_output(
         ["git", "rev-parse", "--absolute-git-dir"], text=True
     ).strip()
@@ -78,7 +113,7 @@ def main():
         work = root / "build"
         a, c, g, s, land = map(
             compare.revision,
-            ["1d917cd54", "165ab6ec4", args.explorer, "f302b3e0a", "829b2b1cb"],
+            ["de17454c9", "723170cf7", args.explorer, "f302b3e0a", "829b2b1cb"],
         )
         stage(work, s, compare)
         binary = compare.build(work, c, g, root, a, ground=land)
@@ -88,15 +123,16 @@ def main():
         (root / "refs.json").write_text(json.dumps(refs, indent=2))
         return
 
-    out = root / args.step
-    out.mkdir(exist_ok=True)
+    variant = args.version if args.land_person == "yes:4" else args.version + "-silent"
+    out = root / variant / args.step
+    out.mkdir(exist_ok=True, parents=True)
     if not (out / "pilot").exists():
         wall_mode.record(out, "own")
         for item in ["refs.json", "pilot", "frames.txt", "features"]:
             shutil.copy2(root / item, out / item)
     os.environ.pop("DRONE_ROOM_TOUR", None)
     if args.step != "off":
-        os.environ["DRONE_ROOM_TOUR"] = "1"
+        os.environ["DRONE_ROOM_TOUR"] = "1" if args.version == "before" else "2"
 
     def run(n):
         folder = batch.fly(
@@ -104,8 +140,8 @@ def main():
             f"homes:{n}",
             args.seconds,
             scan_person="follow",
-            land_person="none",
-            ceiling=args.step if args.step in ("map", "all") else None,
+            land_person=args.land_person,
+            ceiling=None if args.step in ("real", "off") else args.step,
         )
         if (folder / "exit").read_text().split()[0] != "0":
             raise RuntimeError((folder / "worker.log").read_text()[-1700:])
