@@ -69,7 +69,7 @@ change('naive','wind * age + (driftBound + wind) * (0.35 + age + speed / braking
 change('momentum','max(momentum, speed)','speed')
 change('buffer','proofRadius(distance) + 0.08','proofRadius(distance) + 0.04')
 edit('proof','min(speed, cap) : cap','(@ ? cap : min(speed, cap)) : cap')
-edit('hardware','profile.simulated && seeking == nil','(@ || profile.simulated) && seeking == nil')
+edit('hardware','profile.simulated && wanted == nil','(@ || profile.simulated) && seeking == nil')
 change('confidence','min(cap, probe / pose.confidence)','probe / pose.confidence')
 edit('shorten','for _ in 0..<14','for _ in 0..<(@ ? 0 : 14)')
 for p,s in sources.items():p.write_text(s)
