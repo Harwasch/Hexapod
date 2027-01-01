@@ -453,7 +453,8 @@ class Settings:
 
 def _compress(settings: Settings) -> list[str]:
     # No gltfpack rounding: it is relative to each file, so shared points would drift apart.
-    flags = ["-c", "-noq"]
+    # Linear colors on points need 16 bits: 8 show as steps in dark places.
+    flags = ["-c", "-noq", "-vc", "16"]
     if settings.pictures == "ktx2":
         flags += ["-tu" if settings.uastc else "-tc", "-tq", str(settings.quality)]
     return flags
