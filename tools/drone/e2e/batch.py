@@ -21,6 +21,7 @@ import activity
 import doors
 import ends
 import losses
+import phone_build
 import precision
 import wall_mode
 
@@ -43,12 +44,14 @@ def in_docker(image, bin_dir, mounts):
     os.environ["PATH"] = f"{bin_dir}:{os.environ['PATH']}"
 
 
-def compile_pilot(out, refs, image, walls="same"):
+def compile_pilot(out, refs, image, walls="same", loop="harness"):
     from compare import build, check_walls, prepare, revision, simulator_ref, sources
 
     refs = {key: revision(value) for key, value in refs.items() if value is not None}
     refs["F"] = revision("HEAD")
     refs["S"] = simulator_ref(refs["A"], refs["S"])
+    if loop != "harness":
+        refs["loop"] = loop
     check_walls(refs["S"], walls)
     out.mkdir(parents=True, exist_ok=True)
     wall_mode.record(out, walls)
@@ -62,17 +65,20 @@ def compile_pilot(out, refs, image, walls="same"):
             in_docker(image, Path(temp) / "bin", [os.getcwd(), temp, out])
         work = Path(temp) / "work"
         work.mkdir()
-        prepare(work)
-        sources(work / "Sources", "DroneSimulated", refs["S"])
-        binary = build(
-            work,
-            refs["C"],
-            refs["G"],
-            out,
-            refs["A"],
-            ground=refs.get("ground"),
-            owner="doors" in refs,
-        )
+        if loop == "phone":
+            binary = phone_build.build(work, refs)
+        else:
+            prepare(work)
+            sources(work / "Sources", "DroneSimulated", refs["S"])
+            binary = build(
+                work,
+                refs["C"],
+                refs["G"],
+                out,
+                refs["A"],
+                ground=refs.get("ground"),
+                owner="doors" in refs,
+            )
         old.write_text(json.dumps(refs, indent=2))
         shutil.copy2(binary, out / "pilot")
 
@@ -507,6 +513,12 @@ def main():
     parser.add_argument(
         "--ground", help="Registered ground check ref. Requires a PadPicture guard."
     )
+    parser.add_argument(
+        "--loop",
+        choices=["harness", "phone"],
+        default="harness",
+        help="phone flies the app's own flight loop from this checkout on a virtual clock",
+    )
     parser.add_argument("--jobs", type=int, default=len(os.sched_getaffinity(0)))
     parser.add_argument("--docker", metavar="IMAGE", help="build with this Swift image")
     parser.add_argument(
@@ -578,10 +590,15 @@ def main():
         parser.error("--land-person needs a guarded flight")
     if args.ground and (survey or straight):
         parser.error("Ground checks need a guarded flight")
+    if args.loop == "phone":
+        if args.owner or args.ground:
+            parser.error("--loop phone has no doors and no separate ground check")
+        if any(k.split(":")[0] not in phone_build.SITES for k in keys):
+            parser.error("--loop phone flies home and homes only")
     refs = {key: getattr(args, key) for key in (*"ACGS", "ground")}
     if args.owner:
         refs["doors"] = args.G
-    compile_pilot(out, refs, args.docker, args.walls)
+    compile_pilot(out, refs, args.docker, args.walls, args.loop)
     with ThreadPoolExecutor(args.jobs) as pool:
         list(
             pool.map(
