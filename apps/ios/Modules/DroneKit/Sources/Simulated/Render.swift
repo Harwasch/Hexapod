@@ -116,6 +116,19 @@ extension SimulatedWorld {
     _ pose: Pose, _ lens: Lens, _ width: Int, _ height: Int,
     _ time: Double, _ rgb: Bool, _ shade: Bool
   ) -> (SpinScan.Keyframe, [Int]) {
+    // Home brass is the table legs, pendant cord and test pole. Shade the
+    // actual background along each ray, including floor grain and artwork.
+    // The first hit still owns range, spin face IDs and collision geometry.
+    if shade && thin == .wall {
+      let (geometry, faces) = raster(pose, lens, width, height, time, false, false)
+      var frame = geometry
+      var background = self
+      background.boxes.removeAll { $0.finish == .brass }
+      background.thin = .dark
+      frame.picture = background.render(
+        camera: pose, lens: lens, width: width, height: height, time: time, rgb: rgb).picture
+      return (frame, faces)
+    }
     let cam = Camera(pose)
     let valid =
       (1...4096).contains(width) && (1...4096).contains(height)

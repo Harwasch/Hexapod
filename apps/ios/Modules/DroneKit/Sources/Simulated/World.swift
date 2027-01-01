@@ -74,6 +74,8 @@ public struct SimulatedWorld: Sendable {
     flightSeconds: 720, speedCap: 3, wind: 0.45)
   public enum WallTextures: String, Sendable { case same, own }
   public var walls: WallTextures = .same
+  public enum ThinObjects: String, Sendable { case dark, wall }
+  public internal(set) var thin: ThinObjects = .dark
   public var residual: ResidualDraught?
   public let home: Int
   public let seed: UInt64
@@ -87,7 +89,8 @@ public struct SimulatedWorld: Sendable {
   var vehicle: SimBox?
   private var person: SimBox?
 
-  public init(home: Int = 0, seed: UInt64 = 1) {
+  public init(home: Int = 0, seed: UInt64 = 1, thin: ThinObjects = .dark) {
+    self.thin = thin
     let id = home & 7
     self.home = id
     self.seed = seed
@@ -173,6 +176,11 @@ public struct SimulatedWorld: Sendable {
         let z = far + 0.45 + Double(i) * 0.76
         add(V(w - 0.78, 0, z), V(w - 0.09, 0.95 + 0.3 * rng.sample(), z + 0.72), .turf, 0x437049)
       }
+    }
+    // Only the camouflage trial adds the 3 cm upright, just beyond
+    // the spin and within a short forward leg. The yard has no ceiling.
+    if thin == .wall && !yard {
+      add(V(-0.415, 0, -1.115), V(-0.385, h, -1.085), .brass, 0x453e35)
     }
     boxes = shapes
     space = ScanSpace(
