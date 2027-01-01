@@ -158,26 +158,41 @@ private struct SurveyResult: Encodable {
   let cue: String
 }
 
-func survey(_ site: Site, directory: String, python: String, script: String) async throws {
-  let cue = ProcessInfo.processInfo.environment["SORTIE_CUE"] ?? "none"
-  guard ["none", "camera", "gps"].contains(cue) else {
-    throw DroneFailure.refused("Unknown survey cue")
-  }
-  let receiver = try SatelliteReceiver(site.world)
-  // Both paired arms have identical calibration. Only one receives fixes.
-  let tracker =
-    cue == "none"
-    ? DroneTracker()
-    : DroneTracker(globeTie: receiver.tie, motionNoise: receiver.noise)
+func survey(_ stage: Stage, directory: String, python: String, script: String) async throws {
+  let visit = try SurveyVisit(stage)
   try await flySurvey(
-    site, directory: directory, python: python, script: script, cue: cue, receiver: receiver,
-    tracker: tracker)
+    visit, directory: directory, python: python, script: script, tracker: visit.tracker)
+}
+
+// The receiver and the place stay off the async frame, as in LossFlight.
+private final class SurveyVisit: Sendable {
+  let site: Site
+  let cue: String
+  let receiver: SatelliteReceiver
+  let tracker: DroneTracker
+  @inline(never)
+  init(_ stage: Stage) throws {
+    let site = stage.site
+    let cue = ProcessInfo.processInfo.environment["SORTIE_CUE"] ?? "none"
+    guard ["none", "camera", "gps"].contains(cue) else {
+      throw DroneFailure.refused("Unknown survey cue")
+    }
+    let receiver = try SatelliteReceiver(site.world)
+    // Both paired arms have identical calibration. Only one receives fixes.
+    tracker =
+      cue == "none"
+      ? DroneTracker()
+      : DroneTracker(globeTie: receiver.tie, motionNoise: receiver.noise)
+    (self.site, self.cue, self.receiver) = (site, cue, receiver)
+  }
 }
 
 private func flySurvey(
-  _ site: Site, directory: String, python: String, script: String,
-  cue: String, receiver: SatelliteReceiver, tracker: isolated DroneTracker
+  _ visit: SurveyVisit, directory: String, python: String, script: String,
+  tracker: isolated DroneTracker
 ) throws {
+  let site = visit.site
+  let cue = visit.cue
   let env = ProcessInfo.processInfo.environment
   let route = SurveyRoute(site.world)
   guard let seconds = Int(env["SORTIE_SECONDS"] ?? String(route.duration)),
@@ -195,7 +210,7 @@ private func flySurvey(
     replay = nil
   }
   var readings = ScriptClock(site.world)
-  var receiver = receiver
+  var receiver = visit.receiver
   var optics = try VirtualCamera(seed: site.world.seed)
   var seed = site.world.seed
   try tracker.begin(scan: site.spin().padSpin, profile: SimulatedWorld.profile)

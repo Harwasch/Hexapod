@@ -32,10 +32,10 @@ import Foundation
       try await control(site, scenario: site.passage, input: args[3], without: args[4])
     case "wall": try await replayWall(site, directory: args[3])
     case "loss":
-      try await LossFlight.fly(site, directory: args[3], python: args[4], script: args[5])
+      try await LossFlight.fly(Stage(site), directory: args[3], python: args[4], script: args[5])
     case "spin": try exportSpin(site)
     case "originals": try originals(site.world)
-    case "world": try await simulate(site.world)
+    case "world": try await simulate(Stage(site))
     case "plan":
       try emit(
         MissionBody(
