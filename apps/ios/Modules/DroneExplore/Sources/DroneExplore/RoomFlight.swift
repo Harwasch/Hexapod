@@ -22,6 +22,8 @@ struct RoomFlight {
   private var obstruction: Point?
   private var probe = false
   private var blockedSince: Double?
+  private var recoveryTilt: Double?
+  private var tiltUntil = 0.0
   private var admitted: Point?
   private var chosen = 0
   private var ready: Double?
@@ -117,8 +119,10 @@ struct RoomFlight {
   mutating func skip(_ why: String, now: Double) {
     print("ROOM_SKIP", now, why, chosen)
     if sweeping {
-      let node = aim?.node
-      bands.removeAll { $0.node == node }
+      if why != "landmarks" {
+        let node = aim?.node
+        bands.removeAll { $0.node == node }
+      }
       sweeping = false
     } else {
       tried.insert(chosen)
@@ -193,6 +197,33 @@ struct RoomFlight {
     // following that same leg retain it, increase for fresh uncertainty,
     // and price actual velocity and cross drift with BrakeSweep each tick.
     let admission = box
+    let currentSupport = survey.landmarks.visible(
+      from: p, yaw: yaw, pitch: pitch, lens: profile.lens)
+    // No translation or yaw on a blind bearing. A bounded gimbal-only
+    // recovery still needs a strong fix, a stationary box and a way back.
+    if !currentSupport.established || recoveryTilt != nil {
+      if recoveryTilt == nil {
+        if aim != nil { skip("landmarks", now: now) }
+        let choices = [0.0, -0.20, 0.20, -0.4, 0.4]
+        recoveryTilt = choices.first { level in
+          profile.gimbalRange.contains(level)
+            && survey.landmarks.visible(from: p, yaw: yaw, pitch: level, lens: profile.lens)
+              .established
+        }
+        tiltUntil = now + 3
+        serial += 1
+      }
+      guard let tilt = recoveryTilt, now < tiltUntil else {
+        reason = "landmark recovery"
+        return nil
+      }
+      if !currentSupport.established || abs(pitch - tilt) > 0.05 {
+        reason = "recover bearing"
+        guard map.clear(p, home, box) else { return hold }
+        return .init(phase: .hover, gimbalPitch: tilt)
+      }
+      recoveryTilt = nil
+    }
     if let v = aim {
       if let admitted {
         let current = pose.sweepBound(
@@ -248,7 +279,7 @@ struct RoomFlight {
         best = .infinity
         stalled = now + 2
         deadline = now + price(view) + FlightBudget.travel(from: p, path: [view.position])
-        print("ROOM_REJECTIONS", rejects)
+        if !rejects.isEmpty { print("ROOM_REJECTIONS", rejects) }
         print("ROOM_OFFER", now, pass, index, view.position, view.yaw, view.pitch, proof)
       }
       // The full tour may price dozens of translations through as-yet
@@ -420,16 +451,11 @@ struct RoomFlight {
     }
     reason = moving ? "settle" : abs(turn) > 0.05 ? "bearing" : "pitch"
     let depth = survey.landmarks.visible(from: p, yaw: yaw, pitch: pitch, lens: profile.lens).range
-    var speed = 0.05
-    if moving {
-      for trial in [0.55, 0.36, 0.22, 0.12] {
-        let proposed = sweep.stationBox(speed: trial)
-        if Self.reversible(p, v.position, home: home, map: map, box: proposed) {
-          speed = trial
-          break
-        }
-      }
-    }
+    // The complete bidirectional corridor and station remain proved
+    // above. Price the faster transient on its actual forward and reverse
+    // braking lengths, including both measured velocities. DriftControl
+    // repeats this for the final, possibly corrected, direction.
+    var speed = moving ? sweep.speed(along: delta / distance, request: 0.55, in: map) : 0
     speed = min(speed, max(0.25, depth) * rate)
     let velocity = moving ? delta * min(1.6, speed / distance) : .zero
     let lateral = abs((Point(cos(yaw), 0, sin(yaw)) * velocity).sum())
