@@ -8,6 +8,8 @@ struct Volume: FreeSpace {
   let launch: Point
   // Negative = solid. Three distinct observations through it to re-open.
   var evidence = Tiles()
+  var exclusions = Set<ScanExclusion>()
+  var excluded = Set<Key>()
   // Only the audit prism may receive positive phone votes. Guard expansions
   // beyond it still require their own evidence. Never trim an actual sweep.
   var launchRise = 1.32
@@ -70,6 +72,7 @@ struct Volume: FreeSpace {
   var terrainError = [Key: Double]()
 
   func state(_ key: Key) -> State {
+    if excluded.contains(key) {return .solid}
     let n = evidence[key]
     guard n != 0 else { return .unknown }
     return n > 0 ? .free : .solid
@@ -93,6 +96,7 @@ struct Volume: FreeSpace {
   }
 
   mutating func mark(_ key: Key, solid: Bool) {
+    if !solid, excluded.contains(key) {return}
     if !solid, allowed[key.column] == nil {
       allowed[key.column] = within(key.centre.flat)
     }
@@ -219,7 +223,7 @@ struct Volume: FreeSpace {
   /// measured pad. A pad column needs a range return at floor height and free
   /// evidence all the way up. Never waive an obstacle in the same column.
   func open(_ key: Key, lifting: Bool) -> Bool {
-    guard allowed[key.column] == true, !lintels.contains(key.column) else { return false }
+    guard !excluded.contains(key), allowed[key.column] == true, !lintels.contains(key.column) else { return false }
     if lifting && key.y <= Key(Point(0, padHeight + 0.04, 0)).y {
       return inShaft(key) && evidence.intact(key.tile) && pad.contains(key.column)
         && !padObstacle.contains(key.column)
@@ -424,6 +428,7 @@ struct Survey: Sendable {
       (0...0.25).contains(view.relativeError), view.time.isFinite,
       spin || (view.time > last && view.time >= 0)
     else { return }
+    volume.warn(view)
     guard let bound = view.positionBound, (0...2).contains(bound) else { return }
     if !spin { last = view.time }
     let p = view.camera.position

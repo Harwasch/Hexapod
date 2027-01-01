@@ -271,9 +271,9 @@ struct StationIndex {
     if map.allowed[k] == true && !map.lintels.contains(k) {
       let start = map.obstacleStart(k, bottom: base + 2)
       for i in 0..<count {
-        let value = map.evidence[Key(k.x, base + i, k.z)]
-        if value < 0 && base + i >= start { break }
-        if value == 1 { result |= 1 << i }
+        let value = map.state(Key(k.x, base + i, k.z))
+        if value == .solid && base + i >= start { break }
+        if value == .free { result |= 1 << i }
       }
     }
     columns[k] = result

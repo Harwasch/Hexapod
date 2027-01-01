@@ -8,6 +8,7 @@ private struct Checkpoint: Codable {
   let sightings: [Key: Sight]
   let visited: [Point]
   let detail: Detail?
+  let exclusions: [ScanExclusion]?
 }
 
 private struct Closed: FreeSpace {
@@ -180,6 +181,7 @@ public actor DroneExplorer: DroneExploring {
         home: scan.launch.position + Point(0, 1.2, 0),
         ceiling: min(space.ceiling, plan.ceiling))
     }
+    for mark in scan.exclusions {try fresh.volume.exclude(mark)}
     if let placement = scan.placementDepth {
       fresh.volume.measurePlacement(placement, floor: scan.launch.position.y - profile.halfExtents.y)
     }
@@ -202,6 +204,7 @@ public actor DroneExplorer: DroneExploring {
         data.sightings.values.allSatisfy({ abs($0.direction.length - 1) < 1e-5 })
       else { throw DroneFailure.refused("Resume mismatch") }
       // Never restore old clearance. Rebuild from this battery's observations.
+      for mark in data.exclusions ?? [] { try fresh.volume.exclude(mark) }
       pass?.observed = data.detail ?? Detail()
       fresh.sightings = data.sightings
       fresh.recount()
@@ -264,12 +267,17 @@ public actor DroneExplorer: DroneExploring {
     closest = .infinity
   }
 
+  public func exclude(_ mark: ScanExclusion) throws {
+    guard survey != nil else {throw DroneFailure.refused("No scan")}
+    try survey?.volume.exclude(mark)
+  }
+
   public func saved() throws -> Data {
     guard let launch, let survey else { throw DroneFailure.refused("No scan") }
     let data = try JSONEncoder().encode(
       Checkpoint(
         version: 1, launch: launch, space: survey.volume.space,
-        sightings: survey.sightings, visited: visited, detail: pass?.observed))
+        sightings: survey.sightings, visited: visited, detail: pass?.observed, exclusions:Array(survey.volume.exclusions)))
     guard data.count <= 24_000_000, visited.count <= 1024
     else { throw DroneFailure.refused("Resume size") }
     return data

@@ -72,6 +72,7 @@ public struct SpinScan: Sendable {
   public var launch: Pose
   /// Same exposure as the pad tap. This is support evidence only.
   public var placementDepth: DepthView?
+  public var exclusions: [ScanExclusion] = []
   public init(vertices: [SIMD3<Float>], triangles: [UInt32], keyframes: [Keyframe], launch: Pose) {
     (self.vertices, self.triangles) = (vertices, triangles)
     (self.keyframes, self.launch) = (keyframes, launch)
