@@ -243,6 +243,19 @@ def rigid(a: Array, b: Array) -> Array:
     return t
 
 
+def level(a: Array, b: Array) -> Array:
+    """`rigid`, turning about gravity only: a scan is never moved by more than that."""
+    x, y = a - a.mean(0), b - b.mean(0)
+    turn = np.arctan2(
+        (y[:, 0] * x[:, 2] - y[:, 2] * x[:, 0]).sum(), (y[:, 0] * x[:, 0] + y[:, 2] * x[:, 2]).sum()
+    )
+    c, s = np.cos(turn), np.sin(turn)
+    t = np.eye(4)
+    t[:3, :3] = [[c, 0, s], [0, 1, 0], [-s, 0, c]]
+    t[:3, 3] = b.mean(0) - t[:3, :3] @ a.mean(0)
+    return t
+
+
 def _rigid_each(a: Array, b: Array) -> tuple[Array, Array]:
     """`rigid` for many point sets at once (k, n, 3): the turns and the shifts."""
     middle_a, middle_b = a.mean(1), b.mean(1)
@@ -416,9 +429,12 @@ def agree(
     theirs = {found[n][1] for n in np.nonzero(group)[0]}
     tree = cKDTree(np.concatenate([baseline[i].surface for i in theirs]))
     distance, _ = tree.query(apply(transform, np.concatenate([live[j].surface[::5] for j in mine])))
+    # Judged tilted, placed level. Dropping the tilt afterwards leaves its share of the error
+    # in the shift and heading: 1.40 cm against 1.27 on 26,861 spots of the first real pair.
     return Fit(
-        transform,
+        level(a[keep], b[keep]),
         dict(
+            tiltDeg=tilt_deg(transform),
             inliers=int(keep.sum()),
             fraction=float(weight[group].sum() / weight.sum()),
             rmsM=float(np.sqrt(np.mean(error[keep] ** 2))),

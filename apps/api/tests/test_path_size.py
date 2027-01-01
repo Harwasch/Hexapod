@@ -18,6 +18,7 @@ from app.services.relocalize import (
     agree,
     apply,
     fit_points,
+    rigid,
 )
 from tests.test_places import observation
 
@@ -130,6 +131,34 @@ def test_agree_hands_over_the_pairs_it_solved(monkeypatch: pytest.MonkeyPatch) -
     fit = agree(live, base, None, pairs)
     assert not fit or not fit.automatic  # why this module exists
     assert len(pairs) == len(solved(live, base, seen)) >= 40
+
+
+def test_agree_places_a_tilted_scan_level(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Moves never tilt. Flattened afterwards, the tilt moved the scan off its matches."""
+    live, base, seen = scans(lambda t: 1 + 0 * t)
+    place = {id(v): k for views in (live, base) for k, v in enumerate(views)}
+    tilt = np.eye(4)
+    c, s = math.cos(math.radians(1)), math.sin(math.radians(1))
+    tilt[:2, :2] = np.array([[c, -s], [s, c]])
+    for v in base:
+        v.xyz, v.surface = apply(tilt, v.xyz), apply(tilt, v.surface)
+
+    def correspond(a: View, b: View, _: Any) -> tuple[Array, Array]:
+        _, x, y = np.intersect1d(seen[0][place[id(a)]], seen[1][place[id(b)]], return_indices=True)
+        return a.xyz[x], b.xyz[y]
+
+    monkeypatch.setattr("app.services.relocalize.correspond", correspond)
+    pairs: list[PhotoPair] = []
+    fit = agree(live, base, None, pairs)
+    assert fit and fit.automatic
+    assert fit.stats["tiltDeg"] == pytest.approx(1, abs=0.1), "judged by the tilt it found"
+    assert np.allclose(fit.transform, graph.flatten(fit.transform))
+    a, b = (np.concatenate([p[k] for p in pairs]) for k in (3, 4))
+
+    def gap(transform: Array) -> float:
+        return float(np.sqrt(((apply(transform, a) - b) ** 2).sum(1).mean()))
+
+    assert gap(fit.transform) < 0.9 * gap(graph.flatten(rigid(a, b)))
 
 
 @pytest.mark.parametrize("pictures", [True, False, TimeoutError])
