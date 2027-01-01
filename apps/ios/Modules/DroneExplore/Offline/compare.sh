@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Run from this checkout, inside the shared compile slot. Keep the oracle
+# and scorer out of ordinary builds. Stage only in a fresh test directory.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+ref=99dbb2681e770da54f203e631126b879e981f05c
+sources=tools/drone/e2e/Sources/Sortie
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+for package in DroneKit DroneMission DroneExplore; do
+  mkdir "$work/$package"
+  cp -R "../$package"/{Package.swift,Sources,Tests} "$work/$package/"
+done
+# f66b93ba7 consumes a companion DepthView field from the shared contract.
+# Apply only its declaration, to the ephemeral copy, if still absent.
+seam=1d917cd543bd0393d1b643bd4c20fe8cf68c97c5
+if ! grep -q 'var possibleObstacles:' "$work/DroneKit/Sources/DroneKit/Seams.swift"; then
+  git diff "$seam^" "$seam" -- ../DroneKit/Sources/DroneKit/Seams.swift |
+    (cd "$work" && git apply -p4 -)
+fi
+tmp="$work/DroneExplore/Tests/DroneExploreTests"
+# Only the planner and permission flood. No pilot or alternative guard.
+git show "$ref:$sources/Tour.swift" | sed '/^  func wish(/,$d' > "$tmp/Tour.swift"
+echo '}' >> "$tmp/Tour.swift"
+{
+  printf 'import DroneKit\nimport DroneSimulated\nimport Foundation\nenum RoomCoverage {\n'
+  git show "$ref:$sources/RoomCoverage.swift" | sed -n '/^  static func flood(/,$p'
+} > "$tmp/RoomCoverage.swift"
+cp "../../../../$sources"/{Surface,Footprint,Reachability}.swift Offline/Compare.swift "$tmp/"
+if (( $# == 0 )); then set -- --filter RoomTourTests; fi
+SWIFT_DETERMINISTIC_HASHING=1 swift test --package-path "$work/DroneExplore" \
+  -c release -j 4 -Xswiftc -enable-testing --no-parallel "$@"
