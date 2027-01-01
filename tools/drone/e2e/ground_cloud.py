@@ -36,7 +36,12 @@ def scenes(sample):
             for kinds, repeats in ((CORE, 20), (LIMITS, 12), (CONTROLS, 4), (("clean",), 28)):
                 for obj in kinds:
                     for n in range(repeats):
-                        yield dict(seed=seed, floor=floor, height=height, pitch=pitch,
+                        # Keep both speeds and both reference angles in each
+                        # four-scene block. Split long looks around the point
+                        # where sampling and the reference margins compete.
+                        intermediate = pitch != -85 and height == 2.0 and (n // 4) % 2
+                        yield dict(seed=seed, floor=floor, height=1.75 if intermediate else height,
+                                   pitch=pitch,
                                    reference="similar" if n % 2 else "down",
                                    speed=0.0 if pitch == -85 or n % 4 < 2 else 0.12,
                                    object=obj)

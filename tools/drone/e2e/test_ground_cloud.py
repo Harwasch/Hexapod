@@ -70,3 +70,11 @@ def test_neighbouring_scenes_cover_separate_track_windows():
     trace[first:first+30] = [dict(offset=[0, 0, 0], sigma=0.04, velocitySigma=0.1, age=0.1)] * 30
     assert eligible(a, trace) == 0
     assert eligible(b, trace) == 30
+
+
+def test_intermediate_height_pairs_reference_and_speed_cases():
+    subset = [r for r in scenes(False) if r["height"] == 1.75 and r["object"] in CORE]
+    assert {r["pitch"] for r in subset} == {-45, -50, -55}
+    for pitch in (-45, -50, -55):
+        counts = Counter((r["reference"], r["speed"]) for r in subset if r["pitch"] == pitch)
+        assert len(counts) == 4 and len(set(counts.values())) == 1
