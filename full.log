@@ -1,0 +1,554 @@
+[0/1] Planning build
+Building for debugging...
+[0/2] Write swift-version-24593BA9C3E375BF.txt
+Build complete! (0.14s)
+Test Suite 'All tests' started at 2027-01-01 00:22:41.546
+Test Suite 'debug.xctest' started at 2027-01-01 00:22:41.560
+Test Suite 'debug.xctest' passed at 2027-01-01 00:22:41.560
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.0 (0.0) seconds
+Test Suite 'All tests' passed at 2027-01-01 00:22:41.560
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.0 (0.0) seconds
+◇ Test run started.
+↳ Testing Library Version: 6.2 (3fdabe5392108d8)
+↳ Target Platform: x86_64-unknown-linux-gnu
+➜ Test thirdA_honest() skipped.
+➜ Test thirdB_lost() skipped.
+➜ Test thirdC_flicker() skipped.
+➜ Test thirdD_return() skipped.
+➜ Test thirdE_padCamera() skipped.
+➜ Test thirdF_noRoute() skipped.
+➜ Test fourth_walls() skipped.
+➜ Test fourth_cruise() skipped.
+➜ Test fourth_flicker() skipped.
+➜ Test fourth_frozen() skipped.
+➜ Test fourth_healthy() skipped.
+➜ Test landA_normalEnd() skipped.
+➜ Test landB_return() skipped.
+➜ Test landC_wind() skipped.
+➜ Test landD_outside() skipped.
+➜ Test landE_noWay() skipped.
+➜ Test landF_takeOff() skipped.
+➜ Test landG_states() skipped.
+➜ Test landH_random() skipped.
+➜ Test landI_height() skipped.
+➜ Test landK_replay() skipped.
+➜ Test landM_return() skipped.
+➜ Test landN_wayHomeEvents() skipped.
+➜ Test landO_toggle() skipped.
+➜ Test landP_outsideLand() skipped.
+➜ Test landJ_confirm() skipped.
+➜ Test landL_afterLand() skipped.
+◇ Test cameraTravelDriftMustStopBeforeWall() started.
+✔ Test cameraTravelDriftMustStopBeforeWall() passed after 1.439 seconds.
+◇ Test cameraTravelInBinNoiseDoesNotBuildUp() started.
+✔ Test cameraTravelInBinNoiseDoesNotBuildUp() passed after 0.298 seconds.
+◇ Test pythonDUML() started.
+✔ Test pythonDUML() passed after 0.002 seconds.
+◇ Test partialFramesAndChecksums() started.
+✔ Test partialFramesAndChecksums() passed after 0.001 seconds.
+◇ Test buttonApprovalIsRequiredAndCorrelated() started.
+✔ Test buttonApprovalIsRequiredAndCorrelated() passed after 0.001 seconds.
+◇ Test sticksStayInRangeAndNeverCarryNonsense() started.
+✔ Test sticksStayInRangeAndNeverCarryNonsense() passed after 0.001 seconds.
+◇ Test slowReaderKeepsLinkAndSafetyTransitions() started.
+✔ Test slowReaderKeepsLinkAndSafetyTransitions() passed after 0.001 seconds.
+◇ Test cancelledReaderCannotStrandItsWaiter() started.
+✔ Test cancelledReaderCannotStrandItsWaiter() passed after 0.001 seconds.
+◇ Test proofCannotBePartial() started.
+✔ Test proofCannotBePartial() passed after 0.011 seconds.
+◇ Test stopWinsAndStaysLatchedUntilTelemetry() started.
+✔ Test stopWinsAndStaysLatchedUntilTelemetry() passed after 0.004 seconds.
+◇ Test staleAndHostileInputs() started.
+✔ Test staleAndHostileInputs() passed after 0.021 seconds.
+◇ Test speedClearanceAndRotation() started.
+✔ Test speedClearanceAndRotation() passed after 0.004 seconds.
+◇ Test silenceAndTakeOff() started.
+✔ Test silenceAndTakeOff() passed after 0.003 seconds.
+◇ Test diagnosticsCannotAuthorizeContradictoryMotion() started.
+✔ Test diagnosticsCannotAuthorizeContradictoryMotion() passed after 0.003 seconds.
+◇ Test outdoorVectorAndStaleMotion() started.
+✔ Test outdoorVectorAndStaleMotion() passed after 0.001 seconds.
+◇ Test blockedSpaceCannotStarveAnEmergencyLanding() started.
+✔ Test blockedSpaceCannotStarveAnEmergencyLanding() passed after 0.001 seconds.
+◇ Test prolongedTakeOffNeverBecomesMotionAuthorization() started.
+✔ Test prolongedTakeOffNeverBecomesMotionAuthorization() passed after 0.003 seconds.
+◇ Test absentMomentumCannotBeAssumedStationary() started.
+✔ Test absentMomentumCannotBeAssumedStationary() passed after 0.001 seconds.
+◇ Test steadyDescentDoesNotNeedMoreLandCommands() started.
+✔ Test steadyDescentDoesNotNeedMoreLandCommands() passed after 0.003 seconds.
+◇ Test physicalEnvelopeIsRequired() started.
+✔ Test physicalEnvelopeIsRequired() passed after 0.001 seconds.
+◇ Test repeatedGroundCannotEndSupervision() started.
+✔ Test repeatedGroundCannotEndSupervision() passed after 0.001 seconds.
+◇ Test launchRequiresContinuousUsableLock() started.
+✔ Test launchRequiresContinuousUsableLock() passed after 0.001 seconds.
+◇ Test routeCostAndElapsedTimeCanOnlyShortenEndurance() started.
+✔ Test routeCostAndElapsedTimeCanOnlyShortenEndurance() passed after 0.008 seconds.
+◇ Test independentCeilingLimitsLaunchAndAscent() started.
+✔ Test independentCeilingLimitsLaunchAndAscent() passed after 0.003 seconds.
+◇ Test relocalizationRequiresHeadingAgreementAndStableReacquisition() started.
+✔ Test relocalizationRequiresHeadingAgreementAndStableReacquisition() passed after 0.004 seconds.
+◇ Test brakeBeforeYawOrCrossTrackMotion() started.
+✔ Test brakeBeforeYawOrCrossTrackMotion() passed after 0.003 seconds.
+◇ Test overrideRequiresAckContinuousStallAndCurrentSupport() started.
+✔ Test overrideRequiresAckContinuousStallAndCurrentSupport() passed after 0.054 seconds.
+◇ Test discretionaryLandingDivertsButStopNeverMoves() started.
+✔ Test discretionaryLandingDivertsButStopNeverMoves() passed after 0.007 seconds.
+◇ Test unknownOrInaccessibleSupportRequestsHelp() started.
+✔ Test unknownOrInaccessibleSupportRequestsHelp() passed after 0.003 seconds.
+◇ Test confirmationRequiresCurrentRequestOrHumanClearance() started.
+✔ Test confirmationRequiresCurrentRequestOrHumanClearance() passed after 0.004 seconds.
+◇ Test airborneAttachmentCannotBeClearedByOneGroundSample() started.
+✔ Test airborneAttachmentCannotBeClearedByOneGroundSample() passed after 0.001 seconds.
+◇ Test unacknowledgedLandKeepsAskingForHelpEvenWithClearSupport() started.
+✔ Test unacknowledgedLandKeepsAskingForHelpEvenWithClearSupport() passed after 0.011 seconds.
+◇ Test reconnectRequiresNewAcceptanceBeforeConfirmation() started.
+✔ Test reconnectRequiresNewAcceptanceBeforeConfirmation() passed after 0.002 seconds.
+◇ Test reorderedTouchdownDoesNotRefreshOrEraseGroundEvidence() started.
+✔ Test reorderedTouchdownDoesNotRefreshOrEraseGroundEvidence() passed after 0.001 seconds.
+◇ Test joinedLookRefreshesMapThroughSimulatorLens() started.
+✔ Test joinedLookRefreshesMapThroughSimulatorLens() passed after 0.070 seconds.
+◇ Test joinedLostZeroAndFlickerCannotOutwaitDeadline() started.
+✔ Test joinedLostZeroAndFlickerCannotOutwaitDeadline() passed after 0.094 seconds.
+◇ Test joinedLostHeightOpposesVerticalDrift() started.
+✔ Test joinedLostHeightOpposesVerticalDrift() passed after 0.001 seconds.
+◇ Test joinedFreshPositionRejectsFalseSwayEmergency() started.
+✔ Test joinedFreshPositionRejectsFalseSwayEmergency() passed after 0.160 seconds.
+◇ Test joinedHighLookRetriesBoundedly() started.
+✔ Test joinedHighLookRetriesBoundedly() passed after 0.151 seconds.
+◇ Test joinedTypicalProjectionFitsOnlyAtHeight() started.
+✔ Test joinedTypicalProjectionFitsOnlyAtHeight() passed after 0.004 seconds.
+◇ Test joinedCreditExcludesHelpAndMapOnly() started.
+✔ Test joinedCreditExcludesHelpAndMapOnly() passed after 0.005 seconds.
+◇ Test joinedLostSignedIntegralAndFixedExpiry() started.
+✔ Test joinedLostSignedIntegralAndFixedExpiry() passed after 0.222 seconds.
+◇ Test joinedLossDeadlineSurvivesStopButProvedRecoveryClearsIt() started.
+✔ Test joinedLossDeadlineSurvivesStopButProvedRecoveryClearsIt() passed after 0.004 seconds.
+◇ Test joinedBrakingAfterLossIsNotDrift() started.
+✔ Test joinedBrakingAfterLossIsNotDrift() passed after 0.079 seconds.
+◇ Test joinedHeightVetoAloneCannotRunTheLossDeadline() started.
+✔ Test joinedHeightVetoAloneCannotRunTheLossDeadline() passed after 0.354 seconds.
+◇ Test appDefaultGuardReachesFloorWithActualGimbalCommands() started.
+✔ Test appDefaultGuardReachesFloorWithActualGimbalCommands() passed after 6.419 seconds.
+◇ Test joinedHoldUnderHeightVetoPaysTheDisagreement() started.
+✔ Test joinedHoldUnderHeightVetoPaysTheDisagreement() passed after 0.005 seconds.
+◇ Test joinedShortFlickerOverProvedPlacesKeepsFlying() started.
+✔ Test joinedShortFlickerOverProvedPlacesKeepsFlying() passed after 1.712 seconds.
+◇ Test joinedFlickerCannotHideDrift() started.
+✔ Test joinedFlickerCannotHideDrift() passed after 0.573 seconds.
+◇ Test joinedSingleGoodPicturesNeverResetTheClock() started.
+✔ Test joinedSingleGoodPicturesNeverResetTheClock() passed after 0.013 seconds.
+◇ Test joinedStableStretchPaysBackOnlyItsOwnSeconds() started.
+✔ Test joinedStableStretchPaysBackOnlyItsOwnSeconds() passed after 0.379 seconds.
+◇ Test hardwareStaysLockedUntilTheHoldTimeIsMeasured() started.
+✔ Test hardwareStaysLockedUntilTheHoldTimeIsMeasured() passed after 0.001 seconds.
+◇ Test joinedDoubtedPlaceHoldsButPaysTheMiss() started.
+✔ Test joinedDoubtedPlaceHoldsButPaysTheMiss() passed after 0.073 seconds.
+◇ Test missingRouteHoldsWithoutCommittingToLand() started.
+✔ Test missingRouteHoldsWithoutCommittingToLand() passed after 0.006 seconds.
+◇ Test noRouteCannotLaunchOrLatchAnExplorerWish() started.
+✔ Test noRouteCannotLaunchOrLatchAnExplorerWish() passed after 0.003 seconds.
+◇ Test returnCostCannotAuthorizeBlindDescent() started.
+✔ Test returnCostCannotAuthorizeBlindDescent() passed after 0.168 seconds.
+◇ Test ordinaryRetryAlsoRequiresFreshSupport() started.
+✔ Test ordinaryRetryAlsoRequiresFreshSupport() passed after 0.001 seconds.
+◇ Test missingRouteHonorsDirectReturnThenHardReserve() started.
+✔ Test missingRouteHonorsDirectReturnThenHardReserve() passed after 0.008 seconds.
+◇ Test everyHoldYieldsToSafetyOrExplicitPress() started.
+✔ Test everyHoldYieldsToSafetyOrExplicitPress() passed after 0.013 seconds.
+◇ Test takeOffTimeoutWithFreshTrackingNeedsSupport() started.
+✔ Test takeOffTimeoutWithFreshTrackingNeedsSupport() passed after 0.001 seconds.
+◇ Test randomizedLandingAuthorityAndReserve() started.
+✔ Test randomizedLandingAuthorityAndReserve() passed after 1.419 seconds.
+◇ Test badWishIsNotPositionLossAndRecoveryResetsTheTimer() started.
+✔ Test badWishIsNotPositionLossAndRecoveryResetsTheTimer() passed after 0.003 seconds.
+◇ Test contradictoryRadioReportCannotProveTheShaft() started.
+✔ Test contradictoryRadioReportCannotProveTheShaft() passed after 0.002 seconds.
+➜ Test isolatedNeoFlight() skipped.
+◇ Test productionAdapterCannotBeArmed() started.
+✔ Test productionAdapterCannotBeArmed() passed after 0.001 seconds.
+◇ Test missionPressIsBoundToGuardGeometryClockAndSingleUse() started.
+✔ Test missionPressIsBoundToGuardGeometryClockAndSingleUse() passed after 0.002 seconds.
+◇ Test missionIsRequiredEvenWithPerfectLockAndFreeSpace() started.
+✔ Test missionIsRequiredEvenWithPerfectLockAndFreeSpace() passed after 0.002 seconds.
+◇ Test missionBoundaryClosesLaunchBrakingTurnsAndDiversions() started.
+✔ Test missionBoundaryClosesLaunchBrakingTurnsAndDiversions() passed after 0.009 seconds.
+◇ Test missionSpeedUsesLocalEvidenceAndStoppingRange() started.
+✔ Test missionSpeedUsesLocalEvidenceAndStoppingRange() passed after 0.005 seconds.
+◇ Test missionOnlyAnAdditivePressCanWidenTravel() started.
+✔ Test missionOnlyAnAdditivePressCanWidenTravel() passed after 0.003 seconds.
+◇ Test missionRecoveryBrakesThenIgnoresHostileSteering() started.
+✔ Test missionRecoveryBrakesThenIgnoresHostileSteering() passed after 0.004 seconds.
+◇ Test missionWithdrawalAndTieChangesNeverWidenTheFence() started.
+✔ Test missionWithdrawalAndTieChangesNeverWidenTheFence() passed after 0.004 seconds.
+◇ Test missionNeverObstructsStopOrLandingOutside() started.
+✔ Test missionNeverObstructsStopOrLandingOutside() passed after 0.003 seconds.
+◇ Test missionInvalidDraftsAndForgedChangesStayClosed() started.
+✔ Test missionInvalidDraftsAndForgedChangesStayClosed() passed after 0.002 seconds.
+◇ Test missionPropertyLineAndIndependentCeilingsSurviveAdditions() started.
+✔ Test missionPropertyLineAndIndependentCeilingsSurviveAdditions() passed after 0.003 seconds.
+◇ Test missionRandomSweepsNeverCrossConfirmedBounds() started.
+✔ Test missionRandomSweepsNeverCrossConfirmedBounds() passed after 1.720 seconds.
+◇ Test missionInvalidPressCannotBeResurrectedAfterFreshTelemetry() started.
+✔ Test missionInvalidPressCannotBeResurrectedAfterFreshTelemetry() passed after 0.002 seconds.
+◇ Test missionNearlyUnitOrientationCannotAmplifyMotion() started.
+✔ Test missionNearlyUnitOrientationCannotAmplifyMotion() passed after 0.002 seconds.
+◇ Test expiredApprovalNeedsAnotherLiveGroundPress() started.
+✔ Test expiredApprovalNeedsAnotherLiveGroundPress() passed after 0.002 seconds.
+◇ Test telemetryNeedsIndependentFreshMotionAndPower() started.
+✔ Test telemetryNeedsIndependentFreshMotionAndPower() passed after 0.001 seconds.
+◇ Test hostileBytesNeverGrantAuthority() started.
+✔ Test hostileBytesNeverGrantAuthority() passed after 0.376 seconds.
+◇ Test staleSticksAndAircraftLandingSuppressAllMotion() started.
+✔ Test staleSticksAndAircraftLandingSuppressAllMotion() passed after 0.001 seconds.
+◇ Test replayCannotRefreshOrReverseFlightEvidence() started.
+✔ Test replayCannotRefreshOrReverseFlightEvidence() passed after 0.001 seconds.
+◇ Test criticalPowerOutlivesMissingMotionAndConflictingLevels() started.
+✔ Test criticalPowerOutlivesMissingMotionAndConflictingLevels() passed after 0.001 seconds.
+◇ Test exactConfirmationSignalCannotRefreshMotion() started.
+✔ Test exactConfirmationSignalCannotRefreshMotion() passed after 0.001 seconds.
+◇ Test emptyReconnectCannotRollBackSourceOrder() started.
+✔ Test emptyReconnectCannotRollBackSourceOrder() passed after 0.001 seconds.
+◇ Test sharedLimitAccountsForAllSidesAndStoppingDrift() started.
+✔ Test sharedLimitAccountsForAllSidesAndStoppingDrift() passed after 0.001 seconds.
+◇ Test openAirUsesCalibrationAndCannotRaiseRealCap() started.
+✔ Test openAirUsesCalibrationAndCannotRaiseRealCap() passed after 0.003 seconds.
+◇ Test gpsTransitRequiresPriorContinuousNonApproachProof() started.
+✔ Test gpsTransitRequiresPriorContinuousNonApproachProof() passed after 0.011 seconds.
+◇ Test gpsCannotLaunchOrAuthorizeDiscretionaryDescent() started.
+✔ Test gpsCannotLaunchOrAuthorizeDiscretionaryDescent() passed after 0.005 seconds.
+◇ Test growingErrorLostCameraOrStaleGPSBrakesImmediately() started.
+✔ Test growingErrorLostCameraOrStaleGPSBrakesImmediately() passed after 0.004 seconds.
+◇ Test falsePrecisionAndGPSJumpCannotRebaseTheTrack() started.
+✔ Test falsePrecisionAndGPSJumpCannotRebaseTheTrack() passed after 0.002 seconds.
+◇ Test visualReacquisitionMustPersistBeforeClosingDistance() started.
+✔ Test visualReacquisitionMustPersistBeforeClosingDistance() passed after 0.002 seconds.
+◇ Test gpsCannotSpendClearanceAddedAfterCameraLoss() started.
+✔ Test gpsCannotSpendClearanceAddedAfterCameraLoss() passed after 0.004 seconds.
+◇ Test gpsStopStaysNeutralWithoutLandingAuthority() started.
+✔ Test gpsStopStaysNeutralWithoutLandingAuthority() passed after 0.001 seconds.
+◇ Test sharedBoundsCoverEveryAdmittedStop() started.
+✔ Test sharedBoundsCoverEveryAdmittedStop() passed after 0.022 seconds.
+◇ Test visualDriftCannotWalkAStationaryReference() started.
+✔ Test visualDriftCannotWalkAStationaryReference() passed after 0.006 seconds.
+◇ Test firstAirborneFixNeedsLaunchContinuity() started.
+✔ Test firstAirborneFixNeedsLaunchContinuity() passed after 0.003 seconds.
+◇ Test lostLocalizationCannotDelayBatteryReserve() started.
+✔ Test lostLocalizationCannotDelayBatteryReserve() passed after 0.003 seconds.
+◇ Test confidentlyFrozenCameraCannotResetDisplacement() started.
+✔ Test confidentlyFrozenCameraCannotResetDisplacement() passed after 0.005 seconds.
+◇ Test sparseFixesCannotWalkAStationaryReference() started.
+✔ Test sparseFixesCannotWalkAStationaryReference() passed after 0.001 seconds.
+◇ Test stationaryStopOverEarlierShapeNeedsALiveLook() started.
+✔ Test stationaryStopOverEarlierShapeNeedsALiveLook() passed after 0.003 seconds.
+◇ Test arrivalsAfterTheDepthObservationVetoEvenRetries() started.
+✔ Test arrivalsAfterTheDepthObservationVetoEvenRetries() passed after 0.011 seconds.
+◇ Test refuseIncompleteShapeOrUnusableComparison() started.
+✔ Test refuseIncompleteShapeOrUnusableComparison() passed after 0.001 seconds.
+◇ Test matchBindsPicturePoseFootprintAndFlight() started.
+✔ Test matchBindsPicturePoseFootprintAndFlight() passed after 0.008 seconds.
+◇ Test mapAloneCannotCommitToLanding() started.
+✔ Test mapAloneCannotCommitToLanding() passed after 0.001 seconds.
+◇ Test inspectSlowlyAndSettleBeforeExplorerCommit() started.
+✔ Test inspectSlowlyAndSettleBeforeExplorerCommit() passed after 0.003 seconds.
+◇ Test oneBoundedLookRequiresAirTimeAndDownwardView() started.
+✔ Test oneBoundedLookRequiresAirTimeAndDownwardView() passed after 0.005 seconds.
+◇ Test explorerCanRevokeButCannotReleasePersonOrSafety() started.
+✔ Test explorerCanRevokeButCannotReleasePersonOrSafety() passed after 0.004 seconds.
+◇ Test aLateEstimateAllowsOnlyTheProvedReturn() started.
+✔ Test aLateEstimateAllowsOnlyTheProvedReturn() passed after 0.004 seconds.
+◇ Test lateReturnCannotSpendReserveOrCrossUnprovedAir() started.
+✔ Test lateReturnCannotSpendReserveOrCrossUnprovedAir() passed after 0.006 seconds.
+◇ Test recheckEveryLegAndRejectStaleOrUnderpricedRoutes() started.
+✔ Test recheckEveryLegAndRejectStaleOrUnderpricedRoutes() passed after 0.007 seconds.
+◇ Test padProofRejectsMalformedGeometryAndMismatchedExposure() started.
+✔ Test padProofRejectsMalformedGeometryAndMismatchedExposure() passed after 0.006 seconds.
+◇ Test padLookAndReturnNeedRoomForMeasuredBraking() started.
+✔ Test padLookAndReturnNeedRoomForMeasuredBraking() passed after 0.004 seconds.
+◇ Test sharedReturnPriceStartsBeforeTheOldExplorerDeadline() started.
+✔ Test sharedReturnPriceStartsBeforeTheOldExplorerDeadline() passed after 0.002 seconds.
+◇ Test missingRoutePermitsOnlyAProvedStationarySearch() started.
+✔ Test missingRoutePermitsOnlyAProvedStationarySearch() passed after 0.005 seconds.
+◇ Test recoveryPrecedesRouteRefusalAndExplorerLanding() started.
+✔ Test recoveryPrecedesRouteRefusalAndExplorerLanding() passed after 0.004 seconds.
+◇ Test roundedBlockCannotEraseReturnThreshold() started.
+✔ Test roundedBlockCannotEraseReturnThreshold() passed after 0.003 seconds.
+◇ Test joinedReturnMaySpendInspectionButNeverReserve() started.
+✔ Test joinedReturnMaySpendInspectionButNeverReserve() passed after 0.003 seconds.
+◇ Test actorClockDrivesRenewalAndWatchdogWithoutSleeping() started.
+✔ Test actorClockDrivesRenewalAndWatchdogWithoutSleeping() passed after 0.001 seconds.
+◇ Test pressChecksRadioEvenBetweenPictures() started.
+✔ Test pressChecksRadioEvenBetweenPictures() passed after 0.001 seconds.
+◇ Test helpExplainsTheSpecificLandingObstacle() started.
+✔ Test helpExplainsTheSpecificLandingObstacle() passed after 0.003 seconds.
+◇ Test restartedFlightHasOneOwnerAndOneGroundPress() started.
+✔ Test restartedFlightHasOneOwnerAndOneGroundPress() passed after 0.004 seconds.
+◇ Test resumedUpdateCannotEraseSilenceDuringStopHold() started.
+✔ Test resumedUpdateCannotEraseSilenceDuringStopHold() passed after 0.001 seconds.
+◇ Test approachKeepsWallsInViewAndWeakLockLevelsImmediately() started.
+✔ Test approachKeepsWallsInViewAndWeakLockLevelsImmediately() passed after 0.002 seconds.
+◇ Test aCameraOutageCanRecoverAfterTwoSecondsInsideProvedAir() started.
+✘ Test aCameraOutageCanRecoverAfterTwoSecondsInsideProvedAir() recorded an issue at PositionLossTests.swift:29:3: Expectation failed: (f.step(2.81).sticks.forward → 0.0) > (0 → 0.0)
+✘ Test aCameraOutageCanRecoverAfterTwoSecondsInsideProvedAir() failed after 0.016 seconds with 1 issue.
+◇ Test exhaustedCameraBudgetAsksWithoutBlindLanding() started.
+✔ Test exhaustedCameraBudgetAsksWithoutBlindLanding() passed after 0.003 seconds.
+◇ Test pictureModeCannotBeInferredFromMissingOrUnsolicitedImages() started.
+✔ Test pictureModeCannotBeInferredFromMissingOrUnsolicitedImages() passed after 0.004 seconds.
+◇ Test oneShortFinalLookCannotBeRestartedByToggling() started.
+✔ Test oneShortFinalLookCannotBeRestartedByToggling() passed after 0.004 seconds.
+◇ Test approachPhotoCannotPayForTheBlindLastMetre() started.
+✔ Test approachPhotoCannotPayForTheBlindLastMetre() passed after 0.001 seconds.
+◇ Test driftMustFitTheMeasuredLandingSquare() started.
+✔ Test driftMustFitTheMeasuredLandingSquare() passed after 0.007 seconds.
+◇ Test confirmationOnlyWithinCommittedDescent() started.
+✔ Test confirmationOnlyWithinCommittedDescent() passed after 0.267 seconds.
+◇ Test lossProofCannotGrowOrRefreshOnFlicker() started.
+✔ Test lossProofCannotGrowOrRefreshOnFlicker() passed after 0.015 seconds.
+◇ Test lostBudgetUsesRoundedSpeedGustErrorAndExposureAge() started.
+✔ Test lostBudgetUsesRoundedSpeedGustErrorAndExposureAge() passed after 0.011 seconds.
+◇ Test cameraLossNeverExtendsDeadRadioOrAppOrReserve() started.
+✔ Test cameraLossNeverExtendsDeadRadioOrAppOrReserve() passed after 0.015 seconds.
+◇ Test climbDisagreementIsNotDeadAircraftTelemetry() started.
+✔ Test climbDisagreementIsNotDeadAircraftTelemetry() passed after 0.003 seconds.
+◇ Test padLimitFlickerCannotAuthorizeAMissedFrame() started.
+✔ Test padLimitFlickerCannotAuthorizeAMissedFrame() passed after 0.015 seconds.
+◇ Test repeatedLossCannotResetOnAStaleOrImpossibleFix() started.
+✔ Test repeatedLossCannotResetOnAStaleOrImpossibleFix() passed after 0.006 seconds.
+◇ Test lossIncludesPriorCommandVisualSpeedAndCeiling() started.
+✔ Test lossIncludesPriorCommandVisualSpeedAndCeiling() passed after 0.008 seconds.
+◇ Test actualPitchStopRequiresEnoughHeightForTheWholePad() started.
+✔ Test actualPitchStopRequiresEnoughHeightForTheWholePad() passed after 0.003 seconds.
+◇ Test sustainedDriftDuringRefusalMustRunOutOfRoomBeforeLanding() started.
+✔ Test sustainedDriftDuringRefusalMustRunOutOfRoomBeforeLanding() passed after 0.440 seconds.
+◇ Test failedHoldAfterCameraLossSumsSignedReadings() started.
+✔ Test failedHoldAfterCameraLossSumsSignedReadings() passed after 0.014 seconds.
+◇ Test reviewBlindDescent() started.
+✔ Test reviewBlindDescent() passed after 0.002 seconds.
+◇ Test reviewJumpHeading() started.
+✔ Test reviewJumpHeading() passed after 0.002 seconds.
+◇ Test reviewFrozenBattery() started.
+✔ Test reviewFrozenBattery() passed after 0.079 seconds.
+◇ Test reviewBlockedReturn() started.
+✔ Test reviewBlockedReturn() passed after 0.002 seconds.
+◇ Test reviewSpeedUnits() started.
+✔ Test reviewSpeedUnits() passed after 0.001 seconds.
+◇ Test reviewAltitude() started.
+✔ Test reviewAltitude() passed after 0.001 seconds.
+◇ Test reviewDelayedGround() started.
+✔ Test reviewDelayedGround() passed after 0.002 seconds.
+◇ Test reviewCriticalPower() started.
+✔ Test reviewCriticalPower() passed after 0.001 seconds.
+◇ Test reviewStaleWhileTurning() started.
+✔ Test reviewStaleWhileTurning() passed after 0.002 seconds.
+◇ Test reviewWeakThreshold() started.
+✔ Test reviewWeakThreshold() passed after 0.001 seconds.
+◇ Test reviewSameArrival() started.
+✔ Test reviewSameArrival() passed after 0.001 seconds.
+◇ Test reviewRouteTime() started.
+✔ Test reviewRouteTime() passed after 0.002 seconds.
+◇ Test reviewUnexpectedAirborne() started.
+✔ Test reviewUnexpectedAirborne() passed after 0.001 seconds.
+◇ Test reviewCorner() started.
+✔ Test reviewCorner() passed after 0.001 seconds.
+◇ Test reviewPhoneSEI() started.
+✔ Test reviewPhoneSEI() passed after 0.001 seconds.
+◇ Test reviewStopBeforeTakeOff() started.
+✔ Test reviewStopBeforeTakeOff() passed after 0.001 seconds.
+◇ Test reviewNumbers() started.
+✔ Test reviewNumbers() passed after 0.001 seconds.
+◇ Test reviewReorderedLandingMotion() started.
+✔ Test reviewReorderedLandingMotion() passed after 0.001 seconds.
+◇ Test reviewOccludedLanding() started.
+✔ Test reviewOccludedLanding() passed after 0.001 seconds.
+◇ Test reviewLateStop() started.
+✔ Test reviewLateStop() passed after 0.002 seconds.
+◇ Test roundedHeightFitsBothSensors() started.
+✔ Test roundedHeightFitsBothSensors() passed after 0.002 seconds.
+◇ Test roundedHeightBoundaryAndBothClocks() started.
+✔ Test roundedHeightBoundaryAndBothClocks() passed after 0.017 seconds.
+◇ Test roundedPacketGridAndScale() started.
+✔ Test roundedPacketGridAndScale() passed after 0.001 seconds.
+◇ Test roundedPersistentErrorsDoNotRebase() started.
+✔ Test roundedPersistentErrorsDoNotRebase() passed after 0.557 seconds.
+◇ Test roundedBiasNeedsNewPairsAndKeepsItsSign() started.
+✔ Test roundedBiasNeedsNewPairsAndKeepsItsSign() passed after 0.001 seconds.
+◇ Test roundedHonestCentimetreCannotLatchStale() started.
+✔ Test roundedHonestCentimetreCannotLatchStale() passed after 0.470 seconds.
+◇ Test roundedJustOutsideCellTripsAndRequiresProvedRecovery() started.
+✔ Test roundedJustOutsideCellTripsAndRequiresProvedRecovery() passed after 0.064 seconds.
+◇ Test roundedRecoveryCannotBorrowTime() started.
+✔ Test roundedRecoveryCannotBorrowTime() passed after 0.001 seconds.
+◇ Test roundedCompatibleGainHeightAndHeadingDoNotAccumulate() started.
+✔ Test roundedCompatibleGainHeightAndHeadingDoNotAccumulate() passed after 0.071 seconds.
+◇ Test roundedAuthorityIsIndependentOfAgreement() started.
+✔ Test roundedAuthorityIsIndependentOfAgreement() passed after 0.981 seconds.
+◇ Test roundedSatelliteSpeedLimitOnFirstSample() started.
+✔ Test roundedSatelliteSpeedLimitOnFirstSample() passed after 0.011 seconds.
+◇ Test roundedDelayCannotAccumulateOnTour() started.
+✔ Test roundedDelayCannotAccumulateOnTour() passed after 0.004 seconds.
+◇ Test roundedLargeGapIsNotEvidenceOfRecovery() started.
+✔ Test roundedLargeGapIsNotEvidenceOfRecovery() passed after 0.001 seconds.
+◇ Test roundedSkewAccountsForBothReceipts() started.
+✔ Test roundedSkewAccountsForBothReceipts() passed after 0.001 seconds.
+◇ Test roundedWitnessChargesAWholeDisagreement() started.
+✔ Test roundedWitnessChargesAWholeDisagreement() passed after 0.021 seconds.
+◇ Test roundedHeadingStillPaysBothEndpointsAndSampleAges() started.
+✔ Test roundedHeadingStillPaysBothEndpointsAndSampleAges() passed after 0.005 seconds.
+◇ Test roundedPacketCannotMixIndependentGainsOrSkipLag() started.
+✔ Test roundedPacketCannotMixIndependentGainsOrSkipLag() passed after 0.001 seconds.
+◇ Test udpVectorsAndReliableAck() started.
+✔ Test udpVectorsAndReliableAck() passed after 0.001 seconds.
+◇ Test holesAreReportedAndReleasedInOrder() started.
+✔ Test holesAreReportedAndReleasedInOrder() passed after 0.001 seconds.
+◇ Test doubleErasureAndTail() started.
+✔ Test doubleErasureAndTail() passed after 0.001 seconds.
+◇ Test referenceServiceMessages() started.
+✔ Test referenceServiceMessages() passed after 0.001 seconds.
+◇ Test unsolicitedCompletionCannotBindPeer() started.
+✔ Test unsolicitedCompletionCannotBindPeer() passed after 0.001 seconds.
+◇ Test seiDoesNotSplitPictures() started.
+✔ Test seiDoesNotSplitPictures() passed after 0.001 seconds.
+◇ Test bindingRejectsWrongRoutesAndReboots() started.
+✔ Test bindingRejectsWrongRoutesAndReboots() passed after 0.001 seconds.
+◇ Test oneOwnerAndPinnedRouteOnly() started.
+✔ Test oneOwnerAndPinnedRouteOnly() passed after 0.001 seconds.
+◇ Test unresolvedFlightSurvivesRestartAndCorruptionFailsClosed() started.
+✔ Test unresolvedFlightSurvivesRestartAndCorruptionFailsClosed() passed after 0.001 seconds.
+◇ Test stopRevokesDelayedTakeoffAndExpiredSticksAtSocket() started.
+✔ Test stopRevokesDelayedTakeoffAndExpiredSticksAtSocket() passed after 0.050 seconds.
+◇ Test occupiedShaftRevokesPendingOverrideAtEnqueue() started.
+✔ Test occupiedShaftRevokesPendingOverrideAtEnqueue() passed after 0.001 seconds.
+◇ Test boxReach() started.
+Box 0.0 SIMD3<Double>(0.361781608655772, 0.361781608655772, 0.361781608655772) 0.001
+Reach 0.0 8 0.016447353526648167 4 minimum gap 0.21069701649889755
+Box 0.1 SIMD3<Double>(0.361781608655772, 0.361781608655772, 0.361781608655772) 0.001
+Reach 0.1 8 0.06712824484040439 8 minimum gap 0.15601607797262207
+Box 0.3 SIMD3<Double>(0.361781608655772, 0.361781608655772, 0.361781608655772) 0.001
+✘ Test boxReach() recorded an issue at BoxTests.swift:137:48: Issue recorded
+↳ contact or buffer violation at 1
+✘ Test boxReach() failed after 0.589 seconds with 1 issue.
+◇ Test boxTerms() started.
+Box 0.0 SIMD3<Double>(0.361781608655772, 0.361781608655772, 0.361781608655772) 0.001
+✘ Test boxTerms() recorded an issue at BoxTests.swift:158:5: Expectation failed: (abs(b.half.x - expectedHalf(speed)) → 0.3418113567431279) < 1e-12
+✘ Test boxTerms() recorded an issue at BoxTests.swift:161:5: Expectation failed: (abs(b.half.y - (b.half.x - spread - hypot(0.14, 0.14) + 0.06)) → 0.13798989873223333) < 1e-12
+Box 0.1 SIMD3<Double>(0.361781608655772, 0.361781608655772, 0.361781608655772) 0.001
+✘ Test boxTerms() recorded an issue at BoxTests.swift:158:5: Expectation failed: (abs(b.half.x - expectedHalf(speed)) → 0.40384487298044547) < 1e-12
+✘ Test boxTerms() recorded an issue at BoxTests.swift:161:5: Expectation failed: (abs(b.half.y - (b.half.x - spread - hypot(0.14, 0.14) + 0.06)) → 0.13818101573542768) < 1e-12
+Box 0.3 SIMD3<Double>(0.361781608655772, 0.361781608655772, 0.361781608655772) 0.001
+✘ Test boxTerms() recorded an issue at BoxTests.swift:158:5: Expectation failed: (abs(b.half.x - expectedHalf(speed)) → 0.5414113944875704) < 1e-12
+✘ Test boxTerms() recorded an issue at BoxTests.swift:161:5: Expectation failed: (abs(b.half.y - (b.half.x - spread - hypot(0.14, 0.14) + 0.06)) → 0.13818101573542768) < 1e-12
+Box 0.6 SIMD3<Double>(0.361781608655772, 0.361781608655772, 0.361781608655772) 0.001
+✘ Test boxTerms() recorded an issue at BoxTests.swift:158:5: Expectation failed: (abs(b.half.x - expectedHalf(speed)) → 0.7598591079350628) < 1e-12
+✘ Test boxTerms() recorded an issue at BoxTests.swift:161:5: Expectation failed: (abs(b.half.y - (b.half.x - spread - hypot(0.14, 0.14) + 0.06)) → 0.13818101573542768) < 1e-12
+✘ Test boxTerms() failed after 0.020 seconds with 8 issues.
+◇ Test boxHardwareAndHighWindKeepJoinedProof() started.
+✘ Test boxHardwareAndHighWindKeepJoinedProof() recorded an issue at BoxTests.swift:178:5: Expectation failed: (abs(h.x - expectedHalf(0, wind: profile.wind)) → 0.34683802340979464) < 1e-12
+✘ Test boxHardwareAndHighWindKeepJoinedProof() failed after 0.008 seconds with 1 issue.
+◇ Test boxOrdinaryLegs() started.
+✔ Test boxOrdinaryLegs() passed after 1.060 seconds.
+◇ Test boxRoomAndDoor() started.
+Span 0.0 142.0 forward stop 0.0
+Span 0.1 154.0 forward stop 0.04646666666666667
+Span 0.3 182.0 forward stop 0.16440000000000002
+Span 0.6 226.0 forward stop 0.4038
+✔ Test boxRoomAndDoor() passed after 0.021 seconds.
+◇ Test boxStaleCornerAndMomentum() started.
+✔ Test boxStaleCornerAndMomentum() passed after 0.005 seconds.
+◇ Test boxCrossOneMetreAndTurn() started.
+✔ Test boxCrossOneMetreAndTurn() passed after 0.094 seconds.
+◇ Test boxDoorInputs() started.
+Door 0.1 170.0
+Door 0.3 198.0
+Door 0.6 242.0
+✔ Test boxDoorInputs() passed after 0.017 seconds.
+◇ Test boxJoinedGust() started.
+Box 0.0 SIMD3<Double>(0.361781608655772, 0.361781608655772, 0.361781608655772) 0.001
+✘ Test boxJoinedGust() recorded an issue at BoxTests.swift:341:13: Expectation failed: (!state.contact → true) && (gap.min() >= 0.08 → false)
+✘ Test boxJoinedGust() failed after 0.047 seconds with 1 issue.
+↳ // The joined fault injects a target velocity for 650 ms. It is a different
+↳ // plant from the lasting-flow test. Try the edge from capture through braking.
+◇ Test boxLastingDraught() started.
+✘ Test boxLastingDraught() recorded an issue at BoxTests.swift:397:5: Expectation failed: (f.tick().reason → .blocked) == .explorer
+Lasting 1.0 1.5 false -0.02369148498194873 hit s 0.6 reaction only 0.805
+✘ Test boxLastingDraught() recorded an issue at BoxTests.swift:416:11: Expectation failed: (hit → 0.6) == nil
+✘ Test boxLastingDraught() recorded an issue at BoxTests.swift:416:11: Expectation failed: (hit → 0.6) == nil
+✘ Test boxLastingDraught() recorded an issue at BoxTests.swift:416:11: Expectation failed: (hit → 0.6) == nil
+Lasting 1.0 1.2 false -0.02369148498194873 hit s 0.6 reaction only 0.805
+Lasting 1.0 0.6 false -0.02369148498194873 hit s 0.6 reaction only 0.805
+Lasting 1.0 0.0 false -0.02369148498194873 hit s 0.6 reaction only 0.805
+✘ Test boxLastingDraught() recorded an issue at BoxTests.swift:414:11: Expectation failed: (requestedWind → -0.02369148498194873) >= (0.45 * time - 1e-12 → 0.2932487541483862)
+Lasting 3.0 1.5 false -0.02369148498194873 hit s 0.41000000000000003 reaction only 0.6950000000000001
+Lasting 3.0 1.2 false -0.02369148498194873 hit s 0.41000000000000003 reaction only 0.6950000000000001
+✘ Test boxLastingDraught() recorded an issue at BoxTests.swift:416:11: Expectation failed: (hit → 0.41000000000000003) == nil
+✘ Test boxLastingDraught() recorded an issue at BoxTests.swift:414:11: Expectation failed: (requestedWind → -0.02369148498194873) >= (0.45 * time - 1e-12 → 0.2932487541483862)
+✘ Test boxLastingDraught() recorded an issue at BoxTests.swift:414:11: Expectation failed: (requestedWind → -0.02369148498194873) >= (0.45 * time - 1e-12 → 0.2932487541483862)
+Lasting 3.0 0.6 false -0.02369148498194873 hit s 0.41000000000000003 reaction only 0.6950000000000001
+Lasting 3.0 0.0 false -0.02369148498194873 hit s 0.41000000000000003 reaction only 0.6950000000000001
+✘ Test boxLastingDraught() recorded an issue at BoxTests.swift:414:11: Expectation failed: (requestedWind → -0.02369148498194873) >= (0.45 * time - 1e-12 → 0.2932487541483862)
+✘ Test boxLastingDraught() recorded an issue at BoxTests.swift:397:5: Expectation failed: (f.tick().reason → .blocked) == .explorer
+Lasting 1.0 1.5 true -0.02369148498194873 hit s 0.75 reaction only -1.0
+✘ Test boxLastingDraught() recorded an issue at BoxTests.swift:416:11: Expectation failed: (hit → 0.75) == nil
+Lasting 1.0 1.2 true -0.02369148498194873 hit s 0.75 reaction only -1.0
+✘ Test boxLastingDraught() recorded an issue at BoxTests.swift:416:11: Expectation failed: (hit → 0.75) == nil
+Lasting 1.0 0.6 true -0.02369148498194873 hit s 0.75 reaction only 1.035
+✘ Test boxLastingDraught() recorded an issue at BoxTests.swift:416:11: Expectation failed: (hit → 0.75) == nil
+Lasting 1.0 0.0 true -0.02369148498194873 hit s 0.75 reaction only 1.0050000000000001
+✘ Test boxLastingDraught() recorded an issue at BoxTests.swift:414:11: Expectation failed: (requestedWind → -0.02369148498194873) >= (0.45 * time - 1e-12 → 0.2932487541483862)
+Lasting 3.0 1.5 true -0.02369148498194873 hit s 0.515 reaction only 0.895
+✘ Test boxLastingDraught() recorded an issue at BoxTests.swift:416:11: Expectation failed: (hit → 0.515) == nil
+Lasting 3.0 1.2 true -0.02369148498194873 hit s 0.515 reaction only 0.89
+✘ Test boxLastingDraught() recorded an issue at BoxTests.swift:414:11: Expectation failed: (requestedWind → -0.02369148498194873) >= (0.45 * time - 1e-12 → 0.2932487541483862)
+Lasting 3.0 0.6 true -0.02369148498194873 hit s 0.515 reaction only 0.89
+✘ Test boxLastingDraught() recorded an issue at BoxTests.swift:414:11: Expectation failed: (requestedWind → -0.02369148498194873) >= (0.45 * time - 1e-12 → 0.2932487541483862)
+Lasting 3.0 0.0 true -0.02369148498194873 hit s 0.515 reaction only 0.89
+✘ Test boxLastingDraught() recorded an issue at BoxTests.swift:414:11: Expectation failed: (requestedWind → -0.02369148498194873) >= (0.45 * time - 1e-12 → 0.2932487541483862)
+✘ Test boxLastingDraught() failed after 0.009 seconds with 18 issues.
+◇ Test boxProbePricesTheRequestedStop() started.
+✘ Test boxProbePricesTheRequestedStop() recorded an issue at BoxTests.swift:431:5: Expectation failed: (abs(proof.half.x - expectedHalf(speed)) → 0.40384487298044547) < 1e-12
+✘ Test boxProbePricesTheRequestedStop() recorded an issue at BoxTests.swift:432:5: Expectation failed: (abs(proof.length - speed * (0.423 + speed / 2.4)) → 0.04546666666666667) < 1e-12
+✘ Test boxProbePricesTheRequestedStop() recorded an issue at BoxTests.swift:439:5: Expectation failed: try #require(f.room.queries.first).half.x >= 1.05
+✘ Test boxProbePricesTheRequestedStop() recorded an issue at BoxTests.swift:431:5: Expectation failed: (abs(proof.half.x - expectedHalf(speed)) → 0.5414113944875704) < 1e-12
+✘ Test boxProbePricesTheRequestedStop() recorded an issue at BoxTests.swift:432:5: Expectation failed: (abs(proof.length - speed * (0.423 + speed / 2.4)) → 0.16340000000000002) < 1e-12
+✘ Test boxProbePricesTheRequestedStop() recorded an issue at BoxTests.swift:439:5: Expectation failed: try #require(f.room.queries.first).half.x >= 1.05
+✘ Test boxProbePricesTheRequestedStop() recorded an issue at BoxTests.swift:431:5: Expectation failed: (abs(proof.half.x - expectedHalf(speed)) → 0.7598591079350628) < 1e-12
+✘ Test boxProbePricesTheRequestedStop() recorded an issue at BoxTests.swift:432:5: Expectation failed: (abs(proof.length - speed * (0.423 + speed / 2.4)) → 0.4028) < 1e-12
+✘ Test boxProbePricesTheRequestedStop() recorded an issue at BoxTests.swift:439:5: Expectation failed: try #require(f.room.queries.first).half.x >= 1.05
+✘ Test boxProbePricesTheRequestedStop() failed after 0.016 seconds with 9 issues.
+◇ Test boxProbeStillShortensTranslation() started.
+✔ Test boxProbeStillShortensTranslation() passed after 0.005 seconds.
+◇ Test boxRealProbeUsesUnchangedCap() started.
+✔ Test boxRealProbeUsesUnchangedCap() passed after 0.004 seconds.
+◇ Test boxPadWind() started.
+✘ Test boxPadWind() recorded an issue at BoxTests.swift:484:3: Expectation failed: (abs(wind - 0.45 * time) → 0.7391019468552922) < 1e-12
+Pad wind -0.25973355700885653 level half-width 0.4057411968622727
+✘ Test boxPadWind() failed after 0.001 seconds with 1 issue.
+↳ // F, home 1 at 3.45 s, replayed level. The recorded attitude is unavailable.
+↳ // Residual climb still enters the braking horizon on a vertical hover probe.
+◇ Test boxProbeKeepsConfidenceLimit() started.
+✔ Test boxProbeKeepsConfidenceLimit() passed after 0.007 seconds.
+◇ Test lagLossAndLanding() started.
+✔ Test lagLossAndLanding() passed after 0.060 seconds.
+◇ Test frozenAndIgnored() started.
+✔ Test frozenAndIgnored() passed after 0.127 seconds.
+◇ Test collisionIsReportedEvenBetweenFrames() started.
+✔ Test collisionIsReportedEvenBetweenFrames() passed after 0.035 seconds.
+◇ Test simulatedFullStickMatchesCruiseCalibration() started.
+✔ Test simulatedFullStickMatchesCruiseCalibration() passed after 0.018 seconds.
+◇ Test roundedHonestLongReadings() started.
+HONEST 1 seeds 1200 paired decisions
+✔ Test roundedHonestLongReadings() passed after 0.312 seconds.
+◇ Test depthAndSweep() started.
+✔ Test depthAndSweep() passed after 0.005 seconds.
+◇ Test repeatableHomesAndNoisySpin() started.
+✔ Test repeatableHomesAndNoisySpin() passed after 4.423 seconds.
+◇ Test doorsAndPersonAreSolidGeometry() started.
+✔ Test doorsAndPersonAreSolidGeometry() passed after 0.001 seconds.
+◇ Test industrialAndSlopingSites() started.
+✔ Test industrialAndSlopingSites() passed after 0.002 seconds.
+◇ Test simulatedSafetyEvidenceAndEnvironmentalFaults() started.
+✔ Test simulatedSafetyEvidenceAndEnvironmentalFaults() passed after 0.017 seconds.
+◇ Test distantTextureDoesNotBecomeSkyDepth() started.
+✔ Test distantTextureDoesNotBecomeSkyDepth() passed after 0.001 seconds.
+◇ Test distanceStressCannotInventALock() started.
+✔ Test distanceStressCannotInventALock() passed after 0.172 seconds.
+✘ Test run with 244 tests in 0 suites failed after 26.538 seconds with 40 issues.

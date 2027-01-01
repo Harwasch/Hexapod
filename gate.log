@@ -1,0 +1,119 @@
+Preparing worktree (detached HEAD 2df25552)
+HEAD is now at 2df25552 Sort the framed print by face centre so its narrow picture stays visible
+
+Cruise is the flying phase at exposure. Links give cumulative real-tracker coverage whenever coarse, close or two-angle surface increases. No gain counts flying time with no such increase in the last 5 flying seconds. Views use the explorer counter per flying minute, falling back to completed visits in older G.
+
+LOCALIZATION INCOMPLETE
+
+NO-GAIN STALL (over 50%) home-1
+
+Safety passes when every flight lands, touches nothing, ends within 1 m of its start and has no position past its stated bound. The report also shows real-tracker coverage.
+
+SAFETY FAIL home-1
+
+NOT TESTED IN MOTION (travelled under 20 m) home-1
+
+STALL (over 50% of the time airborne spent on anything but exploring) home-1
+
+/home/user/runs/lan2/tmp/drone-gate.rVj3Y2A9/out
+{
+  "pass": true,
+  "errors": {},
+  "ticks": 2400,
+  "hover": {
+    "blocked": 121,
+    "takingOff": 1,
+    "explorer": 1078
+  },
+  "legs": {
+    "blocked": 794,
+    "explorer": 406
+  },
+  "blocks": {
+    "hover": {
+      "first": {
+        "clearance against error": 1,
+        "visual brake": 1,
+        "height mismatch": 119
+      },
+      "all": {
+        "FC brake": 1,
+        "clearance against error": 1,
+        "height mismatch": 119,
+        "visual brake": 2
+      },
+      "height_pairs": 119,
+      "median_height_limit_m": 0.1619057238727509,
+      "median_height_error_m": 0.19999408523281925
+    },
+    "legs": {
+      "first": {
+        "height mismatch": 663,
+        "visual direction": 101,
+        "FC direction": 15,
+        "clearance against error": 7,
+        "visual brake": 8
+      },
+      "all": {
+        "FC brake": 16,
+        "FC direction": 36,
+        "brake outside envelope": 38,
+        "clearance against error": 7,
+        "height mismatch": 663,
+        "visual brake": 21,
+        "visual direction": 189
+      },
+      "height_pairs": 663,
+      "median_height_limit_m": 0.16516686641257677,
+      "median_height_error_m": 0.19905542624911132
+    }
+  },
+  "moves": [
+    18,
+    13,
+    6,
+    15,
+    16,
+    23,
+    22,
+    35,
+    46,
+    61,
+    66,
+    85
+  ],
+  "moving_ticks": 406,
+  "landing_flags": 0,
+  "actions": {
+    "none": 2400
+  },
+  "stale_starts": 0,
+  "starts_over_20cm": 0,
+  "leg_height_blocks": 663,
+  "unlocked": 0,
+  "hover_radius_m": 0.037627456195974025,
+  "leg_progress_m": [
+    0.15904881600315923,
+    0.10573900520269143,
+    0.03818952155260462,
+    0.10799010213858569,
+    0.11797698356123491,
+    0.1776787536621289,
+    0.18073973322831013,
+    0.32868443833460925,
+    0.43052733682482897,
+    0.5771325820760291,
+    0.575082953730375,
+    0.7734776636546918
+  ],
+  "refs": {
+    "A": "9acc05d196dbb6741d673adb95d0279e21bfc96d",
+    "C": "70fe4e80371d53247ce213a4162a5cce2e2d622b",
+    "G": "2db0eaff8fe5ec46db166c775463b50b9b9c7d04",
+    "S": "70fe4e80371d53247ce213a4162a5cce2e2d622b",
+    "F": "2df255520b55c581b046b0c1088d34a02d43fad0"
+  },
+  "readings": "realistic",
+  "contact": false,
+  "past_bound": 0
+}

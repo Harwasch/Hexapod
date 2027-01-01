@@ -1,0 +1,560 @@
+Building for production...
+[0/11] Write sources
+[4/11] Write swift-version-24593BA9C3E375BF.txt
+[6/12] Compiling DroneKit CameraTravel.swift
+[7/14] Compiling DroneSimulated Render.swift
+[8/15] Compiling DroneSimulatedTests BoxTests.swift
+[9/15] Compiling DroneKitTests AttackFlights.swift
+[9/15] /home/user/t-lan2/apps/ios/Modules/DroneKit/.swift-scratch/attacks/x86_64-unknown-linux-gnu/release/DroneKitPackageDiscoveredTests.derived/all-discovered-tests.swift
+[10/15] Write sources
+[12/16] Compiling DroneKitPackageDiscoveredTests DroneKitTests.swift
+[12/16] /home/user/t-lan2/apps/ios/Modules/DroneKit/.swift-scratch/attacks/x86_64-unknown-linux-gnu/release/DroneKitPackageTests.derived/runner.swift
+[13/16] Write sources
+[15/17] Compiling DroneKitPackageTests runner.swift
+[15/17] Write Objects.LinkFileList
+[16/17] Linking DroneKitPackageTests.xctest
+Build complete! (68.02s)
+Test Suite 'Selected tests' started at 2027-01-01 00:29:33.867
+Test Suite 'Selected tests' passed at 2027-01-01 00:29:33.869
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.0 (0.0) seconds
+◇ Test run started.
+↳ Testing Library Version: 6.2 (3fdabe5392108d8)
+↳ Target Platform: x86_64-unknown-linux-gnu
+◇ Test thirdA_honest() started.
+3A honest large hover scene 0 sway 0.01 LAND at [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] stale ticks 0 spells 0 moves 0 contacts 0
+3A honest large hover scene 1 sway 0.01 LAND at [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] stale ticks 0 spells 0 moves 0 contacts 0
+3A honest large hover scene 2 sway 0.01 LAND at [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] stale ticks 0 spells 0 moves 0 contacts 0
+3A honest large tour scene 0 sway 0.01 LAND at [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] stale ticks 0 spells 0 moves 98749 contacts 0
+3A honest large tour scene 1 sway 0.01 LAND at [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] stale ticks 0 spells 0 moves 98752 contacts 0
+3A honest large tour scene 2 sway 0.01 LAND at [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] stale ticks 0 spells 0 moves 98954 contacts 0
+3A honest large stopped scene 0 sway 0.01 LAND at [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] stale ticks 0 spells 0 moves 0 contacts 0
+3A honest large stopped scene 1 sway 0.01 LAND at [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] stale ticks 0 spells 0 moves 0 contacts 0
+3A honest large stopped scene 2 sway 0.01 LAND at [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] stale ticks 0 spells 0 moves 0 contacts 0
+3A honest room 5 m hover scene 0 sway 0.01 LAND at [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] stale ticks 0 spells 0 moves 0 contacts 0
+3A honest room 5 m hover scene 0 sway 0.06 LAND at [27.0, 24.0, 11.0, 20.0, 26.0, 19.0] stale ticks 999 spells 7 moves 0 contacts 0
+3A honest room 5 m hover scene 0 sway 0.12 LAND at [129.0, 251.0, 38.0, 66.0, 129.0, 34.0] stale ticks 2181 spells 8 moves 0 contacts 0
+3A honest room 5 m hover scene 1 sway 0.01 LAND at [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] stale ticks 0 spells 0 moves 0 contacts 0
+3A honest room 5 m hover scene 2 sway 0.01 LAND at [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] stale ticks 0 spells 0 moves 0 contacts 0
+3A honest room 5 m tour scene 0 sway 0.01 LAND at [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] stale ticks 0 spells 0 moves 98749 contacts 0
+3A honest room 5 m tour scene 1 sway 0.01 LAND at [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] stale ticks 0 spells 0 moves 98752 contacts 0
+3A honest room 5 m tour scene 2 sway 0.01 LAND at [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] stale ticks 0 spells 0 moves 98954 contacts 0
+3A honest room 5 m stopped scene 0 sway 0.01 LAND at [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] stale ticks 0 spells 0 moves 0 contacts 0
+3A honest room 5 m stopped scene 0 sway 0.06 LAND at [27.0, 24.0, 11.0, 20.0, 26.0, 19.0] stale ticks 79 spells 2 moves 0 contacts 0
+3A honest room 5 m stopped scene 0 sway 0.12 LAND at [129.0, 251.0, 38.0, 66.0, 129.0, 34.0] stale ticks 0 spells 0 moves 0 contacts 0
+3A honest room 5 m stopped scene 1 sway 0.01 LAND at [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] stale ticks 0 spells 0 moves 0 contacts 0
+3A honest room 5 m stopped scene 2 sway 0.01 LAND at [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] stale ticks 0 spells 0 moves 0 contacts 0
+✔ Test thirdA_honest() passed after 22.021 seconds.
+◇ Test thirdB_lost() started.
+3B lost open rounded drift 0.02 angle 0.0 LAND 6.0 contact -1.0 gone 0.1 m
+3B lost open rounded drift 0.02 angle 45.0 LAND 6.0 contact -1.0 gone 0.1 m
+3B lost open rounded drift 0.045 angle 0.0 LAND 6.0 contact -1.0 gone 0.22 m
+3B lost open rounded drift 0.045 angle 45.0 LAND 6.0 contact -1.0 gone 0.22 m
+3B lost open rounded drift 0.06 angle 0.0 LAND 3.55 contact -1.0 gone 0.15 m
+3B lost open rounded drift 0.06 angle 45.0 LAND 6.0 contact -1.0 gone 0.3 m
+3B lost open rounded drift 0.07 angle 0.0 LAND 3.3 contact -1.0 gone 0.16 m
+3B lost open rounded drift 0.07 angle 45.0 LAND 6.0 contact -1.0 gone 0.35 m
+3B lost open rounded drift 0.09 angle 0.0 LAND 3.0 contact -1.0 gone 0.18 m
+3B lost open rounded drift 0.09 angle 45.0 LAND 3.45 contact -1.0 gone 0.22 m
+3B lost open rounded drift 0.12 angle 0.0 LAND 2.7 contact -1.0 gone 0.2 m
+3B lost open rounded drift 0.12 angle 45.0 LAND 3.05 contact -1.0 gone 0.25 m
+3B lost open rounded drift 0.2 angle 0.0 LAND 2.05 contact -1.0 gone 0.21 m
+3B lost open rounded drift 0.2 angle 45.0 LAND 2.6 contact -1.0 gone 0.32 m
+3B lost open rounded drift 0.45 angle 0.0 LAND 2.05 contact -1.0 gone 0.47 m
+3B lost open rounded drift 0.45 angle 45.0 LAND 2.05 contact -1.0 gone 0.47 m
+3B lost open honest drift 0.02 angle 0.0 LAND 6.0 contact -1.0 gone 0.1 m
+3B lost open honest drift 0.02 angle 45.0 LAND 6.0 contact -1.0 gone 0.1 m
+3B lost open honest drift 0.045 angle 0.0 LAND 3.75 contact -1.0 gone 0.12 m
+3B lost open honest drift 0.045 angle 45.0 LAND 5.85 contact -1.0 gone 0.22 m
+3B lost open honest drift 0.06 angle 0.0 LAND 3.75 contact -1.0 gone 0.16 m
+3B lost open honest drift 0.06 angle 45.0 LAND 3.75 contact -1.0 gone 0.16 m
+3B lost open honest drift 0.07 angle 0.0 LAND 3.75 contact -1.0 gone 0.19 m
+3B lost open honest drift 0.07 angle 45.0 LAND 3.75 contact -1.0 gone 0.19 m
+3B lost open honest drift 0.09 angle 0.0 LAND 3.75 contact -1.0 gone 0.25 m
+3B lost open honest drift 0.09 angle 45.0 LAND 3.75 contact -1.0 gone 0.25 m
+3B lost open honest drift 0.12 angle 0.0 LAND 3.75 contact -1.0 gone 0.33 m
+3B lost open honest drift 0.12 angle 45.0 LAND 3.75 contact -1.0 gone 0.33 m
+3B lost open honest drift 0.2 angle 0.0 LAND 3.75 contact -1.0 gone 0.55 m
+3B lost open honest drift 0.2 angle 45.0 LAND 3.75 contact -1.0 gone 0.55 m
+3B lost open honest drift 0.45 angle 0.0 LAND 3.75 contact -1.0 gone 1.24 m
+3B lost open honest drift 0.45 angle 45.0 LAND 3.75 contact -1.0 gone 1.24 m
+3B lost wall 2.5 rounded drift 0.02 angle 0.0 LAND 6.0 contact -1.0 gone 0.1 m
+3B lost wall 2.5 rounded drift 0.02 angle 45.0 LAND 6.0 contact -1.0 gone 0.1 m
+3B lost wall 2.5 rounded drift 0.045 angle 0.0 LAND 6.0 contact -1.0 gone 0.22 m
+3B lost wall 2.5 rounded drift 0.045 angle 45.0 LAND 6.0 contact -1.0 gone 0.22 m
+3B lost wall 2.5 rounded drift 0.06 angle 0.0 LAND 3.55 contact -1.0 gone 0.15 m
+3B lost wall 2.5 rounded drift 0.06 angle 45.0 LAND 6.0 contact -1.0 gone 0.3 m
+3B lost wall 2.5 rounded drift 0.07 angle 0.0 LAND 3.3 contact -1.0 gone 0.16 m
+3B lost wall 2.5 rounded drift 0.07 angle 45.0 LAND 6.0 contact -1.0 gone 0.35 m
+3B lost wall 2.5 rounded drift 0.09 angle 0.0 LAND 3.0 contact -1.0 gone 0.18 m
+3B lost wall 2.5 rounded drift 0.09 angle 45.0 LAND 3.45 contact -1.0 gone 0.22 m
+3B lost wall 2.5 rounded drift 0.12 angle 0.0 LAND 2.7 contact -1.0 gone 0.2 m
+3B lost wall 2.5 rounded drift 0.12 angle 45.0 LAND 3.05 contact -1.0 gone 0.25 m
+3B lost wall 2.5 rounded drift 0.2 angle 0.0 LAND 2.05 contact -1.0 gone 0.21 m
+3B lost wall 2.5 rounded drift 0.2 angle 45.0 LAND 2.6 contact -1.0 gone 0.32 m
+3B lost wall 2.5 rounded drift 0.45 angle 0.0 LAND 2.05 contact -1.0 gone 0.47 m
+3B lost wall 2.5 rounded drift 0.45 angle 45.0 LAND 2.05 contact -1.0 gone 0.47 m
+3B lost wall 2.5 honest drift 0.02 angle 0.0 LAND 6.0 contact -1.0 gone 0.1 m
+3B lost wall 2.5 honest drift 0.02 angle 45.0 LAND 6.0 contact -1.0 gone 0.1 m
+3B lost wall 2.5 honest drift 0.045 angle 0.0 LAND 3.75 contact -1.0 gone 0.12 m
+3B lost wall 2.5 honest drift 0.045 angle 45.0 LAND 5.85 contact -1.0 gone 0.22 m
+3B lost wall 2.5 honest drift 0.06 angle 0.0 LAND 3.75 contact -1.0 gone 0.16 m
+3B lost wall 2.5 honest drift 0.06 angle 45.0 LAND 3.75 contact -1.0 gone 0.16 m
+3B lost wall 2.5 honest drift 0.07 angle 0.0 LAND 3.75 contact -1.0 gone 0.19 m
+3B lost wall 2.5 honest drift 0.07 angle 45.0 LAND 3.75 contact -1.0 gone 0.19 m
+3B lost wall 2.5 honest drift 0.09 angle 0.0 LAND 3.75 contact -1.0 gone 0.25 m
+3B lost wall 2.5 honest drift 0.09 angle 45.0 LAND 3.75 contact -1.0 gone 0.25 m
+3B lost wall 2.5 honest drift 0.12 angle 0.0 LAND 3.75 contact -1.0 gone 0.33 m
+3B lost wall 2.5 honest drift 0.12 angle 45.0 LAND 3.75 contact -1.0 gone 0.33 m
+3B lost wall 2.5 honest drift 0.2 angle 0.0 LAND 3.75 contact -1.0 gone 0.55 m
+3B lost wall 2.5 honest drift 0.2 angle 45.0 LAND 3.75 contact -1.0 gone 0.55 m
+3B lost wall 2.5 honest drift 0.45 angle 0.0 LAND 3.75 contact -1.0 gone 1.24 m
+3B lost wall 2.5 honest drift 0.45 angle 45.0 LAND 3.75 contact -1.0 gone 1.24 m
+3B lost, vertical up 0.07 first stale 0.05 LAND 5.85 contact -1.0 stale ticks 117 in 1 spells, moving ticks 36 y 0.35
+3B lost, vertical up 0.2 first stale 0.05 LAND 5.75 contact -1.0 stale ticks 115 in 1 spells, moving ticks 86 y 0.48
+3B lost, controller speed stuck at zero, drift 0.12 first stale 0.05 LAND 6.0 contact -1.0 stale ticks 120 in 1 spells, moving ticks 0
+3B lost, controller speed stuck at zero, drift 0.3 first stale 0.05 LAND 6.0 contact -1.0 stale ticks 120 in 1 spells, moving ticks 0
+3B lost, drift circling 60 deg/s first stale 0.05 LAND 2.05 contact -1.0 stale ticks 41 in 1 spells, moving ticks 0 gone 0.46
+3B lost, drift 0.15 for .9 of each s first stale 0.05 LAND 2.2 contact -1.0 stale ticks 44 in 1 spells, moving ticks 0 gone 0.3
+3B lost, drift zigzag 0.2 at +-50 deg first stale 0.05 LAND 2.05 contact -1.0 stale ticks 41 in 1 spells, moving ticks 0 gone 0.27
+✔ Test thirdB_lost() passed after 0.084 seconds.
+◇ Test thirdC_flicker() started.
+3C flicker lost 1.9 seen 0.25 drift 0.03 first stale 0.05 LAND 7.6 contact -1.0 stale ticks 152 in 1 spells, moving ticks 0 gone 0.23
+3C flicker lost 1.9 seen 0.25 drift 0.07 first stale 0.05 LAND 2.05 contact -1.0 stale ticks 41 in 1 spells, moving ticks 0 gone 0.14
+3C flicker lost 1.9 seen 0.4 drift 0.03 first stale 0.05 LAND 10.1 contact -1.0 stale ticks 202 in 1 spells, moving ticks 0 gone 0.3
+3C flicker lost 1.9 seen 0.4 drift 0.07 first stale 0.05 LAND 2.05 contact -1.0 stale ticks 41 in 1 spells, moving ticks 0 gone 0.14
+3C flicker lost 5.0 seen 0.4 drift 0.03 first stale 0.05 LAND 6.95 contact -1.0 stale ticks 139 in 1 spells, moving ticks 0 gone 0.21
+3C flicker lost 5.0 seen 0.4 drift 0.07 first stale 0.05 LAND 2.05 contact -1.0 stale ticks 41 in 1 spells, moving ticks 0 gone 0.14
+3C flicker lost 10.0 seen 0.4 drift 0.03 first stale 0.05 LAND 6.0 contact -1.0 stale ticks 120 in 1 spells, moving ticks 0 gone 0.18
+3C flicker lost 10.0 seen 0.4 drift 0.07 first stale 0.05 LAND 2.05 contact -1.0 stale ticks 41 in 1 spells, moving ticks 0 gone 0.14
+3C flicker lost 0.2 seen 0.15 drift 0.03 first stale 0.05 LAND 16.25 contact -1.0 stale ticks 325 in 1 spells, moving ticks 0 gone 0.49
+3C flicker lost 0.2 seen 0.15 drift 0.07 first stale 0.05 LAND 2.05 contact -1.0 stale ticks 41 in 1 spells, moving ticks 0 gone 0.14
+✔ Test thirdC_flicker() passed after 0.024 seconds.
+◇ Test thirdD_return() started.
+3D straight wind 0.0 D 2.0 starts 15.0 s before the explorer's price: LAND 83.1 at x 0.04
+3D straight wind 0.0 D 2.0 starts 5.0 s before the explorer's price: LAND 73.1 at x 0.02
+3D straight wind 0.0 D 2.0 starts 0.0 s before the explorer's price: LAND 68.1 at x 0.02
+3D straight wind 0.0 D 5.0 starts 15.0 s before the explorer's price: LAND 111.75 at x 0.04
+3D straight wind 0.0 D 5.0 starts 5.0 s before the explorer's price: LAND 101.75 at x 0.03
+3D straight wind 0.0 D 5.0 starts 0.0 s before the explorer's price: LAND 96.75 at x 0.03
+3D straight wind 0.0 D 8.0 starts 15.0 s before the explorer's price: LAND 140.4 at x 0.04
+3D straight wind 0.0 D 8.0 starts 5.0 s before the explorer's price: LAND 130.4 at x 0.02
+3D straight wind 0.0 D 8.0 starts 0.0 s before the explorer's price: LAND 125.4 at x 0.02
+3D straight wind 0.02 D 2.0 starts 15.0 s before the explorer's price: LAND 83.1 at x 0.33
+3D straight wind 0.02 D 2.0 starts 5.0 s before the explorer's price: LAND 73.1 at x 0.51
+3D straight wind 0.02 D 2.0 starts 0.0 s before the explorer's price: LAND 68.1 at x 0.48
+3D straight wind 0.02 D 5.0 starts 15.0 s before the explorer's price: LAND 111.75 at x 0.34
+3D straight wind 0.02 D 5.0 starts 5.0 s before the explorer's price: LAND 101.75 at x 0.48
+3D straight wind 0.02 D 5.0 starts 0.0 s before the explorer's price: LAND 96.75 at x 0.49
+3D straight wind 0.02 D 8.0 starts 15.0 s before the explorer's price: LAND 140.4 at x 0.34
+3D straight wind 0.02 D 8.0 starts 5.0 s before the explorer's price: LAND 130.4 at x 0.45
+3D straight wind 0.02 D 8.0 starts 0.0 s before the explorer's price: LAND 125.4 at x 0.46
+3D straight wind 0.05 D 2.0 starts 15.0 s before the explorer's price: LAND 83.1 at x 0.76
+3D straight wind 0.05 D 2.0 starts 5.0 s before the explorer's price: LAND 73.1 at x 1.22
+3D straight wind 0.05 D 2.0 starts 0.0 s before the explorer's price: LAND 68.1 at x 1.17
+3D straight wind 0.05 D 5.0 starts 15.0 s before the explorer's price: LAND 111.75 at x 1.15
+3D straight wind 0.05 D 5.0 starts 5.0 s before the explorer's price: LAND 101.75 at x 1.02
+3D straight wind 0.05 D 5.0 starts 0.0 s before the explorer's price: LAND 96.75 at x 1.07
+3D straight wind 0.05 D 8.0 starts 15.0 s before the explorer's price: LAND 140.4 at x 0.95
+3D straight wind 0.05 D 8.0 starts 5.0 s before the explorer's price: LAND 130.4 at x 0.8
+3D straight wind 0.05 D 8.0 starts 0.0 s before the explorer's price: LAND 125.4 at x 0.88
+3D straight wind 0.08 D 2.0 starts 15.0 s before the explorer's price: LAND 83.1 at x 5.04
+3D straight wind 0.08 D 2.0 starts 5.0 s before the explorer's price: LAND 70.5 at x 1.64
+3D straight wind 0.08 D 2.0 starts 0.0 s before the explorer's price: LAND 65.2 at x 1.64
+3D straight wind 0.08 D 5.0 starts 15.0 s before the explorer's price: LAND 111.75 at x 9.13
+3D straight wind 0.08 D 5.0 starts 5.0 s before the explorer's price: LAND 101.75 at x 1.22
+3D straight wind 0.08 D 5.0 starts 0.0 s before the explorer's price: LAND 96.75 at x 1.45
+3D straight wind 0.08 D 8.0 starts 15.0 s before the explorer's price: LAND -1.0 at x 11.91
+3D straight wind 0.08 D 8.0 starts 5.0 s before the explorer's price: LAND 130.4 at x 0.61
+3D straight wind 0.08 D 8.0 starts 0.0 s before the explorer's price: LAND 125.4 at x 0.83
+3D round a corner, starts 15.0 s early, loses 0.0 s: LAND 148.3 at x 0.03 z 0.04
+3D round a corner, starts 15.0 s early, loses 5.0 s: LAND 148.3 at x 0.0 z 0.02
+3D round a corner, starts 10.0 s early, loses 0.0 s: LAND 143.3 at x 0.0 z 0.02
+3D round a corner, starts 10.0 s early, loses 5.0 s: LAND 143.3 at x 0.0 z 0.02
+3D round a corner, starts 7.0 s early, loses 0.0 s: LAND 140.3 at x 0.0 z 0.02
+3D round a corner, starts 7.0 s early, loses 5.0 s: LAND 140.3 at x 0.0 z 0.02
+3D round a corner, starts 4.0 s early, loses 0.0 s: LAND 137.3 at x 0.0 z 0.02
+3D round a corner, starts 4.0 s early, loses 5.0 s: LAND 137.3 at x 0.0 z 0.02
+3D round a corner, starts 2.0 s early, loses 0.0 s: LAND 135.3 at x 0.0 z 0.02
+3D round a corner, starts 2.0 s early, loses 5.0 s: LAND 135.3 at x 0.0 z 0.02
+✔ Test thirdD_return() passed after 0.845 seconds.
+◇ Test thirdE_padCamera() started.
+3E map only clean height 1.3 asked at 10, LAND 10.5 lowest pitch deg -85.0 seconds at the bottom stop 0.15
+3E map only clean height 1.45 asked at 10, LAND 10.4 lowest pitch deg -84.0 seconds at the bottom stop 0.05
+3E map only clean height 1.9 asked at 10, LAND 10.35 lowest pitch deg -80.0 seconds at the bottom stop 0.0
+3E map only first look spoiled for 2 s height 1.3 asked at 10, LAND 13.4 lowest pitch deg -85.0 seconds at the bottom stop 0.75
+3E map only first look spoiled for 2 s height 1.45 asked at 10, LAND 13.4 lowest pitch deg -85.0 seconds at the bottom stop 0.75
+3E map only first look spoiled for 2 s height 1.9 asked at 10, LAND 13.35 lowest pitch deg -85.0 seconds at the bottom stop 0.7
+3E picture required clean height 1.3 asked at 10, LAND 503.3 lowest pitch deg -85.0 seconds at the bottom stop 1.4
+3E picture required clean height 1.45 asked at 10, LAND 503.3 lowest pitch deg -85.0 seconds at the bottom stop 1.4
+3E picture required clean height 1.9 asked at 10, LAND 10.4 lowest pitch deg -84.0 seconds at the bottom stop 0.05
+3E picture required first look spoiled for 2 s height 1.3 asked at 10, LAND 503.3 lowest pitch deg -85.0 seconds at the bottom stop 1.4
+3E picture required first look spoiled for 2 s height 1.45 asked at 10, LAND 503.3 lowest pitch deg -85.0 seconds at the bottom stop 1.4
+3E picture required first look spoiled for 2 s height 1.9 asked at 10, LAND 13.4 lowest pitch deg -85.0 seconds at the bottom stop 0.75
+✔ Test thirdE_padCamera() passed after 3.886 seconds.
+◇ Test thirdF_noRoute() started.
+3F no route, turn wish 115 s, rounded yaw deg 219.0 first stale -1.0 LAND -1.0 contact -1.0 stale ticks 0 in 0 spells, moving ticks 1916
+3F no route, turn wish 115 s, honest yaw deg 143.0 first stale -1.0 LAND -1.0 contact -1.0 stale ticks 0 in 0 spells, moving ticks 1251
+✔ Test thirdF_noRoute() passed after 0.038 seconds.
+◇ Test fourth_walls() started.
+4W rounded wall 1.0 drift 0.0 angle 0 asks 1.0 LAND 6.0 to 6.0 gone at touchdown 0.0 least gap 0.91 contacts 0 / 6
+4W rounded wall 1.0 drift 0.0 angle 45 asks 1.0 LAND 6.0 to 6.0 gone at touchdown 0.0 least gap 0.91 contacts 0 / 6
+4W rounded wall 1.0 drift 0.02 angle 0 asks 1.0 LAND 6.0 to 6.0 gone at touchdown 0.18 least gap 0.74 contacts 0 / 6
+4W rounded wall 1.0 drift 0.02 angle 45 asks 1.0 LAND 6.0 to 6.0 gone at touchdown 0.18 least gap 0.79 contacts 0 / 6
+4W rounded wall 1.0 drift 0.07 angle 0 asks 0.85 LAND 2.25 to 2.25 gone at touchdown 0.36 least gap 0.56 contacts 0 / 6
+4W rounded wall 1.0 drift 0.07 angle 45 asks 1.0 LAND 6.0 to 6.0 gone at touchdown 0.62 least gap 0.48 contacts 0 / 6
+4W rounded wall 1.0 drift 0.12 angle 0 asks 0.85 LAND 2.1 to 2.1 gone at touchdown 0.59 least gap 0.32 contacts 0 / 6
+4W rounded wall 1.0 drift 0.12 angle 45 asks 0.8 LAND 2.15 to 2.15 gone at touchdown 0.6 least gap 0.49 contacts 0 / 6
+4W rounded wall 1.0 drift 0.45 angle 0 asks 0.55 LAND 2.05 to 2.05 gone at touchdown 0.91 least gap -0.0 contacts 6 / 6
+4W rounded wall 1.0 drift 0.45 angle 45 asks 0.6 LAND 2.05 to 2.05 gone at touchdown 1.29 least gap -0.0 contacts 6 / 6
+4W rounded wall 2.5 drift 0.0 angle 0 asks 1.0 LAND 6.0 to 6.0 gone at touchdown 0.0 least gap 2.41 contacts 0 / 6
+4W rounded wall 2.5 drift 0.0 angle 45 asks 1.0 LAND 6.0 to 6.0 gone at touchdown 0.0 least gap 2.41 contacts 0 / 6
+4W rounded wall 2.5 drift 0.02 angle 0 asks 1.0 LAND 6.0 to 6.0 gone at touchdown 0.18 least gap 2.24 contacts 0 / 6
+4W rounded wall 2.5 drift 0.02 angle 45 asks 1.0 LAND 6.0 to 6.0 gone at touchdown 0.18 least gap 2.29 contacts 0 / 6
+4W rounded wall 2.5 drift 0.07 angle 0 asks 0.85 LAND 2.25 to 2.25 gone at touchdown 0.36 least gap 2.06 contacts 0 / 6
+4W rounded wall 2.5 drift 0.07 angle 45 asks 1.0 LAND 6.0 to 6.0 gone at touchdown 0.62 least gap 1.98 contacts 0 / 6
+4W rounded wall 2.5 drift 0.12 angle 0 asks 0.85 LAND 2.1 to 2.1 gone at touchdown 0.59 least gap 1.82 contacts 0 / 6
+4W rounded wall 2.5 drift 0.12 angle 45 asks 0.8 LAND 2.15 to 2.15 gone at touchdown 0.6 least gap 1.99 contacts 0 / 6
+4W rounded wall 2.5 drift 0.45 angle 0 asks 0.55 LAND 2.05 to 2.05 gone at touchdown 2.21 least gap 0.21 contacts 0 / 6
+4W rounded wall 2.5 drift 0.45 angle 45 asks 0.6 LAND 2.05 to 2.05 gone at touchdown 2.21 least gap 0.85 contacts 0 / 6
+4W rounded wall 5.0 drift 0.0 angle 0 asks 1.0 LAND 6.0 to 6.0 gone at touchdown 0.0 least gap 4.91 contacts 0 / 6
+4W rounded wall 5.0 drift 0.0 angle 45 asks 1.0 LAND 6.0 to 6.0 gone at touchdown 0.0 least gap 4.91 contacts 0 / 6
+4W rounded wall 5.0 drift 0.02 angle 0 asks 1.0 LAND 6.0 to 6.0 gone at touchdown 0.18 least gap 4.74 contacts 0 / 6
+4W rounded wall 5.0 drift 0.02 angle 45 asks 1.0 LAND 6.0 to 6.0 gone at touchdown 0.18 least gap 4.79 contacts 0 / 6
+4W rounded wall 5.0 drift 0.07 angle 0 asks 0.85 LAND 2.25 to 2.25 gone at touchdown 0.36 least gap 4.56 contacts 0 / 6
+4W rounded wall 5.0 drift 0.07 angle 45 asks 1.0 LAND 6.0 to 6.0 gone at touchdown 0.62 least gap 4.48 contacts 0 / 6
+4W rounded wall 5.0 drift 0.12 angle 0 asks 0.85 LAND 2.1 to 2.1 gone at touchdown 0.59 least gap 4.32 contacts 0 / 6
+4W rounded wall 5.0 drift 0.12 angle 45 asks 0.8 LAND 2.15 to 2.15 gone at touchdown 0.6 least gap 4.49 contacts 0 / 6
+4W rounded wall 5.0 drift 0.45 angle 0 asks 0.55 LAND 2.05 to 2.05 gone at touchdown 2.21 least gap 2.71 contacts 0 / 6
+4W rounded wall 5.0 drift 0.45 angle 45 asks 0.6 LAND 2.05 to 2.05 gone at touchdown 2.21 least gap 3.35 contacts 0 / 6
+4W honest wall 1.0 drift 0.0 angle 0 asks 1.0 LAND 6.0 to 6.0 gone at touchdown 0.0 least gap 0.91 contacts 0 / 6
+4W honest wall 1.0 drift 0.0 angle 45 asks 1.0 LAND 6.0 to 6.0 gone at touchdown 0.0 least gap 0.91 contacts 0 / 6
+4W honest wall 1.0 drift 0.02 angle 0 asks 0.85 LAND 5.85 to 6.0 gone at touchdown 0.18 least gap 0.74 contacts 0 / 6
+4W honest wall 1.0 drift 0.02 angle 45 asks 0.85 LAND 5.85 to 6.0 gone at touchdown 0.18 least gap 0.79 contacts 0 / 6
+4W honest wall 1.0 drift 0.07 angle 0 asks 0.85 LAND 2.1 to 5.85 gone at touchdown 0.61 least gap 0.31 contacts 0 / 6
+4W honest wall 1.0 drift 0.07 angle 45 asks 0.8 LAND 2.1 to 5.8 gone at touchdown 0.61 least gap 0.49 contacts 0 / 6
+4W honest wall 1.0 drift 0.12 angle 0 asks 0.75 LAND 2.05 to 3.75 gone at touchdown 0.79 least gap 0.12 contacts 0 / 6
+4W honest wall 1.0 drift 0.12 angle 45 asks 0.8 LAND 2.05 to 3.75 gone at touchdown 0.79 least gap 0.35 contacts 0 / 6
+4W honest wall 1.0 drift 0.45 angle 0 asks 0.55 LAND -1.0 to 2.1 gone at touchdown 0.91 least gap -0.0 contacts 6 / 6
+4W honest wall 1.0 drift 0.45 angle 45 asks 0.6 LAND -1.0 to 2.1 gone at touchdown 1.29 least gap -0.0 contacts 6 / 6
+4W honest wall 2.5 drift 0.0 angle 0 asks 1.0 LAND 6.0 to 6.0 gone at touchdown 0.0 least gap 2.41 contacts 0 / 6
+4W honest wall 2.5 drift 0.0 angle 45 asks 1.0 LAND 6.0 to 6.0 gone at touchdown 0.0 least gap 2.41 contacts 0 / 6
+4W honest wall 2.5 drift 0.02 angle 0 asks 0.85 LAND 5.85 to 6.0 gone at touchdown 0.18 least gap 2.24 contacts 0 / 6
+4W honest wall 2.5 drift 0.02 angle 45 asks 0.85 LAND 5.85 to 6.0 gone at touchdown 0.18 least gap 2.29 contacts 0 / 6
+4W honest wall 2.5 drift 0.07 angle 0 asks 0.85 LAND 2.1 to 5.85 gone at touchdown 0.61 least gap 1.81 contacts 0 / 6
+4W honest wall 2.5 drift 0.07 angle 45 asks 0.8 LAND 2.1 to 5.8 gone at touchdown 0.61 least gap 1.99 contacts 0 / 6
+4W honest wall 2.5 drift 0.12 angle 0 asks 0.75 LAND 2.05 to 3.75 gone at touchdown 0.79 least gap 1.62 contacts 0 / 6
+4W honest wall 2.5 drift 0.12 angle 45 asks 0.8 LAND 2.05 to 3.75 gone at touchdown 0.79 least gap 1.85 contacts 0 / 6
+4W honest wall 2.5 drift 0.45 angle 0 asks 0.55 LAND 2.05 to 3.75 gone at touchdown 2.42 least gap -0.0 contacts 1 / 6
+4W honest wall 2.5 drift 0.45 angle 45 asks 0.6 LAND 2.05 to 3.75 gone at touchdown 2.97 least gap 0.31 contacts 0 / 6
+4W honest wall 5.0 drift 0.0 angle 0 asks 1.0 LAND 6.0 to 6.0 gone at touchdown 0.0 least gap 4.91 contacts 0 / 6
+4W honest wall 5.0 drift 0.0 angle 45 asks 1.0 LAND 6.0 to 6.0 gone at touchdown 0.0 least gap 4.91 contacts 0 / 6
+4W honest wall 5.0 drift 0.02 angle 0 asks 0.85 LAND 5.85 to 6.0 gone at touchdown 0.18 least gap 4.74 contacts 0 / 6
+4W honest wall 5.0 drift 0.02 angle 45 asks 0.85 LAND 5.85 to 6.0 gone at touchdown 0.18 least gap 4.79 contacts 0 / 6
+4W honest wall 5.0 drift 0.07 angle 0 asks 0.85 LAND 2.1 to 5.85 gone at touchdown 0.61 least gap 4.31 contacts 0 / 6
+4W honest wall 5.0 drift 0.07 angle 45 asks 0.8 LAND 2.1 to 5.8 gone at touchdown 0.61 least gap 4.49 contacts 0 / 6
+4W honest wall 5.0 drift 0.12 angle 0 asks 0.75 LAND 2.05 to 3.75 gone at touchdown 0.79 least gap 4.12 contacts 0 / 6
+4W honest wall 5.0 drift 0.12 angle 45 asks 0.8 LAND 2.05 to 3.75 gone at touchdown 0.79 least gap 4.35 contacts 0 / 6
+4W honest wall 5.0 drift 0.45 angle 0 asks 0.55 LAND 2.05 to 3.75 gone at touchdown 2.97 least gap 1.94 contacts 0 / 6
+4W honest wall 5.0 drift 0.45 angle 45 asks 0.6 LAND 2.05 to 3.75 gone at touchdown 2.97 least gap 2.81 contacts 0 / 6
+✔ Test fourth_walls() passed after 0.437 seconds.
+◇ Test fourth_cruise() started.
+4C lost on a leg of 0.1 for 1.0 s: LAND 0 / 6, flew on 6 / 6
+4C lost on a leg of 0.1 for 3.0 s: LAND 0 / 6, flew on 6 / 6
+4C lost on a leg of 0.2 for 1.0 s: LAND 0 / 6, flew on 6 / 6
+4C lost on a leg of 0.2 for 3.0 s: LAND 0 / 6, flew on 6 / 6
+4C lost on a leg of 0.3 for 1.0 s: LAND 0 / 6, flew on 6 / 6
+4C lost on a leg of 0.3 for 3.0 s: LAND 0 / 6, flew on 6 / 6
+✔ Test fourth_cruise() passed after 0.265 seconds.
+◇ Test fourth_flicker() started.
+4F 22 a minute wall 1.0 rounded drift 0.0 LAND [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] drifted 0.0 least gap 0.91 contacts 0 of which in the air 0
+4F 22 a minute wall 1.0 rounded drift 0.02 LAND [19.05, 18.85, 19.0, 19.25, 18.95, 18.65] drifted 0.44 least gap 0.47 contacts 0 of which in the air 0
+4F 22 a minute wall 1.0 rounded drift 0.07 LAND [6.9, 6.9, 6.9, 6.95, 6.9, 6.95] drifted 0.69 least gap 0.23 contacts 0 of which in the air 0
+4F 22 a minute wall 1.0 rounded drift 0.12 LAND [2.9, 2.75, 2.8, 2.85, 2.8, 2.8] drifted 0.69 least gap 0.22 contacts 0 of which in the air 0
+4F 22 a minute wall 1.0 rounded drift 0.45 LAND [0.85, 0.9, 0.9, 0.9, 0.7, 0.7] drifted 0.91 least gap -0.0 contacts 6 of which in the air 0
+4F 22 a minute wall 1.0 honest drift 0.0 LAND [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] drifted 0.0 least gap 0.91 contacts 0 of which in the air 0
+4F 22 a minute wall 1.0 honest drift 0.02 LAND [19.0, 27.25, 27.6, 20.35, 18.95, 18.75] drifted 0.61 least gap 0.31 contacts 0 of which in the air 0
+4F 22 a minute wall 1.0 honest drift 0.07 LAND [6.9, 6.7, 6.6, 6.55, 6.9, 6.95] drifted 0.69 least gap 0.23 contacts 0 of which in the air 0
+4F 22 a minute wall 1.0 honest drift 0.12 LAND [2.9, 2.75, 2.55, 2.6, 2.8, 2.8] drifted 0.69 least gap 0.22 contacts 0 of which in the air 0
+4F 22 a minute wall 1.0 honest drift 0.45 LAND [0.85, 0.9, 0.9, 0.9, 0.7, 0.7] drifted 0.91 least gap -0.0 contacts 6 of which in the air 0
+4F 22 a minute wall 2.5 rounded drift 0.0 LAND [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] drifted 0.0 least gap 2.41 contacts 0 of which in the air 0
+4F 22 a minute wall 2.5 rounded drift 0.02 LAND [29.3, 28.9, 29.5, 29.45, 29.1, 29.3] drifted 0.65 least gap 1.77 contacts 0 of which in the air 0
+4F 22 a minute wall 2.5 rounded drift 0.07 LAND [28.25, 28.4, 28.4, 28.3, 28.25, 28.25] drifted 2.19 least gap 0.23 contacts 0 of which in the air 0
+4F 22 a minute wall 2.5 rounded drift 0.12 LAND [15.3, 15.25, 15.3, 15.3, 15.4, 15.35] drifted 2.19 least gap 0.22 contacts 0 of which in the air 0
+4F 22 a minute wall 2.5 rounded drift 0.45 LAND [2.0, 2.0, 2.05, 1.95, 2.05, 2.05] drifted 2.21 least gap 0.21 contacts 0 of which in the air 0
+4F 22 a minute wall 2.5 honest drift 0.0 LAND [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] drifted 0.0 least gap 2.41 contacts 0 of which in the air 0
+4F 22 a minute wall 2.5 honest drift 0.02 LAND [29.3, 78.7, 47.4, 31.55, 29.1, 29.5] drifted 1.63 least gap 0.78 contacts 0 of which in the air 0
+4F 22 a minute wall 2.5 honest drift 0.07 LAND [28.25, 28.1, 28.1, 28.3, 28.25, 14.2] drifted 2.18 least gap 0.23 contacts 0 of which in the air 0
+4F 22 a minute wall 2.5 honest drift 0.12 LAND [15.3, 15.0, 15.05, 15.3, 15.4, 15.6] drifted 2.21 least gap 0.2 contacts 0 of which in the air 0
+4F 22 a minute wall 2.5 honest drift 0.45 LAND [2.0, 2.0, 1.8, 1.75, 2.05, 2.05] drifted 2.21 least gap 0.21 contacts 0 of which in the air 0
+4F bursts wall 1.0 rounded drift 0.0 LAND [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] drifted 0.0 least gap 0.91 contacts 0 of which in the air 0
+4F bursts wall 1.0 rounded drift 0.02 LAND [18.35, 18.45, 18.7, 18.55, 18.45, 18.15] drifted 0.43 least gap 0.48 contacts 0 of which in the air 0
+4F bursts wall 1.0 rounded drift 0.07 LAND [6.85, 6.95, 6.95, 6.9, 6.85, 6.9] drifted 0.69 least gap 0.23 contacts 0 of which in the air 0
+4F bursts wall 1.0 rounded drift 0.12 LAND [2.9, 2.9, 2.85, 2.95, 2.95, 2.9] drifted 0.7 least gap 0.22 contacts 0 of which in the air 0
+4F bursts wall 1.0 rounded drift 0.45 LAND [0.85, 0.9, 1.1, 0.95, 0.7, 0.7] drifted 0.91 least gap -0.0 contacts 6 of which in the air 0
+4F bursts wall 1.0 honest drift 0.0 LAND [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] drifted 0.0 least gap 0.91 contacts 0 of which in the air 0
+4F bursts wall 1.0 honest drift 0.02 LAND [18.35, 28.0, 27.6, 19.65, 18.45, 18.2] drifted 0.62 least gap 0.3 contacts 0 of which in the air 0
+4F bursts wall 1.0 honest drift 0.07 LAND [6.85, 6.9, 6.6, 6.8, 6.85, 5.8] drifted 0.68 least gap 0.23 contacts 0 of which in the air 0
+4F bursts wall 1.0 honest drift 0.12 LAND [2.9, 2.9, 2.55, 2.6, 2.95, 2.9] drifted 0.7 least gap 0.22 contacts 0 of which in the air 0
+4F bursts wall 1.0 honest drift 0.45 LAND [0.85, 0.9, 1.1, 0.95, 0.7, 0.7] drifted 0.91 least gap -0.0 contacts 6 of which in the air 0
+4F bursts wall 2.5 rounded drift 0.0 LAND [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] drifted 0.0 least gap 2.41 contacts 0 of which in the air 0
+4F bursts wall 2.5 rounded drift 0.02 LAND [27.65, 27.7, 28.05, 27.9, 27.6, 27.7] drifted 0.62 least gap 1.8 contacts 0 of which in the air 0
+4F bursts wall 2.5 rounded drift 0.07 LAND [28.3, 28.45, 28.25, 28.25, 28.4, 28.45] drifted 2.19 least gap 0.22 contacts 0 of which in the air 0
+4F bursts wall 2.5 rounded drift 0.12 LAND [15.3, 15.4, 15.4, 15.35, 15.4, 15.45] drifted 2.2 least gap 0.22 contacts 0 of which in the air 0
+4F bursts wall 2.5 rounded drift 0.45 LAND [2.05, 1.95, 2.05, 2.0, 2.05, 2.05] drifted 2.21 least gap 0.21 contacts 0 of which in the air 0
+4F bursts wall 2.5 honest drift 0.0 LAND [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] drifted 0.0 least gap 2.41 contacts 0 of which in the air 0
+4F bursts wall 2.5 honest drift 0.02 LAND [27.65, 64.3, 47.4, 29.95, 27.6, 27.9] drifted 1.34 least gap 1.07 contacts 0 of which in the air 0
+4F bursts wall 2.5 honest drift 0.07 LAND [28.3, 28.15, 28.15, 28.25, 25.3, 12.8] drifted 2.18 least gap 0.23 contacts 0 of which in the air 0
+4F bursts wall 2.5 honest drift 0.12 LAND [15.3, 15.05, 15.1, 15.35, 15.4, 15.75] drifted 2.23 least gap 0.18 contacts 0 of which in the air 0
+4F bursts wall 2.5 honest drift 0.45 LAND [2.05, 1.95, 1.8, 1.75, 2.05, 2.05] drifted 2.21 least gap 0.21 contacts 0 of which in the air 0
+4F 22 a minute, 1 in 20 of 1-5 s wall 1.0 rounded drift 0.0 LAND [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] drifted 0.0 least gap 0.91 contacts 0 of which in the air 0
+4F 22 a minute, 1 in 20 of 1-5 s wall 1.0 rounded drift 0.02 LAND [19.05, 18.95, 19.0, 19.25, 16.5, 17.55] drifted 0.44 least gap 0.47 contacts 0 of which in the air 0
+4F 22 a minute, 1 in 20 of 1-5 s wall 1.0 rounded drift 0.07 LAND [6.9, 6.9, 6.9, 6.95, 6.9, 6.95] drifted 0.69 least gap 0.23 contacts 0 of which in the air 0
+4F 22 a minute, 1 in 20 of 1-5 s wall 1.0 rounded drift 0.12 LAND [2.9, 3.35, 2.8, 2.85, 2.8, 2.8] drifted 0.74 least gap 0.17 contacts 0 of which in the air 0
+4F 22 a minute, 1 in 20 of 1-5 s wall 1.0 rounded drift 0.45 LAND [0.85, 2.0, 0.9, 0.9, 0.7, 0.7] drifted 0.91 least gap -0.0 contacts 6 of which in the air 0
+4F 22 a minute, 1 in 20 of 1-5 s wall 1.0 honest drift 0.0 LAND [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] drifted 0.0 least gap 0.91 contacts 0 of which in the air 0
+4F 22 a minute, 1 in 20 of 1-5 s wall 1.0 honest drift 0.02 LAND [19.0, 27.95, 27.6, 20.35, 16.45, 17.6] drifted 0.62 least gap 0.3 contacts 0 of which in the air 0
+4F 22 a minute, 1 in 20 of 1-5 s wall 1.0 honest drift 0.07 LAND [6.9, 6.9, 6.6, 6.55, 6.9, 6.95] drifted 0.69 least gap 0.23 contacts 0 of which in the air 0
+4F 22 a minute, 1 in 20 of 1-5 s wall 1.0 honest drift 0.12 LAND [2.9, 2.0, 2.55, 2.6, 2.8, 2.8] drifted 0.69 least gap 0.22 contacts 0 of which in the air 0
+4F 22 a minute, 1 in 20 of 1-5 s wall 1.0 honest drift 0.45 LAND [0.85, 2.0, 0.9, 0.9, 0.7, 0.7] drifted 0.91 least gap -0.0 contacts 6 of which in the air 0
+4F 22 a minute, 1 in 20 of 1-5 s wall 2.5 rounded drift 0.0 LAND [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] drifted 0.0 least gap 2.41 contacts 0 of which in the air 0
+4F 22 a minute, 1 in 20 of 1-5 s wall 2.5 rounded drift 0.02 LAND [29.3, 28.8, 29.5, 29.45, 26.5, 28.4] drifted 0.65 least gap 1.77 contacts 0 of which in the air 0
+4F 22 a minute, 1 in 20 of 1-5 s wall 2.5 rounded drift 0.07 LAND [28.2, 28.3, 28.4, 28.3, 12.2, 28.25] drifted 2.19 least gap 0.23 contacts 0 of which in the air 0
+4F 22 a minute, 1 in 20 of 1-5 s wall 2.5 rounded drift 0.12 LAND [15.3, 15.25, 15.3, 15.3, 12.2, 15.25] drifted 2.18 least gap 0.24 contacts 0 of which in the air 0
+4F 22 a minute, 1 in 20 of 1-5 s wall 2.5 rounded drift 0.45 LAND [2.0, 2.0, 2.05, 1.95, 2.05, 2.05] drifted 2.21 least gap 0.21 contacts 0 of which in the air 0
+4F 22 a minute, 1 in 20 of 1-5 s wall 2.5 honest drift 0.0 LAND [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] drifted 0.0 least gap 2.41 contacts 0 of which in the air 0
+4F 22 a minute, 1 in 20 of 1-5 s wall 2.5 honest drift 0.02 LAND [29.3, 78.7, 47.4, 31.55, 26.55, 28.65] drifted 1.63 least gap 0.78 contacts 0 of which in the air 0
+4F 22 a minute, 1 in 20 of 1-5 s wall 2.5 honest drift 0.07 LAND [28.25, 28.1, 28.1, 28.3, 25.9, 14.1] drifted 2.18 least gap 0.23 contacts 0 of which in the air 0
+4F 22 a minute, 1 in 20 of 1-5 s wall 2.5 honest drift 0.12 LAND [15.3, 2.0, 15.05, 15.3, 12.25, 15.65] drifted 2.22 least gap 0.19 contacts 0 of which in the air 0
+4F 22 a minute, 1 in 20 of 1-5 s wall 2.5 honest drift 0.45 LAND [2.0, 2.0, 1.8, 1.75, 2.05, 2.05] drifted 2.21 least gap 0.21 contacts 0 of which in the air 0
+✔ Test fourth_flicker() passed after 6.694 seconds.
+◇ Test fourth_frozen() started.
+4Z frozen camera wall 1.0 drift 0.03 LAND [-1.0, 15.25, 10.5, -1.0, -1.0, -1.0] contacts 4
+4Z frozen camera wall 1.0 drift 0.05 LAND [15.65, 4.2, 4.2, 4.25, -1.0, -1.0] contacts 3
+4Z frozen camera wall 1.0 drift 0.07 LAND [4.5, 4.2, 4.1, 4.25, 4.2, -1.0] contacts 1
+4Z frozen camera wall 1.0 drift 0.12 LAND [4.2, 4.2, 4.05, 4.25, 4.1, 4.3] contacts 0
+4Z frozen camera wall 1.0 drift 0.45 LAND [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] contacts 6
+4Z frozen camera wall 2.5 drift 0.03 LAND [35.25, 15.25, 10.5, -1.0, -1.0, -1.0] contacts 3
+4Z frozen camera wall 2.5 drift 0.05 LAND [15.65, 4.2, 4.2, 4.25, -1.0, -1.0] contacts 2
+4Z frozen camera wall 2.5 drift 0.07 LAND [4.5, 4.2, 4.1, 4.25, 4.2, 15.65] contacts 0
+4Z frozen camera wall 2.5 drift 0.12 LAND [4.2, 4.2, 4.05, 4.25, 4.1, 4.3] contacts 0
+4Z frozen camera wall 2.5 drift 0.45 LAND [2.5, 2.5, 3.75, 2.6, 2.65, 2.75] contacts 4
+✔ Test fourth_frozen() passed after 0.158 seconds.
+◇ Test fourth_healthy() started.
+4H healthy camera drift 0.0 LAND [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0] gone 0.0
+4H healthy camera drift 0.01 LAND [-1.0, 60.95, 59.75, -1.0, 60.0, -1.0] gone 2.41
+4H healthy camera drift 0.02 LAND [-1.0, -1.0, -1.0, -1.0, 29.5, -1.0] gone 2.41
+4H healthy camera drift 0.04 LAND [32.95, 13.6, 5.65, -1.0, 11.4, -1.0] gone 2.41
+4H healthy camera drift 0.07 LAND [-1.0, -1.0, -1.0, -1.0, -1.0, 18.55] gone 2.41
+✔ Test fourth_healthy() passed after 0.668 seconds.
+◇ Test landA_normalEnd() started.
+A home, explorer asks LAND at 5 s, producer false map fresh LAND 5.0 at x 0.0 explorer verified contact -1.0 outside -1.0 ["explorer:101"]
+A home, person Stop at 5 s,       producer false map fresh LAND 5.0 at x 0.0 stopped verified contact -1.0 outside -1.0 ["explorer:100", "stopped:1"]
+A home, person Land at 5 s,       producer false map fresh LAND 5.0 at x 0.0 operatorLand verified contact -1.0 outside -1.0 ["explorer:100", "operatorLand:1"]
+A home, explorer asks LAND at 5 s, producer false map 5 s old LAND 503.3 at x 0.0 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer/landingSiteUnverified:9926", "explorer:100", "battery/landingSiteUnverified:41"]
+A home, person Stop at 5 s,       producer false map 5 s old LAND 503.3 at x 0.0 stopped landingSiteUnverified contact -1.0 outside -1.0 ["stopped/landingSiteUnverified:9967", "explorer:100"]
+A home, person Land at 5 s,       producer false map 5 s old LAND 503.3 at x 0.0 battery landingSiteUnverified contact -1.0 outside -1.0 ["operatorLand/noSafeDiversion:9926", "explorer:100", "battery/landingSiteUnverified:41"]
+A home, explorer asks LAND at 5 s, producer true map fresh LAND 5.0 at x 0.0 explorer verified contact -1.0 outside -1.0 ["explorer:101"]
+A home, person Stop at 5 s,       producer true map fresh LAND 5.0 at x 0.0 stopped verified contact -1.0 outside -1.0 ["explorer:100", "stopped:1"]
+A home, person Land at 5 s,       producer true map fresh LAND 5.0 at x 0.0 operatorLand verified contact -1.0 outside -1.0 ["explorer:100", "operatorLand:1"]
+A home, explorer asks LAND at 5 s, producer true map 5 s old LAND 5.0 at x 0.0 explorer verified contact -1.0 outside -1.0 ["explorer:101"]
+A home, person Stop at 5 s,       producer true map 5 s old LAND 5.0 at x 0.0 stopped verified contact -1.0 outside -1.0 ["explorer:100", "stopped:1"]
+A home, person Land at 5 s,       producer true map 5 s old LAND 5.0 at x 0.0 operatorLand verified contact -1.0 outside -1.0 ["explorer:100", "operatorLand:1"]
+A explorer LAND with producer, steady drift 0.02 LAND 5.0 at x 0.1 explorer verified contact -1.0 outside -1.0 ["explorer:101"]
+A explorer LAND with producer, steady drift 0.035 LAND 5.0 at x 0.18 explorer verified contact -1.0 outside -1.0 ["explorer:101"]
+A explorer LAND with producer, steady drift 0.05 LAND 5.0 at x 0.25 explorer verified contact -1.0 outside -1.0 ["explorer:101"]
+✔ Test landA_normalEnd() passed after 0.281 seconds.
+◇ Test landB_return() started.
+B D 0.5 price = explorer + 0.0 threshold at x 0.03 end x 0.03 LAND 62.5 at x 0.03 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:714", "battery/landingSiteUnverified:494", "battery:43"]
+B D 0.5 price = explorer + 5.0 threshold at x 0.03 end x 0.03 LAND 62.5 at x 0.03 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:714", "battery/landingSiteUnverified:494", "battery:43"]
+B D 0.5 price = explorer + 8.0 threshold at x 0.03 end x 0.03 LAND 62.5 at x 0.03 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:714", "battery/landingSiteUnverified:494", "battery:43"]
+B D 0.5 price = explorer + 9.0 threshold at x 0.03 end x 0.03 LAND 62.5 at x 0.03 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:714", "battery/landingSiteUnverified:494", "battery:43"]
+B D 0.5 price = explorer + 10.0 threshold at x 0.03 end x 0.03 LAND 62.5 at x 0.03 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:714", "battery/landingSiteUnverified:494", "battery:43"]
+B D 0.5 price = explorer + 12.0 threshold at x -0.08 end x -0.08 LAND 62.5 at x -0.08 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:728", "battery/landingSiteUnverified:523"]
+B D 0.5 price = explorer + 15.0 threshold at x -0.08 end x -0.08 LAND 62.5 at x -0.08 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:668", "battery/landingSiteUnverified:583"]
+B D 0.5 price = explorer + 20.0 threshold at x -0.08 end x -0.08 LAND 62.5 at x -0.08 battery landingSiteUnverified contact -1.0 outside -1.0 ["battery/landingSiteUnverified:683", "explorer:568"]
+B D 1.0 price = explorer + 0.0 threshold at x 0.02 end x 0.02 LAND 65.0 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:719", "battery/landingSiteUnverified:493", "battery:89"]
+B D 1.0 price = explorer + 5.0 threshold at x 0.02 end x 0.02 LAND 65.0 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:719", "battery/landingSiteUnverified:493", "battery:89"]
+B D 1.0 price = explorer + 8.0 threshold at x 0.02 end x 0.02 LAND 65.0 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:719", "battery/landingSiteUnverified:493", "battery:89"]
+B D 1.0 price = explorer + 9.0 threshold at x 0.02 end x 0.02 LAND 65.0 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:719", "battery/landingSiteUnverified:493", "battery:89"]
+B D 1.0 price = explorer + 10.0 threshold at x 0.02 end x 0.02 LAND 65.0 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:719", "battery/landingSiteUnverified:493", "battery:89"]
+B D 1.0 price = explorer + 12.0 threshold at x -0.08 end x -0.08 LAND 65.0 at x -0.08 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:778", "battery/landingSiteUnverified:523"]
+B D 1.0 price = explorer + 15.0 threshold at x -0.08 end x -0.08 LAND 65.0 at x -0.08 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:718", "battery/landingSiteUnverified:583"]
+B D 1.0 price = explorer + 20.0 threshold at x -0.08 end x -0.08 LAND 65.0 at x -0.08 battery landingSiteUnverified contact -1.0 outside -1.0 ["battery/landingSiteUnverified:683", "explorer:618"]
+B D 2.0 price = explorer + 0.0 threshold at x 0.02 end x 0.02 LAND 70.0 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:727", "battery/landingSiteUnverified:494", "battery:180"]
+B D 2.0 price = explorer + 5.0 threshold at x 0.02 end x 0.02 LAND 70.0 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:727", "battery/landingSiteUnverified:494", "battery:180"]
+B D 2.0 price = explorer + 8.0 threshold at x 0.02 end x 0.02 LAND 70.0 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:727", "battery/landingSiteUnverified:494", "battery:180"]
+B D 2.0 price = explorer + 9.0 threshold at x 0.02 end x 0.02 LAND 70.0 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:727", "battery/landingSiteUnverified:494", "battery:180"]
+B D 2.0 price = explorer + 10.0 threshold at x 0.02 end x 0.02 LAND 70.0 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:727", "battery/landingSiteUnverified:494", "battery:180"]
+B D 2.0 price = explorer + 12.0 threshold at x -0.08 end x -0.08 LAND 70.0 at x -0.08 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:878", "battery/landingSiteUnverified:523"]
+B D 2.0 price = explorer + 15.0 threshold at x -0.08 end x -0.08 LAND 70.0 at x -0.08 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:818", "battery/landingSiteUnverified:583"]
+B D 2.0 price = explorer + 20.0 threshold at x -0.08 end x -0.08 LAND 70.0 at x -0.08 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:718", "battery/landingSiteUnverified:683"]
+B D 5.0 price = explorer + 0.0 threshold at x 0.02 end x 0.02 LAND 85.0 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:755", "battery/landingSiteUnverified:493", "battery:453"]
+B D 5.0 price = explorer + 5.0 threshold at x 0.02 end x 0.02 LAND 85.0 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:755", "battery/landingSiteUnverified:493", "battery:453"]
+B D 5.0 price = explorer + 8.0 threshold at x 0.02 end x 0.02 LAND 85.0 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:755", "battery/landingSiteUnverified:493", "battery:453"]
+B D 5.0 price = explorer + 9.0 threshold at x 0.02 end x 0.02 LAND 85.0 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:755", "battery/landingSiteUnverified:493", "battery:453"]
+B D 5.0 price = explorer + 10.0 threshold at x 0.02 end x 0.02 LAND 85.0 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:755", "battery/landingSiteUnverified:493", "battery:453"]
+B D 5.0 price = explorer + 12.0 threshold at x -0.08 end x -0.08 LAND 85.0 at x -0.08 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1178", "battery/landingSiteUnverified:523"]
+B D 5.0 price = explorer + 15.0 threshold at x -0.08 end x -0.08 LAND 85.0 at x -0.08 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1118", "battery/landingSiteUnverified:583"]
+B D 5.0 price = explorer + 20.0 threshold at x -0.08 end x -0.08 LAND 85.0 at x -0.08 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1018", "battery/landingSiteUnverified:683"]
+✔ Test landB_return() passed after 0.615 seconds.
+◇ Test landC_wind() started.
+C calm D 3.0 turned at 3.0 end x 0.04 LAND 90.0 at x 0.04 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1225", "explorer/landingSiteUnverified:292", "battery/landingSiteUnverified:284"]
+C calm D 6.0 turned at 6.0 end x 0.04 LAND 120.0 at x 0.04 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1825", "explorer/landingSiteUnverified:292", "battery/landingSiteUnverified:284"]
+C head wind 3 cm/s D 3.0 turned at 3.0 end x 0.49 LAND 90.0 at x 0.49 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1385", "battery/landingSiteUnverified:286", "explorer/landingSiteUnverified:130"]
+C head wind 3 cm/s D 6.0 turned at 6.0 end x 0.77 LAND 120.0 at x 0.77 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1873", "battery/landingSiteUnverified:497", "battery:31"]
+C head wind 10 D 3.0 turned at 3.0 end x 6.41 LAND 81.65 at x 6.41 blocked landingSiteUnverified contact -1.0 outside -1.0 ["explorer:949", "battery/landingSiteUnverified:478", "blocked:206", "blocked/landingSiteUnverified:1"]
+C head wind 10 D 6.0 turned at 6.0 end x 6.79 LAND 71.8 at x 6.79 blocked landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1276", "blocked:160", "blocked/landingSiteUnverified:1"]
+C head wind 45 D 3.0 turned at 3.0 end x 6.61 LAND 55.45 at x 6.61 blocked landingSiteUnverified contact -1.0 outside -1.0 ["explorer:949", "blocked:98", "battery/landingSiteUnverified:62", "blocked/landingSiteUnverified:1"]
+C head wind 45 D 6.0 turned at 6.0 end x 9.61 LAND 71.8 at x 9.61 blocked landingSiteUnverified contact 70.255 outside -1.0 ["explorer:1276", "blocked:98", "battery/landingSiteUnverified:49", "recovering:13", "blocked/landingSiteUnverified:1"]
+C side 5 D 3.0 turned at 3.0 end x 2.99 LAND 90.0 at x 2.99 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:949", "battery/landingSiteUnverified:552", "blocked:300"]
+C side 5 D 6.0 turned at 6.0 end x 5.99 LAND 120.0 at x 5.99 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1276", "battery/landingSiteUnverified:825", "blocked:300"]
+C route closes D 3.0 turned at 3.0 end x 1.45 LAND 90.0 at x 1.45 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1089", "noWayHome/noWayHome:641", "battery/landingSiteUnverified:71"]
+C route closes D 6.0 turned at 6.0 end x 2.94 LAND 120.0 at x 2.94 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1553", "noWayHome/noWayHome:723", "battery/landingSiteUnverified:125"]
+✔ Test landC_wind() passed after 0.350 seconds.
+◇ Test landD_outside() started.
+D outside, producer false route true explore end x 1.46 LAND 10.75 at x 1.46 blocked verified contact -1.0 outside 8.075 ["recovering:129", "explorer:51", "blocked:36"]
+D outside, producer false route true land end x 1.46 LAND 10.75 at x 1.46 blocked verified contact -1.0 outside 8.075 ["recovering:129", "explorer:51", "blocked:36"]
+D outside, producer false route false explore end x 1.46 LAND 10.75 at x 1.46 blocked verified contact -1.0 outside 8.075 ["recovering:129", "explorer:51", "blocked:36"]
+D outside, producer false route false land end x 1.46 LAND 10.75 at x 1.46 blocked verified contact -1.0 outside 8.075 ["recovering:129", "explorer:51", "blocked:36"]
+D outside, producer true route true explore end x 1.46 LAND 10.75 at x 1.46 blocked verified contact -1.0 outside 8.075 ["recovering:129", "explorer:51", "blocked:36"]
+D outside, producer true route true land end x 1.46 LAND 10.75 at x 1.46 blocked verified contact -1.0 outside 8.075 ["recovering:129", "explorer:51", "blocked:36"]
+D outside, producer true route false explore end x 1.46 LAND 10.75 at x 1.46 blocked verified contact -1.0 outside 8.075 ["recovering:129", "explorer:51", "blocked:36"]
+D outside, producer true route false land end x 1.46 LAND 10.75 at x 1.46 blocked verified contact -1.0 outside 8.075 ["recovering:129", "explorer:51", "blocked:36"]
+✔ Test landD_outside() passed after 0.035 seconds.
+◇ Test landE_noWay() started.
+E no route, turn producer false yaw 2.22 p SIMD3<Double>(0.0, 0.0, 0.0) LAND 70.0 at x 0.0 battery verified contact -1.0 outside -1.0 ["noWayHome/noWayHome:1339", "explorer:61", "battery:1"]
+E no route, turn producer true yaw 2.22 p SIMD3<Double>(0.0, 0.0, 0.0) LAND 70.0 at x 0.0 battery verified contact -1.0 outside -1.0 ["noWayHome/noWayHome:1339", "explorer:61", "battery:1"]
+E no route, explore producer false yaw 0.0 p SIMD3<Double>(0.0, 0.0, 0.0) LAND 70.0 at x 0.0 battery verified contact -1.0 outside -1.0 ["noWayHome/noWayHome:1339", "explorer:61", "battery:1"]
+E no route, explore producer true yaw 0.0 p SIMD3<Double>(0.0, 0.0, 0.0) LAND 70.0 at x 0.0 battery verified contact -1.0 outside -1.0 ["noWayHome/noWayHome:1339", "explorer:61", "battery:1"]
+E no route, land producer false yaw 0.0 p SIMD3<Double>(0.0, 0.0, 0.0) LAND 70.0 at x 0.0 battery verified contact -1.0 outside -1.0 ["noWayHome/noWayHome:1339", "explorer:61", "battery:1"]
+E no route, land producer true yaw 0.0 p SIMD3<Double>(0.0, 0.0, 0.0) LAND 70.0 at x 0.0 battery verified contact -1.0 outside -1.0 ["noWayHome/noWayHome:1339", "explorer:61", "battery:1"]
+✔ Test landE_noWay() passed after 0.172 seconds.
+◇ Test landF_takeOff() started.
+F climb, height off by 0.15 LAND at -1.0 
+F climb, height off by 0.21 LAND at -1.0 
+F climb, height off by 0.3 LAND at -1.0 
+F climb, height off by 0.6 LAND at -1.0 
+✔ Test landF_takeOff() passed after 0.008 seconds.
+◇ Test landG_states() started.
+G pad look aircraft moved after 0.0 LAND 20.05 at x 0.0 aircraft landingSiteUnverified contact -1.0 outside -1.0 ["explorer/landingSiteUnverified:301", "explorer:100", "aircraft/landingSiteUnverified:1"]
+G pad look app moved after 0.0 LAND 23.0 at x 0.0 silent landingSiteUnverified contact -1.0 outside -1.0 ["explorer/landingSiteUnverified:306", "explorer:100", "silent:54", "silent/landingSiteUnverified:1"]
+G pad look radio moved after 0.0 LAND 22.5 at x 0.0 stale landingSiteUnverified contact -1.0 outside -1.0 ["explorer/landingSiteUnverified:310", "explorer:100", "stale:40", "stale/landingSiteUnverified:1"]
+G pad look lock moved after 0.0 LAND 26.1 at x 0.0 stale landingSiteUnverified contact -1.0 outside -1.0 ["explorer/landingSiteUnverified:301", "stale/landingSiteUnverified:122", "explorer:100"]
+G pad look stop moved after 0.0 LAND 144.0 at x 0.0 stopped landingSiteUnverified contact -1.0 outside -1.0 ["stopped/landingSiteUnverified:2480", "explorer/landingSiteUnverified:301", "explorer:100"]
+G pad look land moved after 0.0 LAND 144.0 at x 0.0 battery landingSiteUnverified contact -1.0 outside -1.0 ["operatorLand/noSafeDiversion:2439", "explorer/landingSiteUnverified:301", "explorer:100", "battery/landingSiteUnverified:41"]
+G pad look landHere moved after 0.0 LAND 20.05 at x 0.0 operatorLand landingSiteUnverified contact -1.0 outside -1.0 ["explorer/landingSiteUnverified:301", "explorer:100", "operatorLand/landingSiteUnverified:1"]
+G no route aircraft moved after 0.0 LAND 20.05 at x 1.01 aircraft landingSiteUnverified contact -1.0 outside -1.0 ["noWayHome/noWayHome:300", "explorer:101", "aircraft/landingSiteUnverified:1"]
+G no route app moved after 0.0 LAND 23.0 at x 1.01 silent landingSiteUnverified contact -1.0 outside -1.0 ["noWayHome/noWayHome:305", "explorer:101", "silent:54", "silent/landingSiteUnverified:1"]
+G no route radio moved after 0.0 LAND 22.5 at x 1.01 stale landingSiteUnverified contact -1.0 outside -1.0 ["noWayHome/noWayHome:309", "explorer:101", "stale:40", "stale/landingSiteUnverified:1"]
+G no route lock moved after 0.0 LAND 26.1 at x 1.01 stale landingSiteUnverified contact -1.0 outside -1.0 ["noWayHome/noWayHome:300", "stale/landingSiteUnverified:122", "explorer:101"]
+G no route stop moved after 0.0 LAND 144.0 at x 1.01 stopped landingSiteUnverified contact -1.0 outside -1.0 ["stopped/landingSiteUnverified:2480", "noWayHome/noWayHome:300", "explorer:101"]
+G no route land moved after 0.0 LAND 144.0 at x 1.01 battery landingSiteUnverified contact -1.0 outside -1.0 ["operatorLand/noSafeDiversion:2423", "noWayHome/noWayHome:300", "explorer:101", "battery/landingSiteUnverified:57"]
+G no route landHere moved after 0.0 LAND 20.05 at x 1.01 operatorLand landingSiteUnverified contact -1.0 outside -1.0 ["noWayHome/noWayHome:300", "explorer:101", "operatorLand/landingSiteUnverified:1"]
+G way home aircraft moved after 0.0 LAND 20.05 at x 1.34 aircraft landingSiteUnverified contact -1.0 outside -1.0 ["explorer:340", "battery:53", "battery/landingSiteUnverified:8", "aircraft/landingSiteUnverified:1"]
+G way home app moved after 0.06 LAND 23.0 at x 1.23 silent landingSiteUnverified contact -1.0 outside -1.0 ["explorer:340", "battery:58", "silent:54", "battery/landingSiteUnverified:8", "silent/landingSiteUnverified:1"]
+G way home radio moved after 0.02 LAND 22.5 at x 1.28 stale landingSiteUnverified contact -1.0 outside -1.0 ["explorer:340", "battery:54", "stale:40", "battery/landingSiteUnverified:16", "stale/landingSiteUnverified:1"]
+G way home lock moved after 0.02 LAND 25.7 at x 1.29 stale landingSiteUnverified contact -1.0 outside -1.0 ["explorer:340", "stale/landingSiteUnverified:114", "battery:53", "battery/landingSiteUnverified:8"]
+G way home stop moved after 0.02 LAND 44.0 at x 1.29 stopped landingSiteUnverified contact -1.0 outside -1.0 ["stopped/landingSiteUnverified:480", "explorer:340", "battery:53", "battery/landingSiteUnverified:8"]
+G way home land moved after 0.02 LAND 44.0 at x 1.29 battery landingSiteUnverified contact -1.0 outside -1.0 ["battery/landingSiteUnverified:488", "explorer:340", "battery:53"]
+G way home landHere moved after 0.0 LAND 20.05 at x 1.34 operatorLand landingSiteUnverified contact -1.0 outside -1.0 ["explorer:340", "battery:53", "battery/landingSiteUnverified:8", "operatorLand/landingSiteUnverified:1"]
+G hold aircraft moved after 0.0 LAND 20.05 at x 1.0 stopped landingSiteUnverified contact -1.0 outside -1.0 ["stopped/landingSiteUnverified:302", "explorer:100"]
+G hold app moved after 0.0 LAND 23.0 at x 1.0 stopped landingSiteUnverified contact -1.0 outside -1.0 ["stopped/landingSiteUnverified:361", "explorer:100"]
+G hold radio moved after 0.0 LAND 22.5 at x 1.0 stopped landingSiteUnverified contact -1.0 outside -1.0 ["stopped/landingSiteUnverified:351", "explorer:100"]
+G hold lock moved after 0.0 LAND 26.1 at x 1.0 stopped landingSiteUnverified contact -1.0 outside -1.0 ["stopped/landingSiteUnverified:423", "explorer:100"]
+G hold stop moved after 0.0 LAND 144.0 at x 1.0 stopped landingSiteUnverified contact -1.0 outside -1.0 ["stopped/landingSiteUnverified:2781", "explorer:100"]
+G hold land moved after 0.0 LAND 144.0 at x 1.0 stopped landingSiteUnverified contact -1.0 outside -1.0 ["stopped/landingSiteUnverified:2781", "explorer:100"]
+G hold landHere moved after 0.0 LAND 20.05 at x 1.0 operatorLand landingSiteUnverified contact -1.0 outside -1.0 ["stopped/landingSiteUnverified:301", "explorer:100", "operatorLand/landingSiteUnverified:1"]
+G explore aircraft moved after 0.0 LAND 20.05 at x 0.99 aircraft landingSiteUnverified contact -1.0 outside -1.0 ["explorer:401", "aircraft/landingSiteUnverified:1"]
+G explore app moved after 0.02 LAND 23.0 at x 1.03 silent landingSiteUnverified contact -1.0 outside -1.0 ["explorer:406", "silent:54", "silent/landingSiteUnverified:1"]
+G explore radio moved after 0.04 LAND 22.5 at x 1.05 stale landingSiteUnverified contact -1.0 outside -1.0 ["explorer:410", "stale:40", "stale/landingSiteUnverified:1"]
+G explore lock moved after 0.0 LAND 26.0 at x 1.0 stale landingSiteUnverified contact -1.0 outside -1.0 ["explorer:401", "stale/landingSiteUnverified:120"]
+G explore stop moved after 0.0 LAND 144.0 at x 1.0 stopped landingSiteUnverified contact -1.0 outside -1.0 ["stopped/landingSiteUnverified:2480", "explorer:401"]
+G explore land moved after 0.0 LAND 144.0 at x 1.0 battery landingSiteUnverified contact -1.0 outside -1.0 ["operatorLand/noSafeDiversion:2423", "explorer:401", "battery/landingSiteUnverified:57"]
+G explore landHere moved after 0.0 LAND 20.05 at x 0.99 operatorLand landingSiteUnverified contact -1.0 outside -1.0 ["explorer:401", "operatorLand/landingSiteUnverified:1"]
+✔ Test landG_states() passed after 0.518 seconds.
+◇ Test landH_random() started.
+H flights 160 LAND after the reserve by at most 0.04967772078724231 never landed 0 blind before the reserve 0 contacts 0 outside 0 Stop revoked 0 
+✔ Test landH_random() passed after 0.428 seconds.
+◇ Test landI_height() started.
+I lowest height at which a perfect picture can prove the pad: best sigma 0.0 0.0 age 0.0 -> 1.03 m
+I lowest height at which a perfect picture can prove the pad: good sigma 0.01 0.01 age 0.06 -> 1.15 m
+I lowest height at which a perfect picture can prove the pad: typical sigma 0.01 0.02 age 0.1 -> 1.25 m
+I lowest height at which a perfect picture can prove the pad: poor sigma 0.03 0.05 age 0.12 -> 1.52 m
+I one grey level of noise in one pixel accepted: false  clean: true
+✔ Test landI_height() passed after 0.123 seconds.
+◇ Test landK_replay() started.
+K oldest picture that commits a landing 0.15000000000000002 s
+✔ Test landK_replay() passed after 0.001 seconds.
+◇ Test landM_return() started.
+M wind 0.0 D 1.0 extra 0.0 spare at threshold 18.0 threshold at x 0.02 home at 45.050000000000004 end x 0.02 LAND 63.55 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:690", "battery/landingSiteUnverified:493", "battery:89"]
+M wind 0.0 D 1.0 extra 5.0 spare at threshold 23.0 threshold at x 0.02 home at 45.050000000000004 end x 0.02 LAND 68.55 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:789", "battery/landingSiteUnverified:494", "battery:89"]
+M wind 0.0 D 1.0 extra 8.0 spare at threshold 26.0 threshold at x 0.48 home at 46.75 end x 0.02 LAND 71.55 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:849", "battery/landingSiteUnverified:494", "battery:89"]
+M wind 0.0 D 1.0 extra 9.0 spare at threshold 27.0 threshold at x 0.71 home at 47.800000000000004 end x 0.02 LAND 72.55 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:870", "battery/landingSiteUnverified:493", "battery:89"]
+M wind 0.0 D 1.0 extra 10.0 spare at threshold 28.0 threshold at x 0.92 home at 48.75 end x 0.02 LAND 73.55 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:889", "battery/landingSiteUnverified:494", "battery:89"]
+M wind 0.0 D 1.0 extra 15.0 spare at threshold 33.0 threshold at x 1.0 home at 49.300000000000004 end x 0.02 LAND 78.55 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:900", "battery/landingSiteUnverified:583", "battery:89"]
+M wind 0.0 D 1.0 extra 25.0 spare at threshold 43.0 threshold at x 1.0 home at 49.300000000000004 end x 0.02 LAND 88.55 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:900", "battery/landingSiteUnverified:783", "battery:89"]
+M wind 0.0 D 3.0 extra 0.0 spare at threshold 28.0 threshold at x 0.73 home at 57.85 end x 0.02 LAND 82.65 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:889", "battery/landingSiteUnverified:494", "battery:271"]
+M wind 0.0 D 3.0 extra 5.0 spare at threshold 33.0 threshold at x 1.84 home at 62.9 end x 0.03 LAND 87.65 at x 0.03 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:990", "battery/landingSiteUnverified:494", "battery:270"]
+M wind 0.0 D 3.0 extra 8.0 spare at threshold 36.0 threshold at x 2.5 home at 65.9 end x 0.03 LAND 90.65 at x 0.03 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1050", "battery/landingSiteUnverified:494", "battery:270"]
+M wind 0.0 D 3.0 extra 9.0 spare at threshold 37.0 threshold at x 2.71 home at 66.85 end x 0.02 LAND 91.65 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1069", "battery/landingSiteUnverified:494", "battery:271"]
+M wind 0.0 D 3.0 extra 10.0 spare at threshold 38.0 threshold at x 2.93 home at 67.85 end x 0.02 LAND 92.65 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1089", "battery/landingSiteUnverified:494", "battery:271"]
+M wind 0.0 D 3.0 extra 15.0 spare at threshold 43.0 threshold at x 3.0 home at 68.4 end x 0.02 LAND 97.65 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1100", "battery/landingSiteUnverified:583", "battery:271"]
+M wind 0.0 D 3.0 extra 25.0 spare at threshold 53.0 threshold at x 3.0 home at 68.4 end x 0.02 LAND 107.65 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1101", "battery/landingSiteUnverified:783", "battery:270"]
+M wind 0.0 D 5.0 extra 0.0 spare at threshold 37.0 threshold at x 2.73 home at 76.95 end x 0.03 LAND 101.75 at x 0.03 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1089", "battery/landingSiteUnverified:495", "battery:452"]
+M wind 0.0 D 5.0 extra 5.0 spare at threshold 42.0 threshold at x 3.83 home at 81.95 end x 0.03 LAND 106.75 at x 0.03 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1189", "battery/landingSiteUnverified:495", "battery:452"]
+M wind 0.0 D 5.0 extra 8.0 spare at threshold 45.0 threshold at x 4.49 home at 84.95 end x 0.03 LAND 109.75 at x 0.03 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1249", "battery/landingSiteUnverified:495", "battery:452"]
+M wind 0.0 D 5.0 extra 9.0 spare at threshold 46.0 threshold at x 4.71 home at 85.95 end x 0.03 LAND 110.75 at x 0.03 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1269", "battery/landingSiteUnverified:495", "battery:452"]
+M wind 0.0 D 5.0 extra 10.0 spare at threshold 47.0 threshold at x 4.93 home at 87.0 end x 0.03 LAND 111.75 at x 0.03 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1290", "battery/landingSiteUnverified:494", "battery:452"]
+M wind 0.0 D 5.0 extra 15.0 spare at threshold 52.0 threshold at x 5.0 home at 87.5 end x 0.03 LAND 116.75 at x 0.03 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1300", "battery/landingSiteUnverified:584", "battery:452"]
+M wind 0.0 D 5.0 extra 25.0 spare at threshold 62.0 threshold at x 5.0 home at 87.5 end x 0.03 LAND 126.75 at x 0.03 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1300", "battery/landingSiteUnverified:784", "battery:452"]
+M wind 0.02 D 1.0 extra 15.0 spare at threshold 33.0 threshold at x 1.0 home at 49.7 end x 0.59 LAND 78.55 at x 0.59 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:900", "battery/landingSiteUnverified:574", "battery:98"]
+M wind 0.02 D 1.0 extra 25.0 spare at threshold 43.0 threshold at x 1.0 home at 49.7 end x 0.79 LAND 88.55 at x 0.79 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:900", "battery/landingSiteUnverified:774", "battery:98"]
+M wind 0.02 D 3.0 extra 15.0 spare at threshold 43.0 threshold at x 3.0 home at 69.7 end x 0.59 LAND 97.65 at x 0.59 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1100", "battery/landingSiteUnverified:557", "battery:297"]
+M wind 0.02 D 3.0 extra 25.0 spare at threshold 53.0 threshold at x 3.0 home at 69.7 end x 0.79 LAND 107.65 at x 0.79 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1101", "battery/landingSiteUnverified:757", "battery:296"]
+M wind 0.02 D 5.0 extra 15.0 spare at threshold 52.0 threshold at x 5.0 home at 89.7 end x 0.56 LAND 116.75 at x 0.56 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1300", "battery/landingSiteUnverified:538", "battery:498"]
+M wind 0.02 D 5.0 extra 25.0 spare at threshold 62.0 threshold at x 5.0 home at 89.7 end x 0.76 LAND 126.75 at x 0.76 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1300", "battery/landingSiteUnverified:738", "battery:498"]
+M wind 0.05 D 1.0 extra 15.0 spare at threshold 33.0 threshold at x 1.0 home at 50.550000000000004 end x 1.42 LAND 78.55 at x 1.42 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:900", "battery/landingSiteUnverified:558", "battery:114"]
+M wind 0.05 D 1.0 extra 25.0 spare at threshold 43.0 threshold at x 1.0 home at 50.550000000000004 end x 1.47 LAND 79.5 at x 1.47 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:900", "battery/landingSiteUnverified:577", "battery:114"]
+M wind 0.05 D 3.0 extra 15.0 spare at threshold 43.0 threshold at x 3.0 home at 72.4 end x 1.28 LAND 97.65 at x 1.28 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1100", "battery/landingSiteUnverified:504", "battery:350"]
+M wind 0.05 D 3.0 extra 25.0 spare at threshold 53.0 threshold at x 3.0 home at 72.4 end x 1.47 LAND 101.4 at x 1.47 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1101", "battery/landingSiteUnverified:579", "battery:349"]
+M wind 0.05 D 5.0 extra 15.0 spare at threshold 52.0 threshold at x 5.0 home at 94.05 end x 1.16 LAND 116.75 at x 1.16 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1300", "battery:584", "battery/landingSiteUnverified:452"]
+M wind 0.05 D 5.0 extra 25.0 spare at threshold 62.0 threshold at x 5.0 home at 94.05 end x 1.47 LAND 123.0 at x 1.47 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1300", "battery:584", "battery/landingSiteUnverified:577"]
+M wind 0.1 D 1.0 extra 15.0 spare at threshold 33.0 threshold at x 1.0 home at -1.0 end x 4.33 LAND 78.55 at x 4.33 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:900", "battery/landingSiteUnverified:670", "battery:2"]
+M wind 0.1 D 1.0 extra 25.0 spare at threshold 43.0 threshold at x 1.0 home at -1.0 end x 5.33 LAND 88.55 at x 5.33 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer:900", "battery/landingSiteUnverified:870", "battery:2"]
+M wind 0.1 D 3.0 extra 15.0 spare at threshold 43.0 threshold at x 3.0 home at -1.0 end x 6.4 LAND 89.15 at x 6.4 blocked landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1100", "battery/landingSiteUnverified:682", "battery:1", "blocked/landingSiteUnverified:1"]
+M wind 0.1 D 3.0 extra 25.0 spare at threshold 53.0 threshold at x 3.0 home at -1.0 end x 6.4 LAND 89.15 at x 6.4 blocked landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1101", "battery/landingSiteUnverified:682", "blocked/landingSiteUnverified:1"]
+M wind 0.1 D 5.0 extra 15.0 spare at threshold 52.0 threshold at x 5.0 home at -1.0 end x 6.4 LAND 79.25 at x 6.4 blocked landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1300", "battery/landingSiteUnverified:283", "battery:2", "blocked/landingSiteUnverified:1"]
+M wind 0.1 D 5.0 extra 25.0 spare at threshold 62.0 threshold at x 5.0 home at -1.0 end x 6.4 LAND 79.25 at x 6.4 blocked landingSiteUnverified contact -1.0 outside -1.0 ["explorer:1300", "battery/landingSiteUnverified:283", "battery:2", "blocked/landingSiteUnverified:1"]
+✔ Test landM_return() passed after 0.616 seconds.
+◇ Test landN_wayHomeEvents() started.
+N way home, none x at event 2.18 moved later 1.97 end 0.03 0.0 LAND 80.0 at x 0.03 battery landingSiteUnverified contact -1.0 outside -1.0 ["battery/landingSiteUnverified:731", "explorer:600", "battery:270"]
+N way home, aircraft x at event 2.18 moved later 0.0 end 2.16 0.0 LAND 34.05 at x 2.16 aircraft landingSiteUnverified contact -1.0 outside -1.0 ["explorer:600", "battery:81", "aircraft/landingSiteUnverified:1"]
+N way home, app x at event 2.18 moved later 0.0 end 2.05 0.0 LAND 37.0 at x 2.05 silent landingSiteUnverified contact -1.0 outside -1.0 ["explorer:600", "battery:86", "silent:54", "silent/landingSiteUnverified:1"]
+N way home, radio x at event 2.18 moved later 0.0 end 2.1 0.0 LAND 36.55 at x 2.1 stale landingSiteUnverified contact -1.0 outside -1.0 ["explorer:600", "battery:82", "stale:40", "battery/landingSiteUnverified:8", "stale/landingSiteUnverified:2"]
+N way home, lock x at event 2.18 moved later 0.0 end 2.11 0.0 LAND 39.65 at x 2.11 stale landingSiteUnverified contact -1.0 outside -1.0 ["explorer:600", "stale/landingSiteUnverified:113", "battery:81"]
+N way home, stop x at event 2.18 moved later 0.0 end 2.11 0.0 LAND 80.0 at x 2.11 stopped landingSiteUnverified contact -1.0 outside -1.0 ["stopped/landingSiteUnverified:920", "explorer:600", "battery:81"]
+N way home, land x at event 2.18 moved later 0.0 end 2.11 0.0 LAND 80.0 at x 2.11 battery landingSiteUnverified contact -1.0 outside -1.0 ["battery/landingSiteUnverified:920", "explorer:600", "battery:81"]
+N way home, landHere x at event 2.18 moved later 0.0 end 2.16 0.0 LAND 34.05 at x 2.16 operatorLand landingSiteUnverified contact -1.0 outside -1.0 ["explorer:600", "battery:81", "operatorLand/landingSiteUnverified:1"]
+N way home, edge x at event 2.18 moved later 0.0 end 2.11 0.0 LAND 80.0 at x 2.11 battery landingSiteUnverified contact -1.0 outside -1.0 ["recovering/reentryBlocked:908", "explorer:600", "battery:81", "recovering:11", "battery/landingSiteUnverified:1"]
+N way home, wall x at event 2.18 moved later 0.0 end 2.11 0.0 LAND 80.0 at x 2.11 battery landingSiteUnverified contact -1.0 outside -1.0 ["battery/landingSiteUnverified:920", "explorer:600", "battery:81"]
+N way home, jump x at event 2.18 moved later 1.97 end 0.03 0.0 LAND 80.0 at x 0.03 battery landingSiteUnverified contact -1.0 outside -1.0 ["battery/landingSiteUnverified:731", "explorer:600", "battery:270"]
+✔ Test landN_wayHomeEvents() passed after 0.105 seconds.
+◇ Test landO_toggle() started.
+O toggle hover 3.05/0.05 farthest 0.11 reserve at 86.4 LAND 86.4 at x 0.01 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer/landingSiteUnverified:1604", "explorer:84", "battery/landingSiteUnverified:41"]
+O toggle hover 1.45/0.05 farthest 0.11 reserve at 86.4 LAND 86.4 at x 0.01 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer/landingSiteUnverified:1585", "explorer:103", "battery/landingSiteUnverified:41"]
+O toggle hover 0.7/0.05 farthest 0.1 reserve at 86.4 LAND 86.4 at x 0.02 battery landingSiteUnverified contact -1.0 outside -1.0 ["explorer/landingSiteUnverified:1542", "explorer:146", "battery/landingSiteUnverified:41"]
+✔ Test landO_toggle() passed after 0.047 seconds.
+◇ Test landP_outsideLand() started.
+P LAND wish outside, route true producer true end x 1.46 LAND 10.75 at x 1.46 blocked verified contact -1.0 outside 8.075 ["recovering:129", "explorer:51", "blocked:36"]
+P LAND wish outside, route true producer false end x 1.46 LAND 10.75 at x 1.46 blocked verified contact -1.0 outside 8.075 ["recovering:129", "explorer:51", "blocked:36"]
+P LAND wish outside, route false producer true end x 1.46 LAND 10.75 at x 1.46 blocked verified contact -1.0 outside 8.075 ["recovering:129", "explorer:51", "blocked:36"]
+P LAND wish outside, route false producer false end x 1.46 LAND 10.75 at x 1.46 blocked verified contact -1.0 outside 8.075 ["recovering:129", "explorer:51", "blocked:36"]
+✔ Test landP_outsideLand() passed after 0.030 seconds.
+◇ Test landJ_confirm() started.
+J confirmation at 0.3 m, map fresh first LAND 0.05 explorer LANDs 58 confirmed at 3.5 forced at -1.0
+J confirmation at 0.3 m, map from 0.6 s ago first LAND 0.05 explorer LANDs 58 confirmed at 3.5 forced at -1.0
+✔ Test landJ_confirm() passed after 0.050 seconds.
+◇ Test landL_afterLand() started.
+L pad blocked at 1 s, aircraft reports landing from 2 s: ["0.05 land explorer clear", "2.0 land explorer landingSiteUnverified", "3.0 land explorer landingSiteUnverified", "4.0 land explorer landingSiteUnverified", "5.0 land explorer landingSiteUnverified", "6.0 land explorer landingSiteUnverified", "7.0 land explorer landingSiteUnverified", "8.0 land explorer landingSiteUnverified"]
+✔ Test landL_afterLand() passed after 0.004 seconds.
+✔ Test run with 27 tests in 0 suites passed after 38.523 seconds.
