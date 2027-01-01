@@ -37,7 +37,7 @@ optional `https_socket` from `room_bench.egress.proxy()` enables CONNECT to
   The C tools use this same selection for before and after scores. Their geometry
   and paint calculations still have every training frame.
 - `propose [model.glb]` sends the file bytes and reports aggregate scores, the decision and
-  up to three worst world-space regions. Only the judge keeps the accepted versions.
+  up to three worst world-space regions. By default the judge keeps the accepted versions.
   It uses all its frames at full resolution. At startup it scores the reference
   twice for the acceptance rule. The paired scores stay valid until a candidate
   wins. A winner is measured again for the next comparison.
@@ -209,12 +209,24 @@ selects C's optional ablation.
 folder under `runs/`. Use `--out` to change that parent. The launcher expects a
 standalone Linux `claude` executable on PATH, a current login at
 `~/.claude/.credentials.json` and the prerequisites above. The command uses
-`claude -p`, `claude-opus-5-6` and high effort. The two prompts differ only by C's
+`claude -p`, `claude-opus-5-6` and high effort. The default prompts differ only by C's
 optional tool list. It describes what the shapes in `/training/drafts` are for
 when supplied. With `--without-drafts`, C gets the same four tools and no mention
 of drafts. The builder gets a frame-only manifest with local view IDs.
 With drafts, `--route C --guided` adds a workflow and whole-room reminders to the
 builder prompts and saves a valid `choices.jsonl` under 1 MB in the run folder.
+
+With `--route A --solid`, only the host gate can submit a room to the private judge.
+`solid [model.glb] --out NEW.glb [--settle]` builds collision shapes and reports problems.
+Settling can move an object up to 20 mm and turn it up to 5°. The gate remembers movable
+names across checks with `solid` and submissions with `propose`. Every fixed object except the
+shell needs `extras.fixedReason`, and a movable object that goes away needs an entry in the
+shell's `extras.removed` map. Replies show the 30 worst problems, `proposals.jsonl` keeps all
+of them. The gate limits uploads to 192 MiB.
+Before saving a passing proposal it reloads the embedded shapes and tests the whole room
+under gravity for five seconds. The latest pass wins even if its score drops or never arrives.
+If nothing passes, the usual fallback gets collision shapes where possible and
+`run.solid` is `failed`. That status alone does not change the exit code.
 
 The login file is mounted read-only in a fresh tmpfs home. Code in that namespace
 can read this one file. The host's Claude configuration, history, skills, hooks,
@@ -256,7 +268,11 @@ version, or the builder's valid `/room/room.glb` if none was accepted. If neithe
 is available, it preserves the input as a static baseline when needed, reports
 `scan-fallback` and exits unsuccessfully. An unrecovered builder error also gives a
 nonzero runner exit. A deadline stop (builder code 124) with a valid candidate succeeds.
-The folder contains `room.glb`, `room.json` and any accepted version GLBs.
+The host archives submissions in `proposals/` with a `proposals.jsonl` journal, including
+refusals. It publishes each saved `version-N.glb` immediately as `room.glb` with
+`run.unfinished` in `room.json` until final reporting. Identical proposals share storage.
+Tools log their start, working directory and result to `$ROOM_TOOL_LOG` on a separate
+writable mount. Interrupted calls remain marked `unfinished` in `room.json`.
 When the builder's final file validates, `last.glb` holds its exact bytes, even
 if identical to `room.glb`. Check `run.lastValid` and `run.lastIdentical`. The
 latter is null when the file was missing or invalid and no `last.glb` was saved.
@@ -270,7 +286,7 @@ sandbox at the deadline, an unfinished round gets code 124. `run.stopReason` dis
 
 The kernel prefers the builder's Bash commands and their descendants for out-of-memory
 kills. If the judge exits during a build, the runner stops the sandbox, saves the
-room as usual and reports `judge-failure`.
+room as usual and reports `judge-failure`. A gate exit likewise reports `gate-failure`.
 
 `room.json` records builder seconds, the run settings, exit status, selected source,
 objects, package versions, tool calls and judge decisions. For failures, inspect

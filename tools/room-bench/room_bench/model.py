@@ -3,6 +3,7 @@
 import io
 import json
 import math
+import os
 import struct
 from dataclasses import dataclass
 from importlib.metadata import version
@@ -17,25 +18,29 @@ from numpy.typing import NDArray
 Row = dict[str, Any]
 
 
+class RoomError(ValueError):
+    """A finding about the submitted model, safe to return to its author."""
+
+
 def header(data: bytes) -> Row:
     if len(data) < 20:
-        raise ValueError("truncated GLB")
+        raise RoomError("truncated GLB")
     tag, v, size, length, kind = struct.unpack_from("<4sIII4s", data)
     if (tag, v, size, kind) != (b"glTF", 2, len(data), b"JSON") or length > size - 20:
-        raise ValueError("expected GLB 2")
+        raise RoomError("expected GLB 2")
     doc = json.loads(data[20 : 20 + length])
     if not isinstance(doc, dict) or not doc.get("nodes"):
-        raise ValueError("empty GLB")
+        raise RoomError("empty GLB")
     for resource in doc.get("buffers", []) + doc.get("images", []):
         if "uri" in resource and not resource["uri"].startswith("data:"):
-            raise ValueError("external GLB resource")
+            raise RoomError("external GLB resource")
     # Reject cycles and shared children before traversing an untrusted graph.
     nodes = doc["nodes"]
     parents: dict[int, int] = {}
     for i, node in enumerate(nodes):
         for child in node.get("children", []):
             if type(child) is not int or not 0 <= child < len(nodes) or child in parents:
-                raise ValueError("invalid GLB child")
+                raise RoomError("invalid GLB child")
             parents[child] = i
     remaining = [i for i in range(len(nodes)) if i not in parents]
     visited = 0
@@ -43,7 +48,7 @@ def header(data: bytes) -> Row:
         visited += 1
         remaining.extend(nodes[remaining.pop()].get("children", []))
     if visited != len(nodes):
-        raise ValueError("cyclic GLB graph")
+        raise RoomError("cyclic GLB graph")
     return doc
 
 
@@ -71,7 +76,7 @@ def surface(mesh: trimesh.Trimesh) -> Geometry:
         attrs = visual.vertex_colors[:, :3] / 255
     vertices = np.column_stack((mesh.vertices, attrs))
     if not len(mesh.faces) or not np.isfinite(vertices).all() or not mesh.area > 0:
-        raise ValueError("empty or nonfinite geometry")
+        raise RoomError("empty or nonfinite geometry")
     return Geometry(vertices, mesh.faces, texture)
 
 
@@ -83,7 +88,7 @@ def objects(doc: Row, meshes: dict[str, trimesh.Trimesh], *, draft: bool = False
         or len(names) != len(set(names))
         or set(names) != meshes.keys()
     ):
-        raise ValueError("expected one mesh per unique named node")
+        raise RoomError("expected one mesh per unique named node")
     colliders: set[str] = set()
     rows = []
     for node in nodes:
@@ -108,15 +113,15 @@ def objects(doc: Row, meshes: dict[str, trimesh.Trimesh], *, draft: bool = False
                 isinstance(extra.get(k), str) and extra[k].strip() for k in ("class", "material")
             )
         ):
-            raise ValueError(f"invalid object metadata for {name}")
+            raise RoomError(f"invalid object metadata for {name}")
         collision = extra["collision"]
         if collision == "static":
             if movable:
-                raise ValueError("movable object needs convex collision children")
+                raise RoomError("movable object needs convex collision children")
         else:
             children = {nodes[i].get("name") for i in node.get("children", [])}
             if not isinstance(collision, list) or (not collision and not pending):
-                raise ValueError("missing collision children")
+                raise RoomError("missing collision children")
             for key in collision:
                 if (
                     key not in children
@@ -124,7 +129,7 @@ def objects(doc: Row, meshes: dict[str, trimesh.Trimesh], *, draft: bool = False
                     or key in colliders
                     or not meshes[key].is_convex
                 ):
-                    raise ValueError("expected unique convex collision child")
+                    raise RoomError("expected unique convex collision child")
                 colliders.add(key)
         rows.append(
             {
@@ -137,9 +142,9 @@ def objects(doc: Row, meshes: dict[str, trimesh.Trimesh], *, draft: bool = False
         )
     shell = [r for r in rows if r["class"] == "shell"]
     if len(shell) != 1 or shell[0]["movable"]:
-        raise ValueError("expected one static shell")
+        raise RoomError("expected one static shell")
     if {r["name"] for r in rows} != meshes.keys() - colliders:
-        raise ValueError("missing object extras or collider also marked as object")
+        raise RoomError("missing object extras or collider also marked as object")
     return rows
 
 
@@ -187,14 +192,35 @@ def load_glb(data: bytes, *, final: bool = False, require_metadata: bool = False
             raise TypeError("expected triangle mesh")
         meshes[mesh.metadata["node"]] = mesh
     if not meshes:
-        raise ValueError("empty GLB")
+        raise RoomError("empty GLB")
     if require_metadata and not any("movable" in n.get("extras", {}) for n in doc["nodes"]):
-        raise ValueError("expected object metadata and static shell")
+        raise RoomError("expected object metadata and static shell")
     if final or require_metadata or any("collision" in n.get("extras", {}) for n in doc["nodes"]):
         rows = objects(doc, meshes, draft=not final)
     else:
         rows = [{"name": key} for key in meshes]
     return Model(meshes, rows)
+
+
+def atomic(path: Path, data: bytes, *, link: Path | None = None) -> None:
+    """Publish a complete file in a private directory with a single writer."""
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.unlink(missing_ok=True)
+    if link is None:
+        with tmp.open("xb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+    else:
+        tmp.hardlink_to(link)
+    tmp.replace(path)
+    # rename may leave the temporary name if both already linked the same file.
+    tmp.unlink(missing_ok=True)
+    directory = os.open(path.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 
 def write_room(
@@ -205,6 +231,7 @@ def write_room(
     log: list[Row],
     versions: list[Row],
     run: Row | None = None,
+    checkpoint: Path | None = None,
 ) -> None:
     """Validate the very bytes being published, keeping UVs and transforms intact."""
     model = load_glb(data, final=True)
@@ -226,9 +253,9 @@ def write_room(
         indent=2,
         allow_nan=False,
     )
-    folder.mkdir(mode=0o700)
-    (folder / "room.glb").write_bytes(data)
-    (folder / "room.json").write_text(report + "\n")
+    folder.mkdir(mode=0o700, exist_ok=run is not None)
+    atomic(folder / "room.glb", data, link=checkpoint)
+    atomic(folder / "room.json", (report + "\n").encode())
 
 
 def move_node(

@@ -86,12 +86,13 @@ class Claude:
 
 def command(
     job: Session,
-    judge_socket: Path,
+    endpoint: Path,
     argv: list[str],
     *,
     https_socket: Path | None = None,
     claude: Claude | None = None,
     deadline: float | None = None,
+    solid: bool = False,
 ) -> list[str]:
     if not argv or job.route not in ("A", "C"):
         raise ValueError("missing command or invalid route")
@@ -161,6 +162,13 @@ def command(
     ):
         if Path(path).exists():
             mount(Path(path).resolve(), path)
+    # Ubuntu may ship the commands as links to separate executable directories.
+    dirs = {
+        p.resolve().parent for p in Path("/usr/bin").iterdir() if p.is_symlink() and p.is_file()
+    }
+    for directory in sorted(dirs):
+        if Path("/usr/lib") in directory.parents and not directory.is_relative_to(LIB):
+            mount(directory, str(directory))
     mount(Path(sys.base_prefix).resolve(), "/opt/python")
     mount(Path(sysconfig.get_path("purelib")), "/opt/packages")
     mount(BLENDER, "/opt/blender")
@@ -168,6 +176,9 @@ def command(
     modules = ["__init__", "__main__", "model", "scores", "batch"]
     mount(TOOLS / "views.py", "/tools/room_bench/inputs.py")
     tools = ["check", "propose"]
+    if solid:
+        env["ROOM_GATE"] = "/run/gate.sock"
+        tools.append("solid")
     if job.route == "C":
         modules.extend(["editing", "fit", "paint", "dynamics", "overlaps", "physics"])
         mount(job.work.parent / "scene.py", "/tools/room_bench/scene.py")
@@ -179,16 +190,15 @@ def command(
         mount(TOOLS / "tool", f"/tools/bin/{tool}")
     mount(job.training, "/training")
     mount(job.work, "/room", writable=True)
-    mount(judge_socket, "/run/judge.sock")
+    logs = job.work.parent / "logs"
+    logs.mkdir(exist_ok=True)
+    mount(logs, "/logs", writable=True)
+    env["ROOM_TOOL_LOG"] = "/logs/tools.jsonl"
+    mount(endpoint, env.get("ROOM_GATE", "/run/judge.sock"))
     if claude is not None:
         if https_socket is None or deadline is None:
             raise ValueError("Claude Code requires an isolated proxy and deadline")
         # The only persistent file in this fresh tmpfs HOME is read-only.
-        # On Ubuntu /usr/bin/env can be a symlink outside the /usr/bin
-        # mount. Make its shebang interpreter available without the whole tree.
-        env_target = Path("/usr/bin/env").resolve(strict=True)
-        if not env_target.is_relative_to("/usr/bin"):
-            mount(env_target, str(env_target))
         mount(claude.executable, "/tools/bin/claude")
         mount(claude.credentials, "/tmp/.claude/.credentials.json")
         mount(TOOLS / "bash_env", "/tools/bash_env")

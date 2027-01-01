@@ -12,8 +12,8 @@ import sys
 import time
 import uuid
 from asyncio import wait_for
-from contextlib import suppress
-from dataclasses import dataclass, field
+from contextlib import ExitStack, suppress
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -21,10 +21,11 @@ import msgspec
 import trimesh
 
 from . import egress, sandbox
+from .archive import archived
 from .bridge import MIN_ROUND, Stop
 from .inputs import Route, Session, local
-from .judging import ROOT, JudgeEndpoint, monitored_judge
-from .model import Model, Row, binary_chunk, header, load_glb, pack_glb, write_room
+from .judging import ROOT, JudgeEndpoint, monitored_judge, service
+from .model import Model, Row, atomic, binary_chunk, header, load_glb, pack_glb, write_room
 
 RUN_ERRORS = (OSError, ValueError, TypeError, KeyError, RuntimeError)
 MODEL = "claude-opus-5-6"
@@ -50,6 +51,22 @@ GUIDED = """Work with the tools on this build:
 Leave at least 20 minutes for the whole-room steps.
 This machine has little memory: keep all your running scripts together under 5 GB, or they will be stopped.
 """
+SOLID = """
+Solid rooms
+This room will be used in a physics simulator, so every proposal is checked first. It is refused if two objects, or an object and the room, overlap by more than 1 mm, if a movable object floats, if an object is not a closed solid, if its collision shape doesn't match it, or if anything movable shifts or tips during five seconds of gravity. A refusal names the objects, the distance and the direction to move them.
+- The kit makes the collision shapes. You don't need to.
+- Run solid [model.glb] --out NEW.glb while you place things, and early. Add --settle to let objects come to rest on what holds them up.
+- Get shapes separate, solid and at rest first. Paint textures after that.
+- When you paint a surface from photos, leave out pixels that show other objects standing on it or in front of it.
+- Anything a person could pick up or move is movable. Only built-in or mounted things are fixed, with the reason in extras.fixedReason.
+- The saved room is the newest proposal that passed the check. Propose a passing version early, then improve it.
+- This machine has little memory: keep all your running scripts together under 5 GB, or they will be stopped.
+"""
+
+
+def check_solid(route: Route, guided: bool, without_drafts: bool) -> None:
+    if route != "A" or guided or without_drafts:
+        raise ValueError("--solid requires --route A without --guided or --without-drafts")
 
 
 def check_guided(route: Route, without_drafts: bool) -> None:
@@ -58,7 +75,12 @@ def check_guided(route: Route, without_drafts: bool) -> None:
 
 
 def invocation(
-    route: Route, minutes: float, *, without_drafts: bool = False, guided: bool = False
+    route: Route,
+    minutes: float,
+    *,
+    without_drafts: bool = False,
+    guided: bool = False,
+    solid: bool = False,
 ) -> list[str]:
     prompt = f"""Rebuild this room as a physically accurate 3D scene.
 You have {minutes:g} minutes across all rounds. Work in /room. Save a valid room.glb
@@ -77,6 +99,9 @@ Use check [model.glb] --out NEW_DIRECTORY for training scores and comparisons.
 Use propose [model.glb] to submit valid candidates. The host saves the latest accepted
 proposal, otherwise your final room.glb. Keep improving until time expires.
 """
+    if solid:
+        check_solid(route, guided, without_drafts)
+        prompt += SOLID
     if route == "C":
         prompt += EXTRA.replace(DRAFTS, "") if without_drafts else EXTRA
     if guided:
@@ -186,19 +211,60 @@ def read_choices(path: Path) -> tuple[str, bytes | None]:
     return "saved", data
 
 
-def select(job: Session, versions: list[Row], fallback: Path) -> tuple[bytes, str, bytes | None]:
+def tool_calls(path: Path) -> list[Row]:
+    calls: list[Row] = []
+    pending: dict[str, int] = {}
+    for entry in records(path):
+        key = entry.pop("call", None)
+        if isinstance(key, str):
+            if entry.get("unfinished"):
+                pending[key] = len(calls)
+            elif key in pending:
+                calls[pending.pop(key)] = entry
+                continue
+        calls.append(entry)
+    return calls
+
+
+def select(
+    job: Session, versions: list[Row], folder: Path, *, solid: bool
+) -> tuple[bytes, str, bytes | None, Row]:
+    root = job.work.parent
+    kept = next((r for r in reversed(versions) if r["kept"]), None)
+    info: Row = {}
+    if solid:
+        from .solid import LIMITS, check
+
+        info = {
+            "solid": "passed" if kept else "failed",
+            "limits": json.loads(json.dumps(asdict(LIMITS))),
+        }
     last: bytes | None
     try:
         last = local(job.work, "room.glb").read_bytes()
-        load_glb(last, final=True).geometry()
-    except Exception:  # noqa: BLE001 - an interrupted GLB may fail in any decoder.
+        if solid and not kept:
+            result = check(last, root / "cache", fallback=True)
+            load_glb(result.data, final=True).geometry()
+            info.update(**result.counts, fixedReasons=result.fixedReasons, removed=result.removed)
+            return result.data, "room.glb", last, info
+        load_glb(last, final=not solid, require_metadata=solid).geometry()
+    except Exception:  # noqa: BLE001 - interrupted GLBs can fail in any decoder.
         last = None
-    for row in reversed(versions):
-        if row["kept"]:
-            return local(job.judge, row["file"]).read_bytes(), row["file"], last
+    if kept:
+        if solid:
+            info.update(
+                **kept["counts"], fixedReasons=kept["fixedReasons"], removed=kept["removed"]
+            )
+        return local(folder, kept["file"]).read_bytes(), kept["file"], last, info
     if last is not None:
-        return last, "room.glb", last
-    return fallback.read_bytes(), "scan-fallback", None
+        return last, "room.glb", last, info
+    data = (root / "fallback.glb").read_bytes()
+    if solid:
+        result = check(data, root / "cache", fallback=True)
+        load_glb(result.data, final=True).geometry()
+        data = result.data
+        info.update(**result.counts, fixedReasons=result.fixedReasons, removed=result.removed)
+    return data, "scan-fallback", None, info
 
 
 @dataclass
@@ -234,20 +300,26 @@ async def execute(
     minutes: float,
     *,
     guided: bool = False,
+    gate: JudgeEndpoint | None = None,
 ) -> tuple[int, float, Progress]:
     start = time.monotonic()
     deadline = start + minutes * 60
     argv = invocation(
-        job.route, minutes, without_drafts=not (job.training / "drafts").is_dir(), guided=guided
+        job.route,
+        minutes,
+        without_drafts=job.route == "C" and not (job.training / "drafts").is_dir(),
+        guided=guided,
+        solid=gate is not None,
     )
     endpoint, poll_judge = judge
     command = sandbox.command(
         job,
-        endpoint,
+        gate[0] if gate else endpoint,
         ["--guided", *argv] if guided else argv,
         https_socket=proxy,
         claude=login,
         deadline=deadline,
+        solid=gate is not None,
     )
     # Only the bridge writes to this pipe. Claude stdout and stderr go to /dev/null.
     child = await asyncio.create_subprocess_exec(
@@ -267,10 +339,14 @@ async def execute(
     async def supervise() -> int:
         while not exited.done():
             status = poll_judge()
+            reason = Stop.JUDGE
+            if status is None and gate:
+                status = gate[1]()
+                reason = Stop.GATE
             # Give concurrent sandbox completion or the hard cutoff priority.
             await asyncio.wait([exited], timeout=0.25)
             if status is not None and child.returncode is None and progress.stop == Stop.SANDBOX:
-                progress.stop = Stop.JUDGE
+                progress.stop = reason
                 return status
         return exited.result()
 
@@ -295,7 +371,7 @@ async def execute(
         progress.stop = Stop.DEADLINE
         if progress.started is not None:
             progress.rounds.append({"seconds": deadline - progress.started, "exitCode": 124})
-    elif progress.stop == Stop.JUDGE and progress.started is not None:
+    elif progress.stop in (Stop.JUDGE, Stop.GATE) and progress.started is not None:
         progress.rounds.append(
             {"seconds": end - progress.started, "exitCode": 128 + signal.SIGKILL}
         )
@@ -314,13 +390,14 @@ def outcome(progress: Progress, code: int, source: str) -> Row:
     deadline = progress.stop == Stop.DEADLINE
     sig = None
     reason = None
-    if progress.stop == Stop.JUDGE:
+    if progress.stop in (Stop.JUDGE, Stop.GATE):
+        name = "gate" if progress.stop == Stop.GATE else "judge"
         if code < 0:
             sig = -code
             code = 128 + sig
-            reason = f"judge received {signal_name(sig)} before deadline"
+            reason = f"{name} received {signal_name(sig)} before deadline"
         else:
-            reason = f"judge exited {code} before deadline"
+            reason = f"{name} exited {code} before deadline"
     elif code < 0 or (not deadline and progress.sig and code == 128 + progress.sig):
         sig = -code if code < 0 else code - 128
         phase = "sandbox" if code < 0 else "builder"
@@ -395,7 +472,10 @@ async def run(
     out: Path = Path("runs"),
     without_drafts: bool = False,
     guided: bool = False,
+    solid: bool = False,
 ) -> tuple[Path, Row]:
+    if solid:
+        check_solid(route, guided, without_drafts)
     if guided:
         check_guided(route, without_drafts)
     if not math.isfinite(minutes * 60) or minutes <= 0:
@@ -409,19 +489,29 @@ async def run(
         job = await stage(room, dest, route, without_drafts=without_drafts, guided=guided)
         out.mkdir(parents=True, exist_ok=True)
         folder = out / f"{route}-{uuid.uuid4().hex}"
+        folder.mkdir(mode=0o700)
+        (dest / "logs").mkdir()
         if minutes * 60 < MIN_ROUND:
             code, seconds, progress = 0, 0.0, Progress(stop=Stop.TOO_LITTLE_TIME)
         else:
-            with monitored_judge(job.judge) as endpoint:
+            with ExitStack() as services:
+                endpoint = services.enter_context(
+                    monitored_judge(job.judge, None if solid else folder)
+                )
+                gate = (
+                    services.enter_context(service("gate", folder, dest / "cache", endpoint[0]))
+                    if solid
+                    else None
+                )
                 async with egress.proxy() as proxy:
                     # Staging and judge startup are outside the builder clock.
                     login.require_lifetime(minutes)
                     code, seconds, progress = await execute(
-                        job, login, endpoint, proxy, minutes, guided=guided
+                        job, login, endpoint, proxy, minutes, guided=guided, gate=gate
                     )
-        versions = records(job.judge / "versions.jsonl")
-        logs = records(job.work / "tools.jsonl")
-        data, source, last = select(job, versions, dest / "fallback.glb")
+        versions = records(folder / "proposals.jsonl")
+        logs = tool_calls(dest / "logs/tools.jsonl")
+        data, source, last, details = select(job, versions, folder, solid=solid)
         info: Row = {
             "route": route,
             "model": MODEL,
@@ -433,21 +523,26 @@ async def run(
             "lastValid": last is not None,
             "lastIdentical": last == data if last is not None else None,
             "saved": source,
+            **details,
         }
         choices = None
         if guided:
             info["choices"], choices = read_choices(job.work / "choices.jsonl")
-        write_room(folder, data, seconds=seconds, log=logs, versions=versions, run=info)
+        checkpoint = archived(folder, versions, data)
+        write_room(
+            folder,
+            data,
+            seconds=seconds,
+            log=logs,
+            versions=versions,
+            run=info,
+            checkpoint=checkpoint,
+        )
         if choices is not None:
-            (folder / "choices.jsonl").write_bytes(choices)
+            atomic(folder / "choices.jsonl", choices)
         if last is not None:
-            with (folder / "last.glb").open("xb") as target:
-                target.write(last)
-        for row in versions:
-            if row["kept"]:
-                path = local(job.judge, row["file"])
-                with (folder / path.name).open("xb") as target:
-                    target.write(path.read_bytes())
+            link = folder / "room.glb" if data == last else archived(folder, versions, last)
+            atomic(folder / "last.glb", last, link=link)
         return folder, info
 
 
@@ -459,6 +554,7 @@ def main() -> int:
     parser.add_argument("--out", type=Path, default=Path("runs"), help="parent of new run folder")
     parser.add_argument("--without-drafts", action="store_true")
     parser.add_argument("--guided", action="store_true", help="guide route C with drafts")
+    parser.add_argument("--solid", action="store_true")
     args = parser.parse_args()
     try:
         folder, info = asyncio.run(
@@ -469,12 +565,15 @@ def main() -> int:
                 out=args.out,
                 without_drafts=args.without_drafts,
                 guided=args.guided,
+                solid=args.solid,
             )
         )
     except RUN_ERRORS as exc:
         print(f"runner: {exc}", file=sys.stderr)
         return 1
     print(json.dumps({"output": str(folder), **info}))
+    if info.get("solid") == "failed":
+        print("solid: failed", file=sys.stderr)
     if info["failureReason"] is not None:
         print(
             "Builder did not finish successfully. Inspect run metadata before using the saved room.",

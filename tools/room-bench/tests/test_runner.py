@@ -2,24 +2,31 @@
 
 import asyncio
 import base64
+import hashlib
 import json
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Coroutine, Iterator
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from conftest import scene_bytes
 from test_sandbox import require_bwrap
+from test_solid import box, draft
 
+from room_bench import __main__ as client
 from room_bench import bridge, egress, inputs, model, runner, sandbox
+from room_bench.gate import Gate
 from room_bench.inputs import Route, Session, prepare
 from room_bench.judging import JudgeEndpoint, monitored_judge
 from room_bench.model import binary_chunk, load_glb
@@ -100,9 +107,12 @@ def trace_fake(fake: sandbox.Claude, monkeypatch: pytest.MonkeyPatch) -> None:
         minutes: float,
         *,
         guided: bool = False,
+        gate: JudgeEndpoint | None = None,
     ) -> tuple[int, float, runner.Progress]:
         assert login == fake
-        code, seconds, progress = await execute(job, login, judge, proxy, minutes, guided=guided)
+        code, seconds, progress = await execute(
+            job, login, judge, proxy, minutes, guided=guided, gate=gate
+        )
         if code or any(r["exitCode"] for r in progress.rounds):
             trace = job.work / "fake-traceback.txt"
             if trace.is_file() and not trace.is_symlink():
@@ -199,6 +209,14 @@ def test_prompts(route: Route, without_drafts: bool, guided: bool) -> None:
     ]
     flags = {"guided": True} if guided else {}
     command = runner.invocation(route, 90, without_drafts=without_drafts, **flags)
+    # SHA-256 of the complete 90-minute prompts at 18f71a46f.
+    hashes = {
+        ("A", False, False): "822c8a8146e41608e6b04459860b5955fc6c58bc46e543ce93c08784c2e91e4a",
+        ("C", False, False): "8efb33fc3fd02e501726066d2093f4e47bf923d67127c4fa03842fc7c0ebfdf7",
+        ("C", False, True): "cd142dbcb918b79bbe690201bcabdb8853baa855e8031dea5d10957690466873",
+        ("C", True, False): "09706af569cca61128b486f3d1199d18546d7ff38619884ca9d1d2420f4cbcaa",
+    }
+    assert hashlib.sha256(command[2].encode()).hexdigest() == hashes[route, without_drafts, guided]
     assert command == args
     follow = (
         "7.33 minutes remain. Compare the current model with the training "
@@ -413,7 +431,7 @@ def stub(monkeypatch: pytest.MonkeyPatch, fake: sandbox.Claude) -> sandbox.Claud
     """Exercise both real watchdogs without needing user namespaces on the test host."""
 
     @contextmanager
-    def judge(folder: Path) -> Iterator[JudgeEndpoint]:
+    def judge(folder: Path, out: Path | None) -> Iterator[JudgeEndpoint]:
         yield folder / "unused.sock", lambda: None
 
     def launch(
@@ -424,13 +442,16 @@ def stub(monkeypatch: pytest.MonkeyPatch, fake: sandbox.Claude) -> sandbox.Claud
         https_socket: Path | None,
         claude: sandbox.Claude,
         deadline: float,
+        solid: bool,
     ) -> list[str]:
         assert claude == fake and (https_socket is None or https_socket.is_socket())
         argv = argv.copy()
         argv[argv.index("claude")] = str(fake.executable)
         assert sock.parent == job.judge or sock.is_socket()
+        (job.work.parent / "logs").mkdir(exist_ok=True)
         code = f"""import sys,asyncio,os
 os.environ["TEST_JUDGE"]={str(sock)!r}
+os.environ["ROOM_TOOL_LOG"]={str(job.work.parent / "logs/tools.jsonl")!r}
 os.environ["HOME"]={str(job.work.parent / "private-home")!r}
 sys.path.insert(0,{str(sandbox.TOOLS)!r})
 import bridge
@@ -443,6 +464,7 @@ sys.exit(asyncio.run(bridge.supervise(sys.argv[1:],{deadline})))
         return [sys.executable, "-c", code, *argv]
 
     monkeypatch.setattr(runner, "monitored_judge", judge)
+    monkeypatch.setattr(egress, "proxy", nullcontext)
     monkeypatch.setattr(sandbox, "command", launch)
     return fake
 
@@ -577,11 +599,11 @@ assert Path("started").exists()
 assert "8.00 minutes remain" in sys.argv[2]
 def save(*args):
     Path("room.glb").write_bytes(data)
-    with Path("tools.jsonl").open("a") as stream:
+    with Path(os.environ["ROOM_TOOL_LOG"]).open("a") as stream:
         stream.write('{"partial":')
     sys.exit(0)
 signal.signal(signal.SIGINT,save)
-Path("tools.jsonl").write_text('{"tool":"check","result":{"training":4}}\\n')
+Path(os.environ["ROOM_TOOL_LOG"]).write_text('{"tool":"check","result":{"training":4}}\\n')
 Path("ready").touch()
 signal.pause()
 """,
@@ -645,7 +667,7 @@ def test_hard_stop_and_fresh_folder(
         controlled_clock,
         """signal.signal(signal.SIGINT,signal.SIG_IGN)
 Path("room.glb").write_bytes(b"truncated")
-Path("tools.jsonl").write_text('{"tool":"check","result":{"training":4}}\\n')
+Path(os.environ["ROOM_TOOL_LOG"]).write_text('{"tool":"check","result":{"training":4}}\\n')
 Path("ready").touch()
 signal.pause()
 """,
@@ -670,7 +692,9 @@ signal.pause()
     assert (second / "room.glb").read_bytes() == scene_bytes()
 
 
-@pytest.mark.parametrize("mid_build", [True, False])
+@pytest.mark.parametrize(
+    ("mid_build", "service"), [(True, "judge"), (False, "judge"), (True, "gate")]
+)
 def test_judge_exit(
     room: Path,
     tmp_path: Path,
@@ -678,9 +702,10 @@ def test_judge_exit(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     mid_build: bool,
+    service: str,
 ) -> None:
     @contextmanager
-    def judge(private: Path) -> Iterator[JudgeEndpoint]:
+    def judge(private: Path, out: Path | None) -> Iterator[JudgeEndpoint]:
         with subprocess.Popen([sys.executable, "-c", "import signal; signal.pause()"]) as process:
             try:
                 pid = private / "pid"
@@ -690,8 +715,12 @@ def test_judge_exit(
             finally:
                 process.terminate()
 
-    monkeypatch.setattr(runner, "monitored_judge", judge)
-    monkeypatch.setattr(egress, "proxy", nullcontext)
+    if service == "judge":
+        monkeypatch.setattr(runner, "monitored_judge", judge)
+    else:
+        monkeypatch.setattr(
+            runner, "service", lambda name, out, cache, endpoint: judge(endpoint.parent, None)
+        )
     marker = tmp_path / "running"
     script(
         stub,
@@ -712,16 +741,19 @@ if {mid_build!r}:
 """,
     )
     monkeypatch.setattr(sys, "argv", ["runner", "--route", "A", str(room), "--out", str(tmp_path)])
+    if service == "gate":
+        sys.argv.append("--solid")
     assert runner.main() == int(mid_build)
     info = json.loads(capsys.readouterr().out)
     folder = Path(info.pop("output"))
     assert json.loads((folder / "room.json").read_bytes())["run"] == info
-    assert info["saved"] == "room.glb" and (folder / "room.glb").read_bytes() == scene_bytes()
+    assert info["saved"] == "room.glb" and (folder / "last.glb").read_bytes() == scene_bytes()
+    load_glb((folder / "room.glb").read_bytes(), final=True)
     if mid_build:
         start, bridge_pid, *children = json.loads(marker.read_text())
         assert time.monotonic() - start < 2
-        assert info["failureReason"] == "judge received SIGKILL before deadline"
-        assert info["stopReason"] == "judge-failure" and not info["deadline"]
+        assert info["failureReason"] == f"{service} received SIGKILL before deadline"
+        assert info["stopReason"] == f"{service}-failure" and not info["deadline"]
         assert info["signal"] == signal.SIGKILL and info["exitCode"] == 137
         assert [r["exitCode"] for r in info["rounds"]] == [137]
         assert not Path(f"/proc/{bridge_pid}").exists()
@@ -746,19 +778,22 @@ def test_judge_checkpoint(
 if "--continue" in sys.argv:
     Path("room.glb").write_bytes(base64.b64decode("UPDATED"))
     sys.exit(0)
-with socket.socket(socket.AF_UNIX) as connection:
-    connection.connect(os.environ["TEST_JUDGE"])
-    connection.sendall(data)
-    connection.shutdown(socket.SHUT_WR)
-    with connection.makefile("rb") as stream:
-        assert json.load(stream)["kept"]
+for candidate,expected in [(data,True),(data,False),(b"invalid",None)]:
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.connect(os.environ["TEST_JUDGE"])
+        connection.sendall(candidate)
+        connection.shutdown(socket.SHUT_WR)
+        with connection.makefile("rb") as stream:
+            assert json.load(stream).get("kept") is expected
 Path("room.glb").write_bytes(b"unfinished")
 """.replace("UPDATED", base64.b64encode(scene_bytes(delta=0.04)).decode()),
     )
     folder, info = asyncio.run(runner.run(room, "C", out=tmp_path / "runs"))
     assert info["exitCode"] == 0 and info["saved"] == "version-1.glb", info
     report = json.loads((folder / "room.json").read_bytes())
-    assert report["versions"][0]["kept"]
+    assert [v["kept"] for v in report["versions"]] == [True, False, False]
+    assert (folder / "proposals/001.glb").samefile(folder / "proposals/002.glb")
+    assert (folder / "proposals/003.glb").read_bytes() == b"invalid"
     assert info["lastValid"] and not info["lastIdentical"]
     assert (folder / "last.glb").read_bytes() == scene_bytes(delta=0.04)
     assert (
@@ -786,7 +821,7 @@ def test_staged_job(
         return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
     @contextmanager
-    def judge(private: Path) -> Iterator[JudgeEndpoint]:
+    def judge(private: Path, out: Path | None) -> Iterator[JudgeEndpoint]:
         root = private.parent
         actual = files(root)
         (backup,) = root.glob("*.glb")
@@ -1009,7 +1044,13 @@ Path("room.glb").write_bytes(b"unfinished")
     assert len(info["rounds"]) >= 3 and info["stopReason"] == "short-rounds"
     assert all(r["exitCode"] == 0 for r in info["rounds"])
     assert not info["lastValid"] and info["lastIdentical"] is None
-    assert {f.name for f in folder.iterdir()} == {"room.glb", "room.json", "version-1.glb"}
+    assert {f.name for f in folder.iterdir()} == {
+        "room.glb",
+        "room.json",
+        "version-1.glb",
+        "proposals",
+        "proposals.jsonl",
+    }
     assert "private-session" not in json.dumps(report)
     assert "login-fixture" not in json.dumps(report)
     assert not (fake.credentials.parent / "projects/-room/run.jsonl").exists()
@@ -1138,11 +1179,13 @@ Path("room.glb").write_bytes(data)
     assert info["stopReason"] == "insufficient-time" and info["failureReason"] is None
 
 
+@pytest.mark.parametrize("solid", [False, True])
 def test_no_first_round(
-    room: Path, tmp_path: Path, stub: sandbox.Claude, monkeypatch: pytest.MonkeyPatch
+    room: Path, tmp_path: Path, stub: sandbox.Claude, monkeypatch: pytest.MonkeyPatch, solid: bool
 ) -> None:
     monkeypatch.setattr(sandbox, "command", lambda *a, **kw: pytest.fail("launched a builder"))
-    folder, info = asyncio.run(runner.run(room, "A", minutes=2, out=tmp_path / "runs"))
+    folder, info = asyncio.run(runner.run(room, "A", minutes=2, out=tmp_path / "runs", solid=solid))
+    assert info.get("solid") == ("failed" if solid else None)
     assert info["rounds"] == [] and info["stopReason"] == "insufficient-time"
     assert info["saved"] == "scan-fallback" and not info["lastValid"]
     load_glb((folder / "room.glb").read_bytes(), final=True)
@@ -1187,3 +1230,312 @@ sys.exit(codes[i])
     assert info["stopReason"] == reason and info["exitCode"] == codes[-1]
     assert info["failureReason"] == ("builder exited 7 before deadline" if codes[-1] else None)
     assert (folder / "last.glb").read_bytes() == scene_bytes()
+
+
+def test_solid_flags(room: Path, fake: sandbox.Claude) -> None:
+    assert runner.invocation("A", 90, solid=True)[2] == BASE_PROMPT + runner.SOLID
+    for route, flags in (("C", {}), ("A", {"guided": True}), ("A", {"without_drafts": True})):
+        with pytest.raises(ValueError, match="--solid"):
+            asyncio.run(runner.run(room, route, solid=True, **flags))  # type: ignore[arg-type]
+
+
+def request(host: Gate, command: bytes, data: bytes, out: Path | None = None) -> model.Row:
+    # Use the production wire protocol with a connected Unix socket pair.
+    server, connection = socket.socketpair()
+    thread = threading.Thread(target=host.handle, args=(server,), daemon=True)
+    thread.start()
+    with connection:
+        connection.settimeout(10)
+        reply = client.gate(connection, command, data, out)
+    thread.join(5)
+    assert not thread.is_alive()
+    return reply
+
+
+def test_solid_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gate = Gate(tmp_path, tmp_path / "cache", tmp_path / "private")
+    scored: list[bytes] = []
+
+    def judge(path: Path) -> model.Row:
+        scored.append(path.read_bytes())
+        return {
+            "kept": len(scored) == 1,
+            "before": {"lpips": 0.2},
+            "score": {"lpips": 0.1 if len(scored) == 1 else 0.4},
+            "worst": [{"lpips": 0.5}],
+        }
+
+    monkeypatch.setattr(gate, "ask", judge)
+    bad = draft(a=box(), b=box(0.17))
+
+    def propose(data: bytes) -> model.Row:
+        reply, _, row = gate.evaluate(b"P", data)
+        assert row
+        if row["kept"]:
+            reply.update(gate.score(row))
+        return reply
+
+    early = gate.evaluate(b"S", bad)[0]
+    assert gate.history == {"a", "b"}
+    assert propose(bad)["problems"] == early["problems"] and not scored
+    assert propose(draft(a=box()))["problems"][0]["kind"] == "missing"
+    changed = draft(a=box(-1.9), b=box(1), fixed=("a",))
+    assert propose(changed)["problems"][0]["kind"] == "fixed"
+    assert propose(draft(a=box(), b=box(1)))["kept"]
+    latest = draft(a=box(), fixed=("a",), reasons={"a": "mounted"}, removed={"b": "duplicate"})
+    result = propose(latest)
+    assert result["solid"] == "passed" and not result["kept"] and result["warning"]
+    assert result["score"] == {"lpips": 0.4} and result["worst"]
+    assert propose(bad)["solid"] == "failed"
+    assert len(scored) == 2 and scored[-1] == (tmp_path / "room.glb").read_bytes() != latest
+    assert (tmp_path / "proposals/001.glb").samefile(tmp_path / "proposals/006.glb")
+    assert json.loads((tmp_path / "room.json").read_text())["run"]["unfinished"]
+    assert "private" not in str(propose(b"invalid"))
+    from room_bench import _shapes
+
+    def broken(*args: object) -> None:
+        raise ValueError("/private/decoder")
+
+    monkeypatch.setattr(_shapes, "build", broken)
+    assert "private" not in str(propose(bad))
+
+
+def test_solid_socket(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gate = Gate(tmp_path, tmp_path / "cache", tmp_path / "private")
+    scored: list[Path] = []
+    monkeypatch.setattr(gate, "ask", scored.append)
+    bad = draft(a=box(), b=box(0.17))
+    copy = tmp_path / "out.glb"
+    problems = request(gate, b"S", bad, copy)["problems"]
+    assert problems[0]["kind"] == "overlap"
+    load_glb(copy.read_bytes(), final=True)
+    with pytest.raises(FileExistsError):
+        request(gate, b"S", bad, copy)
+    refused = request(gate, b"P", bad)
+    assert refused["problems"] == problems and "score" not in refused and not scored
+    with gate.lock:
+        assert "busy" in request(gate, b"C", bad)["solid"]
+
+
+@pytest.mark.parametrize("passed", [True, False])
+def test_solid_run(
+    room: Path, tmp_path: Path, stub: sandbox.Claude, monkeypatch: pytest.MonkeyPatch, passed: bool
+) -> None:
+    opened = box()
+    opened.update_faces(list(range(11)))
+    last = draft(first=opened, second=box(1))
+    script(stub, f'Path("room.glb").write_bytes({last!r})')
+
+    @contextmanager
+    def service(name: str, out: Path, cache: Path, endpoint: Path) -> Iterator[JudgeEndpoint]:
+        gate = Gate(out, cache, endpoint)
+        if passed:
+            monkeypatch.setattr(
+                gate, "ask", lambda path: {"kept": True, "before": {}, "score": {}, "worst": []}
+            )
+            _, _, row = gate.evaluate(b"P", draft(first=box(), second=box(1)))
+            assert row and gate.score(row)["kept"]
+            data = draft(
+                first=box(),
+                fixed=("first",),
+                reasons={"first": "mounted"},
+                removed={"second": "duplicate"},
+            )
+            assert gate.evaluate(b"P", data)[0]["solid"] == "passed"
+        assert gate.evaluate(b"P", last)[0]["solid"] == "failed"
+        yield endpoint, lambda: None
+
+    monkeypatch.setattr(runner, "service", service)
+    folder, info = asyncio.run(runner.run(room, "A", solid=True, out=tmp_path))
+    report = json.loads((folder / "room.json").read_bytes())
+    saved = load_glb((folder / "room.glb").read_bytes(), final=True)
+    assert info["failureReason"] is None and (folder / "last.glb").read_bytes() == last
+    assert report["run"] == info and report["run"]["limits"]["turn"] == 5
+    assert report["versions"][-1]["solid"] == "failed"
+    assert (folder / "last.glb").samefile(folder / report["versions"][-1]["proposal"])
+    if passed:
+        assert info["solid"] == "passed" and info["saved"] == "version-2.glb"
+        assert info["fixedReasons"] == {"first": "mounted"} and info["removed"] == {
+            "second": "duplicate"
+        }
+        assert info["movable"] == 0 and info["fixed"] == 1
+        row = report["versions"][1]
+        assert row["solid"] == "passed" and row["judge"] == "not scored" and "score" not in row
+    else:
+        assert info["saved"] == "room.glb" and info["solid"] == "failed" and info["movable"] == 2
+        assert all(row["collision"] for row in saved.rows)
+
+
+def test_tool_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    log = tmp_path / "tools.jsonl"
+    work = tmp_path / "sub"
+    work.mkdir()
+    monkeypatch.setenv("ROOM_TOOL_LOG", str(log))
+    monkeypatch.chdir(work)
+    monkeypatch.setattr(sys, "argv", ["room-bench", "propose"])
+    assert client.main() == 1
+    env = {**os.environ, "PYTHONPATH": str(sandbox.TOOLS.parent)}
+    os.mkfifo(work / "pipe")
+    with subprocess.Popen(
+        [sys.executable, "-m", "room_bench", "propose", "pipe"], env=env
+    ) as child:
+        try:
+            deadline = time.monotonic() + 5
+            while len(runner.records(log)) < 3:
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+        finally:
+            child.kill()
+    done, killed = runner.tool_calls(log)
+    assert done["error"] and "unfinished" not in done
+    assert killed["unfinished"] and killed["input"] == "pipe"
+    assert done["cwd"] == killed["cwd"] == str(work)
+
+
+def test_inside_solid(room: Path, tmp_path: Path, fake: sandbox.Claude, trace_fake: None) -> None:
+    from room_bench.solid import check
+
+    require_bwrap()
+    good = check(draft(a=box(), b=box(1)), tmp_path / "shapes").data
+    forged = model.GlbEditor(good)
+    for node in forged.doc["nodes"]:
+        if node.get("name") == "a":
+            node["extras"]["collision"] = ["counterfeit"]
+        if node.get("name") == "a.convex.0":
+            node.update(name="counterfeit", translation=[0, 10, 0])
+    bad = draft(a=box(), b=box(0.17))
+    script(
+        fake,
+        f"""
+if Path("done").exists():
+    sys.exit(0)
+assert not Path("/run/judge.sock").exists()
+assert Path("/run/gate.sock").is_socket()
+assert not Path({str(tmp_path)!r}).exists()
+Path("sub").mkdir()
+os.chdir("sub")
+Path("room.glb").write_bytes({bad!r})
+r=json.loads(subprocess.check_output(["solid","--out","copy.glb"]))
+assert r["solid"]=="failed"
+assert json.loads(subprocess.check_output(["propose"]))["problems"]==r["problems"]
+Path("room.glb").write_bytes({forged.encode()!r})
+assert json.loads(subprocess.check_output(["propose"]))["solid"]=="passed"
+Path("/room/room.glb").write_bytes({bad!r})
+Path("/room/proposals").mkdir()
+Path("/room/proposals/002.glb").write_bytes(data)
+with Path(os.environ["ROOM_TOOL_LOG"]).open("a") as log:
+    print(json.dumps(dict(tool="propose",result=dict(kept=True,file="room.glb"))),file=log)
+Path("/room/done").touch()
+""",
+    )
+    folder, info = asyncio.run(runner.run(room, "A", solid=True, out=tmp_path))
+    assert info["saved"] == "version-2.glb" and info["exitCode"] == 0
+    report = json.loads((folder / "room.json").read_bytes())
+    assert len(report["versions"]) == 2 and report["tools"][0]["cwd"] == "/room/sub"
+    saved = (folder / "room.glb").read_bytes()
+    assert check(saved, tmp_path / "cache", embedded=True, whole=True).passed
+    assert "counterfeit" not in json.dumps(model.header(saved))
+    assert (folder / "proposals/002.glb").read_bytes() == forged.encode()
+
+
+def test_killed_runner(room: Path, tmp_path: Path, fake: sandbox.Claude) -> None:
+    # Keep the real service and builder processes. The private judge accepts
+    # connections but never sends scores. Kill the runner while propose waits.
+    require_bwrap()
+    script(
+        fake,
+        f"""
+Path("room.glb").write_bytes({draft(a=box(y=-0.01))!r})
+subprocess.run(["propose"],check=True)
+Path("room.glb").write_bytes({draft(a=box())!r})
+waiting=subprocess.Popen(["propose"])
+while True:
+    reply=json.loads(subprocess.check_output(["solid","--out",str(time.time_ns())+".glb"]))
+    assert reply["solid"]=="passed" and waiting.poll() is None
+    Path("checked").touch()
+""",
+    )
+    program = f"""
+import socket,sys,contextlib
+from pathlib import Path
+from room_bench import runner,sandbox
+sandbox.Claude.installed=staticmethod(lambda: sandbox.Claude(Path({str(fake.executable)!r}),Path({str(fake.credentials)!r})))
+@contextlib.contextmanager
+def stalled(private,out):
+    with socket.socket(socket.AF_UNIX) as sock:
+        endpoint=private/"s"
+        sock.bind(str(endpoint))
+        sock.listen()
+        yield endpoint,lambda:None
+runner.monitored_judge=stalled
+sys.exit(runner.main())
+"""
+    out = tmp_path / "out"
+    # Unix socket names must fit in sockaddr_un even with a long pytest directory.
+    with (
+        TemporaryDirectory() as temp,
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                program,
+                "--route",
+                "A",
+                "--solid",
+                str(room),
+                "--out",
+                str(out),
+            ],
+            env={**os.environ, "TMPDIR": temp, "PATH": str(fake.executable.parent)},
+        ) as process,
+    ):
+        try:
+            deadline = time.monotonic() + 30
+            while True:
+                assert process.poll() is None and time.monotonic() < deadline
+                saved = next(out.glob("*/room.json"), None)
+                marker = next(Path(temp).glob("*/job/work/checked"), None)
+                if saved and marker and marker.stat().st_mtime_ns > saved.stat().st_mtime_ns:
+                    break
+                time.sleep(0.05)
+        finally:
+            process.kill()
+    assert process.returncode == -signal.SIGKILL
+    (folder,) = out.iterdir()
+    assert json.loads((folder / "room.json").read_bytes())["run"]["unfinished"]
+    load_glb((folder / "room.glb").read_bytes(), final=True)
+    refused, pending = runner.records(folder / "proposals.jsonl")
+    assert refused["solid"] == "failed" and (folder / refused["file"]).is_file()
+    assert pending["solid"] == "passed" and pending["judge"] == "not scored"
+
+
+def test_check_without_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from room_bench import scores
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ROOM_GATE", str(tmp_path / "missing"))
+    monkeypatch.setattr(scores, "check", lambda *args: {"training": 4, "metrics": {"lpips": 0.2}})
+    monkeypatch.setattr(sys, "argv", ["room-bench", "check"])
+    Path("room.glb").write_bytes(scene_bytes())
+    assert client.main() == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["metrics"] == {"lpips": 0.2} and "unavailable" in report["solid"]
+
+
+def test_solid_mounts(tmp_path: Path, room: Path) -> None:
+    job = prepare(room, tmp_path / "job", "A")
+    endpoint = tmp_path / "gate.sock"
+    endpoint.touch()
+    args = sandbox.command(job, endpoint, ["true"], solid=True)
+    assert "/tools/bin/solid" in args and "/run/gate.sock" in args
+    assert "/run/judge.sock" not in args and str(job.judge) not in args
+    assert "/usr/lib" not in args and "/etc" not in args
+    for name in ("ls", "env", "head", "cat", "mv", "sleep", "sort"):
+        executable = (Path("/usr/bin") / name).resolve(strict=True)
+        assert any(
+            executable.is_relative_to(args[i + 2]) and args[i + 1] == args[i + 2]
+            for i, opt in enumerate(args)
+            if opt == "--ro-bind"
+        )

@@ -21,12 +21,18 @@ from numpy.typing import NDArray
 from scipy import ndimage
 from scipy.spatial import cKDTree
 
+from .model import RoomError
+
 if TYPE_CHECKING:
     from .solid import Limits
 
 F = NDArray[np.float64]
 I = NDArray[np.int64]
 Mesh = trimesh.Trimesh
+
+
+class ShapeError(RoomError):
+    """A geometric finding about one object."""
 
 
 def components(mesh: Mesh) -> list[Mesh]:
@@ -36,7 +42,7 @@ def components(mesh: Mesh) -> list[Mesh]:
     plain.update_faces(plain.area_faces > 0)
     plain.remove_unreferenced_vertices()
     if not len(plain.faces) or (np.ptp(plain.vertices, axis=0) == 0).any():
-        raise ValueError("has zero volume, give the mesh thickness")
+        raise ShapeError("has zero volume, give the mesh thickness")
     if not plain.is_watertight:
         plain.merge_vertices()
     if plain.body_count == 1 and plain.euler_number <= 2:
@@ -48,7 +54,7 @@ def validate(mesh: Mesh, limits: "Limits") -> list[Mesh]:
     v = mesh.vertices
     bad = int((~np.isfinite(v).all(axis=1)).sum())
     if bad or not len(mesh.faces):
-        raise ValueError(
+        raise ShapeError(
             f"has {bad} non-finite vertices and {len(mesh.faces)} faces, rebuild with finite coordinates"
         )
     parts = components(mesh)
@@ -57,7 +63,7 @@ def validate(mesh: Mesh, limits: "Limits") -> list[Mesh]:
             counts = np.bincount(part.edges_unique_inverse)
             edges = part.edges_unique[counts != 2]
             where = part.vertices[edges[0]].mean(0).round(4).tolist()
-            raise ValueError(
+            raise ShapeError(
                 f"has {int((counts == 1).sum())} open and {int((counts > 2).sum())} non-manifold edges near local {where} m, close holes and give sheets at least {limits.shape_gap * 1000:g} mm thickness"
             )
         with np.errstate(invalid="ignore", divide="ignore"):
@@ -65,11 +71,11 @@ def validate(mesh: Mesh, limits: "Limits") -> list[Mesh]:
         if volume < 0:
             part.invert()
         if not part.is_winding_consistent:
-            raise ValueError(
+            raise ShapeError(
                 f"has inconsistent faces among {len(part.faces)} triangles, orient every closed part outwards"
             )
         if not part.is_volume or not (part.area_faces > 0).all():
-            raise ValueError(
+            raise ShapeError(
                 f"has zero volume or degenerate faces ({part.volume:.6g} m³), build from closed parts at least {limits.shape_gap * 1000:g} mm thick"
             )
     return parts
@@ -559,7 +565,7 @@ def measured(parts: list[Mesh], pieces: list[Mesh], scale: F, limits: "Limits") 
 
 def _run(parts: list[Mesh], tmp: Path, scale: F, limits: "Limits") -> bytes:
     if len(parts) > limits.pieces:
-        raise ValueError(
+        raise ShapeError(
             f"has {len(parts)} closed parts, split into objects with at most {limits.pieces} collision pieces"
         )
     if all(p.is_convex for p in parts):
@@ -570,7 +576,10 @@ def _run(parts: list[Mesh], tmp: Path, scale: F, limits: "Limits") -> bytes:
             [
                 sys.executable,
                 "-c",
-                "from room_bench._shapes import decompose; decompose()",
+                (
+                    "from pathlib import Path; Path('/proc/self/oom_score_adj').write_text('800'); "
+                    "from room_bench._shapes import decompose; decompose()"
+                ),
                 str(tmp.absolute()),
                 ",".join(map(str, scale.ravel())),
                 json.dumps(asdict(limits)),
@@ -592,11 +601,11 @@ def _run(parts: list[Mesh], tmp: Path, scale: F, limits: "Limits") -> bytes:
         failure = f"exceeded {limits.seconds_per_object:g} s building collision"
     output = tmp.with_suffix(".out")
     if not output.is_file():
-        raise ValueError(f"{failure}, split into closed convex parts")
+        raise ShapeError(f"{failure}, split into closed convex parts")
     data = output.read_bytes()
     pieces, gap = unpack(data)
     if not all(h.is_volume and h.is_convex for h in pieces):
-        raise ValueError("has a flat collision piece, split the thinnest region into closed parts")
+        raise ShapeError("has a flat collision piece, split the thinnest region into closed parts")
     if not gap[1]:
         data = pack(pieces, measured(parts, pieces, scale, limits))
     return data
@@ -633,7 +642,7 @@ def build(mesh: Mesh, cache: Path, scale: F, limits: "Limits") -> tuple[list[Mes
             validate(mesh, limits)
         payload = data[32 + vertices.size * 4 :]
         if payload.startswith(b"!failed:"):
-            raise ValueError(payload[8:].decode())
+            raise ShapeError(payload[8:].decode())
         pieces, (depth, kind, point) = unpack(payload)
         if delta.any():
             for piece in pieces:
@@ -645,11 +654,11 @@ def build(mesh: Mesh, cache: Path, scale: F, limits: "Limits") -> tuple[list[Mes
         tmp = Path(folder) / "parts"
         try:
             payload = _run(validate(mesh, limits), tmp, scale, limits)
-        except ValueError as exc:
+        except ShapeError as exc:
             payload = b"!failed:" + str(exc).encode()
         data = vertices.astype("<f4").tobytes() + payload
         tmp.write_bytes(hashlib.sha256(digest.digest() + data).digest() + data)
         tmp.replace(path)
     if payload.startswith(b"!failed:"):
-        raise ValueError(payload[8:].decode())
+        raise ShapeError(payload[8:].decode())
     return unpack(payload)

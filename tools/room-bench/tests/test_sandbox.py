@@ -86,7 +86,9 @@ def test_mounts(room: Path, tmp_path: Path, route: Route) -> None:
         args = command(job, path, ["true"])
         assert "--unshare-all" in args and "--share-net" not in args and "--clearenv" in args
         assert args[args.index("--bind") + 1] == str(job.work)
-        assert args.count("--bind") == 1
+        assert args.count("--bind") == 2
+        assert args[args.index("ROOM_TOOL_LOG") + 1] == "/logs/tools.jsonl"
+        assert "/tools/bin/solid" not in args
         assert str(job.judge) not in args and str(room) not in args
         assert "HTTPS_PROXY" not in args
         assert args[args.index("ROOM_ROUTE") + 1] == route
@@ -148,6 +150,7 @@ assert not Path(sys.argv[2]).exists()
 assert not Path("/home").exists()
 assert not Path("/usr/share/doc").exists()
 assert not Path("/sys/class/drm").exists()
+assert subprocess.check_output(["/bin/sh","-c","ls >/dev/null && sleep 0 && cat | sort | head -1"], input=b"b\\na\\n")==b"a\\n"
 assert not Path("/judge").exists()
 assert not Path("/room/../judge").exists()
 assert Path("/tools/bin/paint").exists() == (os.environ["ROOM_ROUTE"] == "C")
@@ -256,6 +259,11 @@ def test_only_render_device_and_runtime(
         ).read_bytes()
         for name in ("editing", "fit", "paint", "dynamics", "overlaps", "physics"):
             allowed[f"/tools/room_bench/{name}.py"] = sandbox.TOOLS / f"{name}.py"
+    for path in Path("/usr/bin").iterdir():
+        if path.is_symlink() and path.is_file():
+            target = path.resolve().parent
+            if Path("/usr/lib") in target.parents and not target.is_relative_to(sandbox.LIB):
+                allowed[str(target)] = target
     mounts = [(args[i + 2], Path(args[i + 1])) for i, opt in enumerate(args) if opt == "--ro-bind"]
     assert len(mounts) == len(allowed) and dict(mounts) == allowed
-    assert args.count("--bind") == 1 and args[args.index("--bind") + 1] == str(job.work)
+    assert args.count("--bind") == 2 and args[args.index("--bind") + 1] == str(job.work)

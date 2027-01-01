@@ -107,7 +107,11 @@ def test_clearances(tmp_path: Path) -> None:
         draft(lower=box(), middle=box(y=0.2), upper=box(y=0.4)),
         draft(tray=tray, inside=box(y=0.04)),
         draft(table=table(), chair=chair),
-        draft(fixed=("picture",), picture=box(-1.98, 1, 0, (0.04, 0.3, 0.3))),
+        draft(
+            fixed=("picture",),
+            reasons={"picture": "hangs on a hook"},
+            picture=box(-1.98, 1, 0, (0.04, 0.3, 0.3)),
+        ),
         draft(table=table(0.012), rug=box(size=(1.6, 0.012, 1.6))),
     ):
         result = check(data, tmp_path)
@@ -131,7 +135,7 @@ def test_reasons(tmp_path: Path) -> None:
     )
     assert {(p["kind"], p["objects"][0]) for p in result.problems} == {
         ("missing", "old"),
-        ("resting", "book"),
+        ("fixed", "book"),
         ("fixed", "art"),
     }
     data = draft(
@@ -367,6 +371,7 @@ def test_volume_and_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     def inspect(m: mj.MjModel, d: mj.MjData) -> None:
         nonlocal calls
         if not calls:
+            assert m.opt.integrator == mj.mjtIntegrator.mjINT_EULER
             assert m.opt.timestep == L.timestep and m.opt.cone == L.cone
             assert m.opt.gravity[2] == -L.gravity
             assert np.allclose(m.geom_friction, L.friction) and np.allclose(m.geom_solref, L.solref)
@@ -376,7 +381,12 @@ def test_volume_and_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         step(m, d)
 
     monkeypatch.setattr(mj, "mj_step", inspect)
-    data = draft(pair=join(box(), box(0.4, size=(0.1, 0.1, 0.1))), fixed=("art",), art=box(-1.9, 1))
+    data = draft(
+        pair=join(box(), box(0.4, size=(0.1, 0.1, 0.1))),
+        fixed=("art",),
+        art=box(-1.9, 1),
+        reasons={"art": "screwed on"},
+    )
     assert check(data, tmp_path).passed
     assert calls == L.steps
 
@@ -584,6 +594,8 @@ def test_dense_trial_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
 
     monkeypatch.setattr(mj, "mj_step", count)
     assert check(data, tmp_path).passed and not calls
+    assert check(data, tmp_path, whole=True).passed and calls == L.steps
+    calls = 0
     moved = draft(shell=floor, a=box(-0.5), b=box(1))
     assert check(moved, tmp_path).passed and calls == L.steps
 
@@ -631,3 +643,48 @@ def test_board_edge(tmp_path: Path) -> None:
     walls = join(shell(), box(y=1.9, size=(1, 0.03, 0.4)))
     result = check(draft(shell=walls, item=box(0.46, 1.93)), tmp_path)
     assert not any(p["kind"] == "overlap" for p in result.problems)
+
+
+def tilted(degrees: float, mesh: Mesh) -> Mesh:
+    mesh.apply_transform(trimesh.transformations.rotation_matrix(np.radians(degrees), [0, 0, 1]))  # type: ignore[no-untyped-call]
+    mesh.apply_translation([0, -mesh.bounds[0, 1], 0])
+    return mesh
+
+
+def test_settle_turn(tmp_path: Path) -> None:
+    pole = tilted(10, box(size=(0.05, 1, 0.05))).apply_translation([1, 0, 0])
+    item = tilted(3, box())
+    result = check(draft(item=item, pole=pole), tmp_path, settle=True)
+    assert not result.passed and set(result.moves) == {"item"}, result.problems
+    assert result.moves["item"]["degrees"] == pytest.approx(3, abs=L.angle)
+    model = load_glb(result.data, final=True)
+    assert np.allclose(model.meshes["pole"].vertices, pole.vertices)
+    assert np.ptp(np.sort(model.meshes["item"].vertices[:, 1])[:4]) < L.overlap
+    assert check(draft(item=item), tmp_path, settle=True).passed
+
+
+def test_bumpy_blanket(tmp_path: Path) -> None:
+    blanket = join(
+        *(box(x, 0.001 * i**2, size=(0.12, 0.03, 0.45)) for i, x in enumerate((-0.12, 0, 0.12)))
+    )
+    result = check(draft(blanket=tilted(2, blanket)), tmp_path, settle=True)
+    assert result.passed and result.moves["blanket"]["degrees"] > L.angle, result.problems
+
+
+def test_fixed_needs_reason(tmp_path: Path) -> None:
+    # Touching a wall or another fixed object is not a reason.
+    for x in (0.0, -1.9, 0.7):
+        data = draft(fixed=("item", "base"), item=box(x), base=box(0.9), reasons={"base": "bolted"})
+        result = check(data, tmp_path)
+        assert [(p["kind"], p["objects"]) for p in result.problems] == [("fixed", ["item"])]
+        assert "extras.fixedReason" in result.summary()
+
+
+def test_invalid_room_messages(tmp_path: Path) -> None:
+    """The author learns what is wrong with their file, but no library internals."""
+    edit = GlbEditor(draft(item=box()))
+    item = next(n for n in edit.doc["nodes"] if n.get("name") == "item")
+    del item["extras"]["massKg"]
+    assert "invalid object metadata for item" in check(edit.encode(), tmp_path).summary()
+    assert "truncated GLB" in check(b"", tmp_path).summary()
+    assert "expected GLB 2" in check(b"x" * 40, tmp_path).summary()

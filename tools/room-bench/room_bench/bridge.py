@@ -47,6 +47,7 @@ class Stop(StrEnum):
     LAUNCH = "launch-failed"
     SANDBOX = "sandbox-failure"
     JUDGE = "judge-failure"
+    GATE = "gate-failure"
 
 
 def finish(reason: Stop, code: int) -> int:

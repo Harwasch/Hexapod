@@ -23,7 +23,7 @@ from scipy.spatial import ConvexHull
 
 from . import _shapes, scene
 from .dynamics import F, Hit, add_child, add_shell, y_up
-from .model import GlbEditor, Row, move_node, objects
+from .model import GlbEditor, RoomError, Row, move_node, objects
 from .overlaps import separation
 
 
@@ -35,6 +35,8 @@ class Limits:
     drift: float = 0.005
     angle: float = 1.0
     reach: float = 0.020
+    turn: float = 5.0
+    rounds: int = 3
     seconds_per_object: float = 20
     workers: int = 3
     engine: str = "4.2.0"
@@ -44,7 +46,7 @@ class Limits:
     friction: tuple[float, ...] = (0.5, 0.005, 0.0001)
     solref: tuple[float, ...] = (0.005, 1)
     cone: int = int(mj.mjtCone.mjCONE_ELLIPTIC)
-    integrator: int = int(mj.mjtIntegrator.mjINT_IMPLICITFAST)
+    integrator: int = int(mj.mjtIntegrator.mjINT_EULER)
     radius: float = 1e-7
     precision: int = 6  # metres, suppress sub-micron float32 roundoff at boundaries
     reasons: int = 240
@@ -120,12 +122,13 @@ def _reasons(result: Result, shell: str, nodes: dict[str, Row], history: set[str
                     f"{name} needs a nonempty fixedReason of at most {LIMITS.reasons} characters",
                     1,
                 )
-        if name in history and not extras["movable"] and name not in result.fixedReasons:
+        elif not extras["movable"] and name != shell:
+            before = " and was movable in an earlier submission" if name in history else ""
             result.issue(
                 "fixed",
                 [name],
-                f"{name} was movable in at least one submission, restore it or give extras.fixedReason in {LIMITS.reasons} characters or fewer",
-                2,
+                f"{name} is fixed without a reason{before}, make it movable or, if it is built in or mounted, say how in extras.fixedReason",
+                2 if before else 1,
             )
     removed = nodes[shell]["extras"].get("removed", {})
     if not isinstance(removed, dict):
@@ -169,7 +172,7 @@ def _strip(nodes: list[Row]) -> None:
                 or child.get("children")
                 or "movable" in child.get("extras", {})
             ):
-                raise ValueError(f"{node.get('name')} must have only collision children")
+                raise RoomError(f"{node.get('name')} must have only collision children")
             nodes[index] = {}
         node.pop("children", None)
 
@@ -201,7 +204,7 @@ def _gap(result: Result, name: str, gap: _shapes.Gap, transform: F, mesh: trimes
 
 
 def _room(
-    result: Result, cache: Path, history: set[str], embedded: bool
+    result: Result, cache: Path, history: set[str], embedded: bool, fallback: bool
 ) -> tuple[trimesh.Trimesh, str, dict[str, Row], dict[str, list[trimesh.Trimesh]]]:
     edit = GlbEditor(result.data)
     raw = edit.doc["nodes"]
@@ -219,13 +222,18 @@ def _room(
     meshes = {
         n: graph.geometry[graph.graph[n][1]] for n in graph.graph.nodes_geometry if n in named
     }
-    rows = objects(edit.doc, meshes, draft=not embedded)
+    try:
+        rows = objects(edit.doc, meshes, draft=not embedded)
+    except RoomError as exc:
+        raise RoomError(
+            f"{exc}, give every object extras class, material, massKg, massSource (estimated or measured) and movable, and exactly one fixed object class shell"
+        ) from None
     shell = next(r["name"] for r in rows if r["class"] == "shell")
     nodes = {r["name"]: named[r["name"]] for r in rows}
     _reasons(result, shell, nodes, history)
     walls = meshes[shell].copy().apply_transform(graph.graph[shell][0])
     if not np.isfinite(walls.vertices).all() or not walls.area > 0:
-        raise ValueError(f"{shell} needs at least one finite triangle")
+        raise RoomError(f"{shell} needs at least one finite triangle")
     nodes.pop(shell)["extras"]["collision"] = "static"
     movable = sum(n["extras"]["movable"] for n in nodes.values())
     result.counts = {"objects": len(nodes), "movable": movable, "fixed": len(nodes) - movable}
@@ -275,8 +283,19 @@ def _room(
             try:
                 parts, gap = jobs[name].result()
             except Exception as exc:  # noqa: BLE001 - isolate failures to the submitted object
-                result.issue("solid", [name], f"{name} {exc}", 1e6)
-                continue
+                reason = (
+                    str(exc) if isinstance(exc, _shapes.ShapeError) else "needs a valid closed mesh"
+                )
+                result.issue("solid", [name], f"{name} {reason}", 1e6)
+                if not fallback:
+                    continue
+                mesh = meshes[name]
+                try:
+                    hull = mesh.convex_hull
+                except (ValueError, RuntimeError):
+                    hull = trimesh.creation.box(extents=np.maximum(mesh.extents, LIMITS.overlap))
+                    hull.apply_translation(mesh.bounds.mean(0))
+                parts, gap = [hull], (0.0, "", np.zeros(3))
             pose = graph.graph[name][0]
             if not embedded:
                 node["children"] = []
@@ -303,7 +322,6 @@ class Contacts:
     hits: list[Hit] = field(default_factory=list)
     below: dict[str, tuple[float, str]] = field(default_factory=dict)
     near: dict[str, set[str]] = field(default_factory=dict)
-    mounted: set[str] = field(default_factory=set)
 
     def support(self, name: str, other: str, gap: float) -> None:
         if (
@@ -510,8 +528,6 @@ def _shell(
                 if ambiguous and -separation + LIMITS.radius < depth:
                     n = eq[offsets.argmax(), :3]
                     depth = -separation
-                if n[1] < LIMITS.horizontal:
-                    contacts.mounted.add(name)
                 contacts.near.setdefault(name, set()).add(shell)
                 if separation > LIMITS.radius or depth <= LIMITS.radius:
                     continue
@@ -652,20 +668,8 @@ def _support(result: Result, contacts: Contacts, movable: set[str], names: Itera
     for name in names:
         gap, other = contacts.below.get(name, (math.inf, ""))
         if name not in movable:
-            if (
-                name not in contacts.mounted
-                and name not in result.fixedReasons
-                and round(gap, LIMITS.precision) <= LIMITS.support_gap
-                and not any(p["kind"] == "fixed" and name in p["objects"] for p in result.problems)
-            ):
-                result.issue(
-                    "resting",
-                    [name, other],
-                    f"{name} is fixed only {gap * 1000:.3f} mm above {other} without a wall or overhead attachment within {LIMITS.support_gap * 1000:g} mm, make it movable or give extras.fixedReason",
-                    1,
-                    mm=gap * 1000,
-                )
-        elif round(gap, LIMITS.precision) > LIMITS.support_gap and not contacts.near.get(name):
+            continue
+        if round(gap, LIMITS.precision) > LIMITS.support_gap and not contacts.near.get(name):
             if other:
                 result.issue(
                     "floating",
@@ -783,6 +787,7 @@ def _gravity(
     movable: set[str],
     contacts: Contacts,
     isolated: bool = False,
+    ends: dict[str, tuple[F, F]] | None = None,
 ) -> None:
     ids = [i + 1 for i, name in enumerate(solids) if name in movable]
     names = [name for name in solids if name in movable]
@@ -865,11 +870,22 @@ def _gravity(
         )
         return
     result.gravity = "passed"
-    for name, delta, quat in zip(names, y_up(d.xipos[ids] - start), q[:, 3:], strict=True):
+    for i, name in enumerate(names):
+        delta = y_up(d.xipos[ids[i]] - start[i])
+        quat = q[i, 3:]
         angle = math.degrees(2 * math.atan2(np.linalg.norm(quat[1:]), abs(quat[0])))
         move = _direction(delta)
         if round(move["mm"] / 1000, LIMITS.precision) <= LIMITS.drift and angle <= LIMITS.angle:
             continue
+        if ends is not None:
+            velocity = d.qvel.reshape(-1, 6)[i]
+            if (
+                np.linalg.norm(velocity[:3]) <= LIMITS.drift
+                and math.degrees(np.linalg.norm(velocity[3:])) <= LIMITS.angle
+            ):
+                basis = y_up(np.eye(3))
+                rotation = basis.T @ d.xmat[ids[i]].reshape(3, 3) @ basis
+                ends[name] = (delta, rotation)
         result.gravity = "failed"
         near = sorted(contacts.near.get(name, ()))
         cause = f" at contact with {near[0]}" if len(near) == 1 else ""
@@ -888,7 +904,12 @@ def _gravity(
 
 
 def _settle(
-    result: Result, contacts: Contacts, movable: set[str], cache: Path, history: set[str]
+    result: Result,
+    contacts: Contacts,
+    movable: set[str],
+    cache: Path,
+    history: set[str],
+    centres: dict[str, F],
 ) -> Result:
     changes: dict[str, F] = {}
     supports: dict[str, str] = {}
@@ -934,19 +955,24 @@ def _settle(
 
     for name in sorted(movable):
         place(name)
-    # Test together, then roll back only the unsuccessful moves and retest
-    # their dependants. A distant fault needn't veto the rest of the room.
-    while changes:
+    # Track net centre-of-mass displacement and rotation from the submission.
+    # Reapply each trial to the original bytes so a rejected move rolls back fully.
+    poses = {n: (t, np.eye(3)) for n, t in changes.items()}
+    embedded = not any(p["kind"] == "solid" for p in result.problems)
+    for attempt in range(LIMITS.rounds + 1):
         data = result.data
-        for name, delta in changes.items():
+        moves = {}
+        for name, (delta, rotation) in poses.items():
             pose = np.eye(4)
+            pose[:3, :3] = rotation
             pose[:3, 3] = delta
+            if name in centres:
+                pose[:3, 3] += centres[name] - rotation @ centres[name]
             data = move_node(data, name, pose)
+            moves[name] = dict(_direction(delta), degrees=_angle(rotation))
+        ends: dict[str, tuple[F, F]] = {}
         after = check(
-            data,
-            cache,
-            history=history,
-            embedded=not any(p["kind"] == "solid" for p in result.problems),
+            data, cache, history=history, embedded=embedded, _ends=ends, all_problems=True
         )
         failed: set[str] = set()
         for problem in after.problems:
@@ -956,12 +982,27 @@ def _settle(
                 failed.add(problem["objects"][0])
             elif problem["kind"] in {"overlap", "unstable"}:
                 failed.update(problem["objects"])
-        if not failed.intersection(changes):
-            after.moves = {n: _direction(t) for n, t in changes.items()}
-            return after
+        retry = False
         for name in failed:
-            changes.pop(name, None)
+            if name in ends and attempt < LIMITS.rounds - 1:
+                shift, turn = ends[name]
+                old, previous = poses.get(name, (np.zeros(3), np.eye(3)))
+                delta = old + shift
+                rotation = turn @ previous
+                if np.linalg.norm(delta) <= LIMITS.reach and _angle(rotation) <= LIMITS.turn:
+                    poses[name] = delta, rotation
+                    retry = True
+                    continue
+            if poses.pop(name, None) is not None:
+                retry = True
+        if not retry:
+            after.moves = moves
+            return after
     return result
+
+
+def _angle(rotation: F) -> float:
+    return math.degrees(math.acos(np.clip((np.trace(rotation) - 1) / 2, -1, 1)))
 
 
 def check(
@@ -971,9 +1012,14 @@ def check(
     history: Iterable[str] | None = None,
     settle: bool = False,
     embedded: bool = False,
+    whole: bool = False,
+    fallback: bool = False,
+    all_problems: bool = False,
+    _ends: dict[str, tuple[F, F]] | None = None,
 ) -> Result:
     """Check submitted poses, or recheck existing collision children with embedded=True.
 
+    whole reloads the generated bytes and always simulates all bodies together.
     History contains names previously submitted as movable. Counts exclude
     the shell. A shape construction failure leaves that node in draft form.
     """
@@ -983,7 +1029,9 @@ def check(
     try:
         if mj.mj_versionString() != LIMITS.engine:
             raise ValueError(f"install MuJoCo {LIMITS.engine} for this check")
-        walls, shell, nodes, solids = _room(result, cache, previous, embedded)
+        walls, shell, nodes, solids = _room(result, cache, previous, embedded, fallback)
+        if fallback:
+            return result
         built = perf_counter()
         result.timings["shapes"] = built - started
         try:
@@ -995,12 +1043,11 @@ def check(
             for name in list(solids):
                 try:
                     _spec({name: solids[name]}, nodes).compile()
-                except (ValueError, RuntimeError, ArithmeticError, mj.FatalError) as exc:
-                    reason = str(exc).split("\n", 1)[0]
+                except (ValueError, RuntimeError, ArithmeticError, mj.FatalError):
                     result.issue(
                         "solid",
                         [name],
-                        f"{name} cannot form a rigid body ({reason}), check its thickness and mass",
+                        f"{name} cannot form a rigid body, check its thickness and mass",
                         1e6,
                     )
                     del solids[name]
@@ -1017,15 +1064,27 @@ def check(
         _shell(contacts, shell, walls, patches, solids)
         _overlaps(result, contacts, movable)
         _support(result, contacts, movable, solids)
+        centres = {n: y_up(d.xipos[i]) for i, n in enumerate(solids, 1)} if settle else {}
         del m, d
         ready = perf_counter()
         result.timings["contacts"] = ready - built
         if settle:
-            result = _settle(result, contacts, movable, cache, previous)
-        if not result.moves and not any(
-            p["kind"] in ("solid", "fit", "overlap", "floating") for p in result.problems
-        ):
-            _trials(result, spec, patches, solids, movable, contacts, nodes, cache)
+            result = _settle(result, contacts, movable, cache, previous, centres)
+        elif whole and not embedded and result.passed:
+            del walls, spec, patches, solids, nodes, contacts
+            return check(
+                result.data,
+                cache,
+                history=previous,
+                embedded=True,
+                whole=True,
+                all_problems=all_problems,
+            )
+        elif not any(p["kind"] in ("solid", "fit", "overlap", "floating") for p in result.problems):
+            if whole or _ends is not None:
+                _gravity(result, spec, patches, solids, movable, contacts, ends=_ends)
+            else:
+                _trials(result, spec, patches, solids, movable, contacts, nodes, cache)
             result.timings["gravity"] = perf_counter() - ready
         if settle:
             for p in result.problems:
@@ -1036,6 +1095,8 @@ def check(
                         p["text"][:-1]
                         + f", left unchanged within the {LIMITS.reach * 1000:g} mm settle limit."
                     )
+    except RoomError as exc:
+        result.issue("invalid", [], str(exc), 1e6)
     except (
         ArithmeticError,
         ValueError,
@@ -1046,16 +1107,16 @@ def check(
         RuntimeError,
         OSError,
         mj.FatalError,
-    ) as exc:
-        reason = str(exc).split("\n", 1)[0] or type(exc).__name__
+    ):
         result.issue(
             "invalid",
             [],
-            f"Cannot test the GLB ({reason}), check geometry and metadata",
+            "Cannot test the GLB, check geometry and metadata",
             1e6,
         )
     result.problems.sort(key=lambda p: -p["severity"])
-    result.omitted += max(0, len(result.problems) - LIMITS.reports)
-    del result.problems[LIMITS.reports :]
+    if not all_problems:
+        result.omitted += max(0, len(result.problems) - LIMITS.reports)
+        del result.problems[LIMITS.reports :]
     result.timings["total"] = perf_counter() - started
     return result
