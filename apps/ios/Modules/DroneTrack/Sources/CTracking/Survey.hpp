@@ -342,28 +342,30 @@ struct Survey {
         if (!(ref.bound <= .05 && ref.uncertainty <= .03) || ref.image.periodic())
           continue;
         std::array<int, 3> counts{};
-        unsigned regions = 0;
+        std::array<unsigned, 3> regions{};
         for (auto &m : ref.points) {
-          V q = camera.local(m.point) - V{1.5*x, 0, -1.5*z};
+          V q = camera.local(m.point) - V{1.5 * x, 0, -1.5 * z};
           if (q.z < .5 || norm(q) > 5 || norm(m.point - ref.pose.p) > 5)
             continue;
           auto p = lens.project(q);
           if (!lens.inside(p, 16) || Patch(ref.image, m.pixel).energy < 1600)
             continue;
-          regions |= 1u << (int(4*p.x/lens.w) + 4*int(3*p.y/lens.h));
+          unsigned region = 1u << (int(4 * p.x / lens.w) + 4 * int(3 * p.y / lens.h));
           for (int j = 0; j < 3; ++j) {
-            auto v = q - V{side*(.225+j*.225), -1.1, 0};
-            if (norm(v) <= 5 && lens.inside(lens.project(v), 16))
+            auto v = q - V{side * (.225 + j * .225), -1.1, 0};
+            if (norm(v) <= 5 && lens.inside(lens.project(v), 16)) {
               counts[j]++;
+              regions[j] |= region;
+            }
           }
         }
-        if (__builtin_popcount(regions) >= 5)
+        if (std::all_of(regions.begin(), regions.end(), [](unsigned r) { return __builtin_popcount(r) >= 5; }))
           best = std::max(best, *std::min_element(counts.begin(), counts.end()));
       }
       return best;
     };
-    stats.leftScore = predict(-1,0,0);
-    stats.rightScore = predict(1,0,0);
+    stats.leftScore = predict(-1, 0, 0);
+    stats.rightScore = predict(1, 0, 0);
     // Distant parallax can supply missing depths. Only suggest that
     // experiment if a single image actually has enough launch bearings.
     for (auto &a : keys) {
@@ -383,15 +385,15 @@ struct Survey {
       }
     }
     int best = 23;
-    for (auto [x,z] : {std::pair{0,1}, {-1,0}, {1,0}, {0,-1}}) {
-      int value = std::max(predict(-1,x,z),predict(1,x,z));
+    for (auto [x, z] : {std::pair{0, 1}, {-1, 0}, {1, 0}, {0, -1}}) {
+      int value = std::max(predict(-1, x, z), predict(1, x, z));
       if (value > best) {
         best = value;
         stats.moveX = x;
         stats.moveZ = z;
       }
     }
-    stats.step = std::max(stats.leftScore,stats.rightScore)<24 ? 2 :
+    stats.step = std::max(stats.leftScore, stats.rightScore) < 24 ? 2 :
                  stats.leftScore >= stats.rightScore ? -1 : 1;
   }
 };

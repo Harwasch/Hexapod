@@ -598,8 +598,15 @@ final class LossFlight {
       // with noise in [-1, 1]. No per-exposure truth enters the comparison.
       ground = LandingCheck(scan: scan.padSpin, hardRangeLimit: 0.012)
     #endif
-    if direction == nil { try await raw.begin(scan: scan.padSpin, profile: drone.profile) }
-    try await main.begin(scan: scan.padSpin, profile: drone.profile)
+    do {
+      if direction == nil { try await raw.begin(scan: scan.padSpin, profile: drone.profile) }
+      try await main.begin(scan: scan.padSpin, profile: drone.profile)
+    } catch DroneFailure.refused("No usable spin landmarks") where scan.placementDepth != nil {
+      // Refusal clears the engine. Keep recording the grounded prefix and
+      // run the map even when the phone pictures cannot initialize tracking.
+      try "No usable spin landmarks".write(
+        toFile: directory + "/scan-refusal.txt", atomically: true, encoding: .utf8)
+    }
     try await explorer.configure(mission: mission, aircraftCeiling: 15, legalCeiling: 12)
     try explorer.begin(scan: scan, space: site.world.space, profile: drone.profile, resume: nil)
     try journey?.begin(mission, site: site, spin: scan, profile: drone.profile)

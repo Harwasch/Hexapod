@@ -24,6 +24,16 @@ private func walk(_ name: String) async throws {
     let old = await ready(turn)
     let walk = await ready(raw)
     let perfect = try stressed(turn, world: site.world, b: 0)
+    // Truth label only. An entire boundary voxel plus the forced 4 cm
+    // shift and 1.2% of 5 m covers any direct return forming a pad peak.
+    let pad = turn.launch.position
+    let allowance = Key.size + 0.04 + 0.012 * 5
+    let reach = 0.278 + allowance
+    let nearby = site.world.boxes.dropFirst().filter {
+      $0.intersects(from: pad, to: pad + P(0, 0.20, 0), halfExtents: P(reach, allowance, reach))
+    }
+    print("pad-neighbours", name, seed, nearby.count)
+
     for (mode, scan) in [
       ("perfect", perfect), ("legacy", turn),
       ("measured", try site.finishWalk(raw, pictures: false)),

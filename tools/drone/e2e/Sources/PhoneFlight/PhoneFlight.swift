@@ -144,7 +144,14 @@ final class Rig: @unchecked Sendable {
       try await time.pause(.milliseconds(50), .person)
     }
     Task { [self] in
-      do { try await place() } catch { quit("The app refused the room: \(error)") }
+      do {
+        try await place()
+      } catch DroneFailure.refused("No usable spin landmarks") where ground.scan.placementDepth != nil {
+        // Leave the app in placement. The ordinary no-launch timeout records
+        // the grounded result instead of treating a refused scan as a crash.
+        try? "No usable spin landmarks".write(
+          toFile: directory + "/scan-refusal.txt", atomically: true, encoding: .utf8)
+      } catch { quit("The app refused the room: \(error)") }
     }
     Task { [self] in
       while !over {
