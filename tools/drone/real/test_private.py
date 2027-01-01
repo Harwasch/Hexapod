@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 if not sys.flags.isolated:
     raise SystemExit("use -I")
@@ -19,6 +20,7 @@ from scipy.spatial.transform import Rotation
 import capture as c
 import personal
 import private_gate
+import private_reference
 import synthetic
 import tum
 
@@ -348,6 +350,44 @@ class Cases(unittest.TestCase):
         self.assertEqual(stats["distance"]["thin"]["far_count"], 1)
         self.assertEqual(len(losses), sum(stats["causes"].values()))
         self.assertEqual(stats["distance"]["gap_cm_15_25"]["count"], 1)
+
+    def test_film_gauge_only_uses_scan(self):
+        t = np.arange(30) * 0.1
+        images = np.zeros((30, 270, 480), "u1")
+        move = 0.0
+
+        def models(_, scan, flight):
+            self.assertGreaterEqual(t[flight[0]] - t[scan[-1]], 0.25)
+
+            def rows(ids, offset, scale):
+                result = []
+                for i in ids:
+                    x = np.array([i * 0.1, 0.0, 0.0])
+                    if i in flight:
+                        x[1] += move
+                    mat = np.c_[tum.FLIP.as_matrix(), offset + scale * x]
+                    result.append([i, 400.0, 240.0, 135.0, *mat.ravel()])
+                return np.array(result)
+
+            return rows(scan, 0, 1), rows(np.r_[scan, flight], 17, 3)
+
+        def wire(rec):
+            buf = io.BytesIO()
+            rec.send(buf, True, True, False)
+            return buf.getvalue()
+
+        with (
+            patch.object(private_reference, "film_models", models),
+            patch.object(tum, "codec", lambda x: (x, 0)),
+        ):
+            first, i, p, q, a = private_reference.film_sequence(images, t)
+            self.assertEqual(len(i), len(first.feed))
+            np.testing.assert_allclose(q.magnitude(), 0, atol=1e-12)
+            np.testing.assert_allclose(a, 0, atol=1e-12)
+            move = 1.0
+            second, _, p2, _, _ = private_reference.film_sequence(images, t)
+            self.assertGreater(np.linalg.norm(p2 - p), 0.1)
+            self.assertEqual(wire(first), wire(second))
 
     def test_no_leaks_and_inventory(self):
         fail = self.root / "PRIVATE_CANARY"

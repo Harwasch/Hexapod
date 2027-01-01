@@ -1,5 +1,7 @@
 # Real recording gate
 
+For an approved app capture or standalone film, use the [offline private commands](PRIVATE.md). The public benchmark below downloads data.
+
 Start with the [source register](DATA.md) and [measured availability audit](FINDINGS.md). From the repository root run
 
 ```sh
