@@ -4,6 +4,7 @@ import DroneSimulated
 import Foundation
 
 struct Result: Codable {
+  var assumptions: Trial.Record? = Trial.record
   var tracker: String
   var planner: String
   var pictures = 0, visual = 0, coarseFixes = 0

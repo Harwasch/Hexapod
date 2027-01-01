@@ -190,7 +190,11 @@ def aircraft(root):
         }.get(hashlib.sha256(original).hexdigest())
         if expected is None:
             raise ValueError("Unknown pre-receiver aircraft")
-        current = (source / drone.name).read_bytes()
+        # Keep the reviewed receiver bridge pinned even as the native
+        # simulator gains its own, independently selectable truth settings.
+        current = subprocess.check_output(
+            ["git", "show", f"9e85b3b3e:{source / drone.name}"]
+        )
         start = b"  private func integrate("
         end = b"  private func deliver()"
         plant = original[original.index(start) : original.index(end)]
@@ -199,7 +203,7 @@ def aircraft(root):
         if hashlib.sha256(joined).hexdigest() != expected:
             raise ValueError("Review changes to the joined aircraft delivery bridge")
         drone.write_bytes(joined)
-    for name in ("Readings.swift", "Spin.swift", "Pasture.swift"):
+    for name in ("Readings.swift", "Spin.swift", "Pasture.swift", "Trial.swift"):
         sensor_file(source / name, sim / name)
     bridge = Path("DroneKit/Neo2/SimulatedReceiver.swift")
     sensor_file(source.parent / bridge, root / bridge)

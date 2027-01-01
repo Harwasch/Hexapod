@@ -7,7 +7,7 @@ extension SimulatedWorld {
   public func phonePose(_ pose: Pose, time: Double) -> Pose {
     let phase = Double(seed % 997) * 1.31
     let t = min(60, max(0, time))
-    let offset = V(sin(phase), 0.3 * cos(0.7 * t + phase), cos(phase)) * (0.003 + 0.0007 * t)
+    let offset = V(sin(phase), 0.3 * cos(0.7 * t + phase), cos(phase)) * (Trial.value("spin_offset") + Trial.value("spin_drift") * t)
     let half = 0.0004 * sin(t + phase) + 0.00006 * t * cos(phase)
     let q = pose.rotation
     let rotated = q * cos(half) + SIMD4(q.z, q.w, -q.x, -q.y) * sin(half)
@@ -24,7 +24,7 @@ extension SimulatedWorld {
       let v = ((Double(i / 96) + 0.5) / 54 - d.lens.cy) / d.lens.fy
       let scale = sqrt(1 + u * u + v * v)
       let inRange = Double(d.metres[i]) * scale <= 5
-      d.metres[i] *= inRange && rng.sample() > -0.90 ? Float(1 + 0.012 * rng.sample()) : 0
+      d.metres[i] *= inRange && rng.sample() > -0.90 ? Float(Trial.value("spin_scale") * (1 + Trial.value("spin_noise") * rng.sample())) : 0
       if Double(d.metres[i]) * scale > 5 { d.metres[i] = 0 }
     }
     d.camera = phonePose(camera, time: time)
@@ -86,7 +86,7 @@ extension SimulatedWorld {
             guard d * (ray * ray).sum().squareRoot() <= min(5, range), range.isFinite else {
               continue
             }
-            let z = d * (1 + 0.012 * rng.sample())
+            let z = d * (Trial.value("spin_scale") * (1 + Trial.value("spin_noise") * rng.sample()))
             guard z * (ray * ray).sum().squareRoot() <= min(5, range) else { continue }
             values[j] = Float(z)
             indices[j] = UInt32(scan.vertices.count)

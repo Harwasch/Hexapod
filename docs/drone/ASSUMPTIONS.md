@@ -11,6 +11,7 @@ Use `batch.py --assumptions FILE` with a flat JSON map of names to numbers in th
 Each run records the inventory SHA-256 and applied overrides. Never use these settings to authorise a flight.
 The earlier 75–85 ms receipt scenario uses camera_ms 30, radio_min 45 and radio_span 10.
 The default chain instead spans 55–85 ms before decode and tracking. A 0.9 m/s² stop is a stress treatment.
+The native ScanSim batch reads the same inventory for the aircraft and telemetry. Its fitted estimator and native video clock are separate from the HEVC pilot.
 TUM desk at 480×270 with helper readings reported about 76% located on a slow desk and only a few percent
 in fast turns. That is tracker evidence on another camera. The dropout stress is an assumption.
 
@@ -110,3 +111,27 @@ in fast turns. That is tracker evidence on another camera. The dropout stress is
 | turn_dropout | fraction | 0 | 0 | 0.96 | higher | guess | — | — | track | Spin.swift / Loss.swift / DroneTracker | Additional fast-turn phone fixes lost. TUM desk stress proxy, not Neo 2 calibration. |
 | spin_range | m | 5 | 5 | 5 | fixed | guess | — | — | track | Spin.swift / Loss.swift / DroneTracker | Range ceiling, 96×54 depth and 5% dropout |
 | camera_sigma | m | 0.01 | 0.01 | 0.01 | fixed | guess | — | — | track | Spin.swift / Loss.swift / DroneTracker | Only map,pose truth substitution reports this error |
+| transition_reaction | s | 0.35 | 0.35 | 0.35 | fixed | guess | 0.35 s | yes | transition | FlightGuard.swift / BENCH.md | Reaction envelope, not a latency draw. |
+| reserve | fraction | 0.2 | 0.2 | 0.2 | fixed | guess | 20% | yes | land | FlightGuard.swift / Loss.swift | Minimum reserve also subject to 15 s floor. |
+| wind_factor | fraction | 0.012 | 0.012 | 0.012 | fixed | guess | — | — | open-air | SimulatedDrone.move | Outdoor field multiplier at sin(0.7 t) |
+| gust_x | m/s | 0.34 | 0.34 | 0.34 | fixed | guess | — | — | airflow | SimulatedDrone.move | Scripted lateral component |
+| gust_z | m/s | -0.12 | -0.12 | -0.12 | fixed | guess | — | — | airflow | SimulatedDrone.move | Scripted longitudinal component |
+| height_step | m | 0.1 | 0.1 | 0.1 | fixed | guess | — | — | transition | Readings.swift | Wire encoding |
+| angle_step | deg | 0.1 | 0.1 | 0.1 | fixed | guess | — | — | transition | Readings.swift | Wire encoding |
+| height_bias_period | s/rad | 32 | 32 | 32 | fixed | guess | — | — | transition | Readings.swift | Barometer drift phase |
+| yaw_bias_period | s/rad | 37 | 37 | 37 | fixed | guess | — | — | transition | Readings.swift | Compass drift phase |
+| speed_bias_period | s/rad | 23 | 23 | 23 | fixed | guess | — | — | transition | Readings.swift | Controller speed drift phase |
+| pitch_noise | deg | 0.12 | 0.12 | 0.12 | fixed | guess | — | — | transition | Readings.swift | Uniform pitch jitter |
+| attitude_noise | deg | 0.25 | 0.25 | 0.25 | fixed | guess | — | — | transition | Readings.swift | Uniform roll and pitch jitter |
+| late_jitter | s | 0.1 | 0.1 | 0.1 | fixed | guess | — | — | link | Readings.swift | Additional latency half range on late packets |
+| gauge_noise | % | 0.35 | 0.35 | 0.35 | fixed | guess | — | — | land | Readings.swift | Battery noise before rounding |
+| spin_heading | rad | 0.0004 | 0.0004 | 0.0004 | fixed | guess | — | — | track | Spin.swift | Sine half-angle plus 0.00006 rad/s trend |
+| spin_dropout | fraction | 0.05 | 0.05 | 0.05 | fixed | guess | — | — | track | Spin.swift | Independent holes at phone scan |
+| native_picture_period | s | 0.059 | 0.059 | 0.059 | fixed | guess | — | — | link | SimulatedDrone.deliver | Native simulator stream only, rounded to integration step |
+| native_picture_delay | s | 0.1 | 0.1 | 0.1 | fixed | guess | — | — | link | SimulatedDrone.deliver | Native stream only, separate from HEVC pilot |
+| fitted_depth | fraction | 0.025 | 0.025 | 0.025 | fixed | guess | — | — | track | ScanSim/Runner.swift | Fitted model at 48×27 only. Sum of three uniform errors. |
+| fitted_dropout | fraction | 0.1 | 0.1 | 0.1 | fixed | guess | — | — | track | ScanSim/Runner.swift | Fitted model, rises to 60% in glare |
+| satellite_sigma | m | 1.2 | 1.2 | 1.2 | fixed | guess | — | — | gps | SimulatedDrone.swift | Native position fix drift vector amplitude 0.65 m |
+| nominal_4k | px | 2160 | 2160 | 2160 | fixed | guess | — | — | files | PairBlur.swift | Assumed 16:9 file height |
+| file_floor_m | m | 0.35 | 0.35 | 0.35 | fixed | guess | — | — | files | Surface.swift / Footprint.swift | Frozen minimum distance |
+| tum_rpy_lock | fraction | 0.027149321 | 0.027149321 | 0.027149321 | fixed | measured TUM | — | — | track | out/real/e24edbfc2-165ab6ec4/counts.csv | Recorded 1_rpy feed-rgbd-speed, 6 locks per 221 frames. Context only. |

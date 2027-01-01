@@ -69,3 +69,14 @@ import Testing
   #expect(abs(velocity - drone.profile.speedCap) < 0.1)
   #expect(velocity > 2.8)
 }
+
+@Test func simulationTruthDoesNotOverwriteTheGuardProfile() {
+  #expect(Trial.record.sha256.count == 64)
+  #expect(SimulatedWorld.profile.flightSeconds == 720)
+  #expect(SimulatedWorld.profile.wind == 0.45)
+  if Trial.record.overrides.isEmpty {
+    #expect(Trial.value("velocity_tau") == 0.16)
+    #expect(Trial.value("climb_draught") == 0)
+    #expect(Trial.value("brake") == 0)
+  }
+}

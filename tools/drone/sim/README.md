@@ -353,3 +353,17 @@ Minimum gap is sampled at 100 Hz, with continuous segment contact checks
 for the axis-aligned airframe. Ground support is excluded during lift and
 landing. Simulation cannot establish real flight safety or unlock bench
 requirements.
+
+## Truth inputs
+
+`tools/drone/sim/batch --assumptions file.json …` loads the same
+[truth inputs](assumptions.json) as the HEVC flight harness. Use a flat
+name-to-number object in the documented units. Results record the source
+hash and overrides. This fitted simulator uses its own depth and video
+model. Live-codec, post-tracker and packet controls belong to the HEVC
+pilot. Use [the sensitivity command](../e2e/README.md#simulated-input-sensitivity)
+for those trials.
+
+After updating the inventory, run `python3 tools/drone/e2e/assumptions.py` to
+refresh the table and embedded fallback for native simulators without a file
+system checkout. The product DroneProfile and its guard limits stay separate.

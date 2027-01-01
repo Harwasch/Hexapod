@@ -52,11 +52,11 @@ public struct AircraftReadings: Sendable {
     // Every magnitude below is assumed for simulation, pending BENCH.md.
     // Session-wide calibration and slow, correlated residuals are shared
     // by all samples. Grass and plain floors challenge visual ground speed.
-    speedScale = 1 + noise.sample() * (scene == .room ? 0.05 : 0.09)
+    speedScale = 1 + noise.sample() * (scene == .room ? Trial.value("speed_room") : Trial.value("speed_outdoor"))
     phase = noise.sample() * .pi
-    yawBias = 2 * noise.sample()
-    yawWave = scene == .grass ? 1.5 : 4
-    gaugeBias = noise.sample() * 1.5
+    yawBias = Trial.value("yaw_bias") * noise.sample()
+    yawWave = scene == .grass ? Trial.value("yaw_grass") : Trial.value("yaw_wave")
+    gaugeBias = noise.sample() * Trial.value("gauge_bias")
     rng = noise
   }
 
@@ -87,18 +87,18 @@ public struct AircraftReadings: Sendable {
     previous = time
     let t = time - (start ?? time)
     next &+= 1
-    let drop = rng.sample() < -0.97
-    let late = rng.sample() < -0.96
-    let latency = 0.040 + 0.015 * rng.sample() + (late ? 0.22 + 0.10 * rng.sample() : 0)
+    let drop = rng.sample() < 2 * Trial.value("reading_loss") - 1
+    let late = rng.sample() < 2 * Trial.value("late_fraction") - 1
+    let latency = Trial.value("reading_delay") + Trial.value("reading_jitter") * rng.sample() + (late ? Trial.value("late_delay") + 0.10 * rng.sample() : 0)
     let deg = Double.pi / 180
     let yaw = angles.y
     let drift = yawWave * sin(phase + t / 37)
-    let measured = yaw + deg * (yawBias + drift + 0.12 * rng.sample())
+    let measured = yaw + deg * (yawBias + drift + Trial.value("yaw_noise") * rng.sample())
     let right = cos(yaw) * v.x - sin(yaw) * v.z
     let forward = -sin(yaw) * v.x - cos(yaw) * v.z
     var speed = V(forward, right, -v.y) * speedScale
     for i in 0...2 {
-      speed[i] += 0.025 * sin(phase + t / 23 + Double(i) * 2) + 0.015 * rng.sample()
+      speed[i] += Trial.value("speed_wave") * sin(phase + t / 23 + Double(i) * 2) + Trial.value("speed_noise") * rng.sample()
     }
     switch mode {
     case .zero, .missing: speed = .zero
@@ -113,9 +113,12 @@ public struct AircraftReadings: Sendable {
       bytes[offset + 1] = UInt8(raw >> 8)
     }
     var motion = [UInt8](repeating: 0, count: 85)
-    let pressure = 0.07 * sin(phase + t / 32) + 0.02 * rng.sample()
+    let pressure = Trial.value("pressure_wave") * sin(phase + t / 32) + Trial.value("pressure_noise") * rng.sample()
     put(h + pressure, 16, &motion)
-    for i in 0...2 { put(speed[i], 18 + 2 * i, &motion) }
+    let step = Trial.value("speed_step")
+    for i in 0...2 {
+      put(step == 0.1 ? speed[i] : (speed[i] / step).rounded() * step, 18 + 2 * i, &motion)
+    }
     put(angles.x / deg + 0.25 * rng.sample(), 24, &motion)
     put(angles.z / deg + 0.25 * rng.sample(), 26, &motion)
     put(atan2(sin(measured), cos(measured)) / deg, 28, &motion)
@@ -127,7 +130,7 @@ public struct AircraftReadings: Sendable {
     case .unknown: motion[32] = 2
     }
     var pitch = [UInt8](repeating: 0, count: 50)
-    put(gimbal / deg + 0.35 * sin(phase + t / 19) + 0.12 * rng.sample(), 0, &pitch)
+    put(gimbal / deg + Trial.value("gimbal_bias") * sin(phase + t / 19) + 0.12 * rng.sample(), 0, &pitch)
     var power = [UInt8](repeating: 0, count: 10)
     power[0] = truth.batteryCritical ? 8 : 0
     let charge = (truth.batteryPercent ?? 0) + gaugeBias + 0.35 * rng.sample()

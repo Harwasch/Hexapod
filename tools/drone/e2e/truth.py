@@ -1,16 +1,9 @@
 """Install simulation-only truth parameters after compare verifies the pinned join."""
 
-import json
-
-import assumptions
 
 
 def install(root):
     sim = root / "DroneSimulated"
-    source = assumptions.HERE / "Sources/Sortie/Trial.swift"
-    (sim / "Trial.swift").write_text(source.read_text().replace(
-        "DEFAULT_INPUTS", json.dumps(assumptions.settings(), ensure_ascii=True)
-    ))
     # Older aircraft have different equations. Never claim an override on them.
     if not (sim / "HomePlans.swift").is_file():
         return
@@ -45,8 +38,8 @@ EDITS = {
         ("now - lostAt >= 2", 'now - lostAt >= Trial.value("failsafe")'),
         ("dt / 0.075", 'dt / Trial.value("stick_tau")'),
         ("dt / 0.12", 'dt / Trial.value("yaw_tau")'),
-        ("min(0.60, 3 * (ground + 1.2 - position.y))", '''min(Trial.value("climb_speed"), 3 * (ground + Trial.value("climb_height") - position.y))
-      target.x += Trial.value("climb_draught")'''),
+        ("    var target = V.zero", "    let climbing = flight == .takingOff\n    var target = V.zero"),
+        ("min(0.60, 3 * (ground + 1.2 - position.y))", '''min(Trial.value("climb_speed"), 3 * (ground + Trial.value("climb_height") - position.y))'''),
         ("ground + 1.17", 'ground + (Trial.value("climb_height") - 0.03)'),
         ("? -0.42 : 0", '? -Trial.value("landing_speed") : 0'),
         ("      let rates = profile.fullStick\n", ""),
@@ -70,28 +63,8 @@ EDITS = {
         if excess > 0 { step += axis * excess }
       }
     }
-    velocity += step'''),
+    velocity += step
+    if climbing, Trial.value("climb_draught") > 0 { velocity.x = Trial.value("climb_draught") }'''),
         ("nextSample = now + 0.049", 'nextSample = now + (1 / Trial.value("reading_hz") - 0.001)'),
-    ],
-    "Readings": [
-        ("? 0.05 : 0.09", '? Trial.value("speed_room") : Trial.value("speed_outdoor")'),
-        ("yawBias = 2 *", 'yawBias = Trial.value("yaw_bias") *'),
-        ("? 1.5 : 4", '? Trial.value("yaw_grass") : Trial.value("yaw_wave")'),
-        ("gaugeBias = noise.sample() * 1.5", 'gaugeBias = noise.sample() * Trial.value("gauge_bias")'),
-        ("< -0.97", '< 2 * Trial.value("reading_loss") - 1'),
-        ("< -0.96", '< 2 * Trial.value("late_fraction") - 1'),
-        ("0.040 + 0.015 * rng.sample() + (late ? 0.22", 'Trial.value("reading_delay") + Trial.value("reading_jitter") * rng.sample() + (late ? Trial.value("late_delay")'),
-        ("drift + 0.12 *", 'drift + Trial.value("yaw_noise") *'),
-        ("speed[i] += 0.025", 'speed[i] += Trial.value("speed_wave")'),
-        ("+ 0.015 * rng.sample()", '+ Trial.value("speed_noise") * rng.sample()'),
-        ("put(speed[i], 18 + 2 * i, &motion)", '''let step = Trial.value("speed_step")
-      put(step == 0.1 ? speed[i] : (speed[i] / step).rounded() * step, 18 + 2 * i, &motion)'''),
-        ("pressure = 0.07", 'pressure = Trial.value("pressure_wave")'),
-        ("32) + 0.02", '32) + Trial.value("pressure_noise")'),
-        ("gimbal / deg + 0.35", 'gimbal / deg + Trial.value("gimbal_bias")'),
-    ],
-    "Spin": [
-        ("0.003 + 0.0007 * t", 'Trial.value("spin_offset") + Trial.value("spin_drift") * t'),
-        ("1 + 0.012 * rng.sample()", 'Trial.value("spin_scale") * (1 + Trial.value("spin_noise") * rng.sample())'),
     ],
 }

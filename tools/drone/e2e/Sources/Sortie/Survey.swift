@@ -147,6 +147,7 @@ private struct SurveyFrame: Encodable {
 }
 
 private struct SurveyResult: Encodable {
+  let assumptions = Trial.record
   let tracker = "DroneTracker"
   let readings = AircraftReadings.Mode.selected.rawValue
   let seed: UInt64

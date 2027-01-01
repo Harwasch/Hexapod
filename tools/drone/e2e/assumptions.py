@@ -3,6 +3,8 @@
 import hashlib
 import json
 import math
+import re
+import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -30,6 +32,8 @@ def settings(path=None):
         values[key] = v
     for k, v in values.items():
         row = rows[k]
+        if row["worse"] == "fixed":
+            continue
         if v == 0 and min(row["best"], row["worst"], row["value"]) > 0:
             raise ValueError(f"Expected positive {k}")
         if row["unit"] in {"ms", "Hz", "B", "px", "per 1000", "bit/s", "x265"} and int(v) != v:
@@ -72,6 +76,7 @@ def render(rows):
         "Each run records the inventory SHA-256 and applied overrides. Never use these settings to authorise a flight.",
         "The earlier 75–85 ms receipt scenario uses camera_ms 30, radio_min 45 and radio_span 10.",
         "The default chain instead spans 55–85 ms before decode and tracking. A 0.9 m/s² stop is a stress treatment.",
+        "The native ScanSim batch reads the same inventory for the aircraft and telemetry. Its fitted estimator and native video clock are separate from the HEVC pilot.",
         "TUM desk at 480×270 with helper readings reported about 76% located on a slow desk and only a few percent",
         "in fast turns. That is tracker evidence on another camera. The dropout stress is an assumption.",
         "",
@@ -89,5 +94,21 @@ def render(rows):
     return "\n".join(lines) + "\n"
 
 
+NATIVE = HERE.parents[2] / "apps/ios/Modules/DroneKit/Sources/Simulated/Trial.swift"
+
+
+def embedded():
+    # Keep the app simulator usable without a repository or a Python interpreter.
+    payload = json.dumps(settings(), sort_keys=True, separators=(",", ":"))
+    text, count = re.subn(r'(?m)^    \{"overrides":.*$', "    " + payload, NATIVE.read_text())
+    if count != 1:
+        raise ValueError("Missing native simulation defaults")
+    return text
+
+
 if __name__ == "__main__":
-    TABLE.write_text(render(inventory()))
+    if sys.argv[1:2] == ["--resolve"]:
+        print(json.dumps(settings(sys.argv[2] if len(sys.argv) > 2 else None)))
+    else:
+        TABLE.write_text(render(inventory()))
+        NATIVE.write_text(embedded())

@@ -130,6 +130,7 @@ public actor SimulatedDrone: Drone {
   private var position: V
   private var velocity = V.zero
   private var yaw = 0.0, pitch = 0.0, pitchTarget = 0.0, yawSpeed = 0.0
+  private var delayedSticks = [(Double, Sticks)]()
   private var input = Sticks.neutral
   private var changed = -Double.infinity
   private var lag = SIMD4<Double>.zero
@@ -230,6 +231,10 @@ public actor SimulatedDrone: Drone {
 
   public func setSticks(_ s: Sticks) {
     guard connected, flight == .flying else { return }
+    if Trial.value("command_delay") > 0 {
+      delayedSticks.append((now + Trial.value("command_delay"), s))
+      return
+    }
     input = .init(right: s.right, up: s.up, forward: s.forward, turn: s.turn)
     changed = now
   }
@@ -310,39 +315,43 @@ public actor SimulatedDrone: Drone {
         world.movePerson(to: personStart + personMotion * min(3, now - enteredAt))
       }
       if flight != .grounded { move(dt, from: start) }
-      pitch += max(-1.5 * dt, min(1.5 * dt, pitchTarget - pitch))
+      pitch += max(-Trial.value("gimbal_rate") * dt, min(Trial.value("gimbal_rate") * dt, pitchTarget - pitch))
       if connected { deliver() }
     }
   }
 
   private func move(_ dt: Double, from start: Double) {
-    battery = max(0, battery - dt * 100 / profile.flightSeconds)
-    if battery <= 10 || (!connected && now - lostAt >= 2) { flight = .landing }
+    battery = max(0, battery - dt * 100 / Trial.value("battery"))
+    if battery <= Trial.value("low_battery") || (!connected && now - lostAt >= Trial.value("failsafe")) { flight = .landing }
     let ground = world.groundHeight(x: position.x) + profile.halfExtents.y
-    let s = now - changed <= 0.25 && connected ? input : .neutral
-    lag += (SIMD4(s.right, s.up, s.forward, s.turn) - lag) * (dt / 0.075)
+    while let first = delayedSticks.first, first.0 <= now {
+      (changed, input) = delayedSticks.removeFirst()
+    }
+    let s = now - changed <= Trial.value("neutral") && connected ? input : .neutral
+    lag += (SIMD4(s.right, s.up, s.forward, s.turn) - lag) * (dt / Trial.value("stick_tau"))
+    let climbing = flight == .takingOff
     var target = V.zero
     switch flight {
     case .takingOff:
-      target.y = min(0.60, 3 * (ground + 1.2 - position.y))
-      if position.y > ground + 1.17 { flight = .flying }
+      target.y = min(Trial.value("climb_speed"), 3 * (ground + Trial.value("climb_height") - position.y))
+      if position.y > ground + (Trial.value("climb_height") - 0.03) { flight = .flying }
     case .landing:
       // Simulated downward protection holds over a moving obstruction.
-      target.y = world.vehicle == nil ? -0.42 : 0
+      target.y = world.vehicle == nil ? -Trial.value("landing_speed") : 0
     default:
-      let rates = profile.fullStick
-      yawSpeed += (lag.w * (rates?.turn ?? 0) - yawSpeed) * (dt / 0.12)
+      yawSpeed += (lag.w * Trial.value("turn") - yawSpeed) * (dt / Trial.value("yaw_tau"))
       yaw += dt * yawSpeed
-      let x = lag.x * (rates?.right ?? 0)
-      let z = lag.z * (rates?.forward ?? 0)
-      target = V(x * cos(yaw) + z * sin(yaw), lag.y * (rates?.up ?? 0), x * sin(yaw) - z * cos(yaw))
+      let x = lag.x * Trial.value("horizontal")
+      let z = lag.z * Trial.value("horizontal")
+      target = V(x * cos(yaw) + z * sin(yaw), lag.y * Trial.value("vertical"), x * sin(yaw) - z * cos(yaw))
       let speed = (target * target).sum().squareRoot()
-      if speed > profile.speedCap { target *= profile.speedCap / speed }
+      if speed > Trial.value("horizontal") { target *= Trial.value("horizontal") / speed }
       if world.draught == nil {
         // Residual after the simulated aircraft's position controller.
         target += world.wind * (0.012 * sin(now * 0.7))
-        target += V(0.006 * sin(now), 0.019 * cos(2.7 * now), 0.007 * sin(now * 0.6))
-        target += V(rng.sample(), rng.sample(), rng.sample()) * 0.018
+        target += V(0.006 * sin(now), 0.019 * cos(2.7 * now), 0.007 * sin(now * 0.6)) * Trial.value("hold_wave")
+        target.x += Trial.value("wind")
+        target += V(rng.sample(), rng.sample(), rng.sample()) * Trial.value("hold_jitter")
       }
     }
     var air = world.doorwayDraught(at: position, time: start)
@@ -352,9 +361,20 @@ public actor SimulatedDrone: Drone {
       if speed > profile.wind { air *= profile.wind / speed }
     }
     target += air + world.rotorWash(at: position)
-    if flight == .takingOff { target.y = min(0.60, target.y) }
+    if flight == .takingOff { target.y = min(Trial.value("climb_speed"), target.y) }
     if flight == .landing && world.vehicle != nil { target.y = 0 }
-    velocity += (target - velocity) * (dt / 0.16)
+    var step = (target - velocity) * (dt / Trial.value("velocity_tau"))
+    let braking = Trial.value("brake")
+    if braking > 0 && flight == .flying {
+      let speed = (velocity * velocity).sum().squareRoot()
+      if speed > 0 {
+        let axis = velocity / speed
+        let excess = -(step * axis).sum() - braking * dt
+        if excess > 0 { step += axis * excess }
+      }
+    }
+    velocity += step
+    if climbing, Trial.value("climb_draught") > 0 { velocity.x = Trial.value("climb_draught") }
     let old = position
     position += velocity * dt
     let h = profile.yawEnvelope(heading: yaw, uncertainty: abs(yawSpeed) * dt)
@@ -384,11 +404,11 @@ public actor SimulatedDrone: Drone {
       readings.enqueue(
         Telemetry(
           receivedAt: now + (readings.mode == .perfect ? 0.04 : 0), flight: flight, motorsOn: flight != .grounded,
-          batteryPercent: battery, batteryCritical: battery <= 10,
+          batteryPercent: battery, batteryCritical: battery <= Trial.value("low_battery"),
           height: position.y - world.launch.position.y,
           velocity: v, attitude: .init(0, yaw, 0), gimbalPitch: pitch, recording: recording,
-          landingDemanded: battery <= 10))
-      nextSample = now + 0.049
+          landingDemanded: battery <= Trial.value("low_battery")))
+      nextSample = now + (1 / Trial.value("reading_hz") - 0.001)
     }
     let decoded = readings.receive(at: now)
     if decoded != lastTelemetry {
@@ -398,9 +418,9 @@ public actor SimulatedDrone: Drone {
     if !faults.contains(.frozenVideo) {
       if now >= nextPicture {
         exposures.append(exposure())
-        nextPicture = now + 0.059
+        nextPicture = now + Trial.value("native_picture_period")
       }
-      while let first = exposures.first, now - first.time >= 0.10 {
+      while let first = exposures.first, now - first.time >= Trial.value("native_picture_delay") {
         video = exposures.removeFirst()
         if let pictures { pictures.yield(first.picture().picture) }
       }

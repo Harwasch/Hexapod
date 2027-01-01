@@ -13,6 +13,7 @@ import wall_mode
 
 def test_inventory_and_generated_table():
     rows = assumptions.inventory()
+    assert assumptions.embedded() == assumptions.NATIVE.read_text()
     assert assumptions.render(rows) == assumptions.TABLE.read_text()
     bench = (assumptions.TABLE.parent / "BENCH.md").read_text()
     for key, r in rows.items():

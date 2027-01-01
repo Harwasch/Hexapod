@@ -40,12 +40,13 @@ extension SimulatedWorld {
   public func rotorWash(at p: SIMD3<Double>) -> SIMD3<Double> {
     let up = V(-slope, 1, 0) / hypot(1, slope)
     var sum = V.zero
+    let onset = Trial.value("wall_onset")
     var peak = 0.0
     func add(_ delta: V) {
       let square = (delta * delta).sum()
-      guard square > 0, square < 0.47 * 0.47 else { return }
+      guard square > 0, square < onset * onset else { return }
       let d = sqrt(square)
-      let speed = (0.47 - d) * 0.25
+      let speed = (onset - d) * Trial.value("wall_gain")
       peak = max(peak, speed)
       sum += (delta / d) * speed
     }

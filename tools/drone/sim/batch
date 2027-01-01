@@ -13,6 +13,14 @@ build_simulator() {
     swift build "${args[@]}" >&2
     bin=$(swift build "${args[@]}" --show-bin-path)/ScanSim
 }
+if [[ ${1:-} == --assumptions ]]; then
+    (( $# >= 2 )) || usage
+    SORTIE_INPUTS=$(python3 "$pkg/../e2e/assumptions.py" --resolve "$2")
+    shift 2
+else
+    SORTIE_INPUTS=$(python3 "$pkg/../e2e/assumptions.py" --resolve)
+fi
+export SORTIE_INPUTS
 mode=run
 case ${1:-} in
     fit)
