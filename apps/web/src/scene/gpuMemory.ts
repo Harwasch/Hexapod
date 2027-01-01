@@ -25,6 +25,11 @@ function textureBytes(t: T.Texture) {
   if (w && h) sizes.set(t, bytes);
   return bytes;
 }
+/** For a texture whose decoded copy is let go after upload, or that is compressed: its size
+ * can't be read from its image any more. */
+export function setTextureBytes(t: T.Texture, bytes: number) {
+  sizes.set(t, bytes);
+}
 export function gpuBytes(root: T.Object3D) {
   const seen = new Set<object>();
   let total = 0;

@@ -1,7 +1,9 @@
 import * as T from "three";
 import { appeared, type Element } from "../store";
 import type { Context, Factory, Layer } from "./layer";
-import { handheld, MODELS_CAP } from "../gpuMemory";
+import { gpuBytes, gpuCap, handheld, MODELS_CAP } from "../gpuMemory";
+import { blockSets } from "../blocks/blocks";
+import { blockRows, stoodFor, withFiner, without } from "../blocks/rows";
 import type * as Glb from "./glb";
 import { afterDraw, meshWith, type Skin } from "./mesh";
 import { models as emptyModels } from "./models";
@@ -26,6 +28,7 @@ import {
   buildCoverage,
   lodRows,
   plan,
+  previewPath,
   release,
   unlit,
   type BuildCoverage,
@@ -69,6 +72,8 @@ const LEAVING = 2;
 /** A photo takes over from another this gradually while the place is being scanned. */
 const FADE_MS = 500;
 const LOD_READS = 2;
+/** Share of a computer's budget finished models may take; the rest is the live view's. */
+const BLOCKS_SHARE = 0.6;
 
 interface Image {
   bitmap: ImageBitmap;
@@ -632,7 +637,15 @@ function realWith(context: Context, past = false) {
   const built = new T.Group();
   built.name = "mesh-lod";
   group.add(built);
-  const { tiles, drawn, reads, failed: failedTiles } = context.models ?? emptyModels();
+  const shared = context.models ?? emptyModels();
+  const { tiles, drawn, reads, failed: failedTiles } = shared;
+  /** Bytes the models read whole take. */
+  const whole = () => {
+    let sum = 0;
+    for (const { node } of tiles.values())
+      sum += small ? Number(node.userData.bytes ?? 0) : gpuBytes(node);
+    return sum;
+  };
   /** What the live head draws: kept through a visit to the past. */
   const headKeys = () => new Set(lodRows(state.store.getState().elements).map((r) => r.key));
   let loader: Promise<typeof Glb> | undefined;
@@ -645,8 +658,7 @@ function realWith(context: Context, past = false) {
       return response.arrayBuffer();
     }
     if (!bytes) throw Error("Mesh unavailable");
-    // Published previews include the scene base that room.bytes already supplies.
-    return bytes(url.replace(/^\/api\/v1\/scenes\/[^/]+(?=\/previews\/)/, ""), signal);
+    return bytes(previewPath(url), signal);
   }
   function readTile(row: LodRow) {
     const abort = new AbortController();
@@ -659,9 +671,7 @@ function realWith(context: Context, past = false) {
           // A phone's browser closes a page that takes too much memory, so what every model
           // keeps has to fit. The coarse level always loads; a finer one that doesn't fit, not.
           const model = contents(data);
-          let held = 0;
-          for (const { node } of tiles.values()) held += Number(node.userData.bytes ?? 0);
-          const room = MODELS_CAP - held;
+          const room = MODELS_CAP - whole() - (shared.blocks?.bytes ?? 0);
           const fits = pageSide(model, data.byteLength, room);
           if (fits === null && row.lod > 0) {
             if (!abort.signal.aborted) failedTiles.set(row.key, Infinity);
@@ -708,7 +718,11 @@ function realWith(context: Context, past = false) {
   }
   /** Only retire live revisions once the whole coarse level can stand in for them. */
   function builds(elements: readonly Element[]) {
-    const rows = lodRows(elements);
+    const levels = lodRows(elements);
+    const cut = context.range
+      ? blockRows(elements, levels).filter((row) => shared.blocks?.usable(row) ?? true)
+      : [];
+    const rows = without(levels, cut);
     const keys = new Set(rows.map((r) => r.key));
     const foreign = [...tiles.keys(), ...reads.keys()].some((key) => !keys.has(key));
     const spare = past && foreign ? headKeys() : undefined;
@@ -726,6 +740,7 @@ function realWith(context: Context, past = false) {
     }
     for (const [key, abort] of reads) if (!keys.has(key) && !spare?.has(key)) abort.abort();
     if (!rows.length) {
+      shared.blocks?.frame([], built, 0);
       delete stats.realLod;
       return undefined;
     }
@@ -744,7 +759,25 @@ function realWith(context: Context, past = false) {
       readTile(row);
     }
     stats.realLod = [...visible].join(" ");
-    return liveHidden ? rows : covered.length ? covered : undefined;
+    const { range } = context;
+    if (cut.length && range)
+      shared.blocks ??= blockSets({
+        ...context,
+        read: (url, signal, start, length) => range(previewPath(url), signal, start, length),
+      });
+    if (shared.blocks) {
+      const most = small ? MODELS_CAP : (context.gpu?.cap ?? gpuCap()) * BLOCKS_SHARE;
+      const head = past ? state.store.getState().elements : [];
+      const kept = new Set(blockRows(head, lodRows(head)).map((row) => row.key));
+      const standing = shared.blocks.frame(cut, built, most - whole(), kept);
+      const behind = stoodFor(rows, standing);
+      for (const key of behind) {
+        const tile = tiles.get(key);
+        if (tile) tile.node.visible = false;
+      }
+    }
+    if (liveHidden) return levels;
+    return covered.length ? withFiner(covered, levels) : undefined;
   }
 
   /** The phone's own picture of this instant, on the surface a second before any saved photo. */
@@ -1018,6 +1051,8 @@ function realWith(context: Context, past = false) {
         for (const abort of reads.values()) abort.abort();
         for (const { node } of tiles.values()) release(node);
         tiles.clear();
+        shared.blocks?.dispose();
+        shared.blocks = undefined;
       }
       for (const entry of [...entries.values()]) forget(entry);
     },

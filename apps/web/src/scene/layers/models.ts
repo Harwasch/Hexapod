@@ -1,4 +1,5 @@
 import type { Object3D } from "three";
+import type { BlockSets } from "../blocks/blocks";
 import type { LodRow } from "./meshLod";
 
 /**
@@ -12,6 +13,8 @@ export function models() {
     reads: new Map<string, AbortController>(),
     /** When a failed read may be tried again. */
     failed: new Map<string, number>(),
+    /** Models read block by block; made when a place first has one. */
+    blocks: undefined as BlockSets | undefined,
   };
 }
 export type Models = ReturnType<typeof models>;

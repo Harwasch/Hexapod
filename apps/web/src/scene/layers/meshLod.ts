@@ -61,6 +61,10 @@ export function lodRows(elements: readonly Element[]): LodRow[] {
   return rows;
 }
 
+/** A model's path within its scene: published links include the scene, which the reader adds. */
+export const previewPath = (url: string) =>
+  url.replace(/^\/api\/v1\/scenes\/[^/]+(?=\/previews\/)/, "");
+
 function publisher(row: LodRow) {
   const [kind, sensor, part] = row.id.split(":");
   if (part === "focus") return undefined; // A focus tile covers only part of the scan.

@@ -80,6 +80,18 @@ export function join(
     if (!response.ok) throw Error("Preview unavailable");
     return response.arrayBuffer();
   }
+  async function range(path: string, signal: AbortSignal, start: number, length: number) {
+    const response = await fetch(base + path, {
+      signal,
+      headers: { ...sceneHeaders(), Range: `bytes=${String(start)}-${String(start + length - 1)}` },
+    });
+    // 200 is the whole file, from a server that can't send a part: too much to read here.
+    if (response.status !== 206) {
+      void response.body?.cancel();
+      throw Error("Part unavailable");
+    }
+    return response.arrayBuffer();
+  }
   const preview = previewCache((version, signal, max) =>
     bytes("/previews/" + String(version) + (max ? "?max=" + String(max) : ""), signal),
   );
@@ -115,6 +127,7 @@ export function join(
   const view = stage(host, state, preview, api, {
     lod: manifest(),
     bytes,
+    range,
     chunk,
     lodDeadline,
     cameraSource(id) {

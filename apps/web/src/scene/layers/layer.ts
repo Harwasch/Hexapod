@@ -5,6 +5,7 @@ import type { Chunk, LodManifest } from "../lod";
 import type { Source } from "./liveLens";
 import type { Cutaway } from "../cutaway";
 import type { Look } from "./occupancy";
+import type { ReadRange } from "../blocks/blocks";
 import type { Models } from "./models";
 export interface Context {
   camera: PerspectiveCamera;
@@ -22,6 +23,8 @@ export interface Context {
   lod?: Promise<LodManifest | null>;
   /** Scene-relative binary read, for LOD levels. */
   bytes?: (path: string, signal: AbortSignal) => Promise<ArrayBuffer>;
+  /** The same for part of a file. Fails where the server would send all of it. */
+  range?: ReadRange;
   /**
    * Epoch ms by which the coarse level must have arrived, shared with the
    * manifest request so the whole coarse-first attempt falls back to

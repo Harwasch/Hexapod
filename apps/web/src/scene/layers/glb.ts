@@ -1,6 +1,8 @@
 import * as T from "three";
 import type { Object3D } from "three";
+import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import type { KTX2Loader } from "three/examples/jsm/loaders/KTX2Loader.js";
 
 /**
  * Finished models (GLB) as the scan view and the place cards read them.
@@ -128,8 +130,14 @@ class Pictures extends T.ImageBitmapLoader {
 }
 
 /** Reads a GLB. A picture that can't be decoded is an error, never a white model. */
-export async function readGlb(data: ArrayBuffer, side = Infinity): Promise<Object3D> {
+export async function readGlb(
+  data: ArrayBuffer,
+  side = Infinity,
+  prepare?: (loader: GLTFLoader) => void,
+): Promise<Object3D> {
   const loader = new GLTFLoader();
+  loader.setMeshoptDecoder(MeshoptDecoder);
+  prepare?.(loader);
   let failed = false;
   loader.register((parser) => {
     const pictures = new Pictures(side);
@@ -146,4 +154,49 @@ export async function readGlb(data: ArrayBuffer, side = Infinity): Promise<Objec
   const { scene } = await loader.parseAsync(data, "");
   if (failed) throw Error("Model picture unavailable");
   return scene;
+}
+
+/** One transcoder (a pool of workers) per canvas: it is set up for what that GPU takes. */
+const transcoders = new WeakMap<T.WebGLRenderer, Promise<KTX2Loader>>();
+function transcoder(renderer: T.WebGLRenderer) {
+  let made = transcoders.get(renderer);
+  if (!made) {
+    made = (async () => {
+      const [{ KTX2Loader }, { default: script }, { default: wasm }] = await Promise.all([
+        import("three/examples/jsm/loaders/KTX2Loader.js"),
+        import("three/examples/jsm/libs/basis/basis_transcoder.js?url"),
+        import("three/examples/jsm/libs/basis/basis_transcoder.wasm?url"),
+      ]);
+      const manager = new T.LoadingManager();
+      // The loader asks for two fixed names; the build gives both files hashed ones.
+      manager.setURLModifier((url) =>
+        url.endsWith("basis_transcoder.js")
+          ? script
+          : url.endsWith("basis_transcoder.wasm")
+            ? wasm
+            : url,
+      );
+      return new KTX2Loader(manager).setWorkerLimit(2).detectSupport(renderer);
+    })();
+    made.catch(() => transcoders.delete(renderer));
+    transcoders.set(renderer, made);
+  }
+  return made;
+}
+export function closeTranscoder(renderer: T.WebGLRenderer) {
+  void transcoders
+    .get(renderer)
+    ?.then((loader) => loader.dispose())
+    .catch(() => undefined);
+  transcoders.delete(renderer);
+}
+
+/** Reads one detail block: meshopt geometry, KTX2 or JPEG pictures. */
+export async function readBlockGlb(data: ArrayBuffer, renderer: T.WebGLRenderer) {
+  const at = new DataView(data);
+  const head = new TextDecoder().decode(new Uint8Array(data, 20, at.getUint32(12, true)));
+  const ktx2 = head.includes("KHR_texture_basisu") ? await transcoder(renderer) : undefined;
+  return readGlb(data, Infinity, (loader) => {
+    if (ktx2) loader.setKTX2Loader(ktx2);
+  });
 }

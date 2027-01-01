@@ -509,6 +509,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_headers=[
             "Content-Type",
             "Accept",
+            # A finished model is read in parts. Older browsers ask before sending this.
+            "Range",
             "Authorization",
             "X-Workspace-ID",
             *(["X-Recording-Consent", "X-Anthropic-Consent"] if settings.rights else []),
