@@ -9716,6 +9716,10 @@ export interface components {
             choice: "scan" | "notNow" | "dontAsk";
             /** Leg */
             leg: number;
+            /** Passage */
+            passage?: ("cantFit" | "entered") | null;
+            /** Picturems */
+            pictureMs?: number | null;
             /** Questionid */
             questionId: string;
             shown: components["schemas"]["MissionOutline"];
@@ -9734,6 +9738,8 @@ export interface components {
              * Format: date-time
              */
             now: string;
+            /** Openings */
+            openings?: components["schemas"]["OpeningProgress"][];
             /**
              * Phonedecided
              * @default false
@@ -9849,6 +9855,10 @@ export interface components {
             expiresAt: string;
             /** Id */
             id: string;
+            /** Opening */
+            opening?: ("door" | "gate" | "land") | null;
+            /** Picturems */
+            pictureMs?: number | null;
             /** Target */
             target: string;
         };
@@ -14301,6 +14311,23 @@ export interface components {
              * @constant
              */
             type: "offer";
+        };
+        /** OpeningProgress */
+        OpeningProgress: {
+            /** Name */
+            name: string;
+            /**
+             * Opening
+             * @enum {string}
+             */
+            opening: "door" | "gate" | "land";
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "waiting" | "cantFit" | "entered";
+            /** Target */
+            target: string;
         };
         /**
          * OrientedBox
@@ -19740,6 +19767,7 @@ export type SchemaObjectPart = components['schemas']['ObjectPart'];
 export type SchemaObservation = components['schemas']['Observation'];
 export type SchemaObservedAtSource = components['schemas']['ObservedAtSource'];
 export type SchemaOffer = components['schemas']['Offer'];
+export type SchemaOpeningProgress = components['schemas']['OpeningProgress'];
 export type SchemaOrientedBox = components['schemas']['OrientedBox'];
 export type SchemaOrphanObject = components['schemas']['OrphanObject'];
 export type SchemaOutline = components['schemas']['Outline'];

@@ -9316,6 +9316,34 @@
             "title": "Leg",
             "type": "integer"
           },
+          "passage": {
+            "anyOf": [
+              {
+                "enum": [
+                  "cantFit",
+                  "entered"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Passage"
+          },
+          "pictureMs": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Picturems"
+          },
           "questionId": {
             "pattern": "^[a-zA-Z0-9_./:-]{1,96}$",
             "title": "Questionid",
@@ -9366,6 +9394,13 @@
             "format": "date-time",
             "title": "Now",
             "type": "string"
+          },
+          "openings": {
+            "items": {
+              "$ref": "#/components/schemas/OpeningProgress"
+            },
+            "title": "Openings",
+            "type": "array"
           },
           "phoneDecided": {
             "default": false,
@@ -9760,6 +9795,35 @@
             "pattern": "^[a-zA-Z0-9_./:-]{1,96}$",
             "title": "Id",
             "type": "string"
+          },
+          "opening": {
+            "anyOf": [
+              {
+                "enum": [
+                  "door",
+                  "gate",
+                  "land"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Opening"
+          },
+          "pictureMs": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Picturems"
           },
           "target": {
             "pattern": "^[a-zA-Z0-9_./:-]{1,96}$",
@@ -23164,6 +23228,46 @@
           "sdp"
         ],
         "title": "Offer",
+        "type": "object"
+      },
+      "OpeningProgress": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "opening": {
+            "enum": [
+              "door",
+              "gate",
+              "land"
+            ],
+            "title": "Opening",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "waiting",
+              "cantFit",
+              "entered"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "target": {
+            "pattern": "^[a-zA-Z0-9_./:-]{1,96}$",
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target",
+          "name",
+          "opening",
+          "state"
+        ],
+        "title": "OpeningProgress",
         "type": "object"
       },
       "OrientedBox": {
