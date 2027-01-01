@@ -177,8 +177,8 @@ struct RoomPass {
       let view = RoomView(
         node: -1, position: origin, yaw: selectedLook.yaw, pitch: selectedLook.pitch)
       guard
-        RoomLook.separate(ray: k.centre - origin, view: view, field: field, lens: lens)?.established
-          == true,
+        RoomLook.enough(
+          RoomLook.separate(ray: k.centre - origin, view: view, field: field, lens: lens)),
         RoomFlight.supports(view, from: origin, yaw: yaw, pitch: pitch, field: field, lens: lens),
         RoomFlight.supports(view, from: current, yaw: yaw, pitch: pitch, field: field, lens: lens)
       else { return .init(phase: .hover) }
@@ -603,8 +603,8 @@ struct RoomPass {
                   RoomLook.likely(key, from: q, room: planner, map: map)
                 else { return false }
                 let view = RoomView(node: v.node, position: q, yaw: v.yaw, pitch: v.pitch)
-                return RoomLook.separate(ray: key.centre - q, view: view, field: field, lens: lens)?
-                  .established == true
+                return RoomLook.enough(
+                  RoomLook.separate(ray: key.centre - q, view: view, field: field, lens: lens))
               }) {
                 let preferred = places.remove(at: index)
                 places.insert(preferred, at: 0)
@@ -641,8 +641,9 @@ struct RoomPass {
                 sparse = RoomLook.Shortage()
                 if joint, let key = queuedGap, !map.open(key, lifting: false),
                   RoomLook.likely(key, from: q, room: planner, map: map),
-                  RoomLook.separate(ray: key.centre - q, view: candidate, field: field, lens: lens)?
-                    .established == true,
+                  RoomLook.enough(
+                    RoomLook.separate(
+                      ray: key.centre - q, view: candidate, field: field, lens: lens)),
                   attemptsAtCell.claim(key, from: q)
                 {
                   print("ROOM_ALSO", now, key.x, key.y, key.z, q)

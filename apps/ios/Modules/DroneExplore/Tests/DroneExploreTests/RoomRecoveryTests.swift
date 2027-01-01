@@ -183,6 +183,13 @@ extension RoomRecoveryTests {
     #expect(view.pitch > atan2(ray.y, -ray.z))
     let support = RoomLook.separate(ray: ray, view: view, field: wall, lens: SimulatedWorld.lens)
     #expect(support?.established == true)
+    #expect(RoomLook.enough(support))
+    var sparse = LandmarkField.Support()
+    sparse.count = 40
+    sparse.cells = 6
+    #expect(!RoomLook.enough(sparse))
+    sparse.cells = 7
+    #expect(RoomLook.enough(sparse))
     #expect(RoomLook.separate(ray: -ray, view: view, field: wall, lens: SimulatedWorld.lens) == nil)
   }
 

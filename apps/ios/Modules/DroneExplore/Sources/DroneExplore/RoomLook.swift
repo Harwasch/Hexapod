@@ -74,6 +74,13 @@ enum RoomLook {
       include: { region($0 - view.position, margin: 0) != target })
   }
 
+  /// Six tracker regions cap confidence at 6/8 before image loss.
+  /// Our independent landmark bins predict spread, never confidence.
+  static func enough(_ support: LandmarkField.Support?) -> Bool {
+    guard let support else { return false }
+    return support.established && support.cells >= 7
+  }
+
   static func choose(
     ray: Point, from p: Point, yaw: Double, pitch: Double, range: ClosedRange<Double>,
     field: LandmarkField, lens: Lens
@@ -88,7 +95,7 @@ enum RoomLook {
         let level = elevation + delta
         guard range.contains(level) else { continue }
         let view = RoomView(node: -1, position: p, yaw: wrapped(angle), pitch: level)
-        guard let s = separate(ray: ray, view: view, field: field, lens: lens), s.established else {
+        guard let s = separate(ray: ray, view: view, field: field, lens: lens), enough(s) else {
           continue
         }
         let value = Double(s.cells) + Double(s.count) / 24 - abs(level) - abs(wrapped(angle - yaw))
