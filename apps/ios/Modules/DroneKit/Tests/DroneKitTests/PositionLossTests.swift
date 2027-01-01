@@ -67,27 +67,25 @@ import Testing
   }
 }
 
-@Test func oneShortFinalLookCannotBeRestartedByToggling() {
-  var f = Fixture()
-  f.prime()
-  f.showPad = false
-  _ = f.step(-0.2)
-  f.telemetry.height = 1.3
-  f.pose.body?.position.y = 0.3
-  f.wish.phase = .land
-  #expect(f.step(0).gimbalPitch == -1)
-  f.wish.phase = .hover
-  f.wish.gimbalPitch = -1
-  #expect((f.step(0.1).gimbalPitch ?? -1) > -1)
-  f.wish.phase = .land
-  #expect(f.step(0.99).gimbalPitch == -1)
-  #expect((f.step(1).gimbalPitch ?? -1) > -1)
-  f.telemetry.gimbalPitch = -1
-  _ = f.step(2)
-  f.wish.phase = .hover
-  _ = f.step(4.95)
-  f.wish.phase = .land
-  #expect(f.step(5).sticks == .neutral)
+@Test func oneFinalLookCannotBeRestartedByToggling() {
+  for toggle in [1, 7, 40] {
+    var f = Fixture()
+    f.prime()
+    f.showPad = false
+    _ = f.step(-0.2)
+    f.telemetry.height = 1.3
+    f.pose.body?.position.y = 0.3
+    var steep = [Double](), last = 0.0
+    for tick in 0..<1000 {
+      let t = Double(tick) / 20
+      f.wish = FlightWish(phase: tick / toggle % 2 == 0 ? .land : .hover)
+      let d = f.step(t)
+      last = d.gimbalPitch ?? last
+      if last == -1 { steep.append(t) }
+      #expect(d.sticks == .neutral)
+    }
+    #expect(!steep.isEmpty && steep.last! - steep.first! < (toggle > 7 ? 3.1 : 1.5), "\(toggle)")
+  }
 }
 
 @Test func approachPhotoCannotPayForTheBlindLastMetre() {
@@ -258,7 +256,8 @@ import Testing
     f.pose.body?.position.y = h - 1
     f.telemetry.height = h
     f.wish.phase = .land
-    #expect((f.step(0.8).gimbalPitch == -1) == (1.2...2.2).contains(h))
+    let steep = (0..<300).map { f.step(0.8 + Double($0) / 20).gimbalPitch == -1 }
+    #expect(steep.contains(true) == (1.2...2.2).contains(h), "\(h)")
   }
 }
 
@@ -405,4 +404,49 @@ import Testing
   f.telemetry.batteryPercent = 20
   let forced = f.step(11.1)
   #expect(forced.action == .land && forced.gimbalPitch != goal)
+}
+
+/// The explorer's trace: a constant landing wish and a short gap now and then
+/// made the guard nod between steep and level. One slow look, then one view.
+@Test func levelCameraWhileTheLandingWaits() {
+  var profile = testProfile
+  profile.gimbalRange = -1.48...1.05
+  profile.halfExtents = [0.14, 0.06, 0.14]
+  profile.wind = 0.45
+  profile.lens.fx = 0.55
+  profile.lens.fy = 0.55 * 16 / 9
+  for kind in ["nil", "level", "steep", "phone"] {
+    for every in [16, 60, 100, 10_000] {
+      var f = Fixture(core: testCore(profile))
+      f.prime()
+      _ = f.step(0)
+      f.showPad = false
+      f.pose.velocityError = 0.01
+      f.pose.body?.position.y = 0.95
+      f.telemetry.height = 1.95
+      f.pose.velocity = .zero
+      var pitch = 0.0, old = 0.0, falls = 0, falling = false, lowest = 0.0
+      for i in 0..<1200 {
+        let gap = i % every == 4
+        f.pose.state = gap ? .lost : .locked
+        f.wish = FlightWish(phase: kind == "phone" && gap ? .hover : .land,
+          gimbalPitch: kind == "level" ? 0 : kind == "steep" ? -1.48 : nil)
+        f.telemetry.gimbalPitch = pitch
+        let d = f.step(1 + Double(i) / 20)
+        #expect(d.action == .none && d.needsHelp)
+        let command = d.gimbalPitch ?? old
+        if command < old - 1e-9 {
+          #expect(old - command <= 0.0071)
+          if !falling { falls += 1 }
+          falling = true
+        } else if command > old { falling = false }
+        lowest = min(lowest, command)
+        old = command
+        pitch += max(-0.075, min(0.075, command - pitch))
+      }
+      #expect(falls <= 1 && old == 0, "\(kind) every \(every): \(falls) looks, ends at \(old)")
+      if every == 16 { #expect(falls == 0) }
+      if every == 10_000 { #expect(lowest == -1.48) }
+    }
+  }
 }

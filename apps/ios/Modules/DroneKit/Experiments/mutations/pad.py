@@ -95,7 +95,7 @@ omit('momentum','(v * direction).sum() >= v.length * cos(0.1)')
 omit('brake','stopping <= distance')
 source.write_text(code+'\nlet padMutation = ProcessInfo.processInfo.environment["PAD_MUTATION"] ?? ""\n')
 if 'prep' in sys.argv: print(len(names));sys.exit()
-cmd=['swift','test','--jobs','4','--disable-sandbox','--no-parallel','--scratch-path',str(work/'.swift-scratch/DroneKit'),'--filter','stationaryStop|mapAlone|inspectSlowly|oneBounded|explorerCanRevoke|Late|lateReturn|recheckEvery|matchBinds|arrivalsAfter|refuseIncomplete|padProof|padLook|routeSafety|missingRoute|driftMust|approachKeeps|sharedReturn|oneShort|recoveryPrecedes|lowOnly|roundedBlock']
+cmd=['swift','test','--jobs','4','--disable-sandbox','--no-parallel','--scratch-path',str(work/'.swift-scratch/DroneKit'),'--filter','stationaryStop|mapAlone|inspectSlowly|oneBounded|explorerCanRevoke|Late|lateReturn|recheckEvery|matchBinds|arrivalsAfter|refuseIncomplete|padProof|padLook|routeSafety|missingRoute|driftMust|approachKeeps|sharedReturn|oneFinal|recoveryPrecedes|lowOnly|roundedBlock']
 survivors=[]
 for name in ['control']+names:
  if len(sys.argv)>1 and name!='control' and name not in sys.argv[1:]: continue

@@ -6,18 +6,21 @@ for item in ('Sources','Tests'):shutil.copytree(item,work/item,dirs_exist_ok=Tru
 shutil.copy('Package.swift',work)
 os.chdir(work)
 names=[]
-def sub(old,new):
+lost=[]
+def sub(name,old,new):
  global code
- assert code.count(old)==1,old
+ if code.count(old)!=1:
+  lost.append(name)
+  print(name,'TEXT NOT FOUND',code.count(old),old[:80],flush=True)
+  return
+ names.append(name)
  code=code.replace(old,new)
 def change(name,old,broken):
- names.append(name)
- sub(old,'(lossMutation == "'+name+'" ? ('+broken+') : ('+old+'))')
+ sub(name,old,'(lossMutation == "'+name+'" ? ('+broken+') : ('+old+'))')
 def omit(name,expr):change(name,expr,'true')
 def flip(name,expr):change(name,expr,'false')
 def edit(name,old,broken):
- names.append(name)
- sub(old,broken.replace('@','lossMutation == "'+name+'"'))
+ sub(name,old,broken.replace('@','lossMutation == "'+name+'"'))
 source=Path('Sources/DroneKit/FlightGuard.swift')
 code=source.read_text()
 edit('mode','if profile.simulated, padPicture == .notConnected','if profile.simulated, (@ || padPicture == .notConnected)')
@@ -92,7 +95,7 @@ edit('unlimited','guard count <','guard @ || count <')
 edit('staleShaft','seen >= 0, (0...0.5).contains(now - seen)','seen >= 0, (@ || (0...0.5).contains(now - seen))')
 edit('unknownShaft','case .unknown: return false','case .unknown: if !(@) { return false }')
 edit('credit','!mapOnly && !personClear && helpReason == nil','!mapOnly && !personClear && (@ || helpReason == nil)')
-edit('mapCredit','!mapOnly && (@'.replace('@','lossMutation'),'(@ || !mapOnly) && (lossMutation')
+edit('mapCredit','!mapOnly && !personClear && (lossMutation','(@ || !mapOnly) && !personClear && (lossMutation')
 edit('blockedBudget','if flying && seconds <= reserve + minimumBudget','if !(@) && flying && seconds <= reserve + minimumBudget')
 edit('brakeWait','if !braked {','if !(@), !braked {')
 edit('brakeForever','guard braked else { return false }','guard braked, !(@) else { return false }')
@@ -137,6 +140,8 @@ edit('personLost','now - lastTime <= 2 }','now - lastTime <= (@ ? 1e9 : 2) }')
 edit('personStop','if down || command == .stop ||','if down || (command == .stop && !(@)) ||')
 edit('personSeen','vouched = personClear != nil && !blocked','vouched = personClear != nil && (@ || !blocked)')
 edit('personForce','stalled && stationary && clear &&','stalled && stationary && (clear || (@ && vouched)) &&')
+edit('waitAgain','if tilting != nil { done = true }','if tilting != nil, !(@) { done = true }')
+edit('waitRush','max(since, start) + FlightGuardCore.firmSeconds','max(since, start) + (@ ? 0 : FlightGuardCore.firmSeconds)')
 edit('climbAgain','return count < 2 }','return @ || count < 2 }')
 edit('gapAlarm','room = max(0.2, heightLimit)','room = @ ? readings.heightError : max(0.2, heightLimit)')
 edit('gapNoAlarm','return abs(wide) < abs(raw) ? wide : raw','return @ ? 0 : abs(wide) < abs(raw) ? wide : raw')
@@ -145,8 +150,8 @@ edit('heightSigma','min(0.25, 0.06 + launchError','min(0.25, (@ ? 0.2 : 0.06) + 
 edit('roundingBack','if disagreement > tolerance {','if disagreement > tolerance + (@ ? readings.halfStep * (time - anchorTime) : 0) {')
 omit('climbAir','travel(direction, climb) == climb')
 source.write_text(code+'\nlet lossMutation = ProcessInfo.processInfo.environment["LOSS_MUTATION"] ?? ""\n')
-if 'prep' in sys.argv: print(len(names));sys.exit()
-cmd=['swift','test','-c','release','--jobs','4','--disable-sandbox','--no-parallel','--scratch-path',str(work/'.swift-scratch/DroneKit'),'--filter','actualPitch|cameraLoss|lossProof|lostBudget|climbDisagreement|driftMust|approach|aCameraOutage|exhaustedCamera|oneShort|confirmationOnly|pictureMode|sharedReturn|recoveryPrecedes|missingRoute|sustainedDrift|failedHold|padLimit|lossIncludes|repeatedLoss|lateReturn|recheckEvery|inspectSlowly|roundedWitness|roundedBlock|joined|hardwareStays|seven|thirdD_wind|thirdA_sway|personClear|levelCamera']
+if 'prep' in sys.argv: print(len(names),'not found',lost);sys.exit(bool(lost))
+cmd=['swift','test','-c','release','--jobs','4','--disable-sandbox','--no-parallel','--scratch-path',str(work/'.swift-scratch/DroneKit'),'--filter','actualPitch|cameraLoss|lossProof|lostBudget|climbDisagreement|driftMust|approach|aCameraOutage|exhaustedCamera|oneFinal|confirmationOnly|pictureMode|sharedReturn|recoveryPrecedes|missingRoute|sustainedDrift|failedHold|padLimit|lossIncludes|repeatedLoss|lateReturn|recheckEvery|inspectSlowly|roundedWitness|roundedBlock|joined|hardwareStays|seven|thirdD_wind|thirdA_sway|personClear|levelCamera']
 survivors=[]
 for name in ['control']+names:
  if len(sys.argv)>1 and name!='control' and name not in sys.argv[1:]: continue
@@ -161,5 +166,5 @@ for name in ['control']+names:
  fails=[line for line in log.read_text().splitlines() if 'recorded an issue' in line]
  if not result.returncode or not fails:survivors.append(name)
  print(name, 'KILLED' if fails else 'SURVIVED' if not result.returncode else 'BUILD ERROR',fails[0][:94] if fails else '',flush=True)
-print('survivors',survivors,flush=True)
-sys.exit(bool(survivors))
+print('survivors',survivors,'not found',lost,flush=True)
+sys.exit(bool(survivors or lost))

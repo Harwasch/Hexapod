@@ -58,11 +58,13 @@ private final class ProjectedFloor: FreeSpace, @unchecked Sendable {
       f.pose.body?.position.y = height - 1
       f.telemetry.height = height
       var command = floor.pitch
-      var landed = false
-      for tick in 0..<180 {
+      var landed = false, now = height   // the climb comes before the look
+      for tick in 0..<400 {
         let t = Double(tick)/20
+        f.pose.body?.position.y = now - 1
+        f.telemetry.height = now
         floor.pitch += max(-0.075, min(0.075, command - floor.pitch))
-        if t > spoiled { floor.look(height: height, time: 2 + t) }
+        if t > spoiled { floor.look(height: now, time: 2 + t) }
         f.pose.time = 2 + t
         f.telemetry.receivedAt = f.pose.time
         f.telemetry.gimbalPitch = floor.pitch
@@ -70,6 +72,7 @@ private final class ProjectedFloor: FreeSpace, @unchecked Sendable {
           pose: f.pose, telemetry: f.telemetry, pictureAt: 2 + t, space: floor,
           appAt: 2 + t, returnSeconds: 0)
         if let pitch = d.gimbalPitch { command = pitch }
+        now += d.sticks.up * (profile.fullStick?.up ?? 0) / 20
         if d.action == .land {
           landed = d.mapOnly && d.helpReason == nil
           break
@@ -129,7 +132,7 @@ private final class ProjectedFloor: FreeSpace, @unchecked Sendable {
   }
 }
 
-@Test func joinedHighLookRetriesBoundedly() {
+@Test func joinedHighLookHappensOnce() {
   var f = Fixture()
   f.prime()
   f.showPad = false
@@ -143,7 +146,7 @@ private final class ProjectedFloor: FreeSpace, @unchecked Sendable {
     if steep && !previous { looks += 1 }
     previous = steep
   }
-  #expect(looks >= 2 && looks <= 3)
+  #expect(looks == 1)
 }
 
 @Test func joinedTypicalProjectionFitsOnlyAtHeight() {
@@ -163,18 +166,24 @@ private final class ProjectedFloor: FreeSpace, @unchecked Sendable {
     f.telemetry.height = height
     f.showPad = false
     f.wish.phase = .land
-    let pitch = f.step(0.5).gimbalPitch ?? 0
-    var image = PadImage(time: 2, position: [0,height-1,0])
+    var pitch = 0.0, at = 0.5
+    while pitch > -1.48 && at < 60 {   // two climbs that fail, then slowly down
+      at += 0.05
+      pitch = f.step(at).gimbalPitch ?? pitch
+    }
+    #expect(pitch == -1.48)
+    at += 1.05
+    var image = PadImage(time: at, position: [0,height-1,0])
     image.camera.rotation = [sin(pitch/2),0,0,cos(pitch/2)]
     image.frame.lens = profile.lens
     image.width = 0.70
     image.air = 3
     f.pose.camera = image.camera
-    f.pose.time = 2
+    f.pose.time = at
     f.telemetry.gimbalPitch = pitch
-    f.telemetry.receivedAt = 2.1
-    let d = f.core.step(now: 2.1, wish: f.wish, pose: f.pose, telemetry: f.telemetry,
-      pictureAt: 2, space: f.space, appAt: 2.1, returnSeconds: 1, landingView: image.match())
+    f.telemetry.receivedAt = at + 0.1
+    let d = f.core.step(now: at + 0.1, wish: f.wish, pose: f.pose, telemetry: f.telemetry,
+      pictureAt: at, space: f.space, appAt: at + 0.1, returnSeconds: 1, landingView: image.match())
     #expect((d.action == .land && !d.needsHelp) == (height == 1.9))
   }
 }
@@ -582,7 +591,9 @@ private func flicker(drift: Double, half: Double, minutes: Double = 10, seed: UI
       // Standing still against the draught proves nothing to the controller, so
       // that steering is charged, and the charge ends in LAND before the wall.
       if half > 2 { #expect(far + drift * 3.2 + 0.1 < half && leans > 20 && fastest <= 0.2, "\(drift) \(far)") }
-      else if open { #expect(far < 0.55 && leans > 20 && fastest <= 0.2, "\(drift) \(far)") }
+      else if open {
+        #expect(far < 0.55 && leans > 20 && fastest <= 0.2, "\(drift) \(far)")
+      }
       else { #expect(leans == 0, "\(drift)") }
     }
   }
@@ -758,7 +769,9 @@ private func flicker(drift: Double, half: Double, minutes: Double = 10, seed: UI
         x += v / 20
       }
       // Steering hides the growing draught and is charged, until half a metre.
-      if open { #expect(land == nil || abs(x) + drift * 3.2 + 0.1 < 2.5, "\(drift) \(x)") }
+      if open {
+        #expect(land == nil || abs(x) + drift * 3.2 + 0.1 < 2.5, "\(drift) \(x)") 
+      }
       else { #expect(land != nil && abs(x) + drift * 3.2 + 0.1 < 1.2, "\(drift) \(x)") }
     }
   }

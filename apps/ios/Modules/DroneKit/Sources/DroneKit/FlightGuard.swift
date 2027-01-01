@@ -79,6 +79,9 @@ public struct FlightGuardCore: Sendable {
   public let padPicture: PadPicture
   private var looks = PadLooks()
   private var inspectionPitch: Double?
+  private var padWait: PadWait?
+  private var waiting = false
+  private var lastPitch: Double?
   private var descentProof: DescentProof?
   private var canConfirm = false
   private var boundary: MissionGuard
@@ -263,6 +266,8 @@ public struct FlightGuardCore: Sendable {
       // A nil pitch leaves the last command running on the aircraft.
       if inspectionPitch == nil { result.gimbalPitch = 0 }
       else if result.gimbalPitch == nil && looks.started != nil { result.gimbalPitch = 0 }
+      // The wait has one view, whatever the wish or the branch says.
+      if waiting, result.action == .none { result.gimbalPitch = inspectionPitch ?? 0 }
       if let pitch = result.gimbalPitch { result.gimbalPitch = max(pitch, tiltFloor) }
       if result.action == .land, firstLand == now, result.helpReason == nil,
         padPicture == .required, let view = landingView, let p = pose.body?.position,
@@ -276,6 +281,7 @@ public struct FlightGuardCore: Sendable {
       landApproved = vouched || command == .landHere
     case .none, .takeOff: break
     }
+    if let pitch = result.gimbalPitch { lastPitch = pitch }
     result.landSent = landSent
     result.landApproved = landApproved
     return result
@@ -503,17 +509,29 @@ public struct FlightGuardCore: Sendable {
     let takingOff = start != nil && !flying && !airborne
     let validFlight = flying || ground || (takingOff && motion && t.flight == .takingOff && t.motorsOn == true)
     let approach = max(profile.gimbalRange.lowerBound, min(profile.gimbalRange.upperBound, -50 * Double.pi / 180))
+    // A landing that waits for proof or for a person. An interrupted tick
+    // or a hover in between does not end it. Flying on does.
+    let final = wish.phase == .land || wish.phase == .done || landing != nil
+      || seeking != nil || command == .stop || command == .land || command == .groundClear
+    waiting = profile.simulated && flying && start != nil && final && !emergency && !landSent
+    if let p = pose.body?.position, tracked, padWait?.left(p) == true { padWait = nil }
+    if !final, wish.phase != .hover { padWait = nil }
+    if cameraFlight && cameraInterrupted { padWait?.interrupted() }
     if motion, tracked, !coarse, !needsVisualLock {
       inspectionPitch = approach
-      if profile.simulated, flying, let p = pose.body?.position, let home = launch {
+      if waiting, let p = pose.body?.position {
+        var wait = padWait ?? PadWait(from: pose.time, at: p, pitch: lastPitch ?? t.gimbalPitch ?? 0)
+        let high = t.height.map { (1.2...2.2).contains($0) } == true && fresh(pose.time, 0.15)
+        inspectionPitch = wait.look(pose.time, held: firstFix ?? pose.time,
+          goal: high ? profile.gimbalRange.lowerBound : approach, steep: high)
+        padWait = wait
+      } else if profile.simulated, flying, let p = pose.body?.position, let home = launch {
         let overPad = hypot(p.x - home.x, p.z - home.z) <= 0.1
         let arriving = overPad && wish.phase == .goHome && wish.velocity.length <= 0.03
           && (wish.gimbalPitch ?? 0) < -55 * .pi / 180
-        let final = wish.phase == .land || wish.phase == .done || landing != nil
-          || seeking != nil || command == .stop || command == .land
-        if fresh(pose.time, 0.15), let h = t.height, (1.2...2.2).contains(h),
-          // A look on the way down shows nothing. Do not spend it.
-          (arriving || final), tiltFloor <= profile.gimbalRange.lowerBound, looks.request(time: time, position: p, final: final) {
+        // A look on the way down shows nothing. Do not spend it.
+        if fresh(pose.time, 0.15), let h = t.height, (1.2...2.2).contains(h), arriving,
+          tiltFloor <= profile.gimbalRange.lowerBound, looks.request(time: time, position: p, final: false) {
           inspectionPitch = profile.gimbalRange.lowerBound
         }
       }
@@ -934,6 +952,7 @@ public struct FlightGuardCore: Sendable {
       climbs.rose(at: time)
       // All looks belong to the height that can prove the pad.
       looks = PadLooks()
+      padWait = nil
       look = nil
       return Decision(reason: reason, sticks: Sticks(right: v.x / full.right,
         up: v.y / full.up, forward: -v.z / full.forward, turn: 0),
@@ -1368,6 +1387,44 @@ private struct PadClimbs: Sendable {
     last = time
   }
   mutating func arrived() { started = nil }
+}
+
+/// One look at the pad while a landing waits for proof or a person. Keep the
+/// view it came with for one firm second, tilt slowly, look for a second, then
+/// stay level. A loss on the way down spends the look: starting over after
+/// every short gap is what made the camera nod and lose the place again.
+private struct PadWait: Sendable {
+  private let start: Double
+  private let origin: SIMD3<Double>
+  private let pitch: Double
+  private var tilting: Double?
+  private var seen: Double?
+  private var done = false
+  private var level = false
+
+  init(from time: Double, at p: SIMD3<Double>, pitch: Double) {
+    start = time
+    origin = p
+    self.pitch = pitch
+  }
+  func left(_ p: SIMD3<Double>) -> Bool { hypot(p.x - origin.x, p.z - origin.z) > 0.4 }
+  mutating func interrupted() {
+    if tilting != nil { done = true }
+    level = true
+  }
+  mutating func look(_ now: Double, held since: Double, goal: Double, steep: Bool) -> Double {
+    if done { return 0 }
+    let from = level ? 0 : pitch
+    let firm = max(since, start) + FlightGuardCore.firmSeconds
+    guard now >= firm else { return from }
+    tilting = tilting ?? now
+    let target = max(goal, from - FlightGuardCore.tiltRate * (now - firm))
+    if target <= goal, steep {
+      seen = seen ?? now
+      if now - (seen ?? now) >= 1 { done = true }
+    }
+    return target
+  }
 }
 
 /// Three one-second exposures per pad visit, two seconds between looks
