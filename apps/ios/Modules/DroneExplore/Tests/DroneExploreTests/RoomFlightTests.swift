@@ -94,3 +94,21 @@ extension RoomFlightTests {
     #expect(planner.overview(RoomSketch(), map: map, seconds: 1) == nil)
   }
 }
+
+extension RoomFlightTests {
+  @Test func groupedCoverageSpendsThreeBaselinesBeforeInfill() throws {
+    let tour = try makePlan()
+    let map = Volume(space: world.space, launch: world.launch.position)
+    let route = try #require(tour.plan(RoomSketch(),map:map))
+    let groups = tour.groups(route.views, allowed: { $0.x <= 0 })
+    #expect(groups.count == 3)
+    #expect(Set(groups.map(\.position)).count == 3)
+    for group in groups {
+      #expect(group.position.x <= 0)
+      let aims = group.sweep(start:0, pitch:0)
+      #expect(aims.allSatisfy { $0.position == group.position && profile.gimbalRange.contains($0.pitch) })
+      #expect(aims.contains { $0.pitch > 0 } && aims.contains { $0.pitch < 0 })
+    }
+    #expect(tour.groups(route.views, allowed:{ _ in false }).isEmpty)
+  }
+}
