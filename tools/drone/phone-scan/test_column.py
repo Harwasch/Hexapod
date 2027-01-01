@@ -44,3 +44,14 @@ def test_full_prism_counts_faces_and_excludes_floor():
     assert requested(row,[0,0.032,0]) == (range(-1,2),range(1,10),range(-1,2))
     with pytest.raises(ValueError):
         requested(row[:-1]+[0.001],[0,0.032,0])
+
+
+def test_column_cannot_grant_a_missing_or_wider_request(tmp_path):
+    d = tmp_path / "homes-1"
+    d.mkdir()
+    (d/"ticks.jsonl").write_text(json.dumps({"truth":[2,0.032,-5]}))
+    (d/"sweeps.txt").write_text("1 2.033 0.048 -5.002 0.13 0.06 0.3 0 0 0 0.54 0.501 0.54 1.32\n2 2 0 -5 0.13 0.06 0.3 0 0 0 2 2 2 1.32\n")
+    (tmp_path / "homes-2").mkdir()
+    (tmp_path / "homes-2/sweeps.txt").touch()
+    sizes = owner.requests(tmp_path)
+    assert sizes == {"homes-1":[0.58,1.84]}

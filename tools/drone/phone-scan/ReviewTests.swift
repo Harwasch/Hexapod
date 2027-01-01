@@ -80,3 +80,27 @@ private func reviewed(_ c: LaunchReviewContext, missing: Bool = false) -> Launch
     #expect(!SimulatedReviewGate(c).take(receipt,current:changed,at:i == 7 ? 6.2 : 3.2))
   }
 }
+
+@Test func inspectionMovement() throws {
+  let world = SimulatedWorld(home:1,seed:901)
+  for h in [0.4,0.70,0.81,0.91] {
+    for style in ReviewPath.Style.allCases where h == 0.81 || style == .standard || style == .short || style == .child {
+      var c = context()
+      let top = h == 0.4 ? 1.70 : h+1.23
+      c.column = LaunchColumn(pad:world.launch.position,halfWidth:h,top:top,rise:1.32)!
+      let path = ReviewPath(style:style,half:h,top:top)
+      for photos in [false,true] {
+        let trial = SimulatedInspection.run(world,c,path:path,pictures:photos)
+        let count = trial.review.points.count
+        print("motion",style.rawValue,h,photos,path.duration,count,trial.body.count,
+          trial.geometry.union(trial.body).count,trial.witnessed.count,trial.review.missing.count,
+          trial.usable,trial.count,trial.worst,trial.alarm,trial.terminal)
+        #expect(trial.body.isDisjoint(with:trial.witnessed))
+        #expect(count == trial.body.count+trial.witnessed.count+trial.review.missing.count)
+        if [.half,.away,.beside,.hurry,.dark].contains(style) {
+          #expect(trial.review.confirm(c,at:path.duration) == nil)
+        }
+      }
+    }
+  }
+}

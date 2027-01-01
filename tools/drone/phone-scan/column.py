@@ -63,7 +63,7 @@ def run():
     else:
         batch.compile_pilot(folder, refs, None)
     if a.confirm:
-        sizes = json.dumps(owner.limits(a.confirm))
+        sizes = json.dumps(owner.requests(a.confirm))
         (folder/"sizes.json").write_text(sizes)
         os.environ.update(TEST_CONFIRMED="yes", TEST_SIZES=sizes)
         meta=folder/"refs.json"
