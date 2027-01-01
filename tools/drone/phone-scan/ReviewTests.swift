@@ -104,3 +104,16 @@ private func reviewed(_ c: LaunchReviewContext, missing: Bool = false) -> Launch
     }
   }
 }
+
+@Test func launchReviewScreen() {
+  let c = context()
+  let unfinished = reviewed(c,missing:true)
+  #expect(unfinished.state(at:3.1).line == nil)
+  #expect(!unfinished.missing.isEmpty)
+  let full = reviewed(c)
+  #expect(full.state(at:3.1).line == "Air above clear?")
+  #expect(full.confirm(c,at:3.1) != nil)
+  #expect(full.state(at:3.2).line == "Confirmed")
+  full.invalidate(.objection)
+  #expect(full.state(at:3.3).line == "Clear this and repeat")
+}
