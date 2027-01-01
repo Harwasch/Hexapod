@@ -6,15 +6,16 @@ import Foundation
 @testable import DroneSupport
 
 /// PhoneFlight loss <site> <folder> <python> <codec.py>, called like the harness and with the same
-/// SORTIE_ variables: one battery of the app's own loop, from the slide to the ground.
+/// SORTIE_ variables: one battery of the app's own loop, from the slide to the ground. `harness`
+/// instead of `loss` flies the harness's loop with the same guard, explorer and home.
 @main struct PhoneFlight {
   private final class End: @unchecked Sendable { var done = false }
 
   static func main() {
     setenv("SORTIE_DIRECTION", "1", 1)
     let args = CommandLine.arguments
-    guard args.count == 6, args[1] == "loss" else {
-      quit("loss <site> <folder> <python> <codec.py>")
+    guard args.count == 6, ["loss", "harness"].contains(args[1]) else {
+      quit("loss|harness <site> <folder> <python> <codec.py>")
     }
     let time = VirtualTime.shared
     time.take()
@@ -25,9 +26,13 @@ import Foundation
         let site = try Site(
           args[2], seed: env["SORTIE_SEED"].flatMap(UInt64.init) ?? 2,
           layout: env["SORTIE_LAYOUT"].flatMap(Int.init) ?? 1)
-        let flight = try await Rig(
-          site, directory: args[3], python: args[4], script: args[5], time)
-        try await flight.run()
+        if args[1] == "harness" {
+          try await LossFlight(site, directory: args[3], python: args[4], script: args[5]).run()
+        } else {
+          let flight = try await Rig(
+            site, directory: args[3], python: args[4], script: args[5], time)
+          try await flight.run()
+        }
       } catch { quit("\(error)") }
       end.done = true
     }
