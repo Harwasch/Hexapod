@@ -83,7 +83,10 @@ private func target(
         var d = frames[i].depth
         let t = Double(6 - i)
         if ["scale1", "scale2", "combined"].contains(attack) {
-          d.camera.position *= attack == "scale1" ? 1.01 : 1.02
+          // Keep the pad fixed. Scaling about the first camera instead would
+          // test only the short track and erase the common placement error.
+          let factor = attack == "scale1" ? 1.01 : 1.02
+          d.camera.position = pad + (d.camera.position - pad) * factor
         }
         if ["drift", "combined"].contains(attack) {
           d.camera.position += t * P(0.002, -0.001, 0.0005)
