@@ -18,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import activity
+import ceilings
 import doors
 import draught as air
 import ends
@@ -170,6 +171,7 @@ def fly(
     thin="dark",
     people=None,
     scan_person=None,
+    ceiling=None,
     draught=None,
     draught_start=None,
     draught_direction=None,
@@ -207,7 +209,30 @@ def fly(
         story or survey or site not in {"home", "homes", "doorway", "lowlight", "glass"}
     ):
         raise ValueError("The scripted owner needs a guarded room flight")
+    ceiling_record = None
+    if ceiling:
+        if (
+            ceiling not in ceilings.ARMS
+            or site not in ("home", "homes")
+            or any((story, owner, residual, people, land_person not in ("none", None)))
+        ):
+            raise ValueError(
+                "Ceiling requires an unoccupied simulated home with no landing answer"
+            )
+        ceiling_record = {
+            "ceiling": ceilings.label(ceiling),
+            "seconds": seconds,
+            "walls": walls,
+            "readings": readings,
+            "scan": scan_person,
+            "thin": thin,
+            "landing": land_person,
+        }
+    if folder.exists() and treatment(folder, "ceiling", None) != ceiling_record:
+        raise ValueError("Use a fresh directory for a different ceiling")
     if (folder / "outcome.json").exists():
+        if ceiling:
+            return folder
         if treatment(folder, "people-script", None) != script_people:
             raise ValueError("Use a fresh directory for different people")
         if treatment(folder, "scan-person", None) != scan_person:
@@ -248,6 +273,7 @@ def fly(
         OPENBLAS_NUM_THREADS="1",
     )
     for field in (
+        "CEILING",
         "REPLAY",
         "STORY",
         "ARCHIVE",
@@ -259,6 +285,9 @@ def fly(
         "DRAUGHT",
     ):
         env.pop("SORTIE_" + field, None)
+    if ceiling:
+        env["SORTIE_CEILING"] = ceiling
+        (folder / "ceiling.json").write_text(json.dumps(ceiling_record))
     if script_people:
         env["SORTIE_PEOPLE"] = script_people
         (folder / "people-script.json").write_text(json.dumps(script_people))
@@ -286,6 +315,9 @@ def fly(
         else ["loss", site]
     )
     with (folder / "worker.log").open("wb") as log:
+        if ceiling:
+            log.write((ceilings.label(ceiling) + "\n").encode())
+            log.flush()
         code = subprocess.run(
             [out / "pilot", *command, folder, sys.executable, HERE / "codec.py"],
             env=env,
@@ -294,7 +326,16 @@ def fly(
             stderr=log,
             check=False,
         ).returncode
-    print("ended", folder.name, code, "walls", walls, flush=True)
+    if ceiling:
+        ceilings.seal(folder, ceiling)
+    print(
+        ceilings.label(ceiling) + " ended" if ceiling else "ended",
+        folder.name,
+        code,
+        "walls",
+        walls,
+        flush=True,
+    )
     return folder
 
 
@@ -714,6 +755,7 @@ def main():
             "--" + flag, dest=name, default=None if name == "S" else "HEAD"
         )
     landing_options(parser)
+    parser.add_argument("--ceiling", choices=ceilings.ARMS, help=ceilings.WARNING)
     parser.add_argument("--jobs", type=int, default=len(os.sched_getaffinity(0)))
     parser.add_argument("--docker", metavar="IMAGE", help="build with this Swift image")
     parser.add_argument(
@@ -809,6 +851,18 @@ def main():
         parser.error("--scan-person needs a guarded battery")
     if not (survey or straight) and args.scan_person is None:
         args.scan_person = "follow"
+    if args.ceiling:
+        if any(k.split(":")[0] not in ("home", "homes") for k in keys) or any(
+            (
+                args.people,
+                args.owner,
+                args.draught,
+                args.land_person not in (None, "none"),
+            )
+        ):
+            parser.error("Use --ceiling with unoccupied homes and --land-person none")
+        args.land_person = "none"
+        args.S = args.S or wall_mode.SIMULATOR
     select_landing(parser, args, guarded=not (survey or straight))
     try:
         residual = air.parse(args.draught, args.draught_start, args.draught_direction)
@@ -866,6 +920,7 @@ def main():
                     thin=args.thin,
                     people=args.people,
                     scan_person=args.scan_person,
+                    ceiling=args.ceiling,
                     draught=args.draught,
                     draught_start=args.draught_start,
                     draught_direction=args.draught_direction,
@@ -873,6 +928,8 @@ def main():
                 keys,
             )
         )
+    if args.ceiling:
+        sys.exit(ceilings.report(out, keys, args.ceiling))
     sys.exit(report(out, keys, args.stall))
 
 

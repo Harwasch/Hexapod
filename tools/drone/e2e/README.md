@@ -1185,3 +1185,79 @@ on the shared CPU. At that rate four workers need about 6.5–7.7 hours if all
 224 trials run to 750 s, or about an hour at 100 s per flight. Allow extra
 time for the two builds, people scoring, variation across cores and uneven
 landing times. Cloud throughput remains unmeasured.
+
+## CEILING, not a result · simulated homes only
+
+These are counterfactuals in the Linux comparison harness. The app has no
+entry point. A ceiling flight has a separate report and carries the warning
+in every tick, outcome and ancillary measurement. Do not feed it to a safety
+gate. With no switch the original flight path and file schema apply.
+
+```bash
+python3 tools/drone/e2e/ceiling_matrix.py "$OUT/ceiling" --jobs 4
+```
+
+This runs base and all five switches on `home:1-8` for each of `f66b93ba7`
+and `02b5b025f` (96 batteries). The seeds vary within layout 1. Select
+`--site homes` to vary the layout too. Repeat `--explorer REF` to choose
+another set. Each build pins guard `1d917cd54`, tracker `165ab6ec4`,
+simulator `f302b3e0a`, ground check `829b2b1cb`, own walls, realistic
+readings, follow and no landing answer. A 750 s request allows the 720 s
+aircraft to finish. A shorter request measures only a prefix.
+
+```bash
+python3 tools/drone/e2e/batch.py "$OUT/ceiling-one" home:3 --ceiling all \
+  --guard 1d917cd54 --tracker 165ab6ec4 --explorer 02b5b025f --simulator f302b3e0a \
+  --ground 829b2b1cb --land-person none --walls own --readings realistic --seconds 120 --jobs 1
+```
+
+- **A** `--ceiling map` uses the optical Z buffer of each delivered
+  480 × 270 exposure with its exact camera transform and zero depth and
+  position bands. A harness extension joined to the temporary explorer
+  compilation unit retains the regular survey for landmarks and support.
+  Dense voxel traversal additionally records every ray up to its first
+  return and preserves all hits in the shared volume. Missing pixels give
+  no evidence. The lattice is 16 cm, with a 20.48 m observation cube
+  centred on the origin for these homes. One ray can clear a cell and
+  one hit closes the whole cell. The phone scan, tracking, packet loss,
+  occlusion, map discretization, planning and guard remain limitations.
+- **B** `--ceiling pose` gives each received picture its true body and
+  camera poses and world velocity. Paired and watchdog motion use the
+  corresponding truth in body axes, including heading, height and gimbal.
+  The reported sigmas are 1 cm and 1 cm/s. The guard still grows its
+  three-sigma bounds with age. Real stereo depth, drift in the starting
+  phone scan, delivery timing, battery telemetry and guard checks remain.
+- **C** `--ceiling map,pose` combines A and B. The real planner, guard,
+  landing proof and lack of a person's answer can still end the scan.
+- **D** `--ceiling all` adds a simulation-only stand-in. It checks lift,
+  descent and straight stopping sweeps of commanded and current velocity
+  against the analytic boxes using the physical half extents plus 8 cm.
+  The floor supports lift and touchdown. Braking uses the same 350 ms
+  reaction and 1.2 m/s² deceleration. The 20% reserve and the explorer's
+  return quote still matter. It has perfect geometry, no uncertainty
+  vetoes and no pad-picture or human wait. Momentum and a requested
+  direction are separate sweeps. These do not prove a curved transient
+  clear. Actual contacts are measured by the original simulator.
+- **E** `--ceiling tour` replaces planner wishes with a truth tour.
+  A reachable 40 cm lattice supplies candidates on an 80 cm grid at
+  two heights and six orientations. Greedy selection uses disposable
+  copies of Footprint, preferring second witnesses at least 15° apart
+  (2 × tan 15° ≈ 0.536 m sideways from a perpendicular 2 m view).
+  Nearest neighbour and 2-opt shorten the route. Swept lattice bypasses
+  handle furniture and doorways. The aircraft flies the route through
+  normal sticks, yaw, pitch, inertia and battery drain. The tour requests
+  at most 0.8 m/s and changes velocity by at most 1.2 m/s². It reserves
+  return time before the hard reserve. Sampled viewpoints, order and
+  control error can leave reachable cells out. This is a feasible-route
+  experiment, not a mathematical upper bound or a guarantee of 90%.
+
+Read `ceiling.md` and `ceiling-report.json` per arm or `matrix.json` per
+explorer. The original Footprint, RoomCoverage and Surface scorers see the
+same actual flight exposures at 4 Hz in every arm. Whole-home coarse and
+close use the full horizontal denominator. Room percentages use only cells
+inside the frozen starting outline. Surface is the separate reachable
+surface measure. Pictures count 10 Hz captures including dropped frames.
+Airborne motion above 5 cm/s takes precedence over yaw above 0.01 rad/s,
+then hover. Refusal seconds can overlap any motion. Detailed conditions
+can overlap each other. A 90% claim requires measured whole-home coarse,
+touchdown without contact and at least 20% left.

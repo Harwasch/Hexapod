@@ -22,3 +22,14 @@ OpticalStats exposeRGB(Optics, const float *matrix, const float *depth,
 #ifdef __cplusplus
 }
 #endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+// Simulator only. Grid 128^3, centred at the pad. Emit each changed index
+// once per transition (unknown to clear or either to permanently occupied).
+int ceilingRays(const float *z, int w, int h, const double *basis,
+                uint8_t *grid, int32_t *changed, int capacity);
+#ifdef __cplusplus
+}
+#endif

@@ -54,6 +54,9 @@ final class DirectionLog {
   }
 
   struct Tick: Encodable {
+    var ceiling: String?
+    var tourIndex: Int?
+    var trueYaw: Double?
     #if SORTIE_DRAUGHT
       var draught, draughtDisplacement, movement: P?
       var contact: Bool?
@@ -129,6 +132,7 @@ final class DirectionLog {
   func append(
     _ input: GuardInputs, i: Int, n: Int?, state: SimulationState, wish: FlightWish,
     decision: FlightGuardCore.Decision, refusal: Refusal?, explorer: isolated DroneExplorer,
+    ceiling: Ceiling?, tourIndex: Int?, tourReturning: Bool?,
     descent: LandingAudit?,
     paired: Telemetry?, exposure: Exposure?, estimate: PoseEstimate?,
     pictureFlight: Telemetry.Flight?, coarse: Double, close: Double, surface: Double
@@ -193,7 +197,7 @@ final class DirectionLog {
       routeCount: (view.descendant("path") as? [P])?.count,
       arc: view.descendant("sweep") as? Double, regroup: flag(view, "regroup"),
       seeking: explorer.seekingLock,
-      returning: flag(view, "returning")
+      returning: tourReturning == true || flag(view, "returning")
         || (view.descendant("pass", "some", "returning") as? Bool == true),
       pad: flag(view, "inspectingPad"), waiting: (drift?.descendant("waiting") as? Double) != nil,
       expired: drift.map { flag($0, "expired") } ?? false,
@@ -236,7 +240,12 @@ final class DirectionLog {
         previousPosition = p
       }
     #endif
-    if decision.reason == .blocked {
+    if let ceiling {
+      sample.ceiling = ceiling.label
+      sample.tourIndex = tourIndex
+      sample.trueYaw = state.truth.body.headingInMap
+    }
+    if decision.reason == .blocked && ceiling?.standIn != true {
       let row = try Veto(i, input, wish, refusal, history: history)
       var detail = try encoder.encode(row)
       detail.append(10)

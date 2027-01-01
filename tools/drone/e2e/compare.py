@@ -26,6 +26,8 @@ HERE = Path(__file__).resolve().parent
 MODULES = Path("apps/ios/Modules")
 HARNESS = (
     "Loss",
+    "Ceiling",
+    "Tour",
     "LandingPerson",
     "ScanPerson",
     "PeopleAudit",
@@ -338,6 +340,16 @@ def build(work, tracker, explorer, output, guard=None, *, ground=None, owner=Fal
     if ground is None and (root / "DroneTrack/LandingHistory.swift").exists():
         ground = tracker
     flags = wire(root, ground)
+    # Join the harness adapter only to the disposable build. The original
+    # module files and the app have no ceiling entry point.
+    entry = root / "DroneExplore/Explorer.swift"
+    if (
+        "private var survey: Survey?" in entry.read_text()
+        and (root / "Compare/Ceiling.swift").exists()
+    ):
+        with entry.open("a") as joined:
+            joined.write("\n" + (HERE / "benchmark/CeilingMap.swift").read_text())
+        flags.extend(["-Xswiftc", "-DSORTIE_CEILING"])
     world = (root / "DroneSimulated/World.swift").read_text()
     if (root / "DroneSimulated/People.swift").exists():
         flags.extend(["-Xswiftc", "-DSORTIE_PEOPLE"])

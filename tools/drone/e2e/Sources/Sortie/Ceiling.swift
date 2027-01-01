@@ -1,0 +1,130 @@
+import COptics
+import DroneSimulated
+import Foundation
+@testable import DroneExplore
+@testable import DroneKit
+
+// Only the Linux comparison executable instantiates this. A missing mode
+// must preserve every ordinary sensor, decision and serialized field.
+enum Ceiling: String {
+  case map, pose, both = "map,pose", all, tour
+  static let warning = "CEILING, not a result"
+  var depth: Bool { self != .pose }
+  var fix: Bool { self != .map }
+  var standIn: Bool { self == .all || self == .tour }
+  var label: String { Self.warning + " · " + rawValue }
+
+  static func selected() throws -> Self? {
+    let env = ProcessInfo.processInfo.environment
+    guard let value = env["SORTIE_CEILING"] else { return nil }
+    #if SORTIE_CEILING
+      guard env["SORTIE_DIRECTION"] == "1", let arm = Self(rawValue: value) else {
+        throw DroneFailure.refused("Invalid simulation ceiling")
+      }
+      return arm
+    #else
+      throw DroneFailure.refused("Ceiling requires the comparison target")
+    #endif
+  }
+
+  static func estimate(_ e: Exposure, time: Double) -> PoseEstimate {
+    PoseEstimate(time: time, state: .locked, body: e.body, camera: e.camera,
+      velocity: e.velocity, error: 0.01, confidence: 1, velocityError: 0.01)
+  }
+
+  static func motion(_ t: Telemetry, at e: Exposure) -> Telemetry {
+    var t = t
+    let yaw = e.body.headingInMap
+    let v = e.velocity
+    t.velocity = P(cos(yaw)*v.x + sin(yaw)*v.z, v.y, -sin(yaw)*v.x + cos(yaw)*v.z)
+    t.height = e.body.position.y - e.world.launch.position.y
+    t.attitude = [0, yaw, 0]
+    t.gimbalPitch = asin(max(-1, min(1, e.camera.worldRate([0, 0, -1]).y)))
+    return t
+  }
+}
+
+final class CeilingRays {
+  private var grid = [UInt8](repeating: 0, count: 128 * 128 * 128)
+  private var edits = [Int32](repeating: 0, count: 262144)
+  private(set) var hits = Set<Key>()
+  private(set) var pixels = 0
+
+  func integrate(_ d: DepthView) throws -> [Key] {
+    guard d.width == 480, d.height == 270, d.metres.count == d.width * d.height,
+      d.relativeError == 0, d.positionBound == 0, d.lens == SimulatedWorld.lens
+    else { throw DroneFailure.refused("Expected full camera depth") }
+    let q = d.camera, lens = d.lens
+    let dx = q.worldRate([1,0,0]) / (Double(d.width) * lens.fx)
+    let dy = q.worldRate([0,-1,0]) / (Double(d.height) * lens.fy)
+    let start = q.worldRate([0,0,-1]) + dx * (0.5 - Double(d.width) * lens.cx)
+      + dy * (0.5 - Double(d.height) * lens.cy)
+    let basis = [q.position, start, dx, dy].flatMap { v in
+      [v.x / Key.size, v.y / Key.size, v.z / Key.size]
+    }
+    let capacity = Int32(edits.count)
+    let count = ceilingRays(d.metres, Int32(d.width), Int32(d.height), basis, &grid, &edits, capacity)
+    guard count >= 0 else { throw DroneFailure.refused("Dense map overflow") }
+    pixels += d.metres.count
+    var clear = [Key]()
+    for i in edits.prefix(Int(count)) {
+      let key = Key((i >> 14) - 64, ((i >> 7) & 127) - 64, (i & 127) - 64)
+      if grid[Int(i)] == 2 { hits.insert(key) } else { clear.append(key) }
+    }
+    return clear
+  }
+}
+
+// The stand-in tests the physical hull in the pinned, level home plant.
+struct TrueGuard {
+  typealias Decision = FlightGuardCore.Decision
+  let world: SimulatedWorld
+  var profile: DroneProfile { SimulatedWorld.profile }
+  var hull: P { profile.halfExtents + 0.08 }
+
+  func cuts(_ a: P, _ b: P, support: Bool = false) -> Bool {
+    if !support && min(a.y,b.y) <= hull.y { return true }
+    return world.boxes.dropFirst().contains {
+      $0.intersects(from: a, to: b, halfExtents: hull)
+    }
+  }
+
+  func stopping(_ p: P, _ v: P) -> P {
+    p + v * (0.35 + v.norm / (2 * profile.fullStick!.braking!))
+  }
+
+  func decide(_ wish: FlightWish, at e: Exposure, flight: Telemetry.Flight,
+    launch: Bool, depleted: Bool = false) -> Decision {
+    let p = e.body.position
+    let rates = profile.fullStick!
+    switch flight {
+    case .grounded:
+      guard launch else { return Decision(reason: .grounded) }
+      let end = p + P(0, rates.takeOffExcursion!, 0)
+      return cuts(p, end, support: true) ? Decision(reason: .blocked)
+        : Decision(reason: .takingOff, action: .takeOff)
+    case .takingOff: return Decision(reason: .takingOff)
+    case .landing: return Decision(reason: .landed, landing: true)
+    default: break
+    }
+    if depleted || wish.phase == .land || wish.phase == .done {
+      let floor = P(p.x, profile.halfExtents.y, p.z)
+      if cuts(p, floor, support: true) { return Decision(reason: .blocked) }
+      return Decision(reason: depleted ? .battery : .explorer, action: .land, landing: true)
+    }
+    let yaw = e.body.headingInMap
+    var v = wish.velocity
+    let r = cos(yaw)*v.x + sin(yaw)*v.z
+    let f = sin(yaw)*v.x - cos(yaw)*v.z
+    let scale = max(1, v.norm / profile.speedCap, abs(r)/rates.right,
+      abs(f)/rates.forward, abs(v.y)/rates.up)
+    v /= scale
+    let pitch = wish.gimbalPitch.map { min(profile.gimbalRange.upperBound, max(profile.gimbalRange.lowerBound, $0)) }
+    if v.norm > 0 && (cuts(p, stopping(p,v)) || cuts(p, stopping(p,e.velocity))) {
+      return Decision(reason: .blocked, gimbalPitch: pitch)
+    }
+    let sticks = Sticks(right: r / (rates.right * scale), up: v.y / rates.up,
+      forward: f / (rates.forward * scale), turn: min(1, max(-1, wish.turn / rates.turn)))
+    return Decision(reason: .explorer, sticks: sticks, gimbalPitch: pitch)
+  }
+}

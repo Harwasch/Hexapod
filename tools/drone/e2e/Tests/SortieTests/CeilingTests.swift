@@ -1,0 +1,100 @@
+import DroneKit
+import Foundation
+import Testing
+@testable import DroneExplore
+@testable import DroneSimulated
+#if canImport(Compare)
+  @testable import Compare
+#else
+  @testable import Sortie
+#endif
+
+private func sample(_ p: P, yaw: Double = 0, v: P = .zero) -> Exposure {
+  let q = SimulatedWorld.pose(at: p, yaw: yaw)
+  return Exposure(time: 1, body: q, camera: q, velocity: v, world: SimulatedWorld(home: 1, seed: 3))
+}
+
+@Test func ceilingFullResolutionRetainsAThinHitAndLeavesItsShadowUnknown() async throws {
+  let e = sample([0,1.25,0])
+  var d = e.picture().depth
+  d.positionBound = 0
+  let rays = CeilingRays()
+  // An isolated off-stride pixel. The ordinary depth decimator skips it.
+  let index = 137 * 480 + 239
+  d.metres = Array(repeating: 0, count: 480 * 270)
+  d.metres[index] = 1
+  let clear = try rays.integrate(d)
+  #expect(rays.pixels == 129600 && rays.hits.count == 1)
+  let hit = Key(P(-0.0019, 1.24, -1))
+  #expect(rays.hits.contains(hit))
+  #expect(!clear.contains(Key(P(-0.003,1.24,-1.5))))
+  #expect(!clear.contains(Key(P(0,1.25,0.5))))
+  #if SORTIE_CEILING
+    let explorer = DroneExplorer()
+    let spin = SpinScan(vertices: [], triangles: [], keyframes: [], launch: e.world.launch)
+    try await explorer.begin(scan: spin, space: e.world.space, profile: SimulatedWorld.profile, resume: nil)
+    await explorer.ceilingObservation(d, clear: clear, hits: rays.hits)
+    let map = await explorer.freeSpace() as? Volume
+    #expect(map?.state(hit) == .solid)
+    #expect(map?.state(Key(P(-0.003,1.24,-1.5))) == .unknown)
+  #endif
+  d.time += 0.1
+  d.metres[index] = 2
+  let later = try rays.integrate(d)
+  #expect(!later.contains(hit) && rays.hits.contains(hit))
+  #if SORTIE_CEILING
+    await explorer.ceilingObservation(d, clear: later, hits: rays.hits)
+    let next = await explorer.freeSpace() as? Volume
+    #expect(next?.state(hit) == .solid)
+  #endif
+}
+
+@Test func ceilingPoseHasZeroResidualAndBothVelocityWitnessesAgree() throws {
+  let e = sample([0.1,1.2,0.3], yaw: 1.2, v: [0.25,0.03,-0.5])
+  let pose = Ceiling.estimate(e, time: 1.08)
+  let t = Ceiling.motion(Telemetry(receivedAt: 1.03, flight: .flying), at: e)
+  #expect(pose.body == e.body && pose.camera == e.camera && pose.velocity == e.velocity)
+  #expect(pose.error == 0.01 && pose.time == 1.08 && t.receivedAt == 1.03)
+  let local = try #require(t.velocity)
+  #expect((e.body.worldRate(local) - e.velocity).norm < 1e-12)
+  #expect(Ceiling.both.depth && Ceiling.both.fix && !Ceiling.both.standIn)
+  #expect(!Ceiling.map.fix && !Ceiling.pose.depth)
+}
+
+@Test func ceilingRefusesOnlyAnIntersectingPhysicalSweep() {
+  let e = sample([0,1.25,0])
+  let g = TrueGuard(world: e.world)
+  var count = 0
+  for v: P in [[0.1,0,0], [3,0,0], [0,-0.8,0], [0,0,0.5], [0,0,3]] {
+    let wish = FlightWish(phase: .explore, velocity: v)
+    let d = g.decide(wish, at: e, flight: .flying, launch: false)
+    let b = e.body.position + v * (0.35 + v.norm / 2.4)
+    let hit = e.world.boxes.contains {
+      $0.intersects(from: e.body.position, to: b, halfExtents: SimulatedWorld.profile.halfExtents + 0.08)
+    }
+    #expect((d.reason == .blocked) == hit)
+    if hit { count += 1 }
+  }
+  #expect(count > 0 && count < 5)
+}
+
+@Test func ceilingTourPlansClearLegsAndKeepsTimeToLand() throws {
+  let site = try Site("home", seed: 3)
+  let target = try #require(site.lot.confirmedByPersonPress(shown: site.lot, at: 0))
+  let mission = Mission(scan: [target], mayFly: [target], launches: [site.world.launch.position],
+    heightLimit: site.world.space.ceiling)
+  let plan = Footprint(site.world)
+  let tour = Tour(site.world, mission: mission, plan: plan)
+  let g = TrueGuard(world: site.world)
+  #expect(tour.views.count > 1 && plan.coarse == 0)
+  var p = tour.home
+  for b in tour.views.map(\.p) + [tour.home] {
+    for q in try #require(tour.route(p,b)) {
+      #expect(!g.cuts(p,q))
+      p = q
+    }
+  }
+  let returnWish = tour.wish(sample(tour.home), remaining: 34)
+  #expect(tour.returning && returnWish.phase == .land)
+  #expect(g.decide(returnWish, at: sample(tour.home), flight: .flying, launch: false).action == .land)
+}

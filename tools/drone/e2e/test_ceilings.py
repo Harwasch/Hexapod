@@ -1,0 +1,90 @@
+import json
+import subprocess
+
+import batch
+import ceilings
+import pytest
+
+
+def test_only_explicit_ceiling_reaches_the_pilot(tmp_path, monkeypatch):
+    monkeypatch.setenv("SORTIE_CEILING", "all")
+    seen = []
+
+    def launch(cmd, **kw):
+        seen.append(kw["env"].get("SORTIE_CEILING"))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(batch.subprocess, "run", launch)
+    ordinary = batch.fly(tmp_path, "home:1", 5)
+    assert not (ordinary / "ceiling.json").exists()
+    for n, mode in enumerate(ceilings.ARMS, 2):
+        key = f"home:{n}"
+        folder = batch.fly(tmp_path, key, 5, ceiling=mode)
+        for p in folder.iterdir():
+            assert ceilings.WARNING in p.read_text()
+        with pytest.raises(ValueError, match="ceiling"):
+            batch.fly(tmp_path, key, 5)
+    assert seen == [None, *ceilings.ARMS]
+    with pytest.raises(ValueError):
+        batch.fly(tmp_path, "home:1", 5, ceiling="all", land_person="yes:4")
+
+
+def test_shared_score_and_motion_clock_include_refusals_and_reserve(tmp_path):
+    folder = tmp_path / "home-3"
+    folder.mkdir()
+    data = {
+        "coarse": 0.92,
+        "close": 0.55,
+        "surface": 0.4,
+        "room": {"coarse": 0.93, "close": 0.56},
+        "time": 0.4,
+        "landed": True,
+        "launch": 0.25,
+        "truncated": False,
+        "contact": False,
+        "remaining": 71,
+        "shots": 2,
+        "last": "landed",
+        "ceiling": ceilings.label("tour"),
+    }
+    file = folder / "outcome.json"
+    file.write_text(json.dumps(data))
+    with (folder / "ticks.jsonl").open("w") as log:
+        for i, yaw in enumerate([0, 0.01, 0.01, 0.01]):
+            print(
+                json.dumps(
+                    {
+                        "i": i,
+                        "ceiling": data["ceiling"],
+                        "time": 0.25 + i * 0.05,
+                        "action": "none",
+                        "flight": "flying",
+                        "sticks": {"turn": 0},
+                        "coarse": 0.92,
+                        "reason": "blocked" if i == 0 else "explorer",
+                        "causes": ["edge"] if i == 0 else [],
+                        "truth": [0, 1, i * 0.01],
+                        "trueYaw": yaw,
+                        "rate": [0.1 if i == 2 else 0.05, 0, 0],
+                    }
+                ),
+                file=log,
+            )
+    assert not ceilings.report(tmp_path, ["home:3"], "tour")
+    value = json.loads((tmp_path / "ceiling-report.json").read_text())[0]
+    assert value["moving"] == value["turning"] == value["hovering"] == 0.05
+    assert value["refusals"] == {"blocked": 0.05} and value["conditions"] == {
+        "edge": 0.05
+    }
+    assert value["metres"] == pytest.approx(0.03)
+    assert value["close"] == data["close"] and value["room"] == data["room"]
+    assert value["batteriesTo90"] == 1
+    for failed in [
+        {"landed": False, "truncated": True},
+        {"contact": True},
+        {"remaining": 19},
+    ]:
+        file.write_text(json.dumps(data | failed))
+        assert ceilings.measure(folder, "tour")["batteriesTo90"] is None
+    with pytest.raises(ValueError, match="Mixed"):
+        ceilings.measure(folder, None)
