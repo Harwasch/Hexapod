@@ -252,6 +252,7 @@ private struct Outcome: Encodable {
 final class LossFlight {
   private let ceiling: Ceiling?
   private let rays: CeilingRays?
+  private var idealMotion = CeilingMotion()
   private var tour: Tour?
   private var history: TourHistory?
   private var sealedCells: Int?
@@ -452,7 +453,7 @@ final class LossFlight {
       room?.observe(exposure)
       surface?.observe(exposure)
     }
-    if rays != nil, frame != nil {
+    if rays != nil || ceiling == .distance, frame != nil {
       var depth = image.depth
       depth.positionBound = 0
       pending.last?.perfectDepth = depth
@@ -494,10 +495,11 @@ final class LossFlight {
   {
     let state = snapshot.state
     let arriving = pending.first?.due == i ? pending.removeFirst() : nil
-    var submitted: DepthView?
+    var submitted, mapped: DepthView?
     if let result, let item = arriving, let frame = item.frame {
       let estimate = ceiling?.fix == true
-        ? Ceiling.estimate(item.exposure, time: frame.time) : result.pose
+        ? Ceiling.estimate(item.exposure, time: frame.time, arriving: state.truth.velocity)
+        : result.pose
       item.row.fix = Fix(estimate, item.exposure, result.landmarks)
       latest =
         mode == .phone && !FlightSample.registered(estimate, frame: frame)
@@ -507,19 +509,23 @@ final class LossFlight {
         measured?.camera = item.exposure.camera
         measured?.positionBound = latest.positionBound(age: 0)
       }
-      submitted = item.perfectDepth ?? (mode == .legacy
+      submitted = (rays == nil ? nil : item.perfectDepth) ?? (mode == .legacy
         ? measured : FlightSample.registeredDepth(measured, pose: latest, frame: frame))
       try journey?.register(item.row.n, frame: frame, pose: latest, telemetry: item.row.telemetry)
-      if let submitted {
+      mapped = ceiling.map {
+        $0.mapped(submitted, ideal: item.perfectDepth, pose: latest, exposure: item.exposure,
+          frame: frame)
+      } ?? submitted
+      if let mapped {
         #if SORTIE_CEILING
           if let rays {
-            let clear = try rays.integrate(submitted)
-            explorer.ceilingObservation(submitted, clear: clear, hits: rays.hits)
-          } else { explorer.observe(submitted) }
+            let clear = try rays.integrate(mapped)
+            explorer.ceilingObservation(mapped, clear: clear, hits: rays.hits)
+          } else { explorer.observe(mapped) }
         #else
-          explorer.observe(submitted)
+          explorer.observe(mapped)
         #endif
-        try direction?.trace?.observe(submitted, at: i, index: item.row.n, space: explorer.freeSpace())
+        try direction?.trace?.observe(mapped, at: i, index: item.row.n, space: explorer.freeSpace())
       }
       if tour == nil, mode == .phone, let telemetry = item.row.telemetry {
         let asked = order.update(
@@ -545,7 +551,7 @@ final class LossFlight {
       #endif
     }
     let telemetry = ceiling?.fix == true
-      ? Ceiling.motion(state.telemetry, at: state.truth) : state.telemetry
+      ? idealMotion.replace(state.telemetry, at: state.truth) : state.telemetry
     let seconds = min(drone.profile.flightSeconds * (telemetry.batteryPercent ?? 100) / 100,
       drone.profile.flightSeconds - (state.now - (launch ?? state.now)))
     let available = seconds - max(15, drone.profile.flightSeconds * 0.2)
@@ -561,8 +567,8 @@ final class LossFlight {
     }
     let wish = order.wish
     let map = rays == nil ? (order.space ?? explorer.freeSpace()) : explorer.freeSpace()
-    if let submitted {
-      direction?.history?.accepted(submitted, map: map)
+    if let mapped {
+      direction?.history?.accepted(mapped, map: map)
     }
     let command: FlightGuardCore.OperatorCommand =
       scanReady && launch == nil && i >= 20 && latest.usableLock ? .takeOff : .none

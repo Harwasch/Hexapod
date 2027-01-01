@@ -7,7 +7,8 @@ from collections import Counter
 import exits
 
 WARNING = "CEILING, not a result"
-ARMS = ("map", "pose", "map,pose", "all", "tour")
+MATRIX = ("map", "pose", "map,pose", "all", "tour")
+ARMS = (*MATRIX, "distance", "mappose")
 
 
 def label(arm):

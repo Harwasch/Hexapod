@@ -67,7 +67,7 @@ def continue_tours(build, keys, pool):
     return failed
 
 
-def run(root, explorers, jobs, site):
+def run(root, explorers, jobs, site, arms=("base", *ceilings.MATRIX)):
     keys = [f"{site}:{i}" for i in range(1, 9)]
     incomplete = False
     for explorer in explorers:
@@ -83,17 +83,18 @@ def run(root, explorers, jobs, site):
         }
         batch.compile_pilot(build, refs, None, "own")
         with ThreadPoolExecutor(jobs) as pool:
-            for arm in (None, *ceilings.ARMS):
-                out = build / (arm or "base")
+            for name in arms:
+                arm = None if name == "base" else name
+                out = build / name
                 out.mkdir(exist_ok=True)
                 wall_mode.record(out, "own")
-                for name in ("pilot", "refs.json"):
-                    dest = out / name
+                for file in ("pilot", "refs.json"):
+                    dest = out / file
                     if dest.exists():
-                        if dest.read_bytes() != (build / name).read_bytes():
-                            raise ValueError(f"Different {name} in {dest}")
+                        if dest.read_bytes() != (build / file).read_bytes():
+                            raise ValueError(f"Different {file} in {dest}")
                     else:
-                        shutil.copy2(build / name, dest)
+                        shutil.copy2(build / file, dest)
                 futures = [
                     pool.submit(
                         batch.fly,
@@ -136,12 +137,22 @@ if __name__ == "__main__":
     )
     parser.add_argument("--jobs", type=int, choices=range(1, 5), default=4)
     parser.add_argument("--site", choices=("home", "homes"), default="home")
+    parser.add_argument(
+        "--arms",
+        nargs="+",
+        choices=("base", *ceilings.ARMS),
+        default=("base", *ceilings.MATRIX),
+        help="Arms in flying order, separated by spaces. Default: the original six.",
+    )
     args = parser.parse_args()
+    if len(set(args.arms)) != len(args.arms):
+        parser.error("Repeated arm")
     raise SystemExit(
         run(
             args.out.resolve(),
             args.explorer or ["f66b93ba7", "02b5b025f"],
             args.jobs,
             args.site,
+            args.arms,
         )
     )
