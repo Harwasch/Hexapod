@@ -66,3 +66,13 @@ def test_only_calibration_may_be_removed_from_byte_comparison(tmp_path):
     (old / "outcome.json").write_text('{"x":2}')
     with pytest.raises(ValueError, match="Different outcomes"):
         check_defaults.compare(old, new)
+
+
+def test_refused_ranch_has_zero_coverage_and_no_airborne_clearance(tmp_path):
+    (tmp_path / "exit").write_text("0")
+    out = dict(assumptions={"overrides": {}}, coarse=0, close=0, time=1, contact=False, landed=False)
+    (tmp_path / "outcome.json").write_text(json.dumps(out))
+    (tmp_path / "ticks.jsonl").write_text(json.dumps(dict(i=0, time=1, flight="grounded", minimum=0)))
+    row = sensitivity.observe(tmp_path, "ranch:1", "real", "default", {})
+    assert row["home_surface"] == 0
+    assert row["minimum"] is None and not row["launched"]

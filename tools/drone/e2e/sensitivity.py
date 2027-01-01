@@ -70,7 +70,14 @@ def observe(folder, site, arm, case, overrides):
             if home:
                 score = out["reachable"][scope][metric]["score"]
             else:
-                score = out[metric] if scope == "home" else None
+                # Large sites construct Surface lazily on the first flying
+                # tick. A refused takeoff has no exposures to credit.
+                if scope == "room":
+                    score = None
+                elif metric == "surface" and out.get("launch") is None:
+                    score = 0.0
+                else:
+                    score = out[metric]
             metrics[scope + "_" + metric] = score
     return dict(site=site, arm=arm, case=case, **metrics, refused=refused,
                 wrong=wrong, sure=sure, contact=out["contact"], minimum=min(gaps, default=None),
@@ -167,7 +174,10 @@ def run(root, seconds, jobs, proof):
                     tasks.append((task, site, arm, case, overrides))
         records = []
         for task, site, arm, case, overrides in tasks:
-            record = observe(task.result(), site, arm, case, overrides)
+            folder = task.result()
+            if rescore.load(folder, "outcome")["requestedSeconds"] != seconds:
+                raise ValueError(f"Different flight duration at {folder}")
+            record = observe(folder, site, arm, case, overrides)
             if record["assumptions"]["sha256"] != assumptions.settings()["sha256"]:
                 raise ValueError("Mixed inventories")
             records.append(record)
