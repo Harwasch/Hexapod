@@ -4,6 +4,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -14,6 +15,9 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+import aerial
+import aerial_fetch
+import build
 import compose
 import fetch
 import score
@@ -67,6 +71,51 @@ class RealTests(unittest.TestCase):
         for typ in [tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.FIFOTYPE]:
             with self.assertRaises(ValueError):
                 member("root/groundtruth.txt", typ)
+
+    def test_flight_allowlist(self):
+        self.assertEqual(
+            aerial_fetch.selected(zipfile.ZipInfo("tower/video.MP4")), "video.MP4"
+        )
+        self.assertIsNone(aerial_fetch.selected(zipfile.ZipInfo("tower/points3D.txt")))
+        for name in ["../video.MP4", "/video.MP4", "tower/../../video.MP4"]:
+            with self.assertRaises(ValueError):
+                aerial_fetch.selected(zipfile.ZipInfo(name))
+        link = zipfile.ZipInfo("tower/cameras.txt")
+        link.external_attr = 0o120777 << 16
+        with self.assertRaises(ValueError):
+            aerial_fetch.selected(link)
+
+    def test_flight_basis_and_no_geometry(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(aerial, "CLIP", Path(tmp)),
+        ):
+            (Path(tmp) / "images_30fps.txt").write_text(
+                "# COLMAP\n1 1 0 0 0 -2 4 0 0 00000030.png\n\n"
+            )
+            table = aerial.reference(30)
+            np.testing.assert_equal(table[0], [2, 2, -4, 0, 0, 0, 0, 1])
+            pose = np.array([[0.03, 0, 0, 0, 0, 0, 0, 1.0]])
+            ref = (np.zeros((1, 3)), Rotation.identity(1), np.ones(1, bool))
+            rec = SimpleNamespace(
+                seq="JB3D_tower",
+                indices=lambda _: np.array([0]),
+                times=np.array([2.0]),
+                pose=ref,
+                arrival=ref,
+                truth=None,
+            )
+            row = score.measure(
+                rec,
+                (False, False, False),
+                (set(), set()),
+                (pose, np.empty((0, 10)), np.empty((0, 4)), False),
+            )
+            summary = build.report(Path(tmp), [row])
+            self.assertEqual(summary[0]["verdict"], "POSE-PASS")
+            self.assertTrue(np.isnan(summary[0]["wrong"]))
+            self.assertEqual(summary[1]["name"], "outdoor")
+            self.assertEqual((Path(tmp) / "fit.csv").read_text(), "unavailable\n")
 
     def test_lens(self):
         a, b = tum.lens("1", False), tum.lens("1", True)

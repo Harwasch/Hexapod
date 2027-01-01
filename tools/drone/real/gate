@@ -12,4 +12,5 @@ mkdir -p "$TMPDIR"
 if [ ! -x "$env/bin/python" ]; then uv venv "$env" --python 3.12; fi
 uv pip install --python "$env/bin/python" -r requirements.txt >&2
 "$env/bin/python" -I fetch.py
+"$env/bin/python" -I aerial_fetch.py
 exec "$root/bin/compile" timeout 1700 "$env/bin/python" -I build.py "$@"

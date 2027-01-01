@@ -17,12 +17,16 @@ SIZES = {
     "1_rpy": 410268381,
     "1_desk": 344011403,
     "1_room": 782381450,
+    "1_desk2": 349445005,
+    "1_floor": 734599281,
     "3_nostructure_notexture_far": 194031752,
     "2_large_with_loop": 2854319051,
 }
 
 
 SHA256 = {
+    "1_desk2": "a569e4cb453a3cd9285bc985fcb109e65f055c75b33a4b155acd9a68d96b77d2",
+    "1_floor": "16f8e7f13e0fc3983711b5d9db8ee663c73a5e29225b64dbe5ccaa9257e082bb",
     "1_desk": "e983d6830916e66dc4a46a71368046b149b283de87769690e7aa4e0b9483530c",
     "1_room": "5ace47a1d2e53696bc939a84999293a04a7226958e848a609666691fd3cc38da",
     "1_rpy": "78103722a25873dbbb4de027eaa8c810a6382100691f02b6cf95c3adc91c4ac1",

@@ -15,6 +15,7 @@ for var in ["OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"]:
 import cv2
 import numpy as np
 
+import aerial
 import compose
 import fetch
 import score
@@ -42,6 +43,32 @@ def dump(path, rows):
 
 def report(folder, rows):
     summary, details, models = [], [], []
+    flights = [r for r in rows if r[0]["domain"] == "outdoor"]
+    rows = [r for r in rows if r[0]["domain"] != "outdoor"]
+    for row in flights:
+        data = score.stats([row])
+        data["verdict"] = (
+            "POSE-PASS"
+            if data["over_pct"] <= 0.3 and data["arrival_over_pct"] <= 0.3
+            else "FAIL"
+        )
+        for k in (
+            "wrong",
+            "spin_wrong",
+            "wrong_pct",
+            "surface",
+            "visible",
+            "opened",
+            "freed_pct",
+            "far",
+        ):
+            data[k] = np.nan
+        summary.append(
+            {"mode": row[0]["mode"], "scope": "seq", "name": row[0]["seq"]} | data
+        )
+    dump(
+        folder / "flight.csv", [r[0] | s for r, s in zip(flights, summary, strict=True)]
+    )
     for mode in sorted({r[0]["mode"] for r in rows}):
         group = [r for r in rows if r[0]["mode"] == mode]
         for field in ["seq", "domain"]:
@@ -63,6 +90,9 @@ def report(folder, rows):
         details.extend(
             key | item for item in score.split(np.concatenate((train, test)))
         )
+    summary.extend(
+        {**r, "scope": "domain", "name": "outdoor"} for r in summary[: len(flights)]
+    )
     dump(folder / "summary.csv", summary)
     dump(folder / "distances.csv", details)
     dump(folder / "fit.csv", models)
@@ -79,11 +109,15 @@ def benchmark(pairs):
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "refs.txt").write_text(track + "\n" + depth + "\n")
         runs[folder] = (exe, [])
-    for seq in fetch.SIZES:
+    for seq in [*fetch.SIZES, aerial.Tower.seq]:
         print("Preparing", seq, file=sys.stderr, flush=True)
         fetch.space(0)
-        recording = tum.Recording(seq)
-        refs = [score.cells(recording, mono) for mono in (False, True)]
+        if seq == aerial.Tower.seq:
+            recording = aerial.Tower()
+            refs = [(set(), set())] * 2
+        else:
+            recording = tum.Recording(seq)
+            refs = [score.cells(recording, mono) for mono in (False, True)]
         for folder, (exe, rows) in runs.items():
 
             def replay(flags, exe=exe, recording=recording, refs=refs):
@@ -92,10 +126,11 @@ def benchmark(pairs):
 
             with ThreadPoolExecutor(max_workers=4) as pool:
                 rows.extend(pool.map(replay, MODES))
-            dump(
-                folder / (seq + ".csv"),
-                [r[0] | score.stats([r]) for r in rows[-len(MODES) :]],
-            )
+            if recording.truth is not None:
+                dump(
+                    folder / (seq + ".csv"),
+                    [r[0] | score.stats([r]) for r in rows[-len(MODES) :]],
+                )
             print(
                 folder.name,
                 seq,
@@ -119,7 +154,7 @@ def benchmark(pairs):
                 f" {r['one_pct']:5.1f} {r['two_pct']:5.1f} {r['wrong']:4}/{r['free']:<4}"
                 f" {r['freed_pct']:5.1f} {r['verdict']}"
             )
-            bad |= r["verdict"] != "PASS"
+            bad |= r["verdict"] not in ("PASS", "POSE-PASS")
     return int(bad)
 
 

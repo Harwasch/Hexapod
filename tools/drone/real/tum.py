@@ -227,7 +227,9 @@ def grid_xy(feed):
 class Recording:
     def __init__(self, seq):
         self.seq = seq
-        self.pitch = np.radians({"1": -45, "2": 0, "3": -85}[seq[0]])
+        self.pitch = np.radians(
+            -85 if seq == "1_floor" else {"1": -45, "2": 0, "3": -85}[seq[0]]
+        )
         root = TUM / seq
 
         def paths(kind):
@@ -312,8 +314,12 @@ class Recording:
     def indices(self, feed):
         return self.sample if feed else np.arange(len(self.times))
 
+    def intrinsics(self, feed):
+        return lens(self.seq, feed), lens(self.seq, False)
+
     def send(self, out, feed, mono, speed):
         keys = self.keys[mono]
+        flight_lens, scan_lens = self.intrinsics(feed)
         images = self.feed if feed else self.raw
         out.write(
             doubles(
@@ -323,8 +329,8 @@ class Recording:
                 len(images),
                 self.pitch,
                 0.08 if mono else 0.02,
-                *lens(self.seq, feed),
-                *lens(self.seq, False),
+                *flight_lens,
+                *scan_lens,
             )
         )
         for key in keys:

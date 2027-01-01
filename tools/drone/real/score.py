@@ -12,7 +12,7 @@ from tum import cadence, lens
 LEVELS = [0.5, 0.68, 0.95, 0.99, 1.0]
 GAPS = [0.15, 0.25, 0.4]
 RANGES = [1.5, 2.0, 2.5]
-FIT = {"1_xyz", "1_room", "3_nostructure_notexture_far"}
+FIT = {"1_xyz", "1_room", "1_desk2", "3_nostructure_notexture_far"}
 
 
 def rays(seq, feed):
@@ -148,7 +148,9 @@ def measure(rec, flags, ref, result):
     spin = set(cell_id(free[free[:, 3] > 0, :3]).tolist())
     stats = {
         "seq": rec.seq,
-        "domain": {"1": "office", "2": "hall", "3": "blank"}[rec.seq[0]],
+        "domain": {"1": "office", "2": "hall", "3": "blank", "J": "outdoor"}[
+            rec.seq[0]
+        ],
         "mode": ("feed" if feed else "native")
         + ("-rgb" if mono else "-rgbd")
         + ("-speed" if speed else "-none"),
@@ -191,6 +193,10 @@ def measure(rec, flags, ref, result):
         stats.update({("arrival_" if arrival else "") + k: v for k, v in data.items()})
         if not arrival:
             poses = np.column_stack((err, rotation, ratio))
+    if rec.truth is None:
+        # Pose-only sequences have no independent depth or cell reference.
+        stats["mode"] = stats["mode"].replace("rgbd", "prefix")
+        return stats, poses, np.empty((0, 10))
     i, j = depth[:, :2].astype(int).T
     actual = rec.truth[int(feed), ids[i], j] / 5000.0
     k = actual > 0
@@ -281,6 +287,9 @@ def split(d):
                 "abs_rms": 100 * np.sqrt(np.mean(a * a)) if len(a) else np.nan,
                 "stated_rms": 100 * np.sqrt(np.mean(s * s)) if len(s) else np.nan,
                 "bias": 100 * np.mean(a) if len(a) else np.nan,
+                "truth_rms": 100 * np.sqrt(np.mean(part[:, 9] ** 2))
+                if len(a)
+                else np.nan,
             }
             for label, values in [
                 ("abs", abs(a)),
@@ -327,6 +336,13 @@ def fit(train, test):
         if not sol.success:
             raise ValueError(sol.message)
         a, b, c = sol.x
+        # A second, gap-only upper envelope retains the same floor and
+        # term weights and solves exactly for the missing length on each ray.
+        # No coverage or coefficient from the check set enters this calculation.
+        base = predict(train, [a, 0, c])
+        needed = train[:, 2] * np.sqrt(np.maximum(0, train[:, 0] ** 2 - base**2))
+        length = np.quantile(needed, level, method="higher")
+        envelope = predict(test, [a, length, c])
         out.append(
             {
                 "quantile": level,
@@ -336,6 +352,9 @@ def fit(train, test):
                 "fixed_share": a / 0.062,
                 "gap_m": b,
                 "pixel_share": c,
+                "calibrated_gap_m": length,
+                "calibrated_check_pct": 100 * np.mean(abs(test[:, 0]) <= envelope),
+                "calibrated_far_pct": 100 * np.mean(test[:, 0] > envelope),
                 "train_pct": 100 * np.mean(abs(train[:, 0]) <= predict(train, sol.x)),
                 "check_pct": 100 * np.mean(abs(test[:, 0]) <= predict(test, sol.x)),
                 "check_far_pct": 100 * np.mean(test[:, 0] > predict(test, sol.x)),
