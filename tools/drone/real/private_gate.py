@@ -114,6 +114,18 @@ def replay(source, exe, work):
         .tolist(),
         "passed": 1,
     }
+    if source.ref is not source.ar:
+        # Report disagreement without compensating the tracker for that drift.
+        p, q, ok = source.ar
+        r, s, valid = source.ref
+        keep = ok & valid
+        result["reference_common"] = int(keep.sum())
+        result["reference_difference_cm"] = personal.quant(
+            np.linalg.norm(p[keep] - r[keep], axis=1)
+        )
+        result["reference_difference_deg"] = personal.quant(
+            np.degrees((q[keep].inv() * s[keep]).magnitude()), 1
+        )
     with (work / "counts.csv").open("x") as file:
         rows = csv.writer(file)
         causes = ["lock", "a", "b", "c", "d", "e", "unknown"]

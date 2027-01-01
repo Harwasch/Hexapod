@@ -175,8 +175,33 @@ def make(folder, n=105, planted=True, large=False):
         (folder / name).write_text("PRIVATE_CANARY")
 
 
+def perfect(folder, n=105):
+    """Independent, scaled sensor model for the invented orbit, without the jump."""
+    folder = Path(folder)
+    folder.mkdir(mode=0o700)
+    (folder / "scale.txt").write_text("2")
+    view = (
+        Rotation.from_euler("z", -90, degrees=True)
+        * Rotation.from_euler("x", 180, degrees=True)
+    ).inv()
+    with (folder / "images.txt").open("x") as out:
+        for i in range(n):
+            centre = [0.28 * np.sin(i / 15 * 1.7), 0.62, 0.0]
+            print(
+                i + 1,
+                *np.roll(view.as_quat(), 1),
+                *(-view.apply(centre) / 2),
+                1,
+                f"frame_{i:08d}.png",
+                file=out,
+            )
+            print(file=out)
+
+
 if __name__ == "__main__":
     import sys
 
     cv2.setNumThreads(1)
-    make(sys.argv[1], large="--large" in sys.argv)
+    make(sys.argv[1], large="--large" in sys.argv, planted="--clean" not in sys.argv)
+    if "--poses" in sys.argv:
+        perfect(sys.argv[sys.argv.index("--poses") + 1])

@@ -170,6 +170,84 @@ class Cases(unittest.TestCase):
         with self.assertRaises(ValueError):
             c.video(mov, rows, crop)
 
+    def test_planted_on_imported_sidecars(self):
+        # A scorer control. Inject three bad reports into otherwise exact
+        # measurements of four invented exposures, without invoking Swift.
+        path = self.root / "control"
+        synthetic.make(path, n=4, planted=False)
+        source = personal.Input(path, None)
+        r = personal.Run.__new__(personal.Run)
+        personal.set_lens(r, source.crop.lens)
+        r.times = source.t
+        r.sample = np.arange(4)
+        r.bps = 1
+        r.feed = np.stack(source.frames)
+        r.pose = r.arrival = source.ar
+        p, q, _ = r.pose
+        z, labels = zip(
+            *(
+                personal.surfaces(source.range_image(i), r.flight, q[i], 0.62)
+                for i in range(4)
+            ),
+            strict=True,
+        )
+        grid = np.array([np.rint(personal.flatten(x) * 5000) for x in z])
+        r.truth = np.stack([grid, grid])
+        r.labels = np.stack([personal.flatten(x) for x in labels])
+        r.witnesses = r.sample
+        ref, thin, _ = personal.geometry(r)
+        self.assertTrue(thin and ref[0] and ref[1] - ref[0])
+
+        # Decode signed keys back to the survey lattice.
+        def free(cell):
+            x = (cell + 2**39) // 2**40
+            y = (cell - x * 2**40 + 2**19) // 2**20
+            return [x, y, cell - x * 2**40 - y * 2**20, 1]
+
+        raw = np.c_[np.full(4, 0.03), p, q.as_quat()]
+        j = np.where(r.labels[0] == 3)[0][0]
+        depths = np.array(
+            [[0, j, grid[0, j] / 5000, 0.07, 0.2, 0.1, 0.04, 0.01, 0.01, 0]]
+        )
+        open_cell = free(min(ref[1] - ref[0]))
+        trace = {
+            "r": [(t + tum.LAG, 20, 15) for t in r.times],
+            "v": [("candidate",)] * 4,
+        }
+
+        def score(cells):
+            out = (raw, depths, np.array(cells), False)
+            return personal.measure(
+                r,
+                (True, False, "helpers"),
+                out,
+                trace,
+                ref,
+                thin,
+                np.ones((4, 2)),
+                np.zeros(4, bool),
+            )[0]
+
+        self.assertEqual(score([open_cell])["passed"], 1)
+        raw[-1, 1] += 0.52
+        depths[0, 2] /= 0.68
+        bad = score([open_cell, free(min(thin))])
+        self.assertEqual(bad["over"], 1)
+        self.assertEqual(bad["position_cm"][-1], 52)
+        self.assertEqual(bad["distance"]["thin"]["signed_pct"][0], 32)
+        self.assertEqual(bad["thin_wrong"], 1)
+        self.assertEqual(bad["wrong_pct"], 50)
+        self.assertEqual(bad["passed"], 0)
+
+    def test_refined_sensor_basis(self):
+        path = self.root / "reference"
+        synthetic.perfect(path)
+        p, q, v = c.refined(path, 105)
+        self.assertTrue(v.all())
+        self.assertAlmostEqual(p[-1, 0], 0.28 * np.sin(104 / 15 * 1.7))
+        np.testing.assert_allclose(p[-1, 1:], [0.62, 0], atol=1e-14)
+        self.assertEqual(c.upright(q[-1]), 1)
+
     def test_sparse_sidecars(self):
         times = 1 + np.arange(300) / 15
         rows = [{"depth": True} if i % 3 == 0 else {} for i in range(len(times))]
