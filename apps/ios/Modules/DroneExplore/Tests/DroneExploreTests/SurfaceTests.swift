@@ -112,3 +112,55 @@ private func clear(_ map: Volume, _ metres: Double) -> Bool {
   map.mark(k, solid: true, band: 0.4, front: a)
   #expect(map.evidence.front(k) == nil)
 }
+
+@Test func aMatchedWallCannotSupplyItsOwnPriorClearance() {
+  let cell = Key(eye + forward * 1.2)
+  let world = SimulatedWorld()
+  for passed in [false, true] {
+    var s = Survey(volume: Volume(space: world.space, launch: world.launch.position))
+    s.volume.ground = false
+    var spin = wall(0, precise: true)
+    if !passed {
+      for y in 5...7 {
+        for x in 7...9 { spin.metres[y * spin.width + x] = 0 }
+      }
+      // Register the central wall endpoint from beyond the cell. That
+      // proves the reference surface but says nothing about the near air.
+      var near = wall(0, scale: 0.1, precise: true)
+      near.camera.position = eye + forward * 1.44
+      s.observe(near, spin: true)
+    }
+    s.observe(spin, spin: true)
+    let rough = wall(1)
+    #expect(s.surfaces.match(rough, volume: s.volume).contains(110))
+    #expect((s.volume.state(cell) == .free) == passed)
+    s.observe(rough)
+    #expect(clear(s.volume, 1.2) == passed)
+    for time in 2...5 {
+      var silent = wall(Double(time))
+      for y in 5...7 {
+        for x in 7...9 { silent.metres[y * silent.width + x] = time.isMultiple(of: 2) ? .nan : 0 }
+      }
+      s.observe(silent)
+      #expect(clear(s.volume, 1.2) == passed)
+      #expect(!clear(s.volume, 1.26))
+    }
+  }
+}
+
+@Test func firstPersonReturnInTheRetainedFrontClosesItImmediately() {
+  var s = room()
+  s.observe(wall(1))
+  let cell = Key(eye + forward * 1.2)
+  #expect(s.volume.evidence.front(cell) != nil)
+  #expect(clear(s.volume, 1.2))
+  var person = wall(2)
+  // Only the central ray changes. The surrounding wall still fits.
+  person.metres[110] = 1.2
+  #expect(!s.surfaces.match(person, volume: s.volume).isEmpty)
+  s.observe(person)
+  #expect(s.volume.evidence.front(cell) == nil)
+  #expect(!clear(s.volume, 1.2))
+  s.observe(wall(3))
+  #expect(!clear(s.volume, 1.2))
+}
