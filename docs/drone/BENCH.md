@@ -11,6 +11,11 @@ Use dummies and synthetic materials only. Never expose a person, child or animal
 themselves (owner, 2027-01-01 17:41 UTC). The app says so once before take-off: "Keep clear."
 The assumption adds to the tests below and replaces none of them.
 
+**Condition on the build.** Every program that flies a real drone is built with Swift 6.4.2 or newer,
+or proven free of [Swift issue 91639](https://github.com/swiftlang/swift/issues/91639): older compilers
+can reserve too little memory for async functions that hold positions and maps, and then overwrite
+other memory in silence. 6.4.0 and 6.4.1 lack the repair. Check the compiler Xcode really used.
+
 | Key          | Test                                                                                              | Pass                                                     |
 | ------------ | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
 | `link`       | Propellers still. Live video and telemetry for 10 minutes while the preview goes over mobile data | No drop, picture delay measured                          |
