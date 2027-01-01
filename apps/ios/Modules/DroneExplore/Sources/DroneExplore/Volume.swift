@@ -3,10 +3,12 @@ import Foundation
 
 /// Immutable-by-value snapshots let the independent guard query the same map as planning.
 struct Volume: FreeSpace {
-  enum State { case unknown, free, solid }
+  // A withdrawn cell is neither an unseen frontier nor a measured surface.
+  enum State { case unknown, free, uncertain, solid }
   let space: ScanSpace
   let launch: Point
-  // Negative = solid. Three distinct observations through it to re-open.
+  // Both negatives veto travel. Only -1 is a measured surface. A withdrawn
+  // voxel (-2) must not fall through to coarse or range-only clearance.
   var evidence = Tiles()
   var atlas: SurveyGrid?
   var speedCap = 1.5
@@ -58,22 +60,28 @@ struct Volume: FreeSpace {
   func state(_ key: Key) -> State {
     let n = evidence[key]
     guard n != 0 else { return .unknown }
+    if n == -2 { return .uncertain }
     return n > 0 ? .free : .solid
   }
 
   mutating func mark(_ key: Key, solid: Bool) {
-    if !solid, allowed[key.column] == nil {
+    mark(key, solid ? .hit : .clear)
+  }
+
+  fileprivate mutating func mark(_ key: Key, _ vote: MapVote) {
+    let closing = vote == .hit || vote == .withdraw
+    if !closing, allowed[key.column] == nil {
       allowed[key.column] = space.allows(key.centre.flat, margin: Key.size / sqrt(2))
     }
-    evidence.vote(key, solid: solid)
-    if solid {
+    evidence.vote(key, vote)
+    if closing {
       firstRange.removeValue(forKey: key)
       weak.remove(key)
     }
   }
 
   mutating func agree(_ key: Key, from position: Point) {
-    guard state(key) == .unknown else { return }
+    guard evidence[key] == 0 else { return }
     if let first = firstRange[key] {
       if (first - position).length >= 0.18 {
         mark(key, solid: false)
@@ -239,7 +247,8 @@ struct Volume: FreeSpace {
         if let (a, b) = leaving, x >= a.x, x <= b.x, z >= a.z, z <= b.z { continue }
         let start = obstacleStart(Key(x, 0, z), bottom: bottom)
         if start >= lo.y { continue }
-        for y in start..<lo.y where state(Key(x, y, z)) == .solid { return true }
+        // An unresolved band below is still a risk in a forced descent.
+        for y in start..<lo.y where evidence[Key(x, y, z)] < 0 { return true }
       }
     }
     return false
@@ -401,6 +410,13 @@ struct Survey: Sendable {
     }
   }
 
+  private(set) var crossings = [Key: Crossings]()
+  struct PendingBand: Sendable {
+    let first: Point
+    let time: Double
+  }
+  private(set) var pending = [Key: PendingBand]()
+
   private(set) var possible = [Key: Warning]()
   var sightings: [Key: Sight] = [:]
   var texture: [Key: Double] = [:]
@@ -451,8 +467,7 @@ struct Survey: Sendable {
     return (limit, nil)
   }
 
-  /// Integrate one vote per voxel per frame. The entire two-sigma band
-  /// around a return is closed, even when another pixel sees past it.
+  /// One vote per voxel per frame. Resolve conflicts after seeing every pixel.
   mutating func observe(_ view: DepthView, spin: Bool = false) {
     let w = view.width
     let h = view.height
@@ -465,7 +480,17 @@ struct Survey: Sendable {
       spin || (view.time > last && view.time >= 0)
     else { return }
     guard let bound = view.positionBound, (0...2).contains(bound) else { return }
-    if !spin { last = view.time }
+    if !spin {
+      // The mesh is integrated after the phone frames. Do not carry a
+      // clearing vote across a mesh hit.
+      if !last.isFinite { crossings = crossings.filter { volume.evidence[$0.key] != -1 } }
+      last = view.time
+      // One guard freshness interval, from the first disputed exposure.
+      // Expire on the next map observation even if the cell is out of view.
+      for (key, prior) in pending where view.time - prior.time >= 0.5 {
+        withdraw(key)
+      }
+    }
     let p = view.camera.position
     if let quality = view.texture, (0...1).contains(quality) {
       texture[Key(p).tile] = quality
@@ -500,6 +525,9 @@ struct Survey: Sendable {
     let dx = view.camera.rotate(.init(1, 0, 0))
     let dy = view.camera.rotate(.init(0, -1, 0))
     let axis = view.camera.rotate(.init(0, 0, -1))
+    let viewPoint = Crossing(origin: p, error: bound)
+    var strong = Set<Key>()
+    var bands = Set<Key>(), novel = Set<Key>()
     var blocked = Set<Key>()
     var disputed = Set<Key>(), resolved = Set<Key>()
     // Collect every suspect endpoint before casting any rays. Re-observing
@@ -615,13 +643,19 @@ struct Survey: Sendable {
           let key = Key(p + unit * s)
           if crosses(key, unit, clear) {
             free.insert(key)
+            if bound < Key.size / 2, viewPoint.crosses(key, along: unit, clear: clear) {
+              strong.insert(key)
+            }
           }
           s += Key.size * 0.65
         }
         blocked.insert(hit)
+        let known = !spin && volume.evidence[hit] == -1 && volume.evidence.intact(hit.tile)
         s = edge
         while s <= distance * (1 + 2 * view.relativeError) + bound {
-          blocked.insert(Key(p + unit * s))
+          let key = Key(p + unit * s)
+          bands.insert(key)
+          if !known { novel.insert(key) }
           s += Key.size * 0.5
         }
       }
@@ -658,20 +692,51 @@ struct Survey: Sendable {
       }
       if !spin { volume.recent.insert(k) }
     }
-    for key in free where !blocked.contains(key) {
-      volume.mark(key, solid: false)
+    for key in bands where !blocked.contains(key) {
+      // Only an already measured background may borrow time. A nearer
+      // surface, a foreground warning or a second baseline vetoes at once.
+      if !novel.contains(key), possible[key] == nil, volume.evidence[key] == 1,
+        crossings[key]?.complete == true,
+        pending[key].map({ ($0.first - p).length < Key.size }) ?? true
+      {
+        if pending[key] == nil { pending[key] = PendingBand(first: p, time: view.time) }
+      } else {
+        withdraw(key)
+      }
+    }
+    for key in disputed {
+      if pending[key] != nil { withdraw(key) }
+      crossings.removeValue(forKey: key)
+    }
+    for key in free where !blocked.contains(key) && !bands.contains(key) {
+      let closed = volume.evidence[key] < 0
+      if strong.contains(key) {
+        crossings[key, default: Crossings()].add(viewPoint, at: key)
+      }
+      if closed && crossings[key]?.complete != true { continue }
+      volume.mark(key, closed ? .reopen : .clear)
       volume.weak.remove(key)
     }
-    for key in candidates where !blocked.contains(key) { volume.agree(key, from: p) }
+    for key in candidates where !blocked.contains(key) && !bands.contains(key) {
+      volume.agree(key, from: p)
+    }
     // A clearing witness only retires the warning. Later pictures must
     // still earn their own free votes, independent of pixel order.
-    for key in resolved where !blocked.contains(key) {
+    for key in resolved where !blocked.contains(key) && !bands.contains(key) {
       possible.removeValue(forKey: key)
     }
     for key in blocked {
       possible.removeValue(forKey: key)
+      crossings.removeValue(forKey: key)
+      pending.removeValue(forKey: key)
       volume.mark(key, solid: true)
     }
     volume.evidence.focus(near: p)
+  }
+
+  private mutating func withdraw(_ key: Key) {
+    pending.removeValue(forKey: key)
+    crossings.removeValue(forKey: key)
+    volume.mark(key, .withdraw)
   }
 }

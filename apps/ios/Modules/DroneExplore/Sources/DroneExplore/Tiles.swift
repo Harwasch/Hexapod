@@ -6,13 +6,14 @@ extension Key {
   var bit: UInt64 { 1 << Int(((x & 3) << 4) | ((z & 3) << 2) | (y & 3)) }
 }
 
+enum MapVote { case hit, withdraw, clear, reopen }
+
 /// 2.56 m pages. An entirely observed clear 64 cm cube takes one bit.
 /// Mixed cubes refine to 16 cm without propagating evidence to neighbours.
 private struct Tile: Codable, Sendable {
   struct Block: Codable, Sendable {
     var open: UInt64 = 0
-    var once: UInt64 = 0
-    var twice: UInt64 = 0
+    var uncertain: UInt64 = 0
     var solid: UInt64 = 0
   }
   var clear: UInt64 = 0
@@ -21,30 +22,31 @@ private struct Tile: Codable, Sendable {
   func read(_ k: Key) -> Int8 {
     if clear & (1 << k.block) != 0 { return 1 }
     guard let b = fine[k.block] else { return 0 }
-    return b.open & k.bit != 0 ? 1 : b.solid & k.bit != 0 ? -1 : 0
+    if b.open & k.bit != 0 { return 1 }
+    if b.solid & k.bit != 0 { return -1 }
+    return b.uncertain & k.bit != 0 ? -2 : 0
   }
 
-  mutating func vote(_ k: Key, solid: Bool) {
+  mutating func vote(_ k: Key, _ vote: MapVote) {
     let flag: UInt64 = 1 << k.block
     if clear & flag != 0 {
-      if !solid { return }
+      if vote == .clear || vote == .reopen { return }
       clear &= ~flag
       fine[k.block] = Block(open: .max)
     }
     let bit = k.bit
     var b = fine[k.block] ?? Block()
-    if solid {
+    if vote == .hit {
       b.open &= ~bit
       b.solid |= bit
-      b.once &= ~bit
-      b.twice &= ~bit
-    } else if b.solid & bit == 0 || b.twice & bit != 0 {
+      b.uncertain &= ~bit
+    } else if vote == .withdraw {
+      b.open &= ~bit
+      if b.solid & bit == 0 { b.uncertain |= bit }
+    } else if vote == .reopen || (b.solid | b.uncertain) & bit == 0 {
       b.open |= bit
       b.solid &= ~bit
-    } else if b.once & bit == 0 {
-      b.once |= bit
-    } else {
-      b.twice |= bit
+      b.uncertain &= ~bit
     }
     if b.open == .max {
       clear |= flag
@@ -120,6 +122,10 @@ struct Tiles: Sendable {
   }
 
   mutating func vote(_ key: Key, solid: Bool) {
+    vote(key, solid ? .hit : .clear)
+  }
+
+  mutating func vote(_ key: Key, _ vote: MapVote) {
     let id = key.tile
     if hot[id] == nil {
       if failed.contains(id) { return }
@@ -131,7 +137,7 @@ struct Tiles: Sendable {
         hot[id] = tile
       }
     }
-    hot[id, default: Tile()].vote(key, solid: solid)
+    hot[id, default: Tile()].vote(key, vote)
   }
 
   mutating func focus(near position: Point) {

@@ -176,3 +176,21 @@ extension WithdrawalTests {
     }
   }
 }
+
+extension WithdrawalTests {
+  @Test func repeatedBandCannotRenewOrClearAPendingWithdrawal() {
+    var s = corridor()
+    s.observe(frame(1, 1.28, relative: 0.14))
+    s.observe(frame(1.49, 1.28, relative: 0.14))
+    #expect(s.volume.open(key, lifting: false))
+    s.observe(frame(1.5, 1.28, relative: 0.14))
+    #expect(!s.volume.open(key, lifting: false))
+    s.volume.agree(key, from: .zero)
+    s.volume.agree(key, from: .init(1, 0, 0))
+    #expect(!s.volume.open(key, lifting: false))
+    for (i, x) in [-0.28, 0, 0.28].enumerated() {
+      s.observe(frame(Double(i + 2), 2.6, x: x))
+    }
+    #expect(s.volume.open(key, lifting: false))
+  }
+}

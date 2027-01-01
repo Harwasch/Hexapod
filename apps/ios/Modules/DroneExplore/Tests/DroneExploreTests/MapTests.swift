@@ -37,11 +37,14 @@ import Testing
   see(1, 2)
   #expect(s.volume.state(near) == .free)
   see(2, 1)
-  #expect(s.volume.state(near) == .solid)
+  #expect(s.volume.state(near) == .uncertain)
+  #expect(!s.volume.open(near, lifting: false))
   for t in [0, 1, 2, 3, 4] { see(Double(t), 2) }
-  #expect(s.volume.state(near) == .solid)
+  #expect(s.volume.state(near) == .uncertain)
+  #expect(!s.volume.open(near, lifting: false))
+  // Repeating a ray from this one camera cannot remove a withdrawal.
   see(5, 2)
-  #expect(s.volume.state(near) == .free)
+  #expect(!s.volume.open(near, lifting: false))
 }
 
 @Test func hostileDepthAndMeshFailClosed() throws {
