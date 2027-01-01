@@ -95,6 +95,14 @@ depth and a position bound per view. These are the limits used for start.
   while fresh packets say that the drone stands still. Otherwise it is
   passed over. A freeze that begins while late packets still read zero
   cannot be told from a hover.
+- In a hover, about once a second, one picture is searched for over the whole
+  phone scan without the running position, motion or readings. `place` offers
+  the result with its own limits. Nil while twins stand, after a loss, when
+  the running lock itself came from that search, and on real aircraft. It
+  shares the phone scan's and the lens's errors with the running position, so
+  it can expose a wrong place but never shrink a limit. Simulated, 16
+  recordings: 864 proofs, none outside its limits. The search takes one slice
+  per picture, 2 ms in the median and up to 30 ms when it finishes.
 - Velocity, altitude and gimbal are optional. Arrival age, physical bounds
   and visual consistency gate their use. The drone's yaw is never world yaw.
 - Depth is sparse. A patch must have texture, a unique peak along its

@@ -165,6 +165,36 @@ public actor DroneTracker: DroneTracking {
   }
 
   public func track(_ frame: CameraFrame, telemetry: Telemetry?) -> PoseEstimate {
+    var estimate = locate(frame, telemetry: telemetry)
+    estimate.place = prove(frame, beside: estimate)
+    return estimate
+  }
+
+  // No bench test has proved the search on a real aircraft yet.
+  private func prove(_ frame: CameraFrame, beside estimate: PoseEstimate) -> PlaceProof? {
+    guard let engine, boundedReadings, calibrated, frame.lens.calibrated, frame.time == lastTime,
+      let lens = frame.lens.checked(frame.width, frame.height, count: frame.luma.count)
+    else { return nil }
+    let place = dt_place(
+      engine.handle, lens, frame.luma, frame.time,
+      DTVec(x: cameraOffset.x, y: cameraOffset.y, z: cameraOffset.z))
+    guard place.valid != 0, estimate.usableLock, estimate.source == .camera,
+      estimate.time == frame.time, (0...3).contains(frame.time - place.time)
+    else { return nil }
+    let q = place.pose
+    // The nose, or what points ahead of it when the camera looks straight
+    // down or up.
+    let nose = SIMD3(
+      -2 * (q.x * q.z + q.w * q.y), -2 * (q.y * q.z - q.w * q.x), 2 * (q.x * q.x + q.y * q.y) - 1)
+    let up = SIMD3(2 * (q.x * q.y - q.w * q.z), 0, 2 * (q.y * q.z + q.w * q.x))
+    let ahead = abs(nose.y) < 0.9 ? nose : nose.y < 0 ? up : -up
+    return PlaceProof(
+      position: [q.p.x, q.p.y, q.p.z], yaw: atan2(ahead.x, -ahead.z),
+      pitch: asin(max(-1, min(1, nose.y))), horizontalLimit: place.horizontal,
+      verticalLimit: place.vertical, pictureTime: place.time, pictureID: place.id)
+  }
+
+  private func locate(_ frame: CameraFrame, telemetry: Telemetry?) -> PoseEstimate {
     evidence = .none
     stereoPoints = 0
     stereoInliers = 0

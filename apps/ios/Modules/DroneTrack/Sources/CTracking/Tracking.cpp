@@ -2,6 +2,7 @@
 #include "Field.hpp"
 #include "Pad.hpp"
 #include "Pivot.hpp"
+#include "Proof.hpp"
 #include "Refind.hpp"
 #include "Search.hpp"
 #include "Still.hpp"
@@ -43,6 +44,10 @@ struct DTState {
   Stillness still;
   // The fix was found without the speed readings' prediction.
   bool proved = false;
+  Proof proof;
+  // The position has evidence besides a search of the phone scan: the launch
+  // spot, and pictures or short, bounded motion ever since.
+  bool rooted = false;
 };
 
 DTState *dt_create() { return new DTState; }
@@ -72,6 +77,8 @@ void dt_reset(DTState *s) {
   s->search.reset();
   s->pair.reset();
   s->disagreement = 0;
+  s->proof.reset();
+  s->rooted = false;
   loseTracks(s);
 }
 
@@ -635,7 +642,14 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   }
   s->usablePicture = true;
   double error = 0;
+  const bool resumed = !s->last, led = guess.valid && s->guide.lag() <= .5;
   auto fit = update(*s, frame, time, error, guess);
+  // After a gap the search may have chosen the place. Only motion that leaves
+  // less than half a metre open can confirm its choice. The launch spot can.
+  if (fit.support() && prior.grounded)
+    s->rooted = true;
+  else if ((resumed && (!led || s->refind.assisted)) || (guess.valid && !s->guide.valid))
+    s->rooted = false;
   if (guess.valid)
     s->pair = Observation{frame, guess.camera, {}, time};
   else
@@ -898,6 +912,25 @@ double dt_floor(const DTState *s) {
 }
 DTStill dt_still(const DTState *s, double time) {
   return {s->still.suspect, s->still.hidden(time), s->still.rush(time)};
+}
+DTPlace dt_place(DTState *s, DTLens l, const uint8_t *y, double time, DTVec offset) {
+  auto &proof = s->proof;
+  proof.distrust(s->still.suspect);
+  // Recognition after a loss needs the same slice of time.
+  if (!s->search && !s->refind.audit) {
+    auto &packet = s->guide.raw;
+    if (s->usablePicture && s->last && !packet.grounded &&
+        s->still.verdict == Stillness::moved && Stillness::fresh(packet, time) &&
+        norm(packet.velocity) <= Proof::calm)
+      proof.look(Image(l, y), time);
+    proof.advance(s->spin);
+  }
+  if (!proof.answer || !s->rooted || !s->last)
+    return {};
+  auto &a = *proof.answer;
+  Pose body = a.camera;
+  body.p = a.camera.p - a.camera.q * flip(offset);
+  return {1, body.ar(), a.horizontal, a.vertical, a.time, a.id};
 }
 int dt_confirming(const DTState *s) { return s->refind.confirming; }
 void dt_commit(DTState *s, double time, double sigma, int trusted) {

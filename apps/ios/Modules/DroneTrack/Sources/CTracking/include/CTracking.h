@@ -60,6 +60,16 @@ typedef struct {
 } DTStill;
 DTStill dt_still(const DTState *, double);
 int dt_confirming(const DTState *);
+// Where one recent picture alone places the airframe, searched for over the
+// whole phone scan. The pose has the rotation of the camera. Call once after
+// each picture. Invalid while the running position itself rests on a search.
+typedef struct {
+  int valid;
+  DTPose pose;
+  double horizontal, vertical, time;
+  uint64_t id;
+} DTPlace;
+DTPlace dt_place(DTState *, DTLens, const uint8_t *, double, DTVec);
 void dt_commit(DTState *, double, double, int);
 double dt_projected_bound(const DTState *, double, double);
 void dt_drop_bridge(DTState *, double);
