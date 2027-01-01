@@ -111,7 +111,9 @@ def budget(
                     jac[:, 4 * n : 4 * n + 3] = -rot
                     jac[:, 4 * n + 3] = [-w, 0, u]
                 jac[:, -3:] = rot
-                projection = np.array([[1, 0, -u / w], [0, 1, -v / w]]) * focal / (0.5 * w)
+                projection = (
+                    np.array([[1, 0, -u / w], [0, 1, -v / w]]) * focal / (0.5 * w)
+                )
                 if lidar:
                     projection = np.vstack([projection, [0, 0, 1 / (0.02 * w)]])
                 h = projection @ jac
@@ -191,7 +193,13 @@ if __name__ == "__main__":
                     for r in [None, 1, 1.25, 1.5]
                 ]
                 with_pad = budget(*scene, f, depth, inward=1.25, shaft=True, common=4)
-                print("shaft turn/1/1.25/1.5/4 tracks", scene, f, depth, rounded(results + [with_pad[1]]))
+                print(
+                    "shaft turn/1/1.25/1.5/4 tracks",
+                    scene,
+                    f,
+                    depth,
+                    rounded(results + [with_pad[1]]),
+                )
         for f in [52.8, 1414 / 7.5, 353.5, 1414]:
             for depth in [False, True]:
                 opened = budget(*scene, f, depth, False)

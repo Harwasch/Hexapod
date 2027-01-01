@@ -150,3 +150,34 @@ private func trace(_ scan: SpinScan, _ site: Site, _ name: String, _ cm: Int) as
     }
   }
 }
+
+// Feed the unmodified trace from 910c194a7 to the common live/phone proof.
+// Check every frame of each old room, independently of shaft confinement.
+@Test func originalFailuresFailTheAirborneProof() throws {
+  guard let path = ProcessInfo.processInfo.environment["PHONE_TRACE"] else { return }
+  let text = try String(contentsOfFile: path, encoding: .utf8)
+  var targets = [String: [(Int, Key)]]()
+  for line in text.split(separator: "\n") where line.hasPrefix("cause ") {
+    let row = line.split(separator: " ")
+    try #require(row.count == 12)
+    let key = Key(Int32(row[9])!, Int32(row[10])!, Int32(row[11])!)
+    targets[String(row[1]) + "-" + String(row[2]), default: []].append((Int(row[7])!, key))
+  }
+  var total = 0
+  var same = 0
+  var any = 0
+  for id in targets.keys.sorted() {
+    let parts = id.split(separator: "-")
+    let seed = Int(parts[1])!
+    let site = try Site(String(parts[0]), seed: UInt64(seed), layout: seed % 8)
+    let scan = try stressed(site.spin(), world: site.world, b: 0)
+    let proofs = scan.keyframes.map { CellProof($0.depth, error: 0, ranges: $0.depth.clearRanges) }
+    for (i, key) in targets[id]! {
+      total += 1
+      if proofs[i].covers(key, allowRanges: true) { same += 1 }
+      if proofs.contains(where: { $0.covers(key, allowRanges: true) }) { any += 1 }
+    }
+  }
+  print("old cells", total, "same exposure", same, "any exposure", any)
+  #expect(total == 275 && same == 0 && any == 0)
+}

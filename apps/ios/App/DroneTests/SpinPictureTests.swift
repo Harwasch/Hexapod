@@ -91,7 +91,8 @@ import Testing
     try capture.append(f, luma: pixels)
   }
   var frames = SpinPictures.measure(capture.frames)
-  let tap = try #require(frames.popLast())
+  let tap = try #require(frames.last)
+  frames.removeLast()
   let z = tap.depth.metres.filter { $0 > 0 }.sorted()
   #expect(z.count >= 16)
   if !z.isEmpty { #expect(abs(z[z.count / 2] - 2.2) < 0.1) }

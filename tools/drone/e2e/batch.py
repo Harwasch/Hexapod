@@ -115,7 +115,9 @@ def fly(
         raise ValueError("Use a fresh directory for a recorded flight")
     walls = wall_mode.read(out)
     advice = folder / "scan.json"
-    if scan_person is not None and (survey or scan_person not in ("ignore", "follow", "move")):
+    if scan_person is not None and (
+        survey or scan_person not in ("ignore", "follow", "move")
+    ):
         raise ValueError("Invalid scan policy")
     person = folder / "land-person.json"
     if land_person is not None:
@@ -128,7 +130,9 @@ def fly(
     ):
         raise ValueError("The scripted owner needs a guarded room flight")
     if (folder / "outcome.json").exists():
-        if (json.loads(advice.read_text())["policy"] if advice.exists() else None) != scan_person:
+        if (
+            json.loads(advice.read_text())["policy"] if advice.exists() else None
+        ) != scan_person:
             raise ValueError("Use a fresh directory for a different scan policy")
         if (json.loads(person.read_text()) if person.exists() else None) != land_person:
             raise ValueError("Use a fresh directory for a different landing answer")
@@ -531,9 +535,7 @@ def main():
         default="harness",
         help="phone flies the app's own flight loop from this checkout on a virtual clock",
     )
-    parser.add_argument(
-        "--scan-person", choices=["ignore", "follow", "move"]
-    )
+    parser.add_argument("--scan-person", choices=["ignore", "follow", "move"])
     parser.add_argument(
         "--phone-scan",
         choices=["legacy", "measured", "pictures"],
