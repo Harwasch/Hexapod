@@ -1,5 +1,12 @@
 # Flying in a room with people
 
+**Parked, 2027-01-01 17:41 UTC.** The owner: "Just assuming people will stay away and keep
+themselves safe". That is now the design assumption for people in the room. The phone as a second
+eye, hovering above head height, the 100 walk-ins and the detection ranges are parked. The dummy
+tests stay written down and no longer hold up the simulation work. Nothing built is loosened:
+avoiding, stopping, the alarm under the drone and the "Clear to land?" question stay. This
+clears no real flight.
+
 **Even hover is unproved. No speed near people is cleared.** Someone walking at 1.4 m/s
 into a hovering 0.160 kg aircraft still brings ½ × 0.160 × 1.4² = 0.157 J of relative
 motion, before counting spinning blades. There is no demonstrated harmless limit for the face.

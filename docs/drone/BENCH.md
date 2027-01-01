@@ -7,6 +7,10 @@ pass.** No real flight near people before both, including manual trials. No empt
 The decision covers an accidental walk-in only. Every contact in a flight trial still fails.
 Use dummies and synthetic materials only. Never expose a person, child or animal.
 
+**Condition for the first real flights.** Everyone keeps their distance and looks after
+themselves (owner, 2027-01-01 17:41 UTC). The app says so once before take-off: "Keep clear."
+The assumption adds to the tests below and replaces none of them.
+
 | Key          | Test                                                                                              | Pass                                                     |
 | ------------ | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
 | `link`       | Propellers still. Live video and telemetry for 10 minutes while the preview goes over mobile data | No drop, picture delay measured                          |
