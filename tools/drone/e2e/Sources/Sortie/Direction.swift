@@ -12,6 +12,7 @@ final class DirectionLog {
   #if SORTIE_DRAUGHT
     private var previousPosition: P?
   #endif
+  private let probeDrift = ProcessInfo.processInfo.environment["SORTIE_DRIFT_PROBE"] == "1"
   private var alreadyReturning = false
   let file, veto: FileHandle
   struct Geometry: Encodable {
@@ -56,6 +57,7 @@ final class DirectionLog {
   }
 
   struct Tick: Encodable {
+    var driftProbe: DriftProbe?
     var ceiling: String?
     var tourIndex: Int?
     var trueYaw: Double?
@@ -242,6 +244,9 @@ final class DirectionLog {
         previousPosition = p
       }
     #endif
+    if probeDrift && state.flight != .grounded {
+      sample.driftProbe = DriftProbe(input, state: state, wish: wish, decision: decision)
+    }
     sample.tourIndex = tourIndex
     if let ceiling {
       sample.ceiling = ceiling.label
@@ -256,6 +261,50 @@ final class DirectionLog {
     var data = try encoder.encode(sample)
     data.append(10)
     try file.write(contentsOf: data)
+  }
+}
+
+/// Simulation diagnostics only. Read the state after the real decision
+/// and ask independent copies of its prior state about a -X request.
+/// These outputs never feed a stick, a tracker update or a map.
+struct DriftProbe: Encodable {
+  let contact, reproduced: Bool
+  let yaw: Double
+  let anchor, integral: P?
+  let confirmed, offered, interrupted, outside, reentering, emergency, leaning, noRoom: Bool?
+  let back: [Double]
+
+  static func rates(_ wind: Double) -> [Double] {
+    [0.05, 0.15, 0.20, wind]
+  }
+
+  init(_ input: GuardInputs, state: SimulationState, wish: FlightWish,
+    decision: FlightGuardCore.Decision)
+  {
+    var copy = input.prior
+    let replay = input.apply(&copy, wish)
+    reproduced = replay.sticks == decision.sticks && replay.reason == decision.reason
+      && replay.action == decision.action
+    let view = Mirror(reflecting: copy)
+    let places = view.descendant("places").map { Mirror(reflecting: $0) }
+    let last = places?.descendant("confirmedAt") as? Double
+    confirmed = last.map { input.now - $0 <= 10 }
+    offered = places?.descendant("offered") as? Bool
+    interrupted = view.descendant("cameraInterrupted") as? Bool
+    emergency = view.descendant("emergency") as? Bool
+    reentering = view.descendant("reentering") as? Bool
+    leaning = view.descendant("leaning") as? Bool
+    noRoom = view.descendant("noRoom") as? Bool
+    outside = (view.descendant("outsideAt") as? Double) != nil
+    anchor = view.descendant("hoverAt") as? P
+    integral = view.descendant("slowSum", "speed") as? P
+    contact = state.contact
+    let body = state.truth.body
+    yaw = body.headingInMap
+    back = Self.rates(Trial.value("wind")).map { speed in
+      let d = input.replay(FlightWish(phase: .explore, velocity: [-speed, 0, 0]))
+      return body.worldRate([d.sticks.right, 0, -d.sticks.forward]).x
+    }
   }
 }
 
