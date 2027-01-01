@@ -133,6 +133,7 @@ def build(track, depth):
             "Replay",
         ],
         cwd=work,
+        env={**os.environ, "HOME": str(CACHE)},
         check=True,
     )
     return work / ".build/release/Replay"
