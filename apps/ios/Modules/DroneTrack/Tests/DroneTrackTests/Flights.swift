@@ -9,6 +9,7 @@ func distance(_ v: SIMD3<Double>) -> Double { (v * v).sum().squareRoot() }
 struct FlightLog {
   var errors = [Double](), claimed = [Double](), ms = [Double](), depths = [Double]()
   var depthClaims = [Double]()
+  var warningPictures = 0
   var confident = 0, worst = 0.0, worstFrame = 0, maps = 0
   var csv = "i,x,y,z,px,py,pz,confidence,error,ms\n"
   mutating func run(
@@ -34,6 +35,12 @@ struct FlightLog {
       }
     }
     if let map {
+      if map.relativeError == 0 {
+        #expect(map.metres.allSatisfy { $0 == 0 })
+        #expect(map.possibleObstacles?.contains { $0 > 0 } == true)
+        warningPictures += 1
+        return
+      }
       maps += 1
       for (i, d) in map.metres.enumerated() where d > 0 {
         let col = (2 * (i % map.width) + 1) * view.depth.width / (2 * map.width)
@@ -69,6 +76,7 @@ struct FlightLog {
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["TRACK_OUT"] != nil))
 func simulatedFlights() async throws {
+  var warnings = 0
   for id in 0..<8 {
     let world = SimulatedWorld(home: id, seed: UInt64(101 + id))
     let tracker = DroneTracker()
@@ -100,10 +108,12 @@ func simulatedFlights() async throws {
     }
     try log.report("home-\(id)")
     #expect(log.confident > 75)
+    warnings += log.warningPictures
     #expect(log.maps >= 10 && log.maps <= 30)
     #expect(log.percentile(log.depths, 0.5) < log.percentile(log.depthClaims, 0.5))
     #expect(log.percentile(log.errors, 0.5) < 0.05)
     #expect(log.percentile(log.errors, 0.95) < 0.12)
     #expect(log.worst <= 0.2)
   }
+  #expect(warnings > 0)
 }

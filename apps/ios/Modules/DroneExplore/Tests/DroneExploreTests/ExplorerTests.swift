@@ -54,9 +54,21 @@ private func checkResumeAndReturn(_ explorer: isolated DroneExplorer) throws {
     let end = w.doorway! - Point(0, 0, 0.4)
     let p = Point(0, 1, 0)
     // The hall extends past the phone's 5 m cutoff. No-return pixels leave
-    // the opening unknown until a drone view actually sees through.
+    // the opening unknown. A single flight picture cannot open it.
     #expect(!s.volume.clear(p, end, .init(repeating: 0.17)))
     s.observe(w.depth(camera: SimulatedWorld.pose(at: p, yaw: 0), width: 192, height: 108, time: 1))
+    #expect(!s.volume.clear(p, end, .init(repeating: 0.17)))
+    // The switch is independent of stereo coverage. Complete only
+    // the missing air in the test corridor, retaining all measured
+    // obstacles and the actual lintel votes from the opening sweep.
+    let low = Key(end - 0.17), high = Key(p + 0.17)
+    for x in low.x...high.x {
+      for y in low.y...high.y {
+        for z in low.z...high.z where s.volume.state(Key(x, y, z)) == .unknown {
+          s.volume.mark(Key(x, y, z), solid: false)
+        }
+      }
+    }
     #expect(s.volume.clear(p, end, .init(repeating: 0.17)) == through)
   }
 }

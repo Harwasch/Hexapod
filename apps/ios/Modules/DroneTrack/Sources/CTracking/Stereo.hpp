@@ -402,6 +402,7 @@ struct Window {
     // Always give the live pair first refusal. Retry after two nominal
     // periods without a measurement. This still matches a new exposure
     // against two different baselines and never seeds pose refinement.
+    possible.clear();
     double result = sample(now, out, width, height, spinSigma, speedNoise, yawNoise, raw, false);
     if (result > 0 || raw || reason == cadence || now.time - lastDepth < .60 || archive.empty())
       return result;
@@ -487,7 +488,9 @@ struct Window {
     // retry. This is evidence of picture quality, not a vote for air.
     std::vector<uint8_t> supported;
     if (!field && publish) {
-      possible.assign(width * height, 0);
+      // A retry can corroborate a site, but a failed search must
+      // preserve the warning already found in this same exposure.
+      possible.resize(width * height);
       supported.resize(width * height);
     }
     std::vector<std::pair<int, double>> distant;

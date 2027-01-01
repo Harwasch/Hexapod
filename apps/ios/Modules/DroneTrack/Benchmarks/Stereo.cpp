@@ -279,7 +279,21 @@ void targetedChecks() {
   assert(!g.z[site] && g.window.possible[site] > 0);
 }
 
+void warningLifetime() {
+  // The sparse foreground conflict is the only evidence. The archive
+  // offers an even wider pair with no correspondence at this site.
+  Grid g;
+  g.window.history = {plane(22, 44), plane(14, 26)};
+  g.window.archive = {plane(35, 0), plane(26, 0)};
+  assert(g.run() == 0);
+  assert(g.window.possible[site] > 0 && !g.z[site]);
+  g.now.time += 3;
+  assert(g.run() == 0);
+  assert(!g.window.possibleData(cols * rows));
+}
+
 int main() {
+  warningLifetime();
   correspondenceChecks();
   gridChecks();
   targetedChecks();

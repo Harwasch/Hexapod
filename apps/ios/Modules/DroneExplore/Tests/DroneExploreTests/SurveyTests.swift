@@ -100,6 +100,18 @@ private func observation(_ x: Double, _ time: Double, _ error: Double?) -> Depth
   let h = Point(0.668, 0.53, 0.668)
   let p = w.launch.position
   let up = Point(0, 1, 0)
+  // The sparse overhead ranges no longer prove the complete shaft.
+  // Keep the pad test independent of that loss. Fill only unobserved
+  // air above the pad, preserving every obstacle and pad classification.
+  #expect(map.volume.freeTravel(from: p, along: up, halfExtents: h, limit: 1.32) < 1.32)
+  let a = Key(p - h), b = Key(p + up * 1.32 + h)
+  for x in a.x...b.x {
+    for z in a.z...b.z {
+      for y in 1...b.y where map.volume.state(Key(x, y, z)) == .unknown {
+        map.volume.mark(Key(x, y, z), solid: false)
+      }
+    }
+  }
   #expect(map.volume.freeTravel(from: p, along: up, halfExtents: h, limit: 1.32) == 1.32)
   var obstacle = scan
   obstacle.vertices.append(.init(0.64, 0.10, 0))

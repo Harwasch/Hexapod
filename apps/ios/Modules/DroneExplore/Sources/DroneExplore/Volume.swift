@@ -13,6 +13,8 @@ struct Volume: FreeSpace {
   var mission: Mission?
   var parcel: Mission?
   var limit = Double.infinity
+  // Part of the immutable guard snapshot, independent of solid votes.
+  var warnings = Set<Key>()
   var weak: Set<Key> = []
   var crossings = [Key: Crossings]()
   var support: [Key: Support] = [:]
@@ -37,7 +39,8 @@ struct Volume: FreeSpace {
   func state(_ key: Key) -> State {
     let n = evidence[key]
     guard n != 0 else { return .unknown }
-    return n > 0 ? .free : .solid
+    if n < 0 { return .solid }
+    return warnings.contains(key) ? .unknown : .free
   }
 
   mutating func mark(_ key: Key, solid: Bool) {
@@ -178,7 +181,7 @@ struct Volume: FreeSpace {
   /// measured pad. A pad column needs a range return at floor height and free
   /// evidence all the way up. Never waive an obstacle in the same column.
   func open(_ key: Key, lifting: Bool) -> Bool {
-    guard allowed[key.column] == true, !lintels.contains(key.column) else { return false }
+    guard !warnings.contains(key), allowed[key.column] == true, !lintels.contains(key.column) else { return false }
     if lifting && key.y <= Key(Point(0, padHeight + 0.04, 0)).y {
       return evidence.intact(key.tile) && pad.contains(key.column)
         && !padObstacle.contains(key.column)
@@ -230,7 +233,10 @@ struct Volume: FreeSpace {
         if let (a, b) = leaving, x >= a.x, x <= b.x, z >= a.z, z <= b.z { continue }
         let start = obstacleStart(Key(x, 0, z), bottom: bottom)
         if start >= lo.y { continue }
-        for y in start..<lo.y where state(Key(x, y, z)) == .solid { return true }
+        for y in start..<lo.y {
+          let key = Key(x, y, z)
+          if warnings.contains(key) || state(key) == .solid { return true }
+        }
       }
     }
     return false
@@ -385,7 +391,7 @@ struct Survey: Sendable {
   // endpoint could occupy under the capture position bound. No later
   // ray, whatever its own position error, can release that shield.
   // Confirmation and numeric bands still cast normal obstacle votes.
-  private(set) var withheld = Set<Key>()
+  var withheld: Set<Key> { volume.warnings }
   private(set) var possible = [Key: Warning]()
 
   private mutating func withhold(_ end: Point, bound: Double) {
@@ -394,12 +400,9 @@ struct Survey: Sendable {
       for y in lo.y...hi.y {
         for z in lo.z...hi.z {
           let key = Key(x, y, z)
-          guard withheld.insert(key).inserted else { continue }
-          // Preserve already proved air on both grids. Stop the coarse
-          // grid acquiring new clear evidence through a fine warning.
-          if volume.atlas?.covers(key.centre, key.centre) == false {
-            volume.atlas?.obstruct(key.centre)
-          }
+          guard volume.warnings.insert(key).inserted else { continue }
+          volume.crossings.removeValue(forKey: key)
+          volume.atlas?.obstruct(key)
         }
       }
     }
@@ -424,7 +427,7 @@ struct Survey: Sendable {
   }
 
   // Walk cell boundaries, including short corner crossings between free samples.
-  // A single doubtful return can withhold new evidence but cannot revoke old air.
+  // Keep old range evidence separate from the warning veto.
   private func unobstructed(_ origin: Point, _ unit: Point, _ limit: Double) -> Double {
     guard !withheld.isEmpty else { return limit }
     var key = Key(origin)
@@ -469,7 +472,9 @@ struct Survey: Sendable {
     if let quality = view.texture, (0...1).contains(quality) {
       texture[Key(p).tile] = quality
     }
-    if !spin {
+    let warningsOnly = view.possibleObstacles?.contains(where: { $0 > 0 }) == true
+      && !view.metres.contains(where: { $0 > 0 }) && view.clearRanges == nil
+    if !spin && !warningsOnly {
       volume.observation = view.time
       volume.captureBound = max(volume.captureBound, bound)
       volume.rangeError = max(volume.rangeError, view.relativeError)
@@ -492,7 +497,7 @@ struct Survey: Sendable {
         volume.poles.append(pole)
       }
     }
-    if !spin { landmarks.observe(view) }
+    if !spin && !warningsOnly { landmarks.observe(view) }
     let dx = view.camera.rotate(.init(1, 0, 0))
     let dy = view.camera.rotate(.init(0, -1, 0))
     let axis = view.camera.rotate(.init(0, 0, -1))
@@ -519,7 +524,7 @@ struct Survey: Sendable {
         }
       }
     }
-    if volume.atlas != nil {
+    if volume.atlas != nil && !warningsOnly {
       volume.atlas?.observe(view, spin: spin)
       if !spin && (p - volume.launch).length > 2.5 { return }
     }

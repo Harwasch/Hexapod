@@ -381,7 +381,7 @@ public actor DroneTracker: DroneTracking {
     if !result.usableLock {
       pending = nil
       result.state = .weak
-    } else if fit.relative > 0 {
+    } else if let map = stereoGrid(map, fit.relative, dt_possible(engine.handle, Int32(map.count))) {
       pending = DepthView(
         time: t, width: w, height: h, metres: map, lens: frame.lens, camera: camera,
         relativeError: fit.relative)

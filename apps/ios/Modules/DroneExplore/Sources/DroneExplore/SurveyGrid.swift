@@ -45,6 +45,15 @@ struct SurveyGrid: Sendable {
     return true
   }
 
+  // The coarse floor need not align with the fine grid. Revoke every
+  // overlapping layer, including cells proved before the warning.
+  mutating func obstruct(_ key: Key) {
+    let r = Key.size / 2
+    let p = key.centre
+    obstruct(Point(p.x, p.y - r, p.z))
+    obstruct(Point(p.x, (p.y + r).nextDown, p.z))
+  }
+
   mutating func obstruct(_ p: Point) {
     let y = Self.bin(p.y - base)
     guard y >= 0, y < levels else { return }

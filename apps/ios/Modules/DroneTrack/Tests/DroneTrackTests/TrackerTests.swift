@@ -78,13 +78,19 @@ private func checkRegistration(_ tracker: isolated DroneTracker) throws {
     let estimate = await tracker.track(view.picture, telemetry: nil)
     if let map = await tracker.takeDepth() {
       #expect(map.positionBound == estimate.positionBound(age: 0))
-      maps += 1
       #expect(i > 3)
       #expect(map.time == view.picture.time)
       #expect(map.metres.contains(0))
       let hints = try #require(map.possibleObstacles)
       #expect(hints.count == map.metres.count)
       #expect(zip(hints, map.metres).allSatisfy { $0 == 0 || ($0 > 0 && $1 == 0) })
+      if map.relativeError == 0 {
+        #expect(hints.contains { $0 > 0 })
+        #expect(map.metres.allSatisfy { $0 == 0 })
+        #expect(await tracker.takeDepth() == nil)
+        continue
+      }
+      maps += 1
       #expect(map.relativeError > 0 && map.relativeError < 0.2)
       #expect(await tracker.takeDepth() == nil)
       var residuals = [Double]()

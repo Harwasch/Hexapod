@@ -521,6 +521,7 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
 
 DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior prior, float *depth,
                   int width, int height) {
+  s->window.possible.clear(); // Early pose failures must never inherit warnings.
   if (s->creditTime >= 0)
     s->depthCredit = std::clamp(s->depthCredit + 3 * (time - s->creditTime), 0., 6.);
   s->creditTime = time;

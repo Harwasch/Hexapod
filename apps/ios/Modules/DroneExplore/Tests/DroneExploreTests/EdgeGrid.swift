@@ -26,7 +26,7 @@ private func room() -> Survey {
   #expect(s.volume.state(leg) == .unknown)
 }
 
-@Test func unconfirmedReturnDoesNotClearOrClose() {
+@Test func unconfirmedReturnVetoesTravelWithoutASolidVote() {
   var s = room()
   let k = Key(Point(0.08, 1.08, -0.88))
   s.observe(sample(1, x: 0.08, z: 0, possible: 0.96))
@@ -40,7 +40,8 @@ private func room() -> Survey {
   #expect(old.volume.state(k) == .free)
   old.observe(sample(2, x: 0.08, z: 0, possible: 0.96))
   old.observe(sample(3, x: 0.08, z: 0, possible: 0.96))
-  #expect(old.volume.state(k) == .free)
+  #expect(old.volume.state(k) == .unknown)
+  #expect(!old.volume.open(k, lifting: false))
   var other = sample(4, x: 0.08, z: 0, possible: 1.20)
   other.camera.position.z += 0.24
   old.observe(other)
@@ -187,7 +188,7 @@ private func room() -> Survey {
     var view = DepthView(
       time: Double(i + 1), width: w, height: h, metres: .init(repeating: 0, count: w * h),
       lens: SimulatedWorld.lens,
-      camera: SimulatedWorld.pose(at: Point(i == 0 ? 0 : i == 1 ? -0.28 : 0.28, 1.1, i == 0 ? 1.5 : 2.8), yaw: 0),
+      camera: SimulatedWorld.pose(at: Point(i == 0 ? 0 : i == 1 ? -0.28 : 0.28, 1.1, i == 0 ? 1.5 : 2.08), yaw: 0),
       relativeError: 0.01)
     view.positionBound = 0.01
     view.clearRanges = .init(
@@ -199,6 +200,12 @@ private func room() -> Survey {
   }
   #expect(clear.volume.open(Key(p), lifting: false))
   #expect(!held.volume.open(Key(p), lifting: false))
+  #expect(clear.volume.atlas?.covers(p, p) == true)
+  var late = sample(10, x: 0.02, z: 0, possible: 1.5)
+  late.camera.position.z = 1.5
+  clear.observe(late)
+  #expect(clear.volume.atlas?.covers(p, p) == false)
+  #expect(!clear.volume.open(Key(p), lifting: false))
 }
 
 @Test func wholeFlightCellNeedsEvidenceAtEveryPossibleProjection() {
@@ -307,4 +314,34 @@ private func room() -> Survey {
   #expect(s.withheld.contains(k))
   #expect(s.volume.state(k) == .unknown)
   #expect(s.volume.state(Key(Point(0.08, 1.08, -2.96))) == .unknown)
+}
+
+@Test func warningStopsBothRoutesAndGuardEvenOverEstablishedAir() {
+  var s = room()
+  for x: Int32 in -5...5 {
+    for y: Int32 in 3...11 {
+      for z: Int32 in -10...5 { s.volume.mark(Key(x, y, z), solid: false) }
+    }
+  }
+  let p = Point(0, 1.12, 0.1)
+  let aim = Point(0, 0, -1)
+  let h = Point(0.33, 0.19, 0.33)
+  let q = p + aim * 0.8
+  let before = s.volume
+  #expect(before.freeTravel(from: p, along: aim, halfExtents: h, limit: 0.8) == 0.8)
+  var index = StationIndex(before)
+  let originallyAllowed = index.fits(q, h)
+  #expect(originallyAllowed)
+  for i in 0..<20 {
+    var d = sample(Double(i), x: 0.08, z: 0, possible: 1.5 + Float(i) * 0.001)
+    d.camera.position.z = 0.9
+    s.observe(d)
+  }
+  #expect(s.volume.freeTravel(from: p, along: aim, halfExtents: h, limit: 0.8) < 0.8)
+  #expect(!s.volume.clear(p, q, h))
+  index = StationIndex(s.volume)
+  let stillAllowed = index.fits(q, h)
+  #expect(!stillAllowed)
+  #expect(before.clear(p, q, h))
+  #expect(s.volume.observation == -.infinity)
 }

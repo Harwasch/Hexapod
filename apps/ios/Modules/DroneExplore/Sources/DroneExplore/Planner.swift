@@ -263,7 +263,8 @@ struct StationIndex {
     if map.allowed[k] == true && !map.lintels.contains(k) {
       let start = map.obstacleStart(k, bottom: base + 2)
       for i in 0..<count {
-        let value = map.evidence[Key(k.x, base + i, k.z)]
+        let cell = Key(k.x, base + i, k.z)
+        let value: Int8 = map.warnings.contains(cell) ? -1 : map.evidence[cell]
         if value < 0 && base + i >= start { break }
         if value == 1 { result |= 1 << i }
       }

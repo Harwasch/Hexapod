@@ -55,7 +55,10 @@ extension Volume {
         for z in low.z...high.z {
           let start = obstacleStart(Key(x, 0, z), bottom: base)
           if start > high.y { continue }
-          for y in start...high.y where state(Key(x, y, z)) == .solid { return .blocked }
+          for y in start...high.y {
+            let k = Key(x, y, z)
+            if warnings.contains(k) || state(k) == .solid { return .blocked }
+          }
         }
       }
     }
