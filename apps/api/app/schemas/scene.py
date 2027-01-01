@@ -160,6 +160,12 @@ class DroneObservation(FlightState):
     body_from_camera: Pose | None
     # Where the body was since the picture before, relative to this picture's camera too.
     path: list[DronePathPoint] | None = Field(default=None, exclude_if=lambda v: v is None)
+    # Where it goes next, nearest first, relative to this picture's camera as well.
+    ahead: list[Annotated[list[FiniteFloat], Field(min_length=3, max_length=3)]] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    # What the battery leaves for scanning before the way home.
+    seconds_left: int | None = Field(default=None, exclude_if=lambda v: v is None)
     intrinsics: list[FiniteFloat] | None
     digest: str
 

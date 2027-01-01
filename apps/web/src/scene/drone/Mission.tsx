@@ -20,6 +20,7 @@ export function Mission({
   position,
   flight,
   simulated,
+  time,
 }: {
   scene: string;
   host: HTMLElement;
@@ -28,6 +29,8 @@ export function Mission({
   position: Vector3;
   flight: Flight;
   simulated: boolean;
+  /** Left for scanning, while the drone says so. */
+  time?: string;
 }) {
   const [shown, setShown] = useState<string>();
   const [board, setBoard] = useState<Board>();
@@ -45,8 +48,14 @@ export function Mission({
   const q = board?.question;
   const picture = usePhoto(session, q?.version, flight.latest?.drone.leg);
   if (!board || board.scan !== id || !rows.length)
-    return simulated
-      ? createPortal(<div className="scan-status flight-progress">Simulated</div>, host)
+    return simulated || time
+      ? createPortal(
+          <div className="scan-status flight-progress">
+            {simulated && (time ? <small>Simulated</small> : "Simulated")}
+            {time}
+          </div>,
+          host,
+        )
       : null;
   const completed = board.zones.filter((a) => a.kind === "done").length;
   const total = completed + board.zones.filter((a) => a.kind === "scan").length;
@@ -54,10 +63,11 @@ export function Mission({
   const count = `${completed} of ${total} ${total === 1 ? "area" : "areas"}`;
   return createPortal(
     <>
-      {(total > 0 || simulated) && (
+      {(total > 0 || simulated || time) && (
         <div className="scan-status flight-progress" role="status">
           {simulated && <small>Simulated</small>}
           {total > 0 && (done ? "Done" : count)}
+          {time && <span>{time}</span>}
           {total > 0 && (
             <span className="scan-meter" aria-hidden>
               <i style={{ transform: `scaleX(${completed / total})` }} />

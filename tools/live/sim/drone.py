@@ -40,8 +40,11 @@ def picture(sensor: str, sequence: int, leg: int, ms: int, site: str = "studio")
         path.append(
             {"deviceMs": ms - 1000 + 200 * n, "body": look(was, (toward[0], was[1], toward[2]))}
         )
+    ahead = [layout(site, sequence + n / 2)[1] for n in range(1, 7)]
     return {
         **({"path": path} if path else {}),
+        "ahead": [[round(v, 3) for v in spot] for spot in ahead],
+        "secondsLeft": max(0, 260 - sequence),
         "sensorId": sensor,
         "sequence": sequence,
         "leg": leg,

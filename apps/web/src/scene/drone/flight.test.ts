@@ -2,7 +2,7 @@ import { Decision } from "./decision";
 import type { Vector3 as Point, WebGLRenderer } from "three";
 import type { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { describe, expect, it, vi } from "vitest";
-import { blend, connected, Flight, sample, valid, way, type Frame } from "./flight";
+import { ahead, blend, connected, Flight, left, sample, valid, way, type Frame } from "./flight";
 
 const epoch = Date.UTC(2026, 11, 30);
 function row(n: number): Frame {
@@ -77,6 +77,28 @@ describe("flight log", () => {
     expect(connected(a, b)).toBe(false);
     b.drone.path = [bend(3500, 3.5, 0), bend(1500, 1.5, 0)];
     expect(valid(b, "sim")).toBe(false);
+  });
+  it("shows the way ahead and the time only from a sound flight", () => {
+    const a = row(1);
+    expect([ahead(a), left(a)]).toEqual([[], undefined]);
+    a.drone.ahead = [
+      [1, 0, 0],
+      [1, 0, -2],
+    ];
+    a.drone.secondsLeft = 250;
+    expect(valid(a, "sim")).toBe(true);
+    expect(ahead(a).map((p) => p.toArray())).toEqual([
+      [2, 1, 0],
+      [2, 1, -2],
+    ]);
+    expect(left(a)).toBe("4 min left");
+    a.drone.secondsLeft = 59;
+    expect(left(a)).toBe("<1 min left");
+    a.drone.flight = "landing";
+    expect([ahead(a), left(a)]).toEqual([[], undefined]);
+    a.drone.flight = "flying";
+    a.drone.ahead = [[1, NaN, 0]];
+    expect(valid(a, "sim")).toBe(false);
   });
   it("requires touchdown after flight on the same battery leg", () => {
     const flight = new Flight("sim");
@@ -289,6 +311,8 @@ it("moves along the measured way without jumping, and the trail ends at the dron
   );
   const [path, , body] = layer.group.children;
   const line = path?.children[0] as LineSegments2;
+  const next = layer.group.children[3];
+  const dashes = next?.children[0] as LineSegments2;
   // A steady metre a second that turns back and forth, two pictures arriving a little unevenly.
   const arrivals = [0, 1000, 2150, 2950];
   const seen: Point[] = [];
@@ -297,6 +321,7 @@ it("moves along the measured way without jumping, and the trail ends at the dron
     const n = arrivals.indexOf(now) + 1;
     if (n) {
       const next = row(n);
+      if (n < 4) next.drone.ahead = [[1, 0, -1]];
       if (n > 1)
         next.drone.path = [200, 400, 600, 800].map((ms) => ({
           deviceMs: (n - 1) * 1000 + ms,
@@ -322,6 +347,13 @@ it("moves along the measured way without jumping, and the trail ends at the dron
         Math.max(0, line.geometry.instanceCount - 1),
       );
       if (body.position.x > 1) expect(tip.distanceTo(body.position)).toBeLessThan(1e-5);
+      // The way ahead starts at the drone too, and goes when the phone no longer says one.
+      expect(next?.visible).toBe(now < 2950);
+      if (next?.visible) {
+        const start = dashes.geometry.getAttribute("instanceEnd");
+        const at = new Vector3().fromBufferAttribute(start, start.count - 1);
+        expect(at.distanceTo(body.position)).toBeLessThan(1e-5);
+      }
     }
   }
   const steps = seen.slice(1).map((p, i) => p.distanceTo(seen[i] ?? p));

@@ -9944,6 +9944,8 @@ export interface components {
         };
         /** DroneFrame */
         DroneFrame: {
+            /** Ahead */
+            ahead?: number[][] | null;
             /** Batterypercent */
             batteryPercent?: number | null;
             /** Body */
@@ -9965,6 +9967,8 @@ export interface components {
             path?: components["schemas"]["PathPoint"][] | null;
             /** Previewbase64 */
             previewBase64?: string | null;
+            /** Secondsleft */
+            secondsLeft?: number | null;
             /**
              * Sensorid
              * Format: uuid
@@ -10000,6 +10004,8 @@ export interface components {
         };
         /** DroneObservation */
         DroneObservation: {
+            /** Ahead */
+            ahead?: number[][] | null;
             /** Batterypercent */
             batteryPercent?: number | null;
             /** Bodyfromcamera */
@@ -10019,6 +10025,8 @@ export interface components {
             leg: number;
             /** Path */
             path?: components["schemas"]["DronePathPoint"][] | null;
+            /** Secondsleft */
+            secondsLeft?: number | null;
             /** Sequence */
             sequence: number;
             /**

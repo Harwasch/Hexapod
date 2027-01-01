@@ -3,7 +3,7 @@ import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import type { Context } from "../layers/layer";
-import { blend, connected, way, type Flight, type Pose, type Timed } from "./flight";
+import { ahead, blend, connected, way, type Flight, type Pose, type Timed } from "./flight";
 
 const teal = 0x3fd0c9;
 const ink = 0xf5f4f0;
@@ -101,7 +101,33 @@ export function marker(
     line.frustumCulled = false;
     path.add(line);
   }
-  group.add(path, optics, craft);
+  // Dashed, because it is still to come.
+  const plan = new LineSegmentsGeometry();
+  const dashes = new LineMaterial({ ...overlay, linewidth: 2.5, color: ink, dashed: true });
+  const shade = new LineMaterial({ ...overlay, linewidth: 5, color: dark, opacity: 0.55 });
+  shade.dashed = true;
+  const next = new T.Group();
+  for (const material of [shade, dashes]) {
+    const line = new LineSegments2(plan, material);
+    line.renderOrder = material === dashes ? 43 : 42;
+    line.frustumCulled = false;
+    next.add(line);
+  }
+  const halo = new T.RingGeometry(0.045, 0.1, 32);
+  const hoop = new T.RingGeometry(0.06, 0.085, 32);
+  const spot = new T.Group();
+  for (const [geometry, material, order] of [
+    [halo, rim, 42],
+    [hoop, shell, 43],
+  ] as const) {
+    const mesh = new T.Mesh(geometry, material);
+    mesh.renderOrder = order;
+    spot.add(mesh);
+  }
+  next.add(spot);
+  next.visible = false;
+  let spots: T.Vector3[] = [];
+  group.add(path, optics, craft, next);
   let version = -1;
   let to: Timed | undefined;
   // What is still to be shown, oldest first, and where that begins in the trail.
@@ -141,12 +167,14 @@ export function marker(
       route = [];
       to = way(last, last).at(-1);
       path.visible = false;
+      spots = [];
       return;
     }
     const previous = rows.at(-2);
     const follows = previous?.version === version && connected(previous, last);
     const shown = follows && flight.age(now) < 3000 ? at(now) : undefined;
     version = last.version;
+    spots = ahead(last);
     const points: number[] = [];
     let prior: Timed | undefined;
     for (const [index, row] of rows.entries()) {
@@ -236,6 +264,35 @@ export function marker(
           Math.tan(T.MathUtils.degToRad(camera.fov / 2))) /
         Math.max(1, el.clientHeight);
       craft.scale.setScalar(Math.max(0.6, 108 * metresPerPixel));
+      const goal = spots.at(-1);
+      next.visible = live && !!goal;
+      if (goal && next.visible) {
+        // The drone is drawn a second late, so first comes the way it has measured meanwhile.
+        const rest = moving ? route.filter((p) => p.ms > shown.ms).map((p) => p.body.position) : [];
+        // From the far end, so that the dashes stand still while the drone flies along them.
+        const line = [shown.body.position, ...rest, ...spots].reverse();
+        plan.dispose();
+        plan.setPositions(
+          line.slice(1).flatMap((p, i) => [...(line[i] ?? p).toArray(), ...p.toArray()]),
+        );
+        let length = 9 * metresPerPixel;
+        const lengths = line.slice(1).flatMap((p, i) => {
+          const before = length;
+          length += p.distanceTo(line[i] ?? p);
+          return [before, length];
+        });
+        const buffer = new T.InstancedInterleavedBuffer(new Float32Array(lengths), 2, 1);
+        plan.setAttribute("instanceDistanceStart", new T.InterleavedBufferAttribute(buffer, 1, 0));
+        plan.setAttribute("instanceDistanceEnd", new T.InterleavedBufferAttribute(buffer, 1, 1));
+        for (const m of [dashes, shade]) {
+          m.resolution.copy(core.resolution);
+          m.dashSize = 9 * metresPerPixel;
+          m.gapSize = 9 * metresPerPixel;
+        }
+        spot.position.copy(goal);
+        spot.quaternion.copy(camera.quaternion);
+        spot.scale.setScalar(105 * metresPerPixel);
+      }
       if (moving) invalidate();
     },
     dispose() {
@@ -257,6 +314,11 @@ export function marker(
         trail,
         core,
         border,
+        plan,
+        dashes,
+        shade,
+        halo,
+        hoop,
       ])
         resource.dispose();
     },

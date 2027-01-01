@@ -8,6 +8,7 @@ import hashlib
 import io
 import math
 import struct
+from itertools import pairwise
 from typing import Annotated
 from uuid import UUID, uuid4
 
@@ -130,6 +131,12 @@ Rigid = Annotated[list[StrictFloat], Field(min_length=7, max_length=7)]
 # Five positions a second over the four seconds a slow connection may leave between pictures.
 PATH_POINTS = 20
 PATH_MS = 4000
+AHEAD_POINTS = 12
+
+
+Spot = Annotated[
+    list[Annotated[StrictFloat, Field(ge=-2000, le=2000)]], Field(min_length=3, max_length=3)
+]
 
 
 class PathPoint(CamelModel):
@@ -145,6 +152,13 @@ class DroneFrame(s.FlightState):
     # Measured positions since the picture before, oldest first, without this picture's own.
     path: list[PathPoint] | None = Field(
         default=None, min_length=1, max_length=PATH_POINTS, exclude_if=lambda v: v is None
+    )
+    # The way the phone's guard accepted last, nearest first. Only to draw it.
+    ahead: list[Spot] | None = Field(
+        default=None, min_length=1, max_length=AHEAD_POINTS, exclude_if=lambda v: v is None
+    )
+    seconds_left: int | None = Field(
+        default=None, ge=0, le=7200, strict=True, exclude_if=lambda v: v is None
     )
     preview_base64: str | None = Field(default=None, min_length=4, max_length=178_000)
 
@@ -163,10 +177,12 @@ class DroneFrame(s.FlightState):
                 raise ValueError("Incomplete picture")
         elif self.camera or self.body or self.preview_base64 or path:
             raise ValueError("Untrusted pose")
-        times = [*(p.device_ms for p in path), self.device_ms]
-        if self.device_ms - times[0] > PATH_MS or any(
-            b <= a for a, b in zip(times, times[1:], strict=False)
+        if (self.ahead or self.seconds_left is not None) and (
+            self.tracking != "locked" or self.flight != "flying"
         ):
+            raise ValueError("Nowhere to go")
+        times = [*(p.device_ms for p in path), self.device_ms]
+        if self.device_ms - times[0] > PATH_MS or any(b <= a for a, b in pairwise(times)):
             raise ValueError("Unordered path")
         return self
 
@@ -267,7 +283,7 @@ def receive(
             raise RateLimited(0.96 - elapsed)
     if not -1000 <= now.timestamp() * 1000 - value.captured_ms <= 3500:
         raise ConflictError("Stale or future picture")
-    lens = relative = path = None
+    lens = relative = path = ahead = None
     pose = scan.pose
     bounds = pose[:3] * 2
     if value.camera and value.body and value.preview_base64:
@@ -284,11 +300,15 @@ def receive(
                 for p in value.path
                 if p.device_ms > last.data["device_ms"]
             ] or None
+        if value.ahead:
+            ahead = [(seen @ [*p, 1])[:3].tolist() for p in value.ahead]
         lens, bounds = read_patch(value.preview_base64, pose)
     state = s.DroneObservation(
         **value.model_dump(include=set(s.FlightState.model_fields)),
         body_from_camera=relative,
         path=path,
+        ahead=ahead,
+        seconds_left=value.seconds_left,
         intrinsics=lens,
         digest=digest,
     )

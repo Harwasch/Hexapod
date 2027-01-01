@@ -1,7 +1,7 @@
 import type { ComponentProps, ReactNode } from "react";
 import { read, sceneBase, SceneError } from "../api";
 import { join as connect } from "../room";
-import { Flight, type Frame, type Signal, type Log } from "./flight";
+import { Flight, left, type Frame, type Signal, type Log } from "./flight";
 import { marker } from "./marker";
 import { framing } from "./framing";
 import { Mission } from "./Mission";
@@ -173,6 +173,7 @@ function join(...[host, initial, update, failed]: Parameters<typeof connect>): S
                     position={live.position}
                     flight={flight}
                     simulated={s.simulated}
+                    time={fresh ? left(latest) : undefined}
                   />
                 )
               : undefined,

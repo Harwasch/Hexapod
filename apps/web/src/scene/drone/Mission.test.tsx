@@ -50,11 +50,12 @@ it("keeps the area count until the same leg has landed", () => {
         position={position}
         flight={flight}
         simulated
+        time={landed ? undefined : "4 min left"}
       />
     );
   }
   const view = render(mission(false, 0));
-  expect(screen.getByRole("status")).toHaveTextContent(/1 of 1 area$/);
+  expect(screen.getByRole("status")).toHaveTextContent(/1 of 1 area4 min left$/);
   view.rerender(mission(true, 0));
   expect(screen.getByRole("status")).toHaveTextContent("Done");
   view.rerender(mission(true, 1));

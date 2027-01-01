@@ -61,6 +61,14 @@ export function valid(e: Element, id: string): e is Frame {
     })
   )
     return false;
+  const ahead = d.ahead ?? [];
+  if (
+    !Array.isArray(ahead) ||
+    ahead.length > 12 ||
+    !ahead.every((p) => p.length === 3 && p.every((v) => Math.abs(v) <= 10000)) ||
+    (d.secondsLeft != null && !(d.secondsLeft >= 0 && d.secondsLeft <= 7200))
+  )
+    return false;
   return (
     e.class === "keyframe" &&
     validPose(e.pose) &&
@@ -84,6 +92,20 @@ export function sample(e: Frame): Sample | undefined {
   body.position.applyQuaternion(camera.rotation).add(camera.position);
   body.rotation.premultiply(camera.rotation);
   return { camera, body };
+}
+
+/** Where the phone's guard lets it go next, nearest first. */
+export function ahead(e: Frame): Vector3[] {
+  if (e.drone.flight !== "flying" || e.drone.tracking !== "locked") return [];
+  const camera = pose(e.pose);
+  return (e.drone.ahead ?? []).map((p) =>
+    new Vector3().fromArray(p).applyQuaternion(camera.rotation).add(camera.position),
+  );
+}
+export function left(e: Frame | undefined) {
+  const seconds = e?.drone.flight === "flying" ? e.drone.secondsLeft : undefined;
+  if (seconds == null) return;
+  return seconds < 60 ? "<1 min left" : `${Math.floor(seconds / 60)} min left`;
 }
 
 export function connected(a: Frame, b: Frame) {

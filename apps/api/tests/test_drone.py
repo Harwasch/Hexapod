@@ -210,6 +210,36 @@ def test_path_between_pictures(
     assert client.post(url, json=swapped | lost | {"sequence": 4}).status_code == 422
 
 
+def test_way_ahead(
+    client: TestClient, live: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path, sid = live
+    url = path + "/versions"
+    now = utcnow()
+    monkeypatch.setattr(drone, "utcnow", lambda: now)
+    here = [0.5, 1, 0, 0, 0, 0, 1]
+    first = frame(sid) | {"camera": here, "body": here}
+    plan = {"ahead": [[1.5, 1, 0], [1.5, 1, -2]], "secondsLeft": 88}
+    drawn = client.post(url, json=first | plan).json()["drone"]
+    # Relative to the camera, like the drone itself.
+    assert drawn["ahead"] == [pytest.approx([1, 0, 0]), pytest.approx([1, 0, -2])]
+    assert drawn["secondsLeft"] == 88
+    now += timedelta(seconds=1)
+    later = first | {"sequence": 2, "deviceMs": 6000, "capturedMs": first["capturedMs"] + 1000}
+    refused: tuple[dict[str, Any], ...] = (
+        {"ahead": []},
+        {"ahead": [[0, 0]]},
+        {"ahead": [[0, 2001, 0]]},
+        {"ahead": [[0, 0, 0]] * 13},
+        {"secondsLeft": -1},
+        plan | {"flight": "landing"},
+    )
+    for bad in refused:
+        assert client.post(url, json=later | bad).status_code == 422
+    plain = client.post(url, json=later).json()["drone"]
+    assert "ahead" not in plain and "secondsLeft" not in plain
+
+
 def test_hostile(client: TestClient, live: tuple[str, str], db: Session) -> None:
     path, sid = live
     url = path + "/versions"

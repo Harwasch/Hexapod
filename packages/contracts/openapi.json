@@ -9577,6 +9577,29 @@
       "DroneFrame": {
         "additionalProperties": false,
         "properties": {
+          "ahead": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "maximum": 2000.0,
+                    "minimum": -2000.0,
+                    "type": "number"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "maxItems": 12,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ahead"
+          },
           "batteryPercent": {
             "anyOf": [
               {
@@ -9679,6 +9702,19 @@
               }
             ],
             "title": "Previewbase64"
+          },
+          "secondsLeft": {
+            "anyOf": [
+              {
+                "maximum": 7200.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secondsleft"
           },
           "sensorId": {
             "format": "uuid",
@@ -9811,6 +9847,25 @@
       "DroneObservation": {
         "additionalProperties": false,
         "properties": {
+          "ahead": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ahead"
+          },
           "batteryPercent": {
             "anyOf": [
               {
@@ -9894,6 +9949,17 @@
               }
             ],
             "title": "Path"
+          },
+          "secondsLeft": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secondsleft"
           },
           "sequence": {
             "maximum": 2147483647.0,
