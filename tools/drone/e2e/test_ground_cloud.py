@@ -58,3 +58,15 @@ def test_missing_coverage_or_a_single_miss_blocks_full_acceptance():
     rows[0]["seconds"] = 1
     assert "core changes" in acceptance(rows)
     assert acceptance(rows[1:])
+
+
+def test_neighbouring_scenes_cover_separate_track_windows():
+    from ground_cloud import eligible
+
+    a, b = list(scenes(True))[:2]
+    trace = [dict(offset=[0, 0, 0], sigma=0.02, velocitySigma=0.1, age=0.1)] * 566
+    assert eligible(a, trace) == eligible(b, trace) == 30
+    first = a["seed"] % 537
+    trace[first:first+30] = [dict(offset=[0, 0, 0], sigma=0.04, velocitySigma=0.1, age=0.1)] * 30
+    assert eligible(a, trace) == 0
+    assert eligible(b, trace) == 30

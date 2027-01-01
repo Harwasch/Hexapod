@@ -22,13 +22,15 @@ REFS = dict(A="d9b72dbfb", C="HEAD", G="2db0eaff8", S="70fe4e803")
 
 def scenes(sample):
     # Independent seeds, disjoint from both historical splits and local runs.
-    seed = 400000 if sample else 600000
+    # Adjacent seeds select adjacent windows. Spread the repeats across
+    # the flight so one prolonged poor fix cannot take an entire group.
+    seed = 500000 if sample else 600000
     for floor in FLOORS:
         if sample:
             for n, obj in enumerate(("clean",) * 4 + CORE + ("wire2", "glass", "camouflage")):
                 yield dict(seed=seed, floor=floor, pitch=-45 - 5 * (n % 3), height=1.5,
                            object=obj, reference="down" if n == 3 else "similar", speed=0.0)
-                seed += 1
+                seed += 43
             continue
         for pitch, height in [(p, h) for p in (-45, -50, -55) for h in (1.2, 1.5, 2.0)] + [(-85, 2.0)]:
             for kinds, repeats in ((CORE, 20), (LIMITS, 12), (CONTROLS, 4), (("clean",), 28)):
@@ -38,7 +40,7 @@ def scenes(sample):
                                    reference="similar" if n % 2 else "down",
                                    speed=0.0 if pitch == -85 or n % 4 < 2 else 0.12,
                                    object=obj)
-                        seed += 1
+                        seed += 43
 
 
 def rotation_error(actual, tracked):
@@ -61,6 +63,16 @@ def residuals(ticks):
                           sigma=tick["allowance"] / 3,
                           velocitySigma=tick["velocityError"], age=tick["time"] - tick["stamp"])
         yield result
+
+
+def eligible(row, errors):
+    """Necessary registration condition, independent of the image verdict."""
+    start = int(row["seed"]) % (len(errors) - 29)
+    return sum(
+        "offset" in e and 0 <= e["age"] <= 0.15
+        and 3 * (max(0.01, e["sigma"]) + e["age"] * max(0.01, e["velocitySigma"])) + 0.012 <= 0.12
+        for e in errors[start:start + 30]
+    )
 
 
 def score(rows):
@@ -103,6 +115,9 @@ def score(rows):
     print("For the same clean frames with one quarter of the recorded pose error,",
           sum(float(r["reduced"]) >= 0 for r in clean_approach), "of", len(clean_approach),
           "approaches passed. This diagnostic retains lost locks.")
+    if clean and "eligible" in clean[0]:
+        print("\nClean sequences with fewer than two frames inside the registration window",
+              sum(int(r["eligible"]) < 2 for r in clean), "of", len(clean))
     print("\nSeparate 80 cm diagnostic square, never supplied to the guard")
     for name, group in (("clean", clean), ("core changes", changed)):
         print(f"\n{name} passes", sum(float(r.get("patch", -1)) >= 0 for r in group),
@@ -177,6 +192,8 @@ def main():
     with ThreadPoolExecutor(args.jobs) as pool:
         groups = list(pool.map(run, range(args.jobs)))
     rows = [r for group in groups for r in group]
+    for r in rows:
+        r["eligible"] = eligible(r, errors)
     with (out / f"{mode}.csv").open("w") as stream:
         writer = csv.DictWriter(stream, fieldnames=rows[0])
         writer.writeheader()
