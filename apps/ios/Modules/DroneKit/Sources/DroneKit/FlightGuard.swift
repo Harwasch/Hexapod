@@ -1284,7 +1284,12 @@ public struct FlightGuardCore: Sendable {
   private func plausible(_ pose: PoseEstimate, _ position: SIMD3<Double>) -> Bool {
     guard let old = lastPose, let previous = old.body else { return true }
     let dt = pose.time - old.time
-    if dt == 0 { return pose == old }
+    if dt == 0 {
+      // A place proof may arrive between two fixes.
+      var same = pose
+      same.place = old.place
+      return same == old
+    }
     guard let q = pose.body?.rotation, let rate = profile.fullStick?.turn else { return false }
     let angle = 2 * acos(min(1, abs((previous.rotation * q).sum())))
     let speed = max(2, min(profile.speedCap, pose.velocity?.length ?? 0))

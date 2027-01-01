@@ -86,6 +86,30 @@ public struct ScanSpace: Sendable, Equatable, Codable {
   }
 }
 
+/// Where one picture alone places the aircraft, found by a search over the
+/// whole phone scan. Nothing of the running position, the motion history or the
+/// controller may start, limit or break ties in that search. Nil if a second
+/// answer stands, the search did not finish or the picture is not a new one.
+public struct PlaceProof: Sendable, Equatable {
+  /// World position of the airframe, as in PoseEstimate.body.
+  public var position: SIMD3<Double>
+  /// Radians. Heading of the airframe, and camera pitch above the horizon.
+  public var yaw, pitch: Double
+  /// The search's own bounds in metres, not one standard deviation. They leave
+  /// out the error of the phone scan itself, which all proofs share.
+  public var horizontalLimit, verticalLimit: Double
+  /// The one picture it rests on: when it was taken, and its mark.
+  public var pictureTime: Double
+  public var pictureID: UInt64
+  public init(position: SIMD3<Double>, yaw: Double, pitch: Double, horizontalLimit: Double,
+    verticalLimit: Double, pictureTime: Double, pictureID: UInt64)
+  {
+    (self.position, self.yaw, self.pitch) = (position, yaw, pitch)
+    (self.horizontalLimit, self.verticalLimit) = (horizontalLimit, verticalLimit)
+    (self.pictureTime, self.pictureID) = (pictureTime, pictureID)
+  }
+}
+
 public struct PoseEstimate: Sendable, Equatable {
   public enum State: String, Sendable, Codable { case searching, locked, weak, lost }
   public enum Source: String, Sendable, Codable { case camera, gps }
@@ -105,6 +129,9 @@ public struct PoseEstimate: Sendable, Equatable {
   public var error: Double
   /// 0...1. Speed scales with it; it must fall before the pose goes wrong, not after.
   public var confidence: Double
+  /// The newest finished place proof, older than this fix. Nil for a real
+  /// aircraft until a bench proof for it exists.
+  public var place: PlaceProof?
   /// Structural quality only. Never grants movement without motionLimit and a swept proof.
   public var usableLock: Bool {
     guard state == .locked, confidence > 0.5, confidence <= 1, error.isFinite, error >= 0,
