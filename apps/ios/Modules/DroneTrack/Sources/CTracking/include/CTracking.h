@@ -35,6 +35,8 @@ typedef struct {
   DTVec velocity;
   int hasVelocity;
   double texture;
+  // Radians. The largest rotation error at the exposure, or infinity.
+  double turn;
 } DTResult;
 typedef struct {
   int keyframes, landmarks, loops, bearings, metric, anchored;

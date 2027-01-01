@@ -73,7 +73,7 @@ struct Stillness {
   Thumb held;
   DTPrior start{};
   double since = -1e10, calm = -1e10, last = -1e10;
-  double walked = 0, speed = 0, heard = 0;
+  double walked = 0, speed = 0, heard = 0, turn = 0;
   // Fixes taken after this time may all repeat one older view.
   double suspect = 1e10;
   bool doubt = false;
@@ -97,12 +97,21 @@ struct Stillness {
     return verdict == waiting ? .15 + Delay::acceleration * (now - calm + .055) : 0;
   }
 
+  // How far the packets say that the camera turned behind an unmoving view.
+  double turned() const {
+    return verdict == moved ? 0 : verdict == resting ? turn : 1e10;
+  }
+
   // Every packet counts, also those that come with a dark picture.
   void listen(const DTPrior &packet, double now) {
     if (fresh(packet, now)) {
       auto turned = [](double a, double b) {
         return std::abs(std::remainder(a - b, 2 * std::acos(-1.))) > .03;
       };
+      // Without both angles nothing is known about a turn.
+      const double angle = std::abs(std::remainder(packet.yaw - start.yaw, 2 * std::acos(-1.))) +
+                           std::abs(packet.gimbal - start.gimbal);
+      turn = angle <= 1 ? std::max(turn, angle) : 1e10;
       walked += std::max(speed, norm(packet.velocity)) * (now - heard);
       if (!quiet(packet) || !(walked < .03) || packet.received - last > .35 ||
           turned(packet.yaw, start.yaw) || turned(packet.gimbal, start.gimbal))
@@ -124,7 +133,7 @@ struct Stillness {
       held = std::move(next);
       start = packet;
       since = now;
-      walked = 0;
+      walked = turn = 0;
       doubt = false;
       calm = known && quiet(packet) ? packet.received : -1e10;
       return verdict = moved;

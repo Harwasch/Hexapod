@@ -39,6 +39,9 @@ public struct DepthView: Sendable, Equatable {
   /// Metres of pose uncertainty at capture. Erode clear evidence by this bound in
   /// addition to depth uncertainty. Nil is unstamped, never precise flight evidence.
   public var positionBound: Double?
+  /// Largest angle between `camera` and the true rotation when the picture was
+  /// taken, as in PoseEstimate.turnLimit. Nil is unstated, never zero.
+  public var turnLimit: Double?
   public var clearRanges: ClearRanges?
   /// Optional stereo grid of unconfirmed obstacles, in optical-axis metres.
   /// Zero means absent. These sites supply no distance or clear evidence.
@@ -129,6 +132,13 @@ public struct PoseEstimate: Sendable, Equatable {
   public var error: Double
   /// 0...1. Speed scales with it; it must fall before the pose goes wrong, not after.
   public var confidence: Double
+  /// Largest angle in radians between the stated rotation and the true one when
+  /// the picture was taken. A bound about any axis, not one standard deviation.
+  /// It moves a surface at range r sideways by up to r x sin(turnLimit). Add
+  /// the turning rate times the picture delay and age for the rotation of now.
+  /// It is measured against the phone scan and leaves out the scan's own bend.
+  /// Infinite, so unstated, without landmarks of the phone scan.
+  public var turnLimit = Double.infinity
   /// The newest finished place proof, older than this fix. Nil for a real
   /// aircraft until a bench proof for it exists.
   public var place: PlaceProof?

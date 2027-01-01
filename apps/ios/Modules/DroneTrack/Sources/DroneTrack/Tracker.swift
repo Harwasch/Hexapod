@@ -361,6 +361,7 @@ public actor DroneTracker: DroneTracking {
     var result = PoseEstimate(
       time: t, state: confidence > 0.5 ? .locked : .weak, body: body, camera: camera,
       velocity: velocity, error: fit.error, confidence: confidence)
+    result.turnLimit = fit.turn
     // Fuse only after the independent visual lock gate. This correction
     // cannot seed recognition, populate the landmark map or raise confidence.
     if result.usableLock, telemetry?.flight != .grounded, let gpsFix {
@@ -423,11 +424,13 @@ public actor DroneTracker: DroneTracking {
     if !result.usableLock {
       pending = nil
       result.state = .weak
+      result.turnLimit = .infinity
     } else if fit.relative > 0 {
       pending = DepthView(
         time: t, width: w, height: h, metres: map, lens: frame.lens, camera: camera,
         relativeError: fit.relative)
       pending?.texture = fit.texture
+      pending?.turnLimit = fit.turn.isFinite ? fit.turn : nil
     }
     if result.usableLock {
       // A weak or tentative pose cannot end a gap. Use the two optical
