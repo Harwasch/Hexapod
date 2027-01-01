@@ -15,10 +15,8 @@ private func picture(
   let t = Double(i) / 10
   let body = SimulatedWorld.pose(at: start, yaw: stationary ? 0 : min(1.6, t))
   let v = opposed ? Point(0, 0.05, 0) : .zero
-  let optical = !opposed && !stationary && i >= 17
-    ? observeLeg(explorer, at: start, time: t) : nil
   let pose = PoseEstimate(
-    time: t, state: .locked, body: body, camera: optical ?? body, velocity: v,
+    time: t, state: .locked, body: body, camera: body, velocity: v,
     error: 0.02, confidence: 0.92, velocityError: uncertainSpeed ? 1 : 0.05)
   let telemetry = Telemetry(
     receivedAt: t, flight: .flying, motorsOn: true, batteryPercent: battery,

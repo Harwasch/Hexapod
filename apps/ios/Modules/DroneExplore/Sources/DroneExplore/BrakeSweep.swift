@@ -51,30 +51,6 @@ struct BrakeSweep {
     return hull + radius(speed) + drift + Point(spread, 0, spread)
   }
 
-  /// Required distance from the last depth origin to a wall. A person
-  /// can appear a metre in front of it and approach until we are stopped.
-  /// Do not discount measured momentum just because a smaller wish fits.
-  func foregroundStop(axis: Point, speed: Double, elapsed: Double, origin: Point)
-    -> (distance: Double, box: Point)
-  {
-    let v = max(momentum, speed)
-    let drift = measured.map { stop($0.cross(axis).length) }.max() ?? 0
-    let horizontal = hypot(axis.x, axis.z)
-    // Retain the be0738b54 allowance even on kits which count delay
-    // differently. A newer kit can also demand a larger radius.
-    let rate = 3 * max(0.01, pose.velocityError) + profile.wind
-    let pinned = pose.positionBound(age: age) + profile.wind * age + rate * (reaction + v / brake)
-    let extra = max(0, pinned - radius(v))
-    let half = box(speed: v, horizontal: horizontal, drift: drift) + extra
-    let support = (Point(abs(axis.x), abs(axis.y), abs(axis.z)) * half).sum()
-    let shift = (position - origin).length
-    let travel = max(shift, v * elapsed)
-    let closing = RangeSpeed.approach * (elapsed + reaction + v / brake)
-    return (
-      support + stop(v) + travel + closing + RangeSpeed.intrusion,
-      half + shift)
-  }
-
   /// Before ranking destinations the bearing is unknown. Price the maximum
   /// heading spread, then check the actual direction again before moving.
   func stationBox(speed: Double) -> Point {
