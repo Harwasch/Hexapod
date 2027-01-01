@@ -138,7 +138,7 @@ def test_route_fixture_needs_the_saved_margin_encounter(tmp_path):
     record = {
         "seed": 3,
         "mode": "wall",
-        "path": [[1, 0.5, 0], [1, 0.5, 3]],
+        "path": [[1, 0.5, 0], [1, 0.5, 5]],
         "stops": [{}],
         "objects": [
             {
@@ -147,11 +147,19 @@ def test_route_fixture_needs_the_saved_margin_encounter(tmp_path):
                 "high": [1.23, 1, z + 0.03],
                 "segment": 0,
             }
-            for z, name in enumerate(("leg", "cord", "pole"))
+            for z, name in enumerate(("leg", "cord", "pole"), start=2)
         ],
     }
     path.write_text(json.dumps(record))
     assert thin.fixture(tmp_path, meta) == record
+    # A nominal near miss can still spoil takeoff when the guard expands
+    # its launch sweep by tracking error. Keep the whole launch column clear.
+    first = record["objects"][0]
+    first["low"][2], first["high"][2] = 0.65, 0.68
+    path.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="encounter"):
+        thin.fixture(tmp_path, meta)
+    first["low"][2], first["high"][2] = 2, 2.03
     for x in (1.12, 1.5):
         record["objects"][0]["low"][0] = x
         record["objects"][0]["high"][0] = x + 0.03

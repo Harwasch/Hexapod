@@ -26,7 +26,7 @@
         let segment = plan.objects[i].segment
         #expect(again[i].low == box.low && again[i].high == box.high)
         #expect(
-          !box.intersects(from: world.launch.position, to: [0, 4, 0], halfExtents: hull + 0.08))
+          !box.intersects(from: world.launch.position, to: [0, 4, 0], halfExtents: P(repeating: 1.4)))
         #expect(
           box.intersects(
             from: plan.path[segment], to: plan.path[segment + 1], halfExtents: hull + 0.08))

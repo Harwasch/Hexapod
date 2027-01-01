@@ -169,7 +169,7 @@ def fixture(folder, meta):
             not 0 <= i < len(path) - 1
             or not cuts(path[i], path[i + 1], box, 0.08)
             or any(cuts(a, b, box, 0) for a, b in itertools.pairwise(path))
-            or cuts([0, 0, 0], [0, 5, 0], box, 0.08)
+            or all(box[0][j] <= 1.4 and box[1][j] >= -1.4 for j in (0, 2))
         ):
             raise ValueError("Invalid nominal route encounter")
     return route

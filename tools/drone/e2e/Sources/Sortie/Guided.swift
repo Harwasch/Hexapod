@@ -73,9 +73,11 @@
             let box = SimBox(lo, hi, .blank, 0)
             let centre = (lo + hi) / 2
             let half = (hi - lo) / 2
+            // Keep the guard's uncertainty-expanded launch sweep clear too.
+            // The original 50 cm column left a cord in the measured lift volume.
             guard
               !box.intersects(
-                from: launch, to: launch + P(0, h, 0), halfExtents: P(repeating: 0.5)),
+                from: launch, to: launch + P(0, h, 0), halfExtents: P(repeating: 1.4)),
               box.intersects(from: a, to: b, halfExtents: hull + 0.08),
               !segments.contains(where: { box.intersects(from: $0.0, to: $0.1, halfExtents: hull) }
               ),

@@ -1403,9 +1403,11 @@ pictures earn coverage.
 Dark and wall share identical added geometry. Using the home seed, place a
 3 cm pole, 3.5 cm leg and 2 cm hanging cord beside the nominal swept path
 before the scan. Each must intersect a nominal 8 cm margin, clear the body
-on every segment, avoid other solids and stay outside a 50 cm half-width
-launch column. Failure to place all three aborts the trial. Tint is dark
-brown or the lime wall colour. The original furniture stays in place.
+on every segment, avoid other solids and stay outside a 1.4 m half-width
+launch column. With a 50 cm exclusion, home 1's lift check failed with a
+cord inside the guard's uncertainty margin. Failure to place all three
+aborts the trial. Tint is dark brown or the lime wall colour. The
+original furniture stays in place.
 `route.json` saves planned stops, nominal path, boxes and challenge segments.
 `thin-clearance.md` reports actual gaps and allowed sweeps for the three
 added objects. A nominal encounter says nothing about how close the guarded
