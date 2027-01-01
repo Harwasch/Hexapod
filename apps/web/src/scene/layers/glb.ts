@@ -3,6 +3,7 @@ import type { Object3D } from "three";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { KTX2Loader } from "three/examples/jsm/loaders/KTX2Loader.js";
+import { handheld } from "../gpuMemory";
 
 /**
  * Finished models (GLB) as the scan view and the place cards read them.
@@ -157,6 +158,11 @@ export async function readGlb(
 }
 
 /** One transcoder (a pool of workers) per canvas: it is set up for what that GPU takes. */
+/** Pictures unpacked at once. Each worker keeps its own memory, which a phone is short of. */
+function workers() {
+  if (handheld()) return 2;
+  return Math.min(6, Math.max(2, (navigator.hardwareConcurrency || 4) - 1));
+}
 const transcoders = new WeakMap<T.WebGLRenderer, Promise<KTX2Loader>>();
 function transcoder(renderer: T.WebGLRenderer) {
   let made = transcoders.get(renderer);
@@ -176,7 +182,7 @@ function transcoder(renderer: T.WebGLRenderer) {
             ? wasm
             : url,
       );
-      return new KTX2Loader(manager).setWorkerLimit(2).detectSupport(renderer);
+      return new KTX2Loader(manager).setWorkerLimit(workers()).detectSupport(renderer);
     })();
     made.catch(() => transcoders.delete(renderer));
     transcoders.set(renderer, made);

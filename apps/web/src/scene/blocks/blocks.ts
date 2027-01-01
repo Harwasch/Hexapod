@@ -21,6 +21,11 @@ const REST_MS = 200;
 const RETRY_MS = 3000;
 /** Times a file's index may fail before its model goes back to its plain levels. */
 const TRIES = 3;
+/** Blocks put on the GPU in one frame, and the time after which no more are started. A longer
+ * frame is a hitch while the camera moves, and unseen while the picture stands still. */
+const UPLOADS = 8;
+const UPLOAD_MS = 20;
+const UPLOADS_MOVING = 1;
 /** Error that may show, drawn pixels: a phone's are too small to tell one apart. */
 const TARGET = 1;
 const TARGET_SMALL = 2;
@@ -337,22 +342,24 @@ export function blockSets({ renderer, camera, read, invalidate, cutaway }: Optio
           loaded: (id) => !!set.held.get(id)?.node,
         }));
       };
-      // One block's pictures a frame: several at once would be seen as a hitch.
-      let waiting = 0;
-      let first: { held: Held; order: number } | undefined;
+      const ready: Held[] = [];
       const views = models();
       const choice = choose(views, room, target);
-      choice.want.forEach(({ model, id }, order) => {
+      for (const { model, id } of choice.want) {
         const held = live[model]?.set.held.get(id);
-        if (!held) return;
+        if (!held) continue;
         held.used = tick;
-        if (!held.ready) return;
-        waiting++;
-        if (!first || order < first.order) first = { held, order };
-      });
-      if (first) upload(first.held);
-      const { want, draw, held: coarser, worst } = first ? choose(views, room, target) : choice;
-      if (waiting > 1) invalidate();
+        if (held.ready) ready.push(held);
+      }
+      let uploaded = 0;
+      for (const held of ready) {
+        if (uploaded && performance.now() - now > UPLOAD_MS) break;
+        if (uploaded === (moving ? UPLOADS_MOVING : UPLOADS)) break;
+        upload(held);
+        uploaded++;
+      }
+      const { want, draw, held: coarser, worst } = uploaded ? choose(views, room, target) : choice;
+      if (ready.length > uploaded) invalidate();
 
       // Draw.
       const visible = live.map(() => new Set<number>());
