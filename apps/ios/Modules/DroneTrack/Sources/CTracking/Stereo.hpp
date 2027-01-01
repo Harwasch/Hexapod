@@ -85,15 +85,55 @@ struct Epipolar {
     return winner;
   }
 
+  // Compare the centre itself before relying on sparse support across
+  // a high-contrast patch. A thin foreground may only span a few pixels.
+  bool sameCentre(const Image &current, Pixel p) const {
+    double sum = 0;
+    for (int i = -1; i <= 1; ++i)
+      for (int j = -1; j <= 1; ++j)
+        sum += std::abs(image.sample(match.x + i, match.y + j) - current.sample(p.x + i, p.y + j));
+    return sum <= 9 * 10;
+  }
+
+  bool returnsTo(const Image &current, Pixel p) const {
+    Pixel q = p;
+    return Patch(image, match).find(current, q, 3, .80) && q.squared(p) < 1;
+  }
+
+  static constexpr double nearLimit = 2.5;
+  bool agrees(const Epipolar &other, const Image &current, Pixel p, const Patch &patch,
+              double range, double difference, double quality, bool parallax) const {
+    // A repeated pattern can round-trip to the same background patch.
+    // Rescue a small margin only nearby, with two subpixel round trips.
+    const bool unique = margin >= depthMargin;
+    if (!unique && range > nearLimit)
+      return false;
+    if (difference > (range > 12 || (!parallax && range > nearLimit) ? .03 : .05))
+      return false;
+    const bool centre = sameCentre(current, p) && other.sameCentre(current, p);
+    const double support = !centre && patch.energy >= 49 * 24 * 24 ? .90 : .78;
+    if (!supports(patch, support) || !other.supports(patch, support))
+      return false;
+    if (!centre) {
+      // Dense 7x7 support can expose a mismatch between the samples of
+      // the original 13-pixel footprint. Keep both tests independent.
+      Patch core(current, p, .5);
+      if (!supports(core, .72, 1) || !other.supports(core, .72, 1))
+        return false;
+    }
+    return (unique && parallax) ||
+           (quality >= .86 && returnsTo(current, p) && other.returnsTo(current, p));
+  }
+
   // At a silhouette a strong edge can carry the correlation even if
   // the pixel we would clear belongs to the other surface. Give samples
   // close to the centre luma more weight in both means and the NCC.
-  bool supports(const Patch &patch) const {
+  bool supports(const Patch &patch, double minimum, int stride = 2) const {
     double sum = 0, sx = 0, sy = 0, xx = 0, xy = 0, yy = 0;
     for (int j = -3; j <= 3; ++j)
       for (int i = -3; i <= 3; ++i) {
         double x = patch.values[j + 3][i + 3];
-        double y = image.sample(match.x + 2 * i, match.y + 2 * j);
+        double y = image.sample(match.x + stride * i, match.y + stride * j);
         double d = x - patch.values[3][3];
         double w = 1 / (12 * 12 + d * d);
         sum += w;
@@ -106,7 +146,7 @@ struct Epipolar {
     xx -= sx * sx / sum;
     yy -= sy * sy / sum;
     xy -= sx * sy / sum;
-    return xx > 0 && yy > 0 && xy > .78 * std::sqrt(xx * yy);
+    return xx > 0 && yy > 0 && xy > minimum * std::sqrt(xx * yy);
   }
 };
 
@@ -170,22 +210,13 @@ inline bool interior(const Image &image, Pixel p, V direction, bool field) {
   return true;
 }
 
-inline int localContrast(const Image &image, Pixel p) {
-  if (!image.k.inside(p, 4))
-    return 0;
-  int w = image.k.w;
-  auto center = image.pixels.data() + int(p.y + .5) * w + int(p.x + .5);
-  int low = 255, high = 0;
-  for (int j : {-3, 0, 3})
-    for (int i : {-3, 0, 3}) {
-      int x = center[j * w + i];
-      low = std::min(low, x);
-      high = std::max(high, x);
-    }
-  return high - low;
-}
-
 struct Window {
+  // Optical depths with legacy match support but insufficient evidence
+  // for a range. Mutually exclusive with the published numeric grid.
+  std::vector<float> possible;
+  const float *possibleData(int count) const {
+    return count > 0 && possible.size() == size_t(count) ? possible.data() : nullptr;
+  }
   std::deque<Observation> history;
   int nextPhase = 0;
   double lastDepth = -1e10, lastTracks = -1e10;
@@ -334,14 +365,21 @@ struct Window {
       reason = noSecondView;
     if (!near)
       return 0;
-    // Interleave depth sites across updates. Keep the output grid and
-    // mark untested sites unknown. Bound cost on dense, close surfaces.
+    // Keep the original order for landmarks. Depth tries both halves of
+    // the grid even when the first half is rich in background texture.
     int phase = nextPhase;
     if (field || augment)
       nextPhase = (nextPhase + 1) % 2;
 
     const Camera &k = now.image.k;
-    int count = 0, tracked = 0, peaks = 0, consistent = 0;
+    int count = 0, tracked = 0, peaks = 0, consistent = 0, strong = 0;
+    // Count each strong correspondence once, including on the shorter
+    // retry. This is evidence of picture quality, not a vote for air.
+    std::vector<uint8_t> supported;
+    if (!field && publish) {
+      possible.assign(width * height, 0);
+      supported.resize(width * height);
+    }
     double variance = 0;
     // Two poses carry spin-scale error. Shared calibration bias cannot
     // be divided by the number of successful patch matches.
@@ -354,12 +392,11 @@ struct Window {
     // exposures, without feeding extra points into pose refinement.
     for (int pass = 0; pass < 4; pass++) {
       // On a turning camera a long baseline can strongly foreshorten
-      // a nearby surface. Retry a shorter pair with the same uniqueness
-      // and sky tests on unfilled pixels only. This pass
-      // never augments the tracker or changes the broad-view baselines.
+      // a nearby surface. Retry unfilled pixels on a shorter pair without
+      // adding landmarks or changing the broad-view baselines.
       const bool extra = pass >= 2;
       if (pass == 2) {
-        if (field || !publish || count >= 16 || mid <= .10)
+        if (field || !publish || mid <= .10)
           break;
         far = near;
         near = nullptr;
@@ -379,17 +416,13 @@ struct Window {
       // On the shorter retry keep the original ten-pixel floor.
       // A close object can change scale too much on the long pair.
       const double pixelLimit = extra ? 1. / 10 : 1. / 14;
-      if (depthOnly && (!publish || (extra && count >= 16)))
+      if (depthOnly && !publish)
         break;
       for (int y = 0; y < height; y++)
         for (int x = (y + phase + pass) % 2; x < width; x += 2) {
           Pixel p = {(x + 0.5) * k.w / width - 0.5, (y + 0.5) * k.h / height - 0.5};
-          // Spend the complementary pass on contrast close to the
-          // measured ray. This can pick up a thin surface entirely
-          // between the sites sampled on the first pass.
-          if (depthOnly && localContrast(texture, p) < (pass == 1 && count >= 48 ? 32 : 20))
-            continue;
-          if ((extra && out[y * width + x] > 0) ||
+          const int index = y * width + x;
+          if ((extra && out[index] > 0) ||
               (depthOnly && !interior(texture, p, now.pose.q * k.ray(p), false)))
             continue;
           if (!surrounded(texture, p))
@@ -405,12 +438,12 @@ struct Window {
           // uniqueness test and verify the refined match in both views.
           double quality = 0;
           double rho = a.search(patch, quality);
-          if (rho == 0 || (depthOnly && a.margin < Epipolar::depthMargin))
+          if (rho == 0)
             continue;
           ++peaks;
           double sa = 0, sb = 0;
           double u = a.triangulate(patch, rho, sa, quality);
-          if (u == 0 || sa > (depthOnly ? pixelLimit : .1))
+          if (u == 0 || sa > .1)
             continue;
           double v = b.triangulate(patch, u, sb, quality);
           if (v == 0 || std::abs(v - u) > 0.1 * u)
@@ -436,13 +469,26 @@ struct Window {
           ++consistent;
           if (!publish || (!depthOnly && !interior(texture, p, now.pose.q * r, field)))
             continue;
-          // Keep the two inverse depths within 5% even when a silhouette
-          // supplies a good optical track. Failed sites stay unknown.
-          if (!field && (a.margin < Epipolar::depthMargin || sa > pixelLimit ||
-                         std::abs(v - u) > .05 * u || !a.supports(patch) || !b.supports(patch)))
-            continue;
+          if (!field) {
+            if (quality >= .86 && !supported[index]) {
+              supported[index] = true;
+              ++strong;
+            }
+            const double range = z * norm(r);
+            const bool valid = a.agrees(b, now.image, p, patch, range, std::abs(v - u) / u, quality,
+                                        sa <= pixelLimit);
+            // A shorter pair cannot silently replace a nearer doubtful
+            // return with a background surface. Keep one warning per site.
+            if (!valid || (possible[index] > 0 && std::abs(possible[index] - z) > .1 * z)) {
+              if (quality >= .86 && range <= Epipolar::nearLimit &&
+                  (!possible[index] || z < possible[index]))
+                possible[index] = float(z);
+              continue;
+            }
+            possible[index] = 0;
+          }
           variance += var;
-          out[y * width + x] = float(z);
+          out[index] = float(z);
           count++;
         }
     }
@@ -450,7 +496,9 @@ struct Window {
       lastTracks = now.time;
     if (publish)
       reason = peaks < 16 ? noMatch : consistent < 16 ? uncertain : flatPatch;
-    if (count < 16)
+    // Preserve sparse pictures with enough independent supported sites.
+    // A picture of only doubtful sites has no numeric uncertainty estimate.
+    if (!count || (count < 16 && strong < 16))
       return 0;
     reason = measured;
     // Keep the working baseline while it still resolves this surface.

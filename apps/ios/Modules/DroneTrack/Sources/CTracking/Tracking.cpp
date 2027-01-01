@@ -37,6 +37,7 @@ struct DTState {
 };
 
 DTState *dt_create() { return new DTState; }
+const float *dt_possible(const DTState *s, int count) { return s->window.possibleData(count); }
 void dt_free(DTState *s) { delete s; }
 static void loseTracks(DTState *s) {
   s->last.reset();

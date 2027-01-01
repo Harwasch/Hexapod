@@ -33,7 +33,7 @@ Observation view(int shift, int edge, int span) {
 
 int main() {
   for (int span : {5, 12, 80}) {
-    int inside = 0, covered = 0;
+    int inside = 0, covered = 0, tentative = 0;
     for (int left = 190; left < 220; ++left) {
       Window window;
       window.append(view(16, left, span));
@@ -42,11 +42,17 @@ int main() {
       float out[64 * 36] = {};
       double sigma = window.measure(current, out, 64, 36, .01);
       assert(sigma > 0 && sigma <= .1);
+      const float *hints = window.possibleData(64 * 36);
+      assert(hints && !window.possibleData(1));
       bool visible = false, seen = false;
       for (int i = 0; i < 64 * 36; i++) {
         double x = (i % 64 + .5) * 7.5 - .5;
         bool close = left <= x && x < left + span;
         visible |= close;
+        if (hints[i]) {
+          assert(!out[i] && hints[i] > 0 && hints[i] <= Epipolar::nearLimit);
+          tentative++;
+        }
         // This wall ray sits 3.25 pixels past the strip. Its original
         // patch followed the strip and reported 1.47 m. An unsupported
         // site must stay zero, never a sentinel for open space.
@@ -63,6 +69,6 @@ int main() {
       inside += visible;
       covered += seen;
     }
-    assert(inside > 0 && covered == inside);
+    assert(inside > 0 && covered == inside && tentative > 0);
   }
 }

@@ -65,6 +65,8 @@ typedef struct {
 int dt_forecast(const DTState *, DTPose, DTLens, DTLandmark *, int, int *, int *);
 DTMapStats dt_stats(const DTState *);
 DTState *dt_create(void);
+// Borrowed tentative grid after a successful dt_track, until the next state mutation.
+const float *dt_possible(const DTState *, int count);
 void dt_free(DTState *);
 int dt_add(DTState *, DTLens, const uint8_t *, DTLens, const float *, DTPose, double, double,
            double);
