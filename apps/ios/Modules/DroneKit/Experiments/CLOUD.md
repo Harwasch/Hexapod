@@ -3,7 +3,7 @@
 Simulation only. Full clone, Swift 6.2. From `apps/ios/Modules/DroneKit`.
 
 ```bash
-F='rounded|box|cameraLoss|climbDisagreement|repeatedLoss|failedHold|sustainedDrift|landing|Landing|Pad|review|Honest|cameraTravel|joined|confirmationOnly|appDefaultGuard|hardwareStays|lossProof|lostBudget|seven|thirdD_wind|thirdA_sway|levelCamera|personClear'
+F='rounded|box|cameraLoss|climbDisagreement|repeatedLoss|failedHold|sustainedDrift|landing|Landing|Pad|review|Honest|cameraTravel|joined|confirmationOnly|appDefaultGuard|hardwareStays|lossProof|lostBudget|seven|thirdD_wind|thirdA_sway|levelCamera|personClear|landSent'
 swift test --jobs 4 --no-parallel --scratch-path .swift-scratch/cloud --filter "$F"                          # focused
 swift test --jobs 4 --no-parallel --scratch-path .swift-scratch/cloud                                        # whole suite
 DRONE_ATTACKS=1 swift test --jobs 4 --no-parallel -c release \

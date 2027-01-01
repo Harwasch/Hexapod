@@ -42,6 +42,10 @@ public struct FlightGuardCore: Sendable {
     public fileprivate(set) var mapOnly = false
     public fileprivate(set) var carriedProof = false
     public fileprivate(set) var driftEmergency = false
+    /// A landing command has gone out in this flight, from this tick on.
+    public fileprivate(set) var landSent = false
+    /// A person had approved the place of the latest one.
+    public fileprivate(set) var landApproved = false
     /// The ground below rests on a person's word, not on a proof.
     public fileprivate(set) var personClear = false
     public var needsHelp: Bool { helpReason != nil }
@@ -136,6 +140,8 @@ public struct FlightGuardCore: Sendable {
   private var currentClear = false
   private var personClear: PersonClear?
   private var vouched = false
+  private var landSent = false
+  private var landApproved = false
   private var exhaustion = Double.infinity
   private var climbTo: Double?
   private var look: (time: Double, origin: SIMD3<Double>, side: SIMD3<Double>)?
@@ -264,6 +270,14 @@ public struct FlightGuardCore: Sendable {
         descentProof = DescentProof(view: view, last: view.time)
       }
     }
+    switch result.action {
+    case .land, .forceLand, .confirmLanding:
+      landSent = true
+      landApproved = vouched || command == .landHere
+    case .none, .takeOff: break
+    }
+    result.landSent = landSent
+    result.landApproved = landApproved
     return result
   }
 

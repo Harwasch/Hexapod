@@ -142,3 +142,23 @@ private func lands(_ d: [FlightGuardCore.Decision]) -> Int { d.filter { $0.actio
   let d = p.fly(0.05)
   #expect(d[0].action == .land && !d[0].personClear)
 }
+
+/// For "Keep below clear": true in the very tick of the command, and it stays.
+@Test func landSentShowsInTheSameTick() {
+  // Stop over ground nobody has proved hovers, and comes down at the reserve.
+  var p = Person()
+  let stop = p.f.step(0.05, .stop)
+  p.t = 0.05
+  #expect(stop.reason == .stopped && stop.landing && !stop.landSent)
+  #expect(p.fly(1).allSatisfy { !$0.landSent })
+  p.f.telemetry.batteryPercent = 20
+  let down = p.fly(0.5)
+  #expect(down[0].action == .land && down[0].reason == .stopped)
+  #expect(down.allSatisfy { $0.landSent && !$0.landApproved })
+  p = Person()
+  #expect(p.press().landApproved)
+  #expect(p.fly(0.5).allSatisfy { $0.landSent && $0.landApproved })
+  p = Person()
+  let here = p.f.step(0.05, .landHere)
+  #expect(here.landSent && here.landApproved)
+}
