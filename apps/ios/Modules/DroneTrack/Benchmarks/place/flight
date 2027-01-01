@@ -27,8 +27,9 @@ replay() {
   local src="$1" variant="$2" cap="$3"
   export PLACE_CAP="$cap" LONG_OUT="$O/$4-$variant"
   mkdir "$LONG_OUT"
-  swift test --skip-build -j 1 --package-path "$O/$src/apps/ios/Modules/DroneTrack" --scratch-path "$O/$src/build" \
-    --cache-path "$O/cache" --config-path "$O/config" --security-path "$O/security" --disable-sandbox -c release \
+  # Re-entering SwiftPM locks a shared scratch path for the whole run.
+  # Execute the built Swift Testing runner directly for independent readers.
+  "$O/$src/build/release/DroneTrackPackageTests.xctest" --testing-library swift-testing \
     --no-parallel --filter longFlights > "$LONG_OUT/test.log" 2>&1
   grep -E 'Test run with 1 test .*passed' "$LONG_OUT/test.log"
 }
