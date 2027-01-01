@@ -81,6 +81,27 @@ struct GuardStatus: Sendable, Equatable {
   var placed = false
 }
 
+/// Names the exact pixels of a picture. A camera or decoder that repeats one picture under new times
+/// gives the same mark. One pixel one step brighter gives another.
+enum PictureMark {
+  /// Off the flight's own actor.
+  static func read(_ frame: CameraFrame) async -> UInt64 { of(frame) }
+
+  /// Eight pixels at a time. Each step is reversible, so a change within one group always shows.
+  static func of(_ frame: CameraFrame) -> UInt64 {
+    frame.luma.withUnsafeBytes { bytes in
+      var mark: UInt64 = 0xcbf2_9ce4_8422_2325
+      func add(_ word: UInt64) { mark = (mark ^ word) &* 0x100_0000_01b3 }
+      let whole = bytes.count & ~7
+      for at in stride(from: 0, to: whole, by: 8) {
+        add(bytes.loadUnaligned(fromByteOffset: at, as: UInt64.self))
+      }
+      for at in whole..<bytes.count { add(UInt64(bytes[at])) }
+      return mark
+    }
+  }
+}
+
 protocol MissionGuard: Sendable {
   func previewMission(_ draft: Mission) async -> ShownMission?
   func confirmByPersonPress(
@@ -92,7 +113,8 @@ protocol MissionGuard: Sendable {
   func confirmGroundByPersonPress(_ receipt: UnresolvedFlight) async throws
   func observe(_ sample: Telemetry) async
   func steer(
-    _ wish: FlightWish, pose: PoseEstimate, at: Double, space: any FreeSpace, home: ReturnBudget
+    _ wish: FlightWish, pose: PoseEstimate, at: Double, mark: UInt64, space: any FreeSpace,
+    home: ReturnBudget
   ) async
   func status() async -> GuardStatus
   /// One press of a person who looked at the ground.
@@ -105,8 +127,10 @@ protocol MissionGuard: Sendable {
 
 extension FlightGuard: MissionGuard {
   func launch() async throws { try await takeOff() }
+  /// `mark` waits for the joined guard: `update` has no `pictureMark` to take it yet.
   func steer(
-    _ wish: FlightWish, pose: PoseEstimate, at: Double, space: any FreeSpace, home: ReturnBudget
+    _ wish: FlightWish, pose: PoseEstimate, at: Double, mark: UInt64, space: any FreeSpace,
+    home: ReturnBudget
   ) {
     update(wish: wish, pose: pose, pictureAt: at, space: space, returnBudget: home)
   }
@@ -615,13 +639,18 @@ actor DroneMission {
   /// the next allocation. Keep such values in here or in synchronous helpers.
   private final class Observation: Sendable {
     let frame: CameraFrame
+    let mark: UInt64
     let telemetry: Telemetry
     let pose: PoseEstimate
     let depth: DepthView?
     var body: World? { pose.state == .locked ? pose.body?.position : nil }
 
-    init(_ frame: CameraFrame, _ t: Telemetry, _ estimate: PoseEstimate, _ view: DepthView?) {
+    init(
+      _ frame: CameraFrame, _ mark: UInt64, _ t: Telemetry, _ estimate: PoseEstimate,
+      _ view: DepthView?
+    ) {
       self.frame = frame
+      self.mark = mark
       telemetry = t
       guard estimate.time == frame.time, estimate.usableLock, estimate.body?.sound == true
       else {
@@ -665,12 +694,14 @@ actor DroneMission {
     let space = await explorer.freeSpace()
     let home = await explorer.returnBudget()
     await safety.steer(
-      wish, pose: observation.pose, at: observation.frame.time, space: space, home: home)
+      wish, pose: observation.pose, at: observation.frame.time, mark: observation.mark,
+      space: space, home: home)
   }
 
   private func track(_ frame: CameraFrame, _ t: Telemetry) async -> Observation {
+    let mark = await PictureMark.read(frame)
     let pose = await tracking.track(frame, telemetry: t)
-    return Observation(frame, t, pose, await tracking.takeDepth())
+    return Observation(frame, mark, t, pose, await tracking.takeDepth())
   }
 
   /// The explorer's wish, by reference for the same reason as Observation.
@@ -702,7 +733,7 @@ actor DroneMission {
     // After Stop the guard still needs the pose and the ground below, but no more wishes.
     await safety.steer(
       cancelled.withLock({ $0 }) ? FlightWish(phase: .hover) : order.wish, pose: observation.pose,
-      at: observation.frame.time, space: space, home: home)
+      at: observation.frame.time, mark: observation.mark, space: space, home: home)
     sendPreview(observation, now: now)
     let progress = await explorer.progress()
     if (0...1).contains(progress.coverage) { display.progress = progress }

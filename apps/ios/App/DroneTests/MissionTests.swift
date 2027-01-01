@@ -68,7 +68,8 @@ private actor Rig: Drone, DroneTracking, DroneExploring, DroneDecoder, MissionGu
   func stop() { stops += 1 }
   func land() { lands += 1 }
   func steer(
-    _ wish: FlightWish, pose: PoseEstimate, at: Double, space: any FreeSpace, home: ReturnBudget
+    _ wish: FlightWish, pose: PoseEstimate, at: Double, mark: UInt64, space: any FreeSpace,
+    home: ReturnBudget
   ) {
     self.home = home
     steers += 1

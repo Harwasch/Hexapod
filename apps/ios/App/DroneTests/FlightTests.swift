@@ -25,6 +25,8 @@ actor CoreGuard: MissionGuard {
   private var pictureAt = -Double.infinity, appAt = -Double.infinity
   private var space: any FreeSpace = Room(below: .unknown)
   private var home = ReturnBudget.noKnownWayHome
+  /// Every picture as the guard got it.
+  private(set) var marks = [(time: Double, mark: UInt64)]()
   private var running = false
   private var decision: FlightGuardCore.Decision?
   private(set) var observed = 0, steers = 0
@@ -70,8 +72,10 @@ actor CoreGuard: MissionGuard {
     if !running && sample.motorsOn == true { await run(.none) }
   }
   func steer(
-    _ wish: FlightWish, pose: PoseEstimate, at: Double, space: any FreeSpace, home: ReturnBudget
+    _ wish: FlightWish, pose: PoseEstimate, at: Double, mark: UInt64, space: any FreeSpace,
+    home: ReturnBudget
   ) {
+    marks.append((at, mark))
     (self.wish, self.pose, self.space, self.home) = (wish, pose, space, home)
     (pictureAt, appAt) = (at, clock.now)
     if !running && telemetry.flight == .grounded && decision?.landed != true { _ = decide(.none) }
@@ -147,6 +151,10 @@ actor Aircraft: Drone, DroneTracking, DroneExploring, DroneDecoder, OpeningRefus
   func fly() { flight = .flying }
   func ground() { flight = .grounded }
   func cover() { clear = false }
+  private var frozen = false
+  private var light = UInt8(10)
+  /// The camera repeats its last picture, each time as a new one.
+  func freeze() { frozen = true }
   private var blind = false
   /// The tracker no longer knows where the drone is.
   func blindfold(_ on: Bool) { blind = on }
@@ -202,7 +210,8 @@ actor Aircraft: Drone, DroneTracking, DroneExploring, DroneDecoder, OpeningRefus
   func setRecording(_ on: Bool) {}
 
   func decode(_ unit: VideoUnit, lens: Lens) -> CameraFrame? {
-    CameraFrame(time: unit.receivedAt, width: 1, height: 1, luma: [10], lens: lens)
+    if !frozen { light &+= 1 }
+    return CameraFrame(time: unit.receivedAt, width: 1, height: 1, luma: [light], lens: lens)
   }
   func begin(scan: SpinScan, profile: DroneProfile) {}
   func track(_ frame: CameraFrame, telemetry: Telemetry?) -> PoseEstimate {
@@ -562,6 +571,41 @@ func flying(
   #expect(await s.screen.last?.notice == nil)
 }
 
+@Test func theGuardHearsWhichPixelsEachPictureHad() async throws {
+  let s = try await flying()
+  try await s.pump(for: 1)
+  let live = await s.guardian.marks.suffix(20)
+  #expect(live.count == 20)
+  #expect(zip(live, live.dropFirst()).allSatisfy { $0.time < $1.time && $0.mark != $1.mark })
+  await s.aircraft.freeze()
+  try await s.pump(for: 1)
+  // Later and later times, and still the one picture.
+  let stuck = await s.guardian.marks.suffix(20)
+  #expect(zip(stuck, stuck.dropFirst()).allSatisfy { $0.time < $1.time && $0.mark == $1.mark })
+  s.mission.stop()
+  try await s.land()
+}
+
+@Test func oneStepInOnePixelIsAnotherPicture() {
+  // 64 by 35 pixels and then 3 more columns, so that whole and partial groups are both tried.
+  for width in [64, 67] {
+    var frame = CameraFrame(
+      time: 1, width: width, height: 35,
+      luma: (0..<width * 35).map { UInt8(truncatingIfNeeded: $0 / 7) }, lens: testLens)
+    let first = PictureMark.of(frame)
+    frame.time = 2
+    #expect(PictureMark.of(frame) == first)
+    // The least a hover can differ by: one pixel, one step. All of them, one after the other.
+    var last = first
+    for i in frame.luma.indices {
+      frame.luma[i] ^= 1
+      let next = PictureMark.of(frame)
+      #expect(next != last)
+      last = next
+    }
+  }
+}
+
 @Test func onlyTheOutlineOnTheScreenCanFly() async throws {
   let s = try await ready()
   let shown = try #require(await s.screen.last?.area)
@@ -616,7 +660,7 @@ func flightGuardAsksForAWayHome(home: ReturnBudget) async throws {
     report.attitude = .zero
     await safety.observe(report)
     await safety.steer(
-      FlightWish(phase: .hover), pose: estimate(now), at: now,
+      FlightWish(phase: .hover), pose: estimate(now), at: now, mark: UInt64(now * 1000),
       space: Room(below: .clear(surfaceHeight: 0, seenAt: now)), home: home)
     do {
       try await safety.launch()
