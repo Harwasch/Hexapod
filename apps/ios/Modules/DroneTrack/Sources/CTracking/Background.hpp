@@ -62,20 +62,6 @@ struct Exposure {
   double time;
 };
 
-// A rapid turn can shift a patch outside the fine search. A coarse fit
-// only predicts centres. Count and measure residuals at full resolution.
-inline Image half(const Image &image) {
-  auto k = image.k;
-  std::vector<uint8_t> compact(k.w / 2 * (k.h / 2));
-  for (int y = 0; y < k.h / 2; ++y)
-    for (int x = 0; x < k.w / 2; ++x) {
-      auto p = image.pixels.data() + 2 * (y * k.w + x);
-      compact[y * (k.w / 2) + x] = (p[0] + p[1] + p[k.w] + p[k.w + 1]) / 4;
-    }
-  return Image({k.w / 2, k.h / 2, k.fx / k.w, k.fy / k.h, (k.cx + .5) / k.w, (k.cy + .5) / k.h},
-               compact.data());
-}
-
 // Use fixed metric points independent of the gradient correspondences.
 // Check every intervening picture, including the newest. Neither integrated
 // packets nor a motion estimate without a metric fit can carry an answer.
@@ -114,7 +100,8 @@ inline std::optional<Carry> transfer(const std::vector<Reference> &spin,
     if (angle <= .45)
       nearest.emplace_back(angle + .04 * norm(pose.p - answer.best.pose.p), i);
   }
-  std::sort(nearest.begin(), nearest.end());
+  if (nearest.size() > 8)
+    std::partial_sort(nearest.begin(), nearest.begin() + 8, nearest.end());
   for (size_t j = 0; j < std::min<size_t>(8, nearest.size()); ++j) {
     auto &view = spin[nearest[j].second];
     Matches points;
@@ -141,23 +128,8 @@ inline std::optional<Carry> transfer(const std::vector<Reference> &spin,
       subset.push_back(fit.inliers[i]);
     auto pairs = follow(a.frame, fit.pose, subset, b.frame, seed, 12, .78);
     auto moved = consensus(b.frame.k, pairs, seed, false);
-    if (!strong(moved) || moved.count() * 2 < int(pairs.size())) {
-      auto k = b.frame.k;
-      if (k.w != a.frame.k.w || k.h != a.frame.k.h || k.w % 2 || k.h % 2 || k.h < 128)
-        return {};
-      auto low = half(a.frame), next = half(b.frame);
-      auto small = subset;
-      for (auto &m : small)
-        m.pixel = {(m.pixel.x - .5) / 2, (m.pixel.y - .5) / 2};
-      auto coarse = follow(low, fit.pose, small, next, seed, 14, .78);
-      auto pilot = consensus(next.k, coarse, seed, false);
-      if (pilot.count() < 14 || pilot.cells < 5)
-        return {};
-      pairs = follow(a.frame, fit.pose, subset, b.frame, pilot.pose, 4, .78);
-      moved = consensus(k, pairs, pilot.pose, false);
-      if (!strong(moved) || moved.count() * 2 < int(pairs.size()))
-        return {};
-    }
+    if (!strong(moved) || moved.count() * 2 < int(pairs.size()))
+      return {};
     auto spread = Proof::spread(b.frame.k, moved);
     if (!spread)
       return {};
