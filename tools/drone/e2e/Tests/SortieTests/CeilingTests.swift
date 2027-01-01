@@ -373,3 +373,17 @@ func ceilingDistanceSplitPreservesAllOtherFields(_ arm: Ceiling) throws {
     }
   }
 }
+
+@Test func ceilingRanchRaysUseGlobalCoordinatesOutsideHomeTile() throws {
+  var d = sample([20, 1.25, 32.5]).picture().depth
+  d.positionBound = 0
+  d.metres = Array(repeating: 0, count: 480 * 270)
+  d.metres[137 * 480 + 239] = 1
+  let rays = CeilingRays(moving: true)
+  let clear = try rays.integrate(d)
+  let hit = Key(P(19.9981, 1.24, 31.5))
+  #expect(!clear.isEmpty && rays.hits.contains(hit))
+  d.camera.position.x += 20
+  _ = try rays.integrate(d)
+  #expect(rays.hits.count == 2 && rays.hits.contains(hit))
+}

@@ -114,6 +114,12 @@ struct CeilingMotion {
 }
 
 final class CeilingRays {
+  // Factories and ranches can start outside the home tile. Keep global
+  // voxel keys and move the same 128³ ray window with the camera there.
+  private let moving: Bool
+  private var priorClear = Set<Key>()
+  private var origin = Key(0, 0, 0)
+  init(moving: Bool = false) { self.moving = moving }
   private var grid = [UInt8](repeating: 0, count: 128 * 128 * 128)
   private var edits = [Int32](repeating: 0, count: 262144)
   private(set) var hits = Set<Key>()
@@ -128,7 +134,15 @@ final class CeilingRays {
     let dy = q.worldRate([0,-1,0]) / (Double(d.height) * lens.fy)
     let start = q.worldRate([0,0,-1]) + dx * (0.5 - Double(d.width) * lens.cx)
       + dy * (0.5 - Double(d.height) * lens.cy)
-    let basis = [q.position, start, dx, dy].flatMap { v in
+    if moving {
+      let next = Key(q.position)
+      if next != origin {
+        grid = [UInt8](repeating: 0, count: grid.count)
+        origin = next
+      }
+    }
+    let offset = P(Double(origin.x), Double(origin.y), Double(origin.z)) * Key.size
+    let basis = [q.position - offset, start, dx, dy].flatMap { v in
       [v.x / Key.size, v.y / Key.size, v.z / Key.size]
     }
     let capacity = Int32(edits.count)
@@ -137,8 +151,12 @@ final class CeilingRays {
     pixels += d.metres.count
     var clear = [Key]()
     for i in edits.prefix(Int(count)) {
-      let key = Key((i >> 14) - 64, ((i >> 7) & 127) - 64, (i & 127) - 64)
-      if grid[Int(i)] == 2 { hits.insert(key) } else { clear.append(key) }
+      let key = origin + Key((i >> 14) - 64, ((i >> 7) & 127) - 64, (i & 127) - 64)
+      if grid[Int(i)] == 2 {
+        hits.insert(key)
+      } else if !moving || (!hits.contains(key) && priorClear.insert(key).inserted) {
+        clear.append(key)
+      }
     }
     return clear
   }

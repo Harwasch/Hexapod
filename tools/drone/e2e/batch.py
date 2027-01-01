@@ -992,7 +992,10 @@ def main():
         args.land_person = "none"
         args.S = args.S or wall_mode.SIMULATOR
     if args.ceiling:
-        if any(k.split(":")[0] not in ("home", "homes") for k in keys) or any(
+        allowed_sites = {"home", "homes"}
+        if args.ceiling == "map,pose":
+            allowed_sites.update(("factory", "ranch"))
+        if any(k.split(":")[0] not in allowed_sites for k in keys) or any(
             (
                 args.people,
                 args.owner,
