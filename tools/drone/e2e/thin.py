@@ -148,6 +148,33 @@ def load(folder, name):
     return json.loads((folder / (name + ".json")).read_text())
 
 
+def fixture(folder, meta):
+    mode = meta.get("tourRoute")
+    route = load(folder, "route")
+    if (
+        mode not in ("clean", "dark", "wall")
+        or route["mode"] != mode
+        or load(folder, "tour-route") != mode
+        or route["seed"] != meta["seed"]
+        or len(route["stops"]) != meta["tourViews"]
+        or [o["name"] for o in route["objects"]]
+        != ([] if mode == "clean" else ["leg", "cord", "pole"])
+    ):
+        raise ValueError("Incomplete or mixed tour route")
+    path = route["path"]
+    for obj in route["objects"]:
+        i = obj["segment"]
+        box = obj["low"], obj["high"]
+        if (
+            not 0 <= i < len(path) - 1
+            or not cuts(path[i], path[i + 1], box, 0.08)
+            or any(cuts(a, b, box, 0) for a, b in itertools.pairwise(path))
+            or cuts([0, 0, 0], [0, 5, 0], box, 0.08)
+        ):
+            raise ValueError("Invalid nominal route encounter")
+    return route
+
+
 def score(folder):
     meta = load(folder, "outcome")
     if "ceiling" in meta:
@@ -157,6 +184,10 @@ def score(folder):
     if meta["readings"] != "realistic":
         raise ValueError("The offline receipt clock requires realistic readings")
     boxes = objects(site["layout"], meta["seed"], mode)
+    if "tourRoute" in meta:
+        route = fixture(folder, meta)
+        mode = "route-" + route["mode"]
+        boxes = {"route-" + o["name"]: (o["low"], o["high"]) for o in route["objects"]}
     results = {
         k: {"box": box, "gap": math.inf, "body": [], "margin": []}
         for k, box in boxes.items()

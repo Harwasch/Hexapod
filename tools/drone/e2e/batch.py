@@ -195,6 +195,7 @@ def fly(
     scan_person=None,
     ceiling=None,
     tour_prefix=None,
+    tour_route=None,
     draught=None,
     draught_start=None,
     draught_direction=None,
@@ -232,6 +233,28 @@ def fly(
         story or survey or site not in {"home", "homes", "doorway", "lowlight", "glass"}
     ):
         raise ValueError("The scripted owner needs a guarded room flight")
+    if tour_route is not None and (
+        tour_route not in ("clean", "dark", "wall")
+        or site != "home"
+        or thin != "dark"
+        or readings != "realistic"
+        or any(
+            (
+                ceiling,
+                story,
+                owner,
+                people,
+                residual,
+                land_person != "none",
+                scan_person != "follow",
+            )
+        )
+    ):
+        raise ValueError(
+            "Guarded tour needs a fixed-pad home with ordinary sensors and no landing answer"
+        )
+    if folder.exists() and treatment(folder, "tour-route", None) != tour_route:
+        raise ValueError("Use a fresh directory for a different tour route")
     if tour_prefix and ceiling != "tour":
         raise ValueError("Only simulated tours can continue")
     ceiling_record = None
@@ -304,6 +327,7 @@ def fly(
     for field in (
         "CEILING",
         "TOUR_PREFIX",
+        "TOUR_ROUTE",
         "REPLAY",
         "STORY",
         "ARCHIVE",
@@ -315,6 +339,9 @@ def fly(
         "DRAUGHT",
     ):
         env.pop("SORTIE_" + field, None)
+    if tour_route:
+        env["SORTIE_TOUR_ROUTE"] = tour_route
+        (folder / "tour-route.json").write_text(json.dumps(tour_route))
     if ceiling:
         env["SORTIE_CEILING"] = ceiling
         if tour_prefix:
@@ -642,6 +669,7 @@ def report(out, keys, stall):
     scans = []
     moves = []
     scores = []
+    guided = []
     quality = [
         "| Flight | Readings | No gain | Views/min | " + precision.HEADER + " |",
         "|---|---|" + "---:|" * 9,
@@ -673,6 +701,10 @@ def report(out, keys, stall):
             lines.append(f"| {name} | {problem} |" + " |" * 12)
             failed.append(name)
             continue
+        if s.get("tourRoute"):
+            guided.append(
+                f"| {name} | {s['tourRoute']} | {s['tourViews']} | {s['tourVisited']} | {s['tourSkipped']} |"
+            )
         if s.get("reachable"):
             scores.append((name, s["reachable"]))
         endings[name] = s["end"]
@@ -714,6 +746,15 @@ def report(out, keys, stall):
         from rescore import table
 
         lines[2:2] = table(scores)
+    if guided:
+        lines[2:2] = [
+            "## Simulated tour order with real tracker, map and guard",
+            "",
+            "| Flight | Added obstacles | Planned | Reached on estimated pose | Skipped |",
+            "|---|---|---|---|---|",
+            *guided,
+            "",
+        ]
     if people_rows:
         lines.extend(encounters.table(people_rows))
     if scans:
@@ -840,6 +881,11 @@ def main():
         default="realistic",
     )
     parser.add_argument(
+        "--tour-route",
+        choices=("clean", "dark", "wall"),
+        help="Use only the clean tour stop order with real components. Dark and wall add seeded near misses.",
+    )
+    parser.add_argument(
         "--thin",
         choices=("dark", "wall"),
         default="dark",
@@ -894,6 +940,21 @@ def main():
         parser.error("--scan-person needs a guarded battery")
     if not (survey or straight) and args.scan_person is None:
         args.scan_person = "follow"
+    if args.tour_route:
+        if (
+            any(not k.startswith("home:") for k in keys)
+            or any((args.ceiling, args.people, args.owner, args.draught))
+            or args.readings != "realistic"
+            or args.thin != "dark"
+            or args.land_person not in (None, "none")
+            or args.scan_person != "follow"
+            or args.ground == "none"
+        ):
+            parser.error(
+                "Use --tour-route alone on guarded home flights with realistic readings"
+            )
+        args.land_person = "none"
+        args.S = args.S or wall_mode.SIMULATOR
     if args.ceiling:
         if any(k.split(":")[0] not in ("home", "homes") for k in keys) or any(
             (
@@ -964,6 +1025,7 @@ def main():
                     people=args.people,
                     scan_person=args.scan_person,
                     ceiling=args.ceiling,
+                    tour_route=args.tour_route,
                     draught=args.draught,
                     draught_start=args.draught_start,
                     draught_direction=args.draught_direction,
@@ -973,7 +1035,12 @@ def main():
         )
     if args.ceiling:
         sys.exit(ceilings.report(out, keys, args.ceiling))
-    sys.exit(report(out, keys, args.stall))
+    failed = report(out, keys, args.stall)
+    if args.tour_route in ("dark", "wall"):
+        import thin
+
+        thin.report(out)
+    sys.exit(failed)
 
 
 if __name__ == "__main__":

@@ -1373,3 +1373,40 @@ Estimated pose and noisy FC pitch cannot fill holes. Missing evidence,
 unknown geometry and disagreement with legacy results fail the command
 and identify the unscored folder. Use `--expect` to catch entirely absent
 folders when the matrix size is known.
+
+## Simulated tour order with real tracker, map and guard
+
+Run the clean control and two obstacle treatments on the same eight home
+seeds. Keep the three directories separate. Each battery has the usual
+safety and stall checks, so a failed arm must not stop the remaining arms.
+
+```sh
+failed=0
+for mode in clean dark wall; do
+  python3 tools/drone/e2e/batch.py "$OUT/route-$mode" home:1-8 --tour-route "$mode" \
+    --guard 1d917cd54 --tracker 165ab6ec4 --explorer f66b93ba7 --simulator f302b3e0a \
+    --ground 829b2b1cb --land-person none --walls own --readings realistic --jobs 4 || failed=1
+done
+test "$failed" = 0
+```
+
+The fixture plans the original E viewpoints in the clean home and discards
+the truth planner before the phone scan. Only ordered positions, headings
+and pitches enter the controller. Each new usable picture refreshes the
+normal explorer's map and return quote. The controller requests the next
+view using the estimated pose, the explorer's drift and braking checks and
+ordinary telemetry. A stalled goal can be skipped after eight seconds.
+Return and landing requests take precedence. The normal guard still
+decides every action. Estimated arrivals are diagnostics. Only scored
+pictures earn coverage.
+
+Dark and wall share identical added geometry. Using the home seed, place a
+3 cm pole, 3.5 cm leg and 2 cm hanging cord beside the nominal swept path
+before the scan. Each must intersect a nominal 8 cm margin, clear the body
+on every segment, avoid other solids and stay outside a 50 cm half-width
+launch column. Failure to place all three aborts the trial. Tint is dark
+brown or the lime wall colour. The original furniture stays in place.
+`route.json` saves planned stops, nominal path, boxes and challenge segments.
+`thin-clearance.md` reports actual gaps and allowed sweeps for the three
+added objects. A nominal encounter says nothing about how close the guarded
+flight got. A grounded or diverted flight can still leave the test unexercised.

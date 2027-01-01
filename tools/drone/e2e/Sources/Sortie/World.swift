@@ -21,6 +21,9 @@ struct Site {
   private(set) var world: SimulatedWorld
   // Occupants can obscure room surfaces, never become coverage targets.
   private(set) var unoccupied: SimulatedWorld
+  #if SORTIE_GUIDED
+    private(set) var fixtureRoute: RouteFixture?
+  #endif
   let passage: Passage?
   // The spin frame has no geodetic reference. The simulated compass puts the
   // east-west boundary of the south pasture through the east barn approach.
@@ -99,6 +102,20 @@ struct Site {
       return AreaProposal(
         id: "wire", name: "Wire", source: .drawn,
         outline: [[x, z], [u, z], [u, v], [x, v]], error: 0.2)
+    }
+    let env = ProcessInfo.processInfo.environment
+    if let mode = env["SORTIE_TOUR_ROUTE"] {
+      #if SORTIE_GUIDED
+        guard name == "home", env["SORTIE_DIRECTION"] == "1", env["SORTIE_CEILING"] == nil,
+          env["SORTIE_PEOPLE"] == nil, thin == "dark"
+        else { throw DroneFailure.refused("Expected a guarded static home") }
+        let fixture = try RouteFixture(self, mode: mode)
+        fixture.install(in: &world)
+        unoccupied = world
+        fixtureRoute = fixture
+      #else
+        throw DroneFailure.refused("Selected build lacks guarded tour support")
+      #endif
     }
   }
 

@@ -129,3 +129,61 @@ def test_offline_pairs_require_each_cloud_seed_and_count_each_cut_once(tmp_path)
     (tmp_path / "dark/home-18/ticks.jsonl").unlink()
     with pytest.raises(ValueError, match="home-18"):
         thin.paired(tmp_path)
+
+
+def test_route_fixture_needs_the_saved_margin_encounter(tmp_path):
+    meta = {"tourRoute": "wall", "seed": 3, "tourViews": 1}
+    path = tmp_path / "route.json"
+    (tmp_path / "tour-route.json").write_text('"wall"')
+    record = {
+        "seed": 3,
+        "mode": "wall",
+        "path": [[1, 0.5, 0], [1, 0.5, 3]],
+        "stops": [{}],
+        "objects": [
+            {
+                "name": name,
+                "low": [1.20, 0, z],
+                "high": [1.23, 1, z + 0.03],
+                "segment": 0,
+            }
+            for z, name in enumerate(("leg", "cord", "pole"))
+        ],
+    }
+    path.write_text(json.dumps(record))
+    assert thin.fixture(tmp_path, meta) == record
+    for x in (1.12, 1.5):
+        record["objects"][0]["low"][0] = x
+        record["objects"][0]["high"][0] = x + 0.03
+        path.write_text(json.dumps(record))
+        with pytest.raises(ValueError, match="encounter"):
+            thin.fixture(tmp_path, meta)
+
+
+def test_route_is_independent_of_ceiling_switches_and_cannot_reuse_control(
+    tmp_path, monkeypatch
+):
+    import subprocess
+
+    import batch
+
+    seen = []
+
+    def launch(cmd, **kw):
+        env = kw["env"]
+        assert "SORTIE_CEILING" not in env
+        seen.append((env.get("SORTIE_TOUR_ROUTE"), env["SORTIE_THIN"]))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setenv("SORTIE_CEILING", "all")
+    monkeypatch.setenv("SORTIE_TOUR_ROUTE", "wall")
+    monkeypatch.setattr(batch.subprocess, "run", launch)
+    opts = {"scan_person": "follow", "land_person": "none"}
+    batch.fly(tmp_path, "home:1", 5, **opts)
+    for i, mode in enumerate(("clean", "dark", "wall"), start=2):
+        batch.fly(tmp_path, f"home:{i}", 5, tour_route=mode, **opts)
+    assert seen == [(k, "dark") for k in (None, "clean", "dark", "wall")]
+    with pytest.raises(ValueError, match="fresh"):
+        batch.fly(tmp_path, "home:1", 5, tour_route="dark", **opts)
+    with pytest.raises(ValueError, match="Guarded tour"):
+        batch.fly(tmp_path, "home:5", 5, ceiling="tour", tour_route="dark", **opts)

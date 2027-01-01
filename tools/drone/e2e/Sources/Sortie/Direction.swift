@@ -240,9 +240,9 @@ final class DirectionLog {
         previousPosition = p
       }
     #endif
+    sample.tourIndex = tourIndex
     if let ceiling {
       sample.ceiling = ceiling.label
-      sample.tourIndex = tourIndex
       sample.trueYaw = state.truth.body.headingInMap
     }
     if decision.reason == .blocked && ceiling?.standIn != true {

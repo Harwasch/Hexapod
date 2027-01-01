@@ -28,6 +28,7 @@ HARNESS = (
     "Loss",
     "Ceiling",
     "Tour",
+    "Guided",
     "LegalViews",
     "ReachScore",
     "LandingPerson",
@@ -352,6 +353,16 @@ def build(work, tracker, explorer, output, guard=None, *, ground=None, owner=Fal
         with entry.open("a") as joined:
             joined.write("\n" + (HERE / "benchmark/CeilingMap.swift").read_text())
         flags.extend(["-Xswiftc", "-DSORTIE_CEILING"])
+    drift = root / "DroneExplore/DriftControl.swift"
+    if (
+        (root / "Compare/Guided.swift").exists()
+        and drift.exists()
+        and "static func speed(" in drift.read_text()
+        and "static func worldVelocity(" in drift.read_text()
+        and "mutating func shape(" in drift.read_text()
+        and (root / "DroneExplore/PositionLimits.swift").exists()
+    ):
+        flags.extend(["-Xswiftc", "-DSORTIE_GUIDED"])
     world = (root / "DroneSimulated/World.swift").read_text()
     if (root / "DroneSimulated/People.swift").exists():
         flags.extend(["-Xswiftc", "-DSORTIE_PEOPLE"])

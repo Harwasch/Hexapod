@@ -226,6 +226,7 @@ private final class Pending {
 private struct Outcome: Encodable {
   var ceiling: String?
   var reachable: ReachScore.Report?
+  var tourRoute: String?
   var cameraPixels, shots, tourViews, tourVisited: Int?
   var tourEnd: String?
   var tourSkipped, horizontalViews: Int?
@@ -253,6 +254,9 @@ private struct Outcome: Encodable {
 final class LossFlight {
   private let ceiling: Ceiling?
   private let rays: CeilingRays?
+  #if SORTIE_GUIDED
+    private var guided: Guided?
+  #endif
   private var tour: Tour?
   private var history: TourHistory?
   private var scoringMission: Mission?
@@ -365,6 +369,12 @@ final class LossFlight {
     scanReady = ready
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     self.site = site
+    #if SORTIE_GUIDED
+      if let fixture = site.fixtureRoute {
+        guided = Guided(fixture.stops)
+        try encoder.encode(fixture.record).write(to: URL(fileURLWithPath: directory + "/route.json"))
+      }
+    #endif
     #if SORTIE_PEOPLE
       occupants = PeopleAudit(site.world)
     #endif
@@ -531,6 +541,12 @@ final class LossFlight {
         ) {
           explorer.wish(pose: latest, telemetry: telemetry, now: state.now)
         }
+        #if SORTIE_GUIDED
+          if asked, let guided {
+            order.wish = guided.wish(pose: latest, telemetry: telemetry, now: state.now,
+              space: explorer.freeSpace(), budget: order.budget, ordinary: order.wish)
+          }
+        #endif
         #if SORTIE_ROUTE
           order.route = asked ? explorer.homeRoute?.make(FlightGuardCore.HomeRoute.init) : nil
         #else
@@ -656,10 +672,18 @@ final class LossFlight {
       input, wish: wish, decision: decision, delivered: result != nil || direction != nil,
       alternatives: direction == nil)
     if let direction {
+      var station = tour?.index
+      var returning = tour?.returning
+      #if SORTIE_GUIDED
+        if let guided {
+          station = guided.index
+          returning = guided.returning
+        }
+      #endif
       try direction.append(
         input, i: i, n: arriving?.row.n, state: state, wish: wish, decision: decision,
         refusal: refusal, explorer: explorer, ceiling: ceiling,
-        tourIndex: tour?.index, tourReturning: tour?.returning,
+        tourIndex: station, tourReturning: returning,
         descent: ceiling?.standIn == true ? nil : LandingAudit(
           input, after: guardCore, decision: decision, shaftAge: refusal?.shaftAge,
           applied: applied),
@@ -857,6 +881,14 @@ final class LossFlight {
       outcome.reachable = mask.score(scored, ceiling: ceiling?.label)
       try encoder.encode(scored).write(to: URL(fileURLWithPath: directory + "/score-poses.json"))
     }
+    #if SORTIE_GUIDED
+      if let guided {
+        outcome.tourRoute = site.fixtureRoute?.record.mode
+        outcome.tourViews = guided.stops.count
+        outcome.tourVisited = guided.index - guided.skipped
+        outcome.tourSkipped = guided.skipped
+      }
+    #endif
     if let ceiling {
       outcome.ceiling = ceiling.label
       outcome.shots = shots

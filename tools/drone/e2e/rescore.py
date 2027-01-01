@@ -225,6 +225,14 @@ def payload(folder):
         "cameras": cameras(folder, outcome),
         "extra": extra,
     }
+    if "tourRoute" in outcome:
+        import thin as audit
+
+        route = audit.fixture(folder, outcome)
+        data["extra"].extend([o["low"], o["high"]] for o in route["objects"])
+        data["stops"] = [checked_pose(p) for p in route["stops"]]
+    elif (folder / "route.json").exists() or (folder / "tour-route.json").exists():
+        raise ValueError("Missing tour route treatment in outcome")
     if (folder / "tour.json").exists():
         history = load(folder, "tour")
         if (
