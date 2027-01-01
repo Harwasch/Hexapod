@@ -1,5 +1,37 @@
 # CEILING, not a result · simulated home 3
 
+## Extended tour · one simulated battery
+
+Harness `cdd8a4052` ran the full tour with explorer `f66b93ba7` and the
+same guard, tracker, simulator, ground module and settings listed below.
+This is a truth-assisted ceiling with a stand-in controller. The guarded
+route uses only the ordered stops and needs its own measurements.
+The pilot passed the async frame check and exited with code 0.
+
+The flight visited 69 of 69 views without skips, travelled 97.74 m
+and landed at 232.00 s, 1.38 cm from the pad with 66% left and no contact.
+The plan uses one camera per stop. The flight uses 902 scored exposures,
+including pictures between stops. Offline replay matched the live scores.
+
+The [frozen definition](README.md#simulated-static-homes--reachable-v1-frozen)
+is from `f093e8f32`. The room is the starting room within the confirmed
+home. Legacy room 3D uses the original mask clipped to that room.
+No targets remained unresolved.
+
+| Scope | Measure    |  Reachable / total | Unreachable | Planned legacy | Planned v1 | Flown legacy | Flown v1 |
+| ----- | ---------- | -----------------: | ----------: | -------------: | ---------: | -----------: | -------: |
+| Home  | 3D surface | 171.49 / 178.56 m² |       3.96% |         99.40% |     99.32% |       99.51% |   99.44% |
+| Room  | 3D surface | 125.55 / 132.62 m² |       5.33% |         99.18% |     99.08% |       99.33% |   99.23% |
+| Home  | Coarse     |    426 / 540 cells |      21.11% |         78.33% |     99.30% |       78.52% |   99.53% |
+| Room  | Coarse     |    330 / 330 cells |       0.00% |         99.09% |     99.09% |       99.39% |   99.39% |
+| Home  | Close      |    426 / 540 cells |      21.11% |         64.26% |     81.46% |       77.04% |   97.65% |
+| Room  | Close      |    330 / 330 cells |       0.00% |         78.48% |     78.48% |       98.48% |   98.48% |
+
+## Earlier smoke checks · legacy scores
+
+These flights predate pilot exit recording. Their exit status is unknown.
+They are retained for replay diagnostics.
+
 Linux CPU smoke check, one flight per arm. Guard `1d917cd54`, tracker
 `165ab6ec4`, explorer `02b5b025f`, simulator `f302b3e0a`, ground
 `829b2b1cb`, own walls, realistic readings and no landing answer. Both
@@ -39,9 +71,8 @@ score, even with unlimited batteries. Each seed uses layout 1.
 
 The low 3D score prompted the second planning pass in `04e29db72`.
 The joined Swift test projected 99.40% reachable surface at 69 nominal
-poses. This projection excludes flight and control error. Only the cloud
-flight can establish 3D coverage, landing and the battery count for the
-extended route. No home was flown a second time locally.
+poses. This projection excludes flight and control error. The extended
+flight above used a later harness and the same home seed.
 
 ## Off control
 
