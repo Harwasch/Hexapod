@@ -289,6 +289,20 @@ final class LossFlight {
     self.mode = mode
     self.site = site
     self.directory = directory
+    var aircraftWorld = site.world
+    if let profile = ProcessInfo.processInfo.environment["SORTIE_DRAUGHT"] {
+      #if SORTIE_DRAUGHT
+        struct Slip: Decodable {
+          let speed, start: Double
+          let degrees, gust, period: Double?
+        }
+        let s = try JSONDecoder().decode(Slip.self, from: Data(profile.utf8))
+        aircraftWorld.residual = try ResidualDraught(
+          speed: s.speed, start: s.start, degrees: s.degrees, gust: s.gust, period: s.period)
+      #else
+        throw DroneFailure.refused("Simulator lacks residual draught")
+      #endif
+    }
     metre = try MetreLog(directory)
     person = try ProcessInfo.processInfo.environment["SORTIE_LAND_PERSON"].map(LandingPerson.init)
     direction = try DirectionLog(directory, site: site)
@@ -300,7 +314,7 @@ final class LossFlight {
       codec = try Codec(direction == nil ? directory : "-", python, script)
     #endif
     seed = site.world.seed
-    drone = SimulatedDrone(world: site.world, clock: .virtual)
+    drone = SimulatedDrone(world: aircraftWorld, clock: .virtual)
     #if SORTIE_GROUND
       guardCore = FlightGuardCore(profile: drone.profile, controls: controls, padPicture: .required)
     #else

@@ -160,11 +160,13 @@ def aircraft(root):
     drone = sim / "SimulatedDrone.swift"
     original = drone.read_bytes()
     if b"readings.enqueue(" not in original:
-        # Only this reviewed pre-receiver plant can use the delivery bridge.
-        if (
-            hashlib.sha256(original).hexdigest()
-            != "d13c82744b98ec0371e07efb077f70d4e224114ea1159ff4caf981931332969e"
-        ):
+        # Pin both sides of each reviewed pre-receiver join. The second
+        # plant carries an optional post-controller residual in move().
+        expected = {
+            "d13c82744b98ec0371e07efb077f70d4e224114ea1159ff4caf981931332969e": "5ae2a9b72cea7de76027b20f99d7a7f8a761d5f1f5b0acdc97e9409d32d78a14",
+            "007a3aef7f209e7cd9ec7371434d9a484b6f4d08db6f8aa14ae7bfa769893634": "532426e6b65d19d482195743346f4f03bbb0b0bb201b8559f99aba7c11eb70cf",
+        }.get(hashlib.sha256(original).hexdigest())
+        if expected is None:
             raise ValueError("Unknown pre-receiver aircraft")
         current = (source / drone.name).read_bytes()
         start = b"  private func integrate("
@@ -172,10 +174,7 @@ def aircraft(root):
         plant = original[original.index(start) : original.index(end)]
         joined = current[: current.index(start)] + plant + current[current.index(end) :]
         # Changes outside the receiver need review before comparing flights.
-        if (
-            hashlib.sha256(joined).hexdigest()
-            != "5ae2a9b72cea7de76027b20f99d7a7f8a761d5f1f5b0acdc97e9409d32d78a14"
-        ):
+        if hashlib.sha256(joined).hexdigest() != expected:
             raise ValueError("Review changes to the joined aircraft delivery bridge")
         drone.write_bytes(joined)
     for name in ("Readings.swift", "Spin.swift", "Pasture.swift"):
@@ -335,6 +334,8 @@ def build(work, tracker, explorer, output, guard=None, *, ground=None, owner=Fal
     flags = wire(root, ground)
     if "public enum WallTextures:" in (root / "DroneSimulated/World.swift").read_text():
         flags.extend(["-Xswiftc", "-DSORTIE_WALLS"])
+    if (root / "DroneSimulated/ResidualDraught.swift").exists():
+        flags.extend(["-Xswiftc", "-DSORTIE_DRAUGHT"])
     if owner:
         flags += openings(root, explorer)
     with (output / "build.log").open("w") as log:

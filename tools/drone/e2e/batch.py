@@ -19,6 +19,7 @@ from pathlib import Path
 
 import activity
 import doors
+import draught as air
 import ends
 import losses
 import precision
@@ -96,6 +97,9 @@ def fly(
     layout=1,
     owner=None,
     land_person=None,
+    draught=None,
+    draught_start=None,
+    draught_direction=None,
 ):
     site, seed = key.split(":")
     if not re.fullmatch(r"[a-z][a-z-]*", site) or not seed.isdecimal():
@@ -105,6 +109,10 @@ def fly(
     if folder.exists() and (story or (folder / "scene.json").exists()):
         raise ValueError("Use a fresh directory for a recorded flight")
     walls = wall_mode.read(out)
+    residual = air.parse(draught, draught_start, draught_direction)
+    if residual and survey:
+        raise ValueError("Draught needs a guarded flight")
+    slip = folder / "draught.json"
     person = folder / "land-person.json"
     if land_person is not None:
         landing_policy(land_person)
@@ -116,6 +124,8 @@ def fly(
     ):
         raise ValueError("The scripted owner needs a guarded room flight")
     if (folder / "outcome.json").exists():
+        if (json.loads(slip.read_text()) if slip.exists() else None) != residual:
+            raise ValueError("Use a fresh directory for a different draught")
         if (json.loads(person.read_text()) if person.exists() else None) != land_person:
             raise ValueError("Use a fresh directory for a different landing answer")
         if (json.loads(script.read_text()) if script.exists() else None) != owner:
@@ -145,8 +155,19 @@ def fly(
         OMP_NUM_THREADS="1",
         OPENBLAS_NUM_THREADS="1",
     )
-    for field in ("REPLAY", "STORY", "ARCHIVE", "LAYOUT", "OWNER", "LAND_PERSON"):
+    for field in (
+        "REPLAY",
+        "STORY",
+        "ARCHIVE",
+        "LAYOUT",
+        "OWNER",
+        "LAND_PERSON",
+        "DRAUGHT",
+    ):
         env.pop("SORTIE_" + field, None)
+    if residual:
+        env["SORTIE_DRAUGHT"] = json.dumps(residual, allow_nan=False)
+        slip.write_text(env["SORTIE_DRAUGHT"])
     if land_person is not None:
         env["SORTIE_LAND_PERSON"] = land_person
         person.write_text(json.dumps(land_person))
@@ -503,7 +524,9 @@ def main():
         ("explorer", "G"),
         ("simulator", "S"),
     ):
-        parser.add_argument("--" + flag, dest=name, default="HEAD")
+        parser.add_argument(
+            "--" + flag, dest=name, default=None if name == "S" else "HEAD"
+        )
     parser.add_argument(
         "--ground", help="Registered ground check ref. Requires a PadPicture guard."
     )
@@ -513,6 +536,20 @@ def main():
         "--stall", type=float, default=0.5, help="most idle share of a flight"
     )
     parser.add_argument("--seconds", type=int)
+    parser.add_argument(
+        "--draught",
+        metavar="PROFILE",
+        help="Simulated residual cm/s: steady:SPEED[@DEGREES|wall], gust:SPEED:SECONDS@START or sway:SPEED:PERIOD. Default off.",
+    )
+    parser.add_argument(
+        "--draught-start",
+        type=float,
+        help="Steady/sway onset on aircraft clock in seconds (default 0)",
+    )
+    parser.add_argument(
+        "--draught-direction",
+        help="Degrees clockwise from -Z or wall (default, chosen at onset)",
+    )
     parser.add_argument(
         "--land-person",
         type=landing_policy,
@@ -578,6 +615,18 @@ def main():
         parser.error("--land-person needs a guarded flight")
     if args.ground and (survey or straight):
         parser.error("Ground checks need a guarded flight")
+    try:
+        residual = air.parse(args.draught, args.draught_start, args.draught_direction)
+        if residual and (survey or straight):
+            parser.error("--draught needs a guarded flight")
+        if args.S is None:
+            args.S = air.SIMULATOR if residual else "HEAD"
+        if residual:
+            from compare import revision
+
+            air.check(revision(args.S))
+    except ValueError as exc:
+        parser.error(str(exc))
     refs = {key: getattr(args, key) for key in (*"ACGS", "ground")}
     if args.owner:
         refs["doors"] = args.G
@@ -592,6 +641,9 @@ def main():
                     args.readings,
                     owner=args.owner,
                     land_person=args.land_person,
+                    draught=args.draught,
+                    draught_start=args.draught_start,
+                    draught_direction=args.draught_direction,
                 ),
                 keys,
             )

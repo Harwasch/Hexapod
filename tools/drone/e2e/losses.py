@@ -169,10 +169,76 @@ def rows(path):
 
 
 @dataclass
+class Slip:
+    profile: dict
+    contact: bool = False
+    unasked: float = 0
+    unwished: float = 0
+    touchdown: float | None = None
+    launch: list | None = None
+    previous: list | None = None
+    neutral: list | None = None
+    still: list | None = None
+    airborne: bool = False
+
+    def observe(self, t, point, airborne):
+        # Tick i describes motion since i-1. The new sticks and wish at i
+        # cannot be credited with the movement that has just finished.
+        where = point[::2]
+        if self.launch is None:
+            self.launch = where
+        delta = vector(t["movement"])
+        rate = vector(t["draught"])
+        speed = number(self.profile["speed"])
+        if (
+            not 0 < speed <= 0.45
+            or rate[1] != 0
+            or math.hypot(*rate) > speed + 1e-10
+            or type(t["contact"]) is not bool
+            or (self.contact and not t["contact"])
+            or math.dist(
+                delta,
+                [p - q for p, q in zip(point, self.previous or point, strict=True)],
+            )
+            > 1e-9
+        ):
+            raise ValueError("Invalid simulated draught or movement")
+        self.contact = t["contact"]
+        self.previous = point
+        if self.neutral is not None:
+            self.unasked = max(self.unasked, math.dist(where, self.neutral))
+        if self.still is not None:
+            self.unwished = max(self.unwished, math.dist(where, self.still))
+        if self.airborne and t["flight"] == "grounded":
+            self.touchdown = math.dist(where, self.launch)
+        self.airborne = airborne
+        sticks = t["sticks"]
+        horizontal = number(sticks["right"]) or number(sticks["forward"])
+        motion = vector(t["wish"])[::2]
+        self.neutral = None if horizontal else self.neutral or where
+        self.still = None if any(motion) else self.still or where
+
+    def row(self, name):
+        spec = self.profile
+        kind = "steady"
+        if "period" in spec:
+            kind = f"sway {number(spec['period']):g} s"
+        if "gust" in spec:
+            kind = f"gust {number(spec['gust']):g} s"
+        direction = f"{number(spec['degrees']):g}°" if "degrees" in spec else "wall"
+        down = "—" if self.touchdown is None else f"{self.touchdown:.3f}"
+        return (
+            f"| [{name}]({name}/ticks.jsonl) | {kind} | {100 * spec['speed']:g} | {direction} | {number(spec['start']):g} "
+            f"| {'yes' if self.contact else 'no'} | {self.unasked:.3f} | {self.unwished:.3f} | {down} |"
+        )
+
+
+@dataclass
 class Diagnostics:
     spells: list = field(default_factory=list)
     withdrawals: Counter | None = None
     room: dict | None = None
+    slip: Slip | None = None
     blocks: dict = field(default_factory=lambda: defaultdict(list))
     ground: dict = field(default_factory=lambda: defaultdict(int))
     required: bool = False
@@ -212,6 +278,8 @@ def landing_events(folder):
 
 def analyze(folder, *, required=False):
     result = Diagnostics(required=required, room=room_score(folder))
+    if (folder / "draught.json").exists():
+        result.slip = Slip(json.loads((folder / "draught.json").read_text()))
     if (folder / "landing.json").exists():
         result.withdrawals = Counter(
             event.get("reason", "unrecorded")
@@ -262,6 +330,10 @@ def analyze(folder, *, required=False):
             else:
                 point = vector(t["truth"])
                 airborne = t["flight"] in ("takingOff", "flying", "landing")
+                if ("draught" in t) != (result.slip is not None):
+                    raise ValueError("Missing draught settings or tick")
+                if result.slip:
+                    result.slip.observe(t, point, airborne)
                 lock = t.get("lock")
                 stamp = number(t.get("stamp", now))
                 pitch = t.get("pitch")
@@ -346,6 +418,18 @@ def analyze(folder, *, required=False):
 
 
 def tables(results):
+    draughts = [d.slip.row(name) for name, d in results.items() if d.slip]
+    if draughts:
+        draughts = [
+            "### Residual draught · Simulated · real tracker",
+            "",
+            "| Flight | Profile | cm/s | Toward | Start s | Contact | Largest unasked m | No horizontal wish m | Landing from start m |",
+            "|---|---|---:|---|---:|---|---:|---:|---:|",
+            *draughts,
+            "",
+            "Largest unasked is peak horizontal displacement from the start of any continuous interval with neutral horizontal sticks, including braking. The next column uses the explorer’s wish instead. Landing distance requires actual touchdown.",
+            "",
+        ]
     spells = [
         "### Position losses · Simulated · real tracker",
         "",
@@ -423,6 +507,7 @@ def tables(results):
             "",
         ]
     return [
+        *draughts,
         *rooms,
         *doors.tables(results),
         *withdrawn,

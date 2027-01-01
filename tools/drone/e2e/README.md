@@ -837,6 +837,39 @@ failure in both the batch and offline replay. No question, a rejected
 reply and a door refused as too narrow remain distinct. The current
 split homes each have one dividing wall with a single door.
 
+## Residual draught · Simulated · real DroneTracker
+
+`batch.py` leaves the air unchanged by default. With `--draught` it
+selects simulator `3f4271e3e` unless explicitly pinned. This includes
+both wall modes. Use a separate output directory for each profile.
+
+| Example                                          | Additional motion after the position controller                        |
+| ------------------------------------------------ | ---------------------------------------------------------------------- |
+| `--draught steady:6@wall --draught-start 5`      | 6 cm/s from 5 s toward the nearest wall at onset                       |
+| `--draught steady:45@90`                         | 45 cm/s along +X while airborne                                        |
+| `--draught gust:25:3@8 --draught-direction wall` | One 25 cm/s gust from 8 to 11 s                                        |
+| `--draught sway:8:6 --draught-direction 0`       | Sinusoidal speed peaking at 8 cm/s, period 6 s, first moving toward −Z |
+
+These are assumed **uncompensated** velocities in cm/s, up to 45.
+The start is on the simulated aircraft clock, default zero. Degrees
+increase clockwise from −Z. The default direction freezes the horizontal
+bearing to the closest structural wall or fence at onset or liftoff,
+whichever comes later. The simulator adds this displacement to the
+normal lag, sway and obstacle response before checking contact. The
+camera sees the resulting pose. The existing receiver samples the
+resulting velocity with scale, bias, noise, quantization and link loss.
+Below 5 cm/s the unbiased value rounds to zero. Bias may still cause
+a 10 cm/s reading. The pilot receives no draught cue.
+
+With this option `draught.json` stores SI settings. At 20 Hz,
+`ticks.jsonl` records `draught` in m/s, integrated `draughtDisplacement`
+in m, true body `movement` since the previous tick in m and cumulative
+`contact`. Vectors are world XYZ. Both `summary.md` and `losses.py`
+show maximum horizontal excursion during neutral sticks and during
+zero horizontal wishes, and the distance from launch at touchdown.
+Run `python3 tools/drone/e2e/draught_prefix.py "$OUT/prefix"` in the
+cloud for a byte comparison against the old calm simulator and a gust.
+
 ## Opposite walls · Simulated · real DroneTracker
 
 `batch.py`, `journey.py` and `compare` accept `--walls same|own`. The

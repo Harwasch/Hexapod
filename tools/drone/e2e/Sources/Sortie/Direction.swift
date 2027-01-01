@@ -8,6 +8,9 @@ import Foundation
 final class DirectionLog {
   let folder: String
   var history: HoverHistory?
+  #if SORTIE_DRAUGHT
+    private var previousPosition: P?
+  #endif
   private var alreadyReturning = false
   let file, veto: FileHandle
   struct Geometry: Encodable {
@@ -49,6 +52,10 @@ final class DirectionLog {
   }
 
   struct Tick: Encodable {
+    #if SORTIE_DRAUGHT
+      var draught, draughtDisplacement, movement: P?
+      var contact: Bool?
+    #endif
     let i: Int
     let n: Int?
     let flight: Telemetry.Flight
@@ -150,7 +157,7 @@ final class DirectionLog {
       // Keep the pre-wiring control trace byte-identical.
       let opticalPitch: Double? = nil
     #endif
-    let sample = Tick(
+    var sample = Tick(
       i: i, n: n, flight: state.flight, truth: p, rate: state.truth.velocity,
       gap: state.truth.world.clearance(at: p, halfExtents: input.profile.halfExtents),
       minimum: state.minimumClearance.isFinite ? state.minimumClearance : nil,
@@ -210,6 +217,15 @@ final class DirectionLog {
       groundCheck: input.groundCheck, visiblePad: input.visiblePad,
       lastClearSquare: input.lastClearSquare, minimumHeight: input.minimumHeight,
       lastClearAge: input.lastClearAge)
+    #if SORTIE_DRAUGHT
+      if let air = state.truth.world.residual {
+        sample.draught = air.rate
+        sample.draughtDisplacement = air.displacement
+        sample.movement = p - (previousPosition ?? state.truth.world.launch.position)
+        sample.contact = state.contact
+        previousPosition = p
+      }
+    #endif
     if decision.reason == .blocked {
       let row = try Veto(i, input, wish, refusal, history: history)
       var detail = try encoder.encode(row)
