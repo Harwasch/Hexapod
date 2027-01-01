@@ -107,6 +107,7 @@ def main():
     sys.path.insert(0, str(harness / "tools/drone/e2e"))
     import batch
     import compare
+    import corridor
     import wall_mode
 
     if args.step == "build":
@@ -115,6 +116,7 @@ def main():
             compare.revision,
             ["de17454c9", "723170cf7", args.explorer, "f302b3e0a", "829b2b1cb"],
         )
+        corridor.install(compare)
         stage(work, s, compare)
         binary = compare.build(work, c, g, root, a, ground=land)
         batch.check_frames(root, binary)
