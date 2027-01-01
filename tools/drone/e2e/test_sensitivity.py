@@ -103,3 +103,10 @@ def test_wind_summary_uses_only_flown_single_changes_and_keeps_counterexamples()
     assert sensitivity.wind_summary(records) == [
         dict(site="homes:1", arm="real", first=0.2, lower=0.1, higher_clear=[0.25])
     ]
+
+
+def test_report_names_early_descent_and_keeps_cutoff_separate():
+    data = dict(site="homes:4", arm="real", case="delay+50", launched=True, landed=True, seconds=45.4)
+    assert "45.40 s, landed" in sensitivity.flight_label(data)
+    assert "cutoff" in sensitivity.flight_label(data | dict(landed=False))
+    assert "no launch" in sensitivity.flight_label(data | dict(landed=False, launched=False))

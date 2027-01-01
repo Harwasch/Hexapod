@@ -128,6 +128,11 @@ def wind_summary(records):
     return result
 
 
+def flight_label(r):
+    end = "no launch" if not r["launched"] else "landed" if r["landed"] else "cutoff"
+    return f"{r['case']} {r['arm']} {r['site']} ({r['seconds']:.2f} s, {end})"
+
+
 def report(root, records):
     rows = aggregate(records)
     lines = [
@@ -165,19 +170,21 @@ def report(root, records):
         if r["contact"]:
             zero = r.get("first_zero")
             when = "" if zero is None else f", first zero clearance at {zero:.2f} s"
-            lines.append(f"- {r['site']} {r['arm']} {r['case']} {r['assumptions']['overrides']}{when}")
+            changes = r["assumptions"]["overrides"]
+            detail = ", ".join(f"{k}={v}" for k, v in changes.items()) if len(changes) <= 3 else "joint trial"
+            lines.append(f"- {flight_label(r)} {detail}{when}")
     if not any(r["contact"] for r in records):
         lines.append("No contact in this sample. These runs cannot establish a safe hardware limit.")
     lines += ["", *rescore.table([
-        (r["case"] + " " + r["arm"] + " " + r["site"], r["reachable"])
+        (flight_label(r), r["reachable"])
         for r in records if r["reachable"]
     ])]
     other = [r for r in records if not r["reachable"]]
     if other:
         lines += ["## Legacy factory and ranch coverage", "",
-                  "| Input | Arm | Site | Site 3D | Coarse | Close |", "|---|---|---|---:|---:|---:|"]
+                  "| Flight | Site 3D | Coarse | Close |", "|---|---:|---:|---:|"]
         for r in other:
-            lines.append(f"| {r['case']} | {r['arm']} | {r['site']} | {r['home_surface']:.3%} | "
+            lines.append(f"| {flight_label(r)} | {r['home_surface']:.3%} | "
                          f"{r['home_coarse']:.3%} | {r['home_close']:.3%} |")
     (root / "sensitivity.json").write_text(json.dumps(dict(rows=rows, wind=winds, flights=records), indent=2))
     (root / "sensitivity.md").write_text("\n".join(lines) + "\n")
