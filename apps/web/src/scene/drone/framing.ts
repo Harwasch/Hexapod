@@ -61,46 +61,63 @@ export function framing(host: HTMLElement, session: Session) {
   let manual = false;
   let mission: Vector3[] = [];
   let question = false;
+  let held: Vector3 | undefined;
   const attachment = session.view.attach(({ camera }) => ({ camera, group: new Group() }));
   const { camera } = attachment.layer;
   const normal = camera.far;
   const limit = session.view.orbitLimits.maxDistance;
   function fit() {
-    if (!mission.length) {
-      delete host.dataset.droneFit;
-      return;
-    }
     if (
       manual ||
       session.state.store.getState().review ||
       host.closest('.room:is([data-panel="camera"],[data-panel="draw"],[data-sim="true"])')
     )
       return;
-    const compact = matchMedia("(max-width: 1000px)").matches;
-    host.dataset.droneFit = "true";
     const points = [...mission];
     // The map lies on the floor. Include the measured walls and shelves too,
     // so an overhead boundary cannot push their tops behind the preview.
-    const box = new Box3();
-    for (const e of session.state.store.getState().elements) {
-      if (
-        !e.drone ||
-        e.supersededAt ||
-        e.class !== "keyframe" ||
-        e.bounds?.length !== 6 ||
-        !e.bounds.every(Number.isFinite)
+    const seen = session.state.store
+      .getState()
+      .elements.filter(
+        (e) =>
+          e.drone &&
+          !e.supersededAt &&
+          e.class === "keyframe" &&
+          e.bounds?.length === 6 &&
+          e.bounds.every(Number.isFinite),
       )
-        continue;
-      box.expandByPoint(new Vector3().fromArray(e.bounds));
-      box.expandByPoint(new Vector3().fromArray(e.bounds, 3));
-    }
+      .map((e) => e.bounds);
+    // One stray distance in one picture must not shrink the room. A second picture confirms it.
+    const spare = seen.length > 3 ? 1 : 0;
+    const edge = (i: number) => {
+      const row = seen.map((b) => b[i] ?? 0).sort((p, q) => (i < 3 ? p - q : q - p));
+      return row[spare] ?? 0;
+    };
+    const box = new Box3();
+    if (seen.length)
+      box.set(new Vector3(edge(0), edge(1), edge(2)), new Vector3(edge(3), edge(4), edge(5)));
     if (!box.isEmpty()) {
+      // Nothing stands at the near top edge of a room seen from above: leave that air out.
+      const middle = (box.min.y + box.max.y) / 2;
       for (const x of [box.min.x, box.max.x])
-        for (const y of [box.min.y, box.max.y])
-          for (const z of [box.min.z, box.max.z]) points.push(new Vector3(x, y, z));
+        points.push(
+          new Vector3(x, box.min.y, box.min.z),
+          new Vector3(x, box.max.y, box.min.z),
+          new Vector3(x, box.min.y, box.max.z),
+          new Vector3(x, middle, box.max.z),
+        );
     }
+    if (!points.length) {
+      delete host.dataset.droneFit;
+      return;
+    }
+    const compact = matchMedia("(max-width: 1000px)").matches;
+    host.dataset.droneFit = "true";
     const view = overview(points, host.clientWidth, host.clientHeight, question, compact);
     if (!view) return;
+    // A new picture a second must not keep the view creeping.
+    if (held && view.eye.distanceTo(held) < 0.06 * view.eye.distanceTo(view.target)) return;
+    held = view.eye;
     camera.far = view.far;
     session.view.orbitLimits.maxDistance = Math.max(limit, view.far / 3);
     camera.updateProjectionMatrix();
@@ -110,13 +127,17 @@ export function framing(host: HTMLElement, session: Session) {
   const resetStage = session.view.reset.bind(session.view);
   function reset() {
     manual = false;
+    held = undefined;
     fit();
   }
   session.view.reset = () => {
     resetStage();
     reset();
   };
-  const observer = new ResizeObserver(fit);
+  const observer = new ResizeObserver(() => {
+    held = undefined;
+    fit();
+  });
   observer.observe(host);
   const stop = (event: Event) => {
     if (event.target !== host.querySelector("canvas")) return;
@@ -129,6 +150,7 @@ export function framing(host: HTMLElement, session: Session) {
   });
   return {
     set(points: Vector3[], asking: boolean) {
+      if (question !== asking || mission.length !== points.length) held = undefined;
       mission = points;
       question = asking;
       fit();
