@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+D="$HOME/.cache/drone-scan"
+dest="$D/jail-out/$(basename "$PWD")"
+mkdir -p "$dest"
+rev=e92685f57f8318b18725c5c8c0bd28c7fe188d9a
+curl -fsSL "https://raw.githubusercontent.com/verlab/accelerated_features/$rev/weights/xfeat.pt" -o "$dest/xfeat.pt"
+test "$(git hash-object "$dest/xfeat.pt")" = 9da942e9c7406b8add3746bf98d4b1840233cd92
+uv pip install --no-cache --target "$dest/lib" --only-binary=:all: --python /usr/bin/python3 numpy==2.6.0

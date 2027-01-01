@@ -46,3 +46,31 @@ The detector uses structure tensor peaks and oriented gradient histograms.
 It is original C++ with no runtime library or weights added. The US SIFT
 patent [US6711293B1](https://patents.google.com/patent/US6711293B1/en)
 is listed as “Expired - Lifetime” with anticipated expiration March 6, 2020.
+
+## Offline feature comparison
+
+`setup-side` stages the pinned XFeat checkpoint and a binary NumPy wheel.
+Keep both in the local jail output directory. `learned.py` sends only
+downsampled scan images and covered flight frames to the network-disabled
+`drone-scan/bin/jail`. `xfeat.py` implements sparse inference there with
+NumPy, on one core. The checkpoint is checked before decoding. No downloaded
+Python model code is run. No weights, packages or model code enter the app.
+
+At VeRLab revision `e92685f57f8318b18725c5c8c0bd28c7fe188d9a` the
+[repository licence](https://github.com/verlab/accelerated_features/blob/e92685f57f8318b18725c5c8c0bd28c7fe188d9a/LICENSE)
+is Apache 2.0. Section 2 grants “a perpetual, worldwide, non-exclusive, no-charge,
+royalty-free, irrevocable copyright license”. Section 3 includes “use, offer
+to sell, sell, import, and otherwise transfer the Work”. The
+[weights](https://github.com/verlab/accelerated_features/tree/e92685f57f8318b18725c5c8c0bd28c7fe188d9a/weights)
+are part of that same repository. I found no separate licence or explicit
+statement about the checkpoint in that directory. The only grant I found
+for the weights is the repository grant quoted here.
+[Issue 123](https://github.com/verlab/accelerated_features/issues/123)
+asks about this. Treat the checkpoint as an offline comparison only.
+Recheck explicit rights before considering distribution.
+
+Both standalone comparisons use up to 384 descriptors per view, the same
+depth screening, one owner per query point, squared distance ratio, robust
+2D–3D fit and reflected and competing pose veto. XFeat compares all 64-float
+descriptors and extracts the flipped image separately. The small C++ version
+uses four hash tables over 128 byte bins and reflects the bins analytically.

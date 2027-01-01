@@ -210,7 +210,7 @@ def run(seq, out, programs):
                 env["PLACE_EVERY"] = version[-1]
             with open(f.name, "rb") as recorded:
                 result = subprocess.run(
-                    args, stdin=recorded, capture_output=True, env=env
+                    args, check=False, stdin=recorded, capture_output=True, env=env
                 )
                 if result.returncode:
                     print(result.stderr.decode(), file=sys.stderr)
