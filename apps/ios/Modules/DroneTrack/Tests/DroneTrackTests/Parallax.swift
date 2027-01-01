@@ -60,3 +60,21 @@ private func distantScene(_ tracker: isolated DroneTracker) throws {
 @Test func distantPhoneParallax() async throws {
   try await distantScene(DroneTracker())
 }
+
+@Test func emptyWallGetsNoExploratorySteps() async throws {
+  var wall = Room.view(Room.pose(), 0)
+  wall.picture.luma = wall.picture.luma.map { _ in 100 }
+  wall.depth.positionBound = 0.01
+  let tracker = DroneTracker()
+  try? await tracker.begin(scan: Room.scan([wall]), profile: Room.profile)
+  #expect(await tracker.spinStep == .relocate)
+  #expect(await tracker.suggestedPad == nil)
+}
+
+@Test func samePadNeverReversesAdvice() {
+  var plan = PadAdvice()
+  #expect(plan.choose(11, 42, at: .zero, frames: 5) == .right)
+  #expect(plan.choose(52, 29, at: .zero, frames: 6) == .right)
+  #expect(plan.choose(52, 23, at: .zero, frames: 7) == .relocate)
+  #expect(plan.choose(52, 23, at: [1,0,0], frames: 8) == .left)
+}
