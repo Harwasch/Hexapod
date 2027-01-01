@@ -283,7 +283,7 @@ struct SpinRoom: Sendable {
     return result
   }
 
-  func scan(launch: Pose) throws -> SpinScan {
+  func scan(launch: Pose, reference: SpinScan.Keyframe? = nil) throws -> SpinScan {
     guard launch.sound, contains(launch.position, margin: 0),
       (floor...ceiling).contains(launch.position.y)
     else { throw CaptureError.invalidFrame }
