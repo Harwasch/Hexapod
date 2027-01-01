@@ -327,6 +327,9 @@ public actor DroneExplorer: DroneExploring {
     }
     let before = survey?.last
     survey?.observe(depth)
+    #if os(Linux)
+      if profile?.simulated == true, survey?.last != before { DepthRecord.record(depth) }
+    #endif
     if pass != nil, let survey, survey.last != before {
       pass?.observed.observe(depth, map: survey.volume)
     }
