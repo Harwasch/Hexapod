@@ -37,6 +37,7 @@ struct RoomPass {
   private var queuedGap: Key?
   private var gapSince: Double?
   private var captureStarted = false
+  private var wallSweep = false
   private var nextBaseline = 0.0
   private let probeSpeed: Double
   var clock = RoomClock()
@@ -521,7 +522,12 @@ struct RoomPass {
             {
               continue
             }
-            for shift in [0.0, -0.24, 0.24] {
+            // Sweep toward the next wall during an upper/lower tilt.
+            // Keep the original or wider bearing if support runs out.
+            let paired =
+              pass == 1 && completed.last.map { $0.node / 2 == v.node / 2 } == true
+              && (p - q).length <= 0.09 && abs(wrapped(v.yaw - yaw)) < 0.1
+            for shift in paired ? [-0.10, 0.0, -0.24, 0.24] : [0.0, -0.24, 0.24] {
               for fraction in [1.0, 0.75, 0.5] {
                 let candidate = RoomView(
                   node: v.node, position: q, yaw: wrapped(v.yaw + shift), pitch: v.pitch * fraction)
@@ -535,6 +541,7 @@ struct RoomPass {
                 selection = i
                 proof = box
                 shutter = RoomShutter()
+                wallSweep = paired && shift == -0.10
                 captureStarted = false
                 best = .infinity
                 progress = now + 2
@@ -572,8 +579,8 @@ struct RoomPass {
     if delta.length <= 0.09, abs(error) < 0.045, abs(v.pitch - pitch) < 0.04 {
       if !captureStarted {
         captureStarted = true
-        deadline = max(deadline, now + 2)
-        progress = max(progress, now + 2)
+        deadline = max(deadline, now + 4)
+        progress = max(progress, now + 4)
       }
       reason = "capture"
       if shutter.ready(time: pose.time, yaw: yaw, pitch: pitch, speed: measured) {
@@ -594,9 +601,9 @@ struct RoomPass {
     let velocity = moving ? delta * min(1.6, speed / delta.length) : .zero
     let lateral = abs((velocity * Point(cos(yaw), 0, sin(yaw))).sum())
     let cap = min(
-      moving ? 0.09 : rate,
+      wallSweep ? min(rate, 0.05) : moving ? 0.09 : rate,
       VisualGuidance.rate(lens: lens, interval: interval, lateral: lateral, depth: here.range))
-    reason = moving ? "settle" : abs(error) > 0.045 ? "bearing" : "pitch"
+    reason = moving ? "settle" : wallSweep ? "wall sweep" : abs(error) > 0.045 ? "bearing" : "pitch"
     return .init(
       phase: moving ? .explore : .turn, velocity: velocity, turn: max(-cap, min(cap, error * 3)),
       gimbalPitch: target)
