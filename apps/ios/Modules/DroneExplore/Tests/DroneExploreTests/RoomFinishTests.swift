@@ -75,3 +75,22 @@ struct RoomFinishTests {
     #expect(bank.pick(from: first, station: { _ in true }, reject: { _ in nil })?.yaw == 0)
   }
 }
+
+extension RoomFinishTests {
+  @Test func aWallWithOneWitnessStillNeedsItsPartner() throws {
+    let planner = try RoomFlightTests().makePlan()
+    let wall = RoomPatch(centre: Point(0, 0, -2), normal: Point(0, 0, 1), area: 1)
+    var bank = RoomFinish(targets: [wall], lens: planner.profile.lens)
+    bank.fine = false
+    let a = RoomView(node: 0, position: .zero, yaw: 0, pitch: 0)
+    let b = RoomView(node: 1, position: Point(0.85, 0, 0), yaw: 0, pitch: 0)
+    #expect(bank.capture(a) == 0)
+    #expect(bank.paired.isEmpty)
+    for _ in 0..<4 { bank.failed(a) }
+    bank.add(b)
+    let partner = try #require(bank.pick(from: a, station: { _ in true }, reject: { _ in nil }))
+    #expect(bank.capture(partner) == 1)
+    #expect(bank.capture(partner) == 0)
+    #expect(bank.paired == [0])
+  }
+}
