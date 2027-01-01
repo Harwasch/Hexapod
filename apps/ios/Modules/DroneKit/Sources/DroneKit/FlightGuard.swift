@@ -529,11 +529,12 @@ public struct FlightGuardCore: Sendable {
     let takingOff = start != nil && !flying && !airborne
     let validFlight = flying || ground || (takingOff && motion && t.flight == .takingOff && t.motorsOn == true)
     let approach = max(profile.gimbalRange.lowerBound, min(profile.gimbalRange.upperBound, -50 * Double.pi / 180))
+    let following = follows(t, at: time)
     // A landing that waits for proof or for a person. An interrupted tick
     // or a hover in between does not end it. Flying on does.
     let final = wish.phase == .land || wish.phase == .done || landing != nil
       || seeking != nil || command == .stop || command == .land || command == .groundClear
-    waiting = profile.simulated && flying && start != nil && final && !emergency && !landSent
+    waiting = profile.simulated && flying && start != nil && final && !emergency && !following
     if let p = pose.body?.position, tracked, padWait?.left(p) == true { padWait = nil }
     if !final, wish.phase != .hover { padWait = nil }
     if cameraFlight && cameraInterrupted { padWait?.interrupted() }
@@ -665,7 +666,7 @@ public struct FlightGuardCore: Sendable {
     // Ahead of every early return, so no veto and no wait can hide it. Without
     // a firm place, fixes half a second apart must agree, gaps between or not.
     if hoverAt == nil { offSince = nil }
-    if let held = hoverAt, let p = standAt, cameraFlight, live, forced == nil, !emergency, !landSent {
+    if let held = hoverAt, let p = standAt, cameraFlight, live, forced == nil, !emergency, !following {
       let off = SIMD3(p.x - held.x, 0, p.z - held.z)
       var far = off.length > 0.5
       if !far, off.length > 0.25, let proof = holdProof, proof.side == 0, let h = t.height, let v = pose.velocity {
@@ -696,8 +697,9 @@ public struct FlightGuardCore: Sendable {
       let protected = motion && t.flight == .landing && t.motorsOn == true
       let wait = descend(time, t, down: down, canPush: flying || protected, clear: clear,
         person: command == .landHere)
-      // A stop that waits over an unproved pad keeps its place meanwhile.
-      guard wait.action == .none, !emergency, firstLand == nil, tracked, flying, live, fresh(appAt, 0.25),
+      // A stop that waits over an unproved pad keeps its place meanwhile. So
+      // does a LAND the aircraft never followed, once the ground proof is gone.
+      guard wait.action == .none, !following, firstLand == nil || !(clear || vouched), tracked, flying, live, fresh(appAt, 0.25),
         unsafeSince == nil, !needsVisualLock, t.confirmationRequestedAt == nil else { return wait }
       standing = wait
     }
@@ -1264,7 +1266,7 @@ public struct FlightGuardCore: Sendable {
   /// of normal sway is insufficient evidence of a failed neutral hold.
   private mutating func failedHold(_ decision: Decision, now: Double, telemetry t: Telemetry,
     space: any FreeSpace) -> Bool {
-    guard firstLand == nil, decision.sticks == .neutral, decision.action == .none,
+    guard !follows(t, at: now), decision.sticks == .neutral, decision.action == .none,
       decision.needsHelp || decision.reason == .blocked || decision.reason == .recovering,
       t == lastMotion, (0...0.2).contains(now - t.receivedAt), t.flight == .flying,
       t.motorsOn == true, let h = t.height, h.isFinite, let offset = headingOffset,
@@ -1279,6 +1281,13 @@ public struct FlightGuardCore: Sendable {
     return !boundary.allows(proof.position, end, box: box)
       || space.freeTravel(from: proof.position, along: direction,
         halfExtents: box, limit: distance) != distance
+  }
+
+  /// Is the aircraft on its way down? It reports a landing or loses height. A
+  /// LAND gets one second to show that, the same as before it is repeated.
+  private func follows(_ t: Telemetry, at now: Double) -> Bool {
+    guard let firstLand else { return false }
+    return t.flight == .landing || now - max(firstLand, progress ?? firstLand) < 1
   }
 
   private func plausible(_ pose: PoseEstimate, _ position: SIMD3<Double>) -> Bool {
