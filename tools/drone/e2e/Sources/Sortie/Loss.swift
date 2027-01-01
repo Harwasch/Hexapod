@@ -262,6 +262,9 @@ final class LossFlight {
   private let metre: MetreLog?
   private let direction: DirectionLog?
   private let person: LandingPerson?
+  #if SORTIE_PEOPLE
+    private let occupants: PeopleAudit?
+  #endif
   private let mode: DeliveryMode
   private var order = PhoneOrder()
   #if SORTIE_ROUTE || SORTIE_GROUND
@@ -289,6 +292,9 @@ final class LossFlight {
     journey = try Journey(directory)
     self.mode = mode
     self.site = site
+    #if SORTIE_PEOPLE
+      occupants = PeopleAudit(site.world)
+    #endif
     self.directory = directory
     var aircraftWorld = site.world
     if let profile = ProcessInfo.processInfo.environment["SORTIE_DRAUGHT"] {
@@ -362,6 +368,10 @@ final class LossFlight {
       decoded: decoded != nil,
       direct: nil, rawTelemetry: state.telemetry)
     var frame = link.lost == 0 ? decoded : nil
+    #if SORTIE_PEOPLE
+      occupants?.picture(exposure, frame: original, airborne: state.flight != .grounded,
+        delivered: frame != nil)
+    #endif
     try journey?.picture(tick / 2, state: state, bytes: bytes, delivered: frame != nil)
     frame?.time = state.now + Double(link.received) / 1000
     pending.append(
@@ -500,6 +510,15 @@ final class LossFlight {
     #endif
     person?.update(&input, wish: wish, state: state, applied: applied, launched: launch != nil)
     let decision = input.apply(&guardCore, wish)
+    #if SORTIE_PEOPLE
+      if let occupants {
+        // Only a published check counts. A generic obstruction, a landing
+        // answer or simulator truth cannot stand in for person detection.
+        let detected = Mirror(reflecting: decision).descendant("personDetected") as? Bool
+        try occupants.tick(state, space: map, exposure: arriving?.exposure,
+          depth: submitted, detected: detected)
+      }
+    #endif
     #if SORTIE_GROUND
       guard !decision.mapOnly else { throw DroneFailure.refused("Missing pad picture requirement") }
       input.mapOnly = decision.mapOnly
@@ -641,6 +660,9 @@ final class LossFlight {
     try await explorer.configure(mission: mission, aircraftCeiling: 15, legalCeiling: 12)
     try explorer.begin(scan: scan, space: site.world.space, profile: drone.profile, resume: nil)
     try journey?.begin(mission, site: site, spin: scan, profile: drone.profile)
+    #if SORTIE_PEOPLE
+      try occupants?.phone(scan, world: site.world, space: explorer.freeSpace())
+    #endif
     audit.begin(explorer.freeSpace())
     try direction?.trace?.begin(scan)
     if let direction, site.world.home < 8 {
@@ -712,6 +734,12 @@ final class LossFlight {
     if let person {
       try encoder.encode(person.events).write(to: URL(fileURLWithPath: directory + "/landing.json"))
     }
+    #if SORTIE_PEOPLE
+      if let occupants, let people = state.truth.world.people {
+        try encoder.encode(occupants.report(people)).write(
+          to: URL(fileURLWithPath: directory + "/people.json"))
+      }
+    #endif
     try encoder.encode(outcome).write(to: URL(fileURLWithPath: directory + "/outcome.json"))
   }
 }

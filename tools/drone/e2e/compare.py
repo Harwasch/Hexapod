@@ -28,6 +28,7 @@ HARNESS = (
     "Loss",
     "LandingPerson",
     "ScanPerson",
+    "PeopleAudit",
     "Journey",
     "Neighbour",
     "Owner",

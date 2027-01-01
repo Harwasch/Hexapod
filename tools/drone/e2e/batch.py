@@ -22,6 +22,7 @@ import doors
 import draught as air
 import ends
 import losses
+import people as encounters
 import precision
 import wall_mode
 
@@ -525,6 +526,7 @@ def report(out, keys, stall):
     diagnostics = {}
     endings = {}
     personal = []
+    people_rows = {}
     scans = []
     quality = [
         "| Flight | Readings | No gain | Views/min | " + precision.HEADER + " |",
@@ -539,6 +541,8 @@ def report(out, keys, stall):
             if s:
                 if "doors" in refs and not (out / name / "owner.json").exists():
                     raise ValueError("Missing required owner record")
+                if (out / name / "people-script.json").exists():
+                    people_rows[name] = encounters.audit(out / name)
                 if row := scan_row(out / name, s):
                     scans.append(row)
                 if row := landing_row(out / name, s["end"]):
@@ -587,6 +591,8 @@ def report(out, keys, stall):
             parked.append(name)
         if s["idle"] > stall:
             stalled.append(name)
+    if people_rows:
+        lines.extend(encounters.table(people_rows))
     if scans:
         lines += [
             "",
