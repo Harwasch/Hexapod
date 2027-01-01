@@ -70,15 +70,15 @@
     }
 
     /// The drone is put down facing away from the person, so it looks where the phone looks.
-    func placement() -> (view: DepthView, heading: Double)? {
+    func placement() -> (reference: SpinScan.Keyframe, heading: Double)? {
       guard let frame = session()?.currentFrame, case .normal = frame.camera.trackingState else {
         return nil
       }
       var current = SpinCapture(origin: frame.timestamp)
-      guard (try? append(frame, to: &current)) != nil, let depth = current.frames.first?.depth
+      guard (try? append(frame, to: &current)) != nil, let reference = current.frames.first
       else { return nil }
       let back = frame.camera.transform.columns.2
-      return (depth, atan2(Double(back.x), Double(back.z)))
+      return (reference, atan2(Double(back.x), Double(back.z)))
     }
 
     func finish(directory: URL) async throws -> SpinRoom {

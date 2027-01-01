@@ -25,7 +25,7 @@
   @MainActor struct DroneServices {
     let capture: @MainActor (@escaping @MainActor (Double) -> Void) async throws -> SpinRoom
     let phone: @MainActor () -> CGImage?
-    let placement: @MainActor () -> (view: DepthView, heading: Double)?
+    let placement: @MainActor () -> (reference: SpinScan.Keyframe, heading: Double)?
     /// Whether the phone is still in the coordinates of its spin.
     let holds: @MainActor () -> Bool
     /// Where the phone is, for walking around an area.
@@ -390,17 +390,17 @@
         error = true
       case .place:
         guard services.holds(), let mission, let room, let sample = services.placement(),
-          DroneFlow.fresh(sample.view.time, at: ProcessInfo.processInfo.systemUptime)
+          DroneFlow.fresh(sample.reference.depth.time, at: ProcessInfo.processInfo.systemUptime)
         else {
           error = true
           return
         }
         let point =
-          uv.map { sensorPoint($0, sample.view) }
-          ?? room.candidate(in: sample.view, profile: mission.profile)
+          uv.map { sensorPoint($0, sample.reference.depth) }
+          ?? room.candidate(in: sample.reference.depth, profile: mission.profile)
         guard let point,
           let pose = room.placement(
-            uv: point, in: sample.view, profile: mission.profile, yaw: sample.heading)
+            uv: point, in: sample.reference.depth, profile: mission.profile, yaw: sample.heading)
         else {
           error = true
           return
@@ -409,7 +409,9 @@
         operation = Task {
           defer { busy = false }
           do {
-            let scan = try await Task.detached { try room.scan(launch: pose) }.value
+            let scan = try await Task.detached {
+              try room.scan(launch: pose, reference: sample.reference)
+            }.value
             try Task.checkCancellation()
             try await mission.place(
               scan: scan, space: room.space, plan: plan ?? FlightPlan(.room(room)))

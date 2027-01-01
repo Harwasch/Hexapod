@@ -287,10 +287,17 @@ struct SpinRoom: Sendable {
     guard launch.sound, contains(launch.position, margin: 0),
       (floor...ceiling).contains(launch.position.y)
     else { throw CaptureError.invalidFrame }
+    var registered = frames
+    if let reference {
+      let registration = SpinRegistration(reference)
+      for i in frames.indices {
+        registered[i].depth.positionBound = registration.bound(for: frames[i])
+      }
+    }
     return SpinScan(
       vertices: mesh.vertices,
       triangles: mesh.faces.flatMap {
         [$0.indices.x, $0.indices.y, $0.indices.z]
-      }, keyframes: frames, launch: launch)
+      }, keyframes: registered, launch: launch)
   }
 }

@@ -7,11 +7,12 @@ import Testing
 
 // A downward-looking camera. One pixel is 2/96 m on the floor. The right
 // half of the pattern can move independently, like someone crossing the pad.
-private func floorFrame(
+func floorFrame(
   time: Double, shift: Int, reportedX: Double, blank: Bool = false,
   moving: Bool = false, range: Float = 2
 ) throws -> SpinScan.Keyframe {
-  let w = 128, h = 96
+  let w = 128
+  let h = 96
   let frame = CaptureFrame(
     index: 0, timestamp: 0,
     transform: [1, 0, 0, reportedX, 0, 0, 1, 2, 0, -1, 0, 0, 0, 0, 0, 1],
@@ -62,9 +63,14 @@ private func registered(_ frame: SpinScan.Keyframe, blank: Bool = false) throws 
   // A virtual or transmitted floor supplies exactly the same two sensor
   // streams. Even a successful pose check cannot identify the missing pane.
   let background = try floorFrame(time: 1, shift: 24, reportedX: 0.5)
-  for _ in ["mirror", "glass door"] {
-    let throughPane = try registered(background)
-    #expect(throughPane.metres.allSatisfy { $0 == 2 })
+  let view = try registered(background)
+  let bound = try #require(view.positionBound)
+  // Glass at 40 cm transmits the floor. A mirror at 60 cm reflects a
+  // pattern 1.4 m from it. Both produce the identical two-metre return.
+  for pane in [0.4, 0.6] {
+    let measured = Double(view.metres[view.metres.count / 2])
+    #expect(measured == 2)
+    #expect(measured * (1 - 2 * view.relativeError) - bound > pane)
   }
 }
 
@@ -75,4 +81,41 @@ private func registered(_ frame: SpinScan.Keyframe, blank: Bool = false) throws 
   let bound = try #require(d.positionBound)
   #expect(bound >= 0.01 && bound < 2)
   #expect(d.relativeError == frame.depth.relativeError)
+}
+
+@Test func spinNeedsIndependentMetricSupport() throws {
+  let frame = try floorFrame(time: 1, shift: 24, reportedX: 0.5)
+  let room = try SpinRoom(mesh: testBox(), centre: frame.depth.camera.position, frames: [frame])
+  let noTap = try room.scan(launch: testPose)
+  #expect(noTap.keyframes[0].depth.positionBound == nil)
+  let replay = try floorFrame(time: 2, shift: 24, reportedX: 0.5)
+  #expect(SpinRegistration(replay).bound(for: frame) == nil)
+  let wrongRange = try floorFrame(time: 2, shift: 0, reportedX: 0, range: 1)
+  #expect(SpinRegistration(wrongRange).bound(for: frame) == nil)
+  var missing = try floorFrame(time: 2, shift: 0, reportedX: 0)
+  missing.depth.metres = missing.depth.metres.map { _ in .nan }
+  #expect(SpinRegistration(missing).bound(for: frame) == nil)
+}
+
+@Test func spinChargesRotationAndRangeUncertainty() throws {
+  let frame = try floorFrame(time: 1, shift: 24, reportedX: 0.5)
+  let baseline = try registered(frame)
+  let original = try #require(baseline.positionBound)
+  var rotated = frame
+  let q = frame.depth.camera.rotation
+  let half = 0.02
+  rotated.depth.camera.rotation = q * cos(half) + SIMD4(q.z, q.w, -q.x, -q.y) * sin(half)
+  let turned = try registered(rotated)
+  let changed = try #require(turned.positionBound)
+  #expect(changed > original)
+  for i in [0, frame.depth.metres.count - 1] {
+    let a = try #require(frame.depth.sample(i))
+    let b = try #require(rotated.depth.sample(i))
+    #expect(sqrt(dot(b - a, b - a)) <= changed)
+  }
+  var noisy = frame
+  noisy.depth.relativeError *= 2
+  let uncertain = try registered(noisy)
+  let increased = try #require(uncertain.positionBound)
+  #expect(increased > original)
 }
