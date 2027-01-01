@@ -41,6 +41,8 @@ def run():
     p.add_argument("--confirm",type=Path,metavar="PRIOR_SWEEPS",help="Opt into a simulator-only hand clearance trial")
     p.add_argument("--mode",choices=["measured","pictures","control"],default="measured")
     p.add_argument("--reuse",type=Path)
+    p.add_argument("--review-hz", type=int, choices=[5,15], default=5,
+                   help="Visibility samples per second. Objections always use 5 Hz.")
     a = p.parse_args()
     folder = a.out.resolve()
     refs = dict.fromkeys("ACGS", "HEAD")
@@ -65,11 +67,12 @@ def run():
     if a.confirm:
         sizes = json.dumps(owner.requests(a.confirm))
         (folder/"sizes.json").write_text(sizes)
-        os.environ.update(TEST_CONFIRMED="yes", TEST_SIZES=sizes)
+        os.environ.update(TEST_CONFIRMED="yes", TEST_SIZES=sizes, TEST_REVIEW_HZ=str(a.review_hz))
         meta=folder/"refs.json"
         state = json.loads(meta.read_text())
         state["phone_scan"]="legacy" if a.mode=="control" else a.mode
         state["test_only_confirmation"]=True
+        state["review_hz"]=a.review_hz
         meta.write_text(json.dumps(state,indent=2))
     sites = [a.site] if a.site else ["homes", "factory", "ranch"]
     def trial(key):

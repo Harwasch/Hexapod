@@ -110,7 +110,8 @@ extension DroneExplorer {
         let ctx = LaunchReviewContext(aircraft:UUID(),phone:UUID(),mission:UUID(),start:UUID(),
           tracking:UUID(),column:col)
         let path = ReviewPath(half:s[0],top:s[1])
-        let pass = SimulatedInspection.run(site.world,ctx,path:path,pictures:photos,start:-path.duration)
+        let pass = SimulatedInspection.run(site.world,ctx,path:path,pictures:photos,start:-path.duration,
+          samples:env["TEST_REVIEW_HZ"] == "15" ? 3 : 1)
         reviewGate = SimulatedReviewGate(ctx)
         reviewAnswer = pass.review.confirm(ctx,at:0)
         let row = "inspection \(s) \(pass.terminal) \(pass.alarm) \(pass.body.count) \(pass.witnessed.count) \(pass.review.missing.count) \(pass.usable) \(pass.count)\n"
