@@ -60,7 +60,7 @@ struct Search {
   }
 
   // Small scale and heading corrections are common to the entire image.
-  // They cannot follow individual patches. PlaneFit the two disjoint sets
+  // They cannot follow individual patches. Fit the two disjoint sets
   // independently too, so a single persuasive edge cannot carry a match.
   bool refine(PlaneFit &fit, int group) const {
     double light = 0;

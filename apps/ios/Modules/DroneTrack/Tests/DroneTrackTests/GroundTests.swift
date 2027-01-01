@@ -570,19 +570,25 @@ private struct PadMap: FreeSpace {
   let pose = PoseEstimate(time: 6, state: .locked, body: camera, camera: camera,
     velocity: .zero, error: 0.01, confidence: 0.9)
   let info = Telemetry(receivedAt: 6, flight: .flying)
-  #expect(!unsupported.learnClimb(picture, pose: pose, telemetry: info, since: 1))
+  let noMap = unsupported.learnClimb(picture, pose: pose, telemetry: info, since: 1)
+  #expect(!noMap)
   var moving = pose
   moving.velocity = [0, 0.2, 0]
-  #expect(!check.learnClimb(picture, pose: moving, telemetry: info, since: 1))
+  let onMove = check.learnClimb(picture, pose: moving, telemetry: info, since: 1)
+  #expect(!onMove)
   var uncertain = pose
   uncertain.error = 0.02
-  #expect(!check.learnClimb(picture, pose: uncertain, telemetry: info, since: 1))
+  let poorPose = check.learnClimb(picture, pose: uncertain, telemetry: info, since: 1)
+  #expect(!poorPose)
   var wrong = pose
   wrong.camera?.rotation = [0, 0, 0, 1]
-  #expect(!check.learnClimb(picture, pose: wrong, telemetry: info, since: 1))
-  #expect(check.learnClimb(picture, pose: pose, telemetry: info, since: 1))
+  let badPitch = check.learnClimb(picture, pose: wrong, telemetry: info, since: 1)
+  #expect(!badPitch)
+  let captured = check.learnClimb(picture, pose: pose, telemetry: info, since: 1)
+  #expect(captured)
   picture.luma[2] = 0
-  #expect(!check.learnClimb(picture, pose: pose, telemetry: info, since: 1))
+  let replaced = check.learnClimb(picture, pose: pose, telemetry: info, since: 1)
+  #expect(!replaced)
   var bank = GroundReferences()
   bank.insert(.init(picture: picture, camera: camera, bound: 0.03, depth: nil, verified: nil))
   bank.insert(f.old, verified: LandingSurface(source: .spin, centre: .zero, halfWidth: 0.4,
