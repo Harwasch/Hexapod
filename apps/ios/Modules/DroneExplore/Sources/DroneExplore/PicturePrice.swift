@@ -15,11 +15,13 @@ extension RoomTour {
   /// time. The pilot still prices the proved route on every picture.
   func passes(_ sketch: RoomSketch, map: Volume, seconds: Double) -> [RoomRoute] {
     guard let first = plan(sketch, map: map), first.seconds <= seconds else { return [] }
-    var result = [first], used = first.seconds
+    var result = [first]
+    var used = first.seconds
     var taken = first.views
     while used < seconds, !wide,
       let loop = plan(sketch, map: map, detailAfter: taken),
-      !loop.views.isEmpty, loop.seconds > 0, used + loop.seconds <= seconds {
+      !loop.views.isEmpty, loop.seconds > 0, used + loop.seconds <= seconds
+    {
       result.append(loop)
       used += loop.seconds
       taken += loop.views
@@ -29,7 +31,8 @@ extension RoomTour {
 
   /// Project onto the uppermost observed upward faces. Select fresh
   /// witnesses for 2.5 mm/pixel, preferring spread and image overlap.
-  func detail(_ views: [RoomView], _ patches: [RoomPatch], after earlier: [RoomView]) -> [RoomView] {
+  func detail(_ views: [RoomView], _ patches: [RoomPatch], after earlier: [RoomView]) -> [RoomView]
+  {
     let camera = PicturePrice(focal: 3840 * profile.lens.fx, exposure: 1.0 / 120)
     var highest = [Key: Int]()
     for (j, patch) in patches.enumerated() where patch.normal.y > 0.6 {
@@ -45,7 +48,8 @@ extension RoomTour {
         return (d * d).sum() <= 0.0025 * camera.focal * (d * patches[j].normal).sum()
       }
     }
-    var first = [Int: Point](), done = Set<Int>()
+    var first = [Int: Point]()
+    var done = Set<Int>()
     var previous = Set<Int>()
     func add(_ view: RoomView, _ hits: [Int]) {
       previous = Set(hits)
@@ -53,10 +57,27 @@ extension RoomTour {
         let d = view.position - patches[j].centre
         if let ray = first[j] {
           if (ray * d).sum() <= cos(.pi / 12) * d.length { done.insert(j) }
-        } else { first[j] = d / d.length }
+        } else {
+          first[j] = d / d.length
+        }
       }
     }
-    for v in earlier { add(v, useful(v)) }
+    // Patch indices are local to one sketch. Reproject every earlier
+    // camera after a map update rather than carrying indices across it.
+    for v in earlier {
+      let right = Point(cos(v.yaw), 0, sin(v.yaw))
+      let front = Point(sin(v.yaw) * cos(v.pitch), sin(v.pitch), -cos(v.yaw) * cos(v.pitch))
+      let up = right.cross(front)
+      var reprojection = v
+      reprojection.hits = targets.filter { j in
+        let d = patches[j].centre - v.position
+        let depth = (front * d).sum()
+        return (0.35...5).contains(d.length)
+          && abs((right * d).sum()) * profile.lens.fx < 0.5 * depth
+          && abs((up * d).sum()) * profile.lens.fy < 0.5 * depth
+      }.sorted()
+      add(v, useful(reprojection))
+    }
     var candidates = [(RoomView, [Int])]()
     for view in views where view.pitch < 0 {
       let hits = useful(view)
@@ -64,7 +85,8 @@ extension RoomTour {
     }
     var selected = [RoomView]()
     while !candidates.isEmpty {
-      var best = 0.0, choice = 0
+      var best = 0.0
+      var choice = 0
       for (i, pair) in candidates.enumerated() {
         var score = 0.0
         var overlap = 0
@@ -79,7 +101,10 @@ extension RoomTour {
           score += patches[j].area * (first[j] == nil ? 0.25 : 1 + spread) / max(1, blur)
         }
         score *= 1 + Double(overlap) / Double(pair.1.count)
-        if score > best { best = score; choice = i }
+        if score > best {
+          best = score
+          choice = i
+        }
       }
       if best == 0 { break }
       let (view, hits) = candidates.remove(at: choice)

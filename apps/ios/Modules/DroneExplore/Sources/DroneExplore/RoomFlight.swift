@@ -21,6 +21,8 @@ struct RoomFlight {
   private var witness = [(Point, Double)]()
   private var obstruction: Point?
   private var probe = false
+  private var blockedSince: Double?
+  private var admitted: Point?
   private var chosen = 0
 
   init(planner: RoomTour, sketch: RoomSketch, map: Volume) {
@@ -142,14 +144,42 @@ struct RoomFlight {
       return nil
     }
 
+    // At admission use the complete worst-direction station box. While
+    // following that same leg retain it, increase for fresh uncertainty,
+    // and price actual velocity and cross drift with BrakeSweep each tick.
+    let admission = box
     if let v = aim {
+      if let admitted {
+        let current = pose.sweepBound(
+          age: age, speed: 0.05, braking: profile.fullStick?.braking ?? 0, wind: profile.wind)
+        let radius = hypot(profile.halfExtents.x, profile.halfExtents.z)
+        let baseline = Point(radius, profile.halfExtents.y, radius) + 0.08 + current
+        for i in 0..<3 { box[i] = max(admitted[i], minimum[i], baseline[i]) }
+      }
       if now > deadline || now > stalled {
         skip(reason, now: now)
       } else if let why = rejection(v) {
+        let since = blockedSince ?? now
+        blockedSince = since
+        if now - since < 1 {
+          reason = why
+          return .init(phase: .hover, gimbalPitch: v.pitch)
+        }
         skip(why, now: now)
+      } else {
+        blockedSince = nil
       }
     }
     if aim == nil {
+      box = admission
+      if !map.clear(p, home, box) {
+        let since = blockedSince ?? now
+        blockedSince = since
+        reason = "pad proof"
+        if now - since < 2 { return hold }
+        print("ROOM_PAD", now, box, map.fits(p, box), map.fits(home, box))
+        return nil
+      }
       if pending.isEmpty {
         print("ROOM_END", now, pass, completed.count)
         guard !completed.isEmpty, let more = planner.plan(sketch, map: map, detailAfter: completed),
@@ -164,12 +194,15 @@ struct RoomFlight {
       var rejects = [String: Int]()
       func start(_ view: RoomView, index: Int, proof: Bool) {
         aim = view
+        admitted = box
+        blockedSince = nil
         probe = proof
         chosen = index
         serial += 1
         best = .infinity
         stalled = now + 2
         deadline = now + price(view) + FlightBudget.travel(from: p, path: [view.position])
+        print("ROOM_REJECTIONS", rejects)
         print("ROOM_OFFER", now, pass, index, view.position, view.yaw, view.pitch, proof)
       }
       // Preserve tour order among feasible views. Retry blocked views
@@ -257,7 +290,17 @@ struct RoomFlight {
     }
     reason = moving ? "settle" : abs(turn) > 0.05 ? "bearing" : "pitch"
     let cap = moving ? min(0.09, rate) : rate
-    let velocity = moving ? delta * min(1.4, DriftControl.cruise / distance) : .zero
+    var speed = 0.05
+    if moving {
+      for trial in [0.55, 0.36, 0.22, 0.12] {
+        let proposed = sweep.stationBox(speed: trial)
+        if Self.reversible(p, v.position, home: home, map: map, box: proposed) {
+          speed = trial
+          break
+        }
+      }
+    }
+    let velocity = moving ? delta * min(1.6, speed / distance) : .zero
     return .init(
       phase: moving ? .explore : .turn, velocity: velocity,
       turn: max(-cap, min(cap, turn * 2)), gimbalPitch: v.pitch)
