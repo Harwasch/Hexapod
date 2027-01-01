@@ -18,9 +18,8 @@ struct RoomPass {
   private let finishing: Bool
   private var pictures: RoomFinish?
   private var close: RoomFinish?
-  private var leaveSurface = false
+  private var surface = RoomSurfaceWork()
   private var failedSearch: Double?
-  private var attempted = Set<RoomAttempt>()
   private var issuedAt = 0.0
   private var proof: Point?
   private var activeRoute = RoomCorridor(kind: "active")
@@ -123,11 +122,9 @@ struct RoomPass {
       if close != nil {
         close?.failed(aim)
       } else {
-        pictures?.failed(aim)
-        if pictures?.life.exhausted == true {
-          leaveSurface = true
-          pending = []
-        }
+        let again = surface.retry(proposed)
+        if again { pending.append(proposed) }
+        print("ROOM_RETRY", now, pass, proposed.node, again, pending.count)
       }
     } else {
       pending.append(proposed)
@@ -549,14 +546,25 @@ struct RoomPass {
         }
         if close == nil {
           print("ROOM_END", now, pass, completed.count)
-          if !leaveSurface,
-            let detail = planner.plan(
-              sketch, map: map, detailAfter: completed,
-              surfaceDetail: surfaceDetail, surfaceOnly: finishing, station: place),
+          if finishing {
+            let witnesses = pictures?.witnesses ?? 0
+            if surface.advance(witnesses: witnesses) {
+              pending = surface.next(
+                planner, sketch: sketch, map: map, completed: completed, station: place)
+            }
+            print(
+              "ROOM_SURFACE", now, pass, pictures?.paired.count ?? 0, pictures?.waiting ?? 0,
+              surface.retired.count, pending.count)
+          } else if let detail = planner.plan(
+            sketch, map: map, detailAfter: completed, surfaceDetail: surfaceDetail, station: place),
             !detail.views.isEmpty
           {
             pending = detail.views
-          } else if finishing {
+          } else {
+            reason = "complete"
+            return nil
+          }
+          if finishing && pending.isEmpty {
             let bank = planner.finish(
               sketch, map: map, after: completed,
               station: { q in
@@ -564,9 +572,6 @@ struct RoomPass {
               })
             print("ROOM_CLOSE", now, bank.targets.count, bank.paired.count, bank.options.count)
             close = bank
-          } else {
-            reason = "complete"
-            return nil
           }
           attempts = [:]
           pass += 1
@@ -709,15 +714,6 @@ struct RoomPass {
               for fraction in (close == nil ? [1.0, 0.75, 0.5] : [1.0]) {
                 let candidate = RoomView(
                   node: v.node, position: q, yaw: wrapped(v.yaw + shift), pitch: v.pitch * fraction)
-                if finishing && close == nil {
-                  if attempted.contains(RoomAttempt(v))
-                    || attempted.contains(RoomAttempt(candidate))
-                    || pictures?.life.available(at: q) == false
-                  {
-                    rejects["retired", default: 0] += 1
-                    break
-                  }
-                }
                 if let why = rejected(candidate) {
                   rejects[why, default: 0] += 1
                   if why != "landmarks" { break }
@@ -738,10 +734,6 @@ struct RoomPass {
                 if finishing {
                   failedSearch = nil
                   issuedAt = now
-                  if close == nil {
-                    attempted.insert(RoomAttempt(v))
-                    attempted.insert(RoomAttempt(candidate))
-                  }
                 }
                 aim = candidate
                 selection = i
@@ -765,21 +757,27 @@ struct RoomPass {
           print("ROOM_REJECTIONS", now, rejects)
           if finishing {
             failedSearch = failedSearch ?? now
-            if now - (failedSearch ?? now) >= 1.15 {
-              // Two refreshed searches failed. Retire this batch, never
-              // rotate through unsupported headings while waiting for it.
+            // As in mode 3, inspect missing air between complete searches.
+            // A whole cycle without admission rules out these requests
+            // only. Rebuild the pairs from the cameras actually achieved.
+            if now - (failedSearch ?? now) >= (close == nil ? 10.0 : 1.15) {
+              if close == nil {
+                for request in pending { surface.finish(request) }
+                print("ROOM_INADMISSIBLE", now, pass, pending.count, rejects)
+              }
               pending = []
-              leaveSurface = true
               failedSearch = nil
               retry = now
-              reason = "switch to close"
+              reason = "replan after failed admission"
               return hold
             }
-            retry = now + 0.55
-            reason = "recheck admission"
-            return hold
+            if close != nil {
+              retry = now + 0.55
+              reason = "recheck admission"
+              return hold
+            }
           }
-          if joint,
+          if !finishing && joint,
             let message = sparse.update(yaw: rejects["budget"] == nil ? unsupported : nil, now: now)
           {
             hint = message
@@ -790,7 +788,7 @@ struct RoomPass {
         }
       }
       if aim == nil {
-        if finishing {
+        if finishing && close != nil {
           reason = "recheck admission"
           return hold
         }
@@ -830,10 +828,7 @@ struct RoomPass {
             gain = close?.capture(picture, expected: proposed.hits) ?? 0
           } else {
             gain = pictures?.capture(picture) ?? 0
-            if pictures?.life.exhausted == true {
-              leaveSurface = true
-              pending = []
-            }
+            surface.finish(proposed)
           }
           print("ROOM_GAIN", now, pass, gain, close?.paired.count ?? pictures?.paired.count ?? 0)
         }

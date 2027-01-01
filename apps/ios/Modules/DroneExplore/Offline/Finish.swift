@@ -10,7 +10,7 @@ import Testing
 extension RoomTourTests {
   @Test func closeByBearing() throws {
     let only = ProcessInfo.processInfo.environment["DRONE_PROJECT_HOME"].flatMap(Int.init)
-    for n in [1, 2, 7, 8] where only == nil || n == only {
+    for n in 1...8 where only == nil || n == only {
       let world = SimulatedWorld(home: n % 8, seed: UInt64(n))
       let z = world.doorway?.z ?? world.space.outline[0].y
       let outline = world.space.outline.map { [$0.x, max($0.y, z)] as SIMD2<Double> }
@@ -42,14 +42,31 @@ extension RoomTourTests {
       var old = [P: RoomView]()
       for mode in 2...4 {
         var photos = RoomPass.walls(home: planner.home)
-        for _ in 0..<10 {
-          guard
-            let route = planner.plan(
-              sketch, map: map, detailAfter: photos, surfaceDetail: mode >= 3,
-              surfaceOnly: mode == 4),
-            !route.views.isEmpty
-          else { break }
-          photos += route.views
+        if mode == 4 {
+          var work = RoomSurfaceWork()
+          let hints = sketch.patches(in: map)
+          var sheet = RoomFinish(targets: planner.shell() + hints, lens: planner.profile.lens)
+          sheet.fine = false
+          sheet.occupied = Set(hints.map { Key($0.centre / 2) })
+          var batch = photos
+          while !batch.isEmpty {
+            for v in batch {
+              sheet.capture(v)
+              work.finish(v)
+            }
+            guard work.advance(witnesses: sheet.witnesses) else { break }
+            batch = work.next(
+              planner, sketch: sketch, map: map, completed: photos, station: { _ in true })
+            photos += batch
+          }
+        } else {
+          for _ in 0..<10 {
+            guard let route = planner.plan(
+              sketch, map: map, detailAfter: photos, surfaceDetail: mode == 3),
+              !route.views.isEmpty
+            else { break }
+            photos += route.views
+          }
         }
         let prefix = photos.count
         if mode == 4 {
@@ -58,7 +75,9 @@ extension RoomTourTests {
           while let v = bank.pick(from: photos.last!, station: { _ in true }, reject: { _ in nil })
           {
             photos.append(v)
-            #expect(bank.capture(v, expected: v.hits) > 0)
+            let prior = bank.witnesses
+            bank.capture(v, expected: v.hits)
+            #expect(bank.witnesses > prior)
             #expect(photos.count - prefix <= count)
           }
         }

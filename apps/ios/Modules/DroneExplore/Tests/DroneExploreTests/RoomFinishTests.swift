@@ -43,7 +43,7 @@ struct RoomFinishTests {
       RoomView(node: 0, position: Point(x, 1.26, z), yaw: 0, pitch: -atan2(1.26, z))
     }
     #expect(bank.capture(pose(0, 3)) == 0)
-    #expect(bank.capture(pose(-0.5, 1)) == 1)
+    #expect(bank.capture(pose(-0.5, 1)) == 0)
     #expect(bank.capture(pose(-0.5, 1)) == 0)
     #expect(bank.capture(pose(0.5, 1)) == 1)
     #expect(bank.capture(pose(0.6, 1)) == 0)
@@ -68,7 +68,7 @@ struct RoomFinishTests {
     let target = RoomPatch(centre: .zero, normal: Point(0, 1, 0), area: 1)
     var bank = RoomFinish(targets: [target], lens: plan.profile.lens)
     let first = RoomView(node: 0, position: Point(-0.5, 1.26, 1), yaw: 0, pitch: -0.86)
-    #expect(bank.capture(first) == 1)
+    #expect(bank.capture(first) == 0)
     for yaw in [-0.6, 0.0] {
       bank.add(RoomView(node: 1, position: Point(0.5, 1.26, 1), yaw: yaw, pitch: -0.86))
     }
@@ -86,11 +86,65 @@ extension RoomFinishTests {
     let b = RoomView(node: 1, position: Point(0.85, 0, 0), yaw: 0, pitch: 0)
     #expect(bank.capture(a) == 0)
     #expect(bank.paired.isEmpty)
+    #expect(bank.waiting == 1)
     for _ in 0..<4 { bank.failed(a) }
     bank.add(b)
-    let partner = try #require(bank.pick(from: a, station: { _ in true }, reject: { _ in nil }))
+    let choice = bank.pick(from: a, station: { _ in true }, reject: { _ in nil })
+    let partner = try #require(choice)
     #expect(bank.capture(partner) == 1)
     #expect(bank.capture(partner) == 0)
-    #expect(bank.paired == [0])
+    #expect(bank.paired == Set([0]))
+    #expect(bank.waiting == 0)
+  }
+}
+
+extension RoomFinishTests {
+  @Test func retryBudgetBelongsToTheRequestedFraming() {
+    let views = RoomPass.walls(home: .zero)
+    var work = RoomSurfaceWork()
+    for v in views.prefix(4) {
+      let retry = work.retry(v)
+      #expect(retry)
+    }
+    #expect(work.retired.isEmpty)
+    let second = work.retry(views[0])
+    let third = work.retry(views[0])
+    #expect(second)
+    #expect(!third)
+    #expect(work.retired == Set([RoomAttempt(views[0])]))
+    // Other pitch, same station. Completing it must not spend another baseline.
+    work.finish(views[1])
+    #expect(!work.retired.contains(RoomAttempt(views[2])))
+  }
+
+  @Test func finishEveryPartnerBeforeJudgingTheRound() {
+    var work = RoomSurfaceWork()
+    for i in 1...20 {
+      let progress = work.advance(witnesses: i)
+      let dry = work.advance(witnesses: i)
+      #expect(progress && dry)
+    }
+    let again = work.advance(witnesses: 20)
+    #expect(!again)
+  }
+}
+
+extension RoomFinishTests {
+  @Test func remainingPartnerSurvivesOtherFailuresAndIsRepriced() throws {
+    let fixture = RoomFlightTests()
+    let planner = try fixture.makePlan()
+    let map = Volume(space: fixture.world.space, launch: fixture.world.launch.position)
+    let requested = RoomPass.walls(home: planner.home)
+    var work = RoomSurfaceWork()
+    for v in requested.prefix(4) {
+      let retry = work.retry(v)
+      #expect(retry)
+    }
+    let cameras = Array(requested.suffix(12))
+    for v in cameras { work.finish(v) }
+    let repair = work.next(
+      planner, sketch: RoomSketch(), map: map, completed: cameras, station: { _ in true })
+    #expect(!repair.isEmpty)
+    #expect(repair.allSatisfy { !work.retired.contains(RoomAttempt($0)) })
   }
 }

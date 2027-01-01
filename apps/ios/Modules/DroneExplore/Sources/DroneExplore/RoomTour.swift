@@ -38,7 +38,7 @@ struct RoomTour {
   func solve(
     _ patches: [RoomPatch], detailAfter: [RoomView]? = nil, coveredBy: [RoomView] = [],
     surfaceDetail: Bool = false, surfaceOnly: Bool = false,
-    station: (Point) -> Bool = { _ in true },
+    excluding: Set<RoomAttempt> = [], station: (Point) -> Bool = { _ in true },
     clear: (Point, Point) -> Bool,
     visible: (RoomPatch, Point) -> Bool
   ) -> RoomRoute? {
@@ -89,6 +89,9 @@ struct RoomTour {
       }
     }
     var views = candidates(points, patches, visible, spatial: spatial, station: station)
+    // Remove spent proposals before forming pairs. Filtering afterwards
+    // could strand the other half and hide a viable alternative.
+    if !excluding.isEmpty { views.removeAll { excluding.contains(RoomAttempt($0)) } }
     if !coveredBy.isEmpty {
       var first = [Int: RoomView]()
       var done = Set<Int>()

@@ -77,7 +77,8 @@ extension RoomTour {
 
   func plan(
     _ sketch: RoomSketch, map: Volume, detailAfter: [RoomView]? = nil, coveredBy: [RoomView] = [],
-    surfaceDetail: Bool = false, surfaceOnly: Bool = false, station: (Point) -> Bool = { _ in true }
+    surfaceDetail: Bool = false, surfaceOnly: Bool = false,
+    excluding: Set<RoomAttempt> = [], station: (Point) -> Bool = { _ in true }
   ) -> RoomRoute? {
     let furniture = sketch.patches(in: map).filter { patch in
       let p = patch.centre
@@ -95,7 +96,8 @@ extension RoomTour {
     }
     return solve(
       shell() + furniture, detailAfter: detailAfter, coveredBy: coveredBy,
-      surfaceDetail: surfaceDetail, surfaceOnly: surfaceOnly, station: station, clear: clear
+      surfaceDetail: surfaceDetail, surfaceOnly: surfaceOnly, excluding: excluding,
+      station: station, clear: clear
     ) { patch, camera in
       let d = camera - patch.centre
       let steps = Int(ceil(d.length / Key.size))

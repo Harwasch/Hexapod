@@ -31,6 +31,8 @@ struct RoomFinish {
   var occupied = Set<Key>()
   private var first = [Int: RoomView]()
   private(set) var paired = Set<Int>()
+  var waiting: Int { first.count - paired.count }
+  var witnesses: Int { first.count + paired.count }
   private(set) var life = RoomTaskLife()
   private(set) var options = [RoomView]()
   private var spent = Set<Int>()
@@ -62,20 +64,22 @@ struct RoomFinish {
   @discardableResult mutating func capture(
     _ actual: RoomView, expected: [Int] = [], seed: Bool = false
   ) -> Int {
+    // A first bearing advances the work but earns no completed area.
+    let before = paired.count
     var gained = Set<Int>()
     for j in targets.indices where earns(actual, j) && sees(actual, j) {
       if first[j] == nil { first[j] = actual } else { paired.insert(j) }
       gained.insert(j)
     }
-    if !seed {
+    if fine && !seed {
       life.record(
         at: actual.position, gain: gained.count, missed: expected.filter { !gained.contains($0) })
     }
-    return gained.count
+    return paired.count - before
   }
 
   mutating func failed(_ view: RoomView) {
-    life.record(at: view.position, gain: 0, missed: [])
+    if fine { life.record(at: view.position, gain: 0, missed: []) }
   }
 
   mutating func add(_ view: RoomView) {
@@ -213,13 +217,60 @@ extension RoomTour {
   }
 }
 
-/// Bucket the requested place and framing, not the graph's transient IDs.
+/// A request survives a missed shutter. Two tilts at a station, two
+/// nearby baselines and a fallback pose are all distinct requests.
 struct RoomAttempt: Hashable {
-  let place: Key
-  let yaw, pitch: Int
+  let place: Point
+  let yaw, pitch: Double
   init(_ v: RoomView) {
-    place = Key(v.position)
-    yaw = (24 + Int((wrapped(v.yaw) * 12 / Double.pi).rounded())) % 24
-    pitch = Int((v.pitch * 8).rounded())
+    place = v.position
+    yaw = wrapped(v.yaw)
+    pitch = v.pitch
+  }
+}
+
+/// Only called on mode 4 surface work. A round includes all the partners
+/// selected together. No command or repeat image advances the witness count.
+struct RoomSurfaceWork {
+  private var failures = [RoomAttempt: Int]()
+  private(set) var retired = Set<RoomAttempt>()
+  private var previous = 0
+  private var dryRounds = 0
+  private var refined = false
+
+  /// Exhaust geometric pairs first. Keep one full mode 3 fine batch for
+  /// oblique walls and ceiling before switching to the floor close grid.
+  mutating func next(
+    _ planner: RoomTour, sketch: RoomSketch, map: Volume, completed: [RoomView],
+    station: (Point) -> Bool
+  ) -> [RoomView] {
+    if let route = planner.plan(
+      sketch, map: map, detailAfter: completed, surfaceDetail: true, surfaceOnly: true,
+      excluding: retired, station: station), !route.views.isEmpty
+    {
+      return route.views
+    }
+    guard !refined else { return [] }
+    refined = true
+    return planner.plan(
+      sketch, map: map, detailAfter: completed, surfaceDetail: true,
+      excluding: retired, station: station)?.views ?? []
+  }
+
+  mutating func finish(_ requested: RoomView) {
+    retired.insert(RoomAttempt(requested))
+  }
+
+  mutating func retry(_ requested: RoomView) -> Bool {
+    let key = RoomAttempt(requested)
+    failures[key, default: 0] += 1
+    if failures[key, default: 0] >= 3 { finish(requested) }
+    return !retired.contains(key)
+  }
+
+  mutating func advance(witnesses: Int) -> Bool {
+    dryRounds = witnesses > previous ? 0 : dryRounds + 1
+    previous = witnesses
+    return dryRounds < 2
   }
 }
