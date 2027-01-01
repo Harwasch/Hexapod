@@ -37,7 +37,8 @@ struct RoomTour {
   // obstacles. Even an optimistic shortcut must respect the whole permission.
   func solve(
     _ patches: [RoomPatch], detailAfter: [RoomView]? = nil, coveredBy: [RoomView] = [],
-    surfaceDetail: Bool = false, station: (Point) -> Bool = { _ in true },
+    surfaceDetail: Bool = false, surfaceOnly: Bool = false,
+    station: (Point) -> Bool = { _ in true },
     clear: (Point, Point) -> Bool,
     visible: (RoomPatch, Point) -> Bool
   ) -> RoomRoute? {
@@ -109,7 +110,7 @@ struct RoomTour {
     let selected =
       detailAfter.map {
         spatial
-          ? surfaceViews(views, patches, after: $0, visible: visible)
+          ? surfaceViews(views, patches, after: $0, surfaceOnly: surfaceOnly, visible: visible)
           : detail(views, patches, after: $0)
       } ?? cover(views, patches)
     let ordered = RoomRoute.order(selected, from: home, rate: turnRate)

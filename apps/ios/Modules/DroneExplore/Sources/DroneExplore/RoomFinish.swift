@@ -1,0 +1,225 @@
+import DroneKit
+import Foundation
+
+/// Survey data only. No clock is reset by a command or by another image
+/// from the same bearing. One new witness is enough, however long it took.
+struct RoomTaskLife {
+  private var dry = 0
+  private var places = [Key: Int]()
+  private var misses = [Int: Int]()
+  var exhausted: Bool { dry >= 4 }
+  func available(at p: Point) -> Bool { places[Key(p), default: 0] < 2 }
+  func available(patch: Int) -> Bool { misses[patch, default: 0] < 2 }
+  mutating func record(at p: Point, gain: Int, missed: [Int]) {
+    for j in missed { misses[j, default: 0] += 1 }
+    if gain == 0 {
+      dry += 1
+      places[Key(p), default: 0] += 1
+    } else {
+      dry = 0
+    }
+  }
+}
+
+/// Keep patch IDs stable across the finite close pass. Price only new
+/// first bearings and independent second bearings. Exact admission remains
+/// in RoomPass on selection, on offer and throughout execution.
+struct RoomFinish {
+  let targets: [RoomPatch]
+  let lens: Lens
+  var fine = true
+  var occupied = Set<Key>()
+  private var first = [Int: RoomView]()
+  private(set) var paired = Set<Int>()
+  private(set) var life = RoomTaskLife()
+  private(set) var options = [RoomView]()
+  private var spent = Set<Int>()
+  private(set) var refusals = [String: Int]()
+
+  init(targets: [RoomPatch], lens: Lens) {
+    self.targets = targets
+    self.lens = lens
+  }
+
+  func sees(_ view: RoomView, _ j: Int) -> Bool {
+    let patch = targets[j]
+    guard view.sees(patch, lens: lens) else { return false }
+    let d = view.position - patch.centre
+    if fine && (d * d).sum() > 0.0025 * 3840 * lens.fx * (d * patch.normal).sum() { return false }
+    let steps = Int(ceil(d.length / Key.size))
+    for i in 3..<max(3, steps) {
+      let p = patch.centre + d * (Double(i) / Double(steps))
+      if occupied.contains(Key(p / 2)) { return false }
+    }
+    return true
+  }
+
+  private func earns(_ view: RoomView, _ j: Int) -> Bool {
+    guard !paired.contains(j), life.available(patch: j) else { return false }
+    return first[j].map { view.independent(of: $0, at: targets[j].centre) } ?? true
+  }
+
+  @discardableResult mutating func capture(
+    _ actual: RoomView, expected: [Int] = [], seed: Bool = false
+  ) -> Int {
+    var gained = Set<Int>()
+    for j in targets.indices where earns(actual, j) && sees(actual, j) {
+      if first[j] == nil { first[j] = actual } else { paired.insert(j) }
+      gained.insert(j)
+    }
+    if !seed {
+      life.record(
+        at: actual.position, gain: gained.count, missed: expected.filter { !gained.contains($0) })
+    }
+    return gained.count
+  }
+
+  mutating func failed(_ view: RoomView) {
+    life.record(at: view.position, gain: 0, missed: [])
+  }
+
+  mutating func add(_ view: RoomView) {
+    var v = view
+    v.hits = targets.indices.filter { earns(v, $0) && sees(v, $0) }
+    if !v.hits.isEmpty { options.append(v) }
+  }
+
+  /// Call once per close picture. A choice is consumed even if its leg
+  /// is interrupted. Cold cells need an admissible partner before spending
+  /// time on their first image. No permission carries to that future leg.
+  mutating func pick(from here: RoomView, station: (Point) -> Bool, reject: (RoomView) -> String?)
+    -> RoomView?
+  {
+    guard !life.exhausted else { return nil }
+    refusals = [:]
+    var places = [Point: Bool]()
+    var ranked = [(id: Int, score: Double, turn: Double)]()
+    var byPatch = [[Int]](repeating: [], count: targets.count)
+    for i in options.indices where !spent.contains(i) {
+      let v = options[i]
+      if places[v.position] == nil {
+        places[v.position] = life.available(at: v.position) && station(v.position)
+      }
+      guard places[v.position] == true else {
+        refusals["station", default: 0] += 1
+        continue
+      }
+      var gain = 0.0
+      for j in v.hits where earns(v, j) {
+        if first[j] != nil {
+          gain += 1
+        } else {
+          gain += 0.25
+          byPatch[j].append(i)
+        }
+      }
+      if gain == 0 { continue }
+      let turn = abs(wrapped(v.yaw - here.yaw))
+      let travel = (v.position - here.position).length / 0.5
+      let tilt = abs(v.pitch - here.pitch) / 0.16
+      let demand = turn / max(1, travel, tilt)
+      let price = 1 + 0.10 * max(travel, tilt) + 0.32 * turn + 0.4 * demand
+      ranked.append((i, gain / price, turn))
+    }
+    ranked.sort { a, b in
+      if a.score != b.score { return a.score > b.score }
+      return a.turn == b.turn ? a.id < b.id : a.turn < b.turn
+    }
+    var checked = [Int: Bool]()
+    func admitted(_ i: Int) -> Bool {
+      if let value = checked[i] { return value }
+      if let why = reject(options[i]) {
+        refusals[why, default: 0] += 1
+        checked[i] = false
+        return false
+      }
+      checked[i] = true
+      return true
+    }
+    for row in ranked where admitted(row.id) {
+      var v = options[row.id]
+      v.hits = v.hits.filter { earns(v, $0) }
+      guard
+        v.hits.contains(where: { first[$0] != nil })
+          || v.hits.contains(where: { j in
+            byPatch[j].contains { k in
+              options[k].independent(of: v, at: targets[j].centre) && admitted(k)
+            }
+          })
+      else { continue }
+      spent.insert(row.id)
+      return v
+    }
+    return nil
+  }
+}
+
+extension RoomTour {
+  /// Keep an explicit floor prior even when the sketch has no ceiling
+  /// returns or lacks enough samples to fit a tangent on a low object.
+  func finish(
+    _ sketch: RoomSketch, map: Volume, after cameras: [RoomView], station: (Point) -> Bool
+  ) -> RoomFinish {
+    let samples = sketch.patches(in: map).filter {
+      ($0.centre - low).min() > 0.12 && (high - $0.centre).min() > 0.12
+    }
+    let size = high - low
+    let nx = Int(ceil(size.x / 0.30))
+    let nz = Int(ceil(size.z / 0.30))
+    var patches = [RoomPatch]()
+    for i in 0..<nx {
+      for k in 0..<nz {
+        var p =
+          low
+          + Point(
+            (Double(i) + 0.5) * size.x / Double(nx), 0, (Double(k) + 0.5) * size.z / Double(nz))
+        p.y = map.terrain[Key(p).column] ?? low.y
+        patches.append(RoomPatch(centre: p, normal: Point(0, 1, 0), area: 0.09))
+      }
+    }
+    var bank = RoomFinish(
+      targets: patches + samples.filter { $0.normal.y > 0.6 }, lens: profile.lens)
+    bank.occupied = Set(samples.map { Key($0.centre / 2) })
+    for c in cameras { bank.capture(c, seed: true) }
+    var positions = [Point]()
+    func include(_ q: Point) {
+      guard mission.allows(q, halfExtents: hull),
+        !positions.contains(where: { ($0 - q).length < 0.16 }), station(q)
+      else { return }
+      positions.append(q)
+    }
+    include(home)
+    for c in cameras { include(c.position) }
+    // Also propose intermediate radii and a higher oblique ring. A pure
+    // yaw change cannot supply the second angle at an edge of the yard.
+    for height in [0.0, 0.55, 1.05, -0.4] {
+      for radius in [0.0, 0.6, 1.12, 1.65, 2.2, 2.8] {
+        for k in 0..<(radius == 0 ? 1 : 12) {
+          let angle = Double(k) * Double.pi / 6
+          include(home + Point(cos(angle) * radius, height, sin(angle) * radius))
+        }
+      }
+    }
+    for (i, q) in positions.enumerated() {
+      for pitch in [-0.52, -0.78, -1.06, -1.45] where profile.gimbalRange.contains(pitch) {
+        let count = pitch < -1.3 ? 4 : 12
+        for k in 0..<count {
+          let yaw = wrapped(2 * Double.pi * Double(k) / Double(count))
+          bank.add(RoomView(node: i, position: q, yaw: yaw, pitch: pitch))
+        }
+      }
+    }
+    return bank
+  }
+}
+
+/// Bucket the requested place and framing, not the graph's transient IDs.
+struct RoomAttempt: Hashable {
+  let place: Key
+  let yaw, pitch: Int
+  init(_ v: RoomView) {
+    place = Key(v.position)
+    yaw = (24 + Int((wrapped(v.yaw) * 12 / Double.pi).rounded())) % 24
+    pitch = Int((v.pitch * 8).rounded())
+  }
+}

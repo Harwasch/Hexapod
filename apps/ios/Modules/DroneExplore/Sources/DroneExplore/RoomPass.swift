@@ -15,6 +15,13 @@ struct RoomPass {
   private var pending: [RoomView]
   private var completed = [RoomView]()
   private var pass = 1
+  private let finishing: Bool
+  private var pictures: RoomFinish?
+  private var close: RoomFinish?
+  private var leaveSurface = false
+  private var failedSearch: Double?
+  private var attempted = Set<RoomAttempt>()
+  private var issuedAt = 0.0
   private var proof: Point?
   private var activeRoute = RoomCorridor(kind: "active")
   private var lastGood: RoomView?
@@ -71,7 +78,8 @@ struct RoomPass {
     return views
   }
 
-  init(home: Point, surfaceDetail: Bool = false) {
+  init(home: Point, surfaceDetail: Bool = false, finishing: Bool = false) {
+    self.finishing = finishing
     self.surfaceDetail = surfaceDetail
     let env = ProcessInfo.processInfo.environment
     let speed = RoomLook.probe(env["DRONE_HOLD_CM"])
@@ -111,7 +119,19 @@ struct RoomPass {
     print("ROOM_SKIP", now, why, aim.node)
     let proposed = pending.remove(at: selection)
     attempts[proposed.node, default: 0] += 1
-    pending.append(proposed)
+    if finishing {
+      if close != nil {
+        close?.failed(aim)
+      } else {
+        pictures?.failed(aim)
+        if pictures?.life.exhausted == true {
+          leaveSurface = true
+          pending = []
+        }
+      }
+    } else {
+      pending.append(proposed)
+    }
     self.aim = nil
     proof = nil
     shutter = RoomShutter()
@@ -140,6 +160,12 @@ struct RoomPass {
     }
     interrupt(cause, now: now)
     guard canHold else { return .init(phase: .hover) }
+    // A proof gap still forbids departure. Stop the inspection cycle
+    // once two cell looks and their recovery bearings are spent.
+    if finishing && cause.group == "C" && look >= 4 && now >= revisit {
+      reason = "Waiting for proved return"
+      return .init(phase: .hover)
+    }
     if now >= revisit {
       revisit = now + 2.5
       look += 1
@@ -486,8 +512,15 @@ struct RoomPass {
       endBaseline(now: now, result: attempt.measured ? "range" : resolved ? "free" : "unproved")
       retry = 0
     }
+    if finishing && pictures == nil {
+      let hints = sketch.patches(in: map)
+      var sheet = RoomFinish(targets: planner.shell() + hints, lens: lens)
+      sheet.fine = false
+      sheet.occupied = Set(hints.map { Key($0.centre / 2) })
+      pictures = sheet
+    }
     if let v = aim {
-      if now > deadline || now > progress {
+      if (finishing && now - issuedAt > 30) || now > deadline || now > progress {
         skip(reason, now: now)
       } else if let why = rejected(v) {
         blocked = blocked ?? now
@@ -509,23 +542,58 @@ struct RoomPass {
         return hold
       }
       if pending.isEmpty {
-        print("ROOM_END", now, pass, completed.count)
-        guard
-          let detail = planner.plan(
-            sketch, map: map, detailAfter: completed, surfaceDetail: surfaceDetail,
-            station: { q in
-              RoomFlight.reversible(p, q, home: home, map: map, box: box)
-                && ((q - p).length <= 0.09
-                  || map.stationError(at: q, currentBound: bound) <= 2 * Key.size)
-            }),
-          !detail.views.isEmpty
-        else {
-          reason = "complete"
-          return nil
+        func place(_ q: Point) -> Bool {
+          RoomFlight.reversible(p, q, home: home, map: map, box: box)
+            && ((q - p).length <= 0.09
+              || map.stationError(at: q, currentBound: bound) <= 2 * Key.size)
         }
-        pending = detail.views
-        attempts = [:]
-        pass += 1
+        if close == nil {
+          print("ROOM_END", now, pass, completed.count)
+          if !leaveSurface,
+            let detail = planner.plan(
+              sketch, map: map, detailAfter: completed,
+              surfaceDetail: surfaceDetail, surfaceOnly: finishing, station: place),
+            !detail.views.isEmpty
+          {
+            pending = detail.views
+          } else if finishing {
+            let bank = planner.finish(
+              sketch, map: map, after: completed,
+              station: { q in
+                RoomFlight.reversible(home, q, home: home, map: map, box: box)
+              })
+            print("ROOM_CLOSE", now, bank.targets.count, bank.paired.count, bank.options.count)
+            close = bank
+          } else {
+            reason = "complete"
+            return nil
+          }
+          attempts = [:]
+          pass += 1
+        }
+        if var bank = close {
+          let here = RoomView(node: -1, position: p, yaw: yaw, pitch: pitch)
+          let choice = bank.pick(from: here, station: place, reject: { rejected($0) })
+          close = bank
+          guard let choice else {
+            if bank.life.exhausted {
+              reason = "No new detail in four attempts"
+            } else if bank.refusals["budget"] != nil {
+              reason = "Saving power to return"
+            } else if bank.refusals["landmarks"] != nil {
+              reason = "Too few landmarks for more detail"
+            } else if bank.refusals.isEmpty {
+              reason = "No new close pairs available"
+            } else {
+              reason = "No more proved close views"
+            }
+            hint = reason
+            print("ROOM_FINISHED", now, reason, bank.paired.count, bank.refusals)
+            print("ROOM_END", now, pass, completed.count)
+            return nil
+          }
+          pending = [choice]
+        }
       }
       if now >= retry {
         // Keep adjacent aims on one heading. For a poor wall, widen
@@ -596,7 +664,7 @@ struct RoomPass {
             }
             if let last = completed.last, last.node / 2 == v.node / 2 { places.insert(p, at: 0) }
           }
-          if joint {
+          if joint && close == nil {
             if pass > 1 { places.append(v.position - front * 0.30) }
             if levelTransit {
               // Raise by a single cell only if the full tests pass.
@@ -636,10 +704,20 @@ struct RoomPass {
               && (p - q).length <= 0.09 && abs(wrapped(v.yaw - yaw)) < 0.1
             var shifts = paired ? [-0.10, 0.0, -0.24, 0.24] : [0.0, -0.24, 0.24]
             if joint { shifts += [-0.45, 0.45, -0.60, 0.60] }
+            if close != nil { shifts = [0] }
             for shift in shifts {
-              for fraction in [1.0, 0.75, 0.5] {
+              for fraction in (close == nil ? [1.0, 0.75, 0.5] : [1.0]) {
                 let candidate = RoomView(
                   node: v.node, position: q, yaw: wrapped(v.yaw + shift), pitch: v.pitch * fraction)
+                if finishing && close == nil {
+                  if attempted.contains(RoomAttempt(v))
+                    || attempted.contains(RoomAttempt(candidate))
+                    || pictures?.life.available(at: q) == false
+                  {
+                    rejects["retired", default: 0] += 1
+                    break
+                  }
+                }
                 if let why = rejected(candidate) {
                   rejects[why, default: 0] += 1
                   if why != "landmarks" { break }
@@ -657,6 +735,14 @@ struct RoomPass {
                   print("ROOM_ALSO", now, key.x, key.y, key.z, q)
                 }
                 episodes.record(nil, at: now)
+                if finishing {
+                  failedSearch = nil
+                  issuedAt = now
+                  if close == nil {
+                    attempted.insert(RoomAttempt(v))
+                    attempted.insert(RoomAttempt(candidate))
+                  }
+                }
                 aim = candidate
                 selection = i
                 proof = box
@@ -677,6 +763,22 @@ struct RoomPass {
         }
         if aim == nil {
           print("ROOM_REJECTIONS", now, rejects)
+          if finishing {
+            failedSearch = failedSearch ?? now
+            if now - (failedSearch ?? now) >= 1.15 {
+              // Two refreshed searches failed. Retire this batch, never
+              // rotate through unsupported headings while waiting for it.
+              pending = []
+              leaveSurface = true
+              failedSearch = nil
+              retry = now
+              reason = "switch to close"
+              return hold
+            }
+            retry = now + 0.55
+            reason = "recheck admission"
+            return hold
+          }
           if joint,
             let message = sparse.update(yaw: rejects["budget"] == nil ? unsupported : nil, now: now)
           {
@@ -688,6 +790,10 @@ struct RoomPass {
         }
       }
       if aim == nil {
+        if finishing {
+          reason = "recheck admission"
+          return hold
+        }
         let missing = RoomFlight.missing(p, pending[0].position, box: box, map: map)
         return inspect(
           .unavailable, missing: missing, current: p, yaw: yaw, pitch: pitch, field: field,
@@ -715,8 +821,22 @@ struct RoomPass {
       }
       reason = "capture"
       if shutter.ready(time: pose.time, yaw: yaw, pitch: pitch, speed: measured) {
-        completed.append(RoomView(node: v.node, position: p, yaw: yaw, pitch: pitch))
-        pending.remove(at: selection)
+        let picture = RoomView(node: v.node, position: p, yaw: yaw, pitch: pitch)
+        completed.append(picture)
+        let proposed = pending.remove(at: selection)
+        if finishing {
+          let gain: Int
+          if close != nil {
+            gain = close?.capture(picture, expected: proposed.hits) ?? 0
+          } else {
+            gain = pictures?.capture(picture) ?? 0
+            if pictures?.life.exhausted == true {
+              leaveSurface = true
+              pending = []
+            }
+          }
+          print("ROOM_GAIN", now, pass, gain, close?.paired.count ?? pictures?.paired.count ?? 0)
+        }
         print("ROOM_PICTURE", now, pass, v.node, p, yaw, pitch)
         aim = nil
         proof = nil
