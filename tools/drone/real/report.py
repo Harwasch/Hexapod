@@ -38,6 +38,11 @@ def numbers(rows, key):
     return np.array([float(row[key]) for row in rows])
 
 
+def finite_median(values):
+    available = values[np.isfinite(values)]
+    return np.median(available) if len(available) else np.nan
+
+
 def stretches(mask, n=5):
     result = mask.copy()
     for a, b in np.flatnonzero(np.diff(np.r_[False, mask, False])).reshape(-1, 2):
@@ -171,7 +176,7 @@ def pictures(folder):
                         "n": len(part),
                         "correct": sum(r["correct"] for r in part),
                         **{
-                            k: np.nanmedian(numbers(part, k))
+                            k: finite_median(numbers(part, k))
                             for k in (
                                 "covered",
                                 "observed",

@@ -151,6 +151,10 @@ class RealTests(unittest.TestCase):
         rec.truth[1, 1] = 5000
         np.testing.assert_allclose(diagnosis.coverage(rec), [[1, 1], [0, 1]])
 
+    def test_empty_motion_is_missing(self):
+        self.assertTrue(np.isnan(report.finite_median(np.array([np.nan]))))
+        self.assertEqual(report.finite_median(np.array([np.nan, 1, 3])), 2)
+
     def test_stretches(self):
         mask = np.array([1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 1], bool)
         np.testing.assert_equal(

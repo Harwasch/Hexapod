@@ -1,6 +1,6 @@
 # Real recording gate
 
-Start with the [source register](DATA.md). From the repository root run
+Start with the [source register](DATA.md) and [measured availability audit](FINDINGS.md). From the repository root run
 
 ```sh
 tools/drone/real/gate e24edbfc2 b0046a143
