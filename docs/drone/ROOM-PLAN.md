@@ -68,4 +68,4 @@ outline starts another plan.
   turns in simulation, then wide lane ordering. Keep Routes for proved detours, mapping, guidance,
   BrakeSweep, guard, PadPass and landing. Compare paired surface and footprint per battery, motion,
   refusals, stale time, return margin, contacts and landing error against the preceding step.
-  Stop on any lost proof. The current experiment ends before shadowing.
+  Stop on any lost proof. See the [switched simulation and measured gaps](ROOM-FLIGHT.md) and [detail and guide design](ROOM-DETAIL.md).
