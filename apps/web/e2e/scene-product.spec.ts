@@ -73,8 +73,10 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
           expectedMisses.set(url.href, 409);
         }
         if (url.pathname === "/api/v1/scenes/" + scene + "/agent/options") {
-          expect(response.status()).toBe(401);
-          expectedMisses.set(url.href, 401);
+          // With Teams, account-only routes refuse before looking for a credential.
+          const refused = process.env.ORGANIZATIONS === "true" ? 403 : 401;
+          expect(response.status()).toBe(refused);
+          expectedMisses.set(url.href, refused);
         }
         if (url.pathname === cameraOffer) {
           expect(response.status()).toBe(404);
