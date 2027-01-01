@@ -125,3 +125,39 @@ def test_corner_strength_gate_checks_full_matrix(tmp_path):
     assert not walls.report(tmp_path, data, {}, 40)
     data["own"] = dict.fromkeys(data["same"], (120, 20, 6, 421, 22, 7, 5, "unique"))
     assert walls.report(tmp_path, data, {}, 40)
+
+
+def test_thin_control_is_historical_and_cannot_reuse_a_wall_run(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setenv("SORTIE_THIN", "wall")
+
+    def run(command, **kwargs):
+        seen.append(kwargs["env"]["SORTIE_THIN"])
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(batch.subprocess, "run", run)
+    folder = batch.fly(tmp_path, "home:1", 10)
+    (folder / "thin.json").unlink()
+    (folder / "outcome.json").write_text(
+        '{"requestedSeconds":10,"readings":"realistic"}'
+    )
+    batch.fly(tmp_path, "home:1", 10)
+    with pytest.raises(ValueError, match="different thin"):
+        batch.fly(tmp_path, "home:1", 10, thin="wall")
+    other = batch.fly(tmp_path, "home:2", 10, thin="wall")
+    assert seen == ["dark", "wall"]
+    assert json.loads((other / "thin.json").read_text()) == "wall"
+    with pytest.raises(ValueError, match="room"):
+        batch.fly(tmp_path, "ranch:1", 10, thin="wall")
+
+
+def test_thin_cli_requires_a_capable_simulator(tmp_path, monkeypatch):
+    for ref, code in [([], 0), (["--simulator", "f302b3e0a"], 2)]:
+        args = ["batch.py", str(tmp_path), "home:1", "--thin", "wall", *ref]
+        monkeypatch.setattr(batch.sys, "argv", args)
+        monkeypatch.setattr(batch, "report", lambda *args: False)
+        monkeypatch.setattr(batch, "compile_pilot", lambda *args: None)
+        monkeypatch.setattr(batch, "fly", lambda *args, **kwargs: None)
+        with pytest.raises(SystemExit) as done:
+            batch.main()
+        assert done.value.code == code

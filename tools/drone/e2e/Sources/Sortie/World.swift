@@ -28,15 +28,27 @@ struct Site {
     seed: UInt64 = 2, layout: Int = 1
   ) throws {
     passage = Passage(rawValue: name)
+    let thin = ProcessInfo.processInfo.environment["SORTIE_THIN"] ?? "dark"
+    func room(_ number: Int) throws -> SimulatedWorld {
+      #if SORTIE_THIN
+        guard let mode = SimulatedWorld.ThinObjects(rawValue: thin) else {
+          throw DroneFailure.refused("Unknown thin object treatment")
+        }
+        return SimulatedWorld(home: number, seed: seed, thin: mode)
+      #else
+        guard thin == "dark" else { throw DroneFailure.refused("Simulator lacks thin objects") }
+        return SimulatedWorld(home: number, seed: seed)
+      #endif
+    }
     switch name {
     case "straight": world = SimulatedWorld(pastureSeed: seed)
-    case "glass": world = SimulatedWorld(home: 4, seed: seed)
+    case "glass": world = try room(4)
     case "homes" where (1...8).contains(seed):
-      world = SimulatedWorld(home: Int(seed % 8), seed: seed)
+      world = try room(Int(seed % 8))
     case "home":
       guard (0...7).contains(layout) else { throw DroneFailure.refused("Unknown layout") }
-      world = SimulatedWorld(home: layout, seed: seed)
-    case "doorway", "lowlight": world = SimulatedWorld(home: 1, seed: seed)
+      world = try room(layout)
+    case "doorway", "lowlight": world = try room(1)
     case "factory-centre": world = SimulatedWorld(site: .factory, seed: seed)
     case "factory":
       // Clear aisle facing the first machine within the phone's 5 m range.

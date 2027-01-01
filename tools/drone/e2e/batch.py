@@ -28,6 +28,12 @@ import wall_mode
 HERE = Path(__file__).resolve().parent
 os.chdir(HERE.parents[2])
 MOVED = 20
+THIN_SIMULATOR = "ac443f9dc9d184ee2c3ee63bb8b1f20d01296896"
+
+
+def treatment(folder, name, default):
+    path = folder / (name + ".json")
+    return json.loads(path.read_text()) if path.exists() else default
 
 
 def in_docker(image, bin_dir, mounts):
@@ -97,6 +103,7 @@ def fly(
     layout=1,
     owner=None,
     land_person=None,
+    thin="dark",
     draught=None,
     draught_start=None,
     draught_direction=None,
@@ -105,6 +112,10 @@ def fly(
     if not re.fullmatch(r"[a-z][a-z-]*", site) or not seed.isdecimal():
         raise ValueError("Invalid flight name")
     survey = site in ("survey", "survey-camera", "survey-gps", "straight")
+    if thin not in ("dark", "wall") or (
+        thin == "wall" and site not in ("home", "homes", "doorway", "lowlight", "glass")
+    ):
+        raise ValueError("Thin wall treatment needs a room")
     folder = out / f"{site}-{seed}"
     if folder.exists() and (story or (folder / "scene.json").exists()):
         raise ValueError("Use a fresh directory for a recorded flight")
@@ -124,6 +135,8 @@ def fly(
     ):
         raise ValueError("The scripted owner needs a guarded room flight")
     if (folder / "outcome.json").exists():
+        if treatment(folder, "thin", "dark") != thin:
+            raise ValueError("Use a fresh directory for different thin objects")
         if (json.loads(slip.read_text()) if slip.exists() else None) != residual:
             raise ValueError("Use a fresh directory for a different draught")
         if (json.loads(person.read_text()) if person.exists() else None) != land_person:
@@ -139,10 +152,12 @@ def fly(
         return folder
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir()
+    (folder / "thin.json").write_text(json.dumps(thin))
     wall_mode.record(folder, walls)
     env = dict(
         os.environ,
         SORTIE_WALLS=walls,
+        SORTIE_THIN=thin,
         DRONE_READINGS=readings,
         SORTIE_DIRECTION="1",
         SORTIE_CUE=site.partition("-")[2] if site.startswith("survey-") else "none",
@@ -384,8 +399,13 @@ def report(out, keys, stall):
 
         return survey_report(out, keys)
     refs = json.loads((out / "refs.json").read_text())
+    thin = {treatment(out / key.replace(":", "-"), "thin", "dark") for key in keys}
+    if len(thin) != 1:
+        raise ValueError("Mixed thin object treatments")
     lines = [
         "# Simulated · real DroneTracker · guarded flights",
+        "",
+        f"Thin objects {thin.pop()}",
         "",
         " ".join(f"{key} {value[:9]}" for key, value in refs.items()),
         "",
@@ -571,6 +591,12 @@ def main():
         choices=["realistic", "missing", "zero", "wrong", "perfect-readings"],
         default="realistic",
     )
+    parser.add_argument(
+        "--thin",
+        choices=("dark", "wall"),
+        default="dark",
+        help="Room legs and cord. Wall adds a camouflaged indoor pole.",
+    )
     wall_mode.option(parser)
     args = parser.parse_args()
     keys = []
@@ -619,6 +645,21 @@ def main():
         residual = air.parse(args.draught, args.draught_start, args.draught_direction)
         if residual and (survey or straight):
             parser.error("--draught needs a guarded flight")
+        if args.thin == "wall":
+            from compare import revision, source
+
+            if any(
+                k.split(":")[0] not in ("home", "homes", "doorway", "lowlight", "glass")
+                for k in keys
+            ):
+                parser.error("--thin wall needs a room")
+            args.S = args.S or THIN_SIMULATOR
+            if b"public enum ThinObjects:" not in source(
+                revision(args.S), "DroneKit/Sources/Simulated/World.swift"
+            ):
+                parser.error(
+                    "Use --simulator " + THIN_SIMULATOR[:9] + " for --thin wall"
+                )
         if args.S is None:
             args.S = air.SIMULATOR if residual else "HEAD"
         if residual:
@@ -641,6 +682,7 @@ def main():
                     args.readings,
                     owner=args.owner,
                     land_person=args.land_person,
+                    thin=args.thin,
                     draught=args.draught,
                     draught_start=args.draught_start,
                     draught_direction=args.draught_direction,

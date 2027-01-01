@@ -333,7 +333,10 @@ def build(work, tracker, explorer, output, guard=None, *, ground=None, owner=Fal
     if ground is None and (root / "DroneTrack/LandingHistory.swift").exists():
         ground = tracker
     flags = wire(root, ground)
-    if "public enum WallTextures:" in (root / "DroneSimulated/World.swift").read_text():
+    world = (root / "DroneSimulated/World.swift").read_text()
+    if "public enum ThinObjects:" in world:
+        flags.extend(["-Xswiftc", "-DSORTIE_THIN"])
+    if "public enum WallTextures:" in world:
         flags.extend(["-Xswiftc", "-DSORTIE_WALLS"])
     if (root / "DroneSimulated/ResidualDraught.swift").exists():
         flags.extend(["-Xswiftc", "-DSORTIE_DRAUGHT"])

@@ -945,3 +945,13 @@ The whole flights hold C's original comparison guard and explorer fixed.
 For a registered landing experiment, use the same additional `--ground`
 ref in both arms and the compatible guard and explorer in the return
 route example above.
+
+## Thin obstacles · Simulated
+
+For room flights, `batch.py --thin wall` selects simulator `ac443f9dc`
+unless one is specified. Both cameras see the exact background through
+the four table legs and pendant cord. Indoors this trial also adds a
+3 cm square floor-to-ceiling pole centred at x = −0.40 m, z = −1.10 m.
+The yard has legs only. Depth and collisions still see the obstacles.
+The default `--thin dark` uses the original geometry without the pole.
+Keep treatments in separate output roots. Each flight saves `thin.json`.
