@@ -22,6 +22,7 @@ import compose
 import diagnosis
 import fetch
 import phone
+import report
 import score
 import tum
 
@@ -149,6 +150,33 @@ class RealTests(unittest.TestCase):
         )
         rec.truth[1, 1] = 5000
         np.testing.assert_allclose(diagnosis.coverage(rec), [[1, 1], [0, 1]])
+
+    def test_stretches(self):
+        mask = np.array([1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 1], bool)
+        np.testing.assert_equal(
+            report.stretches(mask), [0, 0, 0, 0, 1, 1, 1, 1, 1, 0, 0]
+        )
+
+    def test_missing_truth_cannot_be_success(self):
+        rows = [
+            {
+                "lock": 0,
+                "cause": "unknown",
+                "valid": 0,
+                "helper": 0,
+                "observed": 0,
+                "registered": 1,
+                "correct": 0,
+                "metres": np.nan,
+                "covered": 0,
+                "paired": 0,
+                "pace": 0,
+            }
+        ]
+        result = report.summary(rows, "seq", "feed-rgbd-helpers")
+        self.assertEqual(result["registered_scored"], 0)
+        self.assertEqual(result["unknown"], 1)
+        self.assertEqual(result["extra"], 0)
 
     def test_lens(self):
         a, b = tum.lens("1", False), tum.lens("1", True)

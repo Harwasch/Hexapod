@@ -13,6 +13,8 @@ import numpy as np
 import build
 import compose
 import fetch
+import phone
+import tum
 
 OUT = build.OUT / "audit"
 SIX = [s for s in fetch.SIZES if s not in ("1_desk2", "1_floor")]
@@ -44,7 +46,24 @@ def stretches(mask, n=5):
     return result
 
 
+def availability(seq, whole, rows):
+    root = tum.TUM / seq
+    t = np.array(sorted(float(f.stem) for f in (root / "rgb").glob("*.png")))
+    table = np.loadtxt(root / "groundtruth.txt")
+    epoch = t[0] - 1
+    table[:, 0] -= epoch
+    t -= epoch
+    _, test = phone.split(t, whole)
+    at = t[test][tum.cadence(t[test])]
+    np.testing.assert_allclose(at, numbers(rows, "t"), atol=1e-7, rtol=0)
+    return tum.pose_table(table, at)[2], np.isfinite(
+        phone.packets(table, at + tum.LAG, 0)[:, 1]
+    )
+
+
 def summary(rows, seq, mode):
+    valid = numbers(rows, "valid") > 0
+    helper = numbers(rows, "helper") > 0
     cause = Counter(x["cause"] for x in rows)
     lock = numbers(rows, "lock") > 0
     seen = numbers(rows, "covered") >= 0.20
@@ -53,6 +72,7 @@ def summary(rows, seq, mode):
     found = numbers(rows, "registered") > 0
     errors = numbers(rows, "metres")
     near = correct & ~lock
+    paired = numbers(rows, "paired") > 0
     result = {
         "seq": seq,
         "mode": mode,
@@ -64,13 +84,22 @@ def summary(rows, seq, mode):
         "pace": sum(pace),
         "pace_lock": sum(pace & lock),
         "registered": sum(found),
+        "registered_scored": sum(found & np.isfinite(errors)),
         "correct": sum(correct),
         "extra": sum(near),
         "extra_covered": sum(near & seen),
         "extra_median_cm": np.median(errors[near]) * 100 if near.any() else np.nan,
         "extra_p95_cm": np.quantile(errors[near], 0.95) * 100 if near.any() else np.nan,
         "both": sum(correct & lock),
-        "paired": sum(numbers(rows, "paired") > 0),
+        "truth": sum(valid),
+        "packet_available": sum(helper),
+        "both_inputs": sum(valid & helper),
+        "both_lock": sum(valid & helper & lock),
+        "no_truth_miss": sum(~valid & ~lock),
+        "limited_depth_miss": sum(valid & ~lock & (numbers(rows, "observed") < 0.20)),
+        "paired": sum(paired),
+        "pair_gain": sum(~paired & lock) if mode.startswith("whole-feed-rgbd") else 0,
+        "pair_loss": sum(paired & ~lock) if mode.startswith("whole-feed-rgbd") else 0,
     }
     if sum(result[k] for k in ["lock", "a", "b", "c", "d", "e", "unknown"]) != len(
         rows
@@ -95,7 +124,10 @@ def pictures(folder):
             controls = (
                 read(folder, seq + "-paired") if whole else read(OUT, seq + "-colmap")
             )
-            for row, c, within in zip(rows, controls, pace, strict=True):
+            valid, helper = availability(seq, whole, rows)
+            for row, c, within, v, h in zip(
+                rows, controls, pace, valid, helper, strict=True
+            ):
                 if whole:
                     if c["t"] != row["t"]:
                         raise ValueError("unpaired")
@@ -106,6 +138,8 @@ def pictures(folder):
                 row.update(
                     seq=seq,
                     pace=int(within),
+                    valid=int(v),
+                    helper=int(h),
                     metres=e,
                     degrees=r,
                     registered=int(float(c.get("inliers", 0)) >= 8),
