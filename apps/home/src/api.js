@@ -12,7 +12,10 @@ const post = async (what, url, body) => {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  if (!r.ok) throw failed(what, r.status);
+  if (!r.ok) {
+    const { code } = await r.json().catch(() => ({}));
+    throw Object.assign(failed(what, r.status), { code });
+  }
   return r.json();
 };
 
@@ -27,7 +30,8 @@ export async function request(asked) {
   const { video } = await post("request", API, {
     name: said.name,
     email: said.email,
-    notes: `Drone scan\n${said.where}: ${said.kind}, ${said.size}\n${said.place}`,
+    notes: `Drone scan\n${said.where}: ${said.kind}, ${said.size}`,
+    address: said.place, // refused with the code "address" when it isn't in the United States
     website: asked.website ?? "", // a field only bots see and fill in
   });
   return video;
