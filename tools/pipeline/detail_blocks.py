@@ -57,8 +57,6 @@ GRID = 2.0**-13
 #: How much of a picture is patches, at best. Packing tries less until everything fits.
 FILL = 0.9
 JPEG_QUALITY = 90
-#: A part with this few triangles is not divided further.
-FEW = 500
 #: A color pixel where no photo saw anything, in metres.
 UNSEEN = 0.01
 #: The name of the first block.
@@ -129,6 +127,59 @@ def read(data: bytes) -> Model:
             ]
         ),
     )
+
+
+def split_large(model: Model, limit: float) -> Model:
+    """The same surface with no edge longer than `limit` px of its page, so that every triangle
+    fits a block's picture. An edge is halved for both its triangles or for neither, at a point
+    on the shared grid, so no gap opens."""
+    points, uv, tint = model.points, model.uv, model.tint
+    faces, page = model.faces, model.page
+    for _ in range(DEPTH):
+        sizes = np.array([[p.shape[1], p.shape[0]] for p in model.pages], float)
+        corners = uv[faces] * sizes[page, None]
+        long = np.linalg.norm(corners - np.roll(corners, -1, axis=1), axis=2) > limit
+        if not long.any():
+            break
+        # The two triangles of an edge have their own points where the paint is cut: compare places.
+        _, spot = np.unique(points, axis=0, return_inverse=True)
+        ends = spot.ravel()[np.stack([faces, np.roll(faces, -1, axis=1)], 2)]
+        ends.sort(axis=2)
+        key = ends[..., 0] * (int(spot.max()) + 1) + ends[..., 1]
+        long = np.isin(key, key[long])
+        touched = long.any(1)
+        old, cut, home = faces[touched], long[touched], page[touched]
+        pairs = np.sort(np.stack([old, np.roll(old, -1, axis=1)], 2)[cut], axis=1)
+        pairs, which = np.unique(pairs, axis=0, return_inverse=True)
+        middle = np.full(old.shape, -1)
+        middle[cut] = len(points) + which.ravel()
+        a, b = pairs.T
+        points = np.concatenate([points, np.rint((points[a] + points[b]) / 2 / GRID) * GRID])
+        uv = np.concatenate([uv, (uv[a] + uv[b]) / 2])
+        tint = np.concatenate([tint, (tint[a] + tint[b]) / 2])
+        new, homes = [], []
+        for corner, half, at in zip(old.tolist(), middle.tolist(), home.tolist(), strict=True):
+            for triangle in _halved(corner, half):
+                new.append(triangle)
+                homes.append(at)
+        faces = np.concatenate([faces[~touched], np.array(new, np.int64)])
+        page = np.concatenate([page[~touched], np.array(homes, np.int64)])
+    return Model(points, uv, faces, page, model.pages, tint)
+
+
+def _halved(corner: list[int], half: list[int]) -> list[list[int]]:
+    """A triangle with the middles of its sides 0-1, 1-2 and 2-0 where they are halved, else -1."""
+    cuts = [i for i in range(3) if half[i] >= 0]
+    if len(cuts) == 3:
+        (a, b, c), (p, q, r) = corner, half
+        return [[a, p, r], [p, b, q], [r, q, c], [p, q, r]]
+    # Turned so that side 0-1 is halved and, of two, side 1-2 is the other.
+    turn = cuts[0] if len(cuts) == 1 or cuts == [0, 1] or cuts == [1, 2] else 2
+    a, b, c = (corner[(i + turn) % 3] for i in range(3))
+    p, q = half[turn], half[(turn + 1) % 3]
+    if q < 0:
+        return [[a, p, c], [p, b, c]]
+    return [[a, p, c], [p, b, q], [p, q, c]]
 
 
 def _grain(model: Model, faces: Ints) -> float:
@@ -757,13 +808,7 @@ def _leaf(model: Model, faces: Ints, settings: Settings) -> Packed | None:
     packed = pack(spans, settings.texture)
     if packed is not None and packed.scale >= 1:
         return packed
-    if len(faces) > FEW:
-        return None
-    # A few huge triangles, such as a filled hole: one larger picture, not a tree of slivers.
-    larger = pack(spans, 2 * settings.texture)
-    if larger is None:
-        raise ValueError("the model does not divide into blocks")
-    return larger
+    return None
 
 
 def _plan(
@@ -814,7 +859,8 @@ def cut(data: bytes, folder: Path, settings: Settings | None = None) -> dict[str
     folder.mkdir(parents=True, exist_ok=True)
     if any(folder.iterdir()):
         raise ValueError(f"{folder} is not empty")
-    model = read(data)
+    source = read(data)
+    model = split_large(source, settings.texture / 2)
     # The pictures are numpy and gltfpack is its own process, so threads are enough.
     with ThreadPoolExecutor(settings.workers) as pool:
         try:
@@ -831,7 +877,7 @@ def cut(data: bytes, folder: Path, settings: Settings | None = None) -> dict[str
                 "schema": SCHEMA,
                 "glbUp": "Y",
                 "pictures": settings.pictures,
-                "sourceTriangles": len(model.faces),
+                "sourceTriangles": len(source.faces),
                 "targetPxPerCm": round(0.01 / _grain(model, np.arange(len(model.faces))), 2),
             },
         },

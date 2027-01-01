@@ -30,6 +30,15 @@ def plain(monkeypatch: pytest.MonkeyPatch) -> Settings:
     return Settings(texture=400, triangles=6000, pictures="jpeg")
 
 
+@pytest.fixture(scope="module")
+def cut_room(room: bytes, tmp_path_factory: pytest.TempPathFactory) -> tuple[dict[str, Any], Path]:
+    """The room in blocks as `plain` makes them, once for every test that only looks."""
+    folder = tmp_path_factory.mktemp("blocks")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(detail_blocks, "_gltfpack", lambda raw, settings, flags: raw)
+        return detail_blocks.cut(room, folder, Settings(400, 6000, "jpeg")), folder
+
+
 def parts(path: Path) -> tuple[Any, Any, Any, Any]:
     glb = paint_gaps._Glb(path.read_bytes())
     (part,) = paint_gaps._parts(glb)
@@ -49,9 +58,9 @@ def _colors(points: Any, faces: Any, uv: Any, page: Any) -> dict[tuple[int, ...]
 
 
 def test_leaves_hold_every_triangle_once_with_its_own_color(
-    room: bytes, plain: Settings, tmp_path: Path
+    room: bytes, cut_room: tuple[dict[str, Any], Path]
 ) -> None:
-    tileset = detail_blocks.cut(room, tmp_path, plain)
+    tileset, folder = cut_room
     model = detail_blocks.read(room)
     want: dict[tuple[int, ...], Any] = {}
     for number, page in enumerate(model.pages):
@@ -59,7 +68,7 @@ def test_leaves_hold_every_triangle_once_with_its_own_color(
     got: dict[tuple[int, ...], Any] = {}
     total = 0
     for tile in leaves(tileset):
-        points, faces, uv, page = parts(tmp_path / tile["content"]["uri"])
+        points, faces, uv, page = parts(folder / tile["content"]["uri"])
         total += len(faces)
         got |= _colors(points, faces, uv, page)
     assert total == len(model.faces) == tileset["asset"]["extras"]["sourceTriangles"]
@@ -70,13 +79,13 @@ def test_leaves_hold_every_triangle_once_with_its_own_color(
     assert np.median(wrong) < 12
 
 
-def test_tree_gets_sharper_and_boxes_are_z_up(room: bytes, plain: Settings, tmp_path: Path) -> None:
-    tileset = detail_blocks.cut(room, tmp_path, plain)
-    assert json.loads((tmp_path / "tileset.json").read_text()) == tileset
+def test_tree_gets_sharper_and_boxes_are_z_up(cut_room: tuple[dict[str, Any], Path]) -> None:
+    tileset, folder = cut_room
+    assert json.loads((folder / "tileset.json").read_text()) == tileset
     assert tileset["root"]["children"]
     for tile in detail_blocks.walk(tileset["root"]):
         extras = tile["content"]["extras"]
-        path = tmp_path / tile["content"]["uri"]
+        path = folder / tile["content"]["uri"]
         assert extras["bytes"] == path.stat().st_size
         (width, height, _), *_ = extras["textures"]
         assert max(width, height) <= 400 and width % 4 == height % 4 == 0
@@ -127,13 +136,13 @@ def test_a_patch_is_surrounded_by_its_own_edge() -> None:
 
 
 def test_coarse_blocks_take_their_color_from_the_surface_they_stand_for(
-    room: bytes, plain: Settings, tmp_path: Path
+    cut_room: tuple[dict[str, Any], Path],
 ) -> None:
-    tileset = detail_blocks.cut(room, tmp_path, plain)
+    tileset, folder = cut_room
     want = np.array([color for *_, color in panels()], float)
     corners = [np.array(c, float) for c, *_ in panels()]
     sides = [(np.array(a, float), np.array(b, float)) for _, a, b, _ in panels()]
-    points, faces, uv, page = parts(tmp_path / tileset["root"]["content"]["uri"])
+    points, faces, uv, page = parts(folder / tileset["root"]["content"]["uri"])
     at = (uv[faces].mean(1) * [page.shape[1], page.shape[0]]).astype(int)
     got = page[at[:, 1], at[:, 0]].astype(float)
     middle = points[faces].mean(1)
@@ -221,18 +230,59 @@ def test_a_patch_smaller_than_a_pixel_is_not_black() -> None:
     assert (image == 200).all()
 
 
-def test_a_few_huge_triangles_stay_one_block(plain: Settings, tmp_path: Path) -> None:
-    """A filled hole: dividing it gives slivers, not detail."""
+def test_huge_triangles_keep_their_sharpness_in_small_pictures(
+    plain: Settings, tmp_path: Path
+) -> None:
+    """A filled hole is a few of them, and a phone stalls on a large picture."""
     square = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], float)
-    image = Image.fromarray(np.full((700, 700, 3), 90, np.uint8))
     store = io.BytesIO()
-    image.save(store, "PNG")
+    Image.fromarray(np.full((1500, 1500, 3), 90, np.uint8)).save(store, "PNG")
     data = detail_blocks.write_glb(
         np.c_[square * 3, np.zeros(4)], np.array([[0, 1, 2], [0, 2, 3]]), square, store.getvalue()
     )
     tileset = detail_blocks.cut(data, tmp_path, plain)
-    assert "children" not in tileset["root"]
-    assert max(tileset["root"]["content"]["extras"]["textures"][0][:2]) > 400
+    area = 0.0
+    for tile in detail_blocks.walk(tileset["root"]):
+        assert max(tile["content"]["extras"]["textures"][0][:2]) <= plain.texture
+    for tile in leaves(tileset):
+        assert tile["content"]["extras"]["pxPerCm"] == pytest.approx(5)
+        points, faces, _, _ = parts(tmp_path / tile["content"]["uri"])
+        area += float(detail_blocks._area(points[faces]).sum())
+    assert area == pytest.approx(9)
+    assert len(leaves(tileset)) <= 64  # Divided by four, three times.
+
+
+@pytest.mark.parametrize("limit", [5, 9, 16, 40])
+def test_splitting_opens_no_gap(limit: float) -> None:
+    """Triangles of very different sizes side by side, the paint cut between some of them."""
+    rng = np.random.default_rng(3)
+    grid = np.array([[x, y] for x in (0, 1, 2, 30, 64) for y in (0, 5, 6, 40, 64)], float)
+    cells = [
+        (i * 5 + j, i * 5 + j + 5, i * 5 + j + 6, i * 5 + j + 1) for i in range(4) for j in range(4)
+    ]
+    faces = np.array([t for a, b, c, d in cells for t in ([a, b, c], [a, c, d])])
+    faces = np.stack([np.roll(t, k) for t, k in zip(faces, rng.integers(0, 3, 32), strict=True)])
+    points = np.c_[grid / 64, np.sin(grid[:, 0])]
+    points = np.rint(points / detail_blocks.GRID) * detail_blocks.GRID
+    twice = np.concatenate([points, points])
+    faces[::3] += len(points)
+    page = np.zeros((64, 64, 3), np.uint8)
+    model = detail_blocks.Model(
+        twice, np.concatenate([grid, grid]) / 64, faces, np.zeros(32, int), [page], twice * 0 + 1
+    )
+    split = detail_blocks.split_large(model, limit)
+    every = np.arange(len(split.faces))
+    corners = detail_blocks._pixels(split, every)
+    assert np.linalg.norm(corners - np.roll(corners, 1, axis=1), axis=2).max() <= limit
+    assert detail_blocks._area(corners).sum() == pytest.approx(64 * 64)
+    before = _outline(model.points, model.faces)
+    for x, y, _ in _outline(split.points, split.faces) - before:
+        assert x in (0, 1) or y in (0, 1)
+    a, b = (
+        np.cross(c[:, 1] - c[:, 0], c[:, 2] - c[:, 0])[:, 2]
+        for c in (model.points[model.faces], split.points[split.faces])
+    )
+    assert (a > 0).all() and (b > 0).all()
 
 
 def test_many_tiny_patches_still_give_a_light_first_block(
@@ -285,9 +335,9 @@ def test_coarse_blocks_share_their_outline_points_exactly(
     assert tileset["root"]["content"]["extras"]["triangles"] < 0.5 * len(source)
 
 
-def test_pictures_are_named_for_what_they_are(room: bytes, plain: Settings, tmp_path: Path) -> None:
-    detail_blocks.cut(room, tmp_path, plain)
-    glb = paint_gaps._Glb((tmp_path / "b.glb").read_bytes())
+def test_pictures_are_named_for_what_they_are(cut_room: tuple[dict[str, Any], Path]) -> None:
+    _, folder = cut_room
+    glb = paint_gaps._Glb((folder / "b.glb").read_bytes())
     (image,) = glb.document["images"]
     with Image.open(io.BytesIO(glb.views[image["bufferView"]])) as picture:
         assert (image["mimeType"], picture.format) == ("image/jpeg", "JPEG")
