@@ -584,7 +584,7 @@ final class LossFlight {
 
   func run(explorer: isolated DroneExplorer = DroneExplorer()) async throws {
     let mission = try confirm()
-    let scan = site.spin()
+    let scan = try site.launchScan()
     #if SORTIE_OPENINGS
       guard let script = ProcessInfo.processInfo.environment["SORTIE_OWNER"] else {
         throw DroneFailure.refused("Missing owner")

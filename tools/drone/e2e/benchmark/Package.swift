@@ -8,6 +8,8 @@ let package = Package(
     .systemLibrary(name: "CZlib"),
     .target(name: "Capture", dependencies: ["CZlib"]),
     .target(name: "DroneKit"),
+    .target(name: "LiveSplat", dependencies: ["Capture"], resources: [.process("Shaders")]),
+    .target(name: "DroneSupport", dependencies: ["Capture", "DroneKit", "LiveSplat"]),
     .target(name: "DroneSimulated", dependencies: ["DroneKit"]),
     .target(name: "DroneMission", dependencies: ["DroneKit"]),
     .target(name: "DroneExplore", dependencies: ["DroneKit", "DroneMission"]),
@@ -15,7 +17,7 @@ let package = Package(
     .target(name: "DroneTrack", dependencies: ["CTracking", "DroneKit"]),
     .target(name: "COptics"),
     .executableTarget(name: "Compare", dependencies: [
-      "Capture", "DroneMission", "COptics", "DroneSimulated", "DroneKit", "DroneExplore", "DroneTrack",
+      "DroneSupport", "Capture", "DroneMission", "COptics", "DroneSimulated", "DroneKit", "DroneExplore", "DroneTrack",
     ]),
   ],
   cxxLanguageStandard: .cxx17)

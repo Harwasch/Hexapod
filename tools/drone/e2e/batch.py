@@ -44,7 +44,7 @@ def in_docker(image, bin_dir, mounts):
     os.environ["PATH"] = f"{bin_dir}:{os.environ['PATH']}"
 
 
-def compile_pilot(out, refs, image, walls="same", loop="harness"):
+def compile_pilot(out, refs, image, walls="same", loop="harness", phone_scan="legacy"):
     from compare import build, check_walls, prepare, revision, simulator_ref, sources
 
     refs = {key: revision(value) for key, value in refs.items() if value is not None}
@@ -52,6 +52,8 @@ def compile_pilot(out, refs, image, walls="same", loop="harness"):
     refs["S"] = simulator_ref(refs["A"], refs["S"])
     if loop != "harness":
         refs["loop"] = loop
+    if phone_scan != "legacy":
+        refs["phone_scan"] = phone_scan
     check_walls(refs["S"], walls)
     out.mkdir(parents=True, exist_ok=True)
     wall_mode.record(out, walls)
@@ -136,8 +138,11 @@ def fly(
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir()
     wall_mode.record(folder, walls)
+    manifest = out / "refs.json"
+    refs = json.loads(manifest.read_text()) if manifest.exists() else {}
     env = dict(
         os.environ,
+        SORTIE_PHONE_SCAN=refs.get("phone_scan", "legacy"),
         SORTIE_WALLS=walls,
         DRONE_READINGS=readings,
         SORTIE_DIRECTION="1",
@@ -519,6 +524,12 @@ def main():
         default="harness",
         help="phone flies the app's own flight loop from this checkout on a virtual clock",
     )
+    parser.add_argument(
+        "--phone-scan",
+        choices=["legacy", "measured"],
+        default="legacy",
+        help="measured replays reported poses through the app's capture and registration",
+    )
     parser.add_argument("--jobs", type=int, default=len(os.sched_getaffinity(0)))
     parser.add_argument("--docker", metavar="IMAGE", help="build with this Swift image")
     parser.add_argument(
@@ -590,6 +601,8 @@ def main():
         parser.error("--land-person needs a guarded flight")
     if args.ground and (survey or straight):
         parser.error("Ground checks need a guarded flight")
+    if args.phone_scan == "measured" and (survey or straight):
+        parser.error("--phone-scan measured needs a guarded flight")
     if args.loop == "phone":
         if args.owner or args.ground:
             parser.error("--loop phone has no doors and no separate ground check")
@@ -598,7 +611,7 @@ def main():
     refs = {key: getattr(args, key) for key in (*"ACGS", "ground")}
     if args.owner:
         refs["doors"] = args.G
-    compile_pilot(out, refs, args.docker, args.walls, args.loop)
+    compile_pilot(out, refs, args.docker, args.walls, args.loop, args.phone_scan)
     with ThreadPoolExecutor(args.jobs) as pool:
         list(
             pool.map(

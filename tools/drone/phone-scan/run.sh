@@ -37,6 +37,6 @@ sortie=tools/drone/e2e/Sources/Sortie
   echo '}'
   sed '/^func emit(/,$d' "$sortie/World.swift"
 } > "$tests/Site.swift"
-cp "$sim/Stereo.swift" "$tests/"
+cp "$sim/Stereo.swift" "$sortie/MeasuredSpin.swift" "$tests/"
 swift test --package-path "$pkg" -j 4 --cache-path "$work/cache" --config-path "$work/config" --security-path "$work/security" \
   --disable-sandbox --no-parallel -c release -Xswiftc -enable-testing

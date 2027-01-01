@@ -38,6 +38,7 @@ HARNESS = (
     "Handoff",
     "Paths",
     "World",
+    "MeasuredSpin",
     "Surface",
     "Stereo",
     "Optics",
@@ -127,6 +128,7 @@ def prepare(work):
         shutil.copy(HERE / f"Sources/Sortie/{name}.swift", dst)
     shutil.copytree(HERE / "Sources/COptics", root / "COptics")
     for package, sub, name in (
+        ("LiveSplat", "LiveSplat", "LiveSplat"),
         ("Capture", "CZlib", "CZlib"),
         ("Capture", "Capture", "Capture"),
         ("DroneKit", "DroneKit", "DroneKit"),
@@ -134,6 +136,10 @@ def prepare(work):
         ("DroneMission", "DroneMission", "DroneMission"),
     ):
         shutil.copytree(MODULES / package / "Sources" / sub, root / name)
+    support = root / "DroneSupport"
+    support.mkdir()
+    for name in ("Spin.swift", "SpinRegistration.swift"):
+        shutil.copy(MODULES.parent / "App/Drone" / name, support)
 
 
 def feedback_flags(root):

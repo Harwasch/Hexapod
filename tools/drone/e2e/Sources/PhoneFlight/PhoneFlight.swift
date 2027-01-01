@@ -46,8 +46,8 @@ final class Rig: @unchecked Sendable {
     let scan: SpinScan
     let space: ScanSpace
     let plan: FlightPlan
-    init(_ site: Site) {
-      scan = site.spin()
+    init(_ site: Site) throws {
+      scan = try site.launchScan()
       let world = site.world.space
       // Closed at the doorway, like the app's own room.
       space = ScanSpace(
@@ -106,7 +106,7 @@ final class Rig: @unchecked Sendable {
       throw DroneFailure.refused("Observation length")
     }
     (self.site, self.directory, self.time, self.seconds) = (site, directory, time, seconds)
-    let ground = Ground(site)
+    let ground = try Ground(site)
     let aircraft = await PhoneAircraft(site.world, time)
     let camera = try PhoneCamera(site, time, python: python, script: script)
     let explorer = DroneExplorer()

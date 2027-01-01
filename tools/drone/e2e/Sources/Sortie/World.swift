@@ -31,7 +31,7 @@ struct Site {
     switch name {
     case "straight": world = SimulatedWorld(pastureSeed: seed)
     case "glass": world = SimulatedWorld(home: 4, seed: seed)
-    case "homes" where (1...8).contains(seed):
+    case "homes" where (1...18).contains(seed):
       world = SimulatedWorld(home: Int(seed % 8), seed: seed)
     case "home":
       guard (0...7).contains(layout) else { throw DroneFailure.refused("Unknown layout") }
@@ -85,10 +85,11 @@ struct Site {
       }
   }
 
-  func spin() -> SpinScan {
+  func spin(includeWalking: Bool = true) -> SpinScan {
     var world = self.world
     if passage == .doorway { world.closeDoor() }
     var scan = world.spinScan(extended: true)
+    let walkingStart = scan.keyframes.count
     if world.home == 9 {
       // Overlapping handheld pairs looking back across the pad. Use ScanSim's
       // parallax model only for these phone views. Aircraft depth comes from C.
@@ -116,6 +117,7 @@ struct Site {
         }
       }
     }
+    let walkingEnd = scan.keyframes.count
     // Lower the simulated phone to the pad before placing the aircraft.
     // Keep the same LiDAR range limit, even on the open property.
     for i in 0...5 {
@@ -126,6 +128,8 @@ struct Site {
       frame.depth = world.phoneDepth(camera: view, time: time)
       scan.keyframes.append(frame)
     }
+    // Keep exposure times (hence drift) even when omitting synthetic stereo.
+    if !includeWalking { scan.keyframes.removeSubrange(walkingStart..<walkingEnd) }
     return scan
   }
 }

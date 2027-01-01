@@ -66,3 +66,44 @@ def test_a_folder_keeps_one_loop(tmp_path, monkeypatch):
     batch.compile_pilot(out, refs, None, loop="phone")
     with pytest.raises(SystemExit, match="other commits"):
         batch.compile_pilot(out, refs, None)
+
+
+def test_measured_spin_keeps_legacy_results_separate(tmp_path, monkeypatch):
+    def build(work, refs):
+        pilot = work / "PhoneFlight"
+        pilot.write_text("phone")
+        return pilot
+
+    monkeypatch.setattr(phone_build, "build", build)
+    refs = dict.fromkeys("ACGS", "HEAD")
+    out = tmp_path / "out"
+    batch.compile_pilot(out, refs, None, loop="phone", phone_scan="measured")
+    assert json.loads((out / "refs.json").read_text())["phone_scan"] == "measured"
+    with pytest.raises(SystemExit, match="other commits"):
+        batch.compile_pilot(out, refs, None, loop="phone")
+
+
+def test_survey_has_no_launch_scan(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(
+        sys, "argv", ["batch.py", str(tmp_path), "survey:2", "--phone-scan", "measured"]
+    )
+    with pytest.raises(SystemExit):
+        batch.main()
+    assert "needs a guarded flight" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("mode", ["measured", "legacy"])
+def test_worker_uses_recorded_scan_mode(tmp_path, monkeypatch, mode):
+    (tmp_path / "refs.json").write_text(
+        json.dumps({"phone_scan": mode} if mode == "measured" else {})
+    )
+    monkeypatch.setenv("SORTIE_PHONE_SCAN", "unexpected")
+    seen = []
+
+    def run(command, *, env, **kwargs):
+        seen.append(env["SORTIE_PHONE_SCAN"])
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    batch.fly(tmp_path, "factory:1", 10, "perfect-readings")
+    assert seen == [mode]

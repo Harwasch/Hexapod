@@ -11,6 +11,7 @@ let package = Package(
     .target(name: "COptics"),
     .executableTarget(name: "Sortie", dependencies: [
       "COptics", "DroneKit", "DroneTrack", "DroneExplore", "DroneMission", "Capture", "LiveSplat",
+      .product(name: "DroneSupport", package: "App"),
       .product(name: "DroneSimulated", package: "DroneKit"),
     ]),
     // The app's own flight loop in the same simulated world. Shares the harness's files by link.
