@@ -294,6 +294,13 @@ test("the scan button opens the real scanner in this tab, on every device", asyn
 });
 
 // Answers every question on the reservation page. `asked` collects what reaches our API.
+const house = (housenumber, street, city, state, postcode) => ({
+  properties: { type: "house", countrycode: "US", housenumber, street, city, state, postcode },
+});
+const FOUND = [
+  house("1", "Main Street", "Springfield", "Illinois", "62701"),
+  house("1", "Main Street", "Springfield", "Oregon", "97478"),
+];
 const TOKEN = "q3VtN8sYw1Zr5KdLx7Bm2AqW9eRt4uYp";
 const listen = async (page, status = 202) => {
   const asked = [];
@@ -304,6 +311,7 @@ const listen = async (page, status = 202) => {
   await page.route("**/scan-requests/video/status", (r) =>
     r.fulfill({ json: { received: false } }),
   );
+  await page.route("https://photon.komoot.io/**", (r) => r.fulfill({ json: { features: FOUND } }));
   return asked;
 };
 const fill = async (page) => {
@@ -317,7 +325,8 @@ const fill = async (page) => {
 const ANSWERS = {
   name: "Ada",
   email: "a@example.com",
-  notes: "Drone scan\nInside: Warehouse, Over 10,000 sq ft\n1 Main St, Springfield",
+  notes: "Drone scan\nInside: Warehouse, Over 10,000 sq ft",
+  address: "1 Main St, Springfield",
   website: "",
 };
 
@@ -358,7 +367,7 @@ test("a request that fails says so and keeps the answers", async ({ page }) => {
     await expect(page.locator("#paid")).toBeHidden();
     await expect(page.getByLabel("Email")).toHaveValue("a@example.com");
   }
-  page.faults = page.faults.filter((f) => !/request|502|429|422/.test(f));
+  page.faults = page.faults.filter((f) => !/request|photon|502|429|422/.test(f));
 });
 
 test("a test key never tells the public they have paid", async ({ page }) => {
@@ -415,7 +424,9 @@ const connect = async (page, key) => {
 };
 // These do send a request, and two reach for Stripe and the deposit; nothing else may go wrong.
 const expected = (page) => {
-  page.faults = page.faults.filter((f) => !/js\.stripe\.com|\/scan-requests|\/deposit$/.test(f));
+  page.faults = page.faults.filter(
+    (f) => !/js\.stripe\.com|photon\.komoot\.io|\/scan-requests|\/deposit$/.test(f),
+  );
 };
 
 test("takes the deposit by Apple Pay or Google Pay", async ({ page }) => {
@@ -565,4 +576,56 @@ test("the smallest phone never scrolls sideways", async ({ page }) => {
   expect(await sideways(page)).toBeLessThanOrEqual(0);
   const right = (at) => page.locator(at).evaluate((e) => e.getBoundingClientRect());
   expect((await right("nav [data-scan]")).left - (await right(".logo")).right).toBeGreaterThan(4);
+});
+
+test("offers US addresses while typing, by touch and by keyboard", async ({ page }) => {
+  await listen(page);
+  await page.goto("/#drone-scan");
+  const field = page.getByLabel("US address");
+  const list = page.locator("#found");
+  await field.pressSequentially("1 Main St, Spr");
+  await expect(list.getByRole("option")).toHaveText([
+    "1 Main Street, Springfield, IL 62701",
+    "1 Main Street, Springfield, OR 97478",
+  ]);
+  await expect(list).toBeInViewport({ ratio: 1 });
+  // On a phone it also has to end above the keyboard, which takes about half the height.
+  if (await page.evaluate(() => matchMedia("(pointer: coarse) and (max-width: 500px)").matches))
+    await expect
+      .poll(() => list.evaluate((e) => e.getBoundingClientRect().bottom / innerHeight))
+      .toBeLessThan(0.52);
+  expect(await sideways(page)).toBeLessThanOrEqual(0);
+  await field.press("ArrowDown");
+  await field.press("Enter"); // takes the address, and does not send the form
+  await expect(field).toHaveValue("1 Main Street, Springfield, IL 62701");
+  await expect(list).toBeHidden();
+  await expect(page.locator("#trouble")).toBeEmpty();
+  await field.fill("1 Main Street");
+  await list.getByRole("option").nth(1).click();
+  await expect(field).toHaveValue("1 Main Street, Springfield, OR 97478");
+  await field.press("End");
+  await field.pressSequentially(" ");
+  await expect(list).toBeVisible();
+  await field.press("Escape");
+  await expect(list).toBeHidden();
+  expected(page);
+});
+
+test("says so when an address is not in the United States", async ({ page }) => {
+  await listen(page);
+  await page.route("**/v1/scan-requests", (r) =>
+    r.fulfill({ status: 422, json: { title: "Invalid input", status: 422, code: "address" } }),
+  );
+  await page.goto("/#drone-scan");
+  await fill(page);
+  await page.getByLabel("US address").fill("10 Downing Street, London");
+  await page.getByLabel("US address").press("Tab"); // not in the list, and taken all the same
+  await page.locator("#send").click();
+  await expect(page.locator("#trouble")).toHaveText(
+    "Please enter a full US address, with city and state.",
+  );
+  await expect(page.getByLabel("US address")).toBeFocused();
+  await expect(page.locator("#paid")).toBeHidden();
+  page.faults = page.faults.filter((f) => !/422/.test(f));
+  expected(page);
 });
