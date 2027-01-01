@@ -17,6 +17,8 @@
     private var sectors = Set<Int>()
     private var tilted = false
     private var translated = false
+    private var approaching = false
+    private var approach = [SpinScan.Keyframe]()
     private var progress: Double {
       Double(min(24, sectors.count) + (tilted ? 1 : 0) + (translated ? 1 : 0)) / 26
     }
@@ -29,6 +31,20 @@
 
     func phoneImage() -> CGImage? {
       guard let frame = session()?.currentFrame else { return nil }
+      if approaching, case .normal = frame.camera.trackingState,
+        let previous = approach.last ?? capture?.frames.last,
+        frame.timestamp - previous.picture.time >= 0.15
+      {
+        let p = frame.camera.transform.columns.3
+        let now = World(Double(p.x), Double(p.y), Double(p.z))
+        if SpinRegistration.length(now - previous.depth.camera.position) >= 0.05 {
+          var next = SpinCapture(origin: frame.timestamp)
+          if (try? append(frame, to: &next)) != nil, let key = next.frames.first {
+            if approach.count == 10 { approach.removeFirst() }
+            approach.append(key)
+          }
+        }
+      }
       // The camera runs in 4K. The screen redraws this 20 times a second.
       let whole = CIImage(cvPixelBuffer: frame.capturedImage)
       let scale = min(1, 1280 / whole.extent.width)
@@ -51,6 +67,8 @@
       sectors.removeAll()
       tilted = false
       translated = false
+      approach.removeAll()
+      approaching = false
     }
 
     /// Keep overlapping pictures through a half circle and repeated headings after translation.
@@ -84,14 +102,16 @@
           {
             translated = true
           }
-          if next.frames.count >= 120 && progress < 1 { start() }
+          if next.frames.count >= 110 && progress < 1 { start() }
         } catch { /* wait for a usable camera picture */  }
       }
       return progress
     }
 
     /// The drone is put down facing away from the person, so it looks where the phone looks.
-    func placement() -> (reference: SpinScan.Keyframe, heading: Double)? {
+    func placement() -> (
+      reference: SpinScan.Keyframe, heading: Double, approach: [SpinScan.Keyframe]
+    )? {
       guard let frame = session()?.currentFrame, case .normal = frame.camera.trackingState else {
         return nil
       }
@@ -101,13 +121,17 @@
       let m = frame.camera.transform
       let back = m.columns.2.y > 0.9 ? -m.columns.1 : m.columns.2
       guard let input = capture?.frames else { return nil }
-      let measured = SpinPictures.measure(Array(input.suffix(12)) + [reference])
+      let extra = approach.filter { $0.picture.time < reference.picture.time }
+      let measured = SpinPictures.measure(Array(input.suffix(2)) + extra + [reference])
       guard let last = measured.last else { return nil }
-      return (last, atan2(Double(back.x), Double(back.z)))
+      return (
+        last, atan2(Double(back.x), Double(back.z)), Array(measured.dropLast().suffix(extra.count))
+      )
     }
 
     func finish(directory: URL) async throws -> SpinRoom {
       guard let capture else { throw CaptureError.incomplete }
+      approaching = true
       let sidecar = ScanSidecars(capture: directory).meshURL
       return try await Task.detached {
         guard FileManager.default.fileExists(atPath: sidecar.path) else {

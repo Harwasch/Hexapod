@@ -166,7 +166,7 @@ public actor DroneTracker: DroneTracking {
     if !startCheck.goodEnough, calibrated, startCheck != .uncertainty {
       spinStep = advice.choose(
         Int(survey.leftScore), Int(survey.rightScore), at: launch,
-        frames: scan.keyframes.count)
+        frames: scan.keyframes.count, first: scan.keyframes.first?.picture.time)
       if spinStep == .relocate, survey.moveX != 0 || survey.moveZ != 0 {
         suggestedPad = 1.5 * SIMD2(Double(survey.moveX), Double(survey.moveZ))
       }
@@ -495,15 +495,19 @@ public actor DroneTracker: DroneTracking {
 struct PadAdvice {
   private var origin: SIMD3<Double>?
   private var length = 0
+  private var start: Double?
   private var steps = 0
   private var direction: DroneTracker.SpinStep?
 
-  mutating func choose(_ left: Int, _ right: Int, at pad: SIMD3<Double>, frames: Int)
+  mutating func choose(
+    _ left: Int, _ right: Int, at pad: SIMD3<Double>, frames: Int, first: Double? = nil
+  )
     -> DroneTracker.SpinStep
   {
-    if origin != pad || frames < length {
+    if origin != pad || frames < length || start != first {
       self = PadAdvice()
       origin = pad
+      start = first
     }
     if frames > length { steps += 1 }
     length = frames

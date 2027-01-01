@@ -25,7 +25,10 @@
   @MainActor struct DroneServices {
     let capture: @MainActor (@escaping @MainActor (Double) -> Void) async throws -> SpinRoom
     let phone: @MainActor () -> CGImage?
-    let placement: @MainActor () -> (reference: SpinScan.Keyframe, heading: Double)?
+    let placement:
+      @MainActor () -> (
+        reference: SpinScan.Keyframe, heading: Double, approach: [SpinScan.Keyframe]
+      )?
     /// Whether the phone is still in the coordinates of its spin.
     let holds: @MainActor () -> Bool
     /// Where the phone is, for walking around an area.
@@ -415,7 +418,9 @@
           do {
             let profile = mission.profile
             let scan = try await Task.detached {
-              try room.scan(launch: pose, reference: sample.reference, profile: profile)
+              try room.scan(
+                launch: pose, reference: sample.reference, profile: profile,
+                approach: sample.approach)
             }.value
             try Task.checkCancellation()
             try await mission.place(

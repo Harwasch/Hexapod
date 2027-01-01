@@ -298,7 +298,10 @@ struct SpinRoom: Sendable {
     return result
   }
 
-  func scan(launch: Pose, reference: SpinScan.Keyframe? = nil, profile: DroneProfile? = nil) throws
+  func scan(
+    launch: Pose, reference: SpinScan.Keyframe? = nil, profile: DroneProfile? = nil,
+    approach: [SpinScan.Keyframe] = []
+  ) throws
     -> SpinScan
   {
     guard launch.sound, contains(launch.position, margin: 0),
@@ -307,7 +310,7 @@ struct SpinRoom: Sendable {
     var registered = frames
     if let reference {
       registered = SpinPictures.registered(
-        frames, placement: reference, launch: launch, profile: profile)
+        frames + approach, placement: reference, launch: launch, profile: profile)
     }
     var scan = SpinScan(
       vertices: mesh.vertices,
