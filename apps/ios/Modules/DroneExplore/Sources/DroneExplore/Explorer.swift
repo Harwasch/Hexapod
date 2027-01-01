@@ -78,6 +78,7 @@ public actor DroneExplorer: DroneExploring {
   private var air = AirSurvey()
   private var closeLook = CloseLook()
   private var controllerLeg = ControllerLeg()
+  private var rangeSpeed = RangeSpeed()
   private var measuredAt = -Double.infinity
   private var feedbackAt = -Double.infinity
   private var positioning = false
@@ -253,6 +254,7 @@ public actor DroneExplorer: DroneExploring {
     air = AirSurvey()
     closeLook = CloseLook()
     controllerLeg = ControllerLeg()
+    rangeSpeed = RangeSpeed()
     measuredAt = -.infinity
     feedbackAt = -.infinity
     positioning = false
@@ -331,6 +333,7 @@ public actor DroneExplorer: DroneExploring {
     }
     let before = survey?.last
     survey?.observe(depth)
+    if survey?.last != before { rangeSpeed.submit(depth) }
     #if os(Linux)
       if profile?.simulated == true, survey?.last != before { DepthRecord.record(depth) }
     #endif
@@ -601,6 +604,34 @@ public actor DroneExplorer: DroneExploring {
   }
 
   public func wish(pose: PoseEstimate, telemetry t: Telemetry, now: Double) -> FlightWish {
+    rangeSpeed.register(pose, now: now)
+    var request = propose(pose: pose, telemetry: t, now: now)
+    // This is the last step for every translation, including pad passes,
+    // recovery, the way home and any alternative offered by DriftControl.
+    // No depth rule may delay a landing or cancel a stationary request.
+    guard request.velocity != .zero else { return request }
+    // Only the simulator currently bounds exposure-to-receipt latency.
+    if let profile, let survey, profile.simulated,
+      let sweep = BrakeSweep(
+        pose: pose, telemetry: t, profile: profile, launch: survey.volume.launch, now: now)
+    {
+      let speed = rangeSpeed.speed(request.velocity, sweep: sweep, now: now)
+      if speed > 0 {
+        request.velocity *= speed / request.velocity.length
+        return request
+      }
+    }
+    drift.brake()
+    sentMove = false
+    request.velocity = .zero
+    if request.phase == .explore {
+      request.phase = request.turn == 0 ? .hover : .turn
+    }
+    attemptedLeg = attemptedLeg && request.turn != 0
+    return request
+  }
+
+  private func propose(pose: PoseEstimate, telemetry t: Telemetry, now: Double) -> FlightWish {
     positioning = false
     sentMove = false
     attemptedLeg = false

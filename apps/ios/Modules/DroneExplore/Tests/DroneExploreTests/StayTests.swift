@@ -27,11 +27,12 @@ private func start(_ explorer: isolated DroneExplorer) throws {
 
 private func tick(
   _ explorer: isolated DroneExplorer, _ now: Double, camera: Bool = true, battery: Double = 94,
-  confidence: Double = 0.9, land: Bool = false
+  confidence: Double = 0.9, land: Bool = false, range: Bool = false
 ) -> FlightWish {
   let body = SimulatedWorld.pose(at: station, yaw: 0)
+  let optical = range ? observeLeg(explorer, at: station, time: now) : nil
   let fix = PoseEstimate(
-    time: now, state: .locked, body: body, camera: camera ? body : nil, velocity: .zero,
+    time: now, state: .locked, body: body, camera: camera ? (optical ?? body) : nil, velocity: .zero,
     error: 0.02, confidence: confidence)
   let telemetry = Telemetry(
     receivedAt: now, flight: .flying, motorsOn: true, batteryPercent: battery,
@@ -59,7 +60,7 @@ private func withdraw(_ explorer: isolated DroneExplorer) throws {
   #expect(uncertain.velocity == .zero && uncertain.phase != .explore)
   var moved = false
   for i in 1...35 {
-    let w = tick(explorer, 22.5 + Double(i) / 10)
+    let w = tick(explorer, 22.5 + Double(i) / 10, range: true)
     moved = moved || (w.phase == .explore && w.velocity.length > 0)
   }
   #expect(moved)
