@@ -28,6 +28,23 @@ import wall_mode
 HERE = Path(__file__).resolve().parent
 os.chdir(HERE.parents[2])
 MOVED = 20
+PEOPLE_SIMULATOR = "4fa974f8548273bc11553f87f91496f9aed67188"
+SCENARIOS = (
+    "empty",
+    "sitting",
+    "standing",
+    "past",
+    "rise",
+    "door",
+    "behind",
+    "side",
+    "below",
+    "child",
+    "run",
+    "sit-down",
+    "two",
+    "dog",
+)
 THIN_SIMULATOR = "ac443f9dc9d184ee2c3ee63bb8b1f20d01296896"
 
 
@@ -122,6 +139,23 @@ def select_landing(parser, args, *, guarded):
     args.A = args.A or ("1d917cd54" if args.ground else "HEAD")
 
 
+def people_script(value, key, walls):
+    if value is None:
+        return None
+    kind, sep, number = value.partition(":")
+    site, seed = key.split(":")
+    if site != "home" or (kind == "door" and walls != "own"):
+        raise ValueError("Use --people with home flights and --walls own for door")
+    number = number if sep else seed
+    if (
+        kind not in SCENARIOS
+        or not re.fullmatch("[0-9]{1,20}", number)
+        or int(number) >= 2**64
+    ):
+        raise ValueError("Expected a people scenario with optional unsigned seed")
+    return f"{kind}:{int(number)}"
+
+
 def fly(
     out,
     key,
@@ -133,6 +167,7 @@ def fly(
     owner=None,
     land_person=None,
     thin="dark",
+    people=None,
     scan_person=None,
     draught=None,
     draught_start=None,
@@ -154,6 +189,9 @@ def fly(
     if folder.exists() and (story or (folder / "scene.json").exists()):
         raise ValueError("Use a fresh directory for a recorded flight")
     walls = wall_mode.read(out)
+    script_people = people_script(people, key, walls)
+    if script_people and story:
+        raise ValueError("Use --people on guarded batches")
     residual = air.parse(draught, draught_start, draught_direction)
     if residual and survey:
         raise ValueError("Draught needs a guarded flight")
@@ -169,6 +207,8 @@ def fly(
     ):
         raise ValueError("The scripted owner needs a guarded room flight")
     if (folder / "outcome.json").exists():
+        if treatment(folder, "people-script", None) != script_people:
+            raise ValueError("Use a fresh directory for different people")
         if treatment(folder, "scan-person", None) != scan_person:
             raise ValueError("Use a fresh directory for a different scan person")
         if treatment(folder, "thin", "dark") != thin:
@@ -214,9 +254,13 @@ def fly(
         "OWNER",
         "LAND_PERSON",
         "SCAN_PERSON",
+        "PEOPLE",
         "DRAUGHT",
     ):
         env.pop("SORTIE_" + field, None)
+    if script_people:
+        env["SORTIE_PEOPLE"] = script_people
+        (folder / "people-script.json").write_text(json.dumps(script_people))
     if scan_person is not None:
         env["SORTIE_SCAN_PERSON"] = scan_person
         (folder / "scan-person.json").write_text(json.dumps(scan_person))
@@ -669,6 +713,11 @@ def main():
         default="dark",
         help="Room legs and cord. Wall adds a camouflaged indoor pole.",
     )
+    parser.add_argument(
+        "--people",
+        metavar="SCENARIO[:SEED]",
+        help="Home encounters (off unless specified). " + ", ".join(SCENARIOS),
+    )
     wall_mode.option(parser)
     args = parser.parse_args()
     keys = []
@@ -718,6 +767,18 @@ def main():
         residual = air.parse(args.draught, args.draught_start, args.draught_direction)
         if residual and (survey or straight):
             parser.error("--draught needs a guarded flight")
+        if args.people is not None:
+            from compare import revision, source
+
+            for key in keys:
+                people_script(args.people, key, args.walls)
+            args.S = args.S or PEOPLE_SIMULATOR
+            if b"var people: People?" not in source(
+                revision(args.S), "DroneKit/Sources/Simulated/World.swift"
+            ):
+                parser.error(
+                    "Use --simulator " + PEOPLE_SIMULATOR[:9] + " for --people"
+                )
         if args.thin == "wall":
             from compare import revision, source
 
@@ -756,6 +817,7 @@ def main():
                     owner=args.owner,
                     land_person=args.land_person,
                     thin=args.thin,
+                    people=args.people,
                     scan_person=args.scan_person,
                     draught=args.draught,
                     draught_start=args.draught_start,

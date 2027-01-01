@@ -91,7 +91,7 @@ struct RoomCoverage {
       twice += a.x * b.y - a.y * b.x
     }
     var g = RoomGeometry(scope: scope, outline: ring, share: abs(twice) / (2 * plan.area))
-    let poses = Self.flood(site.world, permission: mission)
+    let poses = Self.flood(site.unoccupied, permission: mission)
     var clipped = plan
     for (key, cells) in plan.buckets {
       clipped.buckets[key] = cells.filter { cell in
@@ -106,7 +106,7 @@ struct RoomCoverage {
             inside.toggle()
           }
         }
-        if inside { g.count(cell, from: poses, world: site.world) }
+        if inside { g.count(cell, from: poses, world: site.unoccupied) }
         return inside
       }
     }

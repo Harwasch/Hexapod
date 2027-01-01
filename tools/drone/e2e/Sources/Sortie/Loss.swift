@@ -321,8 +321,8 @@ final class LossFlight {
     #else
       guardCore = FlightGuardCore(profile: drone.profile, controls: controls)
     #endif
-    plan = Footprint(site.world)
-    surface = site.world.home < 8 ? Surface(site.world) : nil
+    plan = Footprint(site.unoccupied)
+    surface = site.world.home < 8 ? Surface(site.unoccupied) : nil
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
   }
 
@@ -656,7 +656,7 @@ final class LossFlight {
     for i in 0..<(limit * 20 + 3) {
       try direction?.checkpoint(i)
       if direction != nil && snapshot.state.flight == .flying && i % 5 == 0 {
-        if surface == nil { surface = Surface(site.world) }
+        if surface == nil { surface = Surface(site.unoccupied) }
         plan.observe(snapshot.state.truth)
         room?.observe(snapshot.state.truth)
         surface?.observe(snapshot.state.truth)

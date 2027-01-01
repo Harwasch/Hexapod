@@ -166,6 +166,9 @@ def aircraft(root):
         # plant carries an optional post-controller residual in move().
         expected = {
             "d13c82744b98ec0371e07efb077f70d4e224114ea1159ff4caf981931332969e": "5ae2a9b72cea7de76027b20f99d7a7f8a761d5f1f5b0acdc97e9409d32d78a14",
+            # The people plant removes limbs during wall wash, then sweeps
+            # both bodies and restores the visible geometry before exposure.
+            "54361cf4eb1317e1437687859e9d44b5cffca6f8a5ff2af558531b536ebc38e3": "4c5914bcbf3a4f9dcf7e8b11b933dcf12c49980eed6010210fb30abf536f6a8b",
             "007a3aef7f209e7cd9ec7371434d9a484b6f4d08db6f8aa14ae7bfa769893634": "532426e6b65d19d482195743346f4f03bbb0b0bb201b8559f99aba7c11eb70cf",
         }.get(hashlib.sha256(original).hexdigest())
         if expected is None:
@@ -335,6 +338,8 @@ def build(work, tracker, explorer, output, guard=None, *, ground=None, owner=Fal
         ground = tracker
     flags = wire(root, ground)
     world = (root / "DroneSimulated/World.swift").read_text()
+    if (root / "DroneSimulated/People.swift").exists():
+        flags.extend(["-Xswiftc", "-DSORTIE_PEOPLE"])
     if "public enum ThinObjects:" in world:
         flags.extend(["-Xswiftc", "-DSORTIE_THIN"])
     if "public enum WallTextures:" in world:

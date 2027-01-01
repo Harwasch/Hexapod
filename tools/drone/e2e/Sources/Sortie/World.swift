@@ -19,6 +19,8 @@ extension SpinScan {
 
 struct Site {
   private(set) var world: SimulatedWorld
+  // Occupants can obscure room surfaces, never become coverage targets.
+  let unoccupied: SimulatedWorld
   let passage: Passage?
   // The spin frame has no geodetic reference. The simulated compass puts the
   // east-west boundary of the south pasture through the east barn approach.
@@ -74,6 +76,18 @@ struct Site {
         throw DroneFailure.refused("Simulator lacks independent walls")
       }
     #endif
+    unoccupied = world
+    if let script = ProcessInfo.processInfo.environment["SORTIE_PEOPLE"] {
+      #if SORTIE_PEOPLE
+        let fields = script.components(separatedBy: ":")
+        guard name == "home", fields.count == 2, let number = UInt64(fields[1]),
+          let kind = People.Scenario(rawValue: fields[0])
+        else { throw DroneFailure.refused("Invalid people scenario") }
+        try world.populate(kind, seed: number)
+      #else
+        throw DroneFailure.refused("Simulator lacks people")
+      #endif
+    }
     lot = AreaProposal(
       id: "lot", name: name.capitalized, source: .parcel,
       outline: world.space.outline, error: 0.1)
