@@ -107,7 +107,7 @@
       if stage == .ready, let mission {
         return DroneEntry.readyTitle(mission.profile, canLaunch: display.canLaunch)
       }
-      return display.flow.title
+      return display.title
     }
     #if DEBUG
       private var demo = DroneWalkthrough()

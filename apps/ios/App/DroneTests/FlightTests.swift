@@ -387,7 +387,7 @@ struct Stage {
     return try #require(question)
   }
   /// `late`: seconds the tap took to get to the mission.
-  func tap(_ question: LandingQuestion, late: Double = 0) async -> Bool {
+  func tap(_ question: LandingQuestion, late: Double = 0) async -> LandingCheck.Tap {
     await mission.clearToLand(question, pressed: clock.now - late)
   }
 
@@ -590,7 +590,7 @@ func flying(
   try await s.pump(for: 0.5)
   #expect(await s.aircraft.lands == 0)
   let question = try await s.question()
-  #expect(await s.tap(question) == true)
+  #expect(await s.tap(question) == .counts)
   try await s.pump { await s.aircraft.lands > 0 }
   try await s.land()
 }
@@ -606,13 +606,13 @@ func flying(
   #expect(await s.screen.last?.clear == question)
   #expect(await s.screen.stage == .home)
   #expect(await s.screen.last?.line == nil)
-  #expect(await s.tap(question) == true)
+  #expect(await s.tap(question) == .counts)
   // The second tap of a double tap, which the guard would take for an order to force it down.
-  #expect(await s.tap(question) == false)
+  #expect(await s.tap(question) == .refused)
   try await s.pump { await s.aircraft.lands > 0 }
   try await s.pump { await s.screen.last?.notice == .below }
   #expect(await s.screen.last?.clear == nil)
-  #expect(await s.tap(question) == false)
+  #expect(await s.tap(question) == .refused)
   #expect(await s.guardian.heres == 1)
   #expect(await s.aircraft.forced == 0)
   try await s.land()
@@ -623,15 +623,15 @@ func flying(
   await s.aircraft.finish()
   let old = try await s.question()
   try await s.pump(for: 2)
-  #expect(await s.tap(old, late: 1.2) == false)
+  #expect(await s.tap(old, late: 1.2) == .refused)
   // Nobody answered. The old question is worth nothing, the one that replaced it is.
   try await s.pump { await s.screen.last?.clear.map { $0 != old } == true }
-  #expect(await s.tap(old) == false)
+  #expect(await s.tap(old) == .refused)
   #expect(await s.guardian.heres == 0)
   #expect(await s.aircraft.lands == 0)
   let new = try await s.question()
   #expect(!new.first)
-  #expect(await s.tap(new) == true)
+  #expect(await s.tap(new) == .counts)
   try await s.land()
 }
 
@@ -641,14 +641,14 @@ func flying(
   await s.aircraft.finish()
   let old = try await s.question()
   s.mission.stop()
-  #expect(await s.tap(old) == false)
+  #expect(await s.tap(old) == .refused)
   try await s.pump { await s.screen.stage == .obstructed }
-  #expect(await s.tap(old) == false)
+  #expect(await s.tap(old) == .refused)
   #expect(await s.guardian.heres == 0)
   #expect(await s.aircraft.lands == 0)
   let new = try await s.question()
   #expect(new != old)
-  #expect(await s.tap(new) == true)
+  #expect(await s.tap(new) == .counts)
   try await s.pump { await s.aircraft.lands > 0 }
   try await s.land()
 }
@@ -659,7 +659,7 @@ func flying(
   let question = try await s.question()
   await s.aircraft.blindfold(true)
   try await s.step()
-  #expect(await s.tap(question) == false)
+  #expect(await s.tap(question) == .held)
   try await s.pump { await s.screen.last?.clear == nil }
   // Past its time without a position the guard comes down by itself, and nobody is asked.
   try await s.pump { await s.aircraft.lands > 0 }
@@ -669,12 +669,59 @@ func flying(
   try await s.land()
 }
 
+@Test func aPositionThatDropsOutEverySecondLeavesOneQuestion() async throws {
+  let s = try await flying()
+  await s.aircraft.finish()
+  let question = try await s.question()
+  for _ in 0..<7 {
+    await s.aircraft.blindfold(true)
+    for _ in 0..<5 {
+      try await s.step()
+      #expect(await s.screen.last?.clear == question)
+      #expect(await s.screen.last?.title == "Returning")
+    }
+    await s.aircraft.blindfold(false)
+    for _ in 0..<20 {
+      try await s.step()
+      #expect(await s.screen.last?.clear == question)
+    }
+  }
+  #expect(await s.tap(question) == .counts)
+  try await s.pump { await s.aircraft.lands > 0 }
+  #expect(await s.guardian.heres == 1)
+  try await s.land()
+}
+
+@Test(arguments: [false, true]) func aTapInAGapWaitsForThePosition(stop: Bool) async throws {
+  let s = try await flying()
+  await s.aircraft.finish()
+  let question = try await s.question()
+  await s.aircraft.blindfold(true)
+  try await s.pump(for: 0.12)
+  #expect(await s.tap(question) == .held)
+  #expect(await s.tap(question) == .refused)
+  try await s.pump(for: 0.12)
+  #expect(await s.guardian.heres == 0)
+  if stop { s.mission.stop() }
+  await s.aircraft.blindfold(false)
+  if stop {
+    try await s.pump(for: 1)
+    #expect(await s.guardian.heres == 0)
+  } else {
+    try await s.pump { await s.guardian.heres == 1 }
+    try await s.pump { await s.aircraft.lands > 0 }
+    try await s.pump(for: 1)
+    #expect(await s.guardian.heres == 1)
+  }
+  try await s.land()
+}
+
 @Test func waitHoversAndAsksAgainWithoutSayingItAgain() async throws {
   let s = try await flying()
   await s.aircraft.finish()
   let question = try await s.question()
   await s.mission.waitToLand(question)
-  #expect(await s.tap(question) == false)
+  #expect(await s.tap(question) == .refused)
   try await s.pump(for: 4)
   #expect(await s.screen.last?.clear == nil)
   let next = try await s.question()
@@ -694,7 +741,7 @@ func flying(
   try await s.pump { await s.aircraft.lands > 0 }
   try await s.pump { await s.screen.last?.line == .below }
   #expect(await s.screen.last?.clear == nil)
-  #expect(await s.tap(question) == false)
+  #expect(await s.tap(question) == .refused)
   #expect(await s.guardian.heres == 0)
   try await s.land()
 }
@@ -710,7 +757,7 @@ func flying(
   #expect(await s.screen.last?.clear == nil)
   await s.guardian.lose(.wayBack)
   let question = try await s.question()
-  #expect(await s.tap(question) == true)
+  #expect(await s.tap(question) == .counts)
   try await s.pump { await s.aircraft.lands > 0 }
   await s.guardian.lose(nil)
   try await s.land()

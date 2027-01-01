@@ -243,7 +243,8 @@
         if value == .ready, let p = console.display.body?.position {
           launchPoint = World(p.x, console.room?.floor ?? 0, p.z)
         }
-        if UIAccessibility.isVoiceOverRunning {
+        // Under the question the title stays, and its name must not cut the question off.
+        if UIAccessibility.isVoiceOverRunning && console.display.clear == nil {
           UIAccessibility.post(notification: .announcement, argument: title)
         }
       }

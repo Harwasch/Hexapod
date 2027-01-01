@@ -215,6 +215,16 @@ struct MissionDisplay: Sendable {
     notice == .below && clear != nil ? nil : notice
   }
   var next: FlightPlan?
+  private(set) var asking: String?
+  /// The words at the top. Under a question they stay while the position comes and goes.
+  var title: String { asking ?? flow.title }
+  mutating func settleTitle() {
+    if clear == nil {
+      asking = nil
+    } else if asking == nil || flow.stage == .home || flow.stage.waitsForPerson {
+      asking = flow.title
+    }
+  }
 }
 
 /// The newest display, handed to the screens as one reference instead of a copy of every field.
@@ -541,15 +551,20 @@ actor DroneMission {
 
   /// The one way a person's word on the ground gets to the guard. `question` is the one that was on
   /// the screen under the finger, `pressed` the moment of the tap on this mission's clock.
-  @discardableResult func clearToLand(_ question: LandingQuestion, pressed: Double) async -> Bool {
-    guard accepts(question, pressed) else {
-      publish()
-      return false
-    }
-    cancelled.withLock { $0 = true }
+  @discardableResult func clearToLand(
+    _ question: LandingQuestion, pressed: Double
+  ) async -> LandingCheck.Tap {
+    let tap = accepts(question, pressed)
+    if tap == .counts { cancelled.withLock { $0 = true } }
     publish()
+    if tap == .counts { await safety.landHere() }
+    return tap
+  }
+
+  /// A held tap, now that the drone is known to be where the person looked.
+  private func landHeld(_ presses: Int) async {
+    guard stops.withLock({ $0 }) == presses else { return }
     await safety.landHere()
-    return true
   }
 
   func waitToLand(_ question: LandingQuestion) {
@@ -557,7 +572,7 @@ actor DroneMission {
     publish()
   }
 
-  private func accepts(_ question: LandingQuestion, _ pressed: Double) -> Bool {
+  private func accepts(_ question: LandingQuestion, _ pressed: Double) -> LandingCheck.Tap {
     let now = clock()
     let seen = sight(now)
     return landing.clear(question, pressed: pressed, seen, now: now)
@@ -566,21 +581,24 @@ actor DroneMission {
   private func sight(_ now: Double) -> LandingCheck.Sight {
     let t = display.flow.telemetry
     let heard = t.map { DroneFlow.fresh($0.receivedAt, at: now) } == true
-    // A landing the guard has begun by itself waits for nobody. It asks only if it gets stuck.
-    let finished = hasStarted && !guardLands && !cancelled.withLock { $0 }
+    let finished = hasStarted && !cancelled.withLock { $0 }
       && t?.flight == .flying && now - wantedDown <= 3
     return LandingCheck.Sight(
-      wanted: heard && !away.withLock { $0 }
-        && (finished || display.flow.stage.waitsForPerson),
+      finished: heard && finished, waits: heard && display.flow.stage.waitsForPerson,
+      landing: guardLands, ended: !display.flow.stage.needsStop || away.withLock { $0 },
       low: t?.confirmationRequestedAt.map { DroneFlow.fresh($0, at: now) } == true,
       place: latest.flatMap { DroneFlow.fresh($0.frame.time, at: now) ? $0.body : nil },
-      stops: stops.withLock { $0 })
+      placedAt: latest?.frame.time ?? .infinity, stops: stops.withLock { $0 })
   }
 
   /// Whether the screen has to change.
   private func lookDown(_ now: Double) -> Bool {
     let seen = sight(now)
-    landing.look(seen, now: now)
+    if landing.look(seen, now: now) {
+      cancelled.withLock { $0 = true }
+      let presses = seen.stops
+      Task { await landHeld(presses) }
+    }
     return display.clear != landing.question
   }
 
@@ -638,6 +656,7 @@ actor DroneMission {
     }
     display.canLaunch = launchable(at: now)
     if lookDown(now) { display.clear = landing.question }
+    display.settleTitle()
     display.notice = notice.shown
     // What became of a door has no place over a landing.
     if display.door != nil && !flying { display.door = nil }

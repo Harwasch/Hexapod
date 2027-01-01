@@ -289,82 +289,199 @@ private struct NoUDP: Neo2UDP {
 private func over(
   _ x: Double?, wanted: Bool = true, low: Bool = false, stops: Int = 0
 ) -> LandingCheck.Sight {
-  LandingCheck.Sight(wanted: wanted, low: low, place: x.map { World($0, 1, 0) }, stops: stops)
+  LandingCheck.Sight(finished: wanted, low: low, place: x.map { World($0, 1, 0) }, stops: stops)
+}
+
+/// A question asked at 10 s over x = 0.
+private func asked() throws -> (check: LandingCheck, question: LandingQuestion) {
+  var check = LandingCheck()
+  let used = check.look(over(0), now: 10)
+  #expect(!used)
+  let question = try #require(check.question)
+  return (check, question)
 }
 
 @Test func aTapCountsOnceForOneMomentAndOnePlace() throws {
-  var start = LandingCheck()
-  start.look(over(0), now: 10)
-  let asked = try #require(start.question)
-  #expect(asked.first)
-  /// Whether a tap counts that arrives at `now` over `sight`.
-  func tap(_ sight: LandingCheck.Sight, pressed: Double, now: Double? = nil) -> Bool {
+  let (start, question) = try asked()
+  #expect(question.first)
+  func tap(
+    _ sight: LandingCheck.Sight, pressed: Double, now: Double? = nil
+  ) -> LandingCheck.Tap {
     var check = start
-    let first = check.clear(asked, pressed: pressed, sight, now: now ?? pressed)
-    let second = check.clear(asked, pressed: pressed, sight, now: now ?? pressed)
-    #expect(!second)
+    let first = check.clear(question, pressed: pressed, sight, now: now ?? pressed)
+    let second = check.clear(question, pressed: pressed, sight, now: now ?? pressed)
+    #expect(second == .refused)
     return first
   }
-  let good = tap(over(0.2), pressed: 12)
-  #expect(good)
+  #expect(tap(over(0.2), pressed: 12) == .counts)
   // Given in advance, before anyone can have looked.
-  let early = tap(over(0), pressed: 10.3)
-  #expect(!early)
-  let slow = tap(over(0), pressed: 12, now: 13.1)
-  let future = tap(over(0), pressed: 12, now: 11.9)
-  let old = tap(over(0), pressed: 20.1)
-  #expect(!slow && !future && !old)
-  let elsewhere = tap(over(0.4), pressed: 12)
-  let lost = tap(over(nil), pressed: 12)
-  let stopped = tap(over(0, stops: 1), pressed: 12)
-  let gone = tap(over(0, wanted: false), pressed: 12)
-  #expect(!elsewhere && !lost && !stopped && !gone)
+  #expect(tap(over(0), pressed: 10.3) == .refused)
+  #expect(tap(over(0), pressed: 12, now: 13.1) == .refused)
+  #expect(tap(over(0), pressed: 12, now: 11.9) == .refused)
+  #expect(tap(over(0), pressed: 20.1) == .refused)
+  #expect(tap(over(0.31), pressed: 12) == .refused)
+  #expect(tap(over(0, stops: 1), pressed: 12) == .refused)
+  // Without a position it never counts at once: held in a short gap, nothing in a long one.
+  #expect(tap(over(nil), pressed: 10.9) == .held)
+  #expect(tap(over(nil), pressed: 11.1) == .refused)
 }
 
 @Test func aYesIsNotKeptForTheNextQuestion() throws {
-  var check = LandingCheck()
-  check.look(over(0), now: 10)
-  let first = try #require(check.question)
+  var (check, first) = try asked()
   let taken = check.clear(first, pressed: 11, over(0), now: 11)
-  #expect(taken)
+  #expect(taken == .counts)
   // Time to start coming down before anything is asked again.
-  check.look(over(0), now: 13.9)
+  _ = check.look(over(0), now: 13.9)
   #expect(check.question == nil)
-  check.look(over(0), now: 14)
+  _ = check.look(over(0), now: 14)
   let second = try #require(check.question)
   #expect(second != first && second.first)
   let again = check.clear(first, pressed: 14.6, over(0), now: 14.6)
-  #expect(!again && check.question == second)
+  #expect(again == .refused && check.question == second)
 }
 
 @Test func aQuestionRenewsInPlaceAndMovesWithTheDrone() throws {
-  var check = LandingCheck()
-  check.look(over(0), now: 10)
-  let first = try #require(check.question)
-  check.look(over(0), now: 20)
+  var (check, first) = try asked()
+  _ = check.look(over(0), now: 20)
   #expect(check.question == first)
-  check.look(over(0), now: 20.1)
+  _ = check.look(over(0), now: 20.1)
   let renewed = try #require(check.question)
   #expect(renewed != first && !renewed.first)
   // The words never left the screen, so this tap is not too early.
   let taken = check.clear(renewed, pressed: 20.2, over(0), now: 20.2)
-  #expect(taken)
-  var moved = LandingCheck()
-  moved.look(over(0), now: 10)
-  moved.look(over(1), now: 12)
-  let there = try #require(moved.question)
-  let hasty = moved.clear(there, pressed: 12.2, over(1), now: 12.2)
-  #expect(!hasty && there != first)
+  #expect(taken == .counts)
+  (check, first) = try asked()
+  _ = check.look(over(1), now: 12)
+  let there = try #require(check.question)
+  let hasty = check.clear(there, pressed: 12.2, over(1), now: 12.2)
+  #expect(hasty == .refused && there != first)
 }
 
 @Test func aDroneThatAsksJustAboveTheGroundNeedsNoPosition() throws {
   var check = LandingCheck()
-  check.look(over(nil), now: 10)
+  _ = check.look(over(nil), now: 10)
   #expect(check.question == nil)
-  check.look(over(nil, low: true), now: 10)
+  _ = check.look(over(nil, low: true), now: 10)
   let question = try #require(check.question)
   let taken = check.clear(question, pressed: 11, over(nil, low: true), now: 11)
-  #expect(taken)
+  #expect(taken == .counts)
+}
+
+@Test func shortGapsKeepTheQuestionAndALongOneEndsIt() throws {
+  var (check, question) = try asked()
+  // 0.2 s without a position in every second.
+  for i in 1...90 {
+    _ = check.look(over(i % 10 < 2 ? nil : 0), now: 10 + Double(i) / 10)
+    #expect(check.question == question)
+  }
+  let taken = check.clear(question, pressed: 19, over(0), now: 19)
+  #expect(taken == .counts)
+
+  (check, question) = try asked()
+  _ = check.look(over(nil), now: 11)
+  #expect(check.question == question)
+  _ = check.look(over(nil), now: 11.1)
+  #expect(check.question == nil)
+  _ = check.look(over(0), now: 11.2)
+  #expect(check.question != nil && check.question != question)
+
+  // The second counts from the picture, not from when its position got too old to use.
+  (check, question) = try asked()
+  var late = over(0)
+  late.placedAt = 10.5
+  _ = check.look(late, now: 11)
+  _ = check.look(over(nil), now: 11.6)
+  #expect(check.question == nil)
+}
+
+@Test func aMoveDuringAGapEndsTheQuestion() throws {
+  var (check, question) = try asked()
+  _ = check.look(over(nil), now: 10.2)
+  _ = check.look(over(0.31), now: 10.4)
+  #expect(check.question != question)
+  (check, question) = try asked()
+  _ = check.look(over(nil), now: 10.2)
+  _ = check.look(over(0.29), now: 10.4)
+  #expect(check.question == question)
+}
+
+@Test func aWishOrHelpThatBlinksKeepsTheQuestionButNoTapCountsWithoutIt() throws {
+  var (check, question) = try asked()
+  _ = check.look(over(0, wanted: false), now: 10.5)
+  #expect(check.question == question)
+  let tap = check.clear(question, pressed: 10.6, over(0, wanted: false), now: 10.6)
+  #expect(tap == .held)
+  let back = check.look(over(0), now: 10.8)
+  #expect(back)
+
+  // The guard waits over unclear ground, and for a moment does not say so.
+  var stuck = over(0, wanted: false)
+  (stuck.waits, stuck.landing) = (true, true)
+  check = LandingCheck()
+  _ = check.look(stuck, now: 10)
+  question = try #require(check.question)
+  stuck.waits = false
+  _ = check.look(stuck, now: 10.6)
+  #expect(check.question == question)
+  _ = check.look(stuck, now: 11.1)
+  #expect(check.question == nil)
+
+  // A landing the guard begins by itself is no gap.
+  (check, question) = try asked()
+  var forced = over(0)
+  forced.landing = true
+  _ = check.look(forced, now: 10.1)
+  #expect(check.question == nil)
+  (check, question) = try asked()
+  var ended = over(0)
+  ended.ended = true
+  _ = check.look(ended, now: 10.1)
+  #expect(check.question == nil)
+}
+
+@Test func aHeldTapCountsOnlyInTimeAndInPlace() throws {
+  /// A tap at 10.6 in a gap that began at 10, arriving at `arrived`, then what came next.
+  func held(
+    _ next: LandingCheck.Sight, now: Double, arrived: Double = 10.7, wait: Bool = false
+  ) throws -> Bool {
+    var (check, question) = try asked()
+    _ = check.look(over(0), now: 10.5)
+    let tap = check.clear(question, pressed: 10.6, over(nil), now: arrived)
+    #expect(tap == .held)
+    let second = check.clear(question, pressed: 10.65, over(nil), now: arrived)
+    #expect(second == .refused)
+    if wait { check.wait(question, now: arrived) }
+    let blind = check.look(over(nil), now: arrived)
+    #expect(!blind)
+    let counts = check.look(next, now: now)
+    let again = check.look(next, now: now)
+    #expect(!again)
+    return counts
+  }
+  let good = try held(over(0.2), now: 10.9)
+  #expect(good)
+  // Arrival and holding share one second. They don't add up to two.
+  let slow = try held(over(0), now: 11.7, arrived: 11.4)
+  #expect(!slow)
+  let elsewhere = try held(over(0.31), now: 10.9)
+  let stopped = try held(over(0, stops: 1), now: 10.9)
+  let waited = try held(over(0), now: 10.9, wait: true)
+  let low = try held(over(nil, low: true), now: 10.9)
+  let unwanted = try held(over(0, wanted: false), now: 10.9)
+  #expect(!elsewhere && !stopped && !waited && !low && !unwanted)
+}
+
+@Test func theTitleStaysUnderAQuestion() {
+  var display = MissionDisplay(flow: .unresolved(leg: 0))
+  let before = display.title
+  display.clear = LandingQuestion(id: 1, first: true)
+  display.settleTitle()
+  display.flow.link(.ready)
+  display.settleTitle()
+  #expect(display.flow.title != before && display.title == before)
+  display.clear = nil
+  display.settleTitle()
+  #expect(display.title == display.flow.title)
 }
 
 @Test func oneLineAboutTheGroundIsEnough() {
