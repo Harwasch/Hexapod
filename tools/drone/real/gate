@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+root="$HOME/.cache/drone-scan"
+export TMPDIR="$root/tmp" HEAVY_CPUS=4 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+env="$root/real-env"
+if [ "$#" -lt 2 ] || (( $# % 2 )); then
+  echo 'usage: gate TRACKER DISTANCE [TRACKER DISTANCE ...]' >&2
+  exit 2
+fi
+mkdir -p "$TMPDIR"
+if [ ! -x "$env/bin/python" ]; then uv venv "$env" --python 3.12; fi
+uv pip install --python "$env/bin/python" -r requirements.txt >&2
+"$env/bin/python" -I fetch.py
+exec "$root/bin/compile" timeout 1700 "$env/bin/python" -I build.py "$@"

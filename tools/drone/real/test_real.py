@@ -1,0 +1,156 @@
+import io
+import sys
+import tarfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import cv2
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+import fetch
+import score
+import tum
+
+
+class RealTests(unittest.TestCase):
+    def test_members(self):
+        def member(path, kind=tarfile.REGTYPE):
+            m = tarfile.TarInfo(path)
+            m.size = 50
+            m.type = kind
+            return fetch.member(m, "root")
+
+        self.assertEqual(member("root/rgb/1.2.png"), "rgb/1.2.png")
+        self.assertIsNone(member("root/rgb/1.2.py"))
+        for path in [
+            "/root/x",
+            "root/../rgb/1.2.png",
+            "root/rgb/./1.2.png",
+            "other/x",
+            "root/\\foo",
+        ]:
+            with self.assertRaises(ValueError):
+                member(path)
+        for typ in [tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.FIFOTYPE]:
+            with self.assertRaises(ValueError):
+                member("root/groundtruth.txt", typ)
+
+    def test_lens(self):
+        a, b = tum.lens("1", False), tum.lens("1", True)
+        self.assertAlmostEqual(a[1] * 480, b[1] * 360)
+        self.assertAlmostEqual(a[3] * 480 - 60, b[3] * 360)
+        self.assertAlmostEqual(b[2] * 640, 319.1)
+        t = np.r_[np.arange(5) / 30, np.arange(9, 21) / 30]
+        self.assertEqual(tum.cadence(t).tolist(), [0, 3, 5, 8, 11, 14])
+
+    def test_invalid_depth_edges(self):
+        a = np.full((20, 20), 5000, dtype=np.uint16)
+        a[8, 8] = 0
+        a[:, 14:] = 8000
+        z = tum.filter_depth(a)
+        self.assertEqual(z[8, 5], 0)
+        self.assertEqual(z[11, 15], 0)
+        self.assertEqual(z[6, 18], 8000)
+        self.assertFalse(tum.filter_depth(a * 4).any())
+        self.assertFalse(tum.filter_depth(a // 3).any())
+
+    def test_codec(self):
+        x = np.random.default_rng(7).integers(0, 256, (4, 270, 480), dtype=np.uint8)
+        decoded, rate = tum.codec(x)
+        self.assertEqual(decoded.shape, x.shape)
+        self.assertTrue(rate > 0 and (x != decoded).any())
+
+    def test_velocity_lag(self):
+        table = np.zeros((101, 8))
+        table[:, 0] = np.arange(101) * 0.01
+        table[:, 1] = table[:, 0] * 0.24
+        table[:, 7] = 1
+        packet = tum.telemetry(table, np.array([0.53, 0.54]), -0.6)
+        np.testing.assert_allclose(packet[:, 0], [0.44, 0.54])
+        np.testing.assert_allclose(np.linalg.norm(packet[:, 1:], axis=1), 0.2)
+        table = np.delete(table, np.arange(30, 50), axis=0)
+        self.assertTrue(np.isnan(tum.telemetry(table, np.array([0.53]), -0.6)[0, 1]))
+
+    def test_truth_stays_out_of_stream(self):
+        r = tum.Recording.__new__(tum.Recording)
+        r.seq = "1_xyz"
+        r.keys = {False: []}
+        r.raw = np.ones((1, 2, 3), np.uint8)
+        r.times = np.array([5.0])
+        r.pitch = 0.0
+
+        def stream():
+            out = io.BytesIO()
+            r.send(out, False, False, False)
+            return out.getvalue()
+
+        a = stream()
+        r.truth = r.pose = r.speed = object()
+        self.assertEqual(a, stream())
+        self.assertEqual(len(a), 19 * 8 + 6)
+
+    def test_over_limit_and_false_free(self):
+        pose = np.array([[0.03, 0, 0, 0, 0, 0, 0, 1.0]] * 4)
+        q = Rotation.identity(4)
+        ref = (np.zeros((4, 3)), q, np.ones(4, bool))
+        rec = SimpleNamespace(
+            seq="1_xyz",
+            indices=lambda _: np.arange(4),
+            pose=ref,
+            arrival=ref,
+            times=np.arange(4) * 0.1,
+            truth=np.full((2, 4, 2304), 5000),
+        )
+        depth = np.array([[0, 0, 1.0, 0.07, 0.15, 0.09, 0.062, 0.03, 0, 0]])
+        result = (pose, depth, np.array([[0, 0, 0, 0]]), False)
+
+        def measure():
+            return score.measure(rec, (False, False, False), ({12}, {0, 12}), result)
+
+        self.assertEqual(score.stats([measure()])["verdict"], "PASS")
+        hit = score.measure(rec, (False, False, False), ({0}, {0}), result)
+        self.assertEqual(score.stats([hit])["verdict"], "FAIL")
+        pose[1:3, 1] = 0.06
+        depth[0, 2] = 1.5
+        bad = score.stats([measure()])
+        self.assertEqual(bad["far"], 1)
+        self.assertEqual(bad["worst"], 2)
+        self.assertEqual(bad["over_pct"], 50)
+        self.assertAlmostEqual(bad["longest"], 0.1)
+        self.assertEqual(bad["verdict"], "FAIL")
+        pose[:] = np.nan
+        result = (pose, depth[:0], result[2], False)
+        self.assertEqual(score.stats([measure()])["verdict"], "FAIL")
+
+    def test_trace_and_buckets(self):
+        p, d, _, _ = score.parse(
+            [b"d 0 5 0.1 1.3 0.06", b"end 1"], [b"s 0.1 5 0.15 0.07 0.06 0.02 0 0"], 1
+        )
+        self.assertTrue(np.isnan(p).all())
+        self.assertEqual(d[0, 4], 0.15)
+        samples = np.ones((4, 10))
+        samples[:, 2] = [0.14, 0.15, 0.25, 0.4]
+        gaps = [row for row in score.split(samples) if row["axis"] == "gap"]
+        self.assertEqual([r["n"] for r in gaps], [1] * 4)
+        with self.assertRaises(KeyError):
+            score.parse([b"d 0 5 0.1 1.3 0.06", b"end 1"], [], 1)
+
+    def test_holdout_does_not_fit(self):
+        data = np.zeros((100, 10))
+        data[:, 2] = np.linspace(0.1, 0.5, 100)
+        data[:, 5] = np.linspace(0.09, 0.05, 100)
+        data[:, 0] = np.hypot(0.03, 0.005 / data[:, 2])
+        other = data.copy()
+        other[:, 0] = 1.0
+        for a, b in zip(score.fit(data, data), score.fit(data, other), strict=True):
+            self.assertEqual(a["floor"], b["floor"])
+            self.assertEqual(b["check_pct"], 0)
+
+
+if __name__ == "__main__":
+    cv2.setNumThreads(1)
+    unittest.main()
