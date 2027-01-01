@@ -62,12 +62,14 @@ struct Volume: FreeSpace {
   }
 
   mutating func mark(
-    _ key: Key, solid: Bool, band: Double? = nil, origin: RayOrigin? = nil, through: Double? = nil
+    _ key: Key, solid: Bool, band: Double? = nil, front: BandFront? = nil,
+    origin: RayOrigin? = nil, through: Double? = nil
   ) {
     if !solid, allowed[key.column] == nil {
       allowed[key.column] = space.allows(key.centre.flat, margin: Key.size / sqrt(2))
     }
-    evidence.vote(key, solid: solid, band: band, origin: origin, through: through)
+    evidence.vote(
+      key, solid: solid, band: band, front: front, origin: origin, through: through)
     if solid {
       firstRange.removeValue(forKey: key)
       weak.remove(key)
@@ -336,7 +338,16 @@ struct Volume: FreeSpace {
               continue
             }
           }
-          for y in bottom...top where !open(Key(x, y, z), lifting: lift) { return d }
+          for y in bottom...top {
+            let k = Key(x, y, z)
+            if open(k, lifting: lift) { continue }
+            // Interior voxels may be skipped on later subdivisions.
+            // Pay for the entire swept box before skipping this cell.
+            guard !lift, !ground, allowed[k.column] == true, !lintels.contains(k.column),
+              let front = evidence.front(k),
+              front.clears(k, from: p, to: p + v * limit, half: h)
+            else { return d }
+          }
         }
       }
       previous = (lo, hi)
@@ -367,6 +378,7 @@ struct Survey: Sendable {
   var sightings: [Key: Sight] = [:]
   var texture: [Key: Double] = [:]
   var landmarks = LandmarkField()
+  var surfaces = SurfaceEvidence()
   var covered = 0, requested = 0
   var last = -Double.infinity
   var coverage: Double { Double(covered) / Double(max(1, requested)) }
@@ -441,6 +453,10 @@ struct Survey: Sendable {
     var free = Set<Key>()
     var blocked = Set<Key>()
     var hits = Set<Key>()
+    let explained: Set<Int> =
+      spin || volume.atlas != nil ? [] : surfaces.match(view, volume: volume)
+    var fronts = [Key: BandFront]()
+    var full = Set<Key>()
     var bands = [Key: Double]()
     var through = [Key: Double]()
     let origin = spin ? nil : RayOrigin(position: p, bound: bound)
@@ -505,6 +521,7 @@ struct Survey: Sendable {
           }
         }
         let error = distance * (2 * view.relativeError) + bound
+        if volume.atlas == nil { surfaces.hit(end, error: error) }
         var s = 0.0
         while s < edge {
           let cell = Key(p + unit * s)
@@ -520,11 +537,21 @@ struct Survey: Sendable {
         }
         blocked.insert(hit)
         if !spin { hits.insert(hit) }
+        let matched = explained.contains(y * w + x)
         s = edge
         while s <= distance * (1 + 2 * view.relativeError) + bound {
           let cell = Key(p + unit * s)
           blocked.insert(cell)
-          if !spin { bands[cell] = min(bands[cell] ?? .infinity, error) }
+          if !spin {
+            bands[cell] = min(bands[cell] ?? .infinity, error)
+            if matched {
+              let offset = edge - ((cell.centre - p) * unit).sum()
+              let cut = BandFront(normal: unit, offset: offset)
+              fronts[cell] = fronts[cell]?.including(cut) ?? cut
+            } else {
+              full.insert(cell)
+            }
+          }
           s += Key.size * 0.5
         }
       }
@@ -563,11 +590,14 @@ struct Survey: Sendable {
     }
     for key in free where !blocked.contains(key) {
       volume.mark(key, solid: false, origin: origin, through: through[key])
+      if volume.state(key) == .free { surfaces.remove(key) }
       volume.weak.remove(key)
     }
     for key in candidates where !blocked.contains(key) { volume.agree(key, from: p) }
     for key in blocked {
-      volume.mark(key, solid: true, band: hits.contains(key) ? nil : bands[key])
+      volume.mark(
+        key, solid: true, band: hits.contains(key) ? nil : bands[key],
+        front: full.contains(key) ? nil : fronts[key])
     }
     volume.evidence.focus(near: p)
   }

@@ -15,6 +15,7 @@ struct RayOrigin: Sendable, Codable {
 
 private struct Recheck: Sendable, Codable {
   var fringe: Double?
+  var front: BandFront?
   var witnesses = [RayOrigin]()
 }
 
@@ -37,8 +38,12 @@ private struct Tile: Codable, Sendable {
     return b.open & k.bit != 0 ? 1 : b.solid & k.bit != 0 ? -1 : 0
   }
 
+  func front(_ k: Key) -> BandFront? {
+    rechecks[k.block * 64 + k.bit.trailingZeroBitCount]?.front
+  }
+
   mutating func vote(
-    _ k: Key, solid: Bool, band: Double?, origin: RayOrigin?, through: Double?
+    _ k: Key, solid: Bool, band: Double?, front: BandFront?, origin: RayOrigin?, through: Double?
   ) {
     let flag: UInt64 = 1 << k.block
     if clear & flag != 0 {
@@ -52,7 +57,12 @@ private struct Tile: Codable, Sendable {
     if solid {
       // Any endpoint or mesh hit dominates, in either arrival order.
       if let band, b.open & bit != 0 || rechecks[index]?.fringe != nil {
-        rechecks[index] = Recheck(fringe: min(band, rechecks[index]?.fringe ?? .infinity))
+        let old = rechecks[index]
+        var retained = front
+        if b.open & bit == 0 {
+          retained = front.flatMap { old?.front?.including($0) }
+        }
+        rechecks[index] = Recheck(fringe: min(band, old?.fringe ?? .infinity), front: retained)
       } else {
         rechecks[index] = nil
       }
@@ -159,8 +169,14 @@ struct Tiles: Sendable {
     failed.insert(id)
   }
 
+  func front(_ key: Key) -> BandFront? {
+    // Cold or failed pages lose the optional refinement, never the veto.
+    hot[key.tile]?.front(key)
+  }
+
   mutating func vote(
-    _ key: Key, solid: Bool, band: Double? = nil, origin: RayOrigin? = nil, through: Double? = nil
+    _ key: Key, solid: Bool, band: Double? = nil, front: BandFront? = nil,
+    origin: RayOrigin? = nil, through: Double? = nil
   ) {
     let id = key.tile
     if hot[id] == nil {
@@ -174,7 +190,7 @@ struct Tiles: Sendable {
       }
     }
     hot[id, default: Tile()].vote(
-      key, solid: solid, band: band, origin: origin, through: through)
+      key, solid: solid, band: band, front: front, origin: origin, through: through)
   }
 
   mutating func focus(near position: Point) {
