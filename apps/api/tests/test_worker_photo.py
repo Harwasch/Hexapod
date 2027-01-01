@@ -488,8 +488,16 @@ def test_the_worker_runs_the_recipe_and_publishes(
 
 
 @pytest.mark.parametrize(
-    ("params", "again"),
-    [({}, False), ({"photo": {"true_path": False}}, False), ({"photo": {"true_path": True}}, True)],
+    ("params", "shown", "again"),
+    [
+        ({}, None, False),
+        ({"photo": {"true_path": False}}, None, False),
+        ({"photo": {"true_path": True}}, None, True),
+        # A build that shows its finished model has better cameras; a quick one has not.
+        ({}, "finished", True),
+        ({}, "quick", False),
+        ({}, "another", False),
+    ],
 )
 def test_photos_on_a_corrected_path_measure_the_links_again(
     sessions: Any,
@@ -497,9 +505,10 @@ def test_photos_on_a_corrected_path_measure_the_links_again(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     params: dict[str, Any],
+    shown: str | None,
     again: bool,
 ) -> None:
-    from app.services import place_graph
+    from app.services import place_graph, scan_build
 
     asked: list[bool] = []
 
@@ -511,6 +520,8 @@ def test_photos_on_a_corrected_path_measure_the_links_again(
     job = Job(
         id=uuid4(), capture_id=uuid4(), recipe="photo-fullres", recipe_version="1", params=params
     )
+    surface = scan_build.Surface(uuid4() if shown == "another" else job.id, shown == "quick")
+    monkeypatch.setattr(scan_build, "shown_build", lambda *_: surface if shown else None)
     with sessions() as db:
         JobSupervisor(sessions, storage, cfg)._realign(db, job)
     assert asked == [again]
