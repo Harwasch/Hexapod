@@ -74,5 +74,8 @@ if __name__ == "__main__":
         "omit second station per wall",
         project([a for i, a in enumerate(v) if i % 4 < 2]),
     )
-    print("interrupt first four once, drop", project(v[4:]))
-    print("interrupt first four once, retry", project(v[4:] + v[:4]))
+    # Inject four consecutive interruptions after the first upper/lower
+    # sweep. Hold framing fixed and vary only the queue mutation.
+    print("four misses, clear queue", project(v[:2]))
+    print("four misses, discard only interrupted aims", project(v[:2] + v[6:]))
+    print("four misses, retry at tail", project(v[:2] + v[6:] + v[2:6]))
