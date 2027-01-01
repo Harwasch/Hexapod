@@ -1,6 +1,7 @@
 #pragma once
 #include "Patch.hpp"
 #include <deque>
+#include <iterator>
 #include <utility>
 
 namespace vision {
@@ -329,6 +330,63 @@ struct Window {
     }
   }
 
+  // Repeated edges can triangulate a distant point in isolation even
+  // with two baselines. Require another site within two grid steps at
+  // a compatible optical depth. Symmetry makes removal order independent.
+  static bool hasNeighbour(const float *z, int width, int height, int index) {
+    int x = index % width, y = index / width;
+    for (int j = std::max(0, y - 2); j <= std::min(height - 1, y + 2); ++j)
+      for (int i = std::max(0, x - 2); i <= std::min(width - 1, x + 2); ++i) {
+        int other = j * width + i;
+        if (other != index && std::abs(z[other] - z[index]) < .10 * std::min(z[other], z[index]))
+          return true;
+      }
+    return false;
+  }
+
+  // Predict parallax after compensating rotation. Include off-axis
+  // directions since forward motion gives zero shift at the centre.
+  static double parallax(const Observation &ref, const Observation &now, double distance) {
+    const auto &k = ref.image.k;
+    V translation = ref.pose.local(now.pose.p);
+    Rotation rotation = ref.pose.q.inverse() * now.pose.q;
+    double pixels = 0;
+    for (V ray : {V{0, 0, 1}, V{.45, 0, 1}, V{-.45, 0, 1}, V{0, .25, 1}, V{0, -.25, 1}}) {
+      V a = rotation * (ray * distance), b = a + translation;
+      if (std::min(a.z, b.z) < .25 * distance)
+        return 0;
+      pixels += std::sqrt(k.project(a).squared(k.project(b)));
+    }
+    return pixels / 5;
+  }
+
+  // Aim above the 14 and 7 pixel triangulation thresholds. Minimize
+  // fractional error so an excessively wide baseline also loses.
+  const Observation *reference(const Observation &now, double distance, double target, double floor,
+                               double lo, double hi, double rotation) const {
+    const Observation *best = nullptr;
+    double error = 1e10;
+    auto scan = [&](const auto &pool) {
+      for (const auto &ref : pool) {
+        double d = norm(ref.pose.p - now.pose.p);
+        if (d <= lo || d >= hi || now.time - ref.time > 8 ||
+            norm((ref.pose.q.inverse() * now.pose.q).v) >= rotation)
+          continue;
+        double pixels = parallax(ref, now, distance);
+        if (pixels < floor)
+          continue;
+        double e = std::abs(std::log(pixels / target));
+        if (e < error) {
+          best = &ref;
+          error = e;
+        }
+      }
+    };
+    scan(history);
+    scan(archive);
+    return best;
+  }
+
   double measure(Observation &now, float *out, int width, int height, double spinSigma,
                  double speedNoise = 0, double yawNoise = 0, const Image *raw = nullptr) {
     // Always give the live pair first refusal. Retry after two nominal
@@ -422,6 +480,7 @@ struct Window {
       possible.assign(width * height, 0);
       supported.resize(width * height);
     }
+    std::vector<std::pair<int, double>> distant;
     double variance = 0;
     // Two poses carry spin-scale error. Shared calibration bias cannot
     // be divided by the number of successful patch matches.
@@ -429,35 +488,52 @@ struct Window {
     const double duration = now.time - far->time;
     const double translation = speedNoise * std::sqrt(0.1 * duration) / baseline;
     const double anglePixels = yawNoise * std::sqrt(duration) * k.fx;
-    // A silhouette can support optical flow even when no voxel can
-    // be cleared. Retry sparse maps on complementary pixels and fresh
-    // exposures, without feeding extra points into pose refinement.
-    for (int pass = 0; pass < 4; pass++) {
-      // On a turning camera a long baseline can strongly foreshorten
-      // a nearby surface. Retry unfilled pixels on a shorter pair without
-      // adding landmarks or changing the broad-view baselines.
+    // Two checkerboards per pair. Keep live tracks and near warnings
+    // first. In a sparse picture, fill holes with pairs selected for
+    // successively longer ranges. Never replace an accepted reading.
+    constexpr double distances[] = {3, 6, 12, 24};
+    const Observation *primary = far, *secondary = near;
+    for (int pass = 0; pass < 4 + 2 * int(std::size(distances)); ++pass) {
       const bool extra = pass >= 2;
+      const bool targeted = pass >= 4;
+      if (extra && (field || !publish))
+        break;
       if (pass == 2) {
-        if (field || !publish || mid <= .10)
-          break;
-        far = near;
+        // Foreshortening may defeat the long pair on a nearby surface.
+        far = secondary;
         near = nullptr;
         double best = .05;
-        for (auto &ref : history) {
+        for (const auto &ref : history) {
           double d = norm(ref.pose.p - now.pose.p);
           if (d > best && d < mid * .78 && norm((ref.pose.q.inverse() * now.pose.q).v) < .18) {
             best = d;
             near = &ref;
           }
         }
-        if (!near)
+        if (mid <= .10 || !near) {
+          ++pass;
+          continue;
+        }
+      }
+      const double distance = targeted ? distances[(pass - 4) / 2] : 0;
+      if (targeted) {
+        if (count >= 64)
           break;
+        if (pass % 2 == 0) {
+          far = reference(now, distance, 20, 10, .10, 3, .21);
+          near = far ? reference(now, distance, 13, 7, .05, .78 * norm(far->pose.p - now.pose.p), .18)
+                     : nullptr;
+          if (!near || (far == primary && near == secondary)) {
+            ++pass;
+            continue;
+          }
+        }
       }
       const bool addTracks = !extra && augment && tracked < 16;
       const bool depthOnly = !field && !addTracks;
       // On the shorter retry keep the original ten-pixel floor.
       // A close object can change scale too much on the long pair.
-      const double pixelLimit = extra ? 1. / 10 : 1. / 14;
+      const double pixelLimit = extra && !targeted ? 1. / 10 : 1. / 14;
       if (depthOnly && !publish)
         break;
       for (int y = 0; y < height; y++)
@@ -517,6 +593,17 @@ struct Window {
               ++strong;
             }
             const double range = z * norm(r);
+            // A longer search has more chances to find a false peak.
+            // Require agreement at the centre and across the dense core.
+            if (targeted) {
+              if (range < .5 * distance || range > 2 * distance)
+                continue;
+              if (!a.sameCentre(now.image, p) || !b.sameCentre(now.image, p))
+                continue;
+              Patch core(now.image, p, .5);
+              if (!a.supports(core, .80, 1) || !b.supports(core, .80, 1))
+                continue;
+            }
             const bool valid = a.agrees(b, now.image, p, patch, range, std::abs(v - u) / u, quality,
                                         sa <= pixelLimit);
             // A shorter pair cannot silently replace a nearer doubtful
@@ -528,12 +615,22 @@ struct Window {
               continue;
             }
             possible[index] = 0;
+            if (range > 4)
+              distant.emplace_back(index, var);
           }
           variance += var;
           out[index] = float(z);
           count++;
         }
     }
+    // Beyond four metres, reject isolated returns from any pair.
+    // Keep the grid uncertainty over exactly the retained readings.
+    for (const auto &[index, var] : distant)
+      if (!hasNeighbour(out, width, height, index)) {
+        out[index] = 0;
+        variance -= var;
+        --count;
+      }
     if (tracked >= 16)
       lastTracks = now.time;
     if (publish)

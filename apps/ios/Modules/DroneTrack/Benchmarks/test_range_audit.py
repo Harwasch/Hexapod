@@ -6,6 +6,13 @@ from range_audit import intersections, score
 
 
 class RangeAudit(unittest.TestCase):
+    def test_bounded_sloping_ground(self):
+        boxes = np.array([[[-2, -1, -2], [2, 0, 2]]])
+        rays = np.array([[1, -1, 0], [0, -1, 3], [0, 0, 1]])
+        t, ids = intersections(boxes, [0, 1, 0], rays, slope=.25)
+        np.testing.assert_equal(t, [.8, np.inf, np.inf])
+        np.testing.assert_equal(ids, [0, -1, -1])
+
     def test_parallel(self):
         boxes = np.array([[[0, 0, 2], [1, 1, 3]], [[-1, -1, 1], [-.5, 1, 2]]])
         t, ids = intersections(boxes, [0, 0, 0], np.array([[0, 0, 1], [0, 1, 0]]))

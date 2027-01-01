@@ -55,7 +55,45 @@ void pausedAfterTranslation() {
   assert(std::count_if(depth, depth + 64 * 36, [](float d) { return d > 0; }) == 0);
 }
 
+void distantPlane() {
+  Window window;
+  constexpr double metres = 12;
+  // Translation parallel to the image plane. The live pair sees only
+  // four and two pixels of disparity. An earlier pair resolves the plane.
+  for (int shift : {20, 13, 4, 2}) {
+    auto ref = view(shift, 0, 0);
+    ref.pose.p.x = shift * metres / 264;
+    ref.time = 4 - shift * .1;
+    if (shift > 4)
+      window.retire(ref);
+    else
+      window.append(ref);
+  }
+  auto now = view(0, 0, 0);
+  now.time = 4;
+  window.lastDepth = 3.6;
+  float depth[64 * 36] = {};
+  double sigma = window.measure(now, depth, 64, 36, .012);
+  assert(sigma > 0 && sigma <= .10);
+  assert(std::count_if(depth, depth + 64 * 36, [](float z) { return std::abs(z - metres) < 1; }) >=
+         16);
+  assert(now.points.empty());
+}
+
+void distantSupport() {
+  float z[7 * 5] = {};
+  z[13] = 14;
+  z[14] = 14; // Adjacent in storage, across the image in the grid.
+  z[12] = 4;
+  assert(!Window::hasNeighbour(z, 7, 5, 13));
+  z[18] = 13.5;
+  assert(Window::hasNeighbour(z, 7, 5, 13));
+  assert(Window::hasNeighbour(z, 7, 5, 18));
+}
+
 int main() {
+  distantSupport();
+  distantPlane();
   pausedAfterTranslation();
   for (int span : {5, 12, 80}) {
     int inside = 0, covered = 0, tentative = 0;
