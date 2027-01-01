@@ -439,9 +439,9 @@ private struct PadMap: FreeSpace {
     bank.insert(key)
   }
   #expect(bank.entries.count == 6)
-  let camera = try #require(bank.entries.first?.key.depth.camera)
+  let camera = try #require(bank.entries.first?.camera)
   #expect(bank.closest(to: camera, target: .zero, radius: 0.25, since: 0,
-    before: 10)?.key.depth.camera == camera)
+    before: 10)?.camera == camera)
   #expect(bank.closest(to: camera, target: .zero, radius: 0.25, since: 9, before: 10) == nil)
   key.picture.time = 9
   bank.insert(key, verified: LandingSurface(source: .spin, centre: .zero, halfWidth: 0.3,
@@ -552,4 +552,42 @@ private struct PadMap: FreeSpace {
   #expect(see(3, -0.13, 0.023, 1.02, 0) == nil)
   #expect(see(4, -0.13, 0.023, 1.02, 0.2) == nil)
   #expect(see(5, -0.12, 0.022, 1.019, 0.2) == 1.4)
+}
+
+@Test func groundReferencesPreferTheStoppedClimbWithoutInventingDepth() throws {
+  let f = GroundTest(shift: 1, seed: 411)
+  var second = f.old
+  second.picture.time = 0.2
+  second.depth.time = 0.2
+  let scan = SpinScan(vertices: [], triangles: [], keyframes: [f.old, second],
+    launch: Pose(position: .zero, rotation: [0, 0, 0, 1]))
+  var check = LandingCheck(scan: scan, hardRangeLimit: 0.012)
+  var unsupported = LandingCheck(scan: scan)
+  var camera = f.old.depth.camera
+  camera.position.y = 2.2
+  var picture = f.frame
+  picture.time = 6
+  let pose = PoseEstimate(time: 6, state: .locked, body: camera, camera: camera,
+    velocity: .zero, error: 0.01, confidence: 0.9)
+  let info = Telemetry(receivedAt: 6, flight: .flying)
+  #expect(!unsupported.learnClimb(picture, pose: pose, telemetry: info, since: 1))
+  var moving = pose
+  moving.velocity = [0, 0.2, 0]
+  #expect(!check.learnClimb(picture, pose: moving, telemetry: info, since: 1))
+  var uncertain = pose
+  uncertain.error = 0.02
+  #expect(!check.learnClimb(picture, pose: uncertain, telemetry: info, since: 1))
+  var wrong = pose
+  wrong.camera?.rotation = [0, 0, 0, 1]
+  #expect(!check.learnClimb(picture, pose: wrong, telemetry: info, since: 1))
+  #expect(check.learnClimb(picture, pose: pose, telemetry: info, since: 1))
+  picture.luma[2] = 0
+  #expect(!check.learnClimb(picture, pose: pose, telemetry: info, since: 1))
+  var bank = GroundReferences()
+  bank.insert(.init(picture: picture, camera: camera, bound: 0.03, depth: nil, verified: nil))
+  bank.insert(f.old, verified: LandingSurface(source: .spin, centre: .zero, halfWidth: 0.4,
+    error: 0.01, slope: 0, relief: 0, clearThrough: 2, minimumReturns: 2))
+  let chosen = try #require(bank.closest(to: f.old.depth.camera, target: .zero,
+    radius: 0.3, since: 0, before: 7))
+  #expect(chosen.picture.time == 6 && chosen.depth == nil)
 }

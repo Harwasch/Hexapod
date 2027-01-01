@@ -25,7 +25,8 @@ public struct LandingCheck: Sendable {
   public mutating func learn(_ frame: CameraFrame, depth: DepthView, pose: PoseEstimate,
     telemetry: Telemetry, since start: Double)
   {
-    guard telemetry.flight == .takingOff, (0...4).contains(frame.time - start),
+    guard sortie != start, !references.entries.contains(where: { $0.depth == nil && $0.picture.time >= start }),
+      telemetry.flight == .takingOff, (0...4).contains(frame.time - start),
       abs(frame.time - telemetry.receivedAt) <= 0.15, pose.time == frame.time,
       pose.preciseCameraLock(), let p = pose.body?.position,
       hypot(p.x - home.x, p.z - home.z) + pose.positionBound(age: 0) <= 0.15,
@@ -34,6 +35,28 @@ public struct LandingCheck: Sendable {
       (0...0.05).contains(depth.relativeError), frame.lens.calibrated, depth.lens.calibrated
     else { return }
     references.insert(.init(picture: frame, depth: depth))
+  }
+
+  /// The spin already measured support. A hover need not produce stereo
+  /// depth. Freeze the first stopped, downward picture before any approach.
+  @discardableResult
+  public mutating func learnClimb(_ frame: CameraFrame, pose: PoseEstimate,
+    telemetry: Telemetry, since start: Double) -> Bool
+  {
+    guard sortie != start, start >= 0, (0...8).contains(frame.time - start),
+      telemetry.flight == .takingOff || telemetry.flight == .flying,
+      abs(frame.time - telemetry.receivedAt) <= 0.15, pose.time == frame.time,
+      pose.preciseCameraLock(), let camera = pose.camera, camera.isDownward,
+      let p = pose.body?.position, let v = pose.velocity, (v * v).sum() <= 0.01,
+      let y = pad?.height(at: home), (2.0...2.25).contains(camera.position.y - y),
+      frame.lens.calibrated, frame.lens.checked(frame.width, frame.height, count: frame.luma.count) != nil
+    else { return false }
+    let bound = pose.positionBound(age: 0)
+    guard bound <= 0.05, hypot(p.x - home.x, p.z - home.z) + bound <= 0.15,
+      !references.entries.contains(where: { $0.depth == nil && $0.picture.time >= start })
+    else { return false }
+    references.insert(.init(picture: frame, camera: camera, bound: bound, depth: nil, verified: nil))
+    return true
   }
 
   public struct Assessment: Sendable {
@@ -91,7 +114,7 @@ public struct LandingCheck: Sendable {
       switch view.surface.source {
       case .spin: original = true
       case .depth(let stamp):
-        original = references.entries.contains { $0.verified == nil && $0.key.depth.time == stamp }
+        original = references.entries.contains { $0.verified == nil && $0.picture.time == stamp }
       }
       if original {
         references.insert(.init(picture: frame, depth: d), verified: view.surface)
@@ -130,19 +153,27 @@ public struct LandingCheck: Sendable {
     let target = camera.isDownward ? p : SIMD3(home.x, p.y, home.z)
     let prior = references.closest(to: camera, target: target, radius: r + 0.05,
       since: start, before: frame.time)
-    func cost(_ key: SpinScan.Keyframe) -> Double {
-      let q = key.depth.camera
+    func cost(_ q: Pose) -> Double {
       let d = q.position - camera.position
       return (d * d).sum() + 8 * (1 - abs((q.rotation * camera.rotation).sum()))
     }
-    let original = (similar.isEmpty ? spin : similar).min { cost($0) < cost($1) }
-    let flight = prior.map { cost($0.key) <= (original.map(cost) ?? .infinity) } ?? false
-    guard let key = flight ? prior?.key : original,
-      let drift = key.depth.positionBound, (0...0.05).contains(drift)
-    else { return Assessment(.noReference) }
+    let original = (similar.isEmpty ? spin : similar).min {
+      cost($0.depth.camera) < cost($1.depth.camera)
+    }
+    let flight = prior.map { item in
+      item.verified == nil || cost(item.camera) <= (original.map { cost($0.depth.camera) } ?? .infinity)
+    } ?? false
+    let key: GroundReferences.Entry
+    if flight, let prior { key = prior }
+    else if let old = original, let bound = old.depth.positionBound {
+      key = .init(picture: old.picture, camera: old.depth.camera, bound: bound,
+        depth: old.depth, verified: nil)
+    } else { return Assessment(.noReference) }
+    let drift = key.bound
+    guard (0...0.05).contains(drift) else { return Assessment(.noReference) }
     let width = r + 0.05 + drift
     let shaft = map.landingShaft(at: target, halfExtents: .init(repeating: width))
-    let support = flight ? nil : pad
+    let support = key.verified == nil ? pad : nil
     let y: Double
     if let height = support?.height(at: target) { y = height }
     else if case .clear(let height, _) = shaft { y = height }
@@ -168,8 +199,10 @@ public struct LandingCheck: Sendable {
     if case .blocked = shaft { return outcome(.blocked, provisional) }
     guard y.isFinite else { return Assessment(.uncertainDepth) }
     let measured = support?.surface(centre: centre, width: width, top: p.y + width)
-    let single = support == nil ? Self.measure(key.depth, centre: centre, width: width, top: p.y + width,
-      source: flight ? .depth(key.depth.time) : .spin) : nil
+    let single = support == nil ? key.depth.flatMap {
+      Self.measure($0, centre: centre, width: width, top: p.y + width,
+        source: flight ? .depth($0.time) : .spin)
+    } : nil
     guard let surface = measured ?? single
     else { return outcome(.uncertainDepth, provisional) }
     var vertical = drift + surface.error + surface.relief + 0.04
@@ -184,7 +217,7 @@ public struct LandingCheck: Sendable {
       else { return outcome(.unknownShaft, vertical) }
     case .blocked: return outcome(.blocked, vertical)
     }
-    inspection = Self.inspect(frame, pose: pose, now: now, reference: key, surface: surface,
+    inspection = Self.inspect(frame, pose: pose, now: now, entry: key, surface: surface,
       drift: drift, pad: measured == nil ? nil : support)
     if let aligned = inspection.aligned, let fit = inspection.match {
       projection.camera = aligned
@@ -221,29 +254,45 @@ public struct LandingCheck: Sendable {
     reference: SpinScan.Keyframe, surface s: LandingSurface, drift: Double,
     pad: SpinPad? = nil) -> Inspection
   {
-    let old = reference.picture, d = reference.depth
+    guard let bound = reference.depth.positionBound else { return Inspection() }
+    return inspect(frame, pose: pose, now: now, entry: .init(picture: reference.picture,
+      camera: reference.depth.camera, bound: bound, depth: reference.depth, verified: nil),
+      surface: s, drift: drift, pad: pad)
+  }
+
+  static func inspect(_ frame: CameraFrame, pose: PoseEstimate, now: Double,
+    entry: GroundReferences.Entry, surface s: LandingSurface, drift: Double,
+    pad: SpinPad? = nil) -> Inspection
+  {
+    let old = entry.picture, bound = entry.bound
     let age = now - frame.time
     let window = pose.positionBound(age: age) + drift + 0.025
     guard (0...0.15).contains(age), pose.time == frame.time, pose.preciseCameraLock(age: age),
-      let camera = pose.camera, camera.canSeeGround, d.camera.canSeeGround,
+      let camera = pose.camera, camera.canSeeGround, entry.camera.canSeeGround,
       (s.centre * s.centre).sum() < 1e8,
       (0.15...3).contains(camera.position.y - s.centre.y),
-      (0.15...3).contains(d.camera.position.y - s.centre.y),
+      (0.15...3).contains(entry.camera.position.y - s.centre.y),
       (0.05...1).contains(s.halfWidth), (0...0.1).contains(s.relief), (0...0.05).contains(s.error),
-      old.time >= 0, old.time == d.time, old.time < frame.time, old.luma != frame.luma,
-      let bound = d.positionBound, (0...0.05).contains(bound), drift >= bound, window <= 0.40,
-      (0...0.1).contains(d.relativeError), frame.lens.calibrated, old.lens.calibrated, d.lens.calibrated,
+      old.time >= 0, old.time < frame.time, old.luma != frame.luma,
+      (0...0.05).contains(bound), drift >= bound, window <= 0.40,
+      frame.lens.calibrated, old.lens.calibrated,
       let live = frame.lens.checked(frame.width, frame.height, count: frame.luma.count),
-      let prior = old.lens.checked(old.width, old.height, count: old.luma.count),
-      let grid = d.lens.checked(d.width, d.height, count: d.metres.count)
+      let prior = old.lens.checked(old.width, old.height, count: old.luma.count)
     else { return Inspection() }
+    var grid = prior
+    if let d = entry.depth {
+      guard d.time == old.time, (0...0.1).contains(d.relativeError), d.lens.calibrated,
+        let lens = d.lens.checked(d.width, d.height, count: d.metres.count)
+      else { return Inspection() }
+      grid = lens
+    } else if pad == nil { return Inspection() }
     if case .depth(let stamp) = s.source, stamp != old.time { return Inspection() }
     var pixels = [UInt8](repeating: 0, count: frame.luma.count)
     let c = DTVec(x: s.centre.x, y: s.centre.y, z: s.centre.z)
     let origin = pad?.origin ?? .zero
     let colour = frame.rgb?.count == frame.luma.count * 3 && old.rgb?.count == old.luma.count * 3
     var result = Inspection()
-    let fit = dt_pad_search(live, camera.padPose, frame.luma, prior, d.camera.padPose, old.luma,
+    let fit = dt_pad_search(live, camera.padPose, frame.luma, prior, entry.camera.padPose, old.luma,
       c, s.halfWidth, window)
     guard fit.error > 0 else {
       result.statistics.failure = 4
@@ -261,8 +310,8 @@ public struct LandingCheck: Sendable {
       result.statistics.failure = 2
       return result
     }
-    let stats = dt_ground(live, q, frame.luma, prior, d.camera.padPose, old.luma,
-      grid, d.metres, bound, d.relativeError, c, s.halfWidth, s.relief + s.error + uncertainty,
+    let stats = dt_ground(live, q, frame.luma, prior, entry.camera.padPose, old.luma,
+      grid, entry.depth?.metres ?? [], bound, entry.depth?.relativeError ?? 0, c, s.halfWidth, s.relief + s.error + uncertainty,
       fit, region.edges,
       DTVec(x: origin.x, y: origin.y, z: origin.z), pad == nil ? 0 : Int32(SpinPad.side),
       SpinPad.step, pad?.intervals ?? [], &pixels, frame.rgb ?? [], old.rgb ?? [],

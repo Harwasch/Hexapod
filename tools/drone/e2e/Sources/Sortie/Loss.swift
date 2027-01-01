@@ -402,8 +402,13 @@ final class LossFlight {
       profile: drone.profile)
     #if !SORTIE_NO_GROUND
       if let frame = arriving?.frame, let launch, result != nil {
-        if let submitted, let paired = arriving?.row.telemetry {
-          ground?.learn(frame, depth: submitted, pose: latest, telemetry: paired, since: launch)
+        if let paired = arriving?.row.telemetry, !seekingPad,
+          wish.phase != .land, wish.phase != .done, wish.phase != .goHome
+        {
+          ground?.learnClimb(frame, pose: latest, telemetry: paired, since: launch)
+          if let submitted {
+            ground?.learn(frame, depth: submitted, pose: latest, telemetry: paired, since: launch)
+          }
         }
         if seekingPad || wish.phase == .land || wish.phase == .done || wish.phase == .goHome
           || state.telemetry.flight == .landing
