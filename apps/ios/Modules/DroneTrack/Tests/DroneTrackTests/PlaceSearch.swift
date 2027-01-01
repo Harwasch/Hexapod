@@ -83,6 +83,8 @@ private func attacks(_ tracker: isolated DroneTracker) async throws {
     tracker, "equal support, last slice", Array(repeating: scan, count: 4).flatMap { $0 } + twin,
     query)
   for i in twin.indices {
+    // Reflect the scan path as well, so the mirror has consistent parallax.
+    twin[i].depth.camera.position.x = 4 - scan[i].depth.camera.position.x
     for y in 0..<270 {
       twin[i].picture.luma[y * 480..<(y + 1) * 480].reverse()
       twin[i].depth.metres[y * 480..<(y + 1) * 480].reverse()

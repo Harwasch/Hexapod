@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Recreate just the distance overlay of the real benchmark. No diagnostics,
+# survey replay, other worktree, or writes to either input module.
+set -euo pipefail
+root="$1"
+rev="$2"
+mkdir -p "$root"
+git archive "$rev" apps/ios/Modules/{DroneTrack,DroneKit} | tar -x -C "$root"
+sourcefile="$root/overlay.py"
+git show 74e7bade8:tools/drone/real/compose.py | sed -e 's/^ROOT = .*/ROOT = Path.cwd()/' \
+  -e '/^def prepare(/,/^    cpp =/c\def prepare(src, depth):\n    cpp = src / "CTracking"' \
+  -e '/^    insert($/,/^    # Import the corresponding/c\    # Keep production publication without additional logging.' \
+  -e '/^    volume =/,$d' > "$sourcefile"
+cat >> "$sourcefile" <<'PY'
+import sys
+prepare(Path(sys.argv[1]), "b0046a143")
+PY
+modules="$root/apps/ios/Modules"
+mkdir -p "$root/sources"
+for dir in CTracking DroneTrack DroneKit; do
+  target=DroneTrack
+  if [[ $dir == DroneKit ]]; then target=DroneKit; fi
+  ln -sfn "$modules/$target/Sources/$dir" "$root/sources/$dir"
+done
+python3 -B "$sourcefile" "$root/sources"
+MODULES="$modules" "$(dirname "$0")/replay" "$root/program"
