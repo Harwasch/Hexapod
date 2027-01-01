@@ -345,7 +345,7 @@ def test_a_corrected_path_asks_for_photos_of_its_own(
     reports: list[bool],
     queued: bool,
 ) -> None:
-    from app.services import scan_build
+    from app.services import jobs, scan_build
 
     _, _, frames = scan_files
     _, scan = place(db, frames)
@@ -374,6 +374,24 @@ def test_a_corrected_path_asks_for_photos_of_its_own(
         )
     db.commit()
     assert scan_build.needs_photos(db, scan) is queued
+    # Until the photos have followed, a link made on them is unsure by the path's error.
+    assert scan_build.path_pending(db, scan) is queued
+    job.status = jobs.ACTIVE_STATUSES[0]
+    db.commit()
+    assert scan_build.path_pending(db, scan)
+    job.status = RunStatus.COMPLETE
+    db.add(
+        Job(
+            id=uuid4(),
+            capture_id=scan.capture_id,
+            recipe="photo-fullres",
+            recipe_version="1",
+            params={},
+            status=RunStatus.COMPLETE,
+        )
+    )
+    db.commit()
+    assert not scan_build.path_pending(db, scan)
 
 
 def test_only_a_scan_that_lacks_photos_queues_them(
@@ -467,6 +485,35 @@ def test_the_worker_runs_the_recipe_and_publishes(
     assert not [k for k in layer if k.startswith(f"kf:{scan.sensor_id}:1")]
     finished = db.get(Capture, capture.id)
     assert finished is not None and finished.status.value == "complete"
+
+
+@pytest.mark.parametrize(
+    ("params", "again"),
+    [({}, False), ({"photo": {"true_path": False}}, False), ({"photo": {"true_path": True}}, True)],
+)
+def test_photos_on_a_corrected_path_measure_the_links_again(
+    sessions: Any,
+    storage: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    params: dict[str, Any],
+    again: bool,
+) -> None:
+    from app.services import place_graph
+
+    asked: list[bool] = []
+
+    def realign_capture(*_: Any, again: bool) -> None:
+        asked.append(again)
+
+    monkeypatch.setattr(place_graph, "realign_capture", realign_capture)
+    cfg = config(tmp_path, recipe_dir=PIPELINE / "recipes", impl_modules=())
+    job = Job(
+        id=uuid4(), capture_id=uuid4(), recipe="photo-fullres", recipe_version="1", params=params
+    )
+    with sessions() as db:
+        JobSupervisor(sessions, storage, cfg)._realign(db, job)
+    assert asked == [again]
 
 
 def test_a_refusal_dead_letters_the_job_and_keeps_the_live_layer(
