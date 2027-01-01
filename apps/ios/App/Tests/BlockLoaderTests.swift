@@ -7,8 +7,9 @@ import Testing
   #expect(BlockLoader.ceiling(available: 100, held: 10) == 44)
   #expect(BlockLoader.ceiling(available: .max, held: .max) == 448 << 20)
   let root = try blockFloor(0)[0]
-  #expect(root.residentBytes == 351_526)
-  #expect(root.readBytes == root.residentBytes + 4)
+  #expect(root.pictures.first?.levels == 349_552)
+  #expect(root.residentBytes == 2_000 + 349_552 + 65_536)
+  #expect(root.readBytes == root.residentBytes + 16 + 2_000 + 2 * 349_552)
   let h = try BlockHarness(depth: 0, ceiling: root.readBytes - 1)
   defer { h.clean() }
   try await h.index()
@@ -21,7 +22,7 @@ import Testing
 }
 
 @Test func blockLoaderCountsStandingAndCancelledPreparationsUntilActuallyRemoved() async throws {
-  let cost = try blockFloor(0)[0].readBytes
+  let block = try blockFloor(0)[0], cost = block.readBytes
   let h = try BlockHarness(depth: 1, ceiling: cost * 5)
   defer { h.clean() }
   try await h.index()
@@ -37,24 +38,25 @@ import Testing
   #expect(root.ticket.key.id == 0 && first.draw.isEmpty)
   #expect(await h.loader.refresh().prepare == nil)
   await h.loader.standing(root.ticket)
-  #expect(await h.loader.bytes == cost * 5 - 4)
+  #expect(await h.loader.bytes == cost * 4 + block.residentBytes)
   let next = await h.loader.refresh()
   #expect(next.draw == [root.ticket])
   let preparing = try #require(next.prepare)
   let warning = await h.loader.memoryWarning()
   #expect(warning.draw == [root.ticket])
   #expect(warning.remove == [preparing.ticket])
-  #expect(await h.loader.bytes == cost * 2 - 4)
+  #expect(await h.loader.bytes == cost + block.residentBytes)
   let smaller = await h.loader.memoryWarning()
   #expect(smaller.remove == [preparing.ticket])
-  #expect(await h.loader.bytes == cost * 2 - 4)
+  #expect(await h.loader.bytes == cost + block.residentBytes)
   await h.loader.standing(preparing.ticket)
   await h.loader.removed(preparing.ticket)
-  #expect(await h.loader.bytes == cost - 4)
+  #expect(await h.loader.bytes == block.residentBytes)
+  #expect(await h.loader.memoryWarning().draw == [root.ticket])
   let last = await h.loader.memoryWarning()
   #expect(last.remove == [root.ticket])
   #expect(last.levelZero == [0] && last.draw.isEmpty)
-  #expect(await h.loader.bytes == cost - 4)
+  #expect(await h.loader.bytes == block.residentBytes)
   await h.loader.removed(root.ticket)
   #expect(await h.loader.bytes == 0)
   await h.loader.close()
@@ -259,7 +261,7 @@ import Testing
 }
 
 @Test func blockLoaderDropsEarlyChildrenWhenTheRootNoLongerFits() async throws {
-  let h = try BlockHarness(depth: 1, ceiling: 8 << 20, rootGPU: 3_000_000)
+  let h = try BlockHarness(depth: 1, ceiling: 16 << 20, rootGPU: 3_000_000)
   defer { h.clean() }
   try await h.index()
   _ = await h.loader.refresh()

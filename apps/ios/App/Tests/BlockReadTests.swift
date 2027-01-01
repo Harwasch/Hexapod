@@ -163,3 +163,33 @@ import Testing
   #expect(await h.loader.indexes[0]?.count == h.blocks.count)
   await h.loader.close()
 }
+
+@Test func blockReadSharesConnectionsButKeepsResponsesAndCancellationSeparate() async throws {
+  let h = try BlockHarness()
+  defer { h.clean() }
+  let session = BlockRange.session
+  #expect(session.configuration.urlCache == nil && !session.configuration.httpShouldSetCookies)
+  #expect(session.delegateQueue.maxConcurrentOperationCount == 1)
+  let delegate = try #require(session.delegate as? BlockRange.Forwarder)
+  let range = BlockRange(feed: h.feed, version: 12, start: 55, lengths: [2, 2])
+  let a = session.dataTask(with: range.request), b = session.dataTask(with: range.request)
+  let (first, rejected) = AsyncThrowingStream<BlockRange.Reply, any Error>.makeStream()
+  let (second, accepted) = AsyncThrowingStream<BlockRange.Reply, any Error>.makeStream()
+  let left = BlockRange.Receiver(range, rejected), right = BlockRange.Receiver(range, accepted)
+  defer { withExtendedLifetime((left, right)) {} }
+  a.delegate = left
+  b.delegate = right
+  let url = try #require(range.request.url)
+  let whole = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+  delegate.urlSession(session, dataTask: a, didReceive: whole) { #expect($0 == .cancel) }
+  a.cancel()
+  let partial = try #require(HTTPURLResponse(url: url, statusCode: 206, httpVersion: nil,
+    headerFields: ["Content-Range": "bytes 55-58/90"]))
+  delegate.urlSession(session, dataTask: b, didReceive: partial) { #expect($0 == .allow) }
+  delegate.urlSession(session, dataTask: b, didReceive: Data([1, 2, 3, 4]))
+  delegate.urlSession(session, task: b, didCompleteWithError: nil)
+  b.cancel()
+  var bad = first.makeAsyncIterator(), good = second.makeAsyncIterator()
+  await #expect(throws: URLError.self) { _ = try await bad.next() }
+  #expect(try await good.next()?.parts == [Data([1, 2]), Data([3, 4])])
+}

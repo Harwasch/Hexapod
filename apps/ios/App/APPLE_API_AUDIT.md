@@ -774,3 +774,40 @@ No plist, entitlement, framework dependency or package change.
 - Phone USDZ output comes from [PhotogrammetrySession.modelFile](<https://developer.apple.com/documentation/realitykit/photogrammetrysession/request/modelfile(url:detail:geometry:)>) (iOS 17).
   Its documented interface gives no guarantee about room-facing winding.
   A phone result remains double-sided even when it replaces a failed cloud download.
+
+## Place viewer detail (iOS 26, Swift 6)
+
+- [URLSessionTask.delegate](https://developer.apple.com/documentation/foundation/urlsessiontask/delegate)
+  selects the task delegate. The header decision is documented on
+  [URLSessionDataDelegate](<https://developer.apple.com/documentation/foundation/urlsessiondatadelegate/urlsession(_:datatask:didreceive:completionhandler:)>).
+  Use [URLSession](https://developer.apple.com/documentation/foundation/urlsession).dataTask(with:)
+  without a completion handler. One ephemeral URLSession has a serial delegate queue,
+  no URL cache, credential store or cookies. Its delegate can also forward redirects,
+  response disposition, data and completion to the receiver on each task. Check routing,
+  connection reuse, cancellation and rejection of a 200 before its body on Darwin.
+- [SCNView](https://developer.apple.com/documentation/scenekit/scnview) supplies pointOfView,
+  bounds and contentScaleFactor. Observe bounds with NSObject.observe and release the
+  NSKeyValueObservation at close. Use SCNNode.simdWorldTransform and SCNCamera.fieldOfView
+  with projectionDirection for the orbit's symmetric perspective. Check first layout,
+  rotation, projection and hitTest with SCNHitTestOption.ignoreHiddenNodes on a phone.
+- SCNGeometry.sources(for:), elements, SCNGeometrySource.data and SCNGeometryElement
+  data, primitiveType, primitiveCount and bytesPerIndex allow checking triangles and
+  rebuilding SCNGeometry with owned indices. Check SCNMaterial.diffuse.contents against
+  [MTLTexture](https://developer.apple.com/documentation/metal/mtltexture) width, height,
+  pixelFormat and [allocatedSize](https://developer.apple.com/documentation/metal/mtlresource/allocatedsize).
+  Verify real ETC2, EAC and ASTC allocations, mipmaps and cutaway on device.
+- MTLCreateSystemDefaultDevice and SCNRenderer.prepare(_:shouldAbortBlock:) run off
+  MainActor on detached nodes. Set lightingModel, cullMode and isDoubleSided before
+  preparation. After handoff only MainActor edits nodes. SCNTransaction.begin,
+  disableActions, completionBlock and commit group isHidden, addChildNode and
+  removeFromParentNode changes. Check transaction completion without animation,
+  renderer retention, hit testing, shader reuse and GPU release on device.
+  DispatchGroup.enter, leave and notify delay replacement until the old nodes retire.
+- os_proc_available_memory at open and UIApplication.didReceiveMemoryWarningNotification
+  set the budget. NotificationCenter.addObserver on the main queue also handles
+  didEnterBackgroundNotification and didBecomeActiveNotification. Check applicationState
+  on attachment and removeObserver on dismantle. Exercise interruptions during reads,
+  GLTFKit2 loading and renderer preparation.
+- Linux checked the changed viewer paths against local Swift 6 stubs, offline.
+  Xcode must verify the Objective-C imports, KVO, selectors, SDK isolation and
+  Sendable annotations, GLTFAsset.load with Data, and the complete SwiftUI body.

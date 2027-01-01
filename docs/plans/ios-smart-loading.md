@@ -43,3 +43,26 @@ Reference (branch `claude/feat-smart-loading`, read it first): `apps/web/src/sce
   a fake fetch and random camera path, lost reads retried, cancelled reads not counted.
 - iOS-only code type-checks as far as this machine allows; list what only a Mac can prove.
 - All existing Linux tests of the app pass.
+
+## iPhone implementation
+
+GLTFKit2 0.5.9 ships meshopt, quantization and Basis support. On iPhone its KTX2
+path puts a Metal texture straight into the diffuse material. UASTC becomes ASTC
+4×4. ETC1S uses the ETC1 RGB subset of ETC2 when opaque and ETC2 with EAC alpha
+otherwise. No extra decoder. Check the producer's indexed float mesh and KTX2
+atlas, actual triangles, dimensions, compressed format and Metal allocation.
+Bounds allow 2 mm for rounding plus up to 5 cm of the stated simplification error.
+A bad block leaves its parent or level 0 visible.
+
+Level 0 stays resident. After it loads, detail gets 40% of available memory,
+capped at 448 MiB, halved on each warning. Count geometry twice for CPU and GPU,
+and 16 bytes per 4×4 tile at every mip plus 64 KiB per texture for layout.
+Opaque ETC uses only 8 bytes per tile. Until preparation ends, also reserve four
+file lengths for GLB, BIN, image and KTX input, two geometry copies for meshopt
+and packing, and two mip chains for inflation and transcoding. Prepare one block
+at a time. Choose at most 10 times a second, aiming at 2 pixels with scale capped at 2.
+
+Xcode must check the SDK imports. A phone must confirm real peak memory,
+texture layout, projection, hit tests and smooth swaps. The transaction and node
+lifetime tell us when the scene lets go. Only device measurements can show when
+SceneKit and Metal release their private buffers.

@@ -56,18 +56,52 @@ struct BlockRange: Sendable {
   static func download(_ range: Self) async throws -> Reply {
     let (stream, sink) = AsyncThrowingStream<Reply, any Error>.makeStream()
     let receiver = Receiver(range, sink)
-    let configuration = URLSessionConfiguration.ephemeral
-    configuration.urlCache = nil
-    let session = URLSession(configuration: configuration, delegate: receiver, delegateQueue: nil)
-    defer { session.invalidateAndCancel() }
-    session.dataTask(with: range.request).resume()
+    let task = session.dataTask(with: range.request)
+    task.delegate = receiver
+    defer {
+      task.cancel()
+      withExtendedLifetime(receiver) {}
+    }
+    task.resume()
     for try await reply in stream { return reply }
     throw CancellationError()
   }
 
-  // A dedicated session serializes this request's delegate callbacks. Reject whole-file
-  // responses at the headers and split siblings as bytes arrive to avoid a second body copy.
-  private final class Receiver: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+  static let session: URLSession = {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.urlCache = nil
+    configuration.httpCookieStorage = nil
+    configuration.httpShouldSetCookies = false
+    configuration.urlCredentialStorage = nil
+    // A nil queue gives the session its own serial operation queue.
+    return URLSession(configuration: configuration, delegate: Forwarder(), delegateQueue: nil)
+  }()
+
+  // Also handle Foundation implementations that deliver data callbacks to the
+  // session delegate rather than the task delegate. A missing receiver fails closed.
+  final class Forwarder: NSObject, URLSessionDataDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+      newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+      completionHandler((task.delegate as? Receiver)?.range.redirect(request))
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+      completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
+      guard let receiver = dataTask.delegate as? Receiver else { completionHandler(.cancel); return }
+      receiver.urlSession(session, dataTask: dataTask, didReceive: response, completionHandler: completionHandler)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+      (dataTask.delegate as? Receiver)?.urlSession(session, dataTask: dataTask, didReceive: data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+      (task.delegate as? Receiver)?.urlSession(session, task: task, didCompleteWithError: error)
+    }
+  }
+
+  // Only touched on the serial delegate queue. Split siblings as bytes arrive.
+  final class Receiver: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     let range: BlockRange
     let sink: AsyncThrowingStream<Reply, any Error>.Continuation
     var header: String?

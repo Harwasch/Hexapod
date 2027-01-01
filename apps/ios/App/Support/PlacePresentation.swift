@@ -137,6 +137,7 @@ struct TexturedWalls {
   var choices: [Layer] = []
   private(set) var choice: Layer?
   private(set) var focus = 0
+  @ObservationIgnored weak var blockSession: BlockSession?
   private(set) var moved = false
 
   private(set) var captureID: String?

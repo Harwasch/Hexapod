@@ -1,16 +1,5 @@
 import Foundation
 
-extension Block {
-  // GLTFPackedDataForAccessor supplies NSData to SCNGeometrySource. Budget a second
-  // geometry copy for Metal. KTX2 goes straight into an MTLTexture with its mip levels.
-  var residentBytes: Int {
-    let textures = pictures.reduce(0.0) { $0 + $1.bytes(compressed: true) }
-    return Int(ceil(2 * geometry + textures))
-  }
-
-  var readBytes: Int { residentBytes + length }
-}
-
 actor BlockLoader {
   struct Clock: Sendable {
     var now: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
@@ -35,6 +24,7 @@ actor BlockLoader {
 
   struct Work: Sendable {
     let ticket: Ticket
+    let block: Block
     let data: Data
   }
 
@@ -87,6 +77,7 @@ actor BlockLoader {
   var tasks = [UUID: Task<Void, Never>]()
   var alarm: (id: UUID, deadline: TimeInterval)?
   var rest: TimeInterval = 0
+  private var preparing: Ticket?
   var tick = 0
   var closed = false
   private(set) var ceiling: Int
@@ -122,9 +113,18 @@ actor BlockLoader {
     return refresh()
   }
 
-  func memoryWarning() -> Frame {
-    ceiling /= 2
+  func memoryWarning(_ count: Int = 1) -> Frame {
+    ceiling >>= count
     return refresh()
+  }
+
+  // Retain the index and the viewer's reduced ceiling through backgrounding.
+  func suspend(warnings: Int = 0) -> Frame {
+    ceiling >>= warnings
+    timer(.infinity)
+    rest = 0
+    reconcile(Plan(spare: ceiling))
+    return Frame(prepare: nil, draw: [], levelZero: Array(inputs.indices), remove: entries.values.map(\.ticket))
   }
 
   /// One handoff per frame. Showing the final sibling reveals its entire group atomically.
@@ -136,11 +136,13 @@ actor BlockLoader {
     reconcile(plan)
     schedule(plan, now: now)
     var work: Work?
-    if !entries.values.contains(where: { if case .preparing = $0.state { return true }; return false }) {
+    if preparing == nil {
       for key in plan.want {
-        guard let entry = entries[key], case .ready(let data) = entry.state else { continue }
+        guard let entry = entries[key], case .ready(let data) = entry.state,
+          let block = indexes[key.model]?[key.id] else { continue }
         entries[key]?.state = .preparing
-        work = Work(ticket: entry.ticket, data: data)
+        preparing = entry.ticket
+        work = Work(ticket: entry.ticket, block: block, data: data)
         break
       }
     }
@@ -155,11 +157,18 @@ actor BlockLoader {
 
   private var empty: Frame { Frame(prepare: nil, draw: [], levelZero: Array(inputs.indices), remove: []) }
 
+  func returnWork(_ work: Work) {
+    guard preparing == work.ticket else { return }
+    entries[work.ticket.key]?.state = .ready(work.data)
+    preparing = nil
+  }
+
   /// The scene has released the encoded bytes and finished preparing the node.
   func standing(_ ticket: Ticket) {
     let key = ticket.key
     guard let entry = entries[key], entry.ticket == ticket, case .preparing = entry.state,
       let block = indexes[key.model]?[key.id] else { return }
+    preparing = nil
     entries[key]?.state = .standing
     entries[key]?.bytes = block.residentBytes
     failures[file(key)] = nil
@@ -169,8 +178,13 @@ actor BlockLoader {
   /// A failed preparation owns no node or bytes by the time it reports back.
   func failed(_ ticket: Ticket) async {
     let key = ticket.key
+    if preparing == ticket, case .dropping = entries[key]?.state {
+      removed(ticket)
+      return
+    }
     guard let entry = entries[key], entry.ticket == ticket, case .preparing = entry.state else { return }
     entries[key] = nil
+    preparing = nil
     let bad = file(key)
     purging.insert(bad)
     fail(key, permanentAfterThree: true)
@@ -183,6 +197,7 @@ actor BlockLoader {
   /// Includes cancelled preparations. Merely asking the scene to drop a node frees nothing.
   func removed(_ ticket: Ticket) {
     guard let entry = entries[ticket.key], entry.ticket == ticket, case .dropping = entry.state else { return }
+    if preparing == ticket { preparing = nil }
     entries[ticket.key] = nil
     wake.yield()
   }

@@ -130,6 +130,10 @@ private struct Room {
     let parts = try PlaceFeed.decode(PlaceSnapshot.self, body).models
     #expect(parts == old)
     #expect(parts.first?.blockVersion == version)
+    if version == 6 {
+      await store.rememberBlocks(PlaceModels(feed: feed, parts: parts))
+      #expect(await store.saved(room.scene)?.first?.blockVersion == version)
+    }
     let result = await store.card(feed, now: start + Double(version) * 60) { _ in
       Issue.record("Blocks alone redrew the card")
       return nil

@@ -11,13 +11,22 @@
   import Upload
   import simd
 
+  extension TexturedWalls {
+    static func apply(_ faces: Faces, to material: SCNMaterial) {
+      material.cullMode = .back
+      material.isDoubleSided = faces == .doubleSided
+    }
+  }
+
   /// Keep the actual format with the decoded scene. A failed GLB download
   /// can fall back to a phone USDZ while the selected layer is still Cloud.
   @MainActor struct TexturedModel {
     let scene: SCNScene
     let walls: TexturedWalls
+    let place: PlaceModels?
 
-    init(_ scene: SCNScene, kind: TexturedWalls.Kind) {
+    init(_ scene: SCNScene, kind: TexturedWalls.Kind, place: PlaceModels? = nil) {
+      self.place = place
       self.scene = scene
       var determinants = [Float]()
       if kind == .cloudGLB {
@@ -74,12 +83,21 @@
 
     let value: GLTFAsset
     static func load(_ url: URL) async throws -> Self {
+      try await load { GLTFAsset.load(with: url, options: [:], handler: $0) }
+    }
+
+    static func load(_ data: Data) async throws -> Self {
+      try await load { GLTFAsset.load(with: data, options: [:], handler: $0) }
+    }
+
+    private static func load(_ start: (@escaping GLTFAssetLoadingHandler) -> Void) async throws -> Self {
       try await withCheckedThrowingContinuation { continuation in
-        GLTFAsset.load(with: url, options: [:]) { _, status, asset, error, _ in
+        start { _, status, asset, error, _ in
           if status == .complete, let asset {
             continuation.resume(returning: NativeMesh(value: asset))
-          } else if let error {
-            continuation.resume(throwing: error)
+          } else if status == .error || status == .complete {
+            if let error { continuation.resume(throwing: error) }
+            else { continuation.resume(throwing: LiveSplatError.unavailable) }
           }
         }
       }
@@ -122,9 +140,12 @@
       ZStack {
         HexStyle.bg.ignoresSafeArea()
         if let textured {
+          let detail = BlockDetail(layer == .place ? place : nil, loaded: textured.place, testing: LaunchMode.current.isUITest)
+          let visit = textured.place == nil ? nil : controls.blockSession
           TexturedView(scene: textured.scene, controls: placeViewer,
-            faces: placeViewer.map { textured.walls.faces(cutaway: $0.cutaway) })
-            .id(controls.focus).ignoresSafeArea()
+            faces: placeViewer.map { textured.walls.faces(cutaway: $0.cutaway) },
+            detail: detail, placeFocus: detail == nil && visit == nil ? nil : controls.focus)
+            .id(visit?.focus ?? controls.focus).ignoresSafeArea()
         } else if let scene {
           OrbitView(scene: scene, controls: placeViewer, cutaway: controls.cutaway && !scene.room.slabs.isEmpty,
             markers: controls.markers, polygon: controls.picking == .measure && controls.measurement.mode == .area) {
@@ -236,7 +257,7 @@
             let parts = try await PlaceModelStore.shared.files(place.feed, place.parts)
             let model = try await PlaceModelScene.load(parts)
             try Task.checkCancellation()
-            textured = TexturedModel(model.scene, kind: .cloudGLB)
+            textured = TexturedModel(model.scene, kind: .cloudGLB, place: place)
             return
           }
           if layer == .phone {
@@ -323,6 +344,8 @@
     var faces: TexturedWalls.Faces? = nil
     var initialOrbit: SplatOrbit? = nil
     var preserveOrbit = false
+    var detail: BlockDetail?
+    var placeFocus: Int?
     func makeCoordinator() -> Controller { Controller() }
     func makeUIView(context: Context) -> SCNView {
       let view = SCNView(frame: .zero)
@@ -342,9 +365,10 @@
     func updateUIView(_ view: SCNView, context: Context) {
       context.coordinator.controls = controls
       context.coordinator.configure(view, scene: scene, faces: faces,
-        initialOrbit: initialOrbit, preserveOrbit: preserveOrbit)
+        initialOrbit: initialOrbit, preserveOrbit: preserveOrbit, detail: detail, placeFocus: placeFocus)
     }
     static func dismantleUIView(_ view: SCNView, coordinator: Controller) {
+      coordinator.stopBlocks()
       view.scene = nil
     }
 
@@ -354,10 +378,20 @@
       weak var controls: PlaceViewer?
       private var orbit = SplatOrbit()
       private var appliedFaces: TexturedWalls.Faces?
+      private var focusID: Int?
+      private var opening = SplatOrbit()
+      private var blocks: PlaceBlockScene?
+      private var session: BlockSession?
+
+      func stopBlocks() {
+        if let blocks { session?.closing = blocks.close() }
+        blocks = nil
+      }
 
       func configure(_ view: SCNView, scene: SCNScene, faces: TexturedWalls.Faces?,
-        initialOrbit: SplatOrbit?, preserveOrbit: Bool) {
+        initialOrbit: SplatOrbit?, preserveOrbit: Bool, detail: BlockDetail?, placeFocus: Int?) {
         self.view = view
+        if view.scene !== scene || detail == nil { stopBlocks() }
         if let faces, view.scene !== scene || appliedFaces != faces {
           var nodes = [scene.rootNode]
           while let node = nodes.popLast() {
@@ -365,8 +399,7 @@
             guard let geometry = node.geometry else { continue }
             if geometry.materials.isEmpty { geometry.materials = [SCNMaterial()] }
             for material in geometry.materials {
-              material.cullMode = .back
-              material.isDoubleSided = faces == .doubleSided
+              TexturedWalls.apply(faces, to: material)
             }
           }
           appliedFaces = faces
@@ -379,10 +412,12 @@
           if let previous {
             orbit = previous
           } else {
+            if placeFocus != nil { orbit = SplatOrbit() }
             let sphere = scene.rootNode.boundingSphere
             orbit.center = SIMD3(sphere.center.x, sphere.center.y, sphere.center.z)
             orbit.distance = max(0.1, sphere.radius * 3)
             orbit.pitch = 0.32
+            opening = orbit
             controls?.axis?.apply(to: &orbit)
           }
           let camera = SCNCamera()
@@ -392,6 +427,21 @@
           scene.rootNode.addChildNode(node)
           view.pointOfView = node
           apply()
+        } else if let placeFocus, let focusID, focusID != placeFocus {
+          // Recenter without rebuilding the view or measuring the detailed scene.
+          orbit = opening
+          controls?.axis?.apply(to: &orbit)
+          apply()
+        }
+        focusID = placeFocus
+        if let detail, let placeFocus {
+          if blocks == nil {
+            let visit = session ?? BlockSession(focus: placeFocus, available: Int(os_proc_available_memory()))
+            session = visit
+            controls?.blockSession = visit
+            blocks = PlaceBlockScene(view: view, detail: detail, session: visit)
+          }
+          blocks?.configure(detail, faces: faces ?? .doubleSided)
         }
       }
       func apply() {
@@ -399,6 +449,7 @@
         node.simdTransform = simd_float4x4(columns: (
           SIMD4(p[0],p[4],p[8],0), SIMD4(p[1],p[5],p[9],0),
           SIMD4(p[2],p[6],p[10],0), SIMD4(p[3],p[7],p[11],1)))
+        blocks?.moved()
       }
       @objc func drag(_ gesture: UIPanGestureRecognizer) {
         guard let view else { return }
@@ -417,7 +468,8 @@
         apply()
       }
       @objc func focus(_ gesture: UITapGestureRecognizer) {
-        guard let view, let hit = view.hitTest(gesture.location(in: view), options: nil).first else { return }
+        let options: [SCNHitTestOption: Any]? = blocks == nil ? nil : [.ignoreHiddenNodes: true]
+        guard let view, let hit = view.hitTest(gesture.location(in: view), options: options).first else { return }
         controls?.didMove()
         let p = hit.worldCoordinates
         orbit.center = SIMD3(p.x, p.y, p.z)

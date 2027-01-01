@@ -122,8 +122,11 @@
     var body: some View {
       Group {
         if let mesh {
+          let detail = BlockDetail(models, loaded: mesh.place, testing: LaunchMode.current.isUITest)
           TexturedView(scene: mesh.scene, controls: controls,
-            faces: mesh.walls.faces(cutaway: controls.cutaway)).id(controls.focus)
+            faces: mesh.walls.faces(cutaway: controls.cutaway),
+            detail: detail, placeFocus: detail == nil && controls.blockSession == nil ? nil : controls.focus)
+            .id(controls.blockSession?.focus ?? controls.focus)
         } else if controls.failed {
           Image(systemName: "cube").accessibilityLabel("Model unavailable")
         } else { ProgressView() }
@@ -133,7 +136,9 @@
         defer { if !Task.isCancelled { controls.loading = false } }
         do {
           let files = try await PlaceModelStore.shared.files(models.feed, models.parts)
-          mesh = TexturedModel(try await PlaceModelScene.load(files).scene, kind: .cloudGLB)
+          let model = try await PlaceModelScene.load(files)
+          try Task.checkCancellation()
+          mesh = TexturedModel(model.scene, kind: .cloudGLB, place: models)
           controls.canCut = mesh?.walls.canCut == true
           controls.rendered = true
         } catch { if !Task.isCancelled { controls.failed = mesh == nil } }

@@ -83,6 +83,14 @@ extension PlaceSnapshot.Scan {
 struct PlaceModels: Sendable {
   let feed: PlaceFeed
   let parts: [PlaceModelPart]
+  // SwiftUI must see a changed input even when level 0 still compares equal.
+  let blockVersions: [Int?]
+
+  init(feed: PlaceFeed, parts: [PlaceModelPart]) {
+    self.feed = feed
+    self.parts = parts
+    blockVersions = parts.map(\.blockVersion)
+  }
 }
 
 struct PlaceModelFile: Sendable {
@@ -143,6 +151,12 @@ actor PlaceModelStore {
   // Keep offline detail current without making a level 0 load depend on a metadata write.
   private func refreshBlocks(_ scene: UUID, _ parts: [PlaceModelPart], saved: [PlaceModelPart]) {
     if saved.map(\.blockVersion) != parts.map(\.blockVersion) { try? write(parts, scene, "model") }
+  }
+
+  func rememberBlocks(_ models: PlaceModels) {
+    let scene = models.feed.scene
+    guard !Task.isCancelled, let saved = parts(scene, "model"), saved == models.parts else { return }
+    refreshBlocks(scene, models.parts, saved: saved)
   }
 
   /// The last complete model, readable offline and without any request.
