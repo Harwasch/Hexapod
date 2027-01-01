@@ -1,5 +1,6 @@
 #pragma once
 #include "Stereo.hpp"
+#include <optional>
 
 namespace vision {
 
@@ -170,6 +171,98 @@ struct HeadingDrift {
   }
 };
 
+// A packet carries no sampling time. The path integrated since the last
+// picture fix therefore trails the camera by an unknown, possibly changing
+// amount. For a reading l seconds old the last l seconds of motion are
+// unseen. Their speed can differ from the newest reading by A * elapsed:
+//   |error| <= |integral(r, first l) - l * r(now)| + A l^2 / 2, l <= age.
+// Before l seconds have passed the whole path is unseen, and the last term
+// is A (l age - age^2 / 2). Take the worst l up to the supported delay.
+// Pictures that followed the same points all through the unseen interval
+// measured its displacement. That replaces the unknown acceleration.
+struct Sighting {
+  double time;
+  V measured, published;
+};
+struct Delay {
+  static constexpr double acceleration = 3.2;
+  // 25...55 ms of radio plus up to 320 ms in the flight controller, and
+  // the 80 ms by which Guide shifts readings towards the exposure.
+  static constexpr double oldest = .375 + .08;
+  struct Step {
+    V move, velocity;
+    double duration;
+  };
+  std::deque<Step> steps;
+  V total{};
+  double age = 0;
+
+  void add(V move, V velocity, double dt) {
+    total = total + move;
+    age += dt;
+    steps.push_back({move, velocity, dt});
+    // Only the earliest steps and the newest reading matter.
+    if (steps.size() > 64) {
+      steps.pop_back();
+      steps.back().velocity = velocity;
+    }
+  }
+  static double late(double waited) {
+    return oldest + (waited < .15 ? std::max(0., waited) : .15);
+  }
+  double bound(double waited) const {
+    if (steps.empty())
+      return 0;
+    V now = steps.back().velocity, sum{};
+    double late = this->late(waited), t = 0, worst = 0;
+    auto check = [&](V early, double l) {
+      worst = std::max(worst, norm(early - now * l) + acceleration * l * l / 2);
+    };
+    for (auto &s : steps) {
+      double dt = std::min(s.duration, late - t);
+      if (dt <= 0)
+        break;
+      sum = sum + s.move * (dt / s.duration);
+      t += dt;
+      check(sum, t);
+    }
+    if (age < late)
+      worst = std::max(worst, norm(total - now * age) + acceleration * age * (late - age / 2));
+    return worst;
+  }
+  // The readings' integral over the first l seconds.
+  V early(double l) const {
+    V sum{};
+    for (auto &s : steps) {
+      double dt = std::min(s.duration, l);
+      if (dt <= 0)
+        break;
+      sum = sum + s.move * (dt / s.duration);
+      l -= dt;
+    }
+    return sum;
+  }
+  // Same unknown delay l, with integral(v, last l) taken from pictures.
+  // Allow 2 cm of resection noise, a tenth of the distance for the scale
+  // of freshly placed points, and any shift the prediction gave them.
+  double bound(double waited, const std::deque<Sighting> &path, double time, V measured) const {
+    double most = bound(waited), need = std::min(age, late(waited)) - .005;
+    if (path.empty() || time - path.front().time < need)
+      return most;
+    double worst = 0, shift = 0, far = 0;
+    for (auto it = path.rbegin(); it != path.rend(); ++it) {
+      double l = std::min(age, time - it->time);
+      V moved = measured - it->measured;
+      worst = std::max(worst, norm(early(l) - moved));
+      shift = std::max(shift, norm(it->measured - it->published));
+      far = std::max(far, norm(moved));
+      if (l >= need)
+        break;
+    }
+    return std::min(most, worst + .02 + .1 * far + shift);
+  }
+};
+
 // Keep a bounded search prior through visual dropouts. It can veto an
 // implausible alias but is never a pose measurement in its own right.
 struct Guide {
@@ -183,6 +276,13 @@ struct Guide {
   double heightBias = 0, samples = 0, scale = 1, weight = 0;
   SpeedCalibration calibration;
   bool speedRejected = false;
+  Delay delay;
+  double offset = 0;
+  // Largest error that late readings can have left in `centre`.
+  double lag() const { return offset + delay.bound(time - raw.received); }
+  double lag(const std::deque<Sighting> &path, V measured) const {
+    return offset + delay.bound(time - raw.received, path, time, measured);
+  }
 
   Prediction advance(DTPrior &packet, double now) {
     double dt = now - time;
@@ -243,6 +343,7 @@ struct Guide {
     V movement = step.camera.p - centre.p - (step.camera.q * arm - centre.q * arm);
     travel += norm(movement);
     age += dt;
+    delay.add(movement, step.camera.q * tilt(-packet.gimbal) * flip(packet.velocity), dt);
     centre = step.camera;
     double residual = -packet.altitude - (centre.p.y - (centre.q * arm).y);
     if (std::abs(residual) < 0.12)
@@ -254,6 +355,7 @@ struct Guide {
   // Learn zero-rate offsets only at visually anchored hovers. Estimate
   // speed gain from long chords between independent spin registrations.
   void observe(Pose camera) {
+    const Pose registered = camera;
     auto &p = previous;
     if (steady)
       heading.observe(time, p.yaw, camera.q * tilt(-p.gimbal));
@@ -283,6 +385,8 @@ struct Guide {
       camera.q = Rotation{dq.v * 0.18, dq.w} * centre.q;
       camera.p = centre.p * 0.25 + camera.p * 0.75;
     }
+    offset = norm(camera.p - registered.p);
+    delay = {};
     centre = camera;
     travel = age = 0;
     valid = true;

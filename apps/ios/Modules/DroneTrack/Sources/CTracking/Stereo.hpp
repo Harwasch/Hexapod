@@ -8,6 +8,9 @@ struct Observation {
   Pose pose;
   Matches points;
   double time;
+  // Bound on the displacement error that late velocity readings could
+  // have left in this pose. Zero when pictures alone placed it.
+  double lag = 0;
 };
 
 // A point at optical depth z along ray r projects as R*r + t/z.

@@ -122,6 +122,7 @@ struct Chain {
   bool connected = false;
   int loops = 0;
   double lastLoop = -1e10;
+  double revisited = 0;
   double lastVisual = -1e10;
   bool bridge(double time) const { return time - lastVisual <= .5; }
 
@@ -193,7 +194,7 @@ struct Chain {
     retained.reserve(n);
     for (size_t i = 0; i < n; i++)
       retained.push_back(landmarks[i * landmarks.size() / n]);
-    recent.push_back({view.image, view.pose, std::move(retained), view.time});
+    recent.push_back({view.image, view.pose, std::move(retained), view.time, view.lag});
     // A weak estimate may supply image correspondences, but it must
     // never return later as an independent loop constraint. Carry the
     // total pose uncertainty, including past registration disagreement.
@@ -227,6 +228,7 @@ struct Chain {
       return {};
     lastLoop = time;
     auto &v = near->view;
+    revisited = v.lag;
     auto m = follow(v.image, v.pose, v.points, frame, guess, 9, 0.85);
     auto fit = consensus(frame.k, m, guess, false);
     if (fit.cells < 6 || fit.count() < 25 || fit.count() * 4 < 3 * int(m.size()) ||
@@ -295,6 +297,9 @@ struct Local {
   int metric = 0;
   bool partial = false;
   double portion = 0;
+  // Where the points placed before this picture put the camera, before
+  // the speed readings had any say.
+  std::optional<V> seen;
 };
 
 inline Local extend(const Chain &chain, const Image &frame, Pose prediction, double time) {
@@ -322,6 +327,7 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
       norm(measured.pose.p - pose.p) < 0.07 &&
       norm((measured.pose.q.inverse() * pose.q).v) < 0.035) {
     result.metric = measured.count();
+    result.seen = measured.pose.p;
     pose = interpolate(pose, measured.pose, 0.35);
     result.fit = std::move(measured);
     result.fit.rms = result.fit.rms * result.fit.rms * result.metric;
@@ -331,6 +337,10 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
   for (auto &v : chain.recent) {
     if (&v == &last)
       break;
+    // A baseline that late packets helped to measure has the wrong length,
+    // and would hand its scale to every new point.
+    if (v.lag > last.lag)
+      continue;
     double d = norm(v.pose.p - pose.p);
     if (d > .065 && d < 0.35 && norm((v.pose.q.inverse() * pose.q).v) < .12) {
       base = &v;
@@ -344,7 +354,7 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
     double full = norm(base->pose.p - pose.p);
     for (auto &v : chain.recent) {
       double d = norm(v.pose.p - pose.p);
-      if (d > full * .4 && d < full * .75 && &v != &last &&
+      if (d > full * .4 && d < full * .75 && &v != &last && v.lag <= last.lag &&
           norm((v.pose.q.inverse() * pose.q).v) < .12) {
         mid = &v;
         break;
