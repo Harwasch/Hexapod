@@ -252,7 +252,7 @@ public actor DroneTracker: DroneTracking {
       velocity: DTVec(x: .nan, y: .nan, z: .nan),
       offset: DTVec(x: cameraOffset.x, y: cameraOffset.y, z: cameraOffset.z), altitude: .nan,
       pitch: .nan, gimbal: .nan, yaw: .nan, hint: DTPose(), hasHint: 0,
-      grounded: telemetry?.flight == .grounded ? 1 : 0, simulated: boundedReadings ? 1 : 0,
+      grounded: telemetry?.flight == .grounded ? 1 : 0,
       landing: telemetry?.flight == .landing ? 1 : 0, received: .nan, order: 0)
     if let hint = navigation.camera(offset: cameraOffset)?.checked {
       prior.hint = hint

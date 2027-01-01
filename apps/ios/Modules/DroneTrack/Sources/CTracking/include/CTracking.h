@@ -22,7 +22,7 @@ typedef struct {
   DTVec offset;
   double altitude, pitch, gimbal, yaw;
   DTPose hint;
-  int hasHint, grounded, simulated, landing;
+  int hasHint, grounded, landing;
   double received;
   uint64_t order;
 } DTPrior;

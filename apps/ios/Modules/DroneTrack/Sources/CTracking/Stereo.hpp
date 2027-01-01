@@ -20,7 +20,7 @@ struct Epipolar {
         offset(view.pose.local(current.p)) {}
 
   // Refine off the line too, to detect occlusion and bad correspondences.
-  double triangulate(const Patch &patch, double inverse, double &precision, Pixel &match) const {
+  double triangulate(const Patch &patch, double inverse, double &precision) const {
     V h = direction + offset * inverse;
     if (h.z <= 0.25 || direction.z <= 0.25)
       return 0;
@@ -38,7 +38,6 @@ struct Epipolar {
     double disparity = std::sqrt(image.k.project(direction).squared(p));
     if (disparity < 7)
       return 0;
-    match = p;
     precision = 1 / disparity;
     return rho;
   }
@@ -139,32 +138,7 @@ inline bool interior(const Image &image, Pixel p, V direction, bool field) {
   return true;
 }
 
-// A strong contour can carry a whole 13 px patch across both baselines
-// while the surface on one side moves differently. Check the disjoint
-// 3 by 3 corners without the middle row or column. Subtract a separate
-// mean in each corner so the step across the contour cannot vote here.
-inline bool splitPatch(const Patch &patch, const Image &a, Pixel u, const Image &b, Pixel v) {
-  auto agrees = [&](int row, int col, const Image &image, Pixel p) {
-    int x = 0, y = 0, xy = 0;
-    for (int j = row; j < row + 3; ++j)
-      for (int i = col; i < col + 3; ++i) {
-        int s = patch.values[j][i];
-        int t = int(image.sample(p.x + 2 * i - 6, p.y + 2 * j - 6) + .5);
-        x += s;
-        y += t;
-        xy += s * t;
-      }
-    return 9 * xy > x * y;
-  };
-  for (int row : {0, 4})
-    for (int col : {0, 4})
-      if (!agrees(row, col, a, u) && !agrees(row, col, b, v))
-        return true;
-  return false;
-}
-
 struct Window {
-  bool simulated = false;
   std::deque<Observation> history;
   int nextPhase = 0;
   double lastDepth = -1e10, lastTracks = -1e10;
@@ -321,7 +295,7 @@ struct Window {
 
     const Camera &k = now.image.k;
     int count = 0, tracked = 0, peaks = 0, consistent = 0;
-    double variance = 0, splitVariance = 0;
+    double variance = 0;
     // Two poses carry spin-scale error. Shared calibration bias cannot
     // be divided by the number of successful patch matches.
     const double common = 0.045 + std::sqrt(2.) * spinSigma;
@@ -372,11 +346,10 @@ struct Window {
             continue;
           ++peaks;
           double sa = 0, sb = 0;
-          Pixel first, second;
-          double u = a.triangulate(patch, rho, sa, first);
+          double u = a.triangulate(patch, rho, sa);
           if (u == 0 || sa > 0.1)
             continue;
-          double v = b.triangulate(patch, u, sb, second);
+          double v = b.triangulate(patch, u, sb);
           if (v == 0 || std::abs(v - u) > 0.1 * u)
             continue;
           double z = (sa * sa + sb * sb) / (u * sb * sb + v * sa * sa);
@@ -400,16 +373,6 @@ struct Window {
           ++consistent;
           if (!publish || (!extra && !interior(texture, p, now.pose.q * r, field)))
             continue;
-          // Keep the obstacle. If neither reference supports one corner,
-          // use the weaker disparity d independently. With the existing
-          // one-pixel noise model and lateral motion, losing two pixels
-          // changes range by d/(d-2) - 1. Both disparities are at least seven.
-          // Coarse transit has a separate velocity and heading error model.
-          if (simulated && !field && splitPatch(patch, a.image, first, b.image, second)) {
-            double s = std::max(sa, sb);
-            double pixel = s / (1 - 2 * s);
-            splitVariance = std::max(splitVariance, var - sa * sa + pixel * pixel);
-          }
           variance += var;
           out[y * width + x] = float(z);
           count++;
@@ -427,8 +390,7 @@ struct Window {
     if (field)
       --attempts;
     lastDepth = now.time;
-    // One error covers the grid. Good matches cannot average away a split.
-    return std::sqrt(std::max(variance / count, splitVariance));
+    return std::sqrt(variance / count);
   }
 };
 } // namespace vision

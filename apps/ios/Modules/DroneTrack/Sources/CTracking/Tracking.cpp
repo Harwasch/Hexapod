@@ -744,7 +744,6 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   }
   double relative = 0;
   if (confidence > 0.5) {
-    s->window.simulated = prior.simulated != 0;
     relative = s->window.measure(*s->last, depth, width, height, spinSigma);
     s->window.append(*s->last);
     // Keep pose refinement and keyframe selection independent of the
