@@ -456,7 +456,10 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile --filter @twin/home
+      # Address suggestions (src/address.js). Public; without it the field is a plain one.
       - run: pnpm --filter @twin/home build
+        env:
+          VITE_GEOAPIFY_KEY: ${{ vars.VITE_GEOAPIFY_KEY }}
       # The page asks the API itself, from the visitor's browser, so each visitor has their own limit.
       # Checked before publishing: without it, every request from the page would fail.
       - name: The API takes scan requests from this page
