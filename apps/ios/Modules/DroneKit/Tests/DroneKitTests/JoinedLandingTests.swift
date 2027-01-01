@@ -593,6 +593,9 @@ private func flicker(drift: Double, half: Double, minutes: Double = 10, seed: UI
       if half > 2 { #expect(far + drift * 3.2 + 0.1 < half && leans > 20 && fastest <= 0.2, "\(drift) \(far)") }
       else if open {
         #expect(far < 0.55 && leans > 20 && fastest <= 0.2, "\(drift) \(far)")
+        withKnownIssue("A lasting draught was held within 20 cm before steering had to be confirmed") {
+          #expect(!lands && far < 0.2)
+        }
       }
       else { #expect(leans == 0, "\(drift)") }
     }
@@ -770,6 +773,11 @@ private func flicker(drift: Double, half: Double, minutes: Double = 10, seed: UI
       }
       // Steering hides the growing draught and is charged, until half a metre.
       if open {
+        if drift < 0.1 {
+          withKnownIssue("Held without LAND before steering had to be confirmed") {
+            #expect(land == nil && abs(x) < 0.5)
+          }
+        }
         #expect(land == nil || abs(x) + drift * 3.2 + 0.1 < 2.5, "\(drift) \(x)") 
       }
       else { #expect(land != nil && abs(x) + drift * 3.2 + 0.1 < 1.2, "\(drift) \(x)") }

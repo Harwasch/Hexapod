@@ -108,7 +108,7 @@ private struct Rig {
   }
 }
 
-private struct L: CustomStringConvertible { var land = -1.0, atX = 0.0, clear = false, why = "", contact = -1.0, reasons: [String: Int] = [:], moved = 0.0, out = -1.0
+private struct L: CustomStringConvertible, Flown { var land = -1.0, atX = 0.0, clear = false, why = "", contact = -1.0, reasons: [String: Int] = [:], moved = 0.0, out = -1.0
   var description: String { "LAND \((land*100).rounded()/100) at x \((atX*100).rounded()/100) \(why) contact \(contact) outside \(out) \(reasons.sorted { $0.value > $1.value }.prefix(5).map { "\($0.key):\($0.value)" })" } }
 /// Flies to the first LAND. Time of reserve = level*7.2 - 144.
 private func go(_ rig: inout Rig, _ seconds: Double, edge: Double = 1e9, push: (Double) -> V = { _ in .zero }, _ wish: (Double, inout Rig) -> FlightWish) -> L {
@@ -130,14 +130,14 @@ private let rest = FlightWish(phase: .hover, gimbalPitch: -1.48)
 @Test(.enabled(if: attacks)) func landA_normalEnd() {
   for producer in [false, true] { for (n, stale) in [("map fresh", 0.0), ("map 5 s old", 5.0)] {
     var rig = Rig(room, Sense()); rig.producer = producer; rig.stale = stale
-    print("A home, explorer asks LAND at 5 s, producer", producer, n, go(&rig, 520) { t, _ in t < 5 ? rest : FlightWish(phase: .land, gimbalPitch: -1.48) })
+    show("A home, explorer asks LAND at 5 s, producer", producer, n, go(&rig, 520) { t, _ in t < 5 ? rest : FlightWish(phase: .land, gimbalPitch: -1.48) })
     var p = Rig(room, Sense()); p.producer = producer; p.stale = stale
-    print("A home, person Stop at 5 s,       producer", producer, n, go(&p, 520) { t, r in r.cmd = abs(t - 5) < 0.02 ? .stop : .none; return rest })
+    show("A home, person Stop at 5 s,       producer", producer, n, go(&p, 520) { t, r in r.cmd = abs(t - 5) < 0.02 ? .stop : .none; return rest })
     var q = Rig(room, Sense()); q.producer = producer; q.stale = stale
-    print("A home, person Land at 5 s,       producer", producer, n, go(&q, 520) { t, r in r.cmd = abs(t - 5) < 0.02 ? .land : .none; return rest })
+    show("A home, person Land at 5 s,       producer", producer, n, go(&q, 520) { t, r in r.cmd = abs(t - 5) < 0.02 ? .land : .none; return rest })
   } }
   for drift in [0.02, 0.035, 0.05] { var rig = Rig(room, Sense()); rig.producer = true
-    print("A explorer LAND with producer, steady drift", drift, go(&rig, 520, push: { t in [t.truncatingRemainder(dividingBy: 20) < 10 ? drift : -drift,0,0] }) { t, _ in t < 5 ? rest : FlightWish(phase: .land, gimbalPitch: -1.48) }) }
+    show("A explorer LAND with producer, steady drift", drift, go(&rig, 520, push: { t in [t.truncatingRemainder(dividingBy: 20) < 10 ? drift : -drift,0,0] }) { t, _ in t < 5 ? rest : FlightWish(phase: .land, gimbalPitch: -1.48) }) }
 }
 @Test(.enabled(if: attacks)) func landB_return() {
   // Out to x = D, wait for the threshold, then the explorer asks for home at 0.22 m/s along x.
@@ -152,7 +152,7 @@ private let rest = FlightWish(phase: .hover, gimbalPitch: -1.48)
       last = p.x
       if left > plan + extra + 0.5 { return FlightWish(phase: .explore, velocity: [max(-0.22, min(0.22, D - p.x)),0,0]) }
       return FlightWish(phase: .goHome, velocity: [-0.22,0,0]) }
-    print("B D", D, "price = explorer +", extra, "threshold at x", (latched*100).rounded()/100, "end x", (last*100).rounded()/100, o)
+    show("B D", D, "price = explorer +", extra, "threshold at x", (latched*100).rounded()/100, "end x", (last*100).rounded()/100, o)
   } }
 }
 @Test(.enabled(if: attacks)) func landC_wind() {
@@ -169,7 +169,7 @@ private let rest = FlightWish(phase: .hover, gimbalPitch: -1.48)
       if turned < 0 { return FlightWish(phase: .explore, velocity: [max(-0.22, min(0.22, D - p.x)),0,0]) }
       if abs(p.x) < 0.06 { return FlightWish(phase: .land, gimbalPitch: -1.48) }
       return FlightWish(phase: .goHome, velocity: [max(-0.22, -p.x),0,0]) }
-    print("C", name, "D", D, "turned at", (turned*100).rounded()/100, "end x", (last*100).rounded()/100, o)
+    show("C", name, "D", D, "turned at", (turned*100).rounded()/100, "end x", (last*100).rounded()/100, o)
   } }
 }
 @Test(.enabled(if: attacks)) func landD_outside() {
@@ -180,7 +180,7 @@ private let rest = FlightWish(phase: .hover, gimbalPitch: -1.48)
     let o = go(&rig, 60, edge: 1.2, push: { t in t > 1 && t < 11 ? [0.15,0,0] : .zero }) { t, r in
       if t > 9 { r.budget = route ? 1 : nil }
       return t > 14 ? FlightWish(phase: phase, velocity: phase == .explore ? [-0.2,0,0] : .zero, gimbalPitch: -1.48) : rest }
-    print("D outside, producer", producer, "route", route, n, "end x", (rig.x.p.x*100).rounded()/100, o)
+    show("D outside, producer", producer, "route", route, n, "end x", (rig.x.p.x*100).rounded()/100, o)
   } } }
 }
 @Test(.enabled(if: attacks)) func landE_noWay() {
@@ -188,7 +188,7 @@ private let rest = FlightWish(phase: .hover, gimbalPitch: -1.48)
     for producer in [false, true] {
     var rig = Rig(room, Sense()); rig.producer = producer; rig.level = 30; var turns = 0.0
     let o = go(&rig, 90) { t, r in if t > 3 { r.budget = nil }; turns = r.x.yaw; return t > 3 ? wish : rest }
-    print("E no route,", n, "producer", producer, "yaw", (turns*100).rounded()/100, "p", rig.x.p, o)
+    show("E no route,", n, "producer", producer, "yaw", (turns*100).rounded()/100, "p", rig.x.p, o)
   } }
 }
 @Test(.enabled(if: attacks)) func landF_takeOff() {
@@ -199,7 +199,7 @@ private let rest = FlightWish(phase: .hover, gimbalPitch: -1.48)
     var first = -1.0, why = ""
     for i in 1...200 { let t = Double(i)*0.05; f.telemetry.flight = t < 5 ? .takingOff : .flying
       let d = f.step(t); if d.action == .land { first = t; why = "\(d.reason)"; break } }
-    print("F climb, height off by", off, "LAND at", first, why)
+    show("F climb, height off by", off, "LAND at", first, why)
   }
 }
 @Test(.enabled(if: attacks)) func landG_states() {
@@ -221,7 +221,7 @@ private let rest = FlightWish(phase: .hover, gimbalPitch: -1.48)
       case "way home": r.budget = t < 17 ? 1 : 28; return FlightWish(phase: t < 17 ? .explore : .goHome, velocity: [t < 17 ? 0.11 : -0.22,0,0])
       case "hold": if abs(t - 5) < 0.02 { r.cmd = .stop }; return FlightWish(phase: .explore, velocity: [0.2,0,0])
       default: return FlightWish(phase: .explore, velocity: [t > 20 ? 0.1 : 0.05,0,0]) } }
-    print("G", state, e, "moved after", (moved*100).rounded()/100, o)
+    show("G", state, e, "moved after", (moved*100).rounded()/100, o)
   } }
 }
 @Test(.enabled(if: attacks)) func landH_random() {
@@ -247,7 +247,7 @@ private let rest = FlightWish(phase: .hover, gimbalPitch: -1.48)
     if o.contact >= 0 { contacts += 1 }; if o.out >= 0 { outs += 1 }
   }
   _ = wallMin
-  print("H flights", n, "LAND after the reserve by at most", late, "never landed", bad, "blind before the reserve", blind, "contacts", contacts, "outside", outs, "Stop revoked", revoked, first)
+  show("H flights", n, "LAND after the reserve by at most", late, "never landed", bad, "blind before the reserve", blind, "contacts", contacts, "outside", outs, "Stop revoked", revoked, first)
 }
 
 private func picture(_ time: Double, _ p: V, _ floor: Double, _ half: Double, _ lens: Lens, yaw: Bool = false, w: Int = 64, h: Int = 64, noise: Int = 0, source: LandingSurface.Source = .spin) -> LandingView? {
@@ -278,9 +278,9 @@ private func picture(_ time: Double, _ p: V, _ floor: Double, _ half: Double, _ 
         var g = f; if g.core.step(now: T + age, wish: rest, pose: g.pose, telemetry: g.telemetry, pictureAt: T, space: g.space, appAt: T + age, command: .stop, returnSeconds: 1, landingView: v).action == .land { ok = true; break } }
       if ok { lowest = Double(cm)/100; break }
     }
-    print("I lowest height at which a perfect picture can prove the pad:", n, "sigma", e, s, "age", age, "->", lowest, "m")
+    show("I lowest height at which a perfect picture can prove the pad:", n, "sigma", e, s, "age", age, "->", lowest, "m")
   }
-  print("I one grey level of noise in one pixel accepted:", picture(2, .zero, -1, 0.5, LENS, noise: 1) != nil, " clean:", picture(2, .zero, -1, 0.5, LENS) != nil)
+  show("I one grey level of noise in one pixel accepted:", picture(2, .zero, -1, 0.5, LENS, noise: 1) != nil, " clean:", picture(2, .zero, -1, 0.5, LENS) != nil)
 }
 @Test(.enabled(if: attacks)) func landK_replay() {
   // Something arrives right after the picture. Same picture shown again until it is too old.
@@ -288,7 +288,7 @@ private func picture(_ time: Double, _ p: V, _ floor: Double, _ half: Double, _ 
   for i in 0...14 { let age = Double(i)*0.05
     var f = Fixture(core: testCore(prof())); f.prime(); f.showPad = false; f.pose.camera = down(.zero); f.pose.time = 2; f.telemetry.receivedAt = 2 + age; f.space.seen = 2; f.pose.velocityError = 0.01
     if f.core.step(now: 2 + age, wish: rest, pose: f.pose, telemetry: f.telemetry, pictureAt: 2, space: f.space, appAt: 2 + age, command: .stop, returnSeconds: 1, landingView: picture(2, .zero, -1, 1.2, LENS)).action == .land { lastOK = age } }
-  print("K oldest picture that commits a landing", lastOK, "s")
+  show("K oldest picture that commits a landing", lastOK, "s")
 }
 
 
@@ -305,7 +305,7 @@ private func picture(_ time: Double, _ p: V, _ floor: Double, _ half: Double, _ 
       if latched >= 0 && abs(p.x) < 0.11 && home < 0 { home = t }
       if latched < 0 { return FlightWish(phase: .explore, velocity: [max(-0.22, min(0.22, D - p.x)),0,0]) }
       return FlightWish(phase: .goHome, velocity: [-0.22,0,0]) }
-    print("M wind", wind, "D", D, "extra", extra, "spare at threshold", left0.rounded(), "threshold at x", (latched*100).rounded()/100, "home at", home, "end x", (last*100).rounded()/100, o)
+    show("M wind", wind, "D", D, "extra", extra, "spare at threshold", left0.rounded(), "threshold at x", (latched*100).rounded()/100, "home at", home, "end x", (last*100).rounded()/100, o)
   } } }
 }
 @Test(.enabled(if: attacks)) func landN_wayHomeEvents() {
@@ -320,7 +320,7 @@ private func picture(_ time: Double, _ p: V, _ floor: Double, _ half: Double, _ 
       if t < 34 { x0 = r.x.p.x }; if t < 34.8 { x20 = r.x.p } else { moved = max(moved, far(r.x.p, x20)) }
       r.budget = t < 30 ? 1 : 51
       return t < 30 ? FlightWish(phase: .explore, velocity: [max(-0.22, min(0.22, D - r.x.p.x)),0,0]) : FlightWish(phase: .explore, velocity: [0.3,0,0.3], turn: 1) }
-    print("N way home,", e, "x at event", (x0*100).rounded()/100, "moved later", (moved*100).rounded()/100, "end", (rig.x.p.x*100).rounded()/100, (rig.x.p.z*100).rounded()/100, o)
+    show("N way home,", e, "x at event", (x0*100).rounded()/100, "moved later", (moved*100).rounded()/100, "end", (rig.x.p.x*100).rounded()/100, (rig.x.p.z*100).rounded()/100, o)
   }
 }
 @Test(.enabled(if: attacks)) func landO_toggle() {
@@ -328,7 +328,7 @@ private func picture(_ time: Double, _ p: V, _ floor: Double, _ half: Double, _ 
   for (n, period, on) in [("hover 3.05/0.05", 3.1, 3.05), ("hover 1.45/0.05", 1.5, 1.45), ("hover 0.7/0.05", 0.75, 0.7)] {
     var rig = Rig(room, Sense()); rig.map.bad = true; rig.level = 32; rig.pitch = -1.48; var far1 = 0.0
     let o = go(&rig, 100) { t, r in far1 = max(far1, abs(r.x.p.x)); return FlightWish(phase: t < 3 || t.truncatingRemainder(dividingBy: period) > on ? .hover : .land, gimbalPitch: -1.48) }
-    print("O toggle", n, "farthest", (far1*100).rounded()/100, "reserve at", rig.level*7.2 - 144, o)
+    show("O toggle", n, "farthest", (far1*100).rounded()/100, "reserve at", rig.level*7.2 - 144, o)
   }
 }
 @Test(.enabled(if: attacks)) func landP_outsideLand() {
@@ -337,7 +337,7 @@ private func picture(_ time: Double, _ p: V, _ floor: Double, _ half: Double, _ 
     var rig = Rig(room, Sense(), draft: testDraft(rectangle(x: -10...1.2))); rig.producer = producer; rig.level = 26
     let o = go(&rig, 60, edge: 1.2, push: { t in t > 1 && t < 13 ? [0.15,0,0] : .zero }) { t, r in if t > 9 { r.budget = route ? 1 : nil }
       return t > 12 ? FlightWish(phase: .land, gimbalPitch: -1.48) : FlightWish(phase: .hover, gimbalPitch: -1.48) }
-    print("P LAND wish outside, route", route, "producer", producer, "end x", (rig.x.p.x*100).rounded()/100, o) } }
+    show("P LAND wish outside, route", route, "producer", producer, "end x", (rig.x.p.x*100).rounded()/100, o) } }
 }
 @Test(.enabled(if: attacks)) func landJ_confirm() {
   // Verified LAND at 1 m. The aircraft stops at 0.3 m and asks for confirmation; the pad stays empty.
@@ -358,7 +358,7 @@ private func picture(_ time: Double, _ p: V, _ floor: Double, _ half: Double, _ 
       let d = at(t, y); if d.action == .land { lands += 1; if lands == 1 { f.core.landAccepted(at: 1 + t + 0.01) }; if log == "" { log = "first LAND \(t) \(d.reason)" } }
       if d.action == .confirmLanding && confirmed < 0 { confirmed = t }
       if d.action == .forceLand && forced < 0 { forced = t } }
-    print("J confirmation at 0.3 m,", n, log, "LANDs", lands, "confirmed at", confirmed, "forced at", forced)
+    show("J confirmation at 0.3 m,", n, log, "LANDs", lands, "confirmed at", confirmed, "forced at", forced)
   }
 }
 @Test(.enabled(if: attacks)) func landL_afterLand() {
@@ -371,7 +371,7 @@ private func picture(_ time: Double, _ p: V, _ floor: Double, _ half: Double, _ 
     f.space.shaft = t < 1 ? .clear(surfaceHeight: -1, seenAt: 1 + t) : .blocked
     let d = f.core.step(now: 1 + t, wish: FlightWish(phase: .land), pose: f.pose, telemetry: f.telemetry, pictureAt: 1 + t, space: f.space, appAt: 1 + t, returnSeconds: 1 , landingView: picture(1 + t, f.pose.body!.position, -1, 1.1, LENS))
     if d.action != .none { log.append("\(t) \(d.action) \(d.reason) \(d.helpReason.map { "\($0)" } ?? "clear")") } }
-  print("L pad blocked at 1 s, aircraft reports landing from 2 s:", log)
+  show("L pad blocked at 1 s, aircraft reports landing from 2 s:", log)
 }
 
 private func far(_ a: V, _ b: V) -> Double { let d = a - b; return (d*d).sum().squareRoot() }

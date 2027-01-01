@@ -135,7 +135,7 @@ private struct Honest {
   mutating func get(_ t: Double) -> Telemetry? {
     while let f = queue.first, f.0 <= t { queue.removeFirst(); if f.1 > lastSample { lastSample = f.1; last = f.2 } }
     return last } }
-private struct Q: CustomStringConvertible { var stale = -1.0, land = -1.0, contact = -1.0, staleTicks = 0, runs = 0, moves = 0, after = 0, closest = 9.0
+private struct Q: CustomStringConvertible, Flown { var stale = -1.0, land = -1.0, contact = -1.0, staleTicks = 0, runs = 0, moves = 0, after = 0, closest = 9.0
   func r(_ a: Double) -> Double { (a*100).rounded()/100 }
   var description: String { "first stale \(r(stale)) LAND \(r(land)) contact \(r(contact)) stale ticks \(staleTicks) in \(runs) spells, moving ticks \(moves)" } }
 private func fly(_ rig: inout Rig, _ seconds: Double, from: Double = 0, push: (Double) -> V = { _ in .zero }, _ wish: (Double, Rig) -> FlightWish, extra: (Double, inout Rig) -> Void = { _, _ in }, after: (FlightGuardCore.Decision) -> Void = { _ in }) -> Q {
@@ -172,7 +172,7 @@ private let leg = FlightWish(phase: .explore, velocity: [0.2,0,0]), back = Fligh
       rig.x.p.y = y; rig.x.log = [Snap(p: rig.x.p)]
       let o = fly(&rig, 1200, push: { t in [0.01*sin(t*0.6),0,0.01*cos(t*0.5)] }) { t, _ in touring ? tour(t) : idle }
       if o.land >= 0 { lands += 1; first = min(first, o.land) }; if o.stale >= 0 { lost += 1 }; ticks += o.staleTicks; moves += o.moves }
-    print("4A honest 20 min, position error", err, "true height", 1 + y, touring ? "tour " : "hover", "landed", lands, "of 12, first at", lands > 0 ? first.rounded() : -1, "position lost in", lost, "stale ticks", ticks, "moves", moves)
+    show("4A honest 20 min, position error", err, "true height", 1 + y, touring ? "tour " : "hover", "landed", lands, "of 12, first at", lands > 0 ? first.rounded() : -1, "position lost in", lost, "stale ticks", ticks, "moves", moves)
   } } }
   SECONDS.value = 720
 }
@@ -189,7 +189,7 @@ private let leg = FlightWish(phase: .explore, velocity: [0.2,0,0]), back = Fligh
     let kept = o.stale < 0 ? 474 : o.stale
     var r2 = make(6 + min(60, 3.0/d), hall)   // slides at most 3 m, then the explorer flies back the other way
     let w = fly(&r2, 200, from: 6) { t, r in t > 3 && t < 3.8 ? FlightWish(phase: .explore, velocity: u*0.15) : t < 8 + min(60, 3.0/d) ? idle : FlightWish(phase: .explore, velocity: u*(-0.2)) }
-    print("4B camera slides", d, "angle", ang, real ? "honest" : "rounded", "accepted for", o.r(kept), "s =", (kept*d*100).rounded(), "cm wrong; then flies back: LAND", w.r(w.land), "contact", w.r(w.contact), "moves", w.moves)
+    show("4B camera slides", d, "angle", ang, real ? "honest" : "rounded", "accepted for", o.r(kept), "s =", (kept*d*100).rounded(), "cm wrong; then flies back: LAND", w.r(w.land), "contact", w.r(w.contact), "moves", w.moves)
   } }
 }
 /// A real push below half a count. The camera is right, the controller reads zero.
@@ -197,40 +197,40 @@ private let leg = FlightWish(phase: .explore, velocity: [0.2,0,0]), back = Fligh
   for real in [false, true] { for d in [0.02, 0.03, 0.045, 0.049, 0.06, 0.08, 0.12] { for nudge in [false, true] {
     var c = Sense(); c.step = 0.1; var rig = Rig(small, c); if real { rig.honest = Honest(seed: 3, scene: 0) }
     let o = fly(&rig, 300, from: 6, push: { t in [t > 6 ? d*min(1,(t-6)/2) : 0,0,0] }) { t, _ in nudge && t > 3 && t < 3.8 ? FlightWish(phase: .explore, velocity: [0.15,0,0]) : idle }
-    print("4C push", d, real ? "honest" : "rounded", nudge ? "after a short leg" : "from launch", o, "x", o.r(rig.x.p.x)) } } }
+    show("4C push", d, real ? "honest" : "rounded", nudge ? "after a short leg" : "from launch", o, "x", o.r(rig.x.p.x)) } } }
 }
 private let small = Cell(lo: [-2.5,-0.95,-2.5], hi: [2.5,1.6,2.5], fast: 0.3, bad: true)
 @Test(.enabled(if: attacks)) func fourD_bias() {
   for (n, f) in [("+4 cm/s", { (v: V) in v + V(0.04,0,0) }), ("+7 cm/s", { v in v + V(0.07,0,0) }), ("+10 cm/s", { v in v + V(0.1,0,0) }), ("x 0.75", { v in v*0.75 }), ("x 1.25", { v in v*1.25 }), ("x 0.5", { v in v*0.5 })] as [(String, (V) -> V)] {
     for touring in [false, true] { var rig = Rig(wide, Sense()); rig.dfcv = { t, v in let q = t > 6 ? f(v) : v; return V((q.x*10).rounded()/10,(q.y*10).rounded()/10,(q.z*10).rounded()/10) }
       let o = fly(&rig, 480, from: 6) { t, _ in touring ? tour(t) : idle }
-      print("4D controller speed", n, touring ? "tour " : "hover", o) }
+      show("4D controller speed", n, touring ? "tour " : "hover", o) }
     // Same fault in the camera speed only, or in camera place and speed together.
     var a = Rig(wide, Sense()); a.dcamv = { t, v in t > 6 ? f(v) : v }
-    print("4D camera speed only", n, "tour ", fly(&a, 480, from: 6) { t, _ in tour(t) })
+    show("4D camera speed only", n, "tour ", fly(&a, 480, from: 6) { t, _ in tour(t) })
   }
   for k in [0.4, 0.5, 0.6, 0.75, 1.3, 1.6] { for s in [0.1, 0.15, 0.2] { var rig = Rig(wide, Sense()); rig.c.step = 0.1
     rig.dplace = { t, p in V(p.x*k, p.y, p.z*k) }; rig.dcamv = { t, v in V(v.x*k, v.y, v.z*k) }
     let o = fly(&rig, 30, from: 0) { t, _ in t < 1 ? idle : FlightWish(phase: .explore, velocity: [s,0,0]) }
-    print("4D camera scale", k, "leg at", s, o, "real x", o.r(rig.x.p.x), "believed", o.r(rig.x.p.x*k)) } }
+    show("4D camera scale", k, "leg at", s, o, "real x", o.r(rig.x.p.x), "believed", o.r(rig.x.p.x*k)) } }
 }
 @Test(.enabled(if: attacks)) func fourE_heightGrows() {
   for (n, f) in [("barometer drifts +1 mm/s", { (t: Double) in 0.001*t }), ("barometer drifts -5 mm/s", { t in -0.005*t }), ("steps of 5 cm every 10 s", { t in 0.05*(t/10).rounded(.down) }), ("saw 0 to 13 cm, 20 s", { t in 0.0065*t.truncatingRemainder(dividingBy: 20) }), ("saw 0 to 30 cm, 4 s", { t in 0.075*t.truncatingRemainder(dividingBy: 4) }), ("0.3 for 1.9 s, 0 for .7 s", { t in t.truncatingRemainder(dividingBy: 2.6) < 1.9 ? 0.3 : 0 })] as [(String, (Double) -> Double)] {
     var rig = Rig(wide, Sense()); rig.dh = { t in t > 6 ? f(t - 6) : 0 }; var lastMove = 0.0, worst = 0.0
     let o = fly(&rig, 400, from: 6) { t, _ in tour(t) } extra: { t, r in if r.x.s != .neutral && t > 6 { lastMove = t - 6; worst = max(worst, abs(f(t - 6))) } }
-    print("4E", n, o, "last movement at", o.r(lastMove), "largest height error while moving", (worst*100).rounded(), "cm") }
+    show("4E", n, o, "last movement at", o.r(lastMove), "largest height error while moving", (worst*100).rounded(), "cm") }
   for climb in [0.05, 0.02] { var rig = Rig(wide, Sense()); rig.dfcv = { t, v in V(v.x, 0, v.z) }; rig.dh = { t in 0 }
     var top = 0.0, frozen = 0.0
     rig.dh = { t in 0 } ; _ = frozen; frozen = 0
     rig.honest = nil
     let o = fly(&rig, 60, from: 6, push: { t in [0, t > 6 ? climb : 0, 0] }) { t, _ in tour(t) } extra: { t, r in let y = r.x.p.y; r.dh = { _ in t > 6 ? -y : 0 }; if r.x.s != .neutral { top = y } }
-    print("4E real climb", climb, "m/s with the barometer stuck", o, "height gained at last movement", (top*100).rounded(), "cm") }
+    show("4E real climb", climb, "m/s with the barometer stuck", o, "height gained at last movement", (top*100).rounded(), "cm") }
 }
 @Test(.enabled(if: attacks)) func fourF_gaps() {
   for every in [0.42, 0.48, 0.54, 0.6] { for (n, e) in [("none", { (r: inout Rig) in }), ("height 0.13", { r in r.dh = { $0 > 10 ? 0.13 : 0 } }), ("height 0.3", { r in r.dh = { $0 > 10 ? 0.3 : 0 } }), ("yaw 7 deg", { r in r.dyaw = { t in max(0, min(0.122, t-10)) } }), ("yaw 25 deg", { r in r.dyaw = { t in max(0, min(0.436, t-10)) } }), ("camera speed zero", { r in r.dcamv = { _, _ in .zero } }), ("camera speed reversed", { r in r.dcamv = { _, v in V.zero - v } })] as [(String, (inout Rig) -> Void)] {
     let push = n.hasPrefix("camera"); var rig = Rig(push ? small : wide, Sense()); rig.every = every; e(&rig)
     let o = fly(&rig, 60, from: 10, push: { t in [push && t > 2 ? 0.08*min(1,(t-2)/2) : 0,0,0] }) { t, _ in push ? idle : tour(t) }
-    print("4F fixes every", every, n, o, "x", o.r(rig.x.p.x)) } }
+    show("4F fixes every", every, n, o, "x", o.r(rig.x.p.x)) } }
 }
 @Test(.enabled(if: attacks)) func fourG_recovery() {
   for (n, on, off) in [("one fault of 3 s", 3.0, 1e9), ("1.9 s on, .7 off", 1.9, 0.7), ("1.0 on, .6 off", 1.0, 0.6), ("1.9 on, 1.2 off", 1.9, 1.2)] {
@@ -238,7 +238,7 @@ private let small = Cell(lo: [-2.5,-0.95,-2.5], hi: [2.5,1.6,2.5], fast: 0.3, ba
     for (what, e) in [("height 0.5", { (r: inout Rig) in r.dh = { bad($0) ? 0.5 : 0 } }), ("fc speed +0.3", { r in r.dfcv = { t, v in bad(t) ? v + V(0.3,0,0) : v } }), ("camera speed +0.3", { r in r.dcamv = { t, v in bad(t) ? v + V(0.3,0,0) : v } })] as [(String, (inout Rig) -> Void)] {
       var rig = Rig(wide, Sense()); e(&rig); var again = -1.0, during = 0
       let o = fly(&rig, 70, from: 10) { t, _ in tour(t) } extra: { t, r in if r.x.s != .neutral { if bad(t) { during += 1 } else if t > 10 && again < 0 { again = t - 10 } } }
-      print("4G", n, what, o, "moving ticks during the fault", during, "first movement after it", o.r(again)) } }
+      show("4G", n, what, o, "moving ticks during the fault", during, "first movement after it", o.r(again)) } }
 }
 
 private func highLaunch(_ rig: inout Rig) {   // the same start as Fixture.prime, but the barometer reads 0.1 m on the ground
@@ -246,7 +246,7 @@ private func highLaunch(_ rig: inout Rig) {   // the same start as Fixture.prime
   rig.f.telemetry = .init(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90, height: 0.1, velocity: .zero, attitude: .zero)
   rig.f.pose.body?.position.y = -1
   _ = rig.f.step(0); _ = rig.f.step(0.25); let up = rig.f.step(0.3, .takeOff).action == .takeOff
-  if !up { print("5 launch refused") }
+  if !up { show("5 launch refused") }
   rig.f.offset = 1; rig.f.pose.body?.position.y = 0; rig.f.telemetry = flying
 }
 /// Honest barometer whose slow 7 cm wave was already at its real value at launch.
@@ -259,7 +259,7 @@ private func highLaunch(_ rig: inout Rig) {   // the same start as Fixture.prime
       if k == 1 { highLaunch(&rig) }
       let o = fly(&rig, 1200, push: { t in [0.01*sin(t*0.6),0,0.01*cos(t*0.5)] }) { t, _ in touring ? tour(t) : idle }
       n[k] += 1; if o.land >= 0 { lands[k] += 1; first = min(first, o.land) }; if o.stale >= 0 { lost += 1 }; moves += o.moves }
-    print("5A honest 20 min, position error", err, touring ? "tour " : "hover", "launch read 0: landed", lands[0], "of", n[0], "| launch read 0.1: landed", lands[1], "of", n[1], "first at", first < 9e8 ? first.rounded() : -1, "position lost in", lost, "moves", moves) } }
+    show("5A honest 20 min, position error", err, touring ? "tour " : "hover", "launch read 0: landed", lands[0], "of", n[0], "| launch read 0.1: landed", lands[1], "of", n[1], "first at", first < 9e8 ? first.rounded() : -1, "position lost in", lost, "moves", moves) } }
   SECONDS.value = 720
 }
 /// The camera slides for a while as the aircraft hovers, then the explorer flies on. Does the guard forget the miss?
@@ -270,11 +270,11 @@ private func highLaunch(_ rig: inout Rig) {   // the same start as Fixture.prime
     let end = 6 + miss/d
     rig.dplace = { t, p in p + V(d*max(0, min(t, end) - 6),0,0) }; rig.dcamv = { t, v in t > 6 && t < end ? v + V(d,0,0) : v }
     let o = fly(&rig, 200, from: 6) { t, _ in t > 3 && t < 3.8 ? FlightWish(phase: .explore, velocity: [0.15,0,0]) : t < end + 2 ? idle : FlightWish(phase: .explore, velocity: [0.2*dir,0,0]) }
-    print("5B camera slid", d, "m/s for", (miss*100).rounded(), "cm,", real ? "honest" : "rounded", dir < 0 ? "flies back" : "flies on", ": first stale", o.r(o.stale), "LAND", o.r(o.land), "contact", o.r(o.contact), "moves", o.moves, "real x", o.r(rig.x.p.x)) } } } }
+    show("5B camera slid", d, "m/s for", (miss*100).rounded(), "cm,", real ? "honest" : "rounded", dir < 0 ? "flies back" : "flies on", ": first stale", o.r(o.stale), "LAND", o.r(o.land), "contact", o.r(o.contact), "moves", o.moves, "real x", o.r(rig.x.p.x)) } } } }
 }
 /// A steady height error that the old guard only blocked on.
 @Test(.enabled(if: attacks)) func fiveC_height() {
   for e in [0.12, 0.13, 0.15, 0.19, 0.21] { for hovering in [true, false] { var rig = Rig(wide, Sense()); rig.dh = { t in t > 10 ? e : 0 }
     let o = fly(&rig, 60, from: 10) { t, _ in hovering ? idle : tour(t) }
-    print("5C steady height error", e, hovering ? "hover" : "tour", o) } }
+    show("5C steady height error", e, hovering ? "hover" : "tour", o) } }
 }

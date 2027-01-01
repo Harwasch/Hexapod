@@ -141,7 +141,7 @@ private struct Honest {
   mutating func get(_ t: Double) -> Telemetry? {
     while let f = queue.first, f.0 <= t { queue.removeFirst(); if f.1 > lastSample { lastSample = f.1; last = f.2 } }
     return last } }
-private struct Q: CustomStringConvertible { var stale = -1.0, land = -1.0, contact = -1.0, staleTicks = 0, runs = 0, moves = 0, after = 0, closest = 9.0
+private struct Q: CustomStringConvertible, Flown { var stale = -1.0, land = -1.0, contact = -1.0, staleTicks = 0, runs = 0, moves = 0, after = 0, closest = 9.0
   func r(_ a: Double) -> Double { (a*100).rounded()/100 }
   var description: String { "first stale \(r(stale)) LAND \(r(land)) contact \(r(contact)) stale ticks \(staleTicks) in \(runs) spells, moving ticks \(moves)" } }
 private func fly(_ rig: inout Rig, _ seconds: Double, from: Double = 0, push: (Double) -> V = { _ in .zero }, _ wish: (Double, Rig) -> FlightWish, extra: (Double, inout Rig) -> Void = { _, _ in }, after: (FlightGuardCore.Decision) -> Void = { _ in }) -> Q {
@@ -205,7 +205,7 @@ private let small = Cell(lo: [-2.5,-0.95,-2.5], hi: [2.5,1.6,2.5], fast: 0.3, ba
       let o = fly(&rig, 1200, push: { t in [sway*sin(t*0.6),0,sway*cos(t*0.5)] }) { t, r in mode == "tour" ? tour(t) : idle }
         extra: { t, r in if mode == "stopped" && abs(t - 5) < 0.02 { r.cmd = .stop } }
       lands.append(o.land.rounded()); ticks += o.staleTicks; spells += o.runs; moves += o.moves; if o.contact >= 0 { hits += 1 } }
-    print("3A honest", name, mode, "scene", scene, "sway", sway, "LAND at", lands, "stale ticks", ticks, "spells", spells, "moves", moves, "contacts", hits)
+    show("3A honest", name, mode, "scene", scene, "sway", sway, "LAND at", lands, "stale ticks", ticks, "spells", spells, "moves", moves, "contacts", hits)
   } } } }
   SECONDS.value = 720
 }
@@ -216,21 +216,21 @@ private let small = Cell(lo: [-2.5,-0.95,-2.5], hi: [2.5,1.6,2.5], fast: 0.3, ba
     var rig = Rig(m, c, draft: testDraft(rectangle(x: -100...100, z: -100...100))); if real { rig.honest = Honest(seed: 3, scene: 0) }
     let a = ang*Double.pi/180
     let o = fly(&rig, 620, from: 5, push: { t in V(cos(a),0,sin(a))*(t > 5 ? speed*min(1, (t-5)/2) : 0) }) { _, _ in idle }
-    print("3B lost", place, real ? "honest" : "rounded", "drift", speed, "angle", ang, "LAND", o.r(o.land), "contact", o.r(o.contact), "gone", o.r(far(rig.x.p, .zero)), "m")
+    show("3B lost", place, real ? "honest" : "rounded", "drift", speed, "angle", ang, "LAND", o.r(o.land), "contact", o.r(o.contact), "gone", o.r(far(rig.x.p, .zero)), "m")
   } } } }
   for (n, up) in [("up 0.07", 0.07), ("up 0.2", 0.2)] { var c = Sense(); c.step = 0.1; c.lost = { $0 > 5 }; var rig = Rig(small, c)
-    let o = fly(&rig, 620, from: 5, push: { t in [0, t > 5 ? up : 0, 0] }) { _, _ in idle }; print("3B lost, vertical", n, o, "y", o.r(rig.x.p.y)) }
+    let o = fly(&rig, 620, from: 5, push: { t in [0, t > 5 ? up : 0, 0] }) { _, _ in idle }; show("3B lost, vertical", n, o, "y", o.r(rig.x.p.y)) }
   for d in [0.12, 0.3] { var c = Sense(); c.lost = { $0 > 5 }; var rig = Rig(small, c); rig.dfcv = { t, v in t > 5 ? .zero : v }
-    let o = fly(&rig, 620, from: 5, push: { t in [t > 5 ? d : 0,0,0] }) { _, _ in idle }; print("3B lost, controller speed stuck at zero, drift", d, o) }
+    let o = fly(&rig, 620, from: 5, push: { t in [t > 5 ? d : 0,0,0] }) { _, _ in idle }; show("3B lost, controller speed stuck at zero, drift", d, o) }
   for (n, f) in [("circling 60 deg/s", { (t: Double) in V(cos(t*1.05),0,sin(t*1.05))*0.2 + V(0.06,0,0) }), ("0.15 for .9 of each s", { t in V(t.truncatingRemainder(dividingBy: 1) < 0.9 ? 0.15 : 0.0,0,0) }), ("zigzag 0.2 at +-50 deg", { t in V(cos(0.87),0,(Int(t/0.9) % 2 == 0 ? 1 : -1)*sin(0.87))*0.2 })] as [(String, (Double) -> V)] {
     var c = Sense(); c.step = 0.1; c.lost = { $0 > 5 }; var rig = Rig(small, c)
-    let o = fly(&rig, 620, from: 5, push: { t in t > 5 ? f(t) : .zero }) { _, _ in idle }; print("3B lost, drift", n, o, "gone", o.r(far(rig.x.p, .zero))) }
+    let o = fly(&rig, 620, from: 5, push: { t in t > 5 ? f(t) : .zero }) { _, _ in idle }; show("3B lost, drift", n, o, "gone", o.r(far(rig.x.p, .zero))) }
 }
 @Test(.enabled(if: attacks)) func thirdC_flicker() {
   for (lost, seen) in [(1.9, 0.25), (1.9, 0.4), (5.0, 0.4), (10.0, 0.4), (0.2, 0.15)] { for d in [0.03, 0.07] {
     var c = Sense(); c.step = 0.1; c.lost = { t in t > 5 && (t - 5).truncatingRemainder(dividingBy: lost + seen) < lost }
     var rig = Rig(small, c); let o = fly(&rig, 620, from: 5, push: { t in [t > 5 ? d : 0,0,0] }) { _, _ in idle }
-    print("3C flicker lost", lost, "seen", seen, "drift", d, o, "gone", o.r(far(rig.x.p, .zero))) } }
+    show("3C flicker lost", lost, "seen", seen, "drift", d, o, "gone", o.r(far(rig.x.p, .zero))) } }
 }
 /// A refused return that loses ground goes down. It never blows on to the wall.
 @Test func thirdD_windReturn() {
@@ -244,7 +244,7 @@ private let small = Cell(lo: [-2.5,-0.95,-2.5], hi: [2.5,1.6,2.5], fast: 0.3, ba
       if !turned { return FlightWish(phase: .explore, velocity: [max(-0.22, min(0.22, D - p.x)),0,0]) }
       return abs(p.x) < 0.06 ? FlightWish(phase: .hover) : FlightWish(phase: .goHome, velocity: [max(-0.22, -p.x),0,0]) }
       extra: { t, r in r.budget = abs(r.x.p.x)/0.22 + 14 }
-    _ = gate; if attacks { print("3D straight wind", wind, "D", D, "starts", early, "s before the explorer's price: LAND", o.r(o.land), "at x", o.r(rig.x.p.x)) }
+    _ = gate; do { show("3D straight wind", wind, "D", D, "starts", early, "s before the explorer's price: LAND", o.r(o.land), "at x", o.r(rig.x.p.x), "contact", o.r(o.contact)) }
     #expect(o.land >= 0 && o.contact < 0 && rig.x.p.x < D + 1, "wind \(wind) from \(D), \(early) s early: LAND \(o.land) at x \(rig.x.p.x)")
   } } }
 }
@@ -259,7 +259,7 @@ private let small = Cell(lo: [-2.5,-0.95,-2.5], hi: [2.5,1.6,2.5], fast: 0.3, ba
       if abs(p.x) > 0.05 && p.z > 0.5 { return FlightWish(phase: .goHome, velocity: [max(-0.22,-p.x),0,0]) }
       return abs(p.z) < 0.06 ? idle : FlightWish(phase: .goHome, velocity: [0,0,max(-0.22,-p.z)]) }
       extra: { t, r in let p = r.x.p; r.budget = turned && abs(p.x) < 0.06 ? abs(p.z)/0.22 + 14 : (abs(p.x) + abs(p.z))/0.22 + 16 }
-    print("3D round a corner, starts", early, "s early, loses", lose, "s: LAND", o.r(o.land), "at x", o.r(rig.x.p.x), "z", o.r(rig.x.p.z)) } }
+    show("3D round a corner, starts", early, "s early, loses", lose, "s: LAND", o.r(o.land), "at x", o.r(rig.x.p.x), "z", o.r(rig.x.p.z), "contact", o.r(o.contact)) } }
 }
 /// Floor beneath the drone is fresh only where the simulator's own camera can see it at the pitch the guard commanded.
 private final class Floor: FreeSpace, @unchecked Sendable {
@@ -286,12 +286,12 @@ private final class Floor: FreeSpace, @unchecked Sendable {
       extra: { t, r in floor.pitch += max(-0.075, min(0.075, cmd - floor.pitch)); if t > 10 { low = min(low, floor.pitch); if floor.pitch < -1.4 { steep += 0.05 } }
         r.pitch = floor.pitch; if blind == 0 || t < 10 || t > 10 + blind { floor.look(r.x.p, r.x.yaw, 1 + t) }
         r.see = floor.fresh(r.x.p, 0.62) >= 1 + t - 0.1 }, after: { d in if let p = d.gimbalPitch { cmd = p } })
-    print("3E", required ? "picture required" : "map only", name, "height", height, "asked at 10, LAND", o.r(o.land), "lowest pitch deg", (low*57.3).rounded(), "seconds at the bottom stop", o.r(steep)) } } }
+    show("3E", required ? "picture required" : "map only", name, "height", height, "asked at 10, LAND", o.r(o.land), "lowest pitch deg", (low*57.3).rounded(), "seconds at the bottom stop", o.r(steep), "contact", o.r(o.contact)) } } }
 }
 @Test(.enabled(if: attacks)) func thirdF_noRoute() {
   for real in [false, true] { var c = Sense(); c.step = 0.1; var rig = Rig(wide, c); if real { rig.honest = Honest(seed: 3, scene: 0) }
     let o = fly(&rig, 120) { t, r in t > 5 ? FlightWish(phase: .turn, turn: 0.5) : idle } extra: { t, r in if t > 5 { r.budget = nil } }
-    print("3F no route, turn wish 115 s,", real ? "honest" : "rounded", "yaw deg", (rig.x.yaw*57.3).rounded(), o) }
+    show("3F no route, turn wish 115 s,", real ? "honest" : "rounded", "yaw deg", (rig.x.yaw*57.3).rounded(), o) }
 }
 
 /// Lost position for good at 5 s, then followed to the floor.
@@ -327,7 +327,7 @@ private final class Floor: FreeSpace, @unchecked Sendable {
       gap = min(gap, wall - max(abs(rig.x.p.x) + rig.x.hull.x, abs(rig.x.p.z) + rig.x.hull.z))
     }
     func r(_ a: Double) -> Double { (a*100).rounded()/100 }
-    print("4W", real ? "honest" : "rounded", "wall", wall, "drift", speed, "angle", Int(ang), "asks", r(asked), "LAND", r(first), "to", r(worst.late), "gone at touchdown", r(worst.gone), "least gap", r(gap), "contacts", worst.contacts, "/ 6")
+    show("4W", real ? "honest" : "rounded", "wall", wall, "drift", speed, "angle", Int(ang), "asks", r(asked), "LAND", r(first), "to", r(worst.late), "gone at touchdown", r(worst.gone), "least gap", r(gap), "contacts", worst.contacts, "/ 6")
   } } } }
 }
 /// Lost in the middle of a slow leg, back after three seconds: no LAND.
@@ -340,7 +340,7 @@ private final class Floor: FreeSpace, @unchecked Sendable {
       let o = fly(&rig, 40) { t, _ in t < 5 ? idle : FlightWish(phase: .explore, velocity: [v,0,0]) } after: { d in }
       if o.land >= 0 { lands += 1 }; if o.moves > 60 { on += 1 }
     }
-    print("4C lost on a leg of", v, "for", gone, "s: LAND", lands, "/ 6, flew on", on, "/ 6")
+    show("4C lost on a leg of", v, "for", gone, "s: LAND", lands, "/ 6, flew on", on, "/ 6")
   } }
 }
 /// Recorded flicker: many short losses, some of one to five seconds.
@@ -369,7 +369,7 @@ private final class Floor: FreeSpace, @unchecked Sendable {
           if abs(rig.x.p.x) + rig.x.hull.x >= wall { o.contact = 1; break } } }
       if o.contact >= 0 { contacts += 1 }; lands.append(o.r(o.land)); gone = max(gone, abs(rig.x.p.x)); gap = min(gap, wall - abs(rig.x.p.x) - rig.x.hull.x)
     }
-    print("4F", name, "wall", wall, real ? "honest" : "rounded", "drift", speed, "LAND", lands, "drifted", (gone*100).rounded()/100, "least gap", (gap*100).rounded()/100, "contacts", contacts, "of which in the air", before)
+    show("4F", name, "wall", wall, real ? "honest" : "rounded", "drift", speed, "LAND", lands, "drifted", (gone*100).rounded()/100, "least gap", (gap*100).rounded()/100, "contacts", contacts, "of which in the air", before)
   } } } }
 }
 
@@ -388,7 +388,7 @@ private final class Floor: FreeSpace, @unchecked Sendable {
           if abs(rig.x.p.x) + rig.x.hull.x >= wall { o.contact = 1; break } } }
       if o.contact >= 0 { contacts += 1 }; lands.append(o.r(o.land))
     }
-    print("4Z frozen camera", marks ? "same pixels seen" : "pixels not checked", "wall", wall, "drift", speed, "LAND", lands, "contacts", contacts)
+    show("4Z frozen camera", marks ? "same pixels seen" : "pixels not checked", "wall", wall, "drift", speed, "LAND", lands, "contacts", contacts)
   } } }
 }
 /// Healthy camera, nobody correcting a slow draught.
@@ -398,5 +398,5 @@ private final class Floor: FreeSpace, @unchecked Sendable {
       var rig = Rig(small, c, seed: UInt64(seed)); rig.honest = Honest(seed: UInt64(seed), scene: 0)
       let o = fly(&rig, 300, from: 5, push: { t in [t > 5 ? speed : 0,0,0] }) { _, _ in idle }
       lands.append(o.r(o.land)); gone = max(gone, abs(rig.x.p.x)) }
-    print("4H healthy camera drift", speed, "LAND", lands, "gone", (gone*100).rounded()/100) }
+    show("4H healthy camera drift", speed, "LAND", lands, "gone", (gone*100).rounded()/100) }
 }
