@@ -253,6 +253,14 @@ private struct NoUDP: Neo2UDP {
   #expect(FlightNotice.below.rawValue == "Keep below clear")
   var line = NoticeLine()
   let lost = GuardStatus(notice: .below)
+  // Nothing was lost during a take-off, however long the first position takes. A landing still asks.
+  line.hear(lost, now: 0)
+  line.hear(lost, now: 0.9)
+  #expect(line.shown == nil)
+  var unplaced = line
+  unplaced.hear(GuardStatus(notice: .below, landing: true), now: 0.9)
+  #expect(unplaced.shown == .below)
+  line.hear(GuardStatus(placed: true), now: 0.95)
   // One late picture says nothing.
   line.hear(lost, now: 1)
   line.hear(GuardStatus(), now: 1.1)

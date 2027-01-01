@@ -36,12 +36,17 @@ struct NoticeLine: Sendable {
   private(set) var shown: FlightNotice?
   private var seen = -Double.infinity
   private var turned: Double?
+  private var placed = false
 
   mutating func hear(_ status: GuardStatus, now: Double) {
     if status.landed {
       self = Self()
       return
     }
+    // A position that was never there is not lost. Until the first one only a landing asks.
+    placed = placed || status.placed
+    var status = status
+    if status.notice == .below && !status.landing && !placed { status.notice = nil }
     // One late picture is not a lost position, and one good one is not a recovery. A landing is
     // certain, so it is said at once.
     if (status.notice == .below) != (shown == .below), !status.landing {
@@ -66,6 +71,8 @@ struct GuardStatus: Sendable, Equatable {
   var landing = false
   var help: FlightHelp?
   var landed = false
+  /// The guard flies by a position it has accepted.
+  var placed = false
 }
 
 protocol MissionGuard: Sendable {
@@ -101,7 +108,8 @@ extension FlightGuard: MissionGuard {
     guard let decision else { return GuardStatus() }
     return GuardStatus(
       notice: FlightNotice(decision), landing: decision.landing,
-      help: decision.helpReason.map(FlightHelp.init), landed: decision.landed)
+      help: decision.helpReason.map(FlightHelp.init), landed: decision.landed,
+      placed: decision.reason == .explorer)
   }
 }
 

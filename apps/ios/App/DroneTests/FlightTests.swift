@@ -99,7 +99,8 @@ actor CoreGuard: MissionGuard {
     guard let decision else { return GuardStatus() }
     return GuardStatus(
       notice: notice ?? FlightNotice(decision), landing: decision.landing,
-      help: lost ?? decision.helpReason.map(FlightHelp.init), landed: decision.landed)
+      help: lost ?? decision.helpReason.map(FlightHelp.init), landed: decision.landed,
+      placed: decision.reason == .explorer)
   }
   private func decide(_ command: FlightGuardCore.OperatorCommand) -> FlightGuardCore.Decision {
     let value = core.step(
