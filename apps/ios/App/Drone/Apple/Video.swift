@@ -10,21 +10,19 @@
     private var params = [Int: Data]()
     private var format: CMVideoFormatDescription?
     private var session: VTDecompressionSession?
-    private var previous = -Double.infinity
+    private var count: Int64 = 0
     private var needsKey = true
 
-    func decode(_ unit: VideoUnit, lens: Lens) throws -> CameraFrame? {
+    func decode(_ unit: VideoUnit, lens: Lens) throws -> DecodedPicture? {
       guard unit.codec == .hevc, lens.usable, unit.receivedAt.isFinite,
-        unit.receivedAt >= 0, unit.receivedAt > previous, let sample = HEVCSample(unit.annexB)
+        unit.receivedAt >= 0, let sample = HEVCSample(unit.annexB)
       else {
         needsKey = true
         return nil
       }
-      previous = unit.receivedAt
+      count += 1
       if sample.parameters.contains(where: { params[$0.key] != $0.value }) {
-        if let session { VTDecompressionSessionInvalidate(session) }
-        session = nil
-        format = nil
+        end()
         params.merge(sample.parameters) { _, new in new }
         needsKey = true
       }
@@ -49,7 +47,7 @@
       var buffer: CMSampleBuffer?
       var timing = CMSampleTimingInfo(
         duration: .invalid,
-        presentationTimeStamp: CMTime(seconds: unit.receivedAt, preferredTimescale: 1_000_000),
+        presentationTimeStamp: CMTime(value: count, timescale: 30),
         decodeTimeStamp: .invalid)
       var size = count
       guard
@@ -60,18 +58,32 @@
           sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &buffer) == noErr,
         let buffer
       else { return nil }
-      let result = Mutex<CameraFrame?>(nil)
+      let result = Mutex<Pixels?>(nil)
       let status = VTDecompressionSessionDecodeFrame(
         session, sampleBuffer: buffer, flags: [],
         infoFlagsOut: nil
       ) { status, _, image, _, _ in
         guard status == noErr, let image else { return }
-        let frame = Self.copy(image, time: unit.receivedAt, lens: lens)
-        result.withLock { $0 = frame }
+        let pixels = Pixels(image: image)
+        result.withLock { $0 = pixels }
       }
-      guard status == noErr, let frame = result.withLock({ $0 }) else { return nil }
+      guard status == noErr, let pixels = result.withLock({ $0 }) else {
+        // iOS ends the session off screen. The next key picture gets a new one.
+        end()
+        return nil
+      }
       needsKey = false
-      return frame
+      let time = unit.receivedAt
+      return DecodedPicture(time: time) { Self.copy(pixels.image, time: time, lens: lens) }
+    }
+
+    /// The decoder writes a picture once, and nobody changes it afterwards.
+    private struct Pixels: @unchecked Sendable { let image: CVPixelBuffer }
+
+    private func end() {
+      if let session { VTDecompressionSessionInvalidate(session) }
+      session = nil
+      format = nil
     }
 
     private func configure() throws {

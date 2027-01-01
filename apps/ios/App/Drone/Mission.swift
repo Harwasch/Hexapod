@@ -4,7 +4,20 @@ import Foundation
 import Synchronization
 
 protocol DroneDecoder: Sendable {
-  func decode(_ unit: VideoUnit, lens: Lens) async throws -> CameraFrame?
+  /// Gets every picture in order, because each builds on the ones before it.
+  func decode(_ unit: VideoUnit, lens: Lens) async throws -> DecodedPicture?
+}
+
+/// What the decoder keeps of a picture. Its pixels are copied only if somebody looks at them.
+struct DecodedPicture: Sendable {
+  let time: Double
+  private let develop: @Sendable () -> CameraFrame?
+  init(time: Double, develop: @escaping @Sendable () -> CameraFrame?) {
+    (self.time, self.develop) = (time, develop)
+  }
+  init(_ frame: CameraFrame) { self.init(time: frame.time) { frame } }
+  /// Off the flight's own actor.
+  func frame() async -> CameraFrame? { develop() }
 }
 
 protocol DronePreview: Sendable {
@@ -307,13 +320,18 @@ actor DroneMission {
   private var watching: Task<Void, Never>?
   private var updates: Task<Void, Never>?
   private var prepared = false
-  private var pending: Arrival?
+  /// Waiting for the decoder.
+  private var units = PictureQueue()
+  private var decoding = false
+  /// The newest decoded picture, waiting for the tracker.
+  private var newest: Arrival?
+  /// The reports of the last second.
+  private var reports = [Telemetry]()
   /// The newest picture given to the tracker, with its report.
   private var tracked: Arrival?
   private var busy = false
   private var sending = false
   private var recordingRequested = false
-  private var lastVideo = -Double.infinity
   private var lastLock = -Double.infinity
   private var lastPreview = -Double.infinity
   private var hasStarted = false
@@ -729,7 +747,8 @@ actor DroneMission {
     // A person may have said that the drone is down, not the guard.
     notice = NoticeLine()
     display.log = log
-    pending = nil
+    units.clear()
+    newest = nil
     settled()
     publish()
     if recordingRequested { Task { try? await safety.setRecording(false) } }
@@ -750,6 +769,8 @@ actor DroneMission {
       // The guard sees every report, also the ones the screens have no use for.
       await safety.observe(t)
       guard display.flow.receive(t, now: clock()) else { return }
+      reports.removeAll { $0.receivedAt < t.receivedAt - 1 }
+      reports.append(t)
       if display.flow.stage == .stop && !cancelled.withLock({ $0 }) { stop() }
       if display.flow.stage.needsStop && t.motorsOn == true { _ = mark() }
       if t.flight == .flying && t.motorsOn == true && hasStarted
@@ -761,15 +782,14 @@ actor DroneMission {
       await heed()
       publish()
     case .video(let unit):
-      guard prepared, !away.withLock({ $0 }), unit.receivedAt > lastVideo,
-        DroneFlow.fresh(unit.receivedAt, at: clock()),
+      // An old picture is still decoded, for the ones after it.
+      guard prepared, !away.withLock({ $0 }), unit.receivedAt >= 0, unit.receivedAt <= clock(),
         !unit.annexB.isEmpty, unit.annexB.count <= 8 * 1024 * 1024
-      else { return }
-      lastVideo = unit.receivedAt
-      pending = Arrival(unit, display.flow.telemetry)
-      if !busy {
-        busy = true
-        Task { await drain() }
+      else { return units.skip() }
+      units.add(unit)
+      if !decoding {
+        decoding = true
+        Task { await decode() }
       }
     }
   }
@@ -813,29 +833,56 @@ actor DroneMission {
     }
   }
 
-  /// A picture with the newest report at its arrival. The tracker throws away the speed in a report that
-  /// came after the picture, or that it has had before, and on the ground it then loses its position.
+  /// A picture with the newest report from before it. The tracker throws away the speed in a report
+  /// that came after the picture, or that it has had before, and on the ground it then loses its
+  /// position.
   private final class Arrival: Sendable {
-    let unit: VideoUnit
+    let picture: DecodedPicture
     let report: Telemetry?
-    init(_ unit: VideoUnit, _ report: Telemetry?) { (self.unit, self.report) = (unit, report) }
+    init(_ picture: DecodedPicture, _ report: Telemetry?) {
+      (self.picture, self.report) = (picture, report)
+    }
     /// Without reports the pictures go on ten times a second.
     func repeats(_ last: Arrival) -> Bool {
-      report?.receivedAt == last.report?.receivedAt
-        && unit.receivedAt - last.unit.receivedAt < 0.1
+      picture.time <= last.picture.time
+        || report?.receivedAt == last.report?.receivedAt && picture.time - last.picture.time < 0.1
+    }
+  }
+
+  /// A picture is handed over only when the next one begins, and reports overtake it on the way.
+  private func report(before time: Double) -> Telemetry? {
+    reports.last { $0.receivedAt <= time }
+  }
+
+  /// Every picture, in the order of the stream, whatever the tracker is doing: the next ones build on
+  /// it. Only the tracker leaves pictures out.
+  private func decode() async {
+    defer { decoding = false }
+    while prepared, let unit = units.next() {
+      guard let picture = try? await decoder.decode(unit, lens: profile.lens),
+        picture.time == unit.receivedAt,
+        // One that waited for a lost packet can carry a later time than the one after it.
+        picture.time > (newest ?? tracked)?.picture.time ?? -.infinity
+      else { continue }
+      newest = Arrival(picture, report(before: picture.time))
+      if !busy {
+        busy = true
+        Task { await drain() }
+      }
     }
   }
 
   private func drain() async {
     defer { busy = false }
-    while let arrival = pending, prepared {
-      pending = nil
+    while let arrival = newest, prepared {
+      newest = nil
+      let time = arrival.picture.time
       // The next picture is only a moment away, and by then there is a new report.
       if let tracked, arrival.repeats(tracked) { continue }
-      let unit = arrival.unit
-      guard let frame = try? await decoder.decode(unit, lens: profile.lens), frame.usable,
-        frame.time == unit.receivedAt, frame.lens == profile.lens,
-        prepared, DroneFlow.fresh(frame.time, at: clock()), arrival.report != nil
+      guard arrival.report != nil, DroneFlow.fresh(time, at: clock()),
+        let frame = await arrival.picture.frame(), frame.usable,
+        frame.time == time, frame.lens == profile.lens,
+        prepared, DroneFlow.fresh(time, at: clock())
       else { continue }
       display.picture = frame
       tracked = arrival

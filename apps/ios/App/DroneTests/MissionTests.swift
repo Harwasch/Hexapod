@@ -107,8 +107,9 @@ private actor Rig: Drone, DroneTracking, FlightExplorer, DroneDecoder, MissionGu
   func freeSpace() -> any FreeSpace { OpenSpace() }
   func progress() -> ScanProgress { ScanProgress(coverage: 0.4) }
   func saved() -> Data { Data([7]) }
-  func decode(_ unit: VideoUnit, lens: Lens) -> CameraFrame? {
-    CameraFrame(time: unit.receivedAt, width: 1, height: 1, luma: [10], lens: lens)
+  func decode(_ unit: VideoUnit, lens: Lens) -> DecodedPicture? {
+    DecodedPicture(
+      CameraFrame(time: unit.receivedAt, width: 1, height: 1, luma: [10], lens: lens))
   }
   func send(
     frame: CameraFrame, depth: DepthView?, pose: PoseEstimate, telemetry: Telemetry, leg: Int,
