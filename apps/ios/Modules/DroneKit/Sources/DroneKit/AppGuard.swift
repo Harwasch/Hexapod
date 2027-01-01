@@ -8,8 +8,10 @@ extension MissionControls {
 
 extension FlightGuard {
   /// The guard exactly as the app flies it. The app and the tests of this package both call this, so
-  /// a setting the app forgets is missing in the tests too.
-  public static func app(drone: any Drone, controls: MissionControls?) -> FlightGuard {
-    FlightGuard(drone: drone, controls: controls)
+  /// a setting the app forgets is missing in the tests too. `clock` only counts for a simulated drone.
+  public static func app(
+    drone: any Drone, controls: MissionControls?, clock: (@Sendable () -> Double)? = nil
+  ) -> FlightGuard {
+    FlightGuard(drone: drone, controls: controls, clock: clock)
   }
 }

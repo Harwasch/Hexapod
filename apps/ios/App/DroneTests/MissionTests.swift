@@ -71,7 +71,7 @@ private actor Rig: Drone, DroneTracking, FlightExplorer, DroneDecoder, MissionGu
     home = order.home
     steers += 1
   }
-  func verdict() -> FlightGuardCore.Reason? { nil }
+  func verdict(_ pause: FlightPause) -> FlightGuardCore.Reason? { nil }
   func order(pose: PoseEstimate, telemetry: Telemetry, now: Double?) -> FlightOrder {
     FlightOrder(FlightWish(phase: now == nil ? .hover : .turn), space: freeSpace(), home: returnBudget())
   }

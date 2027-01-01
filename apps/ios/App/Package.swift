@@ -4,10 +4,14 @@
   let package = Package(
     name: "AppSupport",
     platforms: [.iOS("26.0"), .macOS(.v15)],
-    products: [.library(name: "AppSupport", targets: ["AppSupport"])],
+    products: [
+      .library(name: "AppSupport", targets: ["AppSupport"]),
+      // For the simulator in tools/drone/e2e, which flies the app's own loop.
+      .library(name: "DroneSupport", targets: ["DroneSupport"]),
+    ],
     dependencies: [
       .package(path: "../Modules/Networking"), .package(path: "../Modules/DroneKit"),
-      .package(path: "../Modules/DroneMission"),
+      .package(path: "../Modules/DroneMission"), .package(path: "../Modules/DroneExplore"),
       .package(path: "../Modules/LiveLink"), .package(path: "../Modules/EntitySchema"),
       .package(path: "../Modules/Capture"), .package(path: "../Modules/Voice"),
       .package(path: "../Modules/Router"), .package(path: "../Modules/Perception"),
@@ -19,7 +23,8 @@
       .target(
         name: "DroneSupport",
         dependencies: [
-          "DroneKit", .product(name: "DroneSimulated", package: "DroneKit"), "DroneMission",
+          "DroneKit", .product(name: "DroneSimulated", package: "DroneKit"), "DroneExplore",
+          "DroneMission",
           "Capture", "LiveSplat", "LiveLink", "Upload",
         ],
         path: "Drone", exclude: ["Apple"]),

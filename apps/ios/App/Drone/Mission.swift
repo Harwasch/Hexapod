@@ -153,6 +153,9 @@ protocol FlightExplorer: DroneExploring {
   func observeGuard(_ reason: FlightGuardCore.Reason, at time: Double, windAllowance: Double) async
 }
 
+/// How the flight waits. The simulator flies the same loop on a clock of its own.
+typealias FlightPause = @Sendable (Duration) async throws -> Void
+
 protocol MissionGuard: Sendable {
   func previewMission(_ draft: Mission) async -> ShownMission?
   func confirmByPersonPress(
@@ -164,8 +167,8 @@ protocol MissionGuard: Sendable {
   func confirmGroundByPersonPress(_ receipt: UnresolvedFlight) async throws
   func observe(_ sample: Telemetry) async
   func steer(_ order: FlightOrder, pose: PoseEstimate, at: Double, mark: UInt64) async
-  /// Waits for the decision on the last `steer`. Nil when there is none.
-  func verdict() async -> FlightGuardCore.Reason?
+  /// Waits for the decision on the last `steer`, by the mission's own clock. Nil when there is none.
+  func verdict(_ pause: FlightPause) async -> FlightGuardCore.Reason?
   func status() async -> GuardStatus
   /// One tap on "Clear to land?". It is used up by this one call.
   func landHere() async
@@ -185,8 +188,8 @@ extension FlightGuard: MissionGuard {
   }
   /// The guard decides every 50 ms and doesn't say which update a decision was about. After a little
   /// more than that it is about the last one. A guard that says so needs no fixed wait here.
-  func verdict() async -> FlightGuardCore.Reason? {
-    try? await Task.sleep(for: .milliseconds(60))
+  func verdict(_ pause: FlightPause) async -> FlightGuardCore.Reason? {
+    try? await pause(.milliseconds(60))
     return decision?.reason
   }
   func status() -> GuardStatus {
@@ -256,6 +259,7 @@ actor DroneMission {
   private let decoder: any DroneDecoder
   private let preview: (any DronePreview)?
   private let clock: @Sendable () -> Double
+  private let pause: FlightPause
   private let journal: FlightJournal?
   /// A person's permission to fly. Only `slide` uses it.
   private let controls: MissionControls?
@@ -328,6 +332,7 @@ actor DroneMission {
     map: (@Sendable () async -> (any MissionMap & Sendable)?)? = nil,
     doors: (any DoorWatch)? = nil,
     clock: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime },
+    pause: @escaping FlightPause = { try await Task.sleep(for: $0) },
     guardFactory: @Sendable (any Drone, MissionControls?) -> any MissionGuard = {
       FlightGuard.app(drone: $0, controls: $1)
     }
@@ -347,6 +352,7 @@ actor DroneMission {
     self.map = map
     self.doors = doors
     self.clock = clock
+    self.pause = pause
     // A simulated drone does not outlive the app.
     self.journal = journal ?? (aircraft.profile.simulated ? nil : .device)
     display = MissionDisplay(flow: flow)
@@ -358,7 +364,7 @@ actor DroneMission {
     let landing = display.flow.stage.needsStop
     if !landing { display.flow.pair() }
     publish()
-    watching = Task { [weak self, aircraft] in
+    watching = Task { [weak self, aircraft, pause] in
       // The guard gives out an old flight's receipt only before it starts on that landing.
       await self?.claim()
       if landing { self?.stop() }
@@ -368,12 +374,12 @@ actor DroneMission {
           await self?.receive(event)
         }
         guard !Task.isCancelled, await self?.dropped() == true else { return }
-        try? await Task.sleep(for: .milliseconds(500))
+        try? await pause(.milliseconds(500))
       }
     }
-    updates = Task { [weak self] in
+    updates = Task { [weak self, pause] in
       while !Task.isCancelled {
-        try? await Task.sleep(for: .milliseconds(125))
+        try? await pause(.milliseconds(125))
         guard let self else { return }
         await self.refresh()
       }
@@ -487,7 +493,7 @@ actor DroneMission {
   /// The guard judges a take-off by the explorer's space, so it needs the new one first.
   private func refreshSpace() async {
     let old = latest
-    for _ in 0..<20 where latest === old { try? await Task.sleep(for: .milliseconds(50)) }
+    for _ in 0..<20 where latest === old { try? await pause(.milliseconds(50)) }
     guard let latest, DroneFlow.fresh(latest.frame.time, at: clock()) else { return }
     await steer(latest, plan(latest, asked: nil))
   }
@@ -639,7 +645,7 @@ actor DroneMission {
 
   func resolved() async {
     while display.flow.stage.needsStop && !Task.isCancelled {
-      try? await Task.sleep(for: .milliseconds(100))
+      try? await pause(.milliseconds(100))
     }
   }
 
@@ -666,7 +672,7 @@ actor DroneMission {
 
   /// Nobody is looking any more. The task keeps this mission alive until the drone is down.
   func leave() async {
-    while (try? await close()) == nil { try? await Task.sleep(for: .milliseconds(500)) }
+    while (try? await close()) == nil { try? await pause(.milliseconds(500)) }
   }
 
   private func publish() {
@@ -869,7 +875,7 @@ actor DroneMission {
     if (0...1).contains(progress.coverage) { display.progress = progress }
     publish()
     // The next picture waits for this, or the explorer would be asked again before it heard the answer.
-    guard let asked, !stopped, let reason = await safety.verdict() else { return }
+    guard let asked, !stopped, let reason = await safety.verdict(pause) else { return }
     // No guard spends a lower wind reading on a real drone, so the explorer gets none either.
     await explorer.observeGuard(reason, at: asked, windAllowance: profile.wind)
   }
@@ -930,11 +936,11 @@ actor DroneMission {
   /// Slow and separate: no flight decision ever waits for any of this.
   private func survey() {
     guard surveying == nil else { return }
-    surveying = Task { [weak self] in
+    surveying = Task { [weak self, pause] in
       while !Task.isCancelled {
         guard let self else { return }
         await self.survey(once: nil)
-        try? await Task.sleep(for: .seconds(1))
+        try? await pause(.seconds(1))
       }
     }
   }
