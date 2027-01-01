@@ -39,6 +39,8 @@ struct PreviewPacket: Encodable, Sendable {
   }
   /// Four seconds of positions at up to 60 a second.
   static let reach = 240
+  /// As many points of the way ahead as the server takes.
+  static let farthest = 12
   let sensorId: UUID
   let sequence, leg, capturedMs, deviceMs: Int
   let batteryPercent: Double?
@@ -46,12 +48,15 @@ struct PreviewPacket: Encodable, Sendable {
   let tracking: PoseEstimate.State
   var body, camera: [Double]?
   var path: [Point]?
+  var ahead: [[Double]]?
+  var secondsLeft: Int?
   var previewBase64: Data?
 
   static func make(
     sensorID: UUID, sequence: Int, leg: Int, epoch: Double,
     frame: CameraFrame, telemetry: Telemetry, pose: PoseEstimate, depth: DepthView?,
-    jpeg: Data?, weak: Bool, path: [FlightSample] = [], since: Int = -1
+    jpeg: Data?, weak: Bool, path: [FlightSample] = [], ahead: WayAhead? = nil,
+    since: Int = -1
   ) -> Data? {
     guard (0...255).contains(leg), (0...Int(Int32.max)).contains(sequence),
       (0...9e12).contains(epoch), (0...9e12).contains(frame.time), frame.usable,
@@ -106,6 +111,13 @@ struct PreviewPacket: Encodable, Sendable {
       }
       packet.path = points.isEmpty ? nil : points.reversed()
       packet.camera = rigid(camera)
+      if let ahead, telemetry.flight == .flying {
+        let way = ahead.points.prefix(farthest).map { p in
+          [p.x, p.y, p.z].map { ($0 * 1e3).rounded() / 1e3 }
+        }
+        packet.ahead = way.isEmpty ? nil : way
+        packet.secondsLeft = ahead.secondsLeft.map { Int(min(7200, max(0, $0))) }
+      }
       guard
         let patch = PlaceFrame(
           pose: rigid(camera).map(Float.init), timing: timing, depth: grid, jpeg: jpeg)
@@ -221,7 +233,7 @@ actor PreviewSender: DronePreview {
 
   func send(
     frame: CameraFrame, depth: DepthView?, pose: PoseEstimate, telemetry: Telemetry, leg: Int,
-    path: [FlightSample], board: FlightBoard?
+    path: [FlightSample], ahead: WayAhead?, board: FlightBoard?
   ) async -> WebAnswer? {
     outcomes.removeAll {
       $0.answer.leg != leg || (telemetry.flight != .flying && $0.answer.passage == nil)
@@ -247,7 +259,8 @@ actor PreviewSender: DronePreview {
           sensorID: sensorID, sequence: sequence, leg: leg,
           epoch: Date().timeIntervalSince1970 - (now - frame.time), frame: frame,
           telemetry: telemetry,
-          pose: pose, depth: depth, jpeg: image, weak: slow, path: path, since: arrived),
+          pose: pose, depth: depth, jpeg: image, weak: slow, path: path,
+          ahead: ahead, since: arrived),
         budget.reserve(bytes: body.count, frame: frame.time, now: now, weak: slow)
       else { return nil }
       sequence += 1

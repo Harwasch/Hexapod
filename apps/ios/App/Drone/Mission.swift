@@ -21,10 +21,12 @@ struct DecodedPicture: Sendable {
 }
 
 protocol DronePreview: Sendable {
-  /// `path`: where the drone was measured on this leg, oldest first.
+  /// `path`: where the drone was measured on this leg, oldest first. `ahead`: where it is allowed to
+  /// go next, if anywhere.
   func send(
     frame: CameraFrame, depth: DepthView?, pose: PoseEstimate,
-    telemetry: Telemetry, leg: Int, path: [FlightSample], board: FlightBoard?) async -> WebAnswer?
+    telemetry: Telemetry, leg: Int, path: [FlightSample], ahead: WayAhead?,
+    board: FlightBoard?) async -> WebAnswer?
   /// What this phone has already decided. The server only hears of it.
   func decided(_ outcome: WebAnswer) async
   /// The last picture of a flight, on the ground, and whatever is still to be said about it.
@@ -215,9 +217,34 @@ extension FlightGuard: MissionGuard {
   }
 }
 
+/// Where the drone goes next, from the wish the guard accepted last. Never a plan it refused.
+struct WayAhead: Sendable, Equatable {
+  /// Of the picture it was planned from.
+  let time: Double
+  /// Nearest first. The last one is the next spot.
+  let points: [World]
+  /// What the battery leaves for scanning before the way home. Nil on the way home.
+  let secondsLeft: Double?
+
+  init?(_ progress: ScanProgress, _ order: FlightOrder, time: Double) {
+    guard progress.path.allSatisfy({ max(abs($0.x), abs($0.y), abs($0.z)) <= 2000 })
+    else { return nil }
+    self.time = time
+    points = Array(progress.path.prefix(PreviewPacket.farthest))
+    guard order.wish.phase != .goHome, case .seconds(let home) = order.home,
+      let left = progress.secondsLeft, (home + left).isFinite
+    else {
+      secondsLeft = nil
+      return
+    }
+    secondsLeft = max(0, left - home)
+  }
+}
+
 struct MissionDisplay: Sendable {
   var flow: DroneFlow
   var progress = ScanProgress()
+  var ahead: WayAhead?
   var picture: CameraFrame?
   var depth: DepthView?
   var body: Pose?
@@ -727,6 +754,11 @@ actor DroneMission {
     while (try? await close()) == nil { try? await Task.sleep(for: .milliseconds(500)) }
   }
 
+  /// A refusal, a pause, a lost position or a landing takes the way ahead away.
+  private func goesOn(_ now: Double) -> Bool {
+    display.flow.goesOn && display.ahead.map { DroneFlow.fresh($0.time, at: now) } == true
+  }
+
   private func publish() {
     let now = clock()
     // A question asked in flight ends with the flight.
@@ -735,6 +767,7 @@ actor DroneMission {
       asked = nil
     }
     display.canLaunch = launchable(at: now)
+    if display.ahead != nil && !goesOn(now) { display.ahead = nil }
     if lookDown(now) { display.clear = landing.question }
     display.settleTitle()
     display.notice = notice.shown
@@ -758,7 +791,7 @@ actor DroneMission {
       display.body = nil
       publish()
     } else if display.flow.stage != previous || display.notice != notice.shown || display.canLaunch
-      || lookDown(now)
+      || (display.ahead != nil && !goesOn(now)) || lookDown(now)
     {
       publish()
     }
@@ -979,6 +1012,9 @@ actor DroneMission {
     guard let asked, !stopped, let reason = await safety.verdict() else { return }
     // No guard spends a lower wind reading on a real drone, so the explorer gets none either.
     await explorer.observeGuard(reason, at: asked, windAllowance: profile.wind)
+    guard reason == .explorer else { return }
+    display.ahead = WayAhead(progress, order, time: observation.frame.time)
+    publish()
   }
 
   private func record(_ observation: Observation, phase: FlightWish.Phase, now: Double) {
@@ -1020,10 +1056,12 @@ actor DroneMission {
     let leg = display.flow.leg
     let board = talk.map { FlightBoard($0, areas: areas, question: asked) }
     let path = Array(log.suffix(PreviewPacket.reach).filter { $0.leg == leg })
+    let ahead = goesOn(clock()) ? display.ahead : nil
     Task {
       let answer = await preview.send(
         frame: observation.frame, depth: observation.depth, pose: observation.pose,
-        telemetry: observation.telemetry, leg: leg, path: path, board: board)
+        telemetry: observation.telemetry, leg: leg, path: path,
+        ahead: ahead, board: board)
       sending = false
       if let answer, answer.leg == leg {
         await self.answer(

@@ -85,7 +85,7 @@ private struct Phone {
         time: now, width: 2, height: 2, metres: [1, 1, 1, 1], lens: testLens, camera: testPose,
         relativeError: 0.02),
       pose: estimate(now), telemetry: sample(now, flight), leg: leg, path: [],
-      board: board)
+      ahead: nil, board: board)
   }
 }
 

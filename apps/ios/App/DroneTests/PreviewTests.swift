@@ -55,6 +55,34 @@ import Testing
   #expect(try times(since: 9950).isEmpty)
 }
 
+@Test func previewCarriesTheWayAhead() throws {
+  let frame = CameraFrame(time: 10, width: 2, height: 2, luma: [1, 2, 3, 4], lens: testLens)
+  let depth = DepthView(
+    time: 10, width: 2, height: 2, metres: [1, 1, 1, 1], lens: testLens, camera: testPose,
+    relativeError: 0.02)
+  let far = (0..<30).map { World(Double($0) / 3, 1, 0) }
+  let order = FlightOrder(
+    FlightWish(phase: .explore), space: OpenSpace(), home: .seconds(20))
+  func packet(_ flight: Telemetry.Flight, _ order: FlightOrder) throws -> [String: Any] {
+    let ahead = WayAhead(ScanProgress(secondsLeft: 200.5, path: far), order, time: 10)
+    let data = try #require(
+      PreviewPacket.make(
+        sensorID: UUID(), sequence: 1, leg: 0, epoch: 100, frame: frame,
+        telemetry: sample(10, flight), pose: estimate(10), depth: depth,
+        jpeg: Data([255, 216, 255, 217]), weak: false, ahead: ahead))
+    return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+  }
+  let json = try packet(.flying, order)
+  let points = try #require(json["ahead"] as? [[Double]])
+  #expect(points.count == 12 && points[1] == [0.333, 1, 0])
+  #expect(json["secondsLeft"] as? Int == 180)
+  let home = FlightOrder(FlightWish(phase: .goHome), space: OpenSpace(), home: .seconds(20))
+  #expect(try packet(.flying, home)["secondsLeft"] == nil)
+  #expect(try packet(.landing, order)["ahead"] == nil)
+  #expect(
+    WayAhead(ScanProgress(path: [World(.nan, 0, 0)]), order, time: 10) == nil)
+}
+
 @Test func previewMatchesReceiver() throws {
   let frame = CameraFrame(time: 1, width: 2, height: 2, luma: [1, 2, 3, 4], lens: testLens)
   var depth = DepthView(

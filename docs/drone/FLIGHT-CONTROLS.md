@@ -14,9 +14,9 @@ battery reserve and any landing, and no limit changes.
 - Without a known way home the pause counts the battery alone, and Come home does what the explorer does today: it
   hovers, looks for the way, and the guard asks for a landing.
 - The way ahead and the next spot are drawn only from the wish the guard accepted last. They go away with a pause, a
-  refusal, a lost position or a picture older than half a second.
-- Time left is the smaller of two: what is left to scan and what the battery allows before the way home. Without a
-  fresh position it goes away.
+  lost position, a landing, or half a second after the guard last accepted one.
+- Time left is what the battery allows for scanning before the way home, not how long the scan still takes. On the way
+  home there is none.
 
 Built in the app's flight code and the explorer, tested in simulation (`pauseHoversAndStillGetsHome`,
-`resumeAndReturn`). No screen shows the buttons yet, and nothing has flown with them.
+`showsOnlyTheWayTheGuardAccepted`, `resumeAndReturn`). No screen shows the buttons yet, and nothing has flown with them.

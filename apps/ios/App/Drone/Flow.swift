@@ -229,6 +229,8 @@ struct DroneFlow: Sendable {
 
   /// Flying, by a known position, with nobody and nothing already bringing it down.
   var mayPause: Bool { !interrupted && [.turn, .lock, .explore, .home].contains(stage) }
+  /// It moves as the explorer wishes.
+  var goesOn: Bool { mayPause }
   var mayComeHome: Bool {
     !interrupted && [.turn, .lock, .explore, .paused].contains(stage)
   }

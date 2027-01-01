@@ -5,7 +5,7 @@ import Testing
 
 @testable import DroneSupport
 
-private struct OpenSpace: FreeSpace {
+struct OpenSpace: FreeSpace {
   func freeTravel(from: World, along: World, halfExtents: World, limit: Double) -> Double { limit }
 }
 
@@ -73,11 +73,16 @@ private actor Rig: Drone, DroneTracking, FlightExplorer, DroneDecoder, MissionGu
     phase = order.wish.phase
     steers += 1
   }
-  func verdict() -> FlightGuardCore.Reason? { nil }
+  private var answer: FlightGuardCore.Reason?
+  func decide(_ reason: FlightGuardCore.Reason) { answer = reason }
+  func verdict() -> FlightGuardCore.Reason? { answer }
+  private(set) var heard = 0
   func order(pose: PoseEstimate, telemetry: Telemetry, now: Double?) -> FlightOrder {
     FlightOrder(FlightWish(phase: now == nil ? .hover : .turn), space: freeSpace(), home: returnBudget())
   }
-  func observeGuard(_ reason: FlightGuardCore.Reason, at time: Double, windAllowance: Double) {}
+  func observeGuard(_ reason: FlightGuardCore.Reason, at time: Double, windAllowance: Double) {
+    heard += 1
+  }
   private(set) var calledHome = 0
   func comeHome() { calledHome += 1 }
   func launch() async {
@@ -109,7 +114,9 @@ private actor Rig: Drone, DroneTracking, FlightExplorer, DroneDecoder, MissionGu
     FlightWish(phase: .turn)
   }
   func freeSpace() -> any FreeSpace { OpenSpace() }
-  func progress() -> ScanProgress { ScanProgress(coverage: 0.4) }
+  func progress() -> ScanProgress { 
+    ScanProgress(coverage: 0.4, secondsLeft: 100, path: [World(1, 1, 0), World(2, 1, 0)])
+  }
   func saved() -> Data { Data([7]) }
   func decode(_ unit: VideoUnit, lens: Lens) -> DecodedPicture? {
     DecodedPicture(
@@ -117,7 +124,7 @@ private actor Rig: Drone, DroneTracking, FlightExplorer, DroneDecoder, MissionGu
   }
   func send(
     frame: CameraFrame, depth: DepthView?, pose: PoseEstimate, telemetry: Telemetry, leg: Int,
-    path: [FlightSample], board: FlightBoard?
+    path: [FlightSample], ahead: WayAhead?, board: FlightBoard?
   ) -> WebAnswer? {
     previews += 1
     return nil
@@ -244,6 +251,41 @@ private func rigMission(
   await mission.carryOn()
   #expect(await stage() == .stop)
   #expect(await rig.calledHome == 1)
+}
+
+@Test func showsOnlyTheWayTheGuardAccepted() async throws {
+  let rig = Rig()
+  let time = FakeClock()
+  let mission = try await rigMission(rig, time: time)
+  await rig.release()
+  #expect(await mission.slide(1, shown: rig.shown))
+  var clock = 1.0
+  func look(_ reason: FlightGuardCore.Reason) async throws -> WayAhead? {
+    await rig.decide(reason)
+    let heard = await rig.heard
+    clock += 0.6
+    time.now.withLock { $0 = clock + 0.05 }
+    await mission.receive(.telemetry(sample(clock, .flying)))
+    await mission.receive(unit(clock + 0.01))
+    try await eventually { await rig.heard > heard }
+    return await way()
+  }
+  func way() async -> WayAhead? {
+    // Waits behind the picture that is being handled.
+    await mission.carryOn()
+    var iterator = mission.displays.makeAsyncIterator()
+    return await iterator.next()?.display.ahead
+  }
+  #expect(try await look(.stale) == nil)
+  let ahead = try await look(.explorer)
+  #expect(ahead?.points == [World(1, 1, 0), World(2, 1, 0)])
+  // The battery's hundred seconds, without the twelve for the way home.
+  #expect(ahead?.secondsLeft == 88)
+  #expect(try await look(.stale) == nil)
+  #expect(try await look(.explorer) != nil)
+  await mission.pause()
+  var iterator = mission.displays.makeAsyncIterator()
+  #expect(await iterator.next()?.display.ahead == nil)
 }
 
 @Test func unprovenRealModelCannotLaunch() async throws {

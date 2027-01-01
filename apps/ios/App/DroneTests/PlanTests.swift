@@ -170,7 +170,7 @@ private func service(_ wire: Wire, patience: Double = 8) -> MissionService {
       relativeError: 0.02)
     let answer = await sender.send(
       frame: frame, depth: depth, pose: estimate(now), telemetry: sample(now, .flying), leg: leg,
-      path: [], board: board())
+      path: [], ahead: nil, board: board())
     // An answer from an earlier battery is no answer.
     #expect(answer == (leg == 0 ? WebAnswer(leg: 0, questionId: "q", choice: .scan, shown: area) : nil))
     #expect(await wire.calls == ["POST /drone", "POST /drone/versions", "PUT " + path])
