@@ -276,7 +276,7 @@ def test_routes(rights: TestClient, settings: Settings, db: Session) -> None:
     from tests.test_scan_lockdown import routes
 
     operations = {(m, p) for m, p, _ in routes(rights)}
-    assert len(operations) == 506
+    assert len(operations) == 507
     phone_import = ("POST", V + "/guest-scans/import")
     assert phone_import in operations and gate.ROLE_TABLE[phone_import] == "editor"
     expected = {(m, p) for m, p in operations if p.startswith(P)}

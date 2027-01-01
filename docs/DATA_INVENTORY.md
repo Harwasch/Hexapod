@@ -73,7 +73,7 @@ The last column gives the retention and erasure mechanism. Grouped tables have t
 ### Accounts and sign-in
 
 - `staff` stores the internal role. The staff administrator removes it at offboarding. Deleting the person cascades to the role.
-- `signin_links` connects an issuer subject to a person. Revocation preserves a replay marker. `signin_sessions` and `signin_recovery` carry session assurance and recovery state. Sign-out and identity erasure end sessions. `signin_policy` records company and directory settings until organization removal. `signin_removed` records directory departures until return or erasure.
+- `signin_links` connects an issuer subject to a person. Revocation preserves a replay marker. `signin_sessions` and `signin_recovery` carry session assurance and recovery state. Sign-out and identity erasure end sessions. `signin_policy` records company and directory settings until organization removal. `signin_removed` records directory departures until return or erasure. `spent_signins` keeps a digest of each used sign-in proof until the proof expires, at most five minutes, and then it is cleaned up.
 - In the private `auth` schema the profile, verified address, login methods, session and device records support sign-in. Sessions end on revocation or expiry. Person erasure removes the profile and linked records. Shared provider configuration and signing keys have a separate operator lifecycle.
 - The billing state on `accounts` stores mode-specific plan, subscription, invoice and customer references, renewal requests and adjustments. Pending provider work must settle before account purge. The receipt's private storage queue is cleared after confirmed cleanup. Stripe keeps its own financial records.
 

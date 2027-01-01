@@ -3,7 +3,17 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, Text, false, text
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    LargeBinary,
+    String,
+    Text,
+    false,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
@@ -36,6 +46,15 @@ class SigninSession(Base):
 class SigninRecovery(Base):
     __tablename__ = "signin_recovery"
     subject: Mapped[str] = mapped_column(Text, primary_key=True)
+
+
+class SpentSignin(Base):
+    """A used proof of a recent sign-in, kept only until the proof expires."""
+
+    __tablename__ = "spent_signins"
+    __table_args__ = (Index("spent_signins_expiry", "expires_at"),)
+    digest: Mapped[bytes] = mapped_column(LargeBinary, primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class SigninPolicy(Base):
