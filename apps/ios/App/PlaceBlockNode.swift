@@ -68,7 +68,8 @@
           transform: transform) else { return false }
         let triangles = SCNGeometryElement(data: indices, primitiveType: .triangles,
           primitiveCount: element.primitiveCount, bytesPerIndex: element.bytesPerIndex)
-        let owned = SCNGeometry(sources: [p, uv], elements: [triangles])
+        // What no photo saw has its color on the points, which SceneKit multiplies the picture by.
+        let owned = SCNGeometry(sources: [p, uv] + geometry.sources(for: .color).prefix(1), elements: [triangles])
         material.lightingModel = .constant
         surfaces.append(material)
         owned.materials = [material]
