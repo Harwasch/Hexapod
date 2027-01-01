@@ -298,3 +298,13 @@ private func room() -> Survey {
     #expect(s.volume.state(k) == .solid)
   }
 }
+
+@Test func isolatedLampReturnIsAWarningOnly() {
+  var s = room()
+  s.observe(sample(1, x: 0.08, z: 0, possible: 5.12))
+  let k = Key(Point(0.08, 1.08, -5.04))
+  #expect(s.possible[k] != nil)
+  #expect(s.withheld.contains(k))
+  #expect(s.volume.state(k) == .unknown)
+  #expect(s.volume.state(Key(Point(0.08, 1.08, -2.96))) == .unknown)
+}

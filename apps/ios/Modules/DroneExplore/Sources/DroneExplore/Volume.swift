@@ -502,7 +502,7 @@ struct Survey: Sendable {
     if !spin, let hints = view.possibleObstacles {
       // Hints come from the 480-wide stereo image, before grid sampling.
       let pixel = 1 / (480 * lens.fx)
-      for i in hints.indices where hints[i] > 0 && hints[i] <= 2.5 {
+      for i in hints.indices where hints[i] > 0 && hints[i] <= 100 {
         let u = ((Double(i % w) + 0.5) / Double(w) - lens.cx) / lens.fx
         let v = ((Double(i / w) + 0.5) / Double(h) - lens.cy) / lens.fy
         let end = p + (axis + dx * u + dy * v) * Double(hints[i])

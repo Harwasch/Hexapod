@@ -639,6 +639,8 @@ struct Window {
     // Keep the grid uncertainty over exactly the retained readings.
     for (const auto &[index, var] : distant)
       if (!hasNeighbour(out, width, height, index)) {
+        // Keep the only evidence of a distant thin object off the range grid.
+        possible[index] = out[index];
         out[index] = 0;
         variance -= var;
         --count;

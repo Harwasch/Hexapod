@@ -236,6 +236,8 @@ void gridChecks() {
         g.now.image.pixels[i] = 128;
     assert(g.run() == 0);
     assert((g.z[site] > 0) == (depth == 3));
+    if (depth == 6)
+      assert(std::abs(g.window.possible[site] - 6) < .1);
   }
   Grid stale;
   stale.window.history = {plane(10, 10), plane(35, 0), plane(20, 20)};
