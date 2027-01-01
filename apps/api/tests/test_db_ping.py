@@ -14,10 +14,15 @@ from tests.conftest import TEST_DATABASE_URL
 def test_only_an_idle_connection_is_pinged(monkeypatch: pytest.MonkeyPatch) -> None:
     engine = database.get_engine.__wrapped__(TEST_DATABASE_URL, 1)
     clock = [100.0]
-    monkeypatch.setattr(database.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr("app.db.time.monotonic", lambda: clock[0])
     pings: list[Any] = []
     ping = engine.dialect.do_ping
-    monkeypatch.setattr(engine.dialect, "do_ping", lambda c: pings.append(c) or ping(c))
+
+    def counted(connection: Any) -> bool:
+        pings.append(connection)
+        return ping(connection)
+
+    monkeypatch.setattr(engine.dialect, "do_ping", counted)
 
     def backend() -> int:
         with engine.connect() as connection:
