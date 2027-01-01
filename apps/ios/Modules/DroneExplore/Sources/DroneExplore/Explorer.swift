@@ -54,6 +54,9 @@ public actor DroneExplorer: DroneExploring {
   private var aligned = false
   private var returnReason: String?
   private var routeIssue: String?
+  private var searchReason: String?
+  private var searchUntil = 0.0
+  private var searchPicture = -Double.infinity
   private var returning = false, landing = false
   private var mandatoryReturn = false
   private var pendingLanding = false
@@ -222,6 +225,7 @@ public actor DroneExplorer: DroneExploring {
     padWaitReason = nil
     nextProbe = -.infinity
     returnReason = nil
+    endSearch()
     routeIssue = nil
     rescanUntil = 0
     transit = nil
@@ -342,7 +346,7 @@ public actor DroneExplorer: DroneExploring {
       (0...0.5).contains(now - seen)
     {
       padPass.finish()
-      return land()
+      return land("fresh pad")
     }
     guard padPass.start(at: now, position: p, home: home, yaw: body.yaw, final: true) else {
       return hold
@@ -362,7 +366,7 @@ public actor DroneExplorer: DroneExploring {
       // LAND is a request to FlightGuard to seek a verified site. Only
       // the guard can order an unverified descent on its existing rules.
       awaitingGuardLanding = true
-      return land()
+      return land("pad inspection timeout")
     }
     guard pose.camera != nil, pose.forApproach(at: now) else { return hold }
     return padPass.look(
@@ -388,9 +392,16 @@ public actor DroneExplorer: DroneExploring {
 
   private var passageReserve: Double { Double(crossed.count) * DoorTransit.allowance }
 
+  private func endSearch() {
+    searchUntil = 0
+    searchPicture = -.infinity
+    searchReason = nil
+  }
+
   private func headHome(_ reason: String) {
     if !returning {
       returnReason = reason
+      endSearch()
       returning = true
       target = nil
       path = []
@@ -399,7 +410,9 @@ public actor DroneExplorer: DroneExploring {
     }
   }
 
-  private func land() -> FlightWish {
+  private func land(_ reason: String) -> FlightWish {
+    // The pinned recorder exposes padWaitReason throughout the land phase.
+    if !landing { padWaitReason = reason }
     pendingLanding = false
     landing = true
     path = []
@@ -429,6 +442,7 @@ public actor DroneExplorer: DroneExploring {
     switch reason {
     case .operatorLand, .stopped, .aircraft, .landed, .silent, .takeOffTimeout:
       // These are external orders, never a discretionary planner timeout.
+      if !landing { padWaitReason = "guard " + String(describing: reason) }
       landing = true
     case .battery:
       // The guard may still be flying a proved way home.
@@ -511,7 +525,7 @@ public actor DroneExplorer: DroneExploring {
     deferred.add(opening, at: now)
     if goingHome || stranded {
       awaitingGuardLanding = true
-      return land()
+      return land("doorway diversion")
     }
     if var wide = pass {
       if !wide.lanes.isEmpty { wide.lanes.removeFirst() }
@@ -565,7 +579,8 @@ public actor DroneExplorer: DroneExploring {
         wish, survey: survey, body: body, pose: pose, lens: profile.lens,
         box: Point(repeating: profile.halfExtents.length + 0.08 + bound), interval: interval,
         now: now,
-        canDetour: !returning && pass?.returning != true && (budget ?? 0) > returnSeconds + 32,
+        canDetour: !returning && pass?.returning != true && (budget ?? 0) > returnSeconds + 32
+          && (searchUntil == 0 || !pose.forApproach(at: now)),
         crossingSpeed: DriftControl.cruise, profile: pass == nil ? nil : profile)
     }
     if pose.source == .camera, pose.camera != nil || !pose.forRecovery(at: now) {
@@ -626,7 +641,7 @@ public actor DroneExplorer: DroneExploring {
   private func cameraPass(at point: Point, wish: FlightWish, profile: DroneProfile)
     -> (pass: CameraPass, pitch: Double)?
   {
-    if levelUntil > 0 { return (.level, 0) }
+    if levelUntil > 0 || searchUntil > 0 { return (.level, 0) }
     guard let goal = goalPosition else { return nil }
     if padPass.active && !padPass.final { return (.sampling, padPass.pitch) }
     if inspectingPad
@@ -689,6 +704,7 @@ public actor DroneExplorer: DroneExploring {
   }
 
   private func accept(_ plan: StationPlan) {
+    endSearch()
     path = plan.path
     slowLeg = plan.slow
     guidance.arcStart = nil
@@ -706,8 +722,7 @@ public actor DroneExplorer: DroneExploring {
     guard pendingLanding else { return nil }
     guard !mandatoryReturn, remaining > returnSeconds + 70 else {
       awaitingGuardLanding = true
-      padWaitReason = "return margin"
-      return land()
+      return land("return margin")
     }
     guard pose.forApproach(at: now), pose.camera != nil, pose.velocity != nil,
       t.velocity?.sane == true, now >= nextProbe
@@ -758,7 +773,7 @@ public actor DroneExplorer: DroneExploring {
         lastPose = pose
       }
       return t.flight == .grounded && t.motorsOn == false && (0...0.5).contains(now - t.receivedAt)
-        ? .init(phase: .done) : land()
+        ? .init(phase: .done) : land("continuing descent")
     }
     guard let profile, survey != nil, now.isFinite, now >= 0, now >= lastTime else { return hover }
     lastTime = now
@@ -771,7 +786,7 @@ public actor DroneExplorer: DroneExploring {
     if t.landingDemanded || t.flight == .landing || t.batteryCritical || t.landingReason != nil
       || t.confirmationRequestedAt != nil
     {
-      return land()
+      return land("aircraft demand")
     }
     guard t.flight == .flying, t.motorsOn == true else { return hover }
     survey?.volume.ground = false
@@ -802,7 +817,7 @@ public actor DroneExplorer: DroneExploring {
       else {
         let first = rejectedAt ?? now
         rejectedAt = first
-        return now - first >= 2 ? land() : hover
+        return now - first >= 2 ? land("rejected position") : hover
       }
     }
     rejectedAt = nil
@@ -1036,7 +1051,7 @@ public actor DroneExplorer: DroneExploring {
           padWaitReason = "stalled return"
         } else {
           awaitingGuardLanding = true
-          return land()
+          return land("stalled return")
         }
       } else {
         headHome("no progress")
@@ -1127,11 +1142,28 @@ public actor DroneExplorer: DroneExploring {
       if remaining < returnSeconds + 50 { headHome("survey budget") }
       if !returning {
         path = []
+        // A single older speed reading can leave even the slow search
+        // without a first node. Look for more evidence at the horizon.
+        // A search turn earns neither a visit nor exploration time.
+        let canLook = trackerAware && pose.camera != nil && pose.forApproach(at: now)
+          && crossed.isEmpty && remaining > returnSeconds + 70
+        let look = FlightWish(phase: .turn, turn: 0.18, gimbalPitch: 0)
+        if searchUntil > now && canLook && pose.time - searchPicture < 0.4 {
+          return look
+        }
         if let plan = stationPlan(
           from: p, pose: pose, telemetry: t, now: now, survey: survey,
           profile: profile, remaining: remaining)
         {
           accept(plan)
+        } else if canLook {
+          if searchUntil == 0 { searchUntil = now + 8 }
+          if now < searchUntil {
+            searchReason = "no reachable station"
+            searchPicture = pose.time
+            target = nil
+            return look
+          }
         }
         if path.isEmpty && remaining > returnSeconds + 100 && (p - home).length > 0.5 {
           regroup = true
@@ -1141,7 +1173,8 @@ public actor DroneExplorer: DroneExploring {
             remaining: remaining, returnSeconds: returnSeconds,
             detour: FlightBudget.travel(from: p, path: path))
         {
-          headHome(path.isEmpty ? "no station" : "detour budget")
+          let missing = searchUntil > 0 ? "station search exhausted" : "no station"
+          headHome(path.isEmpty ? missing : "detour budget")
         }
       }
       if returning { path = routeHome }
