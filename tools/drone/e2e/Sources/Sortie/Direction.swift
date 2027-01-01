@@ -76,7 +76,12 @@ final class DirectionLog {
     let goal: P?
     let request: String
     let settlingSeconds: Double?
-    let returnReason, padWaitReason, searchReason, routeIssue: String?
+    // Outer nil means this explorer predates the field. Publish JSON null
+    // when it has the field but has not given a return reason yet.
+    let returnReason: String??
+    let candidateCounts: [String: Int]?
+    let candidateTime: Double?
+    let padWaitReason, searchReason, routeIssue: String?
     let visited, routeCount: Int?
     let arc: Double?
     let regroup: Bool
@@ -178,7 +183,9 @@ final class DirectionLog {
       goal: explorer.goalPosition,
       request: Refusal.request(wish, input.telemetry),
       settlingSeconds: view.descendant("settlingSeconds") as? Double,
-      returnReason: view.descendant("returnReason") as? String,
+      returnReason: view.descendant("returnReason").map { $0 as? String },
+      candidateCounts: view.descendant("candidateCounts") as? [String: Int],
+      candidateTime: view.descendant("candidateTime") as? Double,
       padWaitReason: view.descendant("padWaitReason") as? String,
       searchReason: view.descendant("searchReason") as? String,
       routeIssue: view.descendant("routeIssue") as? String,

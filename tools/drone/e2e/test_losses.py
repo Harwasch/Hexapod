@@ -273,3 +273,53 @@ def test_hover_veto_records_the_cells_without_inferring_an_unseen_probe(tmp_path
         veto.write_text(json.dumps({**row, **change}) + "\n")
         with pytest.raises(ValueError):
             analyze(folder)
+
+
+def test_every_return_start_uses_the_live_flag_and_last_search(tmp_path):
+    counts = {"flyingSpace": 4, "cell.band": 2, "viewValue": 9}
+    folder = home(
+        tmp_path,
+        [
+            tick(0, returning=False, candidateCounts={}),
+            tick(1, returning=True, returnReason="no progress"),
+            tick(2, returning=True, returnReason="no progress", phase="hover"),
+            tick(3, returning=False, returnReason="no progress"),
+            tick(
+                4,
+                returning=True,
+                returnReason="station search exhausted",
+                candidateCounts=counts,
+                candidateTime=0.40,
+            ),
+            tick(
+                5,
+                returning=True,
+                returnReason="station search exhausted",
+                candidateCounts=counts,
+                candidateTime=0.40,
+            ),
+            tick(6, returning=False),
+            tick(7, returning=True, returnReason="station search exhausted"),
+        ],
+    )
+    text = replay(tmp_path)
+    assert "| 1 | 0.30 | no progress | — | — |" in text
+    assert (
+        "| 4 | 0.45 | station search exhausted | 0.40 | cell.band 2, flyingSpace 4, viewValue 9 |"
+        in text
+    )
+    assert "| 7 | 0.60 | station search exhausted | — | — |" in text
+    assert text.count("station search exhausted") == 2
+    assert len(analyze(folder).returns) == 3
+
+
+def test_return_without_an_explorer_reason_stays_unknown(tmp_path):
+    home(tmp_path, [tick(0, returning=True), tick(1, returning=True)])
+    assert "| 0 | 0.25 | unrecorded | — | — |" in replay(tmp_path)
+
+
+@pytest.mark.parametrize("bad", [{"wayBack": True}, {"brakingSpace": -1}, []])
+def test_invalid_station_totals_on_a_held_tick_are_not_evidence(tmp_path, bad):
+    home(tmp_path, [tick(0, returning=False, candidateCounts=bad)])
+    with pytest.raises(ValueError, match="candidate"):
+        replay(tmp_path)

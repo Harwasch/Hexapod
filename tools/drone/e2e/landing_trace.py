@@ -49,7 +49,7 @@ def trace(folder):
     def reason(row):
         if row is None:
             return "none recorded"
-        return f"{row.get('returnReason', 'unknown')} at {row['time']:.2f} s"
+        return f"{row.get('returnReason') or 'unknown'} at {row['time']:.2f} s"
 
     stop = final or land
     # Counts include the tick that requested descent while still flying.

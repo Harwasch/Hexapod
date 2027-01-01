@@ -990,3 +990,12 @@ Gain uses the preceding wish because the scorer runs before the guard.
 A missing landing script supplies no evidence that a question appeared.
 Compare `--land-person none` and `--land-person yes:4` with the same
 `--ground` ref to isolate the answer.
+
+The **Starts of return** table in `losses.md` and `summary.md` uses the
+rising edge of `returning`. A regroup can end a return while its reason
+remains on later ticks. Each row gives the tick, aircraft time and
+`returnReason`. With an explorer publishing station diagnostics, such as
+`ad4255c59`, each tick also carries `candidateCounts` and the latest
+`candidateTime` once a search has run. Counts refer to that search.
+Do not sum them over ticks or add the `cell.*` breakdown to the veto
+totals. Older explorers such as `f66b93ba7` supply only the reason.

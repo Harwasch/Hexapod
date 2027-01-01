@@ -262,6 +262,7 @@ class Slip:
 @dataclass
 class Diagnostics:
     spells: list = field(default_factory=list)
+    returns: list = field(default_factory=list)
     withdrawals: Counter | None = None
     room: dict | None = None
     slip: Slip | None = None
@@ -328,6 +329,7 @@ def analyze(folder, *, required=False):
     details = iter(rows(history)) if history.exists() else iter(())
     pending = next(details, None)
     active = None
+    returning = False
     last_stamp = -math.inf
     first = None
     with (folder / "blocked.jsonl").open("w") as blocks:
@@ -397,6 +399,25 @@ def analyze(folder, *, required=False):
                 active["duration"] = now + step - active["start"]
             if survey:
                 continue
+            # The reason can persist after a regroup. The live flag marks
+            # starts, even if the first wish is a hover or the reason repeats.
+            counts = t.get("candidateCounts")
+            if counts is not None and (
+                not isinstance(counts, dict)
+                or any(type(n) is not int or n < 0 for n in counts.values())
+            ):
+                raise ValueError("Invalid candidate counts")
+            searched = t.get("candidateTime")
+            if searched is not None and not 0 <= number(searched) <= now:
+                raise ValueError("Invalid candidate time")
+            active_return = t.get("returning", False)
+            if type(active_return) is not bool:
+                raise ValueError("Invalid return flag")
+            if active_return and not returning:
+                result.returns.append(
+                    (i, now, t.get("returnReason") or "unrecorded", searched, counts)
+                )
+            returning = active_return
             if t.get("homeLegs") is not None:
                 if t.get("n") is None or not lock or t.get("routeStamp") != stamp:
                     raise ValueError(f"Wrong return quote at tick {i}")
@@ -477,8 +498,15 @@ def tables(results):
         "|---|---:|---:|---:|---:|",
     ]
     rooms = []
+    returns = []
     withdrawn = []
     for name, d in results.items():
+        for i, now, reason, searched, counts in d.returns:
+            when = "—" if searched is None else f"{searched:.2f}"
+            detail = ", ".join(f"{k} {n}" for k, n in sorted((counts or {}).items()))
+            returns.append(
+                f"| [{name}]({name}/ticks.jsonl) | {i} | {now:.2f} | {reason} | {when} | {detail or '—'} |"
+            )
         if d.room:
             r = d.room
             rooms.append(
@@ -525,6 +553,17 @@ def tables(results):
             "Detail uses close. The last three columns estimate visibility from launch-connected, permitted positions on a 0.4 m grid using true geometry. The two ceilings require views at least 15° apart. Off-grid views can exceed these estimates.",
             "",
         ]
+    if returns:
+        returns = [
+            "### Starts of return · Simulated",
+            "",
+            "| Flight | Tick | Aircraft s | Explorer reason | Last search s | Candidate counts |",
+            "|---|---:|---:|---|---:|---|",
+            *returns,
+            "",
+            "Each row marks entry into return. Counts describe the last station search. Cell counts subdivide other causes.",
+            "",
+        ]
     if withdrawn:
         withdrawn = [
             "### Landing question withdrawals",
@@ -538,6 +577,7 @@ def tables(results):
         *draughts,
         *rooms,
         *doors.tables(results),
+        *returns,
         *withdrawn,
         *spells,
         "",
