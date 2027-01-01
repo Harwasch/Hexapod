@@ -136,3 +136,28 @@ targets seen through the doorway. For planner archives missing those markers,
 add `--legacy-room` only on a separate invocation for those folders. The
 Markdown row and JSON `legacySurfaceScope` name automatic or explicit selection.
 A mismatch still fails. Ordinary home flights retain their whole-home check.
+
+### Why two plans took minutes per battery
+
+The expensive work was deciding whether **any two directions** separated
+by 15° exist. Behind the closed door in homes:3, different pieces of the
+frame and door block the corners of a camera region. The single-blocker
+test cannot discard that region as a whole. In homes:7 the rows of boxes
+leave 4 cm gaps. Many rays survive refinement but point nearly the same
+way. The old loop compared each unsuccessful candidate with every earlier
+direction. Profiling both searches counted nearly 60 billion such comparisons
+on one back-wall patch in plan 3 and over 1.1 trillion on one patch in plan 7.
+
+The [direction index](Sources/Sortie/LegalViews.swift) from the room planner
+bounds the smallest possible dot product in each group using the lowest
+component products and the same sum. A group can be skipped only when even
+that minimum exceeds the cutoff. Leaves use the original comparison. All
+targets, regions, witnesses and the 1 cm unresolved cutoff stay in place.
+
+On a clean Linux export of `4a75d8a07`, two simulated exposures per plan,
+the profiled cold runs finished in 249.33 s for homes:3 and 92.59 s for
+homes:7. They retained 5.1001 and 0.3670 m² of unresolved home surface
+respectively. These are local replay times, including legacy evaluation.
+Homes 1 and 4 matched the original `d0a071b72` scorer byte for byte.
+Cached runs took 0.15 and 0.07 s respectively. Replaying saved planner
+flights on homes 1 and 5 also reproduced their recorded room surfaces.
