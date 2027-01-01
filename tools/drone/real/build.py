@@ -1,8 +1,10 @@
 """One fixed benchmark. Missing observations never count as calibrated."""
 
+import copy
 import csv
 import itertools
 import os
+import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -109,40 +111,109 @@ def benchmark(pairs):
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "refs.txt").write_text(track + "\n" + depth + "\n")
         runs[folder] = (exe, [])
+    import diagnosis
+
     for seq in [*fetch.SIZES, aerial.Tower.seq]:
-        print("Preparing", seq, file=sys.stderr, flush=True)
-        fetch.space(0)
-        if seq == aerial.Tower.seq:
-            recording = aerial.Tower()
-            refs = [(set(), set())] * 2
-        else:
-            recording = tum.Recording(seq)
-            refs = [score.cells(recording, mono) for mono in (False, True)]
-        for folder, (exe, rows) in runs.items():
+        flight = seq == aerial.Tower.seq
+        for whole in [False] if flight else [False, True]:
+            print("Preparing", seq, whole, file=sys.stderr, flush=True)
+            fetch.space(0)
+            prefix = "whole-" if whole else ""
+            if flight:
+                rec = aerial.Tower()
+                ref = (set(), set())
+                overlap = None
+            else:
+                rec = tum.Recording(seq, whole)
+                ref = score.cells(rec, False)
+                overlap = diagnosis.coverage(rec)
+            modes = [
+                m
+                for m in MODES
+                if (not flight or m[2] != "helpers")
+                and (not whole or (m[0] and m[2] is not True))
+            ]
+            for folder, (exe, rows) in runs.items():
 
-            def replay(flags, exe=exe, recording=recording, refs=refs):
-                out = score.run(exe, recording, *flags)
-                return score.measure(recording, flags, refs[flags[1]], out)
+                def replay(
+                    flags,
+                    exe=exe,
+                    rec=rec,
+                    ref=ref,
+                    folder=folder,
+                    overlap=overlap,
+                    prefix=prefix,
+                ):
+                    feed, mono, speed = flags
+                    audit = (
+                        {}
+                        if feed
+                        and overlap is not None
+                        and (speed == "helpers" or (not mono and not prefix))
+                        else None
+                    )
+                    out = score.run(exe, rec, *flags, audit=audit)
+                    row = score.measure(rec, flags, ref, out)
+                    info = row[0]
+                    info["mode"] = prefix + info["mode"]
+                    if audit is not None:
+                        base = folder / (rec.seq + "-" + info["mode"])
+                        dump(
+                            base.with_suffix(".csv"),
+                            list(diagnosis.frames(rec, overlap, out, audit)),
+                        )
+                        if (
+                            rec.seq == "1_desk"
+                            and not prefix
+                            and not mono
+                            and speed == "helpers"
+                        ):
+                            dump(
+                                folder / "carving.csv",
+                                list(diagnosis.desk(rec, ref[0], out, audit)),
+                            )
+                    return row
 
-            with ThreadPoolExecutor(max_workers=4) as pool:
-                modes = [
-                    m for m in MODES if recording.truth is not None or m[2] != "helpers"
-                ]
-                rows.extend(pool.map(replay, modes))
-            if recording.truth is not None:
-                dump(
-                    folder / (seq + ".csv"),
-                    [r[0] | score.stats([r]) for r in rows[-len(modes) :]],
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    rows.extend(pool.map(replay, modes))
+                if whole:
+                    # Identical flight bitstream and missing intervals for the
+                    # counterfactual. Only the scan and its pad datum change.
+                    pair = copy.copy(rec)
+                    pair.keys = {
+                        False: [
+                            k
+                            for k in rec.keys[False]
+                            if np.frombuffer(k, "<f8", 1)[0] < 3
+                        ]
+                    }
+                    pair.helpers = rec.prefix_helpers
+                    result = score.run(exe, pair, True, False, "helpers")
+                    dump(
+                        folder / (seq + "-paired.csv"),
+                        [
+                            {"t": rec.times[i], "lock": int(np.isfinite(x[0]))}
+                            for i, x in zip(rec.sample, result[0], strict=True)
+                        ],
+                    )
+                    del pair
+                part = rows[-len(modes) :]
+                if not flight:
+                    dump(
+                        folder / (prefix + seq + ".csv"),
+                        [r[0] | score.stats([r]) for r in part],
+                    )
+                print(
+                    folder.name,
+                    prefix + seq,
+                    "locks / scored depths",
+                    [(r[0]["locks"], len(r[2])) for r in part],
+                    file=sys.stderr,
+                    flush=True,
                 )
-            print(
-                folder.name,
-                seq,
-                "locks / scored depths",
-                [(r[0]["locks"], len(r[2])) for r in rows[-len(modes) :]],
-                file=sys.stderr,
-                flush=True,
-            )
-        del replay, recording
+                if seq == "1_xyz" and not whole:
+                    dump(folder / "ablation.csv", list(diagnosis.ablation(rec, exe)))
+            del replay, rec
     bad = False
     print(
         "refs                mode               sequence                       lock% over% arrival% worst  nDepth   1σ%   2σ% wrong/free open% gate"
@@ -165,4 +236,13 @@ if __name__ == "__main__":
     args = list(map(compose.resolve, sys.argv[1:]))
     if not args or len(args) % 2:
         raise SystemExit("expected pairs of tracker and distance refs")
-    sys.exit(benchmark(list(zip(args[::2], args[1::2]))))
+    if os.environ.get("REPLAY_CONTROLS"):
+        subprocess.run(
+            [sys.executable, "-I", str(compose.HERE / "history.py")], check=True
+        )
+    status = benchmark(list(zip(args[::2], args[1::2])))
+    if os.environ.get("REPLAY_CONTROLS"):
+        subprocess.run(
+            [sys.executable, "-I", str(compose.HERE / "report.py"), *args], check=True
+        )
+    sys.exit(status)

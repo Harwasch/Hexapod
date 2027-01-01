@@ -64,12 +64,14 @@ def instrument(src):
         """            if traceKeys && witnesses[key] == nil { witnesses[key] = (x,y,z,clear) }
             free.insert(key)""",
     )
+    marker = "for key in free where !blocked.contains(key) && !withheld.contains(key) {"
     s = s.replace(
-        "      volume.mark(key, solid: false)",
-        """      if let v = witnesses[key] {
+        marker,
+        marker
+        + """
+      if let v = witnesses[key] {
         print("w", key.x, key.y, key.z, view.time, v.0, v.1, v.2, v.3)
-      }
-      volume.mark(key, solid: false)""",
+      }""",
         1,
     )
     if 'print("w"' not in s:

@@ -38,7 +38,7 @@ def keyview(key):
 
 def colmap(rec):
     # Named pipe inside the normal isolated mount. No files containing pictures.
-    mount = ROOT / "jail-out/codex-feat-drone-real"
+    mount = ROOT / "jail-out" / Path(__file__).resolve().parents[3].name
     with tempfile.TemporaryDirectory(dir=mount) as tmp, tempfile.TemporaryFile() as log:
         fifo = Path(tmp) / "input"
         os.mkfifo(fifo)
@@ -232,7 +232,16 @@ def projection(rec):
     )
     p, q, valid = tum.pose_table(table, t)
     q = q * tum.FLIP
+    # Compare against a full-frustum to sensor map with uncorrected radial
+    # distortion, as if projection and decoded luma used different lenses.
     errors = []
+    common = []
+    earlier, qr, ok1 = tum.pose_table(table, t - 0.015)
+    later, ql, ok2 = tum.pose_table(table, t + 0.015)
+    velocity = (later - earlier) / 0.03
+    omega = (ql * qr.inv()).as_rotvec() / 0.03
+
+    delayed = tum.nearest(dt, t + 0.020)
     for i in range(0, len(t) - 2, 3):
         if abs(dms[i]) > 15 or not valid[i : i + 3].all() or t[i + 1] - t[i] > 0.15:
             continue
@@ -269,10 +278,59 @@ def projection(rec):
             return pt[:, :2] / pt[:, 2:] * calib[:2] + calib[2:] - 0.5 + offset
 
         expected = project(i + 1)
+        # Published arrival delay is not necessarily the exposure offset.
+        # Score the alternative on only features valid under both associations.
+        j = delayed[i]
+        if abs(dt[j] - t[i] - 0.020) <= 0.015:
+            alt = tum.filter_depth(
+                cv2.remap(tum.read_png(paths[j], True), *maps, cv2.INTER_NEAREST)
+            )
+            zz = alt[y[good], x[good]] / 5000
+            both = zz > 0
+            world = p[i] + (xyz - p[i]) * (zz / depth[good])[:, None]
+            residual = np.column_stack(
+                [
+                    np.linalg.norm(value - target[good], axis=1)
+                    for value in [expected, project(i + 1, xyz=world)]
+                ]
+            )
+            common.append(residual[both])
 
         def err(v, target=target, good=good):
             return np.linalg.norm(v - target[good], axis=1)
 
+        # Linearised rolling readout in either direction, full sensor ±30 ms.
+        shutter = []
+        for sign in (1, -1):
+            if not (ok1[i : i + 2] & ok2[i : i + 2]).all():
+                shutter.append(np.full(len(expected), np.nan))
+                continue
+            times = (
+                (np.stack([xy[good, 1], target[good, 1]]) + 0.5 - 135)
+                / 360
+                * (sign * 0.030)
+            )
+            source = (
+                Rotation.from_rotvec(times[0, :, None] * omega[i]).apply(xyz - p[i])
+                + p[i]
+                + times[0, :, None] * velocity[i]
+            )
+            local = (
+                (Rotation.from_rotvec(times[1, :, None] * omega[i + 1]) * q[i + 1])
+                .inv()
+                .apply(source - p[i + 1] - times[1, :, None] * velocity[i + 1])
+            )
+            shutter.append(
+                err(local[:, :2] / local[:, 2:] * calib[:2] + calib[2:] - 0.5)
+            )
+        normalized = (expected + 0.5 - calib[2:]) / calib[:2]
+        warped = cv2.projectPoints(
+            np.c_[normalized, np.ones(len(normalized))],
+            np.zeros(3),
+            np.zeros(3),
+            k,
+            np.array(dist),
+        )[0][:, 0]
         errors.append(
             np.column_stack(
                 [
@@ -281,6 +339,8 @@ def projection(rec):
                     err(project(i + 1, [0, 45])),
                     err(project(i + 2)),
                     expected - target[good],
+                    err((warped + [0.5, -59.5]) * 0.75 - 0.5),
+                    *shutter,
                 ]
             )
         )
@@ -293,9 +353,18 @@ def projection(rec):
         "missing": int((abs(dms) > 15).sum()),
         "pairs": len(errors),
     }
-    data = np.concatenate(errors) if errors else np.empty((0, 6))
+    data = np.concatenate(errors) if errors else np.empty((0, 9))
     row["points"] = len(data)
-    for name, v in zip(["y", "px", "bad_crop", "late", "du", "dv"], data.T):
+    control = np.concatenate(common) if common else np.empty((0, 2))
+    row["paired"] = len(control)
+    row["at_zero"], row["at_20"] = (
+        np.median(control, axis=0) if len(control) else [np.nan, np.nan]
+    )
+    for name, v in zip(
+        ["y", "px", "bad_crop", "late", "du", "dv", "mismatch", "roll_down", "roll_up"],
+        data.T,
+    ):
+        v = v[np.isfinite(v)]
         row[name] = np.median(v) if len(v) else np.nan
         row[name + "95"] = np.quantile(v, 0.95) if len(v) else np.nan
     for name, mask in [("top", data[:, 0] < 90), ("bottom", data[:, 0] > 180)]:
@@ -311,7 +380,7 @@ if __name__ == "__main__":
     optics = []
     for seq in fetch.SIZES:
         fetch.space(0)
-        rec = tum.Recording(seq)
+        rec = tum.Recording(seq, controls=True)
         i = rec.sample
         build.dump(
             OUT / (seq + "-images.csv"),

@@ -19,6 +19,7 @@ import aerial
 import aerial_fetch
 import build
 import compose
+import diagnosis
 import fetch
 import phone
 import score
@@ -34,6 +35,7 @@ class RealTests(unittest.TestCase):
         ):
             for tracker, depth in [
                 ("723170cf7", "b0046a143"),
+                ("e24edbfc2", "281d25f6a"),
                 ("e24edbfc2", "43a572592"),
             ]:
                 src = (
@@ -48,7 +50,8 @@ class RealTests(unittest.TestCase):
                     "dt_possible(", (src / "CTracking/include/CTracking.h").read_text()
                 )
                 self.assertEqual(
-                    (src / "DroneTrack/StereoGrid.swift").exists(), depth == "43a572592"
+                    (src / "DroneTrack/StereoGrid.swift").exists(),
+                    depth in ("43a572592", "281d25f6a"),
                 )
 
     def test_members(self):
@@ -117,6 +120,35 @@ class RealTests(unittest.TestCase):
             self.assertTrue(np.isnan(summary[0]["wrong"]))
             self.assertEqual(summary[1]["name"], "outdoor")
             self.assertEqual((Path(tmp) / "fit.csv").read_text(), "unavailable\n")
+
+    def test_exclusive_reasons(self):
+        locked = np.array([0, 0, 0, 0, 0, 1, 0, 0], bool)
+        covered = np.array([0, 0.15, 0.4, 0.5, 0.4, 0.4, 0.4, 0.4])
+        valid = covered + 0.1
+        fast = np.array([0, 0, 1, 0, 0, 0, 0, 0], bool)
+        weak = np.array([0, 0, 1, 1, 0, 0, 0, 0], bool)
+        causes = list(
+            diagnosis.causes(
+                locked, covered, valid, fast, weak, ["no-supported-fit"] * 8
+            )
+        )
+        self.assertEqual(causes, ["unknown", "a", "b", "c", "d", "lock", "d", "e"])
+
+    def test_cover_requires_same_surface(self):
+        z = np.full((480, 640), 2, dtype="<f4")
+        rec = SimpleNamespace(
+            seq="1_xyz",
+            pose=(np.zeros((2, 3)), Rotation.identity(2), np.ones(2, bool)),
+            sample=[0, 1],
+            truth=np.full((2, 2, 2304), 10000),
+            keys={
+                False: [
+                    tum.doubles(0, 0, 0, 0, 0, 0, 0, 1) + bytes(640 * 480) + z.tobytes()
+                ]
+            },
+        )
+        rec.truth[1, 1] = 5000
+        np.testing.assert_allclose(diagnosis.coverage(rec), [[1, 1], [0, 1]])
 
     def test_lens(self):
         a, b = tum.lens("1", False), tum.lens("1", True)

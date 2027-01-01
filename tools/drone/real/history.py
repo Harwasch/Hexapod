@@ -9,6 +9,7 @@ from pathlib import Path
 if not sys.flags.isolated:
     raise SystemExit("use -I")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cv2
 import numpy as np
 from PIL import Image
 
@@ -73,17 +74,28 @@ def xyz():
     poses = table[sel[ids]].copy()
     poses[:, 0] = t[ids]
     z = np.empty((len(ids), 360, 480), np.uint16)
+    trusted = np.zeros_like(z, dtype=bool)
     a = np.empty_like(z, dtype=np.uint8)
     for j, (i, d) in enumerate(zip(ids, tum.nearest(dt, t[ids]))):
         with Image.open(rgb[i]) as im:
             a[j] = im.convert("L").resize((480, 360))
         with Image.open(dep[d]) as im:
             z[j] = im.resize((480, 360), Image.Resampling.NEAREST)
-    return poses, a, z
+            if abs(dt[d] - t[i]) <= 0.015:
+                clean = tum.filter_depth(np.asarray(im))
+                trusted[j] = (
+                    np.asarray(
+                        Image.fromarray(clean).resize(
+                            (480, 360), Image.Resampling.NEAREST
+                        )
+                    )
+                    > 0
+                )
+    return poses, a, z, trusted
 
 
 def run(exe, data, first=30, crop=False, hz=False, codec=False, keystart=30):
-    poses, a, z = data
+    poses, a, z, trusted = data
     keys = np.arange(keystart - 26, keystart, 5)
     ids = np.arange(first, len(a))
     if hz:
@@ -118,6 +130,8 @@ def run(exe, data, first=30, crop=False, hz=False, codec=False, keystart=30):
     confidence = []
     errors = []
     claims = []
+    filtered = []
+    filtered_claims = []
     maps = set()
     for row in result.splitlines():
         kind, i, *values = row.split()
@@ -137,6 +151,13 @@ def run(exe, data, first=30, crop=False, hz=False, codec=False, keystart=30):
         if truth:
             errors.append(float(values[4]) / truth - 1)
             claims.append(float(values[5]))
+            if trusted[
+                ids[int(i)],
+                (2 * y + 1) * b.shape[1] // (2 * h) + 45 * crop,
+                (2 * x + 1) * 480 // (2 * w),
+            ]:
+                filtered.append(errors[-1])
+                filtered_claims.append(claims[-1])
     print(
         exe.parents[2].name,
         first,
@@ -150,11 +171,18 @@ def run(exe, data, first=30, crop=False, hz=False, codec=False, keystart=30):
         len(maps),
         len(errors),
         *[100 * np.mean(np.square(x)) ** 0.5 if x else None for x in (errors, claims)],
+        "filtered",
+        len(filtered),
+        *[
+            100 * np.mean(np.square(x)) ** 0.5 if x else None
+            for x in (filtered, filtered_claims)
+        ],
         flush=True,
     )
 
 
 if __name__ == "__main__":
+    cv2.setNumThreads(1)
     fetch.space(0)
     for ref in ("c4d8b7659", "e24edbfc2"):
         exe = executable(ref)

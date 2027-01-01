@@ -225,7 +225,7 @@ def grid_xy(feed):
 
 
 class Recording:
-    def __init__(self, seq, whole=False):
+    def __init__(self, seq, whole=False, controls=False):
         import phone
 
         self.seq = seq
@@ -271,7 +271,7 @@ class Recording:
             raise ValueError("no scan poses")
         images = [image(i) for i in scan]
         self.keys = {}
-        for mono in (False, True):
+        for mono in [False] if controls else [False, True]:
             keys = (
                 phone.metric_keys(images, k, t[scan], p, q)
                 if mono
@@ -288,11 +288,30 @@ class Recording:
             ]
         self.origin = np.zeros(3)
         self.align = Rotation.identity()
+        if whole:
+            self.prefix_helpers = phone.packets(
+                table, t[test] + LAG, p[t[scan] < 3][-1, 1]
+            )
         self.helpers = phone.packets(table, t[test] + LAG, p[-1, 1])
         self.times = t[test]
         self.pose = pose_table(table, self.times)
         self.arrival = pose_table(table, self.times + LAG)
         self.speed = telemetry(table, self.times + LAG, self.pitch)
+        if controls:
+            self.sample = cadence(self.times)
+            self.feed, self.bps = codec(
+                np.stack(
+                    [
+                        cv2.resize(
+                            image(test[i])[60:420],
+                            (480, 270),
+                            interpolation=cv2.INTER_AREA,
+                        )
+                        for i in self.sample
+                    ]
+                )
+            )
+            return
         self.raw = np.empty((len(test), 480, 640), np.uint8)
         self.truth = np.empty((2, len(test), 2304), np.uint16)
         coords = [grid_xy(feed) for feed in (False, True)]
