@@ -68,3 +68,27 @@ struct RoomFlightTests {
     #expect(RoomFlight.independent([0.5, 0, 0], bound: 0.04, previous: [(.zero, 0.04)]))
   }
 }
+
+extension RoomFlightTests {
+  @Test func slopeUsesThePadAndRejectsFurniture() throws {
+    var points = [Point]()
+    for x in -5...5 {
+      for z in -5...5 {
+        points.append([Double(x), 0.03 * Double(x) - 0.01 * Double(z), Double(z)])
+      }
+    }
+    points += points.prefix(45).map { $0 + Point(0, 1, 0) }
+    let slope = RoomGround(pad: .zero, samples: points)
+    #expect(abs(slope.height([10, 0, -10]) - 0.4) < 1e-6)
+    let site = SimulatedWorld(site: .property)
+    let a = AreaProposal(id: "a", name: "a", source: .drawn, outline: site.space.outline, error: 0.1)
+    let area = try #require(a.confirmedByPersonPress(shown:a,at:1))
+    let mission = Mission(scan:[area],mayFly:[area],heightLimit:site.space.ceiling)
+    let planner = try #require(RoomTour(mission:mission,profile:profile,launch:site.launch.position,roof:false))
+    let map = Volume(space:site.space,launch:site.launch.position)
+    let loop = try #require(planner.overview(RoomSketch(),map:map,seconds:540))
+    #expect(loop.seconds <= 540 && loop.path.last == planner.home)
+    #expect(loop.views.count > 2)
+    #expect(planner.overview(RoomSketch(),map:map,seconds:1) == nil)
+  }
+}
