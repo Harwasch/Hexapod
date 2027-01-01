@@ -416,7 +416,7 @@ private func asked() throws -> (check: LandingCheck, question: LandingQuestion) 
 
   // The guard waits over unclear ground, and for a moment does not say so.
   var stuck = over(0, wanted: false)
-  (stuck.waits, stuck.landing) = (true, true)
+  stuck.waits = true
   check = LandingCheck()
   _ = check.look(stuck, now: 10)
   question = try #require(check.question)
@@ -424,6 +424,15 @@ private func asked() throws -> (check: LandingCheck, question: LandingQuestion) 
   _ = check.look(stuck, now: 10.6)
   #expect(check.question == question)
   _ = check.look(stuck, now: 11.1)
+  #expect(check.question == nil)
+
+  // The same question, and the guard comes down by itself: gone at once.
+  stuck.waits = true
+  check = LandingCheck()
+  _ = check.look(stuck, now: 10)
+  #expect(check.question != nil)
+  stuck.landing = true
+  _ = check.look(stuck, now: 10)
   #expect(check.question == nil)
 
   // A landing the guard begins by itself is no gap.

@@ -123,6 +123,7 @@ actor CoreGuard: MissionGuard {
     guard let decision else { return GuardStatus() }
     return GuardStatus(
       notice: notice ?? FlightNotice(decision), landing: decision.landing,
+      descends: GuardStatus.descends(decision),
       help: lost ?? decision.helpReason.map(FlightHelp.init), landed: decision.landed,
       placed: decision.reason == .explorer)
   }
@@ -332,6 +333,10 @@ actor Screen {
   private(set) var last: MissionDisplay?
   /// How often "Keep below clear" came up, which is how often it is spoken and felt.
   private(set) var asked = 0
+  private var watching = false
+  /// What was on the screen from the first word of a landing.
+  private(set) var landings = [(clear: LandingQuestion?, line: FlightNotice?)]()
+  func watch() { watching = true }
   init(_ mission: DroneMission) {
     let displays = mission.displays
     Task { for await value in displays { await self.show(value.display) } }
@@ -339,6 +344,9 @@ actor Screen {
   private func show(_ value: MissionDisplay) {
     if value.notice == .below && last?.notice != .below { asked += 1 }
     last = value
+    if watching && (value.notice == .below || !landings.isEmpty) && value.flow.stage.needsStop {
+      landings.append((value.clear, value.line))
+    }
     stage = value.flow.stage
     seen.insert(stage)
   }
@@ -743,6 +751,26 @@ func flying(
   #expect(await s.screen.last?.clear == nil)
   #expect(await s.tap(question) == .refused)
   #expect(await s.guardian.heres == 0)
+  try await s.land()
+}
+
+/// Every picture of the screen from the moment the guard comes down has the warning and no question.
+@Test func theWarningNeverWaitsForAQuestion() async throws {
+  let s = try await flying()
+  await s.aircraft.cover()
+  await s.guardian.lose(.wayBack)
+  let question = try await s.question()
+  #expect(await s.screen.stage == .held)
+  await s.screen.watch()
+  await s.aircraft.drain(to: 5)
+  try await s.pump { await s.aircraft.lands > 0 }
+  try await s.pump(for: 1)
+  let after = await s.screen.landings
+  #expect(!after.isEmpty)
+  #expect(after.allSatisfy { $0.clear == nil && $0.line == .below })
+  #expect(await s.tap(question) == .refused)
+  #expect(await s.guardian.heres == 0)
+  await s.guardian.lose(nil)
   try await s.land()
 }
 

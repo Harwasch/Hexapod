@@ -75,10 +75,22 @@ struct NoticeLine: Sendable {
 struct GuardStatus: Sendable, Equatable {
   var notice: FlightNotice?
   var landing = false
+  /// It is coming down, and does not only hover until somebody helps.
+  var descends = false
   var help: FlightHelp?
   var landed = false
   /// The guard flies by a position it has accepted.
   var placed = false
+
+  /// Without clear ground below, Stop hovers, and so does a landing that finds no clear spot. Every
+  /// other landing sends LAND at once. The joined guard hovers in more cases: it should say itself
+  /// when it has sent LAND, and this goes.
+  static func descends(_ decision: FlightGuardCore.Decision) -> Bool {
+    guard decision.landing else { return false }
+    if [.land, .forceLand, .confirmLanding].contains(decision.action) { return true }
+    return decision.helpReason != .noSafeDiversion
+      && !(decision.reason == .stopped && decision.helpReason == .landingSiteUnverified)
+  }
 }
 
 /// Names the exact pixels of a picture. A camera or decoder that repeats one picture under new times
@@ -181,6 +193,7 @@ extension FlightGuard: MissionGuard {
     guard let decision else { return GuardStatus() }
     return GuardStatus(
       notice: FlightNotice(decision), landing: decision.landing,
+      descends: GuardStatus.descends(decision),
       help: decision.helpReason.map(FlightHelp.init), landed: decision.landed,
       placed: decision.reason == .explorer)
   }
@@ -281,8 +294,10 @@ actor DroneMission {
   private var landing = LandingCheck()
   /// When the explorer last wanted to come down. It asks for that on and off while over the pad.
   private var wantedDown = -Double.infinity
-  /// The guard is landing already, whoever wanted it.
+  /// The guard is coming down, whoever wanted it.
   private var guardLands = false
+  /// A person's yes has gone to the guard. Then it may still need another.
+  private var approvedLanding = false
   /// iOS stops the video decoder off screen, so pictures from then on prove nothing.
   private let away = Mutex(false)
   private let output: AsyncStream<MissionSnapshot>.Continuation
@@ -555,10 +570,15 @@ actor DroneMission {
     _ question: LandingQuestion, pressed: Double
   ) async -> LandingCheck.Tap {
     let tap = accepts(question, pressed)
-    if tap == .counts { cancelled.withLock { $0 = true } }
+    if tap == .counts { approve() }
     publish()
     if tap == .counts { await safety.landHere() }
     return tap
+  }
+
+  private func approve() {
+    approvedLanding = true
+    cancelled.withLock { $0 = true }
   }
 
   /// A held tap, now that the drone is known to be where the person looked.
@@ -583,10 +603,12 @@ actor DroneMission {
     let heard = t.map { DroneFlow.fresh($0.receivedAt, at: now) } == true
     let finished = hasStarted && !cancelled.withLock { $0 }
       && t?.flight == .flying && now - wantedDown <= 3
+    // A drone that hangs low and asks by itself waits for a person, whoever began the landing.
+    let low = t?.confirmationRequestedAt.map { DroneFlow.fresh($0, at: now) } == true
     return LandingCheck.Sight(
       finished: heard && finished, waits: heard && display.flow.stage.waitsForPerson,
-      landing: guardLands, ended: !display.flow.stage.needsStop || away.withLock { $0 },
-      low: t?.confirmationRequestedAt.map { DroneFlow.fresh($0, at: now) } == true,
+      landing: guardLands && !approvedLanding && !low, ended: !display.flow.stage.needsStop || away.withLock { $0 },
+      low: low,
       place: latest.flatMap { DroneFlow.fresh($0.frame.time, at: now) ? $0.body : nil },
       placedAt: latest?.frame.time ?? .infinity, stops: stops.withLock { $0 })
   }
@@ -595,7 +617,7 @@ actor DroneMission {
   private func lookDown(_ now: Double) -> Bool {
     let seen = sight(now)
     if landing.look(seen, now: now) {
-      cancelled.withLock { $0 = true }
+      approve()
       let presses = seen.stops
       Task { await landHeld(presses) }
     }
@@ -689,7 +711,9 @@ actor DroneMission {
     guard display.flow.stage.needsStop else { return }
     let status = await safety.status()
     let now = clock()
-    guardLands = status.landing
+    // A Stop that hovered comes down at the reserve, and keeps its name. Then the drone says it.
+    guardLands =
+      status.descends || (status.landing && display.flow.telemetry?.flight == .landing)
     notice.hear(status, now: now)
     if status.landed && display.flow.landed(now: now) {
       await finish()

@@ -33,7 +33,7 @@ struct LandingCheck: Sendable {
     var finished = false
     /// The guard waits for a person.
     var waits = false
-    /// The guard is coming down by itself.
+    /// The guard is coming down without a person's yes.
     var landing = false
     /// Touched down, or nobody is at the screen.
     var ended = false
@@ -46,7 +46,7 @@ struct LandingCheck: Sendable {
     var placedAt = Double.infinity
     /// How often Stop was pressed.
     var stops = 0
-    var wanted: Bool { !ended && (waits || (finished && !landing)) }
+    var wanted: Bool { !ended && !landing && (waits || finished) }
   }
   enum Tap { case refused, held, counts }
   private enum Fit { case fits, missing, over }
@@ -56,14 +56,12 @@ struct LandingCheck: Sendable {
     let since, seen: Double
     let place: World?
     let stops: Int
-    /// The guard waited for a person while this was open.
-    var waits: Bool
     /// When everything was last there.
     var good: Double
 
     func fit(_ now: Sight) -> Fit {
-      // A landing that the guard begins under the explorer's question waits for nobody.
-      if now.ended || now.stops != stops || (now.landing && !now.waits && !waits) { return .over }
+      // The large warning takes the place of the question, and it waits for nothing.
+      if now.ended || now.landing || now.stops != stops { return .over }
       if let a = place, let b = now.place {
         if hypot(a.x - b.x, a.z - b.z) > LandingCheck.reach { return .over }
         return now.wanted ? .fits : .missing
@@ -92,7 +90,6 @@ struct LandingCheck: Sendable {
           return true
         }
         asked.good = max(asked.good, sight.place == nil ? now : min(now, sight.placedAt))
-        asked.waits = asked.waits || sight.waits
         current = asked
         if held != nil || now - asked.since <= Self.life { return false }
         // The same words stay on the screen.
@@ -109,7 +106,7 @@ struct LandingCheck: Sendable {
     count += 1
     current = Asked(
       question: LandingQuestion(id: count, first: !spoken), since: now, seen: renewed ?? now,
-      place: sight.place, stops: sight.stops, waits: sight.waits,
+      place: sight.place, stops: sight.stops,
       good: sight.place == nil ? now : min(now, sight.placedAt))
     spoken = true
     return false
