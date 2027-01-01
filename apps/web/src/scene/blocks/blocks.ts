@@ -21,11 +21,10 @@ const REST_MS = 200;
 const RETRY_MS = 3000;
 /** Times a file's index may fail before its model goes back to its plain levels. */
 const TRIES = 3;
-/** Blocks put on the GPU in one frame, and the time after which no more are started. A longer
- * frame is a hitch while the camera moves, and unseen while the picture stands still. */
-const UPLOADS = 8;
+/** Put on the GPU in one frame while the picture stands still: this many bytes, and nothing more
+ * once this much time went. While the camera moves it is one block: more would be a hitch. */
+const UPLOAD_BYTES = 8 * 2 ** 20;
 const UPLOAD_MS = 20;
-const UPLOADS_MOVING = 1;
 /** Error that may show, drawn pixels: a phone's are too small to tell one apart. */
 const TARGET = 1;
 const TARGET_SMALL = 2;
@@ -347,19 +346,24 @@ export function blockSets({ renderer, camera, read, invalidate, cutaway }: Optio
           loaded: (id) => !!set.held.get(id)?.node,
         }));
       };
-      const ready: Held[] = [];
+      const ready: { held: Held; bytes: number }[] = [];
       const views = models();
       const choice = choose(views, room, target);
       for (const { model, id } of choice.want) {
-        const held = live[model]?.set.held.get(id);
-        if (!held) continue;
+        const entry = live[model];
+        const held = entry?.set.held.get(id);
+        const block = entry?.blocks[id];
+        if (!held || !block) continue;
         held.used = tick;
-        if (held.ready) ready.push(held);
+        if (held.ready) ready.push({ held, bytes: cost(block) });
       }
       let uploaded = 0;
-      for (const held of ready) {
-        if (uploaded && performance.now() - now > UPLOAD_MS) break;
-        if (uploaded === (moving ? UPLOADS_MOVING : UPLOADS)) break;
+      let sent = 0;
+      for (const { held, bytes } of ready) {
+        sent += bytes;
+        // The first always goes, however large.
+        if (uploaded && (moving || sent > UPLOAD_BYTES || performance.now() - now > UPLOAD_MS))
+          break;
         upload(held);
         uploaded++;
       }
