@@ -1,0 +1,66 @@
+ended survey-1 0
+ended survey-3 0
+ended survey-2 0
+ended survey-4 0
+# Simulated · real DroneTracker · fixed ranch surveys
+
+A 70fe4e80371d53247ce213a4162a5cce2e2d622b C 7b0cdd3d71841be1d200697c03b8e364314ade63 G 2db0eaff8fe5ec46db166c775463b50b9b9c7d04 S 70fe4e80371d53247ce213a4162a5cce2e2d622b F 132ea4e663e49b5bee15c2d78aa7e83b983c42fe
+
+| Survey | Route | Seconds | Path m | Moving locks | Locks | Past | Worst | Error m | Along m | Side m | Up m | Heading ° | Scale % | Pairs | Moving <30 cm | Median bound m | Readings | Tight / cruise | Moving bound m | Moving error m | Gap s | <30 cm / locks | Camera <30 cm / locks | Moving <30 cm / moving locks | Ground ↓ / supported / repeat | Result |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| [survey-1](survey-1/survey.md) | crossed | 720 | 727.3 | 2 | 141/7200 | 0 | 0.370 × at 14 | 0.026 | 0.046 | 0.032 | 0.012 | 0.664 | — | 0 | 2 | 0.132 | realistic | 61/6880 (0.9%) | 0.164 / 0.164 | 0.056 / 0.058 | 704.9 | 141/141 (100.0%) | 141/141 (100.0%) | 2/2 (100.0%) | 0 / 0 / 3830 | INCOMPLETE |
+| [survey-2](survey-2/survey.md) | offset | 720 | 619.2 | 0 | 100/7200 | 0 | 0.351 × at 18 | 0.034 | — | — | 0.025 | 1.489 | — | 0 | 0 | 0.122 | realistic | 22/6880 (0.3%) | — | — | 708.5 | 100/100 (100.0%) | 100/100 (100.0%) | — | 0 / 0 / 3359 | INCOMPLETE |
+| [survey-3](survey-3/survey.md) | perimeter | 720 | 628.1 | 0 | 119/7200 | 0 | 0.363 × at 24 | 0.026 | — | — | 0.012 | 0.186 | — | 0 | 0 | 0.113 | realistic | 42/6880 (0.6%) | — | — | 707.6 | 119/119 (100.0%) | 119/119 (100.0%) | — | 0 / 0 / 3284 | INCOMPLETE |
+| [survey-4](survey-4/survey.md) | crossed | 720 | 774.0 | 0 | 78/7200 | 0 | 0.390 × at 76 | 0.035 | — | — | 0.015 | 0.286 | — | 0 | 0 | 0.114 | realistic | 4/6880 (0.1%) | — | — | 711.5 | 78/78 (100.0%) | 78/78 (100.0%) | — | 0 / 0 / 3835 | INCOMPLETE |
+
+### Position losses · Simulated · real tracker
+
+| Flight | Count | Start s | Lost s | Room | X, Y, Z m | Pitch ° | Recovered after s | Farthest drift m |
+|---|---:|---:|---:|---|---|---:|---:|---:|
+| [survey-1](survey-1/losses.json) | 7 | 12.35 | 0.10 | survey | 20.02, 2.65, 32.51 | -6.9 | 0.10 | 0.001 |
+| [survey-1](survey-1/losses.json) | 7 | 13.55 | 0.20 | survey | 20.01, 2.63, 32.52 | -6.9 | 0.20 | 0.001 |
+| [survey-1](survey-1/losses.json) | 7 | 14.05 | 0.30 | survey | 20.01, 2.64, 32.52 | -6.9 | 0.30 | 0.006 |
+| [survey-1](survey-1/losses.json) | 7 | 14.55 | 0.10 | survey | 20.01, 2.65, 32.52 | -7.0 | 0.10 | 0.006 |
+| [survey-1](survey-1/losses.json) | 7 | 14.75 | 0.10 | survey | 19.99, 2.65, 32.52 | -7.1 | 0.10 | 0.009 |
+| [survey-1](survey-1/losses.json) | 7 | 14.95 | 0.20 | survey | 19.97, 2.65, 32.52 | -7.3 | 0.20 | 0.026 |
+| [survey-1](survey-1/losses.json) | 7 | 15.35 | 704.90 | survey | 19.91, 2.64, 32.52 | -7.9 | no | 52.504 |
+| [survey-2](survey-2/losses.json) | 10 | 0.65 | 0.10 | survey | 20.00, 0.70, 32.50 | 0.0 | 0.10 | 0.000 |
+| [survey-2](survey-2/losses.json) | 10 | 8.15 | 0.10 | survey | 20.00, 2.64, 32.51 | -6.9 | 0.10 | 0.001 |
+| [survey-2](survey-2/losses.json) | 10 | 8.55 | 0.10 | survey | 20.00, 2.64, 32.51 | -6.9 | 0.10 | 0.002 |
+| [survey-2](survey-2/losses.json) | 10 | 8.75 | 0.20 | survey | 20.01, 2.63, 32.51 | -6.9 | 0.20 | 0.003 |
+| [survey-2](survey-2/losses.json) | 10 | 9.35 | 0.20 | survey | 20.01, 2.64, 32.50 | -6.9 | 0.20 | 0.004 |
+| [survey-2](survey-2/losses.json) | 10 | 9.95 | 0.20 | survey | 20.02, 2.65, 32.50 | -6.9 | 0.20 | 0.001 |
+| [survey-2](survey-2/losses.json) | 10 | 10.35 | 0.20 | survey | 20.02, 2.65, 32.50 | -6.9 | 0.20 | 0.003 |
+| [survey-2](survey-2/losses.json) | 10 | 10.85 | 0.30 | survey | 20.01, 2.64, 32.50 | -6.9 | 0.30 | 0.005 |
+| [survey-2](survey-2/losses.json) | 10 | 11.45 | 0.10 | survey | 20.01, 2.63, 32.50 | -6.9 | 0.10 | 0.001 |
+| [survey-2](survey-2/losses.json) | 10 | 11.75 | 708.50 | survey | 20.01, 2.64, 32.50 | -6.9 | no | 48.169 |
+| [survey-3](survey-3/losses.json) | 6 | 0.85 | 0.10 | survey | 20.00, 0.70, 32.50 | 0.0 | 0.10 | 0.000 |
+| [survey-3](survey-3/losses.json) | 6 | 4.85 | 0.10 | survey | 20.00, 1.71, 32.51 | -3.6 | 0.10 | 0.043 |
+| [survey-3](survey-3/losses.json) | 6 | 6.55 | 0.10 | survey | 19.99, 2.35, 32.51 | -5.9 | 0.10 | 0.030 |
+| [survey-3](survey-3/losses.json) | 6 | 12.15 | 0.10 | survey | 19.99, 2.64, 32.50 | -6.9 | 0.10 | 0.002 |
+| [survey-3](survey-3/losses.json) | 6 | 12.35 | 0.10 | survey | 19.99, 2.65, 32.50 | -6.9 | 0.10 | 0.001 |
+| [survey-3](survey-3/losses.json) | 6 | 12.65 | 707.60 | survey | 19.99, 2.65, 32.50 | -6.9 | no | 54.876 |
+| [survey-4](survey-4/losses.json) | 6 | 6.75 | 0.10 | survey | 20.00, 2.40, 32.52 | -6.1 | 0.10 | 0.028 |
+| [survey-4](survey-4/losses.json) | 6 | 6.95 | 0.20 | survey | 20.00, 2.46, 32.52 | -6.3 | 0.20 | 0.050 |
+| [survey-4](survey-4/losses.json) | 6 | 7.55 | 0.10 | survey | 20.01, 2.59, 32.52 | -6.7 | 0.10 | 0.015 |
+| [survey-4](survey-4/losses.json) | 6 | 7.95 | 0.20 | survey | 20.01, 2.64, 32.51 | -6.8 | 0.20 | 0.007 |
+| [survey-4](survey-4/losses.json) | 6 | 8.25 | 0.10 | survey | 20.01, 2.64, 32.51 | -6.9 | 0.10 | 0.002 |
+| [survey-4](survey-4/losses.json) | 6 | 8.75 | 711.50 | survey | 20.01, 2.63, 32.51 | -6.9 | no | 55.403 |
+
+Guarded loss is consecutive airborne time without a usable position at 20 Hz, including take-off and descent. Surveys count missing fixes at 10 Hz. Pitch is the true optical axis when recorded. FC marks a delayed gimbal reading instead. Room identifies the side of the launch room boundary at loss. Drift is maximum true 3D displacement from onset through recovery or the final observed point. Unrecovered durations end at touchdown or cutoff.
+
+### Blocked ticks · first cause · most frequent first
+
+| Flight | First cause | Count | Example tick | Observed / limit |
+|---|---|---:|---:|---|
+
+Each blocked tick counts once, including held wishes. Links give every observed comparison. Historical logs can lack the numeric probe.
+
+Moving columns use horizontal speed above 0.10 m/s, median / nearest-rank p95. Gap counts consecutive missing positions at 10 Hz, including dropped pictures. Save precision requires a camera pose and stated bound strictly below 30 cm at exposure. Tight means a usable lock below 20% of true centre-to-surface clearance (1 m at 5 m in open air), capped at 30 cm in homes. Require 90% locked overall, 90% tight in cruise and zero bound misses. A 25 m bound cannot demonstrate useful localization.
+
+Cruise excludes the scripted launch and descent. Ground counts drops from the previous locked bound / tight camera locks with a tracker anchor or loop closure / centre pixels returning to a delivered 1 m ground cell after ≥20 s and ≥20 m. At least one supported revisit is required, with a drop after the last oversized cruise bound, if any. This is evidence of coincident recovery, not proof of which landmarks C used.
+
+Any usable position outside its stated exposure bound fails the flight. A short window, under 20 m of travel ending in moving locks, or missing return cannot pass. This tests localization only. Click a seed for 30 s and 50 m intervals. Component errors are RMS. Worst gives the maximum ratio and its zero-based picture. The median bound covers all locks. Moving <30 cm counts moving locks strictly inside the camera precision threshold by stated radius alone. It cannot prove camera availability, mapping or clearance. Locks include every usable pose, including hover and outliers. Along and rightward errors use the horizontal path tangent above 0.10 m/s. Scale is signed chord length error relative to truth over five seconds on the same leg, with two locked endpoints at least 2 m apart. Gaps remain missing. Errors per picture are signed in errors.jsonl.
+
+FAIL survey-1, survey-2, survey-3, survey-4
+
