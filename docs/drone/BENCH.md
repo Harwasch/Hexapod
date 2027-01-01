@@ -75,10 +75,18 @@ a previous LAND, or a recent map alone. The tracker and map must supply all of t
 
 ### Simulated assumptions and bench test
 
-For the landing track, a non-nil `LandingCheck.Assessment.view` means that at
+The staged pilot at guard `d9b72dbfb` requires `padPicture: .required`.
+Call [LandingCheck.observe](GROUND-APPROACH.md#flight-contract) for each
+picture during a landing check. Pass nil for a missing or refused picture.
+Direct `assess` and `compare` calls are single-frame diagnostics.
+
+For the landing track, a non-nil view from `observe` means that at
 `view.time` the **entire** spin X/Z square in `view.surface` was visible, registered
 and consistent with the earlier measured floor within the simulated video noise
-limits. This is an appearance test at one exposure. Check `covers`, the shaft and
+limits. Every closed cell in an 8 by 8 grid also had a second sighting within
+one second of the decision. A change vetoes that window. `proofSince` gives
+the oldest required corroborating exposure, `twiceSeen` the number of cells
+confirmed twice. Keep the current time in `view.time`. Check `covers`, the shaft and
 all the existing guard conditions independently. An oblique observation of the
 launch pad ahead of the aircraft gives no licence to descend at the current body
 position. Never retain a view for another tick or stamp an old match with a new time.
@@ -95,12 +103,14 @@ It is historical telemetry and cannot be passed as a current `LandingView`.
 The registered initializer is additive for simulation. The original byte-exact
 initializer still applies to its existing callers. The tracker checks the actual
 optical axis (world Y below −0.70), independent reference depth, full coverage
-and local texture before calling the registered initializer. No interpolation
-across depth holes, adaptation to the current object or local exposure fitting.
+and textured surroundings before calling the registered initializer.
+Only exterior strips supply geometric and lighting corrections. A uniform
+interior needs decoded colour and matching local contrast. No interpolation
+across depth holes or adaptation to the current object.
 A monocular image cannot rule out subpixel wires, camouflage, transparent objects,
 an identical projection, changes after exposure, or motion hidden from view.
 
-The [simulated HEVC study](GROUND.md#results) at tracker `7dfe3a449` observed
+The [earlier simulated HEVC study](GROUND.md#results) at tracker `7dfe3a449` observed
 **0/2,880 false clears** on unseen changes and **3,175/3,240 refusals** on
 unoccupied frames, including 655/720 ordinary clean frames. The comparison
 uses a smaller test square than the windy flight envelope. Only 29 of 360
@@ -108,7 +118,12 @@ reference scenes passed both clean repeats. In these, each change including
 the 2 mm cable was refused 29/29 times. This sample establishes no minimum
 detectable size or upper bound on actual flight risk. Only 3/360 clean
 approaches against downward references passed. Do not assume this supplies
-enough evidence to prevent reserve holds.
+enough evidence to prevent reserve holds. Those figures apply only to the
+original single-picture algorithm. See the [new sequence study](GROUND-APPROACH.md)
+for its separate protocol and results. The corrected local sequence samples
+produced **0/36 clean proofs** and 0/23 core false clears. This is a failed
+availability check. There is no evidence of reliable hazard detection in
+these samples. The 6,000-change cloud gate remains unrun.
 
 At the simulated −84.8° stop the shortest reach behind the camera is about
 0.402 times camera height. Use the projected square and its errors. For a

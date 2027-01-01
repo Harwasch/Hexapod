@@ -1,4 +1,8 @@
-# Simulated landing picture
+# Original simulated landing picture
+
+This is the historical single-picture study at `7dfe3a449`. See the
+[current flight contract and sequence study](GROUND-APPROACH.md)
+and [original refusal breakdown](GROUND-CAUSES.md) before using the results.
 
 ## What reaches the guard
 
