@@ -106,6 +106,13 @@ import Testing
       lens: SimulatedWorld.lens, camera: camera, relativeError: 0.012)
     d.positionBound = 0.02
     s.observe(d, spin: true)
+    // The logged ray can graze the cell. Supply the central ray a dense
+    // spin must now have for the initial free-air premise, and use that
+    // same central ray for the later counterfactual through observation.
+    var central = d
+    let v = (cell - p) / (cell - p).length
+    central.camera = SimulatedWorld.pose(at: p, yaw: atan2(v.x, -v.z), pitch: asin(v.y))
+    s.observe(central, spin: true)
     let k = Key(cell)
     func mobile() -> Bool {
       s.volume.freeTravel(from: cell, along: [0, 1, 0], halfExtents: .zero, limit: 0.001) > 0
@@ -119,8 +126,8 @@ import Testing
     s.observe(rough)
     #expect(!mobile())
     #expect(s.newlyClosed.contains(k))
-    d.time = 1.4
-    s.observe(d)
+    central.time = 1.4
+    s.observe(central)
     #expect(mobile())
     #expect(s.volume.state(Key(p + u * x)) == .solid)
   }

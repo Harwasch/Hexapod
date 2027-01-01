@@ -72,3 +72,23 @@ private func room() -> Survey {
   s.observe(ray, spin: true)
   #expect(s.volume.state(key) == .free)
 }
+
+@Test func possibleForegroundTruncatesTheMorePreciseRayBeforeItCanUndoABand() {
+  var s = room()
+  let k = Key(Point(0.08, 1.08, -0.88))
+  s.observe(sample(1, x: 0.08, z: 3))
+  #expect(s.volume.state(k) == .free)
+  var rough = sample(2, x: 0.08, z: 1.2)
+  rough.view.relativeError = 0.14
+  s.observe(rough)
+  #expect(s.volume.state(k) == .solid)
+  s.observe(sample(3, x: 0.08, z: 3, possible: 0.96))
+  #expect(s.volume.state(k) == .solid)
+  var confirmed = sample(4, x: 0.08, z: 3, possible: 1.2)
+  confirmed.camera.position.z += 0.24
+  confirmed.view.relativeError = 0
+  s.observe(confirmed)
+  #expect(s.volume.state(k) == .solid)
+  s.observe(sample(5, x: 0.08, z: 3))
+  #expect(s.volume.state(k) == .solid)
+}
