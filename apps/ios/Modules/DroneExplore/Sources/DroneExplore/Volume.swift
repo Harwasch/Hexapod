@@ -515,14 +515,24 @@ struct Survey: Sendable {
     let ranges = view.clearRanges
     let hasRanges = ranges?.metres.count == w * h && ranges?.confidence.count == w * h
     var candidates = Set<Key>()
-    // A grazing ray can pass beside a leg. Require stereo to cross the
-    // inscribed sphere. The denser phone sweep can resolve half that radius.
-    let radius = spin ? Key.size / 4 : Key.size / 2
-    func crosses(_ key: Key, _ unit: Point, _ limit: Double) -> Bool {
-      if !spin && view.possibleObstacles == nil { return true }
+    let footprint = Footprint(view, side: Key.size, bound: bound)
+    func crosses(_ key: Key, _ unit: Point, _ limit: Double, weak: Bool = false) -> Bool {
       let offset = key.centre - p
       let along = (unit * offset).sum()
-      return along >= 0 && along < limit && (offset - unit * along).length < radius
+      guard along >= 0, along < limit else { return false }
+      // The registered opening sweep is a separate source of initial
+      // space. Never infer its provenance from a missing stereo grid.
+      if spin && bound == 0 && !weak {
+        return (offset - unit * along).length < Key.size / 4
+      }
+      guard along + footprint.radius < limit else { return false }
+      return footprint.covered(offset) { i, minimum in
+        let z = Double(view.metres[i])
+        if !weak { return z > minimum && z <= 12 }
+        guard z == 0, let ranges, (0.85...1).contains(ranges.confidence[i]) else { return false }
+        let d = Double(ranges.metres[i])
+        return d.isFinite && d > minimum && d <= 100
+      }
     }
     var free = Set<Key>()
     // Decimation drops the last row of an even-sized nadir image, the
@@ -543,7 +553,7 @@ struct Survey: Sendable {
             var r = 0.0
             while r + Key.size < clear {
               let key = Key(p + direction * (r / length))
-              if crosses(key, direction / length, clear) { candidates.insert(key) }
+              if !candidates.contains(key), crosses(key, direction / length, clear, weak: true) { candidates.insert(key) }
               r += Key.size * 0.65
             }
           }
@@ -591,7 +601,7 @@ struct Survey: Sendable {
         let clear = unobstructed(p, unit, edge)
         while s < clear {
           let key = Key(p + unit * s)
-          if crosses(key, unit, clear) {
+          if !free.contains(key), crosses(key, unit, clear) {
             free.insert(key)
           }
           s += Key.size * 0.65

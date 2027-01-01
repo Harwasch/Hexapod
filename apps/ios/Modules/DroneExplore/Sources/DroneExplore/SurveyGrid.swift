@@ -95,10 +95,9 @@ struct SurveyGrid: Sendable {
     if let last, (last - centre).length < 0.38 { return }
     last = centre
     origins.append(centre)
+    let footprint = Footprint(view, side: step, bound: bound)
     let radius = step / 2 + bound
     func spread(_ v: Point) -> Double { (abs(v.x) + abs(v.y) + abs(v.z)) * radius }
-    let ex = spread(dx)
-    let ey = spread(dy)
     let ez = spread(dz)
     let reach = min(
       56.0, Double(rays.metres.filter { $0.isFinite && $0 > 0 && $0 <= 100 }.max() ?? 0))
@@ -140,20 +139,9 @@ struct SurveyGrid: Sendable {
           let height = Double(y) * step
           let depth = d + dz.y * height
           guard depth > ez, depth + ez < reach else { continue }
-          let a = u + dx.y * height
-          let b = v + dy.y * height
-          let l = cx + fx * (a - ex) / (a < ex ? depth - ez : depth + ez)
-          let r = cx + fx * (a + ex) / (a > -ex ? depth - ez : depth + ez)
-          let t = cy + fy * (b - ey) / (b < ey ? depth - ez : depth + ez)
-          let bottom = cy + fy * (b + ey) / (b > -ey ? depth - ez : depth + ez)
-          guard l >= 0, r < Double(w), t >= 0, bottom < Double(h) else { continue }
-          let far = Float(depth + ez)
-          var seen = true
-          rows: for j in Int(t)...Int(bottom) {
-            for i in Int(l)...Int(r) where depths[j * w + i] <= far {
-              seen = false
-              break rows
-            }
+          let offset = q + Point(0, height, 0)
+          let seen = footprint.covered(offset) { i, minimum in
+            Double(depths[i]) > minimum && view.metres[i] == 0
           }
           if seen { bits |= 1 << y }
         }

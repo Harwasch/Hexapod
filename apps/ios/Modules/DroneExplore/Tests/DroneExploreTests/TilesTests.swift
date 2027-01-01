@@ -31,7 +31,7 @@ import Testing
   let w = DroneSimulated.SimulatedWorld()
   let p = SIMD3<Double>(0, 1, 0)
   var d = DepthView(
-    time: 1, width: 1, height: 1, metres: [0], lens: SimulatedWorld.lens,
+    time: 1, width: 33, height: 19, metres: .init(repeating: 0, count: 33 * 19), lens: SimulatedWorld.lens,
     camera: .init(position: p, rotation: .init(0, 0, 0, 1)), relativeError: 0.02)
   d.positionBound = 0
   var s = Survey(volume: Volume(space: w.space, launch: .zero))
@@ -40,7 +40,8 @@ import Testing
   #expect(s.volume.state(k) == .unknown)
   for t in 2...6 {
     d.time = Double(t)
-    d.clearRanges = .init(metres: [12], confidence: [t == 2 ? .nan : 1])
+    d.clearRanges = .init(metres: .init(repeating: 12, count: 33 * 19),
+      confidence: .init(repeating: t == 2 ? .nan : 1, count: 33 * 19))
     s.observe(d)
   }
   #expect(s.volume.state(k) == .unknown)

@@ -36,7 +36,7 @@ private func room() -> Survey {
   #expect(s.volume.state(k) == .unknown)
   #expect(s.volume.state(Key(Point(0.08, 1.08, -1.52))) == .unknown)
   var old = room()
-  old.observe(sample(1, x: 0.08, z: 3))
+  old.volume.mark(k, solid: false)
   #expect(old.volume.state(k) == .free)
   old.observe(sample(2, x: 0.08, z: 0, possible: 0.96))
   old.observe(sample(3, x: 0.08, z: 0, possible: 0.96))
@@ -187,7 +187,7 @@ private func room() -> Survey {
     var view = DepthView(
       time: Double(i + 1), width: w, height: h, metres: .init(repeating: 0, count: w * h),
       lens: SimulatedWorld.lens,
-      camera: SimulatedWorld.pose(at: Point(0, 1.1, 1.5 - 0.45 * Double(i)), yaw: 0),
+      camera: SimulatedWorld.pose(at: Point(0, 1.1, 1.5 + 0.75 * Double(i)), yaw: 0),
       relativeError: 0.01)
     view.positionBound = 0.01
     view.clearRanges = .init(
@@ -199,4 +199,46 @@ private func room() -> Survey {
   }
   #expect(clear.volume.open(Key(p), lifting: false))
   #expect(!held.volume.open(Key(p), lifting: false))
+}
+
+@Test func wholeFlightCellNeedsEvidenceAtEveryPossibleProjection() {
+  let k = Key(Point(0.08, 1.04, -0.88))
+  for hints in [false, true] {
+    var s = room()
+    var v = sample(1, x: 0.08, z: 3)
+    v.camera.position.y = 1.04
+    v.positionBound = 0.12
+    if !hints { v.possibleObstacles = nil }
+    s.observe(v)
+    #expect(s.volume.state(k) == .unknown)
+    #expect(!s.volume.open(k, lifting: false))
+  }
+}
+
+@Test func projectionIncludesCornersHeadingAndPosition() {
+  var v = sample(1, x: 0.08, z: 3)
+  v.camera.position.y = 1.04
+  v.width = 64
+  v.height = 36
+  v.possibleObstacles = nil
+  v.metres = .init(repeating: 4, count: 64 * 36)
+  let k = Key(Point(0.08, 1.04, -2.8))
+  func crosses(_ d: DepthView) -> Bool {
+    var s = room()
+    s.observe(d)
+    return s.volume.state(k) == .free
+  }
+  #expect(crosses(v))
+  var hole = v
+  hole.metres[18 * 64 + 36] = 0
+  #expect(!crosses(hole))
+  var near = v
+  near.metres = .init(repeating: 2.94, count: 64 * 36)
+  #expect(!crosses(near))
+  // The extra position allowance alone brings a missing sample into view.
+  let index = 18 * 64 + 41
+  v.metres[index] = 0
+  #expect(crosses(v))
+  v.positionBound = 0.175
+  #expect(!crosses(v))
 }

@@ -28,7 +28,7 @@ import Testing
   func see(_ time: Double, _ z: Float) {
     s.observe(
       measured(
-        time: time, width: 1, height: 1, metres: [z], lens: SimulatedWorld.lens,
+        time: time, width: 33, height: 19, metres: .init(repeating: z, count: 33 * 19), lens: SimulatedWorld.lens,
         camera: camera, relativeError: 0.1))
   }
   let near = Key(Point(0, 1, -0.9))

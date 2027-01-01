@@ -6,11 +6,12 @@ import Testing
 
 private func observation(_ x: Double, _ time: Double, _ error: Double?) -> DepthView {
   var depth = DepthView(
-    time: time, width: 1, height: 1, metres: [0],
+    time: time, width: 33, height: 19, metres: .init(repeating: 0, count: 33 * 19),
     lens: SimulatedWorld.lens, camera: SimulatedWorld.pose(at: .init(x, 1.4, 0), yaw: 0),
     relativeError: 0)
   depth.positionBound = error
-  depth.clearRanges = ClearRanges(metres: [4], confidence: [0.95])
+  depth.clearRanges = ClearRanges(metres: .init(repeating: 4, count: 33 * 19),
+    confidence: .init(repeating: 0.95, count: 33 * 19))
   return depth
 }
 
@@ -22,7 +23,7 @@ private func observation(_ x: Double, _ time: Double, _ error: Double?) -> Depth
     map.volume.atlas = SurveyGrid(world.space)
     map.observe(observation(-0.25, 0, bound))
     var empty = observation(1, 1, bound)
-    empty.clearRanges?.metres[0] = .nan
+    empty.clearRanges?.metres = .init(repeating: .nan, count: 33 * 19)
     map.observe(empty)
     map.observe(observation(-0.25, 2, bound))
     map.observe(observation(0.25, 1, bound))
@@ -31,7 +32,7 @@ private func observation(_ x: Double, _ time: Double, _ error: Double?) -> Depth
     #expect(map.volume.atlas?.covers(p, p) == (bound == 0.04))
     var hit = observation(0.25, 4, 0)
     hit.clearRanges = nil
-    hit.metres = [3]
+    hit.metres[33 * 9 + 16] = 3
     map.observe(hit)
     #expect(map.volume.atlas?.covers(p, p) == false)
   }
