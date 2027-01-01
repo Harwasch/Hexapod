@@ -10,6 +10,12 @@ struct PlaceModelPart: Codable, Equatable, Sendable {
   let version: Int
   /// x, y, z, then a quaternion x, y, z, w. Nil: the scan's own frame is the place's.
   let pose: [Double]?
+  var blockVersion: Int?
+
+  // The viewer's load task and the gallery picture depend only on level 0.
+  static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.version == rhs.version && lhs.pose == rhs.pose
+  }
 }
 
 extension PlaceSnapshot {
@@ -29,7 +35,22 @@ extension PlaceSnapshot {
     }
     let apart = separate(from: newest)
     return newest.filter { !apart.contains($0.key) }.values.sorted { $0.version > $1.version }
-      .prefix(Self.modelLimit).map { PlaceModelPart(version: $0.version, pose: $0.pose) }
+      .prefix(Self.modelLimit).map {
+        PlaceModelPart(version: $0.version, pose: $0.pose, blockVersion: blockVersion(for: $0))
+      }
+  }
+
+  private func blockVersion(for level: Element) -> Int? {
+    func sensor(_ id: String, _ suffix: String) -> UUID? {
+      let parts = id.split(separator: ":", omittingEmptySubsequences: false)
+      guard parts.count == 3, parts[0] == "real", parts[2] == suffix else { return nil }
+      return UUID(uuidString: String(parts[1]))
+    }
+    guard let scan = sensor(level.id, "lod0"), let evidence = level.evidenceRefs else { return nil }
+    return elements.lazy.filter {
+      $0.layer == "real" && $0.class == "mesh-blocks" && $0.hidden != true && $0.supersededAt == nil
+        && $0.version > 0 && sensor($0.id, "blocks") == scan && $0.evidenceRefs == evidence
+    }.map(\.version).max()
   }
 
   /// real:<sensor>:lod0
@@ -117,6 +138,11 @@ actor PlaceModelStore {
     try JSONEncoder().encode(parts).write(to: directory(scene).appendingPathComponent(name + ".json"), options: .atomic)
   }
 
+  // Keep offline detail current without making a level 0 load depend on a metadata write.
+  private func refreshBlocks(_ scene: UUID, _ parts: [PlaceModelPart], saved: [PlaceModelPart]) {
+    if saved.map(\.blockVersion) != parts.map(\.blockVersion) { try? write(parts, scene, "model") }
+  }
+
   /// The last complete model, readable offline and without any request.
   func saved(_ scene: UUID) -> [PlaceModelPart]? {
     guard let parts = parts(scene, "model"),
@@ -140,7 +166,9 @@ actor PlaceModelStore {
       // Deleting the place meanwhile took the folder away. Do not bring it back.
       try body.write(to: model(scene, part), options: .atomic)
     }
-    if self.parts(scene, "model") != parts {
+    if let saved = self.parts(scene, "model"), saved == parts {
+      refreshBlocks(scene, parts, saved: saved)
+    } else {
       try write(parts, scene, "model")
       let keep = Set(parts.map { "\($0.version).glb" })
       for name in (try? fm.contentsOfDirectory(atPath: directory(scene).path)) ?? []
@@ -167,7 +195,12 @@ actor PlaceModelStore {
         checked[scene] = now
         return .none
       }
-      if self.parts(scene, "card") == parts, picture(scene) != nil { return .unchanged }
+      if self.parts(scene, "card") == parts, picture(scene) != nil {
+        if let saved = self.parts(scene, "model"), saved == parts {
+          refreshBlocks(scene, parts, saved: saved)
+        }
+        return .unchanged
+      }
       let files = try await files(feed, parts)
       guard let png = await draw(files) else { return .unchanged }
       try Task.checkCancellation()

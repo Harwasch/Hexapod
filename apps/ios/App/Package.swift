@@ -23,6 +23,7 @@
         ],
         path: "Support"),
       .testTarget(
-        name: "AppSupportTests", dependencies: ["AppSupport", "Capture", "LiveSplat", "Networking", "LiveLink"], path: "Tests"),
+        name: "AppSupportTests", dependencies: ["AppSupport", "Capture", "LiveSplat", "Networking", "LiveLink"],
+        path: "Tests", resources: [.copy("Fixtures/blocks-cases.json")]),
     ])
 #endif

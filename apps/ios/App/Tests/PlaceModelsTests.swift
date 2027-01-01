@@ -55,6 +55,94 @@ private struct Room {
   #expect(parts.allSatisfy { $0.pose == [1, 2, 3, 0, 0, 0, 1] })
 }
 
+@Test func blockVersionsFollowOnlyTheChosenLevelAndItsEvidence() {
+  let a = UUID(), b = UUID()
+  func row(_ sensor: UUID, _ version: Int, suffix: String = "blocks", layer: String = "real",
+    kind: String = "mesh-blocks", evidence: [String]? = ["scan", "build"]) -> PlaceSnapshot.Element {
+    .init(id: "real:\(sensor):\(suffix)", version: version, layer: layer, class: kind,
+      createdAt: Date(), evidenceRefs: evidence, lod: kind == "mesh-lod" ? 0 : nil)
+  }
+  func models(_ elements: [PlaceSnapshot.Element]) -> [PlaceModelPart] {
+    PlaceSnapshot(scene: .init(id: UUID()), sensors: [], elements: elements).models
+  }
+  let old = row(a, 1, suffix: "lod0", kind: "mesh-lod", evidence: ["earlier"])
+  let level = row(a, 3, suffix: "lod0", kind: "mesh-lod")
+  let other = row(b, 2, suffix: "lod0", kind: "mesh-lod")
+  var hidden = row(a, 11), superseded = row(a, 12)
+  hidden.hidden = true
+  superseded.supersededAt = Date()
+  for bad in [hidden, superseded, row(a, 0), row(a, -1), row(b, 4), row(a, 5, layer: "photo"),
+    row(a, 6, kind: "mesh"), row(a, 7, suffix: "focus:job:blocks"), row(a, 8, suffix: "blocks:more"),
+    row(a, 9, evidence: ["earlier"]), row(a, 10, evidence: ["build", "scan"]), row(a, 13, evidence: nil)] {
+    let parts = models([old, bad, level])
+    #expect(parts.map(\.version) == [3])
+    #expect(parts.first?.blockVersion == nil)
+  }
+  var missing = level
+  missing.evidenceRefs = nil
+  #expect(models([missing, row(a, 4, evidence: nil)]).first?.blockVersion == nil)
+  let before = models([level, other])
+  let after = models([row(b, 6), old, row(a, 5), other, row(a, 4), level, row(a, 7, evidence: ["earlier"])])
+  #expect(after.map(\.blockVersion) == [5, 6])
+  #expect(before == after)
+  #expect(models([row(a, 4)]).isEmpty)
+}
+
+@Test func blockVersionsAreOptionalInOldModelAndCardFiles() throws {
+  let data = Data(#"[{"version":4},{"version":3,"pose":[1,2,3,0,0,0,1]}]"#.utf8)
+  let old = try JSONDecoder().decode([PlaceModelPart].self, from: data)
+  #expect(old.map(\.blockVersion) == [nil, nil])
+  #expect(old == [PlaceModelPart(version: 4, pose: nil, blockVersion: 7),
+    PlaceModelPart(version: 3, pose: [1, 2, 3, 0, 0, 0, 1], blockVersion: 9)])
+}
+
+@Test func blockVersionsSurviveOfflineWithoutReloadingLevelZeroOrRedrawingItsCard() async throws {
+  let cache = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: cache) }
+  let sensor = UUID()
+  var room = Room()
+  room.model(sensor, 4)
+  let config = ServiceConfiguration(baseURL: URL(string: "https://example.invalid"), writeToken: UUID().uuidString)
+  let feed = try #require(PlaceFeed(place: .scene(room.scene), configuration: config))
+  let snapshot = Mutex(room.body)
+  let fetched = Mutex([String]())
+  let store = PlaceModelStore(cache: cache) { request in
+    let name = request.url!.lastPathComponent
+    if name == "snapshot" { return snapshot.withLock { $0 } }
+    fetched.withLock { $0.append(name) }
+    return Data("glTF".utf8)
+  }
+  let start = Date()
+  let picture = Data([1])
+  #expect(await store.card(feed, now: start) { _ in picture } == .picture(picture))
+  let old = try #require(await store.saved(room.scene))
+  #expect(old.first?.blockVersion == nil)
+  #expect(old != [PlaceModelPart(version: 4, pose: nil)])
+  #expect(old != [PlaceModelPart(version: 5, pose: old[0].pose)])
+
+  for version in [5, 6] {
+    room.elements.append("""
+      {"id":"real:\(sensor):blocks","version":\(version),"layer":"real","class":"mesh-blocks",
+       "createdAt":"2026-01-01T00:00:00Z","evidenceRefs":[]}
+      """)
+    let body = room.body
+    snapshot.withLock { $0 = body }
+    let parts = try PlaceFeed.decode(PlaceSnapshot.self, body).models
+    #expect(parts == old)
+    #expect(parts.first?.blockVersion == version)
+    let result = await store.card(feed, now: start + Double(version) * 60) { _ in
+      Issue.record("Blocks alone redrew the card")
+      return nil
+    }
+    #expect(result == .unchanged)
+    #expect(await store.saved(room.scene)?.first?.blockVersion == version)
+  }
+  _ = try await store.files(feed, old)
+  #expect(await store.saved(room.scene)?.first?.blockVersion == nil)
+  #expect(await store.picture(room.scene) == picture)
+  #expect(fetched.withLock { $0 } == ["4"])
+}
+
 @Test func aScanPlacedByGPSAloneIsNeverDrawnOverTheOthers() throws {
   let main = UUID(), loose = UUID(), first = UUID(), second = UUID(), stray = UUID()
   var room = Room()
