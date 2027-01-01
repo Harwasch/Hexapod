@@ -55,6 +55,8 @@ public actor DroneExplorer: DroneExploring {
   private var returnReason: String?
   private var routeIssue: String?
   private var searchReason: String?
+  private var deferredStations = [(position: Point, until: Double)]()
+  private var turnOnly = false
   private var searchUntil = 0.0
   private var searchPicture = -Double.infinity
   private var returning = false, landing = false
@@ -225,6 +227,8 @@ public actor DroneExplorer: DroneExploring {
     padWaitReason = nil
     nextProbe = -.infinity
     returnReason = nil
+    deferredStations = []
+    turnOnly = false
     endSearch()
     routeIssue = nil
     rescanUntil = 0
@@ -555,6 +559,7 @@ public actor DroneExplorer: DroneExploring {
     }
     if steeringGoal != goalPosition {
       steeringGoal = goalPosition
+      turnOnly = false
       guidance.bearing = BearingCommitment()
     }
     let crossing = doorway(
@@ -580,7 +585,7 @@ public actor DroneExplorer: DroneExploring {
         box: Point(repeating: profile.halfExtents.length + 0.08 + bound), interval: interval,
         now: now,
         canDetour: !returning && pass?.returning != true && (budget ?? 0) > returnSeconds + 32
-          && (searchUntil == 0 || !pose.forApproach(at: now)),
+          && ((searchUntil == 0 && !turnOnly) || !pose.forApproach(at: now)),
         crossingSpeed: DriftControl.cruise, profile: pass == nil ? nil : profile)
     }
     if pose.source == .camera, pose.camera != nil || !pose.forRecovery(at: now) {
@@ -614,9 +619,25 @@ public actor DroneExplorer: DroneExploring {
           padPass.finish()
           levelUntil = now + 10
         }
+      } else if drift.expired, pass == nil, !returning, !mandatoryReturn, crossed.isEmpty,
+        !routeHome.isEmpty, (budget ?? 0) > returnSeconds + 70,
+        pose.forApproach(at: now), let view = target
+      {
+        // A failed start blocks this translation. A sideways baseline
+        // during a turn is optional, so finish the bearing without it.
+        if path.isEmpty {
+          turnOnly = true
+        } else {
+          deferredStations.append((view.position, now + 20))
+          searchReason = "settle timeout"
+          target = nil
+          path = []
+          pitches = []
+          closest = .infinity
+          guidance.arcStart = nil
+        }
       } else if drift.expired {
-        // Do not spend a battery cycling through rejected starts. Recheck
-        // the route home. The landing proof is still independent.
+        // Preserve mandatory returns and their stall clocks.
         if pass != nil { pass?.returning = true } else { headHome("settle timeout") }
         regroup = false
         // Retain progress on a return leg. Re-inserting the first
@@ -672,6 +693,8 @@ public actor DroneExplorer: DroneExploring {
     from p: Point, pose: PoseEstimate, telemetry t: Telemetry, now: Double,
     survey: Survey, profile: DroneProfile, remaining: Double
   ) -> StationPlan? {
+    deferredStations.removeAll { now >= $0.until }
+    let excluded = deferredStations.map(\.position)
     let map = survey.volume
     let radius = hypot(profile.halfExtents.x, profile.halfExtents.z)
     let age = now - min(pose.time, t.receivedAt)
@@ -687,7 +710,7 @@ public actor DroneExplorer: DroneExploring {
         survey: survey, visited: visited, returnPath: routeHome,
         seconds: remaining - returnSeconds, infill: slow,
         lens: trackerAware ? profile.lens : nil, currentBound: pose.positionBound(age: age),
-        deferred: deferred, now: now)
+        deferred: deferred, now: now, excluding: excluded)
       else { continue }
       let leg = routes.path(to: next.position)
       guard !leg.isEmpty else { continue }

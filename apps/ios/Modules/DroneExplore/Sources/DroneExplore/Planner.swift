@@ -86,7 +86,7 @@ struct Routes {
   func best(
     survey: Survey, visited: [Point], returnPath: [Point], seconds: Double = .infinity,
     infill: Bool = false, lens: Lens? = nil, currentBound: Double = 0,
-    deferred: DeferredDoors = DeferredDoors(), now: Double = 0
+    deferred: DeferredDoors = DeferredDoors(), now: Double = 0, excluding: [Point] = []
   )
     -> Viewpoint?
   {
@@ -98,6 +98,7 @@ struct Routes {
     let scale = detail == .fine ? 0.72 : detail == .overview ? 1.4 : 1
     for (i, k) in nodes.enumerated() where i % max(1, nodes.count / 512) == 0 {
       let p = point(k)
+      guard excluding.allSatisfy({ ($0 - p).length > Self.spacing }) else { continue }
       let cost = Double(costs[k] ?? 0) * Self.spacing / 0.22
       guard 2 * cost + 50 <= seconds else { continue }
       let area = Key(p).tile
@@ -137,6 +138,7 @@ struct Routes {
     for (index, k) in nodes.enumerated()
     where index % max(1, nodes.count / (infill || survey.coverage > 0.90 ? 512 : 128)) == 0 {
       let p = point(k)
+      guard excluding.allSatisfy({ ($0 - p).length > Self.spacing }) else { continue }
       let distance = visited.reduce(10.0) { min($0, ($1 - p).length) }
       // Keep downward range precision high enough to distinguish the
       // support layer from a low obstacle. Budget three sigma of scatter
