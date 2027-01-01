@@ -144,10 +144,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
     parser.add_argument("flight", help="home:7, factory:2 or ranch:1")
-    for key in ("guard", "tracker", "explorer", "simulator"):
+    for key in ("tracker", "explorer", "simulator"):
         parser.add_argument("--" + key, default="HEAD")
     parser.add_argument("--layout", choices=range(8), type=int, default=1)
-    parser.add_argument("--ground")
+    batch.landing_options(parser)
     parser.add_argument("--mission", default="Do the west half of the parcel")
     parser.add_argument("--seconds", type=int, default=750)
     parser.add_argument("--film", action="store_true")
@@ -159,12 +159,13 @@ def main():
         or not 1 <= args.seconds <= 750
     ):
         parser.error("Invalid flight, layout or seconds")
+    batch.select_landing(parser, args, guarded=True)
     script = prescription(args.mission)
     out = args.out.resolve()
     batch.compile_pilot(
         out,
         {
-            "A": args.guard,
+            "A": args.A,
             "C": args.tracker,
             "G": args.explorer,
             "S": args.simulator,
@@ -176,7 +177,14 @@ def main():
     story = out / "mission.json"
     with story.open("x") as f:
         json.dump(script, f)
-    folder = batch.fly(out, args.flight, args.seconds, story=story, layout=args.layout)
+    folder = batch.fly(
+        out,
+        args.flight,
+        args.seconds,
+        story=story,
+        layout=args.layout,
+        land_person=args.land_person,
+    )
     failed = batch.report(out, [args.flight], 0.35)
     if not (folder / "outcome.json").exists():
         sys.exit(f"Flight failed. See {folder}/worker.log")

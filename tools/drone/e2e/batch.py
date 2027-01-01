@@ -93,6 +93,35 @@ def landing_policy(value):
     raise ValueError("Expected yes:SECONDS, no or none")
 
 
+def landing_options(parser):
+    parser.add_argument(
+        "--guard",
+        dest="A",
+        help="Guard ref. Defaults to 1d917cd54 with a ground check, otherwise HEAD.",
+    )
+    parser.add_argument(
+        "--ground",
+        help="Registered matcher ref (default 829b2b1cb), or none for no overlay.",
+    )
+    parser.add_argument(
+        "--land-person",
+        type=landing_policy,
+        metavar="yes:SECONDS|no|none",
+        help="Simulated answer to Clear to land? Default yes:4. Use none for silence.",
+    )
+
+
+def select_landing(parser, args, *, guarded):
+    if guarded:
+        args.land_person = args.land_person or "yes:4"
+        args.ground = None if args.ground == "none" else args.ground or "829b2b1cb"
+    elif args.land_person or args.ground:
+        parser.error("--land-person and --ground need a guarded flight")
+    # The guard in this checkout predates PadPicture. Never replace a
+    # supplied guard or silently drop the required registered picture.
+    args.A = args.A or ("1d917cd54" if args.ground else "HEAD")
+
+
 def fly(
     out,
     key,
@@ -586,7 +615,6 @@ def main():
     parser.add_argument("out", type=Path)
     parser.add_argument("flights", nargs="+", help="site:seed or site:first-last")
     for flag, name in (
-        ("guard", "A"),
         ("tracker", "C"),
         ("explorer", "G"),
         ("simulator", "S"),
@@ -594,9 +622,7 @@ def main():
         parser.add_argument(
             "--" + flag, dest=name, default=None if name == "S" else "HEAD"
         )
-    parser.add_argument(
-        "--ground", help="Registered ground check ref. Requires a PadPicture guard."
-    )
+    landing_options(parser)
     parser.add_argument("--jobs", type=int, default=len(os.sched_getaffinity(0)))
     parser.add_argument("--docker", metavar="IMAGE", help="build with this Swift image")
     parser.add_argument(
@@ -621,12 +647,6 @@ def main():
         "--scan-person",
         choices=("follow", "ignore"),
         help="Follow phone prompts for up to 60 seconds (default) or keep the original scan.",
-    )
-    parser.add_argument(
-        "--land-person",
-        type=landing_policy,
-        metavar="yes:SECONDS|no|none",
-        help="Simulated local answer to Clear to land? Default silence. Use explicit none to log the wait.",
     )
     parser.add_argument(
         "--owner",
@@ -693,10 +713,7 @@ def main():
         parser.error("--scan-person needs a guarded battery")
     if not (survey or straight) and args.scan_person is None:
         args.scan_person = "follow"
-    if args.land_person and (survey or straight):
-        parser.error("--land-person needs a guarded flight")
-    if args.ground and (survey or straight):
-        parser.error("Ground checks need a guarded flight")
+    select_landing(parser, args, guarded=not (survey or straight))
     try:
         residual = air.parse(args.draught, args.draught_start, args.draught_direction)
         if residual and (survey or straight):

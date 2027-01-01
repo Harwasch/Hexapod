@@ -155,3 +155,35 @@ def test_expired_tap_is_not_a_withdrawal_and_silence_can_renew(tmp_path):
     assert "| 1 |" in report(tmp_path, "yes:4", [ask, expiry, renewal], end)
     with pytest.raises(ValueError, match="withdrawal reason"):
         report(tmp_path, "none", [ask, event("withdraw", 2, id=1)], end)
+
+
+@pytest.mark.parametrize(
+    "args, expected",
+    [
+        (["home:10"], ("829b2b1cb", "yes:4")),
+        (["factory:2", "--land-person", "none"], ("829b2b1cb", "none")),
+        (["ranch:3", "--ground", "none"], (None, "yes:4")),
+        (["home:1", "--ground", "custom", "--land-person", "no"], ("custom", "no")),
+        (["survey:1"], (None, None)),
+        (["straight:1"], (None, None)),
+    ],
+)
+def test_guarded_landing_defaults_are_independent(
+    tmp_path, monkeypatch, args, expected
+):
+    seen = []
+
+    def compile_pilot(out, refs, image, walls):
+        seen.append(refs["ground"])
+
+    def fly(*args, **kwargs):
+        seen.append(kwargs["land_person"])
+
+    monkeypatch.setattr(batch, "compile_pilot", compile_pilot)
+    monkeypatch.setattr(batch, "fly", fly)
+    monkeypatch.setattr(batch, "report", lambda *args: False)
+    monkeypatch.setattr(batch.sys, "argv", ["batch.py", str(tmp_path), *args])
+    with pytest.raises(SystemExit) as done:
+        batch.main()
+    assert done.value.code == 0
+    assert tuple(seen) == expected

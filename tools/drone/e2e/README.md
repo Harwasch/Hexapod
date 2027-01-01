@@ -8,7 +8,7 @@ directory. Use the shared compile queue for short local checks. Whole
 batteries run only in the coordinator's container.
 
 ```sh
-python3 tools/drone/e2e/journey.py "$OUT/west" home:7 --layout 7 --mission "Do the west half of the parcel" --guard 70fe4e803 --tracker 70fe4e803 --explorer 2db0eaff8 --simulator 70fe4e803 --film
+python3 tools/drone/e2e/journey.py "$OUT/west" home:7 --layout 7 --mission "Do the west half of the parcel" --guard 70fe4e803 --ground none --land-person none --tracker 70fe4e803 --explorer 2db0eaff8 --simulator 70fe4e803 --film
 ```
 
 - Each ref accepts a local branch, fetched remote ref or commit, as in
@@ -634,8 +634,8 @@ Use a full clone with the candidate commits and a fresh output root.
 Run full batteries in the coordinator’s container only.
 
 ```sh
-python3 tools/drone/e2e/batch.py "$OUT/base" home:1-8 --guard 70fe4e803 --simulator 70fe4e803 --tracker 70fe4e803 --explorer 2db0eaff8 --jobs 4 --stall 0.35
-python3 tools/drone/e2e/batch.py "$OUT/blocked" home:1-8 --guard 70fe4e803 --simulator 70fe4e803 --tracker 70fe4e803 --explorer 3a2f19d82 --jobs 4 --stall 0.35
+python3 tools/drone/e2e/batch.py "$OUT/base" home:1-8 --guard 70fe4e803 --ground none --land-person none --simulator 70fe4e803 --tracker 70fe4e803 --explorer 2db0eaff8 --jobs 4 --stall 0.35
+python3 tools/drone/e2e/batch.py "$OUT/blocked" home:1-8 --guard 70fe4e803 --ground none --land-person none --simulator 70fe4e803 --tracker 70fe4e803 --explorer 3a2f19d82 --jobs 4 --stall 0.35
 python3 tools/drone/e2e/paired.py "$OUT/base" "$OUT/blocked"
 ```
 
@@ -757,10 +757,15 @@ ground check below to connect it. A forced descent can still use ordinary LAND. 
 column distinguishes forceLand. A battery latch can precede an emergency
 override, so read both latch and descent columns.
 
-Use `batch.py --land-person yes:4` for a simulated local observer who
-looks after four seconds. `no` taps Wait after half a second. `none`
-records the wait in silence. Omit the flag for the original silent run
-without extra log files. Use separate output directories.
+Guarded flights in `batch.py` and `journey.py` default to
+`--ground 829b2b1cb --land-person yes:4`. The simulated observer checks
+the landing area after four seconds. `--land-person no` taps Wait after
+half a second. `--land-person none` logs the question in silence and
+keeps the ground check. `--ground none` omits the matcher overlay for
+historical comparisons. An omitted guard defaults to `1d917cd54` with
+the overlay because this checkout's guard predates PadPicture. Without
+the overlay it defaults to HEAD. Use separate output directories.
+Prescribed surveys and straight paths use neither option.
 
 The question requires a stationary landing request refused for unverified
 ground. A missing position or landing wish keeps the question for up to
@@ -935,7 +940,7 @@ to a fresh directory. Run both arms even if a flight gate fails.
 failed=0
 for tracker in 70fe4e803 7b0cdd3d7; do
   for walls in same own; do
-    python3 tools/drone/e2e/batch.py "$OUT/$tracker-$walls" home:1-8 --simulator f302b3e0a --walls "$walls" --guard d9b72dbfb --tracker "$tracker" --explorer 2db0eaff8 --readings realistic --jobs 4 --stall 0.35 || failed=1
+    python3 tools/drone/e2e/batch.py "$OUT/$tracker-$walls" home:1-8 --simulator f302b3e0a --walls "$walls" --guard d9b72dbfb --ground none --land-person none --tracker "$tracker" --explorer 2db0eaff8 --readings realistic --jobs 4 --stall 0.35 || failed=1
   done
 done
 test "$failed" = 0

@@ -90,3 +90,37 @@ def test_recorded_flight_cannot_silently_replace_batch(tmp_path):
     (folder / "scene.json").write_text("{}")
     with pytest.raises(ValueError, match="fresh"):
         journey.batch.fly(tmp_path, "home:7", 60)
+
+
+@pytest.mark.parametrize(
+    "options, guard, ground, answer",
+    [
+        ([], "1d917cd54", "829b2b1cb", "yes:4"),
+        (
+            ["--guard", "old", "--ground", "none", "--land-person", "none"],
+            "old",
+            None,
+            "none",
+        ),
+    ],
+)
+def test_story_uses_guarded_defaults_and_respects_overrides(
+    tmp_path, monkeypatch, options, guard, ground, answer
+):
+    seen = []
+
+    def stage(out, refs, image, walls):
+        seen.extend([refs["A"], refs["ground"]])
+
+    def fly(*args, **kw):
+        seen.append(kw["land_person"])
+        return tmp_path
+
+    monkeypatch.setattr(journey.batch, "compile_pilot", stage)
+    monkeypatch.setattr(journey.batch, "fly", fly)
+    monkeypatch.setattr(journey.batch, "report", lambda *args: False)
+    monkeypatch.setattr(journey, "finish", lambda *args: {"passed": True})
+    monkeypatch.setattr(sys, "argv", ["journey.py", str(tmp_path), "home:1", *options])
+    (tmp_path / "outcome.json").write_text("{}")
+    assert journey.main() == 0
+    assert seen == [guard, ground, answer]
