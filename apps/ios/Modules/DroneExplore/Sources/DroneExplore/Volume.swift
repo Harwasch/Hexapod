@@ -574,11 +574,14 @@ struct Survey: Sendable {
       }
       if !spin { volume.recent.insert(k) }
     }
+    let proof = CellProof(view, error: bound, ranges: hasRanges ? ranges : nil)
     for key in free where !blocked.contains(key) && (!spin || volume.inShaft(key)) {
+      guard proof.covers(key, allowRanges: false) else { continue }
       volume.mark(key, solid: false)
       volume.weak.remove(key)
     }
     for key in candidates where !blocked.contains(key) && (!spin || volume.inShaft(key)) {
+      guard proof.covers(key, allowRanges: true) else { continue }
       volume.agree(key, from: p)
     }
     for key in blocked { volume.mark(key, solid: true) }

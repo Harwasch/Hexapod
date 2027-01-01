@@ -69,7 +69,12 @@ private func measure(_ scan: SpinScan, space: ScanSpace) async throws -> (Int, B
   let (old, _) = try await measure(before, space: room.space)
   let (new, _) = try await measure(after, space: room.space)
   print("control", "bound", bound, "free", old, new)
-  #expect(old == 0 && new > old)
+  // The 1.25 m bound used to clear ten cells via grazing rays.
+  #expect(old == 0 && new == 0)
+  var dense = after
+  dense.keyframes[0].depth.positionBound = 0.01
+  let (tight, _) = try await measure(dense, space: room.space)
+  #expect(tight > 0)
 }
 
 @Test func measuredModeDiscardsFixtureBoundsAndCannotFallBack() throws {
