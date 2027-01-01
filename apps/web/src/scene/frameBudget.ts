@@ -6,8 +6,9 @@
 export interface Budget {
   /** Pixel ratio to draw the next frame at. */
   ratio: number;
-  /** Call after each frame with its start time (ms). Returns true when the ratio changed. */
-  frame(now: number): boolean;
+  /** Call after each frame with its start time (ms). Returns true when the ratio changed.
+   * `still`: nothing on screen moves, the frames only bring in loaded detail. */
+  frame(now: number, still?: boolean): boolean;
   /** Call when the view has rested; returns true when a full-resolution frame is due. */
   rest(): boolean;
   /** Smoothed time between back-to-back frames, ms (0 before any). */
@@ -25,9 +26,11 @@ export function frameBudget(full: number, options: { floor?: number; goalMs?: nu
     get interval() {
       return ema;
     },
-    frame(now) {
+    frame(now, still = false) {
       const dt = now - last;
       last = now;
+      // A still picture can take its time: loading a large place draws for a minute.
+      if (still) return budget.rest();
       // A gap means the view was idle: that interval says nothing about the GPU.
       if (dt > 120) return false;
       ema = ema ? ema * 0.8 + dt * 0.2 : dt;
