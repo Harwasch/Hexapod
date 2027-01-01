@@ -422,3 +422,25 @@ private struct WaitingUpload: FixtureCaptureServing {
     .write(to: directory.appendingPathComponent(StoredScan.file))
   #expect(retry(failed, job: .failed) == nil)
 }
+
+@Test(arguments: [("splat", true), ("mesh", false)])
+func aFinishedScanWithoutASplatNeverAsksForOne(kind: String, splat: Bool) throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let directory = root.appendingPathComponent("Captures/room")
+  try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+  var upload = try UploadState(name: "Room", totalBytes: 10)
+  upload.captureID = UUID().uuidString
+  let local = LocalCapture(directory: directory, upload: upload)
+  // Earlier builds wrote this for every finished scan.
+  try CloudSplatRecord(siteID: UUID(), scanID: UUID()).save(for: local)
+  let json = """
+    {"status":"complete","jobs":[{"recipe":"photo-mesh","status":"complete","createdAt":"2026",
+      "steps":[{"stageId":"mesh","status":"complete","ordinal":2,"metrics":{},
+      "artifacts":[{"kind":"\(kind)","storageKey":"runs/job/mesh/real/lod0.glb"}]}]}]}
+    """
+  let remote = try JSONDecoder().decode(CatalogCaptureState.self, from: Data(json.utf8))
+  let source = ViewerSource(capture: local, api: URL(string: "https://example.invalid/api/v1"),
+    remote: remote, fixture: false)
+  #expect((source != nil) == splat)
+}

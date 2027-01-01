@@ -29,6 +29,7 @@ struct ViewerSource: Sendable {
       format = .model
       id = uploaded
     } else {
+      guard remote?.hasSplat != false else { return nil }
       guard let scan = (remote?.status == "complete" ? uploaded : nil) ?? capture.cloudSplat?.scanID
       else { return nil }
       format = .splat
