@@ -31,7 +31,32 @@ Observation view(int shift, int edge, int span) {
 }
 } // namespace
 
+void pausedAfterTranslation() {
+  Window window;
+  for (int i = 0; i < 17; ++i) {
+    auto prior = view(std::max(0, 20 - 5 * i), 200, 80);
+    prior.time = i * .2;
+    window.append(prior);
+  }
+  auto now = view(0, 200, 80);
+  now.time = 3.5;
+  float depth[64 * 36] = {};
+  const auto phase = window.nextPhase;
+  auto sigma = window.measure(now, depth, 64, 36, .012);
+  assert(sigma > 0 && sigma <= .1);
+  assert(now.points.empty() && window.nextPhase == phase);
+  assert(std::count_if(depth, depth + 64 * 36, [](float d) { return d > 0; }) >= 16);
+
+  // Once those distinct positions are stale, neither hovering nor
+  // rotating about the optical centre can supply another measurement.
+  now.time = 30;
+  std::fill_n(depth, 64 * 36, 0);
+  assert(window.measure(now, depth, 64, 36, .012) == 0);
+  assert(std::count_if(depth, depth + 64 * 36, [](float d) { return d > 0; }) == 0);
+}
+
 int main() {
+  pausedAfterTranslation();
   for (int span : {5, 12, 80}) {
     int inside = 0, covered = 0, tentative = 0;
     for (int left = 190; left < 220; ++left) {

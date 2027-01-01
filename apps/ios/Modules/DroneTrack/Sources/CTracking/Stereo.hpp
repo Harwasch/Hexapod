@@ -1,6 +1,7 @@
 #pragma once
 #include "Patch.hpp"
 #include <deque>
+#include <utility>
 
 namespace vision {
 struct Observation {
@@ -235,11 +236,28 @@ struct Window {
     flatPatch
   };
   Reason reason = noLock;
-  void append(const Observation &view, size_t capacity = 12) {
+  // The last twelve tracking frames can all be at the same position.
+  // Keep a bounded set of distinct, older views for depth only. Losing
+  // tracking resets the entire Window including these references.
+  std::deque<Observation> archive;
+  void retire(Observation &old) {
+    if (!archive.empty() && norm(archive.back().pose.p - old.pose.p) < .05 &&
+        norm((old.pose.q.inverse() * archive.back().pose.q).v) < .08)
+      return;
+    if (archive.size() >= 16)
+      archive.pop_front();
+    archive.push_back({std::move(old.image), old.pose, {}, old.time});
+  }
+
+  static constexpr size_t trackingHistory = 12;
+  void append(const Observation &view, size_t capacity = trackingHistory) {
     if (!history.empty() && view.time - history.back().time < 0.12)
       return;
-    if (history.size() >= capacity)
+    if (history.size() >= capacity) {
+      if (capacity == trackingHistory)
+        retire(history.front());
       history.pop_front();
+    }
     history.push_back(view);
   }
 
@@ -313,6 +331,25 @@ struct Window {
 
   double measure(Observation &now, float *out, int width, int height, double spinSigma,
                  double speedNoise = 0, double yawNoise = 0, const Image *raw = nullptr) {
+    // Always give the live pair first refusal. Retry after two nominal
+    // periods without a measurement. This still matches a new exposure
+    // against two different baselines and never seeds pose refinement.
+    double result = sample(now, out, width, height, spinSigma, speedNoise, yawNoise, raw, false);
+    if (result > 0 || raw || reason == cadence || now.time - lastDepth < .60 || archive.empty())
+      return result;
+    // A failed search may already have written a partial grid.
+    auto failure = reason;
+    std::fill_n(out, width * height, 0);
+    result = sample(now, out, width, height, spinSigma, speedNoise, yawNoise, raw, true);
+    if (!result) {
+      std::fill_n(out, width * height, 0);
+      reason = failure;
+    }
+    return result;
+  }
+
+  double sample(Observation &now, float *out, int width, int height, double spinSigma,
+                double speedNoise, double yawNoise, const Image *raw, bool retry) {
     // Pick two independent baselines with overlapping fields of view.
     // Broad views have fewer frames with usable parallax. Spend the
     // dense search budget on each fresh exposure up to 10 Hz.
@@ -328,7 +365,7 @@ struct Window {
         }
     }
     const bool publish = now.time - lastDepth >= (raw ? 0.10 : moving ? .15 : 0.30) - 1e-9;
-    const bool augment = !raw && now.time - lastTracks >= 0.30 - 1e-9;
+    const bool augment = !retry && !raw && now.time - lastTracks >= 0.30 - 1e-9;
     reason = publish ? shortBaseline : cadence;
     if (!publish && !augment)
       return 0;
@@ -341,26 +378,31 @@ struct Window {
     double limit = field ? baselines[attempts++ % 3] : 1.8;
     const Observation *far = nullptr, *near = nullptr;
     double baseline = 0, mid = 0;
-    for (auto &ref : history) {
-      double d = norm(ref.pose.p - now.pose.p);
-      if (publish && d > .10 && d < limit)
-        reason = noOverlap;
-      if (d > 0.10 && d < limit && d > baseline &&
-          norm((ref.pose.q.inverse() * now.pose.q).v) < 0.21) {
-        baseline = d;
-        far = &ref;
-      }
-    }
+    auto choose = [&](double lo, double hi, double rotation, double &best) {
+      const Observation *view = nullptr;
+      auto scan = [&](const auto &pool) {
+        for (auto &ref : pool) {
+          double d = norm(ref.pose.p - now.pose.p);
+          if (publish && d > lo && d < hi)
+            reason = noOverlap;
+          if (retry && now.time - ref.time > 16)
+            continue;
+          if (d > lo && d < hi && d > best &&
+              norm((ref.pose.q.inverse() * now.pose.q).v) < rotation) {
+            view = &ref;
+            best = d;
+          }
+        }
+      };
+      scan(history);
+      if (retry)
+        scan(archive);
+      return view;
+    };
+    far = choose(.10, limit, .21, baseline);
     if (!far)
       return 0;
-    for (auto &ref : history) {
-      double d = norm(ref.pose.p - now.pose.p);
-      if (d > 0.05 && d < baseline * 0.78 && d > mid &&
-          norm((ref.pose.q.inverse() * now.pose.q).v) < 0.18) {
-        mid = d;
-        near = &ref;
-      }
-    }
+    near = choose(.05, baseline * .78, .18, mid);
     if (publish)
       reason = noSecondView;
     if (!near)
