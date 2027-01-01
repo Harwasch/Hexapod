@@ -961,6 +961,27 @@ The yard has legs only. Depth and collisions still see the obstacles.
 The default `--thin dark` uses the original geometry without the pole.
 Keep treatments in separate output roots. Each flight saves `thin.json`.
 
+Run `python3 tools/drone/e2e/thin.py "$OUT/dark" "$OUT/wall"` on the finished
+home batches (simulator `ac443f9dc`, guard `1d917cd54`, realistic readings).
+Each root gets `thin-clearance.md`. Each flight gets `thin-clearance.json`
+with the reconstructed boxes, closest times, command endpoints and cutting
+tick indices. The totals count a command once even if it clips several
+objects. `walls.json` selects texture only. `thin.json`, the layout in
+`site.json` and the seed in `outcome.json` determine the geometry.
+
+Gaps use the physical simulator half extents (14, 6, 14 cm), interpolating
+linearly between true centres at 20 Hz. Sub-tick curvature is unresolved.
+For each applied translation in `ticks.jsonl`, sweep that body from truth
+along the final sticks through the guard's stopping distance
+`speed × (0.35 + age) + speed² / (2 × 1.2)` in metres. Include the 1.32 m
+take-off shaft. Count again with 8 cm added to each half extent. A tangent
+counts. Replay turn lag and receipt times from the simulator, cross-checking
+exposure headings and paired packets where logged. Age uses the older of
+pose and FC receipt. Neutral, pure turns and automatic descent issue no
+translation. These are the commands the guard allowed. Old logs omit
+successful internal free-space probes, which can extend farther. The
+measurement excludes the guard's additional uncertainty and drift buffers.
+
 ## Phone prompts · Simulated
 
 Guarded `batch.py` flights default to `--scan-person follow`. The initial spin,

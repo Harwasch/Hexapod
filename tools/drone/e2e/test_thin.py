@@ -1,0 +1,95 @@
+import json
+
+import pytest
+import thin
+
+
+def test_objects_use_seeded_world_and_not_texture_as_geometry():
+    shapes = thin.objects(1, 1, "dark")
+    assert len(shapes) == 5
+    assert shapes["leg1"][0] == pytest.approx(
+        [2.227356920259424 - 1.05, 0, 3.2747449051621476 - 1.78]
+    )
+    assert shapes["cord"][0][1] == 1.91
+    assert len(thin.objects(7, 1, "wall")) == 4
+    assert thin.objects(1, 1, "wall")["pole"][0] == (-0.415, 0, -1.115)
+
+
+def test_segment_intersection_interior_corner_and_margin():
+    box = ((0, 0, 0), (0.035, 0.74, 0.035))
+    # Both endpoints clear. The closest point is inside the step.
+    assert thin.closest((-1, 0.5, 0.1), (1, 0.5, 0.1), box)[0] == 0
+    assert thin.closest((-1, 0.5, 0.2), (1, 0.5, 0.2), box)[0] == pytest.approx(0.025)
+    assert thin.cuts((-1, 0.5, 0.2), (1, 0.5, 0.2), box, 0.08)
+    assert not thin.cuts((-1, 0.5, 0.2), (1, 0.5, 0.2), box, 0)
+    assert thin.closest((-0.54, 0.5, -0.14), (-0.14, 0.5, -0.54), box)[
+        0
+    ] == pytest.approx(0.2 * 2**0.5)
+
+
+def test_only_applied_translation_and_launch_authorize_a_sweep():
+    tick = {
+        "truth": [0, 1, 0],
+        "time": 1,
+        "stamp": 0.9,
+        "action": "none",
+        "flight": "flying",
+        "sticks": {"right": 0, "up": 0, "forward": 0.1, "turn": 0},
+        "wish": [0, 0, -1],
+    }
+    # Later picture than FC. Use the older FC time and the issued speed.
+    assert thin.endpoint(tick, 0, 0.85) == pytest.approx([0, 1, -0.1875])
+    assert thin.endpoint(tick, 1.5707963267948966, 0.85) == pytest.approx(
+        [0.1875, 1, 0]
+    )
+    tick["sticks"]["forward"] = 0
+    assert thin.endpoint(tick, 0, 0.9) is None
+    tick.update(action="takeOff", flight="grounded")
+    assert thin.endpoint(tick, 0, 0.9) == pytest.approx([0, 2.32, 0])
+    tick["action"] = "land"
+    assert thin.endpoint(tick, 0, 0.9) is None
+
+
+def test_finished_flight_writes_the_two_cut_counts_and_rejects_gaps(tmp_path):
+    root = tmp_path / "wall"
+    folder = root / "home-1"
+    folder.mkdir(parents=True)
+    for key, val in {
+        "outcome": {"seed": 1, "requestedSeconds": 1, "readings": "realistic"},
+        "thin": "wall",
+        "walls": "own",
+        "site": {"layout": 1},
+    }.items():
+        (folder / (key + ".json")).write_text(json.dumps(val))
+    ticks = [
+        {
+            "i": i,
+            "time": 0.25 + i * 0.05,
+            "stamp": 0.2 + i * 0.05,
+            "truth": [x, 1, -0.8],
+            "flight": "flying",
+            "action": "none",
+            "sticks": {"forward": speed, "right": 0, "up": 0, "turn": 0},
+        }
+        for i, (x, speed) in enumerate([(-0.4, 0.2), (-0.2, 0.2), (-0.4, 0)])
+    ]
+    log = folder / "ticks.jsonl"
+    log.write_text("".join(json.dumps(t) + "\n" for t in ticks))
+    thin.report(root)
+    data = json.loads((folder / "thin-clearance.json").read_text())
+    assert data["sweeps"] == 2
+    assert data["objects"]["pole"]["body"] == [0]
+    assert data["objects"]["pole"]["margin"] == [0, 1]
+    assert data["objects"]["pole"]["gap"] == pytest.approx(0.225 - 0.08)
+    assert "pole" in (root / "thin-clearance.md").read_text()
+    assert data["body"] == [0] and data["margin"] == [0, 1]
+    ticks[2].update(n=0, pairedTime=0.2954322611512715, exposureRotation=[0, 0, 0, 1])
+    log.write_text("".join(json.dumps(t) + "\n" for t in ticks))
+    assert thin.score(folder)["clockChecks"] == 1
+    ticks[2]["exposureRotation"] = [0, 1, 0, 0]
+    log.write_text("".join(json.dumps(t) + "\n" for t in ticks))
+    with pytest.raises(ValueError, match="Heading"):
+        thin.score(folder)
+    log.write_text(json.dumps(ticks[1]))
+    with pytest.raises(ValueError, match="tick"):
+        thin.report(root)
