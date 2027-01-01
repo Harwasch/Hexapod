@@ -14,7 +14,8 @@ extension RoomTourTests {
     for n in 0..<6000 {
       let a = Double(n % 80) / 300.0
       let r = P(cos(a), sin(a), 0)
-      let q = n.isMultiple(of: 3) ? -r : r
+      let q =
+        n.isMultiple(of: 3) ? -r : n.isMultiple(of: 5) ? P(cos(.pi / 12), sin(.pi / 12), 0) : r
       let original = literal.contains { ($0 * q).sum() <= LegalViews.cosine }
       #expect(index.paired(q, LegalViews.cosine) == original)
       index.append(r)

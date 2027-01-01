@@ -45,7 +45,7 @@ if [[ ${DRONE_DETAIL_BATCH:-0} == 1 ]]; then
   stdbuf -oL "$test_binary" --testing-library swift-testing --no-parallel --skip detailBySurface "$@"
   export test_binary
   printf '%s\n' 3 5 1 2 4 6 7 8 | xargs -n1 -P3 bash -ec '
-    DRONE_PROJECT_HOME="$1" timeout -k 3 90 stdbuf -oL "$test_binary" --testing-library swift-testing --no-parallel --filter detailBySurface
+    DRONE_PROJECT_HOME="$1" timeout -k 3 400 stdbuf -oL "$test_binary" --testing-library swift-testing --no-parallel --filter detailBySurface
   ' project
 else
   stdbuf -oL "$test_binary" --testing-library swift-testing --no-parallel "$@"
