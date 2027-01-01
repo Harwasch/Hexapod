@@ -373,8 +373,17 @@ struct Sight: Sendable, Codable {
   }
 }
 
+// The original DroneKit has no stereo grid. The concrete field takes
+// precedence when linked with the depth-aware kit.
+private protocol StereoGrid {}
+extension DepthView: StereoGrid {}
+extension StereoGrid {
+  fileprivate var possibleObstacles: [Float]? { nil }
+}
+
 struct Survey: Sendable {
   var volume: Volume
+  private(set) var possible = [Key: Point]()
   var sightings: [Key: Sight] = [:]
   var texture: [Key: Double] = [:]
   var landmarks = LandmarkField()
@@ -395,13 +404,45 @@ struct Survey: Sendable {
     }
   }
 
+  // Walk cell boundaries, including short corner crossings between free samples.
+  // A single doubtful return can withhold new evidence but cannot revoke old air.
+  private func unobstructed(_ origin: Point, _ unit: Point, _ limit: Double) -> Double {
+    guard !possible.isEmpty else { return limit }
+    var key = Key(origin)
+    let sign = Point(unit.x < 0 ? -1 : 1, unit.y < 0 ? -1 : 1, unit.z < 0 ? -1 : 1)
+    let delta = sign * Key.size / unit
+    var next = (key.centre + sign * (Key.size / 2) - origin) / unit
+    for i in 0..<3 where unit[i] == 0 { next[i] = .infinity }
+    var entry = 0.0
+    while entry < limit {
+      if possible[key] != nil { return max(0, entry) }
+      entry = next.min()
+      if entry == next.x {
+        key.x += Int32(sign.x)
+        next.x += delta.x
+      } else if entry == next.y {
+        key.y += Int32(sign.y)
+        next.y += delta.y
+      } else {
+        key.z += Int32(sign.z)
+        next.z += delta.z
+      }
+    }
+    return limit
+  }
+
   /// Integrate one vote per voxel per frame. The entire two-sigma band
   /// around a return is closed, even when another pixel sees past it.
   mutating func observe(_ view: DepthView, spin: Bool = false) {
+    observe(view, spin: spin, possibleObstacles: view.possibleObstacles)
+  }
+
+  mutating func observe(_ view: DepthView, spin: Bool = false, possibleObstacles: [Float]?) {
     let w = view.width
     let h = view.height
     let lens = view.lens
     guard (1...8192).contains(w), (1...8192).contains(h), view.metres.count == w * h,
+      possibleObstacles == nil || possibleObstacles?.count == w * h,
       view.camera.sane, (0.04...10).contains(lens.fx), (0.04...10).contains(lens.fy),
       (0...1).contains(lens.cx), (0...1).contains(lens.cy), lens.calibrated,
       (0...0.25).contains(view.relativeError), view.time.isFinite,
@@ -441,6 +482,27 @@ struct Survey: Sendable {
       }
     }
     if !spin { landmarks.observe(view) }
+    let dx = view.camera.rotate(.init(1, 0, 0))
+    let dy = view.camera.rotate(.init(0, -1, 0))
+    let axis = view.camera.rotate(.init(0, 0, -1))
+    var blocked = Set<Key>()
+    // Collect every suspect endpoint before casting any rays. Re-observing
+    // the same voxel requires the same displacement as independent clear ranges.
+    if !spin, let hints = possibleObstacles {
+      for i in hints.indices where hints[i] > 0 && hints[i] <= 2.5 {
+        let u = ((Double(i % w) + 0.5) / Double(w) - lens.cx) / lens.fx
+        let v = ((Double(i / w) + 0.5) / Double(h) - lens.cy) / lens.fy
+        let k = Key(p + (axis + dx * u + dy * v) * Double(hints[i]))
+        if let first = possible[k] {
+          if (p - first).length >= 0.18 {
+            blocked.insert(k)
+            volume.atlas?.obstruct(k.centre)
+          }
+        } else {
+          possible[k] = p
+        }
+      }
+    }
     if volume.atlas != nil {
       volume.atlas?.observe(view, spin: spin)
       if !spin && (p - volume.launch).length > 2.5 { return }
@@ -449,12 +511,18 @@ struct Survey: Sendable {
     let ranges = view.clearRanges
     let hasRanges = ranges?.metres.count == w * h && ranges?.confidence.count == w * h
     var candidates = Set<Key>()
-    let dx = view.camera.rotate(.init(1, 0, 0))
-    let dy = view.camera.rotate(.init(0, -1, 0))
-    let axis = view.camera.rotate(.init(0, 0, -1))
+    // A grazing ray can pass beside a leg. Require stereo to cross the
+    // inscribed sphere. The denser phone sweep can resolve half that radius.
+    let radius = spin ? Key.size / 4 : Key.size / 2
+    func crosses(_ key: Key, _ unit: Point, _ limit: Double) -> Bool {
+      if !spin && possibleObstacles == nil { return true }
+      let offset = key.centre - p
+      let along = (unit * offset).sum()
+      return along >= 0 && along < limit && (offset - unit * along).length < radius
+    }
     var free = Set<Key>()
-    var blocked = Set<Key>()
-    var hits = Set<Key>()
+    // Two separated observations count as a hit even under an overlapping band.
+    var hits = blocked
     let explained: Set<Int> =
       spin || volume.atlas != nil ? [] : surfaces.match(view, volume: volume)
     var fronts = [Key: BandFront]()
@@ -476,9 +544,11 @@ struct Survey: Sendable {
           if d.isFinite && d > 0 {
             let length = direction.length
             let far = min(6, d * length * (1 - 2 * view.relativeError) - bound)
+            let clear = unobstructed(p, direction / length, far)
             var r = 0.0
-            while r + Key.size < far {
-              candidates.insert(Key(p + direction * (r / length)))
+            while r + Key.size < clear {
+              let key = Key(p + direction * (r / length))
+              if crosses(key, direction / length, clear) { candidates.insert(key) }
               r += Key.size * 0.65
             }
           }
@@ -525,15 +595,18 @@ struct Survey: Sendable {
         let error = distance * (2 * view.relativeError) + bound
         if volume.atlas == nil { surfaces.hit(end, error: error) }
         var s = 0.0
-        while s < edge {
+        let clear = unobstructed(p, unit, edge)
+        while s < clear {
           let cell = Key(p + unit * s)
-          free.insert(cell)
-          // The conservative free portion must extend past the farthest
-          // corner of this cell, not merely clip its near face.
-          if !spin, volume.state(cell) == .solid,
-            (cell.centre - p).length + Key.size * sqrt(3) / 2 < edge
-          {
-            through[cell] = min(through[cell] ?? .infinity, error)
+          if crosses(cell, unit, clear) {
+            free.insert(cell)
+            // A band-only veto may be lifted early only by a central ray
+            // that still clears the far corner after clipping at any hint.
+            if !spin, volume.state(cell) == .solid,
+              (cell.centre - p).length + Key.size * sqrt(3) / 2 < clear
+            {
+              through[cell] = min(through[cell] ?? .infinity, error)
+            }
           }
           s += Key.size * 0.65
         }
@@ -597,10 +670,11 @@ struct Survey: Sendable {
     }
     for key in candidates where !blocked.contains(key) { volume.agree(key, from: p) }
     for key in blocked {
+      if hits.contains(key) { possible.removeValue(forKey: key) }
       if !spin, volume.atlas == nil, volume.state(key) == .free { newlyClosed.append(key) }
       volume.mark(
         key, solid: true, band: hits.contains(key) ? nil : bands[key],
-        front: full.contains(key) ? nil : fronts[key])
+        front: hits.contains(key) || full.contains(key) ? nil : fronts[key])
     }
     volume.evidence.focus(near: p)
   }
