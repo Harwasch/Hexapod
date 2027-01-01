@@ -150,9 +150,16 @@ class FlightState(CamelModel):
     captured_ms: int = Field(ge=0, le=2**53 - 1, strict=True)
 
 
+class DronePathPoint(CamelModel):
+    device_ms: int
+    body_from_camera: Pose
+
+
 class DroneObservation(FlightState):
     # Relative to the camera, so a later place realignment carries both poses.
     body_from_camera: Pose | None
+    # Where the body was since the picture before, relative to this picture's camera too.
+    path: list[DronePathPoint] | None = Field(default=None, exclude_if=lambda v: v is None)
     intrinsics: list[FiniteFloat] | None
     digest: str
 

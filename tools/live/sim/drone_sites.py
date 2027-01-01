@@ -11,7 +11,7 @@ SITES = {"studio": "Studio", "property": "Two acres", "factory": "Factory"}
 
 
 def scene(
-    site: str, sequence: int
+    site: str, sequence: float
 ) -> tuple[list[Box], tuple[float, float, float], tuple[float, float, float]]:
     angle = -1.45 + sequence * 0.18
     if site == "studio":

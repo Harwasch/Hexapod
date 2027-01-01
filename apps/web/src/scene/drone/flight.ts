@@ -13,6 +13,10 @@ export interface Sample {
   camera: Pose;
   body: Pose;
 }
+/** A measured position and its time on the drone's own clock. */
+export interface Timed extends Sample {
+  ms: number;
+}
 export type Signal = "live" | "stale" | "lost" | "waiting" | "ended";
 
 const validPose = (p: number[] | null) =>
@@ -47,6 +51,16 @@ export function valid(e: Element, id: string): e is Frame {
   if (d.tracking !== "locked")
     return e.class === "telemetry" && ["weak", "lost", "searching"].includes(d.tracking);
   const k = d.intrinsics;
+  const path = d.path ?? [];
+  if (
+    !Array.isArray(path) ||
+    path.length > 20 ||
+    !path.every((p, i) => {
+      const next = path[i + 1]?.deviceMs ?? Number(e.deviceMs);
+      return Number.isSafeInteger(p.deviceMs) && p.deviceMs < next && validPose(p.bodyFromCamera);
+    })
+  )
+    return false;
   return (
     e.class === "keyframe" &&
     validPose(e.pose) &&
@@ -73,18 +87,55 @@ export function sample(e: Frame): Sample | undefined {
 }
 
 export function connected(a: Frame, b: Frame) {
-  const gap = b.drone.capturedMs - a.drone.capturedMs;
   const delta = Number(b.deviceMs) - Number(a.deviceMs);
-  return (
-    a.drone.tracking === "locked" &&
-    b.drone.tracking === "locked" &&
-    a.drone.leg === b.drone.leg &&
-    b.drone.sequence === a.drone.sequence + 1 &&
-    gap > 0 &&
-    gap <= 2000 &&
-    delta > 0 &&
-    delta <= 2000
-  );
+  const gap = b.drone.capturedMs - a.drone.capturedMs;
+  if (
+    a.drone.tracking !== "locked" ||
+    b.drone.tracking !== "locked" ||
+    a.drone.leg !== b.drone.leg ||
+    gap <= 0 ||
+    delta <= 0
+  )
+    return false;
+  if (b.drone.sequence === a.drone.sequence + 1 && gap <= 2000 && delta <= 2000) return true;
+  // Measured positions bridge a lost or late picture. Anything they leave open stays open.
+  const path = b.drone.path ?? [];
+  const times = [a.deviceMs, ...path.map((p) => p.deviceMs), b.deviceMs].map(Number);
+  return path.length > 0 && times.every((ms, i) => i === 0 || ms - Number(times[i - 1]) <= 600);
+}
+
+/** Every position measured after `a`, up to and including `b`. */
+export function way(a: Frame, b: Frame): Timed[] {
+  const first = sample(a);
+  const last = sample(b);
+  if (!last) return [];
+  const end = Number(b.deviceMs);
+  const start = Number(a.deviceMs);
+  const points: Timed[] = [];
+  for (const p of first ? (b.drone.path ?? []) : []) {
+    if (!first || p.deviceMs <= start) continue;
+    const body = pose(p.bodyFromCamera);
+    body.position.applyQuaternion(last.camera.rotation).add(last.camera.position);
+    body.rotation.premultiply(last.camera.rotation);
+    // The gimbal is only known at both pictures. Turn it evenly and carry it on the body.
+    const t = (p.deviceMs - start) / (end - start);
+    const arm = mount(first);
+    const other = mount(last);
+    const rotation = arm.rotation.slerp(other.rotation, t).premultiply(body.rotation);
+    const position = arm.position
+      .lerp(other.position, t)
+      .applyQuaternion(body.rotation)
+      .add(body.position);
+    points.push({ ms: p.deviceMs, body, camera: { position, rotation } });
+  }
+  return [...points, { ms: end, ...last }];
+}
+function mount({ body, camera }: Sample): Pose {
+  const back = body.rotation.clone().invert();
+  return {
+    position: camera.position.clone().sub(body.position).applyQuaternion(back),
+    rotation: back.multiply(camera.rotation),
+  };
 }
 
 export function blend(a: Sample, b: Sample, fraction: number): Sample {

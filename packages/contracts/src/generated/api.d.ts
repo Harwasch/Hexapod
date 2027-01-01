@@ -9961,6 +9961,8 @@ export interface components {
             flight: "grounded" | "takingOff" | "flying" | "landing" | "unknown";
             /** Leg */
             leg: number;
+            /** Path */
+            path?: components["schemas"]["PathPoint"][] | null;
             /** Previewbase64 */
             previewBase64?: string | null;
             /**
@@ -10015,6 +10017,8 @@ export interface components {
             intrinsics: number[] | null;
             /** Leg */
             leg: number;
+            /** Path */
+            path?: components["schemas"]["DronePathPoint"][] | null;
             /** Sequence */
             sequence: number;
             /**
@@ -10022,6 +10026,13 @@ export interface components {
              * @enum {string}
              */
             tracking: "searching" | "locked" | "weak" | "lost";
+        };
+        /** DronePathPoint */
+        DronePathPoint: {
+            /** Bodyfromcamera */
+            bodyFromCamera: number[];
+            /** Devicems */
+            deviceMs: number;
         };
         /** DroneQuestion */
         DroneQuestion: {
@@ -14682,6 +14693,13 @@ export interface components {
              * @enum {string}
              */
             type: "MultiPolygon";
+        };
+        /** PathPoint */
+        PathPoint: {
+            /** Body */
+            body: number[];
+            /** Devicems */
+            deviceMs: number;
         };
         /** PhoneCapture */
         PhoneCapture: {
@@ -19790,6 +19808,7 @@ export type SchemaDroneFiles = components['schemas']['DroneFiles'];
 export type SchemaDroneFrame = components['schemas']['DroneFrame'];
 export type SchemaDroneMap = components['schemas']['DroneMap'];
 export type SchemaDroneObservation = components['schemas']['DroneObservation'];
+export type SchemaDronePathPoint = components['schemas']['DronePathPoint'];
 export type SchemaDroneQuestion = components['schemas']['DroneQuestion'];
 export type SchemaDroneReceipt = components['schemas']['DroneReceipt'];
 export type SchemaDroneStart = components['schemas']['DroneStart'];
@@ -20029,6 +20048,7 @@ export type SchemaPairingCreate = components['schemas']['PairingCreate'];
 export type SchemaPairingRead = components['schemas']['PairingRead'];
 export type SchemaPairingRedeem = components['schemas']['PairingRedeem'];
 export type SchemaParcelsMultiPolygon = components['schemas']['ParcelsMultiPolygon'];
+export type SchemaPathPoint = components['schemas']['PathPoint'];
 export type SchemaPhoneCapture = components['schemas']['PhoneCapture'];
 export type SchemaPhoneCaptureCreate = components['schemas']['PhoneCaptureCreate'];
 export type SchemaPhoneRefine = components['schemas']['PhoneRefine'];

@@ -164,6 +164,52 @@ def test_order_resume_and_snapshot(
     )
 
 
+def test_path_between_pictures(
+    client: TestClient, live: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path, sid = live
+    url = path + "/versions"
+    now = utcnow()
+    monkeypatch.setattr(drone, "utcnow", lambda: now)
+
+    def at(ms: int, x: float) -> dict[str, Any]:
+        return {"deviceMs": ms, "body": [x, 1, 0, 0, 0, 0, 1]}
+
+    first = frame(sid)
+    # Nothing came before the first picture, so there is no way to show yet.
+    made = client.post(url, json=first | {"path": [at(4800, 9)]}).json()
+    assert "path" not in made["drone"]
+    now += timedelta(seconds=1)
+    moved = [0.5, 1, 0, 0, 0, 0, 1]
+    second = first | {
+        "sequence": 2,
+        "deviceMs": 6000,
+        "capturedMs": first["capturedMs"] + 1000,
+        "camera": moved,
+        "body": moved,
+        "path": [at(4900, 9), at(5400, 0.2), at(5800, 0.4)],
+    }
+    points = client.post(url, json=second).json()["drone"]["path"]
+    # Older than the picture before is already drawn. The rest is relative to this camera.
+    assert [p["deviceMs"] for p in points] == [5400, 5800]
+    assert points[0]["bodyFromCamera"] == pytest.approx([-0.3, 0, 0, 0, 0, 0, 1])
+    now += timedelta(seconds=1)
+    swapped = second | {"sequence": 3, "leg": 1, "deviceMs": 7000, "path": [at(6500, 0.3)]}
+    swapped["capturedMs"] += 1000
+    assert "path" not in client.post(url, json=swapped).json()["drone"]
+    for bad in (
+        [],
+        [at(7000, 0)],
+        [at(6900, 0), at(6900, 0)],
+        [at(2999, 0)],
+        [{"deviceMs": 6500, "body": [1] * 7}],
+        [at(6000 + n, 0) for n in range(21)],
+    ):
+        assert client.post(url, json=swapped | {"sequence": 4, "path": bad}).status_code == 422
+    lost = {"tracking": "lost", "body": None, "camera": None, "previewBase64": None}
+    assert client.post(url, json=swapped | lost | {"sequence": 4}).status_code == 422
+
+
 def test_hostile(client: TestClient, live: tuple[str, str], db: Session) -> None:
     path, sid = live
     url = path + "/versions"

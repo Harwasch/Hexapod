@@ -127,16 +127,31 @@ def start(
 Rigid = Annotated[list[StrictFloat], Field(min_length=7, max_length=7)]
 
 
+# Five positions a second over the four seconds a slow connection may leave between pictures.
+PATH_POINTS = 20
+PATH_MS = 4000
+
+
+class PathPoint(CamelModel):
+    device_ms: int = Field(ge=0, le=2**53 - 1, strict=True)
+    body: Rigid
+
+
 class DroneFrame(s.FlightState):
     sensor_id: UUID
     device_ms: int = Field(ge=0, le=2**53 - 1, strict=True)
     camera: Rigid | None = None
     body: Rigid | None = None
+    # Measured positions since the picture before, oldest first, without this picture's own.
+    path: list[PathPoint] | None = Field(
+        default=None, min_length=1, max_length=PATH_POINTS, exclude_if=lambda v: v is None
+    )
     preview_base64: str | None = Field(default=None, min_length=4, max_length=178_000)
 
     @model_validator(mode="after")
     def measured(self) -> "DroneFrame":
-        for pose in (self.camera, self.body):
+        path = self.path or []
+        for pose in (self.camera, self.body, *(p.body for p in path)):
             if pose and not (
                 max(map(abs, pose[:3])) <= 2000
                 and abs(math.hypot(*pose[3:]) - 1) <= 0.001
@@ -146,8 +161,13 @@ class DroneFrame(s.FlightState):
         if self.tracking == "locked":
             if not self.camera or not self.body or not self.preview_base64:
                 raise ValueError("Incomplete picture")
-        elif self.camera or self.body or self.preview_base64:
+        elif self.camera or self.body or self.preview_base64 or path:
             raise ValueError("Untrusted pose")
+        times = [*(p.device_ms for p in path), self.device_ms]
+        if self.device_ms - times[0] > PATH_MS or any(
+            b <= a for a, b in zip(times, times[1:], strict=False)
+        ):
+            raise ValueError("Unordered path")
         return self
 
 
@@ -247,17 +267,28 @@ def receive(
             raise RateLimited(0.96 - elapsed)
     if not -1000 <= now.timestamp() * 1000 - value.captured_ms <= 3500:
         raise ConflictError("Stale or future picture")
-    lens = relative = None
+    lens = relative = path = None
     pose = scan.pose
     bounds = pose[:3] * 2
     if value.camera and value.body and value.preview_base64:
         camera = matrix(value.camera)
         pose = pose_of(matrix(scan.pose) @ camera)
-        relative = pose_of(np.linalg.inv(camera) @ matrix(value.body))
+        seen = np.linalg.inv(camera)
+        relative = pose_of(seen @ matrix(value.body))
+        # A new battery starts again on the ground. Never draw a way there.
+        if value.path and last and value.leg == last.data["drone"]["leg"]:
+            path = [
+                s.DronePathPoint(
+                    device_ms=p.device_ms, body_from_camera=pose_of(seen @ matrix(p.body))
+                )
+                for p in value.path
+                if p.device_ms > last.data["device_ms"]
+            ] or None
         lens, bounds = read_patch(value.preview_base64, pose)
     state = s.DroneObservation(
         **value.model_dump(include=set(s.FlightState.model_fields)),
         body_from_camera=relative,
+        path=path,
         intrinsics=lens,
         digest=digest,
     )

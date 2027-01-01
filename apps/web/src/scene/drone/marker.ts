@@ -3,7 +3,7 @@ import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import type { Context } from "../layers/layer";
-import { blend, connected, sample, type Flight, type Pose, type Sample } from "./flight";
+import { blend, connected, way, type Flight, type Pose, type Timed } from "./flight";
 
 const teal = 0x3fd0c9;
 const ink = 0xf5f4f0;
@@ -103,13 +103,32 @@ export function marker(
   }
   group.add(path, optics, craft);
   let version = -1;
-  let from: Sample | undefined, to: Sample | undefined;
+  let to: Timed | undefined;
+  // What is still to be shown, oldest first, and where that begins in the trail.
+  let route: Timed[] = [];
+  let base = 0;
   let end: T.InterleavedBufferAttribute | undefined;
   let start = 0;
+  let lasts = 1;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   function locate(object: T.Object3D, p: Pose) {
     object.position.copy(p.position);
     object.quaternion.copy(p.rotation);
+  }
+  /** The measured way at this moment. Between two measurements it is a straight line. */
+  function at(now: number): Timed | undefined {
+    const first = route[0];
+    const last = route.at(-1);
+    if (!first || !last || now - start >= lasts) return to;
+    const ms = first.ms + Math.max(0, (now - start) / lasts) * (last.ms - first.ms);
+    const i = Math.max(
+      1,
+      route.findIndex((p) => p.ms >= ms),
+    );
+    const a = route[i - 1];
+    const b = route[i];
+    if (!a || !b) return to;
+    return { ms, ...blend(a, b, (ms - a.ms) / (b.ms - a.ms)) };
   }
   function refresh(now: number) {
     const rows = flight.frames;
@@ -119,28 +138,36 @@ export function marker(
     pad.visible = last.drone.flight === "grounded";
     if (pad.visible) {
       version = last.version;
-      from = undefined;
-      to = sample(last);
+      route = [];
+      to = way(last, last).at(-1);
       path.visible = false;
       return;
     }
     const previous = rows.at(-2);
-    const animate =
-      previous?.version === version && connected(previous, last) && flight.age(now) < 1500;
+    const follows = previous?.version === version && connected(previous, last);
+    const shown = follows && flight.age(now) < 3000 ? at(now) : undefined;
     version = last.version;
-    start = now;
-    from = animate ? sample(previous) : undefined;
     const points: number[] = [];
-    let prior: Sample | undefined;
+    let prior: Timed | undefined;
     for (const [index, row] of rows.entries()) {
-      const value = sample(row);
       const prev = rows[index - 1];
-      if (value && prior && prev && connected(prev, row)) {
-        points.push(...prior.body.position.toArray(), ...value.body.position.toArray());
+      const joined = prior && prev && connected(prev, row);
+      const next = joined ? way(prev, row) : way(row, row);
+      for (const value of next) {
+        if (joined && prior)
+          points.push(...prior.body.position.toArray(), ...value.body.position.toArray());
+        prior = to = value;
       }
-      if (value) to = value;
-      prior = value;
+      if (!next.length) prior = undefined;
     }
+    if (previous && shown) {
+      // Go on from where it is drawn now, over about the time until the next picture.
+      const ahead = [...route.filter((p) => p.ms > shown.ms), ...way(previous, last)];
+      route = [shown, ...ahead];
+      base = points.length / 6 - ahead.length;
+      start = now;
+      lasts = 1.05 * (Number(last.deviceMs) - Number(previous.deviceMs));
+    } else route = [];
     path.visible = points.length > 0;
     trail.dispose();
     if (points.length) {
@@ -185,22 +212,31 @@ export function marker(
       const el = renderer.domElement;
       core.resolution.set(Math.max(1, el.clientWidth), Math.max(1, el.clientHeight));
       border.resolution.copy(core.resolution);
-      const t = from && live && !reduced.matches ? Math.min(1, (now - start) / 950) : 1;
-      const at = from && t < 1 ? blend(from, to, t) : to;
-      locate(craft, at.body);
-      locate(optics, at.camera);
+      const moving = live && !reduced.matches && now - start < lasts && route.length > 1;
+      const shown = (moving ? at(now) : undefined) ?? to;
+      locate(craft, shown.body);
+      locate(optics, shown.camera);
       optics.visible = live && !pad.visible;
-      if (from && end) {
-        end.setXYZ(end.count - 1, ...at.body.position.toArray());
+      if (route.length > 1 && end) {
+        // The trail ends at the drone, never ahead of it.
+        let count = base;
+        for (const [i, p] of route.slice(1).entries()) {
+          const from = route[i];
+          if (!from || (i > 0 && from.ms >= shown.ms)) break;
+          const tip = p.ms <= shown.ms ? p : shown;
+          end.setXYZ(base + i, ...tip.body.position.toArray());
+          count++;
+        }
         end.needsUpdate = true;
+        trail.instanceCount = count;
       }
       const metresPerPixel =
         (2 *
-          camera.position.distanceTo(at.body.position) *
+          camera.position.distanceTo(shown.body.position) *
           Math.tan(T.MathUtils.degToRad(camera.fov / 2))) /
         Math.max(1, el.clientHeight);
       craft.scale.setScalar(Math.max(0.6, 108 * metresPerPixel));
-      if (t < 1) invalidate();
+      if (moving) invalidate();
     },
     dispose() {
       for (const resource of [

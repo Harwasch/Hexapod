@@ -33,7 +33,15 @@ def picture(sensor: str, sequence: int, leg: int, ms: int, site: str = "studio")
     patch = Frame(
         sensor, ms, np.array(camera), np.array([0.72, 1.28, 0.5, 0.5]), depth, rgb
     ).patch()
+    path = []
+    for n in range(1, 5) if sequence else ():
+        # Where it was between this picture and the one before, a second apart.
+        was, toward = layout(site, sequence - 1 + n / 5)[1:]
+        path.append(
+            {"deviceMs": ms - 1000 + 200 * n, "body": look(was, (toward[0], was[1], toward[2]))}
+        )
     return {
+        **({"path": path} if path else {}),
         "sensorId": sensor,
         "sequence": sequence,
         "leg": leg,

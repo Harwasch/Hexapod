@@ -9651,6 +9651,22 @@
             "title": "Leg",
             "type": "integer"
           },
+          "path": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PathPoint"
+                },
+                "maxItems": 20,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
           "previewBase64": {
             "anyOf": [
               {
@@ -9865,6 +9881,20 @@
             "title": "Leg",
             "type": "integer"
           },
+          "path": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DronePathPoint"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
           "sequence": {
             "maximum": 2147483647.0,
             "minimum": 0.0,
@@ -9893,6 +9923,30 @@
           "digest"
         ],
         "title": "DroneObservation",
+        "type": "object"
+      },
+      "DronePathPoint": {
+        "additionalProperties": false,
+        "properties": {
+          "bodyFromCamera": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 7,
+            "minItems": 7,
+            "title": "Bodyfromcamera",
+            "type": "array"
+          },
+          "deviceMs": {
+            "title": "Devicems",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "deviceMs",
+          "bodyFromCamera"
+        ],
+        "title": "DronePathPoint",
         "type": "object"
       },
       "DroneQuestion": {
@@ -23785,6 +23839,32 @@
           "coordinates"
         ],
         "title": "ParcelsMultiPolygon",
+        "type": "object"
+      },
+      "PathPoint": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 7,
+            "minItems": 7,
+            "title": "Body",
+            "type": "array"
+          },
+          "deviceMs": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Devicems",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "deviceMs",
+          "body"
+        ],
+        "title": "PathPoint",
         "type": "object"
       },
       "PhoneCapture": {

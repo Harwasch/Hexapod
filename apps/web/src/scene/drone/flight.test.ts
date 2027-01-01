@@ -1,7 +1,8 @@
 import { Decision } from "./decision";
-import type { WebGLRenderer } from "three";
-import { describe, expect, it } from "vitest";
-import { blend, connected, Flight, sample, valid, type Frame } from "./flight";
+import type { Vector3 as Point, WebGLRenderer } from "three";
+import type { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
+import { describe, expect, it, vi } from "vitest";
+import { blend, connected, Flight, sample, valid, way, type Frame } from "./flight";
 
 const epoch = Date.UTC(2026, 11, 30);
 function row(n: number): Frame {
@@ -54,6 +55,28 @@ describe("flight log", () => {
     expect(connected(a, b)).toBe(false);
     b.drone.tracking = "lost";
     expect(sample(b)).toBeUndefined();
+  });
+  it("follows measured positions and bridges only what they cover", () => {
+    const a = row(1),
+      b = row(4);
+    // Relative to b's camera at x = 4: a bend through z = -1 that two pictures alone would cut.
+    const bend = (ms: number, x: number, z: number) => ({
+      deviceMs: ms,
+      bodyFromCamera: [x - 4, 0, z, 0, 0, 0, 1],
+    });
+    expect(connected(a, b)).toBe(false);
+    b.drone.path = [1500, 2000, 2500, 3000, 3500].map((ms) => bend(ms, ms / 1000, -1));
+    expect(valid(b, "sim")).toBe(true);
+    expect(connected(a, b)).toBe(true);
+    const points = way(a, b);
+    expect(points.map((p) => p.ms)).toEqual([1500, 2000, 2500, 3000, 3500, 4000]);
+    expect(points[1]?.body.position.toArray()).toEqual([2, 1, -1]);
+    // The camera stays mounted where it is on the body.
+    expect(points[1]?.camera.position.z).toBeCloseTo(-1.1);
+    b.drone.path = [bend(1500, 1.5, 0), bend(3500, 3.5, 0)];
+    expect(connected(a, b)).toBe(false);
+    b.drone.path = [bend(3500, 3.5, 0), bend(1500, 1.5, 0)];
+    expect(valid(b, "sim")).toBe(false);
   });
   it("requires touchdown after flight on the same battery leg", () => {
     const flight = new Flight("sim");
@@ -241,4 +264,72 @@ describe("owner answer", () => {
     q.observe(20, epoch + 20, epoch + 5000);
     expect(q.take(25, f, true)).toBe(true);
   });
+});
+
+it("moves along the measured way without jumping, and the trail ends at the drone", async () => {
+  const { Group, PerspectiveCamera, Vector3 } = await import("three");
+  const { marker } = await import("./marker");
+  const { memory } = await import("../store");
+  vi.stubGlobal("matchMedia", () => ({ matches: false }));
+  const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  const flight = new Flight("sim");
+  const surface = new Group();
+  const renderer = { domElement: document.createElement("canvas") } as WebGLRenderer;
+  const layer = marker(
+    {
+      camera: new PerspectiveCamera(),
+      renderer,
+      state: memory(),
+      invalidate: () => undefined,
+      read: () => Promise.reject(Error("Unexpected request")),
+      preview: () => Promise.reject(Error("Unexpected request")),
+    },
+    () => [surface],
+    flight,
+  );
+  const [path, , body] = layer.group.children;
+  const line = path?.children[0] as LineSegments2;
+  // A steady metre a second that turns back and forth, two pictures arriving a little unevenly.
+  const arrivals = [0, 1000, 2150, 2950];
+  const seen: Point[] = [];
+  for (let now = 0; now < 4100; now += 50) {
+    clock.mockReturnValue(now);
+    const n = arrivals.indexOf(now) + 1;
+    if (n) {
+      const next = row(n);
+      if (n > 1)
+        next.drone.path = [200, 400, 600, 800].map((ms) => ({
+          deviceMs: (n - 1) * 1000 + ms,
+          bodyFromCamera: [
+            ms / 1000 - 1,
+            0,
+            0.1 - (ms === 400 || ms === 600 ? 0.3 : 0),
+            0,
+            0,
+            0,
+            1,
+          ],
+        }));
+      flight.accept({ ...log(next), now: next.createdAt }, now, now);
+    }
+    layer.frame(Infinity);
+    if (!body) throw Error("Missing drone");
+    seen.push(body.position.clone());
+    if (now >= 1000) {
+      const ends = line.geometry.getAttribute("instanceEnd");
+      const tip = new Vector3().fromBufferAttribute(
+        ends,
+        Math.max(0, line.geometry.instanceCount - 1),
+      );
+      if (body.position.x > 1) expect(tip.distanceTo(body.position)).toBeLessThan(1e-5);
+    }
+  }
+  const steps = seen.slice(1).map((p, i) => p.distanceTo(seen[i] ?? p));
+  // 5 cm is the true step. Uneven arrival may hurry it, never throw it forward.
+  expect(Math.max(...steps)).toBeLessThan(0.14);
+  expect(Math.min(...seen.map((p) => p.z))).toBeCloseTo(-0.2);
+  expect(seen.at(-1)?.x).toBeCloseTo(4, 1);
+  layer.dispose();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
