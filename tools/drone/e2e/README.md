@@ -1376,6 +1376,10 @@ folders when the matrix size is known.
 
 ## Simulated tour order with real tracker, map and guard
 
+Use the batch builder with the pinned explorer below. It enables the
+route controller when the explorer supplies its position and drift
+checks. The default local Sortie package predates those position checks.
+
 Run the clean control and two obstacle treatments on the same eight home
 seeds. Keep the three directories separate. Each battery has the usual
 safety and stall checks, so a failed arm must not stop the remaining arms.
