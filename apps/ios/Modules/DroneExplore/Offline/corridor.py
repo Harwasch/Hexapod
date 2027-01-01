@@ -24,6 +24,18 @@ def install(compare, revision):
                 root / module / "Volume.swift",
                 [
                     (
+                        "      mark(Key(p), solid: true)",
+                        """      let voxel=Key(p)
+      if state(voxel) != .solid { print("ROOM_VOTE",0,voxel.x,voxel.y,voxel.z,"mesh",state(voxel),0,0) }
+      mark(Key(p), solid: true)""",
+                    ),
+                    (
+                        "          mark(Key(sample), solid: true)",
+                        """          let voxel=Key(sample)
+          if state(voxel) != .solid { print("ROOM_VOTE",0,voxel.x,voxel.y,voxel.z,"mesh",state(voxel),0,0) }
+          mark(Key(sample), solid: true)""",
+                    ),
+                    (
                         "    var blocked = Set<Key>()",
                         """    var traceHits = Set<Key>(), traceAgreed = Set<Key>()
     var blocked = Set<Key>()""",
@@ -40,9 +52,9 @@ def install(compare, revision):
                     ),
                     (
                         "      volume.mark(key, solid: true)",
-                        """      if !spin && volume.state(key) != .solid {
+                        """      if volume.state(key) != .solid {
         let why = traceHits.contains(key) ? "hit" : traceAgreed.contains(key) ? "agreed" : "band"
-        print("ROOM_VOTE",view.time,key.x,key.y,key.z,why,volume.state(key),bound,view.relativeError)
+        print("ROOM_VOTE",view.time,key.x,key.y,key.z,spin ? "spin-"+why : why,volume.state(key),bound,view.relativeError)
       }
       volume.mark(key, solid: true)""",
                     ),

@@ -994,6 +994,9 @@ public actor DroneExplorer: DroneExploring {
       Point(radius, profile.halfExtents.y, radius)
       + Point(repeating: max(0.13 + 2 * pose.error, 0.08 + position))
     let map = survey.volume
+    // Keep tracing through the return. A later noWayHome can be a
+    // different cell, even after a valid quote at the last survey wish.
+    room?.quote.sample(map: map, p: p, home: home, box: box, now: now)
     if started == nil {
       started = now
       sinceProgress = now
