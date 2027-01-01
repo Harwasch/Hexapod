@@ -10,7 +10,7 @@ private struct GroundTest {
   var pose: PoseEstimate
   var old: SpinScan.Keyframe
   var frame: CameraFrame
-  init(shift: Int, seed: UInt32) {
+  init(shift: Int, seed: UInt32, distinctExterior: Bool = true) {
     let q = SIMD4(-0.5.squareRoot(), 0, 0, 0.5.squareRoot())
     let past = Pose(position: [0, 1, 0], rotation: q)
     let current = Pose(position: [Double(shift) / 96, 1, 0], rotation: q)
@@ -24,7 +24,7 @@ private struct GroundTest {
           let i = UInt32(truncatingIfNeeded: y * 128 + x + offset)
           // Keep the nearly periodic interior to challenge the moved-patch
           // veto. A clean positive also needs uniquely located surroundings.
-          if max(abs(x + offset - 64), abs(y - 64)) > 25 {
+          if distinctExterior, max(abs(x + offset - 64), abs(y - 64)) > 25 {
             var mixed = i &+ seed
             mixed = (mixed ^ (mixed >> 16)) &* 0x7feb352d
             mixed = (mixed ^ (mixed >> 15)) &* 0x846ca68b
@@ -56,7 +56,7 @@ private struct GroundTest {
   var clean = 0
   for seed in 1...5 {
     for shift in [-4, 1, 5] {
-      let fixture = GroundTest(shift: shift, seed: UInt32(seed * 31337))
+      let fixture = GroundTest(shift: shift, seed: UInt32(seed * 31337), distinctExterior: false)
       if case .unchanged(let pixels) = fixture.compare() {
         clean += 1
         #expect(pixels[64 * 128 + 64] == fixture.frame.luma[64 * 128 + 64])
