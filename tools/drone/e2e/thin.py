@@ -148,6 +148,8 @@ def load(folder, name):
 
 def score(folder):
     meta = load(folder, "outcome")
+    if "ceiling" in meta:
+        raise ValueError("CEILING, not a result. Expected the original guard.")
     mode = load(folder, "thin")
     site = load(folder, "site")
     if meta["readings"] != "realistic":
@@ -280,11 +282,79 @@ def report(root):
     ]
     path = root / "thin-clearance.md"
     path.write_text("\n".join(lines) + "\n")
+    print(path, lines[-1])
+
+
+def paired(root):
+    """Require both 75 s cloud batches, including launches that did not finish."""
+    expected = {f"home-{i}" for i in range(1, 19)}
+    for mode in ("dark", "wall"):
+        arm = root / mode
+        if {p.parent.name for p in arm.glob("*/ticks.jsonl")} != expected:
+            raise ValueError(f"Expected home-1 through home-18 at {arm}")
+        if (arm / "refs.json").exists():
+            refs = load(arm, "refs")
+            if not refs["A"].startswith("1d917cd54") or not refs["S"].startswith(
+                "ac443f9dc"
+            ):
+                raise ValueError(f"Different guard or simulator at {arm}")
+        for name in expected:
+            folder = arm / name
+            meta = load(folder, "outcome")
+            if (
+                meta["seed"] != int(name.split("-")[1])
+                or meta["requestedSeconds"] != 75
+                or wall_mode.read(folder) != "own"
+                or load(folder, "site")["layout"] != 1
+                or load(folder, "thin") != mode
+            ):
+                raise ValueError(f"Wrong paired treatment at {folder}")
+
+    rows = [
+        "# Simulated thin obstacles · 18 paired homes",
+        "",
+        "Each cut count is a number of issued sweeps. The margin includes body cuts. The any row counts each command once.",
+        "",
+        "| Thin | Object | Smallest gap m | Flight | Body | +8 cm | Sweeps |",
+        "|---|---|---:|---|---:|---:|---:|",
+    ]
+    for mode in ("dark", "wall"):
+        arm = root / mode
+        report(arm)
+        data = [load(arm / f"home-{i}", "thin-clearance") for i in range(1, 19)]
+        total = sum(d["sweeps"] for d in data)
+        for name in [*data[0]["objects"], "any"]:
+
+            def selected(d, key=name):
+                return d if key == "any" else d["objects"][key]
+
+            body = sum(len(selected(d)["body"]) for d in data)
+            margin = sum(len(selected(d)["margin"]) for d in data)
+            gap, seed = min(
+                (o["gap"], d["seed"])
+                for d in data
+                for k, o in d["objects"].items()
+                if name in ("any", k)
+            )
+            rows.append(
+                f"| {mode} | {name} | {gap:.5f} | [home-{seed}]({mode}/home-{seed}/thin-clearance.json) | {body} | {margin} | {total} |"
+            )
+    path = root / "thin-pairs.md"
+    path.write_text("\n".join(rows) + "\n")
     print(path)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("roots", nargs="+", type=Path)
-    for directory in parser.parse_args().roots:
-        report(directory)
+    parser.add_argument(
+        "--paired",
+        action="store_true",
+        help="Root containing dark and wall, each with home-1 through home-18",
+    )
+    args = parser.parse_args()
+    for directory in args.roots:
+        if args.paired:
+            paired(directory)
+        else:
+            report(directory)

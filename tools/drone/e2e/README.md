@@ -961,7 +961,11 @@ The yard has legs only. Depth and collisions still see the obstacles.
 The default `--thin dark` uses the original geometry without the pole.
 Keep treatments in separate output roots. Each flight saves `thin.json`.
 
-Run `python3 tools/drone/e2e/thin.py "$OUT/dark" "$OUT/wall"` on the finished
+Run `python3 tools/drone/e2e/thin.py --paired "$OUT"` to require all 36
+recordings from the 75 s cloud comparison in `dark/` and `wall/`. The
+root gets `thin-pairs.md` with per-object minima and total sweep counts.
+For arbitrary subsets, run
+`python3 tools/drone/e2e/thin.py "$OUT/dark" "$OUT/wall"` on the finished
 home batches (simulator `ac443f9dc`, guard `1d917cd54`, realistic readings).
 Each root gets `thin-clearance.md`. Each flight gets `thin-clearance.json`
 with the reconstructed boxes, closest times, command endpoints and cutting

@@ -93,3 +93,39 @@ def test_finished_flight_writes_the_two_cut_counts_and_rejects_gaps(tmp_path):
     log.write_text(json.dumps(ticks[1]))
     with pytest.raises(ValueError, match="tick"):
         thin.report(root)
+
+
+def test_offline_pairs_require_each_cloud_seed_and_count_each_cut_once(tmp_path):
+    for mode in ["dark", "wall"]:
+        for seed in range(1, 19):
+            folder = tmp_path / mode / f"home-{seed}"
+            folder.mkdir(parents=True)
+            for name, value in {
+                "outcome": {
+                    "readings": "realistic",
+                    "requestedSeconds": 75,
+                    "seed": seed,
+                },
+                "thin": mode,
+                "walls": "own",
+                "site": {"layout": 1},
+            }.items():
+                (folder / f"{name}.json").write_text(json.dumps(value))
+            tick = {
+                "i": 0,
+                "time": 0.25,
+                "stamp": 0.2,
+                "flight": "flying",
+                "action": "none",
+                "truth": [-0.4, 1, -0.8],
+                "sticks": {"forward": 0.2, "right": 0, "up": 0, "turn": 0},
+            }
+            (folder / "ticks.jsonl").write_text(json.dumps(tick))
+    thin.paired(tmp_path)
+    text = (tmp_path / "thin-pairs.md").read_text()
+    assert "| wall | pole |" in text
+    assert "| dark | pole |" not in text
+    assert text.count("| 18 | 18 | 18 |") == 2
+    (tmp_path / "dark/home-18/ticks.jsonl").unlink()
+    with pytest.raises(ValueError, match="home-18"):
+        thin.paired(tmp_path)
