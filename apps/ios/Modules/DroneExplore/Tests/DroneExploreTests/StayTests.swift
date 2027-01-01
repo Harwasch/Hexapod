@@ -128,3 +128,36 @@ private func lastingDoubt(_ explorer: isolated DroneExplorer) throws {
   let goal = explorer.goalPosition
   #expect(goal != station)
 }
+
+@Test func waitingForLandingNeverRequestsAnotherViewAcrossLossAndRelock() async throws {
+  try await waitForLanding(DroneExplorer())
+}
+
+private func waitForLanding(_ explorer: isolated DroneExplorer) throws {
+  try stalledReturn(explorer)
+  let request = tick(explorer, 22.5, battery: 24)
+  #expect(request == FlightWish(phase: .land))
+  let waiting = explorer.awaitingGuardLanding
+  #expect(waiting)
+  // Keep the landing intent visible for the full answer delay. A brief
+  // loss, the guard's own pad look and a fresh fix must not start another
+  // inspection, recovery turn, side step or competing gimbal command.
+  let body = SimulatedWorld.pose(at: station, yaw: 0)
+  for i in 1...90 {
+    let now = 22.5 + Double(i) / 20
+    let lost = i % 16 == 4
+    let pitch = i.isMultiple(of: 2) ? -0.31 : -0.05
+    let fix = lost
+      ? PoseEstimate(time: now, state: .lost)
+      : PoseEstimate(
+        time: now, state: .locked, body: body,
+        camera: SimulatedWorld.pose(at: station, yaw: 0, pitch: pitch),
+        velocity: .zero, error: 0.02, confidence: 0.9)
+    let telemetry = Telemetry(
+      receivedAt: now, flight: .flying, motorsOn: true, batteryPercent: 24,
+      height: 1.2, velocity: .zero, gimbalPitch: pitch)
+    let wish = explorer.wish(pose: fix, telemetry: telemetry, now: now)
+    #expect(wish == FlightWish(phase: .land))
+    explorer.observeGuard(lost ? .stale : .explorer, at: now, windAllowance: 0.45)
+  }
+}
