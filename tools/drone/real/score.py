@@ -17,7 +17,11 @@ FIT = {"1_xyz", "1_room", "1_desk2", "3_nostructure_notexture_far"}
 
 
 def rays(seq, feed):
-    fx, fy, cx, cy = lens(seq, feed)
+    return lens_rays(lens(seq, feed))
+
+
+def lens_rays(calibration):
+    fx, fy, cx, cy = calibration
     y, x = np.indices((36, 64))
     return np.stack(
         (((x + 0.5) / 64 - cx) / fx, (cy - (y + 0.5) / 36) / fy, -np.ones_like(x)),
@@ -44,9 +48,11 @@ def cells(rec, mono):
     # The same reference lattice for both feeds. Two independent exposure
     # votes, endpoints at least 2 cm inside each face of the cell.
     p, q, ok = basis(rec, mono)
-    directions = rays(rec.seq, False)
+    directions = (
+        rays(rec.seq, False) if not hasattr(rec, "directions") else rec.directions
+    )
     seen, surface, visible = set(), set(), set()
-    for i in cadence(rec.times)[::2]:
+    for i in rec.witnesses if hasattr(rec, "witnesses") else cadence(rec.times)[::2]:
         if not ok[i]:
             continue
         z = rec.truth[0, i] / 5000.0
@@ -68,6 +74,13 @@ def cells(rec, mono):
 
 def run(exe, rec, feed, mono, speed, audit=None):
     env = os.environ.copy()
+    if rec.seq == "Private":
+        env = {
+            "LD_LIBRARY_PATH": env.get("LD_LIBRARY_PATH", ""),
+            "SWIFT_BACKTRACE": "disable",
+            "TMPDIR": tempfile.gettempdir(),
+            "HOME": tempfile.gettempdir(),
+        }
     if audit is not None:
         env["REPLAY_TRACE"] = "1"
         if rec.seq == "1_desk" and not mono:
@@ -161,9 +174,13 @@ def measure(rec, flags, ref, result):
     spin = set(cell_id(free[free[:, 3] > 0, :3]).tolist())
     stats = {
         "seq": rec.seq,
-        "domain": {"1": "office", "2": "hall", "3": "blank", "J": "outdoor"}[
-            rec.seq[0]
-        ],
+        "domain": {
+            "1": "office",
+            "2": "hall",
+            "3": "blank",
+            "J": "outdoor",
+            "P": "phone",
+        }[rec.seq[0]],
         "mode": ("feed" if feed else "native")
         + ("-rgb" if mono else "-rgbd")
         + ("-helpers" if speed == "helpers" else "-speed" if speed else "-none"),
@@ -214,7 +231,10 @@ def measure(rec, flags, ref, result):
     actual = rec.truth[int(feed), ids[i], j] / 5000.0
     k = actual > 0
     z, sigma, gap, near, common, pixel, translation, disagree = depth[k, 2:].T
-    slant = np.linalg.norm(rays(rec.seq, feed)[j[k]], axis=1)
+    directions = (
+        rays(rec.seq, feed) if not hasattr(rec, "directions") else rec.directions
+    )
+    slant = np.linalg.norm(directions[j[k]], axis=1)
     # A relative error in the map multiplies the published reading.
     signed = (z - actual[k]) / z
     samples = np.column_stack(

@@ -101,7 +101,7 @@ def make(folder, n=105, planted=True, large=False):
         with writer.stdin:
             for i in range(n):
                 t = i / 15
-                centre = 0.28 * np.sin(t * 1.7)
+                centre = float(0.28 * np.sin(t * 1.7))
                 im = render(540, 960, centre, True)
                 writer.stdin.write(
                     cv2.resize(im, (w, h), interpolation=cv2.INTER_LINEAR).tobytes()

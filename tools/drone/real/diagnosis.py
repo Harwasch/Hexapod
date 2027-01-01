@@ -14,12 +14,17 @@ def coverage(rec):
     """Count witnessed surfaces on the feed grid and report blind area separately."""
     ids = rec.sample
     p, q, ok = rec.pose
-    k = tum.CAMERAS[rec.seq[0]]
-    dirs = score.rays(rec.seq, True)
+    private = hasattr(rec, "directions")
+    k = rec.scan_k if private else tum.CAMERAS[rec.seq[0]]
+    dirs = rec.directions if private else score.rays(rec.seq, True)
     keys = []
     for key in rec.keys[False]:
         pos, rot, _, z = keyview(key)
-        clean = tum.filter_depth(np.rint(z * 5000).astype(np.uint16)) / 5000
+        clean = (
+            z
+            if private
+            else tum.filter_depth(np.rint(z * 5000).astype(np.uint16)) / 5000
+        )
         if clean.any():
             keys.append((pos, rot.as_matrix(), clean))
     result = []
@@ -34,13 +39,19 @@ def coverage(rec):
         unit = ray / np.linalg.norm(ray, axis=1, keepdims=True)
         hit = np.zeros(len(xyz), bool)
         for origin, mat, clean in keys:
-            if np.linalg.norm(origin - p[i]) > 4:
+            if np.linalg.norm(origin - p[i]) > (6 if private else 4):
                 continue
             delta = xyz - origin
             local = delta @ mat
             proj = local[:, :2] / np.maximum(0.1, local[:, 2:]) * k[:2] + k[2:4]
             x, y = np.rint(proj).astype(int).T
-            valid = (x >= 0) & (x < 640) & (y >= 0) & (y < 480) & (local[:, 2] > 0.7)
+            valid = (
+                (x >= 0)
+                & (x < 640)
+                & (y >= 0)
+                & (y < 480)
+                & (local[:, 2] > (0.25 if private else 0.7))
+            )
             if not valid.any():
                 continue
             similar = (delta * unit).sum(1) >= np.cos(np.pi / 6) * np.linalg.norm(

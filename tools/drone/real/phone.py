@@ -6,10 +6,10 @@ from scipy.spatial.transform import Rotation
 import tum
 
 
-def packets(table, arrival, launch):
+def packets(table, arrival, launch, interpolate=tum.pose_table):
     tick = np.floor((arrival - 0.04 + 1e-6) * 10) / 10
-    p, q, ok = tum.pose_table(table, tick)
-    prev, _, valid = tum.pose_table(table, tick - 0.1)
+    p, q, ok = interpolate(table, tick)
+    prev, _, valid = interpolate(table, tick - 0.1)
     # One-axis gimbal accounts for optical pitch. Remaining roll and heading
     # belong to the airframe. Hand motion outside the stop stays on the body.
     m = q.as_matrix()
@@ -45,10 +45,11 @@ def drift(t, p, q):
     return p[-1] + (p - p[-1]) * 1.02 + offset, angle * q
 
 
-def metric_keys(images, k, t, p, q):
+def metric_keys(images, k, t, p, q, measured=False):
     import aerial
 
-    p, q = drift(t, p, q)
+    if not measured:
+        p, q = drift(t, p, q)
     # Overlapping nearby pairs across the scan. Triangulate each track using
     # the observed poses, then merge the sparse returns per reference picture.
     depths = [np.zeros_like(a, dtype=np.float32) for a in images]

@@ -242,12 +242,12 @@ def fov(k, w, h):
 
 
 class Crop:
-    def __init__(self, k, w, h, turn):
+    def __init__(self, k, w, h, turn, anchor=0):
         self.turn = turn
         self.w = w
         self.h = h
         self.all = k
-        rotated, width, height = turn_k(k[0], w, h, turn)
+        rotated, width, height = turn_k(k[anchor], w, h, turn)
         self.before = fov(rotated, width, height)
         scale = max(WIDTH / width, HEIGHT / height)
         self.k = rotated * scale
@@ -289,7 +289,9 @@ class Crop:
 
 def video(path, rows=None, crop=None):
     """Decode just the supplied regular file. Reject broken time or row association."""
-    os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "protocol_whitelist;file"
+    os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
+        "protocol_whitelist;file|format_whitelist;mov"
+    )
     frames = []
     stamps = []
     with regular(path) as stream:
