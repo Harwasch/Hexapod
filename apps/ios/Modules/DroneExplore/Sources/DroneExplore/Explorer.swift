@@ -986,6 +986,17 @@ public actor DroneExplorer: DroneExploring {
       return inspectPad(map, pose: pose, body: body, profile: profile, telemetry: t, now: now)
     }
     if trackerAware && pose.camera != nil && !pose.forApproach(at: now) {
+      // After the short checked retreat, a marginal but still tracked
+      // picture is no reason to start translating home immediately. Hold
+      // the bearing for up to three more seconds. Recovery still requires
+      // the original approach bound and consecutive strong pictures.
+      if !returning, !mandatoryReturn, !padPass.active, transit == nil, crossed.isEmpty,
+        remaining > returnSeconds + 70, reacquireUntil > 0, now < reacquireUntil + 3,
+        pose.forBearing(at: now)
+      {
+        searchReason = "awaiting approach fix"
+        return hover
+      }
       headHome("weak fix")
     } else if !pose.forApproach(at: now) {
       if reacquireUntil == 0 { reacquireUntil = now + 1.5 }
@@ -998,6 +1009,7 @@ public actor DroneExplorer: DroneExploring {
       headHome("weak fix")
     } else {
       reacquireUntil = 0
+      if searchUntil == 0 { searchReason = nil }
     }
     if remaining <= returnSeconds + 15 { headHome("reserve") }
     if transit != nil { return .init(phase: returning ? .goHome : .explore) }

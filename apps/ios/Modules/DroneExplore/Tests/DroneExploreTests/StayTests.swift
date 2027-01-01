@@ -94,3 +94,37 @@ private func mandatoryReturn(_ explorer: isolated DroneExplorer) throws {
   let recovered = tick(explorer, 23)
   #expect(recovered.phase == .land)
 }
+
+@Test func briefApproachDoubtHoldsTheViewUntilStablePicturesReturn() async throws {
+  try await approachDoubt(DroneExplorer())
+}
+
+private func approachDoubt(_ explorer: isolated DroneExplorer) throws {
+  try start(explorer)
+  _ = tick(explorer, 0, camera: false)
+  for i in 1...35 {
+    let w = tick(explorer, Double(i) / 10, confidence: 0.74)
+    if i >= 23 {
+      #expect(w.phase == .hover && w.velocity == .zero && w.turn == 0)
+    }
+  }
+  let retained = explorer.goalPosition
+  #expect(retained == station)
+  let first = tick(explorer, 3.6)
+  #expect(first.phase == .hover)
+  for i in 37...42 { _ = tick(explorer, Double(i) / 10) }
+  let resumed = explorer.goalPosition
+  #expect(resumed == station)
+}
+
+@Test func lastingApproachDoubtStillEndsTheSurvey() async throws {
+  try await lastingDoubt(DroneExplorer())
+}
+
+private func lastingDoubt(_ explorer: isolated DroneExplorer) throws {
+  try start(explorer)
+  _ = tick(explorer, 0, camera: false)
+  for i in 1...70 { _ = tick(explorer, Double(i) / 10, confidence: 0.74) }
+  let goal = explorer.goalPosition
+  #expect(goal != station)
+}
