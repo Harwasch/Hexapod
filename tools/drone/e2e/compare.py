@@ -28,6 +28,8 @@ HARNESS = (
     "Loss",
     "Ceiling",
     "Tour",
+    "LegalViews",
+    "ReachScore",
     "LandingPerson",
     "ScanPerson",
     "PeopleAudit",

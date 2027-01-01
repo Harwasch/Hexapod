@@ -1297,3 +1297,79 @@ that cell. **Coarse cap** excludes only those cells, so it is an upper
 bound even with unlimited batteries. The room and reachable 3D denominators
 are different. A blank battery count means no qualifying flight established
 that target.
+
+## Simulated static homes · reachable-v1 (frozen)
+
+**3D surface is the primary measure.** Show legacy, reachable-v1 and
+unreachable side by side, separately for the confirmed home and its
+starting room. Both draw camera positions from the whole confirmed home.
+The room clips targets at the near face of the divider, including the
+room-facing wall. A closed door can disconnect part of the home. The
+definition applies to the rectangular, static, level home batteries with a
+single confirmed lot. Changes to any rule below require a new version.
+
+- Use the initial analytic world. Start 1.2 m above the launch after
+  testing the shaft (the supporting floor is exempt during lift). Subtract
+  all closed solids expanded by the simulator's axis-aligned body plus
+  8 cm per face, including floor and ceiling. Enforce the confirmed
+  permission as in `Mission.allows`, including the horizontal circumradius
+  of the expanded body, 10 cm outline error and the strict height limit.
+  Partition the remaining volume into rectangular boxes and flood through
+  shared faces of positive area from the launch. Touching at an edge or
+  corner gives no passage. Neither flight history, the map, battery, nor
+  the planner's sampled viewpoints determine this set.
+- Sample all exposed inward and furniture faces, including walls, floor
+  and ceiling, on Surface's area-weighted grid (at most 20 cm per side).
+  Exclude exterior and buried faces by testing 10 µm along the normal.
+  Coarse and close retain Footprint's 30 cm horizontal grid and highest
+  upward target below the ceiling. An embedded horizontal cell is listed
+  in the excluded share and can never earn credit.
+- Require **two** unobstructed rays at least 15° apart, at least 35 cm
+  long, from legal cameras with arbitrary yaw and attainable pitch within
+  the lens field. Start occlusion rays 10 µm along the normal. For 3D both
+  distances must be at most 5 m with incidence cosine above 0.15.
+  Horizontal GSD is squared distance divided by the product of normal
+  projection and 3840 × lens.fx. Both views must achieve at most 10 mm
+  (coarse) or 2.5 mm (close) per pixel.
+- Search the continuous connected boxes by testing centres and inward
+  corners (one millionth of the way to centre), then bisect the longest
+  side where necessary. Range and incidence bounds, a single solid
+  shadowing all eight corners, or a cone too narrow for a pair can
+  exclude a box or set of boxes. Only actual witness pairs enter the
+  denominator. Ambiguity at 1 cm box size stays separately **unresolved**,
+  excluded from both reachable and proven unreachable. Unreachable is
+  the proved excluded fraction of exposed area or all horizontal cells.
+  Report weights in m² or cells. An empty denominator has no percentage.
+- Credit the intersection with the original scorers' actual paired
+  observations (every fifth 20 Hz tick while flying, original field of
+  view, first-ray convention and GSD). No credit for planned poses.
+  Legacy home 3D uses Surface's original 40 cm flood. Legacy room 3D is
+  the same legacy patch set clipped to the starting room, newly tabulated.
+  Legacy horizontal numbers keep the rectangle or original room cells.
+  The former battery-to-90 fields still refer to legacy scores.
+
+For new static home flights, read `outcome.json` → `reachable` or the first
+table in `summary.md` / `ceiling.md`. The legacy fields remain intact.
+For finished batteries, use the same version of the scorer without running
+the pilot. From the repository root with Linux Swift available, run
+
+```sh
+python3 tools/drone/e2e/rescore.py "$BEFORE" "$AFTER" --expect 64 --jobs 4
+python3 tools/drone/e2e/rescore.py "$CEILING" --jobs 4
+```
+
+The command descends through arms and batteries, writes `reachable-v1.md`
+at each supplied root and `reachable-v1.json` per flight, and leaves the
+source records alone. An optional `projection` scores only the planned
+stops. Every battery is scored individually. New logs save exact 4 Hz
+poses. For older logs retain the parent `refs.json`, site, outcome, and
+full tick file with optical pitch. Older harnesses without room scores
+require the recorded harness commit in local Git to verify permission
+and cadence. Replay checks the saved doorway against the seeded world
+and tabulates legacy room scores from the original observations.
+Where true yaw is absent, replay the
+100 Hz turn filter from issued sticks and check saved exposure rotations.
+Estimated pose and noisy FC pitch cannot fill holes. Missing evidence,
+unknown geometry and disagreement with legacy results fail the command
+and identify the unscored folder. Use `--expect` to catch entirely absent
+folders when the matrix size is known.

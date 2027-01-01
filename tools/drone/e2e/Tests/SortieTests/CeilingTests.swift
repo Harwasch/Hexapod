@@ -125,3 +125,65 @@ private func sample(_ p: P, yaw: Double = 0, v: P = .zero) -> Exposure {
     #expect(n * 10 > plan.total)
   }
 }
+
+@Test func ceilingLegalViewsExcludeEmbeddedCellsAndDisconnectedCameras() throws {
+  let site = try Site("home", seed: 3)
+  let area = try #require(site.lot.confirmedByPersonPress(shown: site.lot, at: 0))
+  let mission = Mission(scan: [area], mayFly: [area], heightLimit: site.world.space.ceiling)
+  let v = try LegalViews(site.world, mission: mission)
+  let up = P(0,1,0)
+  for gsd in [0.01,0.0025] {
+    #expect(v.status([1.5,0,-5], up, gsd: gsd) == .impossible)
+    #expect(v.status([0,0,0], up, gsd: gsd) == .paired)
+  }
+  #expect(v.status([0,site.world.space.ceiling,0], -up) == .paired)
+  #expect(v.regions.allSatisfy { mission.allows($0.centre, halfExtents: LegalViews.hull) })
+  var closed = site.world
+  closed.closeDoor()
+  let blocked = try LegalViews(closed, mission: mission)
+  #expect(!blocked.regions.contains { $0.centre.z < -4 })
+  #expect(blocked.status([0,0,-5], up) == .impossible)
+}
+
+@Test func ceilingFrozenScorePreservesLegacyAndCountsOnlyPhotographableTargets() throws {
+  let site = try Site("home", seed: 3)
+  let area = try #require(site.lot.confirmedByPersonPress(shown: site.lot, at: 0))
+  let mission = Mission(scan: [area], mayFly: [area], heightLimit: site.world.space.ceiling)
+  let mask = try ReachScore(site.world, mission: mission)
+  let poses = [-0.4,0.4].map { SimulatedWorld.pose(at: [$0,1.3,0], yaw: 0, pitch: -1.48) }
+  var original = Footprint(site.world)
+  var old = Surface(site.world)
+  for p in poses {
+    let e = Exposure(time: 1, body: p, camera: p, velocity: .zero, world: site.world)
+    original.observe(e)
+    old.observe(e)
+  }
+  let a = mask.score(poses, ceiling: nil)
+  let b = mask.score([], ceiling: nil)
+  #expect(a.version == "reachable-v1")
+  #expect(a.home.surface.legacy == old.coverage)
+  #expect(a.home.coarse.legacy == original.coarse && a.home.close.legacy == original.close)
+  #expect(a.home.coarse.embedded == 114 && a.home.coarse.reachable <= 426)
+  #expect(a.home.close.seen > 0 && a.home.surface.seen > 0)
+  #expect(a.home.surface.reachable == b.home.surface.reachable && b.home.surface.seen == 0)
+  #expect(a.home.coarse.reachable == b.home.coarse.reachable && b.home.coarse.seen == 0)
+  print("Mask unresolved", a.home.surface.unresolved, a.home.coarse.unresolved, a.home.close.unresolved)
+}
+
+@Test func ceilingPermissionCanExcludeViewsEvenWithAnOpenDoor() throws {
+  let site = try Site("home", seed: 3)
+  let room = site.startingRoom
+  let area = try #require(room.confirmedByPersonPress(shown: room, at: 0))
+  let mission = Mission(scan: [area], mayFly: [area], heightLimit: site.world.space.ceiling)
+  let legal = try LegalViews(site.world, mission: mission)
+  let door = try #require(site.world.doorway)
+  #expect(!legal.regions.isEmpty)
+  #expect(legal.regions.allSatisfy { $0.lo.z > door.z && mission.allows($0.centre, halfExtents: LegalViews.hull) })
+  // Looking back towards the far wall through the door is legal. Looking
+  // at the reverse of the divider requires actually crossing the boundary.
+  #expect(legal.status([0.8, 1, door.z - 0.12], [0,0,-1]) == .impossible)
+  let lot = try #require(site.lot.confirmedByPersonPress(shown: site.lot, at: 0))
+  let whole = Mission(scan: [lot], mayFly: [lot], heightLimit: site.world.space.ceiling)
+  let open = try LegalViews(site.world, mission: whole)
+  #expect(open.status([0.8, 1, door.z - 0.12], [0,0,-1]) == .paired)
+}

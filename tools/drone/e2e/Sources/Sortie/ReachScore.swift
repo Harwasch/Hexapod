@@ -1,0 +1,143 @@
+import DroneKit
+import Foundation
+
+@testable import DroneSimulated
+
+/// A frozen, scene-only mask and a replay of the original exposure scorers.
+/// Keep the original denominator, v1 denominator and excluded weight separate.
+struct ReachScore {
+  static let version = "reachable-v1"
+  struct Metric: Encodable {
+    var total = 0.0, embedded = 0.0, unresolved = 0.0, reachable = 0.0
+    var legacyWeight = 0.0, legacySeen = 0.0, seen = 0.0
+    var legacy, score, unreachable, unresolvedShare: Double?
+
+    mutating func add(_ weight: Double, _ status: LegalViews.Status, embedded: Bool = false) {
+      total += weight
+      if embedded { self.embedded += weight }
+      if status == .unresolved { unresolved += weight }
+      if status == .paired { reachable += weight }
+    }
+    mutating func finish() {
+      if legacyWeight > 0 { legacy = legacySeen / legacyWeight }
+      if reachable > 0 { score = max(0, min(1, seen / reachable)) }
+      if total > 0 {
+        unreachable = max(0, (total - reachable - unresolved) / total)
+        unresolvedShare = unresolved / total
+      }
+    }
+  }
+  struct Scope: Encodable {
+    var surface = Metric(), coarse = Metric(), close = Metric()
+    mutating func finish() {
+      surface.finish()
+      coarse.finish()
+      close.finish()
+    }
+  }
+  struct Report: Encodable {
+    let version: String
+    let ceiling: String?
+    let launch: P
+    let cameras: Int
+    var home: Scope
+    var room: Scope
+  }
+  let world: SimulatedWorld
+  let threshold: Double
+  let old: Surface
+  let floor: Footprint
+  var faces: Surface
+  var wide = Set<P>(), fine = Set<P>()
+  var home = Scope(), room = Scope()
+
+  init(_ world: SimulatedWorld, mission: Mission) throws {
+    let legal = try LegalViews(world, mission: mission)
+    self.world = world
+    threshold = world.doorway?.z ?? world.space.outline[0].y
+    floor = Footprint(world)
+    old = Surface(world)
+    faces = old
+    faces.buckets.removeAll()
+    faces.area = 0
+    let patches = Surface(world, allPatches: true)
+    for key in patches.buckets.keys.sorted(by: { ($0.x, $0.y) < ($1.x, $1.y) }) {
+      for f in patches.buckets[key]! where legal.exposed(f.centre, f.normal) {
+        let status = legal.status(f.centre, f.normal)
+        home.surface.add(f.area, status)
+        if inside(f) { room.surface.add(f.area, status) }
+        if status == .paired {
+          faces.buckets[Reachability.tile(f.centre), default: []].append(f)
+          faces.area += f.area
+        }
+      }
+    }
+    for cell in floor.buckets.values.joined() {
+      let p = cell.p
+      let n = cell.n
+      let embedded = !legal.exposed(p, n)
+      let close = legal.status(p, n, gsd: 0.0025)
+      let coarse = close == .paired ? close : legal.status(p, n, gsd: 0.01)
+      if coarse == .paired { wide.insert(p) }
+      if close == .paired { fine.insert(p) }
+      home.coarse.add(1, coarse, embedded: embedded)
+      home.close.add(1, close, embedded: embedded)
+      if p.z >= threshold {
+        room.coarse.add(1, coarse, embedded: embedded)
+        room.close.add(1, close, embedded: embedded)
+      }
+    }
+  }
+
+  func inside(_ f: Surface.Patch) -> Bool { f.centre.z + 0.00001 * f.normal.z >= threshold }
+
+  func score(_ cameras: [Pose], ceiling: String?) -> Report {
+    var h = home
+    var r = room
+    var legacy = old
+    var surface = faces
+    var plan = floor
+    for (i, camera) in cameras.enumerated() {
+      let e = Exposure(
+        time: Double(i) / 4, body: camera, camera: camera, velocity: .zero, world: world)
+      legacy.observe(e)
+      surface.observe(e)
+      plan.observe(e)
+    }
+    h.surface.legacyWeight = old.area
+    h.surface.legacySeen = legacy.seen
+    h.surface.seen = surface.seen
+    r.surface.legacyWeight = old.remaining.filter(inside).reduce(0) { $0 + $1.area }
+    r.surface.legacySeen = max(
+      0, r.surface.legacyWeight - legacy.remaining.filter(inside).reduce(0) { $0 + $1.area })
+    r.surface.seen =
+      surface.seen == 0
+      ? 0
+      : max(0, r.surface.reachable - surface.remaining.filter(inside).reduce(0) { $0 + $1.area })
+    let left = plan.buckets.values.joined()
+    let missing = Set(left.filter { !$0.counted }.map(\.p))
+    let distant = Set(left.map(\.p))
+    for cell in floor.buckets.values.joined() {
+      let p = cell.p
+      func count(_ scope: inout Scope) {
+        scope.coarse.legacyWeight += 1
+        scope.close.legacyWeight += 1
+        if !missing.contains(p) {
+          scope.coarse.legacySeen += 1
+          if wide.contains(p) { scope.coarse.seen += 1 }
+        }
+        if !distant.contains(p) {
+          scope.close.legacySeen += 1
+          if fine.contains(p) { scope.close.seen += 1 }
+        }
+      }
+      count(&h)
+      if p.z >= threshold { count(&r) }
+    }
+    h.finish()
+    r.finish()
+    return Report(
+      version: Self.version, ceiling: ceiling, launch: world.launch.position,
+      cameras: cameras.count, home: h, room: r)
+  }
+}

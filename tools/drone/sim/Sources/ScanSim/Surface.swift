@@ -73,9 +73,10 @@ struct Surface {
   var buckets: [SIMD2<Int>: [Patch]] = [:]
   var remaining: [Patch] { buckets.values.flatMap { $0 } }
 
-  init(_ world: SimulatedWorld) {
-    let legacy = world.home < 8 ? Self.flood(world) : []
-    let poses = legacy.isEmpty ? Reachability(world) : nil
+  // The home replay needs this same quadrature before legacy reachability.
+  init(_ world: SimulatedWorld, allPatches: Bool = false) {
+    let legacy = !allPatches && world.home < 8 ? Self.flood(world) : []
+    let poses = !allPatches && legacy.isEmpty ? Reachability(world) : nil
     func reachable(_ patch: Patch) -> Bool {
       if let poses { return poses.reachable(patch) }
       var p = patch
@@ -117,7 +118,7 @@ struct Surface {
                 facing /= facing.norm
               }
               let patch = Patch(centre: centre, normal: facing, area: weight)
-              if reachable(patch) {
+              if allPatches || reachable(patch) {
                 buckets[Reachability.tile(centre), default: []].append(patch)
                 area += weight
               }

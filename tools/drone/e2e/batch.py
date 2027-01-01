@@ -630,7 +630,7 @@ def report(out, keys, stall):
         "",
         " ".join(f"{key} {value[:9]}" for key, value in refs.items()),
         "",
-        "| Flight | Seconds | Exploring | Idle | Travelled | Battery left | Coarse | Close | Locked | Past bound | Worst error / bound | Contact | Home error | Last reason |",
+        "| Flight | Seconds | Exploring | Idle | Travelled | Battery left | Legacy coarse | Legacy close | Locked | Past bound | Worst error / bound | Contact | Home error | Last reason |",
         "|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|--:|---|",
     ]
     failed, stalled, parked, slow, inaccurate = [], [], [], [], []
@@ -641,6 +641,7 @@ def report(out, keys, stall):
     people_rows = {}
     scans = []
     moves = []
+    scores = []
     quality = [
         "| Flight | Readings | No gain | Views/min | " + precision.HEADER + " |",
         "|---|---|" + "---:|" * 9,
@@ -672,6 +673,8 @@ def report(out, keys, stall):
             lines.append(f"| {name} | {problem} |" + " |" * 12)
             failed.append(name)
             continue
+        if s.get("reachable"):
+            scores.append((name, s["reachable"]))
         endings[name] = s["end"]
         actions[name] = s["activity"]
         home = s.get("landingError") if s["landed"] else None
@@ -706,6 +709,11 @@ def report(out, keys, stall):
         if s["idle"] > stall:
             stalled.append(name)
     lines += exits.tables(out / key.replace(":", "-") for key in keys)
+
+    if scores:
+        from rescore import table
+
+        lines[2:2] = table(scores)
     if people_rows:
         lines.extend(encounters.table(people_rows))
     if scans:

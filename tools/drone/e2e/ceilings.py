@@ -109,6 +109,7 @@ def measure(folder, arm):
     return {
         "ceiling": label(arm or "base control"),
         "flight": folder.name,
+        "reachable": out.get("reachable"),
         "coarse": out["coarse"],
         "close": out["close"],
         "surface": out["surface"],
@@ -140,7 +141,7 @@ def report(root, keys, arm):
         "",
         "Times in seconds. Refusals overlap motion. Room uses the frozen scorer outline. See the JSON for overlapping conditions.",
         "",
-        "| Home | Coarse | Close | Room coarse | Room close | Surface | m | Moving | Turn only | Hover | Refusals | Pictures | Batteries | Left % | Contact | End | Batteries to 90% | Room 90% | 3D 90% | Coarse cap |",
+        "| Home | Legacy coarse | Legacy close | Legacy room coarse | Legacy room close | Legacy surface | m | Moving | Turn only | Hover | Refusals | Pictures | Batteries | Left % | Contact | End | Batteries to 90% | Room 90% | 3D 90% | Coarse cap |",
         "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for key in keys:
@@ -175,6 +176,11 @@ def report(root, keys, arm):
             f"{v['pictures']} | {v['batteries']} | {v['remaining']} | {v['contact']} | {v['ended']} | "
             f"{need} | {v['room90'] or 'unproven'} | {v['surface90'] or 'unproven'} | {bound} |"
         )
+    scores = [(v["flight"], v["reachable"]) for v in rows if v.get("reachable")]
+    if scores:
+        from rescore import table
+
+        lines[2:2] = table(scores)
     (root / "ceiling-report.json").write_text(
         json.dumps(rows, indent=2, allow_nan=False) + "\n"
     )

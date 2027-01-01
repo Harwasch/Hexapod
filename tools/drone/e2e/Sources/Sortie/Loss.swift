@@ -225,6 +225,7 @@ private final class Pending {
 
 private struct Outcome: Encodable {
   var ceiling: String?
+  var reachable: ReachScore.Report?
   var cameraPixels, shots, tourViews, tourVisited: Int?
   var tourEnd: String?
   var tourSkipped, horizontalViews: Int?
@@ -254,6 +255,8 @@ final class LossFlight {
   private let rays: CeilingRays?
   private var tour: Tour?
   private var history: TourHistory?
+  private var scoringMission: Mission?
+  private var scored = [Pose]()
   private var sealedCells: Int?
   private var reserveReturn = false
   private var shots = 0
@@ -745,6 +748,12 @@ final class LossFlight {
   ) async throws {
     let mission = try confirm()
     room = RoomCoverage(plan, site: site, mission: mission)
+    if direction != nil, journey == nil, ["Home","Homes"].contains(site.lot.name),
+      ProcessInfo.processInfo.environment["SORTIE_OWNER"] == nil,
+      ProcessInfo.processInfo.environment["SORTIE_PEOPLE"] == nil
+    {
+      scoringMission = mission
+    }
     if ceiling != nil {
       sealedCells = Ceiling.sealed(plan, world: site.world)
     }
@@ -789,6 +798,7 @@ final class LossFlight {
       try direction?.checkpoint(i)
       if direction != nil && snapshot.state.flight == .flying && i % 5 == 0 {
         if surface == nil { surface = Surface(site.unoccupied) }
+        if scoringMission != nil { scored.append(snapshot.state.truth.camera) }
         history?.cameras.append(snapshot.state.truth.camera)
         plan.observe(snapshot.state.truth)
         room?.observe(snapshot.state.truth)
@@ -842,6 +852,11 @@ final class LossFlight {
       landingError: (state.truth.body.position - site.world.launch.position).norm,
       surface: surface?.coverage, room: room?.score, last: last, truncated: truncated,
       delivery: mode.rawValue)
+    if let scoringMission {
+      let mask = try ReachScore(site.unoccupied, mission: scoringMission)
+      outcome.reachable = mask.score(scored, ceiling: ceiling?.label)
+      try encoder.encode(scored).write(to: URL(fileURLWithPath: directory + "/score-poses.json"))
+    }
     if let ceiling {
       outcome.ceiling = ceiling.label
       outcome.shots = shots

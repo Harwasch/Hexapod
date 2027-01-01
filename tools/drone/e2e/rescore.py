@@ -1,0 +1,377 @@
+"""Replay static simulated home batteries without starting the pilot or decoding video."""
+
+import argparse
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from functools import cache
+from pathlib import Path
+
+import compare
+import exits
+import wall_mode
+
+VERSION = "reachable-v1"
+HERE = compare.HERE
+THIN = "ac443f9dc9d184ee2c3ee63bb8b1f20d01296896"
+
+
+def build(work):
+    root = work / "Sources"
+    target = root / "Replay"
+    target.mkdir(parents=True)
+    for name in ("Package.swift", "Replay.swift"):
+        shutil.copy(
+            HERE / "benchmark/rescore" / name,
+            work if name == "Package.swift" else target,
+        )
+    for name in ("Surface", "Footprint", "Reachability", "LegalViews", "ReachScore"):
+        shutil.copy(HERE / "Sources/Sortie" / (name + ".swift"), target)
+    compare.sources(root, "DroneKit", compare.revision("1d917cd54"))
+    compare.sources(root, "DroneSimulated", wall_mode.SIMULATOR)
+    compare.aircraft(root)
+    subprocess.run(
+        [
+            "swift",
+            "build",
+            "--package-path",
+            work,
+            "--disable-sandbox",
+            "--jobs",
+            "2",
+            "-c",
+            "release",
+            "-Xswiftc",
+            "-enable-testing",
+        ],
+        check=True,
+    )
+    return work / ".build/release/Replay"
+
+
+def load(folder, name):
+    return json.loads((folder / (name + ".json")).read_text())
+
+
+def pose(position, yaw, pitch):
+    t, u = math.sin(-yaw / 2), math.cos(-yaw / 2)
+    s, c = math.sin(pitch / 2), math.cos(pitch / 2)
+    return {"position": position, "rotation": [s * u, c * t, -s * t, c * u]}
+
+
+def checked_pose(frame):
+    if (
+        len(frame["position"]) != 3
+        or not all(math.isfinite(x) and abs(x) < 10000 for x in frame["position"])
+        or len(frame["rotation"]) != 4
+        or not math.isclose(math.hypot(*frame["rotation"]), 1.0, abs_tol=1e-7)
+    ):
+        raise ValueError("Invalid camera pose")
+    return frame
+
+
+def cameras(folder, outcome):
+    if (folder / "score-poses.json").is_file():
+        frames = load(folder, "score-poses")
+        if isinstance(frames, dict):
+            if frames["ceiling"] != outcome.get("ceiling"):
+                raise ValueError("Saved pose treatment mismatch")
+            frames = frames["value"]
+        if len(frames) != outcome["reachable"]["cameras"]:
+            raise ValueError("Incomplete scored exposures")
+        return [checked_pose(frame) for frame in frames]
+    # 20 Hz ticks include 4 Hz scorer exposures between video packets.
+    # cameraPitch is optical. 'pitch' is the delayed noisy FC reading.
+    shots = []
+    frames = []
+    yaw = lag = speed = turn = 0.0
+    checked = 0
+    reconstructed = False
+    last = None
+    end = 20 * outcome["requestedSeconds"]
+    with (folder / "ticks.jsonl").open() as log:
+        for i, line in enumerate(log):
+            t = json.loads(line)
+            if (
+                t["i"] != i
+                or abs(t["time"] - (0.25 + 0.05 * i)) > 1e-7
+                or t.get("ceiling") != outcome.get("ceiling")
+            ):
+                raise ValueError(f"Mixed or incomplete ticks at {i}")
+            if i == 0 and t["truth"] != outcome.get("reachable", {}).get(
+                "launch", [0, 0.06, 0]
+            ):
+                raise ValueError("Nonstandard launch")
+            if (
+                not math.isfinite(t["time"])
+                or not -1.48 - 1e-7 <= t["cameraPitch"] <= 1.05 + 1e-7
+            ):
+                raise ValueError(f"Invalid exposure clock or pitch at {i}")
+            reconstructed |= "trueYaw" not in t
+            last = t["time"]
+            angle = t.get("trueYaw", yaw)
+            frame = pose(t["truth"], angle, t["cameraPitch"])
+            frames.append(checked_pose(frame))
+            if "exposureRotation" in t:
+                j = t["n"] * 2
+                if not 0 <= j <= i:
+                    raise ValueError(f"Unknown exposure at tick {i}")
+                x = frames[j]["rotation"]
+                q = t["exposureRotation"]
+                if min(math.dist(q, x), math.dist(q, [-v for v in x])) > 1e-7:
+                    raise ValueError(f"Optical rotation mismatch at tick {i}")
+                checked += 1
+            if t["flight"] == "flying":
+                if i % 5 == 0:
+                    shots.append(frame)
+                if t["action"] == "none":
+                    # At cutoff the harness drains the remaining packets
+                    # without applying new sticks. Inputs expire after 250 ms.
+                    if i < end:
+                        turn = t["sticks"]["turn"]
+                    for j in range(5):
+                        applied = turn if (i - end) * 5 + j < 20 else 0
+                        lag += (applied - lag) * (0.01 / 0.075)
+                        speed += (lag - speed) * (0.01 / 0.12)
+                        yaw += 0.01 * speed
+    if last is None or abs(last - outcome["time"]) > 1e-7:
+        raise ValueError("Incomplete control clock")
+    if shots and not checked and reconstructed:
+        raise ValueError(
+            "Cannot verify reconstructed heading without exposure rotations"
+        )
+    return shots
+
+
+@cache
+def check_pre_room_revision(revision):
+    """Older batteries saved the divider in site.json before RoomCoverage existed."""
+    if not re.fullmatch("[0-9a-f]{40}", revision):
+        raise ValueError("Expected full harness revision")
+    result = subprocess.run(
+        ["git", "show", revision + ":tools/drone/e2e/Sources/Sortie/Loss.swift"],
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    required = (
+        "let area = Area(site.lot)",
+        "scan: [area], mayFly: [area]",
+        "heightLimit: site.world.space.ceiling",
+        "direction != nil && snapshot.state.flight == .flying && i % 5 == 0",
+        "surface?.observe(snapshot.state.truth)",
+    )
+    if (
+        result.returncode
+        or "RoomCoverage" in result.stdout
+        or not all(token in result.stdout for token in required)
+    ):
+        raise ValueError(f"Missing room record or unverifiable harness {revision}")
+
+
+def payload(folder):
+    exits.check(folder)
+    outcome = load(folder, "outcome")
+    refs = load(folder.parent, "refs")
+    seed = outcome["seed"]
+    if not re.fullmatch(f"homes?-{seed}", folder.name) or any(
+        (folder / (k + ".json")).exists() for k in ("scene", "owner", "people-script")
+    ):
+        raise ValueError("Requires a static home battery")
+    if refs["S"] not in (wall_mode.SIMULATOR, THIN):
+        raise ValueError(f"Unverified simulator {refs['S']}")
+    site = load(folder, "site")
+    if site.get("ceiling") != outcome.get("ceiling"):
+        raise ValueError("Mixed site and outcome")
+    layout = site["layout"]
+    if "doors" in refs or outcome["delivery"] != "phone" or layout not in range(8):
+        raise ValueError("Unsupported site, delivery or changing permission")
+    room = outcome.get("room")
+    if room is None:
+        check_pre_room_revision(refs["F"])
+    elif room["scope"] not in (
+        "start room in confirmed home",
+        "confirmed room",
+    ):
+        raise ValueError("Unsupported layout or permission")
+    thin = load(folder, "thin") if (folder / "thin.json").exists() else None
+    if isinstance(thin, dict):
+        thin = thin["value"]
+    extra = []
+    if refs["S"] == THIN:
+        if thin not in ("dark", "wall"):
+            raise ValueError("Missing thin treatment")
+        if thin == "wall" and layout != 7:
+            import thin as audit
+
+            extra.append(audit.objects(layout, seed, thin)["pole"])
+    elif thin not in (None, "dark"):
+        raise ValueError("Unexpected thin treatment")
+    data = {
+        "seed": seed,
+        "layout": layout,
+        "launch": outcome["reachable"]["launch"]
+        if "reachable" in outcome
+        else [0, 0.06, 0],
+        "room": room["outline"] if room else None,
+        "doorX": site.get("doorX"),
+        "thresholdZ": site.get("thresholdZ"),
+        "ceiling": outcome.get("ceiling"),
+        "cameras": cameras(folder, outcome),
+        "extra": extra,
+    }
+    if (folder / "tour.json").exists():
+        history = load(folder, "tour")
+        if (
+            history["seed"] != seed
+            or history["layout"] != layout
+            or history["ceiling"] != data["ceiling"]
+        ):
+            raise ValueError("Tour metadata mismatch")
+        if len(history["stops"]) != outcome["tourViews"]:
+            raise ValueError("Incomplete planned stops")
+        data["stops"] = [checked_pose(p) for p in history["stops"]]
+    return outcome, data
+
+
+def verify(outcome, result):
+    if result["version"] != VERSION or outcome.get("ceiling") != result.get("ceiling"):
+        raise ValueError("Mixed score versions or arms")
+    for scope, original in [("home", outcome), ("room", outcome.get("room"))]:
+        if original is None:
+            continue
+        for metric in ("coarse", "close", "surface"):
+            if metric == "surface" and scope == "room":
+                continue
+            if not math.isclose(
+                result[scope][metric]["legacy"],
+                original[metric],
+                abs_tol=1e-10,
+                rel_tol=0,
+            ):
+                raise ValueError(f"Legacy {scope} {metric} mismatch")
+
+
+def replay(folder, binary):
+    outcome, data = payload(folder)
+    run = subprocess.run(
+        [binary],
+        input=json.dumps(data, allow_nan=False),
+        text=True,
+        capture_output=True,
+        check=False,
+        env=dict(os.environ, SWIFT_DETERMINISTIC_HASHING="1"),
+    )
+    if run.returncode:
+        raise ValueError(run.stderr.strip())
+    results = json.loads(run.stdout)
+    results["pilotExit"] = exits.code(folder)
+    verify(outcome, results["flight"])
+    (folder / (VERSION + ".json")).write_text(
+        json.dumps(results, indent=2, allow_nan=False) + "\n"
+    )
+    return results
+
+
+def table(rows):
+    lines = [
+        "## Simulated " + VERSION,
+        "",
+        "Each triple gives legacy / reachable-v1 / proven unreachable. Room 3D legacy is a replay of the original patch mask. See JSON for unresolved weights.",
+        "",
+        "| Flight | Home 3D | Room 3D | Home coarse | Room coarse | Home close | Room close |",
+        "|---|---|---|---|---|---|---|",
+    ]
+
+    def triple(v):
+        result = " / ".join(
+            "—" if v.get(k) is None else f"{v[k]:.2%}"
+            for k in ("legacy", "score", "unreachable")
+        )
+
+        if v.get("unresolvedShare"):
+            result += f" (+{v['unresolvedShare']:.4%} unresolved)"
+        return result
+
+    for name, v in rows:
+        values = [
+            triple(v[s][m])
+            for m in ("surface", "coarse", "close")
+            for s in ("home", "room")
+        ]
+        lines.append(
+            "| " + " | ".join([name + " " + v.get("ceiling", ""), *values]) + " |"
+        )
+    return lines + [""]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("roots", type=Path, nargs="+")
+    parser.add_argument("--jobs", type=int, choices=range(1, 5), default=4)
+    parser.add_argument(
+        "--expect", type=int, help="Required number of batteries across roots"
+    )
+    args = parser.parse_args()
+    roots = [p.resolve() for p in args.roots]
+    os.chdir(HERE.parents[2])
+    failed = False
+    folders = sorted(
+        {
+            p
+            for root in roots
+            for p in [root, *root.rglob("home*-*")]
+            if p.is_dir() and re.fullmatch("homes?-[0-9]+", p.name)
+        }
+    )
+    if not folders or args.expect and args.expect != len(folders):
+        parser.error(
+            f"Found {len(folders)} home batteries, expected {args.expect or 'at least one'}"
+        )
+    with tempfile.TemporaryDirectory() as tmp:
+        binary = build(Path(tmp))
+        with ThreadPoolExecutor(args.jobs) as pool:
+            jobs = {p: pool.submit(replay, p, binary) for p in folders}
+            for root in roots:
+                rows = []
+                errors = []
+                for folder, job in jobs.items():
+                    if not folder.is_relative_to(root):
+                        continue
+                    name = (
+                        str(folder.relative_to(root)) if root != folder else folder.name
+                    )
+                    try:
+                        result = job.result()
+                        if result["pilotExit"] is None:
+                            name += " (exit unrecorded)"
+                        rows.append((name, result["flight"]))
+                        if "projection" in result:
+                            rows.append(
+                                (name + " (planned only)", result["projection"])
+                            )
+                    except (
+                        KeyError,
+                        ValueError,
+                        TypeError,
+                        OSError,
+                        IndexError,
+                    ) as exc:
+                        errors.append(f"Unscored {name} — {exc}")
+                if not rows:
+                    errors.append(f"No scorable homes under {root}")
+                failed |= bool(errors)
+                report = "\n".join(table(rows) + errors) + "\n"
+                if root.is_dir():
+                    (root / (VERSION + ".md")).write_text(report)
+                print(report)
+    raise SystemExit(failed)
+
+
+if __name__ == "__main__":
+    main()
