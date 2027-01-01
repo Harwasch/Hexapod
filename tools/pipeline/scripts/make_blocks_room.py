@@ -211,8 +211,9 @@ def main() -> None:
     parser.add_argument("target", type=Path)
     parser.add_argument("--density", type=float, default=6.0, help="pixels per centimetre")
     parser.add_argument("--step", type=float, default=0.02, help="triangle side, metres")
+    parser.add_argument("--patch", type=float, default=0.6, help="patch side, metres")
     given = parser.parse_args()
-    given.target.write_bytes(build(given.density, given.step))
+    given.target.write_bytes(build(given.density, given.step, patch=given.patch))
 
 
 if __name__ == "__main__":

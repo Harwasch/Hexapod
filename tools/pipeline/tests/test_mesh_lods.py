@@ -501,7 +501,7 @@ def test_detail_blocks_are_one_file_named_in_the_document(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     room, cut = build_room(density=1, step=0.2, page=512), detail_blocks.cut
-    monkeypatch.setattr(detail_blocks, "_gltfpack", lambda raw, settings, error: raw)
+    monkeypatch.setattr(detail_blocks, "_gltfpack", lambda raw, settings, flags: raw)
     monkeypatch.setattr(
         detail_blocks, "cut", lambda _, folder: cut(room, folder, detail_blocks.Settings(512))
     )

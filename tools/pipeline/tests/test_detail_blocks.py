@@ -15,7 +15,7 @@ from PIL import Image
 import detail_blocks
 import paint_gaps
 from detail_blocks import Settings
-from scripts.make_blocks_room import build
+from scripts.make_blocks_room import build, panels
 
 
 @pytest.fixture(scope="module")
@@ -25,8 +25,8 @@ def room() -> bytes:
 
 @pytest.fixture
 def plain(monkeypatch: pytest.MonkeyPatch) -> Settings:
-    """Blocks as handed to gltfpack, which these tests do without."""
-    monkeypatch.setattr(detail_blocks, "_gltfpack", lambda raw, settings, error: raw)
+    """Blocks as handed to gltfpack, which these tests do without: nothing is simplified."""
+    monkeypatch.setattr(detail_blocks, "_gltfpack", lambda raw, settings, flags: raw)
     return Settings(texture=400, triangles=6000, pictures="jpeg")
 
 
@@ -114,7 +114,8 @@ def test_a_patch_is_surrounded_by_its_own_edge() -> None:
     faces = np.array([[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]])
     model = detail_blocks.Model(points, uv, faces, np.zeros(4, int), [page])
     items = detail_blocks.patches(model, np.arange(4))
-    packed = detail_blocks.pack(items, 256)
+    packed = detail_blocks.pack(detail_blocks._spans(items), 256)
+    assert packed is not None
     image, _ = detail_blocks.picture(model, items, packed)
     assert packed.gutter == 8
     for item, (x, y) in zip(items, packed.at, strict=True):
@@ -123,6 +124,60 @@ def test_a_patch_is_surrounded_by_its_own_edge() -> None:
         around = image[y - 8 : y + bottom - top + 8, x - 8 : x + right - left + 8]
         want = np.pad(page[top:bottom, left:right], ((8, 8), (8, 8), (0, 0)), "edge")
         assert (around == want).all()
+
+
+def test_coarse_blocks_take_their_color_from_the_surface_they_stand_for(
+    room: bytes, plain: Settings, tmp_path: Path
+) -> None:
+    tileset = detail_blocks.cut(room, tmp_path, plain)
+    want = np.array([color for *_, color in panels()], float)
+    corners = [np.array(c, float) for c, *_ in panels()]
+    sides = [(np.array(a, float), np.array(b, float)) for _, a, b, _ in panels()]
+    points, faces, uv, page = parts(tmp_path / tileset["root"]["content"]["uri"])
+    at = (uv[faces].mean(1) * [page.shape[1], page.shape[0]]).astype(int)
+    got = page[at[:, 1], at[:, 0]].astype(float)
+    middle = points[faces].mean(1)
+    for color, corner, (a, b) in zip(want[:6], corners, sides, strict=False):
+        out = np.cross(a, b) / np.linalg.norm(np.cross(a, b))
+        u, v = ((middle - corner) @ side / (side @ side) for side in (a, b))
+        # The six large sides of the room, away from corners and furniture.
+        mine = (np.abs((middle - corner) @ out) < 0.01) & (u > 0.1) & (u < 0.9) & (v > 0.6)
+        mine &= v < 0.9
+        assert mine.sum() > 20
+        assert np.abs(np.median(got[mine], axis=0) - color).max() < 12
+
+
+def test_a_few_huge_triangles_stay_one_block(plain: Settings, tmp_path: Path) -> None:
+    """A filled hole: dividing it gives slivers, not detail."""
+    square = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], float)
+    image = Image.fromarray(np.full((700, 700, 3), 90, np.uint8))
+    store = io.BytesIO()
+    image.save(store, "PNG")
+    data = detail_blocks.write_glb(
+        np.c_[square * 3, np.zeros(4)], np.array([[0, 1, 2], [0, 2, 3]]), square, store.getvalue()
+    )
+    tileset = detail_blocks.cut(data, tmp_path, plain)
+    assert "children" not in tileset["root"]
+    assert max(tileset["root"]["content"]["extras"]["textures"][0][:2]) > 400
+
+
+def test_many_tiny_patches_still_give_a_light_first_block(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A real scan has tens of thousands. Their seams must not hold on to triangles or room."""
+    monkeypatch.setattr(detail_blocks, "_gltfpack", lambda raw, settings, flags: raw)
+    scan = build(density=1, step=0.15, page=1024, patch=0.15)
+    model = detail_blocks.read(scan)
+    every = np.arange(len(model.faces))
+    small = detail_blocks.pack(detail_blocks._spans(detail_blocks.patches(model, every)), 256)
+    settings = Settings(texture=256, pictures="jpeg")
+    surface = detail_blocks.simplify(model.points, model.faces, 0.01, False, settings)
+    _, label = detail_blocks.charts(*surface)
+    assert label.max() < 0.05 * len(detail_blocks.patches(model, every))
+    image, *_, pixel = detail_blocks.repaint(model, every, surface, 256)
+    assert max(image.shape) <= 256
+    assert small is None  # The patches as painted do not fit at all.
+    assert 0.01 / pixel > 0.15
 
 
 def _outline(points: Any, faces: Any) -> set[tuple[float, ...]]:
@@ -139,14 +194,11 @@ def test_coarse_blocks_share_their_outline_points_exactly(
     room: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A hair's difference shows as dark dots on a wall. Compression keeps every bit."""
-    original = detail_blocks._command
-    monkeypatch.setattr(
-        detail_blocks, "_command", lambda *a: [c for c in original(*a) if c != "-c"]
-    )
+    monkeypatch.setattr(detail_blocks, "_compress", lambda settings: ["-noq"])
     settings = Settings(texture=400, triangles=6000, pictures="jpeg")
     tileset = detail_blocks.cut(room, tmp_path, settings)
     source = {tuple(p) for p in detail_blocks.read(room).points.tolist()}
-    for tile in detail_blocks.walk(tileset["root"]):
+    for tile in detail_blocks.walk(tileset["root"])[1:]:  # The root has no neighbours.
         points, faces, _, _ = parts(tmp_path / tile["content"]["uri"])
         outline = _outline(points, faces)
         assert outline <= source
