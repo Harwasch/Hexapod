@@ -1056,6 +1056,10 @@ article h3 > svg {
 canvas[data-pressed]:focus-visible {
   outline: none;
 }
+/* The view ends above the controls: fade out, never a flat cut through the room. */
+.room:not([data-panel="draw"]) .room-stage .stage canvas {
+  mask-image: linear-gradient(to top, transparent, #000 72px);
+}
 
 #root {
   position: relative;

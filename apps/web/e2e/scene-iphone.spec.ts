@@ -82,7 +82,20 @@ test("finished models keep their photo colours and fit a phone", async ({ page }
   const fine = Buffer.from(glb(at, indices, { uvs, jpeg: await jpeg(8192) }));
   const elements = [0, 1].flatMap((scan) => {
     const sensor = randomUUID();
-    return [0, 1].map((lod) => ({
+    // Full photos read from the recording are stored after the model they are already in.
+    const full = {
+      id: `kf:${sensor}:full00001`,
+      version: 101 + scan,
+      layer: "photo",
+      class: "keyframe",
+      source: "capture",
+      createdAt: scene.createdAt,
+      pose: [2, 1.2, 1.5, 0, 0, 0, 1],
+      bounds: [0, 0, 0, 4, 2.4, 3],
+      provenance: "observed",
+      evidenceRefs: [],
+    };
+    const models = [0, 1].map((lod) => ({
       id: `real:${sensor}:lod${String(lod)}`,
       version: 1 + 2 * scan + lod,
       layer: "real",
@@ -95,6 +108,7 @@ test("finished models keep their photo colours and fit a phone", async ({ page }
       url: "/previews/" + String(1 + 2 * scan + lod),
       evidenceRefs: [],
     }));
+    return [...models, full];
   });
   await page.addInitScript((writeToken) => {
     localStorage.setItem("twin.settings.v1", JSON.stringify({ state: { writeToken }, version: 3 }));
@@ -145,4 +159,13 @@ test("finished models keep their photo colours and fit a phone", async ({ page }
     .poll(async () => Number(await stage.getAttribute("data-gpu-mb")))
     .toBeGreaterThan(50);
   expect(Number(await stage.getAttribute("data-gpu-mb"))).toBeLessThan(cap / 2);
+  // Their bare depth is never drawn over the models.
+  await expect(stage.locator("canvas")).toHaveAttribute("data-real-live", "false");
+  // Back from another app: no focus ring around the room, and it fades out at its foot.
+  const canvas = stage.locator("canvas");
+  await canvas.tap();
+  await canvas.evaluate((element) => element.dispatchEvent(new FocusEvent("blur")));
+  await expect(canvas).toHaveCSS("outline-style", "none");
+  await expect(canvas).toHaveCSS("mask-image", /linear-gradient/);
+  await page.screenshot({ path: "test-results/iphone-room.png" });
 });
