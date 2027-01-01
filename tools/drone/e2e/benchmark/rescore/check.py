@@ -1,0 +1,56 @@
+"""Run with check_replay.sh against a clean archive and empty cache."""
+
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+
+import losses
+import rescore
+
+
+def run(binary, n, folder=None):
+    data = {
+        "seed": n,
+        "layout": n,
+        "launch": [0, 0.06, 0],
+        "thresholdZ": losses.room_boundary(n, n),
+        "doorX": 0 if n in (1, 3) else None,
+        "extra": [],
+        "cameras": [rescore.pose([x, 1.3, 0], 0, -0.6) for x in (-0.65, 0.65)],
+    }
+    if folder:
+        folder.mkdir(exist_ok=True)
+        data.update(folder=str(folder), cache=str(Path.cwd() / "shared"))
+    start = time.monotonic()
+    output = subprocess.check_output(
+        [binary],
+        input=json.dumps(data).encode(),
+        env=dict(os.environ, SWIFT_DETERMINISTIC_HASHING="1"),
+    )
+    print(n, folder, round(time.monotonic() - start, 3), flush=True)
+    return output
+
+
+def check(binary, n):
+    expected = run(binary, n)
+    assert json.loads(expected)["flight"]["room"]["surface"]["seen"] > 0
+    folder = Path.cwd() / f"homes-{n}"
+    assert run(binary, n, folder) == expected
+    (saved,) = folder.glob("*.mask")
+    modified = saved.stat().st_mtime_ns
+    assert run(binary, n, folder) == expected
+    assert modified == saved.stat().st_mtime_ns
+    saved.unlink()
+    assert run(binary, n, folder) == expected
+    assert saved.read_bytes() == (Path("shared") / saved.name).read_bytes()
+    saved.write_bytes(b"incomplete")
+    assert run(binary, n, folder) == expected
+    assert saved.read_bytes() == (Path("shared") / saved.name).read_bytes()
+
+
+if __name__ == "__main__":
+    replay = rescore.build(Path.cwd() / "clean")
+    for plan in (1, 4):
+        check(replay, plan)

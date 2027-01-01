@@ -888,7 +888,9 @@ final class LossFlight {
       surface: surface?.coverage, room: room?.score, last: last, truncated: truncated,
       delivery: mode.rawValue)
     if let scoringMission {
-      let mask = try ReachScore(site.unoccupied, mission: scoringMission)
+      let folder = URL(fileURLWithPath: directory, isDirectory: true)
+      let cache = ProcessInfo.processInfo.environment["SORTIE_MASK_CACHE"].map { URL(fileURLWithPath: $0) }
+      let mask = try ReachScore(site.unoccupied, mission: scoringMission, beside: folder, shared: cache)
       guard motion.samples.count == scored.count else { throw DroneFailure.refused("Missing motion") }
       let blur = PairBlur(motion.samples)
       outcome.reachable = mask.score(scored, ceiling: ceiling?.label, blur: blur)

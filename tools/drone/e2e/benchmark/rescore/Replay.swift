@@ -4,6 +4,7 @@ import Foundation
 @testable import DroneSimulated
 
 @main struct Replay: Decodable {
+  let folder, cache: String?
   let seed: UInt64
   let layout: Int
   let plan: UInt64?
@@ -54,7 +55,9 @@ import Foundation
     let mission = Mission(
       scan: [area], mayFly: [area], launches: [world.launch.position],
       heightLimit: world.space.ceiling)
-    let mask = try ReachScore(world, mission: mission)
+    let mask = try ReachScore(
+      world, mission: mission, beside: folder.map { URL(fileURLWithPath: $0) },
+      shared: cache.map { URL(fileURLWithPath: $0) })
     if let motion, motion.count != cameras.count {
       throw DroneFailure.refused("Missing motion")
     }

@@ -106,3 +106,21 @@ for mode in clean dark wall; do
 done
 test "$failed" = 0
 ```
+
+### Reusing a reachable-v1 mask
+
+Live batteries and replay keep a `reachable-v1-<hash>.mask` beside the result.
+The hash covers the version, actual plan and confirmed flight boundary, launch,
+drone profile including the lens, and the ordered solids including thin objects.
+Changing a flight path, arm or wall colour cannot change which cells qualify.
+A mask stores paired, impossible and unresolved decisions in fixed tile order.
+Replay checks the full inputs, status count and checksum, then runs the original
+exposure, area and blur calculations afresh.
+
+Replay shares masks across all folders under the first root's `.reachable-v1`
+directory. For separate commands use the same `--cache DIR` or use `--no-cache`
+for a direct comparison. Live batches share the parent of the arm directories
+by default. Set `SORTIE_MASK_CACHE` to share across separate batches. Concurrent
+jobs lock only their own key. Run `bash tools/drone/e2e/check_replay.sh` under
+the build gate to compile a clean Git export and compare homes 1 and 4 with
+the cache off, empty, warm, shared and locally damaged.

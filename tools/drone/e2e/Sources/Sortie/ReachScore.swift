@@ -51,7 +51,7 @@ struct ReachScore {
   var wide = Set<P>(), fine = Set<P>()
   var home = Scope(), room = Scope()
 
-  init(_ world: SimulatedWorld, mission: Mission) throws {
+  init(_ world: SimulatedWorld, mission: Mission, beside folder: URL? = nil, shared: URL? = nil) throws {
     let legal = try LegalViews(world, mission: mission)
     self.world = world
     threshold = world.doorway?.z ?? world.space.outline[0].y
@@ -61,23 +61,35 @@ struct ReachScore {
     faces.buckets.removeAll()
     faces.area = 0
     let patches = Surface(world, allPatches: true)
-    for key in patches.buckets.keys.sorted(by: { ($0.x, $0.y) < ($1.x, $1.y) }) {
-      for f in patches.buckets[key]! where legal.exposed(f.centre, f.normal) {
-        let status = legal.status(f.centre, f.normal)
-        home.surface.add(f.area, status)
-        if inside(f) { room.surface.add(f.area, status) }
-        if status == .paired {
-          faces.buckets[Reachability.tile(f.centre), default: []].append(f)
-          faces.area += f.area
-        }
+    func order(_ a: SIMD2<Int>, _ b: SIMD2<Int>) -> Bool { (a.x, a.y) < (b.x, b.y) }
+    let exposed = patches.buckets.keys.sorted(by: order).flatMap { patches.buckets[$0]! }
+      .filter { legal.exposed($0.centre, $0.normal) }
+    let cells = floor.buckets.keys.sorted(by: order).flatMap { floor.buckets[$0]! }
+    let mask = try ReachMask.load(
+      ReachInputs(world, mission: mission), count: exposed.count + 2 * cells.count,
+      beside: folder, shared: shared
+    ) {
+      var values = exposed.map { legal.status($0.centre, $0.normal) }
+      for cell in cells {
+        let close = legal.status(cell.p, cell.n, gsd: 0.0025)
+        values.append(close)
+        values.append(close == .paired ? close : legal.status(cell.p, cell.n, gsd: 0.01))
+      }
+      return values
+    }
+    for (f, status) in zip(exposed, mask) {
+      home.surface.add(f.area, status)
+      if inside(f) { room.surface.add(f.area, status) }
+      if status == .paired {
+        faces.buckets[Reachability.tile(f.centre), default: []].append(f)
+        faces.area += f.area
       }
     }
-    for cell in floor.buckets.values.joined() {
+    for (i, cell) in cells.enumerated() {
       let p = cell.p
-      let n = cell.n
-      let embedded = !legal.exposed(p, n)
-      let close = legal.status(p, n, gsd: 0.0025)
-      let coarse = close == .paired ? close : legal.status(p, n, gsd: 0.01)
+      let embedded = !legal.exposed(p, cell.n)
+      let close = mask[exposed.count + 2 * i]
+      let coarse = mask[exposed.count + 2 * i + 1]
       if coarse == .paired { wide.insert(p) }
       if close == .paired { fine.insert(p) }
       home.coarse.add(1, coarse, embedded: embedded)

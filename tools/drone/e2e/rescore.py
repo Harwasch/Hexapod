@@ -35,6 +35,7 @@ def build(work):
         "Footprint",
         "Reachability",
         "LegalViews",
+        "ReachMask",
         "ReachScore",
         "PairBlur",
     ):
@@ -331,8 +332,12 @@ def verify(outcome, result):
                 raise ValueError(f"Legacy {scope} {metric} mismatch")
 
 
-def replay(folder, binary):
+def replay(folder, binary, cache_dir=None, use_cache=True):
     outcome, data = payload(folder)
+    if use_cache:
+        data["folder"] = str(folder.resolve())
+        if cache_dir is not None:
+            data["cache"] = str(cache_dir.resolve())
     missing = None
     try:
         data["motion"] = scored_motion(folder, outcome, data["cameras"])
@@ -428,8 +433,12 @@ def main():
     parser.add_argument(
         "--expect", type=int, help="Required number of batteries across roots"
     )
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--cache", type=Path, help="Directory shared by all replay jobs")
+    group.add_argument("--no-cache", action="store_true", help="Recompute without reading or writing masks")
     args = parser.parse_args()
     roots = [p.resolve() for p in args.roots]
+    shared = args.cache.resolve() if args.cache else roots[0] / ("." + VERSION)
     os.chdir(HERE.parents[2])
     failed = False
     folders = sorted(
@@ -447,7 +456,10 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         binary = build(Path(tmp))
         with ThreadPoolExecutor(args.jobs) as pool:
-            jobs = {p: pool.submit(replay, p, binary) for p in folders}
+            jobs = {
+                p: pool.submit(replay, p, binary, shared, not args.no_cache)
+                for p in folders
+            }
             for root in roots:
                 rows = []
                 blur_rows = []

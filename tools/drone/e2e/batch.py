@@ -320,6 +320,9 @@ def fly(
         SORTIE_MODE="phone",
         SORTIE_METRE="0",
         SORTIE_WITHOUT="",
+        SORTIE_MASK_CACHE=os.environ.get(
+            "SORTIE_MASK_CACHE", str(out.resolve().parent / ".reachable-v1")
+        ),
         SWIFT_DETERMINISTIC_HASHING="1",
         OMP_NUM_THREADS="1",
         OPENBLAS_NUM_THREADS="1",

@@ -8,6 +8,4 @@ export GIT_DIR=$(git rev-parse --absolute-git-dir)
 git archive HEAD tools/drone/e2e tools/drone/sim/Sources/ScanSim apps/ios/Modules/DroneKit/Sources | tar -x -C "$work"
 cd "$work"
 export PYTHONPATH="$work/tools/drone/e2e"
-"${PYTHON:-python3}" -c 'from pathlib import Path
-from rescore import build
-print(build(Path.cwd() / "clean"))'
+"${PYTHON:-python3}" tools/drone/e2e/benchmark/rescore/check.py

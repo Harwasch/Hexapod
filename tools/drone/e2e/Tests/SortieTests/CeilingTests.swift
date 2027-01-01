@@ -313,3 +313,45 @@ func ceilingDistanceSplitPreservesAllOtherFields(_ arm: Ceiling) throws {
   let wrapped = PairBlur.Motion.rate(yaw: 2 * .pi - 0.003, pitch: 0.004, dt: 0.05)
   #expect(abs(wrapped - 0.1) < 1e-12)
 }
+
+@Test func ceilingDirectionIndexMatchesLinearAtEveryBoundary() {
+  let index = DirectionIndex()
+  var points = [P]()
+  for i in 0..<1200 {
+    let t = Double(i) / 1200
+    let ray = P(sin(t), cos(t), sin(5 * t))
+    let unit = ray / ray.norm
+    let exact = points.map { ($0 * unit).sum() }.min() ?? 1
+    for limit in [exact.nextDown, exact, LegalViews.cosine] {
+      #expect(index.paired(unit, limit) == points.contains { ($0 * unit).sum() <= limit })
+    }
+    points.append(unit)
+    index.append(unit)
+  }
+}
+
+@Test func ceilingMaskKeyCoversEveryStaticInput() throws {
+  let site = try Site("home", seed: 3)
+  let area = try #require(site.lot.confirmedByPersonPress(shown: site.lot, at: 0))
+  let mission = Mission(scan: [area], mayFly: [area], heightLimit: site.world.space.ceiling)
+  let inputs = ReachInputs(site.world, mission: mission)
+  let key = ReachInputs.hash(try inputs.encoded())
+  func changed(_ mutate: (inout ReachInputs) -> Void) throws -> Bool {
+    var copy = inputs
+    mutate(&copy)
+    return try ReachInputs.hash(copy.encoded()) != key
+  }
+  #expect(try changed { $0.version += "-next" })
+  #expect(try changed { $0.profile.halfExtents.y += 0.01 })
+  #expect(try changed { $0.profile.lens.fx += 0.01 })
+  #expect(try changed { $0.launch.position.x += 0.1 })
+  #expect(try changed { $0.space.ceiling += 0.1 })
+  #expect(try changed { $0.doorway = nil })
+  #expect(try changed { $0.slope += 0.1 })
+  #expect(try changed { $0.allowed[0].y += 0.1 })
+  #expect(try changed { $0.error += 0.01 })
+  #expect(try changed { $0.height -= 0.01 })
+  #expect(try changed { $0.solids[0].high.y += 0.01 })
+  #expect(try changed { $0.solids[1].wire.toggle() })
+  #expect(try changed { $0.solids.append(.init(low: .zero, high: [0.02, 1, 0.02], wire: false)) })
+}

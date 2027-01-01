@@ -30,6 +30,7 @@ HARNESS = (
     "Tour",
     "Guided",
     "LegalViews",
+    "ReachMask",
     "ReachScore",
     "PairBlur",
     "LandingPerson",
