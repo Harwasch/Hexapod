@@ -83,3 +83,28 @@ private func gallery(width: Int32) -> Volume {
   #expect((leg.end - home).length > Routes.spacing)
   #expect(leg.bearing != nil && !leg.samples.isEmpty && leg.score > 0)
 }
+
+@Test func repeatedFrameCannotRestartTwoSecondsOfRefusals() async throws {
+  try await vetoTurn(DroneExplorer())
+}
+
+private func vetoTurn(_ explorer: isolated DroneExplorer) throws {
+  let w = SimulatedWorld(home: 1, seed: 2)
+  try explorer.begin(scan: w.spinScan(rgb: false, extended: true), space: w.space,
+    profile: SimulatedWorld.profile, resume: nil)
+  let p = Point(0.45, 1.26, 0)
+  let body = SimulatedWorld.pose(at: p, yaw: 0)
+  for i in 0...42 {
+    let time = Double(i) / 20
+    let pose = PoseEstimate(time: Double(i / 2) / 10, state: .locked, body: body,
+      camera: body, velocity: .zero, error: 0.02, confidence: 0.92, velocityError: 0.05)
+    let telemetry = Telemetry(receivedAt: time, flight: .flying, motorsOn: true, batteryPercent: 94,
+      height: 1.2, velocity: .zero, gimbalPitch: 0)
+    _ = explorer.wish(pose: pose, telemetry: telemetry, now: time)
+    explorer.observeGuard(.blocked, at: time, windAllowance: 0.45)
+    let goal = explorer.goalPosition
+    if i == 39 { #expect(goal == p) }
+  }
+  let next = explorer.goalPosition
+  #expect(next != p)
+}

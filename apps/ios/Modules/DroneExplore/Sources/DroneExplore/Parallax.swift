@@ -111,7 +111,9 @@ struct Parallax {
     if reason == "finish" { completed += 1 }
     lastEnd = leg.start
     lastAxis = leg.axis
-    settledUntil = time + DriftControl.timeout
+    // DriftControl will require fresh still readings for a replacement.
+    // A refusal has already cost two seconds without a photograph.
+    settledUntil = reason == "blocked for two seconds" ? time : time + DriftControl.timeout
     active = nil
     began = false
   }

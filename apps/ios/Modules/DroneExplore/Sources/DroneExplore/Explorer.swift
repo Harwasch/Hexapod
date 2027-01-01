@@ -60,9 +60,11 @@ public actor DroneExplorer: DroneExploring {
   private var turnOnly = false
   private var attemptedLeg = false
   private var blockedLeg: BlockedLeg?
+  private var facing = false
+  private var levelRetryUntil = -Double.infinity
 
   private struct BlockedLeg {
-    let goal: Point
+    let goal: Point?
     let node: Point?
     let since: Double
     var last: Double
@@ -267,6 +269,7 @@ public actor DroneExplorer: DroneExploring {
     widening = false
     measuredAt = -.infinity
     feedbackAt = -.infinity
+    levelRetryUntil = -.infinity
     positioning = false
     levelUntil = 0
     padPass = PadPass()
@@ -482,29 +485,57 @@ public actor DroneExplorer: DroneExploring {
     blockedLeg = nil
   }
 
-  /// The live API exposes .blocked. The individual brake and direction
-  /// diagnoses are offline replay data. Time only consecutive refusals
-  /// of this survey segment on fresh pictures, never a held callback.
+  /// The camera runs more slowly than the decision loop. A duplicate
+  /// picture neither restarts nor advances the deadline. A neutral tick
+  /// while braking is not approval of the refused motion.
   private func recordRefusal(_ reason: FlightGuardCore.Reason, at time: Double) {
-    guard reason == .blocked, attemptedLeg, let view = target, let picture = lastPose?.time,
-      !returning, !mandatoryReturn, !landing, !routeHome.isEmpty
+    guard let picture = lastPose?.time, !mandatoryReturn, !landing, !routeHome.isEmpty,
+      !inspectingPad, !pendingLanding, transit == nil, pass == nil
     else {
       blockedLeg = nil
       return
     }
-    guard var leg = blockedLeg, leg.goal == view.position, leg.node == path.first,
-      time - leg.last <= 0.25, picture > leg.picture, picture - leg.picture <= 0.25
-    else {
-      blockedLeg = BlockedLeg(
-        goal: view.position, node: path.first, since: time, last: time, picture: picture)
+    if reason == .explorer && !sentMove && !facing { return }
+    guard reason == .blocked, attemptedLeg || (returning && sentMove) else {
+      blockedLeg = nil
       return
     }
+    let goal = goalPosition
+    guard var leg = blockedLeg, leg.goal == goal, leg.node == path.first,
+      time - leg.last <= 0.35, picture >= leg.picture, picture - leg.picture <= 0.35
+    else {
+      blockedLeg = BlockedLeg(
+        goal: goal, node: path.first, since: time, last: time, picture: picture)
+      return
+    }
+    guard picture > leg.picture else { return }
     leg.last = time
     leg.picture = picture
     blockedLeg = leg
-    if time - leg.since >= 2 {
-      drift = DriftControl()
-      deferStation(view, reason: "blocked for two seconds", now: time)
+    guard time - leg.since >= 2 else { return }
+    blockedLeg = nil
+    drift = DriftControl()
+    if returning {
+      // A single change of route. It goes through the usual live
+      // revalidation on the next tick and cannot reset the stall time.
+      if let alternate, let map = survey?.volume, let pose = lastPose,
+        let p = pose.body?.position, let profile, path.first != alternate.bend
+      {
+        let box = routeBox(pose, profile: profile, now: time)
+        if map.clear(p, alternate.bend, box), map.clear(alternate.bend, home, box),
+          (budget ?? 0) > alternate.seconds + 15
+        {
+          routeHome = [alternate.bend, home]
+          path = routeHome
+          self.alternate = nil
+        }
+      }
+    } else if let target {
+      deferStation(target, reason: "blocked for two seconds", now: time)
+    } else {
+      // No station exists during an evidence search. Stop the rejected
+      // turn, retain the original deadline and ask only for the horizon.
+      levelRetryUntil = time + 1
     }
   }
 
@@ -618,6 +649,7 @@ public actor DroneExplorer: DroneExploring {
 
   public func wish(pose: PoseEstimate, telemetry t: Telemetry, now: Double) -> FlightWish {
     let request = steer(pose: pose, telemetry: t, now: now)
+    facing = request.turn != 0
     // Check the *shaped* command too. Guidance, quantised bends and
     // close looks can leave the straight line used to select a station.
     guard trackerAware, pass == nil, transit == nil, crossed.isEmpty,
@@ -1622,7 +1654,9 @@ public actor DroneExplorer: DroneExploring {
         // A search turn earns neither a visit nor exploration time.
         let canLook = trackerAware && pose.camera != nil && pose.forApproach(at: now)
           && crossed.isEmpty && remaining > returnSeconds + 70
-        let look = FlightWish(phase: .turn, turn: 0.18, gimbalPitch: 0)
+        let look = now < levelRetryUntil
+          ? FlightWish(phase: .hover, gimbalPitch: 0)
+          : FlightWish(phase: .turn, turn: 0.18, gimbalPitch: 0)
         if searchUntil > now && canLook && pose.time - searchPicture < 0.4 {
           return look
         }
