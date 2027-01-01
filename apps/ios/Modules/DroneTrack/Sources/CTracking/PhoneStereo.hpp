@@ -482,7 +482,7 @@ struct Window {
       supported.resize(width * height);
     }
     std::vector<std::pair<int, double>> distant;
-    double variance = 0;
+    double worst = 0;
     // Two poses carry spin-scale error. Shared calibration bias cannot
     // be divided by the number of successful patch matches.
     const double common = 0.045 + std::sqrt(2.) * spinSigma;
@@ -619,7 +619,7 @@ struct Window {
             if (range > 4)
               distant.emplace_back(index, var);
           }
-          variance += var;
+          worst = std::max(worst, var);
           out[index] = float(z);
           count++;
         }
@@ -629,7 +629,7 @@ struct Window {
     for (const auto &[index, var] : distant)
       if (!hasNeighbour(out, width, height, index)) {
         out[index] = 0;
-        variance -= var;
+        // A removed return may only increase the conservative frame error.
         --count;
       }
     if (tracked >= 16)
@@ -646,7 +646,7 @@ struct Window {
     if (field)
       --attempts;
     lastDepth = now.time;
-    return std::sqrt(variance / count);
+    return std::sqrt(worst);
   }
 };
 } // namespace vision

@@ -382,7 +382,11 @@
       case .space:
         if let room { desk = PlanDesk(.room(room)) }
       case .battery:
-        if let next = display.next ?? plan { desk = PlanDesk(next: next) } else { connect(services) }
+        if let next = display.next ?? plan {
+          desk = PlanDesk(next: next)
+        } else {
+          connect(services)
+        }
       case .missing: connect(services)
       case .place where !services.holds() && display.flow.leg == 0:
         // The phone lost its place in the room, so the spin no longer says where things are.
@@ -411,7 +415,7 @@
           do {
             let profile = mission.profile
             let scan = try await Task.detached {
-              try room.scan(launch: pose, reference: sample.reference, profile:profile)
+              try room.scan(launch: pose, reference: sample.reference, profile: profile)
             }.value
             try Task.checkCancellation()
             try await mission.place(

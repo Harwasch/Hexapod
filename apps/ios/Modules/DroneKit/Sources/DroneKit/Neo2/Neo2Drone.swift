@@ -52,7 +52,7 @@ public actor Neo2Drone: Drone, MotionRevoking, ProtectedDescent {
     profile = DroneProfile(model: "DJI Neo 2", simulated: false,
       halfExtents: DroneProfile.neo2HalfExtents,
       lens: Lens(fx: 0.55, fy: 0.98, cx: 0.5, cy: 0.5, calibrated: false),
-      gimbalRange: (-Double.pi / 6)...0, fullStick: nil, flightSeconds: 0)
+      gimbalRange: (-Double.pi / 6)...0, fullStick: nil, flightSeconds: 0, outlineWidth: DroneProfile.neo2Width)
   }
 
   #if os(Linux) && DEBUG
@@ -67,7 +67,8 @@ public actor Neo2Drone: Drone, MotionRevoking, ProtectedDescent {
       halfExtents: DroneProfile.neo2HalfExtents,
       lens: Lens(fx: 0.55, fy: 0.98, cx: 0.5, cy: 0.5, calibrated: true),
       gimbalRange: (-Double.pi / 6)...0,
-      fullStick: StickCalibration(right: 1, up: 0.8, forward: 1, turn: 1, braking: 0.6, takeOffExcursion: 1.2), flightSeconds: 720)
+      fullStick: StickCalibration(right: 1, up: 0.8, forward: 1, turn: 1, braking: 0.6, takeOffExcursion: 1.2), flightSeconds: 720,
+      outlineWidth: DroneProfile.neo2Width)
   }
   #endif
 

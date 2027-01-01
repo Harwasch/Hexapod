@@ -15,6 +15,11 @@
     private var capture: SpinCapture?
     private var lastTime = -Double.infinity
     private var sectors = Set<Int>()
+    private var tilted = false
+    private var translated = false
+    private var progress: Double {
+      Double(min(24, sectors.count) + (tilted ? 1 : 0) + (translated ? 1 : 0)) / 26
+    }
     /// The camera screen's own session. It can be replaced until the spin starts.
     private let session: @MainActor () -> ARSession?
     init(relativeDepthError: Double, session: @escaping @MainActor () -> ARSession?) {
@@ -44,15 +49,19 @@
       capture = nil
       lastTime = -.infinity
       sectors.removeAll()
+      tilted = false
+      translated = false
     }
 
     /// Keep overlapping pictures through a half circle and repeated headings after translation.
     func observe() -> Double {
-      guard let frame = session()?.currentFrame, frame.timestamp - lastTime >= 0.1,
-        case .normal = frame.camera.trackingState
-      else { return Double(sectors.count) / 24 }
+      guard let frame = session()?.currentFrame, case .normal = frame.camera.trackingState else {
+        start()
+        return 0
+      }
+      guard frame.timestamp - lastTime >= 0.1 else { return progress }
       let axis = frame.camera.transform.columns.2
-      guard axis.x.isFinite, axis.z.isFinite else { return Double(sectors.count) / 24 }
+      guard axis.x.isFinite, axis.z.isFinite else { return progress }
       let angle = atan2(Double(axis.x), Double(axis.z))
       let index = (Int(floor(24 * angle / Double.pi)) + 24) % 48
       let p = frame.camera.transform.columns.3
@@ -68,11 +77,17 @@
           try append(frame, to: &next)
           capture = next
           lastTime = frame.timestamp
-          sectors.insert(index)
-          if next.frames.count >= 120 && sectors.count < 24 { start() }
+          if abs(axis.y) < 0.8 { sectors.insert(index) }
+          if axis.y < -0.20 { tilted = true }
+          if let a = next.frames.first?.depth.camera.position,
+            hypot(a.x - Double(p.x), a.z - Double(p.z)) >= 0.35
+          {
+            translated = true
+          }
+          if next.frames.count >= 120 && progress < 1 { start() }
         } catch { /* wait for a usable camera picture */  }
       }
-      return Double(sectors.count) / 24
+      return progress
     }
 
     /// The drone is put down facing away from the person, so it looks where the phone looks.
@@ -83,7 +98,8 @@
       var current = SpinCapture(origin: frame.timestamp)
       guard (try? append(frame, to: &current)) != nil, let reference = current.frames.first
       else { return nil }
-      let back = frame.camera.transform.columns.2
+      let m = frame.camera.transform
+      let back = m.columns.2.y > 0.9 ? -m.columns.1 : m.columns.2
       guard let input = capture?.frames else { return nil }
       let measured = SpinPictures.measure(Array(input.suffix(12)) + [reference])
       guard let last = measured.last else { return nil }

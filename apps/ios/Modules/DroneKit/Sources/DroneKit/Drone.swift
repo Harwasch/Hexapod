@@ -164,7 +164,8 @@ public struct DroneProfile: Sendable, Equatable, Codable {
   public init(model: String, simulated: Bool, halfExtents: SIMD3<Double>, lens: Lens,
     gimbalRange: ClosedRange<Double>, fullStick: StickCalibration?, flightSeconds: Double,
     proven: Set<String> = [], cameraOffset: SIMD3<Double> = .zero,
-    speedCap: Double? = nil, wind: Double? = nil)
+    speedCap: Double? = nil, wind: Double? = nil,
+    outlineWidth: Double? = nil, outlineTolerance: Double? = nil)
   {
     configuredSpeed = speedCap
     residualWind = wind
@@ -172,7 +173,8 @@ public struct DroneProfile: Sendable, Equatable, Codable {
     self.model = model
     self.simulated = simulated
     self.halfExtents = halfExtents
-    if halfExtents == Self.neo2HalfExtents { outlineWidth = Self.neo2Width }
+    self.outlineWidth = outlineWidth
+    self.outlineTolerance = outlineTolerance
     self.lens = lens
     self.gimbalRange = gimbalRange
     self.fullStick = fullStick

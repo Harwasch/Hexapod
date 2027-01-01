@@ -316,7 +316,8 @@ struct SpinRoom: Sendable {
       }, keyframes: registered, launch: launch)
     scan.placementDepth = reference?.depth
     if let tap = reference?.depth, tap.pictureOnly,
-      profile.flatMap({SpinPictures.outline(tap,launch:launch,profile:$0)}) == nil {
+      profile.flatMap({ SpinPictures.outline(tap, launch: launch, profile: $0) }) == nil
+    {
       scan.placementDepth?.metres = tap.metres.map { _ in .nan }
     }
     return scan

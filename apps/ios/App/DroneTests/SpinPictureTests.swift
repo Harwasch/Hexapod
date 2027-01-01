@@ -55,45 +55,47 @@ import Testing
   #expect(profile.outlineWidth == nil)
   profile.outlineWidth = DroneProfile.neo2Width
   profile.outlineTolerance = 0.001
-  var d = try floorFrame(time:1,shift:0,reportedX:0,range:0.75).depth
+  var d = try floorFrame(time: 1, shift: 0, reportedX: 0, range: 0.75).depth
   d.camera.position.y = 0.75
   d.relativeError = 0.001
   // A 171 mm guard with both sides and their adjacent floor visible.
   for y in 42...54 {
     for x in 52...75 { d.metres[y * d.width + x] = 0.71 }
   }
-  let pad = Pose(position:[0,profile.halfExtents.y,0],rotation:testPose.rotation)
-  #expect(SpinPictures.outline(d,launch:pad,profile:profile) != nil)
-  for (x, value) in [(52,Float.nan), (63,0.60), (75,0.68)] {
+  let pad = Pose(position: [0, profile.halfExtents.y, 0], rotation: testPose.rotation)
+  #expect(SpinPictures.outline(d, launch: pad, profile: profile) != nil)
+  for (x, value) in [(52, Float.nan), (63, 0.60), (75, 0.68)] {
     var hidden = d
-    hidden.metres[46*d.width+x] = value
-    #expect(SpinPictures.outline(hidden,launch:pad,profile:profile) == nil)
+    hidden.metres[46 * d.width + x] = value
+    #expect(SpinPictures.outline(hidden, launch: pad, profile: profile) == nil)
   }
 }
 
 @Test func translatedPicturesReturnDepthButDoNotCertifyScale() throws {
-  var capture = SpinCapture(origin:0)
+  var capture = SpinCapture(origin: 0)
   for i in 0...4 {
     let x = Double(i) * 0.1
-    let f = CaptureFrame(index:i, timestamp:Double(i)*0.5,
-      transform:[1,0,0,x, 0,1,0,1, 0,0,1,0, 0,0,0,1],
-      intrinsics:[264,0,240,0,264,135,0,0,1],imageWidth:480,imageHeight:270,
-      trackingState:"normal",depth:nil)
+    let f = CaptureFrame(
+      index: i, timestamp: Double(i) * 0.5,
+      transform: [1, 0, 0, x, 0, 1, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1],
+      intrinsics: [264, 0, 240, 0, 264, 135, 0, 0, 1], imageWidth: 480, imageHeight: 270,
+      trackingState: "normal", depth: nil)
     var pixels = [UInt8]()
-    for j in 0..<(480*270) {
-      let u = (j % 480 + i*12)/3
-      var n = UInt32((j/480/3)*1024 + u)
+    for j in 0..<(480 * 270) {
+      let u = (j % 480 + i * 12) / 3
+      var n = UInt32((j / 480 / 3) * 1024 + u)
       n = (n ^ (n >> 7)) &* 0x9e37_79b9
       n = (n ^ (n >> 16)) &* 0x85eb_ca6b
       pixels.append(UInt8(n >> 24))
     }
-    try capture.append(f,luma:pixels)
+    try capture.append(f, luma: pixels)
   }
   var frames = SpinPictures.measure(capture.frames)
   let tap = try #require(frames.popLast())
   let z = tap.depth.metres.filter { $0 > 0 }.sorted()
   #expect(z.count >= 16)
-  if !z.isEmpty { #expect(abs(z[z.count/2] - 2.2) < 0.1) }
-  let checked = SpinPictures.registered(frames,placement:tap,launch:testPose,profile:testProfile)
+  if !z.isEmpty { #expect(abs(z[z.count / 2] - 2.2) < 0.1) }
+  let checked = SpinPictures.registered(
+    frames, placement: tap, launch: testPose, profile: testProfile)
   #expect(checked.allSatisfy { $0.depth.positionBound == nil })
 }

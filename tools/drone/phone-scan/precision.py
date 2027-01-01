@@ -18,6 +18,7 @@ def budget(
     outline=False,
     inward=None,
     shaft=False,
+    common=0,
 ):
     # The final view is the fixed placement view. Unknowns at each of the
     # other views are xyz and yaw (gravity known). Point xyz is a nuisance
@@ -94,6 +95,31 @@ def budget(
                 info[np.ix_(indices, indices)] += block[
                     :-3, :-3
                 ] - cross @ np.linalg.solve(block[-3:, -3:], cross.T)
+    if common:
+        assert inward and shaft
+        # Disjoint features within 10 cm of the pad centre in every view.
+        # No scale or point position is supplied as a measurement. Approximate
+        # tilt by placing these patches a quarter radius below the optical axis.
+        for j in range(common):
+            a = j * 2 * math.pi / common
+            point = np.array([0.1 * math.sin(a), -0.25 * inward, 0.1 * math.cos(a)])
+            block = np.zeros((dim + 3, dim + 3))
+            for n, (rot, pos) in enumerate(views):
+                u, v, w = rot @ (point - pos)
+                jac = np.zeros((3, dim + 3))
+                if n < count - 1:
+                    jac[:, 4 * n : 4 * n + 3] = -rot
+                    jac[:, 4 * n + 3] = [-w, 0, u]
+                jac[:, -3:] = rot
+                projection = np.array([[1, 0, -u / w], [0, 1, -v / w]]) * focal / (0.5 * w)
+                if lidar:
+                    projection = np.vstack([projection, [0, 0, 1 / (0.02 * w)]])
+                h = projection @ jac
+                block += h.T @ h
+            cross = block[:dim, -3:]
+            info[:dim, :dim] += block[:dim, :dim] - cross @ np.linalg.solve(
+                block[-3:, -3:], cross.T
+            )
     if outline:
         # Best case for the local pad sweep. See both guard tips in all
         # three pictures. Linearized fixed length constrains their x
@@ -164,7 +190,8 @@ if __name__ == "__main__":
                     budget(*scene, f, depth, inward=r, shaft=True)[1]
                     for r in [None, 1, 1.25, 1.5]
                 ]
-                print("shaft turn/1/1.25/1.5", scene, f, depth, rounded(results))
+                with_pad = budget(*scene, f, depth, inward=1.25, shaft=True, common=4)
+                print("shaft turn/1/1.25/1.5/4 tracks", scene, f, depth, rounded(results + [with_pad[1]]))
         for f in [52.8, 1414 / 7.5, 353.5, 1414]:
             for depth in [False, True]:
                 opened = budget(*scene, f, depth, False)
