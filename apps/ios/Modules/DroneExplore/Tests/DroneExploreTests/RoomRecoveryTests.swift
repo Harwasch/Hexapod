@@ -55,3 +55,23 @@ struct RoomRecoveryTests {
     #expect(!exposure.ready(time:1.6, yaw:0.02, pitch:0, speed:0.04))
   }
 }
+
+extension RoomRecoveryTests {
+  @Test func threeAttemptsPerPlaceAndCellEvenAcrossAHold() {
+    var tries = RoomAttempts()
+    let k = Key(1,3,-2)
+    for _ in 1...3 { #expect(tries.claim(k, from:.zero)) }
+    #expect(!tries.claim(k,from:[0.03,0,-0.02]))
+    #expect(tries.claim(Key(1,4,-2),from:.zero))
+    #expect(tries.claim(k,from:[0.5,0,0]))
+    #expect(!tries.claim(k,from:.zero))
+  }
+
+  @Test func waitingCannotBuyBackBatteryByRepeatingAPercentage() {
+    var clock = RoomClock()
+    #expect(clock.update(at:10, endurance:720, percent:50) == 216)
+    #expect(clock.update(at:11, endurance:720, percent:51) == 215)
+    #expect(clock.update(at:16, endurance:720, percent:nil) == 210)
+    #expect(clock.update(at:17, endurance:720, percent:40) == 144)
+  }
+}
