@@ -36,3 +36,11 @@ def test_owner_experiment_uses_only_temporary_copies(tmp_path):
     assert "confirmation?.encloses" in copies[0].read_text()
     assert "self.within(k.centre.flat)" in copies[0].read_text()
     assert 'env["TEST_CONFIRMED"] == "yes"' in copies[2].read_text()
+
+
+def test_full_prism_counts_faces_and_excludes_floor():
+    from column_report import requested
+    row = [0,0,0.032,0,0,0,0,0,0,0,0.16,0.16,0.16,1.32]
+    assert requested(row,[0,0.032,0]) == (range(-1,2),range(1,10),range(-1,2))
+    with pytest.raises(ValueError):
+        requested(row[:-1]+[0.001],[0,0.032,0])
