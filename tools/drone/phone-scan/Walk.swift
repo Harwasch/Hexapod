@@ -105,3 +105,46 @@ private func walk(_ name: String) async throws {
     print("lower", seed, ideal ? 1 : 0, checked ? 1 : 0)
   }
 }
+
+// Only score after measurement. Recover the exact render poses solely in
+// this test, independently render the stereo grid, and count optimistic
+// two-sigma endpoints. The fit and map never see this comparison.
+@Test func rangeAudit() async throws {
+  guard ProcessInfo.processInfo.environment["PHONE_RANGE"] == "1" else { return }
+  try await withThrowingTaskGroup(of: Void.self) { group in
+    for name in ["home", "factory", "ranch"] {
+      group.addTask {
+        var total = 0
+        var tooFar = 0
+        var noTruth = 0
+        var below = 0
+        var largest = 0.0
+        for seed in 1...18 {
+          let site = try Site(name, seed: UInt64(seed), layout: seed % 8)
+          let raw = site.padWalk()
+          let scan = try site.finishWalk(raw, pictures: true)
+          let rendered = try stressed(raw, world: site.world, b: 0)
+          for (measured, physical) in zip(scan.keyframes, rendered.keyframes) {
+            let d = measured.depth
+            let reference = site.world.depth(
+              camera: physical.depth.camera, width: d.width, height: d.height)
+            for j in d.metres.indices where d.metres[j] > 0 {
+              total += 1
+              let z = Double(d.metres[j])
+              let truth = Double(reference.metres[j])
+              guard truth > 0 && truth.isFinite else {
+                noTruth += 1
+                continue
+              }
+              if z * (1 - 2 * d.relativeError) > truth { tooFar += 1 }
+              if z * (1 + 2 * d.relativeError) < truth { below += 1 }
+              largest = max(largest, z * (1 - 2 * d.relativeError) - truth)
+            }
+          }
+        }
+        print("range-check", name, total, tooFar, below, noTruth, largest)
+      }
+    }
+    try await group.waitForAll()
+  }
+}

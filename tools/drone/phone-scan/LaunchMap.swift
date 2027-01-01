@@ -168,3 +168,19 @@ private func measure(_ scan: SpinScan, space: ScanSpace) async throws -> (Int, B
   bare.measurePlacement(d, floor: 0)
   #expect(bare.pad.isEmpty)
 }
+
+@Test func scaleCannotCertifyStereoEndpoints() throws {
+  // A dense patch at a plausible distance can still be matched to the
+  // background. Even exact pose and scale do not bound this error.
+  var d = try floorFrame(time: 1, shift: 0, reportedX: 0, range: 0.75).depth
+  d.camera.position.y = 0.75
+  d.positionBound = 0
+  let cell = Key(World(0, 0.32, 0))
+  #expect(CellProof(d, error: 0, ranges: nil).covers(cell, allowRanges: false))
+  d.pictureOnly = true
+  #expect(!CellProof(d, error: 0, ranges: nil).covers(cell, allowRanges: false))
+  let w = SimulatedWorld(home: 1)
+  var v = Volume(space: w.space, launch: w.launch.position)
+  v.measurePlacement(d, floor: 0)
+  #expect(v.pad.isEmpty)
+}
