@@ -45,7 +45,7 @@ import Testing
   f.budget = 145
   let held = f.step(0)
   #expect(held.reason == .battery && held.landing && held.action == .none)
-  #expect(held.helpReason == .landingSiteUnverified)
+  #expect(held.helpReason == .somethingBelow)
   f.budget = 0
   #expect(f.step(4).action == .none)
   f.telemetry.batteryPercent = 20
@@ -172,7 +172,7 @@ import Testing
       // One second between samples always permits the next ordinary request.
       if reserve {
         #expect(d.action == .land && d.landing && d.sticks == .neutral, "trial \(trial)")
-        if !clear { #expect(d.helpReason == .landingSiteUnverified) }
+        if !clear { #expect(d.helpReason == .landingSiteUnverified || d.helpReason == .somethingBelow) }
         break
       }
     }

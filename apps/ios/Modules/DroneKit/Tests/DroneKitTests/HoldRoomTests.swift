@@ -6,13 +6,21 @@ import Testing
 private struct Hall: FreeSpace {
   var wall = 20.0, upwind = -20.0
   var clear = false, seen = 0.0, tight = false, roof = 4.0
+  /// Something low: solid, or only never seen. The map may know the floor.
+  var table: (from: Double, top: Double)?, floor: Double?, solid = false, spot: SIMD3<Double>?
   var ceiling: Double? { roof }
+  func ground(at: SIMD2<Double>) -> GroundEstimate? {
+    floor.map { GroundEstimate(height: $0, slope: 0, error: 0, seenAt: seen) }
+  }
+  func nearestLandingSpot(from p: SIMD3<Double>, halfExtents: SIMD3<Double>) -> SIMD3<Double>? { spot }
   func landingShaft(at p: SIMD3<Double>, halfExtents h: SIMD3<Double>) -> LandingShaft {
-    clear ? .clear(surfaceHeight: -1, seenAt: seen) : .unknown
+    if let spot, hypot(p.x - spot.x, p.z - spot.z) < 0.1 { return .clear(surfaceHeight: -1, seenAt: seen) }
+    return clear ? .clear(surfaceHeight: -1, seenAt: seen) : solid ? .blocked : .unknown
   }
   func freeTravel(from p: SIMD3<Double>, along u: SIMD3<Double>, halfExtents h: SIMD3<Double>,
     limit: Double) -> Double {
-    !(tight && h.x > 0.25) && min(p.x, p.x + u.x * limit) - h.x > upwind && max(p.x, p.x + u.x * limit) + h.x < wall ? limit : 0
+    if let table, min(p.y, p.y + u.y * limit) - h.y < table.top, max(p.x, p.x + u.x * limit) + h.x > table.from { return 0 }
+    return !(tight && h.x > 0.25) && min(p.x, p.x + u.x * limit) - h.x > upwind && max(p.x, p.x + u.x * limit) + h.x < wall ? limit : 0
   }
 }
 
@@ -20,6 +28,7 @@ private struct Hall: FreeSpace {
 /// slide moves only the camera.
 private struct Flight {
   var f: Fixture, t = 0.0, x = 0.0, z = 0.0, v = 0.0, w = 0.0, yaw = 0.0, slid = 0.0, slide = 0.0
+  var y = 0.0, app: Double?
   var wind = 0.0, space = Hall(), lost = false, command = FlightGuardCore.OperatorCommand.none
   init(area: AreaProposal = rectangle()) {
     var profile = testProfile
@@ -37,10 +46,11 @@ private struct Flight {
     f.telemetry.attitude = [0, yaw, 0]
     f.pose.time = 1 + t
     f.pose.state = lost ? .lost : .locked
-    f.pose.body = Pose(position: [x + slid, 0, z], rotation: [0, -sin(yaw / 2), 0, cos(yaw / 2)])
+    f.telemetry.height = 1 + y
+    f.pose.body = Pose(position: [x + slid, y, z], rotation: [0, -sin(yaw / 2), 0, cos(yaw / 2)])
     f.pose.velocity = [v + slide, 0, w]
     let d = f.core.step(now: 1 + t, wish: wish, pose: f.pose, telemetry: f.telemetry, pictureAt: 1 + t,
-      space: space, appAt: 1 + t, command: command, returnSeconds: 0)
+      space: space, appAt: 1 + (app ?? t), command: command, returnSeconds: 0)
     command = .none
     // Full stick is 1 m/s and 1 rad/s here.
     v = wind + d.sticks.right * c + d.sticks.forward * s
@@ -104,9 +114,9 @@ private struct Flight {
       a.lost = gap > 0 && a.t > 4 && a.t.truncatingRemainder(dividingBy: 2) < gap
       if a.tick().action == .land { land = a.x }
     }
-    let end = a.x + wind * (1 / 0.35 + 0.25)
+    let end = a.x + wind * (1 / 0.25 + 1.5)
     // A second to see the wind and the way down are more than this room has.
-    if wall - 0.1 < wind * (1 / 0.35 + 0.25 + 1) { continue }
+    if wall - 0.1 < wind * (1 / 0.25 + 1.5 + 1) { continue }
     #expect(land != nil && end + 0.09 < wall, "wind \(wind) wall \(wall) gap \(gap): LAND \(land ?? -1) ends \(end)")
     // Not before the sum asks for it either: 0.14 to 0.32 m box and error, and
     // the drift known to within twice the 3 cm of both places after a second.
@@ -116,8 +126,8 @@ private struct Flight {
 
 /// One tick of outward speed, or a gust the hold can answer, lands nobody.
 @Test func holdRoomSurvivesAGustItCanAnswer() {
-  // The same gust for ever would carry a landing 3.4 s further.
-  for (wall, gust) in [(1.5, 0.15), (2.5, 0.25)] {
+  // The same gust for ever would carry a landing 5.5 s further.
+  for (wall, gust) in [(2.0, 0.15), (3.0, 0.25)] {
     var a = Flight()
     a.space.wall = wall
     while a.t < 30 {
@@ -154,7 +164,7 @@ private struct Flight {
       if abs(a.t - 1) < 0.01 { a.command = .stop }
       // A whole count, so the controller and the camera agree on it.
       a.wind = a.t > 7.5 && a.t < 9.47 ? 0.1 : 0
-      a.space.upwind = a.t < 9.47 ? a.x - 0.2 : what == .near || what == .vague ? -0.2 : -20
+      a.space.upwind = a.t < 9.47 ? a.x - 0.2 : what == .near || what == .vague ? -0.42 : -20
       if a.t > 9.47 {
         if what == .unsure { a.f.pose.confidence = 0.7 }
         if what == .vague { a.f.pose.error = 0.04 }
@@ -219,4 +229,133 @@ private struct Flight {
     d.add(t, [0.2 * (t < 8 ? t : 16 - t), 0, 0], error: 0.03)
   }
   #expect(d.drift.x < -0.15 && d.drift.x > -0.25, "\(d.drift)")
+}
+
+/// An aircraft that starts a landing late and takes any stick for a refusal.
+@Test(arguments: [0.3, 0.8, 1.3]) func holdRoomNoStickWhileALandMayStillStart(late: Double) {
+  for emergency in [true, false] {
+    var a = Flight(), first: Double?, asked = -1.0, sticks = 0
+    a.space.wall = 1.5
+    a.space.clear = !emergency
+    while a.t < 40, first.map({ a.t < $0 + 3 }) ?? true {
+      if a.t > 3 { a.wind = 0.06 }
+      if !emergency, abs(a.t - 6) < 0.01 { a.command = .land }
+      // The ground proof goes, so only the LAND itself forbids the sticks.
+      if first != nil { a.space.clear = false }
+      let t = a.t, d = a.tick()
+      if d.action == .land { first = first ?? t; asked = asked < 0 ? t : asked }
+      if asked >= 0, t - asked < late, d.sticks != .neutral { sticks += 1 }
+    }
+    #expect(first != nil && sticks == 0, "emergency \(emergency): LAND \(first ?? -1), \(sticks) sticks")
+  }
+}
+
+/// A shelf beside the way, air nobody has seen there, and a floor below the
+/// launch point all cost room. Air nobody has seen straight below does not.
+@Test func holdRoomSumsTheSlantedWayDown() {
+  func land(_ change: (inout Hall) -> Void) -> (off: Double, time: Double) {
+    var a = Flight()
+    change(&a.space)
+    while a.t < 60 {
+      if a.t > 3 { a.wind = 0.06 }
+      a.space.upwind = a.x - 0.2
+      if a.tick().action == .land { return (a.x, a.t) }
+    }
+    return (9, 60)
+  }
+  let free = land { $0.floor = -1 }, shelf = land { $0.floor = -1; $0.table = (0.7, -0.45) }
+  let wall = land { $0.floor = -1; $0.wall = 1 }, deep = land { $0.floor = -1.75; $0.wall = 1 }
+  let unseen = land { $0.floor = -1; $0.table = (-9, -0.45) }
+  let row = "free \(free) shelf \(shelf) wall \(wall) deep \(deep) unseen \(unseen)"
+  // On the way past the shelf's height nearly 3 s have gone by since LAND.
+  #expect(shelf.off + 0.06 * (1.5 + 0.5 / 0.25) + 0.1 < 0.7 && shelf.off < free.off - 0.1, "\(row)")
+  #expect(deep.off < wall.off - 0.1 && deep.off + 0.06 * (1.5 + 1.75 / 0.25) + 0.1 < 1, "\(row)")
+  #expect(unseen == free, "\(row)")
+}
+
+/// Never down on something it has seen below, even if the place is lost. It
+/// alarms with a reason of its own. Looking away proves nothing. A person's
+/// answer, the battery and the aircraft still bring it down.
+@Test func holdBelowNeverLandsOnWhatItSaw() {
+  enum End: CaseIterable { case none, answer, battery, aircraft, silent }
+  for end in End.allCases { for hidden in [false, true] {
+    var a = Flight(), land: Double?, told = 0, ticks = 0, still = 0
+    a.space.wall = 4
+    a.space.solid = true
+    while a.t < 30, land == nil {
+      if a.t > 3 { a.wind = 0.1 }
+      // Nobody can steer back, but a person's answer needs free sides.
+      a.space.upwind = a.t > 20 ? -20 : a.x - 0.2
+      if a.t > 12, hidden || end == .answer { a.space.solid = false }
+      if a.t > 20 {
+        switch end {
+        case .none: break
+        case .answer: a.command = .groundClear
+        case .battery: a.f.telemetry.batteryPercent = 5
+        case .aircraft: a.f.telemetry.landingDemanded = true
+        case .silent: a.app = a.app ?? a.t
+        }
+      }
+      let t = a.t, d = a.tick()
+      if t > 12, t < 20 { ticks += 1; if d.helpReason == .somethingBelow { told += 1 } }
+      if d.sticks == .neutral { still += 1 }
+      if d.action == .land { land = t }
+    }
+    let row = "\(end) hidden \(hidden): LAND \(land ?? -1) told \(told) of \(ticks) off \(a.x)"
+    #expect(told == ticks && ticks > 0, "\(row)")
+    #expect(end == .none || end == .silent ? land == nil : land.map { $0 > 20 } == true, "\(row)")
+  } }
+}
+
+/// With something below and no room left it goes to proved free ground.
+@Test func holdBelowGoesToProvedGround() {
+  var a = Flight(), land: Double?
+  a.space.wall = 1.5
+  a.space.solid = true
+  while a.t < 60, land == nil {
+    if a.t > 3 { a.wind = 0.06 }
+    a.space.upwind = -20
+    a.space.tight = a.t < 8
+    if a.t > 8 { a.space.spot = [-0.6, 0, 0] }
+    if a.tick().action == .land { land = a.x }
+  }
+  #expect(land.map { abs($0 + 0.6) < 0.12 } == true, "\(land ?? 9) at \(a.x)")
+}
+
+/// The wind dies while the aircraft ignores LAND. The emergency goes with it,
+/// unless a LAND was answered.
+@Test func holdRoomEndsTheEmergencyOnceItFits() {
+  for followed in [false, true] {
+    var a = Flight(), first: Double?, last = -1.0
+    a.space.wall = 1.1
+    while a.t < 60 {
+      a.wind = a.t > 3 && first.map({ a.t < $0 + 0.5 }) ?? true ? 0.1 : 0
+      a.space.upwind = first == nil ? a.x - 0.2 : -20
+      if let first, followed, a.t > first + 0.5, a.t < first + 1.2 { a.y = (a.t - first - 0.5) * -0.3 }
+      let t = a.t, d = a.tick()
+      if d.action == .land { first = first ?? t; last = t }
+      if let first, t > first + 25, !followed { #expect(!d.landing && !d.driftEmergency, "\(t)") }
+    }
+    let row = "followed \(followed): LAND \(first ?? -1) to \(last)"
+    #expect(first.map { followed ? last > 50 : last < $0 + 24 } == true, "\(row)")
+  }
+}
+
+/// An emergency that began over unseen ground stops asking once something
+/// shows up below, as long as the aircraft has not answered.
+@Test func holdBelowStopsAnUnansweredEmergency() {
+  for silent in [false, true] {
+    var a = Flight(), first: Double?, after = 0, told = 0
+    a.space.wall = 1.1
+    while a.t < 40, first.map({ a.t < $0 + 8 }) ?? true {
+      if a.t > 3, !silent { a.wind = 0.06 }
+      if a.t > 3, silent { a.app = 3 }
+      a.space.upwind = a.x - 0.2
+      a.space.solid = first != nil
+      let t = a.t, d = a.tick()
+      if d.action == .land { if first == nil { first = t } else { after += 1 } }
+      if d.helpReason == .somethingBelow { told += 1 }
+    }
+    #expect(first != nil && after == 0 && told > 150, "silent \(silent): \(first ?? -1) \(after) \(told)")
+  }
 }

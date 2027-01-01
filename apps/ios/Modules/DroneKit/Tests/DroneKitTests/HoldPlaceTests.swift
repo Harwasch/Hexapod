@@ -57,9 +57,11 @@ func holdPlaceWhileRefused(blocked: Bool, drift: Double) {
       let row = "\(event) \(blocked ? "blocked" : "noWayHome") \(phase) \(drift): \(far) LAND \(land ?? -1) leans \(leans) late \(late)"
       if attacks { print("HOLD", row) }
       // Most of it after the margins closed: that wait holds its place too.
-      #expect(far < 0.6 && leans > 15 && closed > 15, "\(row)")
+      // At 8 cm/s the slowest way down asks for LAND before they close.
+      let soon = event == .wall && drift > 0.07
+      #expect(far < 0.6 && leans > 15 && (closed > 15 || soon), "\(row)")
       // The descent goes on drifting. It must still end short of the wall.
-      if event == .wall { #expect(far + drift * 3.2 + 0.14 < 1, "\(row)") }
+      if event == .wall { #expect(far + drift * 5.5 + 0.14 < 1, "\(row)") }
       if event == .lost { #expect(late == 0 && land != nil && land! < 20, "\(row)") }
       if event == .person && drift > 0.05 { #expect(late == 0 && land != nil, "\(row)") }
     }
