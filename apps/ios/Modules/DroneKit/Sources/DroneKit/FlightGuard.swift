@@ -982,7 +982,9 @@ public struct FlightGuardCore: Sendable {
     for actual in measured {
       let v = actual.length
       if v > 0 {
-        if v > 0.03 && (turning || (speed > 0 && (actual * direction).sum() < v * cos(0.1))) {
+        // Without a planned move the sweep below covers a turn in any direction.
+        let calm = profile.simulated && speed == 0 ? (leant ? 0.25 : 0.1) : 0.03
+        if v > calm && (turning || (speed > 0 && (actual * direction).sum() < v * cos(0.1))) {
           blocked = true
         }
         let distance = stop(v)
@@ -1231,9 +1233,15 @@ public struct FlightGuardCore: Sendable {
     let lower = profile.simulated ? max(profile.gimbalRange.lowerBound, -55 * Double.pi / 180) : profile.gimbalRange.lowerBound
     let pitch = inspecting ? inspectionPitch : wish.gimbalPitch.map { min(profile.gimbalRange.upperBound, max(lower, $0)) }
 
-    // A planned turn waits meanwhile. Nine centimetres of slow drift that the
-    // controller reads as zero would cost the position its proof.
-    if speed == 0, let back = holdBack(.explorer, pitch: pitch) { return back }
+    // Nine centimetres of slow drift that the controller reads as zero would
+    // cost the position its proof, so a planned turn steers back as well. Slow
+    // enough that the heading is off by 0.1 rad at most when the sticks act.
+    let turn = coarse || wanted != nil || wish.phase == .hover ? 0 : min(1, max(-1, wish.turn / full.turn)) * pose.confidence
+    if speed == 0, var back = holdBack(.explorer, pitch: pitch) {
+      let most = 0.1 / reaction / full.turn
+      back.sticks.turn = min(most, max(-most, turn))
+      return back
+    }
 
     // Invert reaction*v + v²/(2*a) <= free. A common scale preserves the checked direction
     // when a single body axis saturates.
@@ -1246,7 +1254,6 @@ public struct FlightGuardCore: Sendable {
     let bodyMotion = body.rotation.boundedVelocity(direction, speed: min(speed, allowed))
     let scaled = bodyMotion / SIMD3(full.right, full.up, full.forward)
     let axes = scaled / max(1, scaled.max(), -scaled.min())
-    let turn = coarse || wanted != nil || wish.phase == .hover ? 0 : min(1, max(-1, wish.turn / full.turn)) * pose.confidence
     return Decision(reason: wanted ?? .explorer,
       sticks: Sticks(right: axes.x, up: axes.y, forward: -axes.z, turn: turn),
       gimbalPitch: wanted == nil ? pitch : nil, landing: seeking != nil)

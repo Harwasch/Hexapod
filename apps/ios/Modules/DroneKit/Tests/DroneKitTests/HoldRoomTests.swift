@@ -341,6 +341,20 @@ private struct Flight {
   }
 }
 
+/// A planned turn goes on while the hold leans on a draught.
+@Test func holdRoomTurnsWhileItHolds() {
+  for wind in [0.0, 0.025, 0.04] {
+    var a = Flight(), leans = 0, far = 0.0
+    while a.t < 13 {
+      if a.t > 3 { a.wind = wind }
+      let d = a.tick(a.t > 5 ? .init(phase: .turn, turn: 0.8) : .init(phase: .hover))
+      if d.sticks.right != 0 || d.sticks.forward != 0 { leans += 1 }
+      far = max(far, hypot(a.x, a.z))
+    }
+    #expect(a.yaw > 1.5 && far < 0.12 && (leans > 0) == (wind > 0), "wind \(wind): \(a.yaw) rad, \(far) m, \(leans)")
+  }
+}
+
 /// An emergency that began over unseen ground stops asking once something
 /// shows up below, as long as the aircraft has not answered.
 @Test func holdBelowStopsAnUnansweredEmergency() {
