@@ -115,10 +115,11 @@ enum GroundApproaches {
     {
       let profile = SimulatedWorld.profile
       guard (0...0.15).contains(age), fix.preciseCameraLock(age: age),
-        let camera = fix.camera, let y = pad?.height(at: .zero) else { return }
+        let brake = profile.fullStick?.braking, let camera = fix.camera,
+        let y = pad?.height(at: .zero) else { return }
       let centre = SIMD3(0, y, 0)
       let width = sqrt((profile.halfExtents * profile.halfExtents).sum()) + 0.08
-        + fix.sweepBound(age: age, speed: 0, braking: profile.fullStick!.braking,
+        + fix.sweepBound(age: age, speed: 0, braking: brake,
           wind: profile.wind) + 0.05 + bound
       minWidth = min(minWidth, width)
       maxWidth = max(maxWidth, width)
