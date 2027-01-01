@@ -60,7 +60,7 @@ private func room() -> Survey {
   #expect(s.volume.state(key) == .free)
 }
 
-@Test func warningNeedsAnIndependentThroughRay() {
+@Test func pointRaysCannotProveAWholeWarningFootprint() {
   var s = room()
   let k = Key(Point(0.08, 1.08, -0.88))
   s.observe(sample(1, x: 0.08, z: 0, possible: 0.96))
@@ -83,12 +83,12 @@ private func room() -> Survey {
   ray.time += 1
   ray.relativeError = 0.08
   s.observe(ray)
-  #expect(s.possible[k] == nil)
+  #expect(s.possible[k] != nil)
   #expect(s.volume.state(k) == .unknown)
   #expect(s.volume.state(Key(Point(0.08, 1.08, -1.52))) == .unknown)
   ray.time += 1
   s.observe(ray)
-  #expect(s.volume.state(k) == .free)
+  #expect(s.volume.state(k) == .unknown)
 }
 
 @Test func unrelatedEdgesInOneCellCannotConfirmEachOther() {
@@ -120,4 +120,83 @@ private func room() -> Survey {
       #expect(s.possible[k] != nil)
     }
   }
+}
+
+@Test func aRayBesideAThinObjectCannotDismissItsWarning() {
+  let centre = Point(0.08, 1.04, -0.88)
+  let key = Key(centre)
+  // 35 mm leg, 20 mm pole, 8 mm cord, 12 mm shelf edge. Test the
+  // lateral offsets at which a background return really can pass.
+  for (radius, axis) in [(0.0175, 0), (0.010, 0), (0.004, 0), (0.006, 1)] {
+    for mm in -100...100 {
+      let offset = Double(mm) / 1000
+      guard abs(offset) > radius else { continue }
+      for (bound, shift, jump) in [
+        (0.0, 0.0, 0.0), (0.05, 0.03, 0.0), (0.12, 0.10, 0.0), (0.12, 0.0, 0.10),
+      ] {
+        var s = room()
+        var hint = sample(1, x: 0.08, z: 0, possible: 1.88)
+        hint.camera.position = centre + Point(0, 0, 1.88)
+        hint.camera.position[axis] += jump
+        hint.positionBound = bound
+        s.observe(hint)
+        var ray = sample(11, x: 0.08, z: 2.59)
+        ray.camera.position = centre + Point(0, 0, 1.28)
+        ray.camera.position[axis] += offset - shift
+        ray.positionBound = bound
+        ray.relativeError = 0.05
+        s.observe(ray)
+        ray.time += 1
+        s.observe(ray)
+        #expect(s.volume.state(key) == .unknown)
+        #expect(s.volume.state(Key(hint.camera.position - Point(0, 0, 1.88))) == .unknown)
+      }
+    }
+  }
+}
+
+@Test func solidEvidenceDoesNotLetGrazingRaysBypassAWarning() {
+  for confirm in [true, false] {
+    var s = room()
+    let k = Key(Point(0.14, 1.08, -0.88))
+    s.observe(sample(1, x: 0.14, z: 0, possible: 0.96))
+    if confirm {
+      var again = sample(2, x: 0.14, z: 0, possible: 1.18)
+      again.camera.position.z += 0.22
+      s.observe(again)
+    } else {
+      var neighbour = sample(2, x: 0.03, z: 1.16)
+      neighbour.positionBound = 0.10
+      neighbour.relativeError = 0.03
+      s.observe(neighbour)
+    }
+    #expect(s.volume.state(k) == .solid)
+    for i in 3...5 { s.observe(sample(Double(i), x: 0.03, z: 3)) }
+    #expect(s.volume.state(k) == .solid)
+  }
+}
+
+@Test func aWarningAlsoWithholdsNewCoarseAir() {
+  let world = SimulatedWorld()
+  var clear = room()
+  clear.volume.atlas = SurveyGrid(world.space)
+  var held = clear
+  let p = Point(0.02, 1.08, 0)
+  for i in 0..<3 {
+    let w = 64, h = 36
+    var view = DepthView(
+      time: Double(i + 1), width: w, height: h, metres: .init(repeating: 0, count: w * h),
+      lens: SimulatedWorld.lens,
+      camera: SimulatedWorld.pose(at: Point(0, 1.1, 1.5 - 0.45 * Double(i)), yaw: 0),
+      relativeError: 0.01)
+    view.positionBound = 0.01
+    view.clearRanges = .init(
+      metres: .init(repeating: 6, count: w * h), confidence: .init(repeating: 0.95, count: w * h))
+    view.possibleObstacles = .init(repeating: 0, count: w * h)
+    clear.observe(view)
+    if i == 0 { view.possibleObstacles?[18 * w + 32] = 1.5 }
+    held.observe(view)
+  }
+  #expect(clear.volume.open(Key(p), lifting: false))
+  #expect(!held.volume.open(Key(p), lifting: false))
 }
