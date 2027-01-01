@@ -113,3 +113,26 @@ it.each([false, true])(
     });
   },
 );
+
+it("binds both directions to the opening's device timestamp", async () => {
+  const opening = { ...question, opening: "door" as const, pictureMs: 555 };
+  const board = { ...state, areas: { ...areas, question: opening } };
+  const { offer } = decode(board);
+  if (!offer) throw Error("Missing opening");
+  for (const pictureMs of [undefined, -1, NaN]) {
+    expect(() =>
+      decode({ ...state, areas: { ...areas, question: { ...opening, pictureMs } } }),
+    ).toThrow();
+  }
+  expect(() => decode({ ...board, answer })).toThrow();
+  const post = vi
+    .fn<typeof fetch>()
+    .mockResolvedValue(
+      Response.json({ answer: { ...answer, pictureMs: 556 }, won: true, phoneDecided: false }),
+    );
+  vi.stubGlobal("fetch", post);
+  await expect(sendAnswer("a", "b", offer, "scan", new AbortController().signal)).rejects.toThrow();
+  const body = post.mock.calls[0]![1]?.body;
+  if (typeof body !== "string") throw Error("Missing JSON body");
+  expect(JSON.parse(body)).toEqual({ ...answer, pictureMs: 555 });
+});

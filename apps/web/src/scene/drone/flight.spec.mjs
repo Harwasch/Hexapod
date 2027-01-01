@@ -158,6 +158,46 @@ const button = (tab, choice) => card(tab).getByRole("button", { name: choice });
 for (const phone of [false, true]) {
   test.describe(phone ? "phone" : "desktop", () => {
     test.use(phone ? { viewport: { width: 390, height: 844 }, isMobile: true } : {});
+    test("opening · ask before crossing", async ({ page }) => {
+      await flight(page, ["--frames", "31", "--site", "door", "--question"], async (phoneId) => {
+        const shot = async (name) => {
+          if (out)
+            await page.screenshot({
+              path: out + "/door-" + name + (phone ? "-phone" : "") + ".png",
+            });
+        };
+        const pick = button(page, "Scan it too");
+        await expect(card(page)).toHaveAccessibleName("Scan the next room too?");
+        await expect(card(page).locator("img")).toBeVisible();
+        await expect(pick).toBeEnabled();
+        await expect(page.locator("[data-lit]")).toBeVisible();
+        await shot("question");
+        const tap = page.waitForRequest("**/answer");
+        await pick.click();
+        await receipt(page, "Sent · Scan it too");
+        const request = await tap;
+        const data = { ...request.postDataJSON(), questionId: phoneId };
+        expect(data.pictureMs).toBeGreaterThan(0);
+        const url = new URL(request.url());
+        url.port = String(port);
+        const decision = await page.request.post(url.href, { data });
+        expect(decision.ok()).toBe(true);
+        await receipt(page, "Waiting · Room 2");
+        await shot("waiting");
+        const refusal = await page.request.post(url.href, {
+          data: { ...data, passage: "cantFit" },
+        });
+        expect(refusal.ok()).toBe(true);
+        await receipt(page, "Can't fit through this door");
+        await shot("cant-fit");
+        await expect(page.locator("[data-area=found]")).toHaveCount(1);
+        await expect(page.getByRole("region", { name: "Left over" })).toBeVisible({
+          timeout: 36000,
+        });
+        await expect(page.locator(".mission-left li")).toHaveText("Room 2");
+        await shot("left-over");
+      });
+    });
     if (phone)
       test("framing before a mission", async ({ page }) => {
         await flight(page, ["--frames", "19"], async () => {

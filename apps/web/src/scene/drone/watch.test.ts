@@ -28,6 +28,7 @@ const offer: Offer = {
 };
 const state = {
   phoneDecided: false,
+  openings: [],
   now: 1,
   sequence: 1,
   zones: [zone],
@@ -50,6 +51,32 @@ beforeEach(() => {
   stop = watch("place", "scan", flight, (b) => {
     board = b;
   });
+});
+
+it("marks waiting offline and clears the old door when a new battery starts", async () => {
+  const drone = flight.latest!.drone;
+  const waiting = {
+    target: "a",
+    opening: "door" as const,
+    name: "Room 2",
+    state: "waiting" as const,
+  };
+  try {
+    read.mockResolvedValueOnce({ ...state, now: 1001, sequence: 80, openings: [waiting] });
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(board?.passage).toEqual(waiting);
+    read.mockRejectedValueOnce(Error("offline"));
+    await vi.advanceTimersByTimeAsync(1050);
+    expect(board?.status).toBe("Offline");
+    drone.leg = 1;
+    read.mockResolvedValue({ ...state, now: 5010, leg: 1, sequence: 0, offer: undefined });
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(board?.passage).toBeUndefined();
+    expect(board?.question).toBeUndefined();
+    expect(board?.zones).toEqual(state.zones);
+  } finally {
+    drone.leg = 0;
+  }
 });
 afterEach(() => {
   stop();
@@ -236,4 +263,42 @@ it("shows the outcome when a closed question's answer arrives separately", async
   });
   await vi.advanceTimersByTimeAsync(1100);
   expect(board?.receipt).toMatchObject({ choice: "scan", phoneDecided: true });
+});
+
+it("never accepts a frame from another doorway and lists only outstanding yeses on landing", async () => {
+  const drone = flight.latest!.drone;
+  const door = { ...offer, opening: "door" as const, pictureMs: 900, id: "b" };
+  flight.frames = [{ version: 1, deviceMs: 890, class: "keyframe", drone }] as Flight["frames"];
+  const requested = {
+    target: "a",
+    opening: "door" as const,
+    name: "Room 2",
+    state: "waiting" as const,
+  };
+  try {
+    read.mockResolvedValueOnce({ ...state, offer: door, now: 1100 });
+    await vi.advanceTimersByTimeAsync(1150);
+    expect(board?.question?.status).toBe("Picture unavailable");
+    board?.question?.answer("scan");
+    expect(send).not.toHaveBeenCalled();
+    read.mockResolvedValueOnce({ ...state, offer: undefined, now: 2200, openings: [requested] });
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(board?.passage).toEqual(requested);
+    const refused = { ...requested, state: "cantFit" as const };
+    read.mockResolvedValueOnce({
+      ...state,
+      offer: undefined,
+      now: 3200,
+      openings: [refused, { ...requested, target: "other", state: "entered" as const }],
+    });
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(board?.passage).toEqual(refused);
+    expect(board?.leftOver).toBeUndefined();
+    drone.flight = "grounded";
+    await vi.advanceTimersByTimeAsync(260);
+    expect(board?.leftOver).toEqual([refused]);
+  } finally {
+    drone.flight = "flying";
+    flight.frames = [];
+  }
 });
