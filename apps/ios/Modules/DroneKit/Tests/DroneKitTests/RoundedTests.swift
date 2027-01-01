@@ -73,16 +73,34 @@ private func packet(_ height: Int16 = 10, forward: Int16 = 0, right: Int16 = 0,
   }
 }
 
+/// 15 cm used to end the place. Charged and steady it no longer does, but at
+/// 1 cm poses it lies above the 12 cm limit and must stop every motion.
+@Test func roundedSteadyGapStopsMotionWithoutLanding() {
+  for gap in [0.15, -0.15] {
+    var f = Fixture()
+    f.prime()
+    for i in 0...400 {
+      let t = Double(i) / 10
+      f.pose.body?.position.y = gap * min(1, t / 3)
+      let d = f.step(t)
+      #expect(d.action == .none && d.reason != .stale)
+      if t > 3 { #expect(d.sticks == .neutral && d.reason == .blocked) }
+    }
+  }
+}
+
 @Test func roundedPersistentErrorsDoNotRebase() throws {
   for fault in 0...4 {
-    var f = Fixture()
+    var long = testProfile
+    long.flightSeconds = 2400
+    var f = Fixture(core: testCore(long))
     f.prime()
     f.pose.velocity = .zero
     f.pose.velocityError = 0.01
     var alarm: Double?
-    for i in 0...1200 {
+    for i in 0...1800 {
       let t = Double(i) / 10
-      let drift = Int16((t / 30).rounded())
+      let drift = Int16((t / 60).rounded())
       f.telemetry = try packet(fault == 2 ? 10 + drift : 10, yaw: fault == 3 ? 140 : 0,
         order: UInt64(i + 1))
       switch fault {
@@ -99,7 +117,7 @@ private func packet(_ height: Int16 = 10, forward: Int16 = 0, right: Int16 = 0,
       }
     }
     #expect(alarm != nil, "fault \(fault)")
-    if fault == 2 { #expect((alarm ?? 0) > 74) }
+    if fault == 2 { #expect((alarm ?? 0) > 89) }
   }
 }
 
@@ -357,4 +375,18 @@ private func packet(_ height: Int16 = 10, forward: Int16 = 0, right: Int16 = 0,
   let peak = max(0.6, testProfile.speedCap) + testProfile.wind
   #expect(b.change(0.08, testProfile) == peak)
   #expect(b.change(0.32, testProfile) == 2 * peak)
+}
+
+/// Sway to both sides is no bias. The same size to one side is.
+@Test func roundedBiasRestartsWithEveryChangeOfSign() {
+  for oneSided in [false, true] {
+    var watch = BiasWatch()
+    var kept = true
+    for i in 0...400 {
+      let t = Double(i) / 20
+      let side = oneSided || Int(t / 1.5) % 2 == 0 ? 0.02 : -0.02
+      kept = watch.accepts(motion: t, fix: t, height: side, yaw: 0, velocity: .zero) && kept
+    }
+    #expect(kept == !oneSided)
+  }
 }

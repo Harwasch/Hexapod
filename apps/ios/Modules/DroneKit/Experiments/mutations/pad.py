@@ -1,4 +1,5 @@
 from pathlib import Path
+import flights
 import os, sys, shutil, subprocess
 base=Path.cwd()
 work=base/'.swift-scratch/join-pad'
@@ -6,14 +7,24 @@ work.mkdir(parents=True,exist_ok=True)
 for item in ('Sources','Tests'):shutil.copytree(item,work/item,dirs_exist_ok=True)
 shutil.copy('Package.swift',work)
 os.chdir(work)
-names=[]
+# A mutation whose text is gone fails by its own name. The others still run.
+missing=[]
+class Names(list):
+ gone=None
+ def append(self,name):
+  if Names.gone is not None:
+   missing.append(name)
+   print(name,'TEXT NOT FOUND',Names.gone[:90],flush=True)
+   Names.gone=None
+  else: super().append(name)
+names=Names()
 def sub(old,new):
  global code
- assert code.count(old)==1,old
- code=code.replace(old,new)
+ if code.count(old)==1: code=code.replace(old,new)
+ else: Names.gone=old
 def change(name,old,broken):
- names.append(name)
  sub(old,'(padMutation == "'+name+'" ? ('+broken+') : ('+old+'))')
+ names.append(name)
 def omit(name,expr):change(name,expr,'true')
 def flip(name,expr):change(name,expr,'false')
 source=Path('Sources/DroneKit/LandingView.swift')
@@ -94,21 +105,6 @@ omit('corridor','space.freeTravel(from: from, along: direction, halfExtents: swe
 omit('momentum','(v * direction).sum() >= v.length * cos(0.1)')
 omit('brake','stopping <= distance')
 source.write_text(code+'\nlet padMutation = ProcessInfo.processInfo.environment["PAD_MUTATION"] ?? ""\n')
-if 'prep' in sys.argv: print(len(names));sys.exit()
-cmd=['swift','test','--jobs','4','--disable-sandbox','--no-parallel','--scratch-path',str(work/'.swift-scratch/DroneKit'),'--filter','stationaryStop|mapAlone|inspectSlowly|oneBounded|explorerCanRevoke|Late|lateReturn|recheckEvery|matchBinds|arrivalsAfter|refuseIncomplete|padProof|padLook|routeSafety|missingRoute|driftMust|approachKeeps|sharedReturn|oneFinal|recoveryPrecedes|lowOnly|roundedBlock']
-survivors=[]
-for name in ['control']+names:
- if len(sys.argv)>1 and name!='control' and name not in sys.argv[1:]: continue
- log=work/(name+'.log')
- with log.open('w') as out:
-  result=subprocess.run(cmd,stdout=out,stderr=subprocess.STDOUT,env={**os.environ,'PAD_MUTATION':name})
- if name=='control':
-  print('control',result.returncode,log.read_text()[-400:],flush=True)
-  assert not result.returncode and 'stationaryStopOverEarlierShapeNeedsALiveLook() passed' in log.read_text()
-  cmd.append('--skip-build')
-  continue
- fails=[line for line in log.read_text().splitlines() if 'recorded an issue' in line]
- if not result.returncode or not fails:survivors.append(name)
- print(name, 'KILLED' if fails else 'SURVIVED' if not result.returncode else 'BUILD ERROR',fails[0][:94] if fails else '',flush=True)
-print('survivors',survivors,flush=True)
-sys.exit(bool(survivors))
+if 'prep' in sys.argv: print(len(names),'not found',missing);sys.exit(bool(missing))
+tests='stationaryStop|mapAlone|inspectSlowly|oneBounded|explorerCanRevoke|Late|lateReturn|recheckEvery|matchBinds|arrivalsAfter|refuseIncomplete|padProof|padLook|routeSafety|missingRoute|driftMust|approachKeeps|sharedReturn|oneFinal|recoveryPrecedes|lowOnly|roundedBlock'
+flights.run(work,'PAD_MUTATION',names,lambda name:tests,'stationaryStopOverEarlierShapeNeedsALiveLook()',missing)

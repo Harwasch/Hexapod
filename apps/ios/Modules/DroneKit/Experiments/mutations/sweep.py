@@ -1,17 +1,30 @@
 from pathlib import Path
+import flights
 import os, sys, shutil, subprocess
 work=Path.cwd()/'.swift-scratch/join-sweep'
 work.mkdir(parents=True,exist_ok=True)
 for item in ('Sources','Tests'):shutil.copytree(item,work/item,dirs_exist_ok=True)
 shutil.copy('Package.swift',work)
 os.chdir(work)
-names=[]
+# A mutation whose text is gone fails by its own name. The others still run.
+missing=[]
+class Names(list):
+ gone=None
+ def append(self,name):
+  if Names.gone is not None:
+   missing.append(name)
+   print(name,'TEXT NOT FOUND',Names.gone[:90],flush=True)
+   Names.gone=None
+  else: super().append(name)
+names=Names()
 base=Path('Sources/DroneKit')
 sources={p:p.read_text() for p in [base/(n+'.swift') for n in ['FlightGuard','ReadingBounds','CameraTravel','Seams']]}
 def edit(name,expr,broken):
+ keys=[p for p,s in sources.items() if s.count(expr)]
+ if len(keys)!=1 or sources[keys[0]].count(expr)!=1: Names.gone=expr
  names.append(name)
- key,=[p for p,s in sources.items() if expr in s]
- assert sources[key].count(expr)==1,(name,expr)
+ if name in missing: return
+ key=keys[0]
  sources[key]=sources[key].replace(expr,broken.replace('@','sweepMutation == "'+name+'"'))
 def change(name,expr,broken):
  edit(name,expr,'(@ ? ('+broken+') : ('+expr+'))')
@@ -61,24 +74,9 @@ change('confidence','min(cap, probe / pose.confidence)','probe / pose.confidence
 edit('shorten','for _ in 0..<14','for _ in 0..<(@ ? 0 : 14)')
 for p,s in sources.items():p.write_text(s)
 with (base/'FlightGuard.swift').open('a') as f:f.write('\nlet sweepMutation = ProcessInfo.processInfo.environment["SWEEP_MUTATION"] ?? ""\n')
-if 'prep' in sys.argv: print(len(names));sys.exit()
-cmd=['swift','test','--jobs','4','--disable-sandbox','--no-parallel','--scratch-path',str(work/'.swift-scratch/DroneKit')]
-survivors=[]
-for name in ['control']+names:
- if len(sys.argv)>1 and name!='control' and name not in sys.argv[1:]: continue
- log=work/(name+'.log')
- group='rounded|cameraTravel'
- if name in ['naive','momentum','buffer','proof','hardware','confidence','shorten']:group='boxProbe|boxTerms|boxLasting|boxReal'
- if name=='control':group+='|box'
- with log.open('w') as out:
-  result=subprocess.run(cmd+['--filter',group],stdout=out,stderr=subprocess.STDOUT,env={**os.environ,'SWEEP_MUTATION':name})
- if name=='control':
-  print('control',result.returncode,log.read_text()[-400:],flush=True)
-  assert not result.returncode and 'roundedWitnessChargesAWholeDisagreement() passed' in log.read_text()
-  cmd.append('--skip-build')
-  continue
- fails=[line for line in log.read_text().splitlines() if 'recorded an issue' in line]
- if not result.returncode or not fails:survivors.append(name)
- print(name, 'KILLED' if fails else 'SURVIVED' if not result.returncode else 'BUILD ERROR',fails[0][:94] if fails else '',flush=True)
-print('survivors',survivors,flush=True)
-sys.exit(bool(survivors))
+if 'prep' in sys.argv: print(len(names),'not found',missing);sys.exit(bool(missing))
+def tests(name):
+ if name=='control': return 'rounded|cameraTravel|box'
+ if name in ['naive','momentum','buffer','proof','hardware','confidence','shorten']: return 'boxProbe|boxTerms|boxLasting|boxReal'
+ return 'rounded|cameraTravel'
+flights.run(work,'SWEEP_MUTATION',names,tests,'roundedWitnessRefusesAWholeDisagreement()',missing)

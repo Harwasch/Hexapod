@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import DroneKit
 
@@ -212,8 +213,8 @@ struct PadImage {
   #expect(f.step(0.2).landing)
 }
 
-private func lateReturn() -> Fixture {
-  var f = Fixture()
+private func lateReturn(_ core: FlightGuardCore = testCore()) -> Fixture {
+  var f = Fixture(core: core)
   f.prime()
   f.space.shaft = .unknown
   _ = f.step(0)
@@ -423,4 +424,69 @@ private func lateReturn() -> Fixture {
   #expect(home.reason == .battery && Float(home.sticks.right) < 0)
   f.telemetry.batteryPercent = 22
   #expect(f.step(1.6).sticks == .neutral)
+}
+
+/// The air is free everywhere. Only the confirmed area closes the way.
+@Test func sharedReturnKeepsEveryLegInsideTheConfirmedArea() {
+  for (shut, moves) in [(false, true), (true, false)] {
+    let pond = rectangle("pond", x: -1...1, z: shut ? 1.2...2 : 5...6)
+    var f = lateReturn(testCore(draft: testDraft(avoid: [pond])))
+    f.homeRoute = .init(time: 2.5, points: [[0.5, 0, 1.5], [0, 0, 1.5], [0, 0, 0]],
+      travelSeconds: 10, landingSeconds: 20)
+    let d = f.step(1.5)
+    #expect(d.reason == .battery && (d.sticks.forward < 0) == moves && (d.sticks == .neutral) != moves)
+  }
+}
+
+/// The picture proves the pad, but something now stands in the way down.
+@Test func mapAloneCanRefuseAPadThePictureCovers() {
+  for shaft: LandingShaft? in [nil, .blocked] {
+    var f = Fixture()
+    f.prime()
+    f.showPad = false
+    f.wish = .init(phase: .land)
+    f.space.shaft = shaft
+    var landed = false
+    for i in 0..<20 {
+      let t = Double(i) / 20
+      f.view = PadImage(time: t + f.offset).match()
+      landed = landed || f.step(t).action == .land
+    }
+    #expect(landed == (shaft == nil))
+  }
+}
+
+@Test func padProofNeedsASteepCamera() {
+  for (degrees, accepted) in [(50.0, true), (40.0, false)] {
+    let angle = degrees * .pi / 180
+    var image = PadImage(time: 2, position: [0, 0, 1 / tan(angle)])
+    image.centre = [0, -1, 0]
+    image.camera.rotation = [-sin(angle / 2), 0, 0, cos(angle / 2)]
+    #expect((image.match() != nil) == accepted, "\(degrees)")
+  }
+}
+
+/// The radio is silent for 0.6 s. The picture still holds the place, yet the
+/// pad below may not be called proved without the controller.
+@Test func staleAndHostileRadioProvesNoPad() {
+  for silent in [false, true] {
+    var f = Fixture(core: testCore(padPicture: .notConnected))
+    f.prime()
+    f.wish = .init(phase: .hover)
+    for i in 0..<12 { _ = f.step(Double(i) / 20) }
+    let d = f.step(1.15, .stop, motion: silent ? 0.55 : 1.15, at: 1.1)
+    #expect((d.action == .land) == !silent)
+  }
+}
+
+/// 60 s left, 40 s reserve and a way home of exactly 20 s.
+@Test func returnCostBoundaryIsInclusive() {
+  for (battery, due) in [(30.0, true), (31.0, false)] {
+    var f = Fixture()
+    f.prime()
+    f.wish = .init(phase: .hover)
+    f.budget = 20
+    f.telemetry.batteryPercent = .init(battery)
+    #expect((f.step(0).reason == .battery) == due, "\(battery)")
+  }
 }
