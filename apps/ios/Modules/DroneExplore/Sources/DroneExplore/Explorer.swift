@@ -42,6 +42,8 @@ public actor DroneExplorer: DroneExploring {
   private var exhaustion = Double.infinity
   private var lastOrder: UInt64?
   private var room: RoomFlight?
+  /// Simulation only. Wall names are relative to the launch heading.
+  public var roomHint: String? { room?.revised?.hint }
   private var survey: Survey?
   private var profile: DroneProfile?
   private var launch: Pose?

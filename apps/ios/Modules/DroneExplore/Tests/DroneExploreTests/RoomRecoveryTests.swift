@@ -162,3 +162,50 @@ extension RoomRecoveryTests {
     #expect(!RoomPass.canSweep(first: proposed, admitted: home + Point(-0.72, 0, 0)))
   }
 }
+
+extension RoomRecoveryTests {
+  @Test func aimKeepsTheCellAndAnIndependentWall() throws {
+    var wall = LandmarkField()
+    let p = Point(0, 1.26, 0)
+    for i in -5...5 {
+      for j in -3...3 {
+        wall.add(p + Point(Double(i) * 0.46, Double(j) * 0.36, -3))
+      }
+    }
+    let ray = Point(0, -0.86, -1.24)
+    func look(_ field: LandmarkField) -> RoomView? {
+      RoomLook.choose(
+        ray: ray, from: p, yaw: 0, pitch: 0, range: -1.3...0.6, field: field,
+        lens: SimulatedWorld.lens)
+    }
+    #expect(look(LandmarkField()) == nil)
+    let view = try #require(look(wall))
+    #expect(view.pitch > atan2(ray.y, -ray.z))
+    let support = RoomLook.separate(ray: ray, view: view, field: wall, lens: SimulatedWorld.lens)
+    #expect(support?.established == true)
+    #expect(RoomLook.separate(ray: -ray, view: view, field: wall, lens: SimulatedWorld.lens) == nil)
+  }
+
+  @Test func rangeMarginIsStrictAndRelativeToTheSurface() {
+    #expect(RoomLook.slack(distance: 0.714, surface: 1, bound: 0.108, relative: 0.089) < 1e-12)
+    #expect(RoomLook.slack(distance: 0.8, surface: 1, bound: 0.108, relative: 0.089) < 0)
+    #expect(RoomLook.slack(distance: 0.8, surface: 1.2, bound: 0.108, relative: 0.089) > 0)
+    #expect(RoomLook.probe(nil) == nil)
+    #expect(RoomLook.probe("0") == 0)
+    #expect(RoomLook.probe("10") == 0.1)
+    #expect(RoomLook.probe("30") == nil)
+    #expect(RoomLook.hint(yaw: -.pi / 2).contains("left"))
+    #expect(RoomLook.hint(yaw: .pi).contains("behind"))
+  }
+}
+
+extension RoomRecoveryTests {
+  @Test func wallAdviceRequiresRepeatedRefusalsOnOneWall() {
+    var shortage = RoomLook.Shortage()
+    #expect(shortage.update(yaw: 0, now: 1) == nil)
+    #expect(shortage.update(yaw: nil, now: 13) == nil)
+    #expect(shortage.update(yaw: 0, now: 14) == nil)
+    #expect(shortage.update(yaw: .pi / 2, now: 26) == nil)
+    #expect(shortage.update(yaw: .pi / 2, now: 38)?.contains("right wall") == true)
+  }
+}

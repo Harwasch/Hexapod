@@ -47,6 +47,10 @@ struct RoomPass {
   }
   private var nextBaseline = 0.0
   private let probeSpeed: Double
+  private let probeEnabled, joint: Bool
+  private var selectedLook: RoomView?
+  private var sparse = RoomLook.Shortage()
+  private(set) var hint: String?
   var clock = RoomClock()
   private var attempts = [Int: Int]()
 
@@ -68,8 +72,11 @@ struct RoomPass {
   }
 
   init(home: Point) {
-    let cm = Int(ProcessInfo.processInfo.environment["DRONE_HOLD_CM"] ?? "10") ?? 0
-    probeSpeed = [5, 10, 20].contains(cm) ? Double(cm) / 100 : 0
+    let env = ProcessInfo.processInfo.environment
+    let speed = RoomLook.probe(env["DRONE_HOLD_CM"])
+    probeEnabled = speed != nil
+    probeSpeed = speed ?? 0
+    joint = env["DRONE_ROOM_BASELINE"] != "1"
     pending = Self.walls(home: home)
   }
 
@@ -91,6 +98,7 @@ struct RoomPass {
   }
 
   mutating func interrupt(_ cause: Cause, now: Double) {
+    if cause != .unavailable { sparse = RoomLook.Shortage() }
     endBaseline(now: now, result: cause.rawValue)
     episodes.record(cause, at: now)
     shutter = RoomShutter()
@@ -123,7 +131,7 @@ struct RoomPass {
   private mutating func inspect(
     _ cause: Cause, missing: Point?, current: Point,
     yaw: Double, pitch: Double, field: LandmarkField, lens: Lens, range: ClosedRange<Double>,
-    now: Double, rate: Double, canHold: Bool
+    now: Double, rate: Double, canHold: Bool, alternatives: [Key] = [], camera: Point? = nil
   ) -> FlightWish {
     if episodes.active != cause {
       revisit = 0
@@ -135,7 +143,24 @@ struct RoomPass {
       revisit = now + 2.5
       look += 1
       looking = nil
-      if let missing, look % 2 == 1 {
+      selectedLook = nil
+      if joint, look % 2 == 1 {
+        let origin = camera ?? current
+        for k in alternatives.prefix(8) where attemptsAtCell.available(k, from: current) {
+          let ray = k.centre - origin
+          guard
+            let view = RoomLook.choose(
+              ray: ray, from: origin, yaw: yaw, pitch: pitch, range: range, field: field, lens: lens
+            ),
+            attemptsAtCell.claim(k, from: current)
+          else { continue }
+          selectedLook = view
+          looking = k
+          print("ROOM_PROBE", now, k.x, k.y, k.z, current.x, current.y, current.z)
+          print("ROOM_JOINT", now, k.x, k.y, k.z, view.yaw, view.pitch)
+          break
+        }
+      } else if !joint, let missing, look % 2 == 1 {
         let k = Key(missing)
         if attemptsAtCell.claim(k, from: current) {
           looking = k
@@ -147,6 +172,22 @@ struct RoomPass {
     }
     var direction = lastGood?.yaw ?? yaw
     var elevation = lastGood?.pitch ?? 0
+    if joint, let selectedLook, let k = looking {
+      let origin = camera ?? current
+      let view = RoomView(
+        node: -1, position: origin, yaw: selectedLook.yaw, pitch: selectedLook.pitch)
+      guard
+        RoomLook.separate(ray: k.centre - origin, view: view, field: field, lens: lens)?.established
+          == true,
+        RoomFlight.supports(view, from: origin, yaw: yaw, pitch: pitch, field: field, lens: lens),
+        RoomFlight.supports(view, from: current, yaw: yaw, pitch: pitch, field: field, lens: lens)
+      else { return .init(phase: .hover) }
+      let delta = wrapped(view.yaw - yaw)
+      let limit = min(0.25, rate)
+      return .init(
+        phase: abs(delta) > 0.04 ? .turn : .hover, turn: max(-limit, min(limit, delta)),
+        gimbalPitch: pitchCommand(view.pitch))
+    }
     if let missing = looking?.centre, (missing - current).length > 0.05 {
       let ray = missing - current
       direction = atan2(ray.x, -ray.z)
@@ -255,6 +296,12 @@ struct RoomPass {
         let d = k.centre - p
         return (d * fwd).sum() / max(0.01, d.length)
       }
+      let options =
+        joint && currentFits && (now >= revisit || episodes.active != cause)
+        ? gaps.filter {
+          RoomLook.likely($0, from: pose.camera?.position ?? p, room: planner, map: map)
+        }
+        .sorted { rank($0) > rank($1) } : []
       let key = gaps.max { rank($0) < rank($1) }
       let missing = key?.centre
       if let key { queuedGap = key }
@@ -265,7 +312,8 @@ struct RoomPass {
       if episodes.active != cause { print("ROOM_GAP", now, cause.rawValue, box, missing as Any) }
       return inspect(
         cause, missing: missing, current: p, yaw: yaw, pitch: pitch, field: field, lens: lens,
-        range: profile.gimbalRange, now: now, rate: rate, canHold: currentFits)
+        range: profile.gimbalRange, now: now, rate: rate, canHold: currentFits,
+        alternatives: options, camera: pose.camera?.position)
     }
     gapSince = nil
     let here = field.visible(from: p, yaw: yaw, pitch: pitch, lens: lens)
@@ -273,7 +321,8 @@ struct RoomPass {
       endBaseline(now: now, result: "landmarks")
       let action = episodes.record(.landmarks, at: now)
       if action == .returning {
-        reason = "retrace failed"
+        if joint { hint = RoomLook.hint(yaw: yaw) }
+        reason = hint ?? "retrace failed"
         return nil
       }
       // No translation or yaw on a blind bearing, even for a retrace.
@@ -316,6 +365,10 @@ struct RoomPass {
       reason = "settle launch"
       return hold
     }
+    // Rehearse a level transit as well as the requested photograph.
+    // With stereo live, tipping down in transit can draw a floor band
+    // across the launch columns before reaching a second station.
+    let levelTransit = joint && completed.isEmpty && pass == 1
     func rejected(_ v: RoomView, footprint: Point? = nil) -> String? {
       let checkBox = footprint ?? box
       let q = v.position
@@ -343,6 +396,13 @@ struct RoomPass {
           RoomView(node: -1, position: p, yaw: v.yaw, pitch: v.pitch), from: p, yaw: yaw,
           pitch: pitch, field: field, lens: lens)
       else { return "landmarks" }
+      if levelTransit && delta.length > 0.09 {
+        let level = RoomView(node: -1, position: q, yaw: v.yaw, pitch: 0)
+        guard profile.gimbalRange.contains(0),
+          RoomFlight.supports(level, from: p, yaw: yaw, pitch: pitch, field: field, lens: lens),
+          RoomFlight.supports(v, from: q, yaw: v.yaw, pitch: 0, field: field, lens: lens)
+        else { return "landmarks" }
+      }
       return nil
     }
     // Prove a complete triangle on every sample, even when coming back.
@@ -369,7 +429,7 @@ struct RoomPass {
       }
       return true
     }
-    if !testedLaunch, let latest, (0...0.5).contains(now - latest.time) {
+    if probeEnabled, !testedLaunch, let latest, (0...0.5).contains(now - latest.time) {
       testedLaunch = true
       print("ROOM_RANGE_CHECK", now, probeSpeed, box.x, box.y)
       // Use one missing launch range on an actual tracked bearing. Hold
@@ -463,6 +523,7 @@ struct RoomPass {
         // Keep adjacent aims on one heading. For a poor wall, widen
         // the bearing or back up before trying the next heading.
         var rejects = [String: Int]()
+        var unsupported: Double?
         let ordered = pending.indices.sorted { i, j in
           func cost(_ k: Int) -> Double {
             let v = pending[k]
@@ -473,7 +534,7 @@ struct RoomPass {
         }
         // At most one attempt before trying the rest of the queue.
         // The still control uses the same target, box checks and deadline.
-        if now >= nextBaseline
+        if probeEnabled && now >= nextBaseline
           && (queuedGap != nil || episodes.active == .unavailable
             || (completed.isEmpty && map.captureBound >= 0.08))
         {
@@ -527,6 +588,29 @@ struct RoomPass {
             }
             if let last = completed.last, last.node / 2 == v.node / 2 { places.insert(p, at: 0) }
           }
+          if joint {
+            if pass > 1 { places.append(v.position - front * 0.30) }
+            if levelTransit {
+              // Raise by a single cell only if the full tests pass.
+              let lifted = places.prefix(5).map { $0 + Point(0, Key.size, 0) }
+              places = lifted + places
+            }
+            // With home proved again, prefer a regular tour station that
+            // also sees an unresolved gap. Keep every admission below.
+            if let key = queuedGap, !map.open(key, lifting: false) {
+              if let index = places.firstIndex(where: { q in
+                guard attemptsAtCell.available(key, from: q),
+                  RoomLook.likely(key, from: q, room: planner, map: map)
+                else { return false }
+                let view = RoomView(node: v.node, position: q, yaw: v.yaw, pitch: v.pitch)
+                return RoomLook.separate(ray: key.centre - q, view: view, field: field, lens: lens)?
+                  .established == true
+              }) {
+                let preferred = places.remove(at: index)
+                places.insert(preferred, at: 0)
+              }
+            }
+          }
           for q in places {
             if pass == 1,
               completed.contains(where: {
@@ -542,14 +626,26 @@ struct RoomPass {
               sweepWalls == true && pass == 1
               && completed.last.map { $0.node / 2 == v.node / 2 } == true
               && (p - q).length <= 0.09 && abs(wrapped(v.yaw - yaw)) < 0.1
-            for shift in paired ? [-0.10, 0.0, -0.24, 0.24] : [0.0, -0.24, 0.24] {
+            var shifts = paired ? [-0.10, 0.0, -0.24, 0.24] : [0.0, -0.24, 0.24]
+            if joint { shifts += [-0.45, 0.45, -0.60, 0.60] }
+            for shift in shifts {
               for fraction in [1.0, 0.75, 0.5] {
                 let candidate = RoomView(
                   node: v.node, position: q, yaw: wrapped(v.yaw + shift), pitch: v.pitch * fraction)
                 if let why = rejected(candidate) {
                   rejects[why, default: 0] += 1
                   if why != "landmarks" { break }
+                  unsupported = unsupported ?? v.yaw
                   continue
+                }
+                sparse = RoomLook.Shortage()
+                if joint, let key = queuedGap, !map.open(key, lifting: false),
+                  RoomLook.likely(key, from: q, room: planner, map: map),
+                  RoomLook.separate(ray: key.centre - q, view: candidate, field: field, lens: lens)?
+                    .established == true,
+                  attemptsAtCell.claim(key, from: q)
+                {
+                  print("ROOM_ALSO", now, key.x, key.y, key.z, q)
                 }
                 episodes.record(nil, at: now)
                 aim = candidate
@@ -572,6 +668,13 @@ struct RoomPass {
         }
         if aim == nil {
           print("ROOM_REJECTIONS", now, rejects)
+          if joint,
+            let message = sparse.update(yaw: rejects["budget"] == nil ? unsupported : nil, now: now)
+          {
+            hint = message
+            reason = message
+            return nil
+          }
           retry = now + 0.6
         }
       }
@@ -579,7 +682,8 @@ struct RoomPass {
         let missing = RoomFlight.missing(p, pending[0].position, box: box, map: map)
         return inspect(
           .unavailable, missing: missing, current: p, yaw: yaw, pitch: pitch, field: field,
-          lens: lens, range: profile.gimbalRange, now: now, rate: rate, canHold: true)
+          lens: lens, range: profile.gimbalRange, now: now, rate: rate, canHold: true,
+          alternatives: missing.map { [Key($0)] } ?? [], camera: pose.camera?.position)
       }
     }
     guard let v = aim else { return hold }
@@ -591,7 +695,7 @@ struct RoomPass {
       progress = now + 2
     }
     let measured = max(pose.velocity?.length ?? .infinity, telemetry.velocity?.length ?? .infinity)
-    let target = pitchCommand(v.pitch)
+    let target = pitchCommand(levelTransit && delta.length > 0.09 ? 0 : v.pitch)
     if delta.length <= 0.09, abs(error) < 0.045, abs(v.pitch - pitch) < 0.04 {
       if !captureStarted {
         captureStarted = true
