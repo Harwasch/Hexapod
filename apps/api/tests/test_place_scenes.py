@@ -402,7 +402,9 @@ def test_a_corrected_path_measures_the_link_again(
     monkeypatch.setattr(realign_scan, "die_first", lambda: None)
     monkeypatch.setattr("os.nice", lambda _n: 0)
     realign_scan.main(["--scan", fixed["scan"]])
-    ask = re.search(r"to line up with \S+: (\S+) m", capsys.readouterr().out)
+    said = capsys.readouterr().out
+    ask = re.search(r"to line up with \S+: (\S+) m", said)
+    assert re.search(r"standing at \S+ \S+ \S+, heading [+-]\d", said)
     assert ask is not None and float(ask[1]) == pytest.approx(
         error(wrong["pose"], real)[0], abs=0.05
     )
