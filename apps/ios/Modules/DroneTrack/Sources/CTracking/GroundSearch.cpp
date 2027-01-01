@@ -10,7 +10,7 @@ struct Anchor {
   int value, group;
 };
 
-struct Fit {
+struct PlaneFit {
   double x = 0, z = 0, scale = 1, angle = 0;
   Rotation turn() const { return {{0, -std::sin(angle / 2), 0}, std::cos(angle / 2)}; }
   V project(V point) const {
@@ -60,9 +60,9 @@ struct Search {
   }
 
   // Small scale and heading corrections are common to the entire image.
-  // They cannot follow individual patches. Fit the two disjoint sets
+  // They cannot follow individual patches. PlaneFit the two disjoint sets
   // independently too, so a single persuasive edge cannot carry a match.
-  bool refine(Fit &fit, int group) const {
+  bool refine(PlaneFit &fit, int group) const {
     double light = 0;
     for (int iteration = 0; iteration < 6; ++iteration) {
       double h[5][6]{};
@@ -186,10 +186,10 @@ DTRegistration dt_pad_search(DTLens lens, DTPose pose, const uint8_t *live,
       if (grid[i].cost[group] <= best.cost[group] * 1.10 + 4) return reject(14);
   }
   if (result.runner <= 1.5 * best.total() + 9) return reject(14);
-  Fit fit{(winner % n - limit) * step, (winner / n - limit) * step};
-  Fit initial = fit;
+  PlaneFit fit{(winner % n - limit) * step, (winner / n - limit) * step};
+  PlaneFit initial = fit;
   if (!search.refine(fit, -1) || std::hypot(fit.x - initial.x, fit.z - initial.z) > 2 * step) return reject(15);
-  Fit halves[] = {fit, fit};
+  PlaneFit halves[] = {fit, fit};
   if (!search.refine(halves[0], 0) || !search.refine(halves[1], 1)) return reject(16);
   double disagreement = 0;
   for (double x : {-width, width}) for (double z : {-width, width}) {
