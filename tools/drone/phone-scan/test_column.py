@@ -55,3 +55,17 @@ def test_column_cannot_grant_a_missing_or_wider_request(tmp_path):
     (tmp_path / "homes-2/sweeps.txt").touch()
     sizes = owner.requests(tmp_path)
     assert sizes == {"homes-1":[0.58,1.84]}
+
+
+def test_unrelated_alarm_and_incomplete_placements_are_not_successes(tmp_path):
+    import inspection_report
+    p = tmp_path / 'trial'
+    line = "reviewAlarm true lamp 7 homes 1 0.5 35 34 9 8 true 0.72 0.59 0.028\n"
+    p.write_text(line)
+    rows = inspection_report.read(p)
+    assert rows[0].hits == 8 and rows[0].alarms == 9
+    with pytest.raises(ValueError):
+        inspection_report.summary(rows)
+    p.write_text(line*2)
+    with pytest.raises(ValueError):
+        inspection_report.read(p)
