@@ -38,28 +38,32 @@ private func tiltedView(_ angle: Double, _ pitch: Double, _ time: Double) -> Spi
 }
 
 @Test func aLostFrameCannotAuthorizeATeleport() async throws {
-  let tracker = DroneTracker()
+  try await checkALostFrameCannotAuthorizeATeleport(DroneTracker())
+}
+
+// Telemetry outgrew the async frame that the compiler reserves here.
+private func checkALostFrameCannotAuthorizeATeleport(_ tracker: isolated DroneTracker) throws {
   let near = Room.view(Room.pose(), 0)
   var other = SimulatedWorld().render(camera: Room.pose(), time: 0, rgb: false)
   other.depth.camera.position.x += 4
-  try await tracker.begin(scan: Room.scan([near, other]), profile: Room.profile)
-  let start = await tracker.track(near.picture, telemetry: nil)
+  try tracker.begin(scan: Room.scan([near, other]), profile: Room.profile)
+  let start = tracker.track(near.picture, telemetry: nil)
   #expect(start.state == .locked)
   var blank = near.picture
   blank.time = 0.05
   blank.luma = Array(repeating: 100, count: blank.luma.count)
-  #expect(await tracker.track(blank, telemetry: nil).state == .lost)
+  #expect(tracker.track(blank, telemetry: nil).state == .lost)
   var fake = other.picture
   fake.time = 0.1
   var packet = Telemetry(
     receivedAt: fake.time, flight: .flying, velocity: .zero,
     attitude: .zero, gimbalPitch: 0)
-  let result = await tracker.track(fake, telemetry: packet)
+  let result = tracker.track(fake, telemetry: packet)
   #expect(result.state == .lost && result.body == nil)
   var correct = near.picture
   correct.time = 0.15
   packet.receivedAt = correct.time
-  #expect(await tracker.track(correct, telemetry: packet).state == .locked)
+  #expect(tracker.track(correct, telemetry: packet).state == .locked)
 }
 
 @Test func similarRoomsRequireMoreTurn() async throws {
