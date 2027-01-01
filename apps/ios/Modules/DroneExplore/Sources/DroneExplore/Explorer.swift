@@ -1227,13 +1227,7 @@ public actor DroneExplorer: DroneExploring {
       }
       clearance.remember(p, in: map)
     }
-    // At launch the optional pad baseline itself moves the drone. Its
-    // oblique depth can close the launch station, so take the stationary
-    // views before that step. Mandatory pad inspections run above.
-    let launchViews =
-      clearance.current.min() > 0 && visited.isEmpty && target?.score == 0 && path.isEmpty
-    if trackerAware && !returning && !widening && !launchViews
-      && pose.source == .camera && pose.camera != nil
+    if trackerAware && !returning && !widening && pose.source == .camera && pose.camera != nil
       && map.fits(p, surveyBox)
       && pose.velocity != nil && t.velocity != nil && t.gimbalPitch != nil
       && remaining > returnSeconds + 70
@@ -1366,11 +1360,6 @@ public actor DroneExplorer: DroneExploring {
       }
       visited.append(p)
       target = nil
-      if launchViews, trackerAware, pose.camera != nil, (p - home).length < 0.20 {
-        // Give the pad pass first refusal before departing on a survey leg.
-        sinceProgress = now
-        return hover
-      }
       // The fraction of discovered voxels is optimistic at blind corners.
       // Leave time for measured infill even after reaching the nominal goal.
       if visited.count >= 5 && survey.coverage >= 0.94

@@ -66,31 +66,3 @@ import Testing
   let empty = Survey(volume: Volume(space: SimulatedWorld().space, launch: .zero))
   #expect(!StationTurn.supportsLower(from: .zero, survey: empty, lens: SimulatedWorld.lens))
 }
-
-@Test func firstCameraStationPrecedesTheOptionalPadTranslation() async throws {
-  try await checkLaunchPictures(DroneExplorer())
-}
-
-private func checkLaunchPictures(_ explorer: isolated DroneExplorer) throws {
-  let w = SimulatedWorld(home: 1, seed: 2)
-  try explorer.begin(
-    scan: w.spinScan(rgb: false, extended: true), space: w.space,
-    profile: SimulatedWorld.profile, resume: nil)
-  let body = SimulatedWorld.pose(at: Point(0, 1.26, 0), yaw: 0)
-  var turned = false
-  for i in 0...240 {
-    let t = Double(i) / 10
-    let pose = PoseEstimate(
-      time: t, state: .locked, body: body, camera: body, velocity: .zero,
-      error: 0.025, confidence: 0.92, velocityError: 0.08)
-    let packet = Telemetry(
-      receivedAt: t, flight: .flying, motorsOn: true, batteryPercent: 94,
-      height: 1.20, velocity: .zero, gimbalPitch: 0)
-    let wish = explorer.wish(pose: pose, telemetry: packet, now: t)
-    if i > 210 {
-      #expect(wish.velocity == .zero && (wish.gimbalPitch ?? 0) == 0)
-      turned = turned || (wish.phase == .turn && wish.turn > 0)
-    }
-  }
-  #expect(turned)
-}
