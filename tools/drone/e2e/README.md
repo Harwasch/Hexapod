@@ -656,7 +656,7 @@ complete realistic home batches with matching F, S, A and C. It rejects
 unsafe trials and regressions of the median or minimum real-tracker coarse
 coverage. Inspect each pair, including idle time and distance, before joining.
 
-### Memory gate
+### Memory gate and pilot exit codes
 
 Swift 6.2 can reserve too few bytes for an async function that keeps SIMD
 values or large structs across an `await`. The last saved words then land in
@@ -666,6 +666,10 @@ leaves a frame. `frames.txt` records the pass. A build from before this gate
 is checked when its directory is resumed. To check any Linux x86-64 pilot, run
 `python3 tools/drone/e2e/async_frames.py PILOT`. Keep such values in a class or
 in a synchronous step, as `LossFlight.prepare` does.
+
+Every flight writes the pilot's exit code to `exit`. A code other than 0 marks
+the flight INVALID in every summary and leaves its numbers out, even when
+`outcome.json` is complete. Older flights are listed as not recorded.
 
 ## Controller readings · Simulated
 

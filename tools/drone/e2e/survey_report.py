@@ -5,6 +5,7 @@ import math
 from itertools import groupby
 from statistics import fmean, median
 
+import exits
 import losses
 import precision
 import wall_mode
@@ -270,6 +271,7 @@ def report(out, keys):
     for key in keys:
         folder = out / key.replace(":", "-")
         try:
+            exits.check(folder)
             values, status = score(folder, pairs)
             diagnostics[folder.name] = losses.analyze(folder)
             rows.append(line(values))

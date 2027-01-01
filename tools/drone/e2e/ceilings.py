@@ -4,6 +4,8 @@ import json
 import math
 from collections import Counter
 
+import exits
+
 WARNING = "CEILING, not a result"
 ARMS = ("map", "pose", "map,pose", "all", "tour")
 
@@ -143,6 +145,16 @@ def report(root, keys, arm):
     ]
     for key in keys:
         folder = root / key.replace(":", "-")
+        if why := exits.invalid(folder):
+            rows.append(
+                {
+                    "ceiling": label(arm or "base control"),
+                    "flight": folder.name,
+                    "invalid": why,
+                }
+            )
+            lines.append(f"| {key} | {why} |" + " |" * 18)
+            continue
         v = measure(folder, arm)
         rows.append(v)
         refusals = (
@@ -166,7 +178,8 @@ def report(root, keys, arm):
     (root / "ceiling-report.json").write_text(
         json.dumps(rows, indent=2, allow_nan=False) + "\n"
     )
+    lines += exits.tables(root / key.replace(":", "-") for key in keys)
     text = "\n".join(lines) + "\n"
     (root / "ceiling.md").write_text(text)
     print(text, flush=True)
-    return any(v["contact"] or not v["batteries"] for v in rows)
+    return any("invalid" in v or v["contact"] or not v["batteries"] for v in rows)

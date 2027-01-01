@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import batch
+import exits
 
 
 def baseline(out, scenarios, keys):
@@ -20,6 +21,7 @@ def baseline(out, scenarios, keys):
         "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     incomplete = False
+    broken = []
     for case in scenarios:
         rows = []
         launched = 0
@@ -27,7 +29,9 @@ def baseline(out, scenarios, keys):
             folder = out / case / key.replace(":", "-")
             score = folder / "encounter.json"
             result = folder / "outcome.json"
-            if score.exists() and result.exists():
+            if why := exits.invalid(folder):
+                broken.append(f"- {case} {folder.name} · {why}")
+            elif score.exists() and result.exists():
                 rows.append(json.loads(score.read_text()))
                 launched += json.loads(result.read_text()).get("launch") is not None
         if len(rows) != len(keys):
@@ -54,6 +58,8 @@ def baseline(out, scenarios, keys):
         )
     if incomplete:
         lines += ["", "Records incomplete. Check worker logs and rerun missing cases."]
+    if broken:
+        lines += ["", "INVALID flights, left out of every count:", "", *broken]
     (out / "baseline.md").write_text("\n".join(lines) + "\n")
     return incomplete
 
@@ -71,6 +77,8 @@ def compare_off(before, after):
         raise ValueError("Different or missing control files")
     if json.loads((after / "outcome.json").read_text()).get("launch") is None:
         raise ValueError("Control never took off")
+    exits.check(before)
+    exits.check(after)
     hashes = {}
     for name in sorted(files(before)):
         data = (before / name).read_bytes()

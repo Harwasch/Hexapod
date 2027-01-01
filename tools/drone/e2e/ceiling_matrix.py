@@ -8,6 +8,7 @@ from pathlib import Path
 
 import batch
 import ceilings
+import exits
 import wall_mode
 
 
@@ -22,6 +23,11 @@ def continue_tours(build, keys, pool):
         flights = {}
         for key, (folder, start) in prior.items():
             o = json.loads((folder / "outcome.json").read_text())
+            if exits.invalid(folder):
+                # The saved tour comes from the same failed process.
+                print(ceilings.WARNING, key, exits.invalid(folder), flush=True)
+                failed = True
+                continue
             if o.get("tourEnd") != "battery return":
                 continue
             if not (

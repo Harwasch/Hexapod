@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import doors
+import exits
 import wall_mode
 from ends import registered
 
@@ -600,7 +601,8 @@ def replay(out, *, enforce=False):
     if not folders:
         raise ValueError("No ticks.jsonl")
     results = {}
-    for folder in folders:
+    good, bad = exits.split(folders)
+    for folder in good:
         outcome = folder / "outcome.json"
         if (
             outcome.exists()
@@ -609,11 +611,13 @@ def replay(out, *, enforce=False):
         ):
             raise ValueError("Expected real tracker")
         results[folder.name] = analyze(folder)
-    text = wall_mode.label("\n".join(tables(results)), wall_mode.common(folders))
+    text = wall_mode.label(
+        "\n".join([*exits.tables(folders), *tables(results)]), wall_mode.common(folders)
+    )
     if folders == [out]:
         text = text.replace(f"]({out.name}/", "](")
     (out / "losses.md").write_text(text)
-    if enforce and any(d.violations for d in results.values()):
+    if enforce and (bad or any(d.violations for d in results.values())):
         print(text)
         raise SystemExit(1)
     return text

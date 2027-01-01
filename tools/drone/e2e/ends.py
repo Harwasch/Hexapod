@@ -6,6 +6,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
+import exits
 import wall_mode
 
 
@@ -229,8 +230,12 @@ def tables(flights):
 
 def replay(root):
     flights = {}
+    folders = []
     for path in sorted(root.glob("*/ticks.jsonl")):
         folder = path.parent
+        folders.append(folder)
+        if exits.invalid(folder):
+            continue
         end = Ending()
         flights[folder.name] = end
         outcome = folder / "outcome.json"
@@ -242,10 +247,10 @@ def replay(root):
                 for line in stream:
                     end.observe(json.loads(line))
             end.finish(result)
-    if not flights:
+    if not folders:
         raise ValueError("No guarded traces")
     return wall_mode.label(
-        "\n".join(tables(flights)), wall_mode.common(root / name for name in flights)
+        "\n".join([*exits.tables(folders), *tables(flights)]), wall_mode.common(folders)
     )
 
 

@@ -6,6 +6,7 @@ import statistics
 import sys
 from pathlib import Path
 
+import exits
 import wall_mode
 
 
@@ -18,6 +19,7 @@ def load(root):
     rows = []
     for seed in range(1, 9):
         folder = root / f"home-{seed}"
+        exits.check(folder)
         outcome = json.loads((folder / "outcome.json").read_text())
         if (
             outcome.get("truncated") is not False

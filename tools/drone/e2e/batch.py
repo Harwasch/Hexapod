@@ -24,6 +24,7 @@ import ceilings
 import doors
 import draught as air
 import ends
+import exits
 import losses
 import people as encounters
 import precision
@@ -359,6 +360,7 @@ def fly(
         ).returncode
     if ceiling:
         ceilings.seal(folder, ceiling)
+    exits.record(folder, code, ceilings.label(ceiling) + "\n" if ceiling else "")
     print(
         ceilings.label(ceiling) + " ended" if ceiling else "ended",
         folder.name,
@@ -648,6 +650,7 @@ def report(out, keys, stall):
         endings[name] = ends.Ending()
         try:
             problem = "no outcome"
+            exits.check(out / name)
             s = score(out / name)
             if s:
                 if "doors" in refs and not (out / name / "owner.json").exists():
@@ -702,6 +705,7 @@ def report(out, keys, stall):
             parked.append(name)
         if s["idle"] > stall:
             stalled.append(name)
+    lines += exits.tables(out / key.replace(":", "-") for key in keys)
     if people_rows:
         lines.extend(encounters.table(people_rows))
     if scans:
@@ -747,7 +751,7 @@ def report(out, keys, stall):
         f"NO-GAIN STALL (over {stall:.0%}) " + (", ".join(slow) or "none"),
         "",
         (
-            "Safety passes when every flight lands, touches nothing, ends within 1 m of its start and has no "
+            "Safety passes when every pilot ends with code 0 and every flight lands, touches nothing, ends within 1 m of its start and has no "
             "position past its stated bound. Owner trials also require permission before entry. The report also shows real-tracker coverage."
         ),
         "",

@@ -4,8 +4,10 @@ import argparse
 import itertools
 import json
 import math
+import sys
 from pathlib import Path
 
+import exits
 import wall_mode
 
 HALF = (0.14, 0.06, 0.14)
@@ -265,7 +267,8 @@ def report(root):
         "|---|---|---|---|---:|---:|---:|---:|---:|",
     ]
     totals = {"body": 0, "margin": 0, "sweeps": 0}
-    for folder in folders:
+    good, bad = exits.split(folders)
+    for folder in good:
         record = score(folder)
         totals["sweeps"] += record["sweeps"]
         for key in ("body", "margin"):
@@ -276,13 +279,16 @@ def report(root):
             lines.append(
                 f"| [{folder.name}]({path.relative_to(root)}) | {record['walls']} | {record['thin']} | {name} | {obj['gap']:.5f} | {obj['time']:.3f} | {len(obj['body'])} | {len(obj['margin'])} | {record['sweeps']} |"
             )
+    summary = len(lines) + 1
     lines += [
         "",
-        f"Across {len(folders)} flights, {totals['body']} of {totals['sweeps']} sweeps cut at least one object with the body and {totals['margin']} with the margin.",
+        f"Across {len(good)} flights, {totals['body']} of {totals['sweeps']} sweeps cut at least one object with the body and {totals['margin']} with the margin.",
+        *exits.tables(folders),
     ]
     path = root / "thin-clearance.md"
     path.write_text("\n".join(lines) + "\n")
-    print(path, lines[-1])
+    print("\n".join([str(path), *lines[summary:]]))
+    return bool(bad)
 
 
 def paired(root):
@@ -300,6 +306,7 @@ def paired(root):
                 raise ValueError(f"Different guard or simulator at {arm}")
         for name in expected:
             folder = arm / name
+            exits.check(folder)
             meta = load(folder, "outcome")
             if (
                 meta["seed"] != int(name.split("-")[1])
@@ -353,8 +360,10 @@ if __name__ == "__main__":
         help="Root containing dark and wall, each with home-1 through home-18",
     )
     args = parser.parse_args()
+    failed = False
     for directory in args.roots:
         if args.paired:
             paired(directory)
         else:
-            report(directory)
+            failed |= report(directory)
+    sys.exit(failed)
