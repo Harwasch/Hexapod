@@ -27,7 +27,7 @@ def _patches(mesh: Mesh, edges: I, limits: "Limits") -> list[Mesh]:
     if len(groups) > limits.pieces:
         where = mesh.triangles_center[groups[limits.pieces][0]].round(4).tolist()
         raise ShapeError(
-            f"{len(groups)} separate patches near {where} m, split into objects with at most {limits.pieces} collision pieces"
+            f"its open surface has {len(groups)} loose or sharply folded patches (limit {limits.pieces}), one near local {where} m, close the holes, smooth it or split it into several objects"
         )
     if len(groups) == 1:
         return [mesh]
