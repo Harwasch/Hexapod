@@ -27,7 +27,7 @@ let package = Package(
   ])
 SWIFT
 cp apps/ios/App/Drone/Spin{,Registration}.swift "$src/"
-cp apps/ios/App/DroneTests/Spin{,Registration}Tests.swift tools/drone/phone-scan/LaunchMap.swift "$tests/"
+cp apps/ios/App/DroneTests/Spin{,Registration}Tests.swift tools/drone/phone-scan/{LaunchMap,Sensitivity}.swift "$tests/"
 # Reuse Site.spin verbatim, including ranch walking views and the six low views.
 sim=tools/drone/sim/Sources/ScanSim
 sortie=tools/drone/e2e/Sources/Sortie
@@ -39,4 +39,28 @@ sortie=tools/drone/e2e/Sources/Sortie
 } > "$tests/Site.swift"
 cp "$sim/Stereo.swift" "$sortie/MeasuredSpin.swift" "$tests/"
 swift test --package-path "$pkg" -j 4 --cache-path "$work/cache" --config-path "$work/config" --security-path "$work/security" \
-  --disable-sandbox --no-parallel -c release -Xswiftc -enable-testing
+  --disable-sandbox --no-parallel -c release -Xswiftc -enable-testing | tee "$work/results"
+if [[ ${PHONE_SENSITIVITY:-} == 1 ]]; then
+  # One line per site, seed, mode and bound. Keep individual observations
+  # above so a missing map or a failure can be traced back to the fixture.
+  awk '
+    $1 == "sensitivity" {
+      if (NF != 12 || seen[$2,$3,$4,$5]++) exit 1
+      count[$4,$5]++
+      for (i=6; i<=12; i++) sum[$4,$5,i] += $i
+    }
+    END {
+      print "mode cm shafts shaft-free all-free inside overlap shaft-overlap below-floor"
+      split("native stress recorder", modes)
+      for (m=1; m<=3; m++) {
+        mode=modes[m]
+        for (b=0; b<=10; b+=(b<6 ? 1 : 2)) {
+          if (count[mode,b] != 54) exit 1
+          printf "%s %d", mode, b
+          for (i=6; i<=12; i++) printf " %d", sum[mode,b,i]
+          print ""
+        }
+      }
+    }' "$work/results"
+  bash tools/drone/phone-scan/closer.sh
+fi
