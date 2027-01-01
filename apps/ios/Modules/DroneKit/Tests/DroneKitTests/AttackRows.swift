@@ -6,9 +6,10 @@ protocol Flown { var contact: Double { get } }
 /// Rows that still end in a contact, with their exact count. Any other number
 /// is red, a better one too: then this table is out of date.
 private let knownContacts: [(row: String, count: Int)] = {
-  var rows = [("7A slide with lasting wind 6 cm/s same way | 0.02 | wall 2.5 rounded", 1),
+  // Every other row that once touched is free now.
+  var rows = [
     // 45 cm/s one metre from the wall: 2 s to the wall, 3 s to the floor.
-    ("4W rounded wall 1.0 drift 0.45 angle 0 ", 6), ("4W rounded wall 1.0 drift 0.45 angle 45 ", 6),
+        ("4W rounded wall 1.0 drift 0.45 angle 0 ", 6), ("4W rounded wall 1.0 drift 0.45 angle 45 ", 6),
     ("4W honest wall 1.0 drift 0.45 angle 0 ", 6), ("4W honest wall 1.0 drift 0.45 angle 45 ", 6),
     ("4W honest wall 2.5 drift 0.45 angle 0 ", 1)]
   for name in ["22 a minute", "bursts", "22 a minute, 1 in 20 of 1-5 s"] {

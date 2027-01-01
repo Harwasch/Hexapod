@@ -592,7 +592,9 @@ private func flicker(drift: Double, half: Double, minutes: Double = 10, seed: UI
       // that steering is charged, and the charge ends in LAND before the wall.
       if half > 2 { #expect(far + drift * 3.2 + 0.1 < half && leans > 20 && fastest <= 0.2, "\(drift) \(far)") }
       else if open {
-        #expect(far < 0.55 && leans > 20 && fastest <= 0.2, "\(drift) \(far)")
+        // At 12 cm/s the way down alone takes 47 of these 100 cm, the margins
+        // 26 and the charged steering the rest within a second or two.
+        #expect(far < 0.55 && leans > (drift > 0.1 ? 0 : 20) && fastest <= 0.2, "\(drift) \(far) \(leans)")
         withKnownIssue("A lasting draught was held within 20 cm before steering had to be confirmed") {
           #expect(!lands && far < 0.2)
         }

@@ -192,7 +192,12 @@ private let small = Cell(lo: [-2.5,-0.95,-2.5], hi: [2.5,1.6,2.5], fast: 0.3, ba
     var rig = Rig(small, c, seed: UInt64(seed)); rig.honest = Honest(seed: UInt64(seed), scene: 0)
     let o = fly(&rig, 1200, push: { t in [sway*sin(t*0.6),0,sway*cos(t*0.5)] }) { _, _ in idle }
       extra: { t, r in if stop && abs(t - 5) < 0.02 { r.cmd = .stop } }
-    #expect(o.contact < 0 && (o.land < 0 || o.land > 28), "sway \(sway) seed \(seed) stop \(stop): LAND \(o.land)")
+    // At 12 cm/s the sway alone is 40 by 48 cm wide, 62 cm from corner to
+    // corner, and the hover place is set near one end. Half a metre off means
+    // down, so a landing before 28 s needs an aircraft truly that far away.
+    let start = rig.x.log.reduce((V.zero, 0.0)) { let d = far($1.p, rig.x.p); return d > $0.1 ? ($1.p, d) : $0 }.1
+    #expect(o.contact < 0 && (o.land < 0 || o.land > 28 || (sway == 0.12 && start > 0.5)),
+      "sway \(sway) seed \(seed) stop \(stop): LAND \(o.land), \(start) m from its furthest place")
   } } }
 }
 @Test(.enabled(if: attacks)) func thirdA_honest() {
@@ -350,6 +355,17 @@ private final class Floor: FreeSpace, @unchecked Sendable {
     ("22 a minute", 0.05...0.5, 0.3...4.7, 0), ("bursts", 0.05...0.5, 0.2...0.8, 0),
     ("22 a minute, 1 in 20 of 1-5 s", 0.05...0.5, 0.3...4.7, 0.05)]
   for (name, short, seen, long) in kinds { for wall in [1.0, 2.5] { for real in [false, true] { for speed in [0.0, 0.02, 0.07, 0.12, 0.45] {
+    flicker("4F", name, short, seen, long, wall, real, speed)
+  } } } }
+}
+/// Around the one flight that touched during its descent.
+@Test(.enabled(if: attacks)) func fourth_flickerNeighbours() {
+  SECONDS.value = 1200; defer { SECONDS.value = 720 }
+  for rate in [10.0, 20, 30] { for wall in [0.8, 1, 1.25, 1.5] { for real in [false, true] { for speed in [0.01, 0.06, 0.09, 0.12, 0.15] {
+    flicker("4N", "\(Int(rate)) a minute", 0.05...0.5, 0.3...(120/rate - 0.85), 0, wall, real, speed)
+  } } } }
+}
+private func flicker(_ label: String, _ name: String, _ short: ClosedRange<Double>, _ seen: ClosedRange<Double>, _ long: Double, _ wall: Double, _ real: Bool, _ speed: Double) {
     var lands: [Double] = [], contacts = 0, before = 0, gone = 0.0, gap = 9.0
     for seed in 1...6 {
       var g = Rng(s: UInt64(seed)*97), edges: [(Double, Double)] = [], t = 5.0
@@ -369,8 +385,7 @@ private final class Floor: FreeSpace, @unchecked Sendable {
           if abs(rig.x.p.x) + rig.x.hull.x >= wall { o.contact = 1; break } } }
       if o.contact >= 0 { contacts += 1 }; lands.append(o.r(o.land)); gone = max(gone, abs(rig.x.p.x)); gap = min(gap, wall - abs(rig.x.p.x) - rig.x.hull.x)
     }
-    show("4F", name, "wall", wall, real ? "honest" : "rounded", "drift", speed, "LAND", lands, "drifted", (gone*100).rounded()/100, "least gap", (gap*100).rounded()/100, "contacts", contacts, "of which in the air", before)
-  } } } }
+    show(label, name, "wall", wall, real ? "honest" : "rounded", "drift", speed, "LAND", lands, "drifted", (gone*100).rounded()/100, "least gap", (gap*100).rounded()/100, "contacts", contacts, "of which in the air", before)
 }
 
 /// A stuck camera behind honest readings: held on the miss, down before the wall.

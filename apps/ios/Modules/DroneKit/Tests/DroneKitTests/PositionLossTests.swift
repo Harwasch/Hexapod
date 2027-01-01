@@ -354,8 +354,15 @@ import Testing
       }
     }
     // 10 cm/s carries it half a metre off in five seconds, whatever the room.
-    #expect((first != nil) == [0, 3, 4, 5].contains(i), "case \(i)")
-    if let first { #expect(i == 5 ? (2...2.15).contains(first) : (2.5...5.6).contains(first), "case \(i) \(first)") }
+    // In 60 cm the way down alone takes 40, so a second of proof is all there
+    // is. At 3 cm/s it also loses ground against our own steering: that wind is
+    // the steering and the drift together.
+    #expect((first != nil) == [0, 1, 3, 4, 5].contains(i), "case \(i)")
+    if let first {
+      let times: [Int: ClosedRange<Double>] = [0: 0.9...5.6, 1: 3...8.3, 3: 0.9...5.6, 4: 4.5...5.6, 5: 2...2.15]
+      let time = times[i] ?? 0...0
+      #expect(time.contains(first), "case \(i) \(first)")
+    }
   }
 }
 
