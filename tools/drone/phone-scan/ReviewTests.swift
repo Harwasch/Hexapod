@@ -118,3 +118,24 @@ private func reviewed(_ c: LaunchReviewContext, missing: Bool = false) -> Launch
   full.invalidate(.objection)
   #expect(full.state(at:3.3).line == "Clear this and repeat")
 }
+
+// Compare camera sampling only. Object detectors always get the same 5 Hz.
+// Do not re-fit or select any threshold on the held-out object fixtures.
+@Test func denserInspection() {
+  let w = SimulatedWorld(home:1,seed:901)
+  for h in [0.4,0.70,0.81,0.91] {
+    for style in [ReviewPath.Style.standard,.short,.child] {
+      var c = context()
+      let top = h == 0.4 ? 1.70 : h+1.23
+      c.column = LaunchColumn(pad:w.launch.position,halfWidth:h,top:top,rise:1.32)!
+      let path = ReviewPath(style:style,half:h,top:top)
+      for pictures in [true,false] {
+        let run = SimulatedInspection.run(w,c,path:path,pictures:pictures,samples:3)
+        let holes = run.review.missing
+        print("densePass",style.rawValue,h,pictures,run.body.count,run.witnessed.count,
+          holes.count,run.usable,run.count,run.alarm,run.terminal)
+        if !holes.isEmpty { #expect(run.terminal != .confirm) }
+      }
+    }
+  }
+}

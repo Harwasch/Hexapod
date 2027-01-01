@@ -101,16 +101,17 @@ struct SimulatedInspection {
   let terminal: LaunchInspection.State
 
   static func run(_ w: SimulatedWorld, _ c: LaunchReviewContext, path: ReviewPath,
-    pictures: Bool, start: Double = 0) -> Self {
+    pictures: Bool, start: Double = 0, samples: Int = 1) -> Self {
+    precondition(samples == 1 || samples == 3)
     let check = LaunchInspection(c)
     var frames = [InspectionImage]()
     var depths = [DepthView]()
     var times = [Double]()
-    let ticks = Int((path.duration*5).rounded())
+    let ticks = Int((path.duration*5).rounded())*samples
     var last: ReviewPoint?
     var stopped = false
     for i in 0...ticks {
-      let t = Double(i)*path.duration/Double(ticks)
+      let t = (Double(i)/Double(samples))*path.duration/Double(ticks/samples)
       let p = path.pose(t).position+w.launch.position
       if let last, w.boxes.dropFirst().contains(where: {
         $0.intersects(from:last,to:p,halfExtents:.init(repeating:0.085))
@@ -121,8 +122,12 @@ struct SimulatedInspection {
       depths.append(depth)
       times.append(t)
     }
-    var alarms = InspectionAlarm.detect(frames, half:path.half,top:path.top)
-    if !pictures { alarms += InspectionAlarm.depthAlarm(frames,depths,half:path.half,top:path.top) }
+    let indexes = stride(from:0,to:frames.count,by:samples)
+    let detector = indexes.map { frames[$0] }
+    var alarms = InspectionAlarm.detect(detector, half:path.half,top:path.top)
+    if !pictures {
+      alarms += InspectionAlarm.depthAlarm(detector,indexes.map { depths[$0] },half:path.half,top:path.top)
+    }
     var flags = 0
     for hit in alarms { flags |= 1 << hit.kind.rawValue }
     var body = Set<Int>(), geometry = Set<Int>(), witnessed = Set<Int>()
@@ -161,7 +166,10 @@ struct SimulatedInspection {
           }
           if good >= 8 { return true }
         }
-        return InspectionImage.backgroundVisible(frames,i,j,z+margin)
+        for gap in (1...samples).reversed() {
+          if InspectionImage.backgroundVisible(frames,i,j,z+margin,gap) { return true }
+        }
+        return false
       }
     }
     body = check.passed
@@ -179,9 +187,9 @@ extension InspectionImage {
   // Is the operator looking at a recognisable patch beyond the AR reticle?
   // Require the same patch on both sides, separated from nearer competing
   // matches. This sparse, fallible test cannot certify space along a ray.
-  static func backgroundVisible(_ frames: [Self], _ i: Int, _ j: Int, _ distance: Double) -> Bool {
-    guard i>0, i+1<frames.count, frames[i-1].usable, frames[i+1].usable else { return false }
-    let f = frames[i], a = frames[i-1], b = frames[i+1]
+  static func backgroundVisible(_ frames: [Self], _ i: Int, _ j: Int, _ distance: Double, _ gap: Int) -> Bool {
+    guard i>=gap, i+gap<frames.count, frames[i-gap].usable, frames[i+gap].usable else { return false }
+    let f = frames[i], a = frames[i-gap], b = frames[i+gap]
     let ray = f.ray(j%256,j/256)
     let baseline = b.pose.position-a.pose.position
     let sideways = baseline - ray*((ray*baseline).sum()/(ray*ray).sum())
