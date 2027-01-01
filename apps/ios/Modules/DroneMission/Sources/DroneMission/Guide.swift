@@ -34,6 +34,8 @@ public struct MissionGuide: Sendable {
   public private(set) var requests: [OpeningRequest] = []
   private var openingSurvey: Bool
   public private(set) var askedThresholds: [SIMD3<Double>] = []
+  public private(set) var askedPlaces: [AreaProposal]
+  private var deferredAreas: [String] = []
   private var current: [String: FoundArea] = [:]
   private var lastTime = -Double.infinity
   private var lastAsk = -Double.infinity
@@ -49,10 +51,11 @@ public struct MissionGuide: Sendable {
   /// `property` holds the lines the phone knows of. No question ever reaches past them.
   public init(mission: Mission, halfExtents: SIMD3<Double>, clearance: Double = 0.2,
     property: [AreaProposal] = [], surveyOpenings: Bool = false,
-    previouslyAsked: [SIMD3<Double>] = [])
+    previouslyAsked: [SIMD3<Double>] = [], previouslyOffered: [AreaProposal] = [])
   {
     self.clearance = clearance
     askedThresholds = Array(previouslyAsked.prefix(256))
+    askedPlaces = previouslyOffered.prefix(256).filter(\.isValid)
     openingSurvey = surveyOpenings
     self.mission = mission
     self.property = property
@@ -129,6 +132,16 @@ public struct MissionGuide: Sendable {
       } else if !eligible(q.target) { dismiss() }
     }
     tick(now: now)
+    // Adjacency is an edge event. Reconsider it only on a fresh map, never
+    // from the timer or by reusing an old picture.
+    if openingSurvey, phase == .flying, pending == nil, question == nil, now - lastAsk >= 60 {
+      while !deferredAreas.isEmpty {
+        let id = deferredAreas.removeFirst()
+        guard let area = current[id], canAsk(area, now) else { continue }
+        present(area, now, nil)
+        break
+      }
+    }
   }
 
   /// Pass nil for pictureID if an image isn't suitable for display. No model-provided
@@ -146,7 +159,14 @@ public struct MissionGuide: Sendable {
     case .blocked(let id, _), .stalled(let id):
       guard order.contains(id) else { return nil }
     case .adjacent(let id):
-      guard !openingSurvey, let area = current[id], canAsk(area, now) else { return nil }
+      guard let area = current[id], ordinary(area) else { return nil }
+      if openingSurvey, question != nil || pending != nil || now - lastAsk < 60 {
+        if !muted, !offered.contains(id), !deferredAreas.contains(id), deferredAreas.count < 256 {
+          deferredAreas.append(id)
+        }
+        return nil
+      }
+      guard canAsk(area, now) else { return nil }
     case .batteryShort, .spoken: break
     }
     guard pending == nil, question == nil else { return nil }
@@ -199,6 +219,7 @@ public struct MissionGuide: Sendable {
 
   public mutating func dontAsk() {
     opening = nil
+    deferredAreas.removeAll()
     muted = true
     question = nil
     pending = nil
@@ -253,7 +274,7 @@ public struct MissionGuide: Sendable {
   }
 
   private mutating func dismiss() {
-    if opening == nil, let q = question, phase == .flying { unanswered.append(q) }
+    if !openingSurvey, let q = question, phase == .flying { unanswered.append(q) }
     opening = nil
     question = nil
   }
@@ -269,18 +290,37 @@ public struct MissionGuide: Sendable {
         property: property)
   }
 
+  private func ordinary(_ area: FoundArea) -> Bool {
+    guard openingSurvey else { return true }
+    switch area.kind {
+    case .doorway, .gate, .gap: return false
+    default: return !alreadyAsked(area.area)
+    }
+  }
+
+  private func alreadyAsked(_ area: AreaProposal) -> Bool {
+    askedPlaces.count >= 256 || askedPlaces.contains { prior in
+      if prior.id == area.id { return true }
+      if let lo = prior.floor, let hi = prior.ceiling, let bottom = area.floor,
+        let top = area.ceiling, bottom >= hi || top <= lo { return false }
+      return prior.overlapsInterior(of: area)
+    }
+  }
+
   private func canAsk(_ area: FoundArea, _ now: Double) -> Bool {
-    question == nil && !offered.contains(area.id) && now - lastAsk >= 60 && eligible(area)
+    question == nil && !offered.contains(area.id) && now - lastAsk >= 60
+      && ordinary(area) && eligible(area)
   }
 
   private mutating func fallback(_ request: Request, _ now: Double) {
-    guard !openingSurvey, case .adjacent(let id) = request.event,
+    guard case .adjacent(let id) = request.event,
       let area = request.areas.first(where: { $0.id == id }), canAsk(area, now) else { return }
     present(area, now, request.pictureID)
   }
 
   private mutating func present(_ area: FoundArea, _ now: Double, _ pictureID: String?) {
     offered.insert(area.id)
+    if askedPlaces.count < 256 { askedPlaces.append(area.area) }
     lastAsk = now
     question = MissionQuestion(id: UUID().uuidString, target: area, askedAt: now, pictureID: pictureID)
   }
@@ -356,7 +396,7 @@ extension MissionGuide {
     for view in views where (0...0.5).contains(now - view.picture.time) {
       let target = view.target, area = target.area
       let p = SIMD2(view.centre.x, view.centre.z)
-      guard !offered.contains(target.id), !order.contains(target.id),
+      guard !offered.contains(target.id), !order.contains(target.id), !alreadyAsked(area),
         !askedThresholds.contains(where: { nearby($0, view.centre) }),
         target.batteryPercent <= battery, mission.respectsLimits(area, property: property),
         mission.mayFly.contains(where: {
@@ -366,6 +406,9 @@ extension MissionGuide {
           !mission.mayFly.contains(where: { $0.proposal.contains(point) })
         })
       else { continue }
+      if let pending, case .adjacent(let id) = pending.event, deferredAreas.count < 256 {
+        deferredAreas.append(id)
+      }
       pending = nil
       askedThresholds.append(view.centre)
       opening = view

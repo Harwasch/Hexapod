@@ -5,7 +5,7 @@ import type { Zone } from "./areas";
 import { Decision, type Choice } from "./decision";
 import type { Flight } from "./flight";
 import type { Question, Receipt } from "./Question";
-import { readMission, sendAnswer, type Offer } from "./missionApi";
+import { readMission, sendAnswer, type Offer, type Progress } from "./missionApi";
 
 export interface Board {
   scan: string;
@@ -13,6 +13,8 @@ export interface Board {
   question?: Omit<ComponentProps<typeof Question>, "simulated"> & { id: string; version: number };
   receipt?: ComponentProps<typeof Receipt>;
   status?: string;
+  passage?: Progress;
+  leftOver?: Progress[];
 }
 
 export function watch(
@@ -25,9 +27,11 @@ export function watch(
   const { signal } = controller;
   const timeout = () => AbortSignal.any([signal, AbortSignal.timeout(3500)]);
   let zones: Zone[] = [];
+  let openings: Progress[] = [];
   let offer: Offer | undefined;
   let decision: Decision | undefined;
   let last = -Infinity;
+  let leg = flight.latest?.drone.leg;
   let sequence = -1;
   let reached = -Infinity;
   let closedUntil = -Infinity;
@@ -47,7 +51,15 @@ export function watch(
     const shown = offer;
     const view = d?.view(now, flight, online());
     const board: Board = { scan, zones };
-    if (view && !view.hidden && d) {
+    const grounded = flight.latest?.drone.flight === "grounded";
+    const remaining = openings.filter((o) => o.state !== "entered");
+    const passage = remaining.at(-1);
+    if (grounded && remaining.length) board.leftOver = remaining;
+    else if (passage && (!shown || shown.area.id === passage.target || view?.hidden)) {
+      board.passage = passage;
+      if (!online()) board.status = "Offline";
+      else if (now - reached >= 3000 || flight.signal(now) !== "live") board.status = "Stale";
+    } else if (view && !view.hidden && d) {
       if (view.receipt) {
         board.receipt = { ...view.receipt };
         if (!view.receipt.phoneDecided) {
@@ -58,10 +70,14 @@ export function watch(
         board.question = {
           id: d.id,
           area: shown.area,
+          opening: shown.opening,
           cost: shown.cost,
           version: shown.version,
           seconds: view.seconds,
-          status: disputed || shown.leg !== flight.latest?.drone.leg ? "Stale" : view.status,
+          status:
+            disputed || shown.leg !== flight.latest?.drone.leg
+              ? "Stale"
+              : (view.status ?? (!matches(shown) ? "Picture unavailable" : undefined)),
           answer: (choice) => {
             void choose(d, shown, choice);
           },
@@ -74,6 +90,8 @@ export function watch(
       board.question?.status,
       board.question?.seconds,
       board.receipt,
+      board.leftOver,
+      board.passage,
       board.status,
     ]);
     if (drawn === zones && prior === key) return;
@@ -93,11 +111,23 @@ export function watch(
     } else offline = true;
     paint();
   }
+  function matches(shown: Offer) {
+    if (!shown.opening) return true;
+    const row = flight.frames.find((f) => f.version === shown.version);
+    return (
+      !!row &&
+      row.drone.leg === shown.leg &&
+      row.deviceMs === shown.pictureMs &&
+      row.drone.tracking === "locked" &&
+      row.class === "keyframe"
+    );
+  }
   async function choose(d: Decision, shown: Offer, choice: Choice) {
     if (
       signal.aborted ||
       d !== decision ||
       shown !== offer ||
+      !matches(shown) ||
       disputed ||
       shown.leg !== flight.latest?.drone.leg ||
       !d.take(performance.now(), flight, online())
@@ -139,8 +169,15 @@ export function watch(
       if (!q && state.answer) {
         // The final POST may arrive several maps after withdrawal.
         const a = state.answer;
+        if (decision && decision.id !== a.questionId && phone) {
+          decision = undefined;
+          offer = undefined;
+        }
         decision ??= new Decision(a.questionId, JSON.stringify(a.shown));
-        if (a.questionId !== decision.id || (offer && !same(a.shown, offer.shown)))
+        if (
+          a.questionId !== decision.id ||
+          (offer && (!same(a.shown, offer.shown) || (a.pictureMs ?? undefined) !== offer.pictureMs))
+        )
           throw Error("Different proposal");
         if (phone || sending !== decision) decision.settle(a.choice, phone, performance.now());
       } else if (q?.id !== decision?.id || q?.leg !== offer?.leg) {
@@ -164,6 +201,7 @@ export function watch(
         if (q.choice && (phone || sending !== decision))
           decision.settle(q.choice, phone, performance.now());
       }
+      openings = state.openings ?? [];
       if (!same(zones, state.zones)) zones = state.zones;
       reached = start;
       offline = false;
@@ -178,6 +216,18 @@ export function watch(
   }
   function tick() {
     const now = performance.now();
+    if (leg !== flight.latest?.drone.leg) {
+      leg = flight.latest?.drone.leg;
+      sequence = -1;
+      if (openings.length) {
+        offer = undefined;
+        decision = undefined;
+        zones = [];
+        openings = [];
+        next = 0;
+        render();
+      }
+    }
     if (!busy && !document.hidden && navigator.onLine && now >= next) void poll(now);
     paint();
   }

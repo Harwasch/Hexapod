@@ -105,7 +105,7 @@ export function join(...[host, initial, update, failed]: Parameters<typeof conne
     const [name, sensors, status, scene] = last;
     const primary = [...following.values()]
       .map(({ flight }) => flight)
-      .filter((f) => f.latest && !f.stopped)
+      .filter((f) => f.latest && (!f.stopped || f.latest.drone.flight === "grounded"))
       .sort((a, b) => (b.latest?.version ?? 0) - (a.latest?.version ?? 0))[0];
     const compact = sensors.some((s) => s.fresh && s.track) ? undefined : primary;
     const rows = sensors.map((s) => {

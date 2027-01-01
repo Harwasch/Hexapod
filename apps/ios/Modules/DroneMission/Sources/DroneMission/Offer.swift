@@ -125,6 +125,22 @@ extension AreaProposal {
       || crosses(other)
   }
 
+  /// Different discovery paths may name the same patch differently.
+  /// Adjacent rooms sharing only a wall are still separate questions.
+  func overlapsInterior(of other: AreaProposal) -> Bool {
+    func enters(_ a: AreaProposal, _ b: AreaProposal) -> Bool {
+      for i in a.outline.indices {
+        let p = a.outline[i], q = a.outline[(i + 1) % a.outline.count]
+        for v in [p, (p + q) / 2] where b.contains(v) && b.distance(to: v) > 1e-6 {
+          return true
+        }
+      }
+      return false
+    }
+    return Set(outline) == Set(other.outline) || crosses(other)
+      || enters(self, other) || enters(other, self)
+  }
+
   func encloses(_ other: AreaProposal) -> Bool {
     let margin = error + other.error
     return other.outline.allSatisfy { contains($0) && distance(to: $0) > margin }

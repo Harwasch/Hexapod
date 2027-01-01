@@ -400,3 +400,44 @@ body:has(.flight-panel) .scan-status[data-step="waiting"] {
     width: min(350px, 54%);
   }
 }
+
+.mission-question[data-opening] .mission-photo img {
+  object-fit: contain;
+}
+.mission-passage svg,
+.mission-left svg {
+  color: #ffd183;
+  flex: none;
+}
+.mission-passage bdi,
+.mission-left bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mission-left {
+  display: block;
+  min-width: min(240px, calc(100% - 30px));
+  padding: 15px 18px;
+}
+.mission-left strong {
+  font-size: 16px;
+  letter-spacing: -0.3px;
+}
+.mission-left ul {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  max-height: 24vh;
+  overflow: auto;
+}
+.mission-left li {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 0 0;
+  border-top: 1px solid #ffffff26;
+}
+.mission-left li + li {
+  margin-top: 8px;
+}

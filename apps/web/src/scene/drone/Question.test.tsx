@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import type { Zone } from "./areas";
-import { Question, Receipt } from "./Question";
+import { Question, Receipt, Passage, LeftOver } from "./Question";
 
 const area: Zone = {
   id: "door",
@@ -64,4 +64,27 @@ it("requires a separate press after bringing a hidden outline into view", () => 
 it("rounds a fractional battery estimate up like the flight phone", () => {
   render(<Question {...props} answer={vi.fn()} cost={3.141592653589793} />);
   expect(screen.getByLabelText("Battery cost")).toHaveTextContent("−4%");
+});
+
+it("requires a picture for an opening and keeps the next step separate from permission", () => {
+  const answer = vi.fn();
+  const { rerender } = render(<Question {...props} opening="door" answer={answer} />);
+  expect(screen.getByRole("region", { name: "Scan the next room too?" })).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Scan it too" }));
+  expect(answer).not.toHaveBeenCalled();
+  rerender(<Question {...props} opening="gate" picture="/door" answer={answer} />);
+  expect(screen.getByRole("region", { name: "Scan beyond the gate?" })).toBeVisible();
+  const door = {
+    target: "second",
+    opening: "door" as const,
+    name: "Room 2",
+    state: "waiting" as const,
+  };
+  rerender(<Passage area={door} />);
+  expect(screen.getByRole("status")).toHaveTextContent("Waiting · Room 2");
+  rerender(<Passage area={{ ...door, state: "cantFit" }} />);
+  expect(screen.getByRole("status")).toHaveTextContent("Can't fit through this door");
+  rerender(<LeftOver areas={[door, { ...door, target: "third", name: "Room 3" }]} />);
+  expect(screen.getAllByRole("listitem")).toHaveLength(2);
+  expect(screen.queryByRole("button")).toBeNull();
 });

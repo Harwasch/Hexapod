@@ -1,6 +1,7 @@
-import { BatteryMedium, Check, Send, Timer } from "lucide-react";
+import { BatteryMedium, Check, Send, Timer, DoorOpen, Clock3, Ban, MapPin } from "lucide-react";
 import { uncertainty, type Zone } from "./areas";
 
+import type { Progress } from "./missionApi";
 import { labels, type Choice } from "./decision";
 function Footprint({ area }: { area: Zone }) {
   const xs = area.outline.map((p) => Number(p[0])),
@@ -31,6 +32,7 @@ function Footprint({ area }: { area: Zone }) {
 export function Question({
   area,
   picture,
+  opening,
   simulated,
   cost,
   seconds,
@@ -40,6 +42,7 @@ export function Question({
 }: {
   area: Zone;
   picture?: string;
+  opening?: Progress["opening"];
   simulated: boolean;
   cost: number;
   seconds: number;
@@ -47,11 +50,20 @@ export function Question({
   refocus?: () => void;
   answer: (choice: Choice) => void;
 }) {
-  const disabled = !!status || seconds <= 0;
+  const title =
+    opening === "door"
+      ? "Scan the next room too?"
+      : opening === "gate"
+        ? "Scan beyond the gate?"
+        : opening === "land"
+          ? "Scan the next area too?"
+          : "Scan this area too?";
+  const disabled = !!status || seconds <= 0 || (!!opening && !picture);
   return (
     <section
       className="mission-question"
-      aria-label="Scan this area too?"
+      aria-label={title}
+      data-opening={opening}
       data-disabled={disabled || undefined}
     >
       <div className="mission-summary">
@@ -62,7 +74,7 @@ export function Question({
           </div>
         )}
         <div>
-          <div className="mission-title">Scan this area too?</div>
+          <div className="mission-title">{title}</div>
           <div className="mission-name">
             <bdi>{area.name}</bdi>
             {!picture && simulated && <small>Simulated</small>}
@@ -101,7 +113,7 @@ export function Question({
       </div>
       {disabled && (
         <div className="mission-note" role="status">
-          {status ?? "Expired"}
+          {status ?? (seconds <= 0 ? "Expired" : "Picture unavailable")}
         </div>
       )}
     </section>
@@ -123,5 +135,44 @@ export function Receipt({
       {phoneDecided ? "Phone decided" : "Sent"} · {labels[choice]}
       {status && ` · ${status}`}
     </div>
+  );
+}
+
+export function Passage({ area, status }: { area: Progress; status?: string }) {
+  const waiting = area.state === "waiting";
+  const message =
+    area.opening === "door"
+      ? "Can't fit through this door"
+      : area.opening === "gate"
+        ? "Can't fit through this gate"
+        : "Can't reach this area";
+  return (
+    <div role="status" className="mission-receipt mission-passage">
+      {waiting ? <Clock3 /> : <Ban />}
+      {waiting ? (
+        <>
+          Waiting · <bdi>{area.name}</bdi>
+        </>
+      ) : (
+        message
+      )}
+      {status && ` · ${status}`}
+    </div>
+  );
+}
+
+export function LeftOver({ areas }: { areas: Progress[] }) {
+  return (
+    <section aria-label="Left over" className="mission-receipt mission-left">
+      <strong>Left over</strong>
+      <ul>
+        {areas.map((area) => (
+          <li key={area.target}>
+            {area.opening === "door" ? <DoorOpen /> : <MapPin />}
+            <bdi>{area.name}</bdi>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }

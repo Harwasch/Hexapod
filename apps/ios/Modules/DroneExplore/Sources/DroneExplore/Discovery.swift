@@ -11,7 +11,7 @@ public struct ExplorationMap: MissionMap, Sendable {
 
 /// What an area takes from the battery, from finished flights in the simulator. The cells of an area
 /// add up, so each pays only for its own piece of floor. The way there and back is paid once.
-private enum Cost {
+enum Cost {
   /// Homes 0, 3 and 4 took about 345, 277 and 410 s for the 17.2, 12.9 and 19.3 m² where the middle
   /// of the drone fits. Measure again if the footprint in `topView` changes.
   static let closeUp = 20.0

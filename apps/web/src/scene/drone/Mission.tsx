@@ -7,7 +7,7 @@ import type { framing } from "./framing";
 import { Areas } from "./MissionAreas";
 import { place } from "./areas";
 import { usePhoto } from "./usePhoto";
-import { Question, Receipt } from "./Question";
+import { Question, Receipt, Passage, LeftOver } from "./Question";
 import { watch, type Board } from "./watch";
 
 /** Only a sensor with an authenticated flight log reaches here. A guest
@@ -43,7 +43,11 @@ export function Mission({
     [zones, pose],
   );
   const q = board?.question;
-  const picture = usePhoto(session, q?.version, flight.latest?.drone.leg);
+  const picture = usePhoto(
+    session,
+    q?.status === "Picture unavailable" ? undefined : q?.version,
+    flight.latest?.drone.leg,
+  );
   if (!board || board.scan !== id || !rows.length) return null;
   return createPortal(
     <>
@@ -55,12 +59,22 @@ export function Mission({
         lit={q?.area.id}
         onView={setShown}
       />
-      {q ? (
+      {board.leftOver ? (
+        <LeftOver areas={board.leftOver} />
+      ) : board.passage ? (
+        <Passage area={board.passage} status={board.status} />
+      ) : q ? (
         <Question
           key={q.id}
           {...q}
           status={q.status ?? (picture?.version === q.version ? undefined : "Picture unavailable")}
-          picture={picture?.version === q.version ? picture.src : undefined}
+          picture={
+            picture?.version === q.version &&
+            picture.leg === flight.latest?.drone.leg &&
+            q.status !== "Picture unavailable"
+              ? picture.src
+              : undefined
+          }
           simulated={simulated}
           refocus={shown === q.area.id ? undefined : () => fit.reset()}
         />

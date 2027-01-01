@@ -86,13 +86,20 @@ in the spin frame. Only the phone publishes its measured map.
    since closed. That decision is final (`phoneDecided`). Only the phone can
    change the map. Respect `muted` until the next leg.
 
+For a seen opening the phone adds `opening` (`door`, `gate` or `land`) and
+`pictureMs` to the question. Publish it immediately after the matching
+keyframe. Both answers must echo that picture time. The phone's accepted
+`scan` creates a waiting entry in `openings`. To report the result, repeat
+that private decision with `passage` set to `cantFit` or `entered`. The
+server never adds an area to `mayFly` on receipt of a decision or a report.
+
 ## Local simulated sender
 
 From tools/live, run `uv run python -m sim.drone --port 8000 --frames 24 --pause-at 14`
 through the compile wrapper. Only loopback is accepted. The optional
 `DRONE_LOCAL_TOKEN` is for a local server with authentication. Open the printed
 scene.html fragment. Add `--question` to open a discovery after six seconds and
-choose `--site studio`, `--site factory` or `--site property`. The sender stops transmitting after the requested frames.
+choose `--site door`, `--site studio`, `--site factory` or `--site property`. The sender stops transmitting after the requested frames.
 
 The focused browser test starts that sender. With a local tokenless API on
 `DRONE_API_PORT` allowing `http://127.0.0.1:$E2E_PORT`, run

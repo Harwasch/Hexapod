@@ -164,3 +164,46 @@ private func confirmed(_ target: AreaProposal, at time: Double = 2) -> Mission {
     #expect(guide.question == nil)
   }
 }
+
+@Test func openingAndPlainGroundShareOneQuestionAndOneHistory() throws {
+  for kind: FoundArea.Kind in [.room, .ground] {
+    var guide = ask()
+    let door = try #require(guide.question)
+    let other = look(2, half: 1, id: "field").target.area
+    let field = FoundArea(area: other, kind: kind, coverage: 0, batteryPercent: 5)
+    guide.update(phase: .flying, areas: [field], batteryPercent: 60, now: 2)
+    guide.observe(.adjacent(field.id), now: 2, online: false)
+    #expect(guide.question == door)
+    let no = guide.answerOpening(
+      decision(door.id, .notNow), shown: door.target.area,
+      pictureMs: 1000, now: 3)
+    #expect(no)
+    guide.update(phase: .flying, areas: [field], batteryPercent: 60, now: 61)
+    let plain = try #require(guide.question)
+    #expect(guide.opening == nil && plain.target == field)
+    let declined = guide.personPressed(decision(plain.id, .notNow), now: 62)
+    #expect(declined)
+    guide.observeOpenings([look(2, time: 123, half: 1, id: "otherID")], now: 123)
+    #expect(guide.question == nil)
+    let alias = FoundArea(
+      area: look(0, half: 0.4, id: "alsoA").target.area,
+      kind: kind, coverage: 0, batteryPercent: 4)
+    guide.update(phase: .flying, areas: [alias], batteryPercent: 60, now: 124)
+    guide.observe(.adjacent(alias.id), now: 124, online: false)
+    #expect(guide.question == nil)
+  }
+}
+
+@Test func openingSurveyStillAsksOrdinaryQuestionsOffline() throws {
+  let patch = look(1, half: 1, id: "meadow").target.area
+  for kind: FoundArea.Kind in [.ground, .room, .gate, .doorway, .gap] {
+    let target = FoundArea(area: patch, kind: kind, coverage: 0, batteryPercent: 4)
+    var guide = MissionGuide(mission: m, halfExtents: box, surveyOpenings: true)
+    guide.update(phase: .flying, areas: [target], batteryPercent: 60, now: 1)
+    guide.observe(.adjacent(target.id), now: 1, online: false)
+    #expect((guide.question != nil) == (kind == .ground || kind == .room))
+    guide.tick(now: 40)
+    guide.update(phase: .landed, areas: [target], batteryPercent: 60, now: 80)
+    #expect(guide.question == nil)
+  }
+}

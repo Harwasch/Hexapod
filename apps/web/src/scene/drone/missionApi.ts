@@ -6,6 +6,7 @@ import { labels, type Choice } from "./decision";
 
 type Outline = components["schemas"]["MissionOutline"];
 type Snapshot = components["schemas"]["DroneBoard"];
+export type Progress = components["schemas"]["OpeningProgress"];
 type Receipt = components["schemas"]["DroneReceipt"];
 
 export interface Offer {
@@ -18,6 +19,8 @@ export interface Offer {
   expires: number;
   version: number;
   choice?: Choice;
+  opening?: Progress["opening"];
+  pictureMs?: number;
 }
 
 const url = (scene: string, scan: string) =>
@@ -53,6 +56,22 @@ export function decode(board: Snapshot) {
   add(map.scan, "scan");
   add(map.found, "found");
   add(map.avoid, "avoid");
+  const openings = board.openings ?? [];
+  if (
+    !Array.isArray(openings) ||
+    openings.length > 256 ||
+    openings.some(
+      (o) =>
+        !o ||
+        typeof o.name !== "string" ||
+        !o.name ||
+        !o.target ||
+        !["door", "gate", "land"].includes(o.opening) ||
+        !["waiting", "cantFit", "entered"].includes(o.state),
+    ) ||
+    new Set(openings.map((o) => o.target)).size !== openings.length
+  )
+    throw Error("Invalid opening");
   const answer = board.answer;
   const phoneDecided = board.phoneDecided === true;
   if (
@@ -74,6 +93,12 @@ export function decode(board: Snapshot) {
     const version = board.pictureVersion;
     const expires = Date.parse(question.expiresAt);
     if (
+      (question.opening != null
+        ? !["door", "gate", "land"].includes(question.opening) ||
+          !Number.isSafeInteger(question.pictureMs) ||
+          Number(question.pictureMs) < 0
+        : question.pictureMs != null) ||
+      (answer && (answer.pictureMs ?? null) !== (question.pictureMs ?? null)) ||
       shown?.source !== "found" ||
       shown.floor == null ||
       shown.ceiling == null ||
@@ -101,9 +126,11 @@ export function decode(board: Snapshot) {
       expires,
       version,
       choice: answer?.choice,
+      opening: question.opening ?? undefined,
+      pictureMs: question.pictureMs ?? undefined,
     };
   }
-  return { now, zones, leg, sequence, offer, answer, phoneDecided };
+  return { now, zones, leg, sequence, offer, answer, phoneDecided, openings };
 }
 
 export async function readMission(scene: string, scan: string, signal: AbortSignal) {
@@ -118,7 +145,13 @@ export async function sendAnswer(
   signal: AbortSignal,
 ) {
   const { leg, id: questionId, shown } = offer;
-  const body = { leg, questionId, shown, choice } satisfies components["schemas"]["DroneAnswer"];
+  const body = {
+    leg,
+    questionId,
+    shown,
+    choice,
+    pictureMs: offer.pictureMs,
+  } satisfies components["schemas"]["DroneAnswer"];
   const response = await fetch(url(scene, scan) + "/answer", {
     signal,
     method: "POST",
@@ -132,6 +165,8 @@ export async function sendAnswer(
     typeof won !== "boolean" ||
     typeof phoneDecided !== "boolean" ||
     answer.questionId !== questionId ||
+    (answer.pictureMs ?? undefined) !== offer.pictureMs ||
+    answer.passage != null ||
     answer.leg !== leg ||
     !same(answer.shown, shown) ||
     !Object.hasOwn(labels, answer.choice) ||

@@ -322,3 +322,145 @@ def test_not_a_guest_path(
     assert locked.get(url).status_code == 401
     monkeypatch.setattr(get_settings(), "drone_scans", "off")
     assert locked.post(url + "/answer", headers=world.alice, json={}).status_code == 404
+
+
+def test_opening_photo_and_phone_report(
+    client: TestClient, unpublished: tuple[str, dict[str, Any]]
+) -> None:
+    url, info = unpublished
+    q = info["question"] | dict(opening="door", pictureMs=5000)
+    published = client.put(url, json=info | dict(question=q))
+    assert published.is_success, published.text
+    web = browser(client, url)
+    endpoint = url + "/answer"
+    assert client.post(endpoint, json=web).status_code == 409
+    assert client.post(endpoint, json=web | dict(pictureMs=5001)).status_code == 409
+    web.update(pictureMs=5000)
+    yes = YES | dict(pictureMs=5000)
+    report = yes | dict(passage="cantFit")
+    assert client.post(endpoint, json=report).status_code == 409
+    assert client.post(endpoint, json=web).json()["won"]
+    assert client.get(url).json()["openings"] == []
+    assert client.post(endpoint, json=YES).status_code == 409
+    assert client.post(endpoint, json=yes).json()["phoneDecided"]
+    assert client.get(url).json()["openings"][0]["state"] == "waiting"
+    assert client.post(endpoint, json=web | dict(passage="entered")).status_code == 409
+    assert (
+        client.post(endpoint, json=report, headers={"origin": "https://example.org"}).status_code
+        == 409
+    )
+    assert client.post(endpoint, json=report | dict(pictureMs=6000)).status_code == 409
+    assert client.post(endpoint, json=report).json()["won"]
+    assert not client.post(endpoint, json=report).json()["won"]
+    assert client.post(endpoint, json=report | dict(passage="entered")).status_code == 409
+    result = client.get(url)
+    assert "question-1" not in result.text
+    assert result.json()["openings"] == [
+        dict(target="barn", name="Barn", opening="door", state="cantFit")
+    ]
+    assert result.json()["areas"]["mayFly"] == info["mayFly"]
+
+
+@pytest.mark.parametrize("ms", [None, 4999, 5001])
+def test_never_substitute_another_picture(
+    client: TestClient, unpublished: tuple[str, dict[str, Any]], ms: int | None
+) -> None:
+    url, info = unpublished
+    q = info["question"] | dict(opening="gate", pictureMs=ms)
+    reply = client.put(url, json=info | dict(question=q))
+    assert reply.is_success and reply.json()["areas"]["question"] is None
+
+
+def test_no_door_yes_after_landing_or_expiry(
+    client: TestClient,
+    unpublished: tuple[str, dict[str, Any]],
+    live: tuple[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    url, info = unpublished
+    path, sid = live
+    q = info["question"] | dict(opening="land", pictureMs=5000)
+    assert client.put(url, json=info | dict(question=q)).is_success
+    web = browser(client, url) | dict(pictureMs=5000)
+    now = datetime.fromisoformat(q["expiresAt"]) - timedelta(seconds=29)
+    monkeypatch.setattr(drone_board, "utcnow", lambda: now)
+    monkeypatch.setattr(drone, "utcnow", lambda: now)
+    assert client.post(
+        path + "/versions",
+        json=frame(
+            sid, sequence=2, deviceMs=6000, flight="landing", capturedMs=int(now.timestamp() * 1000)
+        ),
+    ).is_success
+    for tap in [web, YES | dict(pictureMs=5000)]:
+        assert client.post(url + "/answer", json=tap).status_code == 409
+    assert not client.get(url).json()["openings"]
+
+
+def test_opening_deadline_and_no_nagging(
+    client: TestClient,
+    unpublished: tuple[str, dict[str, Any]],
+    live: tuple[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    url, info = unpublished
+    path, sid = live
+    q = info["question"] | dict(opening="door", pictureMs=5000)
+    assert client.put(url, json=info | dict(question=q)).is_success
+    now = datetime.fromisoformat(q["expiresAt"])
+    monkeypatch.setattr(drone_board, "utcnow", lambda: now)
+    monkeypatch.setattr(drone, "utcnow", lambda: now)
+
+    def post(seq: int) -> None:
+        assert client.post(
+            path + "/versions",
+            json=frame(
+                sid, sequence=seq, deviceMs=seq * 5000, capturedMs=int(now.timestamp() * 1000)
+            ),
+        ).is_success
+
+    post(2)
+    assert client.post(url + "/answer", json=YES | dict(pictureMs=5000)).status_code == 409
+    assert client.put(url, json=info | dict(sequence=2, question=None)).is_success
+    now += timedelta(seconds=31)
+    post(3)
+    retry = q | dict(
+        id="another", pictureMs=15000, expiresAt=(now + timedelta(seconds=26)).isoformat()
+    )
+    reply = client.put(url, json=info | dict(sequence=3, question=retry))
+    assert reply.is_success and reply.json()["areas"]["question"] is None
+    assert not client.get(url).json()["openings"]
+
+
+def test_reporting_a_does_not_answer_b(
+    client: TestClient,
+    unpublished: tuple[str, dict[str, Any]],
+    live: tuple[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    url, info = unpublished
+    path, sid = live
+    first = info["question"] | dict(opening="door", pictureMs=5000)
+    assert client.put(url, json=info | dict(question=first)).is_success
+    yes = YES | dict(pictureMs=5000)
+    assert client.post(url + "/answer", json=yes).json()["phoneDecided"]
+    now = datetime.fromisoformat(first["expiresAt"]) + timedelta(seconds=31)
+    monkeypatch.setattr(drone_board, "utcnow", lambda: now)
+    monkeypatch.setattr(drone, "utcnow", lambda: now)
+    assert client.post(
+        path + "/versions",
+        json=frame(sid, sequence=2, deviceMs=66000, capturedMs=int(now.timestamp() * 1000)),
+    ).is_success
+    other = FOUND | dict(id="B", name="Hall", outline=[[-1, 0], [0, 0], [0, 1], [-1, 1]])
+    second = first | dict(
+        id="question-2",
+        target="B",
+        pictureMs=66000,
+        expiresAt=(now + timedelta(seconds=30)).isoformat(),
+    )
+    assert client.put(url, json=info | dict(sequence=2, found=[other], question=second)).is_success
+    assert client.post(url + "/answer", json=yes).status_code == 409
+    assert client.post(url + "/answer", json=yes | dict(passage="entered")).json()["won"]
+    current = client.get(url).json()
+    assert current["areas"]["question"]["target"] == "B"
+    assert current["answer"] is None
+    assert current["openings"][0]["state"] == "entered"
