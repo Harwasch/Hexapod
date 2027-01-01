@@ -115,3 +115,35 @@ private func measure(_ scan: SpinScan, space: ScanSpace) async throws -> (Int, B
     #expect(map.pad.contains(Key(scan.launch.position).column) == present)
   }
 }
+
+@Test func glassExclusionsWinBeforeAfterAndAcrossResume() async throws {
+  let w = SimulatedWorld(home:1)
+  let p = w.launch.position + World(0,1,0)
+  let glass = ScanExclusion.strip(from:[-0.1,0],to:[0.1,0],floor:0,ceiling:2,error:0.03)
+  var scan = SpinScan(vertices:[],triangles:[],keyframes:[],launch:w.launch)
+  scan.exclusions = [glass]
+  for first in [true,false] {
+    var v = Volume(space:w.space,launch:w.launch.position)
+    v.atlas = SurveyGrid(w.space)
+    let key = Key(p)
+    if first { try v.exclude(glass) }
+    for _ in 0..<10 {v.mark(key,solid:false)}
+    if !first {try v.exclude(glass)}
+    v.pad.insert(key.column)
+    #expect(v.state(key) == .solid)
+    #expect(!v.open(key,lifting:false))
+    #expect(!v.open(Key(w.launch.position),lifting:true))
+    #expect(v.atlas?.covers(p,p) == false)
+  }
+  let explorer = DroneExplorer()
+  try await explorer.begin(scan:scan,space:w.space,profile:SimulatedWorld.profile,resume:nil)
+  let resume = try await explorer.saved()
+  scan.exclusions = []
+  try await explorer.begin(scan:scan,space:w.space,profile:SimulatedWorld.profile,resume:resume)
+  let snapshot = await explorer.freeSpace()
+  let result = try #require(snapshot as? Volume)
+  #expect(result.state(Key(p)) == .solid)
+  #expect(ScanExclusion.taps(from:.zero,ray:[0,0,1],other:[1,0,0],direction:[0,0,1],error:0.02) == nil)
+  let near = try #require(ScanExclusion.taps(from:.zero,ray:[0,0,1],other:[1,0,0],direction:[-1,0,2],error:0.02))
+  #expect(near.low.z < 2 && near.high.z > 2)
+}
