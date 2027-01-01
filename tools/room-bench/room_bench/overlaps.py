@@ -13,6 +13,22 @@ from .model import Model, Row, move_node, surface
 MAX_SHIFT = 0.05
 
 
+def separation(normals: F, hits: list[Hit]) -> F:
+    """Shortest translation satisfying all the contact planes."""
+    constraint = LinearConstraint(normals, [h.depth for h in hits], np.inf)
+    result = minimize(
+        lambda x: 0.5 * (x @ x),
+        np.zeros(normals.shape[1]),
+        jac=lambda x: x,
+        method="SLSQP",
+        constraints=constraint,
+    )
+    if not result.success or not np.isfinite(result.x).all():
+        raise ValueError("no consistent separating translation")
+    solution: F = result.x
+    return solution
+
+
 def shifts(hits: list[Hit], movable: list[str]) -> dict[str, F]:
     """Resolve all current separating planes jointly, keeping fixed bodies locked."""
     names = sorted({n for h in hits for n in (h.a, h.b) if n in movable})
@@ -26,18 +42,9 @@ def shifts(hits: list[Hit], movable: list[str]) -> dict[str, F]:
             normals[i, names.index(h.a)] = -h.normal
         if h.b in names:
             normals[i, names.index(h.b)] = h.normal
-    constraint = LinearConstraint(normals.reshape(len(hits), -1), [h.depth for h in hits], np.inf)
-    result = minimize(
-        lambda x: 0.5 * (x @ x),
-        np.zeros(3 * len(names)),
-        jac=lambda x: x,
-        method="SLSQP",
-        constraints=constraint,
-    )
-    if not result.success or not np.isfinite(result.x).all():
-        raise ValueError("no consistent separating translation")
+    solution = separation(normals.reshape(len(hits), -1), hits)
     motion: dict[str, F] = {}
-    for name, t in zip(names, result.x.reshape(-1, 3), strict=True):
+    for name, t in zip(names, solution.reshape(-1, 3), strict=True):
         length = float(np.linalg.norm(t))
         if round(length, 6) > MAX_SHIFT:
             raise ValueError(f"{name} would move more than 5 cm")

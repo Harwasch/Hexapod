@@ -38,6 +38,32 @@ def pairs(hits: list[Hit]) -> list[Row]:
     return [{"a": a, "b": b, "mm": d * 1000} for (a, b), d in deepest.items()]
 
 
+def add_shell(
+    spec: mj.MjSpec,
+    mesh: trimesh.Trimesh,
+    radius: float,
+    solref: tuple[float, ...],
+    friction: tuple[float, ...],
+) -> None:
+    # A regular mesh geom collides as its convex hull, filling the room.
+    # A 2D rigid flex bound entirely to world collides on its triangles.
+    spec.add_flex(
+        name="walls",
+        dim=2,
+        radius=radius,
+        priority=1,
+        solref=solref,
+        vertbody=["world"],
+        vert=scene.from_y_up(mesh.vertices).ravel(),
+        elem=mesh.faces.astype(np.int32).ravel(),
+        selfcollide=mj.mjtFlexSelf.mjFLEXSELF_NONE,
+        friction=friction,
+    )
+    # MuJoCo 4.2 needs 64 bytes per triangle just for the BVH update.
+    # Reserve scratch for that plus solver work and contact storage.
+    spec.memory = (32 << 20) + 128 * len(mesh.faces)
+
+
 class World:
     def __init__(self, data: bytes, cameras: list[Frame], *, probe: bool = False) -> None:
         for frame in cameras:
@@ -80,24 +106,7 @@ class World:
         mesh = self.model.meshes[self.shell]
         if not np.isfinite(mesh.vertices).all() or not len(mesh.faces):
             raise ValueError("invalid shell mesh")
-        # A regular mesh geom collides as its convex hull, filling the room.
-        # A 2D rigid flex bound entirely to world collides on its triangles.
-        spec.add_flex(
-            name="walls",
-            dim=2,
-            radius=1e-7,
-            # Three integration steps for a stiff architectural surface.
-            priority=1,
-            solref=[0.006, 1.0],
-            vertbody=["world"],
-            vert=scene.from_y_up(mesh.vertices).ravel(),
-            elem=mesh.faces.astype(np.int32).ravel(),
-            selfcollide=mj.mjtFlexSelf.mjFLEXSELF_NONE,
-            friction=[0.8, 0.005, 0.0001],
-        )
-        # MuJoCo 4.2 needs 64 bytes per triangle just for the BVH update.
-        # Reserve scratch for that plus solver work and contact storage.
-        spec.memory = (32 << 20) + 128 * len(mesh.faces)
+        add_shell(spec, mesh, 1e-7, (0.006, 1.0), (0.8, 0.005, 0.0001))
         self.m = spec.compile()
         self.d = mj.MjData(self.m)
         mj.mj_forward(self.m, self.d)
@@ -198,14 +207,18 @@ def colliders(data: bytes, world: World) -> bytes:
             points = y_up(np.reshape(part, (-1, 3)))
             hull = trimesh.convex.convex_hull(points)
             hull.apply_transform(inverse)
-            primitive = {
-                "attributes": {"POSITION": edit.accessor(hull.vertices, "VEC3")},
-                "indices": edit.accessor(hull.faces.ravel(), "SCALAR"),
-            }
-            child = {"name": key, "mesh": edit.append("meshes", {"primitives": [primitive]})}
-            named[key] = child
-            node["children"].append(edit.append("nodes", child))
-            extra["collision"].append(key)
+            named[key] = add_child(edit, node, key, hull)
     result = edit.encode()
     load_glb(result, final=True)
     return result
+
+
+def add_child(edit: GlbEditor, node: Row, key: str, hull: trimesh.Trimesh) -> Row:
+    primitive = {
+        "attributes": {"POSITION": edit.accessor(hull.vertices, "VEC3")},
+        "indices": edit.accessor(hull.faces.ravel(), "SCALAR"),
+    }
+    child = {"name": key, "mesh": edit.append("meshes", {"primitives": [primitive]})}
+    node["children"].append(edit.append("nodes", child))
+    node["extras"]["collision"].append(key)
+    return child

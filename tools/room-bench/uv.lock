@@ -200,6 +200,18 @@ wheels = [
 ]
 
 [[package]]
+name = "manifold3d"
+version = "3.5.5"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/9e/f0/6884cbd1f12f80345eff5e78a94eb5c606d45ee37d9be454ab9547557fa6/manifold3d-3.5.5.tar.gz", hash = "sha256:c506df413e749c80d323998c3ec7e2cb6e29e1a97b7d73e8740ddfb3490aa64f", size = 309635, upload-time = "2026-11-13T03:13:35.903Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a4/77/2420b780f35cf362d97bc8987a7c7c2cdf1a2256abb895cac14a1c895ee2/manifold3d-3.5.5-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:1c1642378fe23a5b9aabd29c0f069e9a6e7947d032261e4d41ffe6449d1e544a", size = 1342235, upload-time = "2026-11-13T03:12:29.369Z" },
+]
+
+[[package]]
 name = "markupsafe"
 version = "3.0.4"
 source = { registry = "https://pypi.org/simple" }
@@ -431,6 +443,7 @@ dependencies = [
     { name = "coacd" },
     { name = "fast-simplification" },
     { name = "lpips" },
+    { name = "manifold3d" },
     { name = "msgspec" },
     { name = "mujoco" },
     { name = "rtree" },
@@ -453,6 +466,7 @@ requires-dist = [
     { name = "coacd", specifier = ">=1.0.5" },
     { name = "fast-simplification", specifier = ">=0.2.0" },
     { name = "lpips", specifier = "==0.1.4" },
+    { name = "manifold3d", specifier = "==3.5.5" },
     { name = "msgspec", specifier = ">=0.19,<1" },
     { name = "mujoco", specifier = ">=4.2,<4.3" },
     { name = "rtree", specifier = ">=1.4.1" },
