@@ -1,0 +1,65 @@
+import json
+import subprocess
+
+import batch
+import pytest
+
+
+def test_scan_script_and_resume(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setenv("SORTIE_SCAN_PERSON", "follow")
+
+    def launch(command, **kwargs):
+        seen.append(kwargs["env"].get("SORTIE_SCAN_PERSON"))
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(batch.subprocess, "run", launch)
+    batch.fly(tmp_path, "home:1", 11)
+    folder = batch.fly(tmp_path, "factory:1", 11, scan_person="ignore")
+    (folder / "outcome.json").write_text(
+        '{"requestedSeconds":11,"readings":"realistic"}'
+    )
+    batch.fly(tmp_path, "factory:1", 11, scan_person="ignore")
+    with pytest.raises(ValueError, match="different scan"):
+        batch.fly(tmp_path, "factory:1", 11, scan_person="follow")
+    with pytest.raises(ValueError, match="guarded"):
+        batch.fly(tmp_path, "survey:1", 11, scan_person="follow")
+    batch.fly(tmp_path, "ranch:1", 11, scan_person="follow")
+    assert seen == [None, "ignore", "follow"]
+
+
+def test_guarded_cli_follows_by_default(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(batch, "compile_pilot", lambda *args: None)
+    monkeypatch.setattr(batch, "report", lambda *args: False)
+
+    def fly(*args, **kw):
+        seen.append(kw["scan_person"])
+
+    monkeypatch.setattr(batch, "fly", fly)
+    for args in [["factory:1"], ["home:1", "--scan-person", "ignore"], ["survey:1"]]:
+        monkeypatch.setattr(batch.sys, "argv", ["batch.py", str(tmp_path), *args])
+        with pytest.raises(SystemExit) as done:
+            batch.main()
+        assert done.value.code == 0
+    assert seen == ["follow", "ignore", None]
+
+
+def test_unready_phone_cannot_authorize_launch(tmp_path):
+    (tmp_path / "scan-person.json").write_text('"ignore"')
+    event = {
+        "check": "Face nearby texture",
+        "prompt": "Step left",
+        "frames": 0,
+        "finished": 23,
+    }
+    record = {"policy": "ignore", "ready": False, "events": [event]}
+    file = tmp_path / "scan.json"
+    file.write_text(json.dumps(record))
+    assert "Step left | 0 | 23.00 | Step left | —" in batch.scan_row(tmp_path, {})
+    with pytest.raises(ValueError, match="launch"):
+        batch.scan_row(tmp_path, {"launch": 1.5})
+    for bad in [{"frames": 2}, {"finished": 60.01}, {"check": "Ready"}]:
+        file.write_text(json.dumps(dict(record, events=[event | bad])))
+        with pytest.raises(ValueError, match="scan"):
+            batch.scan_row(tmp_path, {})

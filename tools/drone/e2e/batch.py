@@ -104,6 +104,7 @@ def fly(
     owner=None,
     land_person=None,
     thin="dark",
+    scan_person=None,
     draught=None,
     draught_start=None,
     draught_direction=None,
@@ -112,6 +113,10 @@ def fly(
     if not re.fullmatch(r"[a-z][a-z-]*", site) or not seed.isdecimal():
         raise ValueError("Invalid flight name")
     survey = site in ("survey", "survey-camera", "survey-gps", "straight")
+    if scan_person is not None and (
+        scan_person not in ("follow", "ignore") or survey or story
+    ):
+        raise ValueError("Scan person needs a guarded battery")
     if thin not in ("dark", "wall") or (
         thin == "wall" and site not in ("home", "homes", "doorway", "lowlight", "glass")
     ):
@@ -135,6 +140,8 @@ def fly(
     ):
         raise ValueError("The scripted owner needs a guarded room flight")
     if (folder / "outcome.json").exists():
+        if treatment(folder, "scan-person", None) != scan_person:
+            raise ValueError("Use a fresh directory for a different scan person")
         if treatment(folder, "thin", "dark") != thin:
             raise ValueError("Use a fresh directory for different thin objects")
         if (json.loads(slip.read_text()) if slip.exists() else None) != residual:
@@ -177,9 +184,13 @@ def fly(
         "LAYOUT",
         "OWNER",
         "LAND_PERSON",
+        "SCAN_PERSON",
         "DRAUGHT",
     ):
         env.pop("SORTIE_" + field, None)
+    if scan_person is not None:
+        env["SORTIE_SCAN_PERSON"] = scan_person
+        (folder / "scan-person.json").write_text(json.dumps(scan_person))
     if residual:
         env["SORTIE_DRAUGHT"] = json.dumps(residual, allow_nan=False)
         slip.write_text(env["SORTIE_DRAUGHT"])
@@ -291,6 +302,30 @@ def landing_row(folder, ending):
 
     response = f"{answered['kind']} {point(answered)}" if answered else "—"
     return f"| [{folder.name}]({folder.name}/landing.json) | {policy} | {count} | {point(asked)} | {response} | {point(down)} |"
+
+
+def scan_row(folder, outcome):
+    policy = treatment(folder, "scan-person", None)
+    if policy is None:
+        return None
+    record = json.loads((folder / "scan.json").read_text())
+    events = record["events"]
+    if not events or record["policy"] != policy:
+        raise ValueError("Missing or mismatched phone scan")
+    last = events[-1]
+    launched = outcome.get("launch")
+    if (
+        record["ready"] != (last["check"] == "Ready")
+        or (launched is not None and not record["ready"])
+        or not 0 <= last["finished"] <= 60
+        or (policy == "ignore" and (len(events) != 1 or last["frames"]))
+    ):
+        raise ValueError("Invalid phone scan or launch")
+    lift = "—" if launched is None else f"{launched:.2f}"
+    return (
+        f"| [{folder.name}]({folder.name}/scan.json) | {policy} | {events[0]['prompt']} "
+        f"| {sum(e['frames'] for e in events)} | {last['finished']:.2f} | {last['prompt']} | {lift} |"
+    )
 
 
 def score(folder):
@@ -417,6 +452,7 @@ def report(out, keys, stall):
     diagnostics = {}
     endings = {}
     personal = []
+    scans = []
     quality = [
         "| Flight | Readings | No gain | Views/min | " + precision.HEADER + " |",
         "|---|---|" + "---:|" * 9,
@@ -430,6 +466,8 @@ def report(out, keys, stall):
             if s:
                 if "doors" in refs and not (out / name / "owner.json").exists():
                     raise ValueError("Missing required owner record")
+                if row := scan_row(out / name, s):
+                    scans.append(row)
                 if row := landing_row(out / name, s["end"]):
                     personal.append(row)
                 diagnostics[name] = losses.analyze(
@@ -476,6 +514,15 @@ def report(out, keys, stall):
             parked.append(name)
         if s["idle"] > stall:
             stalled.append(name)
+    if scans:
+        lines += [
+            "",
+            "## Phone scan before take-off",
+            "",
+            "| Flight | Person | First prompt | Added frames | Phone s | Last prompt | Lift at aircraft s |",
+            "|---|---|---|---:|---:|---|---:|",
+            *scans,
+        ]
     if personal:
         lines += [
             "",
@@ -571,6 +618,11 @@ def main():
         help="Degrees clockwise from -Z or wall (default, chosen at onset)",
     )
     parser.add_argument(
+        "--scan-person",
+        choices=("follow", "ignore"),
+        help="Follow phone prompts for up to 60 seconds (default) or keep the original scan.",
+    )
+    parser.add_argument(
         "--land-person",
         type=landing_policy,
         metavar="yes:SECONDS|no|none",
@@ -637,6 +689,10 @@ def main():
         for k in keys
     ):
         parser.error("Use --owner with guarded room flights")
+    if args.scan_person and (survey or straight):
+        parser.error("--scan-person needs a guarded battery")
+    if not (survey or straight) and args.scan_person is None:
+        args.scan_person = "follow"
     if args.land_person and (survey or straight):
         parser.error("--land-person needs a guarded flight")
     if args.ground and (survey or straight):
@@ -683,6 +739,7 @@ def main():
                     owner=args.owner,
                     land_person=args.land_person,
                     thin=args.thin,
+                    scan_person=args.scan_person,
                     draught=args.draught,
                     draught_start=args.draught_start,
                     draught_direction=args.draught_direction,

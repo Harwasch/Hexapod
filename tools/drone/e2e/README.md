@@ -955,3 +955,22 @@ the four table legs and pendant cord. Indoors this trial also adds a
 The yard has legs only. Depth and collisions still see the obstacles.
 The default `--thin dark` uses the original geometry without the pole.
 Keep treatments in separate output roots. Each flight saves `thin.json`.
+
+## Phone prompts · Simulated
+
+Guarded `batch.py` flights default to `--scan-person follow`. The initial spin,
+ranch walking pairs and six lowering pictures stay the same. On each step
+prompt the person waits 0.6–1.2 s, raises the phone once and takes a 45 cm
+side step in one second. One draw in eight reverses the step. These are
+seeded assumptions. Each move must clear the floor boundary and the whole
+body sweep. The tracker checks the accumulated phone pictures after each
+step. The person cannot move the pad. Unresolved advice expires at 60 s
+from the start of the spin. The aircraft clock starts separately.
+
+Use `--scan-person ignore` to keep just the original pictures. In both
+modes a refused scan stays on the ground. A ready scan still needs the
+live stationary lock and guard approval. `scan.json` records prompts,
+actions, phone times, positions in metres and the number of added pictures.
+The phone table in `summary.md` links each record to its flight. For paired
+starts use fresh roots and `factory:1-18 ranch:1-18 --seconds 11`. These
+short runs measure launch only and deliberately fail whole-flight gates.

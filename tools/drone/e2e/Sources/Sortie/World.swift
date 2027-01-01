@@ -9,7 +9,10 @@ extension SpinScan {
   /// their uncertainty when deciding whether a voxel is clear.
   var padSpin: SpinScan {
     var fixed = self
-    fixed.keyframes.removeAll { $0.depth.positionBound == Self.walkingBound }
+    // A later phone frame can also reach a 6 cm bound at 48 seconds.
+    fixed.keyframes.removeAll {
+      $0.depth.positionBound == Self.walkingBound && $0.depth.clearRanges != nil
+    }
     return fixed
   }
 }

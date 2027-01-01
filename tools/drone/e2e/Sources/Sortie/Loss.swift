@@ -253,6 +253,7 @@ final class LossFlight {
   private var latest = PoseEstimate(time: 0, state: .searching)
   private var pending = [Pending]()
   private var launch: Double?
+  private var scanReady = false
   private var plan: Footprint
   private var room: RoomCoverage?
   private var surface: Surface?
@@ -450,7 +451,7 @@ final class LossFlight {
       direction?.history?.accepted(submitted, map: map)
     }
     let command: FlightGuardCore.OperatorCommand =
-      launch == nil && i >= 20 && latest.usableLock ? .takeOff : .none
+      scanReady && launch == nil && i >= 20 && latest.usableLock ? .takeOff : .none
     var input = GuardInputs(
       prior: guardCore, map: map, now: state.now, appAt: order.appAt, pose: latest,
       telemetry: state.telemetry, command: command, budget: order.budget,
@@ -608,7 +609,21 @@ final class LossFlight {
   func run(explorer: isolated DroneExplorer = DroneExplorer()) async throws {
     let mission = try confirm()
     room = RoomCoverage(plan, site: site, mission: mission)
-    let scan = site.spin()
+    let scan: SpinScan
+    if let value = ProcessInfo.processInfo.environment["SORTIE_SCAN_PERSON"] {
+      guard let policy = ScanPerson.Policy(rawValue: value) else {
+        throw DroneFailure.refused("Invalid phone scan policy")
+      }
+      let (result, record) = try await ScanPerson.prepare(
+        site, policy: policy, tracker: main, profile: drone.profile)
+      scan = result
+      scanReady = record.ready
+      try encoder.encode(record).write(to: URL(fileURLWithPath: directory + "/scan.json"))
+    } else {
+      scan = site.spin()
+      try await main.begin(scan: scan.padSpin, profile: drone.profile)
+      scanReady = true
+    }
     #if SORTIE_OPENINGS
       guard let script = ProcessInfo.processInfo.environment["SORTIE_OWNER"] else {
         throw DroneFailure.refused("Missing owner")
@@ -623,7 +638,6 @@ final class LossFlight {
       ground = LandingCheck(scan: scan.padSpin, hardRangeLimit: 0.012)
     #endif
     if direction == nil { try await raw.begin(scan: scan.padSpin, profile: drone.profile) }
-    try await main.begin(scan: scan.padSpin, profile: drone.profile)
     try await explorer.configure(mission: mission, aircraftCeiling: 15, legalCeiling: 12)
     try explorer.begin(scan: scan, space: site.world.space, profile: drone.profile, resume: nil)
     try journey?.begin(mission, site: site, spin: scan, profile: drone.profile)
