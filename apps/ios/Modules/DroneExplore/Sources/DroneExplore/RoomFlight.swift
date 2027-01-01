@@ -100,6 +100,7 @@ struct RoomFlight {
 
   mutating func observe(_ depth: DepthView) {
     sketch.observe(depth)
+    revised?.observe(depth)
     guard let q = obstruction, let error = depth.positionBound, depth.camera.sane,
       (1...8192).contains(depth.width), (1...8192).contains(depth.height),
       depth.metres.count == depth.width * depth.height

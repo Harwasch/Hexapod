@@ -32,6 +32,8 @@ struct RoomPass {
   private var attemptsAtCell = RoomAttempts()
   private var looking: Key?
   private var baseline: RoomBaseline?
+  private var latest: DepthView?
+  private var testedLaunch = false
   private var queuedGap: Key?
   private var gapSince: Double?
   private var captureStarted = false
@@ -61,6 +63,16 @@ struct RoomPass {
     let cm = Int(ProcessInfo.processInfo.environment["DRONE_HOLD_CM"] ?? "10") ?? 0
     probeSpeed = [5, 10, 20].contains(cm) ? Double(cm) / 100 : 0
     pending = Self.walls(home: home)
+  }
+
+  mutating func observe(_ depth: DepthView) {
+    latest = depth
+    if let attempt = baseline, !attempt.measured, let point = attempt.landmark,
+      depth.time > attempt.began, RoomBaseline.range(at: point, in: depth) == true
+    {
+      baseline?.measured = true
+      print("ROOM_RANGE", depth.time, depth.time - attempt.began)
+    }
   }
 
   private mutating func endBaseline(now: Double, result: String) {
@@ -349,8 +361,41 @@ struct RoomPass {
       }
       return true
     }
+    if !testedLaunch, let latest, (0...0.5).contains(now - latest.time) {
+      testedLaunch = true
+      // Use one missing launch range on an actual tracked bearing. Hold
+      // heading fixed and try to regain the same pixel's depth after
+      // reprojecting the point, without any translation on a weak fix.
+      let fwd = Point(sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch))
+      var target: Point?
+      var bestCos = 0.8
+      _ = field.visible(
+        from: p, yaw: yaw, pitch: pitch, lens: lens,
+        include: { point in
+          let d = point - p
+          let cosine = (d * fwd).sum() / max(0.01, d.length)
+          if cosine > bestCos && RoomBaseline.range(at: point, in: latest) == false {
+            target = point
+            bestCos = cosine
+          }
+          return true
+        })
+      if let target {
+        let key = Key(target)
+        for q in RoomBaseline.options(from: p, lookingAt: key, home: home) {
+          var attempt = RoomBaseline(
+            origin: p, tip: q, key: key, now: now, speed: probeSpeed, cause: .landmarks)
+          attempt.landmark = target
+          guard admitted(attempt), attemptsAtCell.claim(key, from: p) else { continue }
+          print("ROOM_BASE", now, "start", probeSpeed, key.x, key.y, key.z, p, q, "landmark")
+          baseline = attempt
+          break
+        }
+      }
+    }
     if var attempt = baseline {
-      let resolved = map.open(attempt.key, lifting: false)
+      let resolved =
+        attempt.landmark != nil ? attempt.measured : map.open(attempt.key, lifting: false)
       if let q = attempt.next(from: p, now: now, resolved: resolved), admitted(attempt) {
         baseline = attempt
         reason = "baseline"
@@ -362,7 +407,7 @@ struct RoomPass {
         guard speed > 0 else { return hold }
         return .init(phase: .explore, velocity: direction * speed)
       }
-      endBaseline(now: now, result: resolved ? "free" : "unproved")
+      endBaseline(now: now, result: attempt.measured ? "range" : resolved ? "free" : "unproved")
       retry = 0
     }
     if let v = aim {

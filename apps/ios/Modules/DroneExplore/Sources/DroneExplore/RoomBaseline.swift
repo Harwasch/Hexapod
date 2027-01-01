@@ -1,3 +1,4 @@
+import DroneKit
 import Foundation
 
 /// A finite camera baseline. A target is never a motion permission.
@@ -8,6 +9,24 @@ struct RoomBaseline {
   let began, speed: Double
   private(set) var reversing = false
   let cause: RoomInterruptions.Cause
+  var landmark: Point?
+  var measured = false
+
+  /// A range on this landmark is an observation objective only. It
+  /// cannot mark a cell free, confirm a fix or certify a return route.
+  static func range(at point: Point, in d: DepthView) -> Bool? {
+    guard d.camera.sane, d.lens.calibrated, (1...8192).contains(d.width),
+      (1...8192).contains(d.height), d.metres.count == d.width * d.height
+    else { return nil }
+    let a = point - d.camera.position
+    let z = (a * d.camera.rotate(Point(0, 0, -1))).sum()
+    guard z > 0.35, z <= 5 else { return nil }
+    let u = d.lens.cx + d.lens.fx * (a * d.camera.rotate(Point(1, 0, 0))).sum() / z
+    let v = d.lens.cy - d.lens.fy * (a * d.camera.rotate(Point(0, 1, 0))).sum() / z
+    guard (0..<1).contains(u), (0..<1).contains(v) else { return nil }
+    let range = Double(d.metres[Int(v * Double(d.height)) * d.width + Int(u * Double(d.width))])
+    return range > 0 && abs(range - z) < Key.size
+  }
 
   init(
     origin: Point, tip: Point, key: Key, now: Double, speed: Double,

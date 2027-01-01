@@ -137,3 +137,19 @@ extension RoomRecoveryTests {
     }
   }
 }
+
+extension RoomRecoveryTests {
+  @Test func aLandmarkNeedsANewRangeInItsOwnPixel() {
+    let p = Point(0, 1.26, 0)
+    let target = p + Point(0, 0, -2)
+    var d = DepthView(
+      time: 1, width: 9, height: 9, metres: Array(repeating: 0, count: 81),
+      lens: SimulatedWorld.lens, camera: SimulatedWorld.pose(at: p, yaw: 0), relativeError: 0.05)
+    #expect(RoomBaseline.range(at: target, in: d) == false)
+    d.metres[40] = 2
+    #expect(RoomBaseline.range(at: target, in: d) == true)
+    #expect(RoomBaseline.range(at: p + Point(0, 0, 2), in: d) == nil)
+    d.metres[40] = 0.4
+    #expect(RoomBaseline.range(at: target, in: d) == false)
+  }
+}
