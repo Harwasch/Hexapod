@@ -34,4 +34,5 @@ def test_owner_experiment_uses_only_temporary_copies(tmp_path):
         assert src.read_bytes() != dst.read_bytes()
         assert "simulatedConsent" not in src.read_text()
     assert "confirmation?.encloses" in copies[0].read_text()
+    assert "self.within(k.centre.flat)" in copies[0].read_text()
     assert 'env["TEST_CONFIRMED"] == "yes"' in copies[2].read_text()

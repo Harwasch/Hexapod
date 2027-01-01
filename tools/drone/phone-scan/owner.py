@@ -48,7 +48,7 @@ def stage(root):
     change(vol,"for y in bottom...top where !open(Key(x, y, z), lifting: lift) { return d }", """for y in bottom...top {
             let k = Key(x,y,z)
             if open(k,lifting:lift) { continue }
-            guard certified, within(k.centre.flat), !excluded.contains(k), !lintels.contains(k.column),
+            guard certified, self.within(k.centre.flat), !excluded.contains(k), !lintels.contains(k.column),
               evidence.intact(k.tile) else { return d }
             if y <= Key(Point(0,padHeight+0.04,0)).y {
               guard pad.contains(k.column), !padObstacle.contains(k.column) else { return d }
