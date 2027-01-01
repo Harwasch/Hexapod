@@ -1,0 +1,108 @@
+# Simulated home coverage
+
+**The extended tour covered 99.23% of the reachable start-room surface
+and 99.44% of the home at home:3.** This is the truth-assisted ceiling E.
+The guarded route still has to earn its coverage with the measured map.
+
+## What reachable-v1 counts
+
+The [frozen rules](README.md#simulated-static-homes--reachable-v1-frozen)
+were committed at `f093e8f32` before comparing flights. Imagine placing
+the camera anywhere the drone could legally get to from launch. Use the
+true walls, furniture, floor, ceiling and confirmed boundary, with the
+drone body plus 8 cm of clearance. A closed door can cut off an entire
+room. The drone's map, battery, route and success play no part in this test.
+
+A target counts only if two clear views at least 15° apart and at least
+35 cm away qualify under the scorer's angle and detail rules. A point
+inside a solid never counts. The 3D score weights exposed surfaces by
+area, including walls, ceiling and furniture. Coarse and close count
+horizontal cells at 10 and 2.5 mm per pixel. The room restricts targets
+to the starting room. The pilot can use any legal camera position in the
+confirmed home. The numerator credits qualifying pairs in actual 4 Hz
+exposures. Planned views are scored separately.
+
+Legacy 3D uses the original 40 cm lattice. Room legacy 3D is the same
+mask clipped to the room, newly tabulated. Legacy horizontal coverage
+includes embedded cells. At home:3 that leaves 426 of 540 possible cells
+in the home and 330 of 330 in the room.
+
+## Five saved folders
+
+Paths are relative to `~/.cache/drone-scan/out/f`. Each entry is
+**legacy / reachable-v1**, in percent. The last three pilots predate exit
+recording. Treat them as replay diagnostics. The first guided fixture
+stayed grounded. The 4 s control and the 120 s D flight ended at cutoff.
+
+| Folder | Room 3D | Home 3D | Room coarse | Home coarse | Room close | Home close |
+|---|---|---|---|---|---|---|
+| ceiling/extended3/home-3 · E | 99.33 / 99.23 | 99.51 / 99.44 | 99.39 / 99.39 | 78.52 / 99.53 | 98.48 / 98.48 | 77.04 / 97.65 |
+| ceiling/guided-smoke/home-1 · dark, original fixture | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| ceiling/all/home-3 · D | 26.34 / 26.31 | 19.28 / 19.26 | 36.36 / 36.36 | 22.22 / 28.17 | 21.21 / 21.21 | 12.96 / 16.43 |
+| ceiling/tour/home-3 · E, 19 views | 40.00 / 39.96 | 39.32 / 39.29 | 98.48 / 98.48 | 77.04 / 97.65 | 91.21 / 91.21 | 72.41 / 91.78 |
+| people/previous/home-5 · control | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+
+The [69-view plan](CEILING-SMOKE.md) projected 99.08% room and 99.32%
+home 3D on v1. The flight at `cdd8a4052` included 902 scored exposures
+between and at all 69 stops. It travelled 97.74 m and landed at 232 s,
+1.38 cm from launch with 66% left, no skips and no contact.
+
+**Proven unreachable / unresolved**, in percent of all targets. Search
+stops at 1 cm. Unresolved targets have neither a proven pair nor a proof
+of impossibility. They enter neither category. Coarse and close agreed
+on the excluded shares in these five folders.
+
+| Geometry | Room 3D | Home 3D | Room coarse and close | Home coarse and close |
+|---|---|---|---|---|
+| Home 3, all three flights | 5.33 / 0 | 3.96 / 0 | 0 / 0 | 21.11 / 0 |
+| Home 1, original dark fixture | 5.39 / 0.0291 | 4.08 / 0.0220 | 0 / 0 | 21.11 / 0 |
+| Home 5 | 5.44 / 0.0291 | 4.12 / 0.0221 | 0 / 0 | 25.00 / 0 |
+
+The supplied cloud reference for E across `homes:1-8` is 98–100% of the
+start room in every plan, 90.6% of the home, 139–287 s, 61–80% left
+and no contact. Keep that eight-plan comparison separate from `home:3`.
+
+## Rescore the cloud archives
+
+From the repository root on Linux with Swift 6.2 and the recorded Git
+refs, set BEFORE and AFTER to the two 32-flight roots and CEILING to
+the matrix root. No pilot runs.
+
+```sh
+python3 tools/drone/e2e/rescore.py "$BEFORE" "$AFTER" --expect 64 --jobs 4
+python3 tools/drone/e2e/rescore.py "$CEILING" --jobs 4
+```
+
+Read `reachable-v1.md` per root and `reachable-v1.json` per battery.
+Keep the parent refs, site, outcome and exact score poses or complete
+ticks with optical pitch. Reconstructed yaw is checked against recorded
+exposure rotations. Missing evidence, a known crash or a legacy mismatch
+marks the folder unscored and returns failure. Unrecorded exits are labelled.
+
+## Guarded route with thin objects
+
+Only the order and target poses come from E. The normal tracker, measured
+map, return budget and guard decide how far the flight gets. Clean keeps
+the original furniture. Dark and wall use the same seeded 3 cm pole,
+3.5 cm leg and 2 cm hanging cord, coloured dark or like the wall.
+Each touches the nominal 8 cm margin while clearing the body and staying
+outside a launch column with 1.4 m half-width.
+
+The original 50 cm exclusion left a cord inside the guard's lift check.
+After moving the fixtures, the clean and dark 24 s home 1 checks both
+launched. Clean skipped its first stop. Dark reported `noWayHome` and
+never got closer than 1.25 m to the pole. Neither reached a viewpoint.
+The 29 issued dark sweeps establish no close-pass performance.
+
+Set OUT to a fresh directory. Inspect `route.json` for nominal encounters
+and `thin-clearance.md` for actual gaps and approved sweeps.
+
+```sh
+failed=0
+for mode in clean dark wall; do
+  python3 tools/drone/e2e/batch.py "$OUT/route-$mode" home:1-8 --tour-route "$mode" \
+    --guard 1d917cd54 --tracker 165ab6ec4 --explorer f66b93ba7 --simulator f302b3e0a \
+    --ground 829b2b1cb --land-person none --walls own --readings realistic --jobs 4 || failed=1
+done
+test "$failed" = 0
+```
