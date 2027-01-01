@@ -160,7 +160,9 @@ struct Column {
       let text = try String(contentsOfFile: path, encoding: .utf8)
       for line in text.split(separator: "\n") {
         let r = line.split(separator: " ").compactMap { Double($0) }
-        guard r.count == 14, r[13] == 1.32 else { throw CaptureError.invalidFrame }
+        guard r.count == 14 else { throw CaptureError.invalidFrame }
+        // Launch ticks also test residual momentum along other directions.
+        guard r[13] == 1.32 else { continue }
         let p = P(r[1], r[2], r[3]) - w.launch.position
         side = max(side, abs(p.x) + r[10], abs(p.z) + r[12])
         top = max(top, p.y + r[11] + r[13])

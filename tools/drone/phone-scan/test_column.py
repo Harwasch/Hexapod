@@ -11,7 +11,7 @@ def test_prism_includes_origin_displacement_and_top(tmp_path):
         sub = tmp_path / (site + "-1")
         sub.mkdir()
         (sub / "ticks.jsonl").write_text(json.dumps({"truth":[2,0.032,-5]}))
-        (sub / "sweeps.txt").write_text("1 2.033 0.048 -5.002 0.13 0.06 0.3 0 0 0 0.54 0.501 0.54 1.32\n")
+        (sub / "sweeps.txt").write_text("1 2.033 0.048 -5.002 0.13 0.06 0.3 0 0 0 0.54 0.501 0.54 1.32\n2 2 0 -5 0.13 0.06 0.3 0 0 0 2 2 2 0.001\n")
     assert owner.limits(tmp_path) == dict.fromkeys(["homes","factory","ranch"],[0.58,1.84])
 
 

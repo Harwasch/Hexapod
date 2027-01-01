@@ -25,6 +25,8 @@ def limits(folder):
                 x,y,z = json.loads(next(ticks))["truth"]
             for line in p.read_text().splitlines():
                 r = list(map(float,line.split()))
+                if r[13] != 1.32:
+                    continue
                 side=max(side,abs(r[1]-x)+r[10],abs(r[3]-z)+r[12])
                 top=max(top,r[2]-y+r[11]+r[13])
         if not side:
