@@ -20,13 +20,14 @@ from app.services.relocalize import matrix, pose_of
 from app.worker import mesh_publish
 from tests.test_places import ROOT, observation, start
 from tests.test_places import rooms as rooms
-from tests.test_scan_mesh import levels, mesh_place, meshes
+from tests.test_scan_mesh import BLOCKS, block_files, levels, mesh_place, meshes, with_blocks
 from tests.worker_stages import tiny_glb
 
 
 def test_a_realign_moves_the_scans_mesh_levels(db: Session, tmp_path: Path) -> None:
     head, scan, capture = mesh_place(db)
-    mesh_publish.publish(db, capture.id, uuid.uuid4(), levels(tmp_path / "a", [0, 1]))
+    made = with_blocks(levels(tmp_path / "a", [0, 1]))
+    mesh_publish.publish(db, capture.id, uuid.uuid4(), made)
     db.commit()
     before = meshes(db, head)
     delta = matrix([0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0])
@@ -34,8 +35,13 @@ def test_a_realign_moves_the_scans_mesh_levels(db: Session, tmp_path: Path) -> N
     assert locked is not None
     moved = place_graph.move_elements(db, locked, scan, delta, datetime.now(tz=UTC))
     db.commit()
-    assert moved == 2
+    assert moved == 3
     after = meshes(db, head)
+    (blocks,) = block_files(db, head.id)
+    coarse = after[f"real:{scan.sensor_id}:lod0"]
+    assert (blocks.pose, blocks.evidence_refs) == (coarse.pose, coarse.evidence_refs)
+    file = db.get(ScenePreview, (head.id, blocks.version))
+    assert file is not None and file.content == BLOCKS
     assert sorted(after) == sorted(before)
     for key, old in before.items():
         new = after[key]
@@ -64,14 +70,15 @@ def test_a_moved_scan_takes_its_mesh_to_the_new_place(
     db.flush()
     scan.capture_id = capture.id
     db.commit()
-    mesh_publish.publish(db, capture.id, uuid.uuid4(), levels(tmp_path / "a", [0]))
+    made = with_blocks(levels(tmp_path / "a", [0]))
+    mesh_publish.publish(db, capture.id, uuid.uuid4(), made)
     db.commit()
     old = rooms.get(f"{ROOT}/{source}/snapshot").json()
     (mesh,) = [e for e in old["elements"] if e["class"] == "mesh-lod"]
     moved = rooms.post(f"{ROOT}/{source}/scans/{second}/move", json={"sceneId": target})
     assert moved.status_code == 200, moved.text
     left = rooms.get(f"{ROOT}/{source}/snapshot").json()
-    assert not [e for e in left["elements"] if e["class"] == "mesh-lod"]
+    assert not [e for e in left["elements"] if e["layer"] == "real"]
     arrived = rooms.get(f"{ROOT}/{target}/snapshot").json()
     (placed,) = [e for e in arrived["elements"] if e["class"] == "mesh-lod"]
     sensor = moved.json()["sensorId"]
@@ -79,6 +86,10 @@ def test_a_moved_scan_takes_its_mesh_to_the_new_place(
     assert placed["url"] == f"/api/v1/scenes/{target}/previews/{placed['version']}"
     served = rooms.get(placed["url"])
     assert served.status_code == 200 and served.content == tiny_glb(10)
+    (blocks,) = [e for e in arrived["elements"] if e["class"] == "mesh-blocks"]
+    assert blocks["id"] == f"real:{sensor}:blocks"
+    assert blocks["evidenceRefs"] == placed["evidenceRefs"]
+    assert rooms.get(blocks["url"], headers={"Range": "bytes=4-9"}).content == BLOCKS[4:10]
     # Its pose is the scan's capture-to-place transform, in the new place.
     assert mesh["pose"] != moved.json()["pose"]
     np.testing.assert_allclose(placed["pose"], moved.json()["pose"], atol=1e-6)

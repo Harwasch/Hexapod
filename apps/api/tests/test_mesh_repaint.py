@@ -18,7 +18,7 @@ from app.services import blob_store, mesh_repaint
 from app.services.errors import ConflictError
 from app.worker import mesh_publish
 from app.worker.pipeline_bridge import PIPELINE_DIR, paint_gaps
-from tests.test_scan_mesh import levels, mesh_place
+from tests.test_scan_mesh import block_files, levels, mesh_place, with_blocks
 
 sys.path.append(str(PIPELINE_DIR / "tests"))
 from test_paint_gaps import (  # type: ignore[import-not-found]
@@ -34,7 +34,7 @@ def published(db: Session, tmp_path: Path) -> uuid.UUID:
     """A place whose finished model has a coarse level with an orange hole, and a fine
     level with no texture at all."""
     head, _, capture = mesh_place(db)
-    directory = levels(tmp_path / "real", [0, 1])
+    directory = with_blocks(levels(tmp_path / "real", [0, 1]))
     (directory / "lod0.glb").write_bytes(pack(*grid()))
     mesh_publish.publish(db, capture.id, uuid.uuid4(), directory)
     db.commit()
@@ -54,8 +54,11 @@ def test_a_published_model_is_repaired_in_place(db: Session, tmp_path: Path) -> 
     (dry,) = [r for e in before.values() if (r := mesh_repaint.repaint(db, place, e, apply=False))]
     assert (dry.new, dry.painted, dry.dropped) == (None, 32, 1)
     assert {e.lod: e for e in mesh_repaint.models(db, place)} == before
+    assert block_files(db, place)
 
     (done,) = [r for e in before.values() if (r := mesh_repaint.repaint(db, place, e, apply=True))]
+    # The blocks cut from it would still show the old colours.
+    assert block_files(db, place) == []
     after = {e.lod: e for e in mesh_repaint.models(db, place)}
     assert after[1] == before[1]
     old, new = before[0], after[0]

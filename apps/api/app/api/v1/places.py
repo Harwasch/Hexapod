@@ -887,6 +887,7 @@ def transfer(
                 ("photo", "keyframe"),
                 ("mesh", "chunk"),
                 ("real", "mesh-lod"),
+                ("real", "mesh-blocks"),
             }:
                 continue
             if row.id == "tile:place" and any(

@@ -165,7 +165,8 @@ class ElementCreate(CamelModel):
     source: Literal["live", "capture", "live-people"] | None = None
     # Textured mesh levels (`layer: real`, `class: mesh-lod`): 0 is the coarse whole
     # scan, higher is finer. `url` is the GLB (the element's preview), in the scan's
-    # capture frame; `pose` places it. `triangles` as packed.
+    # capture frame; `pose` places it. `triangles` as packed. `class: mesh-blocks` is the
+    # same model in detail blocks: `url` is one file, read in parts (Range).
     lod: int | None = Field(default=None, ge=0, le=16)
     url: str | None = Field(default=None, max_length=512)
     triangles: int | None = Field(default=None, ge=0)

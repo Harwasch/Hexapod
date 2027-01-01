@@ -20,7 +20,7 @@ from app.models.base import utcnow
 from app.models.scene import Scene
 from app.schemas import scene as s
 from app.services import blob_store
-from app.services.place_transfer import MESH_CLASS, MESH_LAYER, preview_url
+from app.services.place_transfer import BLOCKS_CLASS, MESH_CLASS, MESH_LAYER, preview_url
 from app.services.scene_history import visible_elements
 from app.worker.pipeline_bridge import paint_gaps
 
@@ -80,6 +80,19 @@ def places(db: Session, only: Sequence[UUID] = ()) -> list[UUID]:
     return list(db.scalars(query.order_by(Scene.id)))
 
 
+def _drop_blocks(db: Session, head: Scene, shown: s.ElementRead) -> None:
+    """The blocks cut from a model keep its old colours: the repainted levels stand alone."""
+    from app.api.v1.scenes import append
+
+    now = utcnow()
+    for row in visible_elements(
+        db, head.id, now, now, include_unregistered=True, layer=MESH_LAYER, class_name=BLOCKS_CLASS
+    ):
+        if row.id.rpartition(":")[0] == shown.id.rpartition(":")[0]:
+            remove = s.RevisionCreate(op="remove", id=row.id, expected_version=row.version)
+            append(db, head, remove, now)
+
+
 def repaint(
     db: Session,
     scene_id: UUID,
@@ -124,6 +137,7 @@ def repaint(
         )
         blob_store.add_model(db, scene_id, revision.version, after)
         version = revision.version
+        _drop_blocks(db, head, shown)
         db.commit()
     return Repaint(
         scene_id,

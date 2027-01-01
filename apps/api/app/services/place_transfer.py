@@ -66,6 +66,9 @@ def rebase_tile(blob: bytes, transform: Array) -> bytes:
 
 MESH_LAYER = "real"
 MESH_CLASS = "mesh-lod"
+#: The same model cut into detail blocks, in one file read by byte range
+#: (tools/pipeline/block_pack.py). Beside the levels, and moved, hidden and deleted with them.
+BLOCKS_CLASS = "mesh-blocks"
 
 
 def preview_url(scene_id: UUID, version: int) -> str:
@@ -73,7 +76,7 @@ def preview_url(scene_id: UUID, version: int) -> str:
 
 
 def mesh_level(item: s.ElementCreate | s.ElementRead) -> bool:
-    return item.layer == MESH_LAYER and item.class_name == MESH_CLASS
+    return item.layer == MESH_LAYER and item.class_name in (MESH_CLASS, BLOCKS_CLASS)
 
 
 def belongs(item: s.ElementRead, sensor: UUID) -> bool:

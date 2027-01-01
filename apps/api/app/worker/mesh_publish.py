@@ -12,6 +12,11 @@ in the phone's ARKit capture frame. Each level becomes one scene element:
   = the scan's capture-to-place transform, and `url`, the element's own preview
   (`/api/v1/scenes/{scene}/previews/{version}`), which serves the GLB bytes.
 
+A run that also cut its finest level into detail blocks (`blocks` in `real.json`, one file
+made by tools/pipeline/block_pack.py) gets one more element, `real:<sensor>:blocks` with
+`class: "mesh-blocks"`, whose preview is read in parts. The levels stay as they are, for
+viewers that don't know blocks.
+
 The publisher is the scan's sensor (`scene_history.publisher`), so deleting or hiding
 the scan hides its mesh like its photos. Nothing is written when the scan was deleted,
 moved or its sensor retired under the run: the run fails with the reason instead.
@@ -33,7 +38,7 @@ from app.models.scene import Sensor
 from app.schemas import scene as s
 from app.services import audit, blob_store, live_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
-from app.services.place_transfer import MESH_CLASS, MESH_LAYER, preview_url
+from app.services.place_transfer import BLOCKS_CLASS, MESH_CLASS, MESH_LAYER, preview_url
 from app.services.relocalize import matrix
 from app.services.scan_build import KEPT_FIRST, active_scan_owner, shown_build
 from app.services.scene_history import publisher, visible_elements
@@ -49,10 +54,17 @@ CLASS = MESH_CLASS
 #: A level larger than this is refused rather than stored (the stage bounds lod 1 at
 #: 1M triangles, about 40-80 MB with its JPEG pages).
 MAX_BYTES = 256 * 1024 * 1024
+#: A model in detail blocks is never read whole, so it may be larger.
+MAX_BLOCKS_BYTES = 2 * 1024 * 1024 * 1024
 
 
 class MeshRefusedError(RuntimeError):
     """The levels cannot be published safely; the place keeps what it had."""
+
+
+def _magic(path: Path) -> bytes:
+    with path.open("rb") as file:
+        return file.read(4)
 
 
 def load(directory: Path) -> dict[str, Any]:
@@ -170,32 +182,27 @@ def _publish(
     now = utcnow()
     current = {
         e.id: e
-        for e in visible_elements(
-            db, head.id, now, now, include_unregistered=True, layer=LAYER, class_name=CLASS
-        )
-        if publisher(e.id) == sensor
+        for e in visible_elements(db, head.id, now, now, include_unregistered=True, layer=LAYER)
+        if e.class_name in (CLASS, BLOCKS_CLASS) and publisher(e.id) == sensor
     }
     written: list[str] = []
-    for level in document["lods"]:
-        lod = int(level["lod"])
-        name = str(level["file"])
-        if Path(name).name != name or not name.endswith(".glb"):
-            raise MeshRefusedError(f"invalid level file {name!r}")
-        path = directory / name
-        if not path.is_file() or path.stat().st_size > MAX_BYTES:
-            raise MeshRefusedError(f"level {lod} missing or larger than {MAX_BYTES} bytes")
-        blob = path.read_bytes()
-        if blob[:4] != b"glTF":
-            raise MeshRefusedError(f"level {lod} is not a GLB")
-        key = f"{prefix}lod{lod}"
+
+    def write(
+        key: str,
+        kind: str,
+        bounds: list[float],
+        triangles: int,
+        file: Path,
+        lod: int | None = None,
+    ) -> None:
         previous = current.get(key)
         version = head.version + 1
         element = s.ElementCreate(
             id=key,
-            class_name=CLASS,
+            class_name=kind,
             layer=LAYER,
             pose=pose,
-            bounds=_bounds(transform, [float(v) for v in level["bounds"]]),
+            bounds=_bounds(transform, bounds),
             provenance="inferred",
             # A round has not seen what arrived while it was made: the web keeps that.
             evidence_refs=[
@@ -205,7 +212,7 @@ def _publish(
             source="capture",
             lod=lod,
             url=preview_url(head.id, version),
-            triangles=int(level["triangles"]),
+            triangles=triangles,
         )
         rev = append(
             db,
@@ -220,9 +227,33 @@ def _publish(
         if rev.version != version:
             raise MeshRefusedError("the place version moved under the publish")
         # Too big for RevisionCreate's base64 preview; the same row a preview would be.
-        blob_store.add_model(db, head.id, rev.version, blob)
+        blob_store.add_model_file(db, head.id, rev.version, file)
         db.flush()
         written.append(key)
+
+    for level in document["lods"]:
+        lod = int(level["lod"])
+        name = str(level["file"])
+        if Path(name).name != name or not name.endswith(".glb"):
+            raise MeshRefusedError(f"invalid level file {name!r}")
+        path = directory / name
+        if not path.is_file() or path.stat().st_size > MAX_BYTES:
+            raise MeshRefusedError(f"level {lod} missing or larger than {MAX_BYTES} bytes")
+        if _magic(path) != b"glTF":
+            raise MeshRefusedError(f"level {lod} is not a GLB")
+        bounds = [float(v) for v in level["bounds"]]
+        write(f"{prefix}lod{lod}", CLASS, bounds, int(level["triangles"]), path, lod)
+    if (blocks := document.get("blocks")) and not focus:
+        name = str(blocks["file"])
+        path = directory / name
+        if Path(name).name != name or not name.endswith(".blocks"):
+            raise MeshRefusedError(f"invalid block file {name!r}")
+        if not path.is_file() or path.stat().st_size > MAX_BLOCKS_BYTES:
+            raise MeshRefusedError(f"blocks missing or larger than {MAX_BLOCKS_BYTES} bytes")
+        if _magic(path) != b"TVBK":
+            raise MeshRefusedError("the block file is not one")
+        bounds = [float(v) for v in blocks["bounds"]]
+        write(f"{prefix}blocks", BLOCKS_CLASS, bounds, int(blocks["triangles"]), path)
     removed = []
     if not focus:
         # Whole-scan levels the newer build no longer has (a coarse-only rebuild).

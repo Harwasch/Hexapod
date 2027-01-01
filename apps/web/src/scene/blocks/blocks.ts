@@ -284,6 +284,7 @@ export function blockSets({ renderer, camera, read, invalidate, cutaway }: Optio
         delete stats.blocks;
         delete stats.blocksMb;
         delete stats.blocksHeld;
+        delete stats.blocksError;
         delete stats.blocksBusy;
         return [];
       }
@@ -350,7 +351,7 @@ export function blockSets({ renderer, camera, read, invalidate, cutaway }: Optio
         if (!first || order < first.order) first = { held, order };
       });
       if (first) upload(first.held);
-      const { want, draw, held: coarser } = first ? choose(views, room, target) : choice;
+      const { want, draw, held: coarser, worst } = first ? choose(views, room, target) : choice;
       if (waiting > 1) invalidate();
 
       // Draw.
@@ -442,6 +443,7 @@ export function blockSets({ renderer, camera, read, invalidate, cutaway }: Optio
       stats.blocks = draw.map(({ model, id }) => `${String(model)}:${String(id)}`).join(" ");
       stats.blocksMb = (bytes / 2 ** 20).toFixed(1);
       stats.blocksHeld = coarser.toFixed(1);
+      stats.blocksError = worst.toFixed(1);
       stats.blocksBusy = String(missing + live.filter(({ set }) => !set.held.get(0)?.node).length);
       return live.filter(({ set }) => set.held.get(0)?.node).map(({ set }) => set.row);
     },

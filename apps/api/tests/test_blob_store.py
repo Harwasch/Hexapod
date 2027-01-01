@@ -19,7 +19,7 @@ from app.storage.s3 import S3Storage
 from app.worker import mesh_publish
 from app.worker.config import default_worker_id
 from tests.test_phone_app_access import ADMIN
-from tests.test_scan_mesh import client, levels, mesh_place
+from tests.test_scan_mesh import BLOCKS, block_files, client, levels, mesh_place, with_blocks
 from tests.worker_stages import tiny_glb
 
 __all__ = ["client"]
@@ -135,6 +135,37 @@ def test_a_published_model_is_served_from_storage_and_can_redirect(
     assert moved.status_code == 307
     assert row.object_key in moved.headers["location"]
     assert moved.headers["cache-control"] == "private, no-store"
+
+
+def test_a_stored_model_in_blocks_is_read_in_parts_only(
+    db: Session,
+    storage: S3Storage,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+) -> None:
+    monkeypatch.setattr(blob_store, "get_storage", lambda: storage)
+    monkeypatch.setattr(blob_store, "OFFLOAD_MIN_BYTES", 1)
+    head, _scan, capture = mesh_place(db)
+    mesh_publish.publish(db, capture.id, uuid4(), with_blocks(levels(tmp_path / "a", [0])))
+    db.commit()
+    (element,) = block_files(db, head.id)
+    row = db.get(ScenePreview, (head.id, element.version))
+    assert row is not None and row.object_key and row.size_bytes == len(BLOCKS)
+    assert storage.get_object(row.object_key) == BLOCKS
+
+    def unread(*_: object, **__: object) -> bytes:
+        raise AssertionError("the whole model was read")
+
+    monkeypatch.setattr(blob_store, "read", unread)
+    url = element.url or ""
+    part = client.get(url, headers={**ADMIN, "Range": "bytes=100-199"})
+    assert part.status_code == 206 and part.content == BLOCKS[100:200]
+    assert part.headers["content-range"] == f"bytes 100-199/{len(BLOCKS)}"
+    # With links to the bucket on, the bucket answers the part.
+    client.app.state.settings.preview_redirect = True  # type: ignore[attr-defined]
+    moved = client.get(url, headers={**ADMIN, "Range": "bytes=0-9"}, follow_redirects=False)
+    assert moved.status_code == 307
 
 
 def test_a_browser_keeps_a_finished_model_but_asks_before_each_use(

@@ -426,6 +426,23 @@ def levels(directory: Path, lods: list[int], focus: dict[str, Any] | None = None
     return directory
 
 
+BLOCKS = b"TVBK" + bytes(range(256)) * 20
+
+
+def with_blocks(made: Path) -> Path:
+    """`made`, its finest level also cut into detail blocks."""
+    (made / "room.blocks").write_bytes(BLOCKS)
+    document = json.loads((made / "real.json").read_text())
+    document["blocks"] = {"file": "room.blocks", "triangles": 20, "bounds": [0, 0, 0, 1, 1, 1]}
+    (made / "real.json").write_text(json.dumps(document))
+    return made
+
+
+def block_files(db: Session, place: uuid.UUID) -> list[s.ElementRead]:
+    now = datetime.now(tz=UTC)
+    return visible_elements(db, place, now, now, layer="real", class_name="mesh-blocks")
+
+
 def meshes(db: Session, head: Scene) -> dict[str, s.ElementRead]:
     now = datetime.now(tz=UTC)
     return {
@@ -474,6 +491,43 @@ def test_publish_writes_mesh_lod_elements_and_a_rebuild_supersedes(
     db.commit()
     tiles = meshes(db, head)
     assert sorted(tiles) == [f"real:{sensor}:focus:{job.hex[:12]}:lod2", f"real:{sensor}:lod0"]
+
+
+def test_a_model_in_blocks_is_read_in_parts_and_goes_with_its_build(
+    db: Session, tmp_path: Path, client: TestClient
+) -> None:
+    head, scan, capture = mesh_place(db)
+    body = BLOCKS
+    made = with_blocks(levels(tmp_path / "a", [0, 1]))
+    mesh_publish.publish(db, capture.id, uuid.uuid4(), made)
+    db.commit()
+    (element,) = block_files(db, head.id)
+    coarse = meshes(db, head)[f"real:{scan.sensor_id}:lod0"]
+    assert element.id == f"real:{scan.sensor_id}:blocks"
+    # The viewer uses blocks only beside levels of the same build.
+    assert element.evidence_refs == coarse.evidence_refs
+    assert element.pose == coarse.pose and element.bounds == coarse.bounds
+    url = element.url or ""
+    part = client.get(url, headers={**ADMIN, "Range": "bytes=10-99"})
+    assert part.status_code == 206 and part.content == body[10:100]
+    assert part.headers["content-range"] == f"bytes 10-99/{len(body)}"
+    assert part.headers["cache-control"] == "private, no-store"
+    tail = client.get(url, headers={**ADMIN, "Range": "bytes=5100-65535"})
+    assert tail.status_code == 206 and tail.content == body[5100:]
+    assert client.get(url, headers={**ADMIN, "Range": "bytes=9999-10000"}).status_code == 416
+    assert client.get(url, headers=ADMIN).content == body
+    # A level stored in its row is sent whole, as ever.
+    assert client.get(coarse.url or "", headers={**ADMIN, "Range": "bytes=0-9"}).status_code == 200
+    # Hidden or deleted with the scan, in parts too.
+    scan.deleted_at = datetime.now(tz=UTC)
+    db.commit()
+    assert client.get(url, headers={**ADMIN, "Range": "bytes=10-99"}).status_code == 404
+    scan.deleted_at = None
+    db.commit()
+    # A build without blocks takes the old ones away.
+    mesh_publish.publish(db, capture.id, uuid.uuid4(), levels(tmp_path / "b", [0, 1]))
+    db.commit()
+    assert block_files(db, head.id) == []
 
 
 def test_publish_refuses_a_deleted_scan_and_bad_documents(db: Session, tmp_path: Path) -> None:

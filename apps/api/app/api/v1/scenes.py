@@ -1448,6 +1448,30 @@ def preview_pixels(db: Session, row: ScenePreview) -> bytes:
     return content
 
 
+#: `bytes=first-last`: the only kind of range our viewers ask for.
+PART = re.compile(r"bytes=(\d{1,12})-(\d{1,12})")
+#: The most one request brings of a model in detail blocks.
+PART_MAX = 32 * 1024 * 1024
+BLOCKS_MAGIC = b"TVBK"
+
+
+def preview_part(row: ScenePreview, first: int, last: int) -> Response | None:
+    """Part of a stored model. None for what is always sent whole: photos and live pieces,
+    whose readers never ask, and whose stored bytes differ from the ones served."""
+    if not row.object_key and row.content[:4] != BLOCKS_MAGIC:
+        return None
+    size = row.size_bytes if row.size_bytes is not None else len(row.content)
+    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+    if first > last or first >= size:
+        return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{size}"})
+    length = min(last + 1, size, first + PART_MAX) - first
+    content = blob_store.read_part(row, first, length)
+    headers["Content-Range"] = f"bytes {first}-{first + len(content) - 1}/{size}"
+    return Response(
+        content, status_code=206, media_type="application/octet-stream", headers=headers
+    )
+
+
 @router.get(
     "/{scene_id}/previews/{version}",
     dependencies=viewer,
@@ -1461,6 +1485,7 @@ def preview(
     settings: SettingsDep,
     max: Annotated[int | None, Query(ge=32, le=place_lod.PHOTO_MAX)] = None,
     if_none_match: Annotated[str | None, Header(include_in_schema=False)] = None,
+    part: Annotated[str | None, Header(alias="Range", include_in_schema=False)] = None,
 ) -> Response:
     redirect = settings.preview_redirect
     row = visible_preview(db, scene_id, version, lazy=max is not None or redirect)
@@ -1477,6 +1502,9 @@ def preview(
         return Response(
             status_code=307, headers={"Location": url, "Cache-Control": "private, no-store"}
         )
+    span = PART.fullmatch(part or "") if max is None else None
+    if span and (answer := preview_part(row, int(span[1]), int(span[2]))) is not None:
+        return answer
     built = keyframes.peek((str(scene_id), version, max)) if max else None
     content = built if built is not None else preview_pixels(db, row)
     if built is None and max and content.startswith(b"T2KF"):

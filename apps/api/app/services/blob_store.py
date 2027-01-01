@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Collection, Iterable
+from pathlib import Path
 from uuid import UUID
 
 from sqlalchemy import LargeBinary, bindparam, delete, event, func, select
@@ -91,6 +92,32 @@ def add_model(
         )
     db.add(row)
     return row
+
+
+def add_model_file(
+    db: Session, scene_id: UUID, version: int, path: Path, *, storage: ObjectStorage | None = None
+) -> ScenePreview:
+    """`add_model` for a file too large to hold: a model in detail blocks is hundreds of MB."""
+    store = _storage(storage)
+    size = path.stat().st_size
+    if not (enabled() and size >= OFFLOAD_MIN_BYTES and store.available):
+        return add_model(db, scene_id, version, path.read_bytes(), storage=store)
+    key = preview_key(scene_id, version)
+    store.upload_file(key, path, CONTENT_TYPE)
+    row = ScenePreview(
+        scene_id=scene_id, version=version, content=b"", object_key=key, size_bytes=size
+    )
+    db.add(row)
+    return row
+
+
+def read_part(
+    row: ScenePreview, start: int, length: int, *, storage: ObjectStorage | None = None
+) -> bytes:
+    """At most `length` bytes of a preview from byte `start`, without reading the rest."""
+    if row.object_key:
+        return _storage(storage).get_object_range(row.object_key, start, length)
+    return row.content[start : start + length]
 
 
 def read(row: ScenePreview, *, storage: ObjectStorage | None = None) -> bytes:

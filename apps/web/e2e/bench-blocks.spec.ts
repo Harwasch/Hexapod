@@ -113,6 +113,19 @@ for (const mode of ["blocks", "whole"] as const)
     });
     for (let i = 0; i < 16; i++) await page.keyboard.press("+");
     const at = Date.now();
+    if (mode === "blocks") {
+      const target = phone ? 2 : 1;
+      await expect
+        .poll(
+          async () => {
+            const error = Number(await canvas.getAttribute("data-blocks-error"));
+            return error <= Math.max(target, Number(await canvas.getAttribute("data-blocks-held")));
+          },
+          { intervals: [50], timeout: 60_000 },
+        )
+        .toBe(true);
+      seen.inSightMs = Date.now() - at;
+    }
     await shot("moving");
     await settled();
     seen.nearMs = Date.now() - at;
@@ -129,5 +142,5 @@ for (const mode of ["blocks", "whole"] as const)
     );
     closeSync(fd);
     writeFileSync(`${OUT}/${mode}.json`, JSON.stringify(seen, null, 1));
-    console.log(mode, JSON.stringify(seen));
+    console.info(mode, JSON.stringify(seen));
   });

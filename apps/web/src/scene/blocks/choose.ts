@@ -28,10 +28,13 @@ export interface Pick {
   id: number;
 }
 export interface Choice {
-  /** What should be in memory, most useful first; parents before children. */
+  /** What should be in memory: what shows before what doesn't, most useful first, parents
+   * before children. */
   want: Pick[];
   /** What to draw now, from what is loaded: covers each loaded model exactly once. */
   draw: Pick[];
+  /** Error on screen of the worst block drawn that has sharper parts to come, pixels. */
+  worst: number;
   /** Error on screen of the worst wanted block that memory holds back, pixels. */
   held: number;
 }
@@ -143,6 +146,20 @@ export function choose(models: readonly Model[], room: number, target: number): 
       open.push(child);
     }
   }
+  // A part out of sight must not keep one in sight waiting. A block holds its parts, so one in
+  // sight never has its parent in the second half.
+  const first: Pick[] = [];
+  const later: Pick[] = [];
+  for (const pick of want) {
+    const model = models[pick.model];
+    const block = model?.blocks[pick.id];
+    const group = model?.blocks[block?.parent ?? -1];
+    (pick.id === 0 || (model && group && inSight(group.box, model.view.planes))
+      ? first
+      : later
+    ).push(pick);
+  }
+  let worst = 0;
   const draw: Pick[] = [];
   models.forEach((model, i) => {
     if (!model.loaded(0)) return;
@@ -151,8 +168,13 @@ export function choose(models: readonly Model[], room: number, target: number): 
       const children = model.blocks[id]?.children ?? [];
       if (children.length && refined[i]?.has(id) && children.every(model.loaded))
         stack.push(...children);
-      else draw.push({ model: i, id });
+      else {
+        draw.push({ model: i, id });
+        const block = model.blocks[id];
+        if (block && children.length && inSight(block.box, model.view.planes))
+          worst = Math.max(worst, onScreen(block, model.view));
+      }
     }
   });
-  return { want, draw, held };
+  return { want: [...first, ...later], draw, held, worst };
 }
