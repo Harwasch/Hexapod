@@ -19,6 +19,8 @@ struct SurfaceEvidence: Sendable {
     }
   }
 
+  func point(at key: Key) -> Point? { samples[key]?.point }
+
   mutating func remove(_ key: Key) {
     if samples[key] != nil { samples[key] = nil }
   }
