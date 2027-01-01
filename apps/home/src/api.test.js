@@ -25,7 +25,8 @@ describe("a drone scan request", () => {
     expect(JSON.parse(f.mock.calls[0][1].body)).toEqual({
       name: "Ada",
       email: "a@example.com",
-      notes: "Drone scan\nOutside: Farm, 1–10 acres\n1 Main St",
+      notes: "Drone scan\nOutside: Farm, 1–10 acres",
+      address: "1 Main St",
       website: "",
     });
   });
@@ -35,6 +36,11 @@ describe("a drone scan request", () => {
     await expect(request({ ...said, kind: "" })).rejects.toMatchObject({ status: 422 });
     await expect(request({ ...said, place: "x".repeat(201) })).rejects.toThrow();
     expect(f).not.toHaveBeenCalled();
+  });
+
+  it("tells a wrong address from a wrong email", async () => {
+    api(422, { code: "address" });
+    await expect(request(said)).rejects.toMatchObject({ status: 422, code: "address" });
   });
 
   it("never says it was received when it was not", async () => {

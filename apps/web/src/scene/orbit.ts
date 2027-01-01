@@ -332,6 +332,8 @@ export function orbit(
     }
   }
   function blur() {
+    // Switching apps or taking a screenshot blurs the page while this keeps the focus.
+    if (document.activeElement === element) return;
     delete element.dataset.pressed;
   }
   function move(event: PointerEvent) {

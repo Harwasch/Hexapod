@@ -31,7 +31,7 @@ from app.schemas.scan_request import (
     VideoStatus,
     VideoUpload,
 )
-from app.services import request_alerts, request_videos, scan_requests
+from app.services import addresses, request_alerts, request_videos, scan_requests
 
 router = APIRouter(prefix="/scan-requests", tags=["scan-requests"])
 
@@ -59,6 +59,13 @@ def require_list_token(
     require_write_token(settings, credentials)
 
 
+def in_words(address: addresses.Address) -> str:
+    """As it joins the notes, for the person who reads the request."""
+    if address.confirmed is None:
+        return f"{address.said}\nAddress not confirmed"
+    return f"{address.said}\nConfirmed US address: {address.confirmed}"
+
+
 @router.post(
     "",
     response_model=ScanRequestReceived,
@@ -76,7 +83,10 @@ def create(
     settings: SettingsDep,
     background: BackgroundTasks,
 ) -> ScanRequestReceived:
-    """Request a site scan. No token. Answered `received` whether stored or not."""
+    """Request a site scan. No token. Answered `received` whether stored or not,
+    except an address outside the United States, which is refused (422, code `address`)."""
+    if payload.address:
+        payload.notes = f"{payload.notes.strip()}\n{in_words(addresses.check(payload.address))}"
     try:
         token = scan_requests.create_scan_request(
             db,

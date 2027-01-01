@@ -551,3 +551,73 @@ def test_an_alert_that_fails_costs_nothing_and_logs_no_address(
     assert stored(db) == 1
     assert "was not sent" in caplog.text
     assert "hooks.example" not in caplog.text
+
+
+def census(monkeypatch: pytest.MonkeyPatch, *found: str, status: int = 200) -> list[str]:
+    asked: list[str] = []
+
+    def get(url: str, *, params: dict[str, str], **_: Any) -> httpx.Response:
+        asked.append(params["address"])
+        matches = [{"matchedAddress": address} for address in found]
+        return httpx.Response(
+            status, json={"result": {"addressMatches": matches}}, request=httpx.Request("GET", url)
+        )
+
+    monkeypatch.setattr(httpx, "get", get)
+    return asked
+
+
+def test_a_confirmed_address_joins_the_notes(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = census(monkeypatch, "233 S WACKER DR, CHICAGO, IL, 60606")
+    body = request(notes="Drone scan", address=" 233 S Wacker Dr Chicago ")
+    assert send(client, body).status_code == 202
+    assert asked == ["233 S Wacker Dr Chicago"]
+    assert listed(client)[0]["notes"] == (
+        "Drone scan\n233 S Wacker Dr Chicago\n"
+        "Confirmed US address: 233 S WACKER DR, CHICAGO, IL, 60606"
+    )
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "10 Downing Street, London",
+        "12 Rue de Rivoli, 75001 Paris",
+        "100 Queen St W, Toronto, ON M5H 2N2",
+        "1 Main St",
+        "come in",
+    ],
+)
+def test_an_address_outside_the_united_states_is_refused(
+    client: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch, address: str
+) -> None:
+    census(monkeypatch)
+    # A bot's answers too: the check before a deploy sends one, and it must never be stored.
+    for website in ("", "a bot"):
+        answer = send(client, request(address=address, website=website))
+        assert answer.status_code == 422
+        assert answer.json()["code"] == "address"
+    assert stored(db) == 0
+
+
+@pytest.mark.parametrize(
+    "address",
+    ["County Road 12, Boulder, CO", "5 New Lane, Reno, Nevada 89501, USA", "Oak Farm, Bend OR."],
+)
+@pytest.mark.parametrize("status", [200, 503])
+def test_an_american_address_nobody_knows_is_taken_and_marked(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, address: str, status: int
+) -> None:
+    census(monkeypatch, status=status)
+    assert send(client, request(address=address)).status_code == 202
+    assert listed(client)[0]["notes"].endswith(f"{address}\nAddress not confirmed")
+
+
+def test_an_address_in_two_places_is_not_confirmed(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    census(monkeypatch, "1 MAIN ST, A, NY, 10001", "1 MAIN ST, B, NY, 10002")
+    assert send(client, request(address="1 Main St, NY")).status_code == 202
+    assert "not confirmed" in listed(client)[0]["notes"]

@@ -36,6 +36,7 @@ const film = (page) =>
 
 async function reserve(page, video) {
   await page.route("**/deposit", (r) => r.fulfill({ json: { key: null } }));
+  await page.route("https://photon.komoot.io/**", (r) => r.fulfill({ json: { features: [] } }));
   await page.route("**/v1/scan-requests", (r) => r.fulfill({ status: 202, json: { video } }));
   await page.goto("/#drone-scan");
   await page.locator("#q-kind label", { hasText: "Farm" }).click();

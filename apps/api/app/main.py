@@ -624,7 +624,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(InvalidInputError)
     async def invalid_input_handler(_: Request, exc: InvalidInputError) -> JSONResponse:
-        return _problem(status.HTTP_422_UNPROCESSABLE_CONTENT, "Invalid input", str(exc))
+        return _problem(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "Invalid input", str(exc), code=exc.code
+        )
 
     # Every other ValueError is a bug, not a bad request: a failed parse of something the
     # API produced itself, a pydantic model refusing a row the database already held. It

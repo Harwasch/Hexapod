@@ -450,9 +450,20 @@
               <legend>Size</legend>
             </fieldset>
             <div class="lines">
-              <label
-                >Address<input name="place" autocomplete="street-address" maxlength="200" required
-              /></label>
+              <div class="seek">
+                <label
+                  >US address<input
+                    name="place"
+                    autocomplete="off"
+                    maxlength="200"
+                    required
+                    role="combobox"
+                    aria-autocomplete="list"
+                    aria-expanded="false"
+                    aria-controls="found"
+                /></label>
+                <ul id="found" role="listbox" aria-label="Suggestions" hidden></ul>
+              </div>
               <label>Name<input name="name" autocomplete="name" maxlength="200" required /></label>
               <label
                 >Email<input

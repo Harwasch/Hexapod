@@ -32,3 +32,11 @@ test("idle gaps are not slow frames, and a rest restores full resolution", () =>
   expect(b.ratio).toBe(1);
   expect(b.rest()).toBe(false);
 });
+
+test("a still view is drawn in full however slowly its detail arrives", () => {
+  const b = frameBudget(2);
+  let t = run(b, 40, 400);
+  expect(b.ratio).toBe(1);
+  for (let i = 0; i < 100; i++) b.frame((t += 40), true);
+  expect(b.ratio).toBe(2);
+});
