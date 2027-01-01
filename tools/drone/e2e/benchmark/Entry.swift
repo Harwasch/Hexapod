@@ -17,7 +17,7 @@ import Foundation
     } else if args[1] == "control" {
       try await control(site, scenario: site.passage, input: args[3], without: args[4])
     } else {
-      try await LossFlight(site, directory: args[3], python: args[4], script: args[5]).run()
+      try await LossFlight(site.advising(args[3]), directory: args[3], python: args[4], script: args[5]).run()
     }
   }
 }

@@ -39,6 +39,7 @@ HARNESS = (
     "Paths",
     "World",
     "MeasuredSpin",
+    "ScanPerson",
     "Surface",
     "Stereo",
     "Optics",

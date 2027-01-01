@@ -107,3 +107,14 @@ def test_worker_uses_recorded_scan_mode(tmp_path, monkeypatch, mode):
     monkeypatch.setattr(subprocess, "run", run)
     batch.fly(tmp_path, "factory:1", 10, "perfect-readings")
     assert seen == [mode]
+
+
+def test_scan_response_is_part_of_the_cached_flight(tmp_path):
+    out = tmp_path / "factory-1"
+    out.mkdir()
+    (out / "outcome.json").write_text('{"requestedSeconds":60,"readings":"realistic"}')
+    (out / "scan.json").write_text('{"policy":"move"}')
+    with pytest.raises(ValueError, match="different scan"):
+        batch.fly(tmp_path, "factory:1", 60, scan_person="follow")
+    with pytest.raises(ValueError, match="Invalid scan"):
+        batch.fly(tmp_path, "survey:1", 60, scan_person="move")

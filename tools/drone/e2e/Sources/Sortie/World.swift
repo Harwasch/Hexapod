@@ -16,6 +16,13 @@ extension SpinScan {
 
 struct Site {
   private(set) var world: SimulatedWorld
+  var prepared: SpinScan?
+  func moving(to spot: SIMD2<Double>) throws -> Self {
+    var site = self
+    site.world = try world.launching(at: spot)
+    site.prepared = nil
+    return site
+  }
   let passage: Passage?
   // The spin frame has no geodetic reference. The simulated compass puts the
   // east-west boundary of the south pasture through the east barn approach.

@@ -331,8 +331,68 @@ struct Survey {
           if (std::hypot(camera.local(a).x - camera.local(b).x,
                          camera.local(a).y - camera.local(b).y) > .35)
             ready = true;
-    if (sparse && !ready)
-      stats.step = left > -.65 ? -1 : right < .65 ? 1 : 2;
+    if (!needPad || ready)
+      return;
+    // Forecast only. Per source picture, intersect the pad frustum with
+    // three prospective positions along each step. Score the weakest view.
+    // Occlusions, correspondence and agreement still need a real rescan.
+    auto predict = [&](int side, int x, int z) {
+      int best = 0;
+      for (auto &ref : spin) {
+        if (!(ref.bound <= .05 && ref.uncertainty <= .03) || ref.image.periodic())
+          continue;
+        std::array<int, 3> counts{};
+        unsigned regions = 0;
+        for (auto &m : ref.points) {
+          V q = camera.local(m.point) - V{1.5*x, 0, -1.5*z};
+          if (q.z < .5 || norm(q) > 5 || norm(m.point - ref.pose.p) > 5)
+            continue;
+          auto p = lens.project(q);
+          if (!lens.inside(p, 16) || Patch(ref.image, m.pixel).energy < 1600)
+            continue;
+          regions |= 1u << (int(4*p.x/lens.w) + 4*int(3*p.y/lens.h));
+          for (int j = 0; j < 3; ++j) {
+            auto v = q - V{side*(.225+j*.225), -1.1, 0};
+            if (norm(v) <= 5 && lens.inside(lens.project(v), 16))
+              counts[j]++;
+          }
+        }
+        if (__builtin_popcount(regions) >= 5)
+          best = std::max(best, *std::min_element(counts.begin(), counts.end()));
+      }
+      return best;
+    };
+    stats.leftScore = predict(-1,0,0);
+    stats.rightScore = predict(1,0,0);
+    // Distant parallax can supply missing depths. Only suggest that
+    // experiment if a single image actually has enough launch bearings.
+    for (auto &a : keys) {
+      unsigned cells = 0;
+      int possible = 0;
+      for (auto &u : a.missing) {
+        auto q = camera.q.inverse() * (a.pose.q * a.image.k.ray(u));
+        if (q.z < .2) continue;
+        auto p = lens.project(q);
+        if (!lens.inside(p,16)) continue;
+        cells |= 1u << (int(4*p.x/lens.w)+4*int(3*p.y/lens.h));
+        ++possible;
+      }
+      if (__builtin_popcount(cells) >= 5 && possible >= 24) {
+        if (left > -.65) stats.leftScore = std::max(stats.leftScore, possible);
+        if (right < .65) stats.rightScore = std::max(stats.rightScore, possible);
+      }
+    }
+    int best = 23;
+    for (auto [x,z] : {std::pair{0,1}, {-1,0}, {1,0}, {0,-1}}) {
+      int value = std::max(predict(-1,x,z),predict(1,x,z));
+      if (value > best) {
+        best = value;
+        stats.moveX = x;
+        stats.moveZ = z;
+      }
+    }
+    stats.step = std::max(stats.leftScore,stats.rightScore)<24 ? 2 :
+                 stats.leftScore >= stats.rightScore ? -1 : 1;
   }
 };
 } // namespace vision

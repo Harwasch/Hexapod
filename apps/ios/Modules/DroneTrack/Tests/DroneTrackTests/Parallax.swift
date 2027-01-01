@@ -76,5 +76,5 @@ private func distantScene(_ tracker: isolated DroneTracker) throws {
   #expect(plan.choose(11, 42, at: .zero, frames: 5) == .right)
   #expect(plan.choose(52, 29, at: .zero, frames: 6) == .right)
   #expect(plan.choose(52, 23, at: .zero, frames: 7) == .relocate)
-  #expect(plan.choose(52, 23, at: [1,0,0], frames: 8) == .left)
+  #expect(plan.choose(52, 23, at: [1, 0, 0], frames: 8) == .left)
 }

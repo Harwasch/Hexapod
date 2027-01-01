@@ -104,6 +104,7 @@ def fly(
     layout=1,
     owner=None,
     land_person=None,
+    scan_person=None,
 ):
     site, seed = key.split(":")
     if not re.fullmatch(r"[a-z][a-z-]*", site) or not seed.isdecimal():
@@ -113,6 +114,9 @@ def fly(
     if folder.exists() and (story or (folder / "scene.json").exists()):
         raise ValueError("Use a fresh directory for a recorded flight")
     walls = wall_mode.read(out)
+    advice = folder / "scan.json"
+    if scan_person is not None and (survey or scan_person not in ("ignore", "follow", "move")):
+        raise ValueError("Invalid scan policy")
     person = folder / "land-person.json"
     if land_person is not None:
         landing_policy(land_person)
@@ -124,6 +128,8 @@ def fly(
     ):
         raise ValueError("The scripted owner needs a guarded room flight")
     if (folder / "outcome.json").exists():
+        if (json.loads(advice.read_text())["policy"] if advice.exists() else None) != scan_person:
+            raise ValueError("Use a fresh directory for a different scan policy")
         if (json.loads(person.read_text()) if person.exists() else None) != land_person:
             raise ValueError("Use a fresh directory for a different landing answer")
         if (json.loads(script.read_text()) if script.exists() else None) != owner:
@@ -142,6 +148,7 @@ def fly(
     refs = json.loads(manifest.read_text()) if manifest.exists() else {}
     env = dict(
         os.environ,
+        SORTIE_SCAN_PERSON=scan_person or "",
         SORTIE_PHONE_SCAN=refs.get("phone_scan", "legacy"),
         SORTIE_WALLS=walls,
         DRONE_READINGS=readings,
@@ -525,6 +532,9 @@ def main():
         help="phone flies the app's own flight loop from this checkout on a virtual clock",
     )
     parser.add_argument(
+        "--scan-person", choices=["ignore", "follow", "move"]
+    )
+    parser.add_argument(
         "--phone-scan",
         choices=["legacy", "measured", "pictures"],
         default="legacy",
@@ -601,7 +611,7 @@ def main():
         parser.error("--land-person needs a guarded flight")
     if args.ground and (survey or straight):
         parser.error("Ground checks need a guarded flight")
-    if args.phone_scan != "legacy" and (survey or straight):
+    if (args.scan_person or args.phone_scan != "legacy") and (survey or straight):
         parser.error("A phone scan needs a guarded flight")
     if args.loop == "phone":
         if args.owner or args.ground:
@@ -622,6 +632,7 @@ def main():
                     args.readings,
                     owner=args.owner,
                     land_person=args.land_person,
+                    scan_person=args.scan_person,
                 ),
                 keys,
             )

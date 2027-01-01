@@ -23,9 +23,9 @@ import Foundation
     Task.detached {
       do {
         let env = ProcessInfo.processInfo.environment
-        let site = try Site(
+        let site = try await Site(
           args[2], seed: env["SORTIE_SEED"].flatMap(UInt64.init) ?? 2,
-          layout: env["SORTIE_LAYOUT"].flatMap(Int.init) ?? 1)
+          layout: env["SORTIE_LAYOUT"].flatMap(Int.init) ?? 1).advising(args[3])
         if args[1] == "harness" {
           try await LossFlight(site, directory: args[3], python: args[4], script: args[5]).run()
         } else {

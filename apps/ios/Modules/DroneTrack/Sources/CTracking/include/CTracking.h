@@ -72,7 +72,7 @@ void dt_free(DTState *);
 int dt_add(DTState *, DTLens, const uint8_t *, DTLens, const float *, DTPose, double, double,
            double);
 typedef struct {
-  int lidar, near, middle, far, bearings, step;
+  int lidar, near, middle, far, bearings, step, leftScore, rightScore, moveX, moveZ;
 } DTSurvey;
 DTSurvey dt_survey(const DTState *);
 int dt_prepare(DTState *, DTPose, DTVec, DTLens);

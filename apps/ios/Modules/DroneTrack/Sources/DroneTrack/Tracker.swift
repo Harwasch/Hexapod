@@ -53,6 +53,9 @@ public actor DroneTracker: DroneTracking {
     case relocate = "Move pad"
   }
   public private(set) var spinStep: SpinStep?
+  /// Horizontal offset in the pad frame. Requires a walkability check and a fresh scan.
+  public private(set) var suggestedPad: SIMD2<Double>?
+  private var advice = PadAdvice()
   private(set) var survey = DTSurvey()
   private var engine: Engine?
   private var bridge = HoverBridge()
@@ -107,6 +110,7 @@ public actor DroneTracker: DroneTracking {
   public func begin(scan: SpinScan, profile: DroneProfile) throws {
     startCheck = .invalid
     spinStep = nil
+    suggestedPad = nil
     survey = DTSurvey()
     engine = nil
     pending = nil
@@ -159,13 +163,15 @@ public actor DroneTracker: DroneTracking {
       startCheck = .calibration
     }
     survey = dt_survey(next.handle)
-    if !startCheck.goodEnough {
-      switch survey.step {
-      case -1: spinStep = .left
-      case 1: spinStep = .right
-      case 2: spinStep = .relocate
-      default: break
+    if !startCheck.goodEnough, calibrated, startCheck != .uncertainty {
+      spinStep = advice.choose(
+        Int(survey.leftScore), Int(survey.rightScore), at: launch,
+        frames: scan.keyframes.count)
+      if spinStep == .relocate, survey.moveX != 0 || survey.moveZ != 0 {
+        suggestedPad = 1.5 * SIMD2(Double(survey.moveX), Double(survey.moveZ))
       }
+    } else {
+      advice = PadAdvice()
     }
     guard usable > 0 || startCheck.goodEnough else {
       throw DroneFailure.refused("No usable spin landmarks")
@@ -483,5 +489,26 @@ public actor DroneTracker: DroneTracking {
   public func takeDepth() -> DepthView? {
     defer { pending = nil }
     return pending
+  }
+}
+
+struct PadAdvice {
+  private var origin: SIMD3<Double>?
+  private var length = 0
+  private var steps = 0
+  private var direction: DroneTracker.SpinStep?
+
+  mutating func choose(_ left: Int, _ right: Int, at pad: SIMD3<Double>, frames: Int)
+    -> DroneTracker.SpinStep
+  {
+    if origin != pad || frames < length {
+      self = PadAdvice()
+      origin = pad
+    }
+    if frames > length { steps += 1 }
+    length = frames
+    if direction == nil { direction = left >= right ? .left : .right }
+    if steps > 2 || (direction == .left ? left : right) < 24 { direction = .relocate }
+    return direction ?? .relocate
   }
 }

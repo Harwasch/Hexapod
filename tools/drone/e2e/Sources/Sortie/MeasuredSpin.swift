@@ -92,11 +92,8 @@ extension Site {
       let angle = Double(i) * Double.pi / 24
       let spot = pad + 1.25 * P(sin(angle), 0, cos(angle))
       // Reject a physically blocked segment, never teleport through furniture.
-      let body = P(0, 0.9, 0)
-      guard
-        !world.boxes.dropFirst().contains(where: {
-          $0.intersects(from: previous + body, to: spot + body, halfExtents: P(0.25, 0.89, 0.25))
-        })
+      guard ScanPerson.walkable(world, from: previous, to: spot),
+        ScanPerson.walkable(world, from: spot, to: pad)
       else { break }
       previous = spot
       let floor = world.groundHeight(x: spot.x)
@@ -117,7 +114,11 @@ extension Site {
         p, previous.x >= pad.x ? -.pi / 2 : .pi / 2,
         -atan2(0.75, max(0.01, hypot(p.x - pad.x, p.z - pad.z))))
     }
-    for dx in [-0.40, -0.20] { append(pad + P(dx, 0.75, 0), 0, -.pi / 2) }
+    for dx in [-0.40, -0.20] {
+      let target = pad + P(dx, 0, 0)
+      guard ScanPerson.walkable(world, from: pad, to: target) else { continue }
+      append(target + P(0, 0.75, 0), 0, -.pi / 2)
+    }
     return result
   }
 
@@ -132,6 +133,7 @@ extension Site {
   func launchScan(
     mode: String = ProcessInfo.processInfo.environment["SORTIE_PHONE_SCAN"] ?? "legacy"
   ) throws -> SpinScan {
+    if let prepared { return prepared }
     switch mode {
     case "legacy": return spin()
     case "measured", "pictures": return try finishWalk(padWalk(), pictures: mode == "pictures")
