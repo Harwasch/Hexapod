@@ -255,7 +255,10 @@ func ceilingDistanceSplitPreservesAllOtherFields(_ arm: Ceiling) throws {
   d.positionBound = pose.positionBound(age: 0)
   d.relativeError = 0.085
   d.texture = 0.21
-  d.possibleObstacles = d.metres
+  d.clearRanges = .init(metres: d.metres, confidence: Array(repeating: 0.8, count: d.metres.count))
+  #if SORTIE_OBSTACLE_WARNINGS
+    d.possibleObstacles = d.metres
+  #endif
   for i in d.metres.indices { d.metres[i] = i % 2 == 0 ? 0 : 17 }
   func change(_ view: DepthView?) -> DepthView? {
     arm.mapped(view, ideal: nil, pose: pose, exposure: e, frame: frame)

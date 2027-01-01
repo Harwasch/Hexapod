@@ -369,6 +369,8 @@ def build(
     if ground is None and (root / "DroneTrack/LandingHistory.swift").exists():
         ground = tracker
     flags = wire(root, ground)
+    if "var possibleObstacles:" in (root / "DroneKit/Seams.swift").read_text():
+        flags.extend(["-Xswiftc", "-DSORTIE_OBSTACLE_WARNINGS"])
     # Join the harness adapter only to the disposable build. The original
     # module files and the app have no ceiling entry point.
     entry = root / "DroneExplore/Explorer.swift"
