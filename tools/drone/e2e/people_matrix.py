@@ -103,10 +103,16 @@ def run(out, jobs, seconds, check_off=False):
         "ground": "829b2b1cb",
     }
     batch.compile_pilot(out, refs, None, "own")
-    if check_off:
-        control(out, refs)
-    keys = [f"home:{i}" for i in range(1, 17)]
     failed = False
+    if check_off:
+        try:
+            control(out, refs)
+        except (ValueError, OSError) as exc:
+            # A grounded prefix or changed trace must fail the gate without
+            # erasing the rest of the baseline.
+            print(f"People off comparison failed: {exc}", flush=True)
+            failed = True
+    keys = [f"home:{i}" for i in range(1, 17)]
     with ThreadPoolExecutor(jobs) as pool:
         for case in batch.SCENARIOS:
             dst = out / case

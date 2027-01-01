@@ -189,8 +189,13 @@ def test_cloud_matrix_covers_the_control_and_every_seed_once(tmp_path, monkeypat
 
     monkeypatch.setattr(batch, "compile_pilot", compile_once)
     monkeypatch.setattr(batch, "fly", fly)
-    monkeypatch.setattr(batch, "report", lambda *args: True)
-    assert matrix.run(tmp_path, 2, 750)
+
+    def no_lift(out, refs):
+        raise ValueError("Control never took off")
+
+    monkeypatch.setattr(matrix, "control", no_lift)
+    monkeypatch.setattr(batch, "report", lambda *args: False)
+    assert matrix.run(tmp_path, 2, 750, check_off=True)
     assert len(built) == 1
     assert built[0][0]["ground"] == "829b2b1cb" and built[0][1] == "own"
     assert len(flown) == 224
