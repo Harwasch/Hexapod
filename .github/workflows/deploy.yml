@@ -470,6 +470,11 @@ jobs:
           curl -sf "$api" -H "Origin: $site" \
             --json '{"name":"check","email":"check@example.com","notes":"check","website":"check"}' |
             jq -e '.status == "received"'
+          # Only the United States. Refused before it is stored, and an API that doesn't check yet
+          # keeps nothing either, because of the field only bots fill in.
+          curl -s "$api" -H "Origin: $site" \
+            --json '{"name":"check","email":"check@example.com","address":"10 Downing Street, London","website":"check"}' |
+            jq -e '.code == "address"'
           # A link nobody has: the API must be the one to say so.
           code=$(curl -s -o /dev/null -w '%{http_code}' "$api/video/status" -H "Origin: $site" \
             --json '{"token":"nobody-has-this-link-000"}')

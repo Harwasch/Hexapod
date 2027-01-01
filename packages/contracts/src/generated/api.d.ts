@@ -3962,7 +3962,8 @@ export interface paths {
         put?: never;
         /**
          * Create
-         * @description Request a site scan. No token. Answered `received` whether stored or not.
+         * @description Request a site scan. No token. Answered `received` whether stored or not,
+         *     except an address outside the United States, which is refused (422, code `address`).
          */
         post: operations["create_api_v1_scan_requests_post"];
         delete?: never;
@@ -17726,6 +17727,11 @@ export interface components {
          * @description What the landing page's "Request a site scan" form sends (src/landing/form.ts).
          */
         ScanRequestCreate: {
+            /**
+             * Address
+             * @default
+             */
+            address?: string;
             /** Boundary */
             boundary?: (components["schemas"]["Polygon"] | components["schemas"]["ParcelsMultiPolygon"]) | null;
             /** Email */

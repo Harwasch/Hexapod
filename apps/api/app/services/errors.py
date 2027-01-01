@@ -68,3 +68,7 @@ class InvalidInputError(ValueError):
     other `ValueError` is a logged 500. It subclasses `ValueError` so that code catching
     `ValueError` around a service call (the phone's Refine) keeps working unchanged.
     """
+
+    def __init__(self, *message: object, code: str | None = None) -> None:
+        super().__init__(*message)
+        self.code = code
