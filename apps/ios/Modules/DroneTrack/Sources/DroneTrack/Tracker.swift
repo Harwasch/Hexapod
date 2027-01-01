@@ -60,6 +60,7 @@ public actor DroneTracker: DroneTracking {
   private var lastTime = -Double.infinity
   private var acquired = false
   private var lastAccepted: PoseEstimate?
+  private var speedFixes = [(time: Double, position: SIMD3<Double>)]()
   private var calibrated = false
   private var boundedReadings = false
   private var launch = SIMD3<Double>.zero
@@ -106,6 +107,7 @@ public actor DroneTracker: DroneTracking {
     bridge = HoverBridge()
     acquired = false
     lastAccepted = nil
+    speedFixes.removeAll()
     gps = GPSStream()
     navigation = Navigation()
     lastTime = -.infinity
@@ -385,6 +387,26 @@ public actor DroneTracker: DroneTracking {
         relativeError: fit.relative)
       pending?.texture = fit.texture
     }
+    if result.usableLock {
+      // A weak or tentative pose cannot end a gap. Use the two optical
+      // body centres, before any common-world GPS correction.
+      let position = SIMD3(b.p.x, b.p.y, b.p.z)
+      // Each chord encloses the same endpoint. Use the tightest,
+      // never average correlated measurements. An earlier exposure
+      // helps when timing uncertainty exceeds a single frame period.
+      if !speedFixes.isEmpty {
+        let reported = result.velocity ?? .zero
+        var radius = Double.infinity
+        for old in speedFixes {
+          let r = motionRadius(
+            t - old.time, position - old.position, reported, simulated: boundedReadings)
+          radius = min(radius, r)
+        }
+        result.velocityError = max(result.velocityError, radius / 3)
+      }
+      if speedFixes.count == 8 { speedFixes.removeFirst() }
+      speedFixes.append((t, position))
+    }
     acquired = true
     lastAccepted = result
     return result
@@ -449,4 +471,36 @@ public actor DroneTracker: DroneTracking {
     defer { pending = nil }
     return pending
   }
+}
+
+// v(h) - mean(v) = integral(t * a(t), 0...h) / h. Opposite constant
+// accelerations attain both endpoints with the same displacement and
+// midpoint packet. Assume |a| <= 3.2 m/s². The actual fusion offset
+// includes smoothing, so charge it once, even on a fresh short chord.
+func endpointRadius(interval: Double, centreOffset: Double) -> Double {
+  3.2 * interval / 2 + centreOffset
+}
+
+func motionRadius(
+  _ dt: Double, _ displacement: SIMD3<Double>, _ reported: SIMD3<Double>, simulated: Bool
+) -> Double {
+  func radius(_ h: Double) -> Double {
+    let d = displacement / h - reported
+    return endpointRadius(interval: h, centreOffset: sqrt((d * d).sum()))
+  }
+  // As for the tracker reachability check, assume total speed <= 2 m/s.
+  // This also covers a reset with no derivative (guard uses zero).
+  let full = 2 + sqrt((reported * reported).sum())
+  // Simulated 10 Hz exposures, radio 25...55 ms. Arrival differences
+  // in adjacent cadence bins cannot overlap.
+  let cadence = (10 * dt).rounded() / 10
+  if simulated, cadence > 0, abs(dt - cadence) <= 0.030000001 {
+    return min(full, radius(cadence))
+  }
+  // Assume 0...85 ms exposure-to-receipt on hardware (must be bench
+  // verified). The bound is convex in reciprocal duration, so check
+  // both extremes. Never round hardware arrivals to simulator ticks.
+  let jitter = simulated ? 0.03 : 0.085
+  guard dt > jitter else { return full }
+  return min(full, max(radius(dt - jitter), radius(dt + jitter)))
 }
