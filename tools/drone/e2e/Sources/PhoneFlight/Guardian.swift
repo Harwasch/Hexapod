@@ -106,15 +106,18 @@ final class FlightLog: @unchecked Sendable {
     let moment: Moment
     let before: GuardView
     let shot: Shot?
+    /// Counts the pictures the app took up; it skips some of the camera's.
+    let picture: Int?
     let coverage: (coarse: Double, close: Double, surface: Double)
     var after: GuardView
     var press: (command: FlightGuardCore.OperatorCommand, time: Double, before: GuardView)?
     init(
       _ i: Int, _ time: Double, _ moment: Moment, _ before: GuardView, _ after: GuardView,
-      _ shot: Shot?, _ coverage: (Double, Double, Double)
+      _ shot: Shot?, _ picture: Int?, _ coverage: (Double, Double, Double)
     ) {
       (self.i, self.time, self.moment) = (i, time, moment)
-      (self.before, self.after, self.shot, self.coverage) = (before, after, shot, coverage)
+      (self.before, self.after, self.coverage) = (before, after, coverage)
+      (self.shot, self.picture) = (shot, picture)
     }
   }
   let camera: PhoneCamera
@@ -129,6 +132,7 @@ final class FlightLog: @unchecked Sendable {
   private var line: Line?
   private var shown = -1
   private var count = 0
+  private var pictures = 0
   private(set) var last = ""
   private(set) var end = 0.0
 
@@ -170,7 +174,8 @@ final class FlightLog: @unchecked Sendable {
     guard after.decision != nil else { return }
     let shot = camera.ordered.flatMap { $0.id > shown ? $0 : nil }
     shown = shot?.id ?? shown
-    line = Line(count, time.now, moment, before, after, shot, coverage)
+    line = Line(count, time.now, moment, before, after, shot, shot.map { _ in pictures }, coverage)
+    if shot != nil { pictures += 1 }
     end = time.now
     count += 1
   }
@@ -215,7 +220,7 @@ final class FlightLog: @unchecked Sendable {
       input, after: line.after.core, decision: decision, shaftAge: refusal?.shaftAge, applied: true)
     last = String(describing: decision.reason)
     try direction.append(
-      line.before.inputs(line.time, command, profile), i: line.i, n: line.shot?.id,
+      line.before.inputs(line.time, command, profile), i: line.i, n: line.picture,
       state: line.moment.state, wish: line.before.wish, decision: decision, refusal: refusal,
       explorer: explorer, descent: descent, paired: line.shot?.telemetry,
       exposure: line.shot?.exposure, estimate: line.shot?.estimate,
