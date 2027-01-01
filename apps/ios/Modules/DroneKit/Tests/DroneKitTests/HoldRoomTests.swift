@@ -28,9 +28,13 @@ private struct Hall: FreeSpace {
 /// slide moves only the camera.
 private struct Flight {
   var f: Fixture, t = 0.0, x = 0.0, z = 0.0, v = 0.0, w = 0.0, yaw = 0.0, slid = 0.0, slide = 0.0
-  var y = 0.0, app: Double?
+  var y = 0.0, climb = 0.0, app: Double?
   var wind = 0.0, space = Hall(), lost = false, command = FlightGuardCore.OperatorCommand.none
   var proofs: PlaceSimulator?
+  /// Added to the camera speed alone.
+  var slip = 0.0
+  /// Added to the controller alone, and a packet without its speed.
+  var misread = 0.0, silent = false
   init(area: AreaProposal = rectangle()) {
     var profile = testProfile
     profile.flightSeconds = 2400
@@ -43,13 +47,14 @@ private struct Flight {
     f.telemetry.receivedAt = 1 + t
     let (c, s) = (cos(yaw), sin(yaw))
     func read(_ v: Double) -> Double { (v * 10).rounded() / 10 }
-    f.telemetry.velocity = [read(v * c + w * s), 0, read(w * c - v * s)]
+    f.telemetry.velocity = [read(v * c + w * s) + misread, read(climb), read(w * c - v * s)]
     f.telemetry.attitude = [0, yaw, 0]
+    if silent { f.telemetry.velocity = nil }
     f.pose.time = 1 + t
     f.pose.state = lost ? .lost : .locked
     f.telemetry.height = 1 + y
     f.pose.body = Pose(position: [x + slid, y, z], rotation: [0, -sin(yaw / 2), 0, cos(yaw / 2)])
-    f.pose.velocity = [v + slide, 0, w]
+    f.pose.velocity = [v + slide + slip, climb, w]
     if proofs != nil {
       f.telemetry.gimbalPitch = proofs!.pitch
       f.pose.place = proofs!.step(1 + t, picture: 1 + t, at: [x, y, z], yaw: yaw)
@@ -61,6 +66,8 @@ private struct Flight {
     // Full stick is 1 m/s and 1 rad/s here.
     v = wind + d.sticks.right * c + d.sticks.forward * s
     w = d.sticks.right * s - d.sticks.forward * c
+    climb = d.sticks.up
+    y += climb / 20
     (x, z, yaw) = (x + v / 20, z + w / 20, yaw + d.sticks.turn / 20)
     (slid, t) = (slid + slide / 20, t + 0.05)
     return d
@@ -592,4 +599,95 @@ private struct Flight {
     }
     #expect(land != nil && far < 0.2, "slide \(slide) turn \(turn): \(far)")
   }
+}
+
+/// A short doubt costs a wait, not the flight. The stated speed of the camera
+/// disagrees with the controller, then every reading is good again.
+@Test func doubtNeverOutlastsItsCause() {
+  for length in [0.05, 0.5, 2.0, 2.5] { for phase in ["climb", "hover", "leg"] { for what in ["speed", "place", "lost", "reading", "radio", "unanswered"] {
+    var a = Flight(), landings = 0, moved = 0, stale = 0.0, sent = 0
+    while a.t < 70 {
+      let on = a.t > 5 && a.t < 5 + length + 0.01
+      a.slip = on && what == "speed" ? 0.6 : 0
+      a.slid = on && what == "place" ? 0.3 : 0
+      a.lost = on && what == "lost" || what == "unanswered" && a.t > 5 && a.t < 13 + length
+      a.misread = on && what == "reading" ? 0.1 : 0
+      a.silent = on && what == "radio"
+      // The leg goes back and forth. The climb ends at 60 cm.
+      let wish: SIMD3<Double> = phase == "climb" && a.y < 0.6 ? [0, 0.1, 0]
+        : phase == "leg" ? [0, 0, Int(a.t / 8) % 2 == 0 ? -0.2 : 0.2] : .zero
+      let d = a.tick(.init(phase: .explore, velocity: wish))
+      if d.action == .land { sent += 1 }
+      if d.landing { landings += 1 }
+      if d.reason == .stale || d.landing { stale = a.t }
+      if a.t > 35, d.sticks != .neutral { moved += 1 }
+    }
+    let row = "\(what) \(length) s in \(phase): last doubt \(stale), landing ticks \(landings), LAND \(sent), moving \(moved)"
+
+    // A controller that moves past a camera at rest looks like a dead camera.
+    // That lands, whatever comes after.
+    if what == "reading", length >= 2, phase != "leg" {
+      #expect(sent > 50, "\(row)")
+      continue
+    }
+    #expect(stale < (what == "unanswered" ? 13 : 5) + length + 15, "\(row)")
+    if phase == "leg" { #expect(moved > 300, "\(row)") }
+  } } }
+}
+
+/// A landing that a person, the aircraft or the battery asked for stays, also
+/// when the doubt that came first is over.
+@Test func doubtReleasesNoLandingSomebodyAskedFor() {
+  for what in ["nobody", "land", "stop", "aircraft", "battery", "demand"] {
+    var a = Flight(), ends = 0
+    while a.t < 60 {
+      a.lost = a.t > 5 && a.t < 16
+      if abs(a.t - 14) < 0.01 {
+        if what == "land" { a.command = .land }
+        if what == "stop" { a.command = .stop }
+        if what == "battery" { a.f.telemetry.batteryPercent = 1 }
+        if what == "demand" { a.f.telemetry.landingDemanded = true }
+      }
+      let d = a.tick(.init(phase: .explore, velocity: [0, 0, -0.2]))
+      if d.action == .land, what == "aircraft" { a.f.core.landAccepted(at: 1 + a.t) }
+      if a.t > 50, d.landing { ends += 1 }
+    }
+
+    #expect((ends > 150) == (what != "nobody"), "\(what): \(ends)")
+  }
+}
+
+/// The check may start over, but every miss is paid for and the budget is the
+/// flight's. So a slide, a wrong jump or both never carry it further.
+@Test func doubtNeverForgivesASlideTwice() {
+  for slide in [0.0, 0.005, 0.01, 0.02, 0.03, 0.05] { for jump in [0.0, 0.15, 0.3, 0.6] where slide + jump > 0 {
+    var a = Flight(), far = 0.0, excess = -1.0, land = -1.0
+    while a.t < 300 {
+      a.slide = a.t > 5 ? slide : 0
+      if abs(a.t - 20) < 0.01 { a.slid += jump }
+      let moved = a.x
+      let d = a.tick(.init(phase: .explore))
+      if d.action == .land, land < 0 { land = a.t; break }
+      far = max(far, abs(a.x))
+      if a.x != moved { excess = max(excess, a.slid) }
+    }
+
+    #expect(far < 0.55, "slide \(slide) jump \(jump): \(far)")
+    #expect(excess < 0.7, "slide \(slide) jump \(jump): \(excess)")
+  } }
+}
+
+/// Two proofs spoke against the place and then none came any more.
+@Test(arguments: [0.1, 0.3]) func placeRefusalEndsAtItsPrice(off: Double) {
+  var a = Flight(), stale = 0.0
+  a.proofs = PlaceSimulator()
+  while a.t < 60 {
+    if a.t > 10, a.t < 13 { a.proofs!.bias.x = off } else if a.t > 13 { a.proofs!.lie = .stops; a.proofs!.from = 0 }
+    let d = a.tick(.init(phase: .turn, turn: 0.3))
+    if d.reason == .stale || d.landing { stale = a.t }
+  }
+
+  #expect(stale > 12, "\(off): no refusal")
+  // 30 cm on every side is 42 cm. That fits the budget once.
+  #expect(stale < 35, "\(off): \(stale)")
 }

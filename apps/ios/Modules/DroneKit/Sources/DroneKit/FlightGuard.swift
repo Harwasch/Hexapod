@@ -146,6 +146,10 @@ public struct FlightGuardCore: Sendable {
   private var roomSince: Double?
   private var roomEmergency = false
   private var roomLanding = false
+  /// Since when everything is proved again under a landing that only a doubt
+  /// asked for, and how long that must last. Each release doubles it.
+  private var provedSince: Double?
+  private var provedFor = 3.0
   /// The battery or the aircraft asked. That alone overrides what is below.
   private var mustLand = false
   /// Where something was last seen below. Seeing nothing there later is no proof.
@@ -471,11 +475,29 @@ public struct FlightGuardCore: Sendable {
           placeLimit = limit
         }
       } else { places.lost() }
+      // Refusing proofs that nobody repeats cost their distance, no flight.
+      if let gap = places.against, places.silent(at: time),
+        max(blind.most(adding: [gap, 0, gap]), blind.most(adding: [-gap, 0, -gap])) < Self.blindLimit {
+        blind.add([gap, 0, gap])
+        blind.add([-gap, 0, -gap])
+        places.forgive()
+      }
     }
     let consistent = flying
       ? witness.check(pose, at: t.receivedAt, packet: packet, offset: headingOffset,
         launch: launch, candidate: candidate, readings: readings, profile: profile) && travelOK
       : pose.body.map { plausible(pose, $0.position) } == true
+    // Camera and controller went on together for five seconds after one miss.
+    // Start the check over, and charge the whole miss on every side like blind
+    // steering. That budget lasts the flight, so a slide cannot repeat this.
+    if flying, !coarse, candidate, travelOK, !consistent, let gap = witness.settled,
+      blind.most(adding: -gap) < Self.blindLimit {
+      // The aircraft may be that much behind the camera.
+      blind.add(-gap)
+      witness.restart(pose)
+      // The old place was kept in the old frame.
+      hoverAt = nil
+    }
     // Evaluate the independent position witness even while the bias
     // alarm is active. Otherwise the alarm would block its own recovery.
     if flying && !coarse && candidate && consistent, let packet {
@@ -727,8 +749,10 @@ public struct FlightGuardCore: Sendable {
     // early return, so no veto and no wait can hide it. Without a firm place,
     // fixes half a second apart must agree, gaps between or not.
     let answered = t.flight == .landing || firstLand.map { (progress ?? -.infinity) >= $0 } == true
+    // Nothing but a lost place asked for this landing, and no aircraft took it.
+    let doubted = landing == .stale && !mustLand && forced == nil && accepted == nil && !answered
     let watched = cameraFlight && flying && forced == nil
-      && (emergency ? roomEmergency && !answered : !following)
+      && (emergency ? (roomEmergency || doubted) && !answered : !following)
     let off = hoverAt.flatMap { held in standAt.map { hypot($0.x - held.x, $0.z - held.z) } }
     if let off { offSince = off > 0.5 ? offSince ?? time : nil } else if hoverAt == nil { offSince = nil }
     // A landing cannot steer. Whatever carries the aircraft now also carries it
@@ -775,6 +799,21 @@ public struct FlightGuardCore: Sendable {
         if roomLanding { landing = nil }
       }
     }
+    // A short doubt must not cost the flight. Ask for what a start needs, for
+    // longer each time, and for a way down that fits. A landing that a person,
+    // the aircraft or the battery asked for stays.
+    if profile.simulated, doubted, command == .none, flying, live, tracked, !needsVisualLock, !witness.still,
+      fresh(appAt, 0.25), exhaustion > time + reserve, !strayed,
+      !emergency || roomSince.map({ time - $0 >= 0.5 }) == true {
+      let since = provedSince ?? pose.time
+      provedSince = since
+      if pose.time - since >= provedFor {
+        provedFor = min(60, 2 * provedFor)
+        (landing, unsafeSince, reacquiring, provedSince) = (nil, nil, nil, nil)
+        (emergency, driftEmergency, roomEmergency, noRoom) = (false, false, false, false)
+        (firstLand, accepted) = (nil, nil)
+      }
+    } else { provedSince = nil }
     if let forced {
       emergency = true
       roomEmergency = false
@@ -1612,6 +1651,10 @@ struct PlaceWitness: Sendable {
 
   private static func turn(_ a: Double, _ b: Double) -> Double { atan2(sin(a - b), cos(a - b)) }
 
+  /// No new proof of any kind for ten seconds.
+  func silent(at now: Double) -> Bool { now - newest > 10 }
+  mutating func forgive() { (against, refused) = (nil, 0) }
+
   /// Running fixes only count in one unbroken piece.
   mutating func lost() {
     path.removeAll()
@@ -2197,6 +2240,25 @@ private struct MotionWitness: Sendable {
   private var log = [(time: Double, pose: PoseEstimate, total: SIMD3<Double>, error: Double)]()
   private var errorTotal = 0.0
 
+  /// The offset of a refused camera while it stays the same: since when, and
+  /// what it was then. The full offset once that lasted five seconds.
+  private var trial: (since: Double, offset: SIMD3<Double>)?
+  private(set) var settled: SIMD3<Double>?
+
+  mutating func restart(_ pose: PoseEstimate) {
+    guard reference != nil, let p = pose.body?.position else { return }
+    reference = pose
+    anchorTime = last
+    travelled = 0
+    integratedError = 0
+    anchor = SIMD3(p.x, 0, p.z)
+    position = anchor
+    stood = p
+    stoodAt = total
+    rejected = false
+    (trial, settled) = (nil, nil)
+  }
+
   /// Only for enough independent place proofs. The same check starts over at
   /// the fix they confirmed. What came after it is still to be checked.
   mutating func renew(from picture: Double) {
@@ -2220,6 +2282,9 @@ private struct MotionWitness: Sendable {
     guard let offset, let packet, time >= last else { return false }
     still = false
     miss = nil
+    settled = nil
+    let begun = trial
+    trial = nil
     let world = packet.centre.yawed(offset)
     let groundSpeed = SIMD3(world.x, 0, world.z)
     let error = packet.horizontalError(angle: readings.angleError)
@@ -2272,6 +2337,11 @@ private struct MotionWitness: Sendable {
           still = hypot(p.x - from.x, p.z - from.z) < 0.05
             && hypot(total.x - stoodAt.x, total.z - stoodAt.z) >= 0.15
           if disagreement <= possible { miss = (disagreement, max(1, time - anchorTime)) }
+          if !still, elapsed <= 0.5 {
+            let now = aligned - position
+            trial = begun.flatMap { (now - $0.offset).length <= tolerance ? $0 : nil } ?? (time, now)
+            if let trial, time - trial.since >= 5 { settled = now }
+          }
         }
         return false
       }

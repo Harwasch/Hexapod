@@ -357,3 +357,24 @@ private func gapDown(_ r: inout Rig, rate: Double, deeper: Double, _ push: (Doub
       far = max(far, furthest(r)); lands.append(o.r(o.land)); if o.contact >= 0 { hit += 1 } }
     show("9S camera slides", slide, "proofs", name, "| walls", near, "| contacts", hit, "of 4 | LAND", lands, "| furthest cm", cm(far)) } } }
 }
+
+/// A doubt that comes back, flickers or agrees only by chance, over a slide, a
+/// jump or a draught. A released landing must not fly on with a wrong place.
+@Test(.enabled(if: attacks)) func nineR_doubt() {
+  typealias F = (Double) -> Bool
+  let doubts: [(String, F)] = [("none", { _ in false }), ("2.5 s every 12 s", { t in t > 8 && t.truncatingRemainder(dividingBy: 12) < 2.5 }),
+    ("8 s every 20 s", { t in t > 8 && t.truncatingRemainder(dividingBy: 20) < 8 }), ("0.1 s in 0.5", { t in t > 8 && t.truncatingRemainder(dividingBy: 0.5) < 0.1 }),
+    ("0.3 s in 1", { t in t > 8 && t.truncatingRemainder(dividingBy: 1) < 0.3 }), ("once 11 s", { t in t > 8 && t < 19 })]
+  let airs: [(String, Double, Double, Double)] = [("still", 0, 0, 0), ("slide 1", 0.01, 0, 0), ("slide 3", 0.03, 0, 0), ("slide 5", 0.05, 0, 0),
+    ("jump 20 cm", 0, 0.2, 0), ("jump 40 cm", 0, 0.4, 0), ("draught 3", 0, 0, 0.03), ("draught 6", 0, 0, 0.06), ("slide 2 in draught 6", 0.02, 0, 0.06)]
+  for (doubt, lost) in doubts { for (air, slide, jump, wind) in airs { for legs in [false, true] { for wall in [1.5, 3.0] {
+    let clock = Box1(); var hit = 0, lands: [Double] = [], wrong = 0.0, far = 0.0
+    for seed in 0...3 { var c = Sense(); c.step = 0.1; c.lost = lost
+      var r = Rig(Cell(lo: [-wall,-0.95,-wall], hi: [wall,2.5,wall], fast: 0.3, bad: true), c, seed: UInt64(seed + 1)); if seed > 0 { r.honest = Honest(seed: UInt64(seed), scene: seed % 3) }
+      let off: (Double) -> Double = { t in slide*max(0, t - 8) + (t > 14 ? jump : 0) }
+      r.dplace = { t, p in p + V(off(t), 0, 0) }; r.dcamv = { t, v in v + V(t > 8 ? slide : 0, 0, 0) }
+      let o = fly(&r, 300, push: { t in [t > 8 ? wind : 0, 0, 0] }) { t, _ in .init(phase: .explore, velocity: legs ? [0, 0, Int(t/6) % 2 == 0 ? -0.15 : 0.15] : .zero) }
+        extra: { t, _ in clock.value = t } after: { d in if d.sticks.right != 0 || d.sticks.forward != 0 { wrong = max(wrong, off(clock.value)) } }
+      lands.append(o.r(o.land)); far = max(far, furthest(r)); if o.contact >= 0 { hit += 1 } }
+    show("9R doubt", doubt, "|", air, legs ? "legs" : "hover", "| wall", wall, "| contacts", hit, "of 4 | LAND", lands, "| furthest cm", cm(far), "| camera wrong while steering cm", cm(wrong)) } } } }
+}
