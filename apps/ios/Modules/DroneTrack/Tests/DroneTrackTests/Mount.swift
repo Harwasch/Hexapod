@@ -105,6 +105,19 @@ private func checkBlackoutDoesNotEraseTheRoom(_ tracker: isolated DroneTracker) 
     if (1...40).contains(i) {
       frame.luma = Array(repeating: 10, count: frame.luma.count)
     }
+    if i == 42 {
+      // A single glimpse after four seconds of darkness must not
+      // publish. Supply two more real exposures before the original
+      // recovery deadline. The distant impostor cannot count as one.
+      for j in 1...2 {
+        let t = time - Double(3 - j) / 30
+        var reading = telemetry
+        reading.receivedAt = t
+        let picture = Room.view(Room.pose(0.0015 * Double(3 - j)), t).picture
+        let proposal = tracker.track(picture, telemetry: reading)
+        #expect(proposal.state == .lost && proposal.body == nil)
+      }
+    }
     let value = tracker.track(frame, telemetry: telemetry)
     if (1...41).contains(i) {
       #expect(value.state == .lost && value.body == nil)

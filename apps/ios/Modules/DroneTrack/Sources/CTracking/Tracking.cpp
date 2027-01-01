@@ -2,6 +2,7 @@
 #include "Field.hpp"
 #include "Pad.hpp"
 #include "Pivot.hpp"
+#include "Refind.hpp"
 #include "Search.hpp"
 #include "Survey.hpp"
 using namespace vision;
@@ -23,6 +24,7 @@ struct DTState {
   Guide guide;
   Chain chain;
   std::optional<Registration> search;
+  Refind refind;
   Local local;
   bool retry = false;
   bool mapped = false, pivoted = false;
@@ -51,6 +53,7 @@ static void loseTracks(DTState *s) {
 // any motion prior updated from that frame. Optical losses alone leave
 // the independent telemetry prediction available for subsequent search.
 void dt_reset(DTState *s) {
+  s->refind.expire();
   s->guide = {};
   s->field = {};
   s->retry = false;
@@ -93,9 +96,27 @@ bool incompatible(Pose a, Pose b) {
   return norm(a.p - b.p) > 0.15 || norm((a.q.inverse() * b.q).v) > 0.08;
 }
 
+Fit anchor(const DTState &, const Image &, Pose, double &, int);
+
 Fit localize(DTState &s, const Image &frame, double time) {
+  // Start the whole-map check on the first level exposure. While its
+  // descriptors are being checked, independently resect each fresh
+  // image against phone landmarks. These votes alone never publish.
+  auto &memory = s.refind;
+  bool level = !s.guide.valid && !s.last && memory.levelled(s.guide.raw) &&
+               (memory.needed(time) || time - memory.trusted > .25);
+  if (level && !memory.returning) {
+    memory.pending.reset();
+    // Finish a level query already in progress at its original cadence.
+    // A later picture might not show the only distinguishing feature.
+    if (s.search && s.search->time - memory.trusted <= .25 && memory.levelled(s.search->prior))
+      level = false;
+    else
+      s.search.reset();
+  }
+  memory.returning = level;
   if (!s.search)
-    s.search.emplace(frame, s.guide.previous, time);
+    s.search.emplace(frame, level ? s.guide.raw : s.guide.previous, time);
   // Leave headroom for local matching during recovery.
   int budget = 16;
   if (s.spin.size() > 8) {
@@ -104,10 +125,40 @@ Fit localize(DTState &s, const Image &frame, double time) {
     else if (!std::isfinite(s.guide.previous.yaw))
       budget = 12; // Leave room for visual rotation and dense verification.
   }
-  if (s.search->cursor == 0 && !s.retry && !s.chain.connected &&
+  // In a sustained dropout the flow and map solvers are idle. Spend their slice on recognition.
+  if (level || (!s.guide.valid && !s.last && s.refind.needed(time) && s.refind.level &&
+                !memory.levelled(s.guide.raw)))
+    budget = std::clamp(int(s.spin.size()) - 1, 1, 32);
+  // After an unsuccessful sweep keep a second exposure from the
+  // direct pass. Run its full check alongside the next sweep, without
+  // changing which exposures the normal search sees or prefers.
+  auto &retry = s.refind.spare;
+  bool done = false;
+  if (!s.guide.valid && !s.last && s.refind.needed(time) && !s.refind.level) {
+    auto cursor = s.search->cursor;
+    if (!retry && s.refind.missed && cursor * 2 >= s.spin.size() && cursor < s.spin.size())
+      retry.emplace(frame, s.guide.previous, time);
+    if (retry && retry->time < s.search->time)
+      done = retry->advance(s.spin, budget);
+  } else
+    retry.reset();
+  if (!level && s.search->cursor == 0 && !s.retry && !s.chain.connected &&
       std::isfinite(s.guide.previous.yaw) && s.spin.size() > 8)
     s.search->paired = budget / 2;
   if (!s.search->advance(s.spin, budget)) {
+    if (level) {
+      double noise = 0;
+      auto fixed = anchor(s, frame, memory.seed(s.guide.raw), noise, 10);
+      memory.verify(frame, fixed, time);
+    } else if (retry && retry->cursor >= s.spin.size() && retry->winner >= 0 &&
+               retry->support >= 32 && time - retry->time <= 1.2) {
+      // The spare exposure has searched every direct key. Test its
+      // hypothesis against live phone landmarks while finishing the
+      // reflection veto. Nothing can publish before both sweeps end.
+      double noise = 0;
+      auto pose = retry->fits[retry->winner].pose;
+      memory.verify(frame, anchor(s, frame, pose, noise, 10), time);
+    }
     // While acquiring with heading, prefer a new exposure to spending
     // several more frames on a strong but ambiguous provisional match.
     // Always complete the next sweep so an early mirror cannot starve
@@ -119,7 +170,24 @@ Fit localize(DTState &s, const Image &frame, double time) {
     return {};
   }
   s.retry = false;
-  auto fit = s.search->finish(s.spin, frame, s.guide.previous, time);
+  int extra = level && memory.agreements >= 2 && memory.recent(time) &&
+                      2 * s.search->reflected >= s.search->support
+                  ? s.refind.controlSupport(*s.search, s.guide.raw, time)
+                  : 0;
+  auto fit = s.search->finish(s.spin, frame, level ? s.guide.raw : s.guide.previous, time, extra);
+  if (extra && fit.count() && incompatible(fit.pose, s.refind.level->pose))
+    fit = {};
+  if (level && (!extra || !fit.count()))
+    memory.pending.reset();
+  memory.assisted = extra && fit.count();
+  if (done) {
+    if (!fit.count() && time - retry->time <= 1.2)
+      fit = retry->finish(s.spin, frame, s.guide.previous, time);
+    retry.reset();
+  }
+  if (!memory.assisted && fit.count() && s.refind.needed(time))
+    memory.certify(fit.pose, time);
+  s.refind.missed = !fit.count();
   const bool sliced = time > s.search->time;
   s.search.reset();
   // Do not skip the exposure at the end of an unsuccessful sweep.
@@ -127,7 +195,7 @@ Fit localize(DTState &s, const Image &frame, double time) {
   // the next reference. Start its descriptor pass on the next call.
   if (sliced && !fit.count() && !s.guide.valid && !s.chain.connected &&
       std::isfinite(s.guide.previous.yaw))
-    s.search.emplace(frame, s.guide.previous, time);
+    s.search.emplace(frame, level ? s.guide.raw : s.guide.previous, time);
   return fit;
 }
 
@@ -457,6 +525,8 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   s->creditTime = time;
   s->usablePicture = false;
   Image frame(l, y);
+  s->refind.assisted = false;
+  s->refind.advance(prior, time);
   if (s->last && (time - s->last->time > 0.4 || time - s->last->time < 0.001))
     loseTracks(s);
   auto travel = s->guide.travel;
@@ -483,6 +553,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   }
   if (frame.periodic() || light < 26 * frame.pixels.size() ||
       (comparable && change * 4 < frame.pixels.size())) {
+    s->refind.expire();
     loseTracks(s);
     s->pair.reset();
     s->search.reset();
@@ -497,6 +568,11 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   else
     s->pair.reset();
   if (!fit.support() || s->drift > 0.14) {
+    // Even a view without enough tracks to publish can contain unique
+    // phone descriptors. Start the all-key veto immediately, retaining
+    // only a search hypothesis. It still takes three live resections.
+    if (guess.valid && !prior.grounded && s->refind.trusted > -1e10)
+      s->refind.unique(s->spin, frame, s->guide.raw, guess.camera, time);
     if (guess.valid && s->chain.connected && s->chain.bridge(time) && !s->chain.recent.empty()) {
       if (s->local.partial)
         s->chain.lastVisual = time;
@@ -606,8 +682,35 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   confidence *= quality;
   if (s->ephemeral)
     confidence = std::min(confidence, 0.35);
+  // Preserve the normal optical derivative and its uncertainty while
+  // collecting confirmation. No candidate can publish depth or a pose,
+  // correct the map, or contribute a landmark.
+  bool confirming = !prior.grounded && (s->refind.assisted || s->refind.needed(time)) &&
+                    (!s->last || s->refind.confirming);
+  bool hold = confirming;
+  if (confirming && !s->ephemeral && !s->mapped && s->drift == 0) {
+    double unused = 0;
+    auto fixed = anchor(*s, frame, fit.pose, unused);
+    bool unique =
+        s->refind.assisted || s->refind.unique(s->spin, frame, s->guide.raw, fit.pose, time);
+    if (norm(fixed.pose.p - fit.pose.p) < .07 &&
+        norm((fixed.pose.q.inverse() * fit.pose.q).v) < .04 &&
+        s->refind.verify(frame, fixed, time) && unique) {
+      if (confidence > .5)
+        hold = false;
+    }
+  }
+  // A hint cannot bootstrap a guided search. Either the full scan
+  // and the third fresh resection agree now or the proposal dies.
+  if (s->refind.assisted && hold) {
+    s->refind.expire();
+    loseTracks(s);
+    return {};
+  }
+  s->refind.confirming = hold;
   if (!s->mapped && s->drift == 0 && confidence > .5) {
-    s->chain.close(guess.valid ? guess.camera : fit.pose, fit.pose, s->chain.root, 0);
+    if (!hold)
+      s->chain.close(guess.valid ? guess.camera : fit.pose, fit.pose, s->chain.root, 0);
     Pose measurement = fit.pose;
     if (s->pivoted && pitchValid) {
       // Keep the integrated attitude on the encoder timeline. Otherwise
@@ -635,7 +738,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   if (s->chain.bridge(time) || s->mapped || s->drift == 0) {
     s->chain.lastVisual = time;
     if (!s->ephemeral && (s->mapped || s->drift == 0))
-      s->chain.append(*s->last, landmarks, error, confidence > .5);
+      s->chain.append(*s->last, landmarks, error, !hold && confidence > .5);
     else
       s->chain.append(*s->last, {});
   }
@@ -689,13 +792,17 @@ double dt_floor(const DTState *s) {
     sigma = std::max(sigma, m.poseSigma);
   return sigma;
 }
+int dt_confirming(const DTState *s) { return s->refind.confirming; }
 void dt_commit(DTState *s, double time, double sigma, int trusted) {
   auto &c = s->chain;
-  if (!trusted) {
+  if (!trusted || s->refind.confirming) {
     if (!c.map.empty() && c.map.back().view.time == time)
       c.map.pop_back();
     return;
   }
+  if (s->last)
+    s->refind.remember(*s->last, s->guide.raw,
+                       s->drift == 0 && !s->mapped && !s->ephemeral && sigma < .1, sigma);
   c.commit(time, sigma, s->last && s->drift == 0 && !s->mapped && !s->ephemeral);
 }
 double dt_projected_bound(const DTState *s, double base, double distance) {

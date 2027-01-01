@@ -61,6 +61,7 @@ public actor DroneTracker: DroneTracking {
   private var acquired = false
   private var lastAccepted: PoseEstimate?
   private var calibrated = false
+  private var boundedReadings = false
   private var launch = SIMD3<Double>.zero
   private var launchHeight: Double { launch.y }
   private var gimbalRange = 0.0...0.0
@@ -109,6 +110,10 @@ public actor DroneTracker: DroneTracking {
     navigation = Navigation()
     lastTime = -.infinity
     calibrated = profile.lens.calibrated
+    // Only the simulated receiver currently has a specified worst-case
+    // delay, speed scale and heading walk. A physical profile still
+    // needs these validated before motion may exclude a mirror.
+    boundedReadings = profile.simulated
     guard (cameraOffset * cameraOffset).sum() <= 1, let pad = scan.launch.checked,
       !scan.keyframes.isEmpty, scan.keyframes.count <= 512
     else { throw DroneFailure.refused("Invalid spin scan") }
@@ -188,6 +193,9 @@ public actor DroneTracker: DroneTracking {
     }
     var estimate = visual(
       frame, telemetry: telemetry, engine: engine, lens: lens, gpsFix: gpsFix, failure: failure)
+    // Preserve the ordinary rejection and derivative resets in private.
+    // A tentative registration can neither publish nor seed navigation.
+    let confirming = dt_confirming(engine.handle) != 0
     if let weak = bridge.update(
       frame, telemetry, estimate,
       allowed: calibratedNoise == nil && calibrated && frame.lens.calibrated
@@ -195,8 +203,9 @@ public actor DroneTracker: DroneTracking {
     {
       pending = nil
       dt_drop_bridge(engine.handle, t)
-      return weak
+      return confirming ? failure : weak
     }
+    if confirming { return failure }
     if let noise = calibratedNoise {
       let anchored = dt_stats(engine.handle).anchored != 0
       let seen =
@@ -242,12 +251,14 @@ public actor DroneTracker: DroneTracking {
       offset: DTVec(x: cameraOffset.x, y: cameraOffset.y, z: cameraOffset.z), altitude: .nan,
       pitch: .nan, gimbal: .nan, yaw: .nan, hint: DTPose(), hasHint: 0,
       grounded: telemetry?.flight == .grounded ? 1 : 0,
-      landing: telemetry?.flight == .landing ? 1 : 0)
+      landing: telemetry?.flight == .landing ? 1 : 0, received: .nan, order: 0)
     if let hint = navigation.camera(offset: cameraOffset)?.checked {
       prior.hint = hint
       prior.hasHint = 1
     }
     if let info = telemetry, abs(info.receivedAt - t) <= 0.15 {
+      prior.received = info.receivedAt
+      if boundedReadings { prior.order = info.sourceOrder ?? 0 }
       if let v = info.velocity, (v * v).sum() <= 9 {
         prior.velocity = DTVec(x: v.x, y: v.y, z: v.z)
       }
@@ -361,6 +372,10 @@ public actor DroneTracker: DroneTracking {
     result.confidence = min(result.confidence, 0.05 / result.error)
     if result.confidence <= 0.5 { result.state = .weak }
     dt_commit(engine.handle, t, result.error, result.usableLock ? 1 : 0)
+    if dt_confirming(engine.handle) != 0 {
+      pending = nil
+      return result
+    }
     if !result.usableLock {
       pending = nil
       result.state = .weak

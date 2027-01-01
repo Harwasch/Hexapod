@@ -14,6 +14,7 @@ struct Registration {
   size_t cursor = 0;
   size_t paired = 0;
   std::vector<Fit> fits;
+  std::vector<std::pair<Pose, int>> alternatives;
   size_t best = 0;
   int winner = -1, reflected = 0, support = 0;
   explicit Registration(const Image &frame, DTPrior packet, double now)
@@ -47,8 +48,10 @@ struct Registration {
         continue;
       auto fit = consensus(reverse ? flipped : query.k, m, ref.pose, true);
       if (reverse) {
-        if (fit.cells >= 4)
+        if (fit.cells >= 4) {
           reflected = std::max(reflected, fit.count());
+          alternatives.emplace_back(fit.pose, fit.count());
+        }
         continue;
       }
       if (fit.count() < 10 || fit.cells < 4 || fit.count() * 3 < int(m.size()))
@@ -63,9 +66,10 @@ struct Registration {
     return cursor >= 2 * spin.size();
   }
   bool blocked() const { return support >= 40 && 2 * reflected >= support; }
-  Fit finish(const std::vector<Reference> &spin, const Image &frame, DTPrior packet,
-             double now) const {
-    if (winner < 0 || support < 14 || fits[winner].cells < 5 || reflected * 2 >= support)
+  Fit finish(const std::vector<Reference> &spin, const Image &frame, DTPrior packet, double now,
+             int controlSupport = 0) const {
+    if (winner < 0 || support < 14 || fits[winner].cells < 5 ||
+        reflected * 2 >= std::max(support, controlSupport))
       return {};
     auto &fit = fits[winner];
     for (auto &other : fits) {
