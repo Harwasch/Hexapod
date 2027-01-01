@@ -65,7 +65,7 @@ import Testing
   let world = SimulatedWorld()
   let p = Point(0, 1.26, 0)
   var s = Survey(volume: Volume(space: world.space, launch: world.launch.position))
-  for frame in world.spinScan().keyframes { s.observe(frame.depth, spin: true) }
+  for frame in world.spinScan().withClearShaft().keyframes { s.observe(frame.depth, spin: true) }
   let box = Point(repeating: 0.32)
   #expect(s.volume.landingShaft(at: p, halfExtents: box) == .unknown)
   var d = world.depth(camera: SimulatedWorld.pose(at: p, yaw: 0, pitch: -.pi / 2), time: 1)
@@ -125,13 +125,16 @@ import Testing
   for site in SimulatedWorld.Site.allCases {
     let world = SimulatedWorld(site: site)
     let e = DroneExplorer()
-    try await e.begin(
-      scan: world.spinScan(rgb: false, extended: true), space: world.space,
-      profile: SimulatedWorld.profile, resume: nil)
-    let d = await e.freeSpace().freeTravel(
-      from: world.launch.position, along: Point(0, 1, 0),
-      halfExtents: .init(0.318, 0.18, 0.318), limit: 1.32)
-    #expect(d == 1.32, "incomplete launch sweep in \(site)")
+    let scan = world.spinScan(rgb: false, extended: true)
+    for positiveControl in [false, true] {
+      try await e.begin(
+        scan: positiveControl ? scan.withClearShaft() : scan, space: world.space,
+        profile: SimulatedWorld.profile, resume: nil)
+      let d = await e.freeSpace().freeTravel(
+        from: world.launch.position, along: Point(0, 1, 0),
+        halfExtents: .init(0.318, 0.18, 0.318), limit: 1.32)
+      #expect((d == 1.32) == positiveControl, "launch sweep in \(site)")
+    }
   }
 }
 
@@ -144,7 +147,7 @@ private func checkDescendingStillRefreshesGuardEvidenceAfterOrdinaryLand(
 ) throws {
   let world = SimulatedWorld()
   try explorer.begin(
-    scan: world.spinScan(), space: world.space, profile: SimulatedWorld.profile, resume: nil)
+    scan: world.spinScan().withClearShaft(), space: world.space, profile: SimulatedWorld.profile, resume: nil)
   let p = Point(0, 1.26, 0)
   let camera = SimulatedWorld.pose(at: p, yaw: 0, pitch: -.pi / 2)
   for i in 0...12 {
@@ -189,7 +192,7 @@ private func checkDescendingStillRefreshesGuardEvidenceAfterOrdinaryLand(
 @Test func cachedStationsAgreeWithCompleteBodyAndDescentChecks() {
   let world = SimulatedWorld(site: .property)
   var survey = Survey(volume: Volume(space: world.space, launch: world.launch.position))
-  for frame in world.spinScan(rgb: false, extended: true).keyframes {
+  for frame in world.spinScan(rgb: false, extended: true).withClearShaft().keyframes {
     survey.observe(frame.depth, spin: true)
   }
   survey.volume.mark(Key(Point(0.7, 0.45, 0.55)), solid: true)
@@ -213,7 +216,7 @@ private func checkDescendingStillRefreshesGuardEvidenceAfterOrdinaryLand(
 @Test func lostPageInvalidatesLaunchSupport() {
   let w = SimulatedWorld()
   var s = Survey(volume: Volume(space: w.space, launch: w.launch.position))
-  for frame in w.spinScan(rgb: false).keyframes { s.observe(frame.depth, spin: true) }
+  for frame in w.spinScan(rgb: false).withClearShaft().keyframes { s.observe(frame.depth, spin: true) }
   let origin = w.launch.position
   let half = Point(0.32, 0.18, 0.32)
   let h = Point(0, 1, 0)

@@ -23,7 +23,7 @@ import Testing
     heightLimit: 2.4)
   try await e.configure(mission: m, aircraftCeiling: 2.2, legalCeiling: 2)
   try await e.begin(
-    scan: world.spinScan(), space: world.space, profile: SimulatedWorld.profile,
+    scan: world.spinScan().withClearShaft(), space: world.space, profile: SimulatedWorld.profile,
     resume: nil)
   let map = await e.freeSpace()
   #expect(map.ceiling == 2)
@@ -111,7 +111,7 @@ import Testing
   #expect(await e.missionMap().cells.isEmpty)
   let world = SimulatedWorld()
   try await e.begin(
-    scan: world.spinScan(), space: world.space, profile: SimulatedWorld.profile, resume: nil)
+    scan: world.spinScan().withClearShaft(), space: world.space, profile: SimulatedWorld.profile, resume: nil)
   let map = await e.missionMap()
   #expect(map.step == 0.32)
   #expect(map.cells.contains { $0.x == 0 && $0.z == 0 && $0.lower < 1.26 && $0.upper > 1.26 })
@@ -185,7 +185,7 @@ import Testing
   let initial = Mission(scan: [parcel, site], mayFly: [site], heightLimit: 3)
   try await e.configure(mission: initial, aircraftCeiling: 4, legalCeiling: 4)
   try await e.begin(
-    scan: w.spinScan(rgb: false), space: w.space, profile: SimulatedWorld.profile, resume: nil)
+    scan: w.spinScan(rgb: false).withClearShaft(), space: w.space, profile: SimulatedWorld.profile, resume: nil)
   let next = Mission(scan: [site], mayFly: [site], heightLimit: 3)
   try await e.configure(mission: next, aircraftCeiling: 4, legalCeiling: 4)
   let travel = await e.freeSpace().freeTravel(
@@ -202,7 +202,7 @@ private func checkFadingLockLooksBackBeforeReturningAndNeverDrivesWeak(
 ) throws {
   let world = SimulatedWorld()
   try explorer.begin(
-    scan: world.spinScan(rgb: false), space: world.space, profile: SimulatedWorld.profile,
+    scan: world.spinScan(rgb: false).withClearShaft(), space: world.space, profile: SimulatedWorld.profile,
     resume: nil)
   let body = SimulatedWorld.pose(at: .init(0.65, 1.26, 0), yaw: 0)
   for time in [1.0, 1.5, 2, 2.6, 3] {

@@ -6,7 +6,7 @@ import Testing
 
 @Test func padAndWalls() throws {
   let world = SimulatedWorld()
-  let scan = world.spinScan()
+  let scan = world.spinScan().withClearShaft()
   var survey = Survey(volume: Volume(space: world.space, launch: scan.launch.position))
   for f in scan.keyframes { survey.observe(f.depth, spin: true) }
   try survey.volume.mesh(scan)
@@ -99,7 +99,7 @@ import Testing
   let h = Point(0.37, 0.23, 0.37)
   let home = Point(0, 1.26, 0)
   #expect(!s.volume.canLand(home, h))
-  for f in w.spinScan().keyframes { s.observe(f.depth, spin: true) }
+  for f in w.spinScan().withClearShaft().keyframes { s.observe(f.depth, spin: true) }
   #expect(s.volume.canLand(home, h))
   s.volume.mark(Key(Point(0, 0.5, 0)), solid: true)
   #expect(!s.volume.canLand(home, h))

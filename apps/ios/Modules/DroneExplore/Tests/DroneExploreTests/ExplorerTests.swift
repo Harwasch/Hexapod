@@ -11,7 +11,7 @@ import Testing
 
 private func checkResumeAndReturn(_ explorer: isolated DroneExplorer) throws {
   let w = SimulatedWorld()
-  let scan = w.spinScan()
+  let scan = w.spinScan().withClearShaft()
   let profile = SimulatedWorld.profile
   try explorer.begin(scan: scan, space: w.space, profile: profile, resume: nil)
   let a = SimulatedWorld.pose(at: Point(-0.7, 1.2, 0), yaw: 0)
@@ -100,7 +100,7 @@ private func checkResumeAndReturn(_ explorer: isolated DroneExplorer) throws {
   let w = SimulatedWorld()
   let e = DroneExplorer()
   try await e.begin(
-    scan: w.spinScan(), space: w.space, profile: SimulatedWorld.profile, resume: nil)
+    scan: w.spinScan().withClearShaft(), space: w.space, profile: SimulatedWorld.profile, resume: nil)
   for time in 1...5 {
     let pos = Point(time == 1 ? 0 : 2, 1.2, 0)
     let pose = PoseEstimate(

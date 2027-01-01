@@ -48,7 +48,7 @@ private func room() -> Survey {
   #expect(old.volume.state(k) == .solid)
 }
 
-@Test func denseSpinRequiresCentralEvidence() {
+@Test func evenARegisteredSweepCannotProveACellWithOneCentralSample() {
   var s = room()
   let key = Key(Point(0.08, 1.04, -0.88))
   var ray = sample(1, x: 0.02, z: 3)
@@ -58,7 +58,7 @@ private func room() -> Survey {
   #expect(s.volume.state(key) == .unknown)
   ray.camera.position.x = 0.08
   s.observe(ray, spin: true)
-  #expect(s.volume.state(key) == .free)
+  #expect(s.volume.state(key) == .unknown)
 }
 
 @Test func pointRaysCannotProveAWholeWarningFootprint() {

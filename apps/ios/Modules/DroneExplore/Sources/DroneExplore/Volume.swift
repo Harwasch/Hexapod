@@ -537,11 +537,6 @@ struct Survey: Sendable {
       let offset = key.centre - p
       let along = (unit * offset).sum()
       guard along >= 0, along < limit else { return false }
-      // The registered opening sweep is a separate source of initial
-      // space. Never infer its provenance from a missing stereo grid.
-      if spin && bound == 0 && !weak && volume.state(key) != .solid {
-        return (offset - unit * along).length < Key.size / 4
-      }
       guard along + footprint.radius < limit else { return false }
       return footprint.covered(offset) { i, minimum in
         let z = Double(view.metres[i])
@@ -663,12 +658,7 @@ struct Survey: Sendable {
     }
     let witness = Crossing(origin: p, error: bound)
     for key in free where !blocked.contains(key) && !withheld.contains(key) {
-      if spin && bound == 0 && volume.state(key) != .solid {
-        volume.mark(key, solid: false)
-        volume.weak.remove(key)
-      } else {
-        volume.agree(key, from: witness, weakRange: false)
-      }
+      volume.agree(key, from: witness, weakRange: false)
     }
     for key in candidates where !blocked.contains(key) && !withheld.contains(key) {
       volume.agree(key, from: witness, weakRange: true)

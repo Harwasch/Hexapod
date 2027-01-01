@@ -11,8 +11,8 @@ does not hide a closer object. It also assumes the camera heading is within
 the guard's 0.15 radian consistency tolerance. The telemetry comparison does
 not certify that absolute error. Verify it independently for a physical rig.
 
-The registered phone sweep supplies initial space independently of the
-aircraft. Its dense zero-bound depth samples still use the central-ray test.
+The opening scan must also cover whole cells from separated positions,
+even when it reports zero position error.
 The mesh can add obstacles. Removing triangles from a replay still leaves
 phone depth, which a phone without LiDAR may also lack. Do not infer an
 equivalent opening scan from RGB alone.
