@@ -75,15 +75,19 @@ extension RoomTour {
     return patches
   }
 
+  func interior(_ sketch: RoomSketch, map: Volume) -> [RoomPatch] {
+    sketch.patches(in: map).filter { patch in
+      let p = patch.centre
+      return (p - low).min() > 0.12 && (high - p).min() > 0.12
+    }
+  }
+
   func plan(
     _ sketch: RoomSketch, map: Volume, detailAfter: [RoomView]? = nil, coveredBy: [RoomView] = [],
     surfaceDetail: Bool = false, surfaceOnly: Bool = false,
     excluding: Set<RoomAttempt> = [], station: (Point) -> Bool = { _ in true }
   ) -> RoomRoute? {
-    let furniture = sketch.patches(in: map).filter { patch in
-      let p = patch.centre
-      return (p - low).min() > 0.12 && (high - p).min() > 0.12
-    }
+    let furniture = interior(sketch, map: map)
     let occupied = Set(furniture.map { Key($0.centre / 2) })
     let closed = Set(occupied.flatMap { k in [k] + Key.neighbours.map { k + $0 } })
     func clear(_ a: Point, _ b: Point) -> Bool {

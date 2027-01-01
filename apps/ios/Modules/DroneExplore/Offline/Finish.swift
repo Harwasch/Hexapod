@@ -44,10 +44,7 @@ extension RoomTourTests {
         var photos = RoomPass.walls(home: planner.home)
         if mode == 4 {
           var work = RoomSurfaceWork()
-          let hints = sketch.patches(in: map)
-          var sheet = RoomFinish(targets: planner.shell() + hints, lens: planner.profile.lens)
-          sheet.fine = false
-          sheet.occupied = Set(hints.map { Key($0.centre / 2) })
+          var sheet = work.sheet(planner, sketch: sketch, map: map, completed: [])
           var batch = photos
           while !batch.isEmpty {
             for v in batch {

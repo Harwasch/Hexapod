@@ -510,11 +510,7 @@ struct RoomPass {
       retry = 0
     }
     if finishing && pictures == nil {
-      let hints = sketch.patches(in: map)
-      var sheet = RoomFinish(targets: planner.shell() + hints, lens: lens)
-      sheet.fine = false
-      sheet.occupied = Set(hints.map { Key($0.centre / 2) })
-      pictures = sheet
+      pictures = surface.sheet(planner, sketch: sketch, map: map, completed: completed)
     }
     if let v = aim {
       if (finishing && now - issuedAt > 30) || now > deadline || now > progress {
@@ -555,6 +551,9 @@ struct RoomPass {
             print(
               "ROOM_SURFACE", now, pass, pictures?.paired.count ?? 0, pictures?.waiting ?? 0,
               surface.retired.count, pending.count)
+            if !pending.isEmpty {
+              pictures = surface.sheet(planner, sketch: sketch, map: map, completed: completed)
+            }
           } else if let detail = planner.plan(
             sketch, map: map, detailAfter: completed, surfaceDetail: surfaceDetail, station: place),
             !detail.views.isEmpty
@@ -828,7 +827,7 @@ struct RoomPass {
             gain = close?.capture(picture, expected: proposed.hits) ?? 0
           } else {
             gain = pictures?.capture(picture) ?? 0
-            surface.finish(proposed)
+            surface.captured(proposed, actual: picture)
           }
           print("ROOM_GAIN", now, pass, gain, close?.paired.count ?? pictures?.paired.count ?? 0)
         }

@@ -148,3 +148,34 @@ extension RoomFinishTests {
     #expect(repair.allSatisfy { !work.retired.contains(RoomAttempt($0)) })
   }
 }
+
+extension RoomFinishTests {
+  @Test func aFallbackIsEvidenceOnlyForItsActualFraming() {
+    let v = RoomPass.walls(home: .zero)[0]
+    let fallback = RoomView(node: v.node, position: v.position, yaw: v.yaw, pitch: v.pitch / 2)
+    var work = RoomSurfaceWork()
+    work.captured(v, actual: fallback)
+    #expect(work.retired.isEmpty)
+    work.captured(v, actual: fallback)
+    work.captured(v, actual: fallback)
+    #expect(work.retired == Set([RoomAttempt(v)]))
+    work.captured(fallback, actual: fallback)
+    #expect(work.retired.contains(RoomAttempt(fallback)))
+  }
+}
+
+extension RoomFinishTests {
+  @Test func replayingOldViewsOnAFreshSheetCannotBuyAnotherRound() throws {
+    let fixture = RoomFlightTests()
+    let planner = try fixture.makePlan()
+    let map = Volume(space: fixture.world.space, launch: fixture.world.launch.position)
+    var work = RoomSurfaceWork()
+    let empty = work.advance(witnesses: 0)
+    #expect(empty)
+    let sheet = work.sheet(
+      planner, sketch: RoomSketch(), map: map, completed: RoomPass.walls(home: planner.home))
+    #expect(sheet.paired.count > 0)
+    let again = work.advance(witnesses: sheet.witnesses)
+    #expect(!again)
+  }
+}

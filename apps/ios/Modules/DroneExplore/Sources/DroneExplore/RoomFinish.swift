@@ -238,6 +238,20 @@ struct RoomSurfaceWork {
   private var dryRounds = 0
   private var refined = false
 
+  /// Score a round against its own sketch. Replaying the earlier cameras
+  /// keeps a newly mapped table from counting as progress by itself.
+  mutating func sheet(
+    _ planner: RoomTour, sketch: RoomSketch, map: Volume, completed: [RoomView]
+  ) -> RoomFinish {
+    let hints = planner.interior(sketch, map: map)
+    var result = RoomFinish(targets: planner.shell() + hints, lens: planner.profile.lens)
+    result.fine = false
+    result.occupied = Set(hints.map { Key($0.centre / 2) })
+    for v in completed { result.capture(v, seed: true) }
+    previous = result.witnesses
+    return result
+  }
+
   /// Exhaust geometric pairs first. Keep one full mode 3 fine batch for
   /// oblique walls and ceiling before switching to the floor close grid.
   mutating func next(
@@ -259,6 +273,20 @@ struct RoomSurfaceWork {
 
   mutating func finish(_ requested: RoomView) {
     retired.insert(RoomAttempt(requested))
+  }
+
+  /// Apply the same arrival window as the shutter to the original aim.
+  /// A fallback counts against its attempt limit. Only the next solve
+  /// can ask for it again, after crediting the picture we actually got.
+  mutating func captured(_ requested: RoomView, actual: RoomView) {
+    if (requested.position - actual.position).length <= 0.09,
+      abs(wrapped(requested.yaw - actual.yaw)) < 0.045,
+      abs(requested.pitch - actual.pitch) < 0.04
+    {
+      finish(requested)
+    } else {
+      _ = retry(requested)
+    }
   }
 
   mutating func retry(_ requested: RoomView) -> Bool {
