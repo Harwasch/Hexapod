@@ -374,6 +374,132 @@ private struct Flight {
   }
 }
 
+// MARK: - Checks of the room sum that no other test missed
+
+/// Only the sum decides, and it counts the half second of evidence and the
+/// time the place was not seen. At 60 cm/s the outage rule alone is too late.
+@Test func holdRoomCountsTheTimeItDoesNotSee() {
+  var a = Flight(), land: Double?
+  a.space.wall = 5.4
+  while a.t < 30, land == nil {
+    if a.t > 3 { a.wind = 0.6 }
+    a.space.upwind = a.x - 0.2
+    a.lost = a.t > 3.7
+    if a.tick().action == .land { land = a.x }
+  }
+  #expect(land.map { $0 + 0.6 * (1.5 + 1 / 0.25) + 0.1 < 5.4 } == true, "\(land ?? -1)")
+}
+
+/// Steering nobody confirmed may have moved it: the way down pays for it.
+@Test func holdRoomChargesBlindSteeringOnTheWayDown() {
+  var a = Flight(), land: Double?
+  a.space.wall = 1.25
+  while a.t < 60, land == nil {
+    if a.t > 3 { a.wind = 0.04 }
+    if a.t > 11 { a.space.upwind = a.x - 0.2 }
+    if a.tick().action == .land { land = a.x }
+  }
+  // 8 s at 4 cm/s, most of it charged.
+  #expect(land.map { $0 + 0.04 * 5.5 + 0.1 + 0.2 < 1.25 && a.t > 11 } == true, "\(land ?? -1) at \(a.t)")
+}
+
+/// Until the slowest start is over, the sum asks for no second LAND.
+@Test func holdRoomWaitsForTheAnswerToALand() {
+  var a = Flight(), lands = [Double]()
+  a.space.wall = 1.5
+  a.space.clear = true
+  while a.t < 20, lands.count < 2 {
+    if a.t > 3 { a.wind = 0.3 }
+    if abs(a.t - 3.3) < 0.01 { a.command = .land }
+    let t = a.t
+    if a.tick().action == .land { lands.append(t); a.space.clear = false }
+  }
+  #expect(lands.count == 2 && lands[1] - lands[0] >= 1.5, "\(lands)")
+}
+
+/// Small steps all the time neither clear the place nor leave it behind.
+@Test func holdRoomStepsTakeThePlaceAlong() {
+  var a = Flight(), leans = 0
+  while a.t < 13 {
+    if a.t > 3 { a.wind = 0.04 }
+    let step = a.t > 3 && a.t.truncatingRemainder(dividingBy: 0.5) < 0.04
+    let d = a.tick(.init(phase: .explore, velocity: step ? [0, 0, -0.02] : .zero))
+    if d.sticks.right != 0 { leans += 1 }
+  }
+  #expect(leans > 40 && abs(a.x) < 0.2, "\(leans) \(a.x)")
+  // Thirty centimetres on, in still air: that is where it stays.
+  a = Flight()
+  while a.t < 12 {
+    _ = a.tick(.init(phase: .explore, velocity: a.t > 3 && a.t < 6 ? [0, 0, -0.1] : .zero))
+  }
+  #expect(a.z < -0.25, "\(a.z)")
+}
+
+/// A cell beside the hover closes its margins. It still goes back through air
+/// it has just flown.
+@Test func holdRoomHoldsWhileBlocked() {
+  var a = Flight(), leans = 0, blocked = 0
+  while a.t < 9 {
+    if a.t > 3 { a.wind = 0.06 }
+    a.space.tight = a.t > 3.5
+    let d = a.tick()
+    if d.reason == .blocked { blocked += 1; if d.sticks.right != 0 { leans += 1 } }
+  }
+  #expect(leans > 30 && a.x < 0.3, "\(leans) of \(blocked), \(a.x)")
+}
+
+@Test func provedDriftForgetsAnOlderWind() {
+  // 8 s at 40 cm/s, then 3 s the other way at 10 cm/s. Only the new one counts.
+  var d = ProvedDrift()
+  for i in 0...220 {
+    let t = Double(i) / 20
+    d.add(t, [t < 8 ? 0.4 * t : 3.2 - 0.1 * (t - 8), 0, 0], error: 0.03)
+  }
+  #expect(d.drift.x <= -0.1 && d.drift.x > -0.15, "\(d.drift)")
+}
+
+/// Reported metres pay for the way back, once, and no more than is missing.
+@Test func seenDriftPaysForTheWayBackOnly() {
+  func left(_ s: inout SeenDrift, _ step: Double) -> Double { -s.pay([-step, 0, 0]).x }
+  // Reported one metre, but the camera shows 10 cm.
+  var s = SeenDrift()
+  s.add([1, 0, 0], against: .zero)
+  #expect(s.owes([-0.1, 0, 0]) && abs(left(&s, 0.15) - 0.05) < 1e-9)
+  // The own way back is not taken off twice, the air's help is.
+  s = SeenDrift()
+  s.add([0.1, 0, 0], against: .zero)
+  s.add([-0.05, 0, 0], against: [-0.05, 0, 0])
+  #expect(abs(left(&s, 0.1)) < 1e-9)
+  s = SeenDrift()
+  s.add([0.1, 0, 0], against: .zero)
+  s.add([-0.1, 0, 0], against: [-0.05, 0, 0])
+  #expect(abs(left(&s, 0.1) - 0.05) < 1e-9)
+  // One place pays 20 cm in all.
+  s = SeenDrift()
+  var charged = 0.0
+  for _ in 0..<5 { s.add([0.1, 0, 0], against: .zero); charged += left(&s, 0.1) }
+  #expect(abs(charged - 0.3) < 1e-9 && !s.owes([-0.1, 0, 0]), "\(charged)")
+}
+
+/// Unproved air straight below closes no height of the sum. It proves nothing
+/// else either: no landing on it without an answer.
+@Test func holdRoomUnprovedAirBelowIsNoProof() {
+  for unproved in [false, true] {
+    var a = Flight(), lands = 0, asked = 0
+    a.space.floor = -1
+    a.space.clear = !unproved
+    if unproved { a.space.table = (-9, -0.45) }
+    while a.t < 12 {
+      if a.t > 3 { a.wind = 0.03 }
+      if abs(a.t - 5) < 0.01 { a.command = .land }
+      let d = a.tick()
+      if d.action == .land { lands += 1 }
+      if d.landing, d.helpReason == .landingSiteUnverified || d.helpReason == .noSafeDiversion { asked += 1 }
+    }
+    #expect(unproved ? lands == 0 && asked > 60 : lands > 0, "unproved \(unproved): \(lands) \(asked)")
+  }
+}
+
 /// It follows the LAND and is on its way down when something shows up below.
 /// No command is known to stop it (bench key "land-stop"), so nothing is sent,
 /// no second LAND, no confirmation and no stick, and the alarm says why. The
