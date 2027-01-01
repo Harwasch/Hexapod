@@ -1,8 +1,17 @@
 # Flying in a room with people
 
-People may be there. **Real autonomy stays locked.** The Neo 2 must stop for them with its own
-sensors under [our controls](BENCH.md#braking-for-people), even when the phone misses them.
-DJI says its vision system cannot detect walkers. This aircraft may fail the test.
+**Even hover is unproved. No speed near people is cleared.** Someone walking at 1.4 m/s
+into a hovering 0.160 kg aircraft still brings ½ × 0.160 × 1.4² = 0.157 J of relative
+motion, before counting spinning blades. There is no demonstrated harmless limit for the face.
+
+**Decision, 2027-01-01 17:05 UTC.** Keep the slow, guarded Neo 2. No purchase now.
+The heavier laser aircraft is shelved. The earlier comparison remains in
+`2572c631a:docs/drone/PEOPLE.md`. If proof fails, keep using the phone scan.
+Accept only the residual risk of somebody walking
+into a hovering or slow aircraft **if dummy tests prove even a facial bump harmless**.
+The guard must avoid every contact. Never trade away speed limits, distance, braking or hold.
+No real flight near people until [impact proof](BENCH.md#accidental-contact) and
+[onboard braking under our controls](BENCH.md#braking-for-people) both pass. Autonomy stays locked.
 **Seeing nobody never proves that nobody is there.** Checking a room once cannot clear the next second.
 
 ## What the phone and aircraft must do
@@ -46,7 +55,8 @@ Every row requires the stop, hold and phone alert above. S and W are distances i
 No scan camera angle or phone model can recover an unseen approach, a body below the frame or a
 miss between frames. Only independent onboard sensing and braking here or on another aircraft
 can cover those gaps. No camera sees through a closed wall. Refuse a blind corner with too little
-room even if the aircraft passes every open approach.
+room even if the aircraft passes every open approach. The [80 cm test doorway](../../apps/ios/Modules/DroneKit/Clearance.md)
+already fails the clearance check without people.
 
 ## How far both can travel before rest
 
@@ -54,6 +64,7 @@ room even if the aircraft passes every open approach.
 pictures. Age since receipt was 74 ms median, 91 ms at the 95th percentile. [Desktop tracking](../../apps/ios/Modules/DroneTrack/README.md)
 took up to 43.62 ms in seeded replays. Neither measures phone detection or aircraft response.
 
+Use the phone budget, range age and step example from `1ebfa8a8c:docs/drone/PEOPLE.md`.
 On a first-look hit, allow 100 ms to a picture, 85 for transmission and decode, 40 for detection
 and 50 to send neutral, totalling 275 ms. Keep the earlier 150 ms data age allowance and the full
 [350 ms reaction reserve](../../apps/ios/Modules/DroneKit/Draught.md) even if they overlap.
@@ -110,6 +121,25 @@ Require both guards, check every catch before flight and keep fingers clear. A l
 block the front laser (manual p. 74). Guarded size is 147 × 171 × 41 mm without the transceiver,
 167 × 171 × 54 mm with it. Guards cannot prevent a strike.
 
+### Guard openings and blade speed
+
+DJI calls the guards [full coverage](https://store.dji.com/uk/product/dji-neo-2-motion-fly-more-combo?set_region=GB).
+The [manual drawings, pp. 71–74](https://dl.djicdn.com/downloads/DJI_Neo_2/UM/20251210/DJI_Neo_2_User_Manual_v1.2_en.pdf#page=71)
+show removable open ribs above, spokes with gaps below and a rim around the sides.
+DJI describes protection for the propellers. I found no rated opening size, clearance
+under load, hair test or child finger exclusion. A strand or small finger may still get in.
+
+Manual p. 97 lists a 46.7 g battery and a maximum 43,820 rpm. Taking the listed 55.88 mm
+as propeller diameter gives a tip speed of π × 0.05588 × 43,820 / 60 ≈ **128 m/s** at that
+maximum. Actual hover speed and energy in the spinning blades are unknown.
+On a detected collision without a crash, palm and phone modes can auto-land (§§3.1–3.2).
+The RC emergency stop on p. 39 requires pilot action. No guaranteed automatic stop at
+first touch or time to blade rest was found. Never rely on one or cut motors in flight.
+
+DJI's speed table gives horizontal maxima of 8 m/s Normal and 12 Sport or tracking.
+Cine's 0.5 m/s figures are for climb and descent. No Cine horizontal limit is listed there.
+No mode proves the [project cap](PLAN.md) on actual speed, including drift and overshoot.
+
 ### Which controls keep braking?
 
 | Route                                                                                                                       | Evidence and decision                                                                                                                                                                                                         |
@@ -122,13 +152,14 @@ block the front laser (manual p. 74). Guarded size is 147 × 171 × 41 mm withou
 
 ## Accidental contact
 
-**Proposal, not decided.** Limiting harm is the last layer. It never permits contact.
-Stop on sight, hold, alert, keep away and leave braking on. No speed, distance, hold or restart
-rule changes. Even a perfect [bench result](BENCH.md#accidental-contact) cannot unlock flight.
-
-[DJI lists](https://www.dji.com/uk/neo-2/specs?set_region=GB) 160 g with transceiver. Assume both guards fitted.
+[DJI lists](https://www.dji.com/uk/neo-2/specs?set_region=GB) takeoff mass of 151 g or 160 g with transceiver.
+Count the flight battery once, already in takeoff mass. Use 160 g with guards as the working case.
 The weight line omits guard status. [Manual p. 97](https://dl.djicdn.com/downloads/DJI_Neo_2/UM/20251210/DJI_Neo_2_User_Manual_v1.2_en.pdf#page=97)
-lists the pair at 8.1 g. If extra, 168.1 g raises energy 5.1% and spring peaks 2.5%. Weigh before testing.
+lists the pair at 8.1 g. Its maximum mass entries disagree (160 and 249 g under different model
+codes). Neither weighs our setup. If the guards are extra, 168.1 g raises energy by 168.1/160 − 1
+≈ 5.1% and spring peaks by √(168.1/160) − 1 ≈ 2.5%. Weigh before testing.
+If included, removing them on the lab rig leaves 151.9 g. A walk into hover then gives
+½ × 0.1519 × 1.4² ≈ 0.149 J with direct blade access. Less mass cannot clear that hazard.
 
 Use m = 0.160 kg. Head-on speed c = v + 1.4 m/s. For a vertical fall from rest through h metres
 to contact, v = √(2 × 9.81h), ignoring drag and thrust. Walking is perpendicular, so c = √(v² + 1.4²).
@@ -139,54 +170,115 @@ Kinetic energy is ½mv² in the room and ½mc² relative to the walker. Neither 
 | Fly            |   0.1 |   1.5 | 0.0008 |         0.1800 |      19–190 |
 | Fly            |   0.2 |   1.6 | 0.0032 |         0.2048 |      20–202 |
 | Fly            |   0.3 |   1.7 | 0.0072 |         0.2312 |      22–215 |
+| Fly            |  0.35 |  1.75 | 0.0098 |         0.2450 |      22–221 |
 | Fly            |   0.4 |   1.8 | 0.0128 |         0.2592 |      23–228 |
 | Fly            |   0.5 |   1.9 | 0.0200 |         0.2888 |      24–240 |
 | Fall 1.5 m     |  5.42 |  5.60 | 2.3544 |         2.5112 |      71–709 |
 | Fall 2 m       |  6.26 |  6.42 | 3.1392 |         3.2960 |      81–812 |
 
-Assume a square hit on a heavy target and an ideal spring of combined stiffness k = 1–100 kN/m.
+For a square hit on a heavy target use the illustrative spring from `2572c631a`.
+For example, contact times of 40 and 4 ms imply k = m(π/t)² ≈ 1 and 100 kN/m.
 Peak = c√(mk), contact time = π√(m/k), about 4–40 ms. These examples cannot bound real peaks.
 
-[arXiv 2602.05922, Tables I–II, 2026-02-05](https://arxiv.org/pdf/2602.05922#page=6) reports mean frontal
-peaks of 84.4–230.4 N against a wall, 250–410 g at 3–4 m/s, rotors off, four trials per setup.
-Mean durations were 17.2–41.4 ms. Our falls are faster and our level hits slower. No direct scaling.
-The paper cites 65 N for the face. [ISO/TS 15066:2016](https://www.iso.org/standard/62996.html) covers industrial robots.
-[Table A.2](https://www.diag.uniroma1.it/~deluca/pHRI_elective/ISO_TS_15066_2016_en.pdf#page=29) lists 65 N for quasi-static jaw force only. Face contact is prohibited (§5.5.5.3).
-No transient limit applies. The model spans 65 N in level flight and exceeds it for both falls.
-Neither source establishes safety for eyes, hair, fingers, children or running propellers.
+## What the evidence covers
 
-US reference only. [FAA](https://www.faa.gov/faq/do-faa-rules-and-regulations-apply-commercial-uas-or-drone-operations-conducted-indoors-only) says Part 107 does not apply wholly inside a home.
-[14 CFR 107.110](https://www.ecfr.gov/current/title-14/chapter-I/subchapter-F/part-107/subpart-D/section-107.110) requires Category 1 aircraft to stay ≤0.55 lb fully loaded with no exposed rotating parts that would lacerate skin.
-Mass fits. Laceration protection with guards remains unproved. [107.120](https://www.ecfr.gov/current/title-14/chapter-I/subchapter-F/part-107/subpart-D/section-107.120) Category 2 compares injury severity
-with a rigid object transferring 11 ft·lbf (14.9 J). Injury must be less severe. Energy alone cannot qualify it.
+**No published harmless-contact threshold found** for a guarded 160 g Neo 2, with or without
+power, for any site below. No study below clears unguarded operation either. Test the actual
+rim, seams and camera as well as the blades. All sources checked 2027-01-01.
 
-## If the Neo 2 fails
+### US rules and guidance
 
-Research only. Nothing purchased. No verified substitute. Both laser options see all around
-horizontally but have gaps above and below. Quoted sizes alone cannot clear a passage.
-Compare the [80 cm test door and 146 cm opening](../../apps/ios/Modules/DroneKit/Clearance.md)
-with a [224 cm lintel and 250–290 cm indoor ceilings](../../apps/ios/Modules/DroneKit/Sources/Simulated/World.swift).
-At 8 cm each side, 64 cm is the most width left in the narrow door before yaw, drift or error.
-Even the small Neo fails the present doorway proof. Check guarded height through climb and stop too.
+- [FAA](https://www.faa.gov/faq/do-faa-rules-and-regulations-apply-commercial-uas-or-drone-operations-conducted-indoors-only)
+  says Part 107 does not apply to flights wholly inside a home. No US indoor bump limit identified.
+  Reassess any outdoor leg separately.
+- Outdoor comparisons only. [14 CFR 107.110](https://www.ecfr.gov/current/title-14/chapter-I/subchapter-F/part-107/subpart-D/section-107.110)
+  requires Category 1 aircraft to stay ≤0.55 lb fully loaded with no exposed rotating parts that would
+  lacerate skin. Mass fits. Guards alone do not prove the second part.
+  [107.120](https://www.ecfr.gov/current/title-14/chapter-I/subchapter-F/part-107/subpart-D/section-107.120)
+  also requires Category 2 injury severity below that of a rigid object transferring 11 ft·lbf
+  (11 × 1.356 ≈ 14.9 J), with other conditions. Dividing that energy by mass gives no flight clearance.
+  [FAA guidance §8.7.6](https://www.faa.gov/documentLibrary/media/Advisory_Circular/AC_107-2A.pdf#page=63)
+  distinguishes a full skin cut from an abrasion. Even an abrasion fails our test.
 
-| Aircraft                                                                                                    | Sensing                                                                                 | Indoor size with guards and mass                                                                                                 | Custom control and live picture                                                                                                                                                       | US price and availability                                                                                                                                   | Main risk                                                        |
-| ----------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| [Sunray-150 LiDAR](https://www.yivadrone.com/products/sunray-150/)                                          | [MID-360](https://www.livoxtech.com/mid-360/specs), 360° around, −7° to +52° vertically | Indoor guards supplied. Listed 21 × 21 × 10 cm, about 1,080 g. Verify guards and laser included in size.                         | Onboard Linux, PX4, ROS/MAVROS. Front camera listed, app stream unconfirmed.                                                                                                          | [Quote only](https://yivadrone.com/pricing/), US supply unconfirmed                                                                                         | Blind low down. Planner may detour. No proved independent brake. |
-| [Mavic 3E](https://enterprise.dji.com/mavic-3-enterprise/specs)                                             | All six directions by stereo, infrared below                                            | [Guarded](https://app-store.dji.com/product/dji-mavic-3-propeller-guard) 63.4 × 54.9 × 10.85 cm, about 1,031 g. Wide rooms only. | Android controller, SDK sticks and [live frames](https://developer.dji.com/api-reference-v5/android-api/Components/IMediaDataCenter/ICameraStreamManager.html). Needs a phone bridge. | [Remaining stock $4,599](https://www.dslrpros.com/collections/dji-mavic-3-enterprise-series) plus $49 guards                                                | Guarded sensing unverified. Almost no spare width broadside.     |
-| [SU17 LiDAR](https://www.foxtechuav.com/indoor-research-drone-3d-lidar-quad-vision-320-wheelbase-su17.html) | Same MID-360 plus four positioning cameras                                              | Indoor, about 2.3 kg guarded. 44.2 × 38.8 × 17.4 cm **without** guards. Guarded span unknown.                                    | Onboard ROS velocity commands. RTSP H.264 1080p25 claimed, app link untested.                                                                                                         | [Kit $8,299](https://www.foxtechrobot.com/su17-smart-indoor-drone-for-research-and-development-with-lidar-and-visual-positioning.html), US stock unverified | Heavy. Built-in fault landing gives no obstacle stop.            |
+### Other uses of published limits
 
-[Android stick docs](https://developer.dji.com/api-reference-v5/android-api/Components/IVirtualStickManager/IVirtualStickManager.html)
-include Mavic 3E from firmware 7.01.10.03, unlike the [older list](https://developer.dji.com/api-reference-v5/Components/IVirtualStickManager/IVirtualStickManager.html).
-Use normal sticks for avoidance. Advanced requires velocity on all axes and yaw rate.
-DJI gives 58 g per guard side. A [dealer](https://www.terrestrialimaging.com/products/dji-mavic-3-propeller-guard)
-claims continued sensing and 232 g added, which would exceed 1,050 g takeoff weight. Verify both.
-Exclude [Mini 4 Pro](https://store.dji.com/product/dji-mini-4-pro-360-propeller-guard?vid=148791)
-because DJI says its guards disable braking. A [Matrice 4 dealer](https://www.dronefly.com/products/dji-matrice-4-series-propeller-guard)
-reports the same. [Skydio R10](https://www.skydio.com/r10/faq) has guards but the
-[real-time control interface](https://www.skydio.com/developer-tools) lists X10D.
+| Claim and source                                                                                                                                                                          | What it actually tests                                                                                                                                                                     | Applies to us?                                                                                                                                                                  |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [ASTM F3389/F3389M-20](https://store.astm.org/f3389_f3389m-20.html)                                                                                                                       | Small aircraft blunt head impacts. Method C can use head and neck injury measures.                                                                                                         | Useful apparatus. Serious injury criteria miss scratches, eye strikes and blade cuts.                                                                                           |
+| [Vehicle rule S6 and S21.5](https://www.law.cornell.edu/cfr/text/49/571.208)                                                                                                              | Head acceleration over up to 15 ms gives HIC15 limits of 700 for the adult test and 570 for the three-year-old airbag test. Neck force and bending give Nij ≤1 with dummy-specific scales. | Crash comparisons only. A passing dummy can still have a local facial injury.                                                                                                   |
+| [ISO/TS 15066:2016](https://www.iso.org/standard/62996.html), [Annex A, pp. 23–25](https://files.infocentre.io/files/docs_clients/126_2007938440_3134709_ISO_TS%2015066_2016.pdf#page=29) | Industrial robots. Adult pain data and injury estimates. Quasi-static force entries include skull/forehead 130 N, jaw 65 N, rear neck 150 N, hand/fingers 140 N.                           | The standard excludes face, skull and forehead contact. **No transient face allowance.** Neck and hand figures cannot clear a throat, a cut or a child.                         |
+| [EN 71-1:2014+A1:2018](https://imanor.gov.ma/wp-content/uploads/2023/05/21.8.001-EN-71-1.pdf#page=49)                                                                                     | Specified stored-energy toy projectiles above 0.08 J have a 2,500 J/m² contact-area limit.                                                                                                 | Different mechanism. [Flying toy guidance](https://www.imanor.gov.ma/wp-content/uploads/2023/05/21.8.001-EN-71-1.pdf#page=197) says §4.27 does not cover remote toys over 50 g. |
+| [Eye protection test](https://www.law.cornell.edu/cfr/text/21/801.410)                                                                                                                    | A ⅝-inch steel ball drops 50 inches onto a spectacle lens to test fracture.                                                                                                                | Lens fracture gives no tolerance for a bare eye.                                                                                                                                |
+| [IEC 61032](https://webstore.iec.ch/en/publication/4336) and [IEC 60335-2-23:2016 §22.103](https://webstore.iec.ch/en/publication/25059)                                                  | Enclosure access probes and hair dryer intake protection respectively.                                                                                                                     | Borrow access and draw-in checks. Neither sets a safe hair pull or finger gap for a drone.                                                                                      |
 
-### Recommendation
+### Individual studies
 
-If Neo 2 fails, investigate the Sunray-150 LiDAR first for its small frame and programmable onboard computer.
-Before seeking a loan, verify guarded size, live frames, low targets and an onboard stop under custom commands.
-If any is missing, keep autonomy locked and use the phone scan.
+- **Head and neck.** [Flight and drop tests](https://pmc.ncbi.nlm.nih.gov/articles/PMC5691092/)
+  measured Hybrid III head acceleration and neck forces and moments with 1.2–11 kg aircraft.
+  Impact angle and deformation matter. [Child dummy study](https://pubmed.ncbi.nlm.nih.gov/39072454/)
+  tested head injury scores at 249, 500 and 900 g and 19, 24 and 29 m/s on a three-year-old model.
+  Neither tested this mass and speed. No child limit follows from adult tests.
+- **Face.** [Wall tests, Tables I–III](https://arxiv.org/pdf/2602.05922#page=6) found mean frontal peaks of
+  84.4–230.4 N over 17.2–41.4 ms for 250–410 g at 3–4 m/s, four trials per setup, rotors off.
+  Tilting one design raised the mean from 105.6 to 133.9 N. No face was tested. Discard the earlier
+  65 N screen. Neither the wall data nor the spring estimate supplies a pass value.
+- **Eyes.** [Projectile analysis](https://pubmed.ncbi.nlm.nih.gov/16374288/) fitted 50% corneal abrasion
+  risk at 1,503 J/m² of projected area for projectiles including pellets, rods and foam.
+  [Blunt eye tests](https://pubmed.ncbi.nlm.nih.gov/17311182/) found 50% rupture risk at 35,519 J/m²
+  for human eyes and 71,145 for pig eyes. These are injury probabilities, never safe thresholds.
+  [Two paediatric drone cases](https://pubmed.ncbi.nlm.nih.gov/29548836/) document eye and orbital harm
+  without establishing a dose. A narrow guard edge can hit the eye before a blade reaches it.
+- **Hands and skin.** [Blade tests](https://pubmed.ncbi.nlm.nih.gov/33686619/) against a fetal bovine skin
+  surrogate reported abrasions above 25 m/s tip speed and small cuts above 60 m/s. The calculated
+  maximum exceeds both. Neither finding predicts access through a guard or a child's finger injury.
+- **Hair.** [FAA discussion](https://www.faa.gov/sites/faa.gov/files/uas/commercial_operators/operations_over_people/OOP_Final%2520Rule.pdf#page=70)
+  recognises hair hazards separately. No matched snag or scalp traction study found.
+  Airflow can draw strands through a guard that passes a rigid probe.
+
+## What speed follows?
+
+Use the [scripted walk and run](PLAN.md#simulator-brief-after-the-guard-fix) and an extra
+[3 m/s adult treadmill run](https://pubmed.ncbi.nlm.nih.gov/37854880/). These are test cases,
+not maximum human speeds. Use actual relative motion of the struck part for a reach or turn.
+
+| Person u                                                  | Hover, c and J    | Drone at 0.5 m/s head-on, c and J |
+| --------------------------------------------------------- | ----------------- | --------------------------------- |
+| [Walk 1.4 m/s](https://pubmed.ncbi.nlm.nih.gov/26385330/) | 1.4 m/s, 0.1568 J | 1.9 m/s, 0.2888 J                 |
+| Scripted run up to 2 m/s                                  | 2 m/s, 0.320 J    | 2.5 m/s, 0.500 J                  |
+| Run 3 m/s                                                 | 3 m/s, 0.720 J    | 3.5 m/s, 0.980 J                  |
+
+If tests eventually prove every closing speed up to C harmless in every relevant case, the
+aircraft has at most **min(0.5, C − u − speed error)** m/s. A negative answer rules out
+hover too. Even zero requires proved station keeping and rotor protection. C is unknown.
+
+Why area matters. For illustration only, take a square centimetre (0.01² m²) and assume the
+whole relative energy reaches it. Hover against walking gives 0.1568 / 0.0001 = 1,568 J/m².
+A tenth of the area gives ten times that. Even borrowing the toy figure would give
+C = √(2 × 2,500 × 0.0001 / 0.160) = 1.768 m/s, leaving 0.368 walking and −0.232 running
+at 2 m/s before error. **This does not approve 0.35 m/s.** Actual contact area changes
+during impact. Average pressure is normal force divided by actual contact area. Measure
+local pressure peaks and transferred energy separately.
+
+### How early to slow
+
+For initial speed v, target w, brake b and reaction T, the gap consumed before reaching w is
+D = (v + u)T + (v² − w²)/(2b) + u(v − w)/b. Use the timing above and [brake cases](BENCH.md#required-evidence-for-transition)
+(T, b) = (0.716, 1.2) to (0.775, 0.9) in seconds and m/s². Rounded examples from v = 0.5 m/s.
+
+| Target w | Walk 1.4 m/s |   Run 2 m/s |   Run 3 m/s |
+| -------- | -----------: | ----------: | ----------: |
+| 0.35 m/s |  1.59–1.78 m | 2.09–2.34 m | 2.93–3.28 m |
+| 0.20 m/s |  1.80–2.06 m | 2.38–2.72 m | 3.34–3.83 m |
+| Stop     |  2.05–2.39 m | 2.73–3.19 m | 3.86–4.52 m |
+
+These are scenario ranges, not confidence intervals. Before approaching a possible entry, finish
+slowing **outside** the full stop reserve at w. For example at 0.20 with a walker keep at least
+1.574 m for a fresh stop plus all margins. Start slowing from 0.50 more than 2.056 + 1.574 =
+3.630 m out plus margins. If anyone appears, stop immediately instead of aiming for a lower cap.
+
+A verified detection range R must exceed D plus the remaining reserve, range age and all errors
+and margins above. At a half-second range age a direct stop at 0.50 against 3 m/s already costs
+4.518 + (3 + 0.5) × 0.50 ≈ 6.27 m before margins. Even DJI's nominal 8 m laser would leave only
+about 1.73 m, front cone only, with no proved walker trigger. Side and rear have no assured R.
+Never accelerate on an empty picture. Without a verified lower bound on warning distance,
+a full hold or escape and a proved contact limit, keep the aircraft grounded near people.

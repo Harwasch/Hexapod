@@ -2,8 +2,10 @@
 
 Each model passes these under supervision with guards on. Keys are the values of
 `DroneProfile.proven`. Autonomy stays locked while any required key is missing.
-**Withhold `transition` until [braking for people](#braking-for-people) also passes.**
-Do this before the autonomous room trial. No empty-room waiver.
+**Withhold `transition` until both [braking](#braking-for-people) and [impact proof](#accidental-contact)
+pass.** No real flight near people before both, including manual trials. No empty-room waiver.
+The decision covers an accidental walk-in only. Every contact in a flight trial still fails.
+Use dummies and synthetic materials only. Never expose a person, child or animal.
 
 | Key          | Test                                                                                              | Pass                                                     |
 | ------------ | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
@@ -20,7 +22,7 @@ Do this before the autonomous room trial. No empty-room waiver.
 
 ## Added for open air
 
-Needed before a flight by itself leaves a roof. Same rule: a person beside it, one at a time.
+Needed before a flight by itself leaves a roof. Supervise from outside the flight space.
 
 | Key        | Test                                                                                  | Pass                                                         |
 | ---------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
@@ -95,7 +97,7 @@ trolley and independent stops. Use hard travel limits and independent aircraft r
 that cannot let the two touch even on failure. Prove this unpowered. Keep lines slack and
 supports outside view. Check with an empty trolley that neither rig nor net triggers braking.
 
-Use two calibrated views at 120 fps or faster, overhead and side, a surveyed floor grid,
+Use calibrated overhead and side views at 120 fps or faster (≤1/120 s per frame), a surveyed floor grid,
 a lux meter at the target and a flashing clock shared with the phone and aircraft logs.
 Record actual speeds, first line of sight, first sensor event, stick sends and acceptance,
 brake onset, phone alert, neutral, time and travel to rest, closest guard-to-target gap,
@@ -109,8 +111,8 @@ trigger add aircraft stop travel and 1.4 m/s × time to rest. Keep any larger
 [required gap](PEOPLE.md#how-far-both-can-travel-before-rest). Mark an independent abort
 line allowing room for both to stop. Never run if either limit cannot be kept.
 
-**One stage per afternoon.** After setup, allow 36 runs of about three minutes each plus
-battery changes. Randomise order within safe speed steps, reset between runs and keep failures.
+**Braking stages.** Light levels and sample counts follow the test design in commit
+`68b59c93d`. Six speeds × six paths give 36 runs per stage. Reset and keep failures.
 
 1. Soft dummy only. Try hover, then 0.1, 0.2, 0.3, 0.4 and 0.5 m/s measured over the floor.
    At each speed approach the nose, left, right and tail, then cross in both directions.
@@ -119,13 +121,11 @@ battery changes. Randomise order within safe speed steps, reset between runs and
    beyond the trigger line at a marked distance. Stop the trolley before intrusion.
 2. Run all 36 encounters in each of four stages. Use plain light then plain dark clothing
    at 300 lux, then both at 10 lux. Four repeats per speed and path give 144 runs.
-   Repeat with low child and pet shapes before claiming either. Never use children or animals.
-   Also check slow entries, a seated dummy rising and a doorway reveal near the trigger line.
-3. Only after all dummy checks pass and independent safety review confirms a safe setup
-   consistent with DJI instructions, repeat the four stages with a consenting adult.
-   The second operator walks in a physically separate lane behind a hard boundary.
-   Restraint must prevent contact even with an outstretched hand. If the barrier can
-   trigger sensing or any encounter cannot be tested safely, leave the key absent.
+   Repeat with low child and pet shapes. Include slow entries, rising, reaching, two entrants
+   and a doorway reveal near the trigger line. Add 0.35 m/s as a separate speed check.
+3. Repeat using the [running cases](PEOPLE.md#what-speed-follows) of 2 and 3 m/s on the rig.
+   Substitute actual target speed for 1.4 in all distances. Check adult and child dummies.
+   If room, restraint, dummy response or evidence is inadequate, leave the key absent.
 
 **Every run must pass.** Require a time-stamped onboard obstacle intervention by the trigger
 line. Compare against clear runs with the same sticks. Prove the aircraft began braking
@@ -145,9 +145,8 @@ trace. Stop, investigate and repeat on fresh trials. Requalify after any configu
 With zero failures in n independent trials, the one-sided 95% upper failure bound is
 1 − 0.05^(1/n). Four passes give 52.7%, 36 give 8.0%, 144 give 2.06% and 2,995 give 0.10%
 (rounded). The larger counts cover only the tested mix, never an individual direction.
-Count correlated repeats once for confidence. Report raw counts by cell and keep dummy and
-human results separate. These stages can reject a model quickly. They cannot establish a
-safe failure rate by themselves.
+Count correlated repeats once for confidence. Report raw counts by test condition.
+These stages can reject a model quickly. They cannot establish a safe failure rate by themselves.
 
 Before release also measure the seated restart gap with a rising and reaching dummy. Cover
 the fastest allowed approach through a second full stop, sensor errors and drift until safe
@@ -156,43 +155,88 @@ Without a reviewed distance and proof of continued separation, keep `transition`
 
 ### Accidental contact
 
-**Proposal, not decided.** Paper plan only. This separate lab test cannot pass `transition`,
-excuse contact in any flight test or change [any flight rule](PEOPLE.md#accidental-contact).
-Never use a person or animal, even for a slow pass. No free flight into a target.
+**Required and unpassed.** The [decision](PEOPLE.md) includes the face. The evidence must cover
+minor harm, including painful pressure, bruises, scratches, eye damage and hair traction.
+If a dummy only predicts severe injury, it cannot pass this claim. Testing below is separate
+from the no-contact braking trials. Never put a person, child or animal in either test.
 
-Use a remotely operated, enclosed impact rig with an interlock, independent catch and
-emergency stop. Verify containment with inert loads first. Keep everyone outside.
-Weigh the complete Neo 2 with battery, both guards and transceiver. Check all catches.
-Use a calibrated three-axis force plate behind a replaceable compliant pad and pressure
-sensor. Measure pad stiffness and repeat with a hard backing. Record force at ≥20 kHz,
-check bandwidth against known pulses and film at ≥1,000 fps on the same clock.
-Log approach vectors, rotor speeds, peak resultant force, local pressure, impulse,
-contact time, guard deformation, rebound and any second hit. Include instrument error.
+#### Fix the pass conditions before testing
 
-- Start unpowered. Repeat with propellers running at hover and highest in-service speed.
-  Keep braking enabled. Use a guided release that adds no driving force or carriage mass
-  at impact. Verify speed and rotor state on video. An early stop leaves that case untested.
-- Test nose, tail, both sides, top, bottom, corners and exposed seams, square and at 45°.
-  Reproduce the five [closing speeds](PEOPLE.md#accidental-contact) from 1.5 to 1.9 m/s.
-  Move the plate at 1.4 m/s into a hovering drone. Also test 0.1–0.5 m/s against a still plate.
-- Drop through 1.5 and 2 m onto a still target and one moving horizontally at 1.4 m/s.
-  Repeat each orientation. Measure actual impact speed. If running rotors slow the fall,
-  the powered result cannot cover a faster fall. Never defeat a protection to complete a run.
-- At each opening use loose and anchored synthetic hair, thin artificial skin and soft
-  adult and child finger probes. Test straight and glancing contact with guards flexed
-  as far as measured in impacts. Check for blade marks, cuts, pinching, winding and pulling.
+- Require **zero** blade access, including during guard flex and rebound, zero contact with
+  the eye itself, zero hair capture or pulling, zero cuts, abrasions, pinch marks, cracks,
+  loose parts or detached material. Any one fails. Check even when the motors stop.
+- For every body site and age group, an independent specialist must first identify validated
+  injury endpoints and numerical limits for that surrogate, contact area, direction, speed
+  and duration. Record the supporting study, uncertainty, detection floor and failure rule.
+  Every measured maximum plus uncertainty must be strictly below its limit. Include secondary
+  hits. No averaging away a peak. Missing limits, invalid measurements or uncertain coverage
+  block approval. **No validated facial pass value is available.** Never substitute 65 N,
+  a toy energy rule or a crash injury threshold from [the comparisons](PEOPLE.md#what-the-evidence-covers).
+- A hobby bench can weigh, inspect, gauge openings with power isolated and find obvious
+  failures with inert mock-ups. Passing those checks earns no safety credit. Require an
+  independent [ISO/IEC 17025](https://www.iso.org/standard/17025) lab. Verify its
+  [accredited scope](https://a2la.org/accreditation/mechanical-testing/) covers each actual
+  method, load range and calibration. Separate labs may be needed. Require independent
+  clinical and paediatric review of how the measurements predict harm. Accreditation
+  alone cannot supply that missing link.
 
-Require ten valid repeats per combination across at least three units. Inspect after every
-hit, replace damaged parts and keep every failure. Stop at the first failure. Repeat after
-any design change. A single cut, snag, pull, pinch, blade touch, broken or shifted guard,
-loose part, clipped signal or missing trace blocks a pass.
+| Test and specialist                    | Rig and measurement                                                                                                                                                                     |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Head and neck, impact biomechanics lab | Validated head model on articulated neck. Record linear and angular head motion, neck force and moment in every axis, local throat pressure and deflection. Include side and rear hits. |
+| Face, craniofacial impact lab          | Compliant forehead, nose, cheek, jaw, lips and teeth. Map local pressure, contact area over time, force, impulse, deflection and surface damage from rim, seam, camera and blade.       |
+| Eyes, ocular biomechanics lab          | Instrumented synthetic globe, cornea, lids and orbit. Check open eye and grazing rim or blade entry, pressure, deformation and microscopic damage. Any globe touch fails.               |
+| Hands, mechanical access and skin lab  | Articulated adult and child probes, soft fingertips, webbing and calibrated synthetic skin. Check blade reach, cuts, pinch and local pressure in every gap.                             |
+| Hair, entanglement lab                 | Loose and anchored synthetic strands and bundles, fine and coarse, wet and dry, from every side. Film intake, winding and breakage. Measure pull at a load cell on the anchor.          |
+| Children, paediatric biomechanics lab  | Repeat every applicable test with separately validated child sizes, tissue response, eye exposure and neck support. No scaled adult limit. Missing ages remain unproved.                |
 
-For a mechanical screen only, reject any peak plus uncertainty ≥65 N. This is a proposed
-early rejection rule based on the comparison in PEOPLE, with no claim of safety below it.
-Before any pass require independent, predeclared limits for force, pressure and impulse
-for the actual body site and contact type. Every hit including rebound must be below all
-limits with error included. No validated limits means no pass. Face and eye strikes remain
-excluded. Material tests cannot establish safety for children or clear the aircraft for contact.
+#### Lab sequence
+
+1. Enclose and interlock the rig. Operate remotely with containment, independent catch and
+   emergency stop. Verify with inert masses. Weigh each complete aircraft and survey the
+   guarded outline. Calibrate the compliant target and hard backing with known impacts.
+   Synchronise a multi-axis force plate, pressure array, head and neck sensors, rotor tachometer
+   and high-speed video. Start at the [wall study's](https://arxiv.org/pdf/2602.05922#page=2)
+   6,250 samples/s and 1,000 frames/s for blunt impacts only. At the listed maximum one turn
+   takes 60/43,820 ≈ 1.37 ms. Increase rates and validate bandwidth against shorter blade pulses.
+   Unresolved peaks, clipping, timing gaps or rig interference invalidate the run.
+2. Compare the same orientations with guards fitted and removed, rotors still then spinning
+   at measured hover and worst service rpm. **Unguarded is a captive lab control only.**
+   Never fly unguarded. Reweigh and report changing mass and geometry. Use a contained rotor
+   fixture for exposed blade tests. Require every guarded case to pass independently. If a
+   guard can detach or be omitted in service, that reachable state must also pass or be prevented.
+3. Present each side, top, bottom, corners and seams at normal and glancing angles. Include
+   the [study's 45° tilt](https://arxiv.org/pdf/2602.05922#page=6). Use guided release without
+   added carriage inertia or drive at contact. No free flight at a target. Retain braking.
+   Record actual speeds and rotor state, impact angle, first contact, every rebound and spin-down.
+4. Cross the [aircraft speeds](PEOPLE.md#accidental-contact) including hover and the extra
+   [0.35 m/s candidate](PLAN.md#simulator-brief-after-the-guard-fix) with target speeds
+   0, 1.4, 2 and 3 m/s. Include crossing, reaching and sliding contact, stationary thrust
+   against fabric and hair drawn in without impact. Log relative velocity, area, energy in,
+   rebound energy and work on the target (integrate force over local displacement).
+   Separate target motion from deformation. Repeat after guard wear and flex.
+   Test falls through 1.5 and 2 m (existing fault cases, `2572c631a`) on stationary and moving
+   targets. Measure actual descent. A powered slow descent cannot clear a faster power-loss fall.
+   Runs and falls are failure checks outside the walk-in decision.
+5. Screen every combination. Stop on any safety fault or failed guarded test. Randomise units,
+   guards and runs. A screen of 29 independent repeats gives 1 − 0.9²⁹ ≈ 95.3% chance to see
+   at least one failure if the true rate is 10%. Zero failures still permits about 9.8% at
+   one-sided 95% confidence. This only finds gross failures. Before qualification fix an
+   independently justified maximum failure probability p and number of claims K. Require
+   zero failures in at least ceil(ln(0.05/K) / ln(1 − p)) independent tests per claim.
+   Repeated hits on one unit do not establish independence. Retain failures and repeat
+   after changes. No accepted p, no evidence of harmlessness, no flight.
+
+### Still unknown without a real Neo 2
+
+- Installed mass, guard openings above, below and beside each rotor, blade clearance under
+  flex, latch wear, access when tilted, and what happens after the first strike.
+- Blade rpm, inertia, motor torque, stall detection, time to rest, restart and automatic
+  landing after each kind of contact. A software report cannot establish blade rest.
+- On our exact link, actual speed and overshoot, first useful range by direction, size,
+  clothing and light, brake onset, alert latency, command expiry, drift, hold and recovery.
+- Actual forces, areas, eye access, small finger reach, hair capture and damage on the
+  validated rigs. Even hardware cannot supply missing medical limits or prove zero risk.
+  No acquisition or live trial is authorised.
 
 ## Required evidence for `outline`
 
