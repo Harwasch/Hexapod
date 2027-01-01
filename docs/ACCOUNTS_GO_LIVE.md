@@ -51,6 +51,45 @@ Approve one row at a time. Rebuild the website for public settings. Keep keys pr
 
 For Teams, set the repository variable `STAGING_VITE_ORGANIZATIONS` to `true` on the test copy, then `VITE_ORGANIZATIONS` to `true` for live after verification. Deploy both the API and website each time. Each workflow uses that one variable for Fly’s `ORGANIZATIONS` and the web build’s `VITE_ORGANIZATIONS`. Leave any separate Fly override unset. Both sites use the sign-in service from `CUSTOMER_AUTH_BASE_URL` in `fly.toml`. Set the mail settings on each API with its own website origin. To turn Teams off, remove the variable and redeploy both.
 
+<details>
+<summary>Teams · One real sign-in on the test copy</summary>
+
+Do this before Teams goes live. It uses the real sign-in service, so the test person becomes a real sign-in. Places and teams stay in the test copy’s own database. Use an address made for testing, and a second one for the invitation.
+
+**Provide first**
+
+1. The test copy itself. Follow [Setting it up (once)](OPERATIONS.md#setting-it-up-once): the Fly organization, an empty database branch, the two storage buckets and every `STAGING_*` setting listed there.
+2. Its web address, `https://staging.<project>.pages.dev`, in `STAGING_API_CORS_ORIGINS` and in the sign-in service’s trusted domains. Without the second, sign-in answers `INVALID_ORIGIN` and codes answer “Service unavailable”. Adding a trusted domain changes the live sign-in service.
+3. A mail relay for invitations. The API connects with implicit TLS and sends no user name or password, so the relay must accept the API by its network address. Sign-in codes do not need it. The sign-in service sends those.
+
+**Switch on**
+
+1. Create the variable `STAGING_VITE_ORGANIZATIONS` with the value `true`. Leave `VITE_ORGANIZATIONS` unset.
+2. Run **Deploy** with the target `staging` on the Teams branch. The first run creates the API app. Without the settings in the next step, codes and invitations fail and everything else works.
+3. Give the API its own address and mail settings, then let it restart:
+
+   ```sh
+   fly secrets set --app twin-api-staging \
+     PUBLIC_WEB_BASE=https://staging.<project>.pages.dev \
+     INVITE_SMTP_HOST=<relay> INVITE_SMTP_PORT=465 INVITE_FROM=<sender>
+   ```
+
+4. Check `https://twin-api-staging.fly.dev/api/v1/health`. Open the test site in a private window.
+
+**Check**
+
+1. Sign in with the emailed code. The private home opens and the account menu offers a new team.
+2. Create a team. Enter the new emailed code when asked. The team opens.
+3. Enter a wrong code once. It says “Wrong code” and nothing changes.
+4. Invite the second address. Accept from that mail in another private window. Both people see the team’s place, and neither sees the other’s home.
+5. Remove the second person. Only removing an Owner asks for a code. Their next page load no longer finds the team.
+6. Delete the team. Try the code from step 2 first, which is refused, then enter the new one.
+7. Close the first window, open the site again and confirm that the home is still there.
+
+**Way back.** Remove `STAGING_VITE_ORGANIZATIONS` and deploy `staging` again. Remove the trusted domain and the two test people from the sign-in service.
+
+</details>
+
 | Step and what you provide                                                                                                               | Settings                                                                                                         | Evidence and check before continuing                                                                                                  | Way back                                                                 |
 | --------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
 | Backups and alerts. Approve separate storage and an on-call person.                                                                     | `OPS_ARCHIVE` `OPS_WATCH` `DATABASE_OUTAGES`                                                                     | Local recovery tests only. [Restore](ACCOUNT_OPERATIONS.md), replay deletions and receive an alert.                                   | Resume the old schedule.                                                 |
