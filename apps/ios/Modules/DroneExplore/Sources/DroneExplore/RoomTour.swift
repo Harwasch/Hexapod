@@ -36,7 +36,7 @@ struct RoomTour {
   // Flood only the speculative graph. Keep its edges for routing around
   // obstacles. Even an optimistic shortcut must respect the whole permission.
   func solve(
-    _ patches: [RoomPatch], clear: (Point, Point) -> Bool,
+    _ patches: [RoomPatch], detailAfter: [RoomView]? = nil, clear: (Point, Point) -> Bool,
     visible: (RoomPatch, Point) -> Bool
   ) -> RoomRoute? {
     func connects(_ a: Point, _ b: Point) -> Bool {
@@ -72,7 +72,7 @@ struct RoomTour {
       i += 1
     }
     let views = candidates(points, patches, visible)
-    let selected = cover(views, patches)
+    let selected = detailAfter.map { detail(views, patches, after: $0) } ?? cover(views, patches)
     let ordered = RoomRoute.order(selected, from: home, rate: turnRate)
     var path = [home]
     var previous = 0
