@@ -87,9 +87,13 @@ struct RoomClock {
 
 struct RoomAttempts {
   private var places = [Key: [Point]]()
+  func available(_ key: Key, from p: Point) -> Bool {
+    (places[key] ?? []).filter { ($0 - p).length < 0.32 }.count < 3
+  }
+
   /// Charge before a proof look. Jitter must not reset a site's allowance.
   mutating func claim(_ key: Key, from p: Point) -> Bool {
-    guard (places[key] ?? []).filter({ ($0 - p).length < 0.32 }).count < 3 else { return false }
+    guard available(key, from: p) else { return false }
     places[key, default: []].append(p)
     return true
   }

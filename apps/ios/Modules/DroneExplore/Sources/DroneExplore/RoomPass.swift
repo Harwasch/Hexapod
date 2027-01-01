@@ -16,6 +16,7 @@ struct RoomPass {
   private var completed = [RoomView]()
   private var pass = 1
   private var proof: Point?
+  private var activeRoute = RoomCorridor(kind: "active")
   private var lastGood: RoomView?
   private var behind: RoomView?
   private var shutter = RoomShutter()
@@ -190,6 +191,7 @@ struct RoomPass {
     }
     var box = sweep.stationBox(speed: 0.05)
     for i in 0..<3 { box[i] = max(box[i], minimum[i]) }
+    let admission = box
     if let proof {
       let r = hypot(profile.halfExtents.x, profile.halfExtents.z)
       let extra = pose.sweepBound(
@@ -201,10 +203,11 @@ struct RoomPass {
       interrupt(.limits, now: now)
       return hold
     }
+    activeRoute.sample(map: map, p: p, home: home, box: box, now: now)
     let currentFits = map.fits(p, box)
     if !currentFits || !map.clear(p, home, box) {
       let cause: Cause = !currentFits ? .current : map.fits(home, box) ? .route : .pad
-      let missing = RoomFlight.missing(p, home, box: box, map: map)
+      let missing = activeRoute.blockers.first { attemptsAtCell.available($0, from: p) }?.centre
       if episodes.active != cause { print("ROOM_GAP", now, cause.rawValue, box, missing as Any) }
       return inspect(
         cause, missing: missing, current: p, yaw: yaw, pitch: pitch, field: field, lens: lens,
@@ -217,24 +220,28 @@ struct RoomPass {
         reason = "retrace failed"
         return nil
       }
-      if action == .retrace, let prior = behind {
-        let d = prior.position - p
-        if d.length > 0.09, (prior.position - home).length < (p - home).length,
-          RoomFlight.reversible(p, prior.position, home: home, map: map, box: box),
-          map.stationError(at: prior.position, currentBound: bound) <= 2 * Key.size,
-          RoomFlight.supports(
-            prior, from: p, yaw: prior.yaw, pitch: prior.pitch, field: field, lens: lens),
-          abs(wrapped(yaw - prior.yaw)) < 0.06, abs(pitch - prior.pitch) < 0.06,
-          sweep.speed(along: d / d.length, request: 0.1, in: map) > 0
-        {
-          reason = "retrace"
-          return .init(
-            phase: .explore, velocity: d * (0.1 / d.length), gimbalPitch: pitchCommand(prior.pitch))
-        }
-      }
+      // No translation or yaw on a blind bearing, even for a retrace.
       return inspect(
         .landmarks, missing: nil, current: p, yaw: yaw, pitch: pitch, field: field, lens: lens,
         range: profile.gimbalRange, now: now, rate: rate, canHold: true)
+    }
+    if let cause = episodes.active, cause.group == "B",
+      episodes.record(cause, at: now) == .retrace, let prior = behind
+    {
+      // Backtrack only after a complete fix and a fresh admission.
+      let delta = prior.position - p
+      let station = RoomView(node: -1, position: prior.position, yaw: yaw, pitch: pitch)
+      if delta.length > 0.09, (prior.position - home).length < (p - home).length,
+        rejected(station) == nil
+      {
+        let speed = sweep.speed(along: delta / delta.length, request: 0.15, in: map)
+        if speed > 0 {
+          reason = "retrace"
+          return .init(
+            phase: .explore, velocity: delta * (speed / delta.length),
+            gimbalPitch: pitchCommand(pitch))
+        }
+      }
     }
     if episodes.active != nil && episodes.active != .unavailable {
       episodes.record(nil, at: now)
@@ -296,6 +303,13 @@ struct RoomPass {
       }
     }
     if aim == nil {
+      // Skipping an old aim cancels its admission. A replacement must
+      // use today's full stopping box, including actual momentum.
+      box = admission
+      guard map.fits(p, box), map.clear(p, home, box) else {
+        interrupt(!map.fits(p, box) ? .current : map.fits(home, box) ? .route : .pad, now: now)
+        return hold
+      }
       if pending.isEmpty {
         print("ROOM_END", now, pass, completed.count)
         guard let detail = planner.plan(sketch, map: map, detailAfter: completed),
@@ -326,10 +340,11 @@ struct RoomPass {
           let right = Point(cos(v.yaw), 0, sin(v.yaw))
           var places = [v.position]
           if pass == 1 {
-            places += [
-              v.position - front * 0.3, home + (v.position - home) * 0.75,
-              home + right * ((v.node % 4 < 2) ? -0.72 : 0.72), home + (v.position - home) * 0.5,
-            ]
+            let lateral: Double = (v.node % 4 < 2) ? -0.72 : 0.72
+            places.append(v.position - front * 0.3)
+            places.append(home + (v.position - home) * 0.75)
+            places.append(home + right * lateral)
+            places.append(home + (v.position - home) * 0.5)
             if let last = completed.last, last.node / 2 == v.node / 2 { places.insert(p, at: 0) }
           }
           for q in places {

@@ -7,6 +7,7 @@ struct RoomFlight {
   let planner: RoomTour
   var revised: RoomPass?
   var corridor = RoomCorridor()
+  private var quote = RoomCorridor(kind: "quote")
   var sketch: RoomSketch
   var pending: [RoomView]
   var completed = [RoomView]()
@@ -142,6 +143,7 @@ struct RoomFlight {
     survey: Survey, pose: PoseEstimate, telemetry: Telemetry,
     body: Pose, now: Double, remaining: Double, interval: Double, minimum: Point
   ) -> FlightWish? {
+    quote.sample(map: survey.volume, p: body.position, home: planner.home, box: minimum, now: now)
     if let sweep = BrakeSweep(
       pose: pose, telemetry: telemetry, profile: planner.profile, launch: survey.volume.launch,
       now: now)

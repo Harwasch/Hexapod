@@ -75,3 +75,33 @@ extension RoomRecoveryTests {
     #expect(clock.update(at: 17, endurance: 720, percent: 40) == 144)
   }
 }
+
+extension RoomRecoveryTests {
+  @Test func aWiderBoxIsNotEvidenceOfANewHit() throws {
+    let world = SimulatedWorld(home: 3, seed: 3)
+    let home = try RoomFlightTests().makePlan().home
+    let current = home + Point(0.8, 0, 0)
+    var volume = Volume(space: world.space, launch: world.launch.position)
+    for x: Int32 in -5...9 {
+      for y: Int32 in 1...13 {
+        for z: Int32 in -5...5 { volume.mark(Key(x, y, z), solid: false) }
+      }
+    }
+    let small = Point(repeating: 0.2)
+    let large = Point(repeating: 0.36)
+    let corner = Key(-3, Key(home).y, 0)
+    volume.mark(corner, solid: true)
+    #expect(volume.clear(current, home, small))
+    #expect(!volume.clear(current, home, large))
+    var trace = RoomCorridor()
+    trace.sample(map: volume, p: current, home: home, box: large, now: 1)
+    #expect(trace.blockers == [corner])
+    trace.sample(map: volume, p: current, home: home, box: small, now: 2)
+    #expect(trace.blockers.isEmpty)
+    #expect(volume.state(corner) == .solid)
+    for n in 1...3 {
+      volume.mark(corner, solid: false)
+      #expect(volume.clear(current, home, large) == (n == 3))
+    }
+  }
+}
