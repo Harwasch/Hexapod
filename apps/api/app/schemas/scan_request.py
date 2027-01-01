@@ -56,6 +56,8 @@ class ScanRequestCreate(CamelModel):
     name: str = Field(min_length=1, max_length=200)
     email: str = Field(min_length=3, max_length=254)
     notes: str = Field(default="", max_length=5_000)
+    #: Where the scan is. Given, it has to be in the United States (services/addresses.py).
+    address: str = Field(default="", max_length=200)
     boundary: SubmittedBoundary | None = None
     parcel_ids: list[str] = Field(default_factory=list, max_length=50)
     #: A field people never see and bots fill in: a request that carries one is answered as if
@@ -71,6 +73,13 @@ class ScanRequestCreate(CamelModel):
         if not value:
             raise ValueError("must not be blank")
         return value
+
+    @field_validator("address")
+    @classmethod
+    def one_line(cls, value: str) -> str:
+        if CONTROL.search(value):
+            raise ValueError("must not contain control characters")
+        return value.strip()
 
     @field_validator("notes")
     @classmethod

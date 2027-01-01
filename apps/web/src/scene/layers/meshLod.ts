@@ -88,12 +88,15 @@ export function buildCoverage(rows: readonly LodRow[], elements: readonly Elemen
   const builtThrough = (id: string) => versions.get(id.split(":")[1] ?? "") ?? legacy;
   // A surface that changed since such a build is painted by older photos too.
   const recording = new Set(rows.filter((r) => seen(r) < r.version).map(publisher));
-  const live = elements.filter(
-    (e) =>
-      (e.layer === "mesh" || e.layer === "photo") &&
-      (e.version > builtThrough(e.id) ||
-        (e.layer === "photo" && recording.has(e.id.split(":")[1] ?? ""))),
-  );
+  const live = elements.filter((e) => {
+    if (e.layer !== "mesh" && e.layer !== "photo") return false;
+    const sensor = e.id.split(":")[1] ?? "";
+    if (e.layer === "photo" && recording.has(sensor)) return true;
+    // Full photos read from the recording are stored after the build, but show nothing it
+    // hasn't seen. Drawn as live ones, each laid its bare depth over the model.
+    if (e.source === "capture" && versions.has(sensor)) return false;
+    return e.version > builtThrough(e.id);
+  });
   // Win depth ties even against the finest built tile, without drawing through walls.
   const offset = -1 - Math.max(...rows.map((row) => row.lod));
   return { live, builtThrough, offset };

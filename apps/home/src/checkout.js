@@ -3,6 +3,7 @@
 // the pay buttons only end on a page that says the deposit is still to come.
 import { renderSVG } from "uqr";
 import { DEPOSIT } from "../functions/price.js";
+import { addresses } from "./address.js";
 import { request as reserve, videoLink } from "./api.js";
 
 const $ = (id) => document.getElementById(id);
@@ -142,6 +143,7 @@ export function checkout(film) {
   choose("where", Object.keys(ASK));
   offer();
   $("q-where").onchange = offer;
+  addresses(form.elements.place, $("found"));
 
   const price = new Intl.NumberFormat("en-US", {
     style: "currency",
@@ -168,6 +170,10 @@ export function checkout(film) {
       $("edit").firstElementChild.textContent = `${all.kind} · ${all.size}`;
       scrollTo({ top: 0, behavior: "instant" });
     } catch (e) {
+      if (e.code === "address") {
+        form.elements.place.focus();
+        return say("Please enter a full US address, with city and state.");
+      }
       if (e.status === 422) return say("Please check your email address.");
       console.warn(e);
       say(

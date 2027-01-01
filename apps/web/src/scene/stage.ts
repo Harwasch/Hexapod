@@ -65,6 +65,24 @@ export function stage(
   // Lower resolution while frames run long back to back; full again once the view rests.
   const budget = frameBudget(fullRatio);
   let restTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Where the last frames were drawn from, and when that last changed. */
+  const seen = new T.Matrix4();
+  let movedAt = -Infinity;
+  /** Nothing on screen moves: no gesture, scan, replay, live camera or simulation. */
+  function still(now: number) {
+    camera.updateMatrixWorld();
+    if (!seen.equals(camera.matrixWorld)) {
+      seen.copy(camera.matrixWorld);
+      movedAt = now;
+    }
+    return (
+      now - movedAt > 250 &&
+      now - streamed > QUIET_MS &&
+      at === null &&
+      !layersByName["Agent model"].group.visible &&
+      layersByName.Live.group.children.every((part) => !part.children.length)
+    );
+  }
   function applyRatio() {
     renderer.setPixelRatio(budget.ratio);
     host.dataset.pixelRatio = String(budget.ratio);
@@ -171,7 +189,7 @@ export function stage(
     request = requestAnimationFrame((now) => {
       request = 0;
       if (host.dataset.contextLost) return;
-      if (budget.frame(now)) applyRatio();
+      if (budget.frame(now, still(now))) applyRatio();
       // Coalesce incoming poses while the last draw is still in flight. In
       // particular, do not queue seconds of stale draws ahead of a Spark sort.
       if (fence) {
