@@ -87,7 +87,22 @@ inline std::optional<Carry> transfer(const std::vector<Reference> &spin,
       corroborated = true;
   if (!corroborated)
     return {};
-  auto fit = Proof::check(spin, it->frame, answer.best.pose, 4);
+  // Survey errors are correlated within a reference. Use the cleanest
+  // well-supported metric resection for tracking the intervening motion.
+  // The foreground still runs its ordinary, independent multi-view anchor.
+  Fit fit;
+  for (auto &view : spin) {
+    if (norm((view.pose.q.inverse() * answer.best.pose.q).v) > .45)
+      continue;
+    Matches points;
+    size_t stride = (view.points.size() + 199) / 200;
+    for (size_t i = 0; i < view.points.size(); i += stride)
+      points.push_back({view.points[i].point, view.points[i].pixel});
+    auto m = follow(view.image, view.pose, points, it->frame, answer.best.pose, 4, .8);
+    auto pose = consensus(it->frame.k, m, answer.best.pose, false);
+    if (strong(pose) && pose.count() * 2 >= int(m.size()) && pose.count() > fit.count())
+      fit = std::move(pose);
+  }
   if (!strong(fit) || norm(fit.pose.p - answer.best.pose.p) > .07 ||
       norm((fit.pose.q.inverse() * answer.best.pose.q).v) > .04)
     return {};
