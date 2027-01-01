@@ -110,7 +110,23 @@ private enum ObjectionTrial {
         matched |= bit
       }
     }
+    // Separate, deliberately wrong human answer. No guard action or motor
+    // command. Count geometrical contact even when the scan would stop.
+    var impact = -1.0, v = 0.0, rise = 0.0
+    if !empty {
+      for _ in 0...300 {
+        let a = pad + ReviewPoint(0,rise,0)
+        v += (min(0.6,3*(1.2-rise))-v)*0.01/0.16
+        rise += 0.01*v
+        if b.intersects(from:a,to:pad+ReviewPoint(0,rise,0),
+          halfExtents:SimulatedWorld.profile.halfExtents) {
+          impact = rise
+          break
+        }
+        if rise > 1.17 { break }
+      }
+    }
     print("reviewAlarm",held,kind,seed,name,mask,gain,frames.count,frames.filter(\.usable).count,
-      alarm,matched,phoneHit)
+      alarm,matched,phoneHit,impact,v,0.08*v*v)
   }
 }
