@@ -4,6 +4,9 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import sys
+import os
+import shutil
+import owner
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "e2e"))
 import batch
@@ -35,6 +38,9 @@ def run():
     p.add_argument("--jobs", type=int, choices=range(1, 5), default=3)
     p.add_argument("--site", choices=["homes", "factory", "ranch"])
     p.add_argument("--seconds", default=11, type=int, choices=range(11, 61))
+    p.add_argument("--confirm",type=Path,metavar="PRIOR_SWEEPS",help="Opt into a simulator-only hand clearance trial")
+    p.add_argument("--mode",choices=["measured","pictures","control"],default="measured")
+    p.add_argument("--reuse",type=Path)
     a = p.parse_args()
     folder = a.out.resolve()
     refs = dict.fromkeys("ACGS", "HEAD")
@@ -43,8 +49,28 @@ def run():
         source(root, module, commit)
         if module == "DroneKit":
             instrument(root)
+        if module == "DroneExplore" and a.confirm:
+            owner.stage(root)
     compare.sources = staged
-    batch.compile_pilot(folder, refs, None)
+    if folder.exists():
+        p.error("Use a new output directory")
+    if a.reuse:
+        if not a.confirm or not (a.reuse/"sizes.json").is_file():
+            p.error("Reuse only a staged confirmation build")
+        folder.mkdir(parents=True)
+        for file in ["pilot","walls.json","refs.json"]:
+            shutil.copy2(a.reuse/file,folder/file)
+    else:
+        batch.compile_pilot(folder, refs, None)
+    if a.confirm:
+        sizes = json.dumps(owner.limits(a.confirm))
+        (folder/"sizes.json").write_text(sizes)
+        os.environ.update(TEST_CONFIRMED="yes", TEST_SIZES=sizes)
+        meta=folder/"refs.json"
+        state = json.loads(meta.read_text())
+        state["phone_scan"]="legacy" if a.mode=="control" else a.mode
+        state["test_only_confirmation"]=True
+        meta.write_text(json.dumps(state,indent=2))
     sites = [a.site] if a.site else ["homes", "factory", "ranch"]
     def trial(key):
         d = batch.fly(folder, key, a.seconds)

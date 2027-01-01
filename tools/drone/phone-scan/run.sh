@@ -27,7 +27,7 @@ let package = Package(
   ])
 SWIFT
 cp apps/ios/App/Drone/Spin{,Registration,Fit,Pictures}.swift "$src/"
-cp apps/ios/App/DroneTests/Spin{,Registration,Picture}Tests.swift tools/drone/phone-scan/{LaunchMap,Sensitivity,Diagnosis,Walk,Native}.swift "$tests/"
+cp apps/ios/App/DroneTests/Spin{,Registration,Picture}Tests.swift tools/drone/phone-scan/{LaunchMap,Sensitivity,Diagnosis,Walk,Native,Pass,Hand,Confirmation}.swift "$tests/"
 # Reuse Site.spin verbatim, including ranch walking views and the six low views.
 sim=tools/drone/sim/Sources/ScanSim
 sortie=tools/drone/e2e/Sources/Sortie
