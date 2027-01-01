@@ -148,7 +148,7 @@ def load(folder, name):
     return json.loads((folder / (name + ".json")).read_text())
 
 
-def fixture(folder, meta):
+def fixture(folder, meta, *, launch_half=1.4):
     mode = meta.get("tourRoute")
     route = load(folder, "route")
     if (
@@ -169,7 +169,9 @@ def fixture(folder, meta):
             not 0 <= i < len(path) - 1
             or not cuts(path[i], path[i + 1], box, 0.08)
             or any(cuts(a, b, box, 0) for a, b in itertools.pairwise(path))
-            or all(box[0][j] <= 1.4 and box[1][j] >= -1.4 for j in (0, 2))
+            or all(
+                box[0][j] <= launch_half and box[1][j] >= -launch_half for j in (0, 2)
+            )
         ):
             raise ValueError("Invalid nominal route encounter")
     return route

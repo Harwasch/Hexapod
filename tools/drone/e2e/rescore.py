@@ -288,7 +288,13 @@ def payload(folder):
     if "tourRoute" in outcome:
         import thin as audit
 
-        route = audit.fixture(folder, outcome)
+        # The first fixture excluded a narrower launch column. Replay its
+        # actual boxes only on those exact revisions. New audits use 1.4 m.
+        original = refs["F"] in {
+            "cdd8a4052ce03126c4f39893601de5c4082d7b6b",
+            "4f9696f8845e56ad1fb02503169320adb4e698e9",
+        }
+        route = audit.fixture(folder, outcome, launch_half=0.5 if original else 1.4)
         data["extra"].extend([o["low"], o["high"]] for o in route["objects"])
         data["stops"] = [checked_pose(p) for p in route["stops"]]
     elif (folder / "route.json").exists() or (folder / "tour-route.json").exists():

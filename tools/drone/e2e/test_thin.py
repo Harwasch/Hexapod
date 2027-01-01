@@ -159,6 +159,7 @@ def test_route_fixture_needs_the_saved_margin_encounter(tmp_path):
     path.write_text(json.dumps(record))
     with pytest.raises(ValueError, match="encounter"):
         thin.fixture(tmp_path, meta)
+    assert thin.fixture(tmp_path, meta, launch_half=0.5) == record
     first["low"][2], first["high"][2] = 2, 2.03
     for x in (1.12, 1.5):
         record["objects"][0]["low"][0] = x
