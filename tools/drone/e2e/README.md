@@ -1546,8 +1546,14 @@ only the portion of a ray inside that window. The real tracker arm has no such
 substitution. Neither arm uses a route oracle. The default guard believes 1.2 m/s².
 The brake treatments cap deceleration at 0.9, 0.84 and 0.63 m/s², the latter two
 30% below the pinned and stress references. Stick response is slowed from 75 to
-112.5 ms. The residual wind test applies 0.675 m/s after climb against a 0.45 m/s
+112.5 ms. Separately, delay-ref and delay+50 impose 350 and 525 ms of
+command transport before the actuator responds. These test the full fixed
+guard reaction allowance and 1.5 times that allowance. The normal plant
+has zero transport delay and two response filters. The residual wind test applies 0.675 m/s after climb against a 0.45 m/s
 allowance. During climb the separate 0.45 m/s unopposed draught is our choice.
 The smaller 0.08 m/s enclosed-room case is also an assumption. The direction in
-both cases is world +X. Contacts at sampled endpoints cannot establish the exact
+both cases is world +X. Both commands also sample sustained drift from 0.05 to
+0.40 m/s in 0.05 m/s increments. The contact list records the first control tick
+with zero clearance when available. Swept contact can occur between samples.
+Coverage after contact is diagnostic only. Sampled endpoints cannot establish the exact
 physical failure threshold. Reports retain all failed launches and contacts.

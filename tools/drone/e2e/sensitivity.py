@@ -32,7 +32,12 @@ def treatments(proof=False):
         # Pinned guard assumes 1.2. Also test the later 0.9 stress reference.
         "brake-30": {"brake": 0.84},
         "stress-brake-30": {"brake": 0.63},
+        # Isolate a transport delay that consumes the guard's entire
+        # reaction allowance, then one that exceeds it by half.
+        "delay-ref": {"command_delay": rows["transition_reaction"]["value"]},
+        "delay+50": {"command_delay": round(1.5 * rows["transition_reaction"]["value"], 9)},
         "wind+50": {"wind": 0.675},
+        **{f"wind-{n:02d}": {"wind": n / 100} for n in range(5, 45, 5)},
     }
 
 
@@ -45,15 +50,19 @@ def observe(folder, site, arm, case, overrides):
     if out.get("ceiling") != label or out["assumptions"]["overrides"] != overrides:
         raise ValueError(f"Wrong treatment in {folder}")
     gaps, wrong, sure, refused = [], 0, 0, 0
-    last = None
+    last = first_zero = None
     with (folder / "ticks.jsonl").open() as stream:
         for i, line in enumerate(stream):
             tick = json.loads(line)
             if tick["i"] != i or tick.get("ceiling") != label:
                 raise ValueError(f"Mixed ticks in {folder}")
             last = tick["time"]
-            if tick.get("minimum") is not None and tick["flight"] != "grounded":
+            # This running minimum also includes the final descent into landed.
+            if (tick.get("minimum") is not None and out.get("launch") is not None
+                    and last >= out["launch"]):
                 gaps.append(tick["minimum"])
+                if first_zero is None and tick["minimum"] == 0:
+                    first_zero = last
             if tick["flight"] != "grounded" and tick["reason"] not in (
                 "explorer", "grounded", "takingOff", "landed"
             ):
@@ -81,7 +90,7 @@ def observe(folder, site, arm, case, overrides):
             metrics[scope + "_" + metric] = score
     return dict(site=site, arm=arm, case=case, **metrics, refused=refused,
                 wrong=wrong, sure=sure, contact=out["contact"], minimum=min(gaps, default=None),
-                launched=out.get("launch") is not None, landed=out["landed"], seconds=last,
+                first_zero=first_zero, launched=out.get("launch") is not None, landed=out["landed"], seconds=last,
                 assumptions=out["assumptions"], reachable=out.get("reachable"))
 
 
@@ -113,6 +122,7 @@ def report(root, records):
         "Minimum hull clearance is in metres. Refusals count airborne control ticks.",
         "Wrong / sure counts fixes outside the stated position bound at exposure among locked fixes.",
         "No launch is retained as zero coverage. A missing distance is never evidence of clearance.",
+        "Coverage from a contact flight is retained for diagnosis only.",
         "The map,pose arm uses truth for mapping and pose and retains the real guard.", "",
         "| Input | Arm | Loss pp | Min m | Refusals | Contacts | Wrong / sure | Launches |",
         "|---|---|---:|---:|---:|---:|---:|---:|",
@@ -127,7 +137,9 @@ def report(root, records):
     lines += ["", "## Contacts at tested values", ""]
     for r in records:
         if r["contact"]:
-            lines.append(f"- {r['site']} {r['arm']} {r['case']} {r['assumptions']['overrides']}")
+            zero = r.get("first_zero")
+            when = "" if zero is None else f", first zero clearance at {zero:.2f} s"
+            lines.append(f"- {r['site']} {r['arm']} {r['case']} {r['assumptions']['overrides']}{when}")
     if not any(r["contact"] for r in records):
         lines.append("No contact in this sample. These runs cannot establish a safe hardware limit.")
     lines += ["", *rescore.table([

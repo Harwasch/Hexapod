@@ -19,8 +19,12 @@ def test_every_stress_has_a_matched_single_and_joint_trial(tmp_path):
         file.write_text(json.dumps(changes))
         assumptions.settings(file)
     assert cases["brake-30"]["brake"] == pytest.approx(0.7 * 1.2)
+    assert cases["delay-ref"] == {"command_delay": 0.35}
+    assert cases["delay+50"] == {"command_delay": 0.525}
     assert cases["wind+50"]["wind"] == pytest.approx(1.5 * 0.45)
     assert cases["stick_tau"]["stick_tau"] == pytest.approx(1.5 * 0.075)
+    for n in range(5, 45, 5):
+        assert sensitivity.treatments(True)[f"wind-{n:02d}"] == cases[f"wind-{n:02d}"] == {"wind": n / 100}
     assert len(sensitivity.SITES) == 12
 
 
@@ -76,3 +80,15 @@ def test_refused_ranch_has_zero_coverage_and_no_airborne_clearance(tmp_path):
     row = sensitivity.observe(tmp_path, "ranch:1", "real", "default", {})
     assert row["home_surface"] == 0
     assert row["minimum"] is None and not row["launched"]
+
+
+def test_last_grounded_tick_retains_landing_contact(tmp_path):
+    (tmp_path / "exit").write_text("0")
+    out = dict(assumptions={"overrides": {}}, coarse=0, close=0, surface=0, time=1, launch=0.25,
+               contact=True, landed=True)
+    (tmp_path / "outcome.json").write_text(json.dumps(out))
+    ticks = [dict(i=0, time=0.95, flight="landing", reason="explorer", minimum=0.002),
+             dict(i=1, time=1, flight="grounded", reason="landed", minimum=0)]
+    (tmp_path / "ticks.jsonl").write_text("\n".join(map(json.dumps, ticks)))
+    row = sensitivity.observe(tmp_path, "ranch:1", "real", "default", {})
+    assert row["minimum"] == 0 and row["first_zero"] == 1
