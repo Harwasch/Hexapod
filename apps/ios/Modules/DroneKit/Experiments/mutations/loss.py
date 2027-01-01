@@ -128,6 +128,8 @@ edit('confirmedForever','return time - last <= 2','return time - last <= (@ ? 1e
 edit('returnDrifts','return lostGround.length > 0.5','return lostGround.length > (@ ? 50 : 0.5)')
 edit('swayStill','total.z - stoodAt.z) >= 0.15','total.z - stoodAt.z) >= (@ ? 0 : 0.15)')
 edit('swayTall','holdProof = hold(at: p, error: bound,','holdProof = hold(at: p, error: bound + (@ ? doubt : 0),')
+edit('firm','lastFix - firstFix - Self.firmSeconds','lastFix - firstFix - (@ ? 0 : Self.firmSeconds)')
+edit('fastTilt','-Self.tiltRate *','-(@ ? 9 : Self.tiltRate) *')
 edit('climbAgain','return count < 2 }','return @ || count < 2 }')
 edit('gapAlarm','room = max(0.2, heightLimit)','room = @ ? readings.heightError : max(0.2, heightLimit)')
 edit('gapNoAlarm','return abs(wide) < abs(raw) ? wide : raw','return @ ? 0 : abs(wide) < abs(raw) ? wide : raw')

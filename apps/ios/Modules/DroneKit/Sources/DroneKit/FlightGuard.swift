@@ -251,6 +251,7 @@ public struct FlightGuardCore: Sendable {
       // A nil pitch leaves the last command running on the aircraft.
       if inspectionPitch == nil { result.gimbalPitch = 0 }
       else if result.gimbalPitch == nil && looks.started != nil { result.gimbalPitch = 0 }
+      if let pitch = result.gimbalPitch { result.gimbalPitch = max(pitch, tiltFloor) }
       if result.action == .land, firstLand == now, result.helpReason == nil,
         padPicture == .required, let view = landingView, let p = pose.body?.position,
         (0...1.5).contains(p.y - view.surface.centre.y) {
@@ -258,6 +259,16 @@ public struct FlightGuardCore: Sendable {
       }
     }
     return result
+  }
+
+  /// After a loss the camera stays level until the place has been held for a
+  /// second without a break. Then it tilts at 8° a second: the tracker calls
+  /// under 0.15 rad/s steady. Before the first loss there is no limit.
+  static let firmSeconds = 1.0, tiltRate = 0.14
+  private var tiltFloor: Double {
+    guard lastLoss.isFinite else { return -.infinity }
+    guard let firstFix, let lastFix else { return 0 }
+    return -Self.tiltRate * max(0, lastFix - firstFix - Self.firmSeconds)
   }
 
   private mutating func decide(now: Double, wish: FlightWish, pose: PoseEstimate,
@@ -481,7 +492,8 @@ public struct FlightGuardCore: Sendable {
         let final = wish.phase == .land || wish.phase == .done || landing != nil
           || seeking != nil || command == .stop || command == .land
         if fresh(pose.time, 0.15), let h = t.height, (1.2...2.2).contains(h),
-          (arriving || final), looks.request(time: time, position: p, final: final) {
+          // A look on the way down shows nothing. Do not spend it.
+          (arriving || final), tiltFloor <= profile.gimbalRange.lowerBound, looks.request(time: time, position: p, final: final) {
           inspectionPitch = profile.gimbalRange.lowerBound
         }
       }

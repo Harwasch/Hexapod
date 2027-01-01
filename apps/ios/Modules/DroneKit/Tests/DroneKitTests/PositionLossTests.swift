@@ -375,3 +375,34 @@ import Testing
   f.pose.state = .locked
   #expect(f.step(3.1).action == .land)
 }
+
+/// A tilt just after a re-found place loses it again. Level for one unbroken
+/// second, then slowly down. A forced landing never waits for it.
+@Test func levelCameraUntilThePlaceIsFirm() {
+  var f = Fixture()
+  f.prime()
+  f.showPad = false
+  f.wish = .init(phase: .goHome, gimbalPitch: -1.48)
+  let goal = -50 * Double.pi / 180
+  #expect(f.step(0).gimbalPitch == goal)
+  for start in [0.1, 2.0] {   // the second loss comes in the middle of the tilt
+    f.pose.state = .lost
+    #expect(f.step(start).gimbalPitch == 0)
+    f.pose.state = .locked
+    var last = 0.0
+    for tick in 1...(start < 1 ? 36 : 170) {
+      let t = Double(tick) / 20
+      let pitch = f.step(start + t).gimbalPitch ?? 9
+      if t <= 1.05 { #expect(abs(pitch) < 1e-9) }
+      #expect(pitch >= goal && pitch <= last && last - pitch <= 0.0071, "\(start) \(t) \(pitch)")
+      last = pitch
+    }
+    #expect(start < 1 ? last < -0.05 && last > -0.15 : last == goal)
+  }
+  f.pose.state = .lost
+  _ = f.step(11)
+  f.pose.state = .locked
+  f.telemetry.batteryPercent = 20
+  let forced = f.step(11.1)
+  #expect(forced.action == .land && forced.gimbalPitch != goal)
+}
