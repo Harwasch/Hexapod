@@ -306,6 +306,7 @@ actor Aircraft: Drone, DroneTracking, FlightExplorer, DroneDecoder, OpeningRefus
       route: HomeQuote(
         time: pose.time, points: [World(0, 1, 0)], travelSeconds: 1, landingSeconds: 2))
   }
+  func comeHome() {}
   func observeGuard(_ reason: FlightGuardCore.Reason, at time: Double, windAllowance: Double) {
     clock.call("heard")
     guard time == askedAt else { return }

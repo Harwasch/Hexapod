@@ -16,6 +16,7 @@ private actor Rig: Drone, DroneTracking, FlightExplorer, DroneDecoder, MissionGu
   func status() -> GuardStatus { word }
   func landHere() {}
   private(set) var home: ReturnBudget?
+  private(set) var phase: FlightWish.Phase?
   func returnBudget() -> ReturnBudget { .seconds(12) }
   private(set) var stops = 0, lands = 0, steers = 0, launches = 0, previews = 0
   private(set) var recording = false
@@ -69,6 +70,7 @@ private actor Rig: Drone, DroneTracking, FlightExplorer, DroneDecoder, MissionGu
   func land() { lands += 1 }
   func steer(_ order: FlightOrder, pose: PoseEstimate, at: Double, mark: UInt64) {
     home = order.home
+    phase = order.wish.phase
     steers += 1
   }
   func verdict() -> FlightGuardCore.Reason? { nil }
@@ -76,6 +78,8 @@ private actor Rig: Drone, DroneTracking, FlightExplorer, DroneDecoder, MissionGu
     FlightOrder(FlightWish(phase: now == nil ? .hover : .turn), space: freeSpace(), home: returnBudget())
   }
   func observeGuard(_ reason: FlightGuardCore.Reason, at time: Double, windAllowance: Double) {}
+  private(set) var calledHome = 0
+  func comeHome() { calledHome += 1 }
   func launch() async {
     launches += 1
     if released { return }
@@ -193,6 +197,53 @@ private func rigMission(
   #expect(await rig.steers == steers)
   #expect(await rig.home == .seconds(12))
   try await mission.close()
+}
+
+@Test func pauseHoversAndStillGetsHome() async throws {
+  let rig = Rig()
+  let time = FakeClock()
+  let mission = try await rigMission(rig, time: time)
+  await rig.release()
+  #expect(await mission.slide(1, shown: rig.shown))
+  var clock = 1.0
+  func look(battery: Double = 80) async throws {
+    let steers = await rig.steers
+    clock += 0.2
+    time.now.withLock { $0 = clock + 0.05 }
+    var t = sample(clock, .flying)
+    t.batteryPercent = battery
+    await mission.receive(.telemetry(t))
+    await mission.receive(unit(clock + 0.01))
+    try await eventually { await rig.steers > steers }
+  }
+  func stage() async -> DroneStage? {
+    var iterator = mission.displays.makeAsyncIterator()
+    return await iterator.next()?.display.flow.stage
+  }
+  try await look()
+  #expect(await rig.phase == .turn)
+  await mission.pause()
+  #expect(await stage() == .paused)
+  try await look()
+  #expect(await rig.phase == .hover)
+  #expect(await rig.home == .seconds(12))
+  await mission.carryOn()
+  try await look()
+  #expect(await rig.phase == .turn)
+  #expect(await rig.calledHome == 0)
+  // The pause may not eat up the way home.
+  await mission.pause()
+  try await look(battery: 21)
+  try await eventually { await rig.calledHome == 1 }
+  try await look(battery: 21)
+  // Stop is stronger than both.
+  await mission.pause()
+  mission.stop()
+  try await eventually { await rig.stops == 1 }
+  #expect(await mission.comeHome() == false)
+  await mission.carryOn()
+  #expect(await stage() == .stop)
+  #expect(await rig.calledHome == 1)
 }
 
 @Test func unprovenRealModelCannotLaunch() async throws {

@@ -63,6 +63,8 @@ enum DroneStage: String, CaseIterable, Sendable {
   case reconnecting = "Reconnecting"
   /// An earlier run of the app never saw this drone land.
   case unresolved = "Finding drone"
+  /// It hovers where a person stopped the scan for a moment.
+  case paused = "Paused"
   case home = "Returning"
   case swap = "Landed"
   case battery = "Swap battery"
@@ -76,8 +78,8 @@ enum DroneStage: String, CaseIterable, Sendable {
     case .spin, .scanning: 1
     case .space: 2
     case .searching, .confirm, .joining, .missing, .place: 3
-    case .ready, .launch, .turn, .lock, .explore, .lost, .low, .land, .stop, .home, .obstructed,
-      .held, .reconnecting, .unresolved:
+    case .ready, .launch, .turn, .lock, .explore, .lost, .low, .land, .stop, .home, .paused,
+      .obstructed, .held, .reconnecting, .unresolved:
       4
     case .swap, .battery, .copy, .wifi, .done, .retry: 5
     }
@@ -140,6 +142,7 @@ struct DroneFlow: Sendable {
   private var connected = false
   /// This run of the app has heard from the drone.
   private var met = false
+  private(set) var paused = false
   private var helpSince: Double?
   private var stuck = false
   /// Why the guard is waiting for a person, while the screen says so.
@@ -222,6 +225,22 @@ struct DroneFlow: Sendable {
     interrupted = true
     if [.lost, .low, .held].contains(stage) { stage = .stop }
     settle()
+  }
+
+  /// Flying, by a known position, with nobody and nothing already bringing it down.
+  var mayPause: Bool { !interrupted && [.turn, .lock, .explore, .home].contains(stage) }
+  var mayComeHome: Bool {
+    !interrupted && [.turn, .lock, .explore, .paused].contains(stage)
+  }
+  mutating func pause() {
+    guard mayPause else { return }
+    paused = true
+    stage = .paused
+  }
+  mutating func carryOn() {
+    guard paused else { return }
+    paused = false
+    if !interrupted { refresh(now: lastClock) }
   }
 
   private mutating func rejoined() {
@@ -330,6 +349,11 @@ struct DroneFlow: Sendable {
     }
     guard Self.fresh(lastPose, at: now), tracking != .lost else {
       stage = .lost
+      return
+    }
+    // A lost position, a low battery or a landing says more than the pause.
+    if paused {
+      stage = .paused
       return
     }
     if tracking != .locked {

@@ -83,6 +83,7 @@ public actor DroneExplorer: DroneExploring {
   private var lastPose: PoseEstimate?
   private var rejectedAt: Double?
   private var budget: Double?
+  private var homeAsked = false
   private var sinceProgress = 0.0, closest = Double.infinity
   public private(set) var homeRoute: ExplorerHomeRoute?
   public private(set) var returnSeconds = 0.0
@@ -225,6 +226,7 @@ public actor DroneExplorer: DroneExploring {
     lastOrder = nil
     returning = false
     landing = false
+    homeAsked = false
     rescanUntil = 0
     transit = nil
     deferred = DeferredDoors()
@@ -417,6 +419,10 @@ public actor DroneExplorer: DroneExploring {
   }
 
   private var passageReserve: Double { Double(crossed.count) * DoorTransit.allowance }
+
+  /// A person wants it back. From here on it does what it does with a battery that is only good for
+  /// the way home, and this flight never returns to scanning.
+  public func comeHome() { homeAsked = true }
 
   private func headHome() {
     if !returning {
@@ -791,7 +797,8 @@ public actor DroneExplorer: DroneExploring {
     }
     let reserve = max(15, 0.2 * profile.flightSeconds)
     exhaustion = min(exhaustion, now + profile.flightSeconds * percent / 100)
-    let remaining = exhaustion - now - reserve - passageReserve
+    var remaining = exhaustion - now - reserve - passageReserve
+    if homeAsked && returnSeconds.isFinite { remaining = min(remaining, returnSeconds) }
     budget = max(0, remaining)
     let age = now - min(t.receivedAt, pose.time)
     func updatePrice() {

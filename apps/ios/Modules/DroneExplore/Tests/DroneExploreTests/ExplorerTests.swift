@@ -28,8 +28,14 @@ private func checkResumeAndReturn(_ explorer: isolated DroneExplorer) throws {
   #expect(explorer.wish(pose: pose, telemetry: t, now: 3).phase == .turn)
   t.batteryPercent = 23
   #expect(explorer.wish(pose: pose, telemetry: t, now: 3.1).phase == .goHome)
+  // A person's "Come home" does the same with a full battery, and keeps doing it.
+  try explorer.begin(scan: scan, space: w.space, profile: profile, resume: saved)
+  t.batteryPercent = 90
+  #expect(explorer.wish(pose: pose, telemetry: t, now: 3).phase == .turn)
+  explorer.comeHome()
+  for now in [3.1, 3.2] { #expect(explorer.wish(pose: pose, telemetry: t, now: now).phase == .goHome) }
   pose.time = 2.5
-  #expect(explorer.wish(pose: pose, telemetry: t, now: 3.2).phase == .hover)
+  #expect(explorer.wish(pose: pose, telemetry: t, now: 3.3).phase == .hover)
   // Keep this throw out of the async expectation macro. In Swift 6.2
   // release builds ASan reports an out-of-bounds write in that expansion.
   do {

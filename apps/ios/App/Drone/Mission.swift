@@ -165,6 +165,8 @@ protocol FlightExplorer: DroneExploring {
   func order(pose: PoseEstimate, telemetry: Telemetry, now: Double?) async -> FlightOrder
   /// What the guard made of the wish asked for at exactly `time`.
   func observeGuard(_ reason: FlightGuardCore.Reason, at time: Double, windAllowance: Double) async
+  /// For the rest of this flight.
+  func comeHome() async
 }
 
 protocol MissionGuard: Sendable {
@@ -580,6 +582,41 @@ actor DroneMission {
     Task { await markStopped() }
   }
 
+  // MARK: Pause and Come home
+
+  /// Both are wishes like the explorer's own: they end the exploring, and the guard goes on deciding
+  /// every move, the reserve and any landing. Neither takes back a Stop or a landing.
+  func pause() {
+    display.flow.pause()
+    publish()
+  }
+
+  func carryOn() {
+    display.flow.carryOn()
+    publish()
+  }
+
+  /// There is no way back to scanning: on the way home the route and the battery are only good for
+  /// that. False while the drone can't be asked.
+  @discardableResult func comeHome() async -> Bool {
+    guard !cancelled.withLock({ $0 }), display.flow.mayComeHome else { return false }
+    display.flow.carryOn()
+    await explorer.comeHome()
+    publish()
+    return true
+  }
+
+  /// A pause is over while there is still time for a calm way home. Without a known way the battery
+  /// alone counts.
+  private func pausedTooLong(_ home: ReturnBudget) -> Bool {
+    guard let percent = display.flow.telemetry?.batteryPercent, percent.isFinite else { return true }
+    var left = percent - 20
+    if case .seconds(let seconds) = home, seconds.isFinite, seconds >= 0 {
+      left -= 100 * seconds / max(1, profile.flightSeconds)
+    }
+    return left * profile.flightSeconds / 100 <= 45
+  }
+
   /// The app is on screen again. The landing goes on, now with pictures of the ground.
   nonisolated func resume() { away.withLock { $0 = false } }
 
@@ -916,8 +953,9 @@ actor DroneMission {
   /// The same calls in the same order as the simulated flights in tools/drone/e2e.
   private func guide(_ observation: Observation) async {
     guard prepared else { return }
-    let asking = !cancelled.withLock({ $0 }) && observation.pose.state == .locked
-      && observation.telemetry.flight == .flying
+    // A paused explorer isn't asked, so it doesn't take the wait for a place it can't reach.
+    let asking = !cancelled.withLock({ $0 }) && !display.flow.paused
+      && observation.pose.state == .locked && observation.telemetry.flight == .flying
     let asked = asking ? clock() : nil
     let order = await plan(observation, asked: asked)
     let now = clock()
@@ -930,7 +968,9 @@ actor DroneMission {
     // Over the pad it is still on its way home, until the landing begins.
     record(observation, phase: down ? .goHome : order.wish.phase, now: now)
     let stopped = cancelled.withLock { $0 }
-    await steer(observation, stopped ? order.holding : down ? order.waiting : order)
+    let paused = display.flow.paused
+    await steer(observation, stopped || paused ? order.holding : down ? order.waiting : order)
+    if paused && !stopped && pausedTooLong(order.home) { await comeHome() }
     sendPreview(observation, now: now)
     let progress = await explorer.progress()
     if (0...1).contains(progress.coverage) { display.progress = progress }
