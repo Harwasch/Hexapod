@@ -10,6 +10,7 @@ from itertools import zip_longest
 from pathlib import Path
 
 import batch
+import wall_mode
 
 
 def lines(path):
@@ -117,6 +118,7 @@ def finish(folder, pilot, failed):
         subprocess.run([pilot, "pack", folder, archive], check=True)
     result = {
         "simulated": True,
+        "walls": wall_mode.read(folder),
         "tracker": "real DroneTracker",
         "readings": outcome["readings"],
         "seconds": outcome["time"],
@@ -149,6 +151,7 @@ def main():
     parser.add_argument("--mission", default="Do the west half of the parcel")
     parser.add_argument("--seconds", type=int, default=750)
     parser.add_argument("--film", action="store_true")
+    wall_mode.option(parser)
     args = parser.parse_args()
     if (
         not re.fullmatch(r"(home|factory|ranch):[0-9]+", args.flight)
@@ -168,6 +171,7 @@ def main():
             "ground": args.ground,
         },
         None,
+        args.walls,
     )
     story = out / "mission.json"
     with story.open("x") as f:

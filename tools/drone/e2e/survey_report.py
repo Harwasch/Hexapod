@@ -7,6 +7,7 @@ from statistics import fmean, median
 
 import losses
 import precision
+import wall_mode
 
 HEADER = "Locks | Past | Worst | Error m | Along m | Side m | Up m | Heading ° | Scale % | Pairs | Moving <30 cm | Median bound m"
 
@@ -230,7 +231,9 @@ def score(folder, pairing=None):
                 )
             )
         detail.append("")
-    (folder / "survey.md").write_text("\n".join(detail))
+    (folder / "survey.md").write_text(
+        wall_mode.label("\n".join(detail), wall_mode.read(folder))
+    )
     values = [
         f"[{folder.name}]({folder.name}/survey.md)",
         outcome["shape"],
@@ -320,7 +323,7 @@ def report(out, keys):
             ]
         )
         parts[4:4] = panel
-    text = "\n".join(parts)
+    text = wall_mode.label("\n".join(parts), wall_mode.read(out))
     (out / "summary.md").write_text(text)
     print(text)
     return bool(failed)

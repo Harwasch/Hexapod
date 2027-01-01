@@ -6,6 +6,8 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
+import wall_mode
+
 
 def registered(t):
     stamp = t.get("viewTime")
@@ -233,7 +235,9 @@ def replay(root):
             end.finish(result)
     if not flights:
         raise ValueError("No guarded traces")
-    return "\n".join(tables(flights))
+    return wall_mode.label(
+        "\n".join(tables(flights)), wall_mode.common(root / name for name in flights)
+    )
 
 
 if __name__ == "__main__":

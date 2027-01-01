@@ -6,6 +6,8 @@ import statistics
 import sys
 from pathlib import Path
 
+import wall_mode
+
 
 def load(root):
     refs = json.loads((root / "refs.json").read_text())
@@ -63,21 +65,26 @@ def compare(best, trial):
 
 
 def main():
+    kind = wall_mode.common(Path(p) for p in sys.argv[1:])
     before, after = (load(Path(p)) for p in sys.argv[1:])
     if any(before[0][k] != after[0][k] for k in "ACSF"):
         sys.exit("Expected matched guard, tracker, simulator and harness revisions")
     metrics, changes, unsafe = compare(before[1], after[1])
     median, current, minimum, worst = metrics
-    print(
+
+    def show(*args):
+        print(*args, "· walls", kind)
+
+    show(
         f"Simulated · real tracker 70fe4e803 · realistic readings · {before[0]['G'][:9]} → {after[0]['G'][:9]}"
     )
-    print(f"Coarse median (real tracker) {median:.3f}% → {current:.3f}%")
-    print(f"Coarse minimum (real tracker) {minimum:.3f}% → {worst:.3f}%")
-    print("Coarse Δ pp, homes 1–8 (real tracker)", *(f"{x:+.3f}" for x in changes))
-    print("Safety failures or unverified flights", unsafe)
+    show(f"Coarse median (real tracker) {median:.3f}% → {current:.3f}%")
+    show(f"Coarse minimum (real tracker) {minimum:.3f}% → {worst:.3f}%")
+    show("Coarse Δ pp, homes 1–8 (real tracker)", *(f"{x:+.3f}" for x in changes))
+    show("Safety failures or unverified flights", unsafe)
     if unsafe or current < median or worst < minimum:
         sys.exit("Reject")
-    print("Review all eight pairs before joining any change")
+    show("Review all eight pairs before joining any change")
 
 
 if __name__ == "__main__":

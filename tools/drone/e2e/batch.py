@@ -22,6 +22,7 @@ import doors
 import ends
 import losses
 import precision
+import wall_mode
 
 HERE = Path(__file__).resolve().parent
 os.chdir(HERE.parents[2])
@@ -42,18 +43,20 @@ def in_docker(image, bin_dir, mounts):
     os.environ["PATH"] = f"{bin_dir}:{os.environ['PATH']}"
 
 
-def compile_pilot(out, refs, image):
-    from compare import build, prepare, revision, simulator_ref, sources
+def compile_pilot(out, refs, image, walls="same"):
+    from compare import build, check_walls, prepare, revision, simulator_ref, sources
 
     refs = {key: revision(value) for key, value in refs.items() if value is not None}
     refs["F"] = revision("HEAD")
     refs["S"] = simulator_ref(refs["A"], refs["S"])
+    check_walls(refs["S"], walls)
+    out.mkdir(parents=True, exist_ok=True)
+    wall_mode.record(out, walls)
     old = out / "refs.json"
     if (out / "pilot").exists():
         if json.loads(old.read_text()) != refs:
             sys.exit(f"{out} holds other commits. Use a new directory.")
         return
-    out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="batch-") as temp:
         if image:
             in_docker(image, Path(temp) / "bin", [os.getcwd(), temp, out])
@@ -82,6 +85,7 @@ def fly(out, key, seconds, readings="realistic", *, story=None, layout=1, owner=
     folder = out / f"{site}-{seed}"
     if folder.exists() and (story or (folder / "scene.json").exists()):
         raise ValueError("Use a fresh directory for a recorded flight")
+    walls = wall_mode.read(out)
     script = folder / "owner.json"
     if owner and (
         story or survey or site not in {"home", "homes", "doorway", "lowlight", "glass"}
@@ -90,6 +94,7 @@ def fly(out, key, seconds, readings="realistic", *, story=None, layout=1, owner=
     if (folder / "outcome.json").exists():
         if (json.loads(script.read_text()) if script.exists() else None) != owner:
             raise ValueError("Use a fresh directory for a different owner")
+        wall_mode.record(folder, walls)
         old = json.loads((folder / "outcome.json").read_text())
         if old.get("readings", "perfect-readings") != readings:
             raise ValueError("Use a fresh directory for different readings")
@@ -98,8 +103,10 @@ def fly(out, key, seconds, readings="realistic", *, story=None, layout=1, owner=
         return folder
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir()
+    wall_mode.record(folder, walls)
     env = dict(
         os.environ,
+        SORTIE_WALLS=walls,
         DRONE_READINGS=readings,
         SORTIE_DIRECTION="1",
         SORTIE_CUE=site.partition("-")[2] if site.startswith("survey-") else "none",
@@ -137,7 +144,7 @@ def fly(out, key, seconds, readings="realistic", *, story=None, layout=1, owner=
             stderr=log,
             check=False,
         ).returncode
-    print("ended", folder.name, code, flush=True)
+    print("ended", folder.name, code, "walls", walls, flush=True)
     return folder
 
 
@@ -231,6 +238,14 @@ def score(folder):
 
 
 def report(out, keys, stall):
+    kind = wall_mode.common(
+        [out]
+        + [
+            out / key.replace(":", "-")
+            for key in keys
+            if (out / key.replace(":", "-")).exists()
+        ]
+    )
     if all(
         key.partition(":")[0] in ("survey", "survey-camera", "survey-gps", "straight")
         for key in keys
@@ -349,8 +364,9 @@ def report(out, keys, stall):
         + (", ".join(stalled) or "none"),
         "",
     ]
-    (out / "summary.md").write_text("\n".join(lines))
-    print("\n".join(lines))
+    text = wall_mode.label("\n".join(lines), kind)
+    (out / "summary.md").write_text(text)
+    print(text)
     return bool(failed or stalled or parked or slow or inaccurate)
 
 
@@ -389,6 +405,7 @@ def main():
         choices=["realistic", "missing", "zero", "wrong", "perfect-readings"],
         default="realistic",
     )
+    wall_mode.option(parser)
     args = parser.parse_args()
     keys = []
     for item in args.flights:
@@ -433,7 +450,7 @@ def main():
     refs = {key: getattr(args, key) for key in (*"ACGS", "ground")}
     if args.owner:
         refs["doors"] = args.G
-    compile_pilot(out, refs, args.docker)
+    compile_pilot(out, refs, args.docker, args.walls)
     with ThreadPoolExecutor(args.jobs) as pool:
         list(
             pool.map(

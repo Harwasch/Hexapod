@@ -16,6 +16,7 @@ from collections import Counter
 from functools import cache
 from pathlib import Path
 
+import wall_mode
 from evidence import EFFECTS, PASSAGES, controls, fmt, passage_stats, rows
 from loss import LABELS, annotate, features, launch_report, loss_image, sampled
 from refusals import compare_table
@@ -180,6 +181,15 @@ def aircraft(root):
     sensor_file(source.parent / bridge, root / bridge)
 
 
+def check_walls(simulator, kind):
+    if kind == "own" and b"public enum WallTextures:" not in source(
+        simulator, "DroneKit/Sources/Simulated/World.swift"
+    ):
+        raise ValueError(
+            "Use --simulator " + wall_mode.SIMULATOR[:9] + " for --walls own"
+        )
+
+
 def simulator_ref(guard, simulator):
     """Resolve the legacy pairing explicitly and report its actual physics."""
     tree = f"{MODULES}/DroneKit/Sources"
@@ -320,6 +330,8 @@ def build(work, tracker, explorer, output, guard=None, *, ground=None, owner=Fal
     if ground is None and (root / "DroneTrack/LandingHistory.swift").exists():
         ground = tracker
     flags = wire(root, ground)
+    if "public enum WallTextures:" in (root / "DroneSimulated/World.swift").read_text():
+        flags.extend(["-Xswiftc", "-DSORTIE_WALLS"])
     if owner:
         flags += openings(root, explorer)
     with (output / "build.log").open("w") as log:
@@ -511,6 +523,7 @@ def main():
         action="store_true",
         help="omit camera ablations in both arms, preserving full camera simulation",
     )
+    wall_mode.option(parser)
     args = parser.parse_args()
     if not 0 <= args.seed < 2**64:
         parser.error("Seed must be an unsigned 64-bit integer")
@@ -555,6 +568,9 @@ def main():
                 "",
             ]
         )
+    check_walls(simulator, args.walls)
+    os.environ["SORTIE_WALLS"] = args.walls
+    wall_mode.record(out, args.walls)
     measurements = []
     with tempfile.TemporaryDirectory(prefix="compare-") as temp:
         work = Path(temp)
@@ -620,7 +636,7 @@ def main():
             "",
         ]
     )
-    report = "\n".join(lines)
+    report = wall_mode.label("\n".join(lines), args.walls)
     (out / "comparison.md").write_text(report)
     print(report)
 

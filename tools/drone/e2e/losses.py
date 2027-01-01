@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import doors
+import wall_mode
 from ends import registered
 
 
@@ -340,7 +341,7 @@ def replay(out, *, enforce=False):
         ):
             raise ValueError("Expected real tracker")
         results[folder.name] = analyze(folder)
-    text = "\n".join(tables(results))
+    text = wall_mode.label("\n".join(tables(results)), wall_mode.common(folders))
     if folders == [out]:
         text = text.replace(f"]({out.name}/", "](")
     (out / "losses.md").write_text(text)

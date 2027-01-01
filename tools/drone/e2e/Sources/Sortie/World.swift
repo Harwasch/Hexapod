@@ -15,7 +15,7 @@ extension SpinScan {
 }
 
 struct Site {
-  let world: SimulatedWorld
+  private(set) var world: SimulatedWorld
   let passage: Passage?
   // The spin frame has no geodetic reference. The simulated compass puts the
   // east-west boundary of the south pasture through the east barn approach.
@@ -48,6 +48,17 @@ struct Site {
       guard let fixture else { throw DroneFailure.refused("Unknown site") }
       world = fixture
     }
+    let texture = ProcessInfo.processInfo.environment["SORTIE_WALLS"] ?? "same"
+    #if SORTIE_WALLS
+      guard let selected = SimulatedWorld.WallTextures(rawValue: texture) else {
+        throw DroneFailure.refused("Unknown surface treatment")
+      }
+      world.walls = selected
+    #else
+      guard texture == "same" else {
+        throw DroneFailure.refused("Simulator lacks independent walls")
+      }
+    #endif
     lot = AreaProposal(
       id: "lot", name: name.capitalized, source: .parcel,
       outline: world.space.outline, error: 0.1)
