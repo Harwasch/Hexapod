@@ -137,7 +137,7 @@
             }
           }
           if stage.needsStop && stage != .launch && preview?.offline != true
-            && console.display.offer == nil
+            && console.display.offer == nil && console.display.clear == nil && preview != .blocked
           {
             feed(size, small)
           }
@@ -178,7 +178,17 @@
             if stage.needsStop {
               VStack(spacing: 0) {
                 // Before a question: that one ends with the landing anyway.
-                if console.display.line == .below {
+                if let question = console.display.clear {
+                  ClearToLand(small: small) {
+                    impact(.medium)
+                    console.clearToLand(question)
+                  } wait: {
+                    impact(.light)
+                    console.waitToLand(question)
+                  }
+                } else if preview == .blocked {
+                  ClearToLand(small: small) { previewLand() } wait: {}
+                } else if console.display.line == .below {
                   KeepBelowClear(small: small)
                 } else if let offer = console.display.offer, console.desk == nil {
                   LiveQuestion(console: console, offer: offer, small: small).id(offer.question.id)
@@ -242,6 +252,13 @@
         impact(.heavy)
         // The stage changes at the same moment, and its name must not cut this off.
         var words = AttributedString(value.rawValue)
+        words.accessibilitySpeechAnnouncementPriority = .high
+        AccessibilityNotification.Announcement(words).post()
+      }
+      .onChange(of: console.display.clear) { _, value in
+        guard let value, value.first else { return }
+        impact(.heavy)
+        var words = AttributedString(ClearToLand.question)
         words.accessibilitySpeechAnnouncementPriority = .high
         AccessibilityNotification.Announcement(words).post()
       }
@@ -325,7 +342,7 @@
         let shift = returning ? dz * sin(yaw) * scale * 0.47 * pullback / w : 0
         let x = preview == .blocked ? 0.34 : 0.5 - 0.065 * follow + shift
         let y = preview == .blocked ? 0.39 : 0.51 - 0.052 * follow - min(0.065, distance * 0.06)
-        let lift = console.display.offer == nil ? 0 : (h < 730 ? 0.18 : 0.104)
+        let lift = console.display.offer == nil && console.display.clear == nil ? 0 : (h < 730 ? 0.18 : 0.104)
         return RoomViewpoint(
           size: size, centre: focus, sampleScale: scale, yaw: yaw,
           overhead: false, fraction: fill, pitch: tilt, anchor: PlanPoint(x, y - lift))
@@ -570,15 +587,7 @@
     @ViewBuilder private var controls: some View {
       if stage.needsStop {
         if previewStage == nil && !console.isFixture {
-          if stage.offersLandHere {
-            Button {
-              impact(.medium)
-              console.landHere()
-            } label: {
-              Text("Land here")
-            }.buttonStyle(MissionButton(primary: false)).padding(.bottom, 75)
-              .accessibilityIdentifier("drone.landHere")
-          } else if stage == .reconnecting || stage == .unresolved {
+          if stage == .reconnecting || stage == .unresolved {
             Button {
               impact(.medium)
               console.confirmGround()
@@ -588,16 +597,12 @@
               .accessibilityIdentifier("drone.onGround")
           }
         }
-        if preview == .blocked || preview == .unknown {
+        if preview == .unknown {
           Button {
-            if preview == .unknown {
-              preview = .reconnect
-              entered = console.tick
-            } else {
-              previewLand()
-            }
+            preview = .reconnect
+            entered = console.tick
           } label: {
-            Text(preview == .unknown ? "Reconnect" : "Land here")
+            Text("Reconnect")
           }.buttonStyle(MissionButton(primary: false)).padding(.bottom, 75)
         }
         Button {
@@ -742,6 +747,39 @@
         .background(HexStyle.ink, in: RoundedRectangle(cornerRadius: HexStyle.large))
         .padding(.bottom, small ? 6 : 10)
         .allowsHitTesting(false).accessibilityIdentifier("drone.notice")
+    }
+  }
+
+  /// Asked of whoever stands by the drone, so it reads from a few metres like "Keep below clear".
+  struct ClearToLand: View {
+    static let question = "Clear to land?"
+    let small: Bool
+    let clear: () -> Void
+    let wait: () -> Void
+    var body: some View {
+      VStack(spacing: small ? 8 : 14) {
+        Text(Self.question)
+          .font(.custom("InstrumentSans-SemiBold", fixedSize: small ? 42 : 52))
+          .lineLimit(1).minimumScaleFactor(0.6).accessibilityIdentifier("drone.clear")
+        HStack(spacing: 10) {
+          Button(action: clear) {
+            label("Clear").foregroundStyle(HexStyle.bg).frame(maxWidth: .infinity)
+              .background(HexStyle.ink, in: RoundedRectangle(cornerRadius: HexStyle.small))
+          }.accessibilityIdentifier("drone.clear.yes")
+          Button(action: wait) {
+            label("Wait").frame(width: small ? 96 : 116)
+              .background(HexStyle.line, in: RoundedRectangle(cornerRadius: HexStyle.small))
+          }.accessibilityIdentifier("drone.clear.wait")
+        }
+      }.foregroundStyle(HexStyle.ink).padding(small ? 10 : 14).frame(maxWidth: .infinity)
+        .background(HexStyle.up.opacity(0.96), in: RoundedRectangle(cornerRadius: HexStyle.large))
+        .overlay(
+          RoundedRectangle(cornerRadius: HexStyle.large).strokeBorder(HexStyle.ink.opacity(0.14)))
+        .padding(.bottom, small ? 6 : 10)
+    }
+    private func label(_ text: String) -> some View {
+      Text(text).font(.custom("InstrumentSans-SemiBold", fixedSize: small ? 24 : 30)).lineLimit(1)
+        .frame(minHeight: small ? 60 : 76)
     }
   }
 

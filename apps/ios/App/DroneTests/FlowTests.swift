@@ -190,7 +190,7 @@ func placedFlow() -> DroneFlow {
     f.receive(sample(now, .flying), now: now)
     f.heed(landing: false, help: .wayBack, now: now)
   }
-  #expect(f.stage == .held && f.stage.needsStop && f.stage.offersLandHere)
+  #expect(f.stage == .held && f.stage.needsStop && f.stage.waitsForPerson)
   #expect(f.title == "Finding the way back")
   // The guard found a way: the flight goes on as if nothing happened.
   f.heed(landing: false, help: nil, now: 2.7)
@@ -286,6 +286,87 @@ private struct NoUDP: Neo2UDP {
   #expect(line.shown == nil)
 }
 
+private func over(
+  _ x: Double?, wanted: Bool = true, low: Bool = false, stops: Int = 0
+) -> LandingCheck.Sight {
+  LandingCheck.Sight(wanted: wanted, low: low, place: x.map { World($0, 1, 0) }, stops: stops)
+}
+
+@Test func aTapCountsOnceForOneMomentAndOnePlace() throws {
+  var start = LandingCheck()
+  start.look(over(0), now: 10)
+  let asked = try #require(start.question)
+  #expect(asked.first)
+  /// Whether a tap counts that arrives at `now` over `sight`.
+  func tap(_ sight: LandingCheck.Sight, pressed: Double, now: Double? = nil) -> Bool {
+    var check = start
+    let first = check.clear(asked, pressed: pressed, sight, now: now ?? pressed)
+    let second = check.clear(asked, pressed: pressed, sight, now: now ?? pressed)
+    #expect(!second)
+    return first
+  }
+  let good = tap(over(0.2), pressed: 12)
+  #expect(good)
+  // Given in advance, before anyone can have looked.
+  let early = tap(over(0), pressed: 10.3)
+  #expect(!early)
+  let slow = tap(over(0), pressed: 12, now: 13.1)
+  let future = tap(over(0), pressed: 12, now: 11.9)
+  let old = tap(over(0), pressed: 20.1)
+  #expect(!slow && !future && !old)
+  let elsewhere = tap(over(0.4), pressed: 12)
+  let lost = tap(over(nil), pressed: 12)
+  let stopped = tap(over(0, stops: 1), pressed: 12)
+  let gone = tap(over(0, wanted: false), pressed: 12)
+  #expect(!elsewhere && !lost && !stopped && !gone)
+}
+
+@Test func aYesIsNotKeptForTheNextQuestion() throws {
+  var check = LandingCheck()
+  check.look(over(0), now: 10)
+  let first = try #require(check.question)
+  let taken = check.clear(first, pressed: 11, over(0), now: 11)
+  #expect(taken)
+  // Time to start coming down before anything is asked again.
+  check.look(over(0), now: 13.9)
+  #expect(check.question == nil)
+  check.look(over(0), now: 14)
+  let second = try #require(check.question)
+  #expect(second != first && second.first)
+  let again = check.clear(first, pressed: 14.6, over(0), now: 14.6)
+  #expect(!again && check.question == second)
+}
+
+@Test func aQuestionRenewsInPlaceAndMovesWithTheDrone() throws {
+  var check = LandingCheck()
+  check.look(over(0), now: 10)
+  let first = try #require(check.question)
+  check.look(over(0), now: 20)
+  #expect(check.question == first)
+  check.look(over(0), now: 20.1)
+  let renewed = try #require(check.question)
+  #expect(renewed != first && !renewed.first)
+  // The words never left the screen, so this tap is not too early.
+  let taken = check.clear(renewed, pressed: 20.2, over(0), now: 20.2)
+  #expect(taken)
+  var moved = LandingCheck()
+  moved.look(over(0), now: 10)
+  moved.look(over(1), now: 12)
+  let there = try #require(moved.question)
+  let hasty = moved.clear(there, pressed: 12.2, over(1), now: 12.2)
+  #expect(!hasty && there != first)
+}
+
+@Test func aDroneThatAsksJustAboveTheGroundNeedsNoPosition() throws {
+  var check = LandingCheck()
+  check.look(over(nil), now: 10)
+  #expect(check.question == nil)
+  check.look(over(nil, low: true), now: 10)
+  let question = try #require(check.question)
+  let taken = check.clear(question, pressed: 11, over(nil, low: true), now: 11)
+  #expect(taken)
+}
+
 @Test func oneLineAboutTheGroundIsEnough() {
   var display = MissionDisplay(flow: .unresolved(leg: 0))
   display.notice = .below
@@ -299,6 +380,9 @@ private struct NoUDP: Neo2UDP {
   #expect(heard)
   for t in [2.0, 2.3, 2.5] { display.flow.heed(landing: true, help: .below, now: t) }
   #expect(display.flow.title == "Not clear below")
+  // A landing that asks nobody still warns. The question takes the place of the line.
+  #expect(display.line == .below)
+  display.clear = LandingQuestion(id: 1, first: true)
   #expect(display.line == nil && display.notice == .below)
 }
 

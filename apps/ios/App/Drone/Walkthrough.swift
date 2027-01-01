@@ -26,6 +26,27 @@
     private(set) var offer: FlightOffer?
     private(set) var note: DoorNote?
     private var said = 0.0
+    /// Comes home and asks whether the ground is clear.
+    var land = false
+    private(set) var clear: LandingQuestion?
+    private var again = 0.0
+
+    private mutating func approach() {
+      if land, flow.stage == .explore, elapsed >= 1.5 {
+        sample(.flying, phase: .goHome)
+        elapsed = 0
+      }
+      guard land, flow.stage == .home else { return clear = nil }
+      if clear == nil && time >= again { clear = LandingQuestion(id: 1, first: again == 0) }
+    }
+    mutating func answerLanding(_ yes: Bool) {
+      guard clear != nil else { return }
+      clear = nil
+      again = time + LandingCheck.pause
+      guard yes else { return }
+      sample(.landing)
+      elapsed = 0
+    }
     private var room = false
 
     private mutating func see() {
@@ -117,6 +138,7 @@
       time += seconds
       see()
       settle()
+      approach()
       let previous = flow.stage
       func finished(_ duration: Double) -> Bool { elapsed >= duration }
       switch previous {

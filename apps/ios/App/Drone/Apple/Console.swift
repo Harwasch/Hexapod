@@ -115,6 +115,7 @@
         demo.miss = arguments.contains("--drone-miss")
         demo.lose = arguments.contains("--drone-lose")
         demo.door = arguments.contains("--drone-door")
+        demo.land = arguments.contains("--drone-land")
         display.progress.coverage = demo.coverage
       }
     #endif
@@ -156,6 +157,7 @@
         display.notice = demo.notice
         if display.offer?.question.id != demo.offer?.question.id { display.offer = demo.offer }
         display.door = demo.note
+        display.clear = demo.clear
         display.leftOver = demo.leftOver
         display.progress.coverage = demo.coverage
         display.body = Pose(position: demo.body, rotation: SIMD4(0, 0, 0, 1))
@@ -179,10 +181,30 @@
       #endif
     }
 
-    /// The person looked: the drone may come down where it is. One press, one landing.
-    func landHere() {
-      guard stage.offersLandHere, let mission else { return }
-      Task { await mission.landHere() }
+    /// The person looked: the ground under the drone is free. `question` is the one on the screen.
+    func clearToLand(_ question: LandingQuestion) {
+      let pressed = ProcessInfo.processInfo.systemUptime
+      #if DEBUG
+        if isFixture {
+          demo.answerLanding(true)
+          reflect()
+          return
+        }
+      #endif
+      guard let mission else { return }
+      Task { await mission.clearToLand(question, pressed: pressed) }
+    }
+
+    func waitToLand(_ question: LandingQuestion) {
+      #if DEBUG
+        if isFixture {
+          demo.answerLanding(false)
+          reflect()
+          return
+        }
+      #endif
+      guard let mission else { return }
+      Task { await mission.waitToLand(question) }
     }
 
     /// The person has the drone in hand, or sees it on the ground, and it no longer answers.
@@ -290,7 +312,8 @@
 
     /// Ask each question once out loud, then listen until it is gone.
     private func attend() {
-      let offer = display.offer
+      // A "yes" into the room must not be heard while the other question is about the ground.
+      let offer = display.clear == nil ? display.offer : nil
       guard offer?.question.id != asking else { return }
       quiet()
       asking = offer?.question.id

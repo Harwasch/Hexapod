@@ -18,6 +18,29 @@ import Testing
 }
 
 #if DEBUG
+  @Test func theRehearsedLandingAsksFirst() {
+    var demo = DroneWalkthrough()
+    demo.land = true
+    demo.action()
+    demo.advance(4.3)
+    for _ in 0..<3 {
+      demo.action()
+      demo.advance(2)
+    }
+    demo.action()
+    for _ in 0..<4 { demo.advance(2) }
+    #expect(demo.flow.stage == .home && demo.clear?.first == true)
+    demo.answerLanding(false)
+    demo.advance(4)
+    #expect(demo.flow.stage == .home && demo.clear == nil)
+    demo.advance(1.1)
+    #expect(demo.clear?.first == false)
+    demo.answerLanding(true)
+    #expect(demo.flow.stage == .land && demo.clear == nil)
+    demo.advance(3)
+    #expect(demo.flow.stage == .swap)
+  }
+
   @Test func rehearsal() {
     var demo = DroneWalkthrough()
     demo.action()

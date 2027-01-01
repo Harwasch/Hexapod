@@ -119,6 +119,13 @@ final class FlightOrder: Sendable {
   init(_ wish: FlightWish, space: any FreeSpace, home: ReturnBudget, route: HomeQuote? = nil) {
     (self.wish, self.space, self.home, self.route) = (wish, space, home, route)
   }
+  /// The explorer wants to come down. The guard would take that wish for the landing itself, so it
+  /// gets this until a person has said that the ground is clear. The camera goes on looking down.
+  var waiting: FlightOrder {
+    FlightOrder(
+      FlightWish(phase: .hover, gimbalPitch: wish.gimbalPitch), space: space, home: home,
+      route: route)
+  }
   /// After Stop the guard still needs the ground below and the way home, but no more wishes.
   var holding: FlightOrder {
     FlightOrder(FlightWish(phase: .hover), space: space, home: home)
@@ -148,7 +155,7 @@ protocol MissionGuard: Sendable {
   /// Waits for the decision on the last `steer`. Nil when there is none.
   func verdict() async -> FlightGuardCore.Reason?
   func status() async -> GuardStatus
-  /// One press of a person who looked at the ground.
+  /// One tap on "Clear to land?". It is used up by this one call.
   func landHere() async
   func launch() async throws
   func stop() async
@@ -195,15 +202,17 @@ struct MissionDisplay: Sendable {
   var missing = [String]()
   /// Names of ground it saw and could not get into.
   var closed = [String]()
+  /// "Clear to land?", while a tap on it would count.
+  var clear: LandingQuestion?
   /// The yes to a door, while there is something to say about it.
   var door: DoorNote?
   /// After landing: where to carry the drone next.
   var leftOver = [LeftOver]()
   /// Said and felt once, when it comes up.
   var notice: FlightNotice?
-  /// The same, unless the words over the flight already say it.
+  /// The same, except while the question about that ground is there.
   var line: FlightNotice? {
-    notice == .below && flow.title == FlightHelp.below.rawValue ? nil : notice
+    notice == .below && clear != nil ? nil : notice
   }
   var next: FlightPlan?
 }
@@ -257,6 +266,13 @@ actor DroneMission {
   private var shownAt = -Double.infinity
   private var approvedAt: Double?
   private let cancelled = Mutex(false)
+  /// Every press of Stop, counted at the press: it takes back the question that was open.
+  private let stops = Mutex(0)
+  private var landing = LandingCheck()
+  /// When the explorer last wanted to come down. It asks for that on and off while over the pad.
+  private var wantedDown = -Double.infinity
+  /// The guard is landing already, whoever wanted it.
+  private var guardLands = false
   /// iOS stops the video decoder off screen, so pictures from then on prove nothing.
   private let away = Mutex(false)
   private let output: AsyncStream<MissionSnapshot>.Continuation
@@ -509,6 +525,7 @@ actor DroneMission {
   }
 
   nonisolated func stop(background: Bool = false) {
+    stops.withLock { $0 += 1 }
     cancelled.withLock { $0 = true }
     if background { away.withLock { $0 = true } }
     Task.detached(priority: .high) { [safety] in
@@ -520,12 +537,51 @@ actor DroneMission {
   /// The app is on screen again. The landing goes on, now with pictures of the ground.
   nonisolated func resume() { away.withLock { $0 = false } }
 
-  /// Only while the guard waits for help, and only from a person's press.
-  @discardableResult func landHere() async -> Bool {
-    guard display.flow.stage.offersLandHere else { return false }
+  // MARK: Clear to land?
+
+  /// The one way a person's word on the ground gets to the guard. `question` is the one that was on
+  /// the screen under the finger, `pressed` the moment of the tap on this mission's clock.
+  @discardableResult func clearToLand(_ question: LandingQuestion, pressed: Double) async -> Bool {
+    guard accepts(question, pressed) else {
+      publish()
+      return false
+    }
     cancelled.withLock { $0 = true }
+    publish()
     await safety.landHere()
     return true
+  }
+
+  func waitToLand(_ question: LandingQuestion) {
+    landing.wait(question, now: clock())
+    publish()
+  }
+
+  private func accepts(_ question: LandingQuestion, _ pressed: Double) -> Bool {
+    let now = clock()
+    let seen = sight(now)
+    return landing.clear(question, pressed: pressed, seen, now: now)
+  }
+
+  private func sight(_ now: Double) -> LandingCheck.Sight {
+    let t = display.flow.telemetry
+    let heard = t.map { DroneFlow.fresh($0.receivedAt, at: now) } == true
+    // A landing the guard has begun by itself waits for nobody. It asks only if it gets stuck.
+    let finished = hasStarted && !guardLands && !cancelled.withLock { $0 }
+      && t?.flight == .flying && now - wantedDown <= 3
+    return LandingCheck.Sight(
+      wanted: heard && !away.withLock { $0 }
+        && (finished || display.flow.stage.waitsForPerson),
+      low: t?.confirmationRequestedAt.map { DroneFlow.fresh($0, at: now) } == true,
+      place: latest.flatMap { DroneFlow.fresh($0.frame.time, at: now) ? $0.body : nil },
+      stops: stops.withLock { $0 })
+  }
+
+  /// Whether the screen has to change.
+  private func lookDown(_ now: Double) -> Bool {
+    let seen = sight(now)
+    landing.look(seen, now: now)
+    return display.clear != landing.question
   }
 
   /// For a drone that cannot answer any more. Someone has seen it on the ground.
@@ -581,6 +637,7 @@ actor DroneMission {
       asked = nil
     }
     display.canLaunch = launchable(at: now)
+    if lookDown(now) { display.clear = landing.question }
     display.notice = notice.shown
     // What became of a door has no place over a landing.
     if display.door != nil && !flying { display.door = nil }
@@ -601,7 +658,9 @@ actor DroneMission {
       display.picture = nil
       display.body = nil
       publish()
-    } else if display.flow.stage != previous || display.notice != notice.shown || display.canLaunch {
+    } else if display.flow.stage != previous || display.notice != notice.shown || display.canLaunch
+      || lookDown(now)
+    {
       publish()
     }
   }
@@ -611,6 +670,7 @@ actor DroneMission {
     guard display.flow.stage.needsStop else { return }
     let status = await safety.status()
     let now = clock()
+    guardLands = status.landing
     notice.hear(status, now: now)
     if status.landed && display.flow.landed(now: now) {
       await finish()
@@ -755,9 +815,12 @@ actor DroneMission {
       DroneFlow.fresh(observation.telemetry.receivedAt, at: now)
     else { return }
     latest = observation
-    record(observation, phase: order.wish.phase, now: now)
+    let down = order.wish.phase == .land || order.wish.phase == .done
+    if down { wantedDown = now }
+    // Over the pad it is still on its way home, until the landing begins.
+    record(observation, phase: down ? .goHome : order.wish.phase, now: now)
     let stopped = cancelled.withLock { $0 }
-    await steer(observation, stopped ? order.holding : order)
+    await steer(observation, stopped ? order.holding : down ? order.waiting : order)
     sendPreview(observation, now: now)
     let progress = await explorer.progress()
     if (0...1).contains(progress.coverage) { display.progress = progress }

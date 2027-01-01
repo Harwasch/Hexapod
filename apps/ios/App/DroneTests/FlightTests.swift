@@ -89,6 +89,7 @@ actor CoreGuard: MissionGuard {
     clock.call("steer")
     marks.append((at, mark))
     quote = order.route
+    phases.insert(order.wish.phase)
     (self.wish, self.pose, self.space, self.home) = (order.wish, pose, order.space, order.home)
     (pictureAt, appAt) = (at, clock.now)
     if !running && telemetry.flight == .grounded && decision?.landed != true { _ = decide(.none) }
@@ -104,7 +105,13 @@ actor CoreGuard: MissionGuard {
   }
   func stop() async { await run(.stop) }
   func land() async { await run(.land) }
-  func landHere() async { await run(.landHere) }
+  /// A person's words about the ground, and the wishes the guard was given.
+  private(set) var heres = 0
+  private(set) var phases = Set<FlightWish.Phase>()
+  func landHere() async {
+    heres += 1
+    await run(.landHere)
+  }
   func tick() async { if running { await run(.none) } }
   func setRecording(_ on: Bool) {}
   private var notice: FlightNotice?
@@ -169,6 +176,11 @@ actor Aircraft: Drone, DroneTracking, FlightExplorer, DroneDecoder, OpeningRefus
   func fly() { flight = .flying }
   func ground() { flight = .grounded }
   func cover() { clear = false }
+  private var finished = false
+  /// The explorer has nothing left to do but to come down.
+  func finish() { finished = true }
+  private var charge = 90.0
+  func drain(to percent: Double) { charge = percent }
   private var frozen = false
   private var light = UInt8(10)
   /// The camera repeats its last picture, each time as a new one.
@@ -214,7 +226,7 @@ actor Aircraft: Drone, DroneTracking, FlightExplorer, DroneDecoder, OpeningRefus
     output?.yield(
       .telemetry(
         Telemetry(
-          receivedAt: now, flight: state, motorsOn: up, batteryPercent: 90, height: up ? 1 : 0,
+          receivedAt: now, flight: state, motorsOn: up, batteryPercent: charge, height: up ? 1 : 0,
           velocity: .zero, attitude: .zero)))
     output?.yield(
       .video(VideoUnit(codec: .hevc, receivedAt: now, keyframe: true, annexB: Data([1]))))
@@ -299,7 +311,8 @@ actor Aircraft: Drone, DroneTracking, FlightExplorer, DroneDecoder, OpeningRefus
     refused = reason != .explorer
   }
   func wish(pose: PoseEstimate, telemetry: Telemetry, now: Double) -> FlightWish {
-    FlightWish(phase: .explore, velocity: refused ? World(0, 0, 0.2) : World(0.2, 0, 0))
+    if finished { return FlightWish(phase: .land, gimbalPitch: -1) }
+    return FlightWish(phase: .explore, velocity: refused ? World(0, 0, 0.2) : World(0.2, 0, 0))
   }
   func returnBudget() -> ReturnBudget { budget }
   func freeSpace() -> any FreeSpace {
@@ -364,6 +377,18 @@ struct Stage {
   /// What a person does: slide with the outline of this moment on the screen.
   @discardableResult func slide() async -> Bool {
     await mission.slide(1, shown: await screen.last?.area)
+  }
+
+  /// "Clear to land?", looked at long enough to answer it.
+  func question() async throws -> LandingQuestion {
+    try await pump { await screen.last?.clear != nil }
+    try await pump(for: 0.6)
+    let question = await screen.last?.clear
+    return try #require(question)
+  }
+  /// `late`: seconds the tap took to get to the mission.
+  func tap(_ question: LandingQuestion, late: Double = 0) async -> Bool {
+    await mission.clearToLand(question, pressed: clock.now - late)
   }
 
   private func wait(_ check: () async -> Bool) async throws {
@@ -556,15 +581,120 @@ func flying(
 
 @Test func onlyAPersonLandsOnUnclearGround() async throws {
   let s = try await flying()
-  #expect(await s.mission.landHere() == false)
+  #expect(await s.screen.last?.clear == nil)
   await s.aircraft.cover()
   try await s.step()
   s.mission.stop()
   try await s.pump { await s.screen.stage == .obstructed }
   try await s.pump(for: 0.5)
   #expect(await s.aircraft.lands == 0)
-  #expect(await s.mission.landHere() == true)
+  let question = try await s.question()
+  #expect(await s.tap(question) == true)
   try await s.pump { await s.aircraft.lands > 0 }
+  try await s.land()
+}
+
+@Test func aFinishedFlightHoversUntilAPersonSaysClear() async throws {
+  let s = try await flying()
+  await s.aircraft.finish()
+  let question = try await s.question()
+  #expect(question.first)
+  try await s.pump(for: 3)
+  #expect(await s.aircraft.lands == 0)
+  #expect(await s.guardian.phases.contains(.land) == false)
+  #expect(await s.screen.last?.clear == question)
+  #expect(await s.screen.stage == .home)
+  #expect(await s.screen.last?.line == nil)
+  #expect(await s.tap(question) == true)
+  // The second tap of a double tap, which the guard would take for an order to force it down.
+  #expect(await s.tap(question) == false)
+  try await s.pump { await s.aircraft.lands > 0 }
+  try await s.pump { await s.screen.last?.notice == .below }
+  #expect(await s.screen.last?.clear == nil)
+  #expect(await s.tap(question) == false)
+  #expect(await s.guardian.heres == 1)
+  #expect(await s.aircraft.forced == 0)
+  try await s.land()
+}
+
+@Test func aLateTapLandsNothing() async throws {
+  let s = try await flying()
+  await s.aircraft.finish()
+  let old = try await s.question()
+  try await s.pump(for: 2)
+  #expect(await s.tap(old, late: 1.2) == false)
+  // Nobody answered. The old question is worth nothing, the one that replaced it is.
+  try await s.pump { await s.screen.last?.clear.map { $0 != old } == true }
+  #expect(await s.tap(old) == false)
+  #expect(await s.guardian.heres == 0)
+  #expect(await s.aircraft.lands == 0)
+  let new = try await s.question()
+  #expect(!new.first)
+  #expect(await s.tap(new) == true)
+  try await s.land()
+}
+
+@Test func aTapAfterStopIsNoAnswerToTheNextQuestion() async throws {
+  let s = try await flying()
+  await s.aircraft.cover()
+  await s.aircraft.finish()
+  let old = try await s.question()
+  s.mission.stop()
+  #expect(await s.tap(old) == false)
+  try await s.pump { await s.screen.stage == .obstructed }
+  #expect(await s.tap(old) == false)
+  #expect(await s.guardian.heres == 0)
+  #expect(await s.aircraft.lands == 0)
+  let new = try await s.question()
+  #expect(new != old)
+  #expect(await s.tap(new) == true)
+  try await s.pump { await s.aircraft.lands > 0 }
+  try await s.land()
+}
+
+@Test func aTapWithoutAPositionIsNoAnswer() async throws {
+  let s = try await flying()
+  await s.aircraft.finish()
+  let question = try await s.question()
+  await s.aircraft.blindfold(true)
+  try await s.step()
+  #expect(await s.tap(question) == false)
+  try await s.pump { await s.screen.last?.clear == nil }
+  // Past its time without a position the guard comes down by itself, and nobody is asked.
+  try await s.pump { await s.aircraft.lands > 0 }
+  #expect(await s.screen.last?.clear == nil)
+  #expect(await s.screen.last?.line == .below)
+  #expect(await s.guardian.heres == 0)
+  try await s.land()
+}
+
+@Test func waitHoversAndAsksAgainWithoutSayingItAgain() async throws {
+  let s = try await flying()
+  await s.aircraft.finish()
+  let question = try await s.question()
+  await s.mission.waitToLand(question)
+  #expect(await s.tap(question) == false)
+  try await s.pump(for: 4)
+  #expect(await s.screen.last?.clear == nil)
+  let next = try await s.question()
+  #expect(next != question && !next.first)
+  #expect(await s.aircraft.lands == 0)
+  #expect(await s.guardian.heres == 0)
+  s.mission.stop()
+  try await s.land()
+}
+
+@Test(arguments: [false, true]) func theReserveWaitsForNoAnswer(waited: Bool) async throws {
+  let s = try await flying()
+  await s.aircraft.finish()
+  let question = try await s.question()
+  if waited { await s.mission.waitToLand(question) }
+  await s.aircraft.drain(to: 5)
+  try await s.pump { await s.aircraft.lands > 0 }
+  try await s.pump { await s.screen.last?.line == .below }
+  #expect(await s.screen.last?.clear == nil)
+  #expect(await s.tap(question) == false)
+  #expect(await s.guardian.heres == 0)
   try await s.land()
 }
 
@@ -576,10 +706,10 @@ func flying(
   #expect(await s.aircraft.lands == 0)
   await s.guardian.lose(nil)
   try await s.pump { await s.screen.stage == .explore }
-  #expect(await s.mission.landHere() == false)
+  #expect(await s.screen.last?.clear == nil)
   await s.guardian.lose(.wayBack)
-  try await s.pump { await s.screen.stage == .held }
-  #expect(await s.mission.landHere() == true)
+  let question = try await s.question()
+  #expect(await s.tap(question) == true)
   try await s.pump { await s.aircraft.lands > 0 }
   await s.guardian.lose(nil)
   try await s.land()

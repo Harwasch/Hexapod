@@ -55,7 +55,7 @@ enum DroneStage: String, CaseIterable, Sendable {
   case low = "Low battery"
   case land = "Landing"
   case stop = "Stopping"
-  /// Hovering over something. Only a person may say "land here".
+  /// Hovering over something. Only a person may say that the ground is clear.
   case obstructed = "Not clear below"
   /// Hovering without a landing, because the guard has nowhere to go. It may still sort itself out.
   case held = "Holding"
@@ -83,8 +83,8 @@ enum DroneStage: String, CaseIterable, Sendable {
     }
   }
   var needsStop: Bool { step == 4 && self != .ready }
-  /// The guard waits for a person, who may land it right here.
-  var offersLandHere: Bool { self == .obstructed || self == .held }
+  /// The guard waits for a person, who is then asked "Clear to land?".
+  var waitsForPerson: Bool { self == .obstructed || self == .held }
 }
 
 /// What the guard needs help with, in the words over the flight.
@@ -145,7 +145,7 @@ struct DroneFlow: Sendable {
   /// Why the guard is waiting for a person, while the screen says so.
   private(set) var help: FlightHelp?
   /// The words at the top while flying.
-  var title: String { stage.offersLandHere ? (help?.rawValue ?? stage.rawValue) : stage.rawValue }
+  var title: String { stage.waitsForPerson ? (help?.rawValue ?? stage.rawValue) : stage.rawValue }
   /// Landing a drone left over from an earlier run. There is no scan to save afterwards.
   private(set) var recovered = false
 
