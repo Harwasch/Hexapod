@@ -31,6 +31,9 @@ struct RoomPass {
   private var selection = 0
   private var attemptsAtCell = RoomAttempts()
   private var looking: Key?
+  private var baseline: RoomBaseline?
+  private var nextBaseline = 0.0
+  private let probeSpeed: Double
   var clock = RoomClock()
   private var attempts = [Int: Int]()
 
@@ -51,9 +54,21 @@ struct RoomPass {
     return views
   }
 
-  init(home: Point) { pending = Self.walls(home: home) }
+  init(home: Point) {
+    let cm = Int(ProcessInfo.processInfo.environment["DRONE_HOLD_CM"] ?? "10") ?? 0
+    probeSpeed = [5, 10, 20].contains(cm) ? Double(cm) / 100 : 0
+    pending = Self.walls(home: home)
+  }
+
+  private mutating func endBaseline(now: Double, result: String) {
+    guard let baseline else { return }
+    print("ROOM_BASE", now, result, baseline.speed, baseline.key.x, baseline.key.y, baseline.key.z)
+    self.baseline = nil
+    nextBaseline = now + 3
+  }
 
   mutating func interrupt(_ cause: Cause, now: Double) {
+    endBaseline(now: now, result: cause.rawValue)
     episodes.record(cause, at: now)
     shutter = RoomShutter()
     reason = cause.rawValue
@@ -215,6 +230,7 @@ struct RoomPass {
     }
     let here = field.visible(from: p, yaw: yaw, pitch: pitch, lens: lens)
     if !here.established {
+      endBaseline(now: now, result: "landmarks")
       let action = episodes.record(.landmarks, at: now)
       if action == .returning {
         reason = "retrace failed"
@@ -260,7 +276,8 @@ struct RoomPass {
       reason = "settle launch"
       return hold
     }
-    func rejected(_ v: RoomView) -> String? {
+    func rejected(_ v: RoomView, footprint: Point? = nil) -> String? {
+      let box = footprint ?? box
       let q = v.position
       let delta = q - p
       let time = abs(wrapped(v.yaw - yaw)) / rate + abs(v.pitch - pitch) / 0.16 + 3
@@ -287,6 +304,46 @@ struct RoomPass {
           pitch: pitch, field: field, lens: lens)
       else { return "landmarks" }
       return nil
+    }
+    // Prove a complete triangle on every sample, even when coming back.
+    // A local proof gap on the next leg is eligible. A gap *home* is not.
+    func admitted(_ attempt: RoomBaseline) -> Bool {
+      var station = sweep.stationBox(speed: max(0.05, attempt.speed))
+      for i in 0..<3 { station[i] = max(station[i], box[i]) }
+      guard station.sane,
+        RoomBaseline.permits(
+          attempt.cause, approach: pose.forApproach(at: now),
+          supported: here.established, canReturn: map.clear(p, home, station)),
+        RoomFlight.reversible(attempt.origin, attempt.tip, home: home, map: map, box: station),
+        FlightBudget.canSurvey(
+          remaining: remaining - 8, returnSeconds: back,
+          detour: FlightBudget.travel(from: p, path: [attempt.tip, attempt.origin]))
+      else { return false }
+      for q in [attempt.origin, attempt.tip] {
+        let view = RoomView(node: -1, position: q, yaw: yaw, pitch: pitch)
+        guard rejected(view, footprint: station) == nil,
+          map.stationError(at: q, currentBound: bound) <= 2 * Key.size,
+          map.canSeePassage(from: q, through: p, home: home),
+          map.canSeePassage(from: q, through: (p + q) / 2, home: home)
+        else { return false }
+      }
+      return true
+    }
+    if var attempt = baseline {
+      let resolved = map.open(attempt.key, lifting: false)
+      if let q = attempt.next(from: p, now: now, resolved: resolved), admitted(attempt) {
+        baseline = attempt
+        reason = "baseline"
+        let delta = q - p
+        guard attempt.speed > 0, delta.length > 0.01 else { return hold }
+        let direction = delta / delta.length
+        let speed = sweep.speed(
+          along: direction, request: min(attempt.speed, delta.length * 2), in: map)
+        guard speed > 0 else { return hold }
+        return .init(phase: .explore, velocity: direction * speed)
+      }
+      endBaseline(now: now, result: resolved ? "free" : "unproved")
+      retry = 0
     }
     if let v = aim {
       if now > deadline || now > progress {
@@ -333,6 +390,27 @@ struct RoomPass {
               + Double(k) * 0.35
           }
           return cost(i) < cost(j)
+        }
+        // At most one attempt before trying the rest of the queue.
+        // The still control uses the same target, box checks and deadline.
+        if now >= nextBaseline {
+          nextBaseline = now + 2
+          for index in ordered.prefix(8) {
+            let v = pending[index]
+            guard rejected(v) == "proof",
+              let key = RoomBaseline.target(
+                from: p, to: v.position, yaw: yaw, pitch: pitch,
+                box: box, map: map, attempts: attemptsAtCell)
+            else { continue }
+            for q in RoomBaseline.options(from: p, lookingAt: key, home: home) {
+              let attempt = RoomBaseline(origin: p, tip: q, key: key, now: now, speed: probeSpeed)
+              guard admitted(attempt), attemptsAtCell.claim(key, from: p) else { continue }
+              print("ROOM_BASE", now, "start", probeSpeed, key.x, key.y, key.z, p, q)
+              baseline = attempt
+              reason = "baseline"
+              return hold
+            }
+          }
         }
         search: for i in ordered {
           let v = pending[i]
