@@ -6,15 +6,17 @@ back; a lookalike house in the same GPS cell must never merge. Errors are agains
 simulator's truth, in the founding front walk's frame (the place frame).
 """
 
+import base64
 import logging
 import math
 import re
+import struct
 import sys
 import time
 from functools import cache
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import numpy as np
 import pytest
@@ -23,7 +25,7 @@ from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 from sqlalchemy.orm import Session
 
 from app.services import place_graph
-from app.services.relocalize import matrix, pose_of
+from app.services.relocalize import View, matrix, pose_of, rays
 from tests.test_places import HERE, ROOT, start
 from tests.test_places import rooms as rooms
 
@@ -417,6 +419,113 @@ def test_a_corrected_path_measures_the_link_again(
     assert undo.status_code == 200, undo.text
     assert scan_of(rooms, place, visit["scan"])["pose"] == pytest.approx(wrong["pose"])
     assert visions() == first
+
+
+def finish(db: Session, visit: dict[str, Any], frames: list[dict[str, Any]], out: Path) -> None:
+    """A finished model for a visit, with a camera for each of its photos (scan frame)."""
+    from app.models import Capture
+    from app.models.enums import CaptureKind
+    from app.models.scene import PhotoPose, SceneScan
+    from app.worker import mesh_publish
+    from tests.test_photo_poses import build
+    from tests.test_scan_mesh import levels
+
+    scan = db.get(SceneScan, UUID(visit["scan"]))
+    assert scan is not None
+    capture = Capture(id=uuid4(), slug=f"hex-{uuid4()}", name="Scan", kind=CaptureKind.VIDEO)
+    db.add(capture)
+    db.flush()
+    scan.capture_id = capture.id
+    job = build(db, capture.id)
+    mesh_publish.publish(db, capture.id, job.id, levels(out, [0]))
+    for i, frame in enumerate(frames):
+        fx, fy, cx, cy = struct.unpack_from("<4f", base64.b64decode(frame["patch"]), 8)
+        params = {"fx": 1000 * fx, "fy": 800 * fy, "cx": 1000 * cx, "cy": 800 * cy}
+        db.add(
+            PhotoPose(
+                job_id=job.id,
+                capture_id=capture.id,
+                frame_us=i * 1_300_000,
+                frame_index=i,
+                device_ms=visit["clock"] + 1300 * i,
+                first=False,
+                status="solved" if i % 2 else "estimated",
+                pose=frame["pose"],
+                lens={"model": "PINHOLE", "width": 1000, "height": 800, "params": params},
+            )
+        )
+    db.commit()
+
+
+def test_a_view_looks_through_the_finished_lens() -> None:
+    frame = house()["front"][0][0]
+    patch = base64.b64decode(frame["patch"])
+    fx, fy, cx, cy = struct.unpack_from("<4f", patch, 8)
+    params = {"fx": 1000 * fx, "fy": 800 * fy, "cx": 1000 * cx, "cy": 800 * cy}
+    lens: dict[str, Any] = {"model": "PINHOLE", "width": 1000, "height": 800, "params": params}
+    plain = View.read(frame["pose"], patch)
+    same = View.read(frame["pose"], patch, lens)
+    assert np.allclose(same.xyz, plain.xyz, atol=1e-4)
+    assert np.allclose(same.surface, plain.surface, atol=1e-4)
+    # A bent lens: what it lifts falls back on the pixels it came from.
+    bent = {**params, "k1": 0.05, "k2": -0.01, "p1": 0.001, "p2": -0.002, "cx": 1000 * cx + 9}
+    uv = np.random.default_rng(1).uniform(0.05, 0.95, (200, 2))
+    x, y = rays({**lens, "model": "OPENCV", "params": bent}, uv).T
+    r2 = x * x + y * y
+    k = 1 + bent["k1"] * r2 + bent["k2"] * r2 * r2
+    u = x * k + 2 * bent["p1"] * x * y + bent["p2"] * (r2 + 2 * x * x)
+    v = y * k + bent["p1"] * (r2 + 2 * y * y) + 2 * bent["p2"] * x * y
+    back = np.column_stack((u * bent["fx"] + bent["cx"], v * bent["fy"] + bent["cy"]))
+    assert np.abs(back - uv * [1000, 800]).max() < 0.1
+
+
+def test_the_finished_cameras_give_the_heading(
+    rooms: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The first real pair: the build turned scan 1's cameras in place by 0.2 to 1.1 degrees,
+    and the line-up, reading the saved ones, stopped 0.57 degrees short."""
+    from app.api.v1 import places
+
+    right, truth = house()["front"]
+    turned = []
+    for f, angle in zip(right, np.linspace(0.2, 1.1, len(right)), strict=True):
+        pose = matrix(f["pose"])
+        pose[:3, :3] = Rotation.from_euler("y", -angle, degrees=True).as_matrix() @ pose[:3, :3]
+        turned.append({**f, "pose": pose_of(pose)})
+    monkeypatch.setitem(house(), "front", (turned, truth))
+    front = walk(rooms, "front")
+    place = front["place"]
+    _set_session(db, front["scan"], "arsession-1")
+    monkeypatch.setattr(places, "place_fit", lambda *_: None)
+    real = scan_of(rooms, place, front["scan"])["pose"]
+    corner, corner_truth = house()["corner"]
+    shift = np.linalg.inv(matrix(real)) @ matrix(corner_truth)
+    monkeypatch.setitem(
+        house(),
+        "recognised",
+        ([{**f, "pose": pose_of(shift @ matrix(f["pose"]))} for f in corner], real),
+    )
+    visit = walk(
+        rooms,
+        "recognised",
+        place,
+        previousScanId=front["scan"],
+        arSessionId="arsession-1",
+        relocalized=True,
+    )
+    realign(rooms, visit)
+    _, saved = report("saved cameras", scan_of(rooms, place, visit["scan"]), real)
+    assert saved > 0.3, "the saved cameras turn it"
+
+    finish(db, front, right, tmp_path / "out")
+    ids = UUID(place), UUID(front["scan"])
+    db.rollback()
+    plan = place_graph.compare(db, *ids, again=True)
+    assert plan.refined == {UUID(front["scan"])}  # the other has no finished model
+    place_graph.apply_plan(db, plan)
+    db.commit()
+    metres, degrees = report("finished cameras", scan_of(rooms, place, visit["scan"]), real)
+    assert metres < 0.05 and degrees < 0.1
 
 
 def _set_session(db: Session, scan: str, session_id: str) -> None:

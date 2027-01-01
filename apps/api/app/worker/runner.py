@@ -1168,10 +1168,14 @@ class JobSupervisor:
         job's own commit, so a refusal never fails a finished run."""
         from app.services import place_graph
         from app.services.errors import ConflictError, InvalidInputError, NotFoundError
+        from app.services.scan_build import shown_build
 
-        # This pass put the scan's photos on its corrected path: measure its links again.
-        again = (job.params or {}).get("photo", {}).get("true_path") is True
         try:
+            # This pass put the scan's photos on its corrected path, or the build gave them
+            # its own cameras: measure its links again.
+            shown = shown_build(db, job.capture_id)
+            finished = shown is not None and shown.job_id == job.id and not shown.first
+            again = finished or (job.params or {}).get("photo", {}).get("true_path") is True
             summary = place_graph.realign_capture(db, job.capture_id, again=again)
             db.commit()
         except (ConflictError, InvalidInputError, NotFoundError) as error:
