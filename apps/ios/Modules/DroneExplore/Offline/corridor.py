@@ -78,7 +78,17 @@ def stereo(compare, root, revision):
         return compare.source(revision, "DroneTrack/Sources/" + path).decode()
 
     cpp = root / "CTracking"
-    (cpp / "Stereo.hpp").write_text(depth("CTracking/Stereo.hpp"))
+    stereo = cpp / "Stereo.hpp"
+    current = stereo.read_text()
+    provider = depth("CTracking/Stereo.hpp")
+    # Observation.lag belongs to the tracker, including its motion limits.
+    start = "struct Observation {"
+    end = "struct Epipolar {"
+    stereo.write_text(
+        provider[: provider.index(start)]
+        + current[current.index(start) : current.index(end)]
+        + provider[provider.index(end) :]
+    )
     # Preserve the tracker's Match.scale field in follow().
     patch = depth("CTracking/Patch.hpp")
     needle = "matches.push_back({m.point, p, m.poseSigma});"
