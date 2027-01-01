@@ -112,7 +112,7 @@ def test_a_patch_is_surrounded_by_its_own_edge() -> None:
     uv = np.concatenate([square * 30 + [4, 4], square * 30 + [44, 4]]) / [80, 40]
     points = np.concatenate([np.c_[square, np.zeros(4)], np.c_[square + 2, np.zeros(4)]])
     faces = np.array([[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]])
-    model = detail_blocks.Model(points, uv, faces, np.zeros(4, int), [page])
+    model = detail_blocks.Model(points, uv, faces, np.zeros(4, int), [page], np.ones((8, 3)))
     items = detail_blocks.patches(model, np.arange(4))
     packed = detail_blocks.pack(detail_blocks._spans(items), 256)
     assert packed is not None
@@ -145,6 +145,72 @@ def test_coarse_blocks_take_their_color_from_the_surface_they_stand_for(
         mine &= v < 0.9
         assert mine.sum() > 20
         assert np.abs(np.median(got[mine], axis=0) - color).max() < 12
+
+
+def _dyed(room: bytes) -> bytes:
+    """The room with its floor colored by `COLOR_0` over a white spot, as `paint_gaps` does."""
+    glb = paint_gaps._Glb(room)
+    (first, *_) = glb.document["meshes"][0]["primitives"]
+    points = glb.rows(first["attributes"]["POSITION"])
+    floor = points[:, 1] < 0.02
+    uv = glb.rows(first["attributes"]["TEXCOORD_0"])
+    spot = glb.document["images"][0]["bufferView"]
+    with Image.open(io.BytesIO(glb.views[spot])) as picture:
+        page = np.array(picture)
+    page[-16:, -16:] = 255
+    store = io.BytesIO()
+    Image.fromarray(page).save(store, "PNG")
+    glb.views[spot] = store.getvalue()
+    glb.document["images"][0]["mimeType"] = "image/png"
+    uv[floor] = 1 - 8 / len(page)
+    glb.write_rows(first["attributes"]["TEXCOORD_0"], uv)
+    tint = np.full((len(points), 4), 65535, "<u2")
+    tint[floor, :3] = (6554, 19661, 655)  # Linear 0.1, 0.3, 0.01: sRGB 89, 149, 25.
+    for primitive in glb.document["meshes"][0]["primitives"]:
+        primitive["attributes"] = first["attributes"]
+    first["attributes"]["COLOR_0"] = glb.add(
+        tint.tobytes(), componentType=5123, normalized=True, count=len(tint), type="VEC4"
+    )
+    return glb.pack()
+
+
+def test_what_no_photo_saw_keeps_its_color_at_every_level(
+    room: bytes, plain: Settings, tmp_path: Path
+) -> None:
+    """It is a color on the points over a white spot: without it the floor turns white."""
+    tileset = detail_blocks.cut(_dyed(room), tmp_path, plain)
+    checked = 0
+    for tile in detail_blocks.walk(tileset["root"]):
+        glb = paint_gaps._Glb((tmp_path / tile["content"]["uri"]).read_bytes())
+        (part,) = paint_gaps._parts(glb)
+        floor = (part.points[part.faces][..., 1] < 0.005).all(1)
+        if floor.sum() < 50:
+            continue
+        page = paint_gaps._page(glb, part.image)
+        at = (part.uv[part.faces[floor]].mean(1) * page.shape[1::-1]).astype(int)
+        shown = paint_gaps._linear(page[at[:, 1], at[:, 0]].astype(float))
+        color = part.primitive["attributes"].get("COLOR_0")
+        assert (color is None) == ("children" in tile)
+        if color is not None:
+            shown = shown * glb.values(color)[part.faces[floor]].mean(1)[:, :3]
+        off = np.abs(detail_blocks._srgb(np.median(shown, axis=0)) - [89, 149, 25])
+        assert off.max() < 8
+        checked += 1
+    assert checked > 3
+
+
+def test_a_patch_smaller_than_a_pixel_is_not_black() -> None:
+    page = np.full((64, 64, 3), 200, np.uint8)
+    points = np.array([[0, 0, 0], [0.001, 0, 0], [0, 0.001, 0]], float)
+    uv = np.array([[10.0, 10], [10.2, 10], [10, 10.2]]) / 64
+    faces = np.array([[0, 1, 2]])
+    model = detail_blocks.Model(points, uv, faces, np.zeros(1, int), [page], np.ones((3, 3)))
+    items = detail_blocks.patches(model, np.arange(1))
+    packed = detail_blocks.pack(detail_blocks._spans(items), 64)
+    assert packed is not None
+    assert (detail_blocks.picture(model, items, packed)[0] == 200).all()
+    image, *_ = detail_blocks.repaint(model, np.arange(1), (points, faces), 64)
+    assert (image == 200).all()
 
 
 def test_a_few_huge_triangles_stay_one_block(plain: Settings, tmp_path: Path) -> None:

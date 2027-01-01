@@ -59,6 +59,8 @@ FILL = 0.9
 JPEG_QUALITY = 90
 #: A part with this few triangles is not divided further.
 FEW = 500
+#: A color pixel where no photo saw anything, in metres.
+UNSEEN = 0.01
 #: The name of the first block.
 ROOT = "b"
 #: A tree deeper than this has stopped getting anywhere.
@@ -80,6 +82,9 @@ class Model:
     #: The page each triangle is painted from.
     page: Ints
     pages: list[U8]
+    #: Linear color each point multiplies its page by. `paint_gaps` colors what no photo saw
+    #: this way, over a white spot of the page. 1 everywhere else.
+    tint: F64
 
 
 @dataclasses.dataclass
@@ -110,13 +115,27 @@ def read(data: bytes) -> Model:
     used = sorted({p.image for p in parts})
     starts = np.cumsum([0, *(len(p.points) for p in parts)])
     points = np.concatenate([p.points for p in parts])
+    tints = [p.primitive["attributes"].get("COLOR_0") for p in parts]
     return Model(
         np.rint(points / GRID) * GRID,
         np.concatenate([p.uv for p in parts]),
         np.concatenate([p.faces + start for p, start in zip(parts, starts, strict=False)]),
         np.concatenate([np.full(len(p.faces), used.index(p.image)) for p in parts]),
         [paint_gaps._page(glb, i) for i in used],
+        np.concatenate(
+            [
+                np.ones((len(p.points), 3)) if color is None else glb.values(color)[:, :3]
+                for p, color in zip(parts, tints, strict=True)
+            ]
+        ),
     )
+
+
+def _grain(model: Model, faces: Ints) -> float:
+    """The size of a source pixel on this surface, in metres, where photos painted it."""
+    area, paint = _area(model.points[model.faces[faces]]), _area(_pixels(model, faces))
+    seen = paint > 1e-3
+    return math.sqrt(float(area[seen].sum() / paint[seen].sum())) if seen.any() else UNSEEN
 
 
 def _pixels(model: Model, faces: Ints) -> F64:
@@ -270,6 +289,8 @@ class _Canvas:
 
     def lay(self, color: F64, weight: F64, x: int, y: int) -> None:
         """One patch, filled from itself alone, its edge repeated to the end of its last cell."""
+        if not (weight > 1e-6).any():
+            return
         h, w = weight.shape
         g = self.gutter
         own = _filled(color, np.where(weight > 1e-6, weight, 0))
@@ -293,8 +314,10 @@ def picture(model: Model, items: list[Patch], packed: Packed) -> tuple[U8, list[
         corners = _pixels(model, item.faces) - [left, top]
         mask = Image.new("L", (right - left, bottom - top))
         draw = ImageDraw.Draw(mask)
-        for triangle in corners:
-            draw.polygon([(float(u) - 0.5, float(v) - 0.5) for u, v in triangle], 255, 255)
+        # Kept inside: a patch smaller than a pixel, or one on its edge, must leave its mark.
+        inside = np.clip(corners - 0.5, 0, [right - left - 1, bottom - top - 1])
+        for triangle in inside.tolist():
+            draw.polygon([(u, v) for u, v in triangle], 255, 255)
         seen = np.asarray(mask, float)[..., None] / 255
         source = model.pages[item.page][top:bottom, left:right].astype(float)
         small = _shrunk(np.concatenate([source * seen, seen], 2), (w, h))
@@ -304,7 +327,13 @@ def picture(model: Model, items: list[Patch], packed: Packed) -> tuple[U8, list[
     return canvas.picture(), coordinates
 
 
-def write_glb(points: F64, faces: Ints, uv: F64 | None = None, image: bytes = b"") -> bytes:
+def write_glb(
+    points: F64,
+    faces: Ints,
+    uv: F64 | None = None,
+    image: bytes = b"",
+    tint: F64 | None = None,
+) -> bytes:
     """A plain unlit GLB, for gltfpack to simplify or compress."""
     near = points.astype("<f4")
     chunks = [near.tobytes(), faces.astype("<u4").tobytes()]
@@ -352,6 +381,19 @@ def write_glb(points: F64, faces: Ints, uv: F64 | None = None, image: bytes = b"
                 }
             ],
         }
+    if tint is not None:
+        rows = np.column_stack([tint, np.ones(len(tint))])
+        attributes["COLOR_0"] = len(accessors)
+        accessors.append(
+            {
+                "bufferView": len(chunks),
+                "componentType": 5123,
+                "normalized": True,
+                "count": len(rows),
+                "type": "VEC4",
+            }
+        )
+        chunks.append(np.rint(np.clip(rows, 0, 1) * 65535).astype("<u2").tobytes())
     views, size = [], 0
     for index, chunk in enumerate(chunks):
         chunks[index] = chunk + b"\0" * (-len(chunk) % 4)
@@ -543,6 +585,11 @@ def charts(points: F64, faces: Ints) -> tuple[Ints, Ints]:
     return way, np.asarray(np.unique(label, return_inverse=True)[1].ravel())
 
 
+def _srgb(linear: F64) -> F64:
+    bent = 1.055 * np.maximum(linear, 0) ** (1 / 2.4) - 0.055
+    return np.asarray(np.where(linear <= 0.0031308, linear * 12.92, bent) * 255)
+
+
 def _paint_points(model: Model, faces: Ints, pixel: float) -> tuple[F64, F64]:
     """Colors of the full surface at points about half a `pixel` apart, and those points moved
     one `pixel` out of the surface, so that the two sides of a thin thing stay apart."""
@@ -552,6 +599,7 @@ def _paint_points(model: Model, faces: Ints, pixel: float) -> tuple[F64, F64]:
     want = area * (3 / pixel) ** 2
     many = np.floor(np.cumsum(want) + 0.5).astype(np.int64)
     many = np.diff(many, prepend=0)
+    many[int(np.argmax(area))] = max(1, many[int(np.argmax(area))])
     which = np.repeat(np.arange(len(faces)), many)
     turn = np.arange(len(which))[:, None] * [0.7548776662466927, 0.5698402909980532] % 1
     flip = turn.sum(1) > 1
@@ -568,6 +616,9 @@ def _paint_points(model: Model, faces: Ints, pixel: float) -> tuple[F64, F64]:
         x = np.clip(spot[mine, 0], 0, page.shape[1] - 1)
         y = np.clip(spot[mine, 1], 0, page.shape[0] - 1)
         color[mine] = page[y, x]
+    shade = np.einsum("ij,ijk->ik", share, model.tint[model.faces[faces]][which])
+    dyed = (shade < 1).any(1)
+    color[dyed] = _srgb(paint_gaps._linear(color[dyed]) * shade[dyed])
     cell = np.floor((place - place.min(0)) / (pixel / 2)).astype(np.int64)
     span = cell.max(0) + 1
     key = (cell[:, 0] * span[1] + cell[:, 1]) * span[2] + cell[:, 2]
@@ -594,8 +645,7 @@ def repaint(
     high = np.full((count, 2), -np.inf)
     np.minimum.at(low, label, flat[..., :2].min(1))
     np.maximum.at(high, label, flat[..., :2].max(1))
-    area = float(_area(model.points[model.faces[faces]]).sum())
-    finest = math.sqrt(area / max(float(_area(_pixels(model, faces)).sum()), 1e-9))
+    finest = _grain(model, faces)
     packed = pack(np.maximum(high - low, 1e-9) / finest, limit)
     if packed is None:
         raise ValueError(f"{count} patches do not fit in {limit} px")
@@ -605,7 +655,9 @@ def repaint(
 
     seen = Image.new("I", (packed.width, packed.height))
     draw = ImageDraw.Draw(seen)
-    for index, triangle in enumerate((spot - 0.5).tolist()):
+    edge = _sizes((high - low) / finest, packed.scale)
+    inside = np.clip(spot - 0.5, at[label, None], (at + edge - 1)[label, None])
+    for index, triangle in enumerate(inside.tolist()):
         draw.polygon([(u, v) for u, v in triangle], index + 1, index + 1)
     rows, columns = np.nonzero(np.asarray(seen))
     hit = np.asarray(seen)[rows, columns].astype(np.int64) - 1
@@ -631,9 +683,7 @@ def repaint(
     mask = np.zeros((packed.height, packed.width))
     mask[rows, columns] = 1
     canvas = _Canvas(packed)
-    for (w, h), (x, y) in zip(
-        _sizes((high - low) / finest, packed.scale).tolist(), packed.at, strict=True
-    ):
+    for (w, h), (x, y) in zip(edge.tolist(), packed.at, strict=True):
         canvas.lay(full[y : y + h, x : x + w], mask[y : y + h, x : x + w], x, y)
     # A point gets one vertex per patch it is in.
     key = whole.reshape(-1) + len(points) * np.repeat(label, 3)
@@ -657,16 +707,16 @@ def _content(
     if leaf is not None:
         items = patches(model, faces)
         image, coordinates = picture(model, items, leaf)
-        surface = float(_area(model.points[model.faces[faces]]).sum())
-        paint = float(_area(_pixels(model, faces)).sum()) * leaf.scale**2
-        pixel = math.sqrt(surface / paint) if paint > 0 else 0.0
+        pixel = _grain(model, faces) / leaf.scale
         error = 0.0
         corners = model.faces[np.concatenate([item.faces for item in items])].reshape(-1)
         # A vertex belongs to one patch: triangles that share one are in the same patch.
         used, first, index = np.unique(corners, return_index=True, return_inverse=True)
         points, uv = model.points[used], np.concatenate(coordinates).reshape(-1, 2)[first]
         whole = index.reshape(-1, 3)
+        tint = model.tint[used] if (model.tint[used] < 1).any() else None
     else:
+        tint = None
         surface = float(_area(model.points[model.faces[faces]]).sum())
         # The size of a pixel once packed, near enough: the patches need the simple surface.
         error = math.sqrt(surface / (settings.texture**2 * 0.6))
@@ -677,7 +727,7 @@ def _content(
         Image.fromarray(image).save(store, "PNG", compress_level=1)
     else:
         Image.fromarray(image).save(store, "JPEG", quality=JPEG_QUALITY, subsampling=0)
-    raw = write_glb(points, whole, np.rint(uv * 65536) / 65536, store.getvalue())
+    raw = write_glb(points, whole, np.rint(uv * 65536) / 65536, store.getvalue(), tint)
     data = _gltfpack(raw, settings, _compress(settings))
     path.write_bytes(data)
     triangles, geometry = counts(data)
@@ -770,8 +820,6 @@ def cut(data: bytes, folder: Path, settings: Settings | None = None) -> dict[str
         except BaseException:
             pool.shutdown(cancel_futures=True)
             raise
-    surface = float(_area(model.points[model.faces]).sum())
-    paint = float(_area(_pixels(model, np.arange(len(model.faces)))).sum())
     tileset = {
         "asset": {
             "version": "1.1",
@@ -780,7 +828,7 @@ def cut(data: bytes, folder: Path, settings: Settings | None = None) -> dict[str
                 "glbUp": "Y",
                 "pictures": settings.pictures,
                 "sourceTriangles": len(model.faces),
-                "targetPxPerCm": round(0.01 * math.sqrt(paint / surface), 2),
+                "targetPxPerCm": round(0.01 / _grain(model, np.arange(len(model.faces))), 2),
             },
         },
         "geometricError": root["geometricError"] * 2,
