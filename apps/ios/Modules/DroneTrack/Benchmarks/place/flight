@@ -21,15 +21,16 @@ stage() {
   grep -q 'radians),\\(' "$test"
   swift build --build-tests -j 4 --disable-sandbox --package-path "$package" --scratch-path "$root/build" \
     --cache-path "$O/cache" --config-path "$O/config" --security-path "$O/security" -c release \
-    -Xcc -DDT_PLACE_REPLAY -Xswiftc -DPLACE_REPLAY
+    -Xcc -DDT_PLACE_REPLAY -Xswiftc -DPLACE_REPLAY -Xswiftc -enable-testing
 }
 replay() {
   local src="$1" variant="$2" cap="$3"
   export PLACE_CAP="$cap" LONG_OUT="$O/$4-$variant"
   mkdir "$LONG_OUT"
-  "$O/$src/build/release/DroneTrackPackageTests.xctest" --testing-library swift-testing \
+  swift test --skip-build -j 1 --package-path "$O/$src/apps/ios/Modules/DroneTrack" --scratch-path "$O/$src/build" \
+    --cache-path "$O/cache" --config-path "$O/config" --security-path "$O/security" --disable-sandbox -c release \
     --no-parallel --filter longFlights > "$LONG_OUT/test.log" 2>&1
-  grep '1 test passed' "$LONG_OUT/test.log"
+  grep -E 'Test run with 1 test .*passed' "$LONG_OUT/test.log"
 }
 name="${1:?version}"
 : "${PLACE_CAP_MS:?measured capped 26-view p95}"
