@@ -27,6 +27,10 @@ pair() {
 case $stage in
   build) build ;;
   all|map|map,pose|mappose|distance|pose|real) pair "$stage" ;;
+  room5)
+    build
+    pair all after surface
+    python3 "$here/detail_report.py" "$out" ;;
   room4)
     build
     # Re-establish which surfaces the original planner leaves behind.

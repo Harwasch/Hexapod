@@ -12,6 +12,16 @@ final class SharpJudge {
   private var frames = 0
   private var blurred = 0
   private var sheet: ContactSheet?
+  private var reachable: ContactSheet?
+  private(set) var frozen: ReachScore?
+  func prepare(_ world: SimulatedWorld, mission: Mission) throws {
+    let mask = try ReachScore(world, mission: mission)
+    frozen = mask
+    var faces = mask.faces
+    for key in faces.buckets.keys { faces.buckets[key]?.removeAll { !mask.inside($0) } }
+    reachable = ContactSheet(faces, world)
+  }
+
   private var logged = false
 
   func sample(_ e: Exposure, tick: Int, scoring: Bool, original: Surface?, footprint: RoomCoverage?)
@@ -35,6 +45,7 @@ final class SharpJudge {
     guard scoring else { return }
     let pixels = 3840 * SimulatedWorld.lens.fx / 120 * (e.velocity.norm / 0.5 + rate)
     frames += 1
+    reachable?.expose(e, tick: tick, rate: rate, nearBlur: pixels > 1, v1: true)
     sheet?.expose(e, tick: tick, rate: rate, nearBlur: pixels > 1)
     if pixels.isFinite && pixels <= 1 {
       surface?.observe(e)
@@ -84,7 +95,7 @@ struct ContactSheet {
     }
   }
 
-  mutating func expose(_ e: Exposure, tick: Int, rate: Double, nearBlur: Bool) {
+  mutating func expose(_ e: Exposure, tick: Int, rate: Double, nearBlur: Bool, v1: Bool = false) {
     let lens = SimulatedWorld.lens
     let c = e.camera
     let x = c.rotate([1, 0, 0])
@@ -126,7 +137,9 @@ struct ContactSheet {
         list[i].firstSharp = ray
       }
     }
-    print("ROOM_PATCH", tick, observations, near, blurred, seen / total, clear / total, usable)
+    print(
+      v1 ? "ROOM_V1" : "ROOM_PATCH", tick, observations, near, blurred, seen / total, clear / total,
+      usable)
     if tick % 20 == 0 {
       var parts = [String: SIMD4<Double>]()
       for row in list {
@@ -134,7 +147,7 @@ struct ContactSheet {
         parts[row.kind, default: .zero][reason] += row.patch.area
       }
       for (kind, a) in parts {
-        print("ROOM_LEFT", tick, kind, a.x, a.y, a.z, a.w)
+        print(v1 ? "ROOM_V1_LEFT" : "ROOM_LEFT", tick, kind, a.x, a.y, a.z, a.w)
       }
     }
   }

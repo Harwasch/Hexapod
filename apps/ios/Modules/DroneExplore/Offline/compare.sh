@@ -26,7 +26,27 @@ echo '}' >> "$tmp/Tour.swift"
   printf 'import DroneKit\nimport DroneSimulated\nimport Foundation\nenum RoomCoverage {\n'
   git show "$ref:$sources/RoomCoverage.swift" | sed -n '/^  static func flood(/,$p'
 } > "$tmp/RoomCoverage.swift"
-cp "../../../../$sources"/{Surface,Footprint,Reachability}.swift Offline/{Compare,Residual}.swift "$tmp/"
+judge=b5b390a02eded773141c8434fdbacc0a0826164e
+for name in Surface Footprint Reachability; do
+  git show "$judge:tools/drone/sim/Sources/ScanSim/$name.swift" > "$tmp/$name.swift"
+done
+for name in LegalViews ReachScore; do
+  git show "$judge:$sources/$name.swift" > "$tmp/$name.swift"
+done
+python3 -B Offline/index.py "$tmp/LegalViews.swift"
+cp Offline/{Compare,Residual,Detail}.swift "$tmp/"
 if (( $# == 0 )); then set -- --filter RoomTourTests; fi
-SWIFT_DETERMINISTIC_HASHING=1 swift test --package-path "$work/DroneExplore" \
-  -c release -j 4 -Xswiftc -enable-testing --no-parallel "$@"
+swift build --build-tests --package-path "$work/DroneExplore" \
+  -c release -j 4 -Xswiftc -enable-testing
+export SWIFT_DETERMINISTIC_HASHING=1
+test_binary="$work/DroneExplore/.build/release/DroneExplorePackageTests.xctest"
+if [[ ${DRONE_DETAIL_BATCH:-0} == 1 ]]; then
+  # Bound concurrency and preserve each projection if one scene is expensive.
+  stdbuf -oL "$test_binary" --testing-library swift-testing --no-parallel --skip detailBySurface "$@"
+  export test_binary
+  printf '%s\n' 3 5 1 2 4 6 7 8 | xargs -n1 -P3 bash -ec '
+    DRONE_PROJECT_HOME="$1" timeout -k 3 90 stdbuf -oL "$test_binary" --testing-library swift-testing --no-parallel --filter detailBySurface
+  ' project
+else
+  stdbuf -oL "$test_binary" --testing-library swift-testing --no-parallel "$@"
+fi
