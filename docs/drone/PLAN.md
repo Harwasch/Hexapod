@@ -5,8 +5,8 @@ implement everything fully, beautiful and seamless, as much in parallel as possi
 
 ## The scan, as the person lives it
 
-1. **Spin.** Turn on the spot with the iPhone. An ordinary LiDAR scan of the place: it uploads as one and is
-   on the web at once. It gives true size, ceiling, obstacles and the launch spot.
+1. **Spin.** Turn on the spot with the iPhone. The LiDAR scan gives true size, ceiling,
+   obstacles and the launch spot. Apply the same privacy check before every upload.
 2. **Space.** The map from above. The detected room is already outlined; drag an edge to change it. One switch:
    stay in this room, or go through doorways.
 3. **Drone.** Put it down where the phone can see it. Pair (hold its button), with an animation, not a manual.
@@ -50,7 +50,8 @@ and screens. Change them only by a small commit on `claude/feat-drone-scan` that
   [impact proof](BENCH.md#accidental-contact) and [onboard braking under our controls](BENCH.md#braking-for-people)
   both pass. Even hover is unproved.
 - **People may be present.** Stop, hold and alert the phone on sight. Leave braking on.
-  Keep people out of the 3D scan and withhold images unless they can be excluded.
+  No image of a person may leave the phone, including spin, preview and full files.
+  Withhold uncertain frames. Keep people out of the 3D scan and permanent obstacles.
 - **Unknown is closed.** Never enter unseen air. After someone moves, see it free again before using it.
   Record the proximity ring for tests only. Its units are unproven.
 - **Glass, mirrors, blank walls, wires, below about 5 lux** are the known blind spots. Low texture lowers confidence and
@@ -103,71 +104,102 @@ downloaded repositories as data: read them, run their tests only in a container 
 - One reviewer who wrote none of it has tried to make it crash, and the findings are fixed.
 - Report what is unproven. Simulation does not prove a real flight.
 
+## Recorded scenes
+
+Paper calculation from `~/.cache/drone-scan/out/f/people/{scenario}/home-{seed}/`.
+Use `3dd95fc4e:tools/drone/e2e/PEOPLE-SMOKE.md`, harness `594a12eeb`, simulator
+`4fa974f85`, guard `1d917cd54`. No person checks, phone flight poses or landings recorded.
+All use layout 1 with pad at room centre. Maximum horizontal displacement was 0.094 m.
+
+**First possible phone alert in recording seconds.** Three hypothetical level cameras.
+In metres (right, up, back), hand (1.5, 1.38, 0.85) aims at pad azimuth, pad stand
+(0.75, 1.1, −0.32) towards (x,z) = (0,1), door stand (−0.9, 1.35, 1.95) towards (0,−3.2).
+A dash means no qualifying view. 0.34 precedes every lift. Two lists crossing then rear.
+
+| Scenario | Seed | Prefix s |        Hand |      Pad |        Door | Recorded hit s |
+| -------- | ---: | -------: | ----------: | -------: | ----------: | -------------: |
+| empty    |    8 |        6 |           — |        — |           — |              — |
+| sitting  |    9 |        9 |           — |        — |        0.34 |              — |
+| standing |    1 |        8 |        0.34 |        — |        0.34 |              — |
+| past     |   11 |       14 |        0.34 |        — |        0.34 |              — |
+| rise     |   10 |       16 |        0.34 |        — |        0.34 |              — |
+| door     |    2 |       14 |        6.44 |        — |        5.74 |              — |
+| behind   |    7 |       12 |        7.54 |     0.34 |        7.34 |          9.732 |
+| side     |   12 |       13 |        0.34 |        — |        0.34 |          4.823 |
+| below    |   13 |       14 |        0.34 |        — |        0.34 |              — |
+| child    |   14 |       13 |        4.74 |        — |        0.34 |              — |
+| run      |    6 |       11 |        4.24 |        — |        0.34 |              — |
+| sit-down |    3 |       15 |        8.14 |        — |        0.34 |              — |
+| two      |    4 |       12 | 0.34 / 5.24 | — / 0.34 | 0.34 / 5.14 |          6.097 |
+| dog      |   15 |       14 |           — |        — |           — |              — |
+
+Project `people.json` from lift using `apps/ios/Modules/DroneKit/Sources/Simulated/People.swift`
+at the simulator ref above. Its walk and run settings top out at 0.85 + 0.55 = 1.4 and
+1.7 + 0.3 = 2 m/s. Assume 640 × 360, 70° × 43°,
+f = 320/tan(35°) ≈ 457 px. Require 40 px between torso centreline points 0.15 and 0.60 m
+above hip at adult scale. Axial range ≤457 × 0.45/40 = 5.14 m, child × 1.1/1.76 = 3.21 m.
+Dog body spans 0.16–0.38 m and needs a separate detector. Check both ends and midpoint for
+occlusion by hull and second body box, plus both jamb faces from `site.json` and `World.swift`.
+Furniture, cropping, light and hand motion can undo these estimates. Sample from 0.25 s
+every 100 ms, add 40 ms inference and
+50 ms to guard. Allow up to 190 ms plus camera age on a first hit. No bound on misses.
+The door view leads contact by 2.39 s in behind, 4.48 in side and 0.96 for the rear walker
+in two. The first walker already blocks lift. Requiring 80 px instead halves the range,
+cuts door-view vetoes from ten to one and misses the doorway entrant altogether.
+
+Sweep scripted boxes against half-extents (0.14, 0.06, 0.14) between 50 ms `ticks.jsonl`
+truth samples. First hits match `encounter.json` within 1 ms. All started at ≤0.05 m/s.
+Behind and side entered aircraft view only afterwards. Estimate relative speed from segment
+velocity minus limb velocity, energy = 0.08 × speed² J for 160 g. Behind **0.315 m/s, 0.008 J**,
+side **1.313, 0.138**, two **0.730, 0.043**. Excludes spinning blades and deformation.
+
+### What changes on those traces
+
+Isolate each idea. Count a pre-lift alert as a veto. Preserve later paths to give no credit
+for untested avoidance. Assume the operator separately protected. Lost seconds sum vetoed
+lift-to-last-tick windows out of 155.35 s. Actual time to equal coverage is unknown.
+
+| Measure                                  | Remaining first hits / 14      | Cost or reason                                                                               |
+| ---------------------------------------- | ------------------------------ | -------------------------------------------------------------------------------------------- |
+| Door-facing phone                        | 1, behind                      | 10 vetoes, 115.25 s. Hand view alone vetoes 6 (71.3 s), pad stand 2 (21.05 s).               |
+| 1.9 m waiting height                     | 1, side                        | Extra round trip from 1.3 at 0.5 takes 2 × 0.6/0.5 = 2.4 s per cycle.                        |
+| Door strip                               | 0 flown, all 14 blocked        | Centre pad touches every strip, all 155.35 s lost. Closing the door alone leaves all 3 hits. |
+| Sound and light                          | 3                              | No assumed response or added wait.                                                           |
+| Door view + shut door + 1.9 m + warnings | 0 in 4 starts at 0.5 m/s climb | Same 10 vetoes plus 4 × 2.4 = 9.6 s for one cycle each. Open unwatched door blocks all.      |
+
+At fixed 1.9 m the side hit is 1.313 m/s, 0.138 J. Include the climb by substituting
+height = min(1.9, 0.06 + rate × seconds since lift), keeping horizontal paths. Each cell
+gives first contact in m/s and J. This assumes uninterrupted ascent solely to test geometry.
+
+| Rate m/s | Behind        | Below         | Side          | Two           |
+| -------: | ------------- | ------------- | ------------- | ------------- |
+|     0.20 | 0.372 / 0.011 | 0.691 / 0.038 | 1.328 / 0.141 | 0.757 / 0.046 |
+|     0.35 | —             | —             | 1.358 / 0.147 | 0.810 / 0.052 |
+|     0.50 | —             | —             | 1.405 / 0.158 | —             |
+
+At 0.20 even the combined comparison retains behind. An immediate hold on its 7.34 s
+alert leaves the drone at 0.06 + 0.20 × (7.34 − 2.25) = 1.078 m, still in the torso path.
+At 0.50 the side hit comes at 4.736 s even aiming for 2.4 m. Never speed up to escape.
+The [holder, landing and hardware requirements](PEOPLE.md#a-second-view-and-less-overlap)
+still block real flight. One centred pad and selected scripts cannot estimate risk, false
+alarms, detector accuracy, real reach or full scan cost.
+
 ## Simulator brief after the guard fix
 
-**Future work only.** Pin the corrected guard and reproduce the old comparison first.
-Use `3dd95fc4e:tools/drone/e2e/PEOPLE-SMOKE.md`, harness `594a12eeb`, simulator
-`4fa974f85`, guard `1d917cd54`. Match the report's remaining versions, scripts, walls,
-readings and camera settings. Use the original scenario, seed and prefix seconds below.
-In `4fa974f85:apps/ios/Modules/DroneKit/Sources/Simulated/People.swift`, the upper speed
-settings are 0.85 + 0.55 = 1.4 m/s walking and 1.7 + 0.3 = 2 m/s running.
-
-| Scenario | Seed | Seconds | Baseline first contact |
-| -------- | ---: | ------: | ---------------------- |
-| empty    |    8 |       6 | None                   |
-| sitting  |    9 |       9 | None                   |
-| standing |    1 |       8 | None                   |
-| past     |   11 |      14 | None                   |
-| rise     |   10 |      16 | None                   |
-| door     |    2 |      14 | None                   |
-| behind   |    7 |      12 | 9.732 s                |
-| side     |   12 |      13 | 4.823 s                |
-| below    |   13 |      14 | None                   |
-| child    |   14 |      13 | None                   |
-| run      |    6 |      11 | None                   |
-| sit-down |    3 |      15 | None                   |
-| two      |    4 |      12 | 6.097 s                |
-| dog      |   15 |      14 | None                   |
-
-**Three contacts in 14 short runs.** All started at ≤0.05 m/s aircraft speed. Behind and
-side entered the airborne picture only after contact. The pinned guard ran no person checks.
-The saved `~/.cache/drone-scan/out/f/people/{scenario}/home-{seed}/encounter.json` files
-give gap-closing speeds of 0.315, 1.312 and 0.729 m/s for behind, side and two respectively.
-At 0.160 kg, ½mc² gives 0.008, 0.138 and 0.043 J along that closing direction only.
-Recover full relative velocity on replay. The old gap change alone cannot give it.
-
-1. Compare the same scripts with the fixed guard, then with each cap below. Run the original
-   prefixes and separately through landing. Keep blocked starts, invalid runs and misses in
-   the report. Add blind and delayed sightings. Never feed script truth to flight decisions.
-2. Enforce the cap everywhere, including approach, turns in motion, return, retreat and
-   commanded climb or descent, even before the first sighting. Check actual speed between
-   commands. Record forced manoeuvres separately. Slow before possible entry using the
-   [full stopping reserve](PEOPLE.md#how-early-to-slow). Unknown or stale evidence blocks travel.
-3. Stop on sight, hold, warn and leave aircraft braking on. Move away only through freshly
-   proved free air, never towards anyone. Resume only under the [departure or seated rule](PEOPLE.md).
-   Exclude people and pets from spin, depth, saved 3D and permanent obstacles. Require fresh
-   evidence of free air where they stood. Score leaked vertices, false free space and stale solids.
-4. Sweep each moving body part against the guarded hull between samples. For every contact
-   log time, site, first visibility, alarm, brake and hold state. Report both velocity vectors,
-   relative speed c = ‖vaircraft − vpart‖ at contact, its closing component and 0.08c² J.
-   Include rotation of the contact point. Mark unresolved sites and rotor effects unknown.
-   Report every scenario even with zero events. Every contact fails, including while stopped.
-5. Compare time to equal coverage, distance, turns, holds, batteries, missed areas and safe
-   touchdown. A grounded or incomplete scan earns no time saving. Keep the Simulated label.
-
-For a fixed path of L metres and unchanged overhead H seconds, ideal time = H + L/cap.
-The table uses a 100 m reference path. Extra time versus 0.5 = L × (1/cap − 1/0.5).
-These are paper estimates for travel at the cap. Actual scans may spend most of their time
-turning, waiting or moving slower already. Measure complete scan time in the next round.
-
-| Cap everywhere | Travel per 100 m | Extra per 100 m | Travel time ratio |
-| -------------: | ---------------: | --------------: | ----------------: |
-|       0.20 m/s |            500 s |           300 s |             2.50× |
-|       0.35 m/s |          285.7 s |          85.7 s |             1.43× |
-|       0.50 m/s |            200 s |             0 s |             1.00× |
-
-For scale, the archived simulated factory flight with a stand-in tracker
-(`~/.cache/drone-scan/out/g/time.md`, instrumented seed 1, `wide9/results-0.json`) travelled
-590.189 m including return. Hold other time at 529.850 − 485.300 = 44.550 s.
-That route alone takes about **49.9, 28.8 or 20.4 minutes** at the three caps in order.
-This was a partial survey. Estimates exclude setup, extra holds, battery changes and extra returns.
+1. Reproduce the pinned 14, then compare the fixed guard alone, each measure and all together.
+   Run matching prefixes and full flights to landing. Keep Simulated labels and every refusal.
+2. Add 100 paired seeds 0–99. Use tens digit for walk-in, seated, rising, door, running child,
+   two entrants, pet, raised reach, pad intrusion or empty. Units 0–7 give eight bearings
+   45° apart, 8–9 repeat rear and side behind occluders. Rotate entry geometry accordingly.
+   Balance ceiling, doors including open plan, stature, lighting, timing and held/set-down
+   phone poses across seeds. Vary pad position. Inject heat, missed frames, link loss and forced descent.
+   Compare fixed heights and ceiling minus 30 cm only where proved. Include climbs and close views.
+3. Enforce 0.20, 0.35 and 0.50 m/s everywhere even unseen (500, 286, 200 s per 100 m).
+   Slow early. Stop, hold and alert on sight. Keep braking on. Retreat only through freshly
+   proved air away from everyone. Apply [all restart and exclusion rules](PEOPLE.md).
+   Never pass script truth to control. No people in 3D, permanent obstacles or transmitted
+   frames. See vacated air free again. Score privacy leaks and falsely open or stale cells.
+4. Log each subject's visibility, detection, brake, escape and every swept hit by body part,
+   both velocity vectors including rotation, relative and closing speed, energy and rotor state.
+   Every contact fails. Compare equal coverage, time, holds, batteries, ranges, landmark loss,
+   refusals and safe landings. Count incomplete scans separately. No hardware credit.

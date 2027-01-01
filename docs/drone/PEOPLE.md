@@ -28,14 +28,15 @@ No real flight near people until [impact proof](BENCH.md#accidental-contact) and
 - Resume only after confirming that each person has left or sits still and remains tracked
   beyond a measured distance. Recheck the route and braking first. A lost track is unresolved.
   Any new movement stops travel again. Wait for pets to leave. No seated distance is approved yet.
-- Keep people and pets out of the 3D model, even when still. Mask them in the phone spin, preview,
-  depth and final files before fusion or upload. Withhold uncertain frames. Keep detection local.
+- Keep people and pets out of the 3D model, even when still. No picture containing a person
+  leaves the phone. Drop affected or uncertain frames from spin, preview, logs and exports.
+  Mask associated depth before fusion. Keep detection local. Block unfiltered upload paths.
   Mark their space and anything hidden behind them as unknown for travel. Never save a person as
   a permanent obstacle. Only fresh observations of free air can reopen it. Time alone cannot.
 
 ## What can give warning
 
-The phone sees one live camera view. Its earlier LiDAR spin cannot watch the room. Look for partial
+The aircraft sends one live view. The phone's earlier LiDAR spin cannot watch the room. Look for partial
 bodies as well as whole ones. A human detector gives no pet coverage. No detector is validated here.
 At 1.5 m high, level, the [uncalibrated preview](../../apps/ios/Modules/DroneKit/Sources/DroneKit/Neo2/Neo2Drone.swift)
 with vertical focal length 0.98 frames cuts off everything below about 0.99 m at 1 m distance.
@@ -282,3 +283,93 @@ and margins above. At a half-second range age a direct stop at 0.50 against 3 m/
 about 1.73 m, front cone only, with no proved walker trigger. Side and rear have no assured R.
 Never accelerate on an empty picture. Without a verified lower bound on warning distance,
 a full hold or escape and a proved contact limit, keep the aircraft grounded near people.
+
+## A second view and less overlap
+
+**Paper comparisons only.** See the [14 recordings and alert times](PLAN.md#recorded-scenes).
+Keep every flight rule above. A clear picture, a watcher or a shut door never proves absence.
+
+### Phone and holder
+
+The [spin](../../apps/ios/App/Drone/Apple/SpinRecorder.swift) is handheld. The
+[console](../../apps/ios/App/Drone/Apple/Console.swift) samples the camera for setup and
+the phone position for a walk step. No continuous holder track, fixed aim or stand is assured.
+Test one rear [AR frame](https://developer.apple.com/documentation/arkit/arframe) stream,
+using its time, pose and [intrinsics](https://developer.apple.com/documentation/arkit/arcamera).
+Run [upper-body detection](https://developer.apple.com/documentation/vision/vndetecthumanrectanglesrequest)
+locally alongside aircraft video and 20 Hz control. Keep only the newest frame. Prioritise Stop.
+Keep the app in front. [Interruption](https://developer.apple.com/documentation/avfoundation/avcapturesession/interruptionreason/videodevicenotavailableinbackground),
+[serious heat](https://developer.apple.com/documentation/foundation/processinfo/thermalstate-swift.enum),
+missed deadlines, lost registration or a moved stand withdraw the view and stop travel.
+Measure sustained delay, range and misses on each phone under full load. No guaranteed range today.
+
+While held, always exclude a column around the phone, even behind its lens. From aircraft centre
+allow measured phone-to-farthest-reach + hull radius + stand-off + [W](#how-far-both-can-travel-before-rest)
++ tracking error, drift and continued approach through recovery. With an illustrative 1 m reach,
+√2 × 0.14 m hull and 0.08 m stand-off, that starts at **2.36 m hovering, 3.67 m at 0.5** for walking,
+before errors and recovery. The model hand is only √(1.5² + 0.85²) = 1.72 m from the pad.
+It blocks every launch. If set down, keep the device clear and expand the last holder region by
+possible travel. A table locates nobody. Without a separate verified track, block launch or stop.
+
+### Height and landing
+
+Prefer the highest **proved** waiting position between close views. Never climb on sight or
+fly over a person. Sweep the whole climb, stop and descent. These geometric counts substitute
+centre height on recorded horizontal paths, even where no climb would be allowed.
+
+| Stature m                 | 1.3 | 1.6 | 1.9 | 2.1 | 2.4 |
+| ------------------------- | --- | --- | --- | --- | --- |
+| Original people and poses | 3   | 3   | 1   | 1   | 0   |
+| 1.1–1.2                   | 0/4 | 0/0 | 0/0 | 0/0 | 0/0 |
+| 1.3                       | 4/4 | 0/4 | 0/0 | 0/0 | 0/0 |
+| 1.4                       | 4/4 | 0/3 | 0/0 | 0/0 | 0/0 |
+| 1.5                       | 4/4 | 0/2 | 0/0 | 0/0 | 0/0 |
+| 1.6–1.7                   | 4/4 | 4/4 | 0/2 | 0/0 | 0/0 |
+| 1.8                       | 4/4 | 4/4 | 0/2 | 0/2 | 0/0 |
+| 1.9                       | 4/4 | 4/4 | 4/4 | 0/2 | 0/0 |
+| 2.0                       | 4/4 | 4/4 | 4/4 | 0/2 | 0/2 |
+
+Each pair counts scenes out of 14 with arms down / right hand up. Resize **all** humans
+in 0.1 m steps, preserving seated transitions. The scripted hand reaches 2.10/1.76 × stature.
+Only behind, side, two and the resized child below can intersect. A lateral reach could change this.
+For ceilings 2.2 / 2.4 / 2.7 m, 30 cm below means the last three columns respectively.
+Discard higher targets. Even 30 cm leaves just 24 cm above the simulated hull, inside DJI's
+0.5 m vision minimum. Require independent ceiling proof, allowance for wash and a safe stop.
+
+At 1.9 vs 1.3 m looking straight down, floor width grows 1.9/1.3 = 1.46× but pixels per metre
+and parallax for the same baseline fall to 68%. Downward range grows 0.6 m. At 30 cm below
+the ceiling, level lens fy = 0.978 loses 0.5 − 0.978 × 0.30/1 ≈ 21% of a wall view at 1 m
+to ceiling. Blank ceiling can replace useful landmarks. No measured coverage or lock rate here.
+Reserve a separate clear landing column and diversion before launch. Check both continuously.
+A head entering under mandatory descent can still be struck. A 2.1 m hover over a 1.6 m head
+would leave only 0.44 m below the hull, about 0.16 × 9.81 × 0.44 = 0.69 J in a free fall.
+Never defeat forced landing. If the column cannot stay protected, stay down.
+
+### Doors
+
+Reserve the full door-to-centre strip at every height. Add the swept stop and uncertainty.
+Only release this extra strip for verified closure or continuous watch with proved warning time
+and immediate stop on loss. Ask for closure before launch. Never obstruct an exit.
+Only `door` enters through one. The door-facing view signals at 5.74 s, **after** feet cross at
+1.25 + 3.067 + 1.25/1.124 ≈ 5.43 s. Everyone else starts inside. In open plans treat the entire
+unwatched boundary as a possible entry. If no separated route remains, use the phone scan.
+
+Square room, 1.46 m centred openings, second opposite, third adjacent. With b = 1.46√area/2,
+the union is b, 2b or 3b − 2 × 0.73² m² before margins. Lost floor access, not lost image area.
+
+| Floor | One door |  Two | Three |
+| ----- | -------: | ---: | ----: |
+| 12 m² |      21% |  42% |   54% |
+| 20 m² |      16% |  33% |   44% |
+| 40 m² |      12% |  23% |   32% |
+
+### Sound and light
+
+[DJI, Chinese manual §6.5](https://dl.djicdn.com/downloads/DJI_Neo_2/UM/20260427/DJI_Neo_2_User_Manual_v1.2_zh_cn.pdf#page=83)
+reports hover at 68.6 dB(A) beside and 72.5 below in an anechoic chamber. Distance and guards
+are unspecified there. [Background noise masks drones](https://link.springer.com/article/10.1007/s40726-023-00285-4).
+[Busy viewers miss tones](https://pubmed.ncbi.nlm.nih.gov/26658858/) and
+[children miss unexpected sights](https://www.frontiersin.org/journals/cognition/articles/10.3389/fcogn.2023.1134505/full).
+Neither study measures avoidance here. Offer a visible launch warning, tone and pilot vibration.
+Deaf people may miss sound, anyone facing away may miss light. **Drop reliance on warnings.**
+Assume nobody reacts.
