@@ -1976,6 +1976,10 @@ use the phone's own positions again.
 `delete-request` (`ids`: one scan request) deletes that request and its video for good, when the
 person who sent it asks. Daily database backups hold the row until they age out.
 
+`sync-organizations` (no `ids`) matches every sign-in with its owner, right before Teams is switched
+on ([steps](ACCOUNTS_GO_LIVE.md)). It prints counts only, and the release ignores the rows while
+Teams is off.
+
 ### Re-queue uploaded iPhone bundles after the pose fix
 
 After deploying both the API/worker image and the pipeline's remote pose code,

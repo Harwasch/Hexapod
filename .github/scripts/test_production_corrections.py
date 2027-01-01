@@ -99,7 +99,11 @@ class ProductionCorrectionsTests(unittest.TestCase):
 
     def test_inputs_name_commands_that_exist_and_require_ids(self):
         inputs = self.workflow[True]["workflow_dispatch"]["inputs"]
-        self.assertTrue(inputs["ids"]["required"])
+        # The form can't require ids: sync-organizations takes none. The plan step does.
+        for correction in inputs["correction"]["options"]:
+            if correction != "sync-organizations":
+                result, _ = self.plan(correction, ids="")
+                self.assertNotEqual(result.returncode, 0, correction)
         self.assertFalse(inputs["apply"]["default"])
         for correction in inputs["correction"]["options"]:
             module = correction.replace("-", "_")
