@@ -769,7 +769,8 @@ function realWith(context: Context, past = false) {
       const most = small ? MODELS_CAP : (context.gpu?.cap ?? gpuCap()) * BLOCKS_SHARE;
       const head = past ? state.store.getState().elements : [];
       const kept = new Set(blockRows(head, lodRows(head)).map((row) => row.key));
-      const standing = shared.blocks.frame(cut, built, most - whole(), kept);
+      const opening = rows.some((row) => row.lod === 0 && reads.has(row.key));
+      const standing = shared.blocks.frame(cut, built, most - whole(), kept, opening);
       const behind = stoodFor(rows, standing);
       for (const key of behind) {
         const tile = tiles.get(key);

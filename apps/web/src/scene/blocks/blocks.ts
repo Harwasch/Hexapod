@@ -140,7 +140,10 @@ export function blockSets({ renderer, camera, read, invalidate, cutaway }: Optio
     void (async () => {
       let data = await read(set.row.url, abort.signal, 0, FIRST);
       const end = indexEnd(data);
-      if (end > data.byteLength) data = await read(set.row.url, abort.signal, 0, end);
+      if (end > data.byteLength) {
+        const rest = await read(set.row.url, abort.signal, data.byteLength, end - data.byteLength);
+        data = await new Blob([data, rest]).arrayBuffer();
+      }
       set.blocks = readIndex(data);
       set.failures = 0;
     })()
@@ -268,13 +271,15 @@ export function blockSets({ renderer, camera, read, invalidate, cutaway }: Optio
     /**
      * Draw `rows` into `home` with at most `room` bytes. Models not in `rows` leave the screen,
      * and give up their memory first; those not in `kept` either go at once. Returns the models
-     * whose coarse whole is on screen.
+     * whose coarse whole is on screen. While `opening`, only indexes are read: the line belongs to
+     * the coarse levels that open the place.
      */
     frame(
       rows: readonly BlockRow[],
       home: T.Group,
       room: number,
       kept: ReadonlySet<string> = new Set(),
+      opening = false,
     ): BlockRow[] {
       if (disposed || lost) return [];
       tick++;
@@ -411,7 +416,7 @@ export function blockSets({ renderer, camera, read, invalidate, cutaway }: Optio
       };
       makeRoom(0);
       let missing = 0;
-      let free = (moving ? READS_MOVING : READS) - reads.size;
+      let free = (opening ? 0 : moving ? READS_MOVING : READS) - reads.size;
       const due = ({ model, id }: { model: number; id: number }) => {
         const held = live[model]?.set.held.get(id);
         return !held || (held.retry !== undefined && held.retry <= Date.now());

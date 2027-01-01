@@ -34,7 +34,12 @@ function tree(pictures: Buffer[], side: number, level = 0, x = 0, z = 0): Part {
 
 // Red at first, then greener with each level: what shows says which level it is.
 const COLOURS = ["#c02020", "#a06020", "#60a020", "#20c020"];
-async function open(page: Page, side: number, parts: (route: Route) => Promise<void> | void) {
+async function open(
+  page: Page,
+  side: number,
+  parts: (route: Route) => Promise<void> | void,
+  coarse: Promise<void> = Promise.resolve(),
+) {
   const jpegs: Buffer[] = [];
   for (const colour of COLOURS)
     jpegs.push(
@@ -85,7 +90,11 @@ async function open(page: Page, side: number, parts: (route: Route) => Promise<v
     if (path.endsWith("/lod"))
       return route.fulfill({ json: { version: 0, mesh: [], photoMax: 160 } });
     const version = Number(/\/previews\/(\d+)$/.exec(path)?.[1]);
-    if (version === 7) return route.fulfill({ body: Buffer.from(floor(0, 0, SIZE, jpegs[0]!)) });
+    if (version === 7) {
+      await coarse;
+      const body = Buffer.from(floor(0, 0, SIZE, jpegs[0]!));
+      return route.fulfill({ body }).catch(() => undefined);
+    }
     if (version === 8) {
       reads.fine++;
       return route.fulfill({ body: Buffer.from(floor(0, 0, SIZE, jpegs[3]!)) });
@@ -196,4 +205,22 @@ test.describe("on a phone", () => {
     expect(most).toBeLessThanOrEqual(448);
     expect(await covered(page)).toBeGreaterThan(0.97);
   });
+});
+
+test("leaves the line to the coarse model that opens the place", async ({ page }) => {
+  test.setTimeout(90_000);
+  const starts: number[] = [];
+  let arrive: () => void = () => undefined;
+  const coarse = new Promise<void>((done) => (arrive = done));
+  const { canvas } = await open(
+    page,
+    256,
+    (route) => void starts.push(Number(/\d+/.exec(route.request().headers().range ?? "")?.[0])),
+    coarse,
+  );
+  await expect.poll(() => starts.length, { timeout: 40_000 }).toBeGreaterThan(0);
+  await page.waitForTimeout(1500);
+  expect(starts.every((start) => start === 0)).toBe(true);
+  arrive();
+  await expect(canvas).toHaveAttribute("data-blocks", /:/, { timeout: 20_000 });
 });
