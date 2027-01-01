@@ -123,6 +123,8 @@ struct Chain {
   int loops = 0;
   double lastLoop = -1e10;
   double revisited = 0;
+  // Error that newly placed points add to those before them.
+  double renewed = 0;
   double lastVisual = -1e10;
   bool bridge(double time) const { return time - lastVisual <= .5; }
 
@@ -187,14 +189,29 @@ struct Chain {
       return;
     if (!recent.empty() && view.time - recent.back().time > 0.26)
       recent.clear();
-    if (recent.size() >= 8)
-      recent.pop_front();
+    // In a slow drift eight pictures in a row span less than the baseline a
+    // new point needs. Spread them over 25 cm instead.
+    if (recent.size() >= 8) {
+      auto drop = recent.begin();
+      if (norm(view.pose.p - drop->pose.p) < .25) {
+        double least = 1e10;
+        for (auto it = drop + 1; it + 2 != recent.end(); ++it) {
+          double gap = norm((it + 1)->pose.p - (it - 1)->pose.p);
+          if (gap < least) {
+            least = gap;
+            drop = it;
+          }
+        }
+      }
+      recent.erase(drop);
+    }
     Matches retained;
     size_t n = std::min<size_t>(landmarks.size(), 180);
     retained.reserve(n);
     for (size_t i = 0; i < n; i++)
       retained.push_back(landmarks[i * landmarks.size() / n]);
     recent.push_back({view.image, view.pose, std::move(retained), view.time, view.lag});
+    recent.back().lag += renewed;
     // A weak estimate may supply image correspondences, but it must
     // never return later as an independent loop constraint. Carry the
     // total pose uncertainty, including past registration disagreement.
@@ -208,8 +225,9 @@ struct Chain {
   }
 
   // Revisit a view only with geometric support from previously
-  // triangulated points, independently of the new image pair.
-  Fit revisit(const Image &frame, Pose guess, double time) {
+  // triangulated points, independently of the new image pair. It must have
+  // been placed clearly better than `lag`, or it would only add its own error.
+  Fit revisit(const Image &frame, Pose guess, double time, double lag) {
     if (time - lastLoop < 0.45)
       return {};
     const Link *near = nullptr;
@@ -231,11 +249,18 @@ struct Chain {
     revisited = v.lag;
     auto m = follow(v.image, v.pose, v.points, frame, guess, 9, 0.85);
     auto fit = consensus(frame.k, m, guess, false);
+    // A long chain can have slid further than the usual gate. Ask for a
+    // wide and dense view before believing that.
+    const double gate = fit.count() >= 60 && fit.cells >= 8 ? std::clamp(lag, .11, .25) : .11;
     if (fit.cells < 6 || fit.count() < 25 || fit.count() * 4 < 3 * int(m.size()) ||
-        fit.rms > 1.25 || norm(fit.pose.p - guess.p) > 0.11 ||
+        fit.rms > 1.25 || norm(fit.pose.p - guess.p) > gate ||
         norm((fit.pose.q.inverse() * guess.q).v) > 0.035)
       return {};
     commonVariance = std::max(commonVariance, near->variance);
+    for (auto &m : fit.inliers)
+      revisited += m.scale * norm(fit.pose.p - v.pose.p) / fit.count();
+    if (revisited > lag / 2)
+      return {};
     close(guess, fit.pose, std::max(root, near->length), near->variance + 0.0004);
     return fit;
   }
@@ -297,12 +322,37 @@ struct Local {
   int metric = 0;
   bool partial = false;
   double portion = 0;
-  // Where the points placed before this picture put the camera, before
-  // the speed readings had any say.
-  std::optional<V> seen;
+  // Points placed before this picture put the camera here, with no say for
+  // the speed readings. `lag` bounds the error those points had.
+  bool seen = false;
+  double lag = 0;
+  // Error that the newly placed landmarks add to those before them.
+  double renewal = 0;
+  // Landmarks that this picture placed come first, seen from fit.pose. The
+  // others fitted `measured`.
+  size_t placed = 0;
+  Pose measured{};
+
+  // The phone scan put the camera elsewhere. Take the points along, and
+  // use them where the scan has none.
+  Matches beside(Matches scan, Pose fix) const {
+    size_t known = scan.size();
+    for (size_t i = 0; i < landmarks.size() && scan.size() < 180; i++) {
+      auto m = landmarks[i];
+      bool fresh = true;
+      for (size_t k = 0; k < known && fresh; k++)
+        fresh = scan[k].pixel.squared(m.pixel) > 256;
+      if (!fresh)
+        continue;
+      m.point = fix.world((i < placed ? fit.pose : measured).local(m.point));
+      scan.push_back(m);
+    }
+    return scan;
+  }
 };
 
-inline Local extend(const Chain &chain, const Image &frame, Pose prediction, double time) {
+inline Local extend(const Chain &chain, const Image &frame, const Guide &guide, Pose prediction,
+                    double time) {
   if (!chain.connected || chain.recent.empty() || !chain.bridge(time))
     return {};
   const auto &last = chain.recent.back();
@@ -327,8 +377,18 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
       norm(measured.pose.p - pose.p) < 0.07 &&
       norm((measured.pose.q.inverse() * pose.q).v) < 0.035) {
     result.metric = measured.count();
-    result.seen = measured.pose.p;
+    // Let the pictures carry the position. Readings say nothing about a
+    // slow drift, and a pull towards them would also misplace new points.
+    V p = guide.within(measured.pose.p);
     pose = interpolate(pose, measured.pose, 0.35);
+    pose.p = p;
+    result.seen = true;
+    result.measured = measured.pose;
+    // Distances that are all too short make the step too short as well.
+    double scale = 0;
+    for (auto &point : measured.inliers)
+      scale += std::max(.02, point.scale) / result.metric;
+    result.lag = last.lag + scale * norm(measured.pose.p - last.pose.p) + guide.odd(measured.pose.p);
     result.fit = std::move(measured);
     result.fit.rms = result.fit.rms * result.fit.rms * result.metric;
   }
@@ -363,6 +423,9 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
   }
   auto &fit = result.fit;
   fit.pose = pose;
+  // Two centimetres of error between the two ends of the baseline.
+  const double scale = base ? std::min(.3, .02 / norm(base->pose.p - pose.p)) : 0;
+  std::vector<bool> replaced(result.metric);
   bool occupied[12] = {};
   int checked = 0, valid = 0, confirmed = 0;
   double yawSum = 0, weight = 0, residual = 0;
@@ -417,7 +480,19 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
       continue;
     fit.inliers.push_back({prior, p});
     fit.rms += frame.k.project(r).squared(p);
-    result.landmarks.push_back({point, p});
+    // A point followed from earlier pictures keeps its place. Putting it
+    // anew from a pose that has drifted would pass the drift on. Only a much
+    // longer baseline is worth that.
+    bool fresh = true;
+    for (int i = 0; i < result.metric; i++)
+      if (!(fit.inliers[i].pixel.squared(p) > 256)) {
+        if (fit.inliers[i].scale > 1.5 * scale)
+          replaced[i] = true;
+        else
+          fresh = false;
+      }
+    if (fresh)
+      result.landmarks.push_back({point, p, 0, scale});
   }
   int cells = 0;
   for (bool x : occupied)
@@ -441,8 +516,20 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
     fit.bearings = valid;
     fit.rms += residual;
   }
+  result.placed = result.landmarks.size();
+  // The new ones sit on a heading that the readings helped to set. Where it
+  // differs from the old ones' heading, they are off in proportion to their
+  // distance. Placing them takes half a centimetre besides.
+  if (result.seen && result.placed) {
+    double depth = 0;
+    for (auto &point : result.landmarks)
+      depth += pose.local(point.point).z / result.placed;
+    double turn = 2 * norm((result.measured.q.inverse() * pose.q).v);
+    result.renewal = (.005 + turn * depth) * result.placed / (result.placed + result.metric);
+  }
   for (int i = 0; i < result.metric && result.landmarks.size() < 180; i++)
-    result.landmarks.push_back(fit.inliers[i]);
+    if (!replaced[i])
+      result.landmarks.push_back(fit.inliers[i]);
   fit.rms = std::sqrt(fit.rms / std::max(1, fit.count() + fit.bearings));
   return result;
 }

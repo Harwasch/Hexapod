@@ -63,12 +63,13 @@ depth and a position bound per view. These are the limits used for start.
   image veto initial registration. Search compares a frozen query to at
   most sixteen references per call, including the mirror pass. A fresh
   fit to the newest image is mandatory before returning a pose.
-- The local map retains eight recent images and up to 96 keyframes.
-  Each holds at most 180 landmarks. New points require matching patches
-  over two baselines, consistent parallax and small reprojection residuals.
-  Tracking first projects older points into the new image and solves for
-  pose. A three-view sliding window refines poses and depths. Bearing-only
-  tracks can verify motion during a turn but cannot supply depth.
+- The local map retains eight recent images, spread over 25 cm in a slow
+  drift, and up to 96 keyframes. Each holds at most 180 landmarks. New
+  points require matching patches over two baselines, consistent parallax
+  and small reprojection residuals. Tracking first projects older points
+  into the new image and solves for pose. A three-view sliding window
+  refines poses and depths. Bearing-only tracks can verify motion during a
+  turn but cannot supply depth.
 - The initial spin stays fixed. When a past view comes back into sight,
   a geometric fit distributes the end-point correction over the chain of
   keyframes since the last anchor. A large inconsistent correction discards
@@ -78,12 +79,18 @@ depth and a position bound per view. These are the limits used for start.
   search. It uses heading changes, a nominal 80 ms video lag relative to
   telemetry, and the rotating mount. Anchored observations constrain
   altitude offset, speed bias and speed gain. In a new area, position
-  depends heavily on the speed integral. Distance increases uncertainty,
-  especially with little travel between metric anchors. A speed sample
-  alone cannot establish lock.
+  is carried by followed points. Distance increases uncertainty. A speed
+  sample alone cannot establish lock.
 - A packet does not say when its speed was measured. Every pose that speed
   readings helped to place adds the largest displacement a delay of up to
   0.375 s can hide. Above an error of 0.1 m the lock is refused.
+- A speed that reads zero says "below about 9 cm/s", not "at rest". Beyond
+  the phone scan the pictures alone carry the position, and the readings
+  only bound it. Points followed from picture to picture keep their place.
+  The limit grows with every step, by the error of the distances that
+  measured it, and with every new point. It starts again at the next fix
+  against the scan. Where too few points are left, the limit takes on all
+  that the readings cannot exclude, 13 cm/s and the delay above.
 - A view that moved less than 0.1 pixels since the last one counts only
   while fresh packets say that the drone stands still. Otherwise it is
   passed over. A freeze that begins while late packets still read zero

@@ -65,6 +65,8 @@ struct Match {
   V point;
   Pixel pixel;
   double poseSigma = 0;
+  // Relative error of the distance at which the chain placed this point.
+  double scale = 0;
 };
 using Matches = std::vector<Match>;
 

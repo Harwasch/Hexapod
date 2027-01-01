@@ -178,17 +178,15 @@ struct HeadingDrift {
 //   |error| <= |integral(r, first l) - l * r(now)| + A l^2 / 2, l <= age.
 // Before l seconds have passed the whole path is unseen, and the last term
 // is A (l age - age^2 / 2). Take the worst l up to the supported delay.
-// Pictures that followed the same points all through the unseen interval
-// measured its displacement. That replaces the unknown acceleration.
-struct Sighting {
-  double time;
-  V measured, published;
-};
 struct Delay {
   static constexpr double acceleration = 3.2;
   // 25...55 ms of radio plus up to 320 ms in the flight controller, and
   // the 80 ms by which Guide shifts readings towards the exposure.
   static constexpr double oldest = .375 + .08;
+  // Speed comes in steps of 10 cm/s with an offset of up to 4 cm/s. On each
+  // horizontal axis a reading means 9 cm/s either way. Zero is no proof of
+  // rest: a draught can carry the drone off behind it for as long as it likes.
+  static constexpr double band = .127;
   struct Step {
     V move, velocity;
     double duration;
@@ -207,14 +205,11 @@ struct Delay {
       steps.back().velocity = velocity;
     }
   }
-  static double late(double waited) {
-    return oldest + (waited < .15 ? std::max(0., waited) : .15);
-  }
   double bound(double waited) const {
     if (steps.empty())
       return 0;
     V now = steps.back().velocity, sum{};
-    double late = this->late(waited), t = 0, worst = 0;
+    double late = oldest + (waited < .15 ? std::max(0., waited) : .15), t = 0, worst = 0;
     auto check = [&](V early, double l) {
       worst = std::max(worst, norm(early - now * l) + acceleration * l * l / 2);
     };
@@ -228,38 +223,7 @@ struct Delay {
     }
     if (age < late)
       worst = std::max(worst, norm(total - now * age) + acceleration * age * (late - age / 2));
-    return worst;
-  }
-  // The readings' integral over the first l seconds.
-  V early(double l) const {
-    V sum{};
-    for (auto &s : steps) {
-      double dt = std::min(s.duration, l);
-      if (dt <= 0)
-        break;
-      sum = sum + s.move * (dt / s.duration);
-      l -= dt;
-    }
-    return sum;
-  }
-  // Same unknown delay l, with integral(v, last l) taken from pictures.
-  // Allow 2 cm of resection noise, a tenth of the distance for the scale
-  // of freshly placed points, and any shift the prediction gave them.
-  double bound(double waited, const std::deque<Sighting> &path, double time, V measured) const {
-    double most = bound(waited), need = std::min(age, late(waited)) - .005;
-    if (path.empty() || time - path.front().time < need)
-      return most;
-    double worst = 0, shift = 0, far = 0;
-    for (auto it = path.rbegin(); it != path.rend(); ++it) {
-      double l = std::min(age, time - it->time);
-      V moved = measured - it->measured;
-      worst = std::max(worst, norm(early(l) - moved));
-      shift = std::max(shift, norm(it->measured - it->published));
-      far = std::max(far, norm(moved));
-      if (l >= need)
-        break;
-    }
-    return std::min(most, worst + .02 + .1 * far + shift);
+    return worst + band * age;
   }
 };
 
@@ -276,12 +240,63 @@ struct Guide {
   double heightBias = 0, samples = 0, scale = 1, weight = 0;
   SpeedCalibration calibration;
   bool speedRejected = false;
-  Delay delay;
+  // Readings since the last fix, and since the last picture.
+  Delay delay, unseen;
   double offset = 0;
-  // Largest error that late readings can have left in `centre`.
-  double lag() const { return offset + delay.bound(time - raw.received); }
-  double lag(const std::deque<Sighting> &path, V measured) const {
-    return offset + delay.bound(time - raw.received, path, time, measured);
+  // Pictures carry `centre` along. `slid` is how far they have taken it from
+  // the integral of the readings alone.
+  V slid{};
+  // Error bound at the last picture that placed `centre`, and the motion
+  // predicted since. The speed between two pictures also bounds the next
+  // step: it can only have changed by the acceleration.
+  double held = 0, blind = 0, interval = 0;
+  V gone{}, seen{};
+  std::optional<V> pace;
+
+  // How far the integral of the readings can be from the truth.
+  double reach() const { return offset + delay.bound(time - raw.received) + .1 * travel; }
+  // Largest error in `centre`. Two separate arguments, take the better.
+  double lag() const {
+    double step = std::min(blind * (Delay::band + Delay::acceleration * Delay::oldest),
+                           unseen.bound(time - raw.received));
+    if (pace)
+      step = std::min(step, norm(gone - *pace * blind) + .01 +
+                                Delay::acceleration * blind * (blind + interval) / 2);
+    return std::min(held + step, norm(slid) + reach());
+  }
+  // The truth lies within reach() of the integral. Moving a position
+  // into a ball that holds the truth cannot make it worse.
+  V within(V p) const {
+    V away = p - (centre.p - slid);
+    double far = norm(away), most = reach();
+    return far > most ? centre.p - slid + away * (most / far) : p;
+  }
+  // The part of a step that neither the last pace nor the readings explain.
+  // Points to one side of a turning view can shift a camera by centimetres.
+  double odd(V p) const {
+    double off = norm(p - centre.p);
+    if (pace)
+      off = std::min(off, norm(p - seen - *pace * blind));
+    return std::max(0., off - .01);
+  }
+  void mark(V p, double error) {
+    pace.reset();
+    if (blind > 0 && blind < .15 && paired)
+      pace = (p - seen) * (1 / blind);
+    interval = blind;
+    seen = p;
+    held = error;
+    blind = 0;
+    unseen = {};
+    gone = {};
+    paired = true;
+  }
+  bool paired = false;
+  // A picture placed the camera by points that were there before it.
+  void follow(V p, double error) {
+    slid = slid + p - centre.p;
+    centre.p = p;
+    mark(p, error);
   }
 
   Prediction advance(DTPrior &packet, double now) {
@@ -343,7 +358,11 @@ struct Guide {
     V movement = step.camera.p - centre.p - (step.camera.q * arm - centre.q * arm);
     travel += norm(movement);
     age += dt;
-    delay.add(movement, step.camera.q * tilt(-packet.gimbal) * flip(packet.velocity), dt);
+    gone = gone + step.camera.p - centre.p;
+    blind += dt;
+    V velocity = step.camera.q * tilt(-packet.gimbal) * flip(packet.velocity);
+    delay.add(movement, velocity, dt);
+    unseen.add(movement, velocity, dt);
     centre = step.camera;
     double residual = -packet.altitude - (centre.p.y - (centre.q * arm).y);
     if (std::abs(residual) < 0.12)
@@ -386,7 +405,9 @@ struct Guide {
       camera.p = centre.p * 0.25 + camera.p * 0.75;
     }
     offset = norm(camera.p - registered.p);
+    mark(registered.p, offset);
     delay = {};
+    slid = {};
     centre = camera;
     travel = age = 0;
     valid = true;

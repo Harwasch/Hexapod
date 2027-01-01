@@ -40,7 +40,6 @@ struct DTState {
   std::optional<V> glide;
   bool fixed = false;
   double lag = 0;
-  std::deque<Sighting> path;
   Stillness still;
   // The fix was found without the speed readings' prediction.
   bool proved = false;
@@ -70,7 +69,6 @@ void dt_reset(DTState *s) {
   s->field = {};
   s->retry = false;
   s->chain = {};
-  s->path.clear();
   s->search.reset();
   s->pair.reset();
   s->disagreement = 0;
@@ -110,13 +108,6 @@ bool incompatible(Pose a, Pose b) {
 }
 
 Fit anchor(const DTState &, const Image &, Pose, double &, int);
-
-// The points that gave this displacement were in the picture that ended
-// the measured path. A failed picture in between breaks nothing.
-bool linked(const DTState &s) {
-  return s.local.seen && !s.path.empty() && !s.chain.recent.empty() &&
-         s.path.back().time == s.chain.recent.back().time;
-}
 
 Fit localize(DTState &s, const Image &frame, double time) {
   // Start the whole-map check on the first level exposure. While its
@@ -361,7 +352,7 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
   }
   if (guess.valid && !s.chain.recent.empty()) {
 
-    s.local = extend(s.chain, frame, guess.camera, time);
+    s.local = extend(s.chain, frame, s.guide, guess.camera, time);
   }
   // Late speed readings leave the prediction behind a camera that is
   // pulling away. The last two pictures, both placed without packets,
@@ -451,16 +442,13 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
     return fixed;
   };
   // A pose moved by speed readings carries everything they may have left
-  // out since the last phone fix. Points placed from such a pose have an
-  // unknown scale too, so moving against them can add the whole step.
+  // out. One placed by earlier points has their error, and a tenth of the
+  // step for their scale. Both hold, so take the better.
   auto trailing = [&](V p) {
-    if (!guess.valid)
-      return 1e3;
-    return norm(p - guess.camera.p) +
-           (linked(s) ? s.guide.lag(s.path, *s.local.seen) : s.guide.lag());
+    return guess.valid ? norm(p - guess.camera.p) + s.guide.lag() : 1e3;
   };
   auto carried = [&](const Observation &from, V p) {
-    return from.lag > 0 ? std::min(from.lag + norm(p - from.pose.p), trailing(p)) : 0.;
+    return from.lag > 0 ? std::min(from.lag + .1 * norm(p - from.pose.p), trailing(p)) : 0.;
   };
   if (flow.count() || (guess.valid && (!s.local.fit.support() || time - s.lastAnchor > 0.29))) {
     s.lastAnchor = time;
@@ -508,25 +496,27 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
         }
       }
     }
-    auto loop = s.chain.revisit(frame, guess.camera, time);
+    double lag = s.guide.lag();
+    if (s.local.seen)
+      lag = std::min(lag, s.local.lag);
+    auto loop = s.chain.revisit(frame, guess.camera, time, lag);
     if (loop.count()) {
       // Old keyframes inherit the heading drift of their original leg.
       // Never feed that rotation back into the independent velocity
       // integral. Even two degrees would displace it 21 cm in six metres.
       // Only the immutable spin can recalibrate the heading reference.
-      V shift = (loop.pose.p - guess.camera.p) * 0.65;
-      double rest = s.chain.revisited + norm(loop.pose.p - guess.camera.p - shift);
-      if (rest < s.guide.lag()) {
-        // The old view was placed better. Wait for late readings anew.
-        s.guide.delay = {};
-        s.guide.offset = rest;
-      } else
-        s.guide.offset += norm(shift);
-      s.guide.centre.p = guess.camera.p + shift;
-      s.local.seen.reset();
+      s.lag = s.chain.revisited;
+      s.guide.follow(loop.pose.p, s.lag);
+      // The old view was placed better. Wait for late readings anew, and
+      // take the newer points along.
+      s.guide.delay = {};
+      s.guide.slid = {};
+      s.guide.offset = s.lag;
+      for (auto &m : s.local.landmarks)
+        m.point = loop.pose.world(s.local.fit.pose.local(m.point));
+      s.local.seen = false;
       s.mapped = true;
       s.drift = s.chain.sigma();
-      s.lag = s.chain.revisited;
       return loop;
     }
     if (s.local.fit.support() >= 22 && s.local.fit.cells >= 5) {
@@ -534,6 +524,10 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
       s.drift = s.chain.sigma();
       s.retention = std::max(s.retention, s.local.portion);
       s.lag = trailing(s.local.fit.pose.p);
+      if (s.local.seen) {
+        s.lag = std::min(s.lag, s.local.lag);
+        s.guide.follow(s.local.fit.pose.p, s.lag);
+      }
       return s.local.fit;
     }
   }
@@ -662,8 +656,14 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
     return {};
   }
   s->search.reset();
-  if (!s->ephemeral && fit.count() >= 12 && (!s->mapped || s->local.metric >= 15))
+  double adjusted = 0;
+  if (!s->ephemeral && fit.count() >= 12 && (!s->mapped || s->local.metric >= 15)) {
+    V placed = fit.pose.p;
     s->window.adjust(frame, fit);
+    if (s->mapped)
+      adjusted = norm(fit.pose.p - placed);
+    s->lag += adjusted;
+  }
   // Gimbal is a rotation about body right, never the drone's own yaw.
   // Accept only if undoing it leaves a plausible upright airframe.
   Pose body = fit.pose;
@@ -828,26 +828,23 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   int count = fit.support();
   if (s->ephemeral)
     fit.inliers.clear();
-  // Keep the run of pictures that measured their own displacement.
-  if (s->mapped && linked(*s))
-    s->path.push_back({time, *s->local.seen, fit.pose.p});
-  else
-    s->path = {{time, fit.pose.p, fit.pose.p}};
-  if (s->path.size() > 24)
-    s->path.pop_front();
   s->last = Observation{std::move(frame), fit.pose, std::move(fit.inliers), time, s->lag};
   auto &landmarks = s->local.landmarks;
   if (!s->mapped && s->drift == 0)
-    landmarks = s->last->points;
+    landmarks = s->local.beside(s->last->points, fit.pose);
   // A verified pair keeps the recent image sequence contiguous. Reserve
   // map insertion for metric fits. Losing this image would turn a single
   // weak frame during a turn into a permanent break in the chain.
   if (s->chain.bridge(time) || s->mapped || s->drift == 0) {
     s->chain.lastVisual = time;
+    // The adjustment moved this pose but none of its points, so it does not
+    // add up along the chain.
+    s->chain.renewed = s->mapped ? s->local.renewal - adjusted : 0;
     if (!s->ephemeral && (s->mapped || s->drift == 0))
       s->chain.append(*s->last, landmarks, error, !hold && confidence > .5);
     else
       s->chain.append(*s->last, {});
+    s->chain.renewed = 0;
   }
   double relative = 0;
   if (confidence > 0.5) {

@@ -8,8 +8,8 @@ struct Observation {
   Pose pose;
   Matches points;
   double time;
-  // Bound on the displacement error that late velocity readings could
-  // have left in this pose. Zero when pictures alone placed it.
+  // Bound on the displacement error that speed readings or a chain of own
+  // points could have left in this pose. Zero on a fix to the phone scan.
   double lag = 0;
 };
 

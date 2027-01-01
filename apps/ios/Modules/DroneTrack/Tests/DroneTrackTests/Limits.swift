@@ -186,6 +186,65 @@ private func hang(_ tracker: isolated DroneTracker, _ gap: Double, _ stale: Bool
   #expect(locks > 15)
 }
 
+// A draught carries a hovering drone off. Readings come in steps of
+// 10 cm/s with an offset of 4 cm/s, so most of them say zero.
+private enum Draught: CaseIterable {
+  case steady, sudden, turning
+}
+
+@Test(arguments: [0.03, 0.049, 0.06, 0.10]) func aDraughtStaysWithinTheLimit(speed: Double)
+  async throws
+{
+  for kind in Draught.allCases {
+    for forward in [false, true] {
+      for turn in kind == .steady ? [0, 1, 1.5] : [1, 1.5] {
+        try await blow(DroneTracker(), speed, kind, forward, turn)
+      }
+    }
+  }
+}
+
+// Fly off and turn away from everything the phone saw. Hover there for 7 s on
+// points of our own making. Without a turn the scan stays in view.
+private func blow(
+  _ tracker: isolated DroneTracker, _ speed: Double, _ kind: Draught, _ forward: Bool,
+  _ turn: Double
+) throws {
+  try tracker.begin(scan: Room.scan([Room.view(Room.pose(), 0)]), profile: Room.profile)
+  var seed: UInt64 = 11
+  var p = SIMD3<Double>.zero
+  var locks = 0
+  let hover = turn / 0.4
+  for n in 0..<Int((hover + 7) * 10) {
+    let t = Double(n) / 10
+    let yaw = min(turn, 0.4 * t)
+    func rate(_ t: Double) -> SIMD3<Double> {
+      if t < hover { return [0, 0, -0.3] }
+      var v = speed
+      if kind == .sudden && t < hover + 1 { v = 0 }
+      if kind == .turning && t > hover + 2 { v = -speed }
+      v += 0.01 * sin(5 * t)  // the sway of any hover
+      return forward ? SIMD3(sin(turn), 0, -cos(turn)) * v : SIMD3(cos(turn), 0, sin(turn)) * v
+    }
+    let camera = Room.pose(p.x, p.z, yaw: -yaw)
+    let v = rate(t - 0.085)
+    let body = SIMD3(cos(yaw) * v.x + sin(yaw) * v.z, 0, cos(yaw) * v.z - sin(yaw) * v.x)
+    let said = ((body - SIMD3(0.04, 0, 0.04)) * 10).rounded(.toNearestOrEven)
+    let packet = Telemetry(
+      receivedAt: t - 0.03, flight: .flying, height: 1.3, velocity: said / 10,
+      attitude: [0, yaw + 0.47, 0], gimbalPitch: 0, sourceOrder: UInt64(n + 1))
+    let result = tracker.track(Noise.add(Room.view(camera, t).picture, &seed), telemetry: packet)
+    for j in 0..<100 { p += rate(t + Double(j) / 1000) / 1000 }
+    guard result.usableLock, let body = result.body else { continue }
+    locks += 1
+    let error = distance(body.position - camera.position)
+    #expect(
+      error <= result.positionBound(age: 0),
+      "\(kind), \(speed) m/s, forward \(forward), turned \(turn), at \(t)")
+  }
+  #expect(locks > (turn == 0 ? 60 : 25))
+}
+
 enum Noise {
   static func add(_ original: CameraFrame, _ seed: inout UInt64) -> CameraFrame {
     var frame = original
