@@ -79,6 +79,7 @@ public struct FlightGuardCore: Sendable {
   public let padPicture: PadPicture
   private var looks = PadLooks()
   private var inspectionPitch: Double?
+  private var lookDistance: Double?
   private var padWait: PadWait?
   private var waiting = false
   private var lastPitch: Double?
@@ -122,6 +123,10 @@ public struct FlightGuardCore: Sendable {
   private var lastLoss = -Double.infinity
   private var wander = ProvedDrift()
   private var hoverAt: SIMD3<Double>?
+  private var flown = FlownAir()
+  private var standAt: SIMD3<Double>?
+  private var standSince: Double?
+  private var offSince: Double?
   /// Drift the controller itself reported lately, in the camera's frame.
   private var seenDrift = SeenDrift()
   private var blind = BlindSteering()
@@ -230,6 +235,7 @@ public struct FlightGuardCore: Sendable {
     landingView: LandingView? = nil, homeRoute: HomeRoute? = nil, pictureMark: UInt64? = nil) -> Decision
   {
     inspectionPitch = nil
+    lookDistance = nil
     leant = leaning
     leaning = false
     if now.isFinite { blind.add(blindSpeed * max(0, min(0.5, now - lastTime))) }
@@ -251,12 +257,26 @@ public struct FlightGuardCore: Sendable {
       result = descend(now, t, down: false, canPush: true, clear: currentClear)
     }
     result.driftEmergency = driftEmergency
+    // Every tick that asks the aircraft to stand still has a place, whoever
+    // asked: the hover, a veto or a wait. Only a planned turn has none.
+    let planned = result.reason == .explorer && [.turn, .explore, .goHome].contains(wish.phase)
+    if profile.simulated, let place = standAt, result.action == .none,
+      result.sticks.right == 0, result.sticks.forward == 0, !planned {
+      // Braking is over at 0.1 m/s, or after two seconds if a wind is faster.
+      standSince = standSince ?? now
+      if hoverAt == nil, (pose.velocity ?? t.velocity)?.length ?? .infinity <= 0.1
+        || now - (standSince ?? now) >= 2 {
+        hoverAt = place
+        seenDrift = SeenDrift()
+      }
+    } else { standSince = nil }
     if let full = profile.fullStick {
       lastCommandSpeed = SIMD3(result.sticks.right * full.right, result.sticks.up * full.up,
         result.sticks.forward * full.forward).length
       // Leaning back is no planned travel. Losing ground anyway stays visible.
       if (result.sticks.right != 0 || result.sticks.forward != 0) && !leaning {
-        hoverAt = nil
+        // The short step aside for a pad look comes back to the same place.
+        if lookDistance == nil { hoverAt = nil }
         wander.commanded(until: now + 0.35 + lastCommandSpeed / (full.braking ?? .infinity))
       }
       if lastCommandSpeed > (holdProof?.command ?? 0) { holdProof?.command = lastCommandSpeed }
@@ -637,6 +657,29 @@ public struct FlightGuardCore: Sendable {
       emergency = true
       landing = landing ?? .stale
     }
+    if tracked, flying, !coarse, let p = pose.body?.position { flown.add(pose.time, p) }
+    standAt = candidate && flying && !coarse ? pose.body?.position : nil
+    // Told to stand still and carried off half a metre, or less if the descent
+    // would leave proved air at the present speed: down while there is room.
+    // A doubted sway has its own charge and does not count as such a speed.
+    // Ahead of every early return, so no veto and no wait can hide it. Without
+    // a firm place, fixes half a second apart must agree, gaps between or not.
+    if hoverAt == nil { offSince = nil }
+    if let held = hoverAt, let p = standAt, cameraFlight, live, forced == nil, !emergency, !landSent {
+      let off = SIMD3(p.x - held.x, 0, p.z - held.z)
+      var far = off.length > 0.5
+      if !far, off.length > 0.25, let proof = holdProof, proof.side == 0, let h = t.height, let v = pose.velocity {
+        let away = SIMD3(v.x, 0, v.z)
+        far = (away * off).sum() > 0.05 * off.length
+          && !proof.clears(away * (max(0, h) / 0.35 + 0.25), profile: profile, current: space, area: boundary)
+      }
+      offSince = far ? offSince ?? time : nil
+      if let offSince, placed || time - offSince >= 0.5 {
+        driftEmergency = true
+        emergency = true
+        landing = landing ?? .blocked
+      }
+    }
     if let forced {
       emergency = true
       landing = landing ?? forced
@@ -648,10 +691,15 @@ public struct FlightGuardCore: Sendable {
       } else if let start, !airborne && time - start >= 8 { landing = .takeOffTimeout }
     }
     if landing == nil && seeking != nil && (!tracked || !motion || !flying) { landing = seeking }
+    var standing: Decision?
     if landing != nil {
       let protected = motion && t.flight == .landing && t.motorsOn == true
-      return descend(time, t, down: down, canPush: flying || protected, clear: clear,
+      let wait = descend(time, t, down: down, canPush: flying || protected, clear: clear,
         person: command == .landHere)
+      // A stop that waits over an unproved pad keeps its place meanwhile.
+      guard wait.action == .none, !emergency, firstLand == nil, tracked, flying, live, fresh(appAt, 0.25),
+        unsafeSince == nil, !needsVisualLock, t.confirmationRequestedAt == nil else { return wait }
+      standing = wait
     }
     if down && (airborne || command != .takeOff) {
       if airborne { landing = .landed }
@@ -685,6 +733,7 @@ public struct FlightGuardCore: Sendable {
       wish.gimbalPitch?.isFinite != false,
       let full = profile.fullStick, let brake = full.braking, let rise = full.takeOffExcursion
     else {
+      if let standing { return standing }
       reacquiring = nil
       unsafeSince = unsafeSince ?? time
       if time - (unsafeSince ?? time) >= 2 && !down {
@@ -734,7 +783,6 @@ public struct FlightGuardCore: Sendable {
     // Dropping a request for a frame does not buy another baseline.
     if let pass = look, !wantsPad,
       hypot(position.x - pass.origin.x, position.z - pass.origin.z) > 0.4 { look = nil }
-    var lookDistance: Double?
     if wantsPad, profile.simulated, !clear, !coarse, tracked, let camera = pose.camera,
       camera.rotation.unitRotation, camera.rotation.rotate([0, 0, -1]).y <= -sin(.pi / 4),
       let pitch = t.gimbalPitch, pitch <= -Double.pi / 4, profile.gimbalRange.contains(pitch) {
@@ -865,6 +913,60 @@ public struct FlightGuardCore: Sendable {
         if high + distance * max(0, actual.y / v) > ceiling || travel(actual / v, distance) < distance { blocked = true }
       }
     }
+    if hoverAt != nil, let v = t.velocity, let offset = headingOffset,
+      let dt = priorMotion.map({ t.receivedAt - $0.receivedAt }), (0...0.2).contains(dt) {
+      seenDrift.add(v.yawed(yaw + offset) * dt, at: t.receivedAt)
+    }
+    // Go back to the place the aircraft was told to keep. Prove the whole way
+    // or stay neutral. Never on a doubted fix. Below 5 cm/s the controller
+    // reads zero, so a draught and a sliding camera look the same. Steering
+    // then may move a still aircraft away unseen: charge every metre of it,
+    // ask for help, and stop after half a metre. Only drift the controller
+    // itself reported in the last two seconds steers free. A slide under a
+    // lasting draught of a whole count stays hidden.
+    func holdBack(_ reason: Reason = .blocked, pitch: Double? = nil) -> Decision? {
+      guard profile.simulated, flying, !coarse, tracked, let held = hoverAt else { return nil }
+      let back = SIMD3(held.x - position.x, 0, held.z - position.z)
+      let noise = pose.positionBound(age: 0) + 0.02
+      guard back.length > (leant ? noise / 2 : noise), back.length <= 0.5 else { return nil }
+      let unit = back / back.length
+      let confirmed = seenDrift.confirms(away: -unit, distance: back.length, at: time)
+      guard confirmed || blind.most(adding: unit * 0.05) < Self.blindLimit else { return nil }
+      let way = max(back.length, stop(0.2))
+      let local = space.speedLimit(at: position, along: unit)
+      guard local.isFinite, local > 0 else { return nil }
+      var pace = 0.0
+      if !blocked, travel(unit, way) == way {
+        pace = pose.motionLimit(age: age, clearance: proofRadius(way), travel: way, braking: brake,
+          cap: min(0.2, back.length, cruise, local, full.right, full.forward), wind: profile.wind)
+      } else if pose.time - (firstFix ?? pose.time) >= Self.firmSeconds,
+        flown.covers(from: position, to: position + back, at: pose.time) {
+        // The margins around the body are closed, by a cell beside it or by
+        // the drift itself. The aircraft was in this very air seconds ago. Ask
+        // the map only for the body and its stated error: a hit inside that,
+        // new or old, still closes the way.
+        let aside = measured.map { stop($0.cross(unit).length) }.max() ?? 0
+        let body = SIMD3(radius + extents.y * tilt, extents.y + radius * tilt, radius + extents.y * tilt)
+          + SIMD3(repeating: pose.positionBound(age: age)) + SIMD3(unseen + aside, discrepancy, unseen + aside)
+        let end = position + back
+        if body.valid, mapCeiling.isFinite, position.y + body.y < ceiling,
+          boundary.allows(position, end, box: body),
+          space.freeTravel(from: position, along: unit, halfExtents: body, limit: back.length) == back.length {
+          pace = min(0.15, back.length, cruise, local, full.right, full.forward) * pose.confidence
+        }
+      }
+      guard pace > 0 else { return nil }
+      let v = body.rotation.boundedVelocity(unit, speed: pace)
+      leaning = true
+      if !confirmed { blindSpeed = unit * pace }
+      return Decision(reason: reason, sticks: Sticks(right: v.x / full.right,
+        up: v.y / full.up, forward: -v.z / full.forward, turn: 0), gimbalPitch: pitch,
+        helpReason: !confirmed && unseen > Self.blindLimit / 2 ? .landingSiteUnverified : nil)
+    }
+    if var wait = standing {
+      wait.sticks = holdBack()?.sticks ?? .neutral
+      return wait
+    }
     let available = profile.flightSeconds * (battery / 100)
     let seconds = min(available, exhaustion - time)
     let returnSpeed = min(cap > 0 ? cap : 0.5, full.right, full.up, full.forward) * pose.confidence
@@ -985,6 +1087,10 @@ public struct FlightGuardCore: Sendable {
     }
     if routeCost == nil && seeking == nil {
       var search = Decision(reason: .noWayHome, helpReason: .noWayHome)
+      if let back = holdBack() {
+        search.sticks = back.sticks
+        return search
+      }
       // Match the simulated stationary turn limit. Require both independent
       // angular histories and a full hover sweep. Never pass translation.
       func slow(_ delta: Double, elapsed: Double) -> Bool {
@@ -1022,34 +1128,17 @@ public struct FlightGuardCore: Sendable {
           up: v.y / full.up, forward: -v.z / full.forward, turn: 0),
           gimbalPitch: inspectionPitch, helpReason: .landingSiteUnverified)
       }
-      return Decision(reason: .explorer, gimbalPitch: inspectionPitch,
+      return Decision(reason: .explorer, sticks: holdBack()?.sticks ?? .neutral, gimbalPitch: inspectionPitch,
         helpReason: clear ? nil : .landingSiteUnverified)
     }
     if let seeking {
       guard let diversion, !blocked, seconds > reserve + diversion / returnSpeed + 3,
         travel(direction, diversion) >= diversion else {
-        return Decision(reason: seeking, gimbalPitch: inspectionPitch,
-          landing: true, helpReason: .noSafeDiversion)
+        return Decision(reason: seeking, sticks: holdBack()?.sticks ?? .neutral,
+          gimbalPitch: inspectionPitch, landing: true, helpReason: .noSafeDiversion)
       }
     }
-    if profile.simulated, flying, !coarse, tracked, seeking == nil, wish.phase == .hover {
-      if hoverAt == nil {
-        seenDrift = SeenDrift()
-        if (pose.velocity?.length ?? momentum) <= 0.1 { hoverAt = position }
-      } else if let v = t.velocity, let offset = headingOffset,
-        let dt = priorMotion.map({ t.receivedAt - $0.receivedAt }), (0...0.2).contains(dt) {
-        seenDrift.add(v.yawed(yaw + offset) * dt, at: t.receivedAt)
-      }
-      // The hover lost its place and could not get back, blocked or not.
-      // Waiting for the wall helps nobody.
-      if let held = hoverAt, hypot(held.x - position.x, held.z - position.z) > 0.5 {
-        driftEmergency = true
-        emergency = true
-        landing = .blocked
-        return descend(time, t, down: false, canPush: true, clear: clear)
-      }
-    }
-    if blocked { return Decision(reason: .blocked) }
+    if blocked { return holdBack() ?? Decision(reason: .blocked) }
     if launching {
       guard let lockStart, pose.time - lockStart >= 0.2 else { return Decision(reason: .locked) }
       exhaustion = time + available
@@ -1066,36 +1155,7 @@ public struct FlightGuardCore: Sendable {
     let lower = profile.simulated ? max(profile.gimbalRange.lowerBound, -55 * Double.pi / 180) : profile.gimbalRange.lowerBound
     let pitch = inspecting ? inspectionPitch : wish.gimbalPitch.map { min(profile.gimbalRange.upperBound, max(lower, $0)) }
 
-    // A planned hover keeps its place. Every veto above has already passed
-    // for the hover itself, including the stop of its present motion. Prove
-    // the whole way back too, or stay neutral. Never on a doubted fix. Below
-    // 5 cm/s the controller reads zero, so a draught and a sliding camera look
-    // the same. Steering then may move a still aircraft away unseen: charge
-    // every metre of it, ask for help, and stop after half a metre. Only drift
-    // the controller itself reported in the last two seconds steers free. A
-    // slide under a lasting draught of a whole count stays hidden.
-    if let held = hoverAt, wish.phase == .hover {
-      let back = SIMD3(held.x - position.x, 0, held.z - position.z)
-      let noise = pose.positionBound(age: 0) + 0.02
-      if back.length > (leant ? noise / 2 : noise), back.length <= 0.5 {
-        let unit = back / back.length
-        let confirmed = seenDrift.confirms(away: -unit, distance: back.length, at: time)
-        let way = max(back.length, stop(0.2))
-        let local = space.speedLimit(at: position, along: unit)
-        if confirmed || blind.most(adding: unit * 0.05) < Self.blindLimit,
-          local.isFinite, local > 0, travel(unit, way) == way {
-          let pace = pose.motionLimit(age: age, clearance: proofRadius(way), travel: way, braking: brake,
-            cap: min(0.2, back.length, cruise, local, full.right, full.forward), wind: profile.wind)
-          let v = body.rotation.boundedVelocity(unit, speed: pace)
-          leaning = true
-          if !confirmed { blindSpeed = unit * pace }
-          return Decision(reason: .explorer, sticks: Sticks(right: v.x / full.right,
-            up: v.y / full.up, forward: -v.z / full.forward, turn: 0),
-            gimbalPitch: pitch,
-            helpReason: !confirmed && unseen > Self.blindLimit / 2 ? .landingSiteUnverified : nil)
-        }
-      }
-    }
+    if wish.phase == .hover, let back = holdBack(.explorer, pitch: pitch) { return back }
 
     // Invert reaction*v + v²/(2*a) <= free. A common scale preserves the checked direction
     // when a single body axis saturates.
@@ -1368,6 +1428,30 @@ private struct SeenDrift: Sendable {
   }
 }
 
+/// Where the aircraft itself has been in the last ten seconds. A hold starts
+/// to steer at about 5 cm, which the slowest drift of 0.5 cm/s takes ten
+/// seconds to reach. Older air may have a person in it that no camera saw.
+struct FlownAir: Sendable {
+  private var places = [(time: Double, position: SIMD3<Double>)]()
+
+  mutating func add(_ time: Double, _ p: SIMD3<Double>) {
+    guard time > (places.last?.time ?? -.infinity) else { return }
+    places.append((time, p))
+    places.removeAll { $0.time < time - 10 }
+  }
+  /// Every point of the way lies within 6 cm of a place the body was in.
+  func covers(from a: SIMD3<Double>, to b: SIMD3<Double>, at now: Double) -> Bool {
+    let steps = max(1, Int(((b - a).length / 0.02).rounded(.up)))
+    return (0...steps).allSatisfy { i in
+      let q = a + (b - a) * (Double(i) / Double(steps))
+      return places.contains {
+        now - $0.time <= 10 && hypot($0.position.x - q.x, $0.position.z - q.z) <= 0.06
+          && abs($0.position.y - q.y) <= 0.1
+      }
+    }
+  }
+}
+
 /// Two climbs per flight for the pad look, 15 s each. A sinking hover or a
 /// wish that comes and goes must not pump the aircraft up again and again.
 private struct PadClimbs: Sendable {
@@ -1549,7 +1633,7 @@ private struct CameraOutage: Sendable {
 }
 
 /// Net travel between proved places while no horizontal move was asked for.
-private struct ProvedDrift: Sendable {
+struct ProvedDrift: Sendable {
   private var places = [(time: Double, position: SIMD3<Double>, error: Double)]()
   private var quiet = -Double.infinity
 
@@ -1579,7 +1663,7 @@ private struct ProvedDrift: Sendable {
 
 /// Immutable sortie geometry at the last reliable exposure. A later map or
 /// area change can veto a hold, never buy extra time after losing the camera.
-private struct HoldProof: Sendable {
+struct HoldProof: Sendable {
   let time, height: Double
   let position: SIMD3<Double>
   let error: Double

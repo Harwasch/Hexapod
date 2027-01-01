@@ -353,8 +353,9 @@ import Testing
         first = time
       }
     }
-    #expect((first != nil) == (i == 0 || i == 5), "case \(i)")
-    if let first { #expect(i == 5 ? (2...2.15).contains(first) : (8...8.15).contains(first)) }
+    // 10 cm/s carries it half a metre off in five seconds, whatever the room.
+    #expect((first != nil) == [0, 3, 4, 5].contains(i), "case \(i)")
+    if let first { #expect(i == 5 ? (2...2.15).contains(first) : (2.5...5.6).contains(first), "case \(i) \(first)") }
   }
 }
 
