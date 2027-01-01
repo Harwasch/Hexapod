@@ -11,8 +11,6 @@ extension Key {
 private struct Tile: Codable, Sendable {
   struct Block: Codable, Sendable {
     var open: UInt64 = 0
-    var once: UInt64 = 0
-    var twice: UInt64 = 0
     var solid: UInt64 = 0
   }
   var clear: UInt64 = 0
@@ -36,15 +34,10 @@ private struct Tile: Codable, Sendable {
     if solid {
       b.open &= ~bit
       b.solid |= bit
-      b.once &= ~bit
-      b.twice &= ~bit
-    } else if b.solid & bit == 0 || b.twice & bit != 0 {
+    } else {
+      // The map has already checked the distinct camera positions.
       b.open |= bit
       b.solid &= ~bit
-    } else if b.once & bit == 0 {
-      b.once |= bit
-    } else {
-      b.twice |= bit
     }
     if b.open == .max {
       clear |= flag

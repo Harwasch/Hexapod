@@ -48,6 +48,10 @@ import Testing
   d.time = 7
   d.camera.position.z += 0.4
   s.observe(d)
+  #expect(s.volume.state(k) == .unknown)
+  d.time = 7.5
+  d.camera.position.x += 0.32
+  s.observe(d)
   #expect(s.volume.state(k) == .free)
   #expect(s.volume.state(Key(Point(0, 1, -7))) == .unknown)
   #expect(s.volume.speedLimit(at: p, along: Point(0, 0, -1)) < 0.5)

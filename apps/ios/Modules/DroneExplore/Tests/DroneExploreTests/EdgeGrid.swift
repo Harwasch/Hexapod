@@ -187,7 +187,7 @@ private func room() -> Survey {
     var view = DepthView(
       time: Double(i + 1), width: w, height: h, metres: .init(repeating: 0, count: w * h),
       lens: SimulatedWorld.lens,
-      camera: SimulatedWorld.pose(at: Point(0, 1.1, 1.5 + 0.75 * Double(i)), yaw: 0),
+      camera: SimulatedWorld.pose(at: Point(i == 0 ? 0 : i == 1 ? -0.28 : 0.28, 1.1, i == 0 ? 1.5 : 2.8), yaw: 0),
       relativeError: 0.01)
     view.positionBound = 0.01
     view.clearRanges = .init(
@@ -224,9 +224,10 @@ private func room() -> Survey {
   v.metres = .init(repeating: 4, count: 64 * 36)
   let k = Key(Point(0.08, 1.04, -2.8))
   func crosses(_ d: DepthView) -> Bool {
-    var s = room()
-    s.observe(d)
-    return s.volume.state(k) == .free
+    let projection = Footprint(d, side: Key.size, bound: d.positionBound!)
+    return projection.covered(k.centre - d.camera.position) { i, minimum in
+      Double(d.metres[i]) > minimum
+    }
   }
   #expect(crosses(v))
   var hole = v
@@ -263,5 +264,37 @@ private func room() -> Survey {
         #expect(s.volume.freeTravel(from: p, along: [0, 0, -1], halfExtents: h, limit: 0.6) < 0.6)
       }
     }
+  }
+}
+
+@Test func distinctCrossingsForUnknownAndMeasuredAir() {
+  let k = Key(Point(0.08, 1.04, -0.88))
+  for measured in [false, true] {
+    var s = room()
+    if measured { s.observe(sample(1, x: 0.08, z: 0.96)) }
+    let closed: Volume.State = measured ? .solid : .unknown
+    func pass(_ x: Double, _ bound: Double = 0) {
+      var d = sample(s.last.isFinite ? s.last + 1 : 1, x: x, z: 3)
+      d.width = 33
+      d.height = 19
+      d.metres = .init(repeating: 3, count: 33 * 19)
+      d.possibleObstacles = nil
+      d.positionBound = bound
+      s.observe(d)
+    }
+    for _ in 0..<4 { pass(0.08) }
+    #expect(s.volume.state(k) == closed)
+    pass(0.28, 0.04)
+    #expect(s.volume.state(k) == closed)
+    pass(-0.16)
+    #expect(s.volume.state(k) == (measured ? .solid : .free))
+    if measured {
+      #expect(s.volume.landingShaft(at: [0.08, 1.45, -0.88], halfExtents: Point(repeating: 0.1)) == .blocked)
+    }
+    pass(0.32)
+    #expect(s.volume.state(k) == .free)
+    s.observe(sample(s.last + 1, x: 0.08, z: 0.96))
+    pass(0.32)
+    #expect(s.volume.state(k) == .solid)
   }
 }

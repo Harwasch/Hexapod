@@ -46,7 +46,20 @@ extension Volume {
   /// A landing observation is a downward range image. Require direct returns
   /// everywhere, reject depth discontinuities, and check the intervening map.
   func landingShaft(at p: Point, halfExtents h: Point) -> LandingShaft {
-    guard p.sane, h.sane, h.min() >= 0, h.max() <= 2, fits(p, h, checkBelow: false),
+    guard p.sane, h.sane, h.min() >= 0, h.max() <= 2 else { return .unknown }
+    // An observed obstruction takes precedence over missing floor data.
+    let low = Key(p - h), high = Key(p + h)
+    let base = Key(Point(0, space.floor, 0)).y + 2
+    if high.y >= base && high.y - base <= 128 {
+      for x in low.x...high.x {
+        for z in low.z...high.z {
+          let start = obstacleStart(Key(x, 0, z), bottom: base)
+          if start > high.y { continue }
+          for y in start...high.y where state(Key(x, y, z)) == .solid { return .blocked }
+        }
+      }
+    }
+    guard fits(p, h, checkBelow: false),
       let plane = ground(at: p.flat)
     else { return .unknown }
     let lo = Key(p - h)

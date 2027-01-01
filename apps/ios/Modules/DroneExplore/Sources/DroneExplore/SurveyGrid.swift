@@ -18,7 +18,7 @@ struct SurveyGrid: Sendable {
   var last: Point?
   var time = -Double.infinity
   var failed = false
-  var origins = [Point]()
+  var origins = [Crossing]()
 
   init(_ space: ScanSpace) {
     base = space.floor
@@ -94,7 +94,8 @@ struct SurveyGrid: Sendable {
     else { return }
     if let last, (last - centre).length < 0.38 { return }
     last = centre
-    origins.append(centre)
+    let crossing = Crossing(origin: centre, error: bound)
+    origins.append(crossing)
     let footprint = Footprint(view, side: step, bound: bound)
     let radius = step / 2 + bound
     func spread(_ v: Point) -> Double { (abs(v.x) + abs(v.y) + abs(v.z)) * radius }
@@ -143,13 +144,18 @@ struct SurveyGrid: Sendable {
           let seen = footprint.covered(offset) { i, minimum in
             Double(depths[i]) > minimum && view.metres[i] == 0
           }
-          if seen { bits |= 1 << y }
+          if seen {
+            let bit: UInt64 = 1 << y
+            bits |= bit
+            if old.once & bit != 0,
+              crossing.separated(from: origins[old.witness], at: centre + offset, by: 0.38)
+            {
+              columns[key, default: old].open |= bit
+            }
+          }
         }
         if bits != 0 {
-          var fresh = old
-          if old.once != 0 && (origins[old.witness] - centre).length >= 0.38 {
-            fresh.open |= bits & old.once
-          }
+          var fresh = columns[key] ?? old
           fresh.once = bits & ~fresh.open
           fresh.witness = origins.count - 1
           columns[key] = fresh

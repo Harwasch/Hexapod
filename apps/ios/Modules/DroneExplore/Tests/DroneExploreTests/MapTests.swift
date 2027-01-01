@@ -35,13 +35,13 @@ import Testing
   see(0, .nan)
   #expect(s.volume.state(near) == .unknown)
   see(1, 2)
-  #expect(s.volume.state(near) == .free)
+  #expect(s.volume.state(near) == .unknown)
   see(2, 1)
   #expect(s.volume.state(near) == .solid)
   for t in [0, 1, 2, 3, 4] { see(Double(t), 2) }
   #expect(s.volume.state(near) == .solid)
   see(5, 2)
-  #expect(s.volume.state(near) == .free)
+  #expect(s.volume.state(near) == .solid)
 }
 
 @Test func hostileDepthAndMeshFailClosed() throws {

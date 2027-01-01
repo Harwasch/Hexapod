@@ -53,3 +53,28 @@ struct Footprint {
     return true
   }
 }
+
+/// A translation along the same line of sight adds no lateral evidence.
+/// Test the baseline on both bearings, after both position allowances.
+struct Crossing: Sendable {
+  let origin: Point
+  let error: Double
+
+  func separated(from other: Self, at point: Point, by minimum: Double = 0.18) -> Bool {
+    let delta = origin - other.origin
+    for camera in [self, other] {
+      let direction = point - camera.origin
+      guard direction.length > camera.error else { return false }
+      let axis = direction / direction.length
+      let sideways = delta - axis * (delta * axis).sum()
+      guard sideways.length >= minimum + error + other.error else { return false }
+    }
+    return true
+  }
+}
+
+struct Crossings: Sendable {
+  let first: Crossing
+  let weak: Bool
+  var second: Crossing?
+}

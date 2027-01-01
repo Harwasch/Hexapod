@@ -14,7 +14,7 @@ struct Volume: FreeSpace {
   var parcel: Mission?
   var limit = Double.infinity
   var weak: Set<Key> = []
-  var firstRange: [Key: Point] = [:]
+  var crossings = [Key: Crossings]()
   var support: [Key: Support] = [:]
   var recent = Set<Key>()
   var rangeError = 0.0
@@ -45,23 +45,35 @@ struct Volume: FreeSpace {
       allowed[key.column] = space.allows(key.centre.flat, margin: Key.size / sqrt(2))
     }
     evidence.vote(key, solid: solid)
+    crossings.removeValue(forKey: key)
     if solid {
-      firstRange.removeValue(forKey: key)
       weak.remove(key)
     }
   }
 
-  mutating func agree(_ key: Key, from position: Point) {
-    guard state(key) == .unknown else { return }
-    if let first = firstRange[key] {
-      if (first - position).length >= 0.18 {
-        mark(key, solid: false)
-        weak.insert(key)
-        firstRange.removeValue(forKey: key)
-      }
-    } else {
-      firstRange[key] = position
+  // Never defer a hit. Even one band closes immediately and erases
+  // all prior crossing evidence. Weak ranges cannot reopen solids.
+  mutating func agree(_ key: Key, from view: Crossing, weakRange: Bool) {
+    let old = state(key)
+    if old == .free {
+      if !weakRange { weak.remove(key) }
+      return
     }
+    if old == .solid && weakRange { return }
+    guard let prior = crossings[key] else {
+      crossings[key] = Crossings(first: view, weak: weakRange)
+      return
+    }
+    guard view.separated(from: prior.first, at: key.centre) else { return }
+    if old == .solid {
+      guard let second = prior.second else {
+        crossings[key]?.second = view
+        return
+      }
+      guard view.separated(from: second, at: key.centre) else { return }
+    }
+    mark(key, solid: false)
+    if weakRange || prior.weak { weak.insert(key) }
   }
 
   func permitted(_ a: Point, _ b: Point, _ h: Point) -> Bool {
@@ -522,7 +534,7 @@ struct Survey: Sendable {
       guard along >= 0, along < limit else { return false }
       // The registered opening sweep is a separate source of initial
       // space. Never infer its provenance from a missing stereo grid.
-      if spin && bound == 0 && !weak {
+      if spin && bound == 0 && !weak && volume.state(key) != .solid {
         return (offset - unit * along).length < Key.size / 4
       }
       guard along + footprint.radius < limit else { return false }
@@ -644,12 +656,17 @@ struct Survey: Sendable {
       }
       if !spin { volume.recent.insert(k) }
     }
+    let witness = Crossing(origin: p, error: bound)
     for key in free where !blocked.contains(key) && !withheld.contains(key) {
-      volume.mark(key, solid: false)
-      volume.weak.remove(key)
+      if spin && bound == 0 && volume.state(key) != .solid {
+        volume.mark(key, solid: false)
+        volume.weak.remove(key)
+      } else {
+        volume.agree(key, from: witness, weakRange: false)
+      }
     }
     for key in candidates where !blocked.contains(key) && !withheld.contains(key) {
-      volume.agree(key, from: p)
+      volume.agree(key, from: witness, weakRange: true)
     }
     // A solid vote supersedes the pending confirmation only. Retain
     // the ray stop even if later votes could otherwise reopen the cell.
