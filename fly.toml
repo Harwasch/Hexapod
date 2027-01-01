@@ -72,6 +72,9 @@ kill_timeout = "30s"
   # iPhone builds up to 71 need, full = every read needs a key or a sign-in. Not compat
   # again: real ids are in this public repository's history.
   SCAN_LOCKDOWN = "full"
+  # Teams (docs/ACCOUNTS_GO_LIVE.md): deploy.yml builds the web app with the same value. Match
+  # every sign-in with its owner before "true", or the API refuses to start.
+  ORGANIZATIONS = "false"
   # Scanning from any browser's camera: off, owner (the founder's places only, shown as a
   # test version; customers see nothing) or on.
   BROWSER_CAMERA = "on"

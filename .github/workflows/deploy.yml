@@ -318,10 +318,7 @@ jobs:
         if: inputs.target != 'preflight'
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-          ORGANIZATIONS: ${{ vars.VITE_ORGANIZATIONS }}
-        run: |
-          [ "$ORGANIZATIONS" = true ] || ORGANIZATIONS=false
-          flyctl deploy --env "ORGANIZATIONS=$ORGANIZATIONS" --remote-only --ha=false --wait-timeout 10m
+        run: flyctl deploy --remote-only --ha=false --wait-timeout 10m
       - name: Verify API ledger ownership and single-replica placement
         if: inputs.target != 'preflight'
         env:
@@ -587,7 +584,6 @@ jobs:
       # here can stop a reader of the bundle from using it otherwise.
       - name: Build
         env:
-          VITE_ORGANIZATIONS: ${{ vars.VITE_ORGANIZATIONS }}
           VITE_CESIUM_ION_ACCESS_TOKEN: ${{ secrets.VITE_CESIUM_ION_ACCESS_TOKEN }}
           GIVEN_API_BASE_URL: ${{ inputs.api_base_url || vars.VITE_API_BASE_URL }}
           VITE_OFFLINE_CATALOG_URL: ${{ inputs.offline_catalog_url || vars.VITE_OFFLINE_CATALOG_URL }}
@@ -610,7 +606,9 @@ jobs:
           fi
           # Customer sign-in goes through functions/neon-auth/ on this site, which forwards to
           # the Neon Auth the API trusts (pinned below).
-          [ "$VITE_ORGANIZATIONS" = true ] || unset VITE_ORGANIZATIONS
+          # Teams: the API and this build read the same line of fly.toml.
+          unset VITE_ORGANIZATIONS
+          grep -q '^ *ORGANIZATIONS *= *"true"' fly.toml && export VITE_ORGANIZATIONS=true
           grep -q '^ *CUSTOMER_AUTH_BASE_URL *= *"https://' fly.toml && export VITE_NEON_AUTH_URL=/neon-auth
           VITE_API_BASE_URL="$api" pnpm --filter @twin/web build
           # The origin is inlined into the bundle; not finding it there is the bug above.

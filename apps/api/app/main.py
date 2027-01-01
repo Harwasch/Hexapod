@@ -550,7 +550,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             settings.organizations
             and getattr(getattr(request.state, "caller", None), "kind", None) == "customer"
         ):
-            response.headers["Cache-Control"] = "private, no-store"
+            # A finished model names its version, and the browser asks for access before each use.
+            if not ("ETag" in response.headers and "no-cache" in response.headers["Cache-Control"]):
+                response.headers["Cache-Control"] = "private, no-store"
             response.headers.add_vary_header("Authorization")
             response.headers.add_vary_header("X-Organization")
         if elapsed_ms > 500:

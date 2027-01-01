@@ -49,17 +49,17 @@ WHERE p.legacy_account_id = a.id AND p.last_account_id = a.id
 
 Approve one row at a time. Rebuild the website for public settings. Keep keys private. Server tests turn on features separately. The full server suite has not run with every feature on. Check sign-in, the browser journey and database isolation together before launch. Each row still needs its real check.
 
-For Teams, set the repository variable `STAGING_VITE_ORGANIZATIONS` to `true` on the test copy, then `VITE_ORGANIZATIONS` to `true` for live after verification. Deploy both the API and website each time. Each workflow uses that one variable for Fly’s `ORGANIZATIONS` and the web build’s `VITE_ORGANIZATIONS`. Leave any separate Fly override unset. Both sites use the sign-in service from `CUSTOMER_AUTH_BASE_URL` in `fly.toml`. Set the mail settings on each API with its own website origin. To turn Teams off, remove the variable and redeploy both.
+For Teams, commit `ORGANIZATIONS = "true"` in `fly.toml`. The API and the website build both read that line, so deploy both each time. The test copy uses the repository variable `STAGING_VITE_ORGANIZATIONS` instead. Leave any separate Fly override unset. Both sites use the sign-in service from `CUSTOMER_AUTH_BASE_URL` in `fly.toml`. Set the mail settings on each API with its own website origin. To turn Teams off, deploy both from the commit with the line at `"false"`.
 
 <details>
 <summary>Teams · Going live without the test copy</summary>
 
 1. Run **Deploy** with the target `preflight` on the Teams commit. It makes a fresh backup, restores it and rehearses 0083.
 2. Run **Production corrections** with `sync-organizations`, first without `apply`. Unbound keys stop working once Teams is on, so name them first. Then run it with `apply`, and once more without. It must show 0 pending.
-3. Set `VITE_ORGANIZATIONS` to `true`. Deploy the API, run the access check, then deploy the website. If someone signed up between steps 2 and 3, the API refuses to start. Remove the variable, deploy the API again and repeat from step 2.
+3. Deploy the API from the commit that sets `ORGANIZATIONS = "true"`, run the access check, then deploy the website. If someone signed up between steps 2 and 3, the API refuses to start. Deploy the commit before it and repeat from step 2.
 4. Follow **Check** below on the live site. Invitations need the mail settings on `twin-api`.
 
-**Way back.** Remove `VITE_ORGANIZATIONS`, then deploy the API and website again from the same commit. If the code itself is at fault, use `claude/accounts-teams-way-back`, which carries 0083, and keep Teams off on it.
+**Way back.** Deploy the API and website from the commit before the switch. If the code itself is at fault, use `claude/accounts-teams-way-back`, which carries 0083, and keep Teams off on it.
 
 </details>
 
@@ -76,7 +76,7 @@ Do this before Teams goes live. It uses the real sign-in service, so the test pe
 
 **Switch on**
 
-1. Create the variable `STAGING_VITE_ORGANIZATIONS` with the value `true`. Leave `VITE_ORGANIZATIONS` unset.
+1. Create the variable `STAGING_VITE_ORGANIZATIONS` with the value `true`. It does not change the live site.
 2. Run **Deploy** with the target `staging` on the Teams branch. The first run creates the API app. Without the settings in the next step, codes and invitations fail and everything else works.
 3. Give the API its own address and mail settings, then let it restart:
 
