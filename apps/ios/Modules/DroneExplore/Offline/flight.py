@@ -71,6 +71,22 @@ def stage(work, simulator, compare):
         source = source[:begin] + call + "\n" + source[end:]
         where = source.index("  private var snapshot: Snapshot!")
         source = source[:where] + helper + source[where:]
+    # The snapshot pointer also spilled beyond the end of run's async
+    # frame on Swift 6.2. Isolate both actor hops in a small async call.
+    step = "snapshot = await drone.stepSnapshot("
+    if source.count(step) != 2:
+        raise ValueError("unexpected simulation steps")
+    source = source.replace(step, "await advance(explorer, ")
+    where = source.index("  private var snapshot: Snapshot!")
+    source = (
+        source[:where]
+        + """
+  @inline(never) private func advance(_ explorer: isolated DroneExplorer, _ dt: Double) async {
+    snapshot = await drone.stepSnapshot(dt)
+  }
+"""
+        + source[where:]
+    )
     entry.write_text(source)
 
 
