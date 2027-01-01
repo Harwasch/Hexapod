@@ -188,7 +188,7 @@ struct Column {
   }
 }
 
-private func gap(_ root: String, _ name: String) throws {
+private func gap(_ root: String, _ name: String) async throws {
   let env = ProcessInfo.processInfo.environment
   for seed in 1...(name == "homes" ? 8 : 18) {
     let site = try Site(name, seed: UInt64(seed))
@@ -269,9 +269,34 @@ private func gap(_ root: String, _ name: String) throws {
       "gap", name, seed, column.side, column.top, keys.count, any, columns.count, support,
       physicalCount, denseCount)
     if native {
-      let fit = SpinFit.register(input, placement: tap, pad: pad, calibration: .stress)
-      let valid = fit.compactMap { $0.depth.launchBound }
-      print("native", name, seed, input.count, valid.count, valid.min() ?? -1)
+      // Replace the entire oracle scan before calling the same capture and
+      // stereo entry point as the live harness. No true transforms survive.
+      let scan = SpinScan(vertices: [], triangles: [], keyframes: input, launch: world.launch)
+      for photos in [false, true] {
+        let result = try registeredSpin(scan, placement: tap, pictures: photos)
+        let valid = result.keyframes.compactMap { $0.depth.launchBound }
+        let readings = result.keyframes.reduce(0) {
+          $0 + $1.depth.metres.lazy.filter { $0 > 0 }.count
+        }
+        print("native", name, seed, photos ? "pictures" : "depth", input.count,
+          valid.count, valid.min() ?? -1, readings)
+        let explorer = DroneExplorer()
+        do {
+          try await explorer.begin(
+            scan: result, space: world.space, profile: SimulatedWorld.profile, resume: nil)
+          let snapshot = await explorer.freeSpace()
+          let map = try #require(snapshot as? Volume)
+          let openCells = keys.filter { map.state($0) == .free }.count
+          print("nativeMap", name, seed, photos, openCells, result.triangles.count)
+          if valid.isEmpty { #expect(openCells == 0) }
+        } catch DroneFailure.refused(let reason) {
+          print("nativeRefusal", name, seed, photos, reason, result.triangles.count)
+        }
+        if photos {
+          #expect(result.keyframes.allSatisfy { $0.depth.pictureOnly })
+          #expect(valid.isEmpty)
+        }
+      }
     }
   }
 }
@@ -279,7 +304,7 @@ private func gap(_ root: String, _ name: String) throws {
 @Test func nativeGaps() async throws {
   guard let root = ProcessInfo.processInfo.environment["PHONE_GUARD"] else { return }
   try await withThrowingTaskGroup(of: Void.self) { group in
-    for name in ["homes", "factory", "ranch"] { group.addTask { try gap(root, name) } }
+    for name in ["homes", "factory", "ranch"] { group.addTask { try await gap(root, name) } }
     try await group.waitForAll()
   }
 }
