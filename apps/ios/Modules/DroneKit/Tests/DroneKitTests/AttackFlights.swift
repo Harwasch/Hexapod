@@ -182,6 +182,19 @@ private struct Bend: FreeSpace {   // only straight legs along x or z are proved
     if limit > 0.6 && abs(u.x) > 0.12 && abs(u.z) > 0.12 { return 0 }
     return inner.freeTravel(from: p, along: u, halfExtents: h, limit: limit) } }
 private let small = Cell(lo: [-2.5,-0.95,-2.5], hi: [2.5,1.6,2.5], fast: 0.3, bad: true)
+/// Honest sway ends where it began, but rounding adds about 4 cm/s to the
+/// controller's sum. It is charged, and a 5 m room is full after 40 s.
+@Test func thirdA_swayIsHeld() {
+  SECONDS.value = 2400
+  defer { SECONDS.value = 720 }
+  for sway in [0.06, 0.12] { for stop in [false, true] { for seed in 1...6 {
+    var c = Sense(); c.noise = 0.003
+    var rig = Rig(small, c, seed: UInt64(seed)); rig.honest = Honest(seed: UInt64(seed), scene: 0)
+    let o = fly(&rig, 1200, push: { t in [sway*sin(t*0.6),0,sway*cos(t*0.5)] }) { _, _ in idle }
+      extra: { t, r in if stop && abs(t - 5) < 0.02 { r.cmd = .stop } }
+    #expect(o.contact < 0 && (o.land < 0 || o.land > 28), "sway \(sway) seed \(seed) stop \(stop): LAND \(o.land)")
+  } } }
+}
 @Test(.enabled(if: attacks)) func thirdA_honest() {
   SECONDS.value = 2400
   for (name, map) in [("large", wide), ("room 5 m", small)] { for mode in ["hover","tour","stopped"] { for scene in 0..<3 { for sway in [0.01, 0.06, 0.12] {

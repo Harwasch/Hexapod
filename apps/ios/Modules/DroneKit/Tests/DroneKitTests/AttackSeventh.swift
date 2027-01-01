@@ -274,7 +274,7 @@ private func down(_ rig: inout Rig, _ o: inout Q, _ push: (Double) -> V) {  // f
       let o = fly(&rig, 60, from: 5) { t, _ in let k = t.truncatingRemainder(dividingBy: 8); return t < 5 ? idle : FlightWish(phase: .explore, velocity: [k < 4 ? 0.2 : -0.2,0,0]) } extra: { t, r in if r.x.s != .neutral { last = t } }
       m += o.moves; lands.append(o.r(o.land)); lost += o.staleTicks }
     note("7S steady height gap cm", cm(g), "sigma", s0, s1, real ? "honest" : "exact", "| moving ticks", m, "of about 4400 | position-lost ticks", lost, "| LAND", lands, "| last movement s", cm(last)/100)
-    if g < 0.2 && (s1 > 0.01 || !real) { #expect(lands.allSatisfy { $0 < 0 }, "gap \(g) sigma \(s1) \(real): LAND \(lands)") }
+    if g < 0.2 { #expect(lands.allSatisfy { $0 < 0 }, "gap \(g) sigma \(s1) \(real): LAND \(lands)") }
     if g < (s1 > 0.02 ? 0.165 : 0.115) { #expect(m > 3000, "gap \(g) sigma \(s1) \(real): \(m) moving ticks") } } } }
   SIGMA0.value = 0
 }

@@ -507,7 +507,7 @@ private func flicker(drift: Double, half: Double, minutes: Double = 10, seed: UI
     }
     #expect(held > 20)
     if frozen { #expect(land != nil && x + 0.07 * 3.2 + 0.1 < 2.5) }
-    else { #expect((land ?? 99) > 8) }
+    else { #expect((land ?? 99) > 20) }
   }
 }
 

@@ -62,7 +62,7 @@ omit('lockDuration','pose.time - (firstMotion ?? pose.time) >= 0.5')
 edit('vetoResume','if firstFix == nil || !permitsMotion { firstMotion','if firstFix == nil || (!(@) && !permitsMotion) { firstMotion')
 edit('turnedResume','|| (launch != nil && abs(yawResidual) > 0.15) { firstFix','|| (!(@) && launch != nil && abs(yawResidual) > 0.15) { firstFix')
 edit('noDoubt','candidate, travelOK, localized, !witness.still, let miss','candidate, travelOK, localized, !(@), let miss')
-edit('freeDoubt','error: bound + doubt','error: bound + (@ ? 0 : doubt)')
+edit('doubtFree','side: doubt)','side: @ ? 0 : doubt)')
 edit('doubtAhead','(1 + ahead / miss.seconds)','(1 + (@ ? 0 : ahead / miss.seconds))')
 edit('doubtMotion','sure: time - lastDoubt >= 0.5','sure: @ || time - lastDoubt >= 0.5')
 edit('falseFix','if !acceptedPose ||','if (!acceptedPose && !(@)) ||')
@@ -126,6 +126,8 @@ edit('blindUncharged','let unseen = blind.most','let unseen = @ ? 0 : blind.most
 edit('blindNet','minus += pointwiseMax(-step, .zero)','plus -= @ ? pointwiseMax(-step, .zero) : .zero; minus += @ ? .zero : pointwiseMax(-step, .zero)')
 edit('confirmedForever','return time - last <= 2','return time - last <= (@ ? 1e9 : 2)')
 edit('returnDrifts','return lostGround.length > 0.5','return lostGround.length > (@ ? 50 : 0.5)')
+edit('swayStill','total.z - stoodAt.z) >= 0.15','total.z - stoodAt.z) >= (@ ? 0 : 0.15)')
+edit('swayTall','holdProof = hold(at: p, error: bound,','holdProof = hold(at: p, error: bound + (@ ? doubt : 0),')
 edit('climbAgain','return count < 2 }','return @ || count < 2 }')
 edit('gapAlarm','room = max(0.2, heightLimit)','room = @ ? readings.heightError : max(0.2, heightLimit)')
 edit('gapNoAlarm','return abs(wide) < abs(raw) ? wide : raw','return @ ? 0 : abs(wide) < abs(raw) ? wide : raw')
@@ -135,7 +137,7 @@ edit('roundingBack','if disagreement > tolerance {','if disagreement > tolerance
 omit('climbAir','travel(direction, climb) == climb')
 source.write_text(code+'\nlet lossMutation = ProcessInfo.processInfo.environment["LOSS_MUTATION"] ?? ""\n')
 if 'prep' in sys.argv: print(len(names));sys.exit()
-cmd=['swift','test','--jobs','4','--disable-sandbox','--no-parallel','--scratch-path',str(work/'.swift-scratch/DroneKit'),'--filter','actualPitch|cameraLoss|lossProof|lostBudget|climbDisagreement|driftMust|approach|aCameraOutage|exhaustedCamera|oneShort|confirmationOnly|pictureMode|sharedReturn|recoveryPrecedes|missingRoute|sustainedDrift|failedHold|padLimit|lossIncludes|repeatedLoss|lateReturn|recheckEvery|inspectSlowly|roundedWitness|roundedBlock|joined|hardwareStays|seven|thirdD_wind|personClear|levelCamera']
+cmd=['swift','test','--jobs','4','--disable-sandbox','--no-parallel','--scratch-path',str(work/'.swift-scratch/DroneKit'),'--filter','actualPitch|cameraLoss|lossProof|lostBudget|climbDisagreement|driftMust|approach|aCameraOutage|exhaustedCamera|oneShort|confirmationOnly|pictureMode|sharedReturn|recoveryPrecedes|missingRoute|sustainedDrift|failedHold|padLimit|lossIncludes|repeatedLoss|lateReturn|recheckEvery|inspectSlowly|roundedWitness|roundedBlock|joined|hardwareStays|seven|thirdD_wind|thirdA_sway|personClear|levelCamera']
 survivors=[]
 for name in ['control']+names:
  if len(sys.argv)>1 and name!='control' and name not in sys.argv[1:]: continue

@@ -435,10 +435,11 @@ public struct FlightGuardCore: Sendable {
     let reproved = acceptedPose && cameraInterrupted && live
       && pose.time - (firstFix ?? pose.time) >= 0.2
       && holdProof?.contains(pose, bound: bound, now: time, profile: profile) != false
-    func hold(at p: SIMD3<Double>, error: Double) -> HoldProof {
+    func hold(at p: SIMD3<Double>, error: Double, side: Double = 0) -> HoldProof {
       HoldProof(time: pose.time, height: t.height ?? 0, position: p, error: error,
         speed: (pose.velocity?.length ?? 0) + 3 * max(0.01, pose.velocityError),
-        command: lastCommandSpeed, gap: permitsMotion ? heightGap : 0, map: space, boundary: boundary)
+        command: lastCommandSpeed, gap: permitsMotion ? heightGap : 0, side: side,
+        map: space, boundary: boundary)
     }
     if cameraFlight, live, flying, placed || reproved, !needsVisualLock, let p = pose.body?.position,
       pose.time > (holdProof?.time ?? -.infinity) {
@@ -449,7 +450,7 @@ public struct FlightGuardCore: Sendable {
     }
     if let doubt, live, let p = pose.body?.position, pose.time > (holdProof?.time ?? -.infinity) {
       lastDoubt = time
-      holdProof = hold(at: p, error: bound + doubt)
+      holdProof = hold(at: p, error: bound, side: doubt)
       outage.doubted(at: pose.time)
     }
     if let v = t.velocity, live { holdProof?.observe(v) }
@@ -1443,10 +1444,12 @@ private struct HoldProof: Sendable {
   var command: Double
   /// Height the two sensors disagree by while motion stays permitted.
   let gap: Double
+  /// A refused sideways miss. Height has its own witness.
+  let side: Double
   let map: any FreeSpace
   let boundary: MissionGuard
 
-  func box(_ radius: Double) -> SIMD3<Double> { SIMD3(radius, radius + gap, radius) }
+  func box(_ radius: Double) -> SIMD3<Double> { SIMD3(radius + side, radius + gap, radius + side) }
 
   // Assumed simulation height controller. With no fix issue only a
   // correction towards the anchor, through a previously clear vertical
@@ -1490,7 +1493,7 @@ private struct HoldProof: Sendable {
   /// Is this fix tighter than what the hold now assumes, and inside it?
   func contains(_ pose: PoseEstimate, bound: Double, now: Double, profile: DroneProfile) -> Bool {
     guard let p = pose.body?.position else { return false }
-    let assumed = error + growth(now, profile)
+    let assumed = error + side + growth(now, profile)
     return bound <= assumed && (p - position).length <= assumed + bound
   }
 
@@ -1571,6 +1574,9 @@ private struct MotionWitness: Sendable {
   private var radius = 0.0
   private var integratedError = 0.0
   private var anchorTime = 0.0
+  private var total = SIMD3<Double>.zero
+  private var stood = SIMD3<Double>(repeating: .infinity)
+  private var stoodAt = SIMD3<Double>.zero
   /// The refused camera reports no travel of its own.
   private(set) var still = false
   /// How far a refused fix lies from the controller path, and since when,
@@ -1595,6 +1601,7 @@ private struct MotionWitness: Sendable {
       // can change by at most change(dt) between samples.
       integratedError += elapsed * ((radius + error) / 2 + readings.change(elapsed, profile))
       position += displacement
+      total += displacement
       travelled += displacement.length
     }
     last = time
@@ -1602,6 +1609,12 @@ private struct MotionWitness: Sendable {
     radius = error
     guard candidate, let p = pose.body?.position, p.valid,
       abs(time - pose.time) <= 0.5 else { return false }
+    // A sway passes its old place again and again. A dead camera stays
+    // within 5 cm while the controller goes on for 15.
+    if hypot(p.x - stood.x, p.z - stood.z) >= 0.05 {
+      stood = p
+      stoodAt = total
+    }
     let aligned = SIMD3(p.x, 0, p.z) + groundSpeed * (last - pose.time)
     let lag = abs(last - pose.time)
     let alignmentError = lag * (error + readings.change(lag, profile))
@@ -1623,6 +1636,7 @@ private struct MotionWitness: Sendable {
         rejected = true
         if !coarse, let from = reference.body?.position {
           still = hypot(p.x - from.x, p.z - from.z) < 0.05
+            && hypot(total.x - stoodAt.x, total.z - stoodAt.z) >= 0.15
           if disagreement <= possible { miss = (disagreement, max(1, time - anchorTime)) }
         }
         return false
