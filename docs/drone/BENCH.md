@@ -35,6 +35,15 @@ The run with worst values decides the order. Each measured value replaces its gu
 file. Already known to matter: picture delay, stick delay and braking, and how well the aircraft holds
 its place during its own take-off (the clear column above the pad depends on it).
 
+**Take-off climb, before anything else in the air.** Netted space, nobody near. 20 automatic take-offs in
+still air, then 10 each with a fan giving a measured 10, 20 and 45 cm/s across the pad. Film from the
+side and above against floor marks. Write down: sideways way at hover, climb time, whether the aircraft
+holds its place by itself in the climb, what its own speed readings say meanwhile, and whether the climb
+can be stopped at 0.5 m. Until then the climb counts as drifting with the air.
+
+Every "no contact" number from simulation up to 2027-01-01 was flown with a climb straight up and no
+draught during the climb. Quote it with that note.
+
 ## Added for open air
 
 Needed before a flight by itself leaves a roof. Supervise from outside the flight space.
