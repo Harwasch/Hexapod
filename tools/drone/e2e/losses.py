@@ -3,7 +3,7 @@
 import argparse
 import json
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -127,6 +127,7 @@ def rows(path):
 @dataclass
 class Diagnostics:
     spells: list = field(default_factory=list)
+    withdrawals: Counter | None = None
     blocks: dict = field(default_factory=lambda: defaultdict(list))
     ground: dict = field(default_factory=lambda: defaultdict(int))
     required: bool = False
@@ -136,8 +137,42 @@ class Diagnostics:
     violations: list = field(default_factory=list)
 
 
+def landing_events(folder):
+    """The first version of this log predates IDs and withdrawal reasons."""
+    events = json.loads((folder / "landing.json").read_text())
+    if not any("id" in event for event in events):
+        return events
+    serial = 0
+    active = None
+    for event in events:
+        kind, key = event["kind"], event.get("id")
+        if kind == "touchdown" and active is None:
+            continue
+        if type(key) is not int:
+            raise ValueError("Missing landing question ID")
+        if kind in ("ask", "renew"):
+            if key != serial + 1 or (kind == "renew") != (active is not None):
+                raise ValueError("Invalid landing question sequence")
+            serial = active = key
+        elif key != active:
+            raise ValueError("Wrong landing question ID")
+        elif kind in ("withdraw", "yes", "no"):
+            if kind == "withdraw" and not event.get("reason"):
+                raise ValueError("Missing landing withdrawal reason")
+            active = None
+        elif kind != "expired":
+            raise ValueError("Unknown landing event")
+    return events
+
+
 def analyze(folder, *, required=False):
     result = Diagnostics(required=required)
+    if (folder / "landing.json").exists():
+        result.withdrawals = Counter(
+            event.get("reason", "unrecorded")
+            for event in landing_events(folder)
+            if event["kind"] == "withdraw"
+        )
     layout, edge = geometry(folder)
     owner = (
         doors.Audit(folder, edge, result) if (folder / "owner.json").exists() else None
@@ -284,7 +319,13 @@ def tables(results):
         "| Flight | Required ticks | Matched pictures | Carried proof ticks | Detour quotes |",
         "|---|---:|---:|---:|---:|",
     ]
+    withdrawn = []
     for name, d in results.items():
+        if d.withdrawals is not None:
+            counts = ", ".join(f"{why} {n}" for why, n in d.withdrawals.most_common())
+            withdrawn.append(
+                f"| [{name}]({name}/landing.json) | {d.withdrawals.total()} | {counts or '—'} |"
+            )
         if not d.spells:
             spells.append(f"| {name} | 0 | — | — | — | — | — | — | — |")
         for loss in d.spells:
@@ -309,8 +350,18 @@ def tables(results):
                 f"| {name} | {g['ticks']} | {g['views']} | {g['carried']} | {g['routes']} |"
             )
     note = "Guarded loss is consecutive airborne time without a usable position at 20 Hz, including take-off and descent. Surveys count missing fixes at 10 Hz. Pitch is the true optical axis when recorded. FC marks a delayed gimbal reading instead. Room identifies the side of the launch room boundary at loss. Drift is maximum true 3D displacement from onset through recovery or the final observed point. Unrecovered durations end at touchdown or cutoff."
+    if withdrawn:
+        withdrawn = [
+            "### Landing question withdrawals",
+            "",
+            "| Flight | Withdrawn | Reasons |",
+            "|---|---:|---|",
+            *withdrawn,
+            "",
+        ]
     return [
         *doors.tables(results),
+        *withdrawn,
         *spells,
         "",
         note,

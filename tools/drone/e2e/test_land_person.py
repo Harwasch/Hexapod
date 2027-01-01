@@ -119,3 +119,39 @@ def test_landing_fixture_stages_real_pilot_and_the_person(tmp_path):
     assert "-DSORTIE_GROUND" in compare.wire(root, compare.revision("829b2b1cb"))
     assert guard.read_bytes() == original
     assert (root / "Compare/LandingPerson.swift").exists()
+
+
+def test_only_an_unexpired_tap_on_the_current_question_counts(tmp_path):
+    end = Ending(last=13, descent=11.5, status="landed", proof="person")
+    events = [
+        event("ask", 1, id=1),
+        event("yes", 11.5, id=1, pressed=11, clear=True),
+        event("touchdown", 13),
+    ]
+    assert "yes 11.50 s" in report(tmp_path, "yes:10", events, end)
+    for change in [
+        {"id": 2},
+        {"pressed": 10.4},
+        {"pressed": 11.1},
+        {"pressed": float("nan")},
+    ]:
+        with pytest.raises(ValueError):
+            report(tmp_path, "yes:9", [events[0], events[1] | change, events[2]], end)
+    renewal = event("renew", 11.05, id=2)
+    with pytest.raises(ValueError):
+        report(tmp_path, "yes:10", [events[0], renewal, *events[1:]], end)
+    new = events[1] | {"id": 2, "pressed": 11.2}
+    assert "| 1 |" in report(
+        tmp_path, "yes:10", [events[0], renewal, new, events[2]], end
+    )
+
+
+def test_expired_tap_is_not_a_withdrawal_and_silence_can_renew(tmp_path):
+    end = Ending(last=12, status="truncated")
+    ask = event("ask", 1, id=1)
+    expiry = event("expired", 6.05, id=1, pressed=5)
+    renewal = event("renew", 11.05, id=2)
+    assert "| 1 |" in report(tmp_path, "none", [ask, renewal], end)
+    assert "| 1 |" in report(tmp_path, "yes:4", [ask, expiry, renewal], end)
+    with pytest.raises(ValueError, match="withdrawal reason"):
+        report(tmp_path, "none", [ask, event("withdraw", 2, id=1)], end)

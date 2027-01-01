@@ -188,3 +188,21 @@ def test_optical_pitch_is_not_the_delayed_controller_pitch(tmp_path):
     loss = analyze(folder).spells[0]
     assert loss["pitch"] == pytest.approx(-60)
     assert loss["reportedPitch"] is None and loss["optical"]
+
+
+def test_landing_withdrawals_are_counted_separately_from_lost_poses(tmp_path):
+    path = home(tmp_path, [tick(0), tick(1, lock=False), tick(2)])
+    events = []
+    for i, reason in enumerate(["move", "gap", "move", "stop"], 1):
+        events.extend(
+            [{"kind": "ask", "id": i}, {"kind": "withdraw", "id": i, "reason": reason}]
+        )
+    log = path / "landing.json"
+    log.write_text(json.dumps(events))
+    data = analyze(path)
+    assert len(data.spells) == 1
+    assert data.withdrawals == {"move": 2, "gap": 1, "stop": 1}
+    report = replay(tmp_path)
+    assert "home-7" in report and "move 2" in report and "gap 1" in report
+    log.write_text(json.dumps([{"kind": "ask"}, {"kind": "withdraw"}]))
+    assert analyze(path).withdrawals == {"unrecorded": 1}

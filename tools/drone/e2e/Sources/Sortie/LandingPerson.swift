@@ -9,12 +9,26 @@ final class LandingPerson {
     let kind: String
     let time: Double
     let place: SIMD3<Double>
-    let clear: Bool?
+    var clear: Bool?
+    var id: Int?
+    var reason: String?
+    var pressed: Double?
+  }
+
+  private struct Question {
+    var id: Int
+    var since: Double
+    let seen, truth: SIMD3<Double>
+    var lastFit: Double
+    var due: Double
+    var pressed: Double?
+    var gap: String?
   }
 
   let policy: String
   private let delay: Double
-  private var asked: (time: Double, seen: SIMD3<Double>, truth: SIMD3<Double>)?
+  private var asked: Question?
+  private var serial = 0
   private var quiet = -Double.infinity
   private var used = false
   private(set) var events = [Event]()
@@ -48,29 +62,89 @@ final class LandingPerson {
     }
   }
 
-  // Match the phone's LandingCheck reach, glance and Wait pause. A continuous
-  // prompt may renew on screen. We never queue an old press for delivery.
-  func look(now: Double, place: SIMD3<Double>?, truth: SIMD3<Double>, world: SimulatedWorld)
-    -> Bool
-  {
+  private func withdraw(_ reason: String, at now: Double, truth: SIMD3<Double>) {
+    guard let q = asked else { return }
+    events.append(
+      Event(
+        kind: "withdraw", time: now, place: truth, id: q.id, reason: reason,
+        pressed: q.pressed))
+    asked = nil
+  }
+
+  // lastFit dates the picture, not the watchdog tick replaying it. A gap
+  // can hide the landing wish too: PhoneOrder temporarily substitutes hover.
+  func look(
+    now: Double, place: SIMD3<Double>?, truth: SIMD3<Double>, world: SimulatedWorld,
+    picture: Double? = nil, wanted: Bool = true, ready: Bool = true, stopped: Bool = false
+  ) -> Bool {
     guard !used, now.isFinite else { return false }
+    if stopped {
+      withdraw("stop", at: now, truth: truth)
+      return false
+    }
+    let stamp = picture ?? now
+    let fix: SIMD3<Double>? = place.flatMap { p in
+      (0...0.5).contains(now - stamp) && stamp >= 0 && p.indices.allSatisfy { p[$0].isFinite }
+        ? p : nil
+    }
     func near(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> Bool {
       hypot(a.x - b.x, a.z - b.z) <= 0.3
     }
-    if let q = asked, !(place.map { near(q.seen, $0) } == true && near(q.truth, truth)) {
-      events.append(Event(kind: "withdraw", time: now, place: truth, clear: nil))
-      asked = nil
+    if let q = asked {
+      if !near(q.truth, truth) || fix.map({ !near(q.seen, $0) }) == true {
+        withdraw("move", at: now, truth: truth)
+      } else if now > q.lastFit + 1 {
+        withdraw(q.gap ?? "gap", at: now, truth: truth)
+      }
     }
-    guard let place, now >= quiet else { return false }
-    guard let q = asked else {
-      asked = (now, place, truth)
-      events.append(Event(kind: "ask", time: now, place: truth, clear: nil))
+    guard var q = asked else {
+      guard wanted, ready, let fix, now >= quiet else { return false }
+      serial += 1
+      asked = Question(
+        id: serial, since: now, seen: fix, truth: truth, lastFit: stamp,
+        due: now + delay)
+      events.append(Event(kind: "ask", time: now, place: truth, id: serial))
       return false
     }
-    guard now >= q.time + delay else { return false }
-    let clear = Self.clear(world, at: truth)
-    used = clear && policy != "no"
-    events.append(Event(kind: used ? "yes" : "no", time: now, place: truth, clear: clear))
+    let fits = wanted && fix != nil && stamp >= q.lastFit
+    if fits {
+      q.lastFit = stamp
+      q.gap = nil
+    } else if q.gap == nil {
+      q.gap = fix == nil || stamp < q.lastFit ? "position gap" : "wish gap"
+    }
+    if let press = q.pressed, now > press + 1 {
+      events.append(Event(kind: "expired", time: now, place: truth, id: q.id, pressed: press))
+      q.pressed = nil
+      q.due = now + delay
+    }
+    // Renew the ID, not the words or the original place. A held tap
+    // belongs only to the ID that was current when the finger went down.
+    if fits, ready, q.pressed == nil, now > q.since + 10 {
+      serial += 1
+      q.id = serial
+      q.since = now
+      events.append(Event(kind: "renew", time: now, place: truth, id: serial))
+    }
+    if q.pressed == nil, now >= q.due, now <= q.since + 10, ready || !fits {
+      let clear = Self.clear(world, at: truth)
+      if policy == "no" || !clear {
+        events.append(
+          Event(kind: "no", time: now, place: truth, clear: clear, id: q.id, pressed: now))
+        asked = nil
+        quiet = now + 5
+        return false
+      }
+      q.pressed = now
+    }
+    asked = q
+    guard fits, ready, let press = q.pressed else { return false }
+    // Someone can walk underneath while the tap waits for a fix.
+    used = Self.clear(world, at: truth)
+    events.append(
+      Event(
+        kind: used ? "yes" : "no", time: now, place: truth, clear: used,
+        id: q.id, pressed: press))
     asked = nil
     quiet = now + 5
     return used
@@ -82,25 +156,37 @@ final class LandingPerson {
   ) {
     let p = state.truth.body.position
     if launched && state.flight == .grounded && events.last?.kind != "touchdown" {
-      events.append(Event(kind: "touchdown", time: state.now, place: p, clear: nil))
+      withdraw("touchdown", at: state.now, truth: p)
+      events.append(Event(kind: "touchdown", time: state.now, place: p))
     }
-    guard !used, applied else { return }
-    var place: SIMD3<Double>?
-    if launched, state.flight == .flying, input.telemetry.flight == .flying,
-      input.command == .none, wish.phase == .land || wish.phase == .done,
-      input.pose.usableLock, (0...0.5).contains(input.now - input.pose.time),
-      (0...0.5).contains(input.now - input.telemetry.receivedAt)
+    guard !used, applied, launched else { return }
+    guard state.flight == .flying else {
+      withdraw("flight ended", at: state.now, truth: p)
+      return
+    }
+    let wanted =
+      (wish.phase == .land || wish.phase == .done) && input.command == .none
+      && input.telemetry.flight == .flying
+      && (0...0.5).contains(input.now - input.telemetry.receivedAt)
+    guard wanted || asked != nil else { return }
+    // Watch the existing question through a brief guard recovery, but
+    // only start or release on the original stationary refusal.
+    let d = input.replay(wish)
+    // be0738b54 also sets landing during a recoverable stale hold.
+    // That flag alone does not mean the aircraft was told to descend.
+    let stopped = input.command == .stop || d.reason == .stopped
+    if !stopped && (d.action != .none || (d.landing && d.reason != .stale)) {
+      withdraw("guard landing", at: state.now, truth: p)
+      return
+    }
+    let ready =
+      d.reason == .explorer && d.sticks == .neutral
+      && d.helpReason == .landingSiteUnverified
+    if look(
+      now: state.now, place: input.pose.usableLock ? input.pose.body?.position : nil,
+      truth: p, world: state.truth.world, picture: input.pose.time, wanted: wanted, ready: ready,
+      stopped: stopped)
     {
-      // Probe a copy before the single live step. No tap while the guard
-      // is still manoeuvring, already descending or refusing for another reason.
-      let d = input.replay(wish)
-      if d.reason == .explorer, d.action == .none, d.sticks == .neutral,
-        !d.landing, d.helpReason == .landingSiteUnverified
-      {
-        place = input.pose.body?.position
-      }
-    }
-    if look(now: state.now, place: place, truth: p, world: state.truth.world) {
       input.command = .landHere
     }
   }

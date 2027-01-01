@@ -716,14 +716,20 @@ records the wait in silence. Omit the flag for the original silent run
 without extra log files. Use separate output directories.
 
 The question requires a stationary landing request refused for unverified
-ground. Moving over 30 cm sideways or losing the refusal cancels the
-question. The earliest answer is after half a second. The observer checks
-the true simulator launch footprint (one metre square) down to the floor
-at the tap. An obstruction means Wait, with five seconds before asking
-again. One clear answer sends FlightGuard’s `.landHere` once. It cannot
-confirm a later protection request or cancel an accepted descent.
-`landing.json` records all questions, withdrawals, answers and touchdown
-with aircraft time and true positions. The Ends table distinguishes
+ground. A missing position or landing wish keeps the question for up to
+one second from the last qualifying picture. Stop, a move over 30 cm
+sideways or a descent started by the guard cancels it immediately.
+After ten seconds a continuing question renews its ID when no tap is held.
+
+The earliest answer is after half a second. A tap waits up to one second
+for the same question, position and stationary refusal. The observer
+checks the true simulator launch footprint (one metre square) down to the
+floor at the tap and again before delivery. An obstruction means Wait,
+with five seconds before asking again. One clear answer sends FlightGuard’s
+`.landHere` once. It cannot confirm a later protection request or cancel
+an accepted descent. `landing.json` records IDs, press and delivery times,
+withdrawal reasons and touchdown with true positions. `losses.py` counts
+withdrawals separately from lost positions. The Ends table distinguishes
 personal confirmation from registered picture evidence.
 
 Read an existing guarded output directory without rebuilding or flying.

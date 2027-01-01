@@ -185,7 +185,8 @@ def landing_row(folder, ending):
             raise ValueError("Missing landing script")
         return None
     policy = landing_policy(json.loads(script.read_text()))
-    events = json.loads((folder / "landing.json").read_text())
+    events = losses.landing_events(folder)
+    since = None
     asked = answered = down = pending = None
     count = 0
     last = -math.inf
@@ -208,15 +209,29 @@ def landing_row(folder, ending):
         ):
             count += 1
             pending = event
+            since = now
             if not answered:
                 asked = asked or event
+        elif kind == "renew" and pending:
+            if now <= since + 10:
+                raise ValueError("Premature landing renewal")
+            since = now
+        elif kind == "expired" and pending:
+            if (
+                not since <= event["pressed"] <= since + 10
+                or now <= event["pressed"] + 1
+            ):
+                raise ValueError("Invalid landing tap expiry")
         elif kind == "withdraw" and pending:
             pending = None
         elif kind in ("yes", "no") and pending and policy != "none":
             delay = 0.5 if policy == "no" else max(0.5, float(policy[4:]))
             should_tap = policy != "no" and event.get("clear") is True
+            pressed = event["pressed"] if "id" in event else now
             if (
-                now < pending["time"] + delay
+                pressed < pending["time"] + delay
+                or not pressed <= now <= pressed + 1
+                or ("id" in event and not since <= pressed <= since + 10)
                 or (kind == "yes") != should_tap
                 or math.dist((x, z), pending["place"][::2]) > 0.3
             ):
