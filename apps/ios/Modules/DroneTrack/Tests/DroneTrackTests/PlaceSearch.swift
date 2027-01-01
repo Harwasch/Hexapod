@@ -27,7 +27,7 @@ private func turned(_ frame: CameraFrame) -> CameraFrame {
   try await attacks(DroneTracker())
 }
 
-private func attacks(_ tracker: isolated DroneTracker) throws {
+private func attacks(_ tracker: isolated DroneTracker) async throws {
   let scan = [-0.12, 0, 0.12].enumerated().map { i, x in
     Room.view(Room.pose(x), Double(i) / 4)
   }

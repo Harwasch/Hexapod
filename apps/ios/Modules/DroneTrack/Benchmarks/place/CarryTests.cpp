@@ -51,5 +51,23 @@ int main() {
   d.vote(a, false);
   d.vote(a, true);
   assert(!d.unique());
+  // Actual non-deferred worker. Wait on the test side only, so machine
+  // speed cannot make a late result look like one for the new exposure.
+  std::vector<uint8_t> raw(80 * 60, 0);
+  Image image({80, 60, .6, .8, .5, .5}, raw.data());
+  Background bg;
+  bg.map.emplace_back();
+  bg.offer(image, {}, 1, false);
+  assert(bg.job.valid() && !bg.answer);
+  bg.job.wait();
+  bg.offer(image, {}, 1.1, true);
+  assert(bg.answer && bg.source == 1 && bg.submitted == 1.1);
+  bg.reset();
+  bg.job.wait();
+  bg.offer(image, {}, 1.2, false);
+  assert(!bg.answer && bg.submitted == 1.2 && bg.history.size() == 1);
+  bg.job.wait();
+  bg.offer(image, {}, 1.9, true);
+  assert(!bg.answer && bg.history.size() == 1);
   puts("Cadence, replacement, ageing, motion, expiry, twin and mirror checks passed");
 }

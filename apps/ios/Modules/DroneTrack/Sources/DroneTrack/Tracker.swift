@@ -407,6 +407,8 @@ public actor DroneTracker: DroneTracking {
     // have done behind it, and never let waiting lower the last limit.
     result.error = hypot(result.error, still.hidden / 3)
     if still.speed > 0, let old = lastAccepted { result.error = max(result.error, old.error) }
+    // An older search contributes a full limit after timing and floor charges.
+    result.error += dt_transfer(engine.handle) / 3
     result.confidence = min(result.confidence, 0.05 / result.error)
     if result.confidence <= 0.5 { result.state = .weak }
     dt_commit(engine.handle, t, result.error, result.usableLock ? 1 : 0)

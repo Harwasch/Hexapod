@@ -1,3 +1,4 @@
+#include "Background.hpp"
 #include "Chain.hpp"
 #include "Field.hpp"
 #include "Pad.hpp"
@@ -11,6 +12,7 @@ using namespace vision;
 
 struct DTState {
   std::vector<Reference> spin;
+  place::Background background;
   Window window;
   // Save up to two seconds of unused map bandwidth for a short
   // baseline opportunity. Optical resets cannot replenish the bucket.
@@ -69,6 +71,7 @@ static void loseTracks(DTState *s) {
 // any motion prior updated from that frame. Optical losses alone leave
 // the independent telemetry prediction available for subsequent search.
 void dt_reset(DTState *s) {
+  s->background.reset();
   s->refind.expire();
   s->guide = {};
   s->field = {};
@@ -90,6 +93,7 @@ int dt_add(DTState *s, DTLens l, const uint8_t *y, DTLens dl, const float *depth
   auto points = lift(frame.corners(), frame.k, Camera(dl), depth, pose);
   if (points.size() < 12)
     return 0;
+  s->background.add(frame, pose, Camera(dl), depth);
   s->spin.push_back({pose, std::move(points), uncertainty, std::move(frame), bound});
   return 1;
 }
@@ -182,6 +186,7 @@ Fit localize(DTState &s, const Image &frame, double time) {
     // Always complete the next sweep so an early mirror cannot starve
     // a stronger correct view later in a large spin.
     if (s.search->paired && s.search->blocked()) {
+      s.background.veto = true;
       s.search.reset();
       s.retry = true;
     }
@@ -193,6 +198,9 @@ Fit localize(DTState &s, const Image &frame, double time) {
                   ? s.refind.controlSupport(*s.search, s.guide.raw, time)
                   : 0;
   auto fit = s.search->finish(s.spin, frame, level ? s.guide.raw : s.guide.previous, time, extra);
+  // Never retry a rejected winner or a reflected match by seeding locally.
+  s.background.veto =
+      s.search->live.size() < 20 || s.search->winner >= 0 || s.search->reflected >= 7;
   if (extra && fit.count() && incompatible(fit.pose, s.refind.level->pose))
     fit = {};
   if (level && (!extra || !fit.count()))
@@ -569,6 +577,18 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
       s.proved = false;
     }
   }
+  // Ordinary tracking and resection have first refusal. Only an independent
+  // fresh anchor can use a carried query, with the original motion gates.
+  if (!flow.count() && !s.search && !s.background.veto && !s.guide.previous.landing) {
+    auto candidate = s.background.carry(s.spin);
+    if (candidate && agrees(candidate->pose)) {
+      auto fixed = lock(candidate->pose, 4);
+      if (fixed.count()) {
+        s.background.accepted(*candidate, time);
+        return fixed;
+      }
+    }
+  }
   error = std::max(error, s.spinError);
   if (flow.count() && !found)
     s.lag = carried(*s.last, flow.pose.p);
@@ -595,6 +615,8 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   if (s->creditTime >= 0)
     s->depthCredit = std::clamp(s->depthCredit + 3 * (time - s->creditTime), 0., 6.);
   s->creditTime = time;
+  if (!s->usablePicture)
+    s->background.reset();
   s->usablePicture = false;
   Image frame(l, y);
   s->still.listen(prior, time);
@@ -641,6 +663,10 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
     return {};
   }
   s->usablePicture = true;
+  if (s->still.verdict == Stillness::moved && s->still.suspect >= time)
+    s->background.offer(frame, prior, time, !s->last || s->last->points.size() < 32);
+  else
+    s->background.reset();
   double error = 0;
   const bool resumed = !s->last, led = guess.valid && s->guide.lag() <= .5;
   auto fit = update(*s, frame, time, error, guess);
@@ -861,7 +887,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
     s->chain.renewed = 0;
   }
   double relative = 0;
-  if (confidence > 0.5) {
+  if (confidence > 0.5 && s->background.charge.position == 0) {
     relative = s->window.measure(*s->last, depth, width, height, spinSigma);
     s->window.append(*s->last);
     // Keep pose refinement and keyframe selection independent of the
@@ -901,6 +927,8 @@ void dt_drop_bridge(DTState *s, double time) {
   s->local = {};
   loseTracks(s);
 }
+
+double dt_transfer(const DTState *s) { return s->background.charge.position; }
 
 double dt_floor(const DTState *s) {
   if (!s->last || (!s->mapped && s->drift == 0 && !s->ephemeral))

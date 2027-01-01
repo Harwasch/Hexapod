@@ -52,6 +52,8 @@ typedef struct {
 DTField dt_field(DTState *, DTLens, const uint8_t *, double, DTPose, double, double, double,
                  float *, int, int);
 double dt_floor(const DTState *);
+// Full position charge for a current anchor seeded by a past exposure.
+double dt_transfer(const DTState *);
 // How far to trust a view that did not move since the one before. Fixes
 // after `suspect` may all repeat it. In the meantime the drone can have
 // gone `hidden` metres and be moving at `speed` m/s.
