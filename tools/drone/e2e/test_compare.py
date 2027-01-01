@@ -173,3 +173,18 @@ def test_staging_preserves_unchanged_sensor_files_but_replaces_obsolete_bytes(tm
     src.write_bytes(b"change")
     sensor_file(src, dst)
     assert dst.read_bytes() == b"change"
+
+
+def test_turn_limits_join_only_adds_two_tracker_fields(tmp_path):
+    import compare
+
+    guard, tracker = map(compare.revision, ("81e0b7f2a", "ea9853aa5"))
+    sources(tmp_path, "DroneKit", guard)
+    sources(tmp_path, "DroneTrack", tracker)
+    before = {f: f.read_bytes() for f in tmp_path.rglob("*") if f.is_file()}
+    compare.rotation_fields(tmp_path, tracker)
+    seams = tmp_path / "DroneKit/Seams.swift"
+    assert seams.read_bytes() == compare.source(tracker, "DroneKit/Sources/DroneKit/Seams.swift")
+    assert all(p.read_bytes() == content for p, content in before.items() if p != seams)
+    compare.rotation_fields(tmp_path, tracker)
+    assert seams.read_bytes().count(b"public var turnLimit") == 2

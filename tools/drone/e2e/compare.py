@@ -250,6 +250,25 @@ def source(commit, path):
         raise ValueError(f"Missing source {path} in {commit}") from error
 
 
+def rotation_fields(root, tracker):
+    """Bridge the reviewed 81e0b7f2a / ea9853aa5 interface in the temporary package."""
+    if not tracker.startswith("ea9853aa5"):
+        return
+    path = root / "DroneKit/Seams.swift"
+    old = path.read_bytes()
+    if b"public var turnLimit" in old:
+        return
+    extended = source(tracker, "DroneKit/Sources/DroneKit/Seams.swift")
+    # Nothing except the two data members and their doc comments may differ.
+    stripped, count = re.subn(
+        rb"(?m)(?:^  /// [^\n]*\n)+  public var turnLimit(?:: Double\?| = Double\.infinity)\n",
+        b"", extended,
+    )
+    if count != 2 or stripped != old:
+        raise ValueError("Unreviewed guard/tracker rotation interface")
+    path.write_bytes(extended)
+
+
 def install_ground(root, revision):
     """Add the matcher, leaving C's tracking ABI and A's decision code intact."""
     dt = root / "DroneTrack"
@@ -365,6 +384,7 @@ def build(
     aircraft(root)
     truth.install(root)
     sources(root, "DroneTrack", tracker)
+    rotation_fields(root, tracker)
     sources(root, "DroneExplore", explorer)
     if ground is None and (root / "DroneTrack/LandingHistory.swift").exists():
         ground = tracker
