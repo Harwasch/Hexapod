@@ -141,6 +141,7 @@ import Testing
   for trial in 0..<1_000 {
     var f = initial
     var emergency = false
+    var lossSince: Double?
     for tick in 0...6 {
       let time = Double(tick)
       let command: FlightGuardCore.OperatorCommand = pick([.none, .none, .stop, .land, .landHere])
@@ -152,6 +153,10 @@ import Testing
       f.space.shaft = shaft
       let lost = pick([false, false, true])
       f.pose.state = lost ? .lost : .locked
+      // One fix a second never re-proves the place. The loss deadline runs
+      // from the last fix before the first loss.
+      if lost { lossSince = lossSince ?? max(0, time - 1) }
+      let overdue = time - (lossSince ?? time) >= 5
       let silent = time >= 3 && pick([true, false, false, false])
       let demand = pick([true, false, false, false, false, false])
       f.telemetry.landingDemanded = demand
@@ -162,7 +167,7 @@ import Testing
       let clear = !lost && shaft == .clear(surfaceHeight: -1, seenAt: seen)
         && (0...0.5).contains(time + f.offset - seen)
       if d.action == .land {
-        #expect(clear || emergency || command == .landHere, "trial \(trial), tick \(tick)")
+        #expect(clear || emergency || overdue || command == .landHere, "trial \(trial), tick \(tick)")
       }
       // One second between samples always permits the next ordinary request.
       if reserve {

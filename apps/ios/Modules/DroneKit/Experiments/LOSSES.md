@@ -2,10 +2,12 @@
 
 ## Deadline for losing the camera on the joined guard
 
-**Recommendation for the owner's decision: five seconds after the proved
-hold first fails.** The selectable constant is `CameraOutage.graceSeconds`.
-Cut the wait short for a net-motion alarm, hard reserve, loss of supervision
-or aircraft demand. There is no separate fence trigger.
+**Simulation uses five seconds after the proved hold first fails, chosen by the
+project coordinator, not by the owner.** Before any real flight the owner must be
+asked with numbers measured on the real drone. Until then bench key `hold-time`
+keeps hardware autonomy locked. The constant is `CameraOutage.graceSeconds`.
+Flicker does not restart it. Cut the wait short for a net-motion alarm, hard reserve,
+loss of supervision or aircraft demand. There is no separate fence trigger.
 
 Immediate descent minimizes the three adverse outcomes in the permanent-loss
 model, but pre-empts all recoveries in the two-second transient model. Five
@@ -336,8 +338,8 @@ No rule here overrides a protective confirmation on the basis of bottom sensing.
 | Stop | Latch immediately and stay neutral. Ask by reserve. | Ordinary pad evidence or independent emergency |
 | Person Land, seeking | Only a proved diversion while affordable. Otherwise ask by reserve. | Current shaft at diversion target, ordinary pad proof for LAND |
 | Locked, timeout, bad wish | Neutral. Lock immediately, takeoff timeout at 8 s, bad planner input after 2 s. Ask by reserve. | Ordinary pad evidence |
-| Camera lost, readings live | Level, neutral, ask on expiry. Resume after 0.2 s stable fixes. | Last proved clearance, confirmed area, rounded speed, new draught and pose error |
-| Failed neutral hold, optional | After ≥1 s continuous movement at ≥0.09 m/s within 45° of initial direction, ordinary LAND, including unproved. | Reports ≤0.2 s apart. Camera budget exhausted or projected descent no longer fits. Flag driftEmergency. |
+| Camera lost, readings live | Level, neutral except height hold, ask on expiry. LAND 5 s after expiry, or sooner on net motion over 2 s. Resume after 0.5 s stable fixes. | Last proved clearance, confirmed area, rounded speed, new draught and pose error. Unproved ground allowed. Flag driftEmergency. |
+| Failed neutral hold, camera good | After 8 s of net movement above the rounding on both channels, ordinary LAND, including unproved. | Movement refused, reports ≤0.2 s apart, projected descent no longer fits. Flag driftEmergency. |
 | Dead readings or lost radio | LAND after 2 s of invalid readings. Motion freshness remains 0.5 s. | Independent emergency, even unproved |
 | App silent | Neutral after 0.25 s, LAND at 3 s even after Stop. Nobody can press any more. | Independent emergency, even unproved |
 | Aircraft demand, unattended flight, hard reserve | LAND immediately, retry at most once per second without progress. | Independent emergency, even unproved |
@@ -346,6 +348,9 @@ No rule here overrides a protective confirmation on the basis of bottom sensing.
 | Stalled descent | After acknowledgement and 3 s continuous stall, override only with current proof. | Eligible profile, stationary, no pending confirmation |
 | Ground | Finish after ≥3 independent reports over ≥0.5 s and plausible descent. | Grounded, motors off, low height and speed |
 
-The separate drift exception is **an unverified LAND authority**. Without that commit,
-a camera-only outage never forces LAND. Neither variant promises that the aircraft
-can remain inside the area when station keeping has failed.
+The loss deadline and the net-motion rule are **unverified LAND authorities**.
+Neither promises that the aircraft stays inside the area when station keeping
+has failed. Braking after our own last command is not counted as net motion:
+the two-second window starts when that stop is over, while the deadline runs.
+A height veto alone does not count as lost position. It blocks movement, and
+the kept hold pays the whole height disagreement on every side.

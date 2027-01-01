@@ -11,15 +11,21 @@ import Testing
         f.pose.error = 0.02
         f.pose.velocityError = 0.02
         f.telemetry.velocity = [speed,0,0]
-        var landed = false
-        for i in 0...120 {
+        // Lost position now holds in proved air before LAND. It still has
+        // to stop at once and be down before the wall.
+        f.space.halfWidth = 1.5
+        var landed = false, held: Double?
+        for i in 0...200 {
           let time = Double(i) / 20
           let capture = (time / interval).rounded(.down) * interval
           f.pose.body?.position.x = speed * capture
           f.pose.velocity = [gain * speed,0,0]
           let d = f.step(time, at: capture)
+          if d.reason == .stale { held = held ?? time }
+          if held != nil { #expect(d.sticks == .neutral) }
           if d.action == .land {
-            #expect(time <= 4.5)
+            #expect((held ?? 9) <= 4.5)
+            #expect(speed * (time + 1 / 0.35 + 0.25) + 0.15 < 1.5)
             landed = true
             break
           }

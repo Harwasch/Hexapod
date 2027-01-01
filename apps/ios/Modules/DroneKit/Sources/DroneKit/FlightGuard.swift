@@ -50,6 +50,7 @@ public struct FlightGuardCore: Sendable {
   public static let requiredProof: Set<String> = [
     "open-air", "gps", "slope", "wires", "sections",
     "link", "land", "link-loss", "lens", "sticks", "ring", "files", "track", "room",
+    "hold-time",
   ]
 
   /// The profile comes from the aircraft. There is no pilot preference to waive bench checks.
@@ -87,6 +88,8 @@ public struct FlightGuardCore: Sendable {
   private var needsVisualLock = false
   private var visualSince: Double?
   private var bias = BiasWatch()
+  private var doubtBias = BiasWatch()
+  private var lastDoubt = -Double.infinity
   private var launchError = 0.0
   private let readings: ReadingBounds
   private var headingOffset: Double?
@@ -103,6 +106,9 @@ public struct FlightGuardCore: Sendable {
   private var cameraInterrupted = false
   private var firstFix: Double?
   private var lastFix: Double?
+  private var firstMotion: Double?
+  private var lastLoss = -Double.infinity
+  private var wander = ProvedDrift()
   private var lastCommandSpeed = 0.0
   // A safety demand survives recovery and later Stop presses. It permits only ordinary LAND.
   private var emergency = false
@@ -208,6 +214,9 @@ public struct FlightGuardCore: Sendable {
     if let full = profile.fullStick {
       lastCommandSpeed = SIMD3(result.sticks.right * full.right, result.sticks.up * full.up,
         result.sticks.forward * full.forward).length
+      if result.sticks.right != 0 || result.sticks.forward != 0 {
+        wander.commanded(until: now + 0.35 + lastCommandSpeed / (full.braking ?? .infinity))
+      }
       if lastCommandSpeed > (holdProof?.command ?? 0) { holdProof?.command = lastCommandSpeed }
     }
     result.mapOnly = padPicture == .notConnected
@@ -322,6 +331,23 @@ public struct FlightGuardCore: Sendable {
       localized = false
     }
     let acceptedPose = candidate && consistent && localized
+    // Honest rounding and sway can trip the position witness for minutes.
+    // The camera still agrees with itself and with every single packet.
+    // That buys no motion and no pad proof, only a hold that pays the miss.
+    var doubt: Double?
+    if acceptedPose { doubtBias = BiasWatch() }
+    else if flying, !coarse, candidate, travelOK, localized, let miss = witness.miss,
+      let packet, let visual {
+      func excess(_ x: Double, _ radius: Double) -> Double { x - max(-radius, min(radius, x)) }
+      if doubtBias.accepts(motion: t.receivedAt, fix: pose.time,
+        height: excess(heightResidual, readings.heightError),
+        yaw: excess(yawResidual, 2 * readings.angleError), velocity: packet.residual(visual),
+        skew: readings.pairSkew(motion: t.receivedAt, fix: pose.time)) {
+        // The miss may be a real drift that goes on through the wait and descent.
+        let ahead = CameraOutage.graceSeconds + max(0, t.height ?? 0) / 0.35 + 0.25
+        doubt = miss.distance * (1 + ahead / miss.seconds)
+      }
+    }
     if coarse { needsVisualLock = true }
     if needsVisualLock {
       if !coarse && acceptedPose && permitsMotion {
@@ -336,31 +362,53 @@ public struct FlightGuardCore: Sendable {
       && (0...100).contains(t.batteryPercent ?? -.infinity)
     let cameraFlight = profile.simulated && start != nil && !down && !coarse
     if cameraFlight {
-      if !acceptedPose || (cameraInterrupted && (!permitsMotion || !live)) {
+      // A height veto stops motion, but the position itself is still proved.
+      if !acceptedPose || (cameraInterrupted && !live) {
         cameraInterrupted = true
+        lastLoss = time
         firstFix = nil
         lastFix = nil
-      } else if cameraInterrupted && live {
-        if pose.time - (lastFix ?? pose.time) > 0.5 { firstFix = nil }
+      } else if live {
+        // A height veto leaves the place proved. A turned heading does not.
+        if pose.time - (lastFix ?? pose.time) > 0.5
+          || (launch != nil && abs(yawResidual) > 0.15) { firstFix = nil }
+        if firstFix == nil || !permitsMotion { firstMotion = nil }
         firstFix = firstFix ?? pose.time
         lastFix = pose.time
-        if pose.time - (firstFix ?? pose.time) >= 0.5 {
-          outage = CameraOutage()
-          cameraInterrupted = false
-          firstFix = nil
-          lastFix = nil
-        }
+        if permitsMotion { firstMotion = firstMotion ?? pose.time }
+        if pose.time - (firstMotion ?? pose.time) >= 0.5 { cameraInterrupted = false }
       }
     }
     // A confirmed disagreement is an independent displacement. Keep it
     // through the transition to aircraft descent and at the last good fix.
     let reserveForRounding = witness.roundingReserve
-    let tracked = acceptedPose && permitsMotion && !(cameraFlight && cameraInterrupted)
-    if cameraFlight, live, flying, tracked, !needsVisualLock, let p = pose.body?.position,
-      pose.time > (holdProof?.time ?? -.infinity) {
-      holdProof = HoldProof(time: pose.time, height: t.height ?? 0, position: p, error: pose.positionBound(age: 0) + reserveForRounding,
+    let placed = acceptedPose && !(cameraFlight && cameraInterrupted)
+    let tracked = placed && permitsMotion
+    // Keep proving the hold under a height veto. Charge the disagreement on
+    // every side, so one later lost frame does not start from an old proof.
+    let bound = pose.positionBound(age: 0) + reserveForRounding
+      + (permitsMotion ? 0 : abs(heightResidual))
+    // Between flickers a short stable stretch re-proves the place only if it
+    // is tighter than the hold it replaces, and lies inside that hold.
+    let reproved = acceptedPose && cameraInterrupted && live
+      && pose.time - (firstFix ?? pose.time) >= 0.2
+      && holdProof?.contains(pose, bound: bound, now: time, profile: profile) != false
+    func hold(at p: SIMD3<Double>, error: Double) -> HoldProof {
+      HoldProof(time: pose.time, height: t.height ?? 0, position: p, error: error,
         speed: (pose.velocity?.length ?? 0) + 3 * max(0.01, pose.velocityError),
         command: lastCommandSpeed, map: space, boundary: boundary)
+    }
+    if cameraFlight, live, flying, placed || reproved, !needsVisualLock, let p = pose.body?.position,
+      pose.time > (holdProof?.time ?? -.infinity) {
+      holdProof = hold(at: p, error: bound)
+      wander.add(pose.time, p, error: bound)
+      let room = holdProof?.fits(now: pose.time, profile: profile, current: space, area: boundary) == true
+      outage.proved(from: firstFix ?? pose.time, to: pose.time, room: room)
+    }
+    if let doubt, live, let p = pose.body?.position, pose.time > (holdProof?.time ?? -.infinity) {
+      lastDoubt = time
+      holdProof = hold(at: p, error: bound + doubt)
+      outage.doubted(at: pose.time)
     }
     if let v = t.velocity, live { holdProof?.observe(v) }
     let age = time - min(pose.time, t.receivedAt)
@@ -456,11 +504,21 @@ public struct FlightGuardCore: Sendable {
     if cameraFlight, cameraInterrupted, live, flying, forced == nil, !emergency {
       driftWatch = NetMotion()
       if outage.due(now: time, telemetry: t, proof: holdProof, profile: profile,
-        space: space, area: boundary) {
+        space: space, area: boundary, sure: time - lastDoubt >= 0.5) {
         driftEmergency = true
         emergency = true
         landing = landing ?? .stale
       }
+    }
+    // Flicker hides a slow drift from every single hold. The proved places
+    // before and after show it. Go down while the descent still fits.
+    if cameraFlight, live, flying, forced == nil, !emergency, time - lastLoss <= 10,
+      let proof = holdProof, let h = t.height,
+      let drift = wander.drift(now: time, horizon: max(0, h) / 0.35 + 0.25),
+      !proof.clears(drift, profile: profile, current: space, area: boundary) {
+      driftEmergency = true
+      emergency = true
+      landing = landing ?? .stale
     }
     if let forced {
       emergency = true
@@ -1052,7 +1110,7 @@ private struct NetMotion: Sendable {
     guard samples.count <= 512 else { samples.removeAll(); return nil }
     let first = samples[0]
     let elapsed = time - first.time
-    guard elapsed >= window else { return nil }
+    guard elapsed >= window - 1e-6 else { return nil }
     var delta = sum - first.sum
     delta.y = 0
     let tolerance = (0.05 + 0.025 + 0.015) * elapsed + 1e-9
@@ -1066,13 +1124,36 @@ private struct NetMotion: Sendable {
 }
 
 private struct CameraOutage: Sendable {
-  /// Assumed simulation policy, in seconds after the last proved hold expires.
+  /// Seconds after the proved hold expires. SIMULATION ONLY, chosen by the
+  /// project coordinator. Before any real flight ask the owner, with numbers
+  /// measured on the real drone. Hardware stays locked on bench key hold-time.
   static let graceSeconds: Double = 5
   private(set) var expired: Double?
+  /// Overrun carried through flickers. Only proved seconds pay it back.
+  private var spent = 0.0
+  private var paid = -Double.infinity
   private var motion = NetMotion()
+  private var braked = false
+
+  /// A stable stretch proves the place. Pay back at most its own length,
+  /// and nothing where even the proved place leaves no clear air.
+  mutating func proved(from start: Double, to time: Double, room: Bool) {
+    if let expired { spent += max(0, start - expired) }
+    expired = nil
+    motion = NetMotion()
+    braked = false
+    if room { spent = max(0, spent - max(0, time - max(start, paid))) }
+    paid = time
+  }
+
+  /// A doubted fix keeps the hold current but pays nothing back.
+  mutating func doubted(at time: Double) {
+    if let expired { spent += max(0, time - expired) }
+    expired = nil
+  }
 
   mutating func due(now: Double, telemetry: Telemetry, proof: HoldProof?,
-    profile: DroneProfile, space: any FreeSpace, area: MissionGuard) -> Bool {
+    profile: DroneProfile, space: any FreeSpace, area: MissionGuard, sure: Bool) -> Bool {
     if expired == nil && proof?.fits(now: now, profile: profile, current: space, area: area) != true {
       // A late tick must not buy five new seconds. Locate the first
       // failed sweep using the peak speed and both maps.
@@ -1087,8 +1168,45 @@ private struct CameraOutage: Sendable {
         expired = lo
       } else { expired = now }
     }
-    if let expired, now - expired >= Self.graceSeconds { return true }
-    return motion.read(telemetry, window: 2) != nil
+    if let expired, spent + now - expired >= Self.graceSeconds { return true }
+    // Our own last command may still be braking. Its travel is already in
+    // the proved hold and is no evidence of a draught.
+    if !braked {
+      let brake = profile.fullStick?.braking ?? 0
+      guard let proof, brake > 0 else { braked = true; return false }
+      braked = now - proof.time >= (proof.command > 0 ? 0.35 + proof.command / brake : 0)
+      guard braked else { return false }
+    }
+    return motion.read(telemetry, window: 2) != nil && sure
+  }
+}
+
+/// Net travel between proved places while no horizontal move was asked for.
+private struct ProvedDrift: Sendable {
+  private var places = [(time: Double, position: SIMD3<Double>, error: Double)]()
+  private var quiet = -Double.infinity
+
+  mutating func commanded(until time: Double) {
+    places.removeAll()
+    quiet = time
+  }
+  mutating func add(_ time: Double, _ p: SIMD3<Double>, error: Double) {
+    guard time >= quiet, time - (places.last?.time ?? -.infinity) >= 0.2 else { return }
+    places.append((time, p, error))
+    places.removeAll { $0.time < time - 20 }
+  }
+  /// Fastest net drift that both errors and 10 cm of assumed sway cannot
+  /// explain, run on through the time since the last place and the descent.
+  func drift(now: Double, horizon: Double) -> SIMD3<Double>? {
+    guard let last = places.last else { return nil }
+    var best = SIMD3<Double>.zero
+    for old in places.dropLast() {
+      let d = SIMD3(last.position.x - old.position.x, 0, last.position.z - old.position.z)
+      guard d.length > last.error + old.error + 0.1 else { continue }
+      let v = d / (last.time - old.time)
+      if v.length > best.length { best = v }
+    }
+    return best == .zero ? nil : best * (max(0, now - last.time) + horizon)
   }
 }
 
@@ -1135,12 +1253,36 @@ private struct HoldProof: Sendable {
     speed = max(speed, (velocity.length + sqrt(3) * (0.05 + 0.025 + 0.015)) / 0.91)
   }
 
-  func fits(now: Double, profile: DroneProfile, current: any FreeSpace, area: MissionGuard) -> Bool {
-    guard let brake = profile.fullStick?.braking, brake > 0 else { return false }
+  private func growth(_ now: Double, _ profile: DroneProfile) -> Double {
+    guard let brake = profile.fullStick?.braking, brake > 0 else { return .infinity }
     let dt = now - time
     let coast = command * min(dt, 0.35 + command / (2 * brake))
-    let growth = (speed + max(0.45, profile.wind)) * dt + coast
-    let radius = profile.halfExtents.length + 0.08 + error + growth
+    return (speed + max(0.45, profile.wind)) * dt + coast
+  }
+
+  /// Is this fix tighter than what the hold now assumes, and inside it?
+  func contains(_ pose: PoseEstimate, bound: Double, now: Double, profile: DroneProfile) -> Bool {
+    guard let p = pose.body?.position else { return false }
+    let assumed = error + growth(now, profile)
+    return bound <= assumed && (p - position).length <= assumed + bound
+  }
+
+  /// Can the body travel this far and still be in proved air?
+  func clears(_ travel: SIMD3<Double>, profile: DroneProfile, current: any FreeSpace,
+    area: MissionGuard) -> Bool {
+    let distance = travel.length
+    guard distance > 0 else { return true }
+    let box = SIMD3(repeating: profile.halfExtents.length + 0.08 + error)
+    let end = position + travel
+    return boundary.allows(position, end, box: box) && area.allows(position, end, box: box)
+      && [self.map, current].allSatisfy {
+        $0.freeTravel(from: position, along: travel / distance, halfExtents: box, limit: distance) == distance
+      }
+  }
+
+  func fits(now: Double, profile: DroneProfile, current: any FreeSpace, area: MissionGuard) -> Bool {
+    let dt = now - time
+    let radius = profile.halfExtents.length + 0.08 + error + growth(now, profile)
     let box = SIMD3(repeating: radius)
     guard dt >= 0, box.valid, boundary.allows(position, position, box: box),
       area.allows(position, position, box: box) else { return false }
@@ -1202,6 +1344,9 @@ private struct MotionWitness: Sendable {
   private var anchorTime = 0.0
   private var continuous = true
   private(set) var roundingReserve = 0.0
+  /// How far a refused fix lies from the controller path, and since when,
+  /// while the full reading error could still explain it. Never motion.
+  private(set) var miss: (distance: Double, seconds: Double)?
 
   mutating func check(_ pose: PoseEstimate, at time: Double, packet: PacketSpeed?,
     offset: Double?, launch: SIMD3<Double>?, candidate: Bool,
@@ -1209,6 +1354,7 @@ private struct MotionWitness: Sendable {
   {
     guard let offset, let packet, time >= last else { return false }
     roundingReserve = 0
+    miss = nil
     let world = packet.centre.yawed(offset)
     let groundSpeed = SIMD3(world.x, 0, world.z)
     let error = packet.horizontalError(angle: readings.angleError)
@@ -1256,6 +1402,7 @@ private struct MotionWitness: Sendable {
           ((aligned - anchor) * (position - anchor)).sum() > 0,
           max(abs(residual.x), abs(residual.z)) <= step else {
           rejected = true
+          if !coarse && disagreement <= possible { miss = (disagreement, max(1, time - anchorTime)) }
           return false
         }
         roundingReserve = disagreement

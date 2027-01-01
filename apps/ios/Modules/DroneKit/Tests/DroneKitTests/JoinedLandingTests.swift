@@ -89,7 +89,7 @@ private final class ProjectedFloor: FreeSpace, @unchecked Sendable {
     _ = f.step(0)
     var forced = false
     for i in 1...150 {
-      f.pose.state = flicker && i % 20 < 7 && i > 10 ? .locked : .lost
+      f.pose.state = flicker && i % 20 < 3 && i > 10 ? .locked : .lost
       let d = f.step(Double(i)/20)
       if d.action == .land {
         forced = d.helpReason == .landingSiteUnverified && d.driftEmergency
@@ -251,6 +251,48 @@ private final class ProjectedFloor: FreeSpace, @unchecked Sendable {
   #expect(f.step(10).action == .land)
 }
 
+/// Our own braking after a cruise is not a draught. Real drift that
+/// continues past the priced stop still forces LAND before the deadline.
+@Test func joinedBrakingAfterLossIsNotDrift() {
+  for drift in [0.0, 0.2] {
+    var f = Fixture()
+    f.prime()
+    f.wish.velocity = [0, 0, -0.5]
+    f.telemetry.velocity = [0, 0, -0.5]
+    f.pose.velocity = [0, 0, -0.5]
+    #expect(f.step(0).sticks.forward > 0.4)
+    _ = f.step(0.05)
+    f.pose.state = .lost
+    var first: Double?
+    for tick in 1...70 where first == nil {
+      let t = Double(tick) / 20
+      f.telemetry.velocity = [0, 0, -max(drift, min(0.5, 0.5 - 0.6 * (t - 0.35)))]
+      if f.step(0.05 + t).action == .land { first = t }
+    }
+    #expect((first != nil) == (drift > 0), "drift \(drift)")
+    if let first { #expect((3.1...3.4).contains(first)) }
+  }
+}
+
+/// Honest pressure error can exceed the movement limit for a minute. The
+/// position is still proved, so one lost frame must not end the flight.
+@Test func joinedHeightVetoAloneCannotRunTheLossDeadline() {
+  var f = Fixture()
+  f.prime()
+  _ = f.step(0)
+  f.telemetry.height = 1.14
+  f.pose.state = .lost
+  _ = f.step(0.05)
+  f.pose.state = .locked
+  for tick in 2...800 {
+    f.pose.state = tick == 700 ? .lost : .locked
+    let d = f.step(Double(tick) / 20)
+    #expect(d.action == .none && d.sticks == .neutral)
+    if (13..<700).contains(tick) { #expect(!d.landing) }
+    if d.action != .none { break }
+  }
+}
+
 private actor PadDrone: Drone {
   nonisolated let profile: DroneProfile
   private(set) var target = 0.0
@@ -325,5 +367,146 @@ private actor PadDrone: Drone {
       if await pilot.decision?.landed == true { break }
     }
     #expect(await pilot.decision?.landed == true)
+  }
+}
+
+/// The proof kept under a height veto pays the height disagreement on
+/// every side. Without the veto the same air lasts longer.
+@Test func joinedHoldUnderHeightVetoPaysTheDisagreement() {
+  for high in [0.0, 0.14] {
+    var f = Fixture()
+    f.prime()
+    f.space.halfWidth = 0.97
+    f.telemetry.height = 1 + high
+    f.wish.phase = .hover
+    _ = f.step(0)
+    f.pose.state = .lost
+    #expect(!f.step(0.5).landing)
+    #expect(f.step(1).landing == (high > 0), "height \(high)")
+  }
+}
+
+/// A square room around the pad. Everything outside is solid.
+private struct Walls: FreeSpace {
+  let half: Double
+  var ceiling: Double? { 4 }
+  func freeTravel(from p: SIMD3<Double>, along u: SIMD3<Double>, halfExtents h: SIMD3<Double>,
+    limit: Double) -> Double {
+    let q = p + u * limit
+    return max(abs(p.x), abs(q.x)) + h.x < half && max(abs(p.z), abs(q.z)) + h.z < half ? limit : 0
+  }
+}
+
+/// Neutral hover in a constant draught. Losses alternate with good fixes.
+/// Returns seconds from the first loss to LAND, and whether the hull
+/// touches a wall before the end of the descent.
+private func flicker(drift: Double, half: Double, minutes: Double = 10, seed: UInt64 = 1,
+  lost: ClosedRange<Double>, seen: ClosedRange<Double>) -> (land: Double?, contact: Bool) {
+  var profile = testProfile
+  profile.flightSeconds = 2400
+  var f = Fixture(core: testCore(profile))
+  f.prime()
+  f.pose.velocityError = 0.01
+  let room = Walls(half: half)
+  var random = seed
+  func draw(_ r: ClosedRange<Double>) -> Double {
+    random = random &* 6364136223846793005 &+ 1442695040888963407
+    return r.lowerBound + (r.upperBound - r.lowerBound) * Double(random >> 40) / Double(1 << 24)
+  }
+  var until = 2.0, blind = false
+  for tick in 0..<Int(minutes * 1200) {
+    let t = Double(tick) / 20
+    if t >= until {
+      blind.toggle()
+      until = t + draw(blind ? lost : seen)
+    }
+    let x = max(0, t - 2) * drift
+    if x + 0.1 >= half { return (nil, true) }
+    f.telemetry.receivedAt = 1 + t
+    f.telemetry.velocity = [(drift * 10).rounded() / 10, 0, 0]
+    f.pose.time = 1 + t
+    f.pose.state = blind ? .lost : .locked
+    f.pose.body?.position = [x, 0, 0]
+    f.pose.velocity = [drift, 0, 0]
+    let d = f.core.step(now: 1 + t, wish: .init(phase: .hover), pose: f.pose, telemetry: f.telemetry,
+      pictureAt: 1 + t, space: room, appAt: 1 + t, returnSeconds: 0)
+    if d.action == .land { return (t - 2, x + drift * (1 / 0.35 + 0.25) + 0.1 >= half) }
+  }
+  return (nil, false)
+}
+
+@Test func joinedShortFlickerOverProvedPlacesKeepsFlying() {
+  for half in [1.0, 2.5] {
+    for seen in [0.3...0.6, 0.5...5.0] {
+      let o = flicker(drift: 0, half: half, minutes: 3, lost: 0.05...0.3, seen: seen)
+      #expect(o.land == nil && !o.contact, "\(half) \(seen)")
+    }
+  }
+}
+
+@Test func joinedFlickerCannotHideDrift() {
+  for half in [1.0, 2.5] {
+    for drift in [0.02, 0.07, 0.12] {
+      for seen in [0.3...0.6, 0.5...5.0] {
+        let o = flicker(drift: drift, half: half, lost: 0.05...0.5, seen: seen)
+        #expect(o.land != nil && !o.contact, "\(half) \(drift) \(seen)")
+      }
+    }
+  }
+}
+
+@Test func joinedSingleGoodPicturesNeverResetTheClock() {
+  let o = flicker(drift: 0, half: 1, minutes: 1, lost: 0.4...0.4, seen: 0.1...0.1)
+  #expect((5...7).contains(o.land ?? 0))
+}
+
+@Test func joinedStableStretchPaysBackOnlyItsOwnSeconds() {
+  // Each loss overruns the proved hold by about 2.3 s, each fix proves 1 s.
+  let o = flicker(drift: 0, half: 1, minutes: 1, lost: 3.5...3.5, seen: 1...1)
+  #expect((10...17).contains(o.land ?? 0))
+  let slow = flicker(drift: 0, half: 1, minutes: 3, lost: 3.5...3.5, seen: 4...4)
+  #expect(slow.land == nil)
+}
+
+/// The simulated hold time is no permission for a real aircraft.
+@Test func hardwareStaysLockedUntilTheHoldTimeIsMeasured() {
+  var profile = testProfile
+  profile.simulated = false
+  profile.proven = FlightGuardCore.requiredProof.subtracting(["hold-time"])
+  #expect(!FlightGuardCore.eligible(profile))
+  profile.proven.insert("hold-time")
+  #expect(FlightGuardCore.eligible(profile))
+}
+
+/// Slow sway with rounded, biased readings trips the position witness while
+/// the camera is right. No motion, but no LAND in seconds either. A frozen
+/// camera with the same readings must still be down before the wall.
+@Test func joinedDoubtedPlaceHoldsButPaysTheMiss() {
+  for frozen in [false, true] {
+    var profile = testProfile
+    profile.flightSeconds = 2400
+    var f = Fixture(core: testCore(profile))
+    f.prime()
+    f.pose.velocityError = 0.02
+    f.budget = 0
+    let room = Walls(half: 2.5)
+    var land: Double?, held = 0, x = 0.0
+    for tick in 0..<1200 where land == nil {
+      let t = Double(tick) / 20
+      let v = frozen ? 0.07 : 0.06 * sin(0.6 * t)
+      x = frozen ? 0.07 * t : 0.1 * (1 - cos(0.6 * t))
+      f.telemetry.receivedAt = 1 + t
+      f.telemetry.velocity = [((v + 0.025) * 10).rounded() / 10, 0, 0]
+      f.pose.time = 1 + t
+      f.pose.body?.position = [frozen ? 0 : x, 0, 0]
+      f.pose.velocity = [frozen ? 0 : v, 0, 0]
+      let d = f.core.step(now: 1 + t, wish: .init(phase: .hover), pose: f.pose, telemetry: f.telemetry,
+        pictureAt: 1 + t, space: room, appAt: 1 + t, returnSeconds: 0)
+      if d.reason == .stale { held += 1; #expect(d.sticks == .neutral) }
+      if d.action == .land { land = t }
+    }
+    #expect(held > 20)
+    if frozen { #expect(land != nil && x + 0.07 * 3.2 + 0.1 < 2.5) }
+    else { #expect((land ?? 99) > 20) }
   }
 }

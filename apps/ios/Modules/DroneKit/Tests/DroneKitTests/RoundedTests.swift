@@ -171,8 +171,13 @@ private func packet(_ height: Int16 = 10, forward: Int16 = 0, right: Int16 = 0,
       if i <= 10 { #expect(d.reason == .stale) }
       #expect(!d.landing)
     }
+    // The joined hold asks for half a second of proved fixes on top.
     f.telemetry = try packet(order: 400)
-    #expect(f.step(trip + 1.4).reason == .explorer)
+    _ = f.step(trip + 1.4)
+    f.telemetry = try packet(order: 401)
+    _ = f.step(trip + 1.5)
+    f.telemetry = try packet(order: 402)
+    #expect(f.step(trip + 1.6).reason == .explorer)
   }
 }
 
@@ -232,8 +237,10 @@ private func packet(_ height: Int16 = 10, forward: Int16 = 0, right: Int16 = 0,
       f.pose.velocity = .zero
       f.pose.velocityError = 0.02
       #expect(f.step(0).sticks.forward > 0)
+      // Lost position holds inside proved air first. A room bounds the wait.
+      f.space.halfWidth = 1
       var landed = false
-      for i in 1...120 {
+      for i in 1...200 {
         let t = Double(i)/20
         let fix = (t / gap).rounded(.down) * gap
         let sign = Int(t / (fault == 3 ? 0.5 : 1)).isMultiple(of: 2) ? 1.0 : -1.0
@@ -328,7 +335,7 @@ private func packet(_ height: Int16 = 10, forward: Int16 = 0, right: Int16 = 0,
     outage.space.halfWidth = width
     let held = outage.step(3.6)
     #expect(held.action == .none && held.sticks == .neutral)
-    #expect(held.needsHelp == (width < 0.44))
+    #expect(held.needsHelp && held.landing == (width < 0.44))
   }
   // Nominal picture radius 27 cm plus 2 cm surface and registration
   // error fits. Adding the 12 cm miss exceeds the 40 cm square.

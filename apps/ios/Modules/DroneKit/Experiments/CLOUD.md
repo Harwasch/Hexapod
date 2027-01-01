@@ -1,0 +1,16 @@
+# Cloud checks of the joined guard
+
+Simulation only. Full clone, Swift 6.2. From `apps/ios/Modules/DroneKit`.
+
+```bash
+F='rounded|box|cameraLoss|climbDisagreement|repeatedLoss|failedHold|sustainedDrift|landing|Landing|Pad|review|Honest|cameraTravel|joined|confirmationOnly|appDefaultGuard|hardwareStays|lossProof|lostBudget'
+swift test --jobs 4 --no-parallel --scratch-path .swift-scratch/cloud --filter "$F"                          # focused
+swift test --jobs 4 --no-parallel --scratch-path .swift-scratch/cloud                                        # whole suite
+DRONE_ATTACKS=1 swift test --jobs 4 --no-parallel -c release \
+  --scratch-path .swift-scratch/attacks --filter 'land[A-P]_|third[A-F]_|fourth_' # attacks
+bash Experiments/mutations/run.sh                                        # mutations
+pip install av numpy && bash Experiments/gate_cloud.sh HEAD              # the gate
+```
+
+The attacks print numbers and mostly do not fail by themselves: keep the log.
+In the lines 3A, LAND −1 means none in 20 minutes.

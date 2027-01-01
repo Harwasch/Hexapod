@@ -14,6 +14,7 @@ Each model passes these in order, with a person beside it and guards on. Keys ar
 | `files`     | Record at full quality in flight, bring the file off, match it to the flight log                  | Within one frame                                         |
 | `track`     | Spin scan, then a marked loop for 3 minutes                                                       | Within 20 cm, and it stops when unsure                   |
 | `room`      | One room by itself                                                                                | 90% seen from two angles, no contact, five runs in a row |
+| `hold-time` | Camera covered in a netted hover, calm and with a fan. Measure drift, wall distance and descent     | The owner has confirmed a hold time from these numbers   |
 
 ## Added for open air
 
@@ -147,6 +148,13 @@ position, velocity, wind, registration and depth. These are calculated examples.
 | 0.01 | 0.02 | 0.10 | 0.651 | 1.652 |
 | 0.03 | 0.05 | 0.12 | 0.786 | 1.988 |
 
+`python3 Experiments/pad_heights.py` in DroneKit prints both connection modes. Map-only
+needs 1.27, 1.43, 1.57 and 1.91 m for the same rows, since it pays no registration.
+The upper end is the 2.2 m look limit. At −50° the point below is never in view at
+any height. Neither a slow descent nor a sideways or backwards look widens this:
+speed is charged to the footprint and costs 2 to 30 cm of height at 0.1–0.2 m/s,
+except 1 cm gained backwards in the best map-only row. Look while still, higher up.
+
 Use the exact projection and actual sweep for every frame. A larger square,
 yaw, motion or extra uncertainty may still refuse. At 1.9 m the assumed gap
 to ground is 5.83 s, enough for a person to move 8.2 m. No exposure is
@@ -203,14 +211,30 @@ need measurement. Use a frozen map and confirmed area from that exposure. The cu
 map and area can only shorten the hold. Require a continuous 0.5 s of
 consistent fixes before resetting a lost-camera hold. If the clearance expires,
 ask for help and allow up to five more seconds before ordinary LAND even
-over unverified ground. Earlier aircraft, supervision and reserve demands win.
+over unverified ground. **These five seconds are for simulation only, chosen by
+the project coordinator. Before any real flight the owner must be asked, with
+numbers measured on the real drone.** Hardware autonomy stays locked until the
+`hold-time` key is earned. Earlier aircraft, supervision and reserve demands win.
 There is no independent fence trigger. See DroneKit Experiments/LOSSES.md.
+
+Flicker does not restart the five seconds. They run from the first loss, and only
+fixes that stay good for 0.2 s, tighter than the hold they replace and inside it,
+re-prove the place. Such a stretch pays back its own length and no more, and
+nothing where the proved place has no clear air. Motion waits for 0.5 s. Within
+10 s of a loss the net travel between proved places over the last 20 s, beyond
+both errors and 10 cm of assumed sway, is run on through the descent. LAND when
+that no longer fits. Any horizontal command starts this measurement again.
+
+When only the position witness refuses a fix, while the camera agrees with itself
+and with every packet, rounding and sway may be the cause. Sticks stay neutral and
+the pad unproved. The hold pays the whole miss, plus its rate through the five
+seconds and the descent, so a frozen camera runs out of room before the wall.
 
 With the camera lost, use the signed velocity integral in the controller grid
 over two seconds. Require a horizontal component outside ±0.09 m/s on average.
 The half-count, bias and noise allowance applies independently on each axis.
 A common positive scale cannot change whether the interval includes zero.
-Reject packet gaps above 0.2 s. Net drift can force earlier LAND. With a good
+Reject packet gaps above 0.2 s. Start the window once the last command has braked. Net drift can force earlier LAND. With a good
 camera during a refused move, require eight seconds and net visual displacement
 as well as a failed descent corridor check. For a lost hover only, oppose height
 change beyond two 14 cm endpoint uncertainties, with a simulated 0.25 m/s cap,
