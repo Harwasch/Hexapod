@@ -24,6 +24,12 @@ The assumption adds to the tests below and replaces none of them.
 | `room`       | One room by itself                                                                                | 90% seen from two angles, no contact, five runs in a row |
 | `spin-match` | Marked points in one room, in the phone's spin and in the drone's own view                        | Largest distance written down, at most 10 cm             |
 
+## Measure first
+
+The run with worst values decides the order. Each measured value replaces its guess in the assumption
+file. Already known to matter: picture delay, stick delay and braking, and how well the aircraft holds
+its place during its own take-off (the clear column above the pad depends on it).
+
 ## Added for open air
 
 Needed before a flight by itself leaves a roof. Supervise from outside the flight space.

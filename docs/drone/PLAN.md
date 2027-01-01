@@ -71,6 +71,19 @@ and screens. Change them only by a small commit on `claude/feat-drone-scan` that
 - **Full quality waits for Wi-Fi** and uses the existing upload queue. It is never sent on a metered connection.
 - **Off by default.** Phone: a `drone` preference, hidden. Server: `DRONE_SCANS=off|owner|on`, 404 while off.
 
+## Made for the real drone
+
+The owner, 2027-01-01 17:49 UTC: "make sure it will actually map onto the real drone system and be
+useful after 'sim to real' across all domains".
+
+1. No stated error shrinks on simulation alone. On the one real recording so far (TUM Freiburg1 xyz)
+   the true distance error was 10.17% against 7.79% stated.
+2. Every tracker and distance version passes the same test on real recordings first: rooms, halls and
+   open air, as far as licences allow.
+3. One file holds every simulator assumption with its source, best and worst value and the bench test
+   that replaces it. Flights read it, so measured values need no code change.
+4. A result counts only if it also holds at the worst values.
+
 ## Fitting the redesign
 
 The thread "Redesign our web and phone apps" is rebuilding both apps (`codex/feat-app-redesign-ios`, `codex/feat-app-redesign`).
