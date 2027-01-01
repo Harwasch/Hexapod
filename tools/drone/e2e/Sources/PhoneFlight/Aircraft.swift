@@ -99,8 +99,10 @@ final class Shot: @unchecked Sendable {
   }
 }
 
-/// The harness's camera, coder and radio. A picture is only drawn and coded once the app decodes it:
-/// the app skips most of them, and then nobody ever sees them.
+/// The harness's camera, coder and radio. The harness codes every picture as a key picture. Here only
+/// every sixtieth is one (assumed, two seconds), and any other comes out as nothing when the app
+/// left out one before it, until the next key picture. A picture is drawn and coded, still by itself,
+/// only once the app looks at its pixels: it leaves out most of them, and then nobody sees them.
 final class PhoneCamera: DroneDecoder, @unchecked Sendable {
   private let time: VirtualTime
   private let outdoor: Bool
@@ -111,7 +113,15 @@ final class PhoneCamera: DroneDecoder, @unchecked Sendable {
   private var count = 0
   /// Packets of a picture that is not coded yet: as many as the last one had.
   private var bytes = 12_000
+  private var first = 0
   private var arrival = 0
+  private static let keyEvery = 60
+  /// As the drone's radio does it: what comes after a lost packet waits until it is sent again, and
+  /// every picture keeps the time at which its first byte came. The time for that is assumed.
+  private static let resend = 60
+  private var decoded = -1
+  /// Pictures that came out as nothing.
+  private(set) var broken = 0
   /// The picture the app works on.
   private(set) var current: Shot?
   /// The newest picture whose order has reached the guard.
@@ -126,41 +136,48 @@ final class PhoneCamera: DroneDecoder, @unchecked Sendable {
     codec = try Codec("-", python, script)
   }
 
-  /// Nil when a packet got lost. Otherwise the picture and its way to the phone in milliseconds.
-  /// `at` is the moment of the exposure in milliseconds. The radio keeps the order.
-  func expose(_ moment: Moment, at: Int) -> (id: Int, delay: Int)? {
+  /// The picture, when its first byte comes, and its whole way to the phone, both in milliseconds
+  /// after `at`, the moment of the exposure. The radio keeps the order.
+  func expose(_ moment: Moment, at: Int) -> (id: Int, first: Int, delay: Int) {
     let shot = Shot(count, moment.state, LinkBudget(bytes: bytes, seed: &seed))
     count += 1
-    guard shot.link.lost == 0 else { return nil }
-    arrival = max(arrival + 1, at + shot.link.received)
+    first = max(first + 1, at + shot.link.received)
+    arrival = max(arrival + 1, first + (shot.link.lost > 0 ? Self.resend : 0))
     shots.append(shot)
-    return (shot.id, arrival - at)
+    return (shot.id, first - at, arrival - at)
   }
 
   /// The id stands for the coded picture.
-  func unit(_ id: Int) -> VideoUnit {
+  func unit(_ id: Int, came: Double) -> VideoUnit {
     VideoUnit(
-      codec: .hevc, receivedAt: time.now, keyframe: true,
+      codec: .hevc, receivedAt: came, keyframe: id % Self.keyEvery == 0,
       annexB: withUnsafeBytes(of: id) { Data($0) })
   }
 
-  func decode(_ unit: VideoUnit, lens: Lens) async throws -> CameraFrame? {
-    let frame = try develop(unit)
-    try await time.pause(.milliseconds(current?.link.decode ?? 8))
-    return frame
+  func decode(_ unit: VideoUnit, lens: Lens) async throws -> DecodedPicture? {
+    let id = unit.annexB.withUnsafeBytes { $0.loadUnaligned(as: Int.self) }
+    guard let shot = shots.first(where: { $0.id == id }) else { throw DroneFailure.unsupported }
+    try await time.pause(.milliseconds(shot.link.decode))
+    guard unit.keyframe || id == decoded + 1 else {
+      broken += 1
+      return nil
+    }
+    decoded = id
+    let at = unit.receivedAt
+    return DecodedPicture(time: at) { [self] in develop(shot, at) }
   }
 
-  private func develop(_ unit: VideoUnit) throws -> CameraFrame? {
-    let id = unit.annexB.withUnsafeBytes { $0.loadUnaligned(as: Int.self) }
-    shots.removeAll { $0.id < id }
-    guard let shot = shots.first, shot.id == id else { throw DroneFailure.unsupported }
+  private func develop(_ shot: Shot, _ at: Double) -> CameraFrame? {
+    shots.removeAll { $0.id < shot.id }
     current = shot
-    let (original, _) = try sensor.expose(shot.exposure.picture(), outdoor: outdoor)
-    let (size, decoded) = try codec.roundtrip(original)
-    bytes = size
-    var frame = decoded
-    frame?.time = unit.receivedAt
-    return frame
+    do {
+      let (original, _) = try sensor.expose(shot.exposure.picture(), outdoor: outdoor)
+      let (size, decoded) = try codec.roundtrip(original)
+      bytes = size
+      var frame = decoded
+      frame?.time = at
+      return frame
+    } catch { quit("No picture: \(error)") }
   }
 
   func order() { ordered = current }
