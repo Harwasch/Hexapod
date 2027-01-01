@@ -103,6 +103,16 @@ depth and a position bound per view. These are the limits used for start.
   it can expose a wrong place but never shrink a limit. Simulated, 16
   recordings: 864 proofs, none outside its limits. The search takes one slice
   per picture, 2 ms in the median and up to 30 ms when it finishes.
+- `turnLimit`, also on each depth picture, bounds the angle between the stated
+  rotation and the true one at the exposure, about any axis. It adds an assumed
+  0.29 degrees for the lens, the pixel residual of each picture area, three
+  times the phone's depth error in every area at its worst sign, and the phone
+  pictures' own position bounds. Few or crowded landmarks raise it. It is
+  infinite without landmarks of the phone scan, so beyond the scan, after a
+  loss until the place is confirmed, and behind a frozen view. It leaves out a
+  turn since the exposure and a bend of the scan. Simulated, 16 recordings:
+  13,053 stated limits, medians 1.5 to 4.6 degrees, largest 11.9, errors at
+  most 1.6 degrees and 0.32 of the limit.
 - Velocity, altitude and gimbal are optional. Arrival age, physical bounds
   and visual consistency gate their use. The drone's yaw is never world yaw.
 - Depth is sparse. A patch must have texture, a unique peak along its

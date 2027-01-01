@@ -6,6 +6,7 @@
 #include "Refind.hpp"
 #include "Search.hpp"
 #include "Still.hpp"
+#include "Turn.hpp"
 #include "Survey.hpp"
 using namespace vision;
 
@@ -45,6 +46,7 @@ struct DTState {
   // The fix was found without the speed readings' prediction.
   bool proved = false;
   Proof proof;
+  Turn attitude;
   // The position has evidence besides a search of the phone scan: the launch
   // spot, and pictures or short, bounded motion ever since.
   bool rooted = false;
@@ -90,6 +92,7 @@ int dt_add(DTState *s, DTLens l, const uint8_t *y, DTLens dl, const float *depth
   auto points = lift(frame.corners(), frame.k, Camera(dl), depth, pose);
   if (points.size() < 12)
     return 0;
+  s->attitude.add(points, pose.p, uncertainty, bound);
   s->spin.push_back({pose, std::move(points), uncertainty, std::move(frame), bound});
   return 1;
 }
@@ -840,6 +843,15 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   if (!pitchValid && (body.q * V{0, 1, 0}).y < 0.86)
     confidence = 0;
   int count = fit.support();
+  // Only landmarks of the phone scan can bound the rotation. An unmoving view
+  // may hide a turn that the packets report.
+  double turn = std::numeric_limits<double>::infinity();
+  if (!s->mapped && !s->ephemeral && s->drift == 0 && !fit.bearings && !hold) {
+    turn = s->attitude.bound(frame.k, fit);
+    turn += s->still.turned();
+    if (!(turn < .5))
+      turn = std::numeric_limits<double>::infinity();
+  }
   if (s->ephemeral)
     fit.inliers.clear();
   s->last = Observation{std::move(frame), fit.pose, std::move(fit.inliers), time, s->lag};
@@ -883,7 +895,8 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
           body.ar(),
           flip(s->velocity),
           s->interval > 0 && norm(s->velocity) < 3,
-          relative > 0 ? sites(s->last->image).size() / (24. * 14) : 0};
+          relative > 0 ? sites(s->last->image).size() / (24. * 14) : 0,
+          turn};
 }
 
 // A hover bridge is strictly an output. Even if a weak visual fit
