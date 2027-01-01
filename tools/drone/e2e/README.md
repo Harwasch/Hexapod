@@ -1519,6 +1519,8 @@ the geometric score intact, marks blur unavailable and returns failure.
 
 ## Simulated input sensitivity
 
+[Local sensitivity results and first contacts](SENSITIVITY.md)
+
 [Assumptions and bench crosswalk](../../../docs/drone/ASSUMPTIONS.md) is generated from
 [`assumptions.json`](../sim/assumptions.json). Use a flat JSON override such as
 `{"climb_draught":0.08}` with `batch.py --assumptions FILE`. The pinned simulator
