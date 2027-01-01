@@ -51,3 +51,5 @@ apps/worldops-bridge/**/bin
 .codex-run
 # Written by tools/bench/overnight.sh (json.dumps); compared run to run, not hand-edited
 tools/bench/results
+# Compact fitted model written by tools/drone/sim/Sources/ScanSim/Fit.swift
+tools/drone/sim/tracker.json
