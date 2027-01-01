@@ -78,6 +78,9 @@ public actor DroneExplorer: DroneExploring {
   private var air = AirSurvey()
   private var closeLook = CloseLook()
   private var controllerLeg = ControllerLeg()
+  private var clearance = HoverClearance()
+  private var widening = false
+  private var tightSince: Double?
   private var measuredAt = -Double.infinity
   private var feedbackAt = -Double.infinity
   private var positioning = false
@@ -253,6 +256,9 @@ public actor DroneExplorer: DroneExploring {
     air = AirSurvey()
     closeLook = CloseLook()
     controllerLeg = ControllerLeg()
+    clearance = HoverClearance()
+    tightSince = nil
+    widening = false
     measuredAt = -.infinity
     feedbackAt = -.infinity
     positioning = false
@@ -612,12 +618,13 @@ public actor DroneExplorer: DroneExploring {
     else { return wish }
     // Do not interrupt loss recovery, a passage or any landing obligation.
     // The new bearing has its own clock and cannot reset survey progress.
-    if !returning, !mandatoryReturn, !pendingLanding, !positioning, !inspectingPad,
+    if !returning, !mandatoryReturn, !pendingLanding, !positioning, !inspectingPad, !widening,
       !padPass.active, transit == nil, crossed.isEmpty, pass == nil, levelUntil == 0,
       reacquireUntil == 0, (budget ?? 0) > returnSeconds + 70,
       t.flight == .flying, t.motorsOn == true, pose.source == .camera,
       let look = closeLook.request(
-        survey, pose: pose, telemetry: t, profile: profile, now: now, canMove: !routeHome.isEmpty)
+        survey, pose: pose, telemetry: t, profile: profile, now: now,
+        canMove: !routeHome.isEmpty, clearance: clearance)
     {
       let controller = t.velocity.map { DriftControl.worldVelocity($0, body: body) }
       let shaped = drift.shape(
@@ -662,23 +669,25 @@ public actor DroneExplorer: DroneExploring {
       let bound = pose.sweepBound(
         age: now - min(pose.time, t.receivedAt), speed: 0.16,
         braking: profile.fullStick?.braking ?? 0, wind: profile.wind)
+      let sideBox = Point(repeating: profile.halfExtents.length + 0.08 + bound)
+      let discretionary = !returning && pose.forApproach(at: now)
       wish = guidance.guide(
         wish, survey: survey, body: body, pose: pose, lens: profile.lens,
-        box: Point(repeating: profile.halfExtents.length + 0.08 + bound), interval: interval,
+        box: discretionary ? clearance.required(over: sideBox) : sideBox, interval: interval,
         now: now,
-        canDetour: !returning && pass?.returning != true && (budget ?? 0) > returnSeconds + 32
+        canDetour: !widening && !returning && pass?.returning != true && (budget ?? 0) > returnSeconds + 32
           && ((searchUntil == 0 && !turnOnly) || !pose.forApproach(at: now)),
         crossingSpeed: DriftControl.cruise, profile: pass == nil ? nil : profile)
       // Survey approaches can take a longer route to avoid low-speed
       // diagonals. Never redirect a retreat, a passage, or the way home.
-      if profile.simulated, pass == nil, !returning, !mandatoryReturn, !pendingLanding,
+      if profile.simulated, pass == nil, !returning, !mandatoryReturn, !pendingLanding, !widening,
         transit == nil, guidance.passage == nil, crossed.isEmpty,
         wish.phase == .explore, pose.forApproach(at: now), pose.camera != nil,
         let node = path.first, let back = routeHome.first, let yaw = t.attitude?.y
       {
         let map = survey.volume
         let p = body.position
-        let box = routeBox(pose, profile: profile, now: now)
+        let box = clearance.required(over: routeBox(pose, profile: profile, now: now))
         let remaining = budget ?? 0
         let price = returnSeconds
         let leg = path
@@ -824,6 +833,7 @@ public actor DroneExplorer: DroneExploring {
         guard stopping.sane else { return nil }
         for axis in 0..<3 { station[axis] = max(station[axis], stopping[axis]) }
       }
+      station = clearance.required(over: station)
       let routes = Routes(map: map, box: station, from: p, home: home)
       guard let next = routes.best(
         survey: survey, visited: visited, returnPath: routeHome,
@@ -862,6 +872,7 @@ public actor DroneExplorer: DroneExploring {
 
   private func accept(_ plan: StationPlan) {
     endSearch()
+    widening = false
     path = plan.path
     slowLeg = plan.slow
     guidance.arcStart = nil
@@ -992,10 +1003,18 @@ public actor DroneExplorer: DroneExploring {
     lastPose = pose
     let box = routeBox(pose, profile: profile, now: now)
     let map = survey.volume
+    if trackerAware, pass == nil, pose.camera != nil,
+      let live = BrakeSweep(pose: pose, telemetry: t, profile: profile, launch: map.launch, now: now)
+    {
+      clearance.sample(live.hoverBox, picture: pose.time)
+    }
+    let surveyBox = clearance.required(over: box)
     if started == nil {
       started = now
       sinceProgress = now
-      target = .init(position: p, yaw: body.yaw, pitch: 0, score: 0)
+      if map.fits(p, surveyBox) {
+        target = .init(position: p, yaw: body.yaw, pitch: 0, score: 0)
+      }
     }
     let reserve = max(15, 0.2 * profile.flightSeconds)
     exhaustion = min(exhaustion, now + profile.flightSeconds * percent / 100)
@@ -1043,6 +1062,15 @@ public actor DroneExplorer: DroneExploring {
         reacquireUntil = 0
       }
     }
+    if let started, target == nil, visited.isEmpty, !returning, pass == nil,
+      now - started < 3, remaining > returnSeconds + 70, deferredStations.isEmpty,
+      searchUntil == 0
+    {
+      // The first flight picture can still carry ascent momentum. Do
+      // not select a station until the launch position actually fits.
+      guard map.fits(p, surveyBox) else { return hover }
+      target = .init(position: p, yaw: body.yaw, pitch: 0, score: 0)
+    }
     if !air.finished && trackerAware {
       if !returning, !padPass.active, remaining > returnSeconds + 70,
         profile.simulated, profile.wind == 0.45, pose.source == .camera,
@@ -1050,7 +1078,7 @@ public actor DroneExplorer: DroneExploring {
         pose.forApproach(at: now),
         (p - home).length <= 0.4, map.clear(p, home, box),
         let request = air.request(
-          at: p, box: box, map: map, now: now,
+          at: p, box: surveyBox, map: map, now: now,
           measured: (0...0.15).contains(now - measuredAt))
       {
         positioning = true
@@ -1174,7 +1202,30 @@ public actor DroneExplorer: DroneExploring {
       inspectingPad = true
       return inspectPad(map, pose: pose, body: body, profile: profile, telemetry: t, now: now)
     }
-    if trackerAware && !returning && pose.source == .camera && pose.camera != nil
+    if !returning && !pendingLanding && crossed.isEmpty && !inspectingPad,
+      pose.forApproach(at: now), pose.camera != nil, remaining > returnSeconds + 70,
+      let back = routeHome.first
+    {
+      if !widening, !padPass.active,
+        let wider = clearance.retreat(from: p, toward: back, in: map, now: now),
+        FlightBudget.canSurvey(
+          remaining: remaining, returnSeconds: returnSeconds,
+          detour: FlightBudget.travel(from: p, path: [wider]))
+      {
+        if let target { deferStation(target, reason: "growing hover box", now: now) }
+        widening = true
+        target = .init(position: wider, yaw: body.yaw, pitch: 0, score: 1)
+        path = [wider]
+        slowLeg = false
+        closest = .infinity
+        sinceProgress = now
+        guidance.arcStart = nil
+        drift = DriftControl()
+      }
+      clearance.remember(p, in: map)
+    }
+    if trackerAware && !returning && !widening && pose.source == .camera && pose.camera != nil
+      && map.fits(p, surveyBox)
       && pose.velocity != nil && t.velocity != nil && t.gimbalPitch != nil
       && remaining > returnSeconds + 70
     {
@@ -1183,7 +1234,7 @@ public actor DroneExplorer: DroneExploring {
         sinceProgress = now
         if !padPass.expired(at: now) {
           return padPass.look(
-            from: p, home: home, map: map, box: box, now: now, measuredPitch: t.gimbalPitch ?? 0)
+            from: p, home: home, map: map, box: surveyBox, now: now, measuredPitch: t.gimbalPitch ?? 0)
         }
         padPass.finish()
         guidance.arcStart = nil
@@ -1191,7 +1242,7 @@ public actor DroneExplorer: DroneExploring {
     } else if padPass.active && !padPass.final {
       padPass.finish()
     }
-    if !returning && !path.isEmpty && now - sinceProgress > 6,
+    if !returning && !path.isEmpty && now - sinceProgress > 6, map.fits(p, surveyBox),
       visited.allSatisfy({ ($0 - p).length > 0.5 }), remaining > returnSeconds + 65
     {
       // The last part of an approach can close after fresh observations.
@@ -1235,7 +1286,23 @@ public actor DroneExplorer: DroneExploring {
       }
     }
 
+    if !returning, path.isEmpty, target != nil, !map.fits(p, surveyBox) {
+      // One delayed observation must not restart a stationary pass.
+      // Hold through its live veto without crediting another picture.
+      let since = tightSince ?? now
+      tightSince = since
+      if now - since < 0.2, map.fits(p, clearance.p90), remaining > returnSeconds + 50 {
+        return hover
+      }
+      // A compulsory hold at a newly blocked start isn't a chosen
+      // station. Seek another route without awarding this view.
+      target = nil
+      pitches = []
+      widening = false
+    }
+    tightSince = nil
     if !returning, let view = target, path.isEmpty {
+      widening = false
       if pitches.isEmpty {
         dwelling = 0
         dwellPicture = nil
@@ -1300,11 +1367,11 @@ public actor DroneExplorer: DroneExploring {
     // A blocked intermediate bend is not a blocked station. Try another
     // proven route to the same view before ranking fresh candidates.
     if trackerAware, !returning, let target, let node = path.first,
-      !map.clear(p, node, box)
+      !map.clear(p, node, surveyBox)
     {
       let alternate =
-        map.clear(p, target.position, box)
-        ? [target.position] : map.fineReturn(from: p, to: target.position, box: box)
+        map.clear(p, target.position, surveyBox)
+        ? [target.position] : map.fineReturn(from: p, to: target.position, box: surveyBox)
       if !alternate.isEmpty,
         FlightBudget.canSurvey(
           remaining: remaining, returnSeconds: returnSeconds,
@@ -1314,7 +1381,7 @@ public actor DroneExplorer: DroneExploring {
         closest = .infinity
       }
     }
-    if path.isEmpty || !map.clear(p, path[0], box) {
+    if path.isEmpty || !map.clear(p, path[0], returning ? box : surveyBox) {
       if remaining < returnSeconds + 50 { headHome("survey budget") }
       if !returning {
         path = []
