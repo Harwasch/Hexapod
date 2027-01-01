@@ -175,7 +175,7 @@ private func measure(_ scan: SpinScan, space: ScanSpace) async throws -> (Int, B
   var d = try floorFrame(time: 1, shift: 0, reportedX: 0, range: 0.75).depth
   d.camera.position.y = 0.75
   d.positionBound = 0
-  let cell = Key(World(0, 0.32, 0))
+  let cell = Key(0, 1, 0)  // The near face must project entirely inside the image.
   #expect(CellProof(d, error: 0, ranges: nil).covers(cell, allowRanges: false))
   d.pictureOnly = true
   #expect(!CellProof(d, error: 0, ranges: nil).covers(cell, allowRanges: false))
