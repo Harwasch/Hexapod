@@ -31,6 +31,9 @@ def stage(work, simulator, compare):
       scoring:direction != nil && state.flight == .flying && i % 5 == 0,
       original:surface,footprint:room)
     let arriving = pending.first?.due == i ? pending.removeFirst() : nil""",
+        "      if let mapped {\n        #if SORTIE_CEILING": """      if let mapped {
+        print("ROOM_DEPTH", i, mapped.time, mapped.metres.reduce(0) { $0 + ($1 > 0 ? 1 : 0) }, mapped.positionBound ?? -1)
+        #if SORTIE_CEILING""",
         "let area = Area(site.lot)": "let area = Area(site.startingRoom)",
         "    room = RoomCoverage(plan, site: site, mission: mission)": """    room = RoomCoverage(plan, site: site, mission: mission)
     if let z = site.world.doorway?.z, var clipped = surface {
@@ -45,6 +48,19 @@ def stage(work, simulator, compare):
         if source.count(old) != 1:
             raise ValueError(old)
         source = source.replace(old, new)
+    # Separate setup (including the large spin) from the async tick loop.
+    # Swift 6.2 spilled beyond the combined suspension frame on this build.
+    split = "    _ = await drone.connect()"
+    if source.count(split) != 1:
+        raise ValueError("unexpected flight loop")
+    source = source.replace(
+        split,
+        """    try await fly(explorer)
+  }
+
+  @inline(never) private func fly(_ explorer: isolated DroneExplorer) async throws {
+    _ = await drone.connect()""",
+    )
     entry.write_text(source)
 
 
@@ -118,12 +134,21 @@ def main():
             compare.revision,
             ["de17454c9", "723170cf7", args.explorer, "f302b3e0a", "829b2b1cb"],
         )
-        corridor.install(compare)
+        depth = compare.revision("b0046a143")
+        corridor.install(compare, depth)
         stage(work, s, compare)
         binary = compare.build(work, c, g, root, a, ground=land)
         batch.check_frames(root, binary)
         shutil.copy2(binary, root / "pilot")
-        refs = {"A": a, "C": c, "G": g, "S": s, "ground": land, "F": HARNESS}
+        refs = {
+            "A": a,
+            "C": c,
+            "G": g,
+            "S": s,
+            "D": depth,
+            "ground": land,
+            "F": HARNESS,
+        }
         (root / "refs.json").write_text(json.dumps(refs, indent=2))
         return
 

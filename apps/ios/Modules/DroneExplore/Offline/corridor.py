@@ -12,11 +12,13 @@ def replace(file: Path, substitutions):
     file.write_text(text)
 
 
-def install(compare):
+def install(compare, revision):
     sources = compare.sources
 
     def traced(root, module, commit):
         result = sources(root, module, commit)
+        if module == "DroneTrack":
+            stereo(compare, root, revision)
         if module == "DroneExplore":
             replace(
                 root / module / "Volume.swift",
@@ -67,3 +69,39 @@ def install(compare):
             )
         ],
     )
+
+
+def stereo(compare, root, revision):
+    """Overlay only the depth provider and its companion obstacle output."""
+
+    def depth(path):
+        return compare.source(revision, "DroneTrack/Sources/" + path).decode()
+
+    cpp = root / "CTracking"
+    (cpp / "Stereo.hpp").write_text(depth("CTracking/Stereo.hpp"))
+    # Preserve the tracker's Match.scale field in follow().
+    patch = depth("CTracking/Patch.hpp")
+    needle = "matches.push_back({m.point, p, m.poseSigma});"
+    if patch.count(needle) != 1:
+        raise ValueError("unexpected tracking scale")
+    (cpp / "Patch.hpp").write_text(
+        patch.replace(needle, "matches.push_back({m.point, p, m.poseSigma, m.scale});")
+    )
+    for path, needle in [
+        ("CTracking/include/CTracking.h", "double dt_floor("),
+        ("CTracking/Tracking.cpp", "double dt_floor("),
+        ("DroneTrack/Tracker.swift", "      pending?.texture = fit.texture"),
+    ]:
+        (fragment,) = (row for row in depth(path).splitlines() if "dt_possible(" in row)
+        f = root / path
+        replace(
+            f,
+            [
+                (
+                    needle,
+                    needle + "\n" + fragment
+                    if path.endswith(".swift")
+                    else fragment + "\n" + needle,
+                )
+            ],
+        )
