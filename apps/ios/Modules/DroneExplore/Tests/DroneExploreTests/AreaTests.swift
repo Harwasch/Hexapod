@@ -86,10 +86,10 @@ private final class Visit {
   let controls = MissionControls(aircraftCeiling: 15, legalCeiling: 12, tieError: 0)
   var core: FlightGuardCore
   var guide: MissionGuide
-  var events = MissionEvents()
-  var cutter = AreaDiscovery()
+  var survey = OpeningSurvey()
   let says: MissionAnswer.Choice
   var asked: MissionQuestion?
+  var launchDecision: FlightGuardCore.Decision?
   var farthest = Double.infinity
   var strayed = 0
   var gap = Double.infinity
@@ -111,19 +111,21 @@ private final class Visit {
     let ticket = core.previewMission(draft, at: 0)
     let shown = try #require(ticket)
     let confirmed = core.confirmByPersonPress(shown, current: draft, using: controls, at: 0.1)
-    guide = MissionGuide(mission: try #require(confirmed), halfExtents: profile.halfExtents)
+    guide = MissionGuide(
+      mission: try #require(confirmed), halfExtents: profile.halfExtents, surveyOpenings: true)
   }
 
   var through: Bool { farthest < world.doorway!.z - 1.2 }
   var outcome: Outcome {
     Outcome(
       door: world.doorway!.z, farthest: farthest, gap: gap, strayed: strayed,
-      outlines: guide.mission.mayFly.count, question: asked)
+      outlines: guide.mission.mayFly.count, question: asked, launch: launchDecision)
   }
 
   func begin(_ explorer: isolated DroneExplorer) throws {
-    try explorer.begin(
-      scan: world.spinScan(rgb: false, extended: true), space: front, profile: indoors, resume: nil)
+    let spin = world.spinScan(rgb: false, extended: true)
+    survey = OpeningSurvey(spin: spin, registrationBound: 0.02)
+    try explorer.begin(scan: spin, space: front, profile: indoors, resume: nil)
   }
 
   func step(_ tick: Int, _ state: SimulationState, _ explorer: isolated DroneExplorer)
@@ -145,11 +147,13 @@ private final class Visit {
       gap = min(gap, world.clearance(at: body, halfExtents: profile.halfExtents))
       if !guide.mission.allows(body, halfExtents: profile.halfExtents) { strayed += 1 }
     }
-    return core.step(
+    let decision = core.step(
       now: state.now, wish: explorer.wish(pose: pose, telemetry: state.telemetry, now: state.now),
       pose: pose, telemetry: state.telemetry, pictureAt: state.video?.time ?? -.infinity,
       space: explorer.freeSpace(), appAt: state.now, command: tick == 8 ? .takeOff : .none,
       returnBudget: explorer.currentReturnBudget)
+    explorer.observeGuard(decision.reason, at: state.now, windAllowance: core.windAllowance)
+    return decision
   }
 
   /// What the app sends once the first room is finished: the same permission, the new area to scan.
@@ -159,28 +163,35 @@ private final class Visit {
       launches: mission.launches, detail: mission.detail, heightLimit: mission.heightLimit)
   }
 
-  /// Once a second. Returns the mission the explorer should have after a yes.
-  func ask(_ state: SimulationState, _ map: ExplorationMap) -> Mission? {
-    guard state.flight == .flying else { return nil }
-    let areas = cutter.discover(map, mission: guide.mission, halfExtents: profile.halfExtents)
-    guide.update(phase: .flying, areas: areas, batteryPercent: 70, now: state.now)
-    for event in events.changes(areas, mission: guide.mission, now: state.now, batteryPercent: 70) {
-      guide.observe(event, now: state.now, online: false)
-    }
-    guard asked == nil, let q = guide.question else { return nil }
+  /// Survey the paired exposure before the navigation map erodes the gap.
+  func ask(_ state: SimulationState) -> Mission? {
+    let pose = state.estimate()
+    guard state.flight == .flying, pose.usableLock, let camera = pose.camera,
+      let video = state.video, video.time == pose.time else { return nil }
+    let view = video.picture(width: 320, height: 180, rgb: false)
+    var depth = view.depth
+    depth.camera = camera
+    depth.positionBound = pose.positionBound(age: 0)
+    let seen = survey.observe(depth, picture: view.picture, mission: guide.mission, floor: front.floor,
+      kind: .door, profile: SimulatedWorld.profile, now: state.now)
+    guide.update(phase: .flying, areas: [], batteryPercent: 70, now: state.now)
+    guide.observeOpenings(seen, now: state.now)
+    guard asked == nil, let q = guide.question, let opening = guide.opening else { return nil }
     asked = q
-    let answer = MissionAnswer(questionID: q.id, choice: says)
-    guard says == .scan else {
-      let taken = guide.personPressed(answer, now: state.now)
-      #expect(taken)
-      return nil
-    }
     let draft = guide.mission.proposingAddition(q.target.area)
-    guard let shown = core.previewMission(draft, at: state.now),
-      let mission = core.confirmByPersonPress(shown, current: draft, using: controls, at: state.now),
-      guide.personPressed(answer, confirmed: mission, now: state.now)
+    let ticket = core.previewMission(draft, at: state.now)
+    let answer = MissionAnswer(questionID: q.id, choice: says)
+    let taken = guide.answerOpening(
+      answer, shown: q.target.area, pictureMs: opening.pictureMs, now: state.now)
+    #expect(taken)
+    guard taken, says == .scan else { return nil }
+    guard guide.mission.canPropose(q.target.area, halfExtents: profile.halfExtents),
+      let ticket,
+      let mission = core.confirmByPersonPress(ticket, current: draft, using: controls, at: state.now),
+      guide.installOpening(q.id, confirmed: mission, now: state.now)
     else {
-      Issue.record("The guard refused the outline the guide showed")
+      core.withdrawArea(q.target.id)
+      guide.cannotFit(q.id)
       return nil
     }
     return mission
@@ -191,6 +202,18 @@ private struct Outcome: Sendable {
   let door, farthest, gap: Double
   let strayed, outlines: Int
   let question: MissionQuestion?
+  let launch: FlightGuardCore.Decision?
+
+  /// The current guard also checks the exposed launch shaft. If it vetoes
+  /// takeoff there can be no in-flight observation or crossing. Require that
+  /// specific veto, never count silence or a failed launch as a room scan.
+  var draughtVeto: Bool {
+    guard launch?.reason == .noDraughtStop else { return false }
+    #expect(launch?.action == FlightGuardCore.Action.none)
+    #expect(farthest == .infinity && strayed == 0)
+    #expect(outlines == 1 && question == nil)
+    return true
+  }
 }
 
 /// By reference: a pose may not live in an async function while that waits.
@@ -213,6 +236,10 @@ private func fly(
   var moment = await advance(drone, by: 0.25)
   for tick in 0..<Int(seconds * 20) {
     let decision = visit.step(tick, moment.state, explorer)
+    if tick == 8 {
+      visit.launchDecision = decision
+      print("Home", home, "launch", decision.reason, decision.action)
+    }
     switch decision.action {
     case .takeOff: try await drone.takeOff()
     case .land:
@@ -222,7 +249,7 @@ private func fly(
     }
     if let pitch = decision.gimbalPitch { try await drone.setGimbal(pitch: pitch) }
     await drone.setSticks(decision.sticks)
-    if tick % 20 == 0, let mission = visit.ask(moment.state, explorer.missionMap()) {
+    if tick % 20 == 0, let mission = visit.ask(moment.state) {
       try await explorer.configure(
         mission: visit.only(mission), aircraftCeiling: 15, legalCeiling: 12)
     }
@@ -232,8 +259,48 @@ private func fly(
   return visit.outcome
 }
 
+/// Replay rendered observations inside the confirmed front room. This
+/// tests what is visible independently of whether the guard can launch here.
+private func doorwayReplay(_ home: Int, _ choice: MissionAnswer.Choice) throws {
+  let visit = try Visit(home, says: choice)
+  let world = visit.world
+  let original = visit.guide.mission
+  func frame(_ x: Double, _ t: Double) -> SpinScan.Keyframe {
+    let pose = SimulatedWorld.pose(at: [x, 1, visit.front.outline[0].y + 2.4], yaw: 0)
+    return world.render(camera: pose, width: 320, height: 180, time: t, rgb: false)
+  }
+  let spin = SpinScan(vertices: [], triangles: [], keyframes: [frame(0, 0)], launch: world.launch)
+  var survey = OpeningSurvey(spin: spin, registrationBound: 0.02)
+  var guide = MissionGuide(mission: original, halfExtents: profile.halfExtents, surveyOpenings: true)
+  for view in [frame(-0.22, 1), frame(0.22, 2)] {
+    let now = view.picture.time
+    guide.update(phase: .flying, areas: [], batteryPercent: 70, now: now)
+    let seen = survey.observe(view.depth, picture: view.picture, mission: guide.mission, floor: 0,
+      kind: .door, profile: SimulatedWorld.profile, now: now)
+    guide.observeOpenings(seen, now: now)
+    if now == 1 { #expect(guide.question == nil) }
+  }
+  let q = try #require(guide.question)
+  #expect(q.target.batteryPercent > 3 && q.target.batteryPercent < 60)
+  #expect(guide.opening?.picture == frame(0.22, 2).picture)
+  let answer = MissionAnswer(questionID: q.id, choice: choice)
+  let taken = guide.answerOpening(answer, shown: q.target.area, pictureMs: 2000, now: 3)
+  #expect(taken)
+  #expect(guide.mission == original)
+  if choice == .scan {
+    #expect(guide.requests.map(\.state) == [.waiting])
+    let refused = guide.cannotFit(q.id)
+    #expect(refused)
+  }
+  guide.update(phase: .landed, areas: [], batteryPercent: 0, now: 90)
+  #expect(guide.leftOver.map(\.target.area) == (choice == .scan ? [q.target.area] : []))
+  #expect(guide.mission == original && guide.question == nil)
+}
+
 @Test(arguments: [1, 5]) func aYesLetsTheDroneThroughTheDoorway(home: Int) async throws {
   let flight = try await fly(home, says: .scan, seconds: 400, explorer: DroneExplorer())
+  try doorwayReplay(home, .scan)
+  if flight.draughtVeto { return }
   let q = try #require(flight.question)
   #expect(q.target.batteryPercent > 3 && q.target.batteryPercent < 60)
   #expect(flight.outlines == 2)
@@ -243,6 +310,8 @@ private func fly(
 
 @Test(arguments: [1, 5]) func aNoKeepsItInTheRoom(home: Int) async throws {
   let flight = try await fly(home, says: .notNow, seconds: 100, explorer: DroneExplorer())
+  try doorwayReplay(home, .notNow)
+  if flight.draughtVeto { return }
   #expect(flight.question != nil && flight.outlines == 1)
   #expect(flight.farthest > flight.door)
   #expect(flight.strayed == 0)

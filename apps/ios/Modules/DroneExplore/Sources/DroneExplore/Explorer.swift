@@ -61,6 +61,9 @@ public actor DroneExplorer: DroneExploring {
   private var transit: DoorTransit?
   private var crossed = [Passage]()
   private var deferred = DeferredDoors()
+  /// Confirmed additions whose outward transit was refused this sortie.
+  /// Feed back to the guide. Never infer refusal from a temporary hover.
+  public private(set) var refusedOpenings = Set<String>()
   public private(set) var doorwayHoverSeconds = 0.0
   public var airHoverSeconds: Double { air.seconds + doorwayHoverSeconds }
   private var levelUntil = 0.0
@@ -226,6 +229,7 @@ public actor DroneExplorer: DroneExploring {
     transit = nil
     deferred = DeferredDoors()
     crossed = []
+    refusedOpenings.removeAll()
     doorwayHoverSeconds = 0
     air = AirSurvey()
     measuredAt = -.infinity
@@ -517,6 +521,9 @@ public actor DroneExplorer: DroneExploring {
   }
 
   private func skip(_ opening: Passage, at now: Double, goingHome: Bool) -> FlightWish {
+    if !goingHome, let area = opening.addition(in: plan?.mission) {
+      refusedOpenings.insert(area.id)
+    }
     let stranded =
       transit?.straight == true
       || (lastPose?.body.map { opening.beyond($0.position) > -0.2 } ?? false)
