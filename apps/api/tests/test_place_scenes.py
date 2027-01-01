@@ -8,6 +8,7 @@ simulator's truth, in the founding front walk's frame (the place frame).
 
 import logging
 import math
+import re
 import sys
 import time
 from functools import cache
@@ -237,6 +238,185 @@ def test_relocalized_scan_shares_the_earlier_scan_frame(rooms: TestClient, db: S
     )
     assert other["grant"]["result"] == "approximate"
     assert scan_of(rooms, place, other["scan"])["sceneGroup"] == other["scan"]
+
+
+@pytest.mark.parametrize(
+    ("off", "moves", "compared"),
+    [(0.3, True, "visit"), (0.3, True, "front"), (3.0, False, "visit")],
+)
+def test_photos_move_a_scan_its_phone_recognised(
+    rooms: TestClient,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    off: float,
+    moves: bool,
+    compared: str,
+) -> None:
+    """Tracking puts a scan down a little wrong; its photos, once they match, put it right,
+    along with a scan that hangs on it, whichever scan was compared. Photos that say metres are a lookalike's."""
+    from app.api.v1 import places
+
+    front = walk(rooms, "front")
+    place = front["place"]
+    _set_session(db, front["scan"], "arsession-1")
+    frames, truth = house()["corner"]
+    # The same walk, in a tracking frame that is really `off` metres from the front's.
+    start_pose = scan_of(rooms, place, front["scan"])["pose"]
+    aside = np.eye(4)
+    aside[0, 3] = off
+    real = matrix(start_pose) @ aside
+    shifted = [
+        {**f, "pose": pose_of(np.linalg.inv(real) @ matrix(truth) @ matrix(f["pose"]))}
+        for f in frames
+    ]
+    monkeypatch.setitem(house(), "shifted", (shifted, pose_of(real)))
+    monkeypatch.setattr(places, "place_fit", lambda *_: None)
+    claim = {"arSessionId": "arsession-1", "relocalized": True}
+    visit = walk(rooms, "shifted", place, previousScanId=front["scan"], **claim)
+    assert visit["grant"]["result"] == "relocalized"
+    hanging = walk(rooms, "lookalike", place, previousScanId=visit["scan"], **claim)
+    assert hanging["grant"]["result"] == "relocalized"
+    before = scan_of(rooms, place, visit["scan"])
+    photos = keyframe_poses(rooms, place, visit["sensor"])
+    assert error(before["pose"], pose_of(real))[0] == pytest.approx(off, abs=0.01)
+
+    summary = realign(rooms, {"visit": visit, "front": front}[compared])
+    links = rooms.get(f"{PLACES}/{place}/scenes").json()["links"]
+    assert any(x["kind"] == "vision" for x in links)
+    after = scan_of(rooms, place, visit["scan"])
+    follower = scan_of(rooms, place, hanging["scan"])
+    assert scan_of(rooms, place, front["scan"])["pose"] == start_pose
+    if not moves:
+        assert after["pose"] == before["pose"] and after["placement"] == "relocalized"
+        assert follower["pose"] == before["pose"]
+        return
+    metres, degrees = report("recognised, then matched", after, pose_of(real))
+    assert metres < 0.05 and degrees < 1.0
+    assert after["placement"] == "locked"
+    assert follower["pose"] == pytest.approx(after["pose"])
+    assert follower["placement"] == "relocalized"
+    step = matrix(after["pose"]) @ np.linalg.inv(matrix(before["pose"]))
+    for old, new in zip(photos, keyframe_poses(rooms, place, visit["sensor"]), strict=True):
+        assert new == pytest.approx(pose_of(step @ matrix(old)), abs=1e-5)
+    undo = rooms.post(f"{PLACES}/{place}/placements/{summary['batch']}/undo")
+    assert undo.status_code == 200, undo.text
+    assert scan_of(rooms, place, visit["scan"])["pose"] == pytest.approx(before["pose"])
+    assert scan_of(rooms, place, hanging["scan"])["pose"] == pytest.approx(before["pose"])
+
+
+def rewrite(client: TestClient, visit: dict[str, Any], poses: list[list[float]]) -> None:
+    """Put a scan's photos on another path, as the photo pass after a build does. Its first
+    ones too: on a real scan those are right already, being where the path began."""
+    snapshot = client.get(f"{ROOT}/{visit['place']}/snapshot").json()
+    mine = {e["id"]: e for e in snapshot["elements"]}
+    stamped = [(f"{visit['clock'] + 1300 * i}", i) for i in range(len(poses))]
+    for stamp, i in [*stamped, *((f"start{i}", i) for i in range(len(poses)))]:
+        row = mine.get(f"kf:{visit['sensor']}:{stamp}")
+        if row is None:
+            assert stamp.startswith("start")
+            continue
+        pose = poses[i]
+        body = {
+            "op": "upsert",
+            "expectedVersion": row["version"],
+            "previewBase64": visit["frames"][i]["patch"],
+            "element": {
+                **{k: row[k] for k in ("id", "class", "layer", "provenance", "evidenceRefs")},
+                "pose": pose,
+                "bounds": [*np.subtract(pose[:3], 1), *np.add(pose[:3], 1)],
+            },
+        }
+        reply = client.post(f"{ROOT}/{visit['place']}/versions", json=body)
+        assert reply.status_code == 200, reply.text
+
+
+@pytest.mark.parametrize("whose", ["later", "founding"])
+def test_a_corrected_path_measures_the_link_again(
+    rooms: TestClient,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    whose: str,
+) -> None:
+    """A link made on the phone's own path is as wrong as that path. Once the build has put
+    the photos right it is measured again, whichever of the two scans was corrected."""
+    from app.api.v1 import places
+    from app.scripts import realign_scan
+
+    walks = dict(house())
+    names = {"later": "corner", "founding": "front"}
+    right, truth = walks[names[whose]]
+    bend = np.eye(4)
+    bend[0, 3] = 0.25
+    bent = [{**f, "pose": pose_of(bend @ matrix(f["pose"]))} for f in right]
+    monkeypatch.setitem(house(), names[whose], (bent, truth))
+    front = walk(rooms, "front")
+    place = front["place"]
+    _set_session(db, front["scan"], "arsession-1")
+    monkeypatch.setattr(places, "place_fit", lambda *_: None)
+    # The phone recognised the room: right at its start, as the truth of the walk says.
+    real = pose_of(matrix(scan_of(rooms, place, front["scan"])["pose"]))
+    corner, corner_truth = house()["corner"]
+    shift = np.linalg.inv(matrix(real)) @ matrix(corner_truth)
+    monkeypatch.setitem(
+        house(),
+        "recognised",
+        ([{**f, "pose": pose_of(shift @ matrix(f["pose"]))} for f in corner], real),
+    )
+    visit = walk(
+        rooms,
+        "recognised",
+        place,
+        previousScanId=front["scan"],
+        arSessionId="arsession-1",
+        relocalized=True,
+    )
+    realign(rooms, visit)
+    wrong = scan_of(rooms, place, visit["scan"])
+    assert wrong["placement"] == "locked"
+    assert error(wrong["pose"], real)[0] > 0.1, "the bent path moved it off"
+
+    fixed = {"later": visit, "founding": front}[whose]
+    fixed["frames"] = right
+    through = matrix(scan_of(rooms, place, fixed["scan"])["pose"])
+    if whose == "later":
+        through = through @ shift
+    rewrite(rooms, fixed, [pose_of(through @ matrix(f["pose"])) for f in right])
+
+    def visions() -> list[dict[str, Any]]:
+        links = rooms.get(f"{PLACES}/{place}/scenes").json()["links"]
+        return [x for x in links if x["kind"] == "vision"]
+
+    first = visions()
+    # Without `again` the pair is skipped, and nothing moves.
+    ids = UUID(place), UUID(fixed["scan"])
+    db.rollback()
+    place_graph.apply_plan(db, place_graph.compare(db, *ids))
+    db.commit()
+    assert scan_of(rooms, place, visit["scan"])["pose"] == wrong["pose"]
+
+    # By hand: a dry run says how far it would go and writes nothing, then the real one.
+    monkeypatch.setattr(realign_scan, "get_session_factory", lambda: lambda: db)
+    monkeypatch.setattr(realign_scan, "die_first", lambda: None)
+    monkeypatch.setattr("os.nice", lambda _n: 0)
+    realign_scan.main(["--scan", fixed["scan"]])
+    ask = re.search(r"to line up with \S+: (\S+) m", capsys.readouterr().out)
+    assert ask is not None and float(ask[1]) == pytest.approx(
+        error(wrong["pose"], real)[0], abs=0.05
+    )
+    assert scan_of(rooms, place, visit["scan"])["pose"] == wrong["pose"] and visions() == first
+
+    summary = place_graph.apply_plan(db, place_graph.compare(db, *ids, again=True))
+    db.commit()
+    after = scan_of(rooms, place, visit["scan"])
+    metres, degrees = report("measured again", after, real)
+    assert metres < 0.05 and degrees < 1.0
+    assert scan_of(rooms, place, front["scan"])["pose"] == real
+    assert visions() != first and len(visions()) == 1
+    undo = rooms.post(f"{PLACES}/{place}/placements/{summary['batch']}/undo")
+    assert undo.status_code == 200, undo.text
+    assert scan_of(rooms, place, visit["scan"])["pose"] == pytest.approx(wrong["pose"])
+    assert visions() == first
 
 
 def _set_session(db: Session, scan: str, session_id: str) -> None:

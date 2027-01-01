@@ -4,7 +4,8 @@
     python -m app.scripts.realign_scan --scan <uuid> --apply   # links and moves it
 
 The same comparison every finished build ends with (`place_graph.realign_capture`), for a
-scan whose own run was cut short. To undo a move:
+scan whose own run was cut short, or whose link was made before its path was put right:
+pairs already linked are measured again. The dry run says how far it would go. To undo a move:
 POST /places/{id}/placements/{batch}/undo, with the batch this prints.
 
 It takes and prints scan ids, never upload ids: the workflow log is public, and under
@@ -45,16 +46,28 @@ def main(argv: list[str] | None = None) -> None:
             place = scan.scene_id
             db.rollback()
             began = time.monotonic()
-            plan = place_graph.compare(db, place, key, budget_s=place_graph.BUILT_BUDGET_S)
+            plan = place_graph.compare(
+                db, place, key, budget_s=place_graph.BUILT_BUDGET_S, again=True
+            )
+            scans = {x.id: x for x in place_graph.place_scans(db, place)}
+            asks = [
+                (c.other, *place_graph.offset(scans[key], scans, c.other, c.relative))
+                for c in plan.candidates
+                if key in scans and c.other in scans
+            ]
             db.rollback()
             say(f"{key}: compared in {time.monotonic() - began:.0f} s\n")
             for one in plan.tried:
                 say(f"  with {one['scanId']}: fits={one['automatic']} {one['stats']}\n")
+            for other, metres, degrees in asks:
+                say(f"  to line up with {other}: {metres:.3f} m, {degrees:.2f} deg\n")
             if not args.apply:
                 continue
             summary = place_graph.apply_plan(db, plan)
             db.commit()
             say(f"  moved {len(summary['moves'])}, batch {summary['batch']}\n")
+            if plan.held_by_cameras:
+                say("  held: fixed cameras were placed after this scan began\n")
     say(DONE + "\n")
 
 

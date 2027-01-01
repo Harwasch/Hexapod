@@ -19,6 +19,7 @@ from fastapi import (
     BackgroundTasks,
     Body,
     Depends,
+    Header,
     HTTPException,
     Query,
     Request,
@@ -1459,9 +1460,17 @@ def preview(
     db: DbSession,
     settings: SettingsDep,
     max: Annotated[int | None, Query(ge=32, le=place_lod.PHOTO_MAX)] = None,
+    if_none_match: Annotated[str | None, Header(include_in_schema=False)] = None,
 ) -> Response:
     redirect = settings.preview_redirect
     row = visible_preview(db, scene_id, version, lazy=max is not None or redirect)
+    # A finished model in object storage is written once per version, so a browser may keep
+    # it. It asks here before every use (`no-cache`), and the checks above have just passed:
+    # a deleted scan or a lost right still answers 404, never the kept copy.
+    model = f'"{row.object_key}"' if row.object_key and max is None else None
+    kept = {"Cache-Control": "private, no-cache", "ETag": model} if model else {}
+    if model and not redirect and model in re.split(r"\s*,\s*", if_none_match or ""):
+        return Response(status_code=304, headers=kept)
     if redirect and (url := blob_store.presigned_url(row)):
         # A finished model in object storage: the browser fetches it from the bucket,
         # not through this machine. The link lasts minutes; nothing caches it.
@@ -1481,6 +1490,7 @@ def preview(
     if max is None:
         # The held-out split's input: the stored bytes, before any read-time correction.
         headers[held_split.HEADER] = held_split.digest(row.content).hex()
+    headers.update(kept)
     return Response(content, media_type="application/octet-stream", headers=headers)
 
 
