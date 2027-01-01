@@ -5,6 +5,8 @@ import Foundation
 /// this picture, its reverse sweep and the independent pad route all agree.
 struct RoomFlight {
   let planner: RoomTour
+  var revised: RoomPass?
+  var corridor = RoomCorridor()
   var sketch: RoomSketch
   var pending: [RoomView]
   var completed = [RoomView]()
@@ -118,6 +120,10 @@ struct RoomFlight {
   }
 
   mutating func skip(_ why: String, now: Double) {
+    if revised != nil {
+      revised?.skip(why, now: now)
+      return
+    }
     print("ROOM_SKIP", now, why, chosen)
     if sweeping {
       if why != "landmarks" {
@@ -136,6 +142,24 @@ struct RoomFlight {
     survey: Survey, pose: PoseEstimate, telemetry: Telemetry,
     body: Pose, now: Double, remaining: Double, interval: Double, minimum: Point
   ) -> FlightWish? {
+    if let sweep = BrakeSweep(
+      pose: pose, telemetry: telemetry, profile: planner.profile, launch: survey.volume.launch,
+      now: now)
+    {
+      var station = sweep.stationBox(speed: 0.05)
+      for i in 0..<3 { station[i] = max(station[i], minimum[i]) }
+      corridor.sample(
+        map: survey.volume, p: body.position, home: planner.home, box: station, now: now)
+    }
+    if revised != nil {
+      let wish = revised?.request(
+        planner: planner, sketch: sketch, survey: survey, pose: pose, telemetry: telemetry,
+        body: body, now: now, remaining: remaining, interval: interval, minimum: minimum)
+      reason = revised?.reason ?? "hold"
+      serial = revised?.serial ?? serial
+      aim = revised?.aim
+      return wish
+    }
     let p = body.position
     let yaw = body.yaw
     let map = survey.volume

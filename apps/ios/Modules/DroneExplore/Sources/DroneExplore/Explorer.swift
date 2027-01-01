@@ -149,6 +149,7 @@ public actor DroneExplorer: DroneExploring {
     if keep { return }
     if room != nil {
       mandatoryReturn = true
+      room?.revised?.interrupt(.changed, now: lastTime)
       headHome("room changed")
     }
     target = nil
@@ -214,13 +215,15 @@ public actor DroneExplorer: DroneExploring {
       visited = data.visited
     }
     if trackerAware, profile.simulated, pass == nil,
-      ProcessInfo.processInfo.environment["DRONE_ROOM_TOUR"] == "1", let plan,
+      let mode = ProcessInfo.processInfo.environment["DRONE_ROOM_TOUR"],
+      mode == "1" || mode == "2", let plan,
       let planner = RoomTour(mission: plan.mission, profile: profile, launch: scan.launch.position, roof: true),
       !planner.wide
     {
       var sketch = RoomSketch()
       for frame in scan.keyframes { sketch.observe(frame.depth) }
       room = RoomFlight(planner: planner, sketch: sketch, map: fresh.volume)
+      if mode == "2" { room?.revised = RoomPass(home: planner.home) }
     }
     survey = fresh
     self.profile = profile
@@ -512,9 +515,13 @@ public actor DroneExplorer: DroneExploring {
     switch reason {
     case .operatorLand, .stopped, .aircraft, .landed, .silent, .takeOffTimeout:
       // These are external orders, never a discretionary planner timeout.
-      if !landing { padWaitReason = "guard " + String(describing: reason) }
+      if !landing {
+        room?.revised?.interrupt(reason == .operatorLand ? .order : .latched, now: time)
+        padWaitReason = "guard " + String(describing: reason)
+      }
       landing = true
     case .battery:
+      room?.revised?.interrupt(.reserve, now: time)
       // The guard may still be flying a proved way home.
       mandatoryReturn = true
       if pass != nil { pass?.returning = true } else { headHome("guard battery") }
@@ -616,7 +623,26 @@ public actor DroneExplorer: DroneExploring {
     sentMove = false
     attemptedLeg = false
     let previous = lastPose?.time
+    // Charge even ticks rejected before navigate can consume a pose.
+    if t.flight == .flying, now.isFinite, now >= lastTime, !landing, !returning,
+      let profile, let left = room?.revised?.clock.update(
+        at: now, endurance: profile.flightSeconds, percent: t.batteryPercent)
+    {
+      budget = max(0, left - passageReserve)
+      if left - passageReserve <= returnSeconds + 50 {
+        room?.revised?.interrupt(.reserve, now: now)
+        mandatoryReturn = true
+        headHome("reserve")
+      }
+    }
     var wish = navigate(pose: pose, telemetry: t, now: now)
+    if t.flight == .flying, !landing, !returning, let tick = room?.revised?.tick,
+      tick != now, now.isFinite {
+      let cause: RoomInterruptions.Cause = !pose.usableLock ? .fix :
+        pose.confidence < 0.75 ? .confidence : !pose.forApproach(at: now) ? .limits : .fix
+      room?.revised?.interrupt(cause, now: now)
+      searchReason = cause.rawValue
+    }
     guard trackerAware, let survey, let profile, let body = pose.body, lastPose == pose,
       !landing, wish.phase != .done, wish.phase != .hover || wish.gimbalPitch != nil
     else { return wish }
@@ -908,6 +934,7 @@ public actor DroneExplorer: DroneExploring {
     if t.landingDemanded || t.flight == .landing || t.batteryCritical || t.landingReason != nil
       || t.confirmationRequestedAt != nil
     {
+      room?.revised?.interrupt(.aircraft, now: now)
       return land("aircraft demand")
     }
     guard t.flight == .flying, t.motorsOn == true else { return hover }
@@ -939,6 +966,16 @@ public actor DroneExplorer: DroneExploring {
       else {
         let first = rejectedAt ?? now
         rejectedAt = first
+        if room?.revised != nil && !returning {
+          // A jump is never accepted. With no trusted start for a retrace,
+          // remain stopped and let the unchanged guard own loss of lock.
+          room?.revised?.interrupt(.fix, now: now)
+          if now - first >= 9 {
+            mandatoryReturn = true
+            headHome("untrusted retrace")
+          }
+          return hover
+        }
         return now - first >= 2 ? land("rejected position") : hover
       }
     }
@@ -957,7 +994,8 @@ public actor DroneExplorer: DroneExploring {
     }
     let reserve = max(15, 0.2 * profile.flightSeconds)
     exhaustion = min(exhaustion, now + profile.flightSeconds * percent / 100)
-    let remaining = exhaustion - now - reserve - passageReserve
+    let remaining = min(exhaustion - now - reserve - passageReserve,
+      room?.revised == nil ? .infinity : budget ?? .infinity)
     budget = max(0, remaining)
     if trackerAware, pose.source == .camera, pose.camera != nil, remaining > returnSeconds + 32 {
       let strong =

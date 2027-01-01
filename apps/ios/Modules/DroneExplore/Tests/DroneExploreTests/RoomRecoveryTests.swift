@@ -19,26 +19,26 @@ struct RoomRecoveryTests {
   @Test func aClosedPadCannotBecomeAFlightOrLandingByWaiting() {
     var events = RoomInterruptions()
     for t in [0.0, 1, 6, 10, 180] {
-      #expect(events.record(.pad, at:t) == .look)
+      #expect(events.record(.pad, at: t) == .look)
     }
-    #expect(events.record(.route, at:200) == .look)
-    #expect(events.record(nil, at:201) == .resume)
-    #expect(events.record(.reserve, at:202) == .returning)
+    #expect(events.record(.route, at: 200) == .look)
+    #expect(events.record(nil, at: 201) == .resume)
+    #expect(events.record(.reserve, at: 202) == .returning)
   }
 
   @Test func alternatingBadFixesCannotResetTheCureLimit() {
     var events = RoomInterruptions()
-    #expect(events.record(.fix, at:1) == .hold)
-    #expect(events.record(.confidence, at:5) == .hold)
-    #expect(events.record(.limits, at:8) == .retrace)
-    #expect(events.record(.landmarks, at:11) == .returning)
+    #expect(events.record(.fix, at: 1) == .hold)
+    #expect(events.record(.confidence, at: 5) == .hold)
+    #expect(events.record(.limits, at: 8) == .retrace)
+    #expect(events.record(.landmarks, at: 11) == .returning)
   }
 
   @Test func wallPairsChangePositionBeforeHeading() {
-    let wall = RoomPass.walls(home:[0,1.26,0])
+    let wall = RoomPass.walls(home: [0, 1.26, 0])
     #expect(wall.count == 16)
-    for k in stride(from:0,to:16,by:4) {
-      let group = wall[k..<k+4]
+    for k in stride(from: 0, to: 16, by: 4) {
+      let group = wall[k..<k + 4]
       #expect(Set(group.map(\.yaw)).count == 1)
       #expect(Set(group.map(\.position)).count == 2)
       #expect(group.contains { $0.pitch > 0 } && group.contains { $0.pitch < 0 })
@@ -47,31 +47,31 @@ struct RoomRecoveryTests {
 
   @Test func sharpnessNeedsAFullStationaryPicture() {
     var exposure = RoomShutter()
-    #expect(!exposure.ready(time:1, yaw:0, pitch:0, speed:0))
-    #expect(!exposure.ready(time:1.1, yaw:0.02, pitch:0, speed:0))
-    #expect(!exposure.ready(time:1.2, yaw:0.02, pitch:0, speed:0))
-    #expect(!exposure.ready(time:1.2, yaw:0.02, pitch:0, speed:0))
-    #expect(exposure.ready(time:1.5, yaw:0.02, pitch:0, speed:0))
-    #expect(!exposure.ready(time:1.6, yaw:0.02, pitch:0, speed:0.04))
+    #expect(!exposure.ready(time: 1, yaw: 0, pitch: 0, speed: 0))
+    #expect(!exposure.ready(time: 1.1, yaw: 0.02, pitch: 0, speed: 0))
+    #expect(!exposure.ready(time: 1.2, yaw: 0.02, pitch: 0, speed: 0))
+    #expect(!exposure.ready(time: 1.2, yaw: 0.02, pitch: 0, speed: 0))
+    #expect(exposure.ready(time: 1.5, yaw: 0.02, pitch: 0, speed: 0))
+    #expect(!exposure.ready(time: 1.6, yaw: 0.02, pitch: 0, speed: 0.04))
   }
 }
 
 extension RoomRecoveryTests {
   @Test func threeAttemptsPerPlaceAndCellEvenAcrossAHold() {
     var tries = RoomAttempts()
-    let k = Key(1,3,-2)
-    for _ in 1...3 { #expect(tries.claim(k, from:.zero)) }
-    #expect(!tries.claim(k,from:[0.03,0,-0.02]))
-    #expect(tries.claim(Key(1,4,-2),from:.zero))
-    #expect(tries.claim(k,from:[0.5,0,0]))
-    #expect(!tries.claim(k,from:.zero))
+    let k = Key(1, 3, -2)
+    for _ in 1...3 { #expect(tries.claim(k, from: .zero)) }
+    #expect(!tries.claim(k, from: [0.03, 0, -0.02]))
+    #expect(tries.claim(Key(1, 4, -2), from: .zero))
+    #expect(tries.claim(k, from: [0.5, 0, 0]))
+    #expect(!tries.claim(k, from: .zero))
   }
 
   @Test func waitingCannotBuyBackBatteryByRepeatingAPercentage() {
     var clock = RoomClock()
-    #expect(clock.update(at:10, endurance:720, percent:50) == 216)
-    #expect(clock.update(at:11, endurance:720, percent:51) == 215)
-    #expect(clock.update(at:16, endurance:720, percent:nil) == 210)
-    #expect(clock.update(at:17, endurance:720, percent:40) == 144)
+    #expect(clock.update(at: 10, endurance: 720, percent: 50) == 216)
+    #expect(clock.update(at: 11, endurance: 720, percent: 51) == 215)
+    #expect(clock.update(at: 16, endurance: 720, percent: nil) == 210)
+    #expect(clock.update(at: 17, endurance: 720, percent: 40) == 144)
   }
 }
