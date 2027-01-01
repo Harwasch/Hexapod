@@ -1,0 +1,57 @@
+import DroneKit
+import DroneSimulated
+import Foundation
+import Testing
+
+@testable import DroneExplore
+
+struct RoomRecoveryTests {
+  @Test func aDipHasOneClockAndOneCure() {
+    var events = RoomInterruptions()
+    #expect(events.record(.confidence, at: 1) == .hold)
+    #expect(events.record(.confidence, at: 6) == .hold)
+    #expect(events.record(.confidence, at: 7) == .retrace)
+    #expect(events.record(.confidence, at: 10) == .returning)
+    #expect(events.record(nil, at: 10.5) == .resume)
+    #expect(events.record(.confidence, at: 11) == .hold)
+  }
+
+  @Test func aClosedPadCannotBecomeAFlightOrLandingByWaiting() {
+    var events = RoomInterruptions()
+    for t in [0.0, 1, 6, 10, 180] {
+      #expect(events.record(.pad, at:t) == .look)
+    }
+    #expect(events.record(.route, at:200) == .look)
+    #expect(events.record(nil, at:201) == .resume)
+    #expect(events.record(.reserve, at:202) == .returning)
+  }
+
+  @Test func alternatingBadFixesCannotResetTheCureLimit() {
+    var events = RoomInterruptions()
+    #expect(events.record(.fix, at:1) == .hold)
+    #expect(events.record(.confidence, at:5) == .hold)
+    #expect(events.record(.limits, at:8) == .retrace)
+    #expect(events.record(.landmarks, at:11) == .returning)
+  }
+
+  @Test func wallPairsChangePositionBeforeHeading() {
+    let wall = RoomPass.walls(home:[0,1.26,0])
+    #expect(wall.count == 16)
+    for k in stride(from:0,to:16,by:4) {
+      let group = wall[k..<k+4]
+      #expect(Set(group.map(\.yaw)).count == 1)
+      #expect(Set(group.map(\.position)).count == 2)
+      #expect(group.contains { $0.pitch > 0 } && group.contains { $0.pitch < 0 })
+    }
+  }
+
+  @Test func sharpnessNeedsAFullStationaryPicture() {
+    var exposure = RoomShutter()
+    #expect(!exposure.ready(time:1, yaw:0, pitch:0, speed:0))
+    #expect(!exposure.ready(time:1.1, yaw:0.02, pitch:0, speed:0))
+    #expect(!exposure.ready(time:1.2, yaw:0.02, pitch:0, speed:0))
+    #expect(!exposure.ready(time:1.2, yaw:0.02, pitch:0, speed:0))
+    #expect(exposure.ready(time:1.5, yaw:0.02, pitch:0, speed:0))
+    #expect(!exposure.ready(time:1.6, yaw:0.02, pitch:0, speed:0.04))
+  }
+}
