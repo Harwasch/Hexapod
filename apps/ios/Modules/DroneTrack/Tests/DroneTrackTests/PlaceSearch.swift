@@ -41,7 +41,7 @@ private func attacks(_ tracker: isolated DroneTracker) async throws {
     do {
       try tracker.begin(scan: Room.scan(keys), profile: Room.profile)
     } catch {
-      #expect(label == "sparse")
+      #expect(label == "sparse" || label == "wrong scale")
       return
     }
     // The first picture can start a search but cannot receive its own answer.

@@ -137,6 +137,10 @@ public actor DroneTracker: DroneTracking {
           next.handle, lens, f.luma, depth, d.metres, pose, d.relativeError,
           d.positionBound ?? .infinity, f.lens.calibrated ? f.time : .nan))
     }
+    guard dt_scale_conflict(next.handle) == 0 else {
+      startCheck = .agreement
+      throw DroneFailure.refused("Inconsistent spin depth and camera motion")
+    }
     if calibrated, let lens = profile.lens.checked(480, 270, count: 480 * 270) {
       let arm = DTVec(x: cameraOffset.x, y: cameraOffset.y, z: cameraOffset.z)
       switch dt_prepare(next.handle, pad, arm, lens) {

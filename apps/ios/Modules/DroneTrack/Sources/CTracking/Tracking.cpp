@@ -1,6 +1,7 @@
 #include "Background.hpp"
 #include "Chain.hpp"
 #include "Field.hpp"
+#include "InputCheck.hpp"
 #include "Pad.hpp"
 #include "Pivot.hpp"
 #include "Proof.hpp"
@@ -97,6 +98,8 @@ int dt_add(DTState *s, DTLens l, const uint8_t *y, DTLens dl, const float *depth
   s->spin.push_back({pose, std::move(points), uncertainty, std::move(frame), bound});
   return 1;
 }
+
+int dt_scale_conflict(const DTState *s) { return place::inconsistentScale(s->spin); }
 
 DTSurvey dt_survey(const DTState *s) { return s->survey.stats; }
 
@@ -646,7 +649,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
     if (comparable)
       change += std::abs(frame.pixels[i] - s->previous[i]);
   }
-  if (frame.periodic() || light < 26 * frame.pixels.size() ||
+  if (place::inset(frame) || frame.periodic() || light < 26 * frame.pixels.size() ||
       (comparable && change * 4 < frame.pixels.size())) {
     s->refind.expire();
     loseTracks(s);
