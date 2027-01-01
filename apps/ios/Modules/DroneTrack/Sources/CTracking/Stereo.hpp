@@ -15,17 +15,21 @@ struct Observation {
 struct Epipolar {
   const Image &image;
   V direction, offset;
+  Pixel match{};
+  double margin = 0;
+  static constexpr double depthMargin = .18;
   Epipolar(const Observation &view, Pose current, V ray)
       : image(view.image), direction(view.pose.q.inverse() * (current.q * ray)),
         offset(view.pose.local(current.p)) {}
 
   // Refine off the line too, to detect occlusion and bad correspondences.
-  double triangulate(const Patch &patch, double inverse, double &precision) const {
+  double triangulate(const Patch &patch, double inverse, double &precision, double &quality) {
     V h = direction + offset * inverse;
     if (h.z <= 0.25 || direction.z <= 0.25)
       return 0;
     Pixel p = image.k.project(h);
-    if (!patch.find(image, p, 2, 0.86))
+    double peak;
+    if (!patch.find(image, p, 2, .74, &peak))
       return 0;
     V ray = image.k.ray(p);
     V a = cross(direction, ray), b = cross(offset, ray);
@@ -38,11 +42,13 @@ struct Epipolar {
     double disparity = std::sqrt(image.k.project(direction).squared(p));
     if (disparity < 7)
       return 0;
+    quality = std::min(quality, peak);
+    match = p;
     precision = 1 / disparity;
     return rho;
   }
 
-  double search(const Patch &patch) const {
+  double search(const Patch &patch, double &quality) {
     if (direction.z <= 0.25)
       return 0;
     const Camera &k = image.k;
@@ -72,9 +78,35 @@ struct Epipolar {
       } else if (separate)
         other = std::max(other, score);
     }
-    if (best < 0.86 || best - other < 0.065)
+    quality = best;
+    margin = best - other;
+    if (best < .72 || margin < .065)
       return 0;
     return winner;
+  }
+
+  // At a silhouette a strong edge can carry the correlation even if
+  // the pixel we would clear belongs to the other surface. Give samples
+  // close to the centre luma more weight in both means and the NCC.
+  bool supports(const Patch &patch) const {
+    double sum = 0, sx = 0, sy = 0, xx = 0, xy = 0, yy = 0;
+    for (int j = -3; j <= 3; ++j)
+      for (int i = -3; i <= 3; ++i) {
+        double x = patch.values[j + 3][i + 3];
+        double y = image.sample(match.x + 2 * i, match.y + 2 * j);
+        double d = x - patch.values[3][3];
+        double w = 1 / (12 * 12 + d * d);
+        sum += w;
+        sx += w * x;
+        sy += w * y;
+        xx += w * x * x;
+        xy += w * x * y;
+        yy += w * y * y;
+      }
+    xx -= sx * sx / sum;
+    yy -= sy * sy / sum;
+    xy -= sx * sy / sum;
+    return xx > 0 && yy > 0 && xy > .78 * std::sqrt(xx * yy);
   }
 };
 
@@ -136,6 +168,21 @@ inline bool interior(const Image &image, Pixel p, V direction, bool field) {
         return false;
     }
   return true;
+}
+
+inline int localContrast(const Image &image, Pixel p) {
+  if (!image.k.inside(p, 4))
+    return 0;
+  int w = image.k.w;
+  auto center = image.pixels.data() + int(p.y + .5) * w + int(p.x + .5);
+  int low = 255, high = 0;
+  for (int j : {-3, 0, 3})
+    for (int i : {-3, 0, 3}) {
+      int x = center[j * w + i];
+      low = std::min(low, x);
+      high = std::max(high, x);
+    }
+  return high - low;
 }
 
 struct Window {
@@ -307,8 +354,8 @@ struct Window {
     // exposures, without feeding extra points into pose refinement.
     for (int pass = 0; pass < 4; pass++) {
       // On a turning camera a long baseline can strongly foreshorten
-      // a nearby surface. Keep the same disparity, uniqueness and sky
-      // tests on a shorter pair for unfilled pixels only. This pass
+      // a nearby surface. Retry a shorter pair with the same uniqueness
+      // and sky tests on unfilled pixels only. This pass
       // never augments the tracker or changes the broad-view baselines.
       const bool extra = pass >= 2;
       if (pass == 2) {
@@ -328,28 +375,44 @@ struct Window {
           break;
       }
       const bool addTracks = !extra && augment && tracked < 16;
-      if (!field && !addTracks && (!publish || count >= 16))
+      const bool depthOnly = !field && !addTracks;
+      // On the shorter retry keep the original ten-pixel floor.
+      // A close object can change scale too much on the long pair.
+      const double pixelLimit = extra ? 1. / 10 : 1. / 14;
+      if (depthOnly && (!publish || (extra && count >= 16)))
         break;
       for (int y = 0; y < height; y++)
         for (int x = (y + phase + pass) % 2; x < width; x += 2) {
           Pixel p = {(x + 0.5) * k.w / width - 0.5, (y + 0.5) * k.h / height - 0.5};
-          if (extra &&
-              (out[y * width + x] > 0 || !interior(texture, p, now.pose.q * k.ray(p), false)))
+          // Spend the complementary pass on contrast close to the
+          // measured ray. This can pick up a thin surface entirely
+          // between the sites sampled on the first pass.
+          if (depthOnly && localContrast(texture, p) < (pass == 1 && count >= 48 ? 32 : 20))
+            continue;
+          if ((extra && out[y * width + x] > 0) ||
+              (depthOnly && !interior(texture, p, now.pose.q * k.ray(p), false)))
+            continue;
+          if (!surrounded(texture, p))
             continue;
           Patch patch(now.image, p);
-          if (patch.energy < 3200 || !surrounded(texture, p))
+          if (patch.energy < 3200)
             continue;
           V r = k.ray(p);
           Epipolar a(*far, now.pose, r), b(*near, now.pose, r);
-          double rho = a.search(patch);
-          if (rho == 0)
+          // Retain the original .86 integer score for pose tracks and
+          // broad views. Only depth gets the additional candidates.
+          // A fractional shift can depress the integer peak. Keep the
+          // uniqueness test and verify the refined match in both views.
+          double quality = 0;
+          double rho = a.search(patch, quality);
+          if (rho == 0 || (depthOnly && a.margin < Epipolar::depthMargin))
             continue;
           ++peaks;
           double sa = 0, sb = 0;
-          double u = a.triangulate(patch, rho, sa);
-          if (u == 0 || sa > 0.1)
+          double u = a.triangulate(patch, rho, sa, quality);
+          if (u == 0 || sa > (depthOnly ? pixelLimit : .1))
             continue;
-          double v = b.triangulate(patch, u, sb);
+          double v = b.triangulate(patch, u, sb, quality);
           if (v == 0 || std::abs(v - u) > 0.1 * u)
             continue;
           double z = (sa * sa + sb * sb) / (u * sb * sb + v * sa * sa);
@@ -359,19 +422,24 @@ struct Window {
                        (1 + anglePixels * anglePixels) * sa * sa +
                        0.25 * (v - u) * (v - u) / (u * u);
           if (field) {
-            if (var > 0.04)
+            if (quality < .86 || var > 0.04)
               continue;
             // A silhouette can provide a repeatable 3D landmark but
             // cannot clear the ray through its centre. Keep these two
             // uses separate. Never publish such a point in the grid.
             now.points.push_back({now.pose.world(r * z), p});
-          } else if (addTracks && tracked++ % 2 == 0) {
+          } else if (addTracks && quality >= .86 && tracked++ % 2 == 0) {
             // Preserve the optical observations for the sliding window
             // independently of whether they can clear a voxel.
             now.points.push_back({now.pose.world(r * z), p});
           }
           ++consistent;
-          if (!publish || (!extra && !interior(texture, p, now.pose.q * r, field)))
+          if (!publish || (!depthOnly && !interior(texture, p, now.pose.q * r, field)))
+            continue;
+          // Keep the two inverse depths within 5% even when a silhouette
+          // supplies a good optical track. Failed sites stay unknown.
+          if (!field && (a.margin < Epipolar::depthMargin || sa > pixelLimit ||
+                         std::abs(v - u) > .05 * u || !a.supports(patch) || !b.supports(patch)))
             continue;
           variance += var;
           out[y * width + x] = float(z);
