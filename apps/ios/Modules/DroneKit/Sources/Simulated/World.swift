@@ -74,6 +74,7 @@ public struct SimulatedWorld: Sendable {
     flightSeconds: 720, speedCap: 3, wind: 0.45)
   public enum WallTextures: String, Sendable { case same, own }
   public var walls: WallTextures = .same
+  public var residual: ResidualDraught?
   public let home: Int
   public let seed: UInt64
   public internal(set) var slope = 0.0

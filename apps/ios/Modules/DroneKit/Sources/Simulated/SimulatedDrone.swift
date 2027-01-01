@@ -338,9 +338,19 @@ public actor SimulatedDrone: Drone {
         if d > 0 && d < 0.47 { target += delta * ((0.47 - d) * 0.25 / d) }
       }
     }
+    // Remove only the previous slip from the controller state. Ground
+    // speed below includes the actual slip for exposures and FC samples.
+    if let air = world.residual { velocity -= air.rate }
     velocity += (target - velocity) * (dt / 0.16)
     let old = position
     position += velocity * dt
+    if var air = world.residual {
+      let delta = air.advance(
+        from: now - dt, to: now, at: old, travel: position - old, boxes: world.boxes)
+      position += delta
+      velocity += air.rate
+      world.residual = air
+    }
     let h = profile.halfExtents
     if flight == .flying {
       let gap = position.y - ground - abs(world.slope) * h.x
@@ -354,6 +364,7 @@ public actor SimulatedDrone: Drone {
     if position.y <= ground && flight == .landing {
       position.y = ground
       velocity = .zero
+      world.residual?.stop()
       flight = .grounded
       recording = false
       yawSpeed = 0
