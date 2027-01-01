@@ -5,6 +5,7 @@ import Foundation
 
 @main struct Replay: Decodable {
   let folder, cache: String?
+  let legacyRoom, roomOnly: Bool?
   let seed: UInt64
   let layout: Int
   let plan: UInt64?
@@ -48,7 +49,7 @@ import Foundation
     let outline = world.space.outline
     let start = outline.map { SIMD2($0.x, max($0.y, world.doorway?.z ?? $0.y)) }
     let proposal = AreaProposal(
-      id: "lot", name: "Home", source: .parcel, outline: outline, error: 0.1)
+      id: "lot", name: "Home", source: .parcel, outline: roomOnly == true ? start : outline, error: 0.1)
     guard world.doorway?.z == thresholdZ, world.doorway?.x == doorX,
       room == nil || start == room, let area = proposal.confirmedByPersonPress(shown: proposal, at: 0)
     else { throw DroneFailure.refused("Saved outline differs from simulator") }
@@ -62,8 +63,26 @@ import Foundation
       throw DroneFailure.refused("Missing motion")
     }
     let blur = motion.map(PairBlur.init)
-    let results = Result(flight: mask.score(cameras, ceiling: ceiling, blur: blur),
-      projection: stops.map { mask.score($0, ceiling: ceiling) }, blur: blur?.report)
+    func report(_ poses: [Pose], blur: PairBlur? = nil) -> ReachScore.Report {
+      var report = mask.score(poses, ceiling: ceiling, blur: blur)
+      // Offline/flight.py clipped the legacy patch list at the centre,
+      // before observation, without the v1 outward offset.
+      if legacyRoom == true, let z = thresholdZ {
+        var clipped = mask.old
+        for key in clipped.buckets.keys { clipped.buckets[key]?.removeAll { $0.centre.z < z } }
+        clipped.area = clipped.remaining.reduce(0) { $0 + $1.area }
+        for (i, pose) in poses.enumerated() {
+          clipped.observe(Exposure(
+            time: Double(i) / 4, body: pose, camera: pose, velocity: .zero, world: world))
+        }
+        report.room.surface.legacyWeight = clipped.area
+        report.room.surface.legacySeen = clipped.seen
+        report.room.surface.legacy = clipped.coverage
+      }
+      return report
+    }
+    let results = Result(flight: report(cameras, blur: blur),
+      projection: stops.map { report($0) }, blur: blur?.report)
     let output = JSONEncoder()
     output.outputFormatting = [.sortedKeys]
     try FileHandle.standardOutput.write(contentsOf: output.encode(results))

@@ -124,3 +124,15 @@ by default. Set `SORTIE_MASK_CACHE` to share across separate batches. Concurrent
 jobs lock only their own key. Run `bash tools/drone/e2e/check_replay.sh` under
 the build gate to compile a clean Git export and compare homes 1 and 4 with
 the cache off, empty, warm, shared and locally damaged.
+
+### Planner folders
+
+The offline planner confirms the starting room. With that scope and either
+the planner depth ref `D` or a `ROOM_SCORE` log, replay checks the recorded
+legacy surface against the same room-clipped patch centres as the planner.
+It still checks both horizontal scores for both scopes. Both v1 columns use
+legal camera positions inside the confirmed room. The home column includes
+targets seen through the doorway. For planner archives missing those markers,
+add `--legacy-room` only on a separate invocation for those folders. The
+Markdown row and JSON `legacySurfaceScope` name automatic or explicit selection.
+A mismatch still fails. Ordinary home flights retain their whole-home check.

@@ -157,3 +157,26 @@ def intercept_build(run):
             return run(command, **kwargs)
 
     return intercept
+
+
+def test_room_planner_only_moves_legacy_surface_comparison(tmp_path):
+    published = {"coarse": 0.5, "close": 0.25, "surface": 0.3}
+    room = {"scope": "confirmed room", "coarse": 0.9, "close": 0.7}
+    outcome = {**published, "room": room}
+    actual = {
+        "version": "reachable-v1",
+        "home": {k: {"legacy": v} for k, v in (published | {"surface": 0.2}).items()},
+        "room": {k: {"legacy": v} for k, v in (published | room).items()},
+    }
+    assert not rescore.planner(tmp_path, room, {})
+    (tmp_path / "worker.log").write_text("ROOM_SCORE 65 0.0 0.0\n")
+    assert rescore.planner(tmp_path, room, {})
+    (tmp_path / "worker.log").unlink()
+    assert rescore.planner(tmp_path, room, {"D": "depth"})
+    assert not rescore.planner(tmp_path, {"scope": "start room in confirmed home"}, {"D": "depth"})
+    with pytest.raises(ValueError, match="Legacy home surface"):
+        rescore.verify(outcome, actual)
+    rescore.verify(outcome, actual, legacy_room=True)
+    for metric in published:
+        with pytest.raises(ValueError, match="Legacy"):
+            rescore.verify(outcome | {metric: 0.4}, actual, legacy_room=True)

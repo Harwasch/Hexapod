@@ -223,7 +223,20 @@ def check_pre_room_revision(revision):
         raise ValueError(f"Missing room record or unverifiable harness {revision}")
 
 
-def payload(folder):
+def planner(folder, room, refs):
+    """Offline/flight.py confirms the room, records depth D and logs ROOM_SCORE."""
+    if room is None or room["scope"] != "confirmed room":
+        return False
+    if "D" in refs:
+        return True
+    log = folder / "worker.log"
+    if log.is_file():
+        with log.open(errors="replace") as lines:
+            return any(line.startswith("ROOM_SCORE ") for line in lines)
+    return False
+
+
+def payload(folder, legacy_room=False):
     exits.check(folder)
     outcome = load(folder, "outcome")
     refs = load(folder.parent, "refs")
@@ -252,13 +265,15 @@ def payload(folder):
     ):
         raise ValueError("Unsupported plan geometry")
     room = outcome.get("room")
-    if room is None:
+    if room is None and not legacy_room:
         check_pre_room_revision(refs["F"])
-    elif room["scope"] not in (
+    elif room and room["scope"] not in (
         "start room in confirmed home",
         "confirmed room",
     ):
         raise ValueError("Unsupported layout or permission")
+    if legacy_room and room and room["scope"] != "confirmed room":
+        raise ValueError("--legacy-room contradicts the recorded permission")
     thin = load(folder, "thin") if (folder / "thin.json").exists() else None
     if isinstance(thin, dict):
         thin = thin["value"]
@@ -280,6 +295,8 @@ def payload(folder):
         if "reachable" in outcome
         else [0, 0.06, 0],
         "room": room["outline"] if room else None,
+        "legacyRoom": legacy_room or planner(folder, room, refs),
+        "roomOnly": legacy_room or bool(room and room["scope"] == "confirmed room"),
         "doorX": site.get("doorX"),
         "thresholdZ": site.get("thresholdZ"),
         "ceiling": outcome.get("ceiling"),
@@ -314,7 +331,7 @@ def payload(folder):
     return outcome, data
 
 
-def verify(outcome, result):
+def verify(outcome, result, legacy_room=False):
     if result["version"] != VERSION or outcome.get("ceiling") != result.get("ceiling"):
         raise ValueError("Mixed score versions or arms")
     for scope, original in [("home", outcome), ("room", outcome.get("room"))]:
@@ -323,17 +340,18 @@ def verify(outcome, result):
         for metric in ("coarse", "close", "surface"):
             if metric == "surface" and scope == "room":
                 continue
+            target = "room" if legacy_room and metric == "surface" else scope
             if not math.isclose(
-                result[scope][metric]["legacy"],
+                result[target][metric]["legacy"],
                 original[metric],
                 abs_tol=1e-10,
                 rel_tol=0,
             ):
-                raise ValueError(f"Legacy {scope} {metric} mismatch")
+                raise ValueError(f"Legacy {target} {metric} mismatch")
 
 
-def replay(folder, binary, cache_dir=None, use_cache=True):
-    outcome, data = payload(folder)
+def replay(folder, binary, cache_dir=None, use_cache=True, legacy_room=False):
+    outcome, data = payload(folder, legacy_room)
     if use_cache:
         data["folder"] = str(folder.resolve())
         if cache_dir is not None:
@@ -355,7 +373,11 @@ def replay(folder, binary, cache_dir=None, use_cache=True):
         raise ValueError(run.stderr.strip())
     results = json.loads(run.stdout)
     results["pilotExit"] = exits.code(folder)
-    verify(outcome, results["flight"])
+    verify(outcome, results["flight"], data["legacyRoom"])
+    if data["legacyRoom"]:
+        results["legacySurfaceScope"] = (
+            "room (--legacy-room)" if legacy_room else "room (planner record)"
+        )
     if missing is not None:
         results["blurUnavailable"] = missing
     elif "blur" in outcome and results.get("blur") != outcome["blur"]:
@@ -433,6 +455,10 @@ def main():
     parser.add_argument(
         "--expect", type=int, help="Required number of batteries across roots"
     )
+    parser.add_argument(
+        "--legacy-room", action="store_true",
+        help="Input came from the room planner but lacks the harness markers",
+    )
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--cache", type=Path, help="Directory shared by all replay jobs")
     group.add_argument("--no-cache", action="store_true", help="Recompute without reading or writing masks")
@@ -457,7 +483,7 @@ def main():
         binary = build(Path(tmp))
         with ThreadPoolExecutor(args.jobs) as pool:
             jobs = {
-                p: pool.submit(replay, p, binary, shared, not args.no_cache)
+                p: pool.submit(replay, p, binary, shared, not args.no_cache, args.legacy_room)
                 for p in folders
             }
             for root in roots:
@@ -472,6 +498,8 @@ def main():
                     )
                     try:
                         result = job.result()
+                        if "legacySurfaceScope" in result:
+                            name += " legacy surface " + result["legacySurfaceScope"]
                         if result["pilotExit"] is None:
                             name += " (exit unrecorded)"
                         rows.append((name, result["flight"]))
