@@ -51,7 +51,7 @@ typedef struct {
 } DTField;
 DTField dt_field(DTState *, DTLens, const uint8_t *, double, DTPose, double, double, double,
                  float *, int, int);
-int dt_scale_conflict(const DTState *);
+int dt_finish_scan(DTState *);
 double dt_floor(const DTState *);
 // Full position charge for a current anchor seeded by a past exposure.
 double dt_transfer(const DTState *);

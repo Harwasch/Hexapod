@@ -99,11 +99,17 @@ int dt_add(DTState *s, DTLens l, const uint8_t *y, DTLens dl, const float *depth
   return 1;
 }
 
-int dt_scale_conflict(const DTState *s) { return place::inconsistentScale(s->spin); }
+int dt_finish_scan(DTState *s) {
+  if (place::inconsistentScale(s->spin))
+    return 0;
+  s->background.prepare();
+  return 1;
+}
 
 DTSurvey dt_survey(const DTState *s) { return s->survey.stats; }
 
 int dt_prepare(DTState *s, DTPose launch, DTVec offset, DTLens lens) {
+  s->background.prepare();
   s->pad = {};
   Pose camera(launch);
   camera.p = camera.world(flip(offset));

@@ -207,6 +207,22 @@ struct Background {
     map.push_back({pose, std::move(keys)});
   }
 
+  bool capped = false;
+
+  // Finish the scan budget once, before any picture can start a worker.
+  // Both budgets keep every view eligible to reject an ambiguous match.
+  void prepare() {
+    if (job.valid())
+      return;
+#ifdef DT_PLACE_REPLAY
+    if (auto cap = std::getenv("PLACE_CAP"); cap && *cap == '0')
+      return;
+#endif
+    capped = true;
+    for (auto &v : map)
+      budget(v.keys, map.size());
+  }
+
   void offer(const Image &frame, DTPrior packet, double now, bool weak) {
     charge = {};
     veto = false;
@@ -243,6 +259,8 @@ struct Background {
                  : map.size() <= 47 ? 34.10
                  : map.size() <= 72 ? 47.10
                                     : 49.71;
+    if (capped && map.size() > 8)
+      cpu = map.size() <= 26 ? 13.057 : map.size() <= 47 ? 13.718 : 13.795;
     unsigned interval = 1;
     auto policy = std::launch::async;
 #ifdef DT_PLACE_REPLAY
@@ -251,13 +269,6 @@ struct Background {
     policy = std::launch::deferred;
     if (auto n = std::getenv("PLACE_EVERY"))
       interval = std::clamp(std::atoi(n), 1, 3);
-    if (auto cap = std::getenv("PLACE_CAP"); cap && *cap == '1') {
-      if (submitted < 0)
-        for (auto &v : map)
-          budget(v.keys, map.size());
-      if (auto ms = std::getenv("PLACE_CAP_MS"); ms && map.size() > 8)
-        cpu = std::max(0., std::atof(ms));
-    }
 #endif
     double service = cpu * .003 / .4;
 #ifndef DT_PLACE_REPLAY

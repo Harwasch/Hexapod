@@ -55,6 +55,16 @@ int main() {
   // speed cannot make a late result look like one for the new exposure.
   std::vector<uint8_t> raw(80 * 60, 0);
   Image image({80, 60, .6, .8, .5, .5}, raw.data());
+  Background large;
+  for (int i = 0; i < 79; ++i)
+    large.map.push_back({p, Keys(384)});
+  large.prepare();
+  size_t total = 0;
+  for (const auto &view : large.map) {
+    assert(!view.keys.empty());
+    total += view.keys.size();
+  }
+  assert(total <= 4096);
   Background bg;
   bg.map.emplace_back();
   bg.offer(image, {}, 1, false);

@@ -34,7 +34,6 @@ replay() {
   grep -E 'Test run with 1 test .*passed' "$LONG_OUT/test.log"
 }
 name="${1:?version}"
-: "${PLACE_CAP_MS:?measured capped 26-view p95}"
 if [[ "$name" != gate ]]; then
   stage flight-base e24edbfc2
 fi
