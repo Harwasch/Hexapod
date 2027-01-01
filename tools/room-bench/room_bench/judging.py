@@ -4,7 +4,7 @@ import json
 import socket
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -97,8 +97,17 @@ def serve(folder: Path, listener: socket.socket) -> None:
                 pass
 
 
+JudgeEndpoint = tuple[Path, Callable[[], int | None]]
+
+
 @contextmanager
 def judging(private: Path) -> Iterator[Path]:
+    with monitored_judge(private) as (path, _):
+        yield path
+
+
+@contextmanager
+def monitored_judge(private: Path) -> Iterator[JudgeEndpoint]:
     with TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as listener:
         path = Path(tmp) / "judge.sock"
         listener.bind(str(path))
@@ -115,7 +124,7 @@ def judging(private: Path) -> Iterator[Path]:
                 assert process.stdout
                 if process.stdout.readline() != b"ready\n":
                     raise RuntimeError("judge could not start")
-                yield path
+                yield path, process.poll
             finally:
                 process.terminate()
 

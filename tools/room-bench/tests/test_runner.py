@@ -6,6 +6,7 @@ import json
 import os
 import re
 import signal
+import subprocess
 import sys
 import time
 from collections.abc import Coroutine, Iterator
@@ -20,7 +21,7 @@ from test_sandbox import require_bwrap
 
 from room_bench import bridge, egress, inputs, model, runner, sandbox
 from room_bench.inputs import Route, Session, prepare
-from room_bench.judging import judging
+from room_bench.judging import JudgeEndpoint, monitored_judge
 from room_bench.model import binary_chunk, load_glb
 from room_bench.simulated import build
 
@@ -94,7 +95,7 @@ def trace_fake(fake: sandbox.Claude, monkeypatch: pytest.MonkeyPatch) -> None:
     async def capture(
         job: Session,
         login: sandbox.Claude,
-        judge: Path,
+        judge: JudgeEndpoint,
         proxy: Path,
         minutes: float,
         *,
@@ -395,6 +396,7 @@ def test_mounts_login(room: Path, tmp_path: Path, fake: sandbox.Claude) -> None:
     python = mounts["/opt/python"][1]
     assert (python / "bin/python3").resolve(strict=True).is_relative_to(python)
     assert mounts["/tools/bin/claude"] == ("--ro-bind", fake.executable)
+    assert mounts[args[args.index("BASH_ENV") + 1]][0] == "--ro-bind"
     assert mounts["/tmp/.claude/.credentials.json"] == ("--ro-bind", fake.credentials)
     for _, src in mounts.values():
         if src != fake.credentials:
@@ -411,19 +413,19 @@ def stub(monkeypatch: pytest.MonkeyPatch, fake: sandbox.Claude) -> sandbox.Claud
     """Exercise both real watchdogs without needing user namespaces on the test host."""
 
     @contextmanager
-    def judge(folder: Path) -> Iterator[Path]:
-        yield folder / "unused.sock"
+    def judge(folder: Path) -> Iterator[JudgeEndpoint]:
+        yield folder / "unused.sock", lambda: None
 
     def launch(
         job: Session,
         sock: Path,
         argv: list[str],
         *,
-        https_socket: Path,
+        https_socket: Path | None,
         claude: sandbox.Claude,
         deadline: float,
     ) -> list[str]:
-        assert claude == fake and https_socket.is_socket()
+        assert claude == fake and (https_socket is None or https_socket.is_socket())
         argv = argv.copy()
         argv[argv.index("claude")] = str(fake.executable)
         assert sock.parent == job.judge or sock.is_socket()
@@ -440,7 +442,7 @@ sys.exit(asyncio.run(bridge.supervise(sys.argv[1:],{deadline})))
 """
         return [sys.executable, "-c", code, *argv]
 
-    monkeypatch.setattr(runner, "judging", judge)
+    monkeypatch.setattr(runner, "monitored_judge", judge)
     monkeypatch.setattr(sandbox, "command", launch)
     return fake
 
@@ -668,11 +670,76 @@ signal.pause()
     assert (second / "room.glb").read_bytes() == scene_bytes()
 
 
+@pytest.mark.parametrize("mid_build", [True, False])
+def test_judge_exit(
+    room: Path,
+    tmp_path: Path,
+    stub: sandbox.Claude,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    mid_build: bool,
+) -> None:
+    @contextmanager
+    def judge(private: Path) -> Iterator[JudgeEndpoint]:
+        with subprocess.Popen([sys.executable, "-c", "import signal; signal.pause()"]) as process:
+            try:
+                pid = private / "pid"
+                pid.write_text(str(process.pid))
+                yield pid, process.poll
+                assert process.wait(timeout=1) == -signal.SIGKILL
+            finally:
+                process.terminate()
+
+    monkeypatch.setattr(runner, "monitored_judge", judge)
+    monkeypatch.setattr(egress, "proxy", nullcontext)
+    marker = tmp_path / "running"
+    script(
+        stub,
+        f"""
+Path("room.glb").write_bytes(data)
+rounds = Path("rounds")
+with rounds.open("a") as log:
+    log.write("x")
+if rounds.read_text() != {"x" if mid_build else "xxx"!r}:
+    sys.exit(0)
+if {mid_build!r}:
+    child = subprocess.Popen(["/bin/sleep", "5"])
+    running = [time.monotonic(), os.getppid(), os.getpid(), child.pid]
+    Path({str(marker)!r}).write_text(json.dumps(running))
+os.kill(int(Path(os.environ["TEST_JUDGE"]).read_text()), signal.SIGKILL)
+if {mid_build!r}:
+    child.wait()
+""",
+    )
+    monkeypatch.setattr(sys, "argv", ["runner", "--route", "A", str(room), "--out", str(tmp_path)])
+    assert runner.main() == int(mid_build)
+    info = json.loads(capsys.readouterr().out)
+    folder = Path(info.pop("output"))
+    assert json.loads((folder / "room.json").read_bytes())["run"] == info
+    assert info["saved"] == "room.glb" and (folder / "room.glb").read_bytes() == scene_bytes()
+    if mid_build:
+        start, bridge_pid, *children = json.loads(marker.read_text())
+        assert time.monotonic() - start < 2
+        assert info["failureReason"] == "judge received SIGKILL before deadline"
+        assert info["stopReason"] == "judge-failure" and not info["deadline"]
+        assert info["signal"] == signal.SIGKILL and info["exitCode"] == 137
+        assert [r["exitCode"] for r in info["rounds"]] == [137]
+        assert not Path(f"/proc/{bridge_pid}").exists()
+        for pid in children:
+            # Orphans may await reaping by the host's PID 1 outside bubblewrap.
+            try:
+                assert Path(f"/proc/{pid}/stat").read_text().split()[2] == "Z"
+            except FileNotFoundError:
+                pass
+    else:
+        assert info["stopReason"] == "short-rounds" and info["failureReason"] is None
+
+
 def test_judge_checkpoint(
     room: Path, tmp_path: Path, stub: sandbox.Claude, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Run the actual host judge even where the namespace test cannot run.
-    monkeypatch.setattr(runner, "judging", judging)
+    monkeypatch.setattr(runner, "monitored_judge", monitored_judge)
     script(
         stub,
         """
@@ -719,7 +786,7 @@ def test_staged_job(
         return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
     @contextmanager
-    def judge(private: Path) -> Iterator[Path]:
+    def judge(private: Path) -> Iterator[JudgeEndpoint]:
         root = private.parent
         actual = files(root)
         (backup,) = root.glob("*.glb")
@@ -728,7 +795,7 @@ def test_staged_job(
         if guided:
             # A successful builder must not need the fallback again.
             backup.rename(tmp_path / "unused.glb")
-        yield private / "unused.sock"
+        yield private / "unused.sock", lambda: None
         guards.undo()
 
     async def build_room(
@@ -741,7 +808,7 @@ def test_staged_job(
     def premature(*args: Any, **kwargs: Any) -> None:
         pytest.fail("parent decoded the room before the builder finished")
 
-    monkeypatch.setattr(runner, "judging", judge)
+    monkeypatch.setattr(runner, "monitored_judge", judge)
     monkeypatch.setattr(egress, "proxy", nullcontext)
     monkeypatch.setattr(runner, "execute", build_room)
     monkeypatch.chdir(tmp_path)
@@ -863,6 +930,37 @@ def test_missing_interpreter(room: Path, tmp_path: Path, stub: sandbox.Claude) -
     _, info = asyncio.run(runner.run(room, "C", out=tmp_path / "runs"))
     assert info["exitCode"] == 126
     assert info["failureReason"] == "builder executable failed to start"
+
+
+def test_builder_oom_order(room: Path, tmp_path: Path, fake: sandbox.Claude) -> None:
+    require_bwrap()
+    job = prepare(room, tmp_path / "job", "A")
+    endpoint = tmp_path / "unused"
+    endpoint.touch()
+    script(
+        fake,
+        """
+scores = [Path(f"/proc/{pid}/oom_score_adj").read_text() for pid in (os.getppid(), os.getpid())]
+scores.append(subprocess.check_output(["/bin/bash", "-c", '''
+show='read adj </proc/self/oom_score_adj; echo "$adj"'
+eval "$show"
+/bin/sh -c "$show"
+/bin/sh -c "$show" &
+wait
+'''], text=True))
+Path("scores").write_text("".join(scores))
+""",
+    )
+    args = sandbox.command(
+        job,
+        endpoint,
+        ["/tools/bin/claude", *runner.invocation("A", 4)[1:]],
+        https_socket=endpoint,
+        claude=fake,
+        deadline=time.monotonic() + 240,
+    )
+    subprocess.run(args, env={}, check=True, timeout=10)
+    assert (job.work / "scores").read_text().split() == ["0", "0", "800", "800", "800"]
 
 
 def test_inside_runner(room: Path, tmp_path: Path, fake: sandbox.Claude, trace_fake: None) -> None:

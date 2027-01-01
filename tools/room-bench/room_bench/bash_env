@@ -1,0 +1,2 @@
+# Prefer the builder's shell and its descendants for OOM eviction.
+{ echo 800 > /proc/self/oom_score_adj; } 2>/dev/null || :

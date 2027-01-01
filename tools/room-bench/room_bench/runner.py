@@ -23,7 +23,7 @@ import trimesh
 from . import egress, sandbox
 from .bridge import MIN_ROUND, Stop
 from .inputs import Route, Session, local
-from .judging import ROOT, judging
+from .judging import ROOT, JudgeEndpoint, monitored_judge
 from .model import Model, Row, binary_chunk, header, load_glb, pack_glb, write_room
 
 RUN_ERRORS = (OSError, ValueError, TypeError, KeyError, RuntimeError)
@@ -229,7 +229,7 @@ class Progress:
 async def execute(
     job: Session,
     login: sandbox.Claude,
-    judge: Path,
+    judge: JudgeEndpoint,
     proxy: Path,
     minutes: float,
     *,
@@ -240,9 +240,10 @@ async def execute(
     argv = invocation(
         job.route, minutes, without_drafts=not (job.training / "drafts").is_dir(), guided=guided
     )
+    endpoint, poll_judge = judge
     command = sandbox.command(
         job,
-        judge,
+        endpoint,
         ["--guided", *argv] if guided else argv,
         https_socket=proxy,
         claude=login,
@@ -261,9 +262,21 @@ async def execute(
     assert child.stdout is not None
     progress = Progress()
     reader = asyncio.create_task(progress.read(child.stdout))
+    exited = asyncio.create_task(child.wait())
+
+    async def supervise() -> int:
+        while not exited.done():
+            status = poll_judge()
+            # Give concurrent sandbox completion or the hard cutoff priority.
+            await asyncio.wait([exited], timeout=0.25)
+            if status is not None and child.returncode is None and progress.stop == Stop.SANDBOX:
+                progress.stop = Stop.JUDGE
+                return status
+        return exited.result()
+
     hard_stop = False
     try:
-        code = await wait_for(child.wait(), deadline - time.monotonic())
+        code = await wait_for(supervise(), deadline - time.monotonic())
     except TimeoutError:
         hard_stop = True
         code = 124
@@ -275,13 +288,17 @@ async def execute(
                 os.killpg(child.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            await child.wait()
+        await exited
         await reader
     end = time.monotonic()
     if hard_stop:
         progress.stop = Stop.DEADLINE
         if progress.started is not None:
             progress.rounds.append({"seconds": deadline - progress.started, "exitCode": 124})
+    elif progress.stop == Stop.JUDGE and progress.started is not None:
+        progress.rounds.append(
+            {"seconds": end - progress.started, "exitCode": 128 + signal.SIGKILL}
+        )
     return code, end - start, progress
 
 
@@ -297,7 +314,14 @@ def outcome(progress: Progress, code: int, source: str) -> Row:
     deadline = progress.stop == Stop.DEADLINE
     sig = None
     reason = None
-    if code < 0 or (not deadline and progress.sig and code == 128 + progress.sig):
+    if progress.stop == Stop.JUDGE:
+        if code < 0:
+            sig = -code
+            code = 128 + sig
+            reason = f"judge received {signal_name(sig)} before deadline"
+        else:
+            reason = f"judge exited {code} before deadline"
+    elif code < 0 or (not deadline and progress.sig and code == 128 + progress.sig):
         sig = -code if code < 0 else code - 128
         phase = "sandbox" if code < 0 else "builder"
         reason = f"{phase} received {signal_name(sig)} before deadline"
@@ -388,7 +412,7 @@ async def run(
         if minutes * 60 < MIN_ROUND:
             code, seconds, progress = 0, 0.0, Progress(stop=Stop.TOO_LITTLE_TIME)
         else:
-            with judging(job.judge) as endpoint:
+            with monitored_judge(job.judge) as endpoint:
                 async with egress.proxy() as proxy:
                     # Staging and judge startup are outside the builder clock.
                     login.require_lifetime(minutes)

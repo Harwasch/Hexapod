@@ -264,9 +264,13 @@ latter is null when the file was missing or invalid and no `last.glb` was saved.
 `run.rounds` records seconds and exit code per invocation. Delay time counts
 toward total elapsed seconds only. A child can exit successfully on SIGINT while
 the overall build records deadline status 124. If the host has to kill the
-sandbox, an unfinished round gets code 124. `run.stopReason` distinguishes
-`deadline`, `insufficient-time`, `short-rounds`, `retry-limit`, `launch-failed`
-and `sandbox-failure`.
+sandbox at the deadline, an unfinished round gets code 124. `run.stopReason` distinguishes
+`deadline`, `insufficient-time`, `short-rounds`, `retry-limit`, `launch-failed`,
+`sandbox-failure` and `judge-failure`.
+
+The kernel prefers the builder's Bash commands and their descendants for out-of-memory
+kills. If the judge exits during a build, the runner stops the sandbox, saves the
+room as usual and reports `judge-failure`.
 
 `room.json` records builder seconds, the run settings, exit status, selected source,
 objects, package versions, tool calls and judge decisions. For failures, inspect

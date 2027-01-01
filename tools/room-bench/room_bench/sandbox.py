@@ -191,7 +191,11 @@ def command(
             mount(env_target, str(env_target))
         mount(claude.executable, "/tools/bin/claude")
         mount(claude.credentials, "/tmp/.claude/.credentials.json")
+        mount(TOOLS / "bash_env", "/tools/bash_env")
         env.update(
+            # Top-level Bash can skip BASH_ENV if stdin looks like a remote connection.
+            SHLVL="1",
+            BASH_ENV="/tools/bash_env",
             ROOM_DEADLINE=str(deadline),
             CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
             CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL="1",

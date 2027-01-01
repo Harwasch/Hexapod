@@ -46,6 +46,7 @@ class Stop(StrEnum):
     RETRIES = "retry-limit"
     LAUNCH = "launch-failed"
     SANDBOX = "sandbox-failure"
+    JUDGE = "judge-failure"
 
 
 def finish(reason: Stop, code: int) -> int:
