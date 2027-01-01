@@ -4,6 +4,24 @@ import Testing
 
 @testable import DroneExplore
 
+// Two fresh broadside pictures of a clear shaft, floor and back wall.
+// The phone cannot supply the surrounding air required by a landing box.
+func observeShaftFromAir(_ survey: inout Survey) {
+  for (i, y) in [0.55, 1.25].enumerated() {
+    let lens = SimulatedWorld.lens
+    let camera = SimulatedWorld.pose(at: [0, y, 1.65], yaw: 0)
+    var d = measured(
+      time: 0.1 + Double(i) * 0.2, width: 96, height: 54,
+      metres: Array(repeating: 3.5, count: 96 * 54), lens: lens, camera: camera, relativeError: 0.01
+    )
+    for k in d.metres.indices {
+      let slope = ((Double(k / 96) + 0.5) / 54 - lens.cy) / lens.fy
+      if slope > 0 { d.metres[k] = min(3.5, Float(y / slope)) }
+    }
+    survey.observe(d)
+  }
+}
+
 @Test func padAndWalls() throws {
   let world = SimulatedWorld()
   let scan = world.spinScan()
@@ -12,8 +30,13 @@ import Testing
   try survey.volume.mesh(scan)
   let p = scan.launch.position
   let h = Point(0.32, 0.18, 0.32)
+  // A sweep reaching the third column is outside the launch prism.
+  #expect(survey.volume.freeTravel(from: p, along: .init(0, 1, 0), halfExtents: h, limit: 1.2) == 0)
+  observeShaftFromAir(&survey)
   let map = survey.volume
-  #expect(map.freeTravel(from: p, along: .init(0, 1, 0), halfExtents: h, limit: 1.2) == 1.2)
+  let shaft = Point(0.27, 0.14, 0.27)
+  #expect(map.freeTravel(from: p, along: .init(0, 1, 0), halfExtents: shaft, limit: 1.2) == 1.2)
+  #expect(map.freeTravel(from: p, along: .init(0, 1, 0), halfExtents: h, limit: 1.2) == 0)
   #expect(map.freeTravel(from: p, along: .init(0, -1, 0), halfExtents: h, limit: 1.2) == 0)
   let centre = Point(0, 1.2, 0)
   #expect(map.fits(centre, h))
@@ -100,6 +123,8 @@ import Testing
   let home = Point(0, 1.26, 0)
   #expect(!s.volume.canLand(home, h))
   for f in w.spinScan().keyframes { s.observe(f.depth, spin: true) }
+  #expect(!s.volume.canLand(home, h))
+  observeShaftFromAir(&s)
   #expect(s.volume.canLand(home, h))
   s.volume.mark(Key(Point(0, 0.5, 0)), solid: true)
   #expect(!s.volume.canLand(home, h))

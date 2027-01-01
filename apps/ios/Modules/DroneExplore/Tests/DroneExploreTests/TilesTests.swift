@@ -63,6 +63,7 @@ import Testing
   for frame in world.spinScan().keyframes { s.observe(frame.depth, spin: true) }
   let box = Point(repeating: 0.32)
   #expect(s.volume.landingShaft(at: p, halfExtents: box) == .unknown)
+  observeShaftFromAir(&s)
   var d = world.depth(camera: SimulatedWorld.pose(at: p, yaw: 0, pitch: -.pi / 2), time: 1)
   s.observe(d)
   guard case .clear(_, let seen) = s.volume.landingShaft(at: p, halfExtents: box) else {

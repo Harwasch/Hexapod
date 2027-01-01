@@ -61,7 +61,10 @@ def main():
     parser.add_argument("out", type=Path)
     parser.add_argument("seeds", type=int, nargs="+", choices=range(1, 17))
     parser.add_argument("--jobs", type=int, choices=range(1, 5), default=3)
+    parser.add_argument("--only", choices=["before", "shaft"])
     args = parser.parse_args()
+    if len(set(args.seeds)) != len(args.seeds):
+        parser.error("Use each seed once")
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     refs = {k: git("rev-parse", v) for k, v in REFS.items()}
@@ -100,6 +103,8 @@ def main():
                 restrict(root)
 
         for mode in ("before", "shaft"):
+            if args.only and args.only != mode:
+                continue
             folder = out / mode
             folder.mkdir()
             if mode == "shaft":
