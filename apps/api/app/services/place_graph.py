@@ -1127,14 +1127,24 @@ class ObservedView(View):
 
 
 def scan_views(
-    db: Session, place: UUID, scans: list[SceneScan], now: datetime
+    db: Session,
+    place: UUID,
+    scans: list[SceneScan],
+    now: datetime,
+    refined: set[UUID] | None = None,
 ) -> dict[UUID, list[View]]:
     """Every scan's current keyframes, in the place frame, spread evenly over the walk.
+
+    A scan with a finished model is read through that model's cameras, which the build
+    turned in place by up to a degree against the saved ones (added to `refined`).
 
     A relocalized scan's views from before ARKit found the saved map are in another
     tracking frame, so they are left out.
     """
+    from app.services.photo_poses import finished_cameras
+
     check = get_settings().place_check
+    by_id = {x.id: x for x in scans}
     by_sensor = {str(x.sensor_id): x for x in scans}
     rows: dict[UUID, list[s.ElementRead]] = defaultdict(list)
     for row in visible_elements(db, place, now, now, layer="photo", class_name="keyframe"):
@@ -1149,6 +1159,14 @@ def scan_views(
     out: dict[UUID, list[View]] = {}
     for key, items in rows.items():
         items.sort(key=lambda r: (r.created_at, r.id))
+        cameras = finished_cameras(db, by_id[key], items)
+        if len(cameras) >= SHORTLIST:
+            # Never both kinds in one scan: they disagree with each other.
+            items = [r for r in items if r.version in cameras]
+            if refined is not None:
+                refined.add(key)
+        else:
+            cameras = {}
         if len(items) > MAX_VIEWS_PER_SCAN:
             pick = np.linspace(0, len(items) - 1, MAX_VIEWS_PER_SCAN).round().astype(int)
             items = [items[i] for i in sorted(set(pick))]
@@ -1168,7 +1186,12 @@ def scan_views(
                     and "estimated:true" not in row.evidence_refs
                 ):
                     reader = ObservedView
-                views.append(reader.read(row.pose, patch))
+                camera = cameras.get(row.version)
+                if camera is None or camera.pose is None:
+                    views.append(reader.read(row.pose, patch))
+                else:
+                    pose = pose_of(matrix(by_id[key].pose) @ matrix(camera.pose))
+                    views.append(reader.read(pose, patch, camera.lens))
             except (OSError, ValueError):
                 continue
         out[key] = views
@@ -1258,6 +1281,8 @@ class Comparison:
     contradictions: dict[UUID, list[list[int]]] = field(default_factory=dict)
     #: The scan's path was put right since: pairs already linked were measured again.
     again: bool = False
+    #: Scans read through their finished model's cameras.
+    refined: set[UUID] = field(default_factory=set)
     #: Set by `apply_plan`: scans it left standing for the fixed cameras placed on them.
     held_by_cameras: set[UUID] = field(default_factory=set)
 
@@ -1326,7 +1351,8 @@ def compare(
         (x for x in scans if x.id != scan.id), key=lambda x: (x.started_at, str(x.id))
     )[::-1][:max_scans]
     chosen = [scan, *others_by_time]
-    views = scan_views(db, place_id, chosen, now)
+    refined: set[UUID] = set()
+    views = scan_views(db, place_id, chosen, now, refined)
     mine = views.get(scan.id, [])
     plan = Comparison(
         place_id,
@@ -1336,6 +1362,7 @@ def compare(
         version=version,
         sensors={x.id: str(x.sensor_id) for x in chosen},
         again=again,
+        refined=refined,
     )
     others = {k: v for k, v in views.items() if k != scan.id and v}
     if not (mine and others):
@@ -1569,7 +1596,7 @@ def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
         if pair in existing:
             replace_link(db, scan, other, now)
         sigma, stats = candidate.sigma, candidate.stats
-        if scan_build.path_pending(db, scan) or scan_build.path_pending(db, other):
+        if any(x.id not in plan.refined and scan_build.path_pending(db, x) for x in (scan, other)):
             sigma = (math.hypot(sigma[0], PATH_PENDING_M), sigma[1])
             stats = {**stats, "pathPending": True}
         link(

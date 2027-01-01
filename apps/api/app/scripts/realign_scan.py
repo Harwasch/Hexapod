@@ -15,6 +15,7 @@ SCAN_LOCKDOWN=compat an exact upload id opens that upload.
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import sys
 import time
@@ -24,6 +25,7 @@ from app.db import get_session_factory
 from app.models.scene import SceneScan
 from app.scripts.repaint_models import die_first
 from app.services import place_graph
+from app.services.relocalize import matrix
 
 #: The last line of a run that finished, for a caller over SSH.
 DONE = "REALIGN-SCAN-OK"
@@ -51,7 +53,11 @@ def main(argv: list[str] | None = None) -> None:
             )
             scans = {x.id: x for x in place_graph.place_scans(db, place)}
             asks = [
-                (c.other, *place_graph.offset(scans[key], scans, c.other, c.relative))
+                (
+                    c.other,
+                    *place_graph.offset(scans[key], scans, c.other, c.relative),
+                    matrix(scans[c.other].pose) @ c.relative,
+                )
                 for c in plan.candidates
                 if key in scans and c.other in scans
             ]
@@ -59,8 +65,11 @@ def main(argv: list[str] | None = None) -> None:
             say(f"{key}: compared in {time.monotonic() - began:.0f} s\n")
             for one in plan.tried:
                 say(f"  with {one['scanId']}: fits={one['automatic']} {one['stats']}\n")
-            for other, metres, degrees in asks:
+            for other, metres, degrees, stand in asks:
                 say(f"  to line up with {other}: {metres:.3f} m, {degrees:.2f} deg\n")
+                x, y, z = stand[:3, 3]
+                turn = math.degrees(place_graph.yaw(stand))
+                say(f"    standing at {x:.4f} {y:.4f} {z:.4f}, heading {turn:+.3f} deg\n")
             if not args.apply:
                 continue
             summary = place_graph.apply_plan(db, plan)
