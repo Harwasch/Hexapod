@@ -286,6 +286,9 @@ test("a press takes the keys without the focus ring, which tabbing in brings bac
   element.dispatchEvent(touch("pointerdown", 1, 10, 10));
   expect(document.activeElement).toBe(element);
   expect(element.dataset.pressed).toBe("");
+  // Leaving the browser blurs the page, not this element: coming back is no Tab either.
+  element.dispatchEvent(new FocusEvent("blur"));
+  expect(element.dataset.pressed).toBe("");
   element.blur();
   expect(element.dataset.pressed).toBeUndefined();
   controls.dispose();

@@ -30862,6 +30862,12 @@
         "additionalProperties": false,
         "description": "What the landing page's \"Request a site scan\" form sends (src/landing/form.ts).",
         "properties": {
+          "address": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Address",
+            "type": "string"
+          },
           "boundary": {
             "anyOf": [
               {
@@ -63869,7 +63875,7 @@
         ]
       },
       "post": {
-        "description": "Request a site scan. No token. Answered `received` whether stored or not.",
+        "description": "Request a site scan. No token. Answered `received` whether stored or not,\nexcept an address outside the United States, which is refused (422, code `address`).",
         "operationId": "create_api_v1_scan_requests_post",
         "requestBody": {
           "content": {
