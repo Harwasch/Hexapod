@@ -243,9 +243,10 @@ actor Aircraft: Drone, DroneTracking, FlightExplorer, DroneDecoder, OpeningRefus
   func setGimbal(pitch: Double) {}
   func setRecording(_ on: Bool) {}
 
-  func decode(_ unit: VideoUnit, lens: Lens) -> CameraFrame? {
+  func decode(_ unit: VideoUnit, lens: Lens) -> DecodedPicture? {
     if !frozen { light &+= 1 }
-    return CameraFrame(time: unit.receivedAt, width: 1, height: 1, luma: [light], lens: lens)
+    return DecodedPicture(
+      CameraFrame(time: unit.receivedAt, width: 1, height: 1, luma: [light], lens: lens))
   }
   func begin(scan: SpinScan, profile: DroneProfile) {}
   func track(_ frame: CameraFrame, telemetry: Telemetry?) -> PoseEstimate {

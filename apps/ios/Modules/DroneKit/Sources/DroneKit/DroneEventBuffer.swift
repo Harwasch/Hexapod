@@ -1,6 +1,7 @@
 import Foundation
 
-/// One reader per connection. Only routine samples may replace one another.
+/// One reader per connection. Only routine samples may replace one another. Pictures build on each
+/// other, so they all wait their turn, behind every report.
 /// The radio callbacks never wait for a slow decoder or a suspended UI.
 package final class DroneEventBuffer: @unchecked Sendable {
   private let lock = NSLock()
@@ -8,8 +9,7 @@ package final class DroneEventBuffer: @unchecked Sendable {
   private var head = 0
   private var state: Telemetry?
   private var routine: Telemetry?
-  private var picture: VideoUnit?
-  private var newestIsPicture = false
+  private var pictures = PictureQueue()
   private var waiter: CheckedContinuation<DroneEvent?, Never>?
   private var finished = false
 
@@ -26,22 +26,19 @@ package final class DroneEventBuffer: @unchecked Sendable {
       case .link:
         state = nil
         routine = nil
-        picture = nil
+        pictures.clear()
         transitions.append(event)
       case .telemetry(let t):
         if let state, state.sameSafetyState(as: t) {
           routine = t
-          newestIsPicture = false
         } else {
           // Earlier routine data must never appear after a newer state change.
           routine = nil
-          picture = nil
           transitions.append(event)
         }
         state = t
       case .video(let frame):
-        picture = frame
-        newestIsPicture = true
+        pictures.add(frame)
       }
       if let waiter {
         self.waiter = nil
@@ -78,15 +75,11 @@ package final class DroneEventBuffer: @unchecked Sendable {
       }
       return event
     }
-    if let routine, newestIsPicture || picture == nil {
+    if let routine {
       self.routine = nil
       return .telemetry(routine)
     }
-    if let picture {
-      self.picture = nil
-      return .video(picture)
-    }
-    return nil
+    return pictures.next().map(DroneEvent.video)
   }
 }
 
