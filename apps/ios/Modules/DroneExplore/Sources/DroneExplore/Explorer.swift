@@ -642,6 +642,13 @@ public actor DroneExplorer: DroneExploring {
         pose.confidence < 0.75 ? .confidence : !pose.forApproach(at: now) ? .limits : .fix
       room?.revised?.interrupt(cause, now: now)
       searchReason = cause.rawValue
+      if room?.revised?.episodes.record(cause, at:now) == .returning,
+        !routeHome.isEmpty {
+        // An unusable fix cannot start even a local retrace.
+        mandatoryReturn = true
+        headHome("untrusted retrace")
+        return .init(phase:.hover)
+      }
     }
     guard trackerAware, let survey, let profile, let body = pose.body, lastPose == pose,
       !landing, wish.phase != .done, wish.phase != .hover || wish.gimbalPitch != nil

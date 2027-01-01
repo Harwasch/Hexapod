@@ -108,10 +108,12 @@ extension RoomRecoveryTests {
 
 extension RoomRecoveryTests {
   @Test func noSideStepWithoutAnApproachFixAndACompleteLocalReturn() {
-    for cause: RoomInterruptions.Cause in [.confidence,.limits,.camera,.fix,.current,.pad,.route,.reserve] {
+    for cause: RoomInterruptions.Cause in [
+      .confidence, .limits, .camera, .fix, .current, .pad, .route, .reserve,
+    ] {
       #expect(!RoomBaseline.permits(cause, approach: true, supported: true, canReturn: true))
     }
-    for cause: RoomInterruptions.Cause in [.unavailable,.landmarks] {
+    for cause: RoomInterruptions.Cause in [.unavailable, .landmarks] {
       #expect(!RoomBaseline.permits(cause, approach: false, supported: true, canReturn: true))
       #expect(!RoomBaseline.permits(cause, approach: true, supported: false, canReturn: true))
       #expect(!RoomBaseline.permits(cause, approach: true, supported: true, canReturn: false))
@@ -120,18 +122,18 @@ extension RoomRecoveryTests {
   }
 
   @Test func shortBaselineReversesAndHasAHardDeadline() throws {
-    let p = Point(0,1.26,0)
-    let cell = Key(Point(0,1.26,-1))
-    let left = RoomBaseline.options(from:p, lookingAt:cell,home:p)
+    let p = Point(0, 1.26, 0)
+    let cell = Key(Point(0, 1.26, -1))
+    let left = RoomBaseline.options(from: p, lookingAt: cell, home: p)
     #expect(left.count == 2)
     let q = try #require(left.first)
-    #expect((0.1...0.2).contains((q-p).length))
-    #expect(abs(((q-p)*(cell.centre-p)).sum()) < 1e-10)
-    for speed in [0.0,0.05,0.1,0.2] {
-      var attempt = RoomBaseline(origin:p,tip:q,key:cell,now:1,speed:speed)
-      #expect(attempt.next(from:p,now:1) == (speed == 0 ? p : q))
-      #expect(attempt.next(from:q,now:2) == p)
-      #expect(attempt.next(from:p,now:12) == nil)
+    #expect((0.1...0.2).contains((q - p).length))
+    #expect(abs(((q - p) * (cell.centre - p)).sum()) < 1e-10)
+    for speed in [0.0, 0.05, 0.1, 0.2] {
+      var attempt = RoomBaseline(origin: p, tip: q, key: cell, now: 1, speed: speed)
+      #expect(attempt.next(from: p, now: 1) == (speed == 0 ? p : q))
+      #expect(attempt.next(from: q, now: 2) == p)
+      #expect(attempt.next(from: p, now: 12) == nil)
     }
   }
 }

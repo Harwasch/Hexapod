@@ -32,6 +32,9 @@ struct RoomPass {
   private var attemptsAtCell = RoomAttempts()
   private var looking: Key?
   private var baseline: RoomBaseline?
+  private var queuedGap: Key?
+  private var gapSince: Double?
+  private var captureStarted = false
   private var nextBaseline = 0.0
   private let probeSpeed: Double
   var clock = RoomClock()
@@ -216,18 +219,35 @@ struct RoomPass {
     }
     guard box.sane else {
       interrupt(.limits, now: now)
+      if episodes.record(.limits, at: now) == .returning && map.clear(p, home, minimum) {
+        reason = "retrace lacks limits"
+        return nil
+      }
       return hold
     }
     activeRoute.sample(map: map, p: p, home: home, box: box, now: now)
     let currentFits = map.fits(p, box)
     if !currentFits || !map.clear(p, home, box) {
       let cause: Cause = !currentFits ? .current : map.fits(home, box) ? .route : .pad
-      let missing = activeRoute.blockers.first { attemptsAtCell.available($0, from: p) }?.centre
+      let gaps = activeRoute.blockers.filter { attemptsAtCell.available($0, from: p) }
+      let fwd = Point(sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch))
+      func rank(_ k: Key) -> Double {
+        let d = k.centre - p
+        return (d * fwd).sum() / max(0.01, d.length)
+      }
+      let key = gaps.max { rank($0) < rank($1) }
+      let missing = key?.centre
+      if let key { queuedGap = key }
+      gapSince = gapSince ?? now
+      if aim != nil && (now - (gapSince ?? now) >= 0.6 || map.clear(p, home, admission)) {
+        skip("lost return", now: now)
+      }
       if episodes.active != cause { print("ROOM_GAP", now, cause.rawValue, box, missing as Any) }
       return inspect(
         cause, missing: missing, current: p, yaw: yaw, pitch: pitch, field: field, lens: lens,
         range: profile.gimbalRange, now: now, rate: rate, canHold: currentFits)
     }
+    gapSince = nil
     let here = field.visible(from: p, yaw: yaw, pitch: pitch, lens: lens)
     if !here.established {
       endBaseline(now: now, result: "landmarks")
@@ -277,7 +297,7 @@ struct RoomPass {
       return hold
     }
     func rejected(_ v: RoomView, footprint: Point? = nil) -> String? {
-      let box = footprint ?? box
+      let checkBox = footprint ?? box
       let q = v.position
       let delta = q - p
       let time = abs(wrapped(v.yaw - yaw)) / rate + abs(v.pitch - pitch) / 0.16 + 3
@@ -286,7 +306,7 @@ struct RoomPass {
           remaining: remaining - time, returnSeconds: back,
           detour: FlightBudget.travel(from: p, path: [q]))
       else { return "budget" }
-      guard RoomFlight.reversible(p, q, home: home, map: map, box: box) else { return "proof" }
+      guard RoomFlight.reversible(p, q, home: home, map: map, box: checkBox) else { return "proof" }
       if delta.length > 0.09 {
         guard map.stationError(at: q, currentBound: bound) <= 2 * Key.size,
           map.canSeePassage(from: q, through: p, home: home),
@@ -393,14 +413,24 @@ struct RoomPass {
         }
         // At most one attempt before trying the rest of the queue.
         // The still control uses the same target, box checks and deadline.
-        if now >= nextBaseline {
+        if now >= nextBaseline
+          && (queuedGap != nil || episodes.active == .unavailable
+            || (completed.isEmpty && map.captureBound >= 0.08))
+        {
           nextBaseline = now + 2
-          for index in ordered.prefix(8) {
+          for index in ordered {
             let v = pending[index]
-            guard rejected(v) == "proof",
-              let key = RoomBaseline.target(
-                from: p, to: v.position, yaw: yaw, pitch: pitch,
-                box: box, map: map, attempts: attemptsAtCell)
+            let recent = queuedGap.flatMap { k -> Key? in
+              let ray = k.centre - p
+              let fwd = Point(sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch))
+              return !map.open(k, lifting: false) && (ray * fwd).sum() > ray.length * 0.85 ? k : nil
+            }
+            queuedGap = nil
+            guard
+              let key = recent
+                ?? RoomBaseline.target(
+                  from: p, to: v.position, yaw: yaw, pitch: pitch,
+                  box: box, map: map, attempts: attemptsAtCell)
             else { continue }
             for q in RoomBaseline.options(from: p, lookingAt: key, home: home) {
               let attempt = RoomBaseline(origin: p, tip: q, key: key, now: now, speed: probeSpeed)
@@ -423,6 +453,18 @@ struct RoomPass {
             places.append(home + (v.position - home) * 0.75)
             places.append(home + right * lateral)
             places.append(home + (v.position - home) * 0.5)
+            // Reuse a proved baseline when the nominal corner is behind
+            // furniture. Re-admit every alternative from this picture.
+            var alternatives = [home, p] + completed.map(\.position)
+            let offset = right * lateral
+            alternatives.append(home + offset - front * 0.55)
+            alternatives.append(home + offset + front * 0.4)
+            alternatives.append(home + offset * 0.6)
+            alternatives.append(home - front * 0.6)
+            alternatives.append(home + front * 0.6)
+            for alt in alternatives where !places.contains(where: { ($0 - alt).length < 0.12 }) {
+              places.append(alt)
+            }
             if let last = completed.last, last.node / 2 == v.node / 2 { places.insert(p, at: 0) }
           }
           for q in places {
@@ -448,6 +490,7 @@ struct RoomPass {
                 selection = i
                 proof = box
                 shutter = RoomShutter()
+                captureStarted = false
                 best = .infinity
                 progress = now + 2
                 deadline =
@@ -482,6 +525,11 @@ struct RoomPass {
     let measured = max(pose.velocity?.length ?? .infinity, telemetry.velocity?.length ?? .infinity)
     let target = pitchCommand(v.pitch)
     if delta.length <= 0.09, abs(error) < 0.045, abs(v.pitch - pitch) < 0.04 {
+      if !captureStarted {
+        captureStarted = true
+        deadline = max(deadline, now + 2)
+        progress = max(progress, now + 2)
+      }
       reason = "capture"
       if shutter.ready(time: pose.time, yaw: yaw, pitch: pitch, speed: measured) {
         completed.append(RoomView(node: v.node, position: p, yaw: yaw, pitch: pitch))
