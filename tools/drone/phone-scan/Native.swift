@@ -289,3 +289,57 @@ private func gap(_ root: String, _ name: String) throws {
     try await group.waitForAll()
   }
 }
+
+// Is there a physical stereo floor? A fronto-parallel target isolates sampling.
+// Search the whole accessible row, never a window around true disparity.
+@Test func stereoPhysics() throws {
+  guard ProcessInfo.processInfo.environment["PHONE_WALL"] == "1" else { return }
+  for textured in [true, false] {
+    for span in [0.30, 0.60, 1.25] {
+      for z in [0.75, 2.0, 3.0] {
+        let frames = (0...10).map {
+          target($0, seed: 19, texture: textured, span: span, z: z, count: 11)
+        }
+        let first = frames[0].picture.luma
+        let w = 1920
+        var depths = [Double]()
+        for y in [400, 720, 900] {
+          for x in stride(from: 810, through: 1810, by: 200) {
+            var curve = [(Double, Double)]()
+            for frame in frames {
+              let image = frame.picture.luma
+              var costs = [Int]()
+              for dx in 0...(x - 6) {
+                var cost = 0
+                for a in -6...6 {
+                  for b in -6...6 {
+                    let i = (y + a) * w + x + b
+                    cost += abs(Int(first[i]) - Int(image[i - dx]))
+                  }
+                }
+                costs.append(cost)
+              }
+              guard let best = costs.min(), best < 169 * 7, let shift = costs.firstIndex(of: best),
+                !costs.indices.contains(where: { abs($0 - shift) > 2 && costs[$0] < best + 169 * 8 }
+                )
+              else { continue }
+              curve.append((frame.depth.camera.position.x, Double(shift)))
+            }
+            guard curve.count >= 6, let end = curve.last, end.0 >= span - 1e-6 else { continue }
+            let num = curve.reduce(0.0) { $0 + $1.0 * $1.1 }
+            let den = curve.reduce(0.0) { $0 + $1.0 * $1.0 }
+            guard num > 0 else { continue }
+            depths.append(1414 * den / num)
+          }
+        }
+        let raw = SpinPictures.measure(frames).flatMap { $0.depth.metres.filter { $0 > 0 } }
+        let errors = depths.map { abs($0 / z - 1) }
+        print(
+          "physics", textured, span, z, depths.count, errors.max() ?? -1, raw.count,
+          raw.map { abs(Double($0) / z - 1) }.max() ?? -1)
+        if !textured { #expect(depths.isEmpty) }
+        if textured && z == 2 { #expect(!depths.isEmpty && (errors.max() ?? 1) < 0.01) }
+      }
+    }
+  }
+}
