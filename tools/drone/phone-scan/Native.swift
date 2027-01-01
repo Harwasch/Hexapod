@@ -24,10 +24,6 @@ import Testing
   #expect(c.frames.count <= 34)
 }
 
-extension SpinFit.Calibration {
-  static var stress: Self { Self(scale: 0.02, focal: 0.01, range: 0.01) }
-}
-let nativeLens = Lens(fx: 1414.0 / 1920, fy: 1414.0 / 1440, cx: 0.5, cy: 0.5, calibrated: true)
 private func target(
   _ index: Int, seed: Int, texture: Bool = true, span: Double? = nil,
   z: Double = 2, count: Int = 7
@@ -183,41 +179,6 @@ struct Column {
   }
 }
 
-private func sensor(_ world: SimulatedWorld, _ pose: Pose, _ time: Double, image: Bool)
-  -> SpinScan.Keyframe
-{
-  var d = world.depth(camera: pose, lens: nativeLens, width: 256, height: 192, time: time)
-  var state = world.seed ^ (time.bitPattern &* 0x9e37_79b9_7f4a_7c15)
-  func draw() -> Double {
-    state = state &* 6_364_136_223_846_793_005 &+ 1
-    return Double(state >> 32) / 4_294_967_296
-  }
-  d.camera = world.phonePose(pose, time: time)
-  d.relativeError = 0.02
-  d.positionBound = nil
-  for i in d.metres.indices {
-    let z = Double(d.metres[i])
-    let x = ((Double(i % 256) + 0.5) / 256 - 0.5) / nativeLens.fx
-    let y = ((Double(i / 256) + 0.5) / 192 - 0.5) / nativeLens.fy
-    d.metres[i] =
-      z * sqrt(1 + x * x + y * y) > 5 || z < 0.15 || draw() < 0.05
-      ? .nan : Float(z * (1 + 0.012 * (2 * draw() - 1)))
-  }
-  var picture = CameraFrame(time: time, width: 1920, height: 1440, luma: [], lens: nativeLens)
-  if image {
-    picture =
-      world.render(
-        camera: pose, lens: nativeLens, width: 1920, height: 1440, time: time, rgb: false
-      ).picture
-    let data = picture.luma
-    for i in data.indices where i % 1920 != 0 && i % 1920 != 1919 {
-      let value = (Int(data[i - 1]) + 6 * Int(data[i]) + Int(data[i + 1]) + 4) / 8
-      picture.luma[i] = UInt8(clamping: value + Int(7 * draw()) - 3)
-    }
-  }
-  return .init(picture: picture, depth: d)
-}
-
 private func gap(_ root: String, _ name: String) throws {
   let env = ProcessInfo.processInfo.environment
   for seed in 1...(name == "homes" ? 8 : 18) {
@@ -231,9 +192,9 @@ private func gap(_ root: String, _ name: String) throws {
     // gets only noisy pictures, measured depth and reported transforms.
     let physical = try stressed(site.padWalk(), world: world, b: 0)
     let input = physical.keyframes.map {
-      sensor(world, $0.depth.camera, $0.depth.time, image: native)
+      nativePhoneSensor(world, $0.depth.camera, $0.depth.time, image: native)
     }
-    let tap = sensor(
+    let tap = nativePhoneSensor(
       world, SimulatedWorld.pose(at: pad + P(0, 0.718, 0), yaw: 0, pitch: -.pi / 2),
       Double(input.count) / 2, image: native)
     var volume = Volume(space: world.space, launch: pad)

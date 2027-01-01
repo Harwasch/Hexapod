@@ -101,10 +101,14 @@ enum SpinPictures {
     return scale(profile: profile, widths: widths, error: error)
   }
 
-  static func registered(_ input: [Frame], placement: Frame, launch: Pose, profile: DroneProfile?)
+  static func registered(
+    _ input: [Frame], placement: Frame, launch: Pose, profile: DroneProfile?,
+    calibration: SpinFit.Calibration? = nil
+  )
     -> [Frame]
   {
-    var result = SpinFit.register(input, placement: placement, pad: launch.position)
+    var result = SpinFit.register(
+      input, placement: placement, pad: launch.position, calibration: calibration)
     let scaleError = profile.flatMap { outline(placement.depth, launch: launch, profile: $0) }
     for i in result.indices where result[i].depth.pictureOnly || placement.depth.pictureOnly {
       var d = result[i].depth

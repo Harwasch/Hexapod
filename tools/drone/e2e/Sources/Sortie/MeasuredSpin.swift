@@ -43,7 +43,8 @@ func registeredSpin(_ scan: SpinScan, placement: SpinScan.Keyframe, pictures: Bo
   guard let reference = frames.popLast() else { throw CaptureError.incomplete }
   let profile = SimulatedWorld.profile
   let measured = SpinPictures.registered(
-    frames, placement: reference, launch: scan.launch, profile: profile)
+    frames, placement: reference, launch: scan.launch, profile: profile,
+    calibration: reference.picture.width == 1920 ? .stress : nil)
   var result = SpinScan(vertices: [], triangles: [], keyframes: measured, launch: scan.launch)
   // Same surface builder as a phone with no AR mesh. Keep sparse returns
   // even when they cannot support an entire six-plane room boundary.
@@ -78,13 +79,20 @@ extension Site {
     return frame
   }
 
+  func walkExposure(_ pose: Pose, time: Double) -> SpinScan.Keyframe {
+    if ProcessInfo.processInfo.environment["SORTIE_NATIVE_PHONE"] == "1" {
+      return nativePhoneSensor(world, pose, time, image: true)
+    }
+    return phoneView(pose, time: time)
+  }
+
   func padWalk() -> SpinScan {
     let pad = world.launch.position - P(0, SimulatedWorld.profile.halfExtents.y, 0)
     var result = SpinScan(vertices: [], triangles: [], keyframes: [], launch: world.launch)
     var previous = pad
     func append(_ p: P, _ yaw: Double, _ pitch: Double) {
       result.keyframes.append(
-        phoneView(
+        walkExposure(
           SimulatedWorld.pose(at: p, yaw: yaw, pitch: pitch),
           time: Double(result.keyframes.count) * 0.5))
     }
@@ -127,7 +135,7 @@ extension Site {
       at: world.launch.position + P(0, 0.75 - SimulatedWorld.profile.halfExtents.y, 0),
       yaw: 0, pitch: -.pi / 2)
     let t = (raw.keyframes.last?.picture.time ?? 0) + 0.5
-    return try registeredSpin(raw, placement: phoneView(tap, time: t), pictures: pictures)
+    return try registeredSpin(raw, placement: walkExposure(tap, time: t), pictures: pictures)
   }
 
   func launchScan(
@@ -140,4 +148,44 @@ extension Site {
     default: throw DroneFailure.refused("Unknown phone scan")
     }
   }
+}
+
+// Assumed stress envelope for the native simulated sensor only.
+extension SpinFit.Calibration {
+  static var stress: Self { Self(scale: 0.02, focal: 0.01, range: 0.01) }
+}
+let nativeLens = Lens(fx: 1414.0 / 1920, fy: 1414.0 / 1440, cx: 0.5, cy: 0.5, calibrated: true)
+func nativePhoneSensor(_ world: SimulatedWorld, _ pose: Pose, _ time: Double, image: Bool)
+  -> SpinScan.Keyframe
+{
+  var d = world.depth(camera: pose, lens: nativeLens, width: 256, height: 192, time: time)
+  var state = world.seed ^ (time.bitPattern &* 0x9e37_79b9_7f4a_7c15)
+  func draw() -> Double {
+    state = state &* 6_364_136_223_846_793_005 &+ 1
+    return Double(state >> 32) / 4_294_967_296
+  }
+  d.camera = world.phonePose(pose, time: time)
+  d.relativeError = 0.02
+  d.positionBound = nil
+  for i in d.metres.indices {
+    let z = Double(d.metres[i])
+    let x = ((Double(i % 256) + 0.5) / 256 - 0.5) / nativeLens.fx
+    let y = ((Double(i / 256) + 0.5) / 192 - 0.5) / nativeLens.fy
+    d.metres[i] =
+      z * sqrt(1 + x * x + y * y) > 5 || z < 0.15 || draw() < 0.05
+      ? .nan : Float(z * (1 + 0.012 * (2 * draw() - 1)))
+  }
+  var picture = CameraFrame(time: time, width: 1920, height: 1440, luma: [], lens: nativeLens)
+  if image {
+    picture =
+      world.render(
+        camera: pose, lens: nativeLens, width: 1920, height: 1440, time: time, rgb: false
+      ).picture
+    let data = picture.luma
+    for i in data.indices where i % 1920 != 0 && i % 1920 != 1919 {
+      let value = (Int(data[i - 1]) + 6 * Int(data[i]) + Int(data[i + 1]) + 4) / 8
+      picture.luma[i] = UInt8(clamping: value + Int(7 * draw()) - 3)
+    }
+  }
+  return .init(picture: picture, depth: d)
 }
