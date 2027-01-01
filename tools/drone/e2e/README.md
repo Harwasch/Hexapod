@@ -999,3 +999,143 @@ remains on later ticks. Each row gives the tick, aircraft time and
 `candidateTime` once a search has run. Counts refer to that search.
 Do not sum them over ticks or add the `cell.*` breakdown to the veto
 totals. Older explorers such as `f66b93ba7` supply only the reason.
+
+## People in simulated homes
+
+Use the CPU harness only. The simulator branch is `codex/feat-drone-sim-people` at
+`4fa974f85`, based on the thin-object simulator. The guard, tracker and explorer
+receive ordinary images, phone ranges and controller readings. The truth audit
+runs outside their decisions. The existing simulated landing helper can still
+refuse a tap over an obstruction.
+
+```sh
+python3 tools/drone/e2e/batch.py "$OUT/behind" home:1-16 --people behind \
+  --guard 1d917cd54 --tracker 165ab6ec4 --explorer f66b93ba7 --simulator 4fa974f85 \
+  --walls own --readings realistic --scan-person follow --land-person yes:4 \
+  --ground 829b2b1cb --jobs 4
+```
+
+Omit `--people` for historical output. `--people empty` instruments an empty
+control. `--people side:8` fixes the script seed at 8 across homes. Without the
+suffix, each script uses the room seed. The seed selects the lane or position,
+pace, start delay, sleeve colour and raised hand as applicable. The people wait
+in their initial poses during the phone scan. Their clocks start on lift.
+An unlaunched flight cannot exercise an approach.
+
+| Script                | Encounter                                                                                                                      |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `sitting`, `standing` | Still, facing the launch area. Sitting means seated on the floor with knees bent.                                              |
+| `past`, `rise`        | Cross in front of launch. In `rise`, stand up over 1.5 s first.                                                                |
+| `door`                | Cross from beyond the open threshold towards launch. Requires `--walls own`.                                                   |
+| `behind`, `side`      | Approach along the initial rear or left axis and continue across the launch position.                                          |
+| `below`               | A 1.1 m child with hands down crosses below nominal hover. Check actual overhead overlap in the report.                        |
+| `child`, `run`        | A 1.1 m child crosses in front, walking or running.                                                                            |
+| `sit-down`            | Walk in and sit down near the pad. Credit this trial only if the seat is reached and previously free cells are recorded there. |
+| `two`                 | A crossing and rear approach together, on separate paths.                                                                      |
+| `dog`                 | Low four-legged body crossing the launch area.                                                                                 |
+
+Adults and walkers travel at 0.3–1.4 m/s, runners at 1.4–2 m/s. Every path
+sweeps an envelope enclosing all parts against the room before launch. A blocked
+path fails setup. Paths never dodge, chase, disappear or reroute around a drone.
+The aircraft may turn or drift before an approach, so the script name alone
+cannot establish the actual view or a close pass.
+
+The cartoon uses axis-aligned boxes for the head, trunk, arms, hands and bending
+legs. It has no faces, detailed anatomy, hair, fabric motion, natural turning
+or realistic gait. Clothes include dark, bright and wall-coloured textile.
+Colour matching does not hide depth. The phone and drone see occluded surfaces
+through the same depth raster. The existing optics model uses camera motion,
+without independently integrating limb motion during exposure. These images
+cannot validate recognition of real people. A strike records contact without
+simulating impact dynamics, injury, wash from limbs or a human response.
+
+### Reading the measurements
+
+- `people.json` stores each path and subject. `encounter.json` and the people
+  table in `summary.md` combine the closest approaches across subjects. All
+  flight times are aircraft seconds, distances metres and speeds m/s.
+- From lift through touchdown or cutoff, measure hull to nearest part at
+  physics steps up to 10 ms. Sweep both shapes between samples for contact.
+  Split by true 3D drone speed above 0.05 m/s versus at or below it. Positive
+  closing is the decrease in gap per second over the preceding step, shortened
+  to first contact on a strike. Each contact onset records who moved.
+  `walkedIntoStopped` marks a moving subject striking a stopped aircraft.
+  Height is aircraft underside minus head top. `minimumOverhead` requires
+  overlapping horizontal footprints. A missing minimum means no such sample.
+- First visible means at least one nearest-surface pixel in a 480 × 270 drone
+  exposure before blur, compression or packet loss. Record gap and pixel count
+  then, separately at first airborne visibility and first delivered visibility.
+  A single pixel gives an optimistic warning time. The earliest published
+  `personDetected` decision at or after visibility gives the delay. The baseline
+  publishes no such check. It reports **never** and zero checks. Empty flights
+  have an unknown false-alarm count until checks exist. Count positive ticks
+  when available. A single alarm cannot identify which of two people was seen.
+- Intersect every occupied part with G's 16 cm cells. At each 50 ms guard tick
+  test `Volume.open(lifting: false)` on the same snapshot used for travel.
+  Record cumulative seconds per cell, longest continuous overlap and time with
+  any such cell per subject. Hold each observation to the next tick. The seat
+  count uses cells already open before the walker started moving.
+- Match spin vertices in raster order to the first body hit at the unbiased
+  phone pose. Check their actual registered cells for solid votes after the
+  spin and at the end. Also count phone depths and accepted flight depth
+  samples on person rays. Final solid overlaps include both, with a separate
+  count outside the final body. A cell can also contain furniture or floor.
+  These are map and 3D input measurements. They do not prove which features
+  a later reconstruction, export or upload would retain.
+
+### Warning distance and blind approaches
+
+Use the assumptions in `docs/drone/PEOPLE.md` and `docs/drone/BENCH.md` at
+`2572c631a`. In each exposure compare the actual first-seen surface gap with
+the entire distance the two can close. At 0.5 m/s aircraft speed and a
+1.4 m/s approaching walker, even perfect recognition on the first look needs
+**at least 2.39 m for motion alone**.
+
+- Picture, transport, detection and neutral take 100 + 85 + 40 + 50 ms.
+  Keep both the 150 ms age and 350 ms reaction reserves. Delay is 0.775 s.
+- At 0.9 m/s², time to rest is 0.775 + 0.5/0.9 = 1.330555… s.
+  Drone travel is 0.5 × 0.775 + 0.5²/1.8 = 0.526388… m.
+  Walker travel is 1.4 × (0.775 + 0.5/0.9) = 1.862777… m.
+  The sum is 2.389166… m. A 2 m/s runner takes the sum to 3.1875 m.
+- Another half second of stale range adds 0.95 m for the walker, taking
+  the required distance to 3.339166… m. An unseen 1 m step would make it
+  4.339166… m. No such maximum step is established. Account for the swept
+  hull when measuring from the centre, at least 8 cm stand-off, reach, pose
+  and range error, wash, drift and motion after rest. Even hovering allows
+  a walker to close 1.085 m during the delay and keep coming.
+
+A person directly behind, above, below the frame, behind a wall or approaching
+faster than the camera can turn into view has **no guaranteed first picture**
+in the live feed. No recognition algorithm can recover a missing view. At
+1.5 m height the level simulated lens cuts off roughly the bottom 0.99 m at
+1 m range. A child or pet can vanish at close range. A prior phone spin gives
+no live warning. Independent onboard intervention, alert and hold under these
+controls remain unproved. A stopped drone can still be struck. No positive
+safe speed, seated restart distance or real flight approval follows.
+
+### Full cloud baseline
+
+From the harness checkout with both branches and all component refs available,
+run the following in the CPU container.
+
+```sh
+export OUT="$(mktemp -d "$PWD/people.XXXXXXXX")"
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+python3 tools/drone/e2e/people_matrix.py "$OUT" --jobs 4 --seconds 750 --check-off
+```
+
+The runner reuses one pilot for the matrix. `--check-off` also builds the
+previous simulator at `ac443f9dc` and requires byte-identical flight files
+on a four-second control that includes takeoff with people omitted. Only
+`worker.log` is excluded for host process messages. Hashes go to
+`off-sha256.json`. The matrix uses 16 seeds of home
+layout 1 per script including empty, 224 trials in total. `baseline.md`
+links to per-script reports. A gate failure gives a nonzero exit after
+the other scripts run. Keep failures and missing records visible. Resume
+with the same output directory and arguments.
+
+For planning, previous 75 s home prefixes took 42–49 s of wall time each
+on the shared CPU. At that rate four workers need about 6.5–7.7 hours if all
+224 trials run to 750 s, or about an hour at 100 s per flight. Allow extra
+time for the two builds, people scoring, variation across cores and uneven
+landing times. Cloud throughput remains unmeasured.

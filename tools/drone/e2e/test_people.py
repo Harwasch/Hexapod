@@ -167,3 +167,54 @@ def test_subjects_do_not_overwrite_each_other_and_table_uses_earliest_hit(tmp_pa
     script.write_text('"two:1"')
     with pytest.raises(ValueError, match="script"):
         audit(tmp_path)
+
+
+def test_cloud_matrix_covers_the_control_and_every_seed_once(tmp_path, monkeypatch):
+    import people_matrix as matrix
+
+    built, flown = [], []
+
+    def compile_once(folder, refs, image, walls):
+        built.append((refs, walls))
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "pilot").touch()
+        for name in ["walls", "refs"]:
+            (folder / (name + ".json")).write_text("{}")
+
+    def fly(folder, key, seconds, readings, **args):
+        assert (folder / "pilot").exists()
+        assert args["land_person"] == "yes:4" and args["scan_person"] == "follow"
+        assert seconds == 750 and readings == "realistic"
+        flown.append((args["people"], key))
+
+    monkeypatch.setattr(batch, "compile_pilot", compile_once)
+    monkeypatch.setattr(batch, "fly", fly)
+    monkeypatch.setattr(batch, "report", lambda *args: True)
+    assert matrix.run(tmp_path, 2, 750)
+    assert len(built) == 1
+    assert built[0][0]["ground"] == "829b2b1cb" and built[0][1] == "own"
+    assert len(flown) == 224
+    assert set(flown) == {
+        (case, f"home:{i}") for case in batch.SCENARIOS for i in range(1, 17)
+    }
+    assert "incomplete" in (tmp_path / "baseline.md").read_text()
+
+
+def test_off_requires_every_flight_byte_and_a_lift(tmp_path):
+    from people_matrix import compare_off
+
+    before, after = tmp_path / "old", tmp_path / "off"
+    for folder in [before, after]:
+        folder.mkdir()
+        (folder / "ticks.jsonl").write_bytes(b"tick")
+        (folder / "veto.jsonl").write_bytes(b"")
+        (folder / "outcome.json").write_bytes(b'{"launch":1}')
+        (folder / "worker.log").write_text(str(folder))
+    assert "ticks.jsonl" in compare_off(before, after)
+    (after / "ticks.jsonl").write_bytes(b"tick ")
+    with pytest.raises(ValueError, match="ticks.jsonl"):
+        compare_off(before, after)
+    (after / "ticks.jsonl").write_bytes(b"tick")
+    (after / "people.json").write_text("{}")
+    with pytest.raises(ValueError, match="files"):
+        compare_off(before, after)
