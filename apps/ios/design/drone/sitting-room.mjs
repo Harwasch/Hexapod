@@ -114,7 +114,7 @@ function plant(x, y, z, h) {
       6,
       10,
       (u, v) => {
-        const wide = (u - 0.5) * 0.19 * pow(sin(PI * v), 0.64);
+        const wide = (u - 0.5) * (0.12 + 0.08 * sin(i * 67) ** 2) * pow(sin(PI * v), 0.64);
         return [
           tx + v * length * cos(a) + wide * sin(a),
           y + level + 0.12 * sin(PI * v) - 0.085 * v + abs(wide) * 0.48,
@@ -298,6 +298,14 @@ function texture(c, x, y, z) {
     if (edge > 0.18 && d < 0.065) c = 0xca784a;
     grain += 0.086 * sin(x * 551) + 0.084 * cos(z * 422) + (random() - 0.5) * 0.22;
   }
+  if (c === 0xde8849 || c === 0xcb6f36) {
+    const u = abs((((x + 1.89) / 0.84) % 1) - 0.5);
+    const fold = sin(104 * x + 14 * z + sin(34 * y));
+    const seam = c === 0xde8849 ? y - 0.49 : y - 1.015;
+    grain += 0.02 * fold * pow(u * 2, 4) + 0.019 * sin(x * 13 + y * 9 + z * 11);
+    if (abs(seam + 0.005 * fold) < 0.005) grain -= 0.14;
+    grain -= 0.065 * pow(min(1, u * 2), 8);
+  }
   if (c === 0xf0d6ac) grain += 0.095 * sin(122 * (x + y * 0.34)) + 0.095 * (random() - 0.5);
   if (c === 0xc15931 || c === 0x294748) {
     const u = x + (x < -1 ? 1.15 : 0.28),
@@ -315,10 +323,11 @@ function render(size, lens) {
   const scale = size / 7.2;
   function project(x, y, z) {
     if (lens) {
-      const d = max(0.22, 0.98 * (0.89 - z) - 0.19 * (y - 1.32));
+      const ahead = 0.96 * (1.02 - z) + 0.28 * (0.72 - x);
+      const d = max(0.22, 0.98 * ahead - 0.19 * (y - 1.32));
       return [
-        size * (0.48 + (0.586 * (x - 0.15)) / d),
-        size * (0.5 - (0.586 * (y - 1.32 + 0.19 * (0.89 - z))) / d),
+        size * (0.48 + (0.61 * (0.96 * (x - 0.72) + 0.28 * (1.02 - z))) / d),
+        size * (0.5 - (0.586 * (y - 1.32 + 0.19 * ahead)) / d),
         -d,
       ];
     }
@@ -380,7 +389,7 @@ function render(size, lens) {
       0.063 * sin(19 * z - 12 * y) +
       0.072 * sin(731 * east + 51 * south) +
       random() * 0.06;
-    const edge = x + 0.12 * z + noise;
+    const edge = x + 0.12 * z + noise + (c === glass ? 0.38 : 0);
     const u = ((k % size) / size) * 57,
       v = (floor(k / size) / size) * 54;
     const wire =
@@ -405,5 +414,7 @@ export async function bake() {
   const { pixels, early } = render(1584, false);
   await save("cutaway", 1584, pixels);
   await save("partial", 1584, early);
+  // The side wall is cut away only for the observer.
+  block(2.63, 1.4, 0, 0.06, 2.8, 4.4, wall);
   await save("lens", 864, render(864, true).pixels);
 }

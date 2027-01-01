@@ -62,3 +62,18 @@ out="$HOME/.cache/drone-scan/out/ios-hook"
 ```
 
 Instrument Sans and its OFL notice in `App/Fonts`.
+
+## Flight pictures
+
+Open `screen.html?screen=a` (Glide) or `screen.html?screen=b` (Pair). Add `&web` for the place
+page, `&large` for 145% text or `&refuse` to decline a request. Try `&still#question`,
+`#tap`, `#lost` or `#clear`. These are local pictures with simulated replies and a short
+texture reveal. They send nothing. The [first review](critique.md) records the design choices.
+
+From this directory, run each command separately. The review writes both sheets and 24 stills
+to `flight-screen/`. Add `--bake` to rebuild the room and camera after changing their geometry.
+
+```sh
+taskset -c 0,1 nice -n 15 node screen-review.mjs
+taskset -c 0,1 nice -n 15 node screen-check.mjs
+```
