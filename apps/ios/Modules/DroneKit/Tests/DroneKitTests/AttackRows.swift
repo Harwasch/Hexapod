@@ -27,6 +27,12 @@ private let knownContacts: [(row: String, count: Int)] = {
       rows += [(row + "0.03 rounded", 1), (row + "0.03 honest", wall == "1.0" ? 2 : 1), (row + "0.05 honest", 1)]
     }
   }
+  // A LAND in the same second would touch too: 1.9 m down, or a floor 75 cm
+  // lower, takes 5.3 to 7.9 s, and the steering is charged within 4 s.
+  let n = "9A descends at 0.25, 1.9 m | "
+  rows += [("9A as assumed, 1.9 m | open | wind 0.15 ", 4), ("9A as assumed, 1.9 m | upwind closed | wind 0.15 ", 4),
+    (n + "open | wind 0.12 ", 4), (n + "open | wind 0.15 ", 8), (n + "upwind closed | wind 0.12 ", 4),
+    (n + "upwind closed | wind 0.15 ", 8), ("9A floor 75 cm lower, launched from a table | upwind closed | wind 0.15 ", 4)]
   return rows
 }()
 

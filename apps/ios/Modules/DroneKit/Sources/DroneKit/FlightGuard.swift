@@ -993,7 +993,7 @@ public struct FlightGuardCore: Sendable {
     }
     if hoverAt != nil, let v = t.velocity, let offset = headingOffset,
       let dt = priorMotion.map({ t.receivedAt - $0.receivedAt }), (0...0.2).contains(dt) {
-      seenDrift.add(v.yawed(yaw + offset) * dt, against: leant ? wander.command : .zero)
+      seenDrift.add(v.yawed(yaw + offset) * dt, against: leant ? wander.command * dt : .zero)
     }
     // Go back to the place the aircraft was told to keep. Prove the whole way
     // or stay neutral. Never on a doubted fix. Below 5 cm/s the controller
@@ -1013,6 +1013,13 @@ public struct FlightGuardCore: Sendable {
       let way = max(back.length, stop(0.2))
       let local = space.speedLimit(at: position, along: unit)
       guard local.isFinite, local > 0 else { return nil }
+      // If the reports were wrong, the aircraft is that much further along than
+      // the camera says. The body must fit there as well.
+      let hull = SIMD3(radius + extents.y * tilt, extents.y + radius * tilt, radius + extents.y * tilt)
+        + SIMD3(repeating: pose.positionBound(age: age))
+      let beyond = back.length + unseen + seenDrift.paid
+      guard seenDrift.paid == 0 || space.freeTravel(from: position, along: unit, halfExtents: hull,
+        limit: beyond) == beyond else { return nil }
       var pace = 0.0
       if !blocked, travel(unit, way) == way {
         pace = pose.motionLimit(age: age, clearance: proofRadius(way), travel: way, braking: brake,
@@ -1024,8 +1031,7 @@ public struct FlightGuardCore: Sendable {
         // the map only for the body and its stated error: a hit inside that,
         // new or old, still closes the way.
         let aside = measured.map { stop($0.cross(unit).length) }.max() ?? 0
-        let body = SIMD3(radius + extents.y * tilt, extents.y + radius * tilt, radius + extents.y * tilt)
-          + SIMD3(repeating: pose.positionBound(age: age)) + SIMD3(unseen + aside, discrepancy, unseen + aside)
+        let body = hull + SIMD3(unseen + aside, discrepancy, unseen + aside)
         let end = position + back
         if body.valid, mapCeiling.isFinite, position.y + body.y < ceiling,
           boundary.allows(position, end, box: body),
@@ -1558,24 +1564,31 @@ private struct BlindSteering: Sendable {
 /// rest answers only the camera, and a sliding camera looks the same. Standing
 /// still against our own steering is no proof of a wind and pays nothing.
 struct SeenDrift: Sendable {
+  /// A camera that slides while the air swings, or a controller with a
+  /// standing error, would pay again and again. So one place pays this much.
+  static let limit = 0.2
   private var out = SIMD3<Double>.zero
+  private(set) var paid = 0.0
 
-  mutating func add(_ step: SIMD3<Double>, against steering: SIMD3<Double>) {
+  /// While steering, only metres away from the place count, and the air that
+  /// brings it back faster than the steering takes them off again.
+  mutating func add(_ step: SIMD3<Double>, against own: SIMD3<Double>) {
     let step = SIMD3(step.x, 0, step.z)
-    guard steering != .zero else { out += step; return }
-    let away = steering / -steering.length
-    out += away * max(0, (step * away).sum())
+    guard own != .zero else { out += step; return }
+    let away = own / -own.length, k = (step * away).sum()
+    out += away * max(k > 0 ? k : min(0, k + own.length), min(0, -(out * away).sum()))
   }
   /// Is part of this way back paid for? Never more than the camera shows.
   mutating func owes(_ back: SIMD3<Double>) -> Bool {
     if out.length > back.length { out *= back.length / out.length }
-    return -(out * back).sum() > 1e-9
+    return paid < Self.limit && -(out * back).sum() > 1e-9
   }
   /// Spend it on this step. Returns what nothing has paid for.
   mutating func pay(_ step: SIMD3<Double>) -> SIMD3<Double> {
     let length = step.length
     guard length > 0 else { return .zero }
-    let free = min(length, max(0, -(out * step).sum() / length))
+    let free = min(length, Self.limit - paid, max(0, -(out * step).sum() / length))
+    paid += free
     out += step * (free / length)
     return step * (1 - free / length)
   }
