@@ -5,11 +5,12 @@ import Testing
 
 @Test func blockGLBChecksAllocationSizesBeforeCallingNativeCode() {
   func accepts(width: Int = 4, heap: Int = 68, count: Int = 3, levels: Int = 1, gpu: Double = 66,
-    texture: String? = "image/ktx2", tag: UInt8 = 0xa0, inflated: Int = 0, extra: Bool = false,
+    texture: String? = "image/ktx2", tag: UInt8 = 0xa0, inflated: Int = 0, extra: Bool = false, color: Bool = false,
     indexed: Bool = true, filter: String = "NONE", copies: Int = 1, sequence: [UInt8]? = nil) -> Bool {
     let mime = texture.map { ",\"mimeType\":\"\($0)\"" } ?? ""
-    let normal = extra ? #","NORMAL":3"# : ""
-    let attribute = extra ? #",{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}"# : ""
+    let normal = extra ? #","NORMAL":3"# : color ? #","COLOR_0":3"# : ""
+    let attribute = extra ? #",{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}"#
+      : color ? #",{"bufferView":0,"componentType":5123,"normalized":true,"count":3,"type":"VEC4"}"# : ""
     let index = indexed ? #","indices":2"# : ""
     let part = """
       {"attributes":{"POSITION":0,"TEXCOORD_0":1\(normal)}\(index)}
@@ -66,6 +67,9 @@ import Testing
   #expect(!accepts(gpu: 131, copies: 2))
   #expect(accepts(gpu: 102, extra: true))
   #expect(!accepts(gpu: 101, extra: true))
+  // A 16-bit color becomes four floats, so it costs 16 bytes a point instead of 8.
+  #expect(accepts(gpu: 66 + 3 * 16, color: true))
+  #expect(!accepts(gpu: 66 + 3 * 8, color: true))
   #expect(accepts(sequence: [0xd1, 0, 4, 4, 0, 0]))
   #expect(!accepts(sequence: [0xd1, 0, 4, 128, 128, 128]))
   #expect(!accepts(tag: 0))
