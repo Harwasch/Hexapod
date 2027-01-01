@@ -140,6 +140,8 @@ private struct Control: Encodable {
   let distance: Double
 }
 
+// Inlined into the async main, this would bring the place into its frame.
+@inline(never)
 func control(
   _ stage: Stage, input: String, without: String, tracker: isolated DroneTracker = DroneTracker()
 ) throws {
