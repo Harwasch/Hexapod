@@ -469,44 +469,16 @@
     }
     private func outline(_ camera: RoomViewpoint) -> some View {
       let points = corners(camera)
-      let door = points[2].x - (points[2].x - points[3].x) * 0.21
-      let y = points[2].y
-      let open = console.isFixture && fixtureDoorways
       return ZStack {
         Path { p in
-          p.move(to: CGPoint(x: door + 24, y: y))
-          p.addLine(to: points[2])
-          p.addLine(to: points[1])
-          p.addLine(to: points[0])
-          p.addLine(to: points[3])
-          p.addLine(to: CGPoint(x: door - 24, y: y))
-          if !open { p.closeSubpath() }
+          p.addLines(points)
+          p.closeSubpath()
         }.stroke(lineWidth: 2).allowsHitTesting(false)
         if let home {
           Text("H").font(.instrument(.label)).frame(width: 32, height: 32)
             .background(.black.opacity(0.65), in: Circle()).overlay(Circle().stroke(lineWidth: 2))
             .position(camera.project(home)).allowsHitTesting(false).accessibilityLabel(
               "Launch spot")
-        }
-        if open {
-          Group {
-            Path { p in
-              p.addArc(
-                center: CGPoint(x: door - 24, y: y), radius: 48, startAngle: .zero,
-                endAngle: .degrees(90), clockwise: false)
-            }.stroke(style: StrokeStyle(dash: [3, 3])).allowsHitTesting(false)
-            Path { p in
-              p.move(to: CGPoint(x: door - 24, y: y))
-              p.addLine(to: CGPoint(x: door - 24, y: y + 46))
-              p.move(to: CGPoint(x: door, y: y - 8))
-              p.addLine(to: CGPoint(x: door, y: y + 18))
-              p.addLine(to: CGPoint(x: door - 6, y: y + 12))
-              p.move(to: CGPoint(x: door, y: y + 18))
-              p.addLine(to: CGPoint(x: door + 6, y: y + 12))
-            }.stroke(lineWidth: 2.5).allowsHitTesting(false)
-          }.scaleEffect(
-            x: 1, y: camera.size.height < 730 ? 0.58 : 1,
-            anchor: UnitPoint(x: 0.5, y: y / camera.size.height))
         }
         ForEach(0..<4, id: \.self) { i in
           let a = points[i]
@@ -648,17 +620,6 @@
       } else {
         switch stage {
         case .space:
-          Toggle(
-            "Through doorways",
-            isOn: Binding(
-              get: { console.room?.throughDoorways ?? fixtureDoorways },
-              set: { value in
-                fixtureDoorways = value
-                console.room?.throughDoorways = value
-              })
-          )
-          .toggleStyle(HexToggleStyle(settingsRow: true))
-          .background(HexStyle.up, in: RoundedRectangle(cornerRadius: HexStyle.large))
           action("Continue")
         case .spin: action("Start scan")
         case .missing: action("Try again")
@@ -744,7 +705,6 @@
       previewStage = .land
       entered = console.tick
     }
-    @State private var fixtureDoorways = false
     private func action(_ title: String) -> some View {
       Button {
         impact(.light)

@@ -14,6 +14,7 @@ Each model passes these in order, with a person beside it and guards on. Keys ar
 | `files`     | Record at full quality in flight, bring the file off, match it to the flight log                  | Within one frame                                         |
 | `track`     | Spin scan, then a marked loop for 3 minutes                                                       | Within 20 cm, and it stops when unsure                   |
 | `room`      | One room by itself                                                                                | 90% seen from two angles, no contact, five runs in a row |
+| `spin-match` | Marked points in one room, in the phone's spin and in the drone's own view                       | Largest distance written down, at most 10 cm             |
 
 ## Added for open air
 

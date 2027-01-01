@@ -143,7 +143,7 @@ extension Stage {
   // A room it never got into starts anew from there, with its own yes.
   #expect(last.next?.site.mayFly.map(\.id) == ["room"])
   #expect(last.next?.scan.contains { $0.name == "Room 2" } == false)
-  #expect(last.next?.asked.count == 1)
+  #expect(last.next?.asked.count == 1 && last.next?.offered == [Way.normal.area])
   try await eventually { await page.goodbyes == [.grounded] }
   try await s.mission.close()
 }
@@ -331,6 +331,27 @@ func aForgedWebYesToADoorAddsNothing(index: Int) async throws {
   try await second.land()
 }
 
+@Test func plainGroundAndADoorAreBothAskedAbout() async throws {
+  let s = try await flying(plan: rightSide(), map: TestMap(), doors: Doors(.normal))
+  var doors = [Bool]()
+  var times = [Double]()
+  for turn in 0..<2 {
+    if turn == 1 { try await s.pump(for: 60) }
+    try await s.pump { await s.screen.last?.offer != nil }
+    let offer = try #require(await s.screen.last?.offer)
+    doors.append(offer.door != nil)
+    times.append(offer.question.askedAt)
+    #expect(await s.say(.notNow, offer))
+  }
+  // One of each, a minute apart, and then neither again.
+  #expect(Set(doors) == [true, false] && times[1] - times[0] >= 60)
+  try await s.pump(for: 65)
+  #expect(await s.screen.last?.offer == nil)
+  #expect(await s.guardian.confirms == 1)
+  s.mission.stop()
+  try await s.land()
+}
+
 @Test func safetyTakesTheCardAway() async throws {
   let (s, offer) = try await asked(Doors(.wide))
   await s.aircraft.blindfold(true)
@@ -357,9 +378,9 @@ func aForgedWebYesToADoorAddsNothing(index: Int) async throws {
   s.mission.stop()
   try await s.land()
   // No watch, because nobody measured how the phone's spin fits the drone's view.
-  let t = try await flying(map: TestMap())
-  try await t.pump(for: 5)
-  #expect(await t.screen.last?.offer?.door == nil)
+  let t = try await flying(map: TestMap(beyond: true, door: true))
+  try await t.pump(for: 20)
+  #expect(await t.screen.last?.offer == nil)
   t.mission.stop()
   try await t.land()
 }

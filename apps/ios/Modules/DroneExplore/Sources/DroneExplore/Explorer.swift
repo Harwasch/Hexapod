@@ -480,7 +480,8 @@ public actor DroneExplorer: DroneExploring {
           from: p, along: request.velocity, map: map, structural: true),
         opening.beyond(p) <= 0, opening.beyond(next) > 0
       else { return nil }
-      guard map.space.throughDoorways, !deferred.blocks(from: p, to: next, at: now),
+      guard opening.isOpen(in: map, plan?.mission, goingHome: goingHome),
+        !deferred.blocks(from: p, to: next, at: now),
         goingHome || (budget ?? 0) > returnSeconds + 2 * DoorTransit.allowance + 50
       else {
         return skip(opening, at: now, goingHome: goingHome)

@@ -118,6 +118,28 @@ private struct Flight {
   }
 }
 
+/// The app closes every space at its doorways. Only a confirmed area behind one opens it.
+@Test func aClosedSpaceOpensOnlyAtTheDoorwayOfAYes() throws {
+  var flight = try Flight(Rooms(opening: 1.46))
+  let door = Passage(centre: Point(0, 1, -2), forward: Point(0, 0, -1))
+  let back = Passage(centre: door.centre, forward: -door.forward)
+  let other = Passage(centre: Point(3, 1, 0), forward: Point(1, 0, 0))
+  func open(_ passage: Passage, home: Bool = false) -> Bool {
+    passage.isOpen(in: flight.rooms.volume, flight.rooms.volume.mission, goingHome: home)
+  }
+  for home in [false, true] {
+    #expect(!open(door, home: home) && !open(back, home: home) && !open(other, home: home))
+  }
+  try flight.allow(
+    AreaProposal(
+      id: "opening-1", name: "Room 2", source: .found,
+      outline: [[-0.6, -5], [0.6, -5], [0.6, -1.5], [-0.6, -1.5]], error: 0.05, floor: 0.2,
+      ceiling: 2))
+  #expect(open(door) && open(back, home: true))
+  // Out of the added room through any doorway but the way home is not part of that yes.
+  #expect(!open(back) && !open(other) && !open(other, home: true))
+}
+
 @Test func anOpeningOfTwoMetresIsAskedAndHasAWay() throws {
   var flight = try Flight(Rooms(opening: 2))
   let look = try flight.question()

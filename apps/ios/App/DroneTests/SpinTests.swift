@@ -60,8 +60,7 @@ func testBox() -> ScanMesh {
   #expect(room.drag(edge: 0, outward: .nan) == false)
   #expect(room.drag(edge: 0, outward: -4) == false)
   #expect(room.drag(edge: 0, outward: -0.5) == true)
-  room.throughDoorways = true
-  #expect(room.space.throughDoorways && room.space.outline[0].y == -1.5)
+  #expect(!room.space.throughDoorways && room.space.outline[0].y == -1.5)
   var depth = DepthView(
     time: 1, width: 20, height: 20, metres: Array(repeating: 1, count: 400), lens: testLens,
     camera: Pose(position: World(0, 1, 0), rotation: SIMD4(-sqrt(0.5), 0, 0, sqrt(0.5))),

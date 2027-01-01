@@ -112,6 +112,8 @@ struct FlightPlan: Sendable, Equatable {
   var launches = [World]()
   /// Doors a person was already asked about in this room, whatever they said.
   var asked = [World]()
+  /// The outline of every question so far, doors and plain ground alike.
+  var offered = [AreaProposal]()
 
   /// Everywhere the drone may fly.
   init(_ site: FlightSite) {

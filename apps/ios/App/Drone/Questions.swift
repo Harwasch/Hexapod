@@ -119,11 +119,12 @@ struct FlightTalk: Sendable {
 
   init(
     _ mission: Mission, _ profile: DroneProfile, property: [AreaProposal] = [], doors: Bool = false,
-    asked: [World] = []
+    asked: [World] = [], offered: [AreaProposal] = []
   ) {
     guide = MissionGuide(
       mission: mission, halfExtents: profile.halfExtents, clearance: profile.clearance,
-      property: property, surveyOpenings: doors, previouslyAsked: asked)
+      property: property, surveyOpenings: doors, previouslyAsked: asked,
+      previouslyOffered: offered)
     (halfExtents, clearance, self.property) = (profile.halfExtents, profile.clearance, property)
   }
   private let halfExtents: World
@@ -158,7 +159,11 @@ struct FlightTalk: Sendable {
     var requests = [MissionGuide.Request]()
     for event in events.changes(areas, mission: guide.mission, now: now, batteryPercent: battery) {
       if case .adjacent(let id) = event {
-        adjacent.append(id)
+        // A way through a wall needs the door survey's picture. The map alone can't tell glass.
+        switch areas.first(where: { $0.id == id })?.kind {
+        case .doorway, .gate, .gap: break
+        default: adjacent.append(id)
+        }
       } else if let request = guide.observe(event, now: now, online: online) {
         requests.append(request)
       }

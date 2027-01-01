@@ -364,4 +364,11 @@ extension Passage {
     }
     return matches.count == 1 ? matches.first : nil
   }
+
+  /// A space closed at its doorways opens only where a confirmed addition lies behind one. The way
+  /// home goes back through that same doorway.
+  func isOpen(in map: Volume, _ mission: Mission?, goingHome: Bool) -> Bool {
+    map.space.throughDoorways || addition(in: mission) != nil
+      || (goingHome && Passage(centre: centre, forward: -forward).addition(in: mission) != nil)
+  }
 }

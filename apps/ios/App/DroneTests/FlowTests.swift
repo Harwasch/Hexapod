@@ -238,6 +238,7 @@ private struct NoUDP: Neo2UDP {
   real.simulated = false
   #expect(DroneEntry.missing(real).count == FlightGuardCore.requiredProof.count)
   #expect(DroneEntry.missing(real).contains("GPS") && DroneEntry.missing(real).contains("Link loss"))
+  #expect(DroneEntry.missing(real).contains("Spin match"))
   real.proven = FlightGuardCore.requiredProof
   #expect(DroneEntry.missing(real).isEmpty)
   // A test the guard adds later needs nothing here.

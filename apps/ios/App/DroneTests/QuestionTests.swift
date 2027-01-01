@@ -13,8 +13,11 @@ final class TestMap: MissionMap, Sendable {
   let columns: Mutex<Range<Int>>
   private let beyond: Bool
   private let narrow: Bool
+  /// The map saw that the way there is a doorway.
+  private let door: Bool
   /// `narrow`: the drone would fit in the passage, but not with the wind it has to allow for.
-  init(beyond: Bool = false, narrow: Bool = false) {
+  init(beyond: Bool = false, narrow: Bool = false, door: Bool = false) {
+    self.door = door
     self.beyond = beyond
     self.narrow = narrow
     columns = Mutex(beyond ? 15..<25 : -5..<0)
@@ -25,7 +28,8 @@ final class TestMap: MissionMap, Sendable {
     let found = columns.withLock { $0 }.flatMap { x in
       (beyond ? -5..<5 : -3..<3).map { z in
         MissionCell(
-          x: x, z: z, lower: 1, upper: 2, roof: true, coverage: 0, batteryPercent: 0.1)
+          x: x, z: z, lower: 1, upper: 2, roof: true, coverage: 0, batteryPercent: 0.1,
+          passage: door ? .doorway : nil)
       }
     }
     let passage = (beyond ? 6..<15 : 6..<6).map { x in
@@ -94,7 +98,7 @@ private func testRoom() throws -> SpinRoom {
   try SpinRoom(mesh: testBox(), centre: World(0, 1.5, 0), frames: [])
 }
 
-private func rightSide() throws -> FlightPlan {
+func rightSide() throws -> FlightPlan {
   var plan = FlightPlan(.room(try testRoom()))
   let fits = plan.outline([[0.1, -1], [1.4, -1], [1.4, 1], [0.1, 1]], source: .drawn)
   #expect(fits)

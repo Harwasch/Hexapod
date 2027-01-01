@@ -31,6 +31,7 @@ public struct FlightGuardCore: Sendable {
   public static let requiredProof: Set<String> = [
     "draught", "airflow", "outline", "transition", "open-air", "gps", "slope", "wires", "sections",
     "link", "land", "link-loss", "lens", "sticks", "ring", "files", "track", "room",
+    "spin-match",
   ]
 
   /// The profile comes from the aircraft. There is no pilot preference to waive bench checks.

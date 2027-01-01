@@ -150,7 +150,6 @@ struct SpinRoom: Sendable {
   var south: PlanPoint { PlanPoint(-east.y, east.x) }
   let floor, ceiling: Double
   private(set) var limits: [Double]  // north, east, south, west, signed outwards
-  var throughDoorways = false
 
   init(mesh: ScanMesh, centre: World, frames: [SpinScan.Keyframe]) throws {
     guard !mesh.faces.isEmpty, mesh.faces.count <= 4_000_000, mesh.vertices.count <= 2_000_000,
@@ -205,12 +204,13 @@ struct SpinRoom: Sendable {
   /// No higher than the room, nor the 120 m allowed above the ground.
   var flightCeiling: Double { min(ceiling, floor + 120) }
 
+  /// Closed at every doorway. Only a yes to the question in flight opens one.
   var space: ScanSpace {
     let l = limits
     let corners = [(-l[3], -l[0]), (l[1], -l[0]), (l[1], l[2]), (-l[3], l[2])]
     return ScanSpace(
       outline: corners.map { east * $0.0 + south * $0.1 }, floor: floor,
-      ceiling: ceiling, throughDoorways: throughDoorways)
+      ceiling: ceiling, throughDoorways: false)
   }
 
   @discardableResult mutating func drag(edge: Int, outward: Double) -> Bool {

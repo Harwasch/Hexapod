@@ -359,7 +359,7 @@ actor DroneMission {
     talk = FlightTalk(
       mission, profile,
       property: plan?.site.held.filter { $0.source == .parcel } ?? [], doors: doors != nil,
-      asked: plan?.asked ?? [])
+      asked: plan?.asked ?? [], offered: plan?.offered ?? [])
     return true
   }
 
@@ -1050,5 +1050,6 @@ actor DroneMission {
       after: guide.mission, next: left.next, added: guide.added, site: plan.site,
       leg: display.flow.leg, launch: first, without: carry)
     display.next?.asked = guide.askedThresholds
+    display.next?.offered = guide.askedPlaces
   }
 }
