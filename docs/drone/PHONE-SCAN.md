@@ -1,8 +1,85 @@
 # Opening phone scan · Swift simulation
 
-**No measured launch yet.** Both phone types captured distances in all 54 scenes.
+**Owner decision, 2027-01-01 17:08 UTC.** The person confirms the column. The phone can object. Measurement-based launch clearance is retired. The narrowest home sweep needed 67.658 cm (about 68 cm) on each side. Only 83 of 1,051,104 cells had even one complete view at zero added pose error. Both phone types captured distances in all 54 earlier scenes.
 Neither proved a complete shaft. Fixing the map also removed six simulated launches.
 The tracker and the map have separate vetoes.
+
+## How much air the guard needs
+
+[Instrumented guard](../../tools/drone/phone-scan/column.py), default harness and legacy tracker input to get as far as a request. Homes 1–8, factory and ranch 1–18. Deduplicate repeated evaluations at the same tick. Keep the full 132 cm launch, separate from short velocity stops. Only 8/8, 2/18 and 17/18 seeds reached this call. All heights below are above the placed aircraft centre, 3.2 cm above the surface.
+
+The level half-body is 9.05 × 3.2 × 8.85 cm. With yaw and tilt the trace gives 13.06 horizontally and 5.72–5.99 vertically. Add 8 cm on every face, the time-dependent position and stopping uncertainty U and drift D. The vertical telemetry discrepancy was zero. Side H is the measured half-width in both axes. Top T includes origin offset and upper cap. The final prism rounds out around **all** requests, including horizontal displacement. Extremes in different columns need not coincide.
+
+| Site / mode | Calls | U / D, cm | H / T, cm | Prism H / T | Cells with even one witness / air cells | Tolerable additional error, cm | Obtained pose | Pixel / scale / range bias / focal / model, cm |
+| --- | ---: | --- | --- | --- | ---: | --- | --- | --- |
+| Homes depth | 1,251 | 46.6–91.5 / 0–0.58 | 67.7–112.6 / 193–239 | 114 / 239 | 0 / 30,720 | none | unknown | .053 / 5.77 / 4.49 / 4.49 / 6 |
+| Factory depth | 62 | 56.4–225.3 / 0–9.57 | 77.8–246.3 / 204–372 | 249 / 373 | 61 / 437,184 | 0–3.0 for those 61 | unknown | .053 / 10.26 / 6.84 / 6.84 / 6 |
+| Ranch depth | 2,919 | 49.5–252.0 / 0–4.08 | 70.6–273.1 / 193–397 | 277 / 397 | 22 / 583,200 | 0–1.6 for those 22 | unknown | .053 / 11.15 / 7.31 / 7.31 / 6 |
+| Pictures, same three sites | same geometry | same | same | same | 0 / 1,051,104 | ineligible | unknown | .053 / unverified / — / same / ≥22 |
+
+Geometry and counts are measured in simulation. Last column gives separate scales for comparison. Pixel is an assumed ½ px per axis at 150 cm and f=1414. Model is the two-sigma range deduction at that distance. Shared worst cases assume 2% scale from pad, 1% depth bias and 1% focal. With H and T in metres, use 2√(2H²+T²) cm and (√((1.25+√2H)²+T²)+.718)/.99 cm for each sensor term on a level walk. These triangle bounds ignore partial cancellation against the tap. Focal acts transversely, range along the ray. Their worst projections and the longest lever need not coincide. Pixel and model already enter the fit. Do not add the row as a pose estimate.
+
+[Cell audit](../../tools/drone/phone-scan/Native.swift) saves x y z, maximum allowed error in mm and view per cell in `cells-mm.txt` (−1 means none even at zero). This optimistic test ignores endpoint vetoes and the existing 27.8 cm map restriction. Even the **least** shortfall over individual requests was 1,200 / 1,452 / 1,200 cells. Placement supported only 384/2,048, 756/19,008 and 863/23,328 columns. At physical poses the counts with a witness were 0 / 68 / 23. With perfect dense depth to 5 m they rose to 9,749 / 27,879 / 45,288. A single missing pixel vetoes the entire projected cube. The assumed 5% dropout and limited angles dominate. No finite pose improvement fixes those holes.
+
+### Native fit
+
+The native [joint solve](../../apps/ios/App/Drone/SpinFit.swift) eliminates landmarks, fixes placement and keeps translation/yaw cross terms. Assume known gravity, 1 cm/axis and 0.2° AR increments per ½ s, 2% depth sigma. Reserve whole tracks and every fifth exposure including its AR observation. Require 24 independent matches in five regions per validation link, connection to placement and a reserved exposure. Reject conflicts. Use the larger of the worst held-out link mean and 3.7√trace(JCJᵀ), plus linearisation and full shared errors. This is a conditional 99% four-parameter Gaussian model per view. No hardware calibration is supplied.
+
+On the textured 2 m control, measured covariance term 2.15–2.50 cm, held-out 0.10–0.32, linearisation <0.001, worst scale 5.43 and worst focal and depth 5.98–6.03 each gave **19.58–19.97 cm** over the local test box (±1 m, −1 to +2.32). It cannot certify larger guard boxes. Twenty textures gave 100 accepted views each for clean, 1% and 2% AR scale, drift, 1% focal, 1% range and combined faults. Zero outside / 700, maximum 0.210 times stated. These are the original camera-origin attacks. The pad-origin rerun was cancelled and has no result. Native luma registration in seed 1 at each site gave zero bounds in 105 views. A wrong picture at closure, 32 cm slipped closure or slipped reserved picture each yielded zero bounds. Repeated views share a target. This test cannot establish field calibration.
+
+### Is 11 cm physical?
+
+No. With disparity d=fB/Z, one pixel costs approximately Z²/(fB). At 75 cm and 30 cm span this is 1.33 mm. Eleven 1920×1440 frames of an integer-shifted textured plane with ±3 luma noise, known poses and no depth gave the following production matcher results. Each entry is number of raw estimates / largest absolute error in cm.
+
+| Plane | 30 cm | 60 cm | 125 cm |
+| --- | ---: | ---: | ---: |
+| 75 cm | 2,297 / 0.27 | 3,500 / 0.25 | 41 / 0.06 |
+| 2 m | 7,396 / 1.54 | 6,785 / 1.70 | 4,539 / 0.95 |
+| 3 m | 8,375 / 5.97 | 8,828 / 6.45 | 4,746 / 1.10 |
+| Plain, each range | 0 | 0 | 0 |
+
+Independent full-row matching across the span lost all near tracks at 125 cm. The sliding matcher still sees shorter pairs. The 4.5% + √2 × 2% sigma floor is an assumption protecting against shared errors. A plane cannot test wrong surfaces or recover metric scale. Keep it and the picture-only veto.
+
+
+## Earlier unconditional owner clearance experiment · simulation only
+
+[Staging](../../tools/drone/phone-scan/owner.py) modifies disposable copies only with explicit `--confirm`. Remove all phone free votes. If no objection, a vertical lift may use the claim only inside the traced prism and only to 132 cm of centre travel. Upper cap covers the hull at that height. The pad still needs support. No mark, obstacle, boundary or lost evidence page is waived. No free cell is written.
+
+One [15 s path](../../tools/drone/phone-scan/Hand.swift) starting at the pad winds five times at 20 cm radius, rising 132 cm, phone face horizontal. Assume a centred 150 × 70 × 8 mm phone, no hand credit. Subtract the initial offset. Bound the remaining simulated drift, corner yaw and 2% scale by 3.90 cm at worst. At 100 Hz count a touch only if the reported centre stays inside the cell expanded by the half-body and shrunk by this error. Even a guaranteed intersection leaves the rest of the voxel unknown. Coordinates of all other cells are in `untouched.txt`. Above the path and beyond its narrow central band remain uncovered.
+
+| Site | Actual touches | Guaranteed touches / air cells | Uncovered | Depth / pictures / legacy tracker launches |
+| --- | ---: | ---: | ---: | --- |
+| Homes 1–8 | 800 | 556 / 30,720 | 30,164 | 0 / 0 / 0 |
+| Factory 1–18 | 1,944 | 1,177 / 437,184 | 436,007 | 0 / 0 / 0 |
+| Ranch 1–18 | 1,800 | 1,266 / 583,200 | 581,934 | 0 / 0 / 0 |
+
+Even the smallest individual examples left 1,133/1,200, 1,393/1,452 and 1,131/1,200 untouched. The 60 s trials used the existing 480×270 / 96×54 simulated walk and upward pictures. The pass vetoed two homes with depth and none with pictures. Neither measured mode reached a launch sweep. Pictures failed to seed landmarks in all factory and ranch runs. Legacy tracking with the same depth pass ended 21 grounded, 12 blocked and 11 `noDraughtStop`. An exposed path has infinite stop reserve under the profile's positive residual wind. All stopped at 10.30 s with zero coverage and no contact. There was no onward flight to score.
+
+[Objection trial](../../tools/drone/phone-scan/Pass.swift), 40 synthetic placements per box proxy in the central column. Sample at 2 Hz until phone contact. Require a ray intersecting that object and a return or warning within 4 cm. Any objection also counts unrelated vetoes in the 70 cm half-width, 190 cm high test window.
+
+| Object | Depth found / missed | Pictures found / missed | Any picture veto | Phone hits | Aircraft hits if ignored |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Lamp | 40 / 0 | 0 / 40 | 21 | 32 | 10 |
+| Shelf edge 18 mm | 39 / 1 | 0 / 40 | 25 | 12 | 13 |
+| Open door | 40 / 0 | 4 / 36 | 26 | 27 | 13 |
+| Branch | 39 / 1 | 2 / 38 | 30 | 12 | 11 |
+| Cord 8 mm | 39 / 1 | 2 / 38 | 32 | 6 | 9 |
+| Pole 35 mm | 40 / 0 | 0 / 40 | 24 | 16 | 5 |
+| Glass shelf | 20 / 20 | 0 / 40 | 24 | 25 | 19 |
+
+Half the glass transmitted everything. The other half retained 5% contrast and 35% depth returns. These are assumptions. The phone itself hit 130/280 objects. With all objections ignored, a separate calm, level 10 ms ascent model made 80 contacts 17.9–114.9 cm above the starting centre at 0.336–0.600 m/s. Translational energy 0.009–0.029 J uses [DJI's 160 g transceiver configuration](https://www.dji.com/uk/neo-2/specs?set_region=GB), excluding rotor energy. At most 19/80 entered even the forward frustum 120 ms early. No inference of detection or braking. Ten contacts survived every depth objection, all invisible glass. Of these, one also missed the phone body. Pictures left 23 contacts without a veto, seven also missing the body. **This experiment does not establish a safe confirmation.**
+
+## Fixed touches
+
+[Replay](../../tools/drone/phone-scan/Touches.swift) freezes the historical free-origin filter at `165ab6ec4` before changing scans. Use the 16 existing recordings (fl 33–40 and fl2 1–8), no new reserved flights. Replay recorded aircraft depth and warnings unchanged. Opening warnings and mesh can only obstruct. Test a 1 mm upward sweep at every colliding 4 cm lattice origin. Add wall-coloured 35 mm legs, 8 mm cords and glass panels on the quarter-path samples and 18 cm beside them. Recorded aircraft observations remain blind to insertions.
+
+| Opening | Historical / added per margin | +8 cm | +16 cm | +20 cm | +24 cm |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Depth | 344,316 / 244,764 | 0 | 0 | 0 | 0 |
+| Pictures | 344,316 / 244,764 | 0 | 0 | 0 | 0 |
+| None | 344,316 / 244,764 | 0 | 0 | 0 | 0 |
+
+No allowed touch to list. No tested centre was free in the new map. These refusals give no evidence of object recognition. Any acceptance prints recording, mode, margin, object and origin.
 
 ## Why the old starts worked
 
@@ -125,7 +202,7 @@ had neither error. These are nominal two-sigma intervals, never hard bounds.
 The map rejects phone stereo alone for air and pad support even if future profiles
 certify scale. Keep the returns for geometry, conflicts and planning.
 
-## Error at the pad
+## Error at the pad in the earlier 480-wide replay
 
 Support uses the tap alone. Require returns well inside four quadrants of an
 18–35 cm ring, consistent heights and three samples per column within 4 cm
@@ -162,7 +239,7 @@ biases, tilt, approach and outliers. No forecast confers permission.
 | Factory + depth  | 6.53 |     8.91 |   8.55 |  8.22 |              2.99 |
 
 At native f=1414 (1920×1440), the same last column is 9.41/0.75/9.45/1.25 cm.
-Read actual intrinsics. The phone adapter currently samples 480-wide luma and
+Read actual intrinsics. The updated phone adapter retains up to 1920×1440 luma and
 optional aligned scene depth, e.g. 256×192. A longer chord helps depth, while
 losing loop closure costs pose accuracy. Do not use forecast values as bounds.
 
@@ -262,6 +339,26 @@ Prior factory traces suggest the following next observations.
 | 17         | All 57 requests missed the 4 cm gate at 4.201–4.964 cm. Re-seat, retap close and repeat the placement pass.                                  |
 
 ## Reproduce on four cloud CPUs
+
+Use Swift 6.2, full git history, Python 3.12 with NumPy, Pillow and PyAV. Set OUT to a new absolute folder and PHONE_TOUCH to the historical depth-x folder containing fl and fl2. Run one unit at a time.
+
+```sh
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 SWIFT_DETERMINISTIC_HASHING=1
+export PHONE_ORIGINS="$OUT/origins"
+python3 tools/drone/phone-scan/column.py "$OUT/guard" --jobs 4
+PHONE_GUARD="$OUT/guard" PHONE_HAND="$OUT/guard" PHONE_NATIVE=0 PHONE_WALL=1 \
+  bash tools/drone/phone-scan/run.sh --filter 'nativeGaps|passCells|stereoPhysics'
+python3 tools/drone/phone-scan/column_report.py "$OUT/guard"
+PHONE_OBJECTS=1 bash tools/drone/phone-scan/run.sh --filter 'confirmationIsLimited|objectionAudit'
+python3 tools/drone/phone-scan/column.py "$OUT/measured" --confirm "$OUT/guard" --mode measured --jobs 4 --seconds 60
+for mode in pictures control; do
+  python3 tools/drone/phone-scan/column.py "$OUT/$mode" --confirm "$OUT/guard" --mode "$mode" --jobs 4 --seconds 60 --reuse "$OUT/measured"
+done
+bash tools/drone/phone-scan/freeze.sh
+bash tools/drone/phone-scan/run.sh --filter fixedTouches
+```
+
+### Earlier trials
 
 Swift 6.2, Python 3.12 with NumPy, Pillow and PyAV, full git history, fresh output folders.
 Parked batch runs return nonzero. The paired run can be split by seed and `--only before`
