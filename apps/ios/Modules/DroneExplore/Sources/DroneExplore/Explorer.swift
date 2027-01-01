@@ -433,7 +433,7 @@ public actor DroneExplorer: DroneExploring {
 
   private func headHome(_ reason: String) {
     if !returning {
-      parallax.active = nil
+      parallax.finish(at: lastTime, reason: reason)
       returnReason = reason
       endSearch()
       returning = true
@@ -446,6 +446,7 @@ public actor DroneExplorer: DroneExploring {
 
   private func land(_ reason: String) -> FlightWish {
     // The pinned recorder exposes padWaitReason throughout the land phase.
+    parallax.finish(at: lastTime, reason: reason)
     if !landing { padWaitReason = reason }
     pendingLanding = false
     landing = true
@@ -468,7 +469,7 @@ public actor DroneExplorer: DroneExploring {
   }
 
   private func deferStation(_ view: Viewpoint, reason: String, now: Double) {
-    parallax.active = nil
+    parallax.finish(at: now, reason: reason)
     deferredStations.append((view.position, path.first, now + 20))
     searchReason = reason
     target = nil
@@ -522,6 +523,7 @@ public actor DroneExplorer: DroneExploring {
       if pass != nil { pass?.returning = true } else { headHome("guard battery") }
     default: break
     }
+    if photographing && sentMove && reason == .explorer { parallax.granted(at: time) }
     recordRefusal(reason, at: time)
     response.observe(reason, at: time)
     if reason != .explorer {
@@ -626,7 +628,8 @@ public actor DroneExplorer: DroneExploring {
     // Do not interrupt loss recovery, a passage or any landing obligation.
     // The new bearing has its own clock and cannot reset survey progress.
     if !returning, !mandatoryReturn, !pendingLanding, !positioning, !inspectingPad, !widening,
-      !photographing, !padPass.active, transit == nil, crossed.isEmpty, pass == nil, levelUntil == 0,
+      !photographing, parallax.active == nil, !parallax.cooling(at: now), !padPass.active,
+      transit == nil, crossed.isEmpty, pass == nil, levelUntil == 0,
       reacquireUntil == 0, (budget ?? 0) > returnSeconds + 70,
       t.flight == .flying, t.motorsOn == true, pose.source == .camera,
       let look = closeLook.request(
@@ -662,7 +665,7 @@ public actor DroneExplorer: DroneExploring {
       wish, pose: pose, telemetry: t, now: now, profile: profile, map: survey.volume)
     if let crossing {
       photographing = false
-      parallax.active = nil
+      parallax.finish(at: now, reason: "passage")
       wish = crossing
       if wish.phase == .land || wish.phase == .hover { return wish }
     }
@@ -768,9 +771,11 @@ public actor DroneExplorer: DroneExploring {
         // during a turn is optional, so finish the bearing without it.
         if path.isEmpty {
           turnOnly = true
-        } else {
+        } else if !parallax.began {
           deferStation(view, reason: "settle timeout", now: now)
         }
+        // A brief inability to settle after an accepted start is not a
+        // veto of the destination. Keep the target and re-prove the stop.
       } else if drift.expired {
         // Preserve mandatory returns and their stall clocks.
         if pass != nil { pass?.returning = true } else { headHome("settle timeout") }
@@ -822,6 +827,7 @@ public actor DroneExplorer: DroneExploring {
     let path: [Point]
     let back: [Point]
     let slow: Bool
+    var relocation: ParallaxLeg?
   }
 
   /// A failed search must leave the active return leg intact.
@@ -838,8 +844,14 @@ public actor DroneExplorer: DroneExploring {
     let sweep = BrakeSweep(
       pose: pose, telemetry: t, profile: profile, launch: map.launch, now: now)
     if trackerAware && pose.camera != nil && sweep == nil { return nil }
-    // Try a settling approach on fresh telemetry if cruise does not fit.
+    // A relocation is also a leg. Commit just the first priced segment,
+    // then look for a photographic pair from the newly reached position.
+    let relocating = trackerAware && !returning && !pendingLanding && crossed.isEmpty
+      && pose.camera != nil && t.attitude?.sane == true && t.gimbalPitch != nil
+      && pose.forApproach(at: now) && remaining > returnSeconds + 70
     for slow in [false, true] {
+      let cruise = slow ? 0.10 : 0.20
+      let price = relocating ? sweep.map { parallax.spread.price($0, speed: cruise) } : nil
       let settled = pose.sweepBound(
         age: slow ? age : max(0.16, age), speed: slow ? 0.05 : 0.1,
         braking: profile.fullStick?.braking ?? 0, wind: profile.wind)
@@ -850,7 +862,9 @@ public actor DroneExplorer: DroneExploring {
         guard stopping.sane else { return nil }
         for axis in 0..<3 { station[axis] = max(station[axis], stopping[axis]) }
       }
-      station = clearance.required(over: station)
+      if let price {
+        for i in 0..<3 { station[i] = max(station[i], price.box[i]) }
+      }
       let routes = Routes(map: map, box: station, from: p, home: home)
       guard let next = routes.best(
         survey: survey, visited: visited, returnPath: routeHome,
@@ -870,12 +884,30 @@ public actor DroneExplorer: DroneExploring {
             failedNodes.allSatisfy({ ($0 - node).length > 0.105 })
           else { return false }
           let aim = node - p
+          if let price {
+            return !parallax.opposes(aim, at: now)
+              && price.permits(from: p, to: node, in: map)
+              && sweep.speed(along: aim / aim.length, request: cruise, in: map) >= cruise
+              && FlightBudget.canSurvey(
+                remaining: remaining, returnSeconds: returnSeconds,
+                detour: aim.length / cruise + 2)
+          }
           return sweep.speed(along: aim / aim.length, request: slow ? 0.05 : 0.1, in: map) > 0
         })
       else { continue }
       let leg = routes.path(to: next.position)
       guard !leg.isEmpty else { continue }
       let back = map.clear(p, home, station) ? [p, home] : [p] + routeHome
+      if let price, let camera = pose.camera,
+        let first = leg.first(where: { ($0 - p).length >= 0.105 })
+      {
+        let front = Point(sin(camera.yaw), 0, -cos(camera.yaw))
+        let move = ParallaxLeg(
+          start: p, end: first, aim: first + front * 2, pitch: 0, speed: cruise,
+          score: next.score, samples: [], corridor: price)
+        let view = Viewpoint(position: first, yaw: camera.yaw, pitch: 0, score: next.score)
+        return StationPlan(view: view, path: [first], back: back, slow: slow, relocation: move)
+      }
       if pendingLanding {
         // A previous return quote alone cannot justify leaving again.
         let retrace = Array(leg.reversed()) + back
@@ -888,7 +920,7 @@ public actor DroneExplorer: DroneExploring {
   }
 
   private func accept(_ plan: StationPlan) {
-    parallax.active = nil
+    parallax.finish(at: lastTime, reason: "return interrupted")
     endSearch()
     widening = false
     path = plan.path
@@ -896,6 +928,11 @@ public actor DroneExplorer: DroneExploring {
     guidance.arcStart = nil
     target = plan.view
     routeHome = plan.back
+    if let relocation = plan.relocation {
+      parallax.commit(relocation, now: lastTime)
+      drift = DriftControl()
+      sinceProgress = lastTime
+    }
   }
 
   /// FlightGuard can begin descent on the first LAND. Its reason alone
@@ -971,19 +1008,27 @@ public actor DroneExplorer: DroneExploring {
     if paired, let camera = pose.camera, let back = routeHome.first {
       if let leg = parallax.active {
         parallax.observe(camera: camera, picture: pose.time, lens: profile.lens)
-        if (p - leg.end).length < ParallaxLeg.arrival {
-          parallax.finish()
+        let delta = leg.end - p
+        let left = (delta * leg.axis).sum()
+        let lateral = (delta - leg.axis * left).length
+        if left <= ParallaxLeg.arrival && lateral < ParallaxLeg.arrival {
+          parallax.finish(at: now)
           visited.append(p)
           path = []
           target = nil
           closest = .infinity
           sinceProgress = now
-        } else if !map.clear(p, leg.end, surveyBox) || !map.clear(leg.end, p, surveyBox)
-          || now - sinceProgress > 6
-        {
-          if let target { deferStation(target, reason: "baseline interrupted", now: now) }
-          parallax.active = nil
+        } else if !leg.stillOpen(in: map) {
+          if let target { deferStation(target, reason: "corridor closed", now: now) }
+          return .init(phase: .hover)
         }
+      }
+      // A fresh bearing can be better than immediately flying back over
+      // the same baseline. This pause also separates a failed start from
+      // the optional pad manoeuvre.
+      if parallax.cooling(at: now) {
+        sinceProgress = now
+        return .init(phase: .hover)
       }
       if path.isEmpty {
         // A transit station is a place to begin the next pair, never
@@ -999,7 +1044,7 @@ public actor DroneExplorer: DroneExploring {
           excluded: deferredStations.map(\.position) + deferredStations.compactMap(\.node))
         {
           endSearch()
-          parallax.active = leg
+          parallax.commit(leg, now: now)
           parallax.observe(camera: camera, picture: pose.time, lens: profile.lens)
           path = [leg.end]
           target = .init(position: leg.end, yaw: camera.yaw, pitch: leg.pitch, score: leg.score)
@@ -1021,24 +1066,34 @@ public actor DroneExplorer: DroneExploring {
           closest = distance
           sinceProgress = now
         }
-        guard distance >= ParallaxLeg.arrival else { return .init(phase: .hover) }
-        let axis = leg.end - leg.start
-        let direction = axis / axis.length
-        let along = (delta * direction).sum()
-        guard along > 0, (delta - direction * along).length < ParallaxLeg.arrival,
-          map.clear(p, p + direction * along, surveyBox)
-        else {
-          if let target { deferStation(target, reason: "baseline drift", now: now) }
-          return .init(phase: .hover)
-        }
         photographing = true
-        let speed = min(leg.speed, 1.45 * along)
+        // Capture the first oblique before spending the priced baseline.
+        if !parallax.began, let pitch = t.gimbalPitch, abs(pitch - leg.pitch) > 0.035 {
+          if now - parallax.offered > 3 {
+            if let target { deferStation(target, reason: "pitch unavailable", now: now) }
+            return .init(phase: .hover)
+          }
+          return .init(phase: .hover, gimbalPitch: leg.pitch)
+        }
+        // A small cross-track error should neither abandon the target
+        // nor command a U-turn. Finish on the normal plane of the leg.
+        let along = (delta * leg.axis).sum()
+        let correction = delta - leg.axis * along
+        let track = leg.axis * max(0, along) + correction
+        guard track.length > 0 else { return .init(phase: .hover) }
+        let direction = correction.length < ParallaxLeg.arrival ? leg.axis : track / track.length
+        let speed = min(leg.speed, 1.45 * track.length)
         return .init(
           phase: .explore, velocity: direction * speed,
           turn: leg.steering(from: camera.position, yaw: camera.yaw), gimbalPitch: leg.pitch)
       }
     } else if parallax.active != nil {
-      parallax.active = nil
+      if !returning && !mandatoryReturn && !pendingLanding && remaining > returnSeconds + 70 {
+        // A missing controller packet or camera measurement is a hold.
+        // Recovery and reserve decisions still run before this method.
+        return .init(phase: .hover)
+      }
+      parallax.finish(at: now, reason: "survey unavailable")
       path = []
       target = nil
     }
@@ -1115,6 +1170,7 @@ public actor DroneExplorer: DroneExploring {
       let live = BrakeSweep(pose: pose, telemetry: t, profile: profile, launch: map.launch, now: now)
     {
       clearance.sample(live.hoverBox, picture: pose.time)
+      parallax.spread.observe(live, picture: pose.time)
     }
     let surveyBox = clearance.required(over: box)
     if started == nil {
@@ -1310,11 +1366,13 @@ public actor DroneExplorer: DroneExploring {
       inspectingPad = true
       return inspectPad(map, pose: pose, body: body, profile: profile, telemetry: t, now: now)
     }
+    // Keep the checked retreat for an actual closing hover place.
+    // Station scores and leg prices do not use the flight-wide histogram.
     if !returning && !pendingLanding && crossed.isEmpty && !inspectingPad,
       pose.forApproach(at: now), pose.camera != nil, remaining > returnSeconds + 70,
       let back = routeHome.first
     {
-      if !widening, !padPass.active,
+      if parallax.active == nil, !widening, !padPass.active,
         let wider = clearance.retreat(from: p, toward: back, in: map, now: now),
         FlightBudget.canSurvey(
           remaining: remaining, returnSeconds: returnSeconds,
@@ -1334,7 +1392,7 @@ public actor DroneExplorer: DroneExploring {
     }
     if let step = photograph(
       pose: pose, packet: t, now: now, profile: profile, survey: survey,
-      surveyBox: surveyBox, remaining: remaining)
+      surveyBox: box, remaining: remaining)
     {
       return step
     }
@@ -1513,6 +1571,7 @@ public actor DroneExplorer: DroneExploring {
           profile: profile, remaining: remaining)
         {
           accept(plan)
+          if plan.relocation != nil { return hover }
         } else if canLook {
           if searchUntil == 0 { searchUntil = now + 8 }
           if now < searchUntil {

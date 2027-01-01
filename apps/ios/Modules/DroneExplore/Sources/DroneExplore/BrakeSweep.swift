@@ -62,6 +62,19 @@ struct BrakeSweep {
     return box(speed: probe, horizontal: 0, drift: drift) + Point(0, 0.001, 0)
   }
 
+  /// Bound both the horizontal sweep and the hover probe made if
+  /// commanded to brake anywhere on the leg. While moving, the latter
+  /// sees the full horizontal speed as cross drift. Take the larger
+  /// envelope on each axis, including the probe's upward millimetre.
+  func motion(at speed: Double) -> MotionPrice {
+    let travel = stop(speed)
+    let stopping = stop(max(momentum, speed))
+    let spread = travel * sin(0.15 + 0.1 * reaction)
+    let span = max(stopping, stop(momentum) + spread)
+    let half = hull + Point(repeating: radius(speed)) + Point(span, stopping + 0.001, span)
+    return MotionPrice(box: half, stop: travel)
+  }
+
   /// Before ranking destinations the bearing is unknown. Price the maximum
   /// heading spread, then check the actual direction again before moving.
   func stationBox(speed: Double) -> Point {

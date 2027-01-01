@@ -83,15 +83,17 @@ private func launchStep(_ explorer: isolated DroneExplorer) throws {
     profile: SimulatedWorld.profile, resume: nil)
   let body = SimulatedWorld.pose(at: centre, yaw: 0)
   var first: FlightWish?
-  for i in 0...245 {
+  var pitch = 0.0
+  for i in 0...270 {
     let time = Double(i) / 10
     let pose = PoseEstimate(
       time: time, state: .locked, body: body, camera: body, velocity: .zero,
       error: 0.025, confidence: 0.92, velocityError: 0.08)
     let t = Telemetry(
       receivedAt: time, flight: .flying, motorsOn: true, batteryPercent: 94,
-      height: 1.2, velocity: .zero, attitude: .zero, gimbalPitch: 0)
+      height: 1.2, velocity: .zero, attitude: .zero, gimbalPitch: pitch)
     let wish = explorer.wish(pose: pose, telemetry: t, now: time)
+    pitch = wish.gimbalPitch ?? pitch
     if i > 210, wish.velocity.length > 0 || wish.turn != 0 {
       first = wish
       break
@@ -110,8 +112,9 @@ private func launchStep(_ explorer: isolated DroneExplorer) throws {
   let point = Point(0, 0, -2)
   let end = Point(0.6, 0, 0)
   let lens = SimulatedWorld.lens
-  planner.active = ParallaxLeg(
-    start: .zero, end: end, aim: point, pitch: 0, speed: 0.2, score: 1, samples: [point])
+  planner.commit(ParallaxLeg(
+    start: .zero, end: end, aim: point, pitch: 0, speed: 0.2, score: 1, samples: [point],
+    corridor: MotionPrice(box: Point(repeating: 0.80), stop: 0.1)), now: 0)
   planner.observe(camera: SimulatedWorld.pose(at: .zero, yaw: 0), picture: 1, lens: lens)
   planner.observe(camera: SimulatedWorld.pose(at: .zero, yaw: 0.4), picture: 2, lens: lens)
   planner.observe(camera: SimulatedWorld.pose(at: end, yaw: 0), picture: 2, lens: lens)
