@@ -226,6 +226,7 @@ private final class Pending {
 private struct Outcome: Encodable {
   var ceiling: String?
   var reachable: ReachScore.Report?
+  var blur: PairBlur.Report?
   var tourRoute: String?
   var cameraPixels, shots, tourViews, tourVisited: Int?
   var tourEnd: String?
@@ -262,6 +263,7 @@ final class LossFlight {
   private var history: TourHistory?
   private var scoringMission: Mission?
   private var scored = [Pose]()
+  private var motion = PairBlur.Capture()
   private var sealedCells: Int?
   private var reserveReturn = false
   private var shots = 0
@@ -826,6 +828,9 @@ final class LossFlight {
     var truncated = false
     for i in 0..<(limit * 20 + 3) {
       try direction?.checkpoint(i)
+      if scoringMission != nil {
+        motion.tick(snapshot.state.truth, scored: snapshot.state.flight == .flying && i % 5 == 0)
+      }
       if direction != nil && snapshot.state.flight == .flying && i % 5 == 0 {
         if surface == nil { surface = Surface(site.unoccupied) }
         if scoringMission != nil { scored.append(snapshot.state.truth.camera) }
@@ -884,7 +889,11 @@ final class LossFlight {
       delivery: mode.rawValue)
     if let scoringMission {
       let mask = try ReachScore(site.unoccupied, mission: scoringMission)
-      outcome.reachable = mask.score(scored, ceiling: ceiling?.label)
+      guard motion.samples.count == scored.count else { throw DroneFailure.refused("Missing motion") }
+      let blur = PairBlur(motion.samples)
+      outcome.reachable = mask.score(scored, ceiling: ceiling?.label, blur: blur)
+      outcome.blur = blur.report
+      try encoder.encode(motion.samples).write(to: URL(fileURLWithPath: directory + "/score-motion.json"))
       try encoder.encode(scored).write(to: URL(fileURLWithPath: directory + "/score-poses.json"))
     }
     #if SORTIE_GUIDED

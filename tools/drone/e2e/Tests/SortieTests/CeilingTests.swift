@@ -274,3 +274,42 @@ func ceilingDistanceSplitPreservesAllOtherFields(_ arm: Ceiling) throws {
   #expect(change(d) == expected)
   #expect(!arm.standIn && !arm.fix && !arm.depth)
 }
+
+@Test func ceilingBlurAuditsTheScoredPairWithoutSelectingAnother() throws {
+  let site = try Site("home", seed: 3)
+  let area = try #require(site.lot.confirmedByPersonPress(shown: site.lot, at: 0))
+  let mission = Mission(scan: [area], mayFly: [area], heightLimit: site.world.space.ceiling)
+  let mask = try ReachScore(site.world, mission: mission)
+  let poses = [-0.4, 0.4].map { SimulatedWorld.pose(at: [$0, 1.3, 0], yaw: 0, pitch: -1.48) }
+  let cameras = poses + poses
+  let still = PairBlur.Motion(velocity: .zero, angular: 0)
+  let fast = PairBlur.Motion(velocity: .zero, angular: 0.5)
+  let original = mask.score(cameras, ceiling: nil)
+  for samples in [[fast, still, still, still], [still, fast, still, still]] {
+    let audit = PairBlur(samples)
+    let after = mask.score(cameras, ceiling: nil, blur: audit)
+    #expect(after.home.surface.score == original.home.surface.score)
+    #expect(after.room.coarse.score == original.room.coarse.score)
+    #expect(after.home.close.score == original.home.close.score)
+    let a = audit.report.home
+    #expect(a.surface.pairs > 0 && a.surface.daylight == 0)
+    #expect(a.coarse.pairs == Int(after.home.coarse.seen) && a.coarse.daylight == 0)
+    #expect(a.close.pairs == Int(after.home.close.seen) && a.close.daylight == 0)
+  }
+  let slow = PairBlur.Motion(velocity: .zero, angular: 0.03)
+  let audit = PairBlur([slow, still])
+  _ = mask.score(poses, ceiling: nil, blur: audit)
+  let room = audit.report.room.surface
+  #expect(room.pairs > 0 && room.dim == 0 && room.room == room.pairs && room.daylight == room.pairs)
+}
+
+@Test func ceilingBlurUsesOpticalDepthWrappedTurnAndStrictLimit() {
+  let audit = PairBlur([.init(velocity: [0.5, 0, 2], angular: 0)])
+  audit.frame(0, camera: SimulatedWorld.pose(at: .zero, yaw: 0))
+  #expect(audit.pixelsPerSecond(2) == 528)
+  var count = PairBlur.Count()
+  for rate in [30.0, 120, 800] { count.record(rate) }
+  #expect(count.dim == 0 && count.room == 1 && count.daylight == 2)
+  let wrapped = PairBlur.Motion.rate(yaw: 2 * .pi - 0.003, pitch: 0.004, dt: 0.05)
+  #expect(abs(wrapped - 0.1) < 1e-12)
+}

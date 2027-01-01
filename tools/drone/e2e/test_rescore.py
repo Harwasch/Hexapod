@@ -101,3 +101,42 @@ def test_replay_rejects_crashes_even_with_an_outcome(tmp_path):
     (tmp_path / "exit").write_text("-6\n")
     with pytest.raises(ValueError, match="INVALID"):
         rescore.payload(tmp_path)
+
+
+def test_motion_uses_previous_tick_and_requires_the_actual_rate(tmp_path):
+    rows = [
+        {
+            "i": i,
+            "time": 0.25 + 0.05 * i,
+            "flight": "flying" if i == 5 else "grounded",
+            "action": "none",
+            "sticks": {"turn": 0},
+            "cameraPitch": 0.004 if i == 5 else 0,
+            "trueYaw": math.pi - 0.003 if i == 5 else -math.pi,
+            "truth": [0, 0.06, 0],
+            "rate": [0.2, 0, 0],
+        }
+        for i in range(6)
+    ]
+    path = tmp_path / "ticks.jsonl"
+    path.write_text("".join(json.dumps(t) + "\n" for t in rows))
+    outcome = {"requestedSeconds": 1, "time": 0.5}
+    frames = rescore.cameras(tmp_path, outcome)
+    (motion,) = rescore.scored_motion(tmp_path, outcome, frames)
+    assert motion["angular"] == pytest.approx(0.1)
+    assert motion["velocity"] == [0.2, 0, 0]
+    del rows[-1]["rate"]
+    path.write_text("".join(json.dumps(t) + "\n" for t in rows))
+    with pytest.raises(ValueError, match="Missing motion"):
+        rescore.scored_motion(tmp_path, outcome, frames)
+    (tmp_path / "score-motion.json").write_text("[]")
+    with pytest.raises(ValueError, match="invalid exposure"):
+        rescore.scored_motion(tmp_path, outcome, frames)
+
+
+def test_blur_reports_actual_pair_shares_in_room_first_order():
+    count = {"pairs": 4, "dim": 1, "room": 2, "daylight": 3}
+    scope = {key: count for key in ("surface", "coarse", "close")}
+    home = {key: {"pairs": 0} for key in scope}
+    row = rescore.blur_table([("test", {"home": home, "room": scope})])[-2]
+    assert row.startswith("| test | 25.00% / 50.00% / 75.00% | — |")

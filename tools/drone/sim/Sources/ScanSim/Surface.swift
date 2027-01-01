@@ -129,7 +129,7 @@ struct Surface {
     }
   }
 
-  mutating func observe(_ e: Exposure) {
+  mutating func observe(_ e: Exposure, accepted: (Patch, Double) -> Void = { _, _ in }) {
     let camera = e.camera
     let lens = SimulatedWorld.lens
     let right = camera.rotate(.init(1, 0, 0))
@@ -151,6 +151,7 @@ struct Surface {
             abs((up * delta).sum()) * lens.fy < depth * 0.5,
             let ray = remaining[i].visible(camera.position, objects)
           else { continue }
+          accepted(remaining[i], depth)
           if remaining[i].first == nil {
             remaining[i].first = ray
           } else {

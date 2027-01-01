@@ -113,6 +113,7 @@ def measure(folder, arm):
         "ceiling": label(arm or "base control"),
         "flight": folder.name,
         "reachable": out.get("reachable"),
+        "blur": out.get("blur"),
         "coarse": out["coarse"],
         "close": out["close"],
         "surface": out["surface"],
@@ -184,12 +185,16 @@ def report(root, keys, arm):
         valid = sum("invalid" not in v for v in rows)
         lines.append(f"\nContacts in {contacts} of {valid} recorded flights.")
         if arm == "distance-tight":
-            lines.append("UNSAFE · Understated distance error. Diagnostic only. No targets awarded.")
+            lines.append(
+                "UNSAFE · Understated distance error. Diagnostic only. No targets awarded."
+            )
     scores = [(v["flight"], v["reachable"]) for v in rows if v.get("reachable")]
     if scores:
-        from rescore import table
+        from rescore import blur_table, table
 
-        lines[2:2] = table(scores)
+        lines[2:2] = table(scores) + blur_table(
+            [(v["flight"], v["blur"]) for v in rows if v.get("blur")]
+        )
     (root / "ceiling-report.json").write_text(
         json.dumps(rows, indent=2, allow_nan=False) + "\n"
     )

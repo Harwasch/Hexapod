@@ -168,22 +168,22 @@ def test_unsafe_distance_counts_contacts_without_earning_targets(tmp_path):
     assert "UNSAFE" in ceilings.label(arm)
     folder = tmp_path / "homes-1"
     folder.mkdir()
-    outcome = dict(
-        ceiling=ceilings.label(arm),
-        launch=0.25,
-        landed=True,
-        contact=True,
-        remaining=80,
-        time=0.25,
-        surface=1,
-        coarse=1,
-        close=1,
-        room={"coarse": 1, "close": 1},
-        truncated=False,
-        last="landed",
-    )
+    outcome = {
+        "ceiling": ceilings.label(arm),
+        "launch": 0.25,
+        "landed": True,
+        "contact": True,
+        "remaining": 80,
+        "time": 0.25,
+        "surface": 1,
+        "coarse": 1,
+        "close": 1,
+        "room": {"coarse": 1, "close": 1},
+        "truncated": False,
+        "last": "landed",
+    }
     (folder / "outcome.json").write_text(json.dumps(outcome))
-    tick = dict(i=0, time=0.25, ceiling=ceilings.label(arm), coarse=1)
+    tick = {"i": 0, "time": 0.25, "ceiling": ceilings.label(arm), "coarse": 1}
     (folder / "ticks.jsonl").write_text(json.dumps(tick))
     assert ceilings.report(tmp_path, ["homes:1"], arm)
     assert "Contacts in 1 of 1" in (tmp_path / "ceiling.md").read_text()

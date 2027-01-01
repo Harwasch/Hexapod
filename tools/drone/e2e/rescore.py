@@ -30,7 +30,14 @@ def build(work):
             HERE / "benchmark/rescore" / name,
             work if name == "Package.swift" else target,
         )
-    for name in ("Surface", "Footprint", "Reachability", "LegalViews", "ReachScore"):
+    for name in (
+        "Surface",
+        "Footprint",
+        "Reachability",
+        "LegalViews",
+        "ReachScore",
+        "PairBlur",
+    ):
         shutil.copy(HERE / "Sources/Sortie" / (name + ".swift"), target)
     compare.sources(root, "DroneKit", compare.revision("1d917cd54"))
     compare.sources(root, "DroneSimulated", wall_mode.SIMULATOR)
@@ -75,8 +82,8 @@ def checked_pose(frame):
     return frame
 
 
-def cameras(folder, outcome):
-    if (folder / "score-poses.json").is_file():
+def cameras(folder, outcome, motion=None):
+    if motion is None and (folder / "score-poses.json").is_file():
         frames = load(folder, "score-poses")
         if isinstance(frames, dict):
             if frames["ceiling"] != outcome.get("ceiling"):
@@ -92,7 +99,7 @@ def cameras(folder, outcome):
     yaw = lag = speed = turn = 0.0
     checked = 0
     reconstructed = False
-    last = None
+    last = previous = None
     end = 20 * outcome["requestedSeconds"]
     with (folder / "ticks.jsonl").open() as log:
         for i, line in enumerate(log):
@@ -129,6 +136,17 @@ def cameras(folder, outcome):
             if t["flight"] == "flying":
                 if i % 5 == 0:
                     shots.append(frame)
+                    if motion is not None:
+                        if previous is None or "rate" not in t:
+                            raise ValueError(f"Missing motion at tick {i}")
+                        dy = math.remainder(angle - previous[0], math.tau)
+                        dp = t["cameraPitch"] - previous[1]
+                        motion.append(
+                            {
+                                "velocity": t["rate"],
+                                "angular": math.hypot(dy, dp) / (last - previous[2]),
+                            }
+                        )
                 if t["action"] == "none":
                     # At cutoff the harness drains the remaining packets
                     # without applying new sticks. Inputs expire after 250 ms.
@@ -139,6 +157,7 @@ def cameras(folder, outcome):
                         lag += (applied - lag) * (0.01 / 0.075)
                         speed += (lag - speed) * (0.01 / 0.12)
                         yaw += 0.01 * speed
+            previous = (angle, t["cameraPitch"], last)
     if last is None or abs(last - outcome["time"]) > 1e-7:
         raise ValueError("Incomplete control clock")
     if shots and not checked and reconstructed:
@@ -146,6 +165,35 @@ def cameras(folder, outcome):
             "Cannot verify reconstructed heading without exposure rotations"
         )
     return shots
+
+
+def scored_motion(folder, outcome, frames):
+    if (folder / "score-motion.json").is_file():
+        motion = load(folder, "score-motion")
+        if isinstance(motion, dict):
+            if motion["ceiling"] != outcome.get("ceiling"):
+                raise ValueError("Saved motion treatment mismatch")
+            motion = motion["value"]
+    else:
+        motion = []
+        tick_frames = cameras(folder, outcome, motion)
+        if len(tick_frames) != len(frames):
+            raise ValueError("Motion clock differs from score poses")
+        for a, b in zip(tick_frames, frames, strict=True):
+            q, r = a["rotation"], b["rotation"]
+            if (
+                a["position"] != b["position"]
+                or min(math.dist(q, r), math.dist(q, [-x for x in r])) > 1e-7
+            ):
+                raise ValueError("Motion and scored camera differ")
+    if len(motion) != len(frames) or any(
+        len(m["velocity"]) != 3
+        or not math.isfinite(math.hypot(*m["velocity"], m["angular"]))
+        or m["angular"] < 0
+        for m in motion
+    ):
+        raise ValueError("Missing or invalid exposure motion")
+    return motion
 
 
 @cache
@@ -192,11 +240,14 @@ def payload(folder):
     if "doors" in refs or outcome["delivery"] != "phone" or layout not in range(8):
         raise ValueError("Unsupported site, delivery or changing permission")
     plan = site.get("plan")
-    if folder.name.startswith("homes-"):
-        if not 1 <= seed <= 40 or plan != (seed if seed > 8 else None):
-            raise ValueError("Missing or mixed floor plan")
+    if folder.name.startswith("homes-") and (
+        not 1 <= seed <= 40 or plan != (seed if seed > 8 else None)
+    ):
+        raise ValueError("Missing or mixed floor plan")
     if plan is not None and (
-        folder.name != f"homes-{seed}" or refs["S"] != wall_mode.SIMULATOR or layout != 1
+        folder.name != f"homes-{seed}"
+        or refs["S"] != wall_mode.SIMULATOR
+        or layout != 1
     ):
         raise ValueError("Unsupported plan geometry")
     room = outcome.get("room")
@@ -276,6 +327,11 @@ def verify(outcome, result):
 
 def replay(folder, binary):
     outcome, data = payload(folder)
+    missing = None
+    try:
+        data["motion"] = scored_motion(folder, outcome, data["cameras"])
+    except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
+        missing = str(exc)
     run = subprocess.run(
         [binary],
         input=json.dumps(data, allow_nan=False),
@@ -289,10 +345,42 @@ def replay(folder, binary):
     results = json.loads(run.stdout)
     results["pilotExit"] = exits.code(folder)
     verify(outcome, results["flight"])
+    if missing is not None:
+        results["blurUnavailable"] = missing
+    elif "blur" in outcome and results.get("blur") != outcome["blur"]:
+        raise ValueError("Blur pair counts differ from the recorded flight")
     (folder / (VERSION + ".json")).write_text(
         json.dumps(results, indent=2, allow_nan=False) + "\n"
     )
     return results
+
+
+def blur_table(rows):
+    if not rows:
+        return []
+    lines = [
+        "## Simulated 4K pairs under one pixel of estimated blur",
+        "",
+        "Both pictures must qualify. Dim (1/30 s) / room (1/120 s) / daylight (1/800 s). A dash means zero scored pairs.",
+        "",
+        "| Flight | Room 3D | Home 3D | Room coarse | Home coarse | Room close | Home close |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for name, blur in rows:
+        cells = []
+        for metric in ("surface", "coarse", "close"):
+            for scope in ("room", "home"):
+                count = blur[scope][metric]
+                cells.append(
+                    " / ".join(
+                        f"{count[k] / count['pairs']:.2%}"
+                        for k in ("dim", "room", "daylight")
+                    )
+                    if count["pairs"]
+                    else "—"
+                )
+        lines.append("| " + " | ".join([name, *cells]) + " |")
+    return lines + [""]
 
 
 def table(rows):
@@ -356,6 +444,7 @@ def main():
             jobs = {p: pool.submit(replay, p, binary) for p in folders}
             for root in roots:
                 rows = []
+                blur_rows = []
                 errors = []
                 for folder, job in jobs.items():
                     if not folder.is_relative_to(root):
@@ -368,6 +457,17 @@ def main():
                         if result["pilotExit"] is None:
                             name += " (exit unrecorded)"
                         rows.append((name, result["flight"]))
+                        if "blur" in result:
+                            blur_rows.append(
+                                (
+                                    name + " " + result["flight"].get("ceiling", ""),
+                                    result["blur"],
+                                )
+                            )
+                        if "blurUnavailable" in result:
+                            errors.append(
+                                f"Blur unavailable {name} — {result['blurUnavailable']}"
+                            )
                         if "projection" in result:
                             rows.append(
                                 (name + " (planned only)", result["projection"])
@@ -383,7 +483,7 @@ def main():
                 if not rows:
                     errors.append(f"No scorable homes under {root}")
                 failed |= bool(errors)
-                report = "\n".join(table(rows) + errors) + "\n"
+                report = "\n".join(table(rows) + blur_table(blur_rows) + errors) + "\n"
                 if root.is_dir():
                     (root / (VERSION + ".md")).write_text(report)
                 print(report)

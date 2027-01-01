@@ -91,7 +91,7 @@ struct ReachScore {
 
   func inside(_ f: Surface.Patch) -> Bool { f.centre.z + 0.00001 * f.normal.z >= threshold }
 
-  func score(_ cameras: [Pose], ceiling: String?) -> Report {
+  func score(_ cameras: [Pose], ceiling: String?, blur: PairBlur? = nil) -> Report {
     var h = home
     var r = room
     var legacy = old
@@ -101,8 +101,14 @@ struct ReachScore {
       let e = Exposure(
         time: Double(i) / 4, body: camera, camera: camera, velocity: .zero, world: world)
       legacy.observe(e)
-      surface.observe(e)
-      plan.observe(e)
+      blur?.frame(i, camera: camera)
+      surface.observe(e) { patch, depth in
+        blur?.surface(patch, depth: depth, room: inside(patch))
+      }
+      plan.observe(e) { cell, depth, detailed in
+        blur?.horizontal(cell, depth: depth, detailed: detailed, room: cell.p.z >= threshold,
+          wide: wide.contains(cell.p), fine: fine.contains(cell.p))
+      }
     }
     h.surface.legacyWeight = old.area
     h.surface.legacySeen = legacy.seen

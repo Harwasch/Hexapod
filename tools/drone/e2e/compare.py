@@ -31,6 +31,7 @@ HARNESS = (
     "Guided",
     "LegalViews",
     "ReachScore",
+    "PairBlur",
     "LandingPerson",
     "ScanPerson",
     "PeopleAudit",

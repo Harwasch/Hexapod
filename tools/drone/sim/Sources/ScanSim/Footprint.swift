@@ -56,7 +56,7 @@ struct Footprint {
     return (ray * ray).sum() / (dot * focal)
   }
 
-  mutating func observe(_ e: Exposure) {
+  mutating func observe(_ e: Exposure, accepted: (Cell, Double, Bool) -> Void = { _, _, _ in }) {
     guard !e.glare else { return }
     let q = e.camera
     let lens = SimulatedWorld.lens
@@ -94,6 +94,7 @@ struct Footprint {
             continue
           }
           if accept {
+            accepted(cells[i], depth, false)
             if cells[i].coarse == nil {
               cells[i].coarse = u
             } else {
@@ -103,6 +104,7 @@ struct Footprint {
             }
           }
           if fineAccept {
+            accepted(cells[i], depth, true)
             if cells[i].close == nil {
               cells[i].close = u
             } else {

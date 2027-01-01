@@ -12,6 +12,12 @@ import Foundation
   let thresholdZ, doorX: Double?
   let ceiling: String?
   let cameras: [Pose]
+  let motion: [PairBlur.Motion]?
+  struct Result: Encodable {
+    let flight: ReachScore.Report
+    let projection: ReachScore.Report?
+    let blur: PairBlur.Report?
+  }
   let stops: [Pose]?
   let extra: [[P]]
 
@@ -49,8 +55,12 @@ import Foundation
       scan: [area], mayFly: [area], launches: [world.launch.position],
       heightLimit: world.space.ceiling)
     let mask = try ReachScore(world, mission: mission)
-    var results = ["flight": mask.score(cameras, ceiling: ceiling)]
-    if let stops { results["projection"] = mask.score(stops, ceiling: ceiling) }
+    if let motion, motion.count != cameras.count {
+      throw DroneFailure.refused("Missing motion")
+    }
+    let blur = motion.map(PairBlur.init)
+    let results = Result(flight: mask.score(cameras, ceiling: ceiling, blur: blur),
+      projection: stops.map { mask.score($0, ceiling: ceiling) }, blur: blur?.report)
     let output = JSONEncoder()
     output.outputFormatting = [.sortedKeys]
     try FileHandle.standardOutput.write(contentsOf: output.encode(results))

@@ -669,6 +669,7 @@ def report(out, keys, stall):
     scans = []
     moves = []
     scores = []
+    blur_rows = []
     guided = []
     quality = [
         "| Flight | Readings | No gain | Views/min | " + precision.HEADER + " |",
@@ -707,6 +708,8 @@ def report(out, keys, stall):
             )
         if s.get("reachable"):
             scores.append((name, s["reachable"]))
+        if s.get("blur"):
+            blur_rows.append((name, s["blur"]))
         endings[name] = s["end"]
         actions[name] = s["activity"]
         home = s.get("landingError") if s["landed"] else None
@@ -752,9 +755,9 @@ def report(out, keys, stall):
             "",
         ]
     if scores:
-        from rescore import table
+        from rescore import blur_table, table
 
-        lines[2:2] = table(scores)
+        lines[2:2] = table(scores) + blur_table(blur_rows)
     if people_rows:
         lines.extend(encounters.table(people_rows))
     if scans:

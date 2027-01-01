@@ -1493,3 +1493,26 @@ area patch with two legal views. It also checks the original geometry
 of `homes:1-8` and `home:1-40`. The saved `site.json` carries a separate
 `plan` number for new homes only. Replay requires that number to agree
 with the folder and the recorded simulator.
+
+### 4K motion blur beside reachable-v1
+
+For each target, keep exactly the pair that earned v1 credit, including
+the first-ray rule. Count a pair only once per metric. Report the fraction
+of those pairs with **both** pictures below one pixel of estimated smear
+for dim (1/30 s), room (1/120 s) and daylight (1/800 s). The denominator
+here is a count of pairs. The 3D coverage score remains area weighted.
+A dash means there were no scored pairs. Plans have no measured motion.
+
+Following the centre-image approximation in `docs/drone/ROOM-DETAIL.md`
+on `codex/feat-drone-room-plan`, multiply 2112 px by the shutter duration
+and by the sum of lateral speed divided by optical depth and angular speed.
+Use true velocity perpendicular to the optical axis and the magnitude of
+wrapped yaw and optical tilt changes over the preceding 50 ms tick.
+This is a motion estimate. Corners, rolling shutter and focus can differ.
+
+New flights save `score-motion.json` alongside exact poses. Read
+`blur` alongside `reachable` in the outcome, or alongside `flight` in replay
+JSON. Each scope and metric records the total pairs and passing counts.
+For older flights the same replay command checks motion against scored
+poses and reconstructs rates from complete ticks. Missing motion leaves
+the geometric score intact, marks blur unavailable and returns failure.
