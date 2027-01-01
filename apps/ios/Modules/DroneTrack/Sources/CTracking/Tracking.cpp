@@ -582,7 +582,8 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
   }
   // Ordinary tracking and resection have first refusal. Only an independent
   // fresh anchor can use a carried query, with the original motion gates.
-  if (!flow.count() && !s.search && !s.background.veto && !s.guide.previous.landing) {
+  // Fewer than 24 flow inliers cannot meet the existing 0.5 confidence gate.
+  if (flow.count() < 24 && !found && !s.search && !s.background.veto && !s.guide.previous.landing) {
     auto candidate = s.background.carry(s.spin);
     if (candidate && agrees(candidate->pose)) {
       auto fixed = lock(candidate->pose, 4);
