@@ -86,7 +86,8 @@ struct Routes {
   func best(
     survey: Survey, visited: [Point], returnPath: [Point], seconds: Double = .infinity,
     infill: Bool = false, lens: Lens? = nil, currentBound: Double = 0,
-    deferred: DeferredDoors = DeferredDoors(), now: Double = 0, excluding: [Point] = []
+    deferred: DeferredDoors = DeferredDoors(), now: Double = 0, excluding: [Point] = [],
+    canStart: (Point) -> Bool = { _ in true }
   )
     -> Viewpoint?
   {
@@ -236,7 +237,7 @@ struct Routes {
       let score =
         total * paired * high * min(2.2, distance) * comfort * sqrt(areas[area] ?? 0)
         / (1 + 0.055 * cost)
-      if score > (best?.score ?? 0) {
+      if score > (best?.score ?? 0), canStart(p) {
         best = .init(position: p, yaw: yaw, pitch: pitch, score: score)
       }
     }

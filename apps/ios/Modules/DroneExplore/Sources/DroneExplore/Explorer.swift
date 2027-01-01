@@ -55,8 +55,18 @@ public actor DroneExplorer: DroneExploring {
   private var returnReason: String?
   private var routeIssue: String?
   private var searchReason: String?
-  private var deferredStations = [(position: Point, until: Double)]()
+  private var deferredStations = [(position: Point, node: Point?, until: Double)]()
   private var turnOnly = false
+  private var attemptedLeg = false
+  private var blockedLeg: BlockedLeg?
+
+  private struct BlockedLeg {
+    let goal: Point
+    let node: Point?
+    let since: Double
+    var last: Double
+    var picture: Double
+  }
   private var searchUntil = 0.0
   private var searchPicture = -Double.infinity
   private var returning = false, landing = false
@@ -228,6 +238,8 @@ public actor DroneExplorer: DroneExploring {
     nextProbe = -.infinity
     returnReason = nil
     deferredStations = []
+    attemptedLeg = false
+    blockedLeg = nil
     turnOnly = false
     endSearch()
     routeIssue = nil
@@ -437,6 +449,43 @@ public actor DroneExplorer: DroneExploring {
     return target?.position
   }
 
+  private func deferStation(_ view: Viewpoint, reason: String, now: Double) {
+    deferredStations.append((view.position, path.first, now + 20))
+    searchReason = reason
+    target = nil
+    path = []
+    pitches = []
+    closest = .infinity
+    guidance.arcStart = nil
+    blockedLeg = nil
+  }
+
+  /// The live API exposes .blocked. The individual brake and direction
+  /// diagnoses are offline replay data. Time only consecutive refusals
+  /// of this survey segment on fresh pictures, never a held callback.
+  private func recordRefusal(_ reason: FlightGuardCore.Reason, at time: Double) {
+    guard reason == .blocked, attemptedLeg, let view = target, let picture = lastPose?.time,
+      !returning, !mandatoryReturn, !landing, !routeHome.isEmpty
+    else {
+      blockedLeg = nil
+      return
+    }
+    guard var leg = blockedLeg, leg.goal == view.position, leg.node == path.first,
+      time - leg.last <= 0.25, picture > leg.picture, picture - leg.picture <= 0.25
+    else {
+      blockedLeg = BlockedLeg(
+        goal: view.position, node: path.first, since: time, last: time, picture: picture)
+      return
+    }
+    leg.last = time
+    leg.picture = picture
+    blockedLeg = leg
+    if time - leg.since >= 2 {
+      drift = DriftControl()
+      deferStation(view, reason: "blocked for two seconds", now: time)
+    }
+  }
+
   /// Optional feedback from the decision on this tick. The guard owns
   /// the estimate. Its value can only shorten a measurement wait.
   public func observeGuard(_ reason: FlightGuardCore.Reason, at time: Double, windAllowance: Double)
@@ -454,6 +503,7 @@ public actor DroneExplorer: DroneExploring {
       if pass != nil { pass?.returning = true } else { headHome("guard battery") }
     default: break
     }
+    recordRefusal(reason, at: time)
     response.observe(reason, at: time)
     if reason != .explorer {
       drift.brake()
@@ -546,6 +596,7 @@ public actor DroneExplorer: DroneExploring {
   public func wish(pose: PoseEstimate, telemetry t: Telemetry, now: Double) -> FlightWish {
     positioning = false
     sentMove = false
+    attemptedLeg = false
     let previous = lastPose?.time
     var wish = navigate(pose: pose, telemetry: t, now: now)
     guard trackerAware, let survey, let profile, let body = pose.body, lastPose == pose,
@@ -590,6 +641,10 @@ public actor DroneExplorer: DroneExploring {
     }
     if pose.source == .camera, pose.camera != nil || !pose.forRecovery(at: now) {
       let requested = wish
+      attemptedLeg = pass == nil && !returning && !positioning && transit == nil
+        && !padPass.active && !inspectingPad && crossed.isEmpty && pose.forApproach(at: now)
+        && (requested.phase == .explore || requested.phase == .turn)
+        && (requested.velocity.length > 0 || requested.turn != 0)
       let controller = t.velocity.map { DriftControl.worldVelocity($0, body: body) }
       func prove(_ direction: Point, _ request: Double) -> Double {
         if !pose.forRecovery(at: now) && direction.y != 0 { return 0 }
@@ -628,13 +683,7 @@ public actor DroneExplorer: DroneExploring {
         if path.isEmpty {
           turnOnly = true
         } else {
-          deferredStations.append((view.position, now + 20))
-          searchReason = "settle timeout"
-          target = nil
-          path = []
-          pitches = []
-          closest = .infinity
-          guidance.arcStart = nil
+          deferStation(view, reason: "settle timeout", now: now)
         }
       } else if drift.expired {
         // Preserve mandatory returns and their stall clocks.
@@ -695,22 +744,46 @@ public actor DroneExplorer: DroneExploring {
   ) -> StationPlan? {
     deferredStations.removeAll { now >= $0.until }
     let excluded = deferredStations.map(\.position)
+    let failedNodes = deferredStations.compactMap(\.node)
     let map = survey.volume
     let radius = hypot(profile.halfExtents.x, profile.halfExtents.z)
     let age = now - min(pose.time, t.receivedAt)
+    let sweep = BrakeSweep(
+      pose: pose, telemetry: t, profile: profile, launch: map.launch, now: now)
+    if trackerAware && pose.camera != nil && sweep == nil { return nil }
     // Try a settling approach on fresh telemetry if cruise does not fit.
     for slow in [false, true] {
       let settled = pose.sweepBound(
         age: slow ? age : max(0.16, age), speed: slow ? 0.05 : 0.1,
         braking: profile.fullStick?.braking ?? 0, wind: profile.wind)
       guard settled.isFinite else { return nil }
-      let station = Point(radius, profile.halfExtents.y, radius) + 0.08 + settled
+      var station = Point(radius, profile.halfExtents.y, radius) + 0.08 + settled
+      if let sweep {
+        let stopping = sweep.stationBox(speed: slow ? 0.05 : 0.1)
+        guard stopping.sane else { return nil }
+        for axis in 0..<3 { station[axis] = max(station[axis], stopping[axis]) }
+      }
       let routes = Routes(map: map, box: station, from: p, home: home)
       guard let next = routes.best(
         survey: survey, visited: visited, returnPath: routeHome,
         seconds: remaining - returnSeconds, infill: slow,
         lens: trackerAware ? profile.lens : nil, currentBound: pose.positionBound(age: age),
-        deferred: deferred, now: now, excluding: excluded)
+        deferred: deferred, now: now, excluding: excluded,
+        canStart: { destination in
+          // Replacing a refused leg or withdrawing a stalled return must
+          // lead to a new station. Flying to the pad is still a return.
+          if (pendingLanding || !excluded.isEmpty) && (destination - home).length < 0.105 {
+            return false
+          }
+          guard let sweep else { return true }
+          let leg = routes.path(to: destination)
+          // A different destination can still share the rejected first bend.
+          guard let node = leg.first(where: { ($0 - p).length >= 0.105 }),
+            failedNodes.allSatisfy({ ($0 - node).length > 0.105 })
+          else { return false }
+          let aim = node - p
+          return sweep.speed(along: aim / aim.length, request: slow ? 0.05 : 0.1, in: map) > 0
+        })
       else { continue }
       let leg = routes.path(to: next.position)
       guard !leg.isEmpty else { continue }

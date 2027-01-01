@@ -119,3 +119,29 @@ private func stationaryTurn(_ explorer: isolated DroneExplorer) throws {
   #expect(goal == start)
   #expect(request.phase == .turn && request.velocity == .zero && request.turn > 0)
 }
+
+@Test func twoSecondsOfBlockedGuardDecisionsDropTheStation() async throws {
+  try await blockedStation(DroneExplorer())
+}
+
+private func blockedStation(_ explorer: isolated DroneExplorer) throws {
+  let world = SimulatedWorld(home: 1, seed: 2)
+  try explorer.begin(
+    scan: world.spinScan(rgb: false, extended: true), space: world.space,
+    profile: SimulatedWorld.profile, resume: nil)
+  for i in 0...42 {
+    let time = Double(i) / 10
+    _ = picture(explorer, i, stationary: true)
+    explorer.observeGuard(i == 19 ? .explorer : .blocked, at: time, windAllowance: 0.45)
+    explorer.observeGuard(.explorer, at: time, windAllowance: 0.45)
+    if i == 39 {
+      let goal = explorer.goalPosition
+      #expect(goal == start)
+    }
+  }
+  let goal = explorer.goalPosition
+  let next = try #require(goal)
+  #expect(next != home && (next - start).length > Routes.spacing)
+  let json = try JSONSerialization.jsonObject(with: explorer.saved()) as? [String: Any]
+  #expect((json?["visited"] as? [Any])?.count == 0)
+}
