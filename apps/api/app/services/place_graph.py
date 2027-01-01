@@ -1140,6 +1140,10 @@ def scan_views(
 
     A relocalized scan's views from before ARKit found the saved map are in another
     tracking frame, so they are left out.
+
+    Photos taken from the recording stand alone once a scan has enough of them: the live
+    ones beside them may hold another moment's position (game room, 2026-12-31: a third of
+    one scan's photos were live ones, about half of them wrong by degrees).
     """
     from app.services.photo_poses import finished_cameras
 
@@ -1158,6 +1162,9 @@ def scan_views(
         rows[owner.id].append(row)
     out: dict[UUID, list[View]] = {}
     for key, items in rows.items():
+        recorded = [r for r in items if r.source == "capture"]
+        if len(recorded) >= SHORTLIST:
+            items = recorded
         items.sort(key=lambda r: (r.created_at, r.id))
         cameras = finished_cameras(db, by_id[key], items)
         if len(cameras) >= SHORTLIST:

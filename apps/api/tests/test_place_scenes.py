@@ -530,6 +530,64 @@ def test_the_finished_cameras_give_the_heading(
     assert metres < 0.05 and degrees < 0.1
 
 
+def test_photos_from_the_recording_stand_alone(
+    rooms: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first real pair: live photos saved with another moment's position stayed beside
+    the ones taken from the recording, and the line-up read both."""
+    from app.api.v1.scenes import append, scene
+    from app.models.base import utcnow
+    from app.models.scene import SceneScan
+    from app.schemas import scene as s
+    from app.worker.photo import SOURCE
+
+    right, truth = house()["front"]
+    wrong = []
+    for f in right:
+        pose = matrix(f["pose"])
+        pose[:3, :3] = Rotation.from_euler("y", -2, degrees=True).as_matrix() @ pose[:3, :3]
+        wrong.append({**f, "pose": pose_of(pose)})
+    monkeypatch.setitem(house(), "front", (wrong, truth))
+    front = walk(rooms, "front")
+    place, sensor = UUID(front["place"]), front["sensor"]
+
+    def views() -> list[View]:
+        db.rollback()
+        scan = db.get(SceneScan, UUID(front["scan"]))
+        assert scan is not None
+        return place_graph.scan_views(db, place, [scan], utcnow())[scan.id]
+
+    def record(frames: list[dict[str, Any]], first: int) -> None:
+        head = scene(db, place, lock=True)
+        for i, f in enumerate(frames, first):
+            element = s.ElementCreate(
+                id=f"kf:{sensor}:full{i:05d}",
+                class_name="keyframe",
+                layer="photo",
+                pose=f["pose"],
+                bounds=[-1, -1, -1, 1, 1, 1],
+                provenance="observed",
+                evidence_refs=[sensor, front["scan"]],
+                frame_us=i * 1_300_000,
+                source=SOURCE,
+            )
+            value = s.RevisionCreate(
+                op="upsert", element=element, expected_version=0, preview_base64=f["patch"]
+            )
+            append(db, head, value, utcnow())
+        db.commit()
+
+    live = len(views())
+    few = place_graph.SHORTLIST - 1
+    record(right[:few], 0)
+    assert len(views()) == live + few, "too few to stand alone"
+    record(right[few:], few)
+    read = views()
+    assert len(read) == len(right)
+    for view, f in zip(read, right, strict=True):
+        assert view.pose == pytest.approx(f["pose"])
+
+
 def _set_session(db: Session, scan: str, session_id: str) -> None:
     from app.models.scene import SceneScan
 
