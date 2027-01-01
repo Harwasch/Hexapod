@@ -54,4 +54,4 @@ def pack(source: Path, target: Path) -> int:
 
 
 if __name__ == "__main__":
-    print(pack(Path(sys.argv[1]), Path(sys.argv[2])), "blocks")
+    sys.stdout.write(f"{pack(Path(sys.argv[1]), Path(sys.argv[2]))} blocks\n")
