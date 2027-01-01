@@ -5,6 +5,8 @@ import { closeSync, openSync, readSync, readFileSync, writeFileSync } from "node
 // Bench, not a gate: a real block file (tools/pipeline/block_pack.py) in the place view.
 //   BLOCKS=room.blocks COARSE=b.glb FINE=room.glb OUT=dir pnpm exec playwright test bench-blocks
 // Without FINE the coarse model stands in for the plain one. MBIT limits the line.
+// BACK=#f0f draws the background in that colour, so that cracks between blocks stand out.
+// COARSE must be a plain level (JPEG or PNG pictures), not a block with KTX2 ones.
 const { BLOCKS, COARSE, FINE, OUT = "." } = process.env;
 const MBIT = Number(process.env.MBIT ?? 20);
 const phone = process.env.PHONE === "1";
@@ -80,6 +82,10 @@ for (const mode of ["blocks", "whole"] as const)
     });
     await page.goto("/scene.html#" + scene.id);
     await page.reload();
+    if (process.env.BACK)
+      await page.addStyleTag({
+        content: `.stage, .stage canvas { background: ${process.env.BACK} !important }`,
+      });
     const start = Date.now();
     const canvas = page.locator(".stage canvas");
     const seen: Record<string, number | string | null> = {};
