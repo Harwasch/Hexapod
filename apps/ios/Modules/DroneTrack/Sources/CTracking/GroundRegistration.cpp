@@ -11,12 +11,12 @@ double sample(const uint8_t *image, int w, Pixel p) {
 }
 } // namespace
 
-// All inputs checked by LandingCheck. Project a single plane into the native
-// grid. Fit a global translation plus bounded shear from the surrounding floor.
-// A runner-up outside the interpolation neighbourhood vetoes registration.
+// Registration is fixed before testing the footprint. Each scanline
+// includes every pixel intersected by the projected uncertainty prism.
 DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, DTPose old,
                    const uint8_t *base, DTLens grid, const float *ranges, double bound,
-                   double relative, DTVec centre, double width, double vertical, double window,
+                   double relative, DTVec centre, double width, double vertical,
+                   DTRegistration match, const int32_t *edges,
                    DTVec origin, int side, double step, const double *intervals, uint8_t *registered,
                    const uint8_t *rgb, const uint8_t *priorRGB, int colour) {
   Camera k(lens), ref(prior), depth(grid);
@@ -34,19 +34,16 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
   double scale = std::min(k.fx, k.fy) * (c.y - now.p.y) / (norm(c - now.p) * now.local(c).z);
   if (!(scale * .002 >= .15)) return veto(1);
   int l = k.w, r = 0, t = k.h, b = 0;
-  for (double x : {-width, width})
-    for (double z : {-width, width})
-      for (double y : {-vertical, vertical}) {
-        V q = now.local(c + V{x, y, z});
-        if (!(q.z > .1)) return veto(2);
-        auto pixel = k.project(q);
-        if (!k.inside(pixel, 1)) return veto(2);
-        int u = int(pixel.x + .5), v = int(pixel.y + .5);
-        l = std::min(l, u);
-        r = std::max(r, u);
-        t = std::min(t, v);
-        b = std::max(b, v);
-      }
+  for (int y = 0; y < k.h; ++y) {
+    if (edges[2 * y] < 0) continue;
+    l = std::min(l, edges[2 * y]);
+    r = std::max(r, edges[2 * y + 1]);
+    t = std::min(t, y);
+    b = y;
+  }
+  auto inside = [&](int x, int y) {
+    return y >= t && y <= b && x >= edges[2*y] && x <= edges[2*y+1];
+  };
   int w = r - l + 1, h = b - t + 1;
   if (w < 32 || h < 32 || w * h > 110000) return veto(1);
   // Homogeneous coordinates for the fixed floor. The old depth test
@@ -58,152 +55,32 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
   V start = warp(l, t), dx = warp(l + 1, t) - start, dy = warp(l, t + 1) - start;
   double height = c.y - before.p.y;
   if (!(height > .1)) return veto(3);
-  double radius = window * std::max(ref.fx, ref.fy) / height;
-  if (!(radius > 0 && radius <= 24)) return veto(4);
-  int limit = int(std::ceil(radius));
-  // Correspondences come only from the ground outside the swept square.
-  // Sample four strips in world space, then snap to native pixel centres.
-  // Check again at both height limits after snapping. No live pixel from
-  // the footprint can lower the alignment cost.
-  struct Anchor { Pixel p; int value; int edge; };
-  std::vector<Anchor> anchors;
-  std::array<int, 4> counts{};
-  anchors.reserve(192);
-  for (int edge = 0; edge < 4; ++edge) {
-    for (int i = 0; i < 48; ++i) {
-      double along = width * (2 * (i + .5) / 48 - 1);
-      double across = (width + window + .025 + .035 * ((i * 7) % 5)) * (edge % 2 ? -1 : 1);
-      V q = now.local(c + (edge < 2 ? V{across, 0, along} : V{along, 0, across}));
-      if (!(q.z > .1)) continue;
-      Pixel pixel = k.project(q);
-      if (!k.inside(pixel, 1)) continue;
-      int x = int(pixel.x + .5), y = int(pixel.y + .5);
-      V direction = now.q * k.ray({double(x), double(y)});
-      if (!(direction.y > .3)) continue;
-      V ground = now.p + direction * ((c.y - now.p.y) / direction.y) - c;
-      double outside = edge < 2 ? ground.x : ground.z;
-      double slope = edge < 2 ? direction.x : direction.z;
-      if (std::abs(outside) <= width + std::abs(slope) * vertical / direction.y) continue;
-      V v = warp(x, y);
-      if (!(v.z > .05)) continue;
-      Pixel a = ref.project(v);
-      if (!ref.inside(a, limit + 1)) continue;
-      anchors.push_back({a, live[y * k.w + x], edge});
-      ++counts[edge];
-    }
+  double average = 0, low = 256, high = -256;
+  for (double a : match.light) {
+    low = std::min(low, a);
+    high = std::max(high, a);
+    average += .25 * a;
   }
-  int supported = 0;
-  for (int n : counts) supported += n >= 12;
-  if (supported < 3 || anchors.size() < 64) return veto(5);
-  auto score = [&](double u, double v, int edge = -1) {
-    double sum = 0, signedSum = 0;
-    for (auto &a : anchors) {
-      if (edge >= 0 && a.edge != edge) continue;
-      double e = sample(base, ref.w, {a.p.x + u, a.p.y + v}) - a.value;
-      sum += std::min(1600., e * e);
-      signedSum += std::clamp(e, -40., 40.);
-    }
-    // A uniform lamp shift must not give a nearby repeated pattern a
-    // competitive alignment score. Remove only a bounded common offset.
-    double n = edge < 0 ? anchors.size() : counts[edge];
-    double bias = std::clamp(signedSum / n, -10., 10.);
-    return (sum - 2 * bias * signedSum) / n + bias * bias;
-  };
-  double best = 1e9, u = 0, v = 0;
-  double costs[49][49];
-  for (int j = -limit; j <= limit; ++j)
-    for (int i = -limit; i <= limit; ++i) {
-      double s = costs[j + limit][i + limit] = score(i, j);
-      if (s < best) { best = s; u = i; v = j; }
-    }
-  for (double step : {.5, .25, .125}) {
-    double a = u, d = v;
-    for (int j = -1; j <= 1; ++j)
-      for (int i = -1; i <= 1; ++i) {
-        double s = score(a + step * i, d + step * j);
-        if (s < best) { best = s; u = a + step * i; v = d + step * j; }
-      }
-  }
-  if (std::hypot(u, v) > radius) return veto(4);
-  for (int j = -limit; j <= limit; ++j)
-    for (int i = -limit; i <= limit; ++i)
-      if ((i-u)*(i-u) + (j-v)*(j-v) >= 4 && costs[j + limit][i + limit] <= 1.5 * best + 9)
-        return veto(4);
-  // Local corrections form one small affine adjustment of the plane
-  // projection. Opposite edges determine differential scale and shear.
-  // The anchor search never sees the residuals used for object detection.
-  std::array<Pixel, 4> shift{};
-  double mean = 0, square = 0;
-  for (auto &a : anchors) {
-    mean += a.value;
-    square += a.value * a.value;
-  }
-  mean /= anchors.size();
-  if (square / anchors.size() - mean * mean < 64) return veto(7);
-  for (int edge = 0; edge < 4; ++edge) {
-    if (counts[edge] < 12) continue;
-    double cost = score(u, v, edge);
-    for (int j = -2; j <= 2; ++j)
-      for (int i = -2; i <= 2; ++i) {
-        double x = u + i * .25, y = v + j * .25;
-        if (std::hypot(x, y) > radius) continue;
-        double local = score(x, y, edge);
-        if (local + 1 < cost) {
-          cost = local;
-          shift[edge] = {i * .25, j * .25};
-        }
-      }
-  }
-  auto correct = [&](Pixel p, double x, double z) {
-    double sx = .5 * std::clamp(x / width, -1., 1.);
-    double sz = .5 * std::clamp(z / width, -1., 1.);
-    double du = u + sx * (shift[0].x - shift[1].x) + sz * (shift[2].x - shift[3].x);
-    double dv = v + sx * (shift[0].y - shift[1].y) + sz * (shift[2].y - shift[3].y);
-    if (du * du + dv * dv > radius * radius) return Pixel{-1, -1};
-    return Pixel{p.x + du, p.y + dv};
-  };
-  // Fit low-frequency illumination outside the landing area. Do not
-  // subtract the observed mean inside a patch: that would erase paper.
-  std::array<double, 4> light{};
-  double low = 256, high = -256, average = 0;
-  for (int edge = 0; edge < 4; ++edge) {
-    if (counts[edge] < 12) continue;
-    std::vector<double> bias;
-    for (const auto &a : anchors) {
-      if (a.edge != edge) continue;
-      Pixel p{a.p.x + u + shift[edge].x, a.p.y + v + shift[edge].y};
-      bias.push_back(a.value - sample(base, ref.w, p));
-    }
-    auto mid = bias.begin() + bias.size() / 2;
-    std::nth_element(bias.begin(), mid, bias.end());
-    light[edge] = *mid;
-    low = std::min(low, *mid);
-    high = std::max(high, *mid);
-    average += *mid / supported;
-  }
-  if (std::abs(average) > 10) return veto(6);
-  // A 5.5% lamp change at luma 120 is about seven codes. Restrict
-  // compensation to consistent light shifts above the codec noise.
   if (high - low > 4 || std::abs(average) < 3) {
-    average = 0;
-    light.fill(0);
+    for (double &a : match.light) a = 0;
   }
-  for (int edge = 0; edge < 4; ++edge)
-    if (counts[edge] < 12) light[edge] = average;
-  result = {l, t, r, b, 0, std::hypot(u, v)};
+  result = {l, t, r, b, 0, norm(match.offset)};
+  int pixels = 0;
   // Preserve the largest chroma difference per pixel for otherwise
   // featureless regions. RGB comes from the decoder, never its input.
   std::vector<uint8_t> chroma(colour ? w * h : 0);
   double energy = 0;
   bool exposed = true;
   for (int y = 0; y < h; ++y) {
-    V ray = start + dy * y;
-    for (int x = 0; x < w; ++x, ray = ray + dx) {
+    int first = edges[2 * (t + y)] - l, last = edges[2 * (t + y) + 1] - l;
+    V ray = start + dy * y + dx * first;
+    pixels += last - first + 1;
+    for (int x = first; x <= last; ++x, ray = ray + dx) {
       if (!(ray.z > .05)) return veto(5);
       V liveRay = now.q * k.ray({double(l + x), double(t + y)});
       if (!(liveRay.y > .3)) return veto(5);
       V point = now.p + liveRay * ((c.y - now.p.y) / liveRay.y) - c;
-      Pixel a = correct(ref.project(ray), point.x, point.z);
+      Pixel a = ref.project(ray);
       if (!ref.inside(a, 0)) return veto(5);
       V direction = ref.ray(a);
       double down = (before.q * direction).y;
@@ -229,8 +106,10 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
       int index = (y + t) * k.w + x + l;
       double priorValue = sample(base, ref.w, a);
       if (priorValue < 24 || priorValue > 231) exposed = false;
-      double adjustment = average + .5 * (light[0] - light[1]) * std::clamp(point.x / width, -1., 1.)
-        + .5 * (light[2] - light[3]) * std::clamp(point.z / width, -1., 1.);
+      double u = std::clamp(.5 + .5 * point.x / width, 0., 1.);
+      double v = std::clamp(.5 + .5 * point.z / width, 0., 1.);
+      double adjustment = (1-v)*((1-u)*match.light[0]+u*match.light[1])
+                        + v*((1-u)*match.light[2]+u*match.light[3]);
       int predicted = int(priorValue + std::clamp(adjustment, -10., 10.) + .5);
       if (colour) {
         int old = 3 * (int(a.y + .5) * ref.w + int(a.x + .5));
@@ -249,23 +128,28 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
       result.peak = std::max(result.peak, double(std::abs(e)));
     }
   }
-  result.rms = std::sqrt(energy / (w * h));
+  if (pixels < 1024) return veto(1);
+  result.rms = std::sqrt(energy / pixels);
   // Overlap the final strip. Require independent texture in both axes
   // and agreement in every block. No exposure fit to a changed object.
   bool detail = true;
   for (int row = 0; row < h; row += 10)
     for (int col = 0; col < w; col += 10) {
       int index = (t + std::min(row, h - 10)) * k.w + l + std::min(col, w - 10);
-      int peak = 0, colourPeak = 0, edge = 0;
+      int n = 0, peak = 0, colourPeak = 0, edge = 0;
       int block = 0, gx = 0, gy = 0, rx = 0, ry = 0;
       for (int j = 0; j < 10; ++j)
         for (int i = 0; i < 10; ++i) {
           int a = index + j * k.w + i;
+          if (!inside(a % k.w, a / k.w)) continue;
+          ++n;
           int e = live[a] - registered[a];
           block += e * e;
           peak = std::max(peak, std::abs(e));
           if (colour) colourPeak = std::max(colourPeak, int(chroma[(a / k.w - t) * w + a % k.w - l]));
           int b = a + (i == 9 ? -1 : 1), c = a + (j == 9 ? -k.w : k.w);
+          if (!inside(b % k.w, b / k.w)) b = a;
+          if (!inside(c % k.w, c / k.w)) c = a;
           for (int other : {b, c}) {
             int before = std::abs(registered[a] - registered[other]);
             int after = std::abs(live[a] - live[other]);
@@ -276,13 +160,14 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
           rx += std::abs(registered[a] - registered[b]);
           ry += std::abs(registered[a] - registered[c]);
         }
-      result.worstBlock = std::max(result.worstBlock, std::sqrt(block / 100.));
-      if (std::min({rx, ry, gx, gy}) < 400) {
+      if (n == 0) continue;
+      result.worstBlock = std::max(result.worstBlock, std::sqrt(double(block) / n));
+      if (n >= 50 && std::min({rx, ry, gx, gy}) < 4 * n) {
         // A plain interior supplies only negative contrast evidence. It
         // needs an independently located perimeter, decoded colour, and
         // stricter residuals than a detailed patch. A newly visible edge
         // or the disappearance of texture also vetoes the patch.
-        if (!colour || colourPeak > 18 || edge > 24 || peak > 28 || block > 8100 ||
+        if (!colour || colourPeak > 18 || edge > 24 || peak > 28 || block > 81 * n ||
             gx * 2 + 150 < rx || gy * 2 + 150 < ry || rx * 2 + 150 < gx || ry * 2 + 150 < gy) detail = false;
       }
     }
@@ -296,8 +181,8 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
       int sum = 0;
       for (int x = 0; x < w; ++x) {
         int i = y * k.w + l + x;
-        columns[x] += live[i] - registered[i];
-        if (y >= t + span) columns[x] -= live[i - span * k.w] - registered[i - span * k.w];
+        if (inside(l + x, y)) columns[x] += live[i] - registered[i];
+        if (inside(l + x, y - span)) columns[x] -= live[i - span * k.w] - registered[i - span * k.w];
         sum += columns[x];
         if (x >= span) sum -= columns[x - span];
         if (x >= span - 1 && y >= t + span - 1) maximum = std::max(maximum, std::abs(sum));
@@ -327,6 +212,10 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
     // pixels substantially better. Never accept the alternative warp.
     for (int y = t + 4; y + 16 <= b - 3; y += 12) {
       for (int x = l + 4; x + 16 <= r - 3; x += 12) {
+        bool covered = true;
+        for (int row = y - 4; row <= y + 19; ++row)
+          if (!inside(x - 4, row) || !inside(x + 19, row)) covered = false;
+        if (!covered) continue;
         auto energyAt = [&](int offset) {
           int total = 0;
           for (int j = 0; j < 16; j += 2) {
@@ -359,11 +248,14 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
           int start = t * k.w + l + row * sy;
           for (int col = 0; col + 10 < cols; ++col) {
             int i = start + col * sx;
+            if (!inside(i % k.w, i / k.w)) continue;
             int a = live[i] - registered[i];
             if (std::abs(a) < 8) continue;
             int sum = a, count = 1;
             for (int j = 1; j < 6; ++j) {
-              int e = live[i + j * stride] - registered[i + j * stride];
+              int p = i + j * stride;
+              if (!inside(p % k.w, p / k.w)) { count = 0; break; }
+              int e = live[p] - registered[p];
               sum += e;
               count += a > 0 ? e >= 8 : e <= -8;
             }

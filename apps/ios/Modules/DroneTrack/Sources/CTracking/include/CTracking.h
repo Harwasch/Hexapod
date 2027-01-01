@@ -81,12 +81,22 @@ DTResult dt_track(DTState *, DTLens, const uint8_t *, double, DTPrior, float *, 
 void dt_reset(DTState *);
 
 typedef struct {
+  DTPose pose;
+  DTVec offset;
+  double best, runner, angle, scale, error;
+  double light[4];
+  int rejection; // 11 window, 12 coverage, 13 texture, 14 ambiguity, 15 fit, 16 split, 17 light
+} DTRegistration;
+DTRegistration dt_pad_search(DTLens, DTPose, const uint8_t *, DTLens, DTPose, const uint8_t *,
+                             DTVec, double, double);
+
+typedef struct {
   int left, top, right, bottom, matched;
   double offset, rms, worstBlock, peak, bias, broadBias;
   int failure; // First veto, see ground_causes.py
 } DTGround;
 DTGround dt_ground(DTLens, DTPose, const uint8_t *, DTLens, DTPose, const uint8_t *,
-                   DTLens, const float *, double, double, DTVec, double, double, double,
+                   DTLens, const float *, double, double, DTVec, double, double, DTRegistration, const int32_t *,
                    DTVec, int, double, const double *, uint8_t *,
                    const uint8_t *, const uint8_t *, int);
 #ifdef __cplusplus

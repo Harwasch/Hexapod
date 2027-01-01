@@ -22,6 +22,15 @@ private struct GroundTest {
       for y in 0..<128 {
         for x in 0..<128 {
           let i = UInt32(truncatingIfNeeded: y * 128 + x + offset)
+          // Keep the nearly periodic interior to challenge the moved-patch
+          // veto. A clean positive also needs uniquely located surroundings.
+          if max(abs(x + offset - 64), abs(y - 64)) > 25 {
+            var mixed = i &+ seed
+            mixed = (mixed ^ (mixed >> 16)) &* 0x7feb352d
+            mixed = (mixed ^ (mixed >> 15)) &* 0x846ca68b
+            bytes.append(60 + UInt8(mixed >> 25))
+            continue
+          }
           let random = ((i &* 1_664_525 &+ seed) &* 2_246_822_519) >> 27
           bytes.append(UInt8(62 + ((x + offset + y) & 1) * 87) + UInt8(random))
         }
@@ -189,7 +198,7 @@ private struct PadMap: FreeSpace {
     var a = f
     switch i {
     case 0: a.pose.source = .gps
-    case 1: a.pose.error = 0.04
+    case 1: a.pose.error = 0.10
     case 2: a.pose.state = .lost
     case 3: a.frame.lens.calibrated = false
     case 4: a.old.depth.camera.rotation.x = .nan
@@ -462,4 +471,85 @@ private struct PadMap: FreeSpace {
   #expect(add(1.41, repeated: true).since == nil)
   #expect(add(2.25, age: 0.1).since == nil)
   #expect(add(2.25).since == nil)
+}
+
+@Test func groundSearchWideFixAndLookalikes() throws {
+  let s = LandingSurface(source: .spin, centre: .zero, halfWidth: 0.17, error: 0.04,
+    slope: 0, relief: 0, clearThrough: 2, minimumReturns: 3)
+  var f = GroundTest(shift: 13, seed: 77)
+  f.pose.error = 0.05
+  f.pose.camera = f.old.depth.camera
+  f.pose.body = f.old.depth.camera
+  var seed: UInt32 = 501
+  let texture: [UInt8] = (0..<(128 * 128)).map { _ in
+    seed = seed &* 1664525 &+ 1013904223
+    return UInt8(50 + (seed >> 25))
+  }
+  func pair(_ shift: Int, pattern: (Int, Int) -> UInt8) -> GroundTest {
+    var g = f
+    for y in 0..<128 {
+      for x in 0..<128 {
+        g.old.picture.luma[128 * y + x] = pattern(x, y)
+        g.frame.luma[128 * y + x] = pattern(x + shift, y)
+      }
+    }
+    // Different exposure even under an exact period shift.
+    g.frame.luma[0] ^= 1
+    return g
+  }
+  func inspect(_ g: GroundTest) -> LandingCheck.Inspection {
+    LandingCheck.inspect(g.frame, pose: g.pose, now: 1, reference: g.old, surface: s, drift: 0.01)
+  }
+  let positive = pair(13) { x, y in texture[y * 128 + x % 128] }
+  let match = inspect(positive)
+  #expect(match.view != nil)
+  let correction = try #require(match.match)
+  #expect(abs(correction.offset.x - 13.0 / 96) < 0.001)
+  let tile = pair(12) { x, y in texture[(y % 12) * 128 + x % 12] }
+  #expect(inspect(tile).match == nil)
+  // Two identical patterned runners. Either side of the reported fix
+  // explains the whole surround, despite rich texture within each.
+  let twins = pair(14) { x, y in texture[y * 128 + x % 28] }
+  #expect(inspect(twins).match == nil)
+  let blank = pair(4) { _, _ in 123 }
+  #expect(inspect(blank).match == nil)
+  var moved = positive, replaced = positive
+  for y in 47...80 {
+    for x in 34...67 {
+      let i = y * 128 + x
+      moved.frame.luma[i] = positive.frame.luma[i + 5]
+      replaced.frame.luma[i] = texture[i + 891]
+    }
+  }
+  for g in [moved, replaced] {
+    let result = inspect(g)
+    #expect(result.match != nil)
+    #expect(result.view == nil)
+  }
+  var wrongScale = positive
+  wrongScale.pose.camera?.position.y = 1.08
+  #expect(inspect(wrongScale).view == nil)
+  var wrongHeading = positive
+  let yaw = 0.12
+  wrongHeading.pose.camera?.rotation = SIMD4(-cos(yaw), sin(yaw), sin(yaw), cos(yaw)) / sqrt(2.0)
+  #expect(inspect(wrongHeading).view == nil)
+}
+
+@Test func groundSearchRequiresConsistentCorrectionsAtSuccessiveExposures() {
+  var history = LandingHistory()
+  let area = LandingSurface(source: .spin, centre: .zero, halfWidth: 0.5,
+    error: 0.04, slope: 0, relief: 0, clearThrough: 2, minimumReturns: 3)
+  func see(_ tick: Int, _ x: Double, _ angle: Double, _ scale: Double, _ ref: Double) -> Double? {
+    var picture = GroundTest(shift: 1, seed: 11).frame
+    picture.time = 1 + Double(tick) / 10
+    picture.luma[0] = UInt8(tick)
+    let fit = GroundMatch(time: ref, error: 0.02, offset: [x, 0, 0], angle: angle, scale: scale)
+    return history.record(picture, now: picture.time, area: area, changed: false, match: fit).since
+  }
+  #expect(see(0, 0.13, 0, 1, 0) == nil)
+  #expect(see(1, -0.13, 0, 1, 0) == nil)
+  #expect(see(2, -0.13, 0.023, 1, 0) == nil)
+  #expect(see(3, -0.13, 0.023, 1.02, 0) == nil)
+  #expect(see(4, -0.13, 0.023, 1.02, 0.2) == nil)
+  #expect(see(5, -0.12, 0.022, 1.019, 0.2) == 1.4)
 }

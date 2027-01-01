@@ -1,6 +1,20 @@
 import DroneKit
 import Foundation
 
+/// Relative to the same frozen reference. Offset is the correction to
+/// the tracked camera, so real motion between observations is allowed.
+struct GroundMatch: Sendable {
+  let time, error: Double
+  let offset: SIMD3<Double>
+  let angle, scale: Double
+
+  func agrees(with other: Self) -> Bool {
+    let d = offset - other.offset
+    return time == other.time && (d * d).sum() <= pow(error + other.error, 2)
+      && abs(angle - other.angle) <= Double.pi / 180 && abs(scale - other.scale) <= 0.01
+  }
+}
+
 /// Consensus is a veto on a fresh LandingView. No union of old pictures
 /// can manufacture a view of a square missing from the current picture.
 struct LandingHistory: Sendable {
@@ -13,13 +27,14 @@ struct LandingHistory: Sendable {
     let time: Double
     let area: LandingSurface
     let pixels: [UInt8]
+    let match: GroundMatch?
   }
   private var samples: [Sample] = []
   private var last = -Double.infinity
   private var veto = -Double.infinity
 
   mutating func record(_ frame: CameraFrame, now: Double, area: LandingSurface?,
-    changed: Bool, required: Double? = nil) -> Proof
+    changed: Bool, required: Double? = nil, match: GroundMatch? = nil) -> Proof
   {
     let t = frame.time
     let empty = Proof(since: nil, twice: 0, vetoed: true)
@@ -37,10 +52,13 @@ struct LandingHistory: Sendable {
     let r = required ?? s.halfWidth
     guard r > 0, r <= s.halfWidth, !frame.luma.isEmpty,
       !samples.contains(where: { $0.pixels == frame.luma }) else { return empty }
+    if let fit = match, let prior = samples.last?.match, !fit.agrees(with: prior) {
+      samples.removeAll()
+    }
     // Store distinct successful exposures during the veto too. The veto
     // still wins until its observation falls outside the one-second window.
     defer {
-      samples.append(Sample(time: t, area: s, pixels: frame.luma))
+      samples.append(Sample(time: t, area: s, pixels: frame.luma, match: match))
       if samples.count > 12 { samples.removeFirst() }
     }
     guard now - veto > 1 else { return empty }
@@ -54,6 +72,9 @@ struct LandingHistory: Sendable {
         let x = s.centre.x + (Double(i) - 3.5) * r / 4
         let z = s.centre.z + (Double(j) - 3.5) * r / 4
         for previous in samples.reversed() {
+          if let fit = match {
+            guard let old = previous.match, fit.agrees(with: old) else { continue }
+          } else if previous.match != nil { continue }
           let p = previous.area
           let d = max(abs(x - p.centre.x), abs(z - p.centre.z))
           guard d + r / 8 <= p.halfWidth,

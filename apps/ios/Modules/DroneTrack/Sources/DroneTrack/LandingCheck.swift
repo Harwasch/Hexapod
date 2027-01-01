@@ -47,6 +47,10 @@ public struct LandingCheck: Sendable {
     public let coverage: LandingCoverage?
     public fileprivate(set) var proofSince: Double?
     public fileprivate(set) var twiceSeen = 0
+    fileprivate var match: GroundMatch?
+    var registered: Bool { match != nil }
+    fileprivate(set) var searchRejection: Int32 = 0
+    fileprivate(set) var firstVeto: Int32 = 0
 
     fileprivate init(_ status: Status, _ height: Double? = nil, _ view: LandingView? = nil,
       coverage: LandingCoverage? = nil) {
@@ -68,11 +72,14 @@ public struct LandingCheck: Sendable {
       map: map, since: start)
     let changed = item.status == .changedOrPoorQuality || item.status == .comparisonFailed
       || item.status == .blocked || item.status == .unmatched
-    let proof = history.record(frame, now: now, area: item.view?.surface, changed: changed)
+    let proof = history.record(frame, now: now, area: item.view?.surface, changed: changed,
+      match: item.match)
     guard let view = item.view else { return item }
     if proof.since == nil {
+      let match = item.match
       item = Assessment(proof.vetoed ? .vetoed : .waitingForRepeat, item.minimumHeight,
         coverage: item.coverage)
+      item.match = match
     } else if let d = depth, d.time == frame.time, d.camera == pose.camera,
       let bound = d.positionBound, bound >= pose.positionBound(age: 0), bound <= 0.05,
       (0.5...2.1).contains(d.camera.position.y - view.surface.centre.y),
@@ -142,17 +149,22 @@ public struct LandingCheck: Sendable {
     else if let support = map.ground(at: [target.x, target.z]) { y = support.height }
     else { return Assessment(shaft == .blocked ? .blocked : .unknownShaft) }
     let centre = SIMD3(target.x, y, target.z)
-    let positionError = pose.positionBound(age: age)
+    var projection = pose
+    var inspection = Inspection()
     func outcome(_ status: Assessment.Status, _ vertical: Double, _ view: LandingView? = nil)
       -> Assessment
     {
-      let visibility = LandingVisibility(frame: frame, pose: pose, halfWidth: width,
+      let visibility = LandingVisibility(frame: frame, pose: projection, halfWidth: width,
         verticalError: vertical)
-      let coverage = LandingCoverage(frame: frame, pose: pose, centre: centre,
+      let coverage = LandingCoverage(frame: frame, pose: projection, centre: centre,
         halfWidth: width, verticalError: vertical)
-      return Assessment(status, visibility?.minimumHeight, view, coverage: coverage)
+      var result = Assessment(status, visibility?.minimumHeight, view, coverage: coverage)
+      result.match = inspection.match
+      result.firstVeto = inspection.statistics.failure
+      result.searchRejection = inspection.searchRejection
+      return result
     }
-    let provisional = drift + 0.10 + positionError
+    let provisional = drift + 0.10 + 0.04
     if case .blocked = shaft { return outcome(.blocked, provisional) }
     guard y.isFinite else { return Assessment(.uncertainDepth) }
     let measured = support?.surface(centre: centre, width: width, top: p.y + width)
@@ -160,9 +172,7 @@ public struct LandingCheck: Sendable {
       source: flight ? .depth(key.depth.time) : .spin) : nil
     guard let surface = measured ?? single
     else { return outcome(.uncertainDepth, provisional) }
-    let vertical = drift + surface.error + surface.relief + positionError
-    guard LandingCoverage(frame: frame, pose: pose, centre: centre, halfWidth: width,
-      verticalError: vertical)?.full == true else { return outcome(.outOfView, vertical) }
+    var vertical = drift + surface.error + surface.relief + 0.04
     switch shaft {
     case .clear(let height, let seen):
       guard seen >= start, seen <= frame.time, abs(height - y) <= surface.error + surface.relief
@@ -174,11 +184,17 @@ public struct LandingCheck: Sendable {
       else { return outcome(.unknownShaft, vertical) }
     case .blocked: return outcome(.blocked, vertical)
     }
-    let check = Self.inspect(frame, pose: pose, now: now, reference: key, surface: surface,
+    inspection = Self.inspect(frame, pose: pose, now: now, reference: key, surface: surface,
       drift: drift, pad: measured == nil ? nil : support)
-    guard check.statistics.right > 0 else { return outcome(.unmatched, vertical) }
-    guard check.statistics.matched != 0 else { return outcome(.changedOrPoorQuality, vertical) }
-    guard let view = check.view else { return outcome(.comparisonFailed, vertical) }
+    if let aligned = inspection.aligned, let fit = inspection.match {
+      projection.camera = aligned
+      vertical += fit.error - 0.04
+    }
+    if inspection.statistics.failure == 2 { return outcome(.outOfView, vertical) }
+    if inspection.statistics.failure == 3 { return outcome(.uncertainDepth, vertical) }
+    guard inspection.statistics.right > 0 else { return outcome(.unmatched, vertical) }
+    guard inspection.statistics.matched != 0 else { return outcome(.changedOrPoorQuality, vertical) }
+    guard let view = inspection.view else { return outcome(.comparisonFailed, vertical) }
     if flight, let area = prior?.verified,
       abs(area.centre.y - y) > surface.error + area.error
     { return outcome(.uncertainDepth, vertical) }
@@ -196,6 +212,9 @@ public struct LandingCheck: Sendable {
   struct Inspection {
     var view: LandingView?
     var statistics = DTGround()
+    var searchRejection: Int32 = 0
+    var match: GroundMatch?
+    var aligned: Pose?
   }
 
   static func inspect(_ frame: CameraFrame, pose: PoseEstimate, now: Double,
@@ -204,7 +223,7 @@ public struct LandingCheck: Sendable {
   {
     let old = reference.picture, d = reference.depth
     let age = now - frame.time
-    let window = pose.positionBound(age: age) + drift
+    let window = pose.positionBound(age: age) + drift + 0.025
     guard (0...0.15).contains(age), pose.time == frame.time, pose.preciseCameraLock(age: age),
       let camera = pose.camera, camera.canSeeGround, d.camera.canSeeGround,
       (s.centre * s.centre).sum() < 1e8,
@@ -212,7 +231,7 @@ public struct LandingCheck: Sendable {
       (0.15...3).contains(d.camera.position.y - s.centre.y),
       (0.05...1).contains(s.halfWidth), (0...0.1).contains(s.relief), (0...0.05).contains(s.error),
       old.time >= 0, old.time == d.time, old.time < frame.time, old.luma != frame.luma,
-      let bound = d.positionBound, (0...0.05).contains(bound), drift >= bound, window <= 0.12,
+      let bound = d.positionBound, (0...0.05).contains(bound), drift >= bound, window <= 0.40,
       (0...0.1).contains(d.relativeError), frame.lens.calibrated, old.lens.calibrated, d.lens.calibrated,
       let live = frame.lens.checked(frame.width, frame.height, count: frame.luma.count),
       let prior = old.lens.checked(old.width, old.height, count: old.luma.count),
@@ -223,22 +242,42 @@ public struct LandingCheck: Sendable {
     let c = DTVec(x: s.centre.x, y: s.centre.y, z: s.centre.z)
     let origin = pad?.origin ?? .zero
     let colour = frame.rgb?.count == frame.luma.count * 3 && old.rgb?.count == old.luma.count * 3
-    let stats = dt_ground(live, camera.padPose, frame.luma, prior, d.camera.padPose, old.luma,
-      grid, d.metres, bound, d.relativeError, c, s.halfWidth, s.relief + s.error + window, window,
+    var result = Inspection()
+    let fit = dt_pad_search(live, camera.padPose, frame.luma, prior, d.camera.padPose, old.luma,
+      c, s.halfWidth, window)
+    guard fit.error > 0 else {
+      result.statistics.failure = 4
+      result.searchRejection = fit.rejection
+      return result
+    }
+    let q = fit.pose
+    let aligned = Pose(position: [q.p.x, q.p.y, q.p.z], rotation: [q.x, q.y, q.z, q.w])
+    result.aligned = aligned
+    result.match = GroundMatch(time: old.time, error: fit.error, offset: aligned.position - camera.position,
+      angle: fit.angle, scale: fit.scale)
+    let uncertainty = drift + fit.error
+    guard let region = LandingRaster(surface: s, drift: uncertainty, aligned: aligned, picture: frame)
+    else {
+      result.statistics.failure = 2
+      return result
+    }
+    let stats = dt_ground(live, q, frame.luma, prior, d.camera.padPose, old.luma,
+      grid, d.metres, bound, d.relativeError, c, s.halfWidth, s.relief + s.error + uncertainty,
+      fit, region.edges,
       DTVec(x: origin.x, y: origin.y, z: origin.z), pad == nil ? 0 : Int32(SpinPad.side),
       SpinPad.step, pad?.intervals ?? [], &pixels, frame.rgb ?? [], old.rgb ?? [],
       colour ? 1 : 0)
-    var result = Inspection(statistics: stats)
+    result.statistics = stats
     guard stats.matched != 0 else { return result }
     var registered = [UInt8?](repeating: nil, count: pixels.count)
     for y in Int(stats.top)...Int(stats.bottom) {
-      for x in Int(stats.left)...Int(stats.right) {
+      for x in Int(region.edges[2 * y])...Int(region.edges[2 * y + 1]) {
         let i = y * frame.width + x
         registered[i] = pixels[i]
       }
     }
-    result.view = LandingView(registered: s, drift: drift, camera: camera, picture: frame,
-      reference: registered)
+    result.view = LandingView(registered: s, drift: uncertainty, camera: camera,
+      aligned: aligned, picture: frame, reference: registered)
     return result
   }
 
