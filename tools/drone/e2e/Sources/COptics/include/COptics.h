@@ -12,6 +12,7 @@ typedef struct {
   float exposure, readout, dt, light, gain;
   uint32_t seed;
   int noise;
+  float white, readNoise;
 } Optics;
 typedef struct {
   float smear, skew, mean;

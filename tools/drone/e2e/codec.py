@@ -2,6 +2,7 @@
 
 import contextlib
 import os
+import json
 import sys
 from fractions import Fraction
 from pathlib import Path
@@ -12,13 +13,18 @@ import numpy as np
 
 def main(out, *, colour=False):
     encoder = av.CodecContext.create("libx265", "w")
-    encoder.width, encoder.height = 480, 270
+    values = json.loads(os.environ.get("SORTIE_INPUTS", "{}")).get("values", {})
+    encoder.width = int(values.get("width", 480))
+    encoder.height = int(values.get("height", 270))
     encoder.pix_fmt = "yuv420p"
-    encoder.time_base = Fraction(1, 10)
+    encoder.time_base = Fraction(1, int(values.get("video_hz", 10)))
+    rate = int(values.get("bitrate", 0))
+    crf = int(values.get("crf", 21))
+    mode = f"bitrate={max(1, rate // 1000)}" if rate else f"crf={crf}"
     encoder.options = {
         "preset": "ultrafast",
         "tune": "zerolatency",
-        "x265-params": "keyint=1:repeat-headers=1:aud=1:pools=none:frame-threads=1:log-level=error:crf=21",
+        "x265-params": "keyint=1:repeat-headers=1:aud=1:pools=none:frame-threads=1:log-level=error:" + mode,
     }
     decoder = av.CodecContext.create("hevc", "r")
     decoder.thread_count = 1
@@ -32,6 +38,8 @@ def main(out, *, colour=False):
         while data := sys.stdin.buffer.read(480 * 270 * 3):
             rgb = np.frombuffer(data, np.uint8).reshape(270, 480, 3)
             frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+            if (encoder.width, encoder.height) != (480, 270):
+                frame = frame.reformat(width=encoder.width, height=encoder.height)
             frame.pts = n
             n += 1
             (packet,) = encoder.encode(frame)
@@ -40,8 +48,10 @@ def main(out, *, colour=False):
             sys.stdout.buffer.write(packet.size.to_bytes(4, "little"))
             try:
                 (image,) = decoder.decode(packet)
-                if image.is_corrupt or (image.width, image.height) != (480, 270):
+                if image.is_corrupt or (image.width, image.height) != (encoder.width, encoder.height):
                     raise ValueError("damaged picture")
+                if (image.width, image.height) != (480, 270):
+                    image = image.reformat(width=480, height=270)
                 plane = image.to_ndarray(format="gray").tobytes()
             except (ValueError, av.error.FFmpegError):
                 frames.write(bytes(480 * 270))

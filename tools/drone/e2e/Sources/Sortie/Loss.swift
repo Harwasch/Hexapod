@@ -8,7 +8,7 @@ import Foundation
 // Integer schedule in milliseconds. The aircraft clock advances only at guard ticks.
 // Every packet consumes a draw, including packets after a loss within the same IDR.
 struct LinkBudget: Codable, Equatable {
-  var camera = 30, radio: Int, decode = 8, track: Int, packets: Int, lost: Int
+  var camera = Trial.int("camera_ms"), radio: Int, decode = Trial.int("decode_ms"), track: Int, packets: Int, lost: Int
   var received: Int { camera + radio }
   var complete: Int { received + decode + track }
 
@@ -17,11 +17,12 @@ struct LinkBudget: Codable, Equatable {
       seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
       return Int(seed >> 32)
     }
-    radio = 25 + draw() % 31
-    track = 24 + draw() % 17
-    packets = (bytes + 1249) / 1250
+    radio = Trial.int("radio_min") + draw() % (Trial.int("radio_span") + 1)
+    track = Trial.int("track_min") + draw() % (Trial.int("track_span") + 1)
+    let payload = Trial.int("packet_bytes")
+    packets = (bytes + payload - 1) / payload
     lost = 0
-    for _ in 0..<packets where draw() % 1000 == 0 { lost += 1 }
+    for _ in 0..<packets where draw() % 1000 < Trial.int("loss_per_mille") { lost += 1 }
   }
 }
 
@@ -241,6 +242,7 @@ private final class Pending {
 }
 
 private struct Outcome: Encodable {
+  let assumptions = Trial.record
   var ceiling: String?
   var reachable: ReachScore.Report?
   var blur: PairBlur.Report?
@@ -383,7 +385,7 @@ final class LossFlight {
     }
     let arm = try Ceiling.selected()
     ceiling = arm
-    rays = arm?.depth == true ? CeilingRays() : nil
+    rays = arm?.depth == true ? CeilingRays(moving: site.world.home >= 8) : nil
     journey = try Journey(directory)
     self.mode = mode
     main = tracker
@@ -461,7 +463,12 @@ final class LossFlight {
   private func capture(_ tick: Int) throws -> InputFrame {
     let state = snapshot.state
     let exposure = state.truth
-    let image = exposure.picture()
+    // Calibration mismatch affects the live camera. Scoring keeps the frozen file lens.
+    let lens = Lens(fx: Trial.value("fx"), fy: Trial.value("fy"), cx: Trial.value("cx"),
+      cy: Trial.value("cy"), calibrated: true)
+    var image = exposure.world.render(camera: exposure.camera, lens: lens, time: exposure.time)
+    image.picture.lens = SimulatedWorld.lens
+    image.depth.lens = SimulatedWorld.lens
     shots += 1
     let (original, reading) = try sensor.expose(
       image, outdoor: site.world.wind != .zero)
@@ -472,15 +479,17 @@ final class LossFlight {
       flight: state.flight, glare: exposure.glare, link: link, bytes: bytes,
       decoded: decoded != nil,
       direct: nil, rawTelemetry: state.telemetry)
-    var frame = link.lost == 0 ? decoded : nil
+    let blackout = tick >= 100 && ((tick - 100) % 200) * 50 < Trial.int("gap_ms")
+    var frame = link.lost == 0 && !blackout ? decoded : nil
     #if SORTIE_PEOPLE
       occupants?.picture(exposure, frame: original, airborne: state.flight != .grounded,
         delivered: frame != nil)
     #endif
     try journey?.picture(tick / 2, state: state, bytes: bytes, delivered: frame != nil)
     frame?.time = state.now + Double(link.received) / 1000
-    pending.append(
-      Pending(row: row, frame: frame, exposure: exposure, due: tick + (link.complete + 49) / 50))
+    // Increasing latency can reorder completion. Preserve serial phone processing.
+    let due = max(tick + (link.complete + 49) / 50, (pending.last?.due ?? tick) + 1)
+    pending.append(Pending(row: row, frame: frame, exposure: exposure, due: due))
     if direction == nil && state.flight == .flying && tick % 6 == 0 {
       plan.observe(exposure)
       room?.observe(exposure)
@@ -522,12 +531,54 @@ final class LossFlight {
     return InputFrame(frame, item.row.telemetry)
   }
 
+  private var previousHeading: (Double, Double)?
+  private var trialSeed: UInt64 = 0
+
+  // Stress the received result, never the tracking algorithm or its error claim.
+  private func received(_ input: Observation, sequence: Int) -> Observation {
+    guard ceiling?.fix != true else { return input }
+    let drift = Trial.value("pose_drift"), scale = Trial.value("pose_scale")
+    let noise = Trial.value("depth_noise"), loss = Trial.value("turn_dropout")
+    guard drift != 0 || scale != 1 || noise != 0 || loss != 0 else { return input }
+    var pose = input.pose
+    guard let body = pose.body else { return input }
+    let v = body.rotate([0, 0, -1])
+    let yaw = atan2(v.x, -v.z)
+    let prior = previousHeading
+    previousHeading = (yaw, pose.time)
+    if let (angle, time) = prior, pose.time > time,
+      abs(atan2(sin(yaw - angle), cos(yaw - angle))) > 0.5 * (pose.time - time)
+    {
+      let draw = (UInt64(sequence) &+ site.world.seed) &* 11400714819323198485
+      if Double(draw >> 11) / 9007199254740992 < loss {
+        return Observation(PoseEstimate(time: pose.time, state: .lost), nil, nil)
+      }
+    }
+    var depth = input.depth
+    let delta = (body.position - site.world.launch.position) * (scale - 1)
+      + P(drift * pose.time, 0, 0)
+    pose.body?.position += delta
+    pose.camera?.position += delta
+    if var d = depth {
+      d.camera.position += delta
+      if noise > 0 {
+        for i in d.metres.indices where d.metres[i] > 0 {
+          trialSeed = trialSeed &* 6364136223846793005 &+ 1442695040888963407
+          d.metres[i] *= Float(1 + noise * (Double(trialSeed >> 11) / 4503599627370496 - 1))
+        }
+      }
+      depth = d
+    }
+    return Observation(pose, input.landmarks, depth)
+  }
+
   @inline(never)
   private func tick(_ i: Int, result: Observation?, applied: Bool, explorer: isolated DroneExplorer)
     throws -> FlightGuardCore.Decision
   {
     let state = snapshot.state
     let arriving = pending.first?.due == i ? pending.removeFirst() : nil
+    let result = result.map { received($0, sequence: i) }
     var submitted, mapped: DepthView?
     if let result, let item = arriving, let frame = item.frame {
       let estimate = ceiling?.fix == true
@@ -925,13 +976,15 @@ final class LossFlight {
     let limit = ProcessInfo.processInfo.environment["SORTIE_SECONDS"].flatMap(Int.init) ?? 750
     guard (1...750).contains(limit) else { throw DroneFailure.refused("Observation length") }
     var truncated = false
-    for i in 0..<(limit * 20 + 3) {
+    let worst = ["camera_ms", "radio_min", "radio_span", "decode_ms", "track_min", "track_span"]
+      .map(Trial.int).reduce(0, +)
+    for i in 0..<(limit * 20 + (worst + 49) / 50) {
       try direction?.checkpoint(i)
       judge(i)
       let finished = airborne && !aloft || launch == nil && i >= 200
       truncated = truncated || (!finished && i >= limit * 20)
       let done = finished || truncated
-      if !done && i % 2 == 0 {
+      if !done && i % (20 / Trial.int("video_hz")) == 0 {
         try await direct(i, on: explorer)
       }
       observed = nil

@@ -57,9 +57,9 @@ struct VirtualCamera {
       image.depth.metres.allSatisfy({ $0.isFinite && $0 >= 0 && ($0 == 0 || $0 >= 0.0001) })
     else { throw DroneFailure.refused("Bad camera input") }
     // Explicit assumptions, not Neo 2 calibration. See the camera table in README.
-    let shutter = dim ? 1 / 30.0 : outdoor ? 1 / 800.0 : 1 / 120.0
-    let readout = disabled.contains(.rolling) ? 0.0 : 0.012
-    let light = dim ? 0.02 : 1.0
+    let shutter = Trial.value(dim ? "shutter_dim" : outdoor ? "shutter_daylight" : "shutter_room")
+    let readout = disabled.contains(.rolling) ? 0.0 : Trial.value("readout")
+    let light = dim ? Trial.value("dim_light") : 1.0
     let gain = disabled.contains(.exposure) ? 1 : adaptation
     let noise = !disabled.contains(.noise)
     let optics = Optics(
@@ -67,7 +67,8 @@ struct VirtualCamera {
       cx: Float(lens.cx * Double(w)), cy: Float(lens.cy * Double(h)),
       exposure: disabled.contains(.blur) ? 0 : Float(shutter), readout: Float(readout),
       dt: Float(dt), light: Float(light), gain: Float(gain),
-      seed: UInt32(truncatingIfNeeded: seed) &+ sequence &* 2_654_435_761, noise: noise ? 1 : 0)
+      seed: UInt32(truncatingIfNeeded: seed) &+ sequence &* 2_654_435_761, noise: noise ? 1 : 0,
+      white: Float(Trial.value("white")), readNoise: Float(Trial.value("read_noise")))
     var rgb = [UInt8](repeating: 0, count: pixels.count)
     var gray = [UInt8](repeating: 0, count: w * h)
     let m = transform(pose, previous: previous?.0 ?? pose)
@@ -75,8 +76,8 @@ struct VirtualCamera {
     frame.rgb = rgb
     frame.luma = gray
     let mean = Double(stats.mean)
-    let target = min(4, max(0.5, gain * pow(112 / max(mean, 1), 2)))
-    adaptation += (target - adaptation) * (1 - exp(-dt / 0.4))
+    let target = min(4, max(0.5, gain * pow(Trial.value("gain_target") / max(mean, 1), 2)))
+    adaptation += (target - adaptation) * (1 - exp(-dt / Trial.value("gain_tau")))
     previous = (pose, frame.time)
     sequence &+= 1
     return (

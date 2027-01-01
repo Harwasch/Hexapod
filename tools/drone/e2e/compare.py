@@ -17,6 +17,7 @@ from functools import cache
 from pathlib import Path
 
 import wall_mode
+import truth
 from evidence import EFFECTS, PASSAGES, controls, fmt, passage_stats, rows
 from loss import LABELS, annotate, features, launch_report, loss_image, sampled
 from refusals import compare_table
@@ -358,6 +359,7 @@ def build(
     if guard:
         sources(root, "DroneKit", guard)
     aircraft(root)
+    truth.install(root)
     sources(root, "DroneTrack", tracker)
     sources(root, "DroneExplore", explorer)
     if ground is None and (root / "DroneTrack/LandingHistory.swift").exists():

@@ -64,7 +64,7 @@ OpticalStats exposeRGB(Optics o, const float *m, const float *depth,
         }
         float signal = sum * o.light / taps;
         if (o.noise)
-          signal += electrons * std::sqrt(4096 * signal + 16) / 4096;
+          signal += electrons * std::sqrt(o.white * signal + o.readNoise * o.readNoise) / o.white;
         float value = 255 * std::sqrt(std::clamp(signal * o.gain, 0.f, 1.f));
         pixel[c] = uint8_t(value + .5f);
       }

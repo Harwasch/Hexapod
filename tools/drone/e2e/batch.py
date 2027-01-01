@@ -29,6 +29,7 @@ import losses
 import people as encounters
 import precision
 import wall_mode
+import assumptions
 
 HERE = Path(__file__).resolve().parent
 os.chdir(HERE.parents[2])
@@ -199,6 +200,7 @@ def fly(
     draught=None,
     draught_start=None,
     draught_direction=None,
+    inputs=None,
 ):
     site, seed = key.split(":")
     if not re.fullmatch(r"[a-z][a-z-]*", site) or not seed.isdecimal():
@@ -212,7 +214,14 @@ def fly(
         thin == "wall" and site not in ("home", "homes", "doorway", "lowlight", "glass")
     ):
         raise ValueError("Thin wall treatment needs a room")
+    config = assumptions.settings(inputs)
+    if inputs and treatment(out, "refs", {}).get("S") != wall_mode.SIMULATOR:
+        raise ValueError("Truth overrides require the pinned wall simulator")
     folder = out / f"{site}-{seed}"
+    if (folder / "outcome.json").exists():
+        prior = treatment(folder, "outcome", {}).get("assumptions")
+        if prior != {k: config[k] for k in ("sha256", "overrides")} and (prior or inputs):
+            raise ValueError("Use a fresh directory for different assumptions")
     if folder.exists() and (story or (folder / "scene.json").exists()):
         raise ValueError("Use a fresh directory for a recorded flight")
     walls = wall_mode.read(out)
@@ -261,7 +270,10 @@ def fly(
     if ceiling:
         if (
             ceiling not in ceilings.ARMS
-            or site not in ("home", "homes")
+            or not (
+                site in ("home", "homes")
+                or (ceiling == "map,pose" and site in ("factory", "ranch"))
+            )
             or any((story, owner, residual, people, land_person not in ("none", None)))
         ):
             raise ValueError(
@@ -310,6 +322,7 @@ def fly(
     wall_mode.record(folder, walls)
     env = dict(
         os.environ,
+        SORTIE_INPUTS=json.dumps(config, allow_nan=False),
         SORTIE_WALLS=walls,
         SORTIE_THIN=thin,
         DRONE_READINGS=readings,
@@ -388,6 +401,19 @@ def fly(
             stderr=log,
             check=False,
         ).returncode
+    if code == 0 and (folder / "outcome.json").exists():
+        record = {k: config[k] for k in ("sha256", "overrides")}
+        path = folder / "outcome.json"
+        outcome = json.loads(path.read_text())
+        if "assumptions" in outcome:
+            if outcome["assumptions"] != record:
+                raise ValueError("Aircraft recorded different simulation inputs")
+        elif inputs:
+            raise ValueError("Pilot did not acknowledge truth overrides")
+        else:
+            # Legacy survey output has its own schema.
+            outcome["assumptions"] = record
+            path.write_text(json.dumps(outcome, sort_keys=True))
     if ceiling:
         ceilings.seal(folder, ceiling)
     exits.record(folder, code, ceilings.label(ceiling) + "\n" if ceiling else "")
@@ -845,6 +871,7 @@ def main():
             "--" + flag, dest=name, default=None if name == "S" else "HEAD"
         )
     landing_options(parser)
+    parser.add_argument("--assumptions", type=Path, help="JSON truth overrides for the pinned simulator")
     parser.add_argument("--ceiling", choices=ceilings.ARMS, help=ceilings.WARNING)
     parser.add_argument("--jobs", type=int, default=len(os.sched_getaffinity(0)))
     parser.add_argument("--docker", metavar="IMAGE", help="build with this Swift image")
@@ -904,6 +931,9 @@ def main():
     )
     wall_mode.option(parser)
     args = parser.parse_args()
+    if args.assumptions:
+        assumptions.settings(args.assumptions)
+        args.S = args.S or wall_mode.SIMULATOR
     keys = []
     for item in args.flights:
         site, seeds = item.split(":")
@@ -1031,6 +1061,7 @@ def main():
                     people=args.people,
                     scan_person=args.scan_person,
                     ceiling=args.ceiling,
+                    inputs=args.assumptions,
                     tour_route=args.tour_route,
                     draught=args.draught,
                     draught_start=args.draught_start,
