@@ -43,6 +43,34 @@ def stage(work, simulator, compare):
         if source.count(old) != 1:
             raise ValueError(old)
         source = source.replace(old, new)
+    # Keep SIMD values and large optional scores out of the Swift async
+    # frame. Check the compiled binary with F's unmodified memory gate.
+    for start, stop, method, call in [
+        (
+            "    if let z = site.world.doorway?.z, var clipped",
+            "    if ceiling != nil {",
+            "clipRoom()",
+            "    clipRoom()",
+        ),
+        (
+            "      sharp.sample(",
+            "      let finished = airborne",
+            "judge(_ i: Int)",
+            "      judge(i)",
+        ),
+    ]:
+        begin = source.index(start)
+        end = source.index(stop, begin)
+        helper = (
+            "  @inline(never) private func "
+            + method
+            + " {\n"
+            + source[begin:end]
+            + "  }\n"
+        )
+        source = source[:begin] + call + "\n" + source[end:]
+        where = source.index("  private var snapshot: Snapshot!")
+        source = source[:where] + helper + source[where:]
     entry.write_text(source)
 
 
