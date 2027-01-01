@@ -126,7 +126,11 @@ side reaches only 0.40 times height. Use projection of all corners including err
 The joined simulation permits the final look from 1.2 to 2.2 m, in both
 connection modes. The higher endpoint is a camera command only. The explorer
 must first prove any climb and its full stop inside the area and below the
-ceiling. The guard never climbs to manufacture evidence. Require a pose no
+ceiling. If a landing wish, or a return over the pad, still starts too low for the
+whole square to fit, the guard climbs to that height plus 15 cm, at most 2.2 m.
+The climb needs the whole way proved clear and time beyond the return threshold.
+It passes every check of a planned move, and the looks start again on top.
+Where the climb is refused nothing changes: look from where it is. Require a pose no
 older than 0.15 s. Allow up to three one-second looks per visit with two seconds
 for wall tracking between attempts. A stationary arrival with a steep request
 over the pad can spend one of them. Save the other two for landing. A new
@@ -171,6 +175,21 @@ LAND for aircraft demands. Confirmations using this exception report `carriedPro
 For picture credit require `Decision.verifiedLanding` on the LAND tick and
 check touchdown separately. Map-only, help and confirmation requests do not
 earn picture credit. A still-clear map cannot detect a new arrival between updates.
+
+In simulation a planned hover leans back to its place at up to 0.2 m/s once the fix
+is further away than its own error plus 2 cm, if the whole way back is proved clear.
+Below 5 cm/s the controller reads zero, so a draught and a sliding camera look the
+same. Steering the controller has not confirmed is summed as a vector, charged on
+every side for the whole flight, asks for help above 25 cm and ends at 50 cm.
+If a hover ends up 50 cm from its place anyway, LAND. A doubted fix never leans.
+
+The height veto is max(10 cm + 2 sigma, 6 cm + 3 sigma at launch + 3 sigma now), at
+most 25 cm. With 1 cm poses it is 12 cm. The vertical sweep pays the whole difference.
+
+The caller should pass `pictureMark: frame.mark`. The same pixels under a new time
+then count as no picture and the camera loss starts at once. Without a mark only an
+exposure time that stands still is noticed, after 0.5 s. A tracker that repeats one
+place on changing pictures is caught by the position witness alone.
 
 A sideways look is limited to 12 cm at 0.10 m/s, returning after 1.5 s and ending at
 3 s. It needs measured downward pitch, a proved sweep and over 25 s beyond the return

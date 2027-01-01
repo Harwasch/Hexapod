@@ -26,6 +26,7 @@ import Testing
   }
   f.pose.state = .locked
   #expect(f.step(2.3).sticks == .neutral)
+  #expect(f.step(2.55).sticks == .neutral)
   #expect(f.step(2.81).sticks.forward > 0)
 }
 

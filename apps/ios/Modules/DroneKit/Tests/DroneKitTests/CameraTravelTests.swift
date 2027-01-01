@@ -23,6 +23,12 @@ import Testing
           let d = f.step(time, at: capture)
           if d.reason == .stale { held = held ?? time }
           if held != nil { #expect(d.sticks == .neutral) }
+          if d.action == .land, gain == 1 {
+            // Honest camera, no answer to steering: only once the hover
+            // has lost its place by half a metre.
+            #expect(speed * time > 0.5)
+            break
+          }
           if d.action == .land {
             #expect((held ?? 9) <= 4.5)
             #expect(speed * (time + 1 / 0.35 + 0.25) + 0.15 < 1.5)

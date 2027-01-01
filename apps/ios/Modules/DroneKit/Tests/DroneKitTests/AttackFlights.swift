@@ -66,6 +66,7 @@ private struct Sense {
   var lost: (Double) -> Bool = { _ in false }
 }
 private struct Rig {
+  var marks = false
   var f: Fixture, x = Plant(), c = Sense(), map: Cell, r = Rng(s: 5)
   var heldPose: PoseEstimate?, heldT: Telemetry?, lastV = -1.0, lastB = -1.0
   var producer = false { didSet { f = Fixture(core: testCore(prof(), draft: kept, padPicture: producer ? .required : .notConnected)); f.prime() } }
@@ -104,7 +105,7 @@ private struct Rig {
     }
     SEEN.value = 1 + t - stale
     let d = f.core.step(now: 1 + t, wish: wish, pose: heldPose!, telemetry: heldT!, pictureAt: heldPose!.time,
-      space: space ?? map, appAt: 1 + min(t, appLost), command: cmd, returnSeconds: budget, landingView: producer && see ? picture(heldPose!.time, heldPose!.body!.position, -1, 0.95, LENS) : nil)
+      space: space ?? map, appAt: 1 + min(t, appLost), command: cmd, returnSeconds: budget, landingView: producer && see ? picture(heldPose!.time, heldPose!.body!.position, -1, 0.95, LENS) : nil, pictureMark: marks ? (c.placeStuck ? 7 : UInt64(t*1000)) : nil)
     cmd = .none
     x.s = d.sticks; x.sentAt = t
     return d
@@ -357,12 +358,12 @@ private final class Floor: FreeSpace, @unchecked Sendable {
 
 /// A stuck camera behind honest readings: held on the miss, down before the wall.
 @Test(.enabled(if: attacks)) func fourth_frozen() {
-  for wall in [1.0, 2.5] { for speed in [0.03, 0.05, 0.07, 0.12, 0.45] {
+  for marks in [false, true] { for wall in [1.0, 2.5] { for speed in [0.03, 0.05, 0.07, 0.12, 0.45] {
     var lands: [Double] = [], contacts = 0
     for seed in 1...6 {
       let m = Cell(lo: [-wall,-0.95,-wall], hi: [wall,2.5,wall], fast: 0.3, bad: true)
       var c = Sense(); c.cameraStuck = true; c.placeStuck = true
-      var rig = Rig(m, c, seed: UInt64(seed)); rig.honest = Honest(seed: UInt64(seed), scene: seed % 3)
+      var rig = Rig(m, c, seed: UInt64(seed)); rig.honest = Honest(seed: UInt64(seed), scene: seed % 3); rig.marks = marks
       let push: (Double) -> V = { t in V(1,0,0)*(t > 5 ? speed*min(1, (t-5)/0.5) : 0) }
       var o = fly(&rig, 300, from: 5, push: push) { _, _ in idle }
       if o.land >= 0 && o.contact < 0 { rig.x.s = .neutral
@@ -370,8 +371,8 @@ private final class Floor: FreeSpace, @unchecked Sendable {
           if abs(rig.x.p.x) + rig.x.hull.x >= wall { o.contact = 1; break } } }
       if o.contact >= 0 { contacts += 1 }; lands.append(o.r(o.land))
     }
-    print("4Z frozen camera wall", wall, "drift", speed, "LAND", lands, "contacts", contacts)
-  } }
+    print("4Z frozen camera", marks ? "same pixels seen" : "pixels not checked", "wall", wall, "drift", speed, "LAND", lands, "contacts", contacts)
+  } } }
 }
 /// Healthy camera, nobody correcting a slow draught.
 @Test(.enabled(if: attacks)) func fourth_healthy() {

@@ -312,57 +312,24 @@ private func packet(_ height: Int16 = 10, forward: Int16 = 0, right: Int16 = 0,
   #expect(abs(b.pairSkew(motion: 1.2, fix: 1) - 0.26) < 1e-12)
 }
 
-@Test func roundedWitnessChargesAWholeDisagreement() {
-  // A short rightward move followed by 4 cm/s forward. The second
-  // velocity is inside the zero bin. Both sources see the first move.
+/// A short rightward move, then 4 cm/s forward inside the zero count. The
+/// sum of roundings is no reason to believe the camera any longer than before.
+@Test func roundedWitnessRefusesAWholeDisagreement() {
   var f = Fixture()
   f.prime()
   f.pose.velocityError = 0.01
   f.wish.phase = .hover
-  for i in 0...35 {
+  var refused: Double?
+  for i in 0...35 where refused == nil {
     let t = Double(i) / 10
     f.telemetry.velocity = [i == 1 || i == 2 ? 0.1 : 0,0,0]
     f.pose.velocity = i < 5 ? f.telemetry.velocity : [0,0,-0.04]
     f.pose.body?.position = [min(0.02, max(0,t - 0.05)*0.1),0,-max(0,t-0.5)*0.04]
     let d = f.step(t)
-    if d.reason == .stale { Issue.record("Lost position at \(t)"); return }
+    if d.reason == .stale { refused = t; #expect(d.sticks == .neutral && d.needsHelp) }
   }
-  // This 12 cm FC registration miss also belongs to the last reliable
-  // exposure. Losing the camera cannot give that clearance back.
-  for width in [0.4, 0.46] {
-    var outage = f
-    outage.pose.state = .lost
-    outage.space.halfWidth = width
-    let held = outage.step(3.6)
-    #expect(held.action == .none && held.sticks == .neutral)
-    #expect(held.needsHelp && held.landing == (width < 0.44))
-  }
-  // Nominal picture radius 27 cm plus 2 cm surface and registration
-  // error fits. Adding the 12 cm miss exceeds the 40 cm square.
-  for state: Telemetry.Flight in [.flying, .landing] {
-    var pad = f
-    pad.telemetry.flight = state
-    let refused = pad.step(3.5, .stop)
-    #expect(refused.helpReason == .landingSiteUnverified)
-    #expect((refused.action == .land) == (state == .landing))
-  }
-  f.wish.phase = .explore
-  f.wish.velocity = [0,0,-0.2]
-  let baseline = hypot(0.1,0.1) + 0.08 + f.pose.sweepBound(age: 0, speed: 0.04,
-    braking: 0.6, wind: 0)
-  for extra in [0.10, 0.25] {
-    var core = f.core
-    let step = core.step(now: 4.5, wish: f.wish, pose: f.pose, telemetry: f.telemetry,
-      pictureAt: 4.5, space: RoundedWall(limit: baseline + extra), appAt: 4.5, returnSeconds: 0)
-    #expect((step.sticks == .neutral) == (extra < 0.12))
-  }
-}
-
-private struct RoundedWall: FreeSpace {
-  let limit: Double
-  var ceiling: Double? { 10 }
-  func freeTravel(from: MotionVector, along: MotionVector, halfExtents: MotionVector,
-    limit: Double) -> Double { halfExtents.x > self.limit ? 0 : limit }
+  // 9 cm at 4 cm/s, from 0.5 s on.
+  #expect((2.5...3).contains(refused ?? 99), "\(refused ?? 99)")
 }
 
 @Test func roundedHeadingStillPaysBothEndpointsAndSampleAges() {

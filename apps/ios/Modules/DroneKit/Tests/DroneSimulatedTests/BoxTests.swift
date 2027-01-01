@@ -13,10 +13,14 @@ private final class Room: FreeSpace, @unchecked Sendable {
   var walls = Point(repeating: 5.0)
   var speed = 0.5
   var ceiling: Double? { walls.y }
-  var queries = [(half: Point, length: Double)]()
+  /// What a sweep is for. The hold asks for a cube around the proved place,
+  /// a move or hover for the flat hull with its margins.
+  enum Purpose { case standing, moving }
+  var queries = [(purpose: Purpose, half: Point, length: Double)]()
+  var moves: [(purpose: Purpose, half: Point, length: Double)] { queries.filter { $0.purpose == .moving } }
   func speedLimit(at: Point, along: Point) -> Double { speed }
   func freeTravel(from p: Point, along v: Point, halfExtents h: Point, limit: Double) -> Double {
-    queries.append((h, limit))
+    queries.append((h.x == h.y && h.y == h.z ? .standing : .moving, h, limit))
     let p = p - centre
     for i in 0..<3 where max(abs(p[i]), abs(p[i] + v[i] * limit)) + h[i] >= walls[i] {
       return 0
@@ -87,7 +91,7 @@ private struct Flight {
   }
 }
 
-private func sweep(_ speed: Double, age: Double = 0.073) throws -> (half: Point, length: Double) {
+private func sweep(_ speed: Double, age: Double = 0.073) throws -> (purpose: Room.Purpose, half: Point, length: Double) {
   var f = try Flight()
   f.age = age
   f.settle()
@@ -95,7 +99,7 @@ private func sweep(_ speed: Double, age: Double = 0.073) throws -> (half: Point,
   let result = f.tick()
   try #require(result.reason == .explorer)
   try #require(Float(result.sticks.forward) == Float(speed / 3))
-  let query = try #require(f.room.queries.first)
+  let query = try #require(f.room.moves.first)
   print("Box", speed, query.half, query.length)
   return query
 }
@@ -174,7 +178,7 @@ private func expectedHalf(_ speed: Double, age: Double = 0.073, u: Double = 0.24
     }
     var f = try Flight(profile: profile)
     f.settle()
-    let h = try #require(f.room.queries.first).half
+    let h = try #require(f.room.moves.first).half
     #expect(abs(h.x - expectedHalf(0, wind: profile.wind)) < 1e-12)
   }
 }
@@ -386,7 +390,7 @@ private func contact(k: Double, delay: Double, authority: Double, corner: Bool,
   f.measured = .zero
   f.radio = .zero
   for _ in 0..<40 { f.tick() }
-  let half = try #require(f.room.queries.first).half.x
+  let half = try #require(f.room.moves.first).half.x
   let body = hypot(0.14, 0.14)
   let time = 0.65 + (sqrt(0.6 * 0.6 + 0.0024) - 0.6) / 1.2
   let fixed = body + 0.08 + 0.03 + 0.05 * time
@@ -427,7 +431,7 @@ private func contact(k: Double, delay: Double, authority: Double, corner: Bool,
     f.cruise(speed)
     f.room.speed = 1.5
     let result = f.tick()
-    let proof = try #require(f.room.queries.first)
+    let proof = try #require(f.room.moves.first)
     #expect(abs(proof.half.x - expectedHalf(speed)) < 1e-12)
     #expect(abs(proof.length - speed * (0.423 + speed / 2.4)) < 1e-12)
     #expect(Float(result.sticks.forward) == Float(speed / 3))
@@ -436,7 +440,7 @@ private func contact(k: Double, delay: Double, authority: Double, corner: Bool,
     f.measured.z = -0.6
     f.room.walls.z = 1.4
     #expect(f.tick().reason == .blocked)
-    #expect(try #require(f.room.queries.first).half.x >= 1.05)
+    #expect(try #require(f.room.moves.first).half.x >= 1.05)
   }
 }
 
@@ -450,7 +454,7 @@ private func contact(k: Double, delay: Double, authority: Double, corner: Bool,
   let issued = d.sticks.forward * 3
   #expect(Float(issued) > 0 && Float(issued) < 0.6)
   let length = issued * (0.423 + issued / 2.4)
-  #expect(f.room.queries.contains { $0.length >= length && $0.half.z + $0.length < 1 })
+  #expect(f.room.moves.contains { $0.length >= length && $0.half.z + $0.length < 1 })
 }
 
 @Test func boxRealProbeUsesUnchangedCap() throws {
@@ -462,7 +466,7 @@ private func contact(k: Double, delay: Double, authority: Double, corner: Bool,
   f.cruise(0.1)
   f.room.speed = 0.5
   f.tick()
-  let proof = try #require(f.room.queries.first)
+  let proof = try #require(f.room.moves.first)
   #expect(abs(proof.length - 0.5 * (0.423 + 0.5 / 2.4)) < 1e-12)
 }
 
@@ -476,7 +480,7 @@ private func contact(k: Double, delay: Double, authority: Double, corner: Bool,
   f.measured = [0.001109043796344107, 0.52471367309653, 0.0009506210378593099]
   f.radio = [0.000002903820048888286, 0.2999941424734572, 0.0018746928236064988]
   f.tick()
-  let h = try #require(f.room.queries.first).half.x
+  let h = try #require(f.room.moves.first).half.x
   let c = hypot(0.000002903820048888286, 0.0018746928236064988)
   let time = 0.35 + 2 * f.age + sqrt((f.measured * f.measured).sum()) / 1.2
   let other = hypot(0.14, 0.14) + 0.08 + f.capture + c * (0.35 + f.age + c / 2.4)

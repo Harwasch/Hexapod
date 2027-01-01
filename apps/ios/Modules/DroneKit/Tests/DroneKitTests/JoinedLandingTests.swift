@@ -507,6 +507,232 @@ private func flicker(drift: Double, half: Double, minutes: Double = 10, seed: UI
     }
     #expect(held > 20)
     if frozen { #expect(land != nil && x + 0.07 * 3.2 + 0.1 < 2.5) }
-    else { #expect((land ?? 99) > 20) }
+    else { #expect((land ?? 99) > 8) }
+  }
+}
+
+/// New times on the same pixels are no new picture, whatever the tracker says.
+/// An exposure time that stands still goes stale by itself.
+@Test func joinedRepeatedPictureCountsAsNoPicture() {
+  for kind in ["live", "same pixels", "same time"] {
+    var f = Fixture()
+    f.prime()
+    let room = Walls(half: 1)
+    var held: Double?, land: Double?
+    for tick in 0..<400 where land == nil {
+      let t = Double(tick) / 20
+      let stuck = t > 1 && kind != "live"
+      f.telemetry.receivedAt = 1 + t
+      f.pose.time = 1 + (stuck && kind == "same time" ? 1 : t)
+      let d = f.core.step(now: 1 + t, wish: .init(phase: .hover), pose: f.pose, telemetry: f.telemetry,
+        pictureAt: f.pose.time, space: room, appAt: 1 + t, returnSeconds: 0,
+        pictureMark: stuck && kind == "same pixels" ? 20 : UInt64(tick))
+      if d.reason == .stale { held = held ?? t }
+      if d.action == .land { land = t }
+    }
+    if kind == "live" { #expect(held == nil && land == nil) }
+    else {
+      #expect((held ?? 99) <= (kind == "same time" ? 1.6 : 1.15), "\(kind) \(held ?? 99)")
+      #expect((5...9).contains(land ?? 99), "\(kind) \(land ?? 99)")
+    }
+  }
+  var frame = CameraFrame(time: 1, width: 4, height: 4, luma: .init(repeating: 90, count: 16), lens: testProfile.lens)
+  let old = frame.mark
+  frame.time = 2
+  #expect(frame.mark == old)
+  frame.luma[7] += 1
+  #expect(frame.mark != old)
+}
+
+/// A draught that the controller reports too. The hover returns to its place,
+/// but only through proved air. Without the lean this reached the wall.
+@Test func joinedHoverLeansBackOnlyThroughProvedAir() {
+  struct Behind: FreeSpace {
+    var ceiling: Double? { 4 }
+    func freeTravel(from p: SIMD3<Double>, along u: SIMD3<Double>, halfExtents h: SIMD3<Double>,
+      limit: Double) -> Double { u.x < -0.5 ? 0 : limit }
+  }
+  for drift in [0.06, 0.07, 0.08, 0.12] {
+    for open in [true, false] {
+      var profile = testProfile
+      profile.flightSeconds = 2400
+      var f = Fixture(core: testCore(profile))
+      f.prime()
+      f.pose.velocityError = 0.01
+      var x = 0.0, v = 0.0, far = 0.0, lands = false, leans = 0, fastest = 0.0
+      for tick in 0..<3600 where !lands {
+        let t = Double(tick) / 20
+        f.telemetry.receivedAt = 1 + t
+        f.telemetry.velocity = [(v * 10).rounded() / 10, 0, 0]
+        f.pose.time = 1 + t
+        f.pose.body?.position = [x, 0, 0]
+        f.pose.velocity = [v, 0, 0]
+        let space: any FreeSpace = open ? Walls(half: 1) : Behind()
+        let d = f.core.step(now: 1 + t, wish: .init(phase: .hover), pose: f.pose, telemetry: f.telemetry,
+          pictureAt: 1 + t, space: space, appAt: 1 + t, returnSeconds: 0)
+        if d.sticks.right != 0 { leans += 1 }
+        #expect(d.sticks.forward == 0 && d.sticks.right <= 0)
+        fastest = max(fastest, abs(d.sticks.right))
+        lands = d.action == .land
+        v = drift + d.sticks.right
+        x += v / 20
+        far = max(far, abs(x))
+        if !open && far > 0.5 { break }
+      }
+      if open { #expect(!lands && far < 0.2 && leans > 20 && fastest <= 0.2, "\(drift) \(far)") }
+      else { #expect(leans == 0, "\(drift)") }
+    }
+  }
+}
+
+/// Too low for the pad to fit the picture: up through proved air, look, land.
+@Test func joinedLowPadLookClimbsOnceInsideProvedAir() {
+  struct Hall: FreeSpace {
+    let top: Double
+    var ceiling: Double? { top }
+    func freeTravel(from p: SIMD3<Double>, along u: SIMD3<Double>, halfExtents h: SIMD3<Double>,
+      limit: Double) -> Double { p.y + max(0, u.y * limit) + h.y < top ? limit : 0 }
+  }
+  for height in [1.3, 1.45, 1.6, 1.9] {
+    for top in [4.0, 1.0] {
+      var profile = testProfile
+      profile.lens.fx = 0.55
+      profile.lens.fy = 0.55 * 16 / 9
+      profile.gimbalRange = -1.48...1.05
+      profile.halfExtents = [0.14, 0.06, 0.14]
+      profile.wind = 0.45
+      var f = Fixture(core: testCore(profile))
+      f.prime()
+      _ = f.step(0)
+      f.pose.velocityError = 0.01
+      var said = "", y = height - 1, v = 0.0, pitch = -0.87, target = -0.87, land: Double?, highest = 0.0
+      for tick in 0..<800 where land == nil {
+        let t = 2 + Double(tick) / 20
+        pitch += max(-0.075, min(0.075, target - pitch))
+        var image = PadImage(time: t, position: [0, y, 0])
+        image.camera.rotation = [sin(pitch / 2), 0, 0, cos(pitch / 2)]
+        image.frame.lens = profile.lens
+        image.width = 0.56
+        image.air = 3
+        f.pose.camera = image.camera
+        f.pose.time = t
+        f.pose.body?.position.y = y
+        f.pose.velocity = [0, v, 0]
+        f.telemetry.receivedAt = t
+        f.telemetry.height = 1 + y
+        f.telemetry.velocity = [0, v, 0]
+        f.telemetry.gimbalPitch = pitch
+        let d = f.core.step(now: t, wish: .init(phase: .land, gimbalPitch: -1.48), pose: f.pose,
+          telemetry: f.telemetry, pictureAt: t, space: Hall(top: top), appAt: t, returnSeconds: 1,
+          landingView: image.match())
+        said = "\(d.reason) \(String(describing: d.helpReason)) \(d.sticks.up) pitch \(pitch) match \(image.match() != nil)"
+        target = d.gimbalPitch ?? target
+        #expect(d.sticks.up >= 0 && abs(d.sticks.right) <= 0.12 && d.sticks.forward == 0)
+        if d.action == .land { land = t - 2; #expect(!d.needsHelp) }
+        v = d.sticks.up
+        y += v / 20
+        highest = max(highest, 1 + y)
+      }
+      if top > 2 { #expect((land ?? 99) < 25 && highest <= 2.2, "height \(height) land \(land ?? 99) highest \(highest) last \(said)") }
+      else if height < 1.45 { #expect(highest < 1.9, "\(height) \(highest)") }
+    }
+  }
+}
+
+/// Under 5 cm/s the controller reads zero. A draught with an honest camera
+/// and a sliding camera over a still aircraft then look the same, and once the
+/// guard steers the slide hides completely. Neither may reach a wall: the net
+/// steering is charged, asks for help, and ends after half a metre.
+@Test func joinedBlindSteeringIsBoundedForDraughtAndSlide() {
+  for slides in [false, true] {
+    for speed in [0.02, 0.03, 0.045] {
+      for half in [1.5, 2.5] {
+        var profile = testProfile
+        profile.flightSeconds = 2400
+        var f = Fixture(core: testCore(profile))
+        f.prime()
+        f.pose.velocityError = 0.01
+        var real = 0.0, seen = 0.0, v = 0.0, effort = 0.0, land: Double?, asked: Double?
+        for tick in 0..<6000 where land == nil {
+          let t = Double(tick) / 20
+          f.telemetry.receivedAt = 1 + t
+          f.telemetry.velocity = [(v * 10).rounded() / 10, 0, 0]
+          f.pose.time = 1 + t
+          f.pose.body?.position = [seen, 0, 0]
+          f.pose.velocity = [slides ? v + speed : v, 0, 0]
+          let d = f.core.step(now: 1 + t, wish: .init(phase: .hover), pose: f.pose, telemetry: f.telemetry,
+            pictureAt: 1 + t, space: Walls(half: half), appAt: 1 + t, returnSeconds: 0)
+          effort += d.sticks.right / 20
+          if d.needsHelp { asked = asked ?? t }
+          if d.action == .land { land = t }
+          v = (slides ? 0 : speed) + d.sticks.right
+          real += v / 20
+          seen += (slides ? v + speed : v) / 20
+          #expect(abs(real) + 0.1 < half)
+        }
+        let end = abs(real) + speed * (1 / 0.35 + 0.25) + 0.1
+        #expect(land != nil && end < half && abs(effort) <= 0.52, "\(slides) \(speed) \(half)")
+        #expect((asked ?? 99) < (land ?? 0))
+        print("Blind steering", slides ? "slide" : "draught", speed, "wall", half, "asks",
+          asked ?? -1, "LAND", land ?? -1, "really moved", real, "effort", effort)
+      }
+    }
+  }
+}
+
+/// The draught grows slowly, so steering hides it from the controller until
+/// the blind budget ends. Low room, and with the way back closed: LAND after
+/// half a metre instead of drifting on to the wall as the base did.
+@Test func joinedLostHoverPlaceEndsBeforeTheWall() {
+  struct Low: FreeSpace {
+    let open: Bool
+    var ceiling: Double? { 1.6 }
+    func freeTravel(from p: SIMD3<Double>, along u: SIMD3<Double>, halfExtents h: SIMD3<Double>,
+      limit: Double) -> Double {
+      let q = p + u * limit
+      guard max(abs(p.x), abs(q.x)) + h.x < 2.5, max(abs(p.z), abs(q.z)) + h.z < 2.5,
+        min(p.y, q.y) - h.y > -0.95, max(p.y, q.y) + h.y < 1.6 else { return 0 }
+      return !open && abs(u.x) > 0.5 ? 0 : limit
+    }
+  }
+  for open in [true, false] {
+    for drift in [0.06, 0.08, 0.12] {
+      var profile = testProfile
+      profile.flightSeconds = 2400
+      var f = Fixture(core: testCore(profile))
+      f.prime()
+      f.pose.velocityError = 0.01
+      var x = 0.0, v = 0.0, land: Double?
+      for tick in 0..<2400 where land == nil {
+        let t = Double(tick) / 20
+        f.telemetry.receivedAt = 1 + t
+        f.telemetry.velocity = [(v * 10).rounded() / 10, 0, 0]
+        f.pose.time = 1 + t
+        f.pose.body?.position = [x, 0, 0]
+        f.pose.velocity = [v, 0, 0]
+        let d = f.core.step(now: 1 + t, wish: .init(phase: .hover), pose: f.pose, telemetry: f.telemetry,
+          pictureAt: 1 + t, space: Low(open: open), appAt: 1 + t, returnSeconds: 0)
+        if d.action == .land { land = t }
+        v = drift * min(1, t / 4) + d.sticks.right
+        x += v / 20
+      }
+      // At 12 cm/s the rounded speed loses 2 cm/s, so the witness refuses.
+      if open && drift < 0.1 { #expect(land == nil && abs(x) < 0.5, "\(drift) \(x)") }
+      else if open { #expect(land == nil || abs(x) + drift * 3.2 + 0.1 < 2.5, "\(drift) \(x)") }
+      else { #expect(land != nil && abs(x) + drift * 3.2 + 0.1 < 1.2, "\(drift) \(x)") }
+    }
+  }
+}
+
+/// The controller's height may differ by what both fixes can explain.
+@Test func joinedHeightLimitFollowsThePoseError() {
+  for (sigma, off, moves) in [(0.01, 0.115, true), (0.01, 0.125, false), (0.033, 0.18, true), (0.033, 0.20, false)] {
+    var f = Fixture()
+    f.prime()
+    f.pose.error = sigma
+    f.telemetry.height = 1 + off
+    f.wish.velocity = [0, 0, -0.2]
+    _ = f.step(0)
+    #expect((f.step(0.05).sticks.forward > 0) == moves, "\(sigma) \(off)")
   }
 }

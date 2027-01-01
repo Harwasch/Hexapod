@@ -18,6 +18,29 @@ particularly costly, with 11.46 contacts per 1,000 permanent outages at five
 seconds. The estimates depend on the assumed mix of failed holds, wall distances,
 visitor timing and outage duration. They do not establish safe real-world limits.
 
+## Why slow sway still trips the position witness
+
+The witness compares camera travel with the sum of controller speeds rounded to
+0.1 m/s. It allows 0.03 m plus three sigma of both fixes, 0.09 m in all. The honest
+timing part is one delay of 0.13 s times the speed, 0.005 to 0.017 m. Rounding, bias
+and gain move the sum by 0.027 to 0.073 m **per second** in honest sway, so a bounded
+timing term is gone within a second. First trip in seconds over 20 minutes, six
+seeds, in a Python port that reproduces the Swift trip times. "–" is no trip:
+
+| Extra allowance | Sway 6 cm/s | Sway 12 cm/s | Frozen camera, 7 cm/s drift |
+| --- | --- | --- | ---: |
+| none | 13, 6, 2, 9, 19, 15 | 17, 237, 17, 48, 48, 17 | 1.0–1.8 |
+| one 0.13 s delay | 13, 18, 2, 9, 23, 23 | 991, –, 80, 48, 48, 17 | 1.2–1.8 |
+| delay and 5 mm | 13, 18, 2, 9, 23, 23 | –, –, 80, 49, 174, 17 | 1.2–2.2 |
+| 0.1 m | 40, 30, 60, 34, 24, 24 | none | 2.1–3.9 |
+| 0.2 m | 43, 606, 294, 47, 36, 161 | none | 3.0–6.9 |
+| 0.4 m | none | none | 5.1–12.4 |
+
+The former rounding allowance, half a count times the time since the last anchor, had
+no cap and accepted a camera that slid 23 m. It is gone: the limit is the joined 9 cm.
+Only about 0.4 m cures the sway, and lets a frozen camera run five times longer. That is
+a weaker check, so the witness stays as it is.
+
 ## Recorded frequency of losing position
 
 Two selected **137 s flight prefixes** with realistic packets, tracker and
