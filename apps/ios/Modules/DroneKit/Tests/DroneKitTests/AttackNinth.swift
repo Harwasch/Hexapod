@@ -77,6 +77,7 @@ private struct Sense {
 private struct Rig {
   var f: Fixture, x = Plant(), c = Sense(), map: Cell, r = Rng(s: 5)
   var hidden = 0.085, old = 0.0, radioLag = 0.04, sendLag = 0.0, conf = 1.0, cam = 1.0, open = false, name = "", pend: [(Double, Sticks)] = [], short = 0, slack = 9.0, top = 0.0, vshort = 0, vslack = 9.0, wider = 0, worstGap = 0.0, markMode = 0, frozenAt = 1e9, markN = 0, net = 0.0, help = -1.0
+  var proofs: PlaceSimulator?
   var heldPose: PoseEstimate?, heldT: Telemetry?, lastV = -1.0, lastB = -1.0
   var battery = 90.0, pitch: Double? = nil, level = 90.0, cmd = FlightGuardCore.OperatorCommand.none, budget: Double? = 1, producer = false, stale = 0.0, appLost = 1e9, radioLost = 1e9,  frozenBattery = false, demanded = false, space: (any FreeSpace)?, see = true, honest: Honest?, every = 0.06, dh: (Double) -> Double = { _ in 0 }, dyaw: (Double) -> Double = { _ in 0 }, dfcv: (Double, V) -> V = { $1 }, dcamv: (Double, V) -> V = { $1 }, dplace: (Double, V) -> V = { $1 }
   init(_ map: Cell, _ c: Sense, draft: Mission = testDraft(), hull: V = HULL, seed: UInt64 = 5) {
@@ -100,6 +101,7 @@ private struct Rig {
       pose.velocity = dcamv(t, v) + V(r.g(), 0, r.g())*c.noise
       pose.velocityError = c.sigma
       pose.camera = down(place + wob)
+      pose.place = proofs?.step(1 + t, picture: 1 + vr - old, at: a.p, yaw: a.yaw)
       heldPose = pose
     }
     if br != lastB && br < radioLost {
@@ -113,6 +115,7 @@ private struct Rig {
       heldT!.gimbalPitch = pitch
       if honest != nil { honest!.put(br, x.at(br), battery); if let h = honest!.get(t) { heldT = h } }
     }
+    if proofs != nil { heldT!.gimbalPitch = proofs!.reported(heldT!.receivedAt) }
     SEEN.value = 1 + t - stale
     let frozen = t > frozenAt
     if !frozen || markMode > 0 { markN += 1 }
@@ -124,6 +127,7 @@ private struct Rig {
       space: space ?? map, appAt: 1 + min(t, appLost), command: cmd, returnSeconds: budget, pictureMark: mark)
     cmd = .none
     if d.sticks != .neutral && FIRST.value < 0 { FIRST.value = t }
+    proofs?.tilt(d.gimbalPitch, 0.05)
     audit(t, d); net += d.sticks.right*3*0.05; if d.needsHelp && help < 0 { help = t }
     pend.append((t + sendLag, open ? Sticks(right: wish.velocity.x/3, up: 0, forward: -wish.velocity.z/3, turn: wish.turn) : d.sticks))
     while let p = pend.first, p.0 <= t + 1e-9 { x.s = p.1; x.sentAt = t; pend.removeFirst() }
@@ -300,14 +304,56 @@ private func gapDown(_ r: inout Rig, rate: Double, deeper: Double, _ push: (Doub
 /// Something seen below and a draught that never ends: how long does it stay
 /// up, and what ends it? Battery full at take-off, 720 s in all.
 @Test(.enabled(if: attacks)) func nineH_below() {
-  for s in [0.0, 0.03, 0.06, 0.12] { for (wall, back) in [(1.5, -3.0), (2.5, -3.0), (2.5, -0.5)] {
+  for proved in [false, true] { for s in [0.0, 0.03, 0.06, 0.12] { for (wall, back) in [(1.5, -3.0), (2.5, -3.0), (2.5, -0.5)] {
     var ends: [String] = [], alarm: [Double] = [], lastLean: [Double] = []
     for seed in 0...3 { var c = Sense(); c.step = 0.1
       var rig = Rig(Cell(lo: [back,-0.95,-3], hi: [wall,2.5,3], fast: 0.3, bad: true, floor: -1), c, seed: UInt64(seed + 1)); if seed > 0 { rig.honest = Honest(seed: UInt64(seed), scene: seed % 3) }
+      if proved { rig.proofs = PlaceSimulator(seed: UInt64(seed + 3)) }
       let m = rig.map, clock = Box1(); var told = -1.0, lean = -1.0
       let o = fly(&rig, 719, push: { t in [t > 8 ? s : 0, 0, 0] }) { _, _ in idle } extra: { t, r in clock.value = t; r.space = Upwind(room: m, shaft: .blocked, shut: false) }
         after: { d in if d.helpReason == .somethingBelow, told < 0 { told = clock.value }; if d.sticks.right != 0 { lean = clock.value } }
       alarm.append(o.r(told)); lastLean.append(o.r(lean))
       ends.append(o.contact >= 0 ? "wall \(o.r(o.contact))" : o.land >= 0 ? "battery LAND \(o.r(o.land)) at \(cm(off(rig))) cm" : "up") }
-    show("9H below | wind", s, "| wall", wall, "upwind", back, "|", ends, "| alarm", alarm, "| last steering", lastLean) } } }
+    show("9H below, proofs \(proved) | wind", s, "| wall", wall, "upwind", back, "|", ends, "| alarm", alarm, "| last steering", lastLean) } } } }
 
+/// The hold with simulated place proofs: how long it lasts, how far it goes,
+/// turning or not, and what follows when the air suddenly stops.
+@Test(.enabled(if: attacks)) func nineP_proofs() {
+  let kinds: [(String, PlaceSimulator.Lie?)] = [("none", nil), ("honest", PlaceSimulator.Lie.none), ("wrong by 30 cm from 20 s", .wrong),
+    ("every fifth 40 cm off", .jump), ("twin room", .twin), ("old picture again", .repeated), ("stop at 20 s", .stops), ("4 s late", .late), ("20 cm wide", .wide)]
+  func rig(_ seed: Int, _ lie: PlaceSimulator.Lie?, _ room: Cell) -> Rig {
+    var c = Sense(); c.step = 0.1
+    var rig = Rig(room, c, seed: UInt64(seed + 1)); if seed > 0 { rig.honest = Honest(seed: UInt64(seed), scene: seed % 3) }
+    rig.proofs = lie.map { PlaceSimulator($0, seed: UInt64(seed + 3)) }
+    return rig
+  }
+  for (name, lie) in kinds { for s in [0.03, 0.06, 0.12] { for turning in [false, true] { for wall in [1.5, 2.5] {
+    var hit = 0, lands: [Double] = [], far = 0.0, late = 0.0, turned: [Double] = []
+    for seed in 0...3 {
+      var r = rig(seed, lie, Cell(lo: [-wall,-0.95,-3], hi: [wall,2.5,3], fast: 0.3, bad: true))
+      let push: (Double) -> V = { t in [t > 8 ? s : 0, 0, 0] }
+      var o = fly(&r, 300, push: push) { t, _ in t < 10 || !turning ? idle : .init(phase: .explore, turn: 0.3) }
+      lands.append(o.r(o.land)); far = max(far, furthest(r)); turned.append((r.x.yaw*18/Double.pi).rounded()*10)
+      late = max(late, r.x.log.reduce(0) { $1.t > 30 ? max($0, hypot($1.p.x, $1.p.z)) : $0 })
+      down(&r, &o, push); if o.contact >= 0 { hit += 1 } }
+    show("9P hold, proofs", name, "| wind", s, turning ? "turning" : "still", "| wall", wall, "| contacts", hit, "of 4 | LAND", lands, "| furthest cm", cm(far), "after 30 s", cm(late), "| turned", turned) } } } }
+  // The air stops. What the sum still pushes must fit before the wall upwind.
+  for (name, lie) in kinds.prefix(4) { for s in [0.06, 0.12, 0.2] { for near in [0.24, 0.3, 0.35, 0.45, 0.6, 0.8] { for turning in [false, true] {
+    var hit = 0, lands: [Double] = [], least = 9.0
+    for seed in 0...6 {
+      var r = rig(seed, lie, Cell(lo: [-near,-0.95,-2.5], hi: [2.5,2.5,2.5], fast: 0.3, bad: true))
+      let here = r.map, wide = Cell(lo: [-2.5,-0.95,-2.5], hi: [2.5,2.5,2.5], fast: 0.3, bad: true)
+      let o = fly(&r, 60, push: { t in [t > 8 && t < 25 + Double(seed) ? s : 0, 0, 0] }) { t, _ in t < 10 || !turning ? idle : .init(phase: .explore, turn: 0.3) }
+        extra: { t, r in r.space = t > 7 ? here : wide }
+      least = min(least, r.x.log.reduce(9) { min($0, $1.p.x + near - 0.0855) }); lands.append(o.r(o.land)); if o.contact >= 0 { hit += 1 } }
+    show("9Q air stops, proofs", name, "| wind", s, turning ? "turning" : "still", "| upwind at", near, "| contacts", hit, "of 7 | least gap cm", cm(least), "| LAND", lands) } } } }
+  // The camera slides in still air while the proofs tell the truth, or not.
+  for (name, lie) in kinds { for slide in [0.01, 0.02, 0.03, 0.05] { for near in [0.45, 1.5] {
+    var hit = 0, lands: [Double] = [], far = 0.0
+    for seed in 0...3 {
+      var r = rig(seed, lie, Cell(lo: [-near,-0.95,-2.5], hi: [near,2.5,2.5], fast: 0.3, bad: true))
+      r.dplace = { t, p in p + V(slide*max(0, t - 8), 0, 0) }; r.dcamv = { t, v in v + V(t > 8 ? slide : 0, 0, 0) }
+      let o = fly(&r, 300) { t, _ in idle }
+      far = max(far, furthest(r)); lands.append(o.r(o.land)); if o.contact >= 0 { hit += 1 } }
+    show("9S camera slides", slide, "proofs", name, "| walls", near, "| contacts", hit, "of 4 | LAND", lands, "| furthest cm", cm(far)) } } }
+}

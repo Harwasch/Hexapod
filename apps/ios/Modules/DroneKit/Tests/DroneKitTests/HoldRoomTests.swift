@@ -30,6 +30,7 @@ private struct Flight {
   var f: Fixture, t = 0.0, x = 0.0, z = 0.0, v = 0.0, w = 0.0, yaw = 0.0, slid = 0.0, slide = 0.0
   var y = 0.0, app: Double?
   var wind = 0.0, space = Hall(), lost = false, command = FlightGuardCore.OperatorCommand.none
+  var proofs: PlaceSimulator?
   init(area: AreaProposal = rectangle()) {
     var profile = testProfile
     profile.flightSeconds = 2400
@@ -49,8 +50,13 @@ private struct Flight {
     f.telemetry.height = 1 + y
     f.pose.body = Pose(position: [x + slid, y, z], rotation: [0, -sin(yaw / 2), 0, cos(yaw / 2)])
     f.pose.velocity = [v + slide, 0, w]
+    if proofs != nil {
+      f.telemetry.gimbalPitch = proofs!.pitch
+      f.pose.place = proofs!.step(1 + t, picture: 1 + t, at: [x, y, z], yaw: yaw)
+    }
     let d = f.core.step(now: 1 + t, wish: wish, pose: f.pose, telemetry: f.telemetry, pictureAt: 1 + t,
       space: space, appAt: 1 + (app ?? t), command: command, returnSeconds: 0)
+    proofs?.tilt(d.gimbalPitch, 0.05)
     command = .none
     // Full stick is 1 m/s and 1 rad/s here.
     v = wind + d.sticks.right * c + d.sticks.forward * s
@@ -535,5 +541,55 @@ private struct Flight {
     #expect(first != nil && sticks == 0 && !sent.contains(.confirmLanding) && !sent.contains(.forceLand), "\(row)")
     #expect(sent.isEmpty == (what == .none || what == .asks), "\(row)")
     #expect(told == ticks, "\(row)")
+  }
+}
+
+// The proofs below are simulated. No tracker supplies one yet.
+
+/// Proofs of the place carry a hold through a lasting draught, and the slow
+/// sum takes the standing offset out. Without them nothing changes.
+@Test(arguments: [0.03, 0.06]) func placeHoldsAgainstALastingDraught(wind: Double) {
+  for lie in [PlaceSimulator.Lie.none, .wrong, .repeated, .stops, .late, .wide] { for turn in [0.0, 0.3] {
+    var a = Flight(), land: Double?, far = 0.0
+    a.proofs = PlaceSimulator(lie)
+    while a.t < 200, land == nil {
+      if a.t > 5 { a.wind = wind }
+      if a.tick(.init(phase: .explore, turn: turn)).action == .land { land = a.t }
+      if a.t > 40 { far = max(far, abs(a.x)) }
+    }
+    let row = "wind \(wind) \(lie) turn \(turn): LAND \(land ?? -1) far \(far)"
+    if lie == .none { #expect(land == nil && far < (wind < 0.05 ? 0.035 : 0.01), "\(row)") }
+    else { #expect(land != nil && abs(a.x) < 0.6, "\(row)") }
+  } }
+}
+
+/// The air stops, at the same moment as the margins close or not. The sum is
+/// used only through proved air, and swings through by a few centimetres.
+@Test func placeSumEndsWhereTheMarginsClose() {
+  for closed in [false, true] {
+    var a = Flight(), least = 0.0
+    a.proofs = PlaceSimulator()
+    while a.t < 60 {
+      a.wind = a.t > 5 && a.t < 40 ? 0.06 : 0
+      a.space.tight = closed && a.t >= 40
+      _ = a.tick(.init(phase: .explore))
+      least = min(least, a.x)
+    }
+    #expect(closed ? least > -0.01 : (-0.06 ... -0.02).contains(least), "closed \(closed): \(least)")
+  }
+}
+
+/// True proofs show a sliding camera. They must not help it along, and the
+/// controller's 9 cm check counts from the picture, not from the answer.
+@Test(arguments: [0.01, 0.02, 0.03, 0.05]) func placeNeverHelpsASlidingCamera(slide: Double) {
+  for turn in [0.0, 0.3] {
+    var a = Flight(), land: Double?, far = 0.0
+    a.proofs = PlaceSimulator()
+    while a.t < 200, land == nil {
+      a.slide = a.t > 10 ? slide : 0
+      if a.tick(.init(phase: .explore, turn: turn)).action == .land { land = a.t }
+      far = max(far, abs(a.x))
+    }
+    #expect(land != nil && far < 0.2, "slide \(slide) turn \(turn): \(far)")
   }
 }

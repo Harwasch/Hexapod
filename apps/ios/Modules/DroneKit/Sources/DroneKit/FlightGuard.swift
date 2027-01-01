@@ -60,7 +60,7 @@ public struct FlightGuardCore: Sendable {
   public static let requiredProof: Set<String> = [
     "open-air", "gps", "slope", "wires", "sections",
     "link", "land", "link-loss", "lens", "sticks", "ring", "files", "track", "room",
-    "hold-time", "land-start", "land-speed", "land-stop",
+    "hold-time", "land-start", "land-speed", "land-stop", "place",
   ]
   /// Assumed until measured: the longest an aircraft takes to show that it
   /// follows a LAND (s), and the slowest it then comes down (m/s).
@@ -130,6 +130,12 @@ public struct FlightGuardCore: Sendable {
   private var wander = ProvedDrift()
   private var hoverAt: SIMD3<Double>?
   private var flown = FlownAir()
+  private var places = PlaceWitness()
+  private var placeScan = PlaceScan()
+  private var scanPitch: Double?
+  /// What the last place proofs leave open. Charged like blind steering.
+  private var placeLimit = 0.0
+  private var slowSum = SlowSum()
   private var standAt: SIMD3<Double>?
   private var quietFrom = -Double.infinity
   private var offSince: Double?
@@ -261,6 +267,7 @@ public struct FlightGuardCore: Sendable {
     if now.isFinite {
       let dt = max(0, min(0.5, now - lastTime))
       blind.add(seenDrift.pay(blindSpeed * dt))
+      blind.mark(now)
       if let held = hoverAt {
         // A commanded step takes the place along. Only a journey ends it, so
         // many small steps cannot hide what the air does in between.
@@ -328,6 +335,7 @@ public struct FlightGuardCore: Sendable {
       // The wait has one view, whatever the wish or the branch says.
       if waiting, result.action == .none { result.gimbalPitch = inspectionPitch ?? 0 }
       if let pitch = result.gimbalPitch { result.gimbalPitch = max(pitch, tiltFloor) }
+      if let scanPitch, !waiting, result.action == .none { result.gimbalPitch = scanPitch }
       if result.action == .land, firstLand == now, result.helpReason == nil,
         padPicture == .required, let view = landingView, let p = pose.body?.position,
         (0...1.5).contains(p.y - view.surface.centre.y) {
@@ -451,6 +459,19 @@ public struct FlightGuardCore: Sendable {
       && pictureAt >= lastPicture && pose.usableLock && pose.velocity?.valid != false
       && pose.body.map { plausible(pose, $0.position) } == true
     let travelOK = !flying || (candidate && cameraTravel.check(pose))
+    // Proofs of the place from nothing but one picture each. Enough of them
+    // set the witness a new reference, and blind steering shrinks to what
+    // they leave open. Its tolerance stays as it is.
+    if flying, !coarse, profile.simulated || profile.proven.contains("place") {
+      if candidate, travelOK, let p = pose.body?.position {
+        places.fly(pose.time, p, bound: pose.positionBound(age: 0), yaw: yaw, pitch: t.gimbalPitch)
+        if let proof = pose.place, let limit = places.add(proof, now: time) {
+          witness.renew(from: proof.pictureTime)
+          blind.cover(limit, until: proof.pictureTime)
+          placeLimit = limit
+        }
+      } else { places.lost() }
+    }
     let consistent = flying
       ? witness.check(pose, at: t.receivedAt, packet: packet, offset: headingOffset,
         launch: launch, candidate: candidate, readings: readings, profile: profile) && travelOK
@@ -469,13 +490,14 @@ public struct FlightGuardCore: Sendable {
     } else if !bias.unproved() && flying {
       localized = false
     }
-    let acceptedPose = candidate && consistent && localized
+    let acceptedPose = candidate && consistent && localized && places.against == nil
     // Honest rounding and sway can trip the position witness for minutes.
     // The camera still agrees with itself and with every single packet.
     // That buys no motion and no pad proof, only a hold that pays the miss.
     var doubt: Double?
     if acceptedPose { doubtBias = BiasWatch() }
-    else if flying, !coarse, candidate, travelOK, localized, !witness.still, let miss = witness.miss,
+    else if flying, !coarse, candidate, travelOK, localized, !witness.still,
+      let miss = witness.miss ?? places.against.map({ (distance: min(0.5, $0), seconds: .infinity) }),
       let packet, let visual {
       func excess(_ x: Double, _ radius: Double) -> Double { x - max(-radius, min(radius, x)) }
       if doubtBias.accepts(motion: t.receivedAt, fix: pose.time,
@@ -523,7 +545,11 @@ public struct FlightGuardCore: Sendable {
     place = tracked && flying ? pose.body?.position : nil
     // Keep proving the hold under a height veto. Charge the disagreement on
     // every side, so one later lost frame does not start from an old proof.
-    let unseen = blind.most
+    let unseen = max(blind.most, placeLimit)
+    // Proofs need another view. Ask for one before the charge runs out.
+    let scan = profile.simulated && places.offered && flying && !coarse && candidate && !emergency
+      && (!acceptedPose || leant || blind.most > placeLimit + 0.1 || slowSum.speed != .zero)
+    scanPitch = placeScan.pitch(at: time, wanted: scan, answered: places.confirms(at: time), rate: Self.tiltRate)
     let bound = pose.positionBound(age: 0) + unseen
       + (permitsMotion ? 0 : abs(heightResidual))
     // Between flickers a short stable stretch re-proves the place only if it
@@ -1005,11 +1031,18 @@ public struct FlightGuardCore: Sendable {
     // ask for help, and stop after half a metre. Only as many metres as the
     // controller itself reported on the way out are free on the way back. A
     // slide under a lasting draught of a whole count stays hidden.
+    let noise = pose.positionBound(age: 0) + 0.02
+    if profile.simulated, flying, !coarse, tracked, let held = hoverAt {
+      slowSum.add(pose.time, position, back: SIMD3(held.x - position.x, 0, held.z - position.z),
+        noise: noise, confirmed: places.confirms(at: time))
+    } else { slowSum.clear() }
     func holdBack(_ reason: Reason = .blocked, pitch: Double? = nil) -> Decision? {
       guard profile.simulated, flying, !coarse, tracked, let held = hoverAt else { return nil }
-      let back = SIMD3(held.x - position.x, 0, held.z - position.z)
-      let noise = pose.positionBound(age: 0) + 0.02
-      guard back.length > (leant ? noise / 2 : noise), back.length <= 0.5 else { return nil }
+      var back = SIMD3(held.x - position.x, 0, held.z - position.z)
+      guard back.length <= 0.5 else { return nil }
+      let summed = slowSum.speed != .zero && !blocked
+      if summed { back = back * min(1, 0.2 / max(0.2, back.length)) + slowSum.speed }
+      guard back.length > (summed ? 0.005 : leant ? noise / 2 : noise) else { return nil }
       let unit = back / back.length
       let confirmed = seenDrift.owes(back)
       guard confirmed || blind.most(adding: unit * 0.05) < Self.blindLimit else { return nil }
@@ -1043,6 +1076,7 @@ public struct FlightGuardCore: Sendable {
         }
       }
       guard pace > 0 else { return nil }
+      if summed { slowSum.used(at: pose.time) }
       let v = body.rotation.boundedVelocity(unit, speed: pace)
       leaning = true
       blindSpeed = unit * pace
@@ -1542,19 +1576,188 @@ private struct PersonClear: Sendable {
   }
 }
 
+/// Compares place proofs with the running position. A single answer clears
+/// nothing. Three must agree, and between them the controller must have turned
+/// or tilted the camera and the pictures must have followed it: two agreeing
+/// pictures of one view share their error, and a frozen picture cannot follow.
+/// Two such moves make a chance match or a single wrong answer visible. More
+/// proofs add nothing, since all share the error of the phone scan.
+struct PlaceWitness: Sendable {
+  /// A wider answer says too little to replace a 9 cm check.
+  static let widest = 0.10
+  private struct Sample: Sendable {
+    let time, yaw: Double
+    let pitch: Double?
+    let position: SIMD3<Double>
+    let bound: Double
+  }
+  private struct Seen: Sendable {
+    let proof: PlaceProof
+    let yaw: Double
+    let pitch: Double?
+  }
+  private var path = [Sample]()
+  private var agreed = [Seen]()
+  private var used = [UInt64]()
+  private var newest = -Double.infinity
+  /// Metres between the last two refusing proofs and the running position.
+  private(set) var against: Double?
+  private var refused = 0
+  /// Whether this tracker supplies proofs at all.
+  private(set) var offered = false
+  /// Time of the picture that last completed a confirmation.
+  private var confirmedAt = -Double.infinity
+  /// Confirmed lately, and nothing has spoken against it since.
+  func confirms(at now: Double) -> Bool { now - confirmedAt <= 10 }
+
+  private static func turn(_ a: Double, _ b: Double) -> Double { atan2(sin(a - b), cos(a - b)) }
+
+  /// Running fixes only count in one unbroken piece.
+  mutating func lost() {
+    path.removeAll()
+    agreed.removeAll()
+    confirmedAt = -.infinity
+  }
+  mutating func fly(_ time: Double, _ p: SIMD3<Double>, bound: Double, yaw: Double, pitch: Double?) {
+    guard time > (path.last?.time ?? -.infinity) else { return }
+    if time - (path.last?.time ?? time) > 0.5 { lost() }
+    path.append(Sample(time: time, yaw: yaw, pitch: pitch, position: p, bound: bound))
+    path.removeAll { $0.time < time - 4 }
+  }
+
+  /// The limit in metres that the proofs cover, once there are enough.
+  mutating func add(_ proof: PlaceProof, now: Double) -> Double? {
+    offered = true
+    guard proof.pictureTime > newest, proof.pictureTime <= now, !used.contains(proof.pictureID),
+      proof.position.valid, proof.yaw.isFinite, proof.pitch.isFinite,
+      proof.horizontalLimit > 0, proof.horizontalLimit <= Self.widest,
+      proof.verticalLimit > 0, proof.verticalLimit <= Self.widest else { return nil }
+    newest = proof.pictureTime
+    used.append(proof.pictureID)
+    if used.count > 64 { used.removeFirst() }
+    // A search takes time. Compare with where the aircraft was in that picture.
+    guard now - proof.pictureTime <= 3,
+      let at = path.min(by: { abs($0.time - proof.pictureTime) < abs($1.time - proof.pictureTime) }),
+      abs(at.time - proof.pictureTime) <= 0.06 else { return nil }
+    let d = proof.position - at.position
+    let off = hypot(d.x, d.z)
+    guard off <= proof.horizontalLimit + at.bound, abs(d.y) <= proof.verticalLimit + at.bound else {
+      return refuse(max(off, abs(d.y)))
+    }
+    if let last = agreed.last {
+      guard proof.pictureTime - last.proof.pictureTime <= 10 else {
+        agreed = [Seen(proof: proof, yaw: at.yaw, pitch: at.pitch)]
+        return nil
+      }
+      let turned = Self.turn(at.yaw, last.yaw)
+      let tilted = at.pitch.flatMap { new in last.pitch.map { new - $0 } } ?? 0
+      // The same view again is no second witness, but no lie either.
+      guard max(abs(turned), abs(tilted)) >= 0.1 else { return nil }
+      guard abs(Self.turn(proof.yaw - last.proof.yaw, turned)) <= 0.05,
+        abs(proof.pitch - last.proof.pitch - tilted) <= 0.05 else { return refuse(off) }
+    }
+    refused = 0
+    agreed.append(Seen(proof: proof, yaw: at.yaw, pitch: at.pitch))
+    guard agreed.count >= 3, proof.pictureTime - agreed[0].proof.pictureTime >= 2 else { return nil }
+    let limit = agreed.map(\.proof.horizontalLimit).max()
+    agreed.removeFirst(agreed.count - 1)
+    against = nil
+    confirmedAt = proof.pictureTime
+    return limit
+  }
+
+  private mutating func refuse(_ distance: Double) -> Double? {
+    agreed.removeAll()
+    confirmedAt = -.infinity
+    refused += 1
+    if refused >= 2 { against = distance }
+    return nil
+  }
+}
+
+/// What a lasting draught takes out of the hold: the slow sum of the distance
+/// to the place. Kept only while proofs confirm the place. When the air stops
+/// it still pushes 2/e seconds further with the hold's gain of 1/s, 11 cm at
+/// the cap. The stopping distance and the margins proved for every step of the
+/// hold are wider than that. With the margins closed it is not used at all.
+struct SlowSum: Sendable {
+  static let cap = 0.15, gain = 0.25
+  private(set) var speed = SIMD3<Double>.zero
+  private var last: (time: Double, position: SIMD3<Double>)?
+  private var usedAt = -Double.infinity
+
+  mutating func clear() { self = SlowSum() }
+  mutating func used(at time: Double) { usedAt = time }
+  /// Back is the way to the place. Away from the place by more than the fix
+  /// can be wrong starts it. Nothing collects while nothing may steer.
+  mutating func add(_ time: Double, _ p: SIMD3<Double>, back: SIMD3<Double>, noise: Double, confirmed: Bool) {
+    let old = last
+    last = (time, p)
+    guard confirmed, let old, time - old.time <= 0.3,
+      hypot(p.x - old.position.x, p.z - old.position.z) <= 0.05 + 0.5 * (time - old.time) else {
+      speed = .zero
+      return
+    }
+    guard time > old.time else { return }
+    if speed != .zero, time - usedAt > 0.5 { speed = .zero; return }
+    if speed == .zero {
+      guard (back * back).sum().squareRoot() > noise else { return }
+      usedAt = time
+    }
+    speed += SIMD3(back.x, 0, back.z) * (Self.gain * (time - old.time))
+    let size = (speed * speed).sum().squareRoot()
+    if size > Self.cap { speed *= Self.cap / size }
+  }
+}
+
+/// A slow look up and down while the place is doubted and the camera still
+/// holds on to it: 17 degrees at 8 degrees a second, three times, then a rest
+/// unless the proofs come. It is the only change of view that moves no aircraft.
+struct PlaceScan: Sendable {
+  static let depth = 0.3
+  private var start: Double?
+
+  mutating func pitch(at time: Double, wanted: Bool, answered: Bool, rate: Double) -> Double? {
+    guard wanted else { start = nil; return nil }
+    let begun = start ?? time
+    start = begun
+    let half = Self.depth / rate
+    let phase = (time - begun).truncatingRemainder(dividingBy: 30)
+    guard answered || phase < 6 * half else { return 0 }
+    let x = phase.truncatingRemainder(dividingBy: 2 * half)
+    return -rate * (x <= half ? x : 2 * half - x)
+  }
+}
+
 /// Steering the controller never confirmed. Any part may have moved a still
 /// aircraft under a sliding camera while the rest answered a real draught, so
 /// opposite directions never cancel. Charged for the whole flight.
-private struct BlindSteering: Sendable {
+struct BlindSteering: Sendable {
   private var plus = SIMD3<Double>.zero
   private var minus = SIMD3<Double>.zero
+  private var log = [(time: Double, plus: SIMD3<Double>, minus: SIMD3<Double>)]()
 
+  /// What was charged up to now, kept for the time a search may take.
+  mutating func mark(_ time: Double) {
+    log.append((time, plus, minus))
+    log.removeAll { $0.time < time - 4 }
+  }
   mutating func add(_ step: SIMD3<Double>) {
     plus += pointwiseMax(step, .zero)
     minus += pointwiseMax(-step, .zero)
   }
   /// Furthest the aircraft can be from where the camera puts it.
   var most: Double { pointwiseMax(plus, minus).length }
+  /// Independent proofs of the place leave only this much open of what was
+  /// charged before their picture. Steering since then stays charged in full.
+  mutating func cover(_ limit: Double, until picture: Double) {
+    guard let old = log.last(where: { $0.time <= picture }) ?? log.first else { return }
+    let before = pointwiseMax(old.plus, old.minus).length
+    guard before > limit else { return }
+    let paid = (plus: old.plus * (1 - limit / before), minus: old.minus * (1 - limit / before))
+    (plus, minus) = (plus - paid.plus, minus - paid.minus)
+    log = log.filter { $0.time >= old.time }.map { ($0.time, $0.plus - paid.plus, $0.minus - paid.minus) }
+  }
   func most(adding step: SIMD3<Double>) -> Double {
     var next = self
     next.add(step)
@@ -1990,6 +2193,26 @@ private struct MotionWitness: Sendable {
   /// while the full reading error could still explain it. Never motion.
   private(set) var miss: (distance: Double, seconds: Double)?
 
+  /// The running fixes of the last seconds beside the controller's own path.
+  private var log = [(time: Double, pose: PoseEstimate, total: SIMD3<Double>, error: Double)]()
+  private var errorTotal = 0.0
+
+  /// Only for enough independent place proofs. The same check starts over at
+  /// the fix they confirmed. What came after it is still to be checked.
+  mutating func renew(from picture: Double) {
+    guard reference != nil, let old = log.last(where: { $0.time <= picture + 0.06 }),
+      let p = old.pose.body?.position else { return }
+    reference = old.pose
+    anchorTime = old.time
+    anchor = SIMD3(p.x, 0, p.z)
+    position = anchor + total - old.total
+    travelled = (total - old.total).length
+    integratedError = errorTotal - old.error
+    stood = p
+    stoodAt = old.total
+    rejected = false
+  }
+
   mutating func check(_ pose: PoseEstimate, at time: Double, packet: PacketSpeed?,
     offset: Double?, launch: SIMD3<Double>?, candidate: Bool,
     readings: ReadingBounds, profile: DroneProfile) -> Bool
@@ -2006,7 +2229,9 @@ private struct MotionWitness: Sendable {
       let displacement = (groundSpeed + speed) * (0.5 * elapsed)
       // Integrate the interval as well as its signed centre. Either endpoint
       // can change by at most change(dt) between samples.
-      integratedError += elapsed * ((radius + error) / 2 + readings.change(elapsed, profile))
+      let spread = elapsed * ((radius + error) / 2 + readings.change(elapsed, profile))
+      integratedError += spread
+      errorTotal += spread
       position += displacement
       total += displacement
       travelled += displacement.length
@@ -2016,6 +2241,8 @@ private struct MotionWitness: Sendable {
     radius = error
     guard candidate, let p = pose.body?.position, p.valid,
       abs(time - pose.time) <= 0.5 else { return false }
+    log.append((pose.time, pose, total, errorTotal))
+    log.removeAll { $0.time < pose.time - 4 }
     // A sway passes its old place again and again. A dead camera stays
     // within 5 cm while the controller goes on for 15.
     if hypot(p.x - stood.x, p.z - stood.z) >= 0.05 {

@@ -76,6 +76,7 @@ private struct Sense {
 private struct Rig {
   var f: Fixture, x = Plant(), c = Sense(), map: Cell, r = Rng(s: 5)
   var hidden = 0.085, old = 0.0, radioLag = 0.04, sendLag = 0.0, conf = 1.0, cam = 1.0, open = false, name = "", pend: [(Double, Sticks)] = [], short = 0, slack = 9.0, top = 0.0, vshort = 0, vslack = 9.0, wider = 0, worstGap = 0.0, markMode = 0, frozenAt = 1e9, markN = 0, net = 0.0, help = -1.0
+  var proofs: PlaceSimulator?
   var heldPose: PoseEstimate?, heldT: Telemetry?, lastV = -1.0, lastB = -1.0
   var battery = 90.0, pitch: Double? = nil, level = 90.0, cmd = FlightGuardCore.OperatorCommand.none, budget: Double? = 1, producer = false, stale = 0.0, appLost = 1e9, radioLost = 1e9,  frozenBattery = false, demanded = false, space: (any FreeSpace)?, see = true, honest: Honest?, every = 0.06, dh: (Double) -> Double = { _ in 0 }, dyaw: (Double) -> Double = { _ in 0 }, dfcv: (Double, V) -> V = { $1 }, dcamv: (Double, V) -> V = { $1 }, dplace: (Double, V) -> V = { $1 }
   init(_ map: Cell, _ c: Sense, draft: Mission = testDraft(), hull: V = HULL, seed: UInt64 = 5) {
@@ -99,6 +100,7 @@ private struct Rig {
       pose.velocity = dcamv(t, v) + V(r.g(), 0, r.g())*c.noise
       pose.velocityError = c.sigma
       pose.camera = down(place + wob)
+      pose.place = proofs?.step(1 + t, picture: 1 + vr - old, at: a.p, yaw: a.yaw)
       heldPose = pose
     }
     if br != lastB && br < radioLost {
@@ -112,6 +114,7 @@ private struct Rig {
       heldT!.gimbalPitch = pitch
       if honest != nil { honest!.put(br, x.at(br), battery); if let h = honest!.get(t) { heldT = h } }
     }
+    if proofs != nil { heldT!.gimbalPitch = proofs!.reported(heldT!.receivedAt) }
     SEEN.value = 1 + t - stale
     let frozen = t > frozenAt
     if !frozen || markMode > 0 { markN += 1 }
@@ -123,6 +126,7 @@ private struct Rig {
       space: space ?? map, appAt: 1 + min(t, appLost), command: cmd, returnSeconds: budget, pictureMark: mark)
     cmd = .none
     if d.sticks != .neutral && FIRST.value < 0 { FIRST.value = t }
+    proofs?.tilt(d.gimbalPitch, 0.05)
     audit(t, d); net += d.sticks.right*3*0.05; if d.needsHelp && help < 0 { help = t }
     pend.append((t + sendLag, open ? Sticks(right: wish.velocity.x/3, up: 0, forward: -wish.velocity.z/3, turn: wish.turn) : d.sticks))
     while let p = pend.first, p.0 <= t + 1e-9 { x.s = p.1; x.sentAt = t; pend.removeFirst() }
@@ -244,15 +248,17 @@ private struct Tight: FreeSpace { var room: Cell
     h.y > 0.16 ? 0 : room.freeTravel(from: p, along: u, halfExtents: h, limit: limit) } }
 /// A short gust that the hold could ride out. Is the early landing needed?
 @Test(.enabled(if: attacks)) func eightB_gust() {
+  for proved in [false, true] {
   for wall in [1.0, 1.5, 2.0, 2.5, 3.5] { for s in [0.15, 0.2, 0.3, 0.45] { for long in [1.0, 1.5, 2.0] {
     var lands = 0, hit = 0, offs: [Double] = [], far = 0.0
     for seed in 1...6 { var c = Sense(); c.step = 0.1; c.noise = 0.01
       var rig = Rig(Cell(lo: [-wall,-0.95,-wall], hi: [wall,2.5,wall], fast: 0.3, bad: true), c, seed: UInt64(seed)); rig.honest = Honest(seed: UInt64(seed), scene: seed % 3)
+      if proved { rig.proofs = PlaceSimulator(seed: UInt64(seed)) }
       let push: (Double) -> V = { t in t > 8 && t < 8 + long ? [s,0,0] : .zero }
       var o = fly(&rig, 40, push: push) { _, _ in idle }
       if o.land >= 0 { lands += 1; offs.append(cm(off(rig))) }
       down(&rig, &o, push); if o.contact >= 0 { hit += 1 }; far = max(far, furthest(rig)) }
-    show("8B gust", s, "for", long, "| wall", wall, "| LAND", lands, "of 6 at cm", offs, "| contacts", hit, "| furthest cm", cm(far)) } } }
+    show(proved ? "8P gust" : "8B gust", s, "for", long, "| wall", wall, "| LAND", lands, "of 6 at cm", offs, "| contacts", hit, "| furthest cm", cm(far)) } } } }
   // A still-ish air, 30 cm off, no room to steer back: does camera noise alone land it?
   for noise in [0.0, 0.01, 0.02, 0.03, 0.05] { for wall in [1.0, 1.5, 2.5] { var lands: [Double] = []
     for seed in 1...6 { var c = Sense(); c.step = 0.1; c.noise = noise; c.sigma = max(0.02, noise)
