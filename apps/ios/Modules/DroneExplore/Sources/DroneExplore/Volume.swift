@@ -362,7 +362,46 @@ struct Sight: Sendable, Codable {
 
 struct Survey: Sendable {
   var volume: Volume
-  private(set) var possible = [Key: Point]()
+
+  struct Warning: Sendable {
+    let origin: Point
+    let end: Point
+    let bound: Double
+
+    // The same voxel can contain two different edges. For a promotion
+    // require the rays to intersect inside that voxel within a pixel in
+    // each view. Collinear observations must agree on the endpoint.
+    func agrees(_ other: Warning, _ key: Key, pixel: Double) -> Bool {
+      guard (origin - other.origin).length >= 0.18 else { return false }
+      let a = end - origin, b = other.end - other.origin
+      let tolerance = (a.length + b.length) * pixel
+      if (end - other.end).length <= tolerance { return true }
+      let u = a / a.length, v = b / b.length
+      let cosine = (u * v).sum()
+      let det = 1 - cosine * cosine
+      guard det > pixel * pixel else { return false }
+      let delta = other.origin - origin
+      let x = (delta * u).sum(), y = (delta * v).sum()
+      let t = (x - cosine * y) / det, s = (cosine * x - y) / det
+      guard t > 0, s > 0 else { return false }
+      let first = origin + u * t, second = other.origin + v * s
+      return (first - key.centre).length < Key.size && (second - key.centre).length < Key.size
+        && Key(first) == key && Key(second) == key && (first - second).length <= tolerance
+    }
+
+    // The nearer extent of the measured interval must pass the whole
+    // voxel. Require a central crossing of the suspect point itself
+    // and independent positions even after both position allowances.
+    func disproved(from p: Point, along ray: Point, edge: Double, uncertainty: Double) -> Bool {
+      guard (p - origin).length >= 0.18 + bound + uncertainty else { return false }
+      let v = end - p
+      let distance = (v * ray).sum()
+      return distance > 0 && edge > distance + Key.size * sqrt(3)
+        && (v - ray * distance).length < Key.size / 4
+    }
+  }
+
+  private(set) var possible = [Key: Warning]()
   var sightings: [Key: Sight] = [:]
   var texture: [Key: Double] = [:]
   var landmarks = LandmarkField()
@@ -383,8 +422,10 @@ struct Survey: Sendable {
 
   // Walk cell boundaries, including short corner crossings between free samples.
   // A single doubtful return can withhold new evidence but cannot revoke old air.
-  private func unobstructed(_ origin: Point, _ unit: Point, _ limit: Double) -> Double {
-    guard !possible.isEmpty else { return limit }
+  private func unobstructed(
+    _ origin: Point, _ unit: Point, _ limit: Double
+  ) -> (clear: Double, stop: Key?) {
+    guard !possible.isEmpty else { return (limit, nil) }
     var key = Key(origin)
     let sign = Point(unit.x < 0 ? -1 : 1, unit.y < 0 ? -1 : 1, unit.z < 0 ? -1 : 1)
     let delta = sign * Key.size / unit
@@ -392,7 +433,9 @@ struct Survey: Sendable {
     for i in 0..<3 where unit[i] == 0 { next[i] = .infinity }
     var entry = 0.0
     while entry < limit {
-      if possible[key] != nil { return max(0, entry) }
+      if possible[key] != nil {
+        return (max(0, entry), key)
+      }
       entry = next.min()
       if entry == next.x {
         key.x += Int32(sign.x)
@@ -405,7 +448,7 @@ struct Survey: Sendable {
         next.z += delta.z
       }
     }
-    return limit
+    return (limit, nil)
   }
 
   /// Integrate one vote per voxel per frame. The entire two-sigma band
@@ -458,20 +501,26 @@ struct Survey: Sendable {
     let dy = view.camera.rotate(.init(0, -1, 0))
     let axis = view.camera.rotate(.init(0, 0, -1))
     var blocked = Set<Key>()
+    var disputed = Set<Key>(), resolved = Set<Key>()
     // Collect every suspect endpoint before casting any rays. Re-observing
     // the same voxel requires the same displacement as independent clear ranges.
     if !spin, let hints = view.possibleObstacles {
+      // Hints come from the 480-wide stereo image, before grid sampling.
+      let pixel = 1 / (480 * lens.fx)
       for i in hints.indices where hints[i] > 0 && hints[i] <= 2.5 {
         let u = ((Double(i % w) + 0.5) / Double(w) - lens.cx) / lens.fx
         let v = ((Double(i / w) + 0.5) / Double(h) - lens.cy) / lens.fy
-        let k = Key(p + (axis + dx * u + dy * v) * Double(hints[i]))
+        let end = p + (axis + dx * u + dy * v) * Double(hints[i])
+        let k = Key(end)
+        let warning = Warning(origin: p, end: end, bound: bound)
+        disputed.insert(k)
         if let first = possible[k] {
-          if (p - first).length >= 0.18 {
+          if first.agrees(warning, k, pixel: pixel) {
             blocked.insert(k)
             volume.atlas?.obstruct(k.centre)
           }
         } else {
-          possible[k] = p
+          possible[k] = warning
         }
       }
     }
@@ -507,7 +556,7 @@ struct Survey: Sendable {
           if d.isFinite && d > 0 {
             let length = direction.length
             let far = min(6, d * length * (1 - 2 * view.relativeError) - bound)
-            let clear = unobstructed(p, direction / length, far)
+            let clear = unobstructed(p, direction / length, far).clear
             var r = 0.0
             while r + Key.size < clear {
               let key = Key(p + direction * (r / length))
@@ -556,7 +605,12 @@ struct Survey: Sendable {
           }
         }
         var s = 0.0
-        let clear = unobstructed(p, unit, edge)
+        let (clear, stop) = unobstructed(p, unit, edge)
+        if let stop, !spin, view.relativeError <= 0.10, !disputed.contains(stop),
+          possible[stop]?.disproved(from: p, along: unit, edge: edge, uncertainty: bound) == true
+        {
+          resolved.insert(stop)
+        }
         while s < clear {
           let key = Key(p + unit * s)
           if crosses(key, unit, clear) {
@@ -609,6 +663,11 @@ struct Survey: Sendable {
       volume.weak.remove(key)
     }
     for key in candidates where !blocked.contains(key) { volume.agree(key, from: p) }
+    // A clearing witness only retires the warning. Later pictures must
+    // still earn their own free votes, independent of pixel order.
+    for key in resolved where !blocked.contains(key) {
+      possible.removeValue(forKey: key)
+    }
     for key in blocked {
       possible.removeValue(forKey: key)
       volume.mark(key, solid: true)
