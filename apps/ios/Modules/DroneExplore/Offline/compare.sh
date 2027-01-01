@@ -26,7 +26,7 @@ echo '}' >> "$tmp/Tour.swift"
   printf 'import DroneKit\nimport DroneSimulated\nimport Foundation\nenum RoomCoverage {\n'
   git show "$ref:$sources/RoomCoverage.swift" | sed -n '/^  static func flood(/,$p'
 } > "$tmp/RoomCoverage.swift"
-cp "../../../../$sources"/{Surface,Footprint,Reachability}.swift Offline/Compare.swift "$tmp/"
+cp "../../../../$sources"/{Surface,Footprint,Reachability}.swift Offline/{Compare,Residual}.swift "$tmp/"
 if (( $# == 0 )); then set -- --filter RoomTourTests; fi
 SWIFT_DETERMINISTIC_HASHING=1 swift test --package-path "$work/DroneExplore" \
   -c release -j 4 -Xswiftc -enable-testing --no-parallel "$@"

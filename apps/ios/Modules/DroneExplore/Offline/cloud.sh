@@ -14,23 +14,33 @@ build() {
   run_unit build --explorer "$(git rev-parse HEAD)"
 }
 pair() {
+  local arm=$1
+  shift
+  if (( $# == 0 )); then set -- before baseline; fi
   for n in {1..8}; do
-    for version in before after; do
-      run_unit "$1" --version "$version" --homes "$n" --seconds 750
-      python3 "$here/seconds.py" "$out/$version/$1/homes-$n"
+    for version in "$@"; do
+      run_unit "$arm" --version "$version" --homes "$n" --seconds 750
+      python3 "$here/seconds.py" "$out/$version/$arm/homes-$n"
     done
   done
 }
 case $stage in
   build) build ;;
   all|map|map,pose|mappose|distance|pose|real) pair "$stage" ;;
+  room4)
+    build
+    # Re-establish which surfaces the original planner leaves behind.
+    pair all before baseline after
+    pair real baseline after
+    "$compile" timeout -k 5 875 python3 "$here/report.py" "$out"
+    "$compile" timeout -k 5 875 python3 "$here/evidence.py" "$out" ;;
   matrix)
     build
     for arm in all distance map,pose real mappose pose map; do pair "$arm"; done
     # The 10 cm/s real arm above is also the reference for these controls.
     for n in {1..8}; do
       for speed in 0 5 20; do
-        run_unit real --version after --hold-cm "$speed" --homes "$n" --seconds 750
+        run_unit real --version baseline --hold-cm "$speed" --homes "$n" --seconds 750
       done
     done
     run_unit real --version before --land-person none --homes 1 --seconds 120

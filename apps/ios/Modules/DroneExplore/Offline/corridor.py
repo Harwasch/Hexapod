@@ -38,6 +38,10 @@ def install(compare, revision):
                 root / module / "Volume.swift",
                 [
                     (
+                        "  var last = -Double.infinity",
+                        "  var traceClosed = Set<Key>()\n  var last = -Double.infinity",
+                    ),
+                    (
                         "          blocked.insert(Key(p + unit * s))",
                         """          let vk = Key(p + unit * s)
           if !spin && !blocked.contains(vk) && volume.state(vk) == .free && view.relativeError > 0 {
@@ -77,6 +81,9 @@ def install(compare, revision):
                         """      if volume.state(key) != .solid {
         let why = traceHits.contains(key) ? "hit" : traceAgreed.contains(key) ? "agreed" : "band"
         print("ROOM_VOTE",view.time,key.x,key.y,key.z,spin ? "spin-"+why : why,volume.state(key),bound,view.relativeError)
+        if !spin && why=="band" && volume.state(key) == .free { traceClosed.insert(key) }
+      } else if !spin && traceClosed.contains(key) {
+        print("ROOM_REPEAT",view.time,key.x,key.y,key.z,free.contains(key))
       }
       volume.mark(key, solid: true)""",
                     ),
@@ -85,6 +92,7 @@ def install(compare, revision):
                         """      let wasSolid = !spin && volume.state(key) == .solid
       volume.mark(key, solid: false)
       if wasSolid {
+        if volume.state(key) == .free { traceClosed.remove(key) }
         print("ROOM_RAY",view.time,key.x,key.y,key.z,volume.state(key),bound)
       }""",
                     ),

@@ -51,6 +51,30 @@ def through(p, c, boxes, bound, relative):
     )
 
 
+def framed(origin, q, target):
+    x, y, z = rotate(
+        [-q[0], -q[1], -q[2], q[3]], [u - v for u, v in zip(target, origin)]
+    )
+    return abs(x) * 0.55 < -z * 0.5 and abs(y) * 0.55 * 16 / 9 < -z * 0.5
+
+
+def chances(records, boxes, cell, t, b, r):
+    # Retain the original errors for the geometric counterfactual.
+    # The image actually has some depth. This does not guarantee a pair
+    # at this particular pixel or a successful vote through the sphere.
+    good = visible = 0
+    first = ""
+    for when, p, q in records:
+        if when <= t or not framed(p, q, cell):
+            continue
+        visible += 1
+        if through(p, cell, boxes, b, r)[0] > 0:
+            good += 1
+            if first == "":
+                first = when
+    return visible, good, first
+
+
 def dips(ticks):
     weak = False
     for row in ticks:
@@ -76,6 +100,7 @@ def explain(path, output):
     status = "clear"
     active = {}
     files = {}
+    depth_frames = set()
     for line in (path / "worker.log").open():
         if not line.startswith("ROOM_"):
             continue
@@ -84,6 +109,8 @@ def explain(path, output):
             boxes.append(
                 (int(v[0]), v[1], list(map(float, v[2:5])), list(map(float, v[5:])))
             )
+        elif tag == "ROOM_DEPTH" and int(v[2]) > 0:
+            depth_frames.add(stamp(v[1]))
         elif tag == "ROOM_FILE":
             files[int(v[0])] = float(v[1])
         elif tag == "ROOM_IMAGE":
@@ -105,6 +132,12 @@ def explain(path, output):
                     a = {"t": t, "k": k, "rays": 0, "scope": set()}
                     events.append(a)
                     closed[k] = a
+        elif tag == "ROOM_REPEAT":
+            k = tuple(v[1:4])
+            if k in closed:
+                a = closed[k]
+                a["repeat"] = a.get("repeat", 0) + 1
+                a["mixed"] = a.get("mixed", 0) + int(v[4] == "true")
         elif tag == "ROOM_RAY":
             k = tuple(v[1:4])
             if k in closed:
@@ -200,6 +233,16 @@ def explain(path, output):
                 )
             )
         last = row.get("searchReason")
+    times = {
+        stamp(v.get("stamp") or -1)
+        for v in ticks
+        if v["flight"] == "flying" and not v["returning"]
+    }
+    records = [
+        (t, list(map(float, row[2:5])), list(map(float, row[5:9])))
+        for t, row in images.items()
+        if t in times and t in depth_frames
+    ]
     for event in events:
         t, k = event["t"], event["k"]
         x, y, z, d, b, r, *_ = band[t, k]
@@ -226,6 +269,8 @@ def explain(path, output):
             t=t,
             cell=" ".join(k),
             rays=event["rays"],
+            repeats=event.get("repeat", 0),
+            mixed=event.get("mixed", 0),
             scope=scope,
             blocked=event.get("gap"),
             gx=x,
@@ -259,6 +304,9 @@ def explain(path, output):
         )
         output["depth"].append(summary)
         if scope and event["rays"] == 0:
+            summary["framed"], summary["possible"], summary["first"] = chances(
+                records, boxes, c, t, b, r
+            )
             for case, origin in [
                 ("exposure", p),
                 ("higher", [p[0], p[1] + 0.16, p[2]]),
@@ -281,9 +329,14 @@ def explain(path, output):
                         margin=margin,
                     )
                 )
+    first_return = next(
+        (a for a in ticks if a.get("returning") and a.get("returnReason")), None
+    )
     output["audit"].append(
         dict(
             **label,
+            returnAt=first_return["time"] if first_return else "",
+            why=first_return["returnReason"] if first_return else "",
             raw=100 * raw,
             sharp=100 * patch[5],
             observations=int(patch[1]),
