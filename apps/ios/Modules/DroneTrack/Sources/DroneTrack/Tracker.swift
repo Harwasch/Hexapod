@@ -392,6 +392,7 @@ public actor DroneTracker: DroneTracking {
         time: t, width: w, height: h, metres: map, lens: frame.lens, camera: camera,
         relativeError: fit.relative)
       pending?.texture = fit.texture
+      pending?.possibleObstacles = dt_possible(engine.handle, Int32(map.count)).map { Array(UnsafeBufferPointer(start: $0, count: map.count)) }
     }
     if result.usableLock {
       // A weak or tentative pose cannot end a gap. Use the two optical

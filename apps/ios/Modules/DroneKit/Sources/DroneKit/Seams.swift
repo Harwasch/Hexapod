@@ -40,6 +40,9 @@ public struct DepthView: Sendable, Equatable {
   /// addition to depth uncertainty. Nil is unstamped, never precise flight evidence.
   public var positionBound: Double?
   public var clearRanges: ClearRanges?
+  /// Optional stereo grid of unconfirmed obstacles, in optical-axis metres.
+  /// Zero means absent. These sites supply no distance or clear evidence.
+  public var possibleObstacles: [Float]?
   /// Detected utility pole positions in spin x,z. Close corridors between pairs.
   public var poles: [SIMD2<Double>] = []
   /// Fraction of the image with usable tracking features.

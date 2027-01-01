@@ -68,7 +68,8 @@ struct Patch {
       return 0;
     return (a - c) * 0.5 / (a + c - 2 * b);
   }
-  bool find(const Image &image, Pixel &p, int radius, double threshold) const {
+  bool find(const Image &image, Pixel &p, int radius, double threshold,
+            double *quality = nullptr) const {
     if (energy < 1600 || !image.k.inside(p, 8 + radius))
       return false;
     int x = int(p.x + 0.5), y = int(p.y + 0.5), bx = x, by = y;
@@ -102,6 +103,8 @@ struct Patch {
     }
     if (best < threshold || best - second < 0.035)
       return false;
+    if (quality)
+      *quality = best;
     p = {bx + peak(at(image, bx - 1, by), best, at(image, bx + 1, by)),
          by + peak(at(image, bx, by - 1), best, at(image, bx, by + 1))};
     return true;

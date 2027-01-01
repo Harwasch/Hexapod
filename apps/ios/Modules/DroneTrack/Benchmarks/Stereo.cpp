@@ -1,0 +1,74 @@
+// Synthetic stereo with textured strips at 1.5 m against a wall at 3 m.
+// Coordinates are integer camera pixels. All three exposures share a lens.
+#include "Stereo.hpp"
+#include <cassert>
+
+using namespace vision;
+
+namespace {
+constexpr int width = 480, height = 270;
+int grain(int x, int y, int size) {
+  unsigned a = unsigned((x + 10000) / size) * 2654435761u ^ unsigned(y / size) * 2246822519u;
+  return int(((a ^ (a >> 16)) * 3266489917u) >> 26);
+}
+
+Observation view(int shift, int edge, int span) {
+  std::vector<uint8_t> pixels(width * height);
+  for (int y = 0; y < height; ++y)
+    for (int x = 0; x < width; ++x) {
+      int u = x + 2 * shift;
+      bool front = edge <= u && u < edge + span;
+      if (!front)
+        u -= shift;
+      pixels[y * width + x] = (front ? 32 : 155) + (grain(u, y, 4) + grain(u, y, 9)) * 3 / 5;
+    }
+  Pose pose;
+  pose.p.x = shift * 3. / 264;
+  return {Image({width, height, 264. / width, 264. / height, .5, .5}, pixels.data()),
+          pose,
+          {},
+          1 - shift * .02};
+}
+} // namespace
+
+int main() {
+  for (int span : {5, 12, 80}) {
+    int inside = 0, covered = 0, tentative = 0;
+    for (int left = 190; left < 220; ++left) {
+      Window window;
+      window.append(view(16, left, span));
+      window.append(view(10, left, span));
+      auto current = view(0, left, span);
+      float out[64 * 36] = {};
+      double sigma = window.measure(current, out, 64, 36, .01);
+      assert(sigma > 0 && sigma <= .1);
+      const float *hints = window.possibleData(64 * 36);
+      assert(hints && !window.possibleData(1));
+      bool visible = false, seen = false;
+      for (int i = 0; i < 64 * 36; i++) {
+        double x = (i % 64 + .5) * 7.5 - .5;
+        bool close = left <= x && x < left + span;
+        visible |= close;
+        if (hints[i]) {
+          assert(!out[i] && hints[i] > 0 && hints[i] <= Epipolar::nearLimit);
+          tentative++;
+        }
+        // This wall ray sits 3.25 pixels past the strip. Its original
+        // patch followed the strip and reported 1.47 m. An unsupported
+        // site must stay zero, never a sentinel for open space.
+        if (left == 190 && span == 5 && i == 538)
+          assert(out[i] == 0);
+        if (out[i] == 0)
+          continue;
+        if (std::abs(out[i] - (close ? 1.5 : 3.)) > 2 * sigma * out[i]) {
+          assert(!close);
+          continue;
+        }
+        seen |= close;
+      }
+      inside += visible;
+      covered += seen;
+    }
+    assert(inside > 0 && covered == inside && tentative > 0);
+  }
+}
