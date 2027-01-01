@@ -7,6 +7,7 @@ import Foundation
 /// Read-only measurements after the live decision. No truth reaches the pilot.
 final class DirectionLog {
   let folder: String
+  var history: HoverHistory?
   private var alreadyReturning = false
   let file, veto: FileHandle
   struct Geometry: Encodable {
@@ -210,7 +211,7 @@ final class DirectionLog {
       lastClearSquare: input.lastClearSquare, minimumHeight: input.minimumHeight,
       lastClearAge: input.lastClearAge)
     if decision.reason == .blocked {
-      let row = try Veto(i, input, wish, refusal)
+      let row = try Veto(i, input, wish, refusal, history: history)
       var detail = try encoder.encode(row)
       detail.append(10)
       try veto.write(contentsOf: detail)
@@ -395,6 +396,7 @@ struct Veto: Encodable {
   let value: Double
   let limit: Double?
   let sweep: Sweep?
+  var hover: HoverClosure?
 
   static func direction(_ rate: P, _ wish: FlightWish) -> (String, Double, Double?) {
     let speed = rate.norm
@@ -406,7 +408,10 @@ struct Veto: Encodable {
     return ("along wish", dot, speed * cos(0.1))
   }
 
-  init(_ tick: Int, _ input: GuardInputs, _ wish: FlightWish, _ refusal: Refusal?) throws {
+  init(
+    _ tick: Int, _ input: GuardInputs, _ wish: FlightWish, _ refusal: Refusal?,
+    history: HoverHistory? = nil
+  ) throws {
     func measured<T>(_ number: T?) throws -> T {
       guard let number else { throw DroneFailure.refused("Missing veto measurement") }
       return number
@@ -415,6 +420,11 @@ struct Veto: Encodable {
     cause = refusal?.conditions.first ?? "unclassified"
     sweep = refusal?.limitingProbe
     if let sweep {
+      if cause == HoverClosure.label, let p = input.pose.body?.position,
+        let map = input.map as? Volume
+      {
+        hover = HoverClosure(p, sweep, map: map, history: history)
+      }
       (measure, value, limit, unit) = ("proved travel", sweep.proved, sweep.limit, "m")
       return
     }

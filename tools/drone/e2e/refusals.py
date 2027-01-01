@@ -19,6 +19,7 @@ CONDITIONS = (
     "visual brake",
     "FC brake",
     "brake outside envelope",
+    "hover place not proved free",
     "visual direction",
     "FC direction",
     "stale by time",

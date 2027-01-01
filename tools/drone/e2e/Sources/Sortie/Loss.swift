@@ -233,6 +233,7 @@ private struct Outcome: Encodable {
   let remaining: Double?
   let coarse, close, landingError: Double
   let surface: Double?
+  let room: RoomCoverage.RoomScore?
   let last: String
   let truncated: Bool
   let delivery: String
@@ -253,6 +254,7 @@ final class LossFlight {
   private var pending = [Pending]()
   private var launch: Double?
   private var plan: Footprint
+  private var room: RoomCoverage?
   private var surface: Surface?
   private let encoder = JSONEncoder()
   private let audit = Audit()
@@ -351,6 +353,7 @@ final class LossFlight {
       Pending(row: row, frame: frame, exposure: exposure, due: tick + (link.complete + 49) / 50))
     if direction == nil && state.flight == .flying && tick % 6 == 0 {
       plan.observe(exposure)
+      room?.observe(exposure)
       surface?.observe(exposure)
     }
     return InputFrame(original, state.telemetry)
@@ -426,6 +429,9 @@ final class LossFlight {
     }
     let wish = order.wish
     let map = order.space ?? explorer.freeSpace()
+    if let submitted {
+      direction?.history?.accepted(submitted, map: map)
+    }
     let command: FlightGuardCore.OperatorCommand =
       launch == nil && i >= 20 && latest.usableLock ? .takeOff : .none
     var input = GuardInputs(
@@ -584,6 +590,7 @@ final class LossFlight {
 
   func run(explorer: isolated DroneExplorer = DroneExplorer()) async throws {
     let mission = try confirm()
+    room = RoomCoverage(plan, site: site, mission: mission)
     let scan = site.spin()
     #if SORTIE_OPENINGS
       guard let script = ProcessInfo.processInfo.environment["SORTIE_OWNER"] else {
@@ -604,6 +611,9 @@ final class LossFlight {
     try explorer.begin(scan: scan, space: site.world.space, profile: drone.profile, resume: nil)
     try journey?.begin(mission, site: site, spin: scan, profile: drone.profile)
     audit.begin(explorer.freeSpace())
+    if let direction, site.world.home < 8 {
+      direction.history = try HoverHistory(scan, space: site.world.space)
+    }
     _ = await drone.connect()
     snapshot = await drone.stepSnapshot(0.25)
     var airborne = false
@@ -616,6 +626,7 @@ final class LossFlight {
       if direction != nil && snapshot.state.flight == .flying && i % 5 == 0 {
         if surface == nil { surface = Surface(site.world) }
         plan.observe(snapshot.state.truth)
+        room?.observe(snapshot.state.truth)
         surface?.observe(snapshot.state.truth)
       }
       let finished = airborne && snapshot.state.flight == .grounded || launch == nil && i >= 200
@@ -664,7 +675,8 @@ final class LossFlight {
       landed: airborne && state.flight == .grounded, contact: state.contact,
       remaining: state.telemetry.batteryPercent, coarse: plan.coarse, close: plan.close,
       landingError: (state.truth.body.position - site.world.launch.position).norm,
-      surface: surface?.coverage, last: last, truncated: truncated, delivery: mode.rawValue)
+      surface: surface?.coverage, room: room?.score, last: last, truncated: truncated,
+      delivery: mode.rawValue)
     if let person {
       try encoder.encode(person.events).write(to: URL(fileURLWithPath: directory + "/landing.json"))
     }

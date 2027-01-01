@@ -206,3 +206,70 @@ def test_landing_withdrawals_are_counted_separately_from_lost_poses(tmp_path):
     assert "home-7" in report and "move 2" in report and "gap 1" in report
     log.write_text(json.dumps([{"kind": "ask"}, {"kind": "withdraw"}]))
     assert analyze(path).withdrawals == {"unrecorded": 1}
+
+
+def test_room_scores_and_geometry_are_separate_from_whole_home(tmp_path):
+    folder = home(tmp_path, [tick(0)])
+    outcome = folder / "outcome.json"
+    original = {"tracker": "DroneTracker", "coarse": 0.4, "close": 0.2}
+    outcome.write_text(json.dumps(original))
+    assert "Room coverage" not in replay(tmp_path)
+    room = {
+        "scope": "confirmed room",
+        "cells": 60,
+        "homeCells": 100,
+        "homeShare": 0.61,
+        "coarse": 0.5,
+        "close": 0.25,
+        "visible": 0.95,
+        "coarseCeiling": 0.90,
+        "closeCeiling": 0.75,
+    }
+    outcome.write_text(json.dumps({**original, "room": room}))
+    text = replay(tmp_path)
+    assert "Room coverage" in text and "real tracker" in text
+    assert (
+        "confirmed room | 61.0% | 40.0% | 20.0% | 50.0% | 25.0% | 95.0% | 90.0% | 75.0%"
+        in text
+    )
+    assert json.loads(outcome.read_text())["coarse"] == 0.4
+    for change in [
+        {"cells": 0},
+        {"homeShare": float("nan")},
+        {"close": 0.51},
+        {"visible": 0.89},
+        {"closeCeiling": 1.2},
+    ]:
+        outcome.write_text(json.dumps({**original, "room": {**room, **change}}))
+        with pytest.raises(ValueError):
+            analyze(folder)
+
+
+def test_hover_veto_records_the_cells_without_inferring_an_unseen_probe(tmp_path):
+    cause = "hover place not proved free"
+    folder = home(tmp_path, [tick(0, reason="blocked", causes=[cause])])
+    veto = folder / "veto.jsonl"
+    row = {
+        "i": 0,
+        "cause": cause,
+        "measure": "proved travel",
+        "unit": "m",
+        "value": 0,
+        "limit": 0.001,
+        "hover": {
+            "origin": [0, 1, 0],
+            "size": 0.16,
+            "cells": {"hit": [[0, 6, 1]], "uncertainty band": [[0, 6, -1]]},
+        },
+    }
+    veto.write_text(json.dumps(row) + "\n")
+    text = replay(tmp_path)
+    assert cause in text and "hit 1" in text and "uncertainty band 1" in text
+    assert (
+        json.loads((folder / "blocked.jsonl").read_text())["measurement"]["hover"]
+        == row["hover"]
+    )
+    for change in [{"value": 0.001}, {"hover": {"cells": {"hit": [[0, 0]]}}}]:
+        veto.write_text(json.dumps({**row, **change}) + "\n")
+        with pytest.raises(ValueError):
+            analyze(folder)

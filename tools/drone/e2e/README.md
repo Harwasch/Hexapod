@@ -694,6 +694,36 @@ Guarded flights report real-tracker coverage whenever the independent scorer
 gains area. The no-gain stall check uses five flying seconds of history and
 the same share threshold as idle time.
 
+## Room coverage and blocked hovers · Simulated · real tracker
+
+In home runs, `outcome.json` keeps `coarse` and `close` for the whole home.
+The `room` object scores the same exposures and 30 cm grid samples inside
+the initial confirmed scan outline. Opening another door leaves this
+denominator fixed. When the person confirmed the whole home, the second
+score uses the surveyed starting room and the report says so. The exact
+polygon area fraction `homeShare` can differ slightly from `cells / homeCells`
+at walls. The coarse and detail scores require two unobstructed views
+15° apart at 10 and 2.5 mm per pixel respectively.
+
+`visible` estimates how much of the room has even one view. The
+`coarseCeiling` and `closeCeiling` estimates require two qualifying views.
+They use true geometry and the original flight permissions. A 40 cm grid
+connects six neighbours from launch, checking the swept hull plus 8 cm
+and allowing the camera to look freely. These geometric estimates ignore
+battery, map quality and localization. Off-grid viewpoints can exceed them.
+`summary.md` and `losses.py` report both scores and all three estimates.
+
+For a blocked move the recorder can replay hover against the same guard
+and map. **Hover place not proved free** requires zero travel on the guard’s
+1 mm vertical hover check at the current estimated position. The `hover`
+object in `veto.jsonl` and `blocked.jsonl` gives the origin and closed
+cell indices grouped by reason. Multiply each signed index plus 0.5 by
+`size` for its centre in metres. The recorder reconstructs the latest
+solid votes from accepted depth and the spin mesh. Direct hits take
+precedence over overlapping uncertainty bands in one frame. Reopened
+cells are excluded. Historical traces without this probe keep their
+original labels.
+
 ## Landing evidence · Simulated · real tracker
 
 Guarded batches write one landing row per flight and an **Ends** count

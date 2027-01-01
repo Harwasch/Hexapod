@@ -33,6 +33,7 @@ HARNESS = (
     "Survey",
     "Satellite",
     "Refusal",
+    "HoverAudit",
     "Metre",
     "Direction",
     "Handoff",
@@ -42,6 +43,7 @@ HARNESS = (
     "Stereo",
     "Optics",
     "Footprint",
+    "RoomCoverage",
     "Reachability",
 )
 

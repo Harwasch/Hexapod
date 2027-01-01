@@ -115,7 +115,51 @@ def compare(item):
     quantity = f"{value:.9g}"
     if limit is not None:
         quantity += f" / {number(limit):.9g}"
-    return f"{item['measure']} {quantity} {item['unit']}"
+    result = f"{item['measure']} {quantity} {item['unit']}"
+    if item["cause"] == "hover place not proved free":
+        if value != 0 or limit != 0.001:
+            raise ValueError("Missing zero hover measurement")
+        hover = item.get("hover")
+        if hover is not None:
+            vector(hover.get("origin"))
+            if not 0 < number(hover.get("size")) <= 1:
+                raise ValueError("Invalid cell size")
+            for why, cells in sorted(hover["cells"].items()):
+                if not cells or any(
+                    len(vector(k)) != 3 or any(type(n) is not int for n in k)
+                    for k in cells
+                ):
+                    raise ValueError("Invalid hover cells")
+                result += f", {why} {len(cells)}"
+            if hover.get("boundary"):
+                result += f", {hover['boundary']}"
+    return result
+
+
+def room_score(folder):
+    outcome = folder / "outcome.json"
+    if not outcome.exists():
+        return None
+    data = json.loads(outcome.read_text())
+    if not (room := data.get("room")):
+        return None
+    # The polygon area share and the fraction of centre samples can
+    # differ along a wall. Never derive one coverage from the other.
+    if (
+        type(room.get("cells")) is not int
+        or type(room.get("homeCells")) is not int
+        or not 0 < room["cells"] <= room["homeCells"]
+        or not 0 < number(room["homeShare"]) <= 1
+        or not 0 <= number(data["close"]) <= number(data["coarse"]) <= 1
+        or not 0 <= number(room["close"]) <= number(room["coarse"]) <= 1
+        or not 0
+        <= number(room["closeCeiling"])
+        <= number(room["coarseCeiling"])
+        <= number(room["visible"])
+        <= 1
+    ):
+        raise ValueError("Invalid room coverage")
+    return {**room, "homeCoarse": data["coarse"], "homeClose": data["close"]}
 
 
 def rows(path):
@@ -128,6 +172,7 @@ def rows(path):
 class Diagnostics:
     spells: list = field(default_factory=list)
     withdrawals: Counter | None = None
+    room: dict | None = None
     blocks: dict = field(default_factory=lambda: defaultdict(list))
     ground: dict = field(default_factory=lambda: defaultdict(int))
     required: bool = False
@@ -166,7 +211,7 @@ def landing_events(folder):
 
 
 def analyze(folder, *, required=False):
-    result = Diagnostics(required=required)
+    result = Diagnostics(required=required, room=room_score(folder))
     if (folder / "landing.json").exists():
         result.withdrawals = Counter(
             event.get("reason", "unrecorded")
@@ -319,8 +364,15 @@ def tables(results):
         "| Flight | Required ticks | Matched pictures | Carried proof ticks | Detour quotes |",
         "|---|---:|---:|---:|---:|",
     ]
+    rooms = []
     withdrawn = []
     for name, d in results.items():
+        if d.room:
+            r = d.room
+            rooms.append(
+                f"| [{name}]({name}/outcome.json) | {r['scope']} | {r['homeShare']:.1%} | {r['homeCoarse']:.1%} | {r['homeClose']:.1%} | "
+                f"{r['coarse']:.1%} | {r['close']:.1%} | {r['visible']:.1%} | {r['coarseCeiling']:.1%} | {r['closeCeiling']:.1%} |"
+            )
         if d.withdrawals is not None:
             counts = ", ".join(f"{why} {n}" for why, n in d.withdrawals.most_common())
             withdrawn.append(
@@ -350,6 +402,17 @@ def tables(results):
                 f"| {name} | {g['ticks']} | {g['views']} | {g['carried']} | {g['routes']} |"
             )
     note = "Guarded loss is consecutive airborne time without a usable position at 20 Hz, including take-off and descent. Surveys count missing fixes at 10 Hz. Pitch is the true optical axis when recorded. FC marks a delayed gimbal reading instead. Room identifies the side of the launch room boundary at loss. Drift is maximum true 3D displacement from onset through recovery or the final observed point. Unrecovered durations end at touchdown or cutoff."
+    if rooms:
+        rooms = [
+            "### Room coverage · Simulated · real tracker",
+            "",
+            "| Flight | Initial scope | Room area / home | Home coarse | Home detail | Room coarse | Room detail | Visible once | Coarse ceiling | Detail ceiling |",
+            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+            *rooms,
+            "",
+            "Detail uses close. The last three columns estimate visibility from launch-connected, permitted positions on a 0.4 m grid using true geometry. The two ceilings require views at least 15° apart. Off-grid views can exceed these estimates.",
+            "",
+        ]
     if withdrawn:
         withdrawn = [
             "### Landing question withdrawals",
@@ -360,6 +423,7 @@ def tables(results):
             "",
         ]
     return [
+        *rooms,
         *doors.tables(results),
         *withdrawn,
         *spells,

@@ -67,6 +67,12 @@ final class Recorder: FreeSpace {
     var shaft: LandingShaft?
     var limit: Double?
     var sweeps = [Sweep]()
+    var vertical: (P, Sweep)?
+
+    func zeroHover(at p: P) -> Sweep? {
+      guard let (origin, probe) = vertical, origin == p, probe.proved == 0 else { return nil }
+      return probe
+    }
   }
   let calls = Mutex(Calls())
   let base: any FreeSpace
@@ -79,7 +85,11 @@ final class Recorder: FreeSpace {
   }
   func freeTravel(from p: P, along v: P, halfExtents h: P, limit d: Double) -> Double {
     let result = base.freeTravel(from: p, along: v, halfExtents: h, limit: d)
-    calls.withLock { $0.sweeps.append(Sweep(unit: v, half: h, limit: d, proved: result)) }
+    let probe = Sweep(unit: v, half: h, limit: d, proved: result)
+    calls.withLock {
+      $0.sweeps.append(probe)
+      if v == P(0, 1, 0), d == 0.001 { $0.vertical = (p, probe) }
+    }
     return result
   }
   func landingShaft(at p: P, halfExtents h: P) -> LandingShaft {
@@ -259,6 +269,17 @@ struct Refusal: Encodable {
   var owner = "guard"
   var cause: String { conditions.first ?? "other" }
 
+  // No map call is different from a measured zero. Re-run the guard
+  // with a stationary wish so a translation sweep cannot stand in for hover.
+  static func failedHover(_ input: GuardInputs, at p: P) -> Sweep? {
+    guard input.telemetry.flight == .flying, input.command == .none else { return nil }
+    let recorder = Recorder(input.map)
+    let wish = FlightWish(phase: .hover)
+    let hold = input.replay(wish, recording: recorder)
+    guard hold.reason == .blocked, !hold.landing, hold == input.replay(wish) else { return nil }
+    return recorder.calls.withLock { $0.zeroHover(at: p) }
+  }
+
   static func request(_ wish: FlightWish, _ t: Telemetry) -> String {
     var axes = [String]()
     if wish.phase == .land || wish.phase == .done { return "land" }
@@ -425,6 +446,18 @@ struct Refusal: Encodable {
       conditions.append(contentsOf: brakes.reversed())
     }
     if conditions.isEmpty { conditions = ["other blocked"] }
+    if [
+      "brake outside envelope", "visual brake", "FC brake", "no proved air",
+      "clearance against error", "outside envelope",
+    ].contains(cause),
+      let hover = Self.failedHover(input, at: body.position)
+    {
+      conditions.removeAll { $0 == "brake outside envelope" }
+      conditions.insert(HoverClosure.label, at: 0)
+      limitingProbe = hover
+      owner = "map"
+      return
+    }
     if !alternatives {
       switch cause {
       case "clearance against error", "no proved air":

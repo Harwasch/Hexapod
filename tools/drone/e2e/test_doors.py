@@ -169,6 +169,21 @@ def test_unapproved_threshold_crossing_decides_the_batch_and_replay(
             }
         )
     )
+    if crossing is None:
+        path = folder / "outcome.json"
+        result = json.loads(path.read_text())
+        result["room"] = {
+            "scope": "confirmed room",
+            "cells": 60,
+            "homeCells": 100,
+            "homeShare": 0.6,
+            "coarse": 0,
+            "close": 0,
+            "visible": 0.95,
+            "coarseCeiling": 0.9,
+            "closeCeiling": 0.8,
+        }
+        path.write_text(json.dumps(result))
     trace = folder / "ticks.jsonl"
     ticks = [json.loads(line) for line in trace.read_text().splitlines()]
     ticks[0].update(
@@ -185,7 +200,9 @@ def test_unapproved_threshold_crossing_decides_the_batch_and_replay(
     trace.write_text("".join(json.dumps(t) + "\n" for t in ticks))
     failed = crossing is not None
     assert batch.report(tmp_path, ["home:1"], 0.5) == failed
-    assert ("SAFETY FAIL" in (tmp_path / "summary.md").read_text()) == failed
+    summary = (tmp_path / "summary.md").read_text()
+    assert ("SAFETY FAIL" in summary) == failed
+    assert ("confirmed room | 60.0%" in summary) == (crossing is None)
     assert ("FAIL" in replay(tmp_path)) == failed
 
 
