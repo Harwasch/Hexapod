@@ -32,4 +32,12 @@ describe("buildCoverage", () => {
       "kf:s:2",
     ]);
   });
+
+  it("full photos read from the recording after its build add nothing to it", () => {
+    const full = element("kf:s:full00001", 50, { source: "capture" });
+    const other = element("kf:t:full00001", 51, { source: "capture" });
+    expect(shown(model(40, ["s"]), [full, other])).toEqual(["kf:t:full00001"]);
+    // A build made during the scan is repainted by every photo, these included.
+    expect(shown(model(40, ["s", "through:20"]), [full])).toEqual(["kf:s:full00001"]);
+  });
 });
