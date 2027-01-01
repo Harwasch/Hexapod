@@ -218,3 +218,33 @@ def test_off_requires_every_flight_byte_and_a_lift(tmp_path):
     (after / "people.json").write_text("{}")
     with pytest.raises(ValueError, match="files"):
         compare_off(before, after)
+
+
+def test_people_join_changes_only_the_opt_in_physics_branch(tmp_path):
+    import compare
+
+    compare.sources(tmp_path, "DroneKit", compare.revision("1d917cd54"))
+    sim = tmp_path / "DroneSimulated"
+
+    def staged(ref):
+        compare.sources(tmp_path, "DroneSimulated", ref)
+        compare.aircraft(tmp_path)
+        return {
+            file: (sim / file).read_bytes()
+            for file in (
+                "SimulatedDrone.swift",
+                "Spin.swift",
+                "Readings.swift",
+                "Render.swift",
+            )
+        }
+
+    old = staged(batch.THIN_SIMULATOR)
+    new = staged(batch.PEOPLE_SIMULATOR)
+    drone = "SimulatedDrone.swift"
+    src = new[drone]
+    start = src.index(b"      if world.people != nil")
+    stop = src.index(b"if flight != .grounded { move(dt) }", start)
+    assert b"world.people!.advance(" in src[start:stop]
+    new[drone] = src[:start] + b"      " + src[stop:]
+    assert new == old
