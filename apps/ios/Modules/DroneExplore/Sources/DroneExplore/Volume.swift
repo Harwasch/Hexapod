@@ -8,6 +8,17 @@ struct Volume: FreeSpace {
   let launch: Point
   // Negative = solid. Three distinct observations through it to re-open.
   var evidence = Tiles()
+  // Only the audit prism may receive positive phone votes. Guard expansions
+  // beyond it still require their own evidence. Never trim an actual sweep.
+  var launchRise = 1.32
+  func inShaft(_ key: Key) -> Bool {
+    let radius = hypot(0.14, 0.14)
+    let h = Point(radius, 0.06, radius) + 0.08
+    let lo = Key(launch - h)
+    let hi = Key(launch + Point(0, launchRise, 0) + h)
+    return (lo.x...hi.x).contains(key.x) && (lo.y...hi.y).contains(key.y)
+      && (lo.z...hi.z).contains(key.z)
+  }
   var atlas: SurveyGrid?
   var speedCap = 1.5
   var mission: Mission?
@@ -209,7 +220,7 @@ struct Volume: FreeSpace {
   func open(_ key: Key, lifting: Bool) -> Bool {
     guard allowed[key.column] == true, !lintels.contains(key.column) else { return false }
     if lifting && key.y <= Key(Point(0, padHeight + 0.04, 0)).y {
-      return evidence.intact(key.tile) && pad.contains(key.column)
+      return inShaft(key) && evidence.intact(key.tile) && pad.contains(key.column)
         && !padObstacle.contains(key.column)
     }
     if evidence[key] == 1 { return true }
@@ -446,7 +457,7 @@ struct Survey: Sendable {
     }
     if !spin { landmarks.observe(view) }
     if volume.atlas != nil {
-      volume.atlas?.observe(view, spin: spin)
+      volume.atlas?.observe(view, spin: spin, obstaclesOnly: spin)
       if !spin && (p - volume.launch).length > 2.5 { return }
     }
     var supports = [Key: Support]()
@@ -563,11 +574,13 @@ struct Survey: Sendable {
       }
       if !spin { volume.recent.insert(k) }
     }
-    for key in free where !blocked.contains(key) {
+    for key in free where !blocked.contains(key) && (!spin || volume.inShaft(key)) {
       volume.mark(key, solid: false)
       volume.weak.remove(key)
     }
-    for key in candidates where !blocked.contains(key) { volume.agree(key, from: p) }
+    for key in candidates where !blocked.contains(key) && (!spin || volume.inShaft(key)) {
+      volume.agree(key, from: p)
+    }
     for key in blocked { volume.mark(key, solid: true) }
     volume.evidence.focus(near: p)
   }

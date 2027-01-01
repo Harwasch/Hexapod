@@ -55,7 +55,7 @@ struct SurveyGrid: Sendable {
     columns[id, default: Column()].blocked |= 1 << y
   }
 
-  mutating func observe(_ view: DepthView, spin: Bool) {
+  mutating func observe(_ view: DepthView, spin: Bool, obstaclesOnly: Bool = false) {
     let w = view.width
     let h = view.height
     let pose = view.camera
@@ -94,6 +94,7 @@ struct SurveyGrid: Sendable {
         }
       }
     }
+    guard !obstaclesOnly else { return }
     // A phone return and an independent lower range can both bound
     // air. A direct hit takes precedence over a contradictory long ray.
     // A missing return contributes nothing of its own.

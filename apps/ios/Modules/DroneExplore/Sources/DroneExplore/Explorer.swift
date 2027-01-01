@@ -162,6 +162,11 @@ public actor DroneExplorer: DroneExploring {
       scan.keyframes.count <= 512
     else { throw DroneFailure.refused("Scan limits") }
     var fresh = Survey(volume: Volume(space: space, launch: scan.launch.position))
+    if let rise = profile.fullStick?.takeOffExcursion, rise.isFinite, (0...10).contains(rise) {
+      fresh.volume.launchRise = rise
+    } else {
+      fresh.volume.launchRise = 0
+    }
     fresh.volume.mission = plan?.mission
     fresh.volume.open(plan?.mission)
     fresh.volume.parcel = plan?.parcel
