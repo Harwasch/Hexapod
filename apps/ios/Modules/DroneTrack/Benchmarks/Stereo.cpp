@@ -33,13 +33,13 @@ Observation view(int shift, int edge, int span) {
 
 void pausedAfterTranslation() {
   Window window;
-  for (int i = 0; i < 17; ++i) {
+  for (int i = 0; i < 16; ++i) {
     auto prior = view(std::max(0, 20 - 5 * i), 200, 80);
-    prior.time = i * .2;
+    prior.time = i * .125;
     window.append(prior);
   }
   auto now = view(0, 200, 80);
-  now.time = 3.5;
+  now.time = 2;
   float depth[64 * 36] = {};
   const auto phase = window.nextPhase;
   auto sigma = window.measure(now, depth, 64, 36, .012);
@@ -49,10 +49,32 @@ void pausedAfterTranslation() {
 
   // Once those distinct positions are stale, neither hovering nor
   // rotating about the optical centre can supply another measurement.
-  now.time = 30;
+  now.time = 2.5;
   std::fill_n(depth, 64 * 36, 0);
   assert(window.measure(now, depth, 64, 36, .012) == 0);
   assert(std::count_if(depth, depth + 64 * 36, [](float d) { return d > 0; }) == 0);
+}
+
+void stalePartner() {
+  // An old second baseline can survive in the live deque after sparse
+  // delivery. Test both orderings and the distance-targeted search.
+  for (int stale : {10, 16}) {
+    Window window;
+    for (int shift : {16, 10}) {
+      auto ref = view(shift, 200, 80);
+      ref.time = shift == stale ? 0.99 : 2.5;
+      if (shift == stale)
+        window.history.push_front(ref);
+      else
+        window.history.push_back(ref);
+    }
+    auto now = view(0, 200, 80);
+    now.time = 3;
+    float depth[64 * 36] = {};
+    assert(window.measure(now, depth, 64, 36, .012) == 0);
+    auto chosen = window.reference(now, 3, stale, 7, .05, 1, .21);
+    assert(chosen && chosen->time == 2.5);
+  }
 }
 
 void distantPlane() {
@@ -94,6 +116,7 @@ void distantSupport() {
 int main() {
   distantSupport();
   distantPlane();
+  stalePartner();
   pausedAfterTranslation();
   for (int span : {5, 12, 80}) {
     int inside = 0, covered = 0, tentative = 0;

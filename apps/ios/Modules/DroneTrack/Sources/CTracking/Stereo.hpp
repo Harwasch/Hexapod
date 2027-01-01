@@ -360,6 +360,16 @@ struct Window {
     return pixels / 5;
   }
 
+  // A locked pose does not bound the relative drift of two old views.
+  // At the camera estimate's nominal 0.05 m/s velocity uncertainty,
+  // two seconds of coherent drift could consume the entire 0.10 m
+  // minimum primary baseline. Limit both references by exposure time,
+  // even in a sparsely populated live window.
+  static bool recent(const Observation &ref, const Observation &now) {
+    const double age = now.time - ref.time;
+    return age > 0 && age <= 2;
+  }
+
   // Aim above the 14 and 7 pixel triangulation thresholds. Minimize
   // fractional error so an excessively wide baseline also loses.
   const Observation *reference(const Observation &now, double distance, double target, double floor,
@@ -369,7 +379,7 @@ struct Window {
     auto scan = [&](const auto &pool) {
       for (const auto &ref : pool) {
         double d = norm(ref.pose.p - now.pose.p);
-        if (d <= lo || d >= hi || now.time - ref.time > 8 ||
+        if (d <= lo || d >= hi || !recent(ref, now) ||
             norm((ref.pose.q.inverse() * now.pose.q).v) >= rotation)
           continue;
         double pixels = parallax(ref, now, distance);
@@ -440,11 +450,11 @@ struct Window {
       const Observation *view = nullptr;
       auto scan = [&](const auto &pool) {
         for (auto &ref : pool) {
+          if (!recent(ref, now))
+            continue;
           double d = norm(ref.pose.p - now.pose.p);
           if (publish && d > lo && d < hi)
             reason = noOverlap;
-          if (retry && now.time - ref.time > 16)
-            continue;
           if (d > lo && d < hi && d > best &&
               norm((ref.pose.q.inverse() * now.pose.q).v) < rotation) {
             view = &ref;
@@ -504,6 +514,8 @@ struct Window {
         near = nullptr;
         double best = .05;
         for (const auto &ref : history) {
+          if (!recent(ref, now))
+            continue;
           double d = norm(ref.pose.p - now.pose.p);
           if (d > best && d < mid * .78 && norm((ref.pose.q.inverse() * now.pose.q).v) < .18) {
             best = d;
