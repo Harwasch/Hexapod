@@ -22,6 +22,7 @@ struct RoomFlight {
   private var obstruction: Point?
   private var probe = false
   private var blockedSince: Double?
+  private var recovering = false
   private var recoveryTilt: Double?
   private var tiltUntil = 0.0
   private var admitted: Point?
@@ -163,7 +164,7 @@ struct RoomFlight {
     let old = lastImage
     lastImage = (pose.time, yaw, pitch)
     func price(_ v: RoomView) -> Double {
-      abs(wrapped(v.yaw - yaw)) / rate + abs(v.pitch - pitch) / 0.35 + 3
+      abs(wrapped(v.yaw - yaw)) / rate + abs(v.pitch - pitch) / 0.16 + 3
     }
     func rejection(_ v: RoomView) -> String? {
       let q = v.position
@@ -201,29 +202,43 @@ struct RoomFlight {
       from: p, yaw: yaw, pitch: pitch, lens: profile.lens)
     // No translation or yaw on a blind bearing. A bounded gimbal-only
     // recovery still needs a strong fix, a stationary box and a way back.
-    if !currentSupport.established || recoveryTilt != nil {
-      if recoveryTilt == nil {
+    if !currentSupport.established {
+      if !recovering {
         if aim != nil { skip("landmarks", now: now) }
-        let choices = [0.0, -0.20, 0.20, -0.4, 0.4]
-        recoveryTilt = choices.first { level in
-          profile.gimbalRange.contains(level)
-            && survey.landmarks.visible(from: p, yaw: yaw, pitch: level, lens: profile.lens)
-              .established
-        }
-        tiltUntil = now + 3
-        serial += 1
+        recovering = true
+        tiltUntil = now + min(10, remaining - back - 50)
       }
-      guard let tilt = recoveryTilt, now < tiltUntil else {
+      guard now < tiltUntil else {
         reason = "landmark recovery"
         return nil
       }
-      if !currentSupport.established || abs(pitch - tilt) > 0.05 {
-        reason = "recover bearing"
-        guard map.clear(p, home, box) else { return hold }
-        return .init(phase: .hover, gimbalPitch: tilt)
+      reason = "recover bearing"
+      guard map.clear(p, home, box) else { return hold }
+      // Recheck after yaw coast. The nearest supported pitch need not
+      // be level, and may have moved since the last delivered picture.
+      func supported(_ target: Double) -> Bool {
+        profile.gimbalRange.contains(target)
+          && survey.landmarks.visible(from: p, yaw: yaw, pitch: target, lens: profile.lens)
+            .established
       }
-      recoveryTilt = nil
+      if recoveryTilt.map(supported) != true {
+        var best = Double.infinity
+        recoveryTilt = nil
+        for i in -28...20 {
+          let target = Double(i) * 0.05
+          let cost = abs(target - pitch) + abs(target) * 0.25
+          if cost < best && supported(target) {
+            best = cost
+            recoveryTilt = target
+          }
+        }
+        serial += 1
+      }
+      guard let recoveryTilt else { return hold }
+      return .init(phase: .hover, gimbalPitch: recoveryTilt)
     }
+    recovering = false
+    recoveryTilt = nil
     if let v = aim {
       if let admitted {
         let current = pose.sweepBound(
@@ -313,7 +328,7 @@ struct RoomFlight {
       }
       while let arc = bands.first {
         let travelling = (arc.position - p).length > 0.16
-        for fraction in [1.0, 0.75, 0.5, 0.0] {
+        for fraction in [1.0, 0.75, 0.5, 0.25, 0.0, -0.5] {
           let candidate = RoomView(
             node: arc.node, position: travelling ? arc.position : p,
             yaw: arc.yaw, pitch: arc.pitch * fraction)
