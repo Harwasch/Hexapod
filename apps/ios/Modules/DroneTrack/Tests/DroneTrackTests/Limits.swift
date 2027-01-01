@@ -256,3 +256,41 @@ enum Noise {
     return frame
   }
 }
+
+// A climb at 0.6 m/s with exposures 55 to 85 ms before the picture arrives.
+// The limit at the arrival time must cover that delay. Later on the limit
+// grows with the speed error only: the reader has to move the position on by
+// the speed, or add that distance itself.
+@Test func aClimbCarriesItsPictureDelay() async throws {
+  for delay in [0.055, 0.07, 0.085] { try await climb(DroneTracker(), delay) }
+}
+
+private func climb(_ tracker: isolated DroneTracker, _ delay: Double) throws {
+  let keys = (0..<8).map { Room.view(Room.pose(0.05 * Double($0)), Double($0)) }
+  try tracker.begin(scan: Room.scan(keys), profile: Room.profile)
+  func place(_ t: Double) -> Pose {
+    var pose = Room.pose(0.1)
+    pose.position.y += max(0, min(0.9, 0.6 * (t - 2))) - 0.3
+    return pose
+  }
+  var seed: UInt64 = 11
+  var climbing = 0
+  for n in 0..<32 {
+    let time = 1 + Double(n) / 10
+    let frame = Noise.add(Room.view(place(time - delay), time).picture, &seed)
+    let heard = time - 0.03
+    let up = ((place(heard - 0.05).position.y - place(heard - 0.06).position.y) * 1000).rounded()
+    let packet = Telemetry(
+      receivedAt: heard, flight: .flying, height: 1.3, velocity: [0, up / 10, 0],
+      attitude: .zero, gimbalPitch: 0, sourceOrder: UInt64(n + 1))
+    let result = tracker.track(frame, telemetry: packet)
+    guard result.usableLock, let body = result.body, let velocity = result.velocity else { continue }
+    // Not across a start or a stop: no speed can foretell those.
+    for age in [0, 0.1, 0.25] where age == 0 || (time > 2.3 && time + age < 3.5) {
+      if age > 0 { climbing += 1 }
+      let error = distance(body.position + velocity * age - place(time + age).position)
+      #expect(error <= result.positionBound(age: age), "delay \(delay), at \(time), age \(age)")
+    }
+  }
+  #expect(climbing >= 12, "delay \(delay)")
+}
