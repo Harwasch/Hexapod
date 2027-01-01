@@ -77,6 +77,7 @@ public actor DroneExplorer: DroneExploring {
   private var rescanUntil = 0.0
   private var air = AirSurvey()
   private var closeLook = CloseLook()
+  private var controllerLeg = ControllerLeg()
   private var measuredAt = -Double.infinity
   private var feedbackAt = -Double.infinity
   private var positioning = false
@@ -251,6 +252,7 @@ public actor DroneExplorer: DroneExploring {
     doorwayHoverSeconds = 0
     air = AirSurvey()
     closeLook = CloseLook()
+    controllerLeg = ControllerLeg()
     measuredAt = -.infinity
     feedbackAt = -.infinity
     positioning = false
@@ -667,6 +669,36 @@ public actor DroneExplorer: DroneExploring {
         canDetour: !returning && pass?.returning != true && (budget ?? 0) > returnSeconds + 32
           && ((searchUntil == 0 && !turnOnly) || !pose.forApproach(at: now)),
         crossingSpeed: DriftControl.cruise, profile: pass == nil ? nil : profile)
+      // Survey approaches can take a longer route to avoid low-speed
+      // diagonals. Never redirect a retreat, a passage, or the way home.
+      if profile.simulated, pass == nil, !returning, !mandatoryReturn, !pendingLanding,
+        transit == nil, guidance.passage == nil, crossed.isEmpty,
+        wish.phase == .explore, pose.forApproach(at: now), pose.camera != nil,
+        let node = path.first, let back = routeHome.first, let yaw = t.attitude?.y
+      {
+        let map = survey.volume
+        let p = body.position
+        let box = routeBox(pose, profile: profile, now: now)
+        let remaining = budget ?? 0
+        let price = returnSeconds
+        let leg = path
+        if box.sane, let velocity = controllerLeg.velocity(
+          from: p, to: node, poseYaw: body.yaw, packetYaw: yaw,
+          picture: pose.time, limit: wish.velocity.length,
+          fits: { bend in
+            FlightBudget.canSurvey(
+              remaining: remaining, returnSeconds: price,
+              detour: FlightBudget.travel(from: p, path: [bend] + leg))
+              && map.clear(p, bend, box) && map.clear(bend, node, box)
+              && map.clear(bend, back, box)
+          })
+        {
+          // DriftControl still checks both measured cones, settles at
+          // changes of axis and prices the actual stop at the chosen speed.
+          wish.velocity = velocity
+          wish.turn = 0
+        }
+      }
     }
     if pose.source == .camera, pose.camera != nil || !pose.forRecovery(at: now) {
       let requested = wish
@@ -883,6 +915,17 @@ public actor DroneExplorer: DroneExploring {
     return .init(phase: .hover)
   }
 
+  // Use the same footprint on straight and bent routes. Momentum and
+  // response time belong to the live stopping test, not to a hypothetical
+  // future state at the far end of the path.
+  private func routeBox(_ pose: PoseEstimate, profile: DroneProfile, now: Double) -> Point {
+    let radius = hypot(profile.halfExtents.x, profile.halfExtents.z)
+    let position = pose.positionBound(age: now - pose.time)
+    return
+      Point(radius, profile.halfExtents.y, radius)
+      + Point(repeating: max(0.13 + 2 * pose.error, 0.08 + position))
+  }
+
   private func navigate(pose: PoseEstimate, telemetry t: Telemetry, now: Double) -> FlightWish {
     let hover = FlightWish(phase: .hover)
     if landing {
@@ -947,11 +990,7 @@ public actor DroneExplorer: DroneExploring {
     }
     rejectedAt = nil
     lastPose = pose
-    let radius = hypot(profile.halfExtents.x, profile.halfExtents.z)
-    let position = pose.positionBound(age: now - pose.time)
-    let box =
-      Point(radius, profile.halfExtents.y, radius)
-      + Point(repeating: max(0.13 + 2 * pose.error, 0.08 + position))
+    let box = routeBox(pose, profile: profile, now: now)
     let map = survey.volume
     if started == nil {
       started = now
