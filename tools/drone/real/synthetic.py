@@ -79,7 +79,11 @@ def make(folder, n=105, planted=True, large=False):
         "pipe:0",
         "-an",
         "-c:v",
-        "libx264",
+        "libx265",
+        "-tag:v",
+        "hvc1",
+        "-x265-params",
+        "pools=none:frame-threads=1:bframes=0:log-level=error",
         "-threads",
         "2",
         "-filter_threads",
@@ -92,7 +96,7 @@ def make(folder, n=105, planted=True, large=False):
         "yuv420p",
         "-video_track_timescale",
         "90000",
-        str(folder / "rgb.mov"),
+        str(folder / "encoded.mov"),
     ]
     with (
         subprocess.Popen(cmd, stdin=subprocess.PIPE) as writer,
@@ -144,6 +148,25 @@ def make(folder, n=105, planted=True, large=False):
                 print(json.dumps(row), file=log)
         if writer.wait():
             raise ValueError("encoder")
+    # The app stores sensor pixels unchanged and sets the MOV display
+    # transform. Use a lossless remux so this tests double rotation too.
+    subprocess.run(
+        [
+            cmd[0],
+            "-loglevel",
+            "error",
+            "-display_rotation",
+            "-90",
+            "-noautorotate",
+            "-i",
+            str(folder / "encoded.mov"),
+            "-c",
+            "copy",
+            str(folder / "rgb.mov"),
+        ],
+        check=True,
+    )
+    (folder / "encoded.mov").unlink()
     (folder / "manifest.json").write_text(
         json.dumps({"frameLog": "frames.jsonl", "frameCount": n})
     )

@@ -1,7 +1,9 @@
 """Only invented inputs. No capture discovery."""
 
+import io
 import json
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -15,7 +17,10 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 import capture as c
+import personal
+import private_gate
 import synthetic
+import tum
 
 
 class Cases(unittest.TestCase):
@@ -145,6 +150,145 @@ class Cases(unittest.TestCase):
             np.testing.assert_equal(v, [1, 1, 0])
             np.testing.assert_allclose(p[1], [-2, 0, 0])
             np.testing.assert_allclose(q[0].apply([0, 0, -1]), [0, 0, 1], atol=1e-15)
+
+    def test_video_timing_damage_and_rotation(self):
+        path = self.root / "example"
+        synthetic.make(path, n=4)
+        rows, k, *_ = c.records(path)
+        crop = c.Crop(k, 960, 540, 1)
+        mov = path / "rgb.mov"
+        small, t = c.video(mov, rows, crop)
+        auto, _ = c.video(mov)
+        self.assertEqual(auto[0].shape, (270, 480))
+        np.testing.assert_allclose(auto[0], small[0], atol=1)
+        self.assertEqual(small[0].shape, (270, 480))
+        np.testing.assert_allclose(t, np.arange(4) / 15, atol=0.00001)
+        rows[1]["timestamp"] += 0.03
+        with self.assertRaises(ValueError):
+            c.video(mov, rows, crop)
+        mov.write_bytes(b"PRIVATE_CANARY")
+        with self.assertRaises(ValueError):
+            c.video(mov, rows, crop)
+
+    def test_sparse_sidecars(self):
+        times = 1 + np.arange(300) / 15
+        rows = [{"depth": True} if i % 3 == 0 else {} for i in range(len(times))]
+        valid = np.ones(len(times), bool)
+        for whole in (False, True):
+            scan, test = personal.split(times, rows, valid, whole)
+            self.assertTrue((scan % 3 == 0).all())
+            self.assertGreaterEqual(abs(times[scan, None] - times[test]).min(), 0.25)
+            self.assertEqual(times[scan[-1]] > 4, whole)
+
+    def test_surface_types(self):
+        k = np.array([0.8, 1.0, 0.5, 0.5])
+        z = np.full((81, 144), 2.0, "f")
+        z[:, 69:75] = 1.0
+        depth, labels = personal.surfaces(z, k, Rotation.identity(), 0.6)
+        self.assertEqual(labels[30, 72], 3)
+        self.assertEqual(labels[30, 39], 2)
+        self.assertEqual(depth[30, 69], 0)
+        # A floor tilted into view. Fit is only meaningful away from edges.
+        q = Rotation.from_euler("x", -35, degrees=True)
+        y = (40 - np.arange(81)) / 81
+        z = np.tile(
+            (-0.6 / (y * q.as_matrix()[1, 1] - q.as_matrix()[1, 2]))[:, None], (1, 144)
+        ).astype("f")
+        _, labels = personal.surfaces(z, k, q, 0.6)
+        self.assertEqual(labels[60, 50], 1)
+
+    def test_actual_wire_and_heldout_truth(self):
+        r = personal.Run.__new__(personal.Run)
+        personal.set_lens(r, np.array([1.0, 1.5, 0.52, 0.48]))
+        r.times = np.array([4.1, 4.2])
+        r.sample = np.arange(2)
+        r.feed = np.zeros((2, 270, 480), "u1")
+        r.helpers = np.ones((2, 9))
+        r.speed = np.ones((2, 4))
+        key = personal.key(
+            1.0,
+            np.zeros(3),
+            Rotation.identity(),
+            np.zeros((480, 640), "u1"),
+            np.ones((480, 640), "f"),
+        )
+        r.keys = {True: [key], False: [key]}
+
+        def wire(mode, mono):
+            buf = io.BytesIO()
+            r.send(buf, True, mono, mode)
+            return buf.getvalue()
+
+        for mono in (True, False):
+            for mode in (True, "helpers"):
+                first = wire(mode, mono)
+                r.pose = r.truth = r.arrival = r.labels = object()
+                self.assertEqual(wire(mode, mono), first)
+                self.assertEqual(
+                    len(first), 14 * 8 + 64 + 640 * 480 * 5 + 2 * (80 + 480 * 270)
+                )
+
+    def test_scoring_and_privacy(self):
+        n = 12
+        r = personal.Run.__new__(personal.Run)
+        personal.set_lens(r, np.array([1.0, 1.5, 0.52, 0.48]))
+        r.times = np.arange(n) * 0.1
+        r.sample = np.arange(n)
+        r.feed = np.zeros((n, 270, 480), "u1")
+        r.pose = r.arrival = (np.zeros((n, 3)), Rotation.identity(n), np.ones(n, bool))
+        r.truth = np.full((2, n, 2304), 5000)
+        r.labels = np.full((n, 2304), 3)
+        r.bps = 1
+        raw = np.array([[0.03, 0, 0, 0, 0, 0, 0, 1.0]] * n)
+        raw[8:, 1] = 0.52
+        out = (
+            raw,
+            np.array([[0, 2, 1.5, 0.07, 0.16, 0.1, 0.04, 0.01, 0.01, 0]]),
+            np.array([[0, 0, 0, 1]]),
+            False,
+        )
+        trace = {
+            "r": [(t + tum.LAG, 20, 15) for t in r.times],
+            "v": [("candidate",)] * n,
+        }
+        stats, losses = personal.measure(
+            r,
+            (True, False, "helpers"),
+            out,
+            trace,
+            ({0}, {0}),
+            {0},
+            np.ones((n, 2)),
+            np.zeros(n, bool),
+        )
+        self.assertTrue(private_gate.numeric(stats))
+        json.dumps(stats, allow_nan=False)
+        self.assertEqual(stats["passed"], 0)
+        self.assertEqual(stats["short_count"], 2)
+        self.assertEqual(stats["longest_over_count"], 4)
+        self.assertEqual(stats["thin_wrong"], 1)
+        self.assertEqual(stats["distance"]["thin"]["far_count"], 1)
+        self.assertEqual(len(losses), sum(stats["causes"].values()))
+        self.assertEqual(stats["distance"]["gap_cm_15_25"]["count"], 1)
+
+    def test_no_leaks_and_inventory(self):
+        fail = self.root / "PRIVATE_CANARY"
+        for name in ("own", "film"):
+            cmd = Path(__file__).resolve().with_name(name)
+            job = subprocess.run(
+                [cmd, fail, "--private", self.root], capture_output=True, check=False
+            )
+            self.assertEqual(job.returncode, 2)
+            self.assertEqual(job.stderr, b"")
+            self.assertEqual(json.loads(job.stdout), {"input_failed": 1})
+        fail.mkdir(mode=0o700)
+        (fail / "counts.csv").touch()
+        (fail / "other").touch()
+        self.assertEqual(
+            subprocess.check_output([cmd, "--list", "--private", fail]), b"counts.csv\n"
+        )
+        with self.assertRaises(ValueError):
+            private_gate.workspace(fail)
 
 
 if __name__ == "__main__":
