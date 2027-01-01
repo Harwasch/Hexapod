@@ -58,3 +58,18 @@ import Testing
   map.mark(Key(centre), solid: true)
   #expect(obstructed.retreat(from: narrow, toward: centre, in: map, now: 1.1) == nil)
 }
+
+@Test func aHoverAtRestStillPaysForTheGuardsMillimetreProbe() throws {
+  let pose = PoseEstimate(
+    time: 1, state: .locked, body: SimulatedWorld.pose(at: [0, 1.25, 0], yaw: 0),
+    velocity: .zero, error: 0.03, confidence: 0.9, velocityError: 0.08)
+  let packet = Telemetry(receivedAt: 1, flight: .flying, height: 1.25, velocity: .zero)
+  let profile = SimulatedWorld.profile
+  let sweep = try #require(BrakeSweep(
+    pose: pose, telemetry: packet, profile: profile, launch: .zero, now: 1.15))
+  let speed = sqrt(0.36 + 2.4 * 0.001) - 0.6
+  let h = profile.halfExtents
+  let margin = pose.sweepBound(age: 0.15, speed: speed, braking: 1.2, wind: profile.wind)
+  #expect(abs(sweep.hoverBox.x - hypot(h.x, h.z) - 0.08 - margin) < 1e-9)
+  #expect(abs(sweep.hoverBox.y - h.y - 0.081 - margin) < 1e-9)
+}
