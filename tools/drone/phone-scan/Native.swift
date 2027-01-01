@@ -71,10 +71,15 @@ private func target(
     let blind = SpinFit.register(Array(physical.dropLast()), placement: tap, pad: pad)
     #expect(blind.allSatisfy { $0.depth.launchBound == nil })
     for attack in [
-      "clean", "scale1", "scale2", "drift", "loop", "focal", "bias", "combined", "held",
+      "clean", "scale1", "scale2", "drift", "loop", "alias", "focal", "bias", "combined", "held",
     ] {
       var frames = physical
       for i in frames.indices {
+        if attack == "alias" && i == 0 {
+          // Repeated wrong view at the seam, with the original AR and depth.
+          frames[i].picture.luma =
+            target(10, seed: seed, span: 560.0 / 1414, count: 11).picture.luma
+        }
         var d = frames[i].depth
         let t = Double(6 - i)
         if ["scale1", "scale2", "combined"].contains(attack) {
@@ -107,7 +112,9 @@ private func target(
       for i in fit.indices {
         guard let b = fit[i].depth.launchBound else { continue }
         #expect(i != 4)
-        if attack == "held" || attack == "loop" { #expect(i != 0 && attack != "held") }
+        if attack == "held" || attack == "loop" || attack == "alias" {
+          #expect(i != 0 && attack != "held")
+        }
         let reported = fit[i].depth.camera
         let truth = physical[i].depth.camera
         var worst = 0.0
