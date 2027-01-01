@@ -64,6 +64,10 @@ export function addresses(field, list, { rest = 250 } = {}) {
     list.hidden = !found.length;
     field.setAttribute("aria-expanded", `${!!found.length}`);
     point(-1);
+    // On a phone the keyboard covers half the page, and the list with it.
+    const { offsetTop, height } = visualViewport;
+    if (found.length && list.getBoundingClientRect().bottom > offsetTop + height)
+      list.parentElement.scrollIntoView({ block: "start" });
   };
   const ask = async () => {
     const typed = field.value.trim();

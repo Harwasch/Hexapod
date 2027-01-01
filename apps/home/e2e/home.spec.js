@@ -588,6 +588,7 @@ test("offers US addresses while typing, by touch and by keyboard", async ({ page
     "1 Main Street, Springfield, IL 62701",
     "1 Main Street, Springfield, OR 97478",
   ]);
+  await expect(list).toBeInViewport({ ratio: 1 });
   expect(await sideways(page)).toBeLessThanOrEqual(0);
   await field.press("ArrowDown");
   await field.press("Enter"); // takes the address, and does not send the form
