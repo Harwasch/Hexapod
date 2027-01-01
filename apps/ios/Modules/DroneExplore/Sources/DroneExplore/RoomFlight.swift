@@ -42,6 +42,25 @@ struct RoomFlight {
       && map.clear(b, home, box)
   }
 
+  /// A scheduling target only. Authorisation remains with Volume.clear.
+  static func missing(_ p: Point, _ q: Point, box: Point, map: Volume) -> Point? {
+    let count = max(1, Int(ceil((q - p).length / (Key.size / 2))))
+    for step in 0...count {
+      let centre = p + (q - p) * (Double(step) / Double(count))
+      let low = Key(centre - box)
+      let high = Key(centre + box)
+      for x in low.x...high.x {
+        for y in low.y...high.y {
+          for z in low.z...high.z {
+            let k = Key(x, y, z)
+            if map.state(k) != .free { return k.centre }
+          }
+        }
+      }
+    }
+    return nil
+  }
+
   static func supports(
     _ view: RoomView, from p: Point, yaw: Double, pitch: Double,
     field: LandmarkField, lens: Lens
@@ -75,10 +94,20 @@ struct RoomFlight {
 
   mutating func observe(_ depth: DepthView) {
     sketch.observe(depth)
-    guard let q = obstruction, let error = depth.positionBound else { return }
+    guard let q = obstruction, let error = depth.positionBound, depth.camera.sane,
+      (1...8192).contains(depth.width), (1...8192).contains(depth.height),
+      depth.metres.count == depth.width * depth.height
+    else { return }
     let offset = depth.camera.position - q
     let front = depth.camera.rotate(Point(0, 0, -1))
-    if (offset * front).sum() < -0.95 * offset.length,
+    let z = -(offset * front).sum()
+    guard z > 0.95 * offset.length else { return }
+    let u = depth.lens.cx - depth.lens.fx * (offset * depth.camera.rotate([1, 0, 0])).sum() / z
+    let v = depth.lens.cy + depth.lens.fy * (offset * depth.camera.rotate([0, 1, 0])).sum() / z
+    guard (0..<1).contains(u), (0..<1).contains(v) else { return }
+    let ray = Double(
+      depth.metres[Int(u * Double(depth.width)) + depth.width * Int(v * Double(depth.height))])
+    if ray.isFinite, ray > z + error + Key.size / 2,
       Self.independent(offset, bound: error, previous: witness)
     {
       witness.append((offset, error))
@@ -289,18 +318,37 @@ struct RoomFlight {
       }
       if aim == nil {
         print("ROOM_WAIT", now, box, map.fits(p, box), map.fits(home, box), rejects, witness.count)
-        guard look < 3, let i = pending.indices.first(where: { !tried.contains($0) }) else {
+        guard let i = pending.indices.first(where: { !tried.contains($0) }) else {
           reason = "no admitted leg"
           return nil
         }
-        let q = pending[i].position
+        let destination = pending[i].position
+        guard
+          let q = Self.missing(p, destination, box: box, map: map)
+            ?? Self.missing(destination, home, box: box, map: map)
+        else {
+          tried.insert(i)
+          reason = "reorder"
+          return hold
+        }
         if obstruction != q {
           obstruction = q
           witness = []
+          look = 0
+        }
+        if look >= 3 {
+          tried.insert(i)
+          reason = "reorder"
+          return hold
         }
         let d = q - p
         let right = Point(-d.z, 0, d.x)
         var places = [p]
+        if look > 0 && witness.isEmpty {
+          tried.insert(i)
+          reason = "depth bound"
+          return hold
+        }
         if look > 0, right.length > 0, !witness.isEmpty {
           let side = right * (0.36 / right.length)
           places = [p + side, p - side]

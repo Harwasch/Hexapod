@@ -119,17 +119,17 @@ extension RoomFlightTests {
     let planner = try makePlan()
     var map = Volume(space: world.space, launch: world.launch.position)
     let p = planner.home
-    let missing = Key(p + Point(0.48,0.15,0.16))
-    for x:Int32 in -3...11 {
-      for y:Int32 in 4...10 {
-        for z:Int32 in -3...3 {
-          let k = Key(x,y,z)
-          if k != missing {map.mark(k,solid:false)}
+    let missing = Key(p + Point(0.48, 0.15, 0.16))
+    for x: Int32 in -3...11 {
+      for y: Int32 in 4...10 {
+        for z: Int32 in -3...3 {
+          let k = Key(x, y, z)
+          if k != missing { map.mark(k, solid: false) }
         }
       }
     }
-    let q = p + Point(1.25,0,0)
-    #expect(RoomFlight.missing(p,q,box:Point(repeating:0.18),map:map) == missing.centre)
+    let q = p + Point(1.25, 0, 0)
+    #expect(RoomFlight.missing(p, q, box: Point(repeating: 0.18), map: map) == missing.centre)
     #expect(map.state(missing) == .unknown)
   }
 }
