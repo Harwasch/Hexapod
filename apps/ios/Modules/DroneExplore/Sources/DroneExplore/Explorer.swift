@@ -76,6 +76,7 @@ public actor DroneExplorer: DroneExploring {
   private var nextProbe = -Double.infinity
   private var rescanUntil = 0.0
   private var air = AirSurvey()
+  private var closeLook = CloseLook()
   private var measuredAt = -Double.infinity
   private var feedbackAt = -Double.infinity
   private var positioning = false
@@ -249,6 +250,7 @@ public actor DroneExplorer: DroneExploring {
     crossed = []
     doorwayHoverSeconds = 0
     air = AirSurvey()
+    closeLook = CloseLook()
     measuredAt = -.infinity
     feedbackAt = -.infinity
     positioning = false
@@ -603,8 +605,32 @@ public actor DroneExplorer: DroneExploring {
     let previous = lastPose?.time
     var wish = navigate(pose: pose, telemetry: t, now: now)
     guard trackerAware, let survey, let profile, let body = pose.body, lastPose == pose,
-      !landing, wish.phase != .done, wish.phase != .hover || wish.gimbalPitch != nil
+      !landing, wish.phase != .done, wish.phase != .land,
+      wish.phase != .hover || wish.gimbalPitch != nil
     else { return wish }
+    // Do not interrupt loss recovery, a passage or any landing obligation.
+    // The new bearing has its own clock and cannot reset survey progress.
+    if !returning, !mandatoryReturn, !pendingLanding, !positioning, !inspectingPad,
+      !padPass.active, transit == nil, crossed.isEmpty, pass == nil, levelUntil == 0,
+      reacquireUntil == 0, (budget ?? 0) > returnSeconds + 70,
+      t.flight == .flying, t.motorsOn == true, pose.source == .camera,
+      let look = closeLook.request(
+        survey, pose: pose, telemetry: t, profile: profile, now: now, canMove: !routeHome.isEmpty)
+    {
+      let controller = t.velocity.map { DriftControl.worldVelocity($0, body: body) }
+      let shaped = drift.shape(
+        look, position: body.position, visual: pose.velocity, controller: controller,
+        picture: pose.time, telemetry: t.receivedAt, now: now
+      ) { direction, request in
+        DriftControl.speed(
+          direction: direction, request: request, pose: pose, telemetry: t,
+          profile: profile, map: survey.volume, now: now)
+      }
+      attemptedLeg = false
+      sentMove = shaped.velocity.length > 0
+      camera = PassCamera()
+      return shaped
+    }
     if let previous, pose.time > previous { interval = pose.time - previous }
     if transit != nil
       && (pose.camera == nil || !pose.forApproach(at: now))

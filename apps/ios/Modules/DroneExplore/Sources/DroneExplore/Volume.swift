@@ -379,6 +379,7 @@ struct Survey: Sendable {
   var texture: [Key: Double] = [:]
   var landmarks = LandmarkField()
   var surfaces = SurfaceEvidence()
+  var newlyClosed = [Key]()
   var covered = 0, requested = 0
   var last = -Double.infinity
   var coverage: Double { Double(covered) / Double(max(1, requested)) }
@@ -413,6 +414,7 @@ struct Survey: Sendable {
       texture[Key(p).tile] = quality
     }
     if !spin {
+      newlyClosed.removeAll(keepingCapacity: true)
       volume.observation = view.time
       volume.captures.removeAll { view.time - $0.time > 2 }
       if volume.captures.count >= 64 { volume.captures.removeFirst() }
@@ -595,6 +597,7 @@ struct Survey: Sendable {
     }
     for key in candidates where !blocked.contains(key) { volume.agree(key, from: p) }
     for key in blocked {
+      if !spin, volume.atlas == nil, volume.state(key) == .free { newlyClosed.append(key) }
       volume.mark(
         key, solid: true, band: hits.contains(key) ? nil : bands[key],
         front: full.contains(key) ? nil : fronts[key])
