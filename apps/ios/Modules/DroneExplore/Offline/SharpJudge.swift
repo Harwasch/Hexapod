@@ -14,8 +14,7 @@ final class SharpJudge {
   private var sheet: ContactSheet?
   private var reachable: ContactSheet?
   private(set) var frozen: ReachScore?
-  func prepare(_ world: SimulatedWorld, mission: Mission) throws {
-    let mask = try ReachScore(world, mission: mission)
+  func prepare(_ world: SimulatedWorld, mask: ReachScore) {
     frozen = mask
     if ProcessInfo.processInfo.environment["DRONE_ROOM_TOUR"] == "4" { feed = FeedSheet(mask) }
     var faces = mask.faces

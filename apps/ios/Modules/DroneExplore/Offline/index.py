@@ -5,6 +5,10 @@ from pathlib import Path
 
 
 def index(file):
+    # Newer judges already index both tests and cache the complete mask.
+    # Keep their native denominator and the original Swift files intact.
+    if "final class DirectionIndex {" in file.read_text():
+        return
     # The requested scope is the confirmed start room. LegalViews can
     # spend minutes ruling out witnesses across a closed doorway. Skip
     # only targets filtered out by ReachScore itself for this scope.

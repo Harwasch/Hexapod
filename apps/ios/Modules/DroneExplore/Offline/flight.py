@@ -9,7 +9,8 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-HARNESS = "b5b390a02eded773141c8434fdbacc0a0826164e"
+HARNESS = "1a3f8be62f84b2aed1e2a82bf231fe8dc1120672"
+LEGACY = "b5b390a02eded773141c8434fdbacc0a0826164e"
 
 
 def stage(work, simulator, compare):
@@ -26,11 +27,16 @@ def stage(work, simulator, compare):
         entry.with_name("SharpJudge.swift"),
     )
     source = entry.read_text()
+    native = entry.with_name("ReachMask.swift").exists()
+    prepare = "    try sharp.prepare(site.unoccupied, mask: ReachScore(site.unoccupied, mission: mission))"
+    observe = "        surface?.observe(snapshot.state.truth)"
+    if native:
+        prepare = """    let roomFolder = URL(fileURLWithPath: directory, isDirectory: true)
+    let roomCache = ProcessInfo.processInfo.environment["SORTIE_MASK_CACHE"].map { URL(fileURLWithPath: $0) }
+    let roomMask = try ReachScore(site.unoccupied, mission: mission, beside: roomFolder, shared: roomCache)
+    sharp.prepare(site.unoccupied, mask: roomMask)"""
+        observe = "      surface?.observe(snapshot.state.truth)"
     changes = {
-        # Reuse the immutable scene mask for the raw and sharp replays.
-        "      let mask = try ReachScore(site.unoccupied, mission: scoringMission)": """      sharp.reportFeed()
-      guard let mask = sharp.frozen else { throw DroneFailure.refused("Missing reachable mask") }""",
-        "    if let scoringMission {": "    if scoringMission != nil {",
         "      item.row.fix = Fix(estimate, item.exposure, result.landmarks)": """      sharp.picture(item.exposure, frame:frame, n:item.row.n, flying:item.row.flight == .flying)
       item.row.fix = Fix(estimate, item.exposure, result.landmarks)""",
         "  private var surface: Surface?": "  private let sharp = SharpJudge()\n  private var surface: Surface?",
@@ -45,19 +51,36 @@ def stage(work, simulator, compare):
         #if SORTIE_CEILING""",
         "let area = Area(site.lot)": "let area = Area(site.startingRoom)",
         "    room = RoomCoverage(plan, site: site, mission: mission)": """    room = RoomCoverage(plan, site: site, mission: mission)
-    try sharp.prepare(site.unoccupied, mission: mission)
+"""
+        + prepare
+        + """
     if let z = site.world.doorway?.z, var clipped = surface {
       for key in clipped.buckets.keys { clipped.buckets[key]?.removeAll { $0.centre.z < z } }
       clipped.area = clipped.remaining.reduce(0) { $0 + $1.area }
       surface = clipped
     }""",
-        "        surface?.observe(snapshot.state.truth)": """        surface?.observe(snapshot.state.truth)
-        print("ROOM_SCORE", i, surface?.coverage ?? 0, room?.score.close ?? 0)""",
+        observe: observe
+        + '\n      print("ROOM_SCORE", i, surface?.coverage ?? 0, room?.score.close ?? 0)',
     }
+    if native:
+        # Keep the harness's own replay, pair blur and motion exports.
+        changes["      let blur = PairBlur(motion.samples)"] = (
+            "      sharp.reportFeed()\n      let blur = PairBlur(motion.samples)"
+        )
+    else:
+        changes["    if let scoringMission {"] = "    if scoringMission != nil {"
+        changes[
+            "      let mask = try ReachScore(site.unoccupied, mission: scoringMission)"
+        ] = """      sharp.reportFeed()
+      guard let mask = sharp.frozen else { throw DroneFailure.refused("Missing reachable mask") }"""
     for old, new in changes.items():
         if source.count(old) != 1:
             raise ValueError(old)
         source = source.replace(old, new)
+    if native:
+        # The memory harness has its own synchronous equip, judge and finish.
+        entry.write_text(source)
+        return
     # Separate setup (including the large spin) from the async tick loop.
     # Swift 6.2 spilled beyond the combined suspension frame on this build.
     split = "    _ = await drone.connect()"
@@ -100,6 +123,47 @@ def stage(work, simulator, compare):
     entry.write_text(source)
 
 
+def unpack(harness, revision):
+    harness.mkdir(parents=True)
+    sources = ["tools/drone/e2e", "tools/drone/sim/Sources/ScanSim"]
+    sources += [
+        f"apps/ios/Modules/{m}/Sources" for m in ["Capture", "DroneKit", "DroneMission"]
+    ]
+    with subprocess.Popen(
+        [
+            "git",
+            "-C",
+            Path(__file__).resolve().parents[5],
+            "archive",
+            revision,
+            *sources,
+        ],
+        stdout=subprocess.PIPE,
+    ) as proc:
+        subprocess.run(["tar", "-x", "-C", harness], stdin=proc.stdout, check=True)
+    if proc.returncode:
+        raise RuntimeError("Incomplete harness archive")
+    # F's batch preflight accepts only silence in a ceiling arm.
+    # Permit the specific comparison reply in this isolated launcher.
+    # Swift's landing person still waits for an actual question.
+    launcher = harness / "tools/drone/e2e/batch.py"
+    rule = 'land_person not in ("none", None)'
+    original = launcher.read_text()
+    if original.count(rule) != 1:
+        raise ValueError("unexpected ceiling policy")
+    launcher.write_text(
+        original.replace(rule, 'land_person not in ("none", None, "yes:4")')
+    )
+
+
+def enter(harness):
+    os.environ["GIT_DIR"] = subprocess.check_output(
+        ["git", "rev-parse", "--absolute-git-dir"], text=True
+    ).strip()
+    os.chdir(harness)
+    sys.path.insert(0, str(harness / "tools/drone/e2e"))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
@@ -125,6 +189,7 @@ def main():
     parser.add_argument("--land-person", choices=["yes:4", "none"], default="yes:4")
     parser.add_argument("--hold-cm", choices=[0, 5, 10, 20], type=int)
     parser.add_argument("--explorer", default="HEAD")
+    parser.add_argument("--harness", choices=[HARNESS, LEGACY], default=HARNESS)
     parser.add_argument("--seconds", type=int, default=120)
     parser.add_argument("--homes", type=int, nargs="+", default=[1, 7])
     parser.add_argument("--cloud", action="store_true")
@@ -145,33 +210,8 @@ def main():
     root = args.root.resolve()
     harness = root / "harness"
     if args.step == "build":
-        harness.mkdir(parents=True)
-        sources = ["tools/drone/e2e", "tools/drone/sim/Sources/ScanSim"]
-        sources += [
-            f"apps/ios/Modules/{m}/Sources"
-            for m in ["Capture", "DroneKit", "DroneMission"]
-        ]
-        with subprocess.Popen(
-            ["git", "archive", HARNESS, *sources], stdout=subprocess.PIPE
-        ) as proc:
-            subprocess.run(["tar", "-x", "-C", harness], stdin=proc.stdout, check=True)
-        if proc.returncode:
-            raise RuntimeError("Incomplete harness archive")
-        # F's batch preflight accepts only silence in a ceiling arm.
-        # Permit the specific comparison reply in this isolated launcher.
-        # Swift's landing person still waits for an actual question.
-        launcher = harness / "tools/drone/e2e/batch.py"
-        rule = 'land_person not in ("none", None)'
-        original = launcher.read_text()
-        if original.count(rule) != 1:
-            raise ValueError("unexpected ceiling policy")
-        launcher.write_text(
-            original.replace(rule, 'land_person not in ("none", None, "yes:4")')
-        )
-    os.environ["GIT_DIR"] = subprocess.check_output(
-        ["git", "rev-parse", "--absolute-git-dir"], text=True
-    ).strip()
-    sys.path.insert(0, str(harness / "tools/drone/e2e"))
+        unpack(harness, args.harness)
+    enter(harness)
     import batch
     import compare
     import wall_mode
@@ -197,7 +237,7 @@ def main():
             "S": s,
             "D": depth,
             "ground": land,
-            "F": HARNESS,
+            "F": args.harness,
         }
         (root / "refs.json").write_text(json.dumps(refs, indent=2))
         return

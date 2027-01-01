@@ -26,11 +26,11 @@ echo '}' >> "$tmp/Tour.swift"
   printf 'import DroneKit\nimport DroneSimulated\nimport Foundation\nenum RoomCoverage {\n'
   git show "$ref:$sources/RoomCoverage.swift" | sed -n '/^  static func flood(/,$p'
 } > "$tmp/RoomCoverage.swift"
-judge=b5b390a02eded773141c8434fdbacc0a0826164e
+judge=1a3f8be62f84b2aed1e2a82bf231fe8dc1120672
 for name in Surface Footprint Reachability; do
   git show "$judge:tools/drone/sim/Sources/ScanSim/$name.swift" > "$tmp/$name.swift"
 done
-for name in LegalViews ReachScore; do
+for name in LegalViews ReachScore ReachMask PairBlur; do
   git show "$judge:$sources/$name.swift" > "$tmp/$name.swift"
 done
 python3 -B Offline/index.py "$tmp/LegalViews.swift"
