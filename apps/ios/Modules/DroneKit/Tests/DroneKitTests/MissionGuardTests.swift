@@ -22,9 +22,10 @@ func testDraft(_ area: AreaProposal = rectangle(), avoid: [AreaProposal] = [],
 let testControls = MissionControls(aircraftCeiling: 10, legalCeiling: 10, tieError: 0)
 
 func testCore(_ profile: DroneProfile = testProfile,
-  draft: Mission = testDraft(), controls: MissionControls = testControls) -> FlightGuardCore
+  draft: Mission = testDraft(), controls: MissionControls = testControls,
+  padPicture: FlightGuardCore.PadPicture = .required) -> FlightGuardCore
 {
-  var core = FlightGuardCore(profile: profile, controls: controls)
+  var core = FlightGuardCore(profile: profile, controls: controls, padPicture: padPicture)
   let preview = core.previewMission(draft, at: 0)!
   #expect(core.confirmByPersonPress(preview, current: draft, using: controls, at: 0) != nil)
   return core
