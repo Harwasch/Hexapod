@@ -35,16 +35,21 @@ private func launch(_ air: ResidualDraught? = nil) async throws -> SimulatedDron
   let still = try await launch()
   let gust = try await launch(ResidualDraught(speed: 0.25, start: 4.003, degrees: 0, gust: 3))
   let sway = try await launch(ResidualDraught(speed: 0.12, start: 4, degrees: 90, period: 4))
+  // Splitting at 6 s adds a tiny final step and three noise draws, so all three runs must split there.
+  _ = await still.advance(by: 6)
+  _ = await gust.advance(by: 6)
   let part = await sway.advance(by: 6)
   let air = try #require(part.truth.world.residual)
   #expect(abs(air.displacement.x - 0.48 / Double.pi) < 1e-10)
-  let calm = await still.advance(by: 8)
-  let ended = await gust.advance(by: 8)
+  let calm = await still.advance(by: 2)
+  let ended = await gust.advance(by: 2)
   let back = await sway.advance(by: 2)
-  #expect(abs(ended.truth.body.position.z - calm.truth.body.position.z + 0.75) < 1e-10)
+  let gustDelta = ended.truth.body.position - calm.truth.body.position
+  let swayDelta = back.truth.body.position - calm.truth.body.position
+  #expect(hypot(gustDelta.x, gustDelta.z + 0.25 * 3) < 1e-10)
   #expect(ended.truth.world.residual?.rate == .zero)
   #expect(abs(ended.truth.velocity.z - calm.truth.velocity.z) < 1e-10)
-  #expect(abs(back.truth.body.position.x - calm.truth.body.position.x) < 1e-10)
+  #expect(hypot(swayDelta.x, swayDelta.z) < 1e-10)
 }
 
 @Test func residualWallDirectionIsChosenOnceAtOnset() throws {
