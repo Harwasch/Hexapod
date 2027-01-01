@@ -189,3 +189,15 @@ def test_unsafe_distance_counts_contacts_without_earning_targets(tmp_path):
     assert "Contacts in 1 of 1" in (tmp_path / "ceiling.md").read_text()
     (folder / "outcome.json").write_text(json.dumps(outcome | {"contact": False}))
     assert ceilings.measure(folder, arm)["surface90"] is None
+
+
+def test_floor_plan_sets_are_fixed_and_disjoint():
+    import ceiling_matrix as matrix
+
+    assert {k: list(v) for k, v in matrix.SETS.items()} == {
+        "develop": list(range(1, 17)),
+        "check": list(range(17, 25)),
+        "final": list(range(25, 41)),
+    }
+    with pytest.raises(ValueError, match="homes"):
+        matrix.run(None, [], 1, "home", plan_set="develop")

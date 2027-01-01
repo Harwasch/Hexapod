@@ -6,6 +6,7 @@ import Foundation
 @main struct Replay: Decodable {
   let seed: UInt64
   let layout: Int
+  let plan: UInt64?
   let launch: P
   let room: [SIMD2<Double>]?
   let thresholdZ, doorX: Double?
@@ -25,7 +26,8 @@ import Foundation
   }
 
   func score() throws {
-    var world = SimulatedWorld(home: layout, seed: seed)
+    var world = try plan.map { try HomePlan($0).world }
+      ?? SimulatedWorld(home: layout, seed: seed)
     for bounds in extra {
       guard bounds.count == 2, (bounds[1] - bounds[0]).min() > 0 else {
         throw DroneFailure.refused("Invalid saved object")

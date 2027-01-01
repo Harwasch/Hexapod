@@ -18,6 +18,7 @@ final class DirectionLog {
     let layout: Int
     let thresholdZ: Double?
     let doorX: Double?
+    let plan: UInt64?
   }
   let encoder = JSONEncoder()
   init?(_ directory: String, site: Site) throws {
@@ -36,7 +37,8 @@ final class DirectionLog {
     veto = try FileHandle(forWritingTo: URL(fileURLWithPath: vetoPath))
     encoder.outputFormatting = .sortedKeys
     let geometry = Geometry(
-      layout: site.world.home, thresholdZ: site.world.doorway?.z, doorX: site.world.doorway?.x)
+      layout: site.world.home, thresholdZ: site.world.doorway?.z, doorX: site.world.doorway?.x,
+      plan: site.lot.name == "Homes" && site.world.seed > 8 ? site.world.seed : nil)
     try encoder.encode(geometry).write(to: URL(fileURLWithPath: folder + "/site.json"))
   }
 

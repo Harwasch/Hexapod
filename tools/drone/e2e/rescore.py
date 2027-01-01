@@ -191,6 +191,14 @@ def payload(folder):
     layout = site["layout"]
     if "doors" in refs or outcome["delivery"] != "phone" or layout not in range(8):
         raise ValueError("Unsupported site, delivery or changing permission")
+    plan = site.get("plan")
+    if folder.name.startswith("homes-"):
+        if not 1 <= seed <= 40 or plan != (seed if seed > 8 else None):
+            raise ValueError("Missing or mixed floor plan")
+    if plan is not None and (
+        folder.name != f"homes-{seed}" or refs["S"] != wall_mode.SIMULATOR or layout != 1
+    ):
+        raise ValueError("Unsupported plan geometry")
     room = outcome.get("room")
     if room is None:
         check_pre_room_revision(refs["F"])
@@ -215,6 +223,7 @@ def payload(folder):
     data = {
         "seed": seed,
         "layout": layout,
+        "plan": plan,
         "launch": outcome["reachable"]["launch"]
         if "reachable" in outcome
         else [0, 0.06, 0],

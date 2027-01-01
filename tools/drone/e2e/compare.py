@@ -105,6 +105,10 @@ def sources(root, module, commit):
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.write_bytes(content)
                 changed = True
+    if module == "DroneSimulated" and commit == wall_mode.SIMULATOR:
+        plans = Path(module, "HomePlans.swift")
+        sensor_file(HERE / "benchmark" / plans.name, root / plans)
+        names.add(plans)
     # Historical guard refs predate the simulator-only codec bridge. Keep
     # their actual Observations parser and all decision logic unchanged.
     if module == "DroneKit":
@@ -135,6 +139,10 @@ def prepare(work):
     shutil.copy(HERE / "benchmark/Entry.swift", dst)
     for name in HARNESS:
         shutil.copy(HERE / f"Sources/Sortie/{name}.swift", dst)
+    tests = work / "Tests/SimulatedHomes"
+    tests.mkdir(parents=True)
+    for name in ("CeilingTests", "GuidedTests", "HomePlanTests"):
+        shutil.copy(HERE / f"Tests/SortieTests/{name}.swift", tests)
     shutil.copytree(HERE / "Sources/COptics", root / "COptics")
     for package, sub, name in (
         ("Capture", "CZlib", "CZlib"),
@@ -333,7 +341,17 @@ def openings(root, explorer):
     return ["-Xswiftc", "-DSORTIE_OPENINGS"]
 
 
-def build(work, tracker, explorer, output, guard=None, *, ground=None, owner=False):
+def build(
+    work,
+    tracker,
+    explorer,
+    output,
+    guard=None,
+    *,
+    ground=None,
+    owner=False,
+    tests=False,
+):
     root = work / "Sources"
     if guard:
         sources(root, "DroneKit", guard)
@@ -364,6 +382,8 @@ def build(work, tracker, explorer, output, guard=None, *, ground=None, owner=Fal
     ):
         flags.extend(["-Xswiftc", "-DSORTIE_GUIDED"])
     world = (root / "DroneSimulated/World.swift").read_text()
+    if (root / "DroneSimulated/HomePlans.swift").exists():
+        flags.extend(["-Xswiftc", "-DSORTIE_PLANS"])
     if (root / "DroneSimulated/People.swift").exists():
         flags.extend(["-Xswiftc", "-DSORTIE_PEOPLE"])
     if "public enum ThinObjects:" in world:
@@ -379,7 +399,8 @@ def build(work, tracker, explorer, output, guard=None, *, ground=None, owner=Fal
             subprocess.run(
                 [
                     "swift",
-                    "build",
+                    "test" if tests else "build",
+                    *(["--no-parallel"] if tests else []),
                     "--package-path",
                     work,
                     "--scratch-path",

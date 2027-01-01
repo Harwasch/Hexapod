@@ -67,8 +67,14 @@ def continue_tours(build, keys, pool):
     return failed
 
 
-def run(root, explorers, jobs, site, arms=("base", *ceilings.MATRIX)):
-    keys = [f"{site}:{i}" for i in range(1, 9)]
+SETS = {"develop": range(1, 17), "check": range(17, 25), "final": range(25, 41)}
+
+
+def run(root, explorers, jobs, site, arms=("base", *ceilings.MATRIX), plan_set=None):
+    if plan_set and site != "homes":
+        raise ValueError("Named sets require --site homes")
+    ids = SETS[plan_set] if plan_set else range(1, 9)
+    keys = [f"{site}:{i}" for i in ids]
     incomplete = False
     for explorer in explorers:
         from compare import revision
@@ -144,6 +150,11 @@ if __name__ == "__main__":
         default=("base", *ceilings.MATRIX),
         help="Arms in flying order, separated by spaces. Default: the original six.",
     )
+    parser.add_argument(
+        "--set",
+        choices=SETS,
+        help="Simulated homes only. Reserve final for the final 200.",
+    )
     args = parser.parse_args()
     if len(set(args.arms)) != len(args.arms):
         parser.error("Repeated arm")
@@ -154,5 +165,6 @@ if __name__ == "__main__":
             args.jobs,
             args.site,
             args.arms,
+            args.set,
         )
     )

@@ -5,6 +5,7 @@ import PackageDescription
 let package = Package(
   name: "Comparison",
   targets: [
+    .testTarget(name: "SimulatedHomes", dependencies: ["Compare"]),
     .systemLibrary(name: "CZlib"),
     .target(name: "Capture", dependencies: ["CZlib"]),
     .target(name: "DroneKit"),

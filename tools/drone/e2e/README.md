@@ -1460,3 +1460,36 @@ python3 tools/drone/e2e/ceiling_matrix.py "$OUT/distance-split" --site homes \
 
 The matrix runs all three arms even when an arm reports contact.
 See [the score sheet](SCORE.md) for the start-room and home reference.
+
+### Fixed simulated home sets
+
+The cloud matrix takes `--site homes --set develop` or `--site homes --set check`.
+Without a set, `--site homes` still selects the first eight. `home:N`
+still varies the seed on layout 1. Use simulator `f302b3e0a` for the new
+plans. The disposable Linux comparison and replay builds add the same
+[geometry](benchmark/HomePlans.swift). Neither the phone nor the explorer
+loads this file.
+
+| Set | IDs | Count | Use |
+|---|---|---:|---|
+| develop | homes:1-16 | 16 | The original eight plus eight for iteration |
+| check | homes:17-24 | 8 | Held back for checks |
+| final | homes:25-40 | 16 | Reserve for the final 200 flights. Geometry checks only until then. |
+
+Each new home has a fixed shell and seed. Rooms span 8–60 m². Plans
+include straight and L-shaped suites, 1.7 m wide corridors up to 12 m
+long, a turning hall, paired rooms, rooms in series and closed stairwells.
+The stairs occupy a full-height solid. There is no legal space above
+them. These are level boxes with low ceilings down to 2.3 m. The rear
+rooms vary in wall returns, recesses and piers. Finishes include plain
+and textured walls, glass panes, wood and textile. The seed distributes
+1–12 pieces of furniture along the room perimeter. The start room ends
+at the first partition, including when it has two doors.
+
+Run `python3 tools/drone/e2e/check_homes.py` with Linux Swift 6.2.
+It checks all 32 new geometries without flying, including the launch
+shaft, a clear crossing at each door, launch connectivity and a positive
+area patch with two legal views. It also checks the original geometry
+of `homes:1-8` and `home:1-40`. The saved `site.json` carries a separate
+`plan` number for new homes only. Replay requires that number to agree
+with the folder and the recorded simulator.

@@ -53,6 +53,12 @@ struct Site {
     case "glass": world = try room(4)
     case "homes" where (1...8).contains(seed):
       world = try room(Int(seed % 8))
+    case "homes" where (9...40).contains(seed):
+      #if SORTIE_PLANS
+        world = try HomePlan(seed).world
+      #else
+        throw DroneFailure.refused("Extended homes require the pinned simulator")
+      #endif
     case "home":
       guard (0...7).contains(layout) else { throw DroneFailure.refused("Unknown layout") }
       world = try room(layout)
