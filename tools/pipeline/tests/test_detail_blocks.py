@@ -199,6 +199,14 @@ def test_what_no_photo_saw_keeps_its_color_at_every_level(
     assert checked > 3
 
 
+def test_point_colors_count_as_the_phone_holds_them() -> None:
+    """It refuses a block that unpacks larger than its `gpuBytes`."""
+    points, faces = np.eye(3), np.array([[0, 1, 2]])
+    bare = detail_blocks.write_glb(points, faces, points[:, :2])
+    dyed = detail_blocks.write_glb(points, faces, points[:, :2], tint=points)
+    assert detail_blocks.counts(dyed)[1] - detail_blocks.counts(bare)[1] == 3 * 16
+
+
 def test_a_patch_smaller_than_a_pixel_is_not_black() -> None:
     page = np.full((64, 64, 3), 200, np.uint8)
     points = np.array([[0, 0, 0], [0.001, 0, 0], [0, 0.001, 0]], float)

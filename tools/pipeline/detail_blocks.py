@@ -429,8 +429,11 @@ def counts(data: bytes) -> tuple[int, int]:
             index = found["accessors"][primitive["indices"]]
             triangles += index["count"] // 3
             size += index["count"] * width[index["componentType"]]
-            for which in primitive["attributes"].values():
+            for name, which in primitive["attributes"].items():
                 held = found["accessors"][which]
+                if name == "COLOR_0":
+                    size += held["count"] * 16  # The phone app holds it as four floats.
+                    continue
                 view = found["bufferViews"][held["bufferView"]]
                 items = {"VEC2": 2, "VEC3": 3, "VEC4": 4}[held["type"]]
                 each = -(-width[held["componentType"]] * items // 4) * 4
