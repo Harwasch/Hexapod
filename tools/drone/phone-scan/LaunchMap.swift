@@ -156,15 +156,15 @@ private func measure(_ scan: SpinScan, space: ScanSpace) async throws -> (Int, B
 
 @Test func localFloorUsesOnlyThePlacementExposure() throws {
   let w = SimulatedWorld(home: 1)
-  var v = Volume(space:w.space, launch:w.launch.position)
-  var d = try floorFrame(time:1,shift:0,reportedX:0,range:0.75).depth
+  var v = Volume(space: w.space, launch: w.launch.position)
+  var d = try floorFrame(time: 1, shift: 0, reportedX: 0, range: 0.75).depth
   d.camera.position.y = 0.77
   // A 2 cm common height shift must not consume the spread within the picture.
-  v.measurePlacement(d, floor:0)
+  v.measurePlacement(d, floor: 0)
   #expect(abs(v.padHeight - 0.02) < 1e-6)
   #expect(v.pad.contains(Key(w.launch.position).column))
-  var bare = Volume(space:w.space, launch:w.launch.position)
-  for i in d.metres.indices where i % d.width > d.width/2 { d.metres[i] = .nan }
-  bare.measurePlacement(d, floor:0)
+  var bare = Volume(space: w.space, launch: w.launch.position)
+  for i in d.metres.indices where i % d.width > d.width / 2 { d.metres[i] = .nan }
+  bare.measurePlacement(d, floor: 0)
   #expect(bare.pad.isEmpty)
 }

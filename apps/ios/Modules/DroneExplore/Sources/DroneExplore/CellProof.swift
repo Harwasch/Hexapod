@@ -69,7 +69,11 @@ extension Volume {
       (1...4096).contains(d.width), (1...4096).contains(d.height),
       d.metres.count == d.width * d.height, (0...0.25).contains(d.relativeError)
     else { return }
-    var counts = [Key: Int]()
+    // Estimate the datum outside the hull from all four quadrants. The
+    // room datum can veto a different storey/step but cannot grant support.
+    var samples = [(Point, Double)]()
+    var ring = [[Double]](repeating: [], count: 4)
+
     for i in d.metres.indices {
       let z = Double(d.metres[i])
       guard (0.15...10).contains(z) else { continue }
@@ -78,10 +82,24 @@ extension Volume {
       let ray = d.camera.rotate([(u - k.cx) / k.fx, (k.cy - v) / k.fy, -1])
       guard ray.y < -0.55 * ray.length else { continue }
       let p = d.camera.position + z * ray
+      let error = 2 * d.relativeError * z * abs(ray.y)
+      samples.append((p, error))
+      let delta = p - launch
+      if (0.18...0.35).contains(hypot(delta.x, delta.z)), error < 0.04 {
+        ring[(delta.x < 0 ? 1 : 0) + (delta.z < 0 ? 2 : 0)].append(p.y)
+      }
+    }
+    guard ring.allSatisfy({ $0.count >= 3 }) else { return }
+    let heights = ring.map { $0.sorted()[$0.count / 2] }.sorted()
+    let level = (heights[1] + heights[2]) / 2
+    guard abs(level - floor) < 0.04, heights[3] - heights[0] < 0.04 else { return }
+    measuredPad = level
+    var counts = [Key: Int]()
+    for (p, error) in samples {
       let key = Key(p).column
-      if abs(p.y - floor) + 2 * d.relativeError * z * abs(ray.y) < 0.04 {
+      if abs(p.y - level) + error < 0.04 {
         counts[key, default: 0] += 1
-      } else if p.y > floor + 0.04 && p.y < floor + Key.size + 0.04 {
+      } else if p.y > level + 0.04 && p.y < level + Key.size + 0.04 {
         padObstacle.insert(key)
       }
     }
