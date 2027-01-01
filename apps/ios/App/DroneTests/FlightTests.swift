@@ -779,12 +779,22 @@ func flying(
   await s.guardian.lose(.wayBack)
   try await s.pump { await s.screen.stage == .held }
   #expect(await s.screen.last?.flow.title == "Finding the way back")
+  let old = try await s.question()
   #expect(await s.aircraft.lands == 0)
   await s.guardian.lose(nil)
   try await s.pump { await s.screen.stage == .explore }
+  // The question outlives the hold by a second, in case the hold comes back. A tap in it waits, and
+  // without the hold it does nothing.
+  #expect(await s.screen.last?.clear == old)
+  #expect(await s.tap(old) == .held)
+  try await s.pump(for: LandingCheck.gap + 0.2)
   #expect(await s.screen.last?.clear == nil)
+  #expect(await s.screen.stage == .explore)
+  #expect(await s.guardian.heres == 0)
+  #expect(await s.aircraft.lands == 0)
   await s.guardian.lose(.wayBack)
   let question = try await s.question()
+  #expect(question != old)
   #expect(await s.tap(question) == .counts)
   try await s.pump { await s.aircraft.lands > 0 }
   await s.guardian.lose(nil)
