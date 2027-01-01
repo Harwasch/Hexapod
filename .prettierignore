@@ -51,3 +51,5 @@ apps/worldops-bridge/**/bin
 .codex-run
 # Written by tools/bench/overnight.sh (json.dumps); compared run to run, not hand-edited
 tools/bench/results
+# The cases both viewers must choose alike (compact JSON, written by blocks/cases.test.ts)
+apps/web/src/scene/blocks/cases.json
