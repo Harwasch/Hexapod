@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import hashlib
 import json
 import math
 import os
@@ -21,7 +22,7 @@ import msgspec
 import trimesh
 
 from . import egress, sandbox
-from .archive import archived
+from .archive import archived, verdict, write_journal
 from .bridge import MIN_ROUND, Stop
 from .inputs import Route, Session, local
 from .judging import ROOT, JudgeEndpoint, monitored_judge, service
@@ -30,6 +31,8 @@ from .model import Model, Row, atomic, binary_chunk, header, load_glb, pack_glb,
 RUN_ERRORS = (OSError, ValueError, TypeError, KeyError, RuntimeError)
 MODEL = "claude-opus-5-6"
 DEFAULT_MINUTES = 90.0
+LATE_SECONDS = 300.0
+REPORT_FIELDS = ("fixedReasons", "leafyReasons", "scanReasons", "foliage", "removed")
 TOOLS = "Bash,Read,Write,Edit,Glob,Grep"
 DRAFTS = """/training/drafts holds object shapes with approximate textures. They may be slightly misplaced.
 Both fit and paint work on these shapes or on objects you make yourself.
@@ -53,20 +56,25 @@ This machine has little memory: keep all your running scripts together under 5 G
 """
 SOLID = """
 Solid rooms
-This room will be used in a physics simulator, so every proposal is checked first. It is refused if two objects, or an object and the room, overlap by more than 1 mm, if a movable object floats, if an object can't be turned into a solid, if its collision shape doesn't match it, or if anything movable shifts or tips during five seconds of gravity. A refusal names the objects, the distance and the direction to move them.
+This room will be used in a physics simulator, so every proposal is checked first. It is refused if the collision shapes of two objects, or an object and the room, overlap by more than 1 mm, if a movable object floats, if an object can't be turned into a solid, if its collision shape doesn't match it, or if anything movable shifts or tips during five seconds of gravity. A refusal names the objects, the distance and the direction to move them.
 - The kit makes the collision shapes. You don't need to.
+- For plants, trees, flowers, wreaths and garlands, give the object a matching class and say why in extras.leafy. The kit simplifies the leaves and fits the pot, trunk and base closely.
+- A large flat surface more than 5 cm from clear training depth is refused. Move it or say why it should stay in extras.scanReason. On the shell, give a reason for each such surface by name, like floor or wall facing +x.
 - Run solid [model.glb] --out NEW.glb while you place things, and early. Add --settle to let objects come to rest on what holds them up.
 - Get shapes separate, solid and at rest first. Paint textures after that.
 - When you paint a surface from photos, leave out pixels that show other objects standing on it or in front of it.
+- Fill areas no photo shows with the object's own colour, never flat grey.
 - Anything a person could pick up or move is movable. Only built-in or mounted things are fixed, with the reason in extras.fixedReason.
 - The saved room is the newest proposal that passed the check. Propose a passing version early, then improve it.
 - This machine has little memory: keep all your running scripts together under 5 GB, or they will be stopped.
 """
 
 
-def check_solid(route: Route, guided: bool, without_drafts: bool) -> None:
-    if route != "A" or guided or without_drafts:
+def use_solid(route: Route, guided: bool, without_drafts: bool, solid: bool | None) -> bool:
+    allowed = route == "A" and not guided and not without_drafts
+    if solid and not allowed:
         raise ValueError("--solid requires --route A without --guided or --without-drafts")
+    return allowed if solid is None else solid
 
 
 def check_guided(route: Route, without_drafts: bool) -> None:
@@ -80,7 +88,7 @@ def invocation(
     *,
     without_drafts: bool = False,
     guided: bool = False,
-    solid: bool = False,
+    solid: bool | None = None,
 ) -> list[str]:
     prompt = f"""Rebuild this room as a physically accurate 3D scene.
 You have {minutes:g} minutes across all rounds. Work in /room. Save a valid room.glb
@@ -99,8 +107,7 @@ Use check [model.glb] --out NEW_DIRECTORY for training scores and comparisons.
 Use propose [model.glb] to submit valid candidates. The host saves the latest accepted
 proposal, otherwise your final room.glb. Keep improving until time expires.
 """
-    if solid:
-        check_solid(route, guided, without_drafts)
+    if use_solid(route, guided, without_drafts, solid):
         prompt += SOLID
     if route == "C":
         prompt += EXTRA.replace(DRAFTS, "") if without_drafts else EXTRA
@@ -244,16 +251,17 @@ def select(
         last = local(job.work, "room.glb").read_bytes()
         if solid and not kept:
             result = check(last, root / "cache", fallback=True)
-            load_glb(result.data, final=True).geometry()
-            info.update(**result.counts, fixedReasons=result.fixedReasons, removed=result.removed)
+            load_glb(result.data, final=True, solid=True).geometry()
+            info.update(**result.counts, **result.metadata())
             return result.data, "room.glb", last, info
-        load_glb(last, final=not solid, require_metadata=solid).geometry()
+        load_glb(last, final=not solid, require_metadata=solid, solid=solid).geometry()
     except Exception:  # noqa: BLE001 - interrupted GLBs can fail in any decoder.
         last = None
     if kept:
         if solid:
             info.update(
-                **kept["counts"], fixedReasons=kept["fixedReasons"], removed=kept["removed"]
+                **kept["counts"],
+                **{key: kept[key] for key in REPORT_FIELDS},
             )
         return local(folder, kept["file"]).read_bytes(), kept["file"], last, info
     if last is not None:
@@ -261,9 +269,9 @@ def select(
     data = (root / "fallback.glb").read_bytes()
     if solid:
         result = check(data, root / "cache", fallback=True)
-        load_glb(result.data, final=True).geometry()
+        load_glb(result.data, final=True, solid=True).geometry()
         data = result.data
-        info.update(**result.counts, fixedReasons=result.fixedReasons, removed=result.removed)
+        info.update(**result.counts, **result.metadata())
     return data, "scan-fallback", None, info
 
 
@@ -464,6 +472,94 @@ async def stage(
     return Session(route, dest / "training", dest / "judge", dest / "work")
 
 
+async def late_request(endpoint: Path, data: bytes) -> Row:
+    reader, writer = await asyncio.open_unix_connection(endpoint)
+    try:
+        writer.write(data)
+        await writer.drain()
+        writer.write_eof()
+        reply: Row = json.loads(await reader.read())
+        return reply
+    finally:
+        writer.close()
+
+
+async def drain_gate(
+    folder: Path, cache: Path, gate: JudgeEndpoint, judge: JudgeEndpoint, deadline: float
+) -> tuple[str | None, str | None]:
+    """Close admission to the judge, leaving the gate as sole journal writer."""
+    cache.mkdir(exist_ok=True)
+    (cache / "finished").touch()
+    versions = records(folder / "proposals.jsonl")
+    row = next((r for r in reversed(versions) if r["kept"]), None)
+    if not row or "score" in row:
+        return None, None
+    claim = cache / row["file"]
+    while claim.exists():
+        if judge[1]() is not None:
+            return row["file"], "Judge stopped before returning a score."
+        if gate[1]() is not None:
+            return row["file"], "Gate stopped while waiting for a score."
+        if time.monotonic() >= deadline:
+            return row["file"], "Timed out waiting for the judge."
+        await asyncio.sleep(0.05)
+    return row["file"], None
+
+
+async def finish_score(
+    folder: Path,
+    versions: list[Row],
+    data: bytes,
+    source: str,
+    details: Row,
+    judge: JudgeEndpoint,
+    deadline: float,
+    pending: str | None,
+    failure: str | None,
+) -> None:
+    """Called only after the gate has exited. Never change the saved decision."""
+    row = next((r for r in versions if r["file"] == source), None)
+    if row is None:
+        # The final file or scan fallback is not a passing proposal.
+        row = {
+            "order": len(versions) + 1,
+            "time": time.time(),
+            "file": "room.glb",
+            "proposal": "room.glb",
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "source": source,
+            "kept": False,
+            "solid": "failed",
+            "judge": "not scored",
+            "warnings": [],
+            **{key: details[key] for key in REPORT_FIELDS},
+        }
+        versions.append(row)
+    if "score" in row:
+        if source != pending:
+            return
+    else:
+        reason = row.get("unscoredReason") or (failure if source == pending else None)
+        if not reason and judge[1]() is not None:
+            reason = "Judge stopped before returning a score."
+        if not reason:
+            try:
+                reply = await wait_for(late_request(judge[0], data), deadline - time.monotonic())
+                if "error" in reply:
+                    reason = "Judge refused the room."
+                else:
+                    row.update(verdict(reply))
+            except TimeoutError:
+                reason = "Timed out waiting for the judge."
+            except (OSError, ValueError, KeyError):
+                reason = "Judge stopped before returning a score."
+        if reason:
+            row["unscoredReason"] = details["unscoredReason"] = reason
+    if "score" in row:
+        row["scoredLate"] = details["scoredLate"] = True
+    write_journal(folder, versions)
+
+
 async def run(
     room: Path,
     route: Route,
@@ -472,10 +568,9 @@ async def run(
     out: Path = Path("runs"),
     without_drafts: bool = False,
     guided: bool = False,
-    solid: bool = False,
+    solid: bool | None = None,
 ) -> tuple[Path, Row]:
-    if solid:
-        check_solid(route, guided, without_drafts)
+    solid = use_solid(route, guided, without_drafts, solid)
     if guided:
         check_guided(route, without_drafts)
     if not math.isfinite(minutes * 60) or minutes <= 0:
@@ -491,27 +586,42 @@ async def run(
         folder = out / f"{route}-{uuid.uuid4().hex}"
         folder.mkdir(mode=0o700)
         (dest / "logs").mkdir()
-        if minutes * 60 < MIN_ROUND:
-            code, seconds, progress = 0, 0.0, Progress(stop=Stop.TOO_LITTLE_TIME)
-        else:
-            with ExitStack() as services:
+        with ExitStack() as services:
+            endpoint = None
+            if minutes * 60 < MIN_ROUND:
+                code, seconds, progress = 0, 0.0, Progress(stop=Stop.TOO_LITTLE_TIME)
+            else:
                 endpoint = services.enter_context(
-                    monitored_judge(job.judge, None if solid else folder)
+                    monitored_judge(job.judge, None if solid else folder, solid=solid)
                 )
-                gate = (
-                    services.enter_context(service("gate", folder, dest / "cache", endpoint[0]))
-                    if solid
-                    else None
-                )
-                async with egress.proxy() as proxy:
-                    # Staging and judge startup are outside the builder clock.
-                    login.require_lifetime(minutes)
-                    code, seconds, progress = await execute(
-                        job, login, endpoint, proxy, minutes, guided=guided, gate=gate
+                with ExitStack() as gates:
+                    gate = (
+                        gates.enter_context(
+                            service("gate", folder, dest / "cache", endpoint[0], job.training)
+                        )
+                        if solid
+                        else None
                     )
-        versions = records(folder / "proposals.jsonl")
-        logs = tool_calls(dest / "logs/tools.jsonl")
-        data, source, last, details = select(job, versions, folder, solid=solid)
+                    async with egress.proxy() as proxy:
+                        login.require_lifetime(minutes)
+                        code, seconds, progress = await execute(
+                            job, login, endpoint, proxy, minutes, guided=guided, gate=gate
+                        )
+                    if gate:
+                        deadline = time.monotonic() + LATE_SECONDS
+                        pending, failure = await drain_gate(
+                            folder, dest / "cache", gate, endpoint, deadline
+                        )
+                if not solid:
+                    services.close()
+            versions = records(folder / "proposals.jsonl")
+            logs = tool_calls(dest / "logs/tools.jsonl")
+            data, source, last, details = select(job, versions, folder, solid=solid)
+            checkpoint = archived(folder, versions, data)
+            if solid and endpoint:
+                await finish_score(
+                    folder, versions, data, source, details, endpoint, deadline, pending, failure
+                )
         info: Row = {
             "route": route,
             "model": MODEL,
@@ -528,7 +638,6 @@ async def run(
         choices = None
         if guided:
             info["choices"], choices = read_choices(job.work / "choices.jsonl")
-        checkpoint = archived(folder, versions, data)
         write_room(
             folder,
             data,
@@ -537,6 +646,7 @@ async def run(
             versions=versions,
             run=info,
             checkpoint=checkpoint,
+            solid=solid,
         )
         if choices is not None:
             atomic(folder / "choices.jsonl", choices)
@@ -554,7 +664,7 @@ def main() -> int:
     parser.add_argument("--out", type=Path, default=Path("runs"), help="parent of new run folder")
     parser.add_argument("--without-drafts", action="store_true")
     parser.add_argument("--guided", action="store_true", help="guide route C with drafts")
-    parser.add_argument("--solid", action="store_true")
+    parser.add_argument("--solid", action=argparse.BooleanOptionalAction)
     args = parser.parse_args()
     try:
         folder, info = asyncio.run(

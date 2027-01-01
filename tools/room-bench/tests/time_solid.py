@@ -1,15 +1,22 @@
 """Run from room-bench with PYTHONPATH=. .venv/bin/python tests/time_solid.py."""
 
-import resource
+import gc
+import os
+import sys
 import tempfile
+import threading
+from collections.abc import Iterator
 from pathlib import Path
+from time import perf_counter
 
 import numpy as np
 import trimesh
+from agent.geometry import Frame
 from PIL import Image
 from trimesh.visual.texture import TextureVisuals
 
-from room_bench.model import Model, header
+from room_bench.model import Model
+from room_bench.planes import Depth
 from room_bench.solid import LIMITS, check
 
 Mesh = trimesh.Trimesh
@@ -148,28 +155,70 @@ def generate(changed: bool = False, paint: int = 0) -> bytes:
     return model.encode(draft=True)
 
 
+def training() -> Iterator[Frame]:
+    """160 simulated downward views of the benchmark floor, with pose and range noise."""
+    sys.path.append(str(Path(__file__).resolve().parents[2] / "live"))
+    from noisy import noisy
+    from sim.room import look
+
+    image = np.full((256, 192, 3), 160, np.uint8)
+    xy = np.indices(image.shape[:2])[::-1].reshape(2, -1).T + 0.5
+    for i in range(160):
+        x, z = (i % 16 - 7.5) * 1.35, (i // 16 - 4.5) * 1.55
+        eye = (x, 1.7, z)
+        pose = look(eye, (x, 0.0, z - 0.5))
+        frame = Frame(str(i), pose, (212.0, 212.0, 96.0, 128.0), image, simulated=True)
+        frame.depth = (-1700 / frame.rays(xy)[:, 1]).astype("<u2").reshape(image.shape[:2])
+        yield noisy([frame], 8000 + i)[0]
+
+
+def peak_rss(done: threading.Event, peak: list[int]) -> None:
+    """Sample summed resident pages of this process and its splitter children."""
+    while not done.is_set():
+        children = []
+        for path in Path("/proc/self/task").glob("*/children"):
+            try:
+                children.extend(path.read_text().split())
+            except OSError:
+                pass
+        total = 0
+        for pid in ["self", *children]:
+            try:
+                total += int(Path(f"/proc/{pid}/statm").read_text().split()[1])
+            except (OSError, IndexError):
+                pass
+        peak[0] = max(peak[0], total * os.sysconf("SC_PAGE_SIZE"))
+        done.wait(0.05)
+
+
 if __name__ == "__main__":
     print("workers", LIMITS.workers, flush=True)
-    with tempfile.TemporaryDirectory() as folder:
-        for label, changed, color in [
-            ("cold", False, 0),
-            ("one change", True, 0),
-            ("paint", True, 200),
-        ]:
-            result = check(generate(changed, color), Path(folder))
-            print(label, result.summary(), result.timings, flush=True)
-            print(
-                {
-                    node["name"]: len(node.get("children", []))
-                    for node in header(result.data)["nodes"]
-                    if node.get("extras", {}).get("movable")
-                },
-                flush=True,
-            )
-            if not result.passed:
-                print([p["text"] for p in result.problems], flush=True)
-        print(
-            "Peak KiB (parent, largest child)",
-            resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
-            resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,
-        )
+    print("frames  check       seconds   peak MiB   verdict", flush=True)
+    for count in (0, 160):
+        start = perf_counter()
+        depth = Depth(training()) if count else None
+        if depth is not None:
+            assert len(depth.eyes) == count
+            print(f"prepare {count} views {perf_counter() - start:.2f} s", flush=True)
+        with tempfile.TemporaryDirectory() as folder:
+            for label, changed, color in [
+                ("first", False, 0),
+                ("one change", True, 0),
+                ("textures", True, 200),
+            ]:
+                data = generate(changed, color)
+                gc.collect()
+                done = threading.Event()
+                peak = [0]
+                monitor = threading.Thread(target=peak_rss, args=(done, peak), daemon=True)
+                monitor.start()
+                result = check(data, Path(folder), depth=depth)
+                done.set()
+                monitor.join()
+                print(
+                    f"{count:6}  {label:10} {result.timings['total']:7.2f}   {peak[0] / 2**20:8.0f}   {result.summary()}",
+                    flush=True,
+                )
+                if not result.passed:
+                    print([p["text"] for p in result.problems], flush=True)
+                del result, data

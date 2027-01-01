@@ -48,11 +48,12 @@ def gate(
 def evaluate(args: argparse.Namespace) -> dict[str, Any]:
     data = args.model.read_bytes()
     report: dict[str, Any] = {}
+    solid = "ROOM_GATE" in os.environ
     if args.tool == "check":
         from .scores import check
 
-        report = check(TRAINING, data, args.out)
-    if "ROOM_GATE" not in os.environ:
+        report = check(TRAINING, data, args.out, solid=solid)
+    if not solid:
         return report if args.tool == "check" else propose(Path("/run/judge.sock"), data)
     try:
         with socket.socket(socket.AF_UNIX) as sock:
@@ -68,6 +69,7 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
         if args.tool != "check":
             raise ValueError("Solid check failed.") from None
         report["solid"] = "Solid check unavailable."
+        report["warnings"] = []
     return report
 
 
@@ -156,7 +158,11 @@ def main() -> int:
         entry.setdefault("result", report)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         entry["error"] = str(exc) if "before" in entry else "evaluation refused"
-        print(json.dumps({"error": str(exc)}))
+        print(
+            json.dumps(
+                {"error": str(exc), **({"warnings": []} if "ROOM_GATE" in os.environ else {})}
+            )
+        )
         return 1
     finally:
         log(entry)

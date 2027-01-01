@@ -180,12 +180,39 @@ class Model:
         return data
 
     def geometry(self) -> list[Geometry]:
-        return [surface(self.meshes[row["name"]]) for row in self.rows]
+        surfaces = []
+        for row in self.rows:
+            mesh = self.meshes[row["name"]]
+            visual: Any = mesh.visual
+            labels = getattr(visual, "face_materials", None)
+            if labels is None:
+                surfaces.append(surface(mesh))
+                continue
+            # Keep the object intact for collision, render each GLB primitive
+            # with its own material and just the vertices it references.
+            for i, material in enumerate(visual.material.materials):
+                ids, faces = np.unique(mesh.faces[np.asarray(labels) == i], return_inverse=True)
+                uv = None if visual.uv is None else visual.uv[ids]
+                part = trimesh.Trimesh(
+                    mesh.vertices[ids],
+                    faces.reshape(-1, 3),
+                    process=False,
+                    visual=trimesh.visual.TextureVisuals(uv=uv, material=material),  # type: ignore[no-untyped-call]
+                )
+                surfaces.append(surface(part))
+        return surfaces
 
 
-def load_glb(data: bytes, *, final: bool = False, require_metadata: bool = False) -> Model:
+def load_glb(
+    data: bytes, *, final: bool = False, require_metadata: bool = False, solid: bool = False
+) -> Model:
     doc = header(data)
-    scene = trimesh.load_scene(io.BytesIO(data), file_type="glb", process=False)
+    named = (
+        final or require_metadata or any("collision" in n.get("extras", {}) for n in doc["nodes"])
+    )
+    scene = trimesh.load_scene(
+        io.BytesIO(data), file_type="glb", process=False, merge_primitives=solid
+    )
     meshes = {}
     for mesh in scene.dump():
         if not isinstance(mesh, trimesh.Trimesh):
@@ -195,7 +222,7 @@ def load_glb(data: bytes, *, final: bool = False, require_metadata: bool = False
         raise RoomError("empty GLB")
     if require_metadata and not any("movable" in n.get("extras", {}) for n in doc["nodes"]):
         raise RoomError("expected object metadata and static shell")
-    if final or require_metadata or any("collision" in n.get("extras", {}) for n in doc["nodes"]):
+    if named:
         rows = objects(doc, meshes, draft=not final)
     else:
         rows = [{"name": key} for key in meshes]
@@ -232,9 +259,10 @@ def write_room(
     versions: list[Row],
     run: Row | None = None,
     checkpoint: Path | None = None,
+    solid: bool = False,
 ) -> None:
     """Validate the very bytes being published, keeping UVs and transforms intact."""
-    model = load_glb(data, final=True)
+    model = load_glb(data, final=True, solid=solid)
     model.geometry()
     if not math.isfinite(seconds) or seconds < 0:
         raise ValueError("invalid elapsed time")

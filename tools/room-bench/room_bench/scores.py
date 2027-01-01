@@ -69,7 +69,12 @@ def measure(
 
 
 def training_scores(
-    data: bytes, cameras: list[Frame], metric: judge.Distance, out: Path | None = None
+    data: bytes,
+    cameras: list[Frame],
+    metric: judge.Distance,
+    out: Path | None = None,
+    *,
+    solid: bool = False,
 ) -> Row:
     scores = judge._Scores(evidence=False)
     if out is not None:
@@ -80,21 +85,21 @@ def training_scores(
         pair = Image.fromarray(np.hstack((f.image, image)))
         pair.save(out / f"{len(scores.samples):03}.png", compress_level=1)
 
-    with renderer(load_glb(data).geometry()) as draw:
+    with renderer(load_glb(data, solid=solid).geometry()) as draw:
         for camera in spread(cameras):
             scores.samples.append(measure(draw, camera, metric, seen=save if out else None))
     metrics: Row = scores.result()["metrics"]
     return metrics
 
 
-def check(training: Path, data: bytes, out: Path) -> Row:
+def check(training: Path, data: bytes, out: Path, *, solid: bool = False) -> Row:
     rows = manifest(training)
     cameras = read_frames(training, spread(rows))
     return {
         "training": len(cameras),
         "available": len(rows),
         "views": [f.ref for f in cameras],
-        "metrics": training_scores(data, cameras, distance(), out),
+        "metrics": training_scores(data, cameras, distance(), out, solid=solid),
         "comparisons": str(out),
     }
 

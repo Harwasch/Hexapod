@@ -7,8 +7,9 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from .archive import Archive
+from .archive import Archive, verdict
 from .model import RoomError, Row, header, load_glb
+from .planes import Depth
 from .solid import LIMITS, Result, check
 
 MAX_UPLOAD = 192 << 20
@@ -27,7 +28,9 @@ def receive(conn: socket.socket, size: int) -> bytes:
     return bytes(data)
 
 
-def inspect(data: bytes, cache: Path, history: set[str], command: bytes) -> Result:
+def inspect(
+    data: bytes, cache: Path, history: set[str], command: bytes, depth: Depth | None = None
+) -> Result:
     if command != b"C":
         with suppress(Exception):  # check() names whatever is wrong with the header.
             for node in header(data)["nodes"]:
@@ -45,9 +48,10 @@ def inspect(data: bytes, cache: Path, history: set[str], command: bytes) -> Resu
             settle=command == b"T",
             whole=command == b"P",
             all_problems=True,
+            depth=depth if command != b"C" else None,
         )
         if result.passed and command == b"P":
-            load_glb(result.data, final=True).geometry()
+            load_glb(result.data, final=True, solid=True).geometry()
         json.dumps(result.problems, allow_nan=False)
         return result
     except Exception as exc:  # noqa: BLE001 - discard decoder details at the trust boundary.
@@ -58,8 +62,9 @@ def inspect(data: bytes, cache: Path, history: set[str], command: bytes) -> Resu
 
 
 class Gate:
-    def __init__(self, folder: Path, cache: Path, judge: Path):
+    def __init__(self, folder: Path, cache: Path, judge: Path, training: Path | None = None):
         self.archive = Archive(folder)
+        self.depth = Depth.load(training) if training is not None else None
         self.cache = cache
         self.judge = judge
         self.history: set[str] = set()
@@ -86,7 +91,7 @@ class Gate:
                     raise ValueError
                 # Admit only one upload. A training check never queues behind a build.
                 if not self.lock.acquire(blocking=command != b"C"):
-                    conn.sendall(b'{"solid":"Solid check busy."}\n')
+                    conn.sendall(b'{"solid":"Solid check busy.","warnings":[]}\n')
                     return
                 try:
                     conn.sendall(b"+")
@@ -101,7 +106,7 @@ class Gate:
                     conn.sendall(copy)
             except Exception:  # noqa: BLE001 - keep connection failures private.
                 with suppress(OSError):
-                    conn.sendall(b'{"error":"Solid check failed."}\n')
+                    conn.sendall(b'{"error":"Solid check failed.","warnings":[]}\n')
 
     def evaluate(self, command: bytes, data: bytes) -> tuple[Row, bytes, Row | None]:
         row = None
@@ -109,23 +114,29 @@ class Gate:
             row = self.archive.submit(
                 data,
                 solid="failed",
+                warnings=[],
                 problems=[{"kind": "interrupted", "text": "Solid check did not finish."}],
             )
-        result = inspect(data, self.cache, self.history, command)
+        result = inspect(data, self.cache, self.history, command, self.depth)
         if command == b"C":
-            return {"solid": result.summary()}, b"", None
+            return (
+                {"solid": result.summary(), "warnings": result.warnings[: LIMITS.reports]},
+                b"",
+                None,
+            )
         report: Row = {
             "solid": "passed" if result.passed else "failed",
             "problems": result.problems,
             "gravity": result.gravity,
             "counts": result.counts,
-            "fixedReasons": result.fixedReasons,
-            "removed": result.removed,
+            **result.metadata(),
+            "warnings": result.warnings,
         }
         if row is not None:
             self.archive.record(row, result.data if result.passed else None, **report)
         # The archive keeps every problem. The reply stays readable.
         report["problems"] = result.problems[: LIMITS.reports]
+        report["warnings"] = result.warnings[: LIMITS.reports]
         report["omitted"] = len(result.problems) - len(report["problems"])
         if row is not None:
             return report, b"", row
@@ -146,14 +157,25 @@ class Gate:
 
     def score(self, row: Row) -> Row:
         # No model or check lock held while the scorer is rendering.
-        reply = self.ask(self.archive.folder / row["file"])
-        if "error" in reply:
-            self.archive.record(row, judge="refused")
-            return {"judge": "refused"}
-        verdict = "accepted" if reply["kept"] else "refused"
-        self.archive.record(
-            row, judge=verdict, **{k: reply[k] for k in ("score", "before", "worst")}
-        )
+        # Publish the claim BEFORE looking for the supervisor's stop marker.
+        # Thus every request that could be in the judge is visible when the
+        # supervisor takes its snapshot. Neither path is mounted for clients.
+        claim = self.cache / row["file"]
+        claim.touch()
+        if (self.cache / "finished").exists():
+            claim.unlink()
+            return {}
+        try:
+            reply = self.ask(self.archive.folder / row["file"])
+            if "error" in reply:
+                self.archive.record(row, judge="refused", unscoredReason="Judge refused the room.")
+                return {"judge": "refused"}
+            self.archive.record(row, **verdict(reply))
+        except (OSError, ValueError, KeyError):
+            self.archive.record(row, unscoredReason="Judge stopped before returning a score.")
+            return {"judge": "not scored"}
+        finally:
+            claim.unlink()
         if not reply["kept"] and any(
             value < reply["before"][key] if key == "psnr" else value > reply["before"][key]
             for key, value in reply["score"].items()

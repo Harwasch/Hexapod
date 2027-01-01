@@ -19,6 +19,18 @@ def archived(folder: Path, versions: list[Row], data: bytes) -> Path | None:
     return None
 
 
+def write_journal(folder: Path, rows: list[Row]) -> None:
+    journal = "".join(json.dumps(row, allow_nan=False) + "\n" for row in rows)
+    atomic(folder / "proposals.jsonl", journal.encode())
+
+
+def verdict(reply: Row) -> Row:
+    return {
+        "judge": "accepted" if reply["kept"] else "refused",
+        **{k: reply[k] for k in ("score", "before", "worst")},
+    }
+
+
 class Archive:
     def __init__(self, folder: Path):
         self.folder = folder
@@ -35,8 +47,7 @@ class Archive:
         return digest
 
     def _flush(self) -> None:
-        journal = "".join(json.dumps(row, allow_nan=False) + "\n" for row in self.rows)
-        atomic(self.folder / "proposals.jsonl", journal.encode())
+        write_journal(self.folder, self.rows)
 
     def submit(self, data: bytes, **initial: object) -> Row:
         with self.lock:

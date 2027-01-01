@@ -37,7 +37,7 @@ optional `https_socket` from `room_bench.egress.proxy()` enables CONNECT to
   The C tools use this same selection for before and after scores. Their geometry
   and paint calculations still have every training frame.
 - `propose [model.glb]` sends the file bytes and reports aggregate scores, the decision and
-  up to three worst world-space regions. By default the judge keeps the accepted versions.
+  up to three worst world-space regions. On C and A with `--no-solid`, the judge keeps accepted versions.
   It uses all its frames at full resolution. At startup it scores the reference
   twice for the acceptance rule. The paired scores stay valid until a candidate
   wins. A winner is measured again for the next comparison.
@@ -46,9 +46,11 @@ Use `room_bench.model.Model(meshes, rows).encode()` for world-space trimesh mesh
 node name. Each object row needs `name`, `class`, `movable`, `material`, `massKg` and
 `collision`. Set `massSource` to `measured` only when known. It defaults to `estimated`.
 Use one static object of class `shell`. Collision is `static` or a list of names of convex
-child meshes, which are omitted from scoring. Use one triangle primitive per named mesh
-and embed textures. The host's `write_room` validates and preserves the selected GLB
-bytes and writes the matching JSON report to a new directory.
+child meshes, which are omitted from scoring. Embed textures and use one triangle
+primitive per named mesh. Only solid mode accepts several primitives per mesh.
+In solid mode, give glass or mirror panels their own named GLB material.
+The host's `write_room` validates and preserves the selected GLB bytes and writes
+the matching JSON report to a new directory.
 
 Run `uv run pytest -q -s` to print fixture measurements. The namespace tests require
 a host that permits bubblewrap to create unprivileged namespaces.
@@ -209,26 +211,55 @@ selects C's optional ablation.
 folder under `runs/`. Use `--out` to change that parent. The launcher expects a
 standalone Linux `claude` executable on PATH, a current login at
 `~/.claude/.credentials.json` and the prerequisites above. The command uses
-`claude -p`, `claude-opus-5-6` and high effort. The default prompts differ only by C's
-optional tool list. It describes what the shapes in `/training/drafts` are for
-when supplied. With `--without-drafts`, C gets the same four tools and no mention
+`claude -p`, `claude-opus-5-6` and high effort. Route C's optional tool list
+describes what the shapes in `/training/drafts` are for when supplied. With
+`--without-drafts`, C gets the same four tools and no mention
 of drafts. The builder gets a frame-only manifest with local view IDs.
 With drafts, `--route C --guided` adds a workflow and whole-room reminders to the
 builder prompts and saves a valid `choices.jsonl` under 1 MB in the run folder.
 
-With `--route A --solid`, only the host gate can submit a room to the private judge.
+Route A uses solid checks by default. `--solid` is still accepted on A. Use
+`--no-solid` or `run(..., solid=False)` for the original A prompt, tools and decisions.
+In solid mode only the host can submit a room to the private judge.
 `solid [model.glb] --out NEW.glb [--settle]` builds closed collision shapes and reports
 problems. It can cap small gaps and missing bottoms or thicken open sheets on a private
 copy, leaving the visible mesh and its textures unchanged.
 Settling can move an object up to 20 mm and turn it up to 5°. The gate remembers movable
 names across checks with `solid` and submissions with `propose`. Every fixed object except the
 shell needs `extras.fixedReason`, and a movable object that goes away needs an entry in the
-shell's `extras.removed` map. Replies show the 30 worst problems, `proposals.jsonl` keeps all
-of them. The gate limits uploads to 192 MiB.
+shell's `extras.removed` map. Replies show up to 30 problems and 30 warnings.
+`proposals.jsonl` keeps all of them. Warnings never refuse a room. The gate limits uploads to 192 MiB.
 Before saving a passing proposal it reloads the embedded shapes and tests the whole room
 under gravity for five seconds. The latest pass wins even if its score drops or never arrives.
 If nothing passes, the usual fallback gets collision shapes where possible and
 `run.solid` is `failed`. That status alone does not change the exit code.
+
+For plants, trees, flowers, wreaths and garlands, set a matching class and put a reason
+in `extras.leafy`. The kit looks for at least three separate open sheets or thin
+blades covering at least 20% of surface area. It keeps the usual 5 mm fit for solid
+parts and follows bends and holes in foliage with up to eight inset convex pieces.
+Together these cover at least 80% of foliage height and 52% of the sum of the
+groups' hull volumes. See `run.foliage` for measured coverage and piece counts.
+Visible leaves more than 3 cm into a neighbour or the shell give a warning.
+
+`solid` and `propose` compare large flat faces (about 0.5 m² and up) with staged training
+depth. A shift over 5 cm needs broad coverage and a two-thirds majority with at
+least three independent views in agreement. Reflective surfaces and weak or
+conflicting offsets can give placement warnings. The shell's overall description
+cannot identify individual windows. Depth alone often cannot separate a thin rug
+from the floor underneath. Overlap and floating checks still apply. `--settle`
+leaves misplaced objects alone. To keep a surface, set `extras.scanReason` to a reason,
+or on the shell to a map such as `{"wall facing +x": "Panel removed since capture"}`.
+Reasons must be nonblank and at most 240 characters. See `run.scanReasons`,
+`run.leafyReasons` and `run.foliage` for reasons and coverage.
+
+After the builder exits, the host allows up to five minutes outside build time to
+finish scoring the saved version. Look for `scoredLate` or `unscoredReason` in the
+journal and run record. A fallback gets its own journal entry if the builder ran.
+Run `PYTHONPATH=. heavy .venv/bin/python tests/measure_planes.py` for the simulated
+noise sweep. Use `--part` with `isolated`, `12`, `60-modelled`, `60-omitted` or
+`missing` for one four-worker batch. Substitute `tests/time_solid.py` for the
+60-object benchmark.
 
 The login file is mounted read-only in a fresh tmpfs home. Code in that namespace
 can read this one file. The host's Claude configuration, history, skills, hooks,

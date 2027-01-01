@@ -21,7 +21,7 @@ import trimesh
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import ConvexHull
 
-from . import _repair, _shapes, scene
+from . import _leafy, _repair, _shapes, planes, scene
 from .dynamics import F, Hit, add_child, add_shell, y_up
 from .model import GlbEditor, RoomError, Row, move_node, objects
 from .overlaps import separation
@@ -63,7 +63,36 @@ class Limits:
     triangle_budget: int = 250000
     wide: float = 0.15  # longest shell triangle edge that gravity leaves to the flex
     plate: float = 0.0001
-    algorithm: int = 4
+    algorithm: int = 6
+    leaf_cards: int = 3
+    leaf_share: float = 0.2
+    leaf_area: float = 0.2  # m² per blade, keep broad panels strict
+    leaf_pieces: int = 8
+    leaf_scale: float = 0.81
+    leaf_height: float = 0.8
+    leaf_bulk: float = 0.52
+    leaf_warning: float = 0.03
+    # At distance r the pose alone can shift a point 10 mm + r sin(0.5°).
+    # LiDAR sigma is about 6 + 0.5 r² mm, higher at grazing incidence.
+    # Use independent view medians, reject grazing rays and sparse patches,
+    # and allow this uncertainty when vetoing evidence at a modelled plane.
+    # A 4-pixel chord at ~60 px focal length spans ~17 cm at 2.5 m:
+    # a 20 degree normal cone allows several sigmas of differential noise.
+    # 24 points bound median range noise to a few mm at ordinary ranges.
+    # Demand a majority of the footprint and three camera positions whose
+    # 10 mm uncertainty balls don't intersect to avoid duplicate votes.
+    plane_area: float = 0.5
+    plane_range: float = 0.30
+    plane_error: float = 0.05
+    # A two-thirds majority lets occasional clutter dissent but keeps
+    # comparable groups of views from deciding a move.
+    plane_majority: float = 2 / 3
+    plane_views: int = 3
+    plane_points: int = 24
+    plane_coverage: float = 0.6
+    plane_parallel: float = 0.94
+    plane_pose: float = 0.010
+    plane_turn: float = 0.5
 
 
 LIMITS = Limits()
@@ -73,6 +102,10 @@ LIMITS = Limits()
 class Result:
     data: bytes
     problems: list[Row] = field(default_factory=list)
+    warnings: list[Row] = field(default_factory=list)
+    leafyReasons: dict[str, str] = field(default_factory=dict)
+    foliage: dict[str, dict[str, float]] = field(default_factory=dict)
+    scanReasons: Row = field(default_factory=dict)
     counts: dict[str, int] = field(default_factory=dict)
     fixedReasons: dict[str, str] = field(default_factory=dict)
     removed: dict[str, str] = field(default_factory=dict)
@@ -85,6 +118,15 @@ class Result:
     def passed(self) -> bool:
         return not self.problems
 
+    def metadata(self) -> Row:
+        return {
+            "fixedReasons": self.fixedReasons,
+            "leafyReasons": self.leafyReasons,
+            "scanReasons": self.scanReasons,
+            "foliage": self.foliage,
+            "removed": self.removed,
+        }
+
     def summary(self) -> str:
         status = (
             "Passed"
@@ -95,9 +137,16 @@ class Result:
         return f"{status} for {self.counts.get('objects', 0)} objects, gravity {self.gravity}. {detail}".strip()
 
     def issue(
-        self, kind: str, names: list[str], text: str, severity: float, **details: object
+        self,
+        kind: str,
+        names: list[str],
+        text: str,
+        severity: float,
+        *,
+        warning: bool = False,
+        **details: object,
     ) -> None:
-        self.problems.append(
+        (self.warnings if warning else self.problems).append(
             dict(
                 kind=kind,
                 objects=names,
@@ -114,6 +163,62 @@ def _reasons(result: Result, shell: str, nodes: dict[str, Row], history: set[str
 
     for name, node in nodes.items():
         extras = node["extras"]
+        if "leafy" in extras:
+            if not valid(extras["leafy"]):
+                result.issue(
+                    "reason",
+                    [name],
+                    f"{name} needs a nonempty leafy reason of at most {LIMITS.reasons} characters",
+                    1,
+                )
+            elif extras["class"].lower().replace("_", " ").replace("-", " ") not in {
+                "plant",
+                "plants",
+                "potted plant",
+                "houseplant",
+                "tree",
+                "trees",
+                "potted tree",
+                "flowers",
+                "flower",
+                "bouquet",
+                "wreath",
+                "wreaths",
+                "garland",
+                "garlands",
+                "fern",
+                "shrub",
+                "vine",
+                "foliage",
+            }:
+                result.issue(
+                    "reason",
+                    [name],
+                    f"{name} has class {extras['class']}, extras.leafy needs a plant class",
+                    1,
+                )
+            else:
+                result.leafyReasons[name] = extras["leafy"]
+        if "scanReason" in extras:
+            scan = extras["scanReason"]
+            if name == shell:
+                ok = (
+                    isinstance(scan, dict)
+                    and bool(scan)
+                    and all(side.strip() and valid(reason) for side, reason in scan.items())
+                )
+            else:
+                ok = valid(scan)
+            if ok:
+                result.scanReasons[name] = scan
+            else:
+                form = "a surface to reason map" if name == shell else "a reason"
+                result.issue(
+                    "reason",
+                    [name],
+                    f"{name} needs {form} in extras.scanReason, each reason nonempty and at most {LIMITS.reasons} characters",
+                    1,
+                )
         if "fixedReason" in extras:
             reason = extras["fixedReason"]
             if valid(reason):
@@ -207,7 +312,12 @@ def _gap(result: Result, name: str, gap: _shapes.Gap, transform: F, mesh: trimes
 
 
 def _room(
-    result: Result, cache: Path, history: set[str], embedded: bool, fallback: bool
+    result: Result,
+    cache: Path,
+    history: set[str],
+    embedded: bool,
+    fallback: bool,
+    depth: planes.Depth | None,
 ) -> tuple[trimesh.Trimesh, str, dict[str, Row], dict[str, list[trimesh.Trimesh]]]:
     edit = GlbEditor(result.data)
     raw = edit.doc["nodes"]
@@ -221,6 +331,7 @@ def _room(
         file_type="glb",
         process=False,
         skip_materials=True,
+        merge_primitives=True,
     )
     meshes = {
         n: graph.geometry[graph.graph[n][1]] for n in graph.graph.nodes_geometry if n in named
@@ -237,13 +348,30 @@ def _room(
     walls = meshes[shell].copy().apply_transform(graph.graph[shell][0])
     if not np.isfinite(walls.vertices).all() or not walls.area > 0:
         raise RoomError(f"{shell} needs at least one finite triangle")
+    if depth is not None:
+        world = {
+            n: meshes[n].copy().apply_transform(graph.graph[n][0]) for n in nodes if n != shell
+        }
+        planes.compare(
+            result,
+            depth,
+            {shell: walls, **world},
+            {n: v["extras"] for n, v in nodes.items()},
+            shell,
+            LIMITS,
+            {n: planes.materials(edit.doc, node, n == shell) for n, node in nodes.items()},
+        )
+        del world
     nodes.pop(shell)["extras"]["collision"] = "static"
     movable = sum(n["extras"]["movable"] for n in nodes.values())
     result.counts = {"objects": len(nodes), "movable": movable, "fixed": len(nodes) - movable}
     solids: dict[str, list[trimesh.Trimesh]] = {}
     if not embedded:
         cache.mkdir(exist_ok=True, parents=True)
+        if result.leafyReasons:
+            (cache / "leafy").mkdir(exist_ok=True)
 
+    cards: dict[str, trimesh.Trimesh] = {}
     building: dict[tuple[int, bytes], Lock] = {}
 
     def make(name: str) -> tuple[list[trimesh.Trimesh], _shapes.Gap]:
@@ -253,17 +381,33 @@ def _room(
         scale[scale == 0] = 0
         # linear = orthogonal (possibly mirrored) @ scale.
         down = np.linalg.solve(scale.T, -linear[1])
+        mesh = meshes[name]
+        leaves = None
+        if name in result.leafyReasons:
+            mesh, leaves = _leafy.split(mesh, scale, down, LIMITS)
         if not embedded:
             # Coalesce concurrent copies. Otherwise two workers can publish
             # different float32 origins for the very same translated solid.
-            mesh = meshes[name]
-            bucket = (
-                len(mesh.faces),
-                np.ptp(mesh.vertices, axis=0).round(LIMITS.precision - 1).tobytes(),
-            )
-            with building.setdefault(bucket, Lock()):
-                return _shapes.build(mesh, cache, scale, LIMITS, down)
-        visible = _repair.validate(meshes[name], LIMITS, scale, down)
+            parts: list[trimesh.Trimesh] = []
+            gap: _shapes.Gap = (0.0, "", np.zeros(3))
+            if mesh is not None:
+                bucket = (
+                    len(mesh.faces),
+                    np.ptp(mesh.vertices, axis=0).round(LIMITS.precision - 1).tobytes(),
+                )
+                with building.setdefault(bucket, Lock()):
+                    # Only strict parts use the disk cache. Recompute the crown
+                    # and coverage from the submitted leaves on every check.
+                    parts, gap = _shapes.build(
+                        mesh, cache / "leafy" if leaves is not None else cache, scale, LIMITS, down
+                    )
+            if leaves is not None:
+                crowns, result.foliage[name] = _leafy.crowns(leaves, scale, down, LIMITS, None)
+                if len(parts) + len(crowns) > LIMITS.pieces:
+                    raise _repair.ShapeError("too many collision parts, simplify the plant base")
+                parts.extend(crowns)
+                cards[name] = leaves.apply_transform(pose)
+            return parts, gap
         children = nodes[name]["extras"]["collision"]
         if not isinstance(children, list) or not children:
             raise _repair.ShapeError("zero convex children, rebuild collision")
@@ -280,7 +424,17 @@ def _room(
                     f"invalid {len(part.faces)}-face child {key}, rebuild collision"
                 )
             parts.append(part)
-        return parts, _shapes.measured(visible, parts, scale, LIMITS)
+        strict = parts
+        if leaves is not None:
+            crowns, result.foliage[name] = _leafy.crowns(leaves, scale, down, LIMITS, parts)
+            strict = parts[: -len(crowns)]
+            if bool(strict) != (mesh is not None):
+                raise _repair.ShapeError("wrong number of plant base collision children")
+            cards[name] = leaves.apply_transform(pose)
+        if mesh is None:
+            return parts, (0.0, "", np.zeros(3))
+        visible = _repair.validate(mesh, LIMITS, scale, down)
+        return parts, _shapes.measured(visible, strict, scale, LIMITS)
 
     with ThreadPoolExecutor(max_workers=LIMITS.workers) as pool:
         jobs = {n: pool.submit(make, n) for n in nodes}
@@ -321,6 +475,20 @@ def _room(
             solids[name] = [part.apply_transform(pose) for part in parts]
     if not embedded and all(np.isfinite(meshes[n].vertices).all() for n in nodes):
         result.data = edit.encode()
+    for name in nodes:
+        if name in cards and name in solids and not fallback:
+            for other, amount in _leafy.penetrations(
+                cards[name], walls, shell, solids, name, LIMITS
+            ).items():
+                if round(amount, LIMITS.precision) > LIMITS.leaf_warning:
+                    result.issue(
+                        "leaves",
+                        [name, other],
+                        f"{name} leaves extend {amount * 1000:.2f} mm into {other}",
+                        amount / LIMITS.leaf_warning,
+                        warning=True,
+                        mm=amount * 1000,
+                    )
     return walls, shell, nodes, solids
 
 
@@ -945,10 +1113,16 @@ def _settle(
     cache: Path,
     history: set[str],
     centres: dict[str, F],
+    depth: planes.Depth | None,
 ) -> Result:
     changes: dict[str, F] = {}
     supports: dict[str, str] = {}
-    blocked = {n for p in result.problems if p["kind"] in ("solid", "fit") for n in p["objects"]}
+    blocked = {
+        n
+        for p in result.problems
+        if p["kind"] in ("solid", "fit", "misplaced")
+        for n in p["objects"]
+    }
     for h in contacts.hits:
         if round(h.depth, LIMITS.precision) > LIMITS.reach:
             blocked.update((h.a, h.b))
@@ -1007,7 +1181,13 @@ def _settle(
             moves[name] = dict(_direction(delta), degrees=_angle(rotation))
         ends: dict[str, tuple[F, F]] = {}
         after = check(
-            data, cache, history=history, embedded=embedded, _ends=ends, all_problems=True
+            data,
+            cache,
+            history=history,
+            embedded=embedded,
+            depth=depth,
+            _ends=ends,
+            all_problems=True,
         )
         failed: set[str] = set()
         for problem in after.problems:
@@ -1019,7 +1199,7 @@ def _settle(
                 failed.update(problem["objects"])
         retry = False
         for name in failed:
-            if name in ends and attempt < LIMITS.rounds - 1:
+            if name not in blocked and name in ends and attempt < LIMITS.rounds - 1:
                 shift, turn = ends[name]
                 old, previous = poses.get(name, (np.zeros(3), np.eye(3)))
                 delta = old + shift
@@ -1045,6 +1225,7 @@ def check(
     cache: Path,
     *,
     history: Iterable[str] | None = None,
+    depth: planes.Depth | None = None,
     settle: bool = False,
     embedded: bool = False,
     whole: bool = False,
@@ -1064,7 +1245,7 @@ def check(
     try:
         if mj.mj_versionString() != LIMITS.engine:
             raise ValueError(f"install MuJoCo {LIMITS.engine} for this check")
-        walls, shell, nodes, solids = _room(result, cache, previous, embedded, fallback)
+        walls, shell, nodes, solids = _room(result, cache, previous, embedded, fallback, depth)
         if fallback:
             return result
         built = perf_counter()
@@ -1104,17 +1285,20 @@ def check(
         ready = perf_counter()
         result.timings["contacts"] = ready - built
         if settle:
-            result = _settle(result, contacts, movable, cache, previous, centres)
+            result = _settle(result, contacts, movable, cache, previous, centres, depth)
         elif whole and not embedded and result.passed:
             del walls, spec, patches, solids, nodes, contacts
-            return check(
+            warnings = result.warnings
+            result = check(
                 result.data,
                 cache,
                 history=previous,
+                # Only collision children changed. Visible planes already passed.
                 embedded=True,
                 whole=True,
-                all_problems=all_problems,
+                all_problems=True,
             )
+            result.warnings.extend(w for w in warnings if w["kind"] == "placement")
         elif not any(p["kind"] in ("solid", "fit", "overlap", "floating") for p in result.problems):
             if whole or _ends is not None:
                 _gravity(result, spec, patches, solids, movable, contacts, ends=_ends)
@@ -1150,7 +1334,9 @@ def check(
             1e6,
         )
     result.problems.sort(key=lambda p: -p["severity"])
+    result.warnings.sort(key=lambda p: -p["severity"])
     if not all_problems:
+        del result.warnings[LIMITS.reports :]
         result.omitted += max(0, len(result.problems) - LIMITS.reports)
         del result.problems[LIMITS.reports :]
     result.timings["total"] = perf_counter() - started

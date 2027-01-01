@@ -29,7 +29,8 @@ from model_ratchet import assess
 
 
 class Judge:
-    def __init__(self, private: Path, *, record: bool = True):
+    def __init__(self, private: Path, *, record: bool = True, solid: bool = False):
+        self.solid = solid
         self.record = record
         self.private = private
         self.cameras = frames(private)
@@ -42,7 +43,7 @@ class Judge:
         self.versions: list[Row] = []
 
     def propose(self, data: bytes) -> Row:
-        candidate = load_glb(data, final=True).geometry()
+        candidate = load_glb(data, final=True, solid=self.solid).geometry()
         regions: list[Row] = []
 
         def seen(
@@ -86,9 +87,11 @@ class Judge:
         return reply
 
 
-def serve(folder: Path, listener: socket.socket, out: Path | None = None) -> None:
+def serve(
+    folder: Path, listener: socket.socket, out: Path | None = None, *, solid: bool = False
+) -> None:
     archive = Archive(out) if out else None
-    judge_process = Judge(folder, record=out is None)
+    judge_process = Judge(folder, record=out is None, solid=solid)
     print("ready", flush=True)
     while True:
         conn, _ = listener.accept()
@@ -131,9 +134,9 @@ def judging(private: Path) -> Iterator[Path]:
 
 
 def monitored_judge(
-    private: Path, out: Path | None = None
+    private: Path, out: Path | None = None, *, solid: bool = False
 ) -> contextlib.AbstractContextManager[JudgeEndpoint]:
-    return service("judge", private, *([out] if out else []))
+    return service("solid-judge" if solid else "judge", private, *([out] if out else []))
 
 
 @contextmanager
@@ -177,6 +180,11 @@ if __name__ == "__main__":
     if name == "gate":
         from .gate import Gate
 
-        Gate(Path(args[0]), Path(args[1]), Path(args[2])).serve(sock)
+        Gate(Path(args[0]), Path(args[1]), Path(args[2]), Path(args[3])).serve(sock)
     else:
-        serve(Path(args[0]), sock, Path(args[1]) if len(args) > 1 else None)
+        serve(
+            Path(args[0]),
+            sock,
+            Path(args[1]) if len(args) > 1 else None,
+            solid=name == "solid-judge",
+        )

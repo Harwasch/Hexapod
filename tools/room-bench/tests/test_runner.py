@@ -1,5 +1,6 @@
 """No real login, service, model or Claude Code invocation in these tests."""
 
+import argparse
 import asyncio
 import base64
 import hashlib
@@ -208,7 +209,9 @@ def test_prompts(route: Route, without_drafts: bool, guided: bool) -> None:
         "Bash,Read,Write,Edit,Glob,Grep",
     ]
     flags = {"guided": True} if guided else {}
-    command = runner.invocation(route, 90, without_drafts=without_drafts, **flags)
+    command = runner.invocation(
+        route, 90, without_drafts=without_drafts, solid=False if route == "A" else None, **flags
+    )
     # SHA-256 of the complete 90-minute prompts at 18f71a46f.
     hashes = {
         ("A", False, False): "822c8a8146e41608e6b04459860b5955fc6c58bc46e543ce93c08784c2e91e4a",
@@ -346,8 +349,10 @@ def test_bad_expiry_refused_before_staging(
     assert not (tmp_path / "out").exists()
 
 
-@pytest.mark.parametrize("route", ["A", "C"])
-def test_builder_view(route: Route, room: Path, tmp_path: Path, fake: sandbox.Claude) -> None:
+@pytest.mark.parametrize(("route", "solid"), [("A", True), ("A", False), ("C", False)])
+def test_builder_view(
+    route: Route, solid: bool, room: Path, tmp_path: Path, fake: sandbox.Claude
+) -> None:
     # Inject origin-labelled names into the host input as well as the flag.
     source = room / "room.json"
     doc = json.loads(source.read_text())
@@ -358,15 +363,20 @@ def test_builder_view(route: Route, room: Path, tmp_path: Path, fake: sandbox.Cl
     job = prepare(room, tmp_path / "job", route)
     endpoint = tmp_path / "socket"
     endpoint.touch()
+    argv = runner.invocation(route, 90, solid=solid)
     args = sandbox.command(
         job,
         endpoint,
-        runner.invocation(route, 90),
+        argv,
+        solid=solid,
         https_socket=endpoint,
         claude=fake,
         deadline=100.0,
     )
     visible = args[args.index("--") + 1 :]
+    if solid:
+        # The fixed prompt names the intended use, independent of input origin.
+        visible[visible.index(argv[2])] = argv[2].replace("used in a physics simulator", "", 1)
     for i, arg in enumerate(args):
         if arg == "--setenv":
             visible.extend(args[i + 1 : i + 3])
@@ -431,7 +441,7 @@ def stub(monkeypatch: pytest.MonkeyPatch, fake: sandbox.Claude) -> sandbox.Claud
     """Exercise both real watchdogs without needing user namespaces on the test host."""
 
     @contextmanager
-    def judge(folder: Path, out: Path | None) -> Iterator[JudgeEndpoint]:
+    def judge(folder: Path, out: Path | None, *, solid: bool = False) -> Iterator[JudgeEndpoint]:
         yield folder / "unused.sock", lambda: None
 
     def launch(
@@ -608,7 +618,9 @@ Path("ready").touch()
 signal.pause()
 """,
     )
-    folder, info = asyncio.run(runner.run(room, route, minutes=10, out=tmp_path / "runs"))
+    folder, info = asyncio.run(
+        runner.run(room, route, solid=False, minutes=10, out=tmp_path / "runs")
+    )
     output = capfd.readouterr()
     assert "private-cli" not in output.out + output.err
     assert info["deadline"] and info["saved"] == "room.glb"
@@ -649,7 +661,7 @@ def test_content_free_failure(
     reason: str,
 ) -> None:
     script(stub, body)
-    folder, info = asyncio.run(runner.run(room, "A", out=tmp_path / "runs"))
+    folder, info = asyncio.run(runner.run(room, "A", solid=False, out=tmp_path / "runs"))
     output = capfd.readouterr()
     saved = (folder / "room.json").read_text()
     assert "private-cli" not in saved + output.out + output.err
@@ -673,7 +685,7 @@ signal.pause()
 """,
     )
     out = tmp_path / "runs"
-    first, info = asyncio.run(runner.run(room, "A", minutes=6, out=out))
+    first, info = asyncio.run(runner.run(room, "A", solid=False, minutes=6, out=out))
     assert info["deadline"] and info["saved"] == "scan-fallback"
     report = json.loads((first / "room.json").read_bytes())
     # Prove the ignoring child really started before the host cutoff.
@@ -686,7 +698,7 @@ signal.pause()
     data = (first / "room.glb").read_bytes()
     load_glb(data, final=True)
     script(controlled_clock, 'Path("room.glb").write_bytes(data)')
-    second, info = asyncio.run(runner.run(room, "A", out=out))
+    second, info = asyncio.run(runner.run(room, "A", solid=False, out=out))
     assert first != second and (first / "room.glb").read_bytes() == data
     assert not info["deadline"] and info["exitCode"] == 0 and info["minutes"] == 90
     assert (second / "room.glb").read_bytes() == scene_bytes()
@@ -705,7 +717,7 @@ def test_judge_exit(
     service: str,
 ) -> None:
     @contextmanager
-    def judge(private: Path, out: Path | None) -> Iterator[JudgeEndpoint]:
+    def judge(private: Path, out: Path | None, *, solid: bool = False) -> Iterator[JudgeEndpoint]:
         with subprocess.Popen([sys.executable, "-c", "import signal; signal.pause()"]) as process:
             try:
                 pid = private / "pid"
@@ -719,7 +731,9 @@ def test_judge_exit(
         monkeypatch.setattr(runner, "monitored_judge", judge)
     else:
         monkeypatch.setattr(
-            runner, "service", lambda name, out, cache, endpoint: judge(endpoint.parent, None)
+            runner,
+            "service",
+            lambda name, out, cache, endpoint, training: judge(endpoint.parent, None),
         )
     marker = tmp_path / "running"
     script(
@@ -743,6 +757,8 @@ if {mid_build!r}:
     monkeypatch.setattr(sys, "argv", ["runner", "--route", "A", str(room), "--out", str(tmp_path)])
     if service == "gate":
         sys.argv.append("--solid")
+    else:
+        sys.argv.append("--no-solid")
     assert runner.main() == int(mid_build)
     info = json.loads(capsys.readouterr().out)
     folder = Path(info.pop("output"))
@@ -821,7 +837,7 @@ def test_staged_job(
         return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
     @contextmanager
-    def judge(private: Path, out: Path | None) -> Iterator[JudgeEndpoint]:
+    def judge(private: Path, out: Path | None, *, solid: bool = False) -> Iterator[JudgeEndpoint]:
         root = private.parent
         actual = files(root)
         (backup,) = root.glob("*.glb")
@@ -851,7 +867,7 @@ def test_staged_job(
         for module in (runner, inputs, model):
             guards.setattr(module, "load_glb", premature)
         guards.setattr(inputs, "decode", premature)
-        folder, info = asyncio.run(runner.run(Path("simulated"), route, guided=guided))
+        folder, info = asyncio.run(runner.run(Path("simulated"), route, guided=guided, solid=False))
     assert info["saved"] == ("room.glb" if guided else "scan-fallback")
     assert (folder / "room.glb").read_bytes() == (scene_bytes() if guided else fallback)
 
@@ -951,7 +967,7 @@ def test_fake_traceback(
     capfd: pytest.CaptureFixture[str],
 ) -> None:
     script(stub, 'raise AssertionError("synthetic inner failure")')
-    folder, info = asyncio.run(runner.run(room, "A", out=tmp_path / "runs"))
+    folder, info = asyncio.run(runner.run(room, "A", solid=False, out=tmp_path / "runs"))
     assert info["exitCode"] == 1
     captured = capfd.readouterr()
     assert "Traceback" in captured.err and "AssertionError: synthetic inner failure" in captured.err
@@ -1037,7 +1053,7 @@ assert result["kept"],result
 Path("room.glb").write_bytes(b"unfinished")
 """,
     )
-    folder, info = asyncio.run(runner.run(room, "A", out=tmp_path / "runs"))
+    folder, info = asyncio.run(runner.run(room, "A", solid=False, out=tmp_path / "runs"))
     assert info["exitCode"] == 0 and info["saved"] == "version-1.glb", info
     report = json.loads((folder / "room.json").read_text())
     assert report["versions"][0]["kept"] and report["tools"][0]["tool"] == "propose"
@@ -1140,7 +1156,14 @@ else:
     )
     login = stub.credentials.read_bytes()
     folder, info = asyncio.run(
-        runner.run(room, route, minutes=10, out=tmp_path / "runs", without_drafts=without_drafts)
+        runner.run(
+            room,
+            route,
+            solid=False,
+            minutes=10,
+            out=tmp_path / "runs",
+            without_drafts=without_drafts,
+        )
     )
     assert info["stopReason"] == "short-rounds" and info["exitCode"] == 0
     assert info["rounds"] == [{"seconds": n, "exitCode": 0} for n in durations]
@@ -1225,7 +1248,9 @@ Path("room.glb").write_bytes(data)
 sys.exit(codes[i])
 """,
     )
-    folder, info = asyncio.run(runner.run(room, "A", minutes=minutes, out=tmp_path / "runs"))
+    folder, info = asyncio.run(
+        runner.run(room, "A", solid=False, minutes=minutes, out=tmp_path / "runs")
+    )
     assert info["rounds"] == [{"seconds": 60, "exitCode": c} for c in codes]
     assert info["stopReason"] == reason and info["exitCode"] == codes[-1]
     assert info["failureReason"] == ("builder exited 7 before deadline" if codes[-1] else None)
@@ -1325,8 +1350,10 @@ def test_solid_run(
     script(stub, f'Path("room.glb").write_bytes({last!r})')
 
     @contextmanager
-    def service(name: str, out: Path, cache: Path, endpoint: Path) -> Iterator[JudgeEndpoint]:
-        gate = Gate(out, cache, endpoint)
+    def service(
+        name: str, out: Path, cache: Path, endpoint: Path, training: Path
+    ) -> Iterator[JudgeEndpoint]:
+        gate = Gate(out, cache, endpoint, training)
         if passed:
             monkeypatch.setattr(
                 gate, "ask", lambda path: {"kept": True, "before": {}, "score": {}, "worst": []}
@@ -1350,7 +1377,9 @@ def test_solid_run(
     assert info["failureReason"] is None and (folder / "last.glb").read_bytes() == last
     assert report["run"] == info and report["run"]["limits"]["turn"] == 5
     assert report["versions"][-1]["solid"] == "failed"
-    assert (folder / "last.glb").samefile(folder / report["versions"][-1]["proposal"])
+    assert (folder / "last.glb").samefile(
+        folder / report["versions"][-1 if passed else -2]["proposal"]
+    )
     if passed:
         assert info["solid"] == "passed" and info["saved"] == "version-2.glb"
         assert info["fixedReasons"] == {"first": "mounted"} and info["removed"] == {
@@ -1358,7 +1387,7 @@ def test_solid_run(
         }
         assert info["movable"] == 0 and info["fixed"] == 1
         row = report["versions"][1]
-        assert row["solid"] == "passed" and row["judge"] == "not scored" and "score" not in row
+        assert row["solid"] == "passed" and row["unscoredReason"] and "score" not in row
     else:
         assert info["saved"] == "room.glb" and info["solid"] == "failed" and info["movable"] == 2
         assert all(row["collision"] for row in saved.rows)
@@ -1459,7 +1488,7 @@ from pathlib import Path
 from room_bench import runner,sandbox
 sandbox.Claude.installed=staticmethod(lambda: sandbox.Claude(Path({str(fake.executable)!r}),Path({str(fake.credentials)!r})))
 @contextlib.contextmanager
-def stalled(private,out):
+def stalled(private,out,*,solid=False):
     with socket.socket(socket.AF_UNIX) as sock:
         endpoint=private/"s"
         sock.bind(str(endpoint))
@@ -1514,7 +1543,9 @@ def test_check_without_gate(
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("ROOM_GATE", str(tmp_path / "missing"))
-    monkeypatch.setattr(scores, "check", lambda *args: {"training": 4, "metrics": {"lpips": 0.2}})
+    monkeypatch.setattr(
+        scores, "check", lambda *args, **kwargs: {"training": 4, "metrics": {"lpips": 0.2}}
+    )
     monkeypatch.setattr(sys, "argv", ["room-bench", "check"])
     Path("room.glb").write_bytes(scene_bytes())
     assert client.main() == 0
@@ -1537,3 +1568,219 @@ def test_solid_mounts(tmp_path: Path, room: Path) -> None:
             for i, opt in enumerate(args)
             if opt == "--ro-bind"
         )
+
+
+@pytest.mark.parametrize("flag", ["", "--solid", "--no-solid"])
+def test_default_a(
+    room: Path, tmp_path: Path, stub: sandbox.Claude, monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "runner",
+            "--route",
+            "A",
+            str(room),
+            "--out",
+            str(tmp_path),
+            "--minutes",
+            "2",
+            *([flag] if flag else []),
+        ],
+    )
+    assert runner.main() == 1
+    report = json.loads(next(tmp_path.glob("A-*/room.json")).read_text())
+    assert ("solid" in report["run"]) == (flag != "--no-solid")
+    assert runner.invocation("A", 90)[2] == BASE_PROMPT + runner.SOLID
+    assert "extras.leafy" in runner.SOLID and "extras.scanReason" in runner.SOLID
+    assert (
+        "Fill areas no photo shows with the object's own colour, never flat grey." in runner.SOLID
+    )
+
+
+@pytest.mark.parametrize("state", ["pending", "inflight", "done", "dead", "slow", "fallback"])
+def test_late_score(
+    room: Path, tmp_path: Path, stub: sandbox.Claude, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    calls = []
+    score = {"kept": False, "before": {"psnr": 30}, "score": {"psnr": 25}, "worst": []}
+    started = threading.Event()
+    release = threading.Event()
+    host: Gate
+    worker = None
+
+    @contextmanager
+    def service(
+        name: str, out: Path, cache: Path, endpoint: Path, training: Path
+    ) -> Iterator[JudgeEndpoint]:
+        nonlocal host
+        host = Gate(out, cache, endpoint, training)
+        yield endpoint, lambda: None
+        if worker:
+            worker.join(2)
+            assert not worker.is_alive()
+
+    def ask(self: Gate, path: Path) -> model.Row:
+        calls.append(path.read_bytes())
+        started.set()
+        assert release.wait(2)
+        return score.copy()
+
+    async def late(endpoint: Path, data: bytes) -> model.Row:
+        calls.append(data)
+        if state == "slow":
+            await asyncio.sleep(5)
+        return score.copy()
+
+    async def end(job: Session, *args: Any, **kwargs: Any) -> tuple[int, float, runner.Progress]:
+        nonlocal worker
+        assert kwargs["gate"]
+        data = draft(a=box())
+        if state == "pending":
+            from test_leafy import marked, plant
+
+            edit = model.GlbEditor(marked(plant()))
+            next(n for n in edit.doc["nodes"] if n.get("name") == "green")["extras"][
+                "scanReason"
+            ] = "Moved"
+            data = edit.encode()
+            # Builder-owned files and tool records cannot supply a judge result.
+            (job.work / "proposals.jsonl").write_text('{"kept":true,"score":{"psnr":99}}')
+            (job.work.parent / "logs/tools.jsonl").write_text(
+                '{"tool":"propose","result":{"score":{"psnr":99}}}'
+            )
+        if state == "done":
+            from measure_planes import face, views
+
+            from room_bench.planes import Depth
+
+            host.depth = Depth(views("floor")[:2])
+            data = draft(shell=face("floor", 0.1))
+        if state == "fallback":
+            (job.work / "room.glb").write_bytes(data)
+        else:
+            _, _, row = host.evaluate(b"P", data)
+            assert row and row["kept"]
+            if state == "inflight":
+                worker = threading.Thread(target=host.score, args=(row,))
+                worker.start()
+                assert started.wait(2)
+                asyncio.get_running_loop().call_later(0.05, release.set)
+            if state == "done":
+                release.set()
+                host.score(row)
+            host.evaluate(b"P", draft(a=box(y=0.1)))
+        return 124, 456.0, runner.Progress(stop=bridge.Stop.DEADLINE)
+
+    monkeypatch.setattr(runner, "service", service)
+    monkeypatch.setattr(runner, "execute", end)
+    monkeypatch.setattr(
+        runner,
+        "monitored_judge",
+        lambda *args, **kwargs: nullcontext((tmp_path, lambda: 1 if state == "dead" else None)),
+    )
+    monkeypatch.setattr(Gate, "ask", ask)
+    monkeypatch.setattr(runner, "late_request", late, raising=False)
+    monkeypatch.setattr(runner, "LATE_SECONDS", 0.5, raising=False)
+    folder, info = asyncio.run(runner.run(room, "A", out=tmp_path))
+    report = json.loads((folder / "room.json").read_bytes())
+    rows = runner.records(folder / "proposals.jsonl")
+    assert report["seconds"] == 456 and info["deadline"]
+    if state == "pending":
+        assert info["leafyReasons"] == rows[0]["leafyReasons"] == {"green": "Open leaves"}
+        assert info["scanReasons"] == rows[0]["scanReasons"] == {"green": "Moved"}
+        assert info["foliage"] == rows[0]["foliage"]
+    assert rows == report["versions"] and len(rows) == (1 if state == "fallback" else 2)
+    assert calls == ([] if state == "dead" else [(folder / "room.glb").read_bytes()])
+    if state == "done":
+        (warning,) = rows[0]["warnings"]
+        assert warning["kind"] == "placement" and warning["surface"] == "floor"
+    if state in ("slow", "dead"):
+        assert "score" not in rows[0] and rows[0]["unscoredReason"] == info["unscoredReason"]
+    else:
+        assert rows[0]["score"] == score["score"] and rows[0]["judge"] == "refused"
+        assert rows[0].get("scoredLate", False) == (state != "done")
+
+
+@pytest.mark.parametrize(
+    "route,guided,solid",
+    [("C", False, False), ("C", True, False), ("A", False, False), ("A", False, True)],
+)
+def test_primitive_policy(
+    room: Path,
+    tmp_path: Path,
+    stub: sandbox.Claude,
+    monkeypatch: pytest.MonkeyPatch,
+    route: Route,
+    guided: bool,
+    solid: bool,
+) -> None:
+    from test_planes import multi_primitive_shell
+
+    from room_bench import judging, scores
+
+    edit = multi_primitive_shell()
+    next(n for n in edit.doc["nodes"] if "mesh" in n)["extras"]["collision"] = "static"
+    data = edit.encode()
+    error = "^expected one mesh per unique named node$"
+    monkeypatch.setattr(scores, "distance", lambda: lambda a, b: 0.1)
+    monkeypatch.setattr(judging, "distance", scores.distance)
+    judge: judging.Judge
+    gate: Gate
+
+    @contextmanager
+    def monitored(
+        private: Path, out: Path | None, *, solid: bool = False
+    ) -> Iterator[JudgeEndpoint]:
+        nonlocal judge
+        judge = judging.Judge(private, record=False, solid=solid)
+        yield private / "unused.sock", lambda: None
+
+    @contextmanager
+    def service(
+        name: str, out: Path, cache: Path, endpoint: Path, training: Path
+    ) -> Iterator[JudgeEndpoint]:
+        nonlocal gate
+        gate = Gate(out, cache, endpoint, training)
+        monkeypatch.setattr(gate, "ask", lambda path: judge.propose(path.read_bytes()))
+        yield endpoint, lambda: None
+
+    async def build_room(
+        job: Session, *args: Any, **kwargs: Any
+    ) -> tuple[int, float, runner.Progress]:
+        path = job.work / "room.glb"
+        path.write_bytes(data)
+        monkeypatch.setattr(client, "TRAINING", job.training)
+        request_args = argparse.Namespace(tool="check", model=path, out=job.work / "pairs")
+        if solid:
+            monkeypatch.setenv("ROOM_GATE", str(job.work / "missing.sock"))
+            assert "psnr" in client.evaluate(request_args)["metrics"]
+            for command in (b"C", b"S"):
+                assert gate.evaluate(command, data)[0]["solid"].startswith(("Passed", "passed"))
+            reply, _, row = gate.evaluate(b"P", data)
+            assert row and row["kept"], reply
+            assert "psnr" in gate.score(row)["score"]
+        else:
+            monkeypatch.delenv("ROOM_GATE", raising=False)
+            with pytest.raises(model.RoomError, match=error):
+                judge.propose(data)
+            with pytest.raises(model.RoomError, match=error):
+                client.evaluate(request_args)
+        return 0, 1.0, runner.Progress()
+
+    monkeypatch.setattr(runner, "monitored_judge", monitored)
+    monkeypatch.setattr(runner, "service", service)
+    monkeypatch.setattr(runner, "execute", build_room)
+    folder, info = asyncio.run(runner.run(room, route, out=tmp_path, solid=solid, guided=guided))
+    assert info["lastValid"] == solid
+    if solid:
+        report = json.loads((folder / "room.json").read_bytes())
+        assert info["saved"] == report["versions"][0]["file"]
+        assert "psnr" in report["versions"][0]["score"]
+        assert (folder / "room.glb").read_bytes() == (folder / info["saved"]).read_bytes()
+        assert len(report["objects"]) == 1
+    else:
+        assert info["saved"] == "scan-fallback"
+        with pytest.raises(model.RoomError, match=error):
+            model.write_room(tmp_path / "refused", data, seconds=0, log=[], versions=[])
