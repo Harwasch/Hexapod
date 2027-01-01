@@ -129,7 +129,7 @@ test("an undecodable cached model falls through to the photo and then the icon",
       Promise.resolve({
         match: () =>
           Promise.resolve(
-            new Response("broken", { headers: { "x-version": "8", "x-format": "still-3" } }),
+            new Response("broken", { headers: { "x-version": "8", "x-format": "still-4" } }),
           ),
         delete: discard,
       }),
@@ -153,7 +153,7 @@ test("a poorly coloured scan yields to the photo and survives an unavailable pho
         match: () =>
           Promise.resolve(
             new Response("mesh", {
-              headers: { "x-version": "8", "x-format": "still-3", "x-weak": "1" },
+              headers: { "x-version": "8", "x-format": "still-4", "x-weak": "1" },
             }),
           ),
       }),
@@ -190,7 +190,7 @@ test("an old model stays visible through recording and decoding its replacement"
   let revision = 8;
   const match = vi.fn(() =>
     Promise.resolve(
-      new Response("model", { headers: { "x-version": String(revision), "x-format": "still-3" } }),
+      new Response("model", { headers: { "x-version": String(revision), "x-format": "still-4" } }),
     ),
   );
   vi.stubGlobal("caches", {

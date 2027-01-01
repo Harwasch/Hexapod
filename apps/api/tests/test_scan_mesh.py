@@ -719,7 +719,7 @@ def test_compare_reads_only_the_most_recent_scans_within_its_budget(
     read: list[list[uuid.UUID]] = []
     solved: list[int] = []
 
-    def views(_db: Session, _place: uuid.UUID, chosen: list[SceneScan], _now: Any) -> Any:
+    def views(_db: Session, _place: uuid.UUID, chosen: list[SceneScan], *_: Any) -> Any:
         read.append([x.id for x in chosen])
         return {x.id: [object()] for x in chosen}
 
@@ -751,7 +751,7 @@ def test_one_scan_cannot_use_up_the_time_of_the_others(
         clock[0] = deadline + 0.01  # a comparison stops just after its time is up
 
     monkeypatch.setattr(
-        place_graph, "scan_views", lambda _db, _p, chosen, _n: {x.id: [object()] for x in chosen}
+        place_graph, "scan_views", lambda _db, _p, chosen, *_: {x.id: [object()] for x in chosen}
     )
     monkeypatch.setattr(place_graph, "vocabulary", lambda _v: (None, None))
     monkeypatch.setattr(place_graph, "describe", lambda *_: np.ones(1))
@@ -1081,7 +1081,7 @@ def test_a_scan_moved_during_compare_drops_its_candidate(
 
     monkeypatch.setattr(place_graph, "place_scans", move_then_read)
     monkeypatch.setattr(
-        place_graph, "scan_views", lambda _db, _p, chosen, _n: {x.id: [object()] for x in chosen}
+        place_graph, "scan_views", lambda _db, _p, chosen, *_: {x.id: [object()] for x in chosen}
     )
     monkeypatch.setattr(place_graph, "vocabulary", lambda _v: (None, None))
     monkeypatch.setattr(place_graph, "describe", lambda *_: np.ones(1))

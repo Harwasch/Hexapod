@@ -47,7 +47,8 @@ class View:
     surface: Array
 
     @classmethod
-    def read(cls, pose: list[float], patch: bytes) -> "View":
+    def read(cls, pose: list[float], patch: bytes, lens: dict[str, Any] | None = None) -> "View":
+        """`lens`: the finished build's, in the same pixels, instead of the phone's own."""
         if (
             len(patch) < 24
             or max(map(abs, pose)) > 2000
@@ -84,7 +85,11 @@ class View:
         transform = matrix(pose)
 
         def lift(uv: Array, z: Array) -> Array:
-            local = np.column_stack(((uv[:, 0] - cx) * z / fx, (cy - uv[:, 1]) * z / fy, -z))
+            if lens is None:
+                local = np.column_stack(((uv[:, 0] - cx) * z / fx, (cy - uv[:, 1]) * z / fy, -z))
+            else:
+                x, y = rays(lens, uv).T
+                local = np.column_stack((x * z, -y * z, -z))
             return apply(transform, local)
 
         y, x = np.nonzero((depth >= 0.15) & (depth <= 10))
@@ -110,6 +115,17 @@ class View:
         ).ravel()
         valid &= (z >= 0.15) & (z <= 10) & (np.ptp(corners, axis=0) < 0.05 * z)
         return cls(pose, patch, lift(uv[valid], z[valid]), desc[valid], surface)
+
+
+def rays(lens: dict[str, Any], uv: Array) -> Array:
+    """Where each image point (0 to 1) looks: right and down per metre ahead, undistorted."""
+    p = lens["params"]
+    k = np.array([[p["fx"], 0, p["cx"]], [0, p["fy"], p["cy"]], [0, 0, 1]], float)
+    bend = np.array([p.get(name, 0.0) for name in ("k1", "k2", "p1", "p2")], float)
+    pixels = (uv * [lens["width"], lens["height"]]).astype(float).reshape(-1, 1, 2)
+    if not len(pixels):
+        return np.empty((0, 2))
+    return np.asarray(cv2.undistortPoints(pixels, k, bend)).reshape(-1, 2)
 
 
 def tilt_deg(transform: Array) -> float:
