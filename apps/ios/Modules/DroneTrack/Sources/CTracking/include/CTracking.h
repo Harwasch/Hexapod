@@ -52,6 +52,13 @@ typedef struct {
 DTField dt_field(DTState *, DTLens, const uint8_t *, double, DTPose, double, double, double,
                  float *, int, int);
 double dt_floor(const DTState *);
+// How far to trust a view that did not move since the one before. Fixes
+// after `suspect` may all repeat it. In the meantime the drone can have
+// gone `hidden` metres and be moving at `speed` m/s.
+typedef struct {
+  double suspect, hidden, speed;
+} DTStill;
+DTStill dt_still(const DTState *, double);
 int dt_confirming(const DTState *);
 void dt_commit(DTState *, double, double, int);
 double dt_projected_bound(const DTState *, double, double);

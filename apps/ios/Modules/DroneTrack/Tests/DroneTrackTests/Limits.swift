@@ -77,6 +77,115 @@ private func beyond(_ tracker: isolated DroneTracker, _ late: Double) throws {
   #expect(own >= 5)
 }
 
+private enum Feed {
+  case absent, stale, moving, still
+}
+
+// The same view again under fresh sensor noise. Only packets that say the
+// drone stands still can make it count.
+@Test func aNoisyCopyIsNoNewView() async throws {
+  for feed in [Feed.absent, .stale, .moving, .still] {
+    try await copies(DroneTracker(), feed)
+  }
+}
+
+private func copies(_ tracker: isolated DroneTracker, _ feed: Feed) throws {
+  let key = Room.view(Room.pose(), 0)
+  try tracker.begin(scan: Room.scan([key]), profile: Room.profile)
+  var seed: UInt64 = 3
+  for n in 0...12 {
+    var frame = Noise.add(key.picture, &seed)
+    frame.time = 1 + Double(n) / 10
+    let heard = feed == .stale ? 0 : n
+    let packet = Telemetry(
+      receivedAt: 0.97 + Double(heard) / 10, flight: .flying, height: 1.3,
+      velocity: feed == .moving && n > 0 ? [0.5, 0, 0] : .zero, attitude: .zero, gimbalPitch: 0,
+      sourceOrder: UInt64(heard + 1))
+    let result = tracker.track(frame, telemetry: feed == .absent ? nil : packet)
+    if n == 0 {
+      try #require(result.usableLock)
+    } else if feed == .still {
+      #expect(result.usableLock, "picture \(n)")
+    } else if result.usableLock {
+      // A packet lost on the way may leave a short doubt, never a lower limit.
+      let time = Double(n) / 10 + 0.085
+      #expect(feed == .stale && n < 3, "\(feed), picture \(n)")
+      #expect(result.positionBound(age: 0) >= 1.6 * time * time)
+      #expect(3 * result.velocityError >= 3.2 * time)
+    }
+  }
+}
+
+// Three copies of one picture are one vote, not three.
+@Test func copiesCannotConfirmAReturn() async throws {
+  for copied in [false, true] { try await comeBack(DroneTracker(), copied) }
+}
+
+private func comeBack(_ tracker: isolated DroneTracker, _ copied: Bool) throws {
+  let key = Room.view(Room.pose(), 0)
+  try tracker.begin(scan: Room.scan([key]), profile: Room.profile)
+  var seed: UInt64 = 7
+  var locks = 0
+  for n in 0..<24 {
+    let time = 1 + Double(n) / 10
+    var frame = Room.view(Room.pose(copied && n > 10 ? 0.04 : 0.002 * Double(n % 5)), time).picture
+    if (1...10).contains(n) { frame.luma = .init(repeating: 10, count: frame.luma.count) }
+    let result = tracker.track(Noise.add(frame, &seed), telemetry: nil)
+    if n == 0 { try #require(result.usableLock) }
+    if n > 10 && result.usableLock { locks += 1 }
+  }
+  #expect(copied ? locks == 0 : locks > 0)
+}
+
+// The picture hangs for `gap` seconds while the drone brakes, turns round
+// and leaves at 3.2 m/s2. Packets go on, or hang as well.
+@Test func aFrozenViewStaysWithinItsLimits() async throws {
+  for gap in [0.2, 0.3, 0.5, 0.8] {
+    for stale in [false, true] { try await hang(DroneTracker(), gap, stale) }
+  }
+}
+
+private func hang(_ tracker: isolated DroneTracker, _ gap: Double, _ stale: Bool) throws {
+  let keys = (0..<8).map { Room.view(Room.pose(0.05 * Double($0)), Double($0)) }
+  try tracker.begin(scan: Room.scan(keys), profile: Room.profile)
+  let start = 3.0
+  let top = min(1.6 * gap, 0.9)
+  func speed(_ t: Double) -> Double {
+    let u = t - start
+    return u < -top / 2 ? 0 : u < 0 ? -2 * u - top : u < gap ? 2 * top * u / gap - top : top
+  }
+  var seed: UInt64 = 21
+  var x = 0.0
+  var held: CameraFrame?
+  var packet: Telemetry?
+  var locks = 0
+  for n in 0..<Int(((start + gap - 1) * 10).rounded()) + 5 {
+    let t = 1 + Double(n) / 10
+    let hung = t > start + 0.01 && t < start + gap - 0.01
+    if !hung { held = Room.view(Room.pose(x), t).picture }
+    var frame = try #require(held)
+    frame.time = t
+    if !hung || !stale {
+      packet = Telemetry(
+        receivedAt: t - 0.03, flight: .flying, height: 1.3,
+        velocity: [(speed(t - 0.085) * 10).rounded() / 10, 0, 0], attitude: .zero, gimbalPitch: 0,
+        sourceOrder: UInt64(n + 1))
+    }
+    let result = tracker.track(Noise.add(frame, &seed), telemetry: packet)
+    if result.usableLock, let body = result.body {
+      if !hung { locks += 1 }
+      let error = distance(body.position - Room.pose(x).position)
+      #expect(error <= result.positionBound(age: 0), "gap \(gap), at \(t)")
+      if t > start + 0.01, t < start + gap + 0.05, let velocity = result.velocity {
+        #expect(
+          distance(velocity - [speed(t), 0, 0]) <= 3 * result.velocityError, "gap \(gap), at \(t)")
+      }
+    }
+    for j in 0..<100 { x += speed(t + Double(j) / 1000) / 1000 }
+  }
+  #expect(locks > 15)
+}
+
 enum Noise {
   static func add(_ original: CameraFrame, _ seed: inout UInt64) -> CameraFrame {
     var frame = original

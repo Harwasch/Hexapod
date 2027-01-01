@@ -275,6 +275,8 @@ public actor DroneTracker: DroneTracking {
     let h = 36
     var map = [Float](repeating: 0, count: w * h)
     let fit = dt_track(engine.handle, lens, frame.luma, t, prior, &map, Int32(w), Int32(h))
+    let still = dt_still(engine.handle, t)
+    speedFixes.removeAll { $0.time > still.suspect }
     let p = fit.pose
     var camera = Pose(position: [p.p.x, p.p.y, p.p.z], rotation: [p.x, p.y, p.z, p.w])
     guard fit.support > 0, camera.checked != nil, fit.error.isFinite else {
@@ -371,6 +373,10 @@ public actor DroneTracker: DroneTracking {
     // timing again to the inherited term on every picture would charge
     // the same jitter hundreds of times. A local fit cannot reduce it.
     result.error = max(result.error, dt_floor(engine.handle))
+    // The same view again measures nothing new. Charge what the drone can
+    // have done behind it, and never let waiting lower the last limit.
+    result.error = hypot(result.error, still.hidden / 3)
+    if still.speed > 0, let old = lastAccepted { result.error = max(result.error, old.error) }
     result.confidence = min(result.confidence, 0.05 / result.error)
     if result.confidence <= 0.5 { result.state = .weak }
     dt_commit(engine.handle, t, result.error, result.usableLock ? 1 : 0)
@@ -404,8 +410,11 @@ public actor DroneTracker: DroneTracking {
         }
         result.velocityError = max(result.velocityError, radius / 3)
       }
-      if speedFixes.count == 8 { speedFixes.removeFirst() }
-      speedFixes.append((t, position))
+      result.velocityError = max(result.velocityError, still.speed / 3)
+      if still.speed == 0 {
+        if speedFixes.count == 8 { speedFixes.removeFirst() }
+        speedFixes.append((t, position))
+      }
     }
     acquired = true
     lastAccepted = result

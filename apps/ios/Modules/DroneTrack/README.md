@@ -81,6 +81,13 @@ depth and a position bound per view. These are the limits used for start.
   depends heavily on the speed integral. Distance increases uncertainty,
   especially with little travel between metric anchors. A speed sample
   alone cannot establish lock.
+- A packet does not say when its speed was measured. Every pose that speed
+  readings helped to place adds the largest displacement a delay of up to
+  0.375 s can hide. Above an error of 0.1 m the lock is refused.
+- A view that moved less than 0.1 pixels since the last one counts only
+  while fresh packets say that the drone stands still. Otherwise it is
+  passed over. A freeze that begins while late packets still read zero
+  cannot be told from a hover.
 - Velocity, altitude and gimbal are optional. Arrival age, physical bounds
   and visual consistency gate their use. The drone's yaw is never world yaw.
 - Depth is sparse. A patch must have texture, a unique peak along its

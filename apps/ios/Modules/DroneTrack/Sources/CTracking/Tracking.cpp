@@ -4,6 +4,7 @@
 #include "Pivot.hpp"
 #include "Refind.hpp"
 #include "Search.hpp"
+#include "Still.hpp"
 #include "Survey.hpp"
 using namespace vision;
 
@@ -40,6 +41,7 @@ struct DTState {
   bool fixed = false;
   double lag = 0;
   std::deque<Sighting> path;
+  Stillness still;
   // The fix was found without the speed readings' prediction.
   bool proved = false;
 };
@@ -594,6 +596,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   s->creditTime = time;
   s->usablePicture = false;
   Image frame(l, y);
+  s->still.listen(prior, time);
   s->refind.assisted = false;
   s->refind.advance(prior, time);
   if (s->last && (time - s->last->time > 0.4 || time - s->last->time < 0.001))
@@ -629,6 +632,13 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
     return {};
   }
   s->previous = frame.pixels;
+  // Fresh noise does not make an old view a new one. Pass over it as if
+  // it had not come, and forget any copy that was taken for a new view.
+  if (s->still.see(frame, prior, time) == Stillness::frozen) {
+    if (s->last && s->last->time > s->still.suspect)
+      loseTracks(s);
+    return {};
+  }
   s->usablePicture = true;
   double error = 0;
   auto fit = update(*s, frame, time, error, guess);
@@ -776,7 +786,9 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   bool confirming = !prior.grounded && (s->refind.assisted || s->refind.needed(time)) &&
                     (!s->last || s->refind.confirming);
   bool hold = confirming;
-  if (confirming && !s->ephemeral && !s->mapped && s->drift == 0) {
+  // While its calm packet ages, a still view is no new vote.
+  if (confirming && s->still.verdict != Stillness::waiting && !s->ephemeral && !s->mapped &&
+      s->drift == 0) {
     double unused = 0;
     auto fixed = anchor(*s, frame, fit.pose, unused);
     bool unique =
@@ -886,6 +898,9 @@ double dt_floor(const DTState *s) {
   for (auto &m : s->last->points)
     sigma = std::max(sigma, m.poseSigma);
   return sigma;
+}
+DTStill dt_still(const DTState *s, double time) {
+  return {s->still.suspect, s->still.hidden(time), s->still.rush(time)};
 }
 int dt_confirming(const DTState *s) { return s->refind.confirming; }
 void dt_commit(DTState *s, double time, double sigma, int trusted) {
