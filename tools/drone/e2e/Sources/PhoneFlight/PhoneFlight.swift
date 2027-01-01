@@ -74,6 +74,8 @@ final class Rig: @unchecked Sendable {
     let surface: Double?
     let last: String
     let truncated: Bool
+    /// Pictures the decoder got without the one they build on.
+    let brokenPictures: Int
     /// The app's own word at the end.
     let stage: String
   }
@@ -167,11 +169,12 @@ final class Rig: @unchecked Sendable {
       try? await time.pause(.milliseconds(10), .world)
       step += 1
       await aircraft.step()
-      guard step % Self.picture == 0, let sent = camera.expose(aircraft.moment, at: step * 10)
-      else { continue }
+      guard step % Self.picture == 0 else { continue }
+      let sent = camera.expose(aircraft.moment, at: step * 10)
       Task { [self] in
         try? await time.pause(.milliseconds(sent.delay), .radio)
-        aircraft.show(camera.unit(sent.id))
+        let came = time.now - Double(sent.delay - sent.first) / 1000
+        aircraft.show(camera.unit(sent.id, came: came))
       }
     }
   }
@@ -214,6 +217,7 @@ final class Rig: @unchecked Sendable {
       remaining: state.telemetry.batteryPercent, coarse: covered.coarse, close: covered.close,
       landingError: length(state.truth.body.position - site.world.launch.position),
       surface: site.world.home < 8 ? covered.surface : nil, last: log.last, truncated: truncated,
+      brokenPictures: camera.broken,
       stage: screen.stage.rawValue)
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
