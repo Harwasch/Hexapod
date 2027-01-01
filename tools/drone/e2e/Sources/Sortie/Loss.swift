@@ -297,32 +297,50 @@ final class LossFlight {
     private var seekingPad = false
   #endif
 
-  static func fly(_ initial: Site, directory: String, python: String, script: String) async throws {
-    // Resolve the actual launch before creating the aircraft or confirming
-    // any mission. Both the map and tracker must start with this scan.
-    let main = DroneTracker()
+  // The initial scan and the site it was taken at, off the async frame.
+  private final class Prepared: Sendable {
+    let site: Site
     let scan: SpinScan
-    let scanReady: Bool
-    if let value = ProcessInfo.processInfo.environment["SORTIE_SCAN_PERSON"] {
-      guard let policy = ScanPerson.Policy(rawValue: value) else {
-        throw DroneFailure.refused("Invalid phone scan policy")
-      }
-      let (result, record) = try await ScanPerson.prepare(
-        initial, policy: policy, tracker: main, profile: SimulatedWorld.profile)
-      scan = result
-      scanReady = record.ready
-      let encoder = JSONEncoder()
-      encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-      try encoder.encode(record).write(to: URL(fileURLWithPath: directory + "/scan.json"))
-    } else {
-      scan = initial.spin()
-      try await main.begin(scan: scan.padSpin, profile: SimulatedWorld.profile)
-      scanReady = true
+    let ready: Bool
+    init(_ site: Site, _ scan: SpinScan, ready: Bool) {
+      self.site = site
+      self.scan = scan
+      self.ready = ready
     }
+  }
+
+  // Resolve the actual launch before creating the aircraft or confirming
+  // any mission. Both the map and tracker must start with this scan.
+  // Swift 6.2 under-allocated the frame of `fly` by one pointer when the
+  // aligned scan and site stayed in it across an await. Keep them in this
+  // synchronous step and hand over a reference.
+  @inline(never)
+  private static func prepare(
+    _ initial: Site, directory: String, tracker: isolated DroneTracker
+  ) throws -> Prepared {
+    guard let value = ProcessInfo.processInfo.environment["SORTIE_SCAN_PERSON"] else {
+      let scan = initial.spin()
+      try tracker.begin(scan: scan.padSpin, profile: SimulatedWorld.profile)
+      return Prepared(try initial.placed(for: scan), scan, ready: true)
+    }
+    guard let policy = ScanPerson.Policy(rawValue: value) else {
+      throw DroneFailure.refused("Invalid phone scan policy")
+    }
+    let (scan, record) = try ScanPerson.prepare(
+      initial, policy: policy, tracker: tracker, profile: SimulatedWorld.profile)
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    try encoder.encode(record).write(to: URL(fileURLWithPath: directory + "/scan.json"))
+    return Prepared(try initial.placed(for: scan), scan, ready: record.ready)
+  }
+
+  static func fly(_ initial: Site, directory: String, python: String, script: String) async throws {
+    let main = DroneTracker()
+    let start = try await prepare(initial, directory: directory, tracker: main)
     let flight = try LossFlight(
-      initial.placed(for: scan), directory: directory, python: python, script: script,
-      tracker: main, ready: scanReady)
-    try await flight.run(scan: scan)
+      start.site, directory: directory, python: python, script: script,
+      tracker: main, ready: start.ready)
+    try await flight.run(start)
   }
 
   private init(
@@ -723,7 +741,7 @@ final class LossFlight {
   }
 
   private func run(
-    scan: SpinScan, explorer: isolated DroneExplorer = DroneExplorer()
+    _ start: Prepared, explorer: isolated DroneExplorer = DroneExplorer()
   ) async throws {
     let mission = try confirm()
     room = RoomCoverage(plan, site: site, mission: mission)
@@ -740,25 +758,25 @@ final class LossFlight {
         throw DroneFailure.refused("Missing owner")
       }
       owner = try RoomOwner(
-        script: script, mission: mission, spin: scan, lot: site.lot, profile: drone.profile,
+        script: script, mission: mission, spin: start.scan, lot: site.lot, profile: drone.profile,
         directory: directory, throughDoorways: site.world.space.throughDoorways)
     #endif
     #if SORTIE_GROUND
       // The staged Spin.swift multiplies each range by 1 + 0.012 * noise
       // with noise in [-1, 1]. No per-exposure truth enters the comparison.
-      ground = LandingCheck(scan: scan.padSpin, hardRangeLimit: 0.012)
+      ground = LandingCheck(scan: start.scan.padSpin, hardRangeLimit: 0.012)
     #endif
-    if direction == nil { try await raw.begin(scan: scan.padSpin, profile: drone.profile) }
+    if direction == nil { try await raw.begin(scan: start.scan.padSpin, profile: drone.profile) }
     try await explorer.configure(mission: mission, aircraftCeiling: 15, legalCeiling: 12)
-    try explorer.begin(scan: scan, space: site.world.space, profile: drone.profile, resume: nil)
-    try journey?.begin(mission, site: site, spin: scan, profile: drone.profile)
+    try explorer.begin(scan: start.scan, space: site.world.space, profile: drone.profile, resume: nil)
+    try journey?.begin(mission, site: site, spin: start.scan, profile: drone.profile)
     #if SORTIE_PEOPLE
-      try occupants?.phone(scan, world: site.world, space: explorer.freeSpace())
+      try occupants?.phone(start.scan, world: site.world, space: explorer.freeSpace())
     #endif
     audit.begin(explorer.freeSpace())
-    try direction?.trace?.begin(scan)
+    try direction?.trace?.begin(start.scan)
     if let direction, site.world.home < 8 {
-      direction.history = try HoverHistory(scan, space: site.world.space)
+      direction.history = try HoverHistory(start.scan, space: site.world.space)
     }
     _ = await drone.connect()
     snapshot = await drone.stepSnapshot(0.25)

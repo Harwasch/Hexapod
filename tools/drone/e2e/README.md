@@ -656,6 +656,17 @@ complete realistic home batches with matching F, S, A and C. It rejects
 unsafe trials and regressions of the median or minimum real-tracker coarse
 coverage. Inspect each pair, including idle time and distance, before joining.
 
+### Memory gate
+
+Swift 6.2 can reserve too few bytes for an async function that keeps SIMD
+values or large structs across an `await`. The last saved words then land in
+the next heap block. `batch.compile_pilot` runs `async_frames.py` on the
+finished pilot (about 1.5 s, needs `nm` and `objdump`) and refuses one that
+leaves a frame. `frames.txt` records the pass. A build from before this gate
+is checked when its directory is resumed. To check any Linux x86-64 pilot, run
+`python3 tools/drone/e2e/async_frames.py PILOT`. Keep such values in a class or
+in a synchronous step, as `LossFlight.prepare` does.
+
 ## Controller readings · Simulated
 
 Batch accepts `--readings realistic` (default), `missing`, `zero`, `wrong` and

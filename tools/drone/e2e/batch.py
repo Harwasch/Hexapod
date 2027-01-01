@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import activity
+import async_frames
 import ceilings
 import doors
 import draught as air
@@ -57,10 +58,15 @@ def treatment(folder, name, default):
 
 
 def in_docker(image, bin_dir, mounts):
-    """Put `swift` and `clang++` from an image on PATH. The result runs on the host."""
+    """Put the Swift tools of an image on PATH. The result runs on the host."""
     bin_dir.mkdir()
     volumes = " ".join(f"-v '{m}:{m}'" for m in mounts)
-    for tool, extra in (("swift", "--static-swift-stdlib"), ("clang++", "")):
+    for tool, extra in (
+        ("swift", "--static-swift-stdlib"),
+        ("clang++", ""),
+        ("nm", ""),
+        ("objdump", ""),
+    ):
         path = bin_dir / tool
         path.write_text(
             f"#!/bin/sh\nexec docker run --rm -u {os.getuid()}:{os.getgid()} -e HOME=/tmp {volumes} "
@@ -83,6 +89,9 @@ def compile_pilot(out, refs, image, walls="same"):
     if (out / "pilot").exists():
         if json.loads(old.read_text()) != refs:
             sys.exit(f"{out} holds other commits. Use a new directory.")
+        if not (out / "frames.txt").exists():
+            # Built before the gate. Never add flights of a faulty pilot.
+            check_frames(out, out / "pilot")
         return
     with tempfile.TemporaryDirectory(prefix="batch-") as temp:
         if image:
@@ -100,8 +109,19 @@ def compile_pilot(out, refs, image, walls="same"):
             ground=refs.get("ground"),
             owner="doors" in refs,
         )
+        check_frames(out, binary)
         old.write_text(json.dumps(refs, indent=2))
         shutil.copy2(binary, out / "pilot")
+
+
+def check_frames(out, binary):
+    """Swift 6.2 can write past an async frame. Refuse that pilot before it flies."""
+    try:
+        text = async_frames.check(binary)
+    except (ValueError, OSError) as error:
+        sys.exit(f"FAIL memory gate · {error}")
+    print(text, flush=True)
+    (out / "frames.txt").write_text(text + "\n")
 
 
 def landing_policy(value):
