@@ -146,7 +146,7 @@ def prepare(work):
         shutil.copy(HERE / f"Sources/Sortie/{name}.swift", dst)
     tests = work / "Tests/SimulatedHomes"
     tests.mkdir(parents=True)
-    for name in ("CeilingTests", "GuidedTests", "HomePlanTests"):
+    for name in ("CeilingTests", "GuidedTests", "HomePlanTests", "DoorWindTests"):
         shutil.copy(HERE / f"Tests/SortieTests/{name}.swift", tests)
     shutil.copytree(HERE / "Sources/COptics", root / "COptics")
     for package, sub, name in (

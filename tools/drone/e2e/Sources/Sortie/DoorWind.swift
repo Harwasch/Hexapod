@@ -37,7 +37,7 @@ final class DoorWind {
       throw DroneFailure.refused("Requires pinned door wind simulator")
     #endif
   }
-  private init(_ spec: Spec) { self.spec = spec }
+  init(_ spec: Spec) { self.spec = spec }
 
   func request(_ i: Int, _ s: SimulationState, launch: Double?) -> FlightWish {
     start = false
