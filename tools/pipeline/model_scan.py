@@ -233,31 +233,40 @@ def openmvs(
             ]
         )
     guesser = guess_fill.Guesser(ctx) if guess else None
-    for index, command in enumerate(mesh):
-        _progress(ctx, "mesh", index, len(mesh))
-        if command is surface and areas > 1 and _in_areas(ctx, areas, ceiling):
-            continue
-        ctx.run(command if index == 0 else [*command, "--max-threads", threads])
-        if index == 0:
-            _say_no_points(dense / "sparse")
-            if guesser is not None:
-                # Beside the photo depth, which it does not need: nobody waits for it twice.
-                guesser.start()
-        if more and index == estimated:
-            began = time.monotonic()
-            # The fusing run picks partners anew, so it needs the same rule.
-            mesh[index + 1] += more_partners.again(ctx, [*command, "--max-threads", threads])
-            ctx.log(f"more partners took {time.monotonic() - began:.0f} s")
-        if fill and index == estimated:
-            with np.load(ctx.input(fill_depth.LIDAR)) as lidar:
-                report = fill_depth.fill(
-                    dense, ctx.input("poses"), lidar, measured, threads=int(threads)
-                )
-            ctx.log(f"lidar fill: {json.dumps(report)}")
-        if guesser is not None and index == estimated:
-            began = time.monotonic()
-            guesser.fill(measured, threads=int(threads))
-            ctx.log(f"guess fill took {time.monotonic() - began:.0f} s")
+    try:
+        for index, command in enumerate(mesh):
+            _progress(ctx, "mesh", index, len(mesh))
+            if command is surface and areas > 1 and _in_areas(ctx, areas, ceiling):
+                continue
+            ctx.run(command if index == 0 else [*command, "--max-threads", threads])
+            if index == 0:
+                _say_no_points(dense / "sparse")
+                if guesser is not None:
+                    # Beside the photo depth, which it does not need: nobody waits for it twice.
+                    guesser.start()
+            if more and index == estimated:
+                began = time.monotonic()
+                # The fusing run picks partners anew, so it needs the same rule.
+                mesh[index + 1] += more_partners.again(ctx, [*command, "--max-threads", threads])
+                ctx.log(f"more partners took {time.monotonic() - began:.0f} s")
+            if fill and index == estimated:
+                with np.load(ctx.input(fill_depth.LIDAR)) as lidar:
+                    report = fill_depth.fill(
+                        dense,
+                        ctx.input("poses"),
+                        lidar,
+                        measured,
+                        threads=int(threads),
+                        **({"scales_used": guesser.scales} if guesser is not None else {}),
+                    )
+                ctx.log(f"lidar fill: {json.dumps(report)}")
+            if guesser is not None and index == estimated:
+                began = time.monotonic()
+                guesser.fill(measured, threads=int(threads))
+                ctx.log(f"guess fill took {time.monotonic() - began:.0f} s")
+    finally:
+        if guesser is not None:
+            guesser.close()
     if quick:
         built = lidar_surface.build(
             ctx.input("poses"),

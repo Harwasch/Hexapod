@@ -241,15 +241,19 @@ def _window(values: F32, reduce: Any) -> F32:
     return np.asarray(reduce(windows, axis=(2, 3)), np.float32)
 
 
-def trusted(depth: F32, confidence: npt.NDArray[np.uint8]) -> Bool:
+def trusted(depth: F32, confidence: npt.NDArray[np.uint8], reach: float = FAR_M) -> Bool:
     """LiDAR pixels sure enough, in range and off depth edges."""
-    sure = (confidence >= CONFIDENT) & (depth >= NEAR_M) & (depth <= FAR_M)
+    sure = (confidence >= CONFIDENT) & (depth >= NEAR_M) & (depth <= reach)
     spread = _window(depth, np.max) - _window(depth, np.min)
     return np.asarray(sure & (spread <= EDGE * depth))
 
 
 def sample(
-    dmap: DepthMap, camera: sfm.Camera, depth: F32, confidence: npt.NDArray[np.uint8]
+    dmap: DepthMap,
+    camera: sfm.Camera,
+    depth: F32,
+    confidence: npt.NDArray[np.uint8],
+    reach: float = FAR_M,
 ) -> tuple[F32, F32]:
     """The LiDAR as this depth map sees it: depth (0 where not trusted) and unit normals."""
     rows, cols = dmap.depth.shape
@@ -267,7 +271,7 @@ def sample(
     u0 = np.clip(np.floor(u), 0, lidar_w - 2).astype(np.int64)
     v0 = np.clip(np.floor(v), 0, lidar_h - 2).astype(np.int64)
     fu, fv = np.clip(u - u0, 0, 1), np.clip(v - v0, 0, 1)
-    good = trusted(depth, confidence)
+    good = trusted(depth, confidence, reach)
     out = np.zeros_like(x)
     for dv, du, weight in (
         (0, 0, (1 - fu) * (1 - fv)),
@@ -313,10 +317,12 @@ def fill(
     lidar: Mapping[str, npt.NDArray[Any]],
     measured: float | None = None,
     threads: int = 1,
+    scales_used: dict[Path, float] | None = None,
 ) -> dict[str, float]:
     """Fill every `depth*.dmap` in `directory` in place; what was done, as metrics.
 
     `measured`: the scan's own size over the LiDAR's, where `true_scale` could tell.
+    `scales_used`: save each frame's scale for the longer reach in guess_fill.
     `threads`: frames worked on at once. One at a time took minutes of a build.
     """
     cameras = {c.id: c for c in sfm._read_cameras(poses / "cameras.bin")}
@@ -365,6 +371,8 @@ def fill(
             dmap.depth *= measured / scale
             scale = measured
             replaced = 1
+        if scales_used is not None:
+            scales_used[path] = scale
         if not take.any():
             return holes, 0, 0, replaced
         dmap.depth[take] = depth[take] * scale
