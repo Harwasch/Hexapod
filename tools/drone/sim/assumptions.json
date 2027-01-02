@@ -404,9 +404,9 @@
   },
   "tone_floor": {
     "unit": "luma",
-    "value": 16.0,
-    "best": 16.0,
-    "worst": 16.0,
+    "value": 19.0,
+    "best": 19.0,
+    "worst": 19.0,
     "worse": "fixed",
     "source": "measured fit to 74e7bade8 indoor statistics",
     "bench": "lens",
@@ -417,9 +417,9 @@
   },
   "tone_detail": {
     "unit": "fraction",
-    "value": 0.21,
-    "best": 0.21,
-    "worst": 0.21,
+    "value": 0.15,
+    "best": 0.15,
+    "worst": 0.15,
     "worse": "fixed",
     "source": "measured fit to 74e7bade8 indoor statistics",
     "bench": "lens",
@@ -1699,6 +1699,19 @@
     "bench": "track",
     "location": "out/real/e24edbfc2-165ab6ec4/counts.csv",
     "note": "Recorded 1_rpy feed-rgbd-speed, 6 locks per 221 frames. Context only.",
+    "guard": "—",
+    "shared": false
+  },
+  "indoor_signal": {
+    "unit": "factor",
+    "value": 0.0390625,
+    "best": 0.0390625,
+    "worst": 0.0390625,
+    "worse": "fixed",
+    "source": "measured fit to 74e7bade8 indoor statistics",
+    "bench": "lens",
+    "location": "Optics.swift / COptics/Sensor.cpp",
+    "note": "Effective indoor electron count relative to white before spatial processing. Fitted to neighbouring matches on simulated clips, not a hardware full-well measurement.",
     "guard": "—",
     "shared": false
   }

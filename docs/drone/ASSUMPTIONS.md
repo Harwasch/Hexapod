@@ -48,8 +48,8 @@ in fast turns. That is tracker evidence on another camera. The dropout stress is
 | white | electrons | 4096 | 8192 | 1024 | lower | guess | — | — | lens | Optics.swift / COptics/Sensor.cpp | Shot noise capacity |
 | legacy_picture | switch | 0 | 0 | 0 | fixed | guess | — | — | lens | Optics.swift / COptics/Sensor.cpp | 1 bypasses indoor processing on 480×270 live pictures. |
 | tone_radius | px | 18 | 18 | 18 | fixed | measured fit to 74e7bade8 indoor statistics | — | — | lens | Optics.swift / COptics/Sensor.cpp | Half-width of local luminance neighbourhood. |
-| tone_floor | luma | 16 | 16 | 16 | fixed | measured fit to 74e7bade8 indoor statistics | — | — | lens | Optics.swift / COptics/Sensor.cpp | Soft threshold for low contrast detail. |
-| tone_detail | fraction | 0.21 | 0.21 | 0.21 | fixed | measured fit to 74e7bade8 indoor statistics | — | — | lens | Optics.swift / COptics/Sensor.cpp | Weight of the centre pixel versus its 3×3 mean. |
+| tone_floor | luma | 19 | 19 | 19 | fixed | measured fit to 74e7bade8 indoor statistics | — | — | lens | Optics.swift / COptics/Sensor.cpp | Soft threshold for low contrast detail. |
+| tone_detail | fraction | 0.15 | 0.15 | 0.15 | fixed | measured fit to 74e7bade8 indoor statistics | — | — | lens | Optics.swift / COptics/Sensor.cpp | Weight of the centre pixel versus its 3×3 mean. |
 | tone_contrast | factor | 3 | 3 | 3 | fixed | measured fit to 74e7bade8 indoor statistics | — | — | lens | Optics.swift / COptics/Sensor.cpp | Midtone stretch about luma 112. These are fitted simulator coefficients, not Neo 2 measurements. |
 | read_noise | electrons RMS | 4 | 1 | 12 | higher | guess | — | — | lens | Optics.swift / COptics/Sensor.cpp | Read noise |
 | gain_tau | s | 0.4 | 0.1 | 0.8 | higher | guess | — | — | lens | Optics.swift / COptics/Sensor.cpp | Adaptation time |
@@ -148,3 +148,4 @@ in fast turns. That is tracker evidence on another camera. The dropout stress is
 | nominal_4k | px | 2160 | 2160 | 2160 | fixed | guess | — | — | files | PairBlur.swift | Assumed 16:9 file height |
 | file_floor_m | m | 0.35 | 0.35 | 0.35 | fixed | guess | — | — | files | Surface.swift / Footprint.swift | Frozen minimum distance |
 | tum_rpy_lock | fraction | 0.027149321 | 0.027149321 | 0.027149321 | fixed | measured TUM | — | — | track | out/real/e24edbfc2-165ab6ec4/counts.csv | Recorded 1_rpy feed-rgbd-speed, 6 locks per 221 frames. Context only. |
+| indoor_signal | factor | 0.0390625 | 0.0390625 | 0.0390625 | fixed | measured fit to 74e7bade8 indoor statistics | — | — | lens | Optics.swift / COptics/Sensor.cpp | Effective indoor electron count relative to white before spatial processing. Fitted to neighbouring matches on simulated clips, not a hardware full-well measurement. |

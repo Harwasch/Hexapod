@@ -62,20 +62,22 @@ struct VirtualCamera {
     let light = dim ? Trial.value("dim_light") : 1.0
     let gain = disabled.contains(.exposure) ? 1 : adaptation
     let noise = !disabled.contains(.noise)
+    let indoor = w == 480 && h == 270 && !outdoor && Trial.int("legacy_picture") == 0
+    let photons = Trial.value("white") * (indoor ? Trial.value("indoor_signal") : 1)
     let optics = Optics(
       w: Int32(w), h: Int32(h), fx: Float(lens.fx * Double(w)), fy: Float(lens.fy * Double(h)),
       cx: Float(lens.cx * Double(w)), cy: Float(lens.cy * Double(h)),
       exposure: disabled.contains(.blur) ? 0 : Float(shutter), readout: Float(readout),
       dt: Float(dt), light: Float(light), gain: Float(gain),
       seed: UInt32(truncatingIfNeeded: seed) &+ sequence &* 2_654_435_761, noise: noise ? 1 : 0,
-      white: Float(Trial.value("white")), readNoise: Float(Trial.value("read_noise")))
+      white: Float(photons), readNoise: Float(Trial.value("read_noise")))
     var rgb = [UInt8](repeating: 0, count: pixels.count)
     var gray = [UInt8](repeating: 0, count: w * h)
     let m = transform(pose, previous: previous?.0 ?? pose)
     let stats = exposeRGB(optics, m, image.depth.metres, pixels, &rgb, &gray)
     // The empirical comparison was at 480×270 indoors. Meter the original
     // signal so the optical exposure loop is identical in both replays.
-    if w == 480 && h == 270 && !outdoor && Trial.int("legacy_picture") == 0 {
+    if indoor {
       indoorPicture(Int32(w), Int32(h), Int32(Trial.int("tone_radius")),
         Float(Trial.value("tone_floor")), Float(Trial.value("tone_detail")),
         Float(Trial.value("tone_contrast")), &rgb, &gray)
