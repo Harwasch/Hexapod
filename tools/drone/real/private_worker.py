@@ -25,7 +25,7 @@ import pycolmap as pc
 
 if sys.argv[2] == "reference":
     # Use the same SIFT, per-reference ratio and pose checks as TUM.
-    sys.argv = [sys.argv[0], str(base / "input")]
+    sys.argv = [sys.argv[0], str(base / "input"), "private"]
     with (base / "output").open("w") as stream:
         sys.stdout = stream
         runpy.run_path(

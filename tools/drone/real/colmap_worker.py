@@ -9,16 +9,24 @@ sys.path.insert(0, "/out/lib")
 import numpy as np
 import pycolmap as pc
 
+private = sys.argv[2:] == ["private"]
+if private:
+    sys.path.insert(0, str(Path(__file__).parent))
+    import private_selection as pick
+
 
 def sift(im):
     xy, d = extractor.extract(im)
+    if private:
+        xy, d = pick.subset(xy, d, cap)
     return xy[:, :2], d / np.maximum(1e-9, np.linalg.norm(d, axis=1, keepdims=True))
 
 
 def register(im):
     xy, d = sift(im)
     best = {}
-    for feats, points in refs:
+    views = pick.shortlist(refs, signatures, d, nrefs) if private else refs
+    for feats, points in views:
         if len(feats) < 2 or not len(d):
             continue
         dist = 1 - d @ feats.T
@@ -62,6 +70,8 @@ with open(sys.argv[1], "rb") as pipe:
 
     n, m = read("<i4", 2)
     fx, fy, cx, cy = cam.params = read("<f8", 4)
+    if private:
+        cap, nrefs = pick.limits(n, m)
     refs = []
     for _ in range(n):
         transform = read("<f8", (3, 4))
@@ -77,5 +87,7 @@ with open(sys.argv[1], "rb") as pipe:
             * depth[:, None]
         )
         refs.append((d[keep], xyz[keep] @ transform[:, :3].T + transform[:, 3]))
+    if private:
+        signatures = np.array([pick.signature(d) for d, _ in refs])
     for i in range(m):
         print("pose", i, *map(float, register(read("u1", (270, 480)))), flush=True)

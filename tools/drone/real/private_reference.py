@@ -11,6 +11,7 @@ from scipy.spatial.transform import Rotation
 import capture
 import optics
 import personal
+import private_selection
 import tum
 
 HERE = Path(__file__).resolve().parent
@@ -80,6 +81,9 @@ def isolated(work, task):
             "--ro-bind",
             HERE / "colmap_worker.py",
             "/repo/tools/drone/real/colmap_worker.py",
+            "--ro-bind",
+            HERE / "private_selection.py",
+            "/repo/tools/drone/real/private_selection.py",
             "--bind",
             work,
             "/out/work",
@@ -139,7 +143,10 @@ def compare(rec):
                 errors.append(e)
                 angles.append(r)
                 correct[i] = e <= 0.2 and r <= 5
+        cap, nrefs = private_selection.limits(len(keys), len(p))
         return correct, {
+            "feature_cap": int(cap),
+            "scan_cap": int(nrefs),
             "registered": found,
             "scored": len(errors),
             "correct": int(sum(correct)),

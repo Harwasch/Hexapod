@@ -21,6 +21,7 @@ import capture as c
 import personal
 import private_gate
 import private_reference
+import private_selection as pick
 import synthetic
 import tum
 
@@ -388,6 +389,45 @@ class Cases(unittest.TestCase):
             second, _, p2, _, _ = private_reference.film_sequence(images, t)
             self.assertGreater(np.linalg.norm(p2 - p), 0.1)
             self.assertEqual(wire(first), wire(second))
+
+    def test_film_error_has_no_metric_scale(self):
+        positions = np.array([[-1.0, 0, 0], [0, 0, 0], [1, 0, 0]])
+        truth = Rotation.identity(3)
+        raw = np.c_[
+            np.ones(3),
+            positions + 0.1 * np.array([1, 0, 0]),
+            Rotation.from_euler("y", np.full((3, 1), 5.0), degrees=True).as_quat(),
+        ]
+        raw[1] = np.nan
+        with (
+            patch.object(c, "video", return_value=([], [])),
+            patch.object(
+                private_reference,
+                "film_sequence",
+                return_value=(None, np.arange(3), positions, truth, np.zeros(4)),
+            ),
+            patch.object(personal.score, "run", return_value=(raw,)),
+        ):
+            result = private_reference.film_result(None, None)
+        self.assertEqual(result["scored"], 2)
+        self.assertEqual(result["scale_unknown"], 1)
+        self.assertEqual(result["passed"], 0)
+        self.assertEqual(result["error_pct_radius"], [10.0] * 5)
+        self.assertEqual(result["turn_deg"], [5.0] * 5)
+        self.assertFalse(any(k.endswith("_cm") for k in result))
+
+    def test_long_reference_has_no_pose_retrieval(self):
+        self.assertEqual(pick.limits(8, 49), (0, 8))
+        self.assertEqual(pick.limits(98, 1800), (512, 8))
+        xy = np.zeros((513, 4))
+        xy[-1, 2] = 5
+        d = np.arange(513)[:, None]
+        _, kept = pick.subset(xy, d, 512)
+        self.assertEqual(kept[0, 0], 512)
+        self.assertEqual(len(kept), 512)
+        query = np.array([[1.0, 0.1]])
+        signatures = np.array([pick.signature(x) for x in (query[:, ::-1], query)])
+        self.assertEqual(pick.shortlist([0, 1], signatures, query, 1), [1])
 
     def test_no_leaks_and_inventory(self):
         fail = self.root / "PRIVATE_CANARY"
