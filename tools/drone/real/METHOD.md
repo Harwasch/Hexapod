@@ -34,3 +34,7 @@ DroneProfile.wind in Drone.swift at the same joined revision enforces at least 0
 ### Flight path check before rendering
 
 The first trajectory sketch lacked braking clearance at 20° to the grid. Before running the choosing replay, set the actual standoff to 1.60 m, lateral sinusoid to 31 cm amplitude and 7.8 s period, height sinusoid to 8 cm and 6 s. Check each segment and the full stop in simple air with the fresh minimum position charge, 5 cm/s velocity sigma and physical wind reserve. Separately test the estimated exposure with its own reported errors and measured momentum. This is a local space test, without continuity of controller authority.
+
+### Bias and veto accounting
+
+For the injected drift trials also show a fault with the reported position radius explicitly forced to 3 cm, since a 5 cm shift need not exceed the original claim. Keep the original claim and the fully charged sensitivity separate. In biased navigation coordinates score the displaced footprint of each reopened cell against the actual jamb and leaf. During replay veto any voxel containing a nominal solid endpoint or warning, including in the existing core. Count hazard contacts in already-free cells separately from newly opened cells. A veto can stop later use but cannot undo a counted error.

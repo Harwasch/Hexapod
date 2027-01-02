@@ -314,6 +314,8 @@ def record(lib, root, scene):
             if typ == b"p":
                 pose[i] = [float(s) for s in vals[1:]]
             elif typ == b"d":
+                if abs(float(vals[2]) - TIMES[i] - tum.LAG) > 1e-6:
+                    raise ValueError("stale depth")
                 grid[i, :2, int(vals[1])] = [float(a) for a in vals[3:5]]
             elif typ == b"w":
                 grid[i, 2, int(vals[1])] = float(vals[2])
@@ -348,3 +350,7 @@ if __name__ == "__main__":
             )
         else:
             record(lib, root, scene)
+
+    subprocess.run(
+        [sys.executable, "-IB", HERE / "door_score.py", root, sys.argv[2]], check=True
+    )
