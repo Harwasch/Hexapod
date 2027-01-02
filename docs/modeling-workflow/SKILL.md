@@ -48,12 +48,14 @@ onto the scan and the photo outlines. Smooth out the scan's bumps.
 - Glass, screens and polished metal keep a clean material, with colours taken from the photos.
 - Fill areas no photo shows with the object's own neighbouring surface, never flat grey.
 - Judge the paint only on photos you did not paint with. Photos used as paint always seem to improve.
+- Paint straight from the photos onto clean shapes. Do not paste torn pieces of the scan's surface on objects.
 - If the paint looks worse than the plain material, go back to the material.
 
 ## 6. Every round
 
 1. Render from the check photos' cameras. Look at each pair, whole and zoomed in. Also compare some of the other photos:
-   a few fixed views can hide a badly wrong object.
+   a few fixed views can hide a badly wrong object. Render some new viewpoints between the photos too: a surface can
+   match at the photo positions and be torn or wavy everywhere else.
 2. Write down the five worst differences, worst first. Fix those, not the small things you happen to see.
 3. Keep a change only if it looks closer and makes no other view clearly worse.
 4. Run the solid check and the placement check. A failure ranks with the worst visual fault.
