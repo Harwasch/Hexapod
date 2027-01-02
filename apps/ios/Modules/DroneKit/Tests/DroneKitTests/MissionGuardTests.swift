@@ -259,6 +259,8 @@ private struct Generator {
     let yaw = rng.signed() * .pi
     f.pose.body = Pose(position: [x,0,z], rotation: [0,sin(yaw/2),0,cos(yaw/2)])
     f.prime()
+    // The draught of the climb is checked with the good place first.
+    _ = f.step(-0.05)
     f.space.speed = rng.unit() * 3
     f.pose.error = 0.01 + rng.unit() * 0.02
     f.pose.confidence = 0.51 + 0.49 * rng.unit()

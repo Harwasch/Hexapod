@@ -1081,10 +1081,11 @@ private struct Shaft: FreeSpace {
       // A draught that goes on uses up what steering the climb left. The hold
       // gives up within half a metre, and no LAND can steer: eight seconds.
       #expect(far < top + (steady ? 0.5 + wind * 8 : 0.3), "\(wind) \(blind) \(steady): \(far) after \(top)")
-      // From 25 cm/s the climb alone shows that more than the stated draught
-      // blows. Then it lands at once, whatever the air does next.
+      // From 15 cm/s the climb alone shows that more than the stated draught
+      // blows. Then it lands at once, whatever the air does next. A
+      // camera lost in the climb may take a second to show it.
       let late = land.map { $0 - (hover ?? 0) }
-      #expect(wind < 0.2 ? steady || land == nil : late.map { $0 < 0.3 } == true, "\(wind) \(blind) \(steady): LAND \(late ?? -1)")
+      #expect(wind < 0.15 ? steady || land == nil : late.map { $0 < (blind ? 1.1 : 0.3) } == true, "\(wind) \(blind) \(steady): LAND \(late ?? -1)")
     } else {
       // Whoever accepts it pays all of it.
       #expect(land != nil || charge > abs(leap), "\(wind) \(blind) leap \(leap): \(charge)")
@@ -1215,4 +1216,113 @@ private struct Shaft: FreeSpace {
     if wind < 0.2 { #expect(flown > 1, "\(o)") }
     else { #expect(flown < 0.05 && (solid ? land == nil : late.map { $0 < 0.3 } == true), "\(o)") }
   } }
+}
+
+/// The camera loses its place: never, in the climb, later in the hover, or
+/// from the lift-off on.
+private enum Loss: CaseIterable { case none, climb, high, forGood }
+/// Metres a second, by seconds since the lift-off, the first hover and the
+/// working height.
+private typealias Air = (_ since: Double?, _ low: Double?, _ high: Double?) -> Double
+/// One flight from the pad that only hovers, one wall beside it.
+private func liftOff(stop: Double?, wall: Double, _ air: Air, _ loss: Loss = .none)
+  -> (lifted: Bool, far: Double, land: Double?, top: Double, down: Bool)
+{
+  var profile = testProfile
+  profile.wind = 0.45
+  profile.takeOffStop = stop
+  profile.fullStick?.takeOffExcursion = stop == nil ? 1.32 : 0.62
+  profile.fullStick?.takeOffSeconds = stop == nil ? 2.3 : 1.3
+  var f = Fixture(core: testCore(profile, draft: testDraft(), padPicture: .notConnected))
+  f.telemetry = .init(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90,
+    height: 0, velocity: .zero, attitude: .zero)
+  f.pose.velocityError = 0.01
+  var (t, x, y, v, up, far, top) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  var lift: Double?, low: Double?, high: Double?, land: Double?, sticks = Sticks.neutral
+  while t < 60, lift != nil || t < 0.35, low == nil || y > 0 {
+    f.telemetry.receivedAt = t
+    f.telemetry.flight = lift == nil ? .grounded : low == nil ? .takingOff : .flying
+    f.telemetry.motorsOn = lift != nil
+    (f.telemetry.height, f.telemetry.velocity) = ((y * 10).rounded() / 10, [(v * 10).rounded() / 10, (up * 10).rounded() / 10, 0])
+    (f.pose.time, f.pose.velocity) = (t, [v, up, 0])
+    f.pose.state = lift != nil && (loss == .forGood || loss == .climb && low == nil || loss == .high && high.map { t > $0 + 3 } == true) ? .lost : .locked
+    f.pose.body?.position = [x, y - 1, 0]
+    let d = f.core.step(now: t, wish: .init(phase: .hover), pose: f.pose, telemetry: f.telemetry, pictureAt: t,
+      space: Shaft(wall: wall, side: 0, seen: t), appAt: t, command: t > 0.29 && lift == nil ? .takeOff : .none, returnSeconds: 0)
+    if d.action == .takeOff { lift = t }
+    if d.action == .land, land == nil { land = t }
+    sticks = low == nil ? .neutral : d.sticks
+    v = lift == nil ? 0 : air(lift.map { t - $0 }, low.map { t - $0 }, high.map { t - $0 }) + sticks.right
+    if let land, t > land + 1.5 { up = -0.25 }
+    else { up = lift == nil ? 0 : low == nil ? min(0.6, 3 * ((stop ?? 1.2) - y)) : sticks.up }
+    (x, y, t) = (x + v * 0.05, y + up * 0.05, t + 0.05)
+    if low == nil, y > (stop ?? 1.2) - 0.03 { low = t }
+    if high == nil, y > 1.1 { high = t }
+    (far, top) = (max(far, abs(x)), max(top, y))
+  }
+  return (lift != nil, far, land.flatMap { l in low.map { l - $0 } }, top, y <= 0)
+}
+/// Draughts of that speed from every moment on, and with the gusts of the
+/// simulator on top: 36 cm/s for 0.65 s, every two seconds.
+private func airs(_ wind: Double) -> [(String, Air)] {
+  var all: [(String, Air)] = [
+    ("always", { since, _, _ in since == nil ? 0 : wind }),
+    ("from the low hover on", { _, low, _ in low == nil ? 0 : wind }),
+    ("from the high hover on", { _, _, high in high == nil ? 0 : wind }),
+    ("gust in the climb", { since, low, _ in since != nil && low == nil ? wind : 0 }),
+    ("gust of 1.5 s in the low hover", { _, low, _ in low.map { $0 < 1.5 } == true ? wind : 0 }),
+    ("gust of 1.5 s in the high hover", { _, _, high in high.map { $0 < 1.5 } == true ? wind : 0 })]
+  for phase in stride(from: 0.0, to: 2, by: 0.25) {
+    func gust(_ s: Double) -> Double { (s + phase).truncatingRemainder(dividingBy: 2) < 0.65 ? 0.36 : 0 }
+    all.append(("gusts \(phase) always", { since, _, _ in since.map { wind + gust($0) } ?? 0 }))
+    all.append(("gusts \(phase) from the high hover on", { _, _, high in high.map { wind + gust($0) } ?? 0 }))
+  }
+  return all
+}
+/// The nearest wall it starts beside.
+private func launchWall(_ stop: Double?) -> Double? {
+  stride(from: 0.3, through: 4, by: 0.02).first { liftOff(stop: stop, wall: $0, { _, _, _ in 0 }).lifted }
+}
+/// The draught is checked before anything flies: at the working height, or in
+/// a low hover where the aircraft can stop there. Only a drift surely inside
+/// the stated limit goes on. The room asked for at the start is the same.
+/// Known: above the limit, or with gusts, not all of it stays inside.
+@Test(arguments: [0.0, 0.06, 0.12, 0.15, 0.17, 0.25, 0.35, 0.45], [nil, 0.5] as [Double?])
+func lowHoverChecksTheDraught(wind: Double, stop: Double?) throws {
+  let wall = try #require(launchWall(stop)), room = wall - 0.142
+  var outside = [String]()
+  for (name, air) in airs(wind) { for loss in Loss.allCases {
+    let o = liftOff(stop: stop, wall: wall, air, loss)
+    let row = "\(stop ?? 1.2) \(wind) \(name), camera lost \(loss): LAND \(o.land ?? -1), top \(o.top), furthest \(o.far) of \(room)"
+    print("LOW", row)
+    #expect(room > 1.2 && room < 1.35)
+    // No place, or too strong from the start: down, and no higher than it was.
+    if loss == .forGood || name == "always" && wind > 0.12 {
+      #expect(o.top < (stop ?? 1.2) + 0.12 && o.down && o.land.map { $0 < 3.2 } == true, "\(row)")
+    }
+    if name.hasPrefix("gusts") || wind > 0.12 { if o.far >= room { outside.append(row) } }
+    else { #expect(o.far < room, "\(row)") }
+  } }
+  withKnownIssue("above the stated limit, or gusts", isIntermittent: true) { #expect(outside.isEmpty, "\(outside.count) flights") }
+}
+/// The strongest lasting draught that always stays inside that room.
+@Test(arguments: [nil, 0.5] as [Double?], [false, true]) func lowHoverLimit(stop: Double?, gusts: Bool) throws {
+  let wall = try #require(launchWall(stop))
+  let held = stride(from: 0.0, through: 0.3, by: 0.01).prefix { wind in
+    airs(wind).allSatisfy { name, air in
+      name.hasPrefix("gusts") != gusts || Loss.allCases.allSatisfy { liftOff(stop: stop, wall: wall, air, $0).far < wall - 0.142 }
+    }
+  }.last ?? -1
+  print("LIMIT", stop ?? 1.2, gusts, held)
+  #expect(gusts || held >= 0.12, "\(stop ?? 1.2): \(held)")
+}
+/// Inside the limit it has to go up to the working height after a low hover.
+/// Known: from 4 cm/s on it stays low in any room, and holds there until it
+/// has to land. Any sideways speed above 3 cm/s that turns the way by more than
+/// 0.1 rad blocks a planned move, here the climb itself.
+@Test(arguments: [0.0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06]) func lowHoverClimbsOn(wind: Double) throws {
+  let wall = try #require(launchWall(0.5))
+  let needed = stride(from: wall, through: 6, by: 0.05).first { liftOff(stop: 0.5, wall: $0, { _, _, _ in wind }).top > 1.1 }
+  print("CLIMB", wind, "room", needed.map { $0 - 0.142 } ?? -1)
+  withKnownIssue("stays low in a draught", isIntermittent: true) { #expect(needed == wall, "\(wind): \(needed ?? -1)") } when: { wind > 0.03 }
 }

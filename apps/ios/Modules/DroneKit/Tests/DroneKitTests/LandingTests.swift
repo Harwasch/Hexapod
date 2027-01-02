@@ -138,6 +138,8 @@ import Testing
   }
   var initial = Fixture()
   initial.prime()
+  // The draught of the climb is checked. Without that it lands by itself.
+  _ = initial.step(-0.05)
   for trial in 0..<1_000 {
     var f = initial
     var emergency = false

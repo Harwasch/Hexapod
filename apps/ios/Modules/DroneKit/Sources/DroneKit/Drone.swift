@@ -135,6 +135,10 @@ public struct DroneProfile: Sendable, Equatable, Codable {
   /// Optical centre relative to airframe centre in body metres.
   public var cameraOffset: SIMD3<Double>
   public var flightSeconds: Double
+  /// Measured height (m) at which a started automatic take-off stops when
+  /// told to. Nil: it cannot, and ends at its working height. No link of ours
+  /// has a command for it, so a real aircraft needs the bench key as well.
+  public var takeOffStop: Double?
   // Optional storage keeps previously encoded profiles readable.
   private var configuredSpeed, residualWind: Double?
   /// Commanded vector speed in m/s. Real flight cannot opt into simulated rates.

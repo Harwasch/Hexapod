@@ -95,6 +95,8 @@ private func packet(_ height: Int16 = 10, forward: Int16 = 0, right: Int16 = 0,
     long.flightSeconds = 2400
     var f = Fixture(core: testCore(long))
     f.prime()
+    // The draught of the climb is checked with the good place first.
+    _ = f.step(-0.05)
     f.pose.velocity = .zero
     f.pose.velocityError = 0.01
     var alarm: Double?

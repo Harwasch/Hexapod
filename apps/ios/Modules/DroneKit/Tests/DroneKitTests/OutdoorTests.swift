@@ -34,6 +34,8 @@ import Testing
     profile.simulated = simulated
     var f = Fixture(core: testCore(profile, draft: testDraft(rectangle(x: -30...30, z: -30...30))))
     f.prime()
+    // The draught of the climb is checked with the good place first.
+    _ = f.step(-0.05)
     f.space.speed = 30
     f.pose.error = 0.5
     let speed = f.step(0).sticks.forward * 3

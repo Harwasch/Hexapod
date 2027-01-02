@@ -794,6 +794,8 @@ private func flicker(drift: Double, half: Double, minutes: Double = 10, seed: UI
   for (sigma, off, moves) in [(0.01, 0.115, true), (0.01, 0.125, false), (0.033, 0.18, true), (0.033, 0.20, false)] {
     var f = Fixture()
     f.prime()
+    // The draught of the climb is checked with the good place first.
+    _ = f.step(-0.05)
     f.pose.error = sigma
     f.telemetry.height = 1 + off
     f.wish.velocity = [0, 0, -0.2]

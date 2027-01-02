@@ -171,7 +171,12 @@ public struct FlightGuardCore: Sendable {
   /// The climb went further sideways than the stated steady draught explains.
   private var overdrawn = false
   /// The first time it was in the hover after the automatic take-off.
-  private var hovered: Double?
+  private var hovered: (time: Double, height: Double)?
+  /// Where that hover began. After a low one, since when it climbs to the
+  /// working height. Then that the draught is checked and it may fly.
+  private var low: (time: Double, place: SIMD3<Double>, error: Double)?
+  private var rising: Double?
+  private var checked = false
   var blindCharge: Double { blind.most }
   func placeSure(at time: Double) -> Bool { places.confirms(at: time) }
   private var climbs = PadClimbs()
@@ -366,8 +371,19 @@ public struct FlightGuardCore: Sendable {
   }
 
   /// The steady draught that a start allows for. The room confirmed at the
-  /// start holds it from lift-off to the ground again. Not measured yet.
+  /// start holds it from lift-off to the ground again, without gusts. With the
+  /// simulator's gusts on top that room holds 1 cm/s, and 6 cm/s where the
+  /// take-off can stop low. Not measured yet.
   static let draught = 0.12
+  /// Sideways room for the draught that a start with a low hover asks for, the
+  /// same as for a climb to the working height in one piece.
+  static let startRoom = 1.04
+  /// Where a start with a low hover climbs to by itself.
+  static let workHeight = 1.2
+  /// Its take-off can stop low: measured, never assumed of a real aircraft.
+  private var lowStart: Bool {
+    profile.takeOffStop != nil && (profile.simulated || profile.proven.contains("take-off-stop"))
+  }
   /// How long a take-off may last before it counts as failed.
   static let liftSeconds = 8.0
   /// After a loss the camera stays level until the place has been held for a
@@ -475,7 +491,7 @@ public struct FlightGuardCore: Sendable {
       && pictureAt >= lastPicture && pose.usableLock && pose.velocity?.valid != false
       && pose.body.map { plausible(pose, $0.position) } == true
     let travelOK = !flying || (candidate && cameraTravel.check(pose))
-    if flying, hovered == nil { hovered = time }
+    if flying, hovered == nil { hovered = (time, t.height ?? .infinity) }
     if start != nil, hovered == nil, !down, motion, !coarse {
       witness.climb(at: t.receivedAt, packet: packet, offset: headingOffset, readings: readings)
     }
@@ -612,6 +628,31 @@ public struct FlightGuardCore: Sendable {
     let placed = acceptedPose && !(cameraFlight && cameraInterrupted)
     let tracked = placed && permitsMotion
     place = tracked && flying ? pose.body?.position : nil
+    // Nobody steers between the pad and this check, so the aircraft drifts as
+    // the air does. Only a drift that is surely inside the limit lets it go
+    // on. What cannot be told in time counts as too strong.
+    var wish = wish
+    if flying, !coarse, !checked, landing == nil, let hovered, let start, let launch {
+      let stopped = lowStart && hovered.height < 0.8
+      if let since = rising {
+        checked = (t.height ?? 0) >= Self.workHeight - 0.05 || time - since > 4
+        if !checked { wish = .init(phase: .explore, velocity: [0, 0.6, 0]) }
+      } else if tracked, let p = pose.body?.position {
+        let error = pose.positionBound(age: 0), from = low ?? (pose.time, p, error)
+        low = from
+        func pace(_ q: SIMD3<Double>, _ then: Double, _ e: Double) -> (least: Double, most: Double) {
+          let d = hypot(p.x - q.x, p.z - q.z), dt = max(0.01, pose.time - then)
+          return ((d - e - error) / dt, (d + e + error) / dt)
+        }
+        let all = pace(launch, start, launchError + (witness.started ?? 0))
+        let here = stopped ? pace(from.place, from.time, from.error) : all
+        if max(all.least, here.least) > Self.draught { overdrawn = true }
+        else if !stopped || pose.time - from.time >= 1, max(all.most, here.most) <= Self.draught {
+          if stopped { rising = time } else { checked = true }
+        }
+      }
+      if !checked, rising == nil, time - hovered.time > (stopped && low != nil ? 3 : 1) { overdrawn = true }
+    }
     // Keep proving the hold under a height veto. Charge the disagreement on
     // every side, so one later lost frame does not start from an old proof.
     // A leap counts from its first moment, refused or not.
@@ -1044,7 +1085,8 @@ public struct FlightGuardCore: Sendable {
     // No stick acts until the hover, and a LAND half way up takes longer than
     // the rest of the climb. So the draught has the whole climb. What the
     // aircraft holds by itself then is not measured and not credited.
-    let adrift = launching ? profile.wind * (full.takeOffSeconds ?? Self.liftSeconds) : 0
+    let adrift = launching ? max(lowStart ? Self.startRoom : 0,
+      profile.wind * (full.takeOffSeconds ?? Self.liftSeconds)) : 0
     let high = position.y + envelope.y
     let mapCeiling = space.ceiling ?? -.infinity
     let ceiling = min(mapCeiling, boundary.ceiling)
@@ -1366,6 +1408,7 @@ public struct FlightGuardCore: Sendable {
     }
     guard flying else { return Decision(reason: .takingOff) }
     launch = home
+    if !coarse, !checked, rising == nil, !overdrawn { return Decision(reason: .takingOff) }
 
     let lower = profile.simulated ? max(profile.gimbalRange.lowerBound, -55 * Double.pi / 180) : profile.gimbalRange.lowerBound
     let pitch = inspecting ? inspectionPitch : wish.gimbalPitch.map { min(profile.gimbalRange.upperBound, max(lower, $0)) }
@@ -1571,7 +1614,7 @@ public struct FlightGuardCore: Sendable {
     let speed = max(2, min(profile.speedCap, pose.velocity?.length ?? 0))
     // A camera lost in the automatic climb comes back wherever that ended.
     // Height, heading and drift then have to match the controller's.
-    let climbed = start != nil && hovered.map { old.time < $0 } != false && dt <= Self.liftSeconds
+    let climbed = start != nil && hovered.map { old.time < $0.time } != false && dt <= Self.liftSeconds
     let gone = climbed ? dt : min(dt, 0.5)
     return dt > 0 && angle <= rate * gone + 0.05
       && (previous.position - position).length <= speed * gone + old.error + pose.error + 0.05
