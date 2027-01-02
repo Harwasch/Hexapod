@@ -88,16 +88,16 @@ private func adjustScan(_ scan: inout SpinScan, _ choices: Set<String>) {
 
 // Residual radial distortion after rectification. Pull RGB toward centre
 // with bilinear sampling. No altered coordinates reach the tracker.
-private func distort(_ frame: inout CameraFrame) {
+private func distort(_ frame: inout CameraFrame, nominal f: Lens, coefficient: Double) {
   guard let original = frame.rgb else { return }
   var rgb = original
-  let w = frame.width, h = frame.height, f = frame.lens
+  let w = frame.width, h = frame.height
   let cx = f.cx * Double(w) - 0.5, cy = f.cy * Double(h) - 0.5
   for j in 0..<h {
     for i in 0..<w {
       let dx = Double(i) - cx, dy = Double(j) - cy
       let u = dx / (f.fx * Double(w)), v = dy / (f.fy * Double(h))
-      let factor = 1 / (1 + 0.08 * (u * u + v * v))
+      let factor = 1 / (1 + coefficient * (u * u + v * v))
       let x = cx + dx * factor, y = cy + dy * factor
       let a = Int(x), b = Int(y), s = x - Double(a), t = y - Double(b)
       for c in 0..<3 {
@@ -143,12 +143,22 @@ func positionCheck(_ site: Site, tracker: isolated DroneTracker = DroneTracker()
   var lens = profile.lens
   if choices.contains("focal") { lens.fx *= 1.03; lens.fy *= 1.03 }
   if choices.contains("centre") { lens.cx += 8.0 / 480 }
+  var coefficient = choices.contains("distortion") ? 0.08 : 0
+  if let raw = ProcessInfo.processInfo.environment["POSITION_LENS"] {
+    let p = try JSONDecoder().decode([Double].self, from: Data(raw.utf8))
+    guard p.count == 4, p[3] >= 0 else { throw DroneFailure.refused("Bad lens stress") }
+    lens.fx *= p[0]
+    lens.fy *= p[0]
+    lens.cx += p[1] / 480
+    lens.cy += p[2] / 270
+    coefficient = p[3]
+  }
   for (i, r) in rows.enumerated() {
     guard r.n == i, r.validMode, abs(r.time - (Double(i) * 0.1 + 0.25)) < 1e-7 else {
       throw DroneFailure.refused("Invalid position replay")
     }
     var image = world.render(camera: r.camera, lens: lens, time: r.time)
-    if choices.contains("distortion") { distort(&image.picture) }
+    if coefficient > 0 { distort(&image.picture, nominal: profile.lens, coefficient: coefficient) }
     if choices.contains("light"), (i / 10) % 2 == 1, var rgb = image.picture.rgb {
       for j in rgb.indices { rgb[j] /= 2 }
       image.picture.rgb = rgb

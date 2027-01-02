@@ -106,9 +106,12 @@ def stats(rows):
                 reasons=dict(Counter(r["reason"] for r in rows if not r["lock"])))
 
 
-def measure(out, paths, site, treatment):
+def measure(out, paths, site, treatment, *, lens=None):
     choices = set(treatment.split("+"))
-    if not choices <= {*SINGLES, "base", "legacy"}:
+    if lens is not None:
+        if not treatment.startswith("edge-") or Path(treatment).name != treatment:
+            raise ValueError(treatment)
+    elif not choices <= {*SINGLES, "base", "legacy"}:
         raise ValueError(treatment)
     folder = out / (site + "-" + treatment)
     folder.mkdir()
@@ -125,6 +128,9 @@ def measure(out, paths, site, treatment):
                SORTIE_WALLS="own" if "unique" in choices else "same",
                DRONE_READINGS="perfect-readings", SWIFT_DETERMINISTIC_HASHING="1",
                POSITION_PLAIN=str(int("plain" in choices)))
+    env.pop("POSITION_LENS", None)
+    if lens is not None:
+        env["POSITION_LENS"] = json.dumps(lens, allow_nan=False)
     if site == "factory":
         env["POSITION_DETAIL"] = "1"
     cmd = [out / "observe", "position", site, source, treatment, sys.executable, compare.HERE / "codec.py"]
@@ -145,6 +151,8 @@ def measure(out, paths, site, treatment):
     record = dict(warning=WARNING, site=site, treatment=treatment, start=frames[0]["start"],
                   keys=frames[0]["keys"], all=stats(submitted), sha256=inputs["sha256"],
                   covered=stats([r for r in submitted if r["overlap"] >= .2]))
+    if lens is not None:
+        record["lens"] = lens
     (folder / "result.json").write_text(json.dumps(record, indent=2))
     print(WARNING, site, treatment, record["all"], record["covered"], flush=True)
 

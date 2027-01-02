@@ -7,6 +7,7 @@ covered pictures. All 41 home replays completed, covering 34,035 exposures
 across the control, 22 individual changes and 18 pairs. The closest full
 public refusal mix still differed by 0.267 in total variation.
 Three guessed calibration errors produced locks beyond their limits.
+See [the live-pixel sweep](CALIBRATION.md) for the bench boundary and first observed overruns.
 
 The supplied private aggregate is 79 locks in 721 covered pictures (10.96%),
 zero beyond the stated error and median error 2.4 cm. There is no breakdown
