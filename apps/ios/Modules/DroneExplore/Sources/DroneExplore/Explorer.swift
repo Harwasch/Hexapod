@@ -732,10 +732,12 @@ public actor DroneExplorer: DroneExploring {
         return .init(phase:.hover)
       }
     }
+    // Also while it only holds: after a pause or a gap in the pictures the long interval would
+    // otherwise forbid every turn, and nothing would ever shorten it again.
+    if let previous, pose.time > previous { interval = pose.time - previous }
     guard trackerAware, let survey, let profile, let body = pose.body, lastPose == pose,
       !landing, wish.phase != .done, wish.phase != .hover || wish.gimbalPitch != nil
     else { return wish }
-    if let previous, pose.time > previous { interval = pose.time - previous }
     if transit != nil
       && (pose.camera == nil || !pose.forApproach(at: now))
     {

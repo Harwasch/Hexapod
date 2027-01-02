@@ -167,7 +167,6 @@ targets:
       path: build/Hex.entitlements
       properties:
         # The one QR code on the website opens the app (App/Support/SimpleFlow.swift).
-        com.apple.developer.networking.HotspotConfiguration: true
         com.apple.developer.associated-domains:
           - applinks:twin-web-f57.pages.dev
   HexUITests:

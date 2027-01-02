@@ -129,6 +129,10 @@
     @MainActor static func maker(_ model: CameraModel) -> (
       @MainActor () -> DroneConsole
     )? {
+      // No build from the store or TestFlight looks for a real drone before the bench tests are done.
+      #if !DEBUG
+        return nil
+      #else
       guard model.usesLiveCapture, !LaunchMode.current.isUITest else { return nil }
       return { [weak model] in
         // ARKit's depth in a room is good to about 1%. Twice that until this phone is measured.
@@ -154,6 +158,7 @@
               return token
             }))
       }
+      #endif
     }
   }
 #endif

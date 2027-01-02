@@ -122,13 +122,56 @@ private func checkResumeAndReturn(_ explorer: isolated DroneExplorer) throws {
 
 @Test func aTourThatNeitherMovesNorTakesPicturesEnds() {
   var idle = Standstill()
-  #expect(!idle.lasts(at: [0, 1, 0], pictures: 0, now: 0))
-  #expect(!idle.lasts(at: [0.1, 1, 0], pictures: 0, now: 39))
+  func ends(_ x: Double, _ pictures: Int, at now: Double) -> Bool {
+    idle.lasts(at: [x, 1, 0], pictures: pictures, now: now)
+  }
+  var seen = [ends(0, 0, at: 0), ends(0.1, 0, at: 39)]
   // A picture counts as progress, and so does a real move.
-  #expect(!idle.lasts(at: [0.1, 1, 0], pictures: 1, now: 41))
-  #expect(!idle.lasts(at: [0.1, 1, 0], pictures: 1, now: 80))
-  #expect(!idle.lasts(at: [0.5, 1, 0], pictures: 1, now: 82))
+  seen += [ends(0.1, 1, at: 41), ends(0.1, 1, at: 80), ends(0.5, 1, at: 82)]
   // Hovering to and fro does not.
-  #expect(!idle.lasts(at: [0.4, 1, 0.1], pictures: 1, now: 121))
-  #expect(idle.lasts(at: [0.6, 1, 0], pictures: 1, now: 123))
+  seen += [ends(0.4, 1, at: 121), ends(0.6, 1, at: 123)]
+  #expect(seen == [false, false, false, false, false, false, true])
+}
+
+/// A pause, or a moment without pictures, is no reason to give the room up.
+@Test func aPauseDoesNotEndTheRoom() async throws {
+  try await checkPause(DroneExplorer(tour: true, still: true))
+}
+
+private func checkPause(_ explorer: isolated DroneExplorer) async throws {
+  let world = SimulatedWorld()
+  var profile = SimulatedWorld.profile
+  profile.wind = 0
+  let proposal = AreaProposal(
+    id: "room", name: "Room", source: .spin, outline: world.space.outline, error: 0.05)
+  let area = try #require(proposal.confirmedByPersonPress(shown: proposal, at: 0))
+  let mission = Mission(
+    scan: [area], mayFly: [area], launches: [world.launch.position],
+    heightLimit: world.space.ceiling)
+  try await explorer.configure(mission: mission, aircraftCeiling: 15, legalCeiling: 12)
+  try explorer.begin(
+    scan: world.spinScan(rgb: false, extended: true), space: world.space, profile: profile,
+    resume: nil)
+  let body = SimulatedWorld.pose(at: [0, 1.232, 0], yaw: 0)
+  var asked = 0
+  var gap = 0.0
+  for tick in 0..<200 {
+    let now = 1 + Double(tick) * 0.1 + gap
+    let pose = PoseEstimate(
+      time: now, state: .locked, body: body, camera: body, velocity: .zero, error: 0.01,
+      confidence: 1, velocityError: 0.01)
+    let telemetry = Telemetry(
+      receivedAt: now, flight: .flying, motorsOn: true, batteryPercent: 90, height: 1.2,
+      velocity: .zero, gimbalPitch: 0)
+    let wish = explorer.wish(pose: pose, telemetry: telemetry, now: now)
+    #expect(wish.phase != .goHome && wish.phase != .land, "\(tick)")
+    let moves = wish != FlightWish(phase: .hover)
+    if gap > 0, moves { asked += 1 }
+    // Paused for fifteen seconds in the middle of a move, and then on.
+    if tick > 20, gap == 0, moves { gap = 15 }
+  }
+  #expect(gap > 0 && asked > 20)
+  // On the way home the goal is home. In the tour there is none.
+  let goal = explorer.goalPosition
+  #expect(goal == nil)
 }
