@@ -81,6 +81,15 @@ class Limits:
     # 24 points bound median range noise to a few mm at ordinary ranges.
     # Demand a majority of the footprint and three camera positions whose
     # 10 mm uncertainty balls don't intersect to avoid duplicate votes.
+    # Allow grout up to 12 mm, steps within a 10 mm band and two degrees
+    # of tile tilt. Check the band and tilt over the whole joined patch
+    # so little local deviations cannot accumulate into stairs or a bend.
+    plane_seam: float = 0.012
+    plane_band: float = 0.010
+    plane_tilt: float = 2.0
+    # A scan can veto a move only within half the placement threshold,
+    # over two thirds of the submitted footprint, even with duplicate returns.
+    scan_coverage: float = 2 / 3
     plane_area: float = 0.5
     plane_range: float = 0.30
     plane_error: float = 0.05

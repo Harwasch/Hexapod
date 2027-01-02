@@ -243,9 +243,15 @@ groups' hull volumes. See `run.foliage` for measured coverage and piece counts.
 Visible leaves more than 3 cm into a neighbour or the shell give a warning.
 
 `solid` and `propose` compare large flat faces (about 0.5 m² and up) with staged training
-depth. A shift over 5 cm needs broad coverage and a two-thirds majority with at
-least three independent views in agreement. Reflective surfaces and weak or
-conflicting offsets can give placement warnings. The shell's overall description
+depth. Neighbouring tiles on one object can form a surface across seams up to
+12 mm if the whole group fits a 10 mm band and a 2° normal cone. Local findings
+give the part's centre and size in world XYZ metres. Shell reasons still use the
+surface name. A shift over 5 cm needs broad coverage and a two-thirds majority
+with at least three independent views in agreement. If the read-only training
+scan agrees with the submitted surface within 25 mm over at least two thirds
+of its footprint, that refusal becomes a warning with both distances.
+Reflective surfaces and weak or conflicting offsets can give placement warnings.
+The shell's overall description
 cannot identify individual windows. Depth alone often cannot separate a thin rug
 from the floor underneath. Overlap and floating checks still apply. `--settle`
 leaves misplaced objects alone. To keep a surface, set `extras.scanReason` to a reason,
@@ -257,9 +263,10 @@ After the builder exits, the host allows up to five minutes outside build time t
 finish scoring the saved version. Look for `scoredLate` or `unscoredReason` in the
 journal and run record. A fallback gets its own journal entry if the builder ran.
 Run `PYTHONPATH=. heavy .venv/bin/python tests/measure_planes.py` for the simulated
-noise sweep. Use `--part` with `isolated`, `12`, `60-modelled`, `60-omitted` or
-`missing` for one four-worker batch. Substitute `tests/time_solid.py` for the
-60-object benchmark.
+noise sweep. Use `--help` to list four-worker batches, including tiled shells
+and 35 mm camera drift, and `--part` to run one batch. Substitute
+`tests/time_solid.py` for the 60-object benchmark with and without 160 views
+and a 1.5-million-triangle simulated scan.
 
 The login file is mounted read-only in a fresh tmpfs home. Code in that namespace
 can read this one file. The host's Claude configuration, history, skills, hooks,

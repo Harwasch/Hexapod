@@ -1558,6 +1558,9 @@ def test_solid_mounts(tmp_path: Path, room: Path) -> None:
     endpoint = tmp_path / "gate.sock"
     endpoint.touch()
     args = sandbox.command(job, endpoint, ["true"], solid=True)
+    mount = args.index("/training")
+    assert args[mount - 2 : mount] == ["--ro-bind", str(job.training.resolve())]
+    assert (job.training / "scan.glb").is_file()
     assert "/tools/bin/solid" in args and "/run/gate.sock" in args
     assert "/run/judge.sock" not in args and str(job.judge) not in args
     assert "/usr/lib" not in args and "/etc" not in args
@@ -1599,7 +1602,9 @@ def test_default_a(
     )
 
 
-@pytest.mark.parametrize("state", ["pending", "inflight", "done", "dead", "slow", "fallback"])
+@pytest.mark.parametrize(
+    "state", ["pending", "inflight", "done", "dead", "slow", "fallback", "scan"]
+)
 def test_late_score(
     room: Path, tmp_path: Path, stub: sandbox.Claude, monkeypatch: pytest.MonkeyPatch, state: str
 ) -> None:
@@ -1650,6 +1655,17 @@ def test_late_score(
             (job.work.parent / "logs/tools.jsonl").write_text(
                 '{"tool":"propose","result":{"score":{"psnr":99}}}'
             )
+        if state == "scan":
+            from measure_planes import face
+            from test_planes import stage_views
+
+            from room_bench.planes import Depth
+
+            training = tmp_path / "scan-training"
+            stage_views(training, ["floor"])
+            (training / "scan.glb").write_bytes(draft(shell=face("floor", 0.1)))
+            host.depth = Depth.load(training)
+            data = draft(shell=face("floor", 0.1))
         if state == "done":
             from measure_planes import face, views
 
@@ -1693,8 +1709,10 @@ def test_late_score(
         assert info["foliage"] == rows[0]["foliage"]
     assert rows == report["versions"] and len(rows) == (1 if state == "fallback" else 2)
     assert calls == ([] if state == "dead" else [(folder / "room.glb").read_bytes()])
-    if state == "done":
+    if state in ("done", "scan"):
         (warning,) = rows[0]["warnings"]
+        if state == "scan":
+            assert "scan and depth disagree" in warning["text"]
         assert warning["kind"] == "placement" and warning["surface"] == "floor"
     if state in ("slow", "dead"):
         assert "score" not in rows[0] and rows[0]["unscoredReason"] == info["unscoredReason"]

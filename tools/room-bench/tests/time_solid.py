@@ -16,7 +16,7 @@ from PIL import Image
 from trimesh.visual.texture import TextureVisuals
 
 from room_bench.model import Model
-from room_bench.planes import Depth
+from room_bench.planes import Depth, Scan, _faces
 from room_bench.solid import LIMITS, check
 
 Mesh = trimesh.Trimesh
@@ -191,6 +191,35 @@ def peak_rss(done: threading.Event, peak: list[int]) -> None:
         done.wait(0.05)
 
 
+def load_scan() -> Scan:
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "scan.glb"
+        grid(1000, 750).export(path)
+        gc.collect()
+        done = threading.Event()
+        peak = [0]
+        monitor = threading.Thread(target=peak_rss, args=(done, peak), daemon=True)
+        monitor.start()
+        start = perf_counter()
+        scan = Scan.load(path.parent)
+        elapsed = perf_counter() - start
+        done.set()
+        monitor.join()
+        assert scan is not None and len(scan.triangles) == 1500000
+        print(
+            f"scan 1500000 triangles {elapsed:.2f} s, retained {scan.triangles.nbytes / 2**20:.2f} MiB, process peak {peak[0] / 2**20:.0f} MiB",
+            flush=True,
+        )
+        # Successful room checks never consult the scan. Time a separate
+        # query over the entire floor so the worst populated band is tested.
+        (floor,) = _faces("shell", grid(1, 1), LIMITS)
+        start = perf_counter()
+        distance = scan.support(floor, LIMITS)
+        assert distance is not None and distance < 1e-6
+        print(f"full floor scan query {perf_counter() - start:.2f} s", flush=True)
+        return scan
+
+
 if __name__ == "__main__":
     print("workers", LIMITS.workers, flush=True)
     print("frames  check       seconds   peak MiB   verdict", flush=True)
@@ -200,6 +229,7 @@ if __name__ == "__main__":
         if depth is not None:
             assert len(depth.eyes) == count
             print(f"prepare {count} views {perf_counter() - start:.2f} s", flush=True)
+            depth.scan = load_scan()
         with tempfile.TemporaryDirectory() as folder:
             for label, changed, color in [
                 ("first", False, 0),

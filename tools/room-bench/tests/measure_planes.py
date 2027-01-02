@@ -3,6 +3,7 @@
 import argparse
 import sys
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from time import perf_counter
 
@@ -45,6 +46,30 @@ def face(name: str, shift: float = 0) -> Mesh:
         mesh.update_faces(mesh.face_normals @ SURFACES[name] > 0.99)
         mesh.remove_unreferenced_vertices()
     return mesh
+
+
+def tiles(panel: Mesh, pitch: float = 0.46, *, gap: float = 0.004, uneven: bool = True) -> Mesh:
+    """Subdivide a simulated axis-aligned face, leaving independent edges."""
+    n = panel.face_normals[0]
+    u, v = np.eye(3)[abs(n) < 0.5]
+    if np.cross(u, v) @ n < 0:
+        u, v = v, u
+    basis = np.array([u, v])
+    size = basis @ panel.extents
+    counts = np.ceil(size / pitch).astype(int)
+    grid = np.indices(counts).reshape(2, -1).T
+    corners = np.array([[0, 0], [1, 0], [1, 1], [0, 1]])
+    xy = (grid[:, None, :] + corners) * size / counts + (0.5 - corners) * gap
+    xyz = panel.bounds[0] + xy @ basis
+    if uneven:
+        # Alternating 2 mm steps and a 1 mm rise across each tile.
+        xyz += (
+            ((grid.sum(1) % 2 * 2 - 1)[:, None, None])
+            * (0.001 + 0.001 * (corners[:, 0:1] - 0.5))
+            * n
+        )
+    faces = np.arange(len(grid))[:, None, None] * 4 + np.array([[0, 1, 2], [2, 3, 0]])
+    return Mesh(xyz.reshape(-1, 3), faces.reshape(-1, 3), process=False)
 
 
 def views(name: str, extra: list[Mesh] | None = None, shift: float = 0) -> list[Frame]:
@@ -135,13 +160,23 @@ LABELS = {
     "w+z": "wall facing -z",
 }
 SHIFTS = (0, -2, 2, -8, 8, -12, 12)
-# Each batch covers all 20 seeds. Split the larger set by clutter to
-# keep each invocation short without changing the images or camera paths.
-BATCHES = {"12": (12, (True, False)), "60-modelled": (60, (True,)), "60-omitted": (60, (False,))}
+# Split the long sweeps by clutter. Each batch uses all 20 seeds.
+BATCHES = (
+    "isolated",
+    "tiled-isolated",
+    "12",
+    "tiled-12",
+    "missing",
+    *(
+        prefix + "60-" + clutter
+        for prefix in ("", "tiled-", "drift-", "drift-tiled-")
+        for clutter in ("modelled", "omitted")
+    ),
+)
 Counts = NDArray[np.int64]
 
 
-def furnished_views(n: int, seed: int) -> planes.Depth:
+def furnished_views(n: int, seed: int, drift: bool = False) -> planes.Depth:
     rng = np.random.default_rng(seed)
     frames = []
     k = (92.16, 92.16, 64.0, 36.0)
@@ -153,11 +188,29 @@ def furnished_views(n: int, seed: int) -> planes.Depth:
         pose = look(tuple(eye), tuple(target))
         rgb, depth = render(SHELL + FURNITURE + CLUTTER, pose, 72, intrinsics=k)
         frames.append(Frame(str(i), pose, k, rgb, depth, simulated=True))
-    return planes.Depth(noisy(frames, 900 + seed))
+    if drift:
+        # Close the trajectory at the first pose. Add a linear 35 mm
+        # translation drift in a seeded direction on top of the usual noise.
+        frames[-1] = replace(frames[0], ref=str(n - 1))
+    frames = noisy(frames, 900 + seed)
+    if drift:
+        direction = rng.normal(size=3)
+        end = direction * (0.035 / np.linalg.norm(direction))
+        frames = [
+            replace(f, pose=(*(np.array(f.pose[:3]) + delta).tolist(), *f.pose[3:]))
+            for f, delta in zip(frames, np.linspace(np.zeros(3), end, n), strict=True)
+        ]
+    return planes.Depth(frames)
 
 
 def furnished(
-    cloud: planes.Depth, clutter: bool, moved: str = "", cm: int = 0, missing: str = ""
+    cloud: planes.Depth,
+    clutter: bool,
+    moved: str = "",
+    cm: int = 0,
+    missing: str = "",
+    *,
+    tiled: bool = False,
 ) -> Result:
     walls = []
     meshes = {}
@@ -171,7 +224,7 @@ def furnished(
         if i < len(SHELL):
             m.update_faces(m.face_normals @ MOVES[b.name] > 0.99)
             m.remove_unreferenced_vertices()
-            walls.append(m)
+            walls.append(tiles(m) if tiled else m)
         else:
             meshes[b.name if b.name != "c" else f"c{i}"] = m
     shell = trimesh.util.concatenate(walls)
@@ -185,12 +238,17 @@ def furnished(
 
 def trial(job: tuple[str, int]) -> Counts:
     part, seed = job
-    if part == "isolated":
+    tiled = "tiled" in part
+    drift = "drift" in part
+    if "isolated" in part:
         isolated = np.zeros((1, len(SURFACES), len(SHIFTS)), int)
         for i, (name, normal) in enumerate(SURFACES.items()):
+            if tiled and name in ("rug", "sofa"):
+                continue
             depth = planes.Depth(noisy(views(name), 6100 + seed))
             for j, cm in enumerate(SHIFTS):
-                problems = measure(name, depth, cm / 100).problems
+                override = {"shell": tiles(face(name, cm / 100))} if tiled else {}
+                problems = measure(name, depth, cm / 100, None, **override).problems
                 if problems:
                     assert abs(cm) > 2 and all(
                         p["surface"] == name
@@ -208,30 +266,38 @@ def trial(job: tuple[str, int]) -> Counts:
                     problems = furnished(cloud, clutter, missing=missing).problems
                     assert not problems, (seed, count, clutter, missing, problems)
         return np.zeros(1, int)
-    views_count, settings = BATCHES[part]
-    cloud = furnished_views(views_count, seed)
-    hits = np.zeros((len(settings), len(MOVES), len(SHIFTS)), int)
+    small = part.endswith("12")
+    cloud = furnished_views(12 if small else 60, seed, drift)
+    settings = (True, False) if small else (part.endswith("modelled"),)
+    # The last row counts findings on other surfaces. Measure all drift
+    # outcomes, including false refusals, without asserting on the result.
+    hits = np.zeros((len(settings), len(MOVES) + 1, len(SHIFTS)), int)
     for k, clutter in enumerate(settings):
-        base = furnished(cloud, clutter)
-        assert not base.problems, (seed, clutter, base.problems)
+        base = furnished(cloud, clutter, tiled=tiled)
+        if not drift:
+            assert not base.problems, (seed, clutter, base.problems)
         for i, name in enumerate(MOVES):
+            if tiled and not drift and name not in {b.name for b in SHELL}:
+                continue
             label = LABELS.get(name, name)
+            hits[k, i, 0] = int(any(p["surface"] == label for p in base.problems))
             for j, cm in enumerate(SHIFTS[1:], 1):
-                problems = furnished(cloud, clutter, name, cm).problems
-                assert not problems or (
-                    abs(cm) > 2 and all(p["surface"] == label for p in problems)
-                ), (seed, clutter, name, cm, problems)
-                hits[k, i, j] = int(bool(problems))
+                problems = furnished(cloud, clutter, name, cm, tiled=tiled).problems
+                if not drift:
+                    assert not problems or (
+                        abs(cm) > 2 and all(p["surface"] == label for p in problems)
+                    ), (seed, clutter, name, cm, problems)
+                hits[k, i, j] = int(any(p["surface"] == label for p in problems))
+                hits[k, -1, j] += sum(p["surface"] != label for p in problems)
     return hits
 
 
 def main() -> None:
-    parts = ("isolated", *BATCHES, "missing")
     parser = argparse.ArgumentParser()
-    parser.add_argument("--part", choices=(*parts, "all"), default="all")
+    parser.add_argument("--part", choices=(*BATCHES, "all"), default="all")
     arg = parser.parse_args().part
     with ProcessPoolExecutor(max_workers=4) as pool:
-        for part in parts if arg == "all" else (arg,):
+        for part in BATCHES if arg == "all" else (arg,):
             start = perf_counter()
             counts = np.sum(list(pool.map(trial, [(part, seed) for seed in range(20)])), axis=0)
             if part == "missing":
@@ -240,17 +306,17 @@ def main() -> None:
                 )
             else:
                 for k, rows in enumerate(counts):
-                    names = list(SURFACES if part == "isolated" else MOVES)
-                    if part == "isolated":
-                        print("isolated")
-                    else:
-                        views_count, settings = BATCHES[part]
-                        print(
-                            views_count, "views, clutter", "modelled" if settings[k] else "omitted"
-                        )
+                    names = list(SURFACES if "isolated" in part else MOVES)
+                    if part.startswith("tiled"):
+                        names = names[: 3 if "isolated" in part else len(SHELL)]
+                    print(
+                        part, ("modelled" if k == 0 else "omitted") if part.endswith("12") else ""
+                    )
                     print("surface    0       -2      +2      -8      +8     -12     +12 cm")
-                    for name, row in zip(names, rows, strict=True):
+                    for name, row in zip(names, rows[: len(names)], strict=True):
                         print(f"{name:8}", " ".join(f"{n:3}/20 " for n in row))
+                    if part.startswith("drift"):
+                        print("other findings", rows[-1].tolist())
             print(f"{part} took {perf_counter() - start:.2f} s", flush=True)
 
 
