@@ -30,18 +30,18 @@
       if session == nil { try configure() }
       guard let session, let format else { return nil }
       needsKey = true
-      let count = sample.payload.count
+      let length = sample.payload.count
       var block: CMBlockBuffer?
       guard
         CMBlockBufferCreateWithMemoryBlock(
           allocator: kCFAllocatorDefault, memoryBlock: nil,
-          blockLength: count, blockAllocator: kCFAllocatorDefault, customBlockSource: nil,
+          blockLength: length, blockAllocator: kCFAllocatorDefault, customBlockSource: nil,
           offsetToData: 0,
-          dataLength: count, flags: 0, blockBufferOut: &block) == noErr, let block,
+          dataLength: length, flags: 0, blockBufferOut: &block) == noErr, let block,
         sample.payload.withUnsafeBytes({ bytes in
           CMBlockBufferReplaceDataBytes(
             with: bytes.baseAddress!, blockBuffer: block,
-            offsetIntoDestination: 0, dataLength: count)
+            offsetIntoDestination: 0, dataLength: length)
         }) == noErr
       else { return nil }
       var buffer: CMSampleBuffer?
@@ -49,7 +49,7 @@
         duration: .invalid,
         presentationTimeStamp: CMTime(value: count, timescale: 30),
         decodeTimeStamp: .invalid)
-      var size = count
+      var size = length
       guard
         CMSampleBufferCreateReady(
           allocator: kCFAllocatorDefault, dataBuffer: block,
@@ -135,7 +135,8 @@
           rgb[3 * i] = r
           rgb[3 * i + 1] = g
           rgb[3 * i + 2] = b
-          luma[i] = UInt8((77 * Int(r) + 150 * Int(g) + 29 * Int(b)) >> 8)
+          let sum: Int = 77 * Int(r) + 150 * Int(g) + 29 * Int(b)
+          luma[i] = UInt8(sum >> 8)
         }
       }
       return CameraFrame(time: time, width: w, height: h, luma: luma, rgb: rgb, lens: lens)

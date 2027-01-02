@@ -150,7 +150,9 @@
             width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image)
           ) { x, y in
             let pixel = base.advanced(by: y * stride + x * 4)
-            return UInt8((77 * Int(pixel[2]) + 150 * Int(pixel[1]) + 29 * Int(pixel[0])) >> 8)
+            let (b, g, r) = (Int(pixel[0]), Int(pixel[1]), Int(pixel[2]))
+            let sum: Int = 77 * r + 150 * g + 29 * b
+            return UInt8(sum >> 8)
           })
         times.append(Int((seconds * 1e6).rounded()))
       }
