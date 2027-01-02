@@ -65,6 +65,27 @@ EDITS = {
     }
     velocity += step
     if climbing, Trial.value("climb_draught") > 0 { velocity.x = Trial.value("climb_draught") }'''),
+        ('  private var contact = false', '''  public private(set) var residual = Trial.Air()
+  private var contact = false'''),
+        ('    flight = .takingOff', '''    residual = Trial.Air()
+    flight = .takingOff'''),
+        ('    var step = (target - velocity)', '''    let landing = flight == .landing
+    residual.apply(seed: world.seed, climbing: climbing, landing: landing, dt: dt, now: now,
+      target: &target, yaw: &yaw, noise: &rng)
+    var step = (target - velocity)'''),
+        ('    let old = position\n    position += velocity * dt', '''    if landing && Trial.value("landing_residual") == 0 {
+      velocity.x = 0
+      velocity.z = 0
+    }
+    let old = position
+    position += velocity * dt'''),
+        ('      yawSpeed = 0\n    }\n  }\n\n  private func deliver()', '''      yawSpeed = 0
+    }
+    residual.observe(climbing: climbing, landing: landing, contact: contact,
+      grounded: flight == .grounded, offset: position - world.launch.position)
+  }
+
+  private func deliver()'''),
         ("nextSample = now + 0.049", 'nextSample = now + (1 / Trial.value("reading_hz") - 0.001)'),
     ],
 }

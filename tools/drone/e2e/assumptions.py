@@ -25,11 +25,16 @@ def settings(path=None):
         raise ValueError("Expected a JSON object of simulation overrides")
     values = {key: row["value"] for key, row in rows.items()}
     for key, v in overrides.items():
-        if key not in rows or rows[key]["worse"] == "fixed":
+        if key not in rows or (rows[key]["worse"] == "fixed" and rows[key]["unit"] != "switch"):
             raise ValueError(f"Unknown or fixed simulation input {key}")
         if type(v) not in (float, int) or not math.isfinite(v) or v < 0:
             raise ValueError(f"Invalid simulation input {key}")
+        if rows[key]["unit"] == "switch" and v not in (0, 1):
+            raise ValueError(f"Expected 0 or 1 for {key}")
         values[key] = v
+    if values["legacy_air"] and (values["wind_after_hover"] or values["gusts"]
+                                 or values["landing_residual"] != 1):
+        raise ValueError("Historical airborne model cannot take new phase treatments")
     for k, v in values.items():
         row = rows[k]
         if row["worse"] == "fixed":

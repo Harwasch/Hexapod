@@ -96,12 +96,23 @@ private final class Observation: Sendable {
 
 private final class Snapshot: Sendable {
   let state: SimulationState
-  init(_ state: SimulationState) { self.state = state }
+  let air: Trial.Air?
+  init(_ state: SimulationState, air: Trial.Air?) {
+    self.state = state
+    self.air = air
+  }
 }
 
 extension SimulatedDrone {
   @inline(never)
-  fileprivate func stepSnapshot(_ dt: Double) -> Snapshot { Snapshot(advance(by: dt)) }
+  fileprivate func stepSnapshot(_ dt: Double) -> Snapshot {
+    let state = advance(by: dt)
+    #if SORTIE_LEGACY_PLANT
+      return Snapshot(state, air: nil)
+    #else
+      return Snapshot(state, air: residual)
+    #endif
+  }
 }
 
 /// The place, held by reference in every async function of the pilot.
@@ -243,6 +254,7 @@ private final class Pending {
 
 private struct Outcome: Encodable {
   let assumptions = Trial.record
+  var air: Trial.Air?
   var ceiling: String?
   var reachable: ReachScore.Report?
   var blur: PairBlur.Report?
@@ -1016,6 +1028,7 @@ final class LossFlight {
       landingError: (state.truth.body.position - site.world.launch.position).norm,
       surface: surface?.coverage, room: room?.score, last: last, truncated: truncated,
       delivery: mode.rawValue)
+    outcome.air = snapshot.air
     if let scoringMission {
       let folder = URL(fileURLWithPath: directory, isDirectory: true)
       let cache = ProcessInfo.processInfo.environment["SORTIE_MASK_CACHE"].map { URL(fileURLWithPath: $0) }

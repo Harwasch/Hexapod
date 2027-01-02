@@ -27,7 +27,7 @@ def treatments(proof=False):
     return {
         "default": {},
         **single,
-        "closed-room": {"climb_draught": rows["closed_room"]["value"]},
+        "closed-room": {"wind": rows["closed_room"]["value"]},
         "all": worst,
         # Pinned guard assumes 1.2. Also test the later 0.9 stress reference.
         "brake-30": {"brake": 0.84},

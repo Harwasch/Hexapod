@@ -67,3 +67,19 @@ def test_never_relabel_finished_battery(tmp_path):
     path.write_text('{"wind":0.45}')
     with pytest.raises(ValueError, match="fresh directory"):
         batch.fly(tmp_path, "homes:1", 30, inputs=path)
+
+
+def test_full_residual_default_and_historical_mode(tmp_path):
+    rows = assumptions.inventory()
+    assert rows["closed_room"]["value"] == 0.12
+    assert rows["closed_room"]["source"] == "guess"
+    assert rows["landing_residual"]["value"] == rows["landing_residual"]["worst"] == 1
+    assert rows["landing_residual"]["best"] == 0
+    path = tmp_path / "trial"
+    path.write_text('{"legacy_air":1,"wind":0.45}')
+    assert assumptions.settings(path)["overrides"]["legacy_air"] == 1
+    for options in ({"legacy_air": 0.1}, {"legacy_air": 1, "gusts": 1},
+                    {"wind_after_hover": 2}, {"landing_residual": 1.1}):
+        path.write_text(json.dumps(options))
+        with pytest.raises(ValueError):
+            assumptions.settings(path)

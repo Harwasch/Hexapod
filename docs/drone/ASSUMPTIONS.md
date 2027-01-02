@@ -71,9 +71,17 @@ in fast turns. That is tracker evidence on another camera. The dropout stress is
 | wall_gain | 1/s | 0.25 | 0 | 0.5 | higher | guess | — | — | sticks | SimulatedDrone.swift / World.swift | Obstacle repulsion |
 | wall_onset | m | 0.47 | 0.35 | 0.6 | higher | guess | 0.47 transition assumption | yes | sticks | SimulatedDrone.swift / World.swift | Repulsion starts inside this radius |
 | step | s | 0.01 | 0.01 | 0.01 | fixed | guess | — | — | sticks | SimulatedDrone.swift / World.swift | Maximum integration step |
-| wind | m/s | 0 | 0 | 0.45 | higher | guess | 0.45 residual allowance, hardware minimum 0.45 | — | airflow | SimulatedDrone.swift / Draught.swift | Persistent added +X residual after climb. Historical plant adds 0.012 × outdoor wind and scripted gusts separately. |
-| climb_draught | m/s | 0 | 0 | 0.45 | higher | guess | No measured compensation | — | airflow | SimulatedDrone.swift / Draught.swift | Our choice. +X for entire automatic climb, no reaction. Use 0.08 for a smaller closed-room assumption. |
-| closed_room | m/s | 0.08 | 0.08 | 0.08 | fixed | guess | — | — | airflow | SimulatedDrone.swift / Draught.swift | Our choice for a separate enclosed-room climb trial, pending bench. |
+| wind | m/s | 0 | 0 | 0.45 | higher | guess | 0.45 residual allowance, hardware minimum 0.45 | — | airflow | SimulatedDrone.swift / Draught.swift | Sustained +X residual from take-off to touchdown. Zero keeps the historical still-air path. |
+| climb_draught | m/s | 0 | 0 | 0.45 | higher | guess | No measured compensation | — | airflow | SimulatedDrone.swift / Draught.swift | Separate climb-only +X speed, replaces sustained X during climb when positive. Zero inherits wind. |
+| closed_room | m/s | 0.12 | 0.12 | 0.12 | fixed | guess | Closed-room claim on landing branch. Check revision. | yes | airflow | SimulatedDrone.swift / Draught.swift | Our choice per f40-notes. Uncorrected closed-room drift in hover and descent, pending bench. |
+| legacy_air | switch | 0 | 0 | 0 | fixed | guess | — | — | airflow | Trial.swift / SimulatedDrone.swift | 1 restores flying-only wind, wave and jitter for comparisons. |
+| wind_after_hover | switch | 0 | 0 | 0 | fixed | guess | — | — | airflow | Trial.swift / SimulatedDrone.swift | 1 starts the residual at the first flying step after automatic climb. |
+| landing_residual | fraction | 1 | 0 | 1 | higher | guess | — | — | airflow | Trial.swift / SimulatedDrone.swift | 0 holds horizontal position on landing. 1 drifts freely until touchdown. Both are assumptions. |
+| gusts | switch | 0 | 0 | 0 | fixed | guess | — | — | airflow | Trial.swift / SimulatedDrone.swift | 1 repeats the scripted gust with a seeded start phase. Additive to sustained wind. |
+| gust_period | s | 2 | 2 | 2 | fixed | guess | — | — | airflow | Trial.swift / SimulatedDrone.swift | Time between pulses in the seeded gust experiment. |
+| climb_yaw_error | rad | 0.017453293 | 0 | 0.087266463 | higher | guess | — | — | airflow | Trial.swift / SimulatedDrone.swift | Seeded yaw bias bound over a draught-affected climb. |
+| climb_position_error | m | 0.005 | 0 | 0.03 | higher | guess | — | — | airflow | Trial.swift / SimulatedDrone.swift | Seeded additional horizontal bias bound over a draught-affected climb. |
+| confirmed_pad | m | 1.31 | 1.31 | 1.31 | fixed | guess | — | — | airflow | Trial.swift / SimulatedDrone.swift | Horizontal free radius for the pad experiment. Outside is separate from contact. |
 | gust_duration | s | 0.65 | 0.65 | 0.65 | fixed | guess | — | — | airflow | SimulatedDrone.swift / Draught.swift | Scripted gust vector (0.34, 0, −0.12) m/s |
 | climb_height | m | 1.2 | 1.2 | 1.34 | higher | guess | 1.32 maximum excursion simulated, hardware unknown | — | land | SimulatedDrone.swift | Above pad. Flight transition 3 cm below target. |
 | climb_speed | m/s | 0.6 | 0.45 | 0.8 | higher | guess | 0.60 transition assumption | yes | land | SimulatedDrone.swift | Automatic climb limit |

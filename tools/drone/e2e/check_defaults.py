@@ -28,6 +28,9 @@ def compare(old, new):
     record = json.loads(outcome)["assumptions"]
     if record != {"overrides": {}, "sha256": assumptions.settings()["sha256"]}:
         raise ValueError(f"Unexpected calibration in {new}")
+    # Only the added flat flight diagnostics and inventory are absent from
+    # the historical pilot. The original contact and landing values remain.
+    outcome = re.sub(rb'"air":\{[^{}]*\},', b"", outcome, count=1)
     without, count = re.subn(
         rb'"assumptions":\{"overrides":\{\},"sha256":"[a-f0-9]{64}"\},', b"", outcome
     )

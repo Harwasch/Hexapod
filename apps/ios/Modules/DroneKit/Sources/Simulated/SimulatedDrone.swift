@@ -145,6 +145,7 @@ public actor SimulatedDrone: Drone {
   private var gustAt = -Double.infinity
   private var lostAt = 0.0, enteredAt = 0.0
   private var personStart = V.zero, personMotion = V.zero
+  public private(set) var residual = Trial.Air()
   private var contact = false
   private var minimum = Double.infinity
 
@@ -212,6 +213,7 @@ public actor SimulatedDrone: Drone {
   public func takeOff() throws {
     guard connected else { throw DroneFailure.notConnected }
     guard flight == .grounded, battery > 20 else { throw DroneFailure.refused("Unavailable") }
+    residual = Trial.Air()
     flight = .takingOff
     minimum = .infinity
     contact = false
@@ -363,6 +365,9 @@ public actor SimulatedDrone: Drone {
     target += air + world.rotorWash(at: position)
     if flight == .takingOff { target.y = min(Trial.value("climb_speed"), target.y) }
     if flight == .landing && world.vehicle != nil { target.y = 0 }
+    let landing = flight == .landing
+    residual.apply(seed: world.seed, climbing: climbing, landing: landing, dt: dt, now: now,
+      target: &target, yaw: &yaw, noise: &rng)
     var step = (target - velocity) * (dt / Trial.value("velocity_tau"))
     let braking = Trial.value("brake")
     if braking > 0 && flight == .flying {
@@ -375,6 +380,10 @@ public actor SimulatedDrone: Drone {
     }
     velocity += step
     if climbing, Trial.value("climb_draught") > 0 { velocity.x = Trial.value("climb_draught") }
+    if landing && Trial.value("landing_residual") == 0 {
+      velocity.x = 0
+      velocity.z = 0
+    }
     let old = position
     position += velocity * dt
     let h = profile.yawEnvelope(heading: yaw, uncertainty: abs(yawSpeed) * dt)
@@ -394,6 +403,8 @@ public actor SimulatedDrone: Drone {
       recording = false
       yawSpeed = 0
     }
+    residual.observe(climbing: climbing, landing: landing, contact: contact,
+      grounded: flight == .grounded, offset: position - world.launch.position)
   }
 
   private func deliver() {

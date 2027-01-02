@@ -37,19 +37,27 @@ def main():
         work = Path(tmp)
         binary = build(work)
         failures = []
-        for speed in (0, 0.06, 0.12, 0.45):
+        tests = [("steady", {"wind": speed}) for speed in (0, 0.06, 0.12, 0.45)]
+        tests += [
+            ("climb", {"wind": 0.45}),
+            ("landing", {"wind": 0.45}),
+            ("hold", {"wind": 0.45, "landing_residual": 0}),
+            ("legacy", {"wind": 0.45, "legacy_air": 1}),
+            ("delayed", {"wind": 0.45, "wind_after_hover": 1}),
+            ("gust", {"wind": 0, "gusts": 1}),
+        ]
+        for test, options in tests:
             path = work / "inputs.json"
-            path.write_text(json.dumps({"wind": speed}))
-            env = dict(os.environ, SORTIE_INPUTS=json.dumps(assumptions.settings(path)))
+            path.write_text(json.dumps(options))
+            env = dict(os.environ, AIR_CHECK=test, SORTIE_INPUTS=json.dumps(assumptions.settings(path)))
             run = subprocess.run([binary], env=env, stdout=subprocess.PIPE, timeout=20)
-            print(speed, run.returncode, run.stdout.splitlines()[-1:])
+            print(test, options, run.returncode, run.stdout.splitlines()[-1:])
             if run.returncode:
-                failures.append(speed)
-            if speed == 0:
-                if args.baseline.exists():
-                    assert run.stdout == args.baseline.read_bytes(), "Still air changed"
-                else:
-                    args.baseline.write_bytes(run.stdout)
+                failures.append((test, options))
+            if test == "gust":
+                assert run.stdout == subprocess.check_output([binary], env=env, timeout=20)
+            if options == {"wind": 0}:
+                assert run.stdout == args.baseline.read_bytes(), "Still air changed"
         assert not failures, failures
 
 
