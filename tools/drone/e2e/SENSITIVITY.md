@@ -1,4 +1,10 @@
-# Simulated aircraft and phone sensitivity
+# Simulated sensitivity — the first table used the old guard 1d917cd54
+
+**Update with guard `81e0b7f2a` and tracker `ea9853aa5`**. All 60 new
+trials landed early without contact. The [paired drift comparison](#sustained-drift-with-guards-1d917cd54-and-81e0b7f2a)
+includes the contact ticks and the limits of this result.
+
+## Original observations with guard 1d917cd54
 
 **Measure residual motion during hover and lost tracking first.** Both
 homes had contact in both arms at a sustained +X drift of 0.45 m/s,
@@ -17,12 +23,12 @@ prediction of what a Neo 2 will do. Record actual hold drift, reaction,
 braking and reacquisition on the [bench](../../../docs/drone/BENCH.md).
 Do not interpret contact-free samples as a safe operating envelope.
 
-## First observed contact in the 30 s trials
+## First observed contact in the 30 s trials with old guard 1d917cd54
 
 Each row uses only launched flights with a single sustained wind override.
 The time is the first 20 Hz tick with zero hull clearance at that speed.
 
-| Site | Arm | Prior tested speed without contact | Lowest tested speed with contact | Time | Time at 0.675 m/s |
+| Site (guard 1d917cd54) | Arm | Prior tested speed without contact | Lowest tested speed with contact | Time | Time at 0.675 m/s |
 |---|---|---:|---:|---:|---:|
 | homes:1 | Real parts | 0.15 m/s | 0.20 m/s | 14.25 s | 6.75 s |
 | homes:1 | map,pose | 0.10 m/s | 0.15 m/s | 17.15 s | 6.75 s |
@@ -98,11 +104,11 @@ run on home 4 landed at 45.40 s with guard reason `stale`. Lower refusal
 counts can reflect shorter flights. Coverage increases from a changed
 trajectory are not measurements of braking quality.
 
-## Matched trials
+## Matched trials with old guard 1d917cd54
 
 ### 110 s maximum, 40 flights
 
-| Input | Arm | Loss pp | Min m | Refusals | Contacts | Wrong / sure | Launches |
+| Input (guard 1d917cd54) | Arm | Loss pp | Min m | Refusals | Contacts | Wrong / sure | Launches |
 |---|---|---:|---:|---:|---:|---:|---:|
 | all | map,pose | +16.351 | — | 0 | 0 | 0 / 75 | 0 / 2 |
 | climb_draught | map,pose | +16.351 | 0.767 | 412 | 0 | 0 / 223 | 2 / 2 |
@@ -141,7 +147,7 @@ trajectory are not measurements of braking quality.
 
 Each triple gives legacy / reachable-v1 / proven unreachable. Room 3D legacy is a replay of the original patch mask. See JSON for unresolved weights.
 
-| Flight | Room 3D | Home 3D | Room coarse | Home coarse | Room close | Home close |
+| Flight (guard 1d917cd54) | Room 3D | Home 3D | Room coarse | Home coarse | Room close | Home close |
 |---|---|---|---|---|---|---|
 | default real homes:1 (110.30 s, cutoff)  | 3.69% / 3.68% / 5.41% (+0.0292% unresolved) | 2.75% / 2.74% / 4.09% (+0.0221% unresolved) | 0.61% / 0.61% / 0.00% | 0.37% / 0.47% / 21.11% | 0.61% / 0.61% / 0.00% | 0.37% / 0.47% / 21.11% |
 | default real homes:4 (110.30 s, cutoff)  | 0.00% / 0.00% / 5.70% (+0.0128% unresolved) | 0.00% / 0.00% / 5.70% (+0.0128% unresolved) | 0.62% / 0.62% / 0.00% | 0.62% / 0.62% / 0.00% | 0.62% / 0.62% / 0.00% | 0.62% / 0.62% / 0.00% |
@@ -188,7 +194,7 @@ Each triple gives legacy / reachable-v1 / proven unreachable. Room 3D legacy is 
 
 ### 30 s maximum, 88 flights
 
-| Input | Arm | Loss pp | Min m | Refusals | Contacts | Wrong / sure | Launches |
+| Input (guard 1d917cd54) | Arm | Loss pp | Min m | Refusals | Contacts | Wrong / sure | Launches |
 |---|---|---:|---:|---:|---:|---:|---:|
 | all | map,pose | +0.000 | — | 0 | 0 | 0 / 75 | 0 / 2 |
 | brake | map,pose | +0.000 | 1.172 | 90 | 0 | 0 / 590 | 2 / 2 |
@@ -271,7 +277,7 @@ Each triple gives legacy / reachable-v1 / proven unreachable. Room 3D legacy is 
 
 Each triple gives legacy / reachable-v1 / proven unreachable. Room 3D legacy is a replay of the original patch mask. See JSON for unresolved weights.
 
-| Flight | Room 3D | Home 3D | Room coarse | Home coarse | Room close | Home close |
+| Flight (guard 1d917cd54) | Room 3D | Home 3D | Room coarse | Home coarse | Room close | Home close |
 |---|---|---|---|---|---|---|
 | default real homes:1 (30.25 s, cutoff)  | 0.00% / 0.00% / 5.41% (+0.0292% unresolved) | 0.00% / 0.00% / 4.09% (+0.0221% unresolved) | 0.00% / 0.00% / 0.00% | 0.00% / 0.00% / 21.11% | 0.00% / 0.00% / 0.00% | 0.00% / 0.00% / 21.11% |
 | default real homes:4 (30.25 s, cutoff)  | 0.00% / 0.00% / 5.70% (+0.0128% unresolved) | 0.00% / 0.00% / 5.70% (+0.0128% unresolved) | 0.00% / 0.00% / 0.00% | 0.00% / 0.00% / 0.00% | 0.00% / 0.00% / 0.00% | 0.00% / 0.00% / 0.00% |
@@ -363,3 +369,214 @@ Each triple gives legacy / reachable-v1 / proven unreachable. Room 3D legacy is 
 | delay+50 map,pose homes:4 (30.30 s, cutoff) CEILING, not a result · map,pose | 0.00% / 0.00% / 5.70% (+0.0128% unresolved) | 0.00% / 0.00% / 5.70% (+0.0128% unresolved) | 0.00% / 0.00% / 0.00% | 0.00% / 0.00% / 0.00% | 0.00% / 0.00% / 0.00% | 0.00% / 0.00% / 0.00% |
 
 </details>
+
+## Sustained drift with guards 1d917cd54 and 81e0b7f2a
+
+We changed **both** the guard and the tracker. This comparison cannot
+attribute a difference to either component alone. Old used tracker
+`165ab6ec4`, new used `ea9853aa5`. The temporary comparison build joined
+only the two additional rotation-bound fields from the tracker's copy
+of `Seams.swift`. No guard, tracker or explorer decisions were edited.
+
+**Inside** means at or below the simulated profile's 0.45 m/s wind
+allowance, including 0.45. **Outside** is 0.675 m/s. The distinction matters.
+The camera outage calculation in `81e0b7f2a` uses at least 0.45 m/s when
+expanding the uncertain position. The guard's lasting-draught test
+(`HoldRoomTests.swift:692`) uses 0.03 and 0.06 m/s with simulated place
+proofs. An allowance in a calculation does not demonstrate a sustained
+hold at that speed. The new hold correction is capped at 0.20 m/s in
+open space and 0.15 m/s on the previously flown path.
+
+The paired runs use seeds 1 and 4 of `homes`, independent wall textures,
+realistic readings, no landing answer, no route oracle, explorer
+`f66b93ba7`, simulator `f302b3e0a`, landing matcher `829b2b1cb` and
+the inventory hash above. Only the persistent world +X residual changes.
+The original vertical take-off and camera are preserved. The 40 old
+short runs come from the original saved ticks. The 20 long old runs
+use their original pilot. Each new trial starts from launch. A longer
+trial that ends early may repeat exactly the same contact as the shorter one.
+
+Real uses the linked tracker and estimated map. The `map,pose` arm
+substitutes a perfect pose at exposure and dense depth. Its synthetic
+pose does not include an independent phone-scan place proof. Ordinary
+camera confidence and independent place confirmation are separate checks.
+
+First contact is the first 20 Hz tick showing swept contact for the new
+pilot or zero minimum hull clearance for the historical pilot, checked
+against the final contact flag. Min includes descent past objects. Drift
+is peak downwind displacement since launch up to the first actual stick
+opposing the flow, or up to first contact or the end of flight if no
+such order arrived. @ gives that first order's tick, with — for none.
+A command may be too weak to reverse the motion. Land and cut are actual
+landing and time cutoff, followed by elapsed seconds and the last guard
+reason. The clock starts before launch.
+
+**No contact remained in the new configuration.** Every new flight steered
+against the drift, then the guard demanded an emergency landing. No new
+flight stayed up for 30 seconds. Each of the 20 longer requests produced
+identical ticks to its matching short request. They are 20 additional
+executions, with no extra time aloft.
+
+- Inside the 0.45 m/s allowance the old pair had 20/36 contacts in short
+  runs and 10/20 in long runs. The new pair had 0/36 and 0/20 respectively.
+  Outside it the short comparison was 4/4 against 0/4.
+- New real-parts flights first steered after 0.121–0.271 m of drift.
+  With `map,pose` this was 0.059–0.145 m. The largest displacement before
+  touchdown was 0.692 m. No tick confirmed the three independent place
+  proofs required by `de17454c9`. The ordinary correction and earlier
+  landing ran. The long-term correction from `SlowSum` remained zero.
+- **Important simulator limitation.** In this paired replay the historical
+  residual term is added only in normal flight. As soon as the aircraft
+  enters descent its horizontal target becomes zero and the residual
+  vanishes. Momentum still decays over the original 160 ms response.
+  These outcomes establish neither a hold for 110 s nor safety if the
+  disturbance continues during descent.
+
+### What the guard could do on the last tick before LAND
+
+In the new pair at 0.45 m/s the real-parts estimate remained locked on
+tick 91. The two controllers reported +0.299 and +0.300 m/s along X.
+The camera estimates gave +0.305 and +0.328 m/s. The guard returned
+−0.0439 and −0.0438 of full right stick. With `map,pose` the last
+pre-LAND tick was 83, both locked, with −0.0667 right stick. Full
+horizontal speed was 3 m/s. Neither correction cancelled the residual.
+
+At every flying tick the diagnostic ran the original wish on a copy of
+the pre-tick guard and checked the reason, action and sticks against the
+live decision. Four other copies tried −X at 0.05, 0.15, 0.20 m/s and
+the injected speed. On tick 91 the real-parts copies returned the same
+horizontal correction as the original. On tick 83 the `map,pose` copies
+returned −0.050 of horizontal stick projected along X. The next tick
+in both cases set `noRoom` and emergency LAND, with no opposing stick
+available in any of those probes. See `81e0b7f2a`, `FlightGuard.swift`
+lines 296–313, 751–800 and 1066–1125. These are sampled requests, not
+an exhaustive search of all possible controls.
+
+### Old contact ticks
+
+At every old contact on the previous tick, both the visual and controller
+speed exceeded 0.03 m/s with a usable lock. The explorer requested
+hover and the decision was `recovering`. The old guard at
+`FlightGuard.swift:863–869` required settling before initial re-entry
+and returned neutral. Changing the requested lateral stick could not
+get through that branch. LAND arrived after impact. The following rows
+give the first tick with zero clearance, start of the uninterrupted
+recovery decision sequence, and preceding tick's measured speeds (m/s),
+lock and actual right stick. The final column is the first LAND tick.
+
+| Window s (guard 1d917cd54) | Home | Arm | m/s | Hit | Recovery start | Reason | Wish | Visual | Controller | Locked | Stick | LAND |
+|---:|---|---|---:|---:|---:|---|---|---:|---:|---|---:|---:|
+| 30 | 1 | map,pose | 0.15 | 338 | 229 | recovering | hover | 0.07 | 0.06 | yes | 0.000 | 347 |
+| 30 | 1 | map,pose | 0.2 | 269 | 191 | recovering | hover | 0.13 | 0.13 | yes | 0.000 | 309 |
+| 30 | 1 | real | 0.2 | 280 | 172 | recovering | hover | 0.12 | 0.10 | yes | 0.000 | 281 |
+| 30 | 1 | map,pose | 0.25 | 230 | 168 | recovering | hover | 0.18 | 0.17 | yes | 0.000 | 286 |
+| 30 | 1 | real | 0.25 | 239 | 154 | recovering | hover | 0.17 | 0.20 | yes | 0.000 | 261 |
+| 30 | 1 | map,pose | 0.3 | 204 | 157 | recovering | hover | 0.23 | 0.22 | yes | 0.000 | 273 |
+| 30 | 4 | map,pose | 0.3 | 250 | 201 | recovering | hover | 0.24 | 0.23 | yes | 0.000 | 267 |
+| 30 | 1 | real | 0.3 | 208 | 138 | recovering | hover | 0.28 | 0.30 | yes | 0.000 | 223 |
+| 30 | 1 | map,pose | 0.35 | 185 | 144 | recovering | hover | 0.30 | 0.28 | yes | 0.000 | 280 |
+| 30 | 4 | map,pose | 0.35 | 224 | 182 | recovering | hover | 0.29 | 0.27 | yes | 0.000 | 251 |
+| 30 | 1 | real | 0.35 | 189 | 133 | recovering | hover | 0.29 | 0.30 | yes | 0.000 | 201 |
+| 30 | 4 | real | 0.35 | 224 | 168 | recovering | hover | 0.28 | 0.20 | yes | 0.000 | 241 |
+| 30 | 1 | map,pose | 0.4 | 172 | 136 | recovering | hover | 0.35 | 0.34 | yes | 0.000 | 261 |
+| 30 | 4 | map,pose | 0.4 | 204 | 168 | recovering | hover | 0.34 | 0.33 | yes | 0.000 | 243 |
+| 30 | 1 | real | 0.4 | 173 | 124 | recovering | hover | 0.39 | 0.40 | yes | 0.000 | 186 |
+| 30 | 4 | real | 0.4 | 204 | 155 | recovering | hover | 0.30 | 0.30 | yes | 0.000 | 222 |
+| 30 | 1 | map,pose | 0.45 | 160 | 131 | recovering | hover | 0.41 | 0.39 | yes | 0.000 | 259 |
+| 30 | 4 | map,pose | 0.45 | 188 | 157 | recovering | hover | 0.40 | 0.39 | yes | 0.000 | 236 |
+| 30 | 1 | real | 0.45 | 162 | 116 | recovering | hover | 0.43 | 0.40 | yes | 0.000 | 171 |
+| 30 | 4 | real | 0.45 | 188 | 143 | recovering | hover | 0.41 | 0.40 | yes | 0.000 | 205 |
+| 30 | 1 | map,pose | 0.675 | 130 | 110 | recovering | hover | 0.64 | 0.63 | yes | 0.000 | 227 |
+| 30 | 4 | map,pose | 0.675 | 148 | 129 | recovering | hover | 0.65 | 0.62 | yes | 0.000 | 226 |
+| 30 | 1 | real | 0.675 | 130 | 99 | recovering | hover | 0.72 | 0.60 | yes | 0.000 | 136 |
+| 30 | 4 | real | 0.675 | 148 | 118 | recovering | hover | 0.60 | 0.60 | yes | 0.000 | 159 |
+| 110 | 1 | map,pose | 0.15 | 338 | 229 | recovering | hover | 0.07 | 0.06 | yes | 0.000 | 347 |
+| 110 | 1 | map,pose | 0.2 | 269 | 191 | recovering | hover | 0.13 | 0.13 | yes | 0.000 | 309 |
+| 110 | 1 | real | 0.2 | 280 | 172 | recovering | hover | 0.12 | 0.10 | yes | 0.000 | 281 |
+| 110 | 1 | map,pose | 0.3 | 204 | 157 | recovering | hover | 0.23 | 0.22 | yes | 0.000 | 273 |
+| 110 | 4 | map,pose | 0.3 | 250 | 201 | recovering | hover | 0.24 | 0.23 | yes | 0.000 | 267 |
+| 110 | 1 | real | 0.3 | 208 | 138 | recovering | hover | 0.28 | 0.30 | yes | 0.000 | 223 |
+| 110 | 1 | map,pose | 0.45 | 160 | 131 | recovering | hover | 0.41 | 0.39 | yes | 0.000 | 259 |
+| 110 | 4 | map,pose | 0.45 | 188 | 157 | recovering | hover | 0.40 | 0.39 | yes | 0.000 | 236 |
+| 110 | 1 | real | 0.45 | 162 | 116 | recovering | hover | 0.43 | 0.40 | yes | 0.000 | 171 |
+| 110 | 4 | real | 0.45 | 188 | 143 | recovering | hover | 0.41 | 0.40 | yes | 0.000 | 205 |
+
+## Paired flight results
+
+### 30 s limit
+
+| Home | Arm | m/s | 1d917cd54 hit s | Min m | Drift m @ tick | End s | 81e0b7f2a hit s | Min m | Drift m @ tick | End s |
+|---|---|---:|---:|---:|---:|---|---:|---:|---:|---|
+| 1 | real | 0.05 | no | 1.172 | 0.136 @ 126 | land 24.80 stale | no | 1.172 | 0.121 @ 120 | land 16.80 stale |
+| 1 | real | 0.1 | no | 0.827 | 0.157 @ 100 | land 26.60 blocked | no | 1.172 | 0.133 @ 95 | land 11.85 blocked |
+| 1 | real | 0.15 | no | 0.254 | 1.811 @ — | land 18.20 blocked | no | 1.172 | 0.145 @ 87 | land 9.10 blocked |
+| 1 | real | 0.2 | yes 14.25 | 0.000 | 2.089 @ — | land 17.40 blocked | no | 1.172 | 0.156 @ 83 | land 8.60 blocked |
+| 1 | real | 0.25 | yes 12.20 | 0.000 | 2.092 @ — | land 16.40 stale | no | 1.172 | 0.172 @ 81 | land 8.40 blocked |
+| 1 | real | 0.3 | yes 10.65 | 0.000 | 2.097 @ — | land 14.50 stale | no | 1.172 | 0.178 @ 79 | land 8.20 blocked |
+| 1 | real | 0.35 | yes 9.70 | 0.000 | 2.098 @ — | land 13.35 stale | no | 1.172 | 0.208 @ 79 | land 8.20 blocked |
+| 1 | real | 0.4 | yes 8.90 | 0.000 | 2.090 @ — | land 12.70 stale | no | 1.172 | 0.199 @ 77 | land 8.10 blocked |
+| 1 | real | 0.45 | yes 8.35 | 0.000 | 2.106 @ — | land 11.90 stale | no | 1.172 | 0.225 @ 77 | land 8.00 blocked |
+| 1 | real | 0.675 | yes 6.75 | 0.000 | 2.101 @ — | land 10.20 stale | no | 1.172 | 0.240 @ 74 | land 7.70 blocked |
+| 1 | map,pose | 0.05 | no | 1.172 | 0.063 @ 95 | cut 30.25 explorer | no | 1.172 | 0.059 @ 93 | land 28.20 blocked |
+| 1 | map,pose | 0.1 | no | 1.172 | 0.076 @ 83 | cut 30.30 explorer | no | 1.172 | 0.067 @ 81 | land 14.00 blocked |
+| 1 | map,pose | 0.15 | yes 17.15 | 0.000 | 2.090 @ — | land 20.70 blocked | no | 1.172 | 0.074 @ 77 | land 8.95 blocked |
+| 1 | map,pose | 0.2 | yes 13.70 | 0.000 | 2.091 @ — | land 18.80 blocked | no | 1.172 | 0.071 @ 74 | land 7.80 blocked |
+| 1 | map,pose | 0.25 | yes 11.75 | 0.000 | 2.092 @ — | land 17.70 blocked | no | 1.172 | 0.088 @ 74 | land 7.60 blocked |
+| 1 | map,pose | 0.3 | yes 10.45 | 0.000 | 2.095 @ — | land 17.00 blocked | no | 1.172 | 0.092 @ 73 | land 7.55 blocked |
+| 1 | map,pose | 0.35 | yes 9.50 | 0.000 | 2.100 @ — | land 17.40 blocked | no | 1.172 | 0.107 @ 73 | land 7.60 blocked |
+| 1 | map,pose | 0.4 | yes 8.85 | 0.000 | 2.104 @ — | land 16.40 blocked | no | 1.172 | 0.123 @ 73 | land 7.60 blocked |
+| 1 | map,pose | 0.45 | yes 8.25 | 0.000 | 2.099 @ — | land 16.30 blocked | no | 1.172 | 0.138 @ 73 | land 7.60 blocked |
+| 1 | map,pose | 0.675 | yes 6.75 | 0.000 | 2.101 @ — | land 14.70 blocked | no | 1.172 | 0.145 @ 71 | land 7.45 blocked |
+| 4 | real | 0.05 | no | 1.172 | 0.125 @ 122 | land 22.20 stale | no | 1.172 | 0.123 @ 121 | land 19.30 blocked |
+| 4 | real | 0.1 | no | 1.140 | 0.161 @ 101 | land 20.05 blocked | no | 1.172 | 0.124 @ 93 | land 9.80 blocked |
+| 4 | real | 0.15 | no | 0.551 | 1.784 @ — | land 18.60 blocked | no | 1.172 | 0.145 @ 87 | land 9.10 blocked |
+| 4 | real | 0.2 | no | 0.558 | 2.050 @ — | land 17.00 blocked | no | 1.172 | 0.147 @ 82 | land 8.60 blocked |
+| 4 | real | 0.25 | no | 0.258 | 2.400 @ — | land 16.40 blocked | no | 1.172 | 0.148 @ 79 | land 8.15 blocked |
+| 4 | real | 0.3 | no | 0.040 | 2.619 @ — | land 15.55 blocked | no | 1.172 | 0.178 @ 79 | land 8.20 blocked |
+| 4 | real | 0.35 | yes 11.45 | 0.000 | 2.702 @ — | land 15.40 blocked | no | 1.172 | 0.174 @ 77 | land 8.10 blocked |
+| 4 | real | 0.4 | yes 10.45 | 0.000 | 2.706 @ — | land 14.50 stale | no | 1.172 | 0.199 @ 77 | land 8.00 blocked |
+| 4 | real | 0.45 | yes 9.65 | 0.000 | 2.698 @ — | land 13.55 stale | no | 1.172 | 0.224 @ 77 | land 7.95 blocked |
+| 4 | real | 0.675 | yes 7.65 | 0.000 | 2.712 @ — | land 11.30 stale | no | 1.056 | 0.271 @ 75 | land 7.70 blocked |
+| 4 | map,pose | 0.05 | no | 1.172 | 0.063 @ 95 | cut 30.30 explorer | no | 1.172 | 0.059 @ 93 | land 23.20 blocked |
+| 4 | map,pose | 0.1 | no | 1.172 | 0.072 @ 82 | cut 30.30 blocked | no | 1.172 | 0.067 @ 81 | land 11.60 blocked |
+| 4 | map,pose | 0.15 | no | 0.551 | 1.894 @ — | land 19.10 blocked | no | 1.172 | 0.066 @ 76 | land 7.90 blocked |
+| 4 | map,pose | 0.2 | no | 0.470 | 2.195 @ — | land 17.55 blocked | no | 1.172 | 0.079 @ 75 | land 7.70 blocked |
+| 4 | map,pose | 0.25 | no | 0.083 | 2.581 @ — | land 17.10 blocked | no | 1.172 | 0.100 @ 75 | land 7.70 blocked |
+| 4 | map,pose | 0.3 | yes 12.75 | 0.000 | 2.701 @ — | land 16.65 blocked | no | 1.172 | 0.091 @ 73 | land 7.65 blocked |
+| 4 | map,pose | 0.35 | yes 11.45 | 0.000 | 2.702 @ — | land 15.90 blocked | no | 1.172 | 0.107 @ 73 | land 7.60 blocked |
+| 4 | map,pose | 0.4 | yes 10.45 | 0.000 | 2.706 @ — | land 15.50 blocked | no | 1.172 | 0.122 @ 73 | land 7.60 blocked |
+| 4 | map,pose | 0.45 | yes 9.65 | 0.000 | 2.698 @ — | land 15.20 blocked | no | 1.172 | 0.138 @ 73 | land 7.60 blocked |
+| 4 | map,pose | 0.675 | yes 7.65 | 0.000 | 2.712 @ — | land 14.70 blocked | no | 1.170 | 0.145 @ 71 | land 7.50 blocked |
+
+### 110 s limit
+
+| Home | Arm | m/s | 1d917cd54 hit s | Min m | Drift m @ tick | End s | 81e0b7f2a hit s | Min m | Drift m @ tick | End s |
+|---|---|---:|---:|---:|---:|---|---:|---:|---:|---|
+| 1 | real | 0.1 | no | 0.827 | 0.157 @ 100 | land 26.60 blocked | no | 1.172 | 0.133 @ 95 | land 11.85 blocked |
+| 1 | real | 0.15 | no | 0.254 | 1.811 @ — | land 18.20 blocked | no | 1.172 | 0.145 @ 87 | land 9.10 blocked |
+| 1 | real | 0.2 | yes 14.25 | 0.000 | 2.089 @ — | land 17.40 blocked | no | 1.172 | 0.156 @ 83 | land 8.60 blocked |
+| 1 | real | 0.3 | yes 10.65 | 0.000 | 2.097 @ — | land 14.50 stale | no | 1.172 | 0.178 @ 79 | land 8.20 blocked |
+| 1 | real | 0.45 | yes 8.35 | 0.000 | 2.106 @ — | land 11.90 stale | no | 1.172 | 0.225 @ 77 | land 8.00 blocked |
+| 1 | map,pose | 0.1 | no | 0.726 | 0.076 @ 83 | land 45.00 blocked | no | 1.172 | 0.067 @ 81 | land 14.00 blocked |
+| 1 | map,pose | 0.15 | yes 17.15 | 0.000 | 2.090 @ — | land 20.70 blocked | no | 1.172 | 0.074 @ 77 | land 8.95 blocked |
+| 1 | map,pose | 0.2 | yes 13.70 | 0.000 | 2.091 @ — | land 18.80 blocked | no | 1.172 | 0.071 @ 74 | land 7.80 blocked |
+| 1 | map,pose | 0.3 | yes 10.45 | 0.000 | 2.095 @ — | land 17.00 blocked | no | 1.172 | 0.092 @ 73 | land 7.55 blocked |
+| 1 | map,pose | 0.45 | yes 8.25 | 0.000 | 2.099 @ — | land 16.30 blocked | no | 1.172 | 0.138 @ 73 | land 7.60 blocked |
+| 4 | real | 0.1 | no | 1.140 | 0.161 @ 101 | land 20.05 blocked | no | 1.172 | 0.124 @ 93 | land 9.80 blocked |
+| 4 | real | 0.15 | no | 0.551 | 1.784 @ — | land 18.60 blocked | no | 1.172 | 0.145 @ 87 | land 9.10 blocked |
+| 4 | real | 0.2 | no | 0.558 | 2.050 @ — | land 17.00 blocked | no | 1.172 | 0.147 @ 82 | land 8.60 blocked |
+| 4 | real | 0.3 | no | 0.040 | 2.619 @ — | land 15.55 blocked | no | 1.172 | 0.178 @ 79 | land 8.20 blocked |
+| 4 | real | 0.45 | yes 9.65 | 0.000 | 2.698 @ — | land 13.55 stale | no | 1.172 | 0.224 @ 77 | land 7.95 blocked |
+| 4 | map,pose | 0.1 | no | 1.020 | 0.072 @ 82 | land 36.20 blocked | no | 1.172 | 0.067 @ 81 | land 11.60 blocked |
+| 4 | map,pose | 0.15 | no | 0.551 | 1.894 @ — | land 19.10 blocked | no | 1.172 | 0.066 @ 76 | land 7.90 blocked |
+| 4 | map,pose | 0.2 | no | 0.470 | 2.195 @ — | land 17.55 blocked | no | 1.172 | 0.079 @ 75 | land 7.70 blocked |
+| 4 | map,pose | 0.3 | yes 12.75 | 0.000 | 2.701 @ — | land 16.65 blocked | no | 1.172 | 0.091 @ 73 | land 7.65 blocked |
+| 4 | map,pose | 0.45 | yes 9.65 | 0.000 | 2.698 @ — | land 15.20 blocked | no | 1.172 | 0.138 @ 73 | land 7.60 blocked |
+
+To reproduce at `12ac77ab2`, run
+`python3 tools/drone/e2e/drift_compare.py "$OUT" --fly new --seconds 30`
+and repeat separately for each pairing of `old` or `new` with 30 or 110 s.
+Then run the same script with only the output directory to compare the
+finished folders. The old build for the measurements above was `2d7aa1cd4`.
+The two failed attempts without complete outcomes were repeated from launch.
+Only complete zero-exit flights are tabulated.
