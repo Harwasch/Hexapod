@@ -51,6 +51,8 @@ onto the scan and the photo outlines. Smooth out the scan's bumps.
 - Paint straight from the photos onto clean shapes. Do not paste torn pieces of the scan's surface on objects.
 - No clearly visible face may be one flat colour where the photos show texture, print, wear or shading. Check close-ups
   beside the real photos; average photo scores hide this.
+- List for every object how much of its visible surface carries real photo colour, and put a close-up beside the photo.
+  Start with the small objects: a list ranked by whole-picture change never reaches them.
 - If the paint looks worse than the plain material, go back to the material.
 
 ## 6. Every round

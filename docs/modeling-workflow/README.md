@@ -45,5 +45,6 @@ Compared with the customer agent (`docs/agent-customers.md` and `tools/agent-kit
 
 - Whether several agents, each on one object group under an orchestrator, are faster without losing quality. A test is
   being prepared.
+- Photo paint on every object. So far only a few large objects were painted; small ones were skipped.
 - Tipping when pushed. The pass mark is not settled, and a general rule (broad flat contact, low centre of mass) is not tested yet.
 - Time and cost of a full run for a customer.
