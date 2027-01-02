@@ -112,6 +112,7 @@ def cell_vote(row, audit):
     code = (cell[0] * 2**20 + cell[1]) * 2**20 + cell[2]
     if tag == b"b":
         audit["blocked"].add(cell)
+        audit.setdefault("dissent", set()).add(code)
         audit["votes"].pop(code, None)
         audit["support"].pop(code, None)
         return
@@ -119,7 +120,7 @@ def cell_vote(row, audit):
     if int(opens):
         audit["blocked"].discard(cell)
     audit["support"][code] = audit["support"].get(code, 0) + 1
-    if code in audit["targets"]:
+    if audit.get("all_votes") or code in audit["targets"]:
         ids = np.fromstring(pixels, dtype=np.int32, sep=" ")
         audit["votes"].setdefault(code, []).append((float(stamp), int(opens), ids))
 

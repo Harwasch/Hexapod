@@ -93,6 +93,7 @@ def numeric(v):
 def replay(source, exe, work):
     import numpy as np
 
+    import air
     import capture
     import diagnosis
     import faults
@@ -172,7 +173,11 @@ def replay(source, exe, work):
                 for helpers in (True, False):
                     phase = "tracker"
                     flags = (True, mono, "helpers" if helpers else True)
-                    audit = {"targets": audit_cells.targets} if helpers else {}
+                    audit = (
+                        {"targets": audit_cells.targets, "all_votes": True}
+                        if helpers
+                        else {}
+                    )
                     out = score.run(exe, rec, *flags, audit=audit)
                     phase = "score"
                     data, losses = personal.measure(
@@ -183,6 +188,21 @@ def replay(source, exe, work):
                     # Avoid duplicating scan statistics on the speed-only pass.
                     scan = evidence.pop("scan")
                     if helpers:
+                        references = {"original": audit_cells.base}
+                        if rec.refined:
+                            references["refined"] = audit_cells.ref
+                        initial = set(map(tuple, out[2][out[2][:, 3] > 0, :3]))
+                        scan["policies"] = air.evaluate(
+                            rec, mono, initial, audit, references
+                        )
+                        for label in references:
+                            require(
+                                scan["policies"]["current"][label]["wrong"]
+                                == scan[label]["count"]
+                            )
+                        require(
+                            scan["policies"]["simple"]["lost"] == scan["buffer_cost"]
+                        )
                         group["pictures_scan" if mono else "depth_scan"] = scan
                     active = scan["refined" if rec.refined else "original"]
                     require(
