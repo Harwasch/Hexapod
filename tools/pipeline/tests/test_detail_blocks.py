@@ -252,6 +252,32 @@ def test_huge_triangles_keep_their_sharpness_in_small_pictures(
     assert len(leaves(tileset)) <= 64  # Divided by four, three times.
 
 
+@pytest.mark.skipif(shutil.which("gltfpack") is None, reason="needs gltfpack 1.3")
+def test_triangles_without_area_make_no_empty_block(tmp_path: Path) -> None:
+    """A finished model has some hundred of them; eight on their own stopped a real build."""
+    points: list[list[float]] = []
+    faces: list[list[int]] = []
+    uv: list[Any] = []
+    page = np.full((600, 600, 3), 90, np.uint8)
+    square = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], float)
+    for corner in ((0, 0), (9, 0), (0, 9)):
+        faces += [[len(points) + i for i in t] for t in ([0, 1, 2], [0, 2, 3])]
+        points += [[*(spot + corner), 0] for spot in square]
+        uv += list(square)
+    for i in range(8):  # Alone in the fourth quarter: a line, and a point.
+        faces.append([len(points), len(points) + 1, len(points) + 2])
+        points += [[9, 9, 0], [9 + i / 8, 9, 0], [9 + i / 4, 9, 0]]
+        uv += [[0, 0], [0.5, 0], [0, 0.5]]
+    store = io.BytesIO()
+    Image.fromarray(page).save(store, "PNG")
+    data = detail_blocks.write_glb(
+        np.array(points), np.array(faces), np.array(uv), store.getvalue()
+    )
+    tileset = detail_blocks.cut(data, tmp_path, Settings(400, 6000, "jpeg", workers=2))
+    counted = [tile["content"]["extras"]["triangles"] for tile in leaves(tileset)]
+    assert min(counted) > 0
+
+
 @pytest.mark.parametrize("limit", [5, 9, 16, 40])
 def test_splitting_opens_no_gap(limit: float) -> None:
     """Triangles of very different sizes side by side, the paint cut between some of them."""

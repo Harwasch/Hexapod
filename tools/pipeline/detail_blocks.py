@@ -167,6 +167,16 @@ def split_large(model: Model, limit: float) -> Model:
     return Model(points, uv, faces, page, model.pages, tint)
 
 
+def without_slivers(model: Model) -> Model:
+    """Without the triangles that have no area: nobody sees them, gltfpack leaves them out, and
+    a few of them on their own would make a block of nothing."""
+    a, b, c = np.moveaxis(model.points[model.faces], 1, 0)
+    seen = np.cross(b - a, c - a).any(axis=1)
+    if not seen.any():
+        raise ValueError("the model has no surface")
+    return dataclasses.replace(model, faces=model.faces[seen], page=model.page[seen])
+
+
 def _halved(corner: list[int], half: list[int]) -> list[list[int]]:
     """A triangle with the middles of its sides 0-1, 1-2 and 2-0 where they are halved, else -1."""
     cuts = [i for i in range(3) if half[i] >= 0]
@@ -860,7 +870,7 @@ def cut(data: bytes, folder: Path, settings: Settings | None = None) -> dict[str
     if any(folder.iterdir()):
         raise ValueError(f"{folder} is not empty")
     source = read(data)
-    model = split_large(source, settings.texture / 2)
+    model = without_slivers(split_large(source, settings.texture / 2))
     # The pictures are numpy and gltfpack is its own process, so threads are enough.
     with ThreadPoolExecutor(settings.workers) as pool:
         try:
