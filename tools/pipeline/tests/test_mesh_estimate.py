@@ -62,8 +62,9 @@ def test_the_finer_steps_are_for_whole_scans() -> None:
     """Nobody has looked at a focus build made with them."""
     steps = ("more_partners", "fill_guess", "even_paint", "detail_blocks")
     recipe = load_recipe("photo-mesh")
-    mesh = next(stage for stage in recipe.stages if stage.id == "mesh")
-    assert all(mesh.params[step] is True for step in steps)
+    stages = {stage.id: stage.params for stage in recipe.stages}
+    assert stages["pose"]["photo_cameras"] is True
+    assert all(stages["mesh"][step] is True for step in steps)
     focus = {"center": [0.0, 0.0, -1.0], "radiusM": 0.5}
     area = recipe.with_params(mesh_estimate.params("area", focus))
     mesh = next(stage for stage in area.stages if stage.id == "mesh")

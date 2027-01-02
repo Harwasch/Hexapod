@@ -13,7 +13,6 @@ import guess_fill
 import model_scan
 import more_partners
 from contracts import StageContext
-from recipe import load_recipe
 
 SETTINGS = "Min Resolution = 640\nView Min Score = 2\nMin Angle = 3\nOptim Angle = 12\n"
 
@@ -138,10 +137,3 @@ def test_the_guess_is_made_beside_the_depth_and_used_before_fusing(
         "ReconstructMesh",
         "TextureMesh",
     ]
-
-
-def test_every_new_step_is_off_in_the_recipe() -> None:
-    stages = {stage.id: stage.params for stage in load_recipe("photo-mesh").stages}
-    assert stages["pose"]["photo_cameras"] is False
-    for switch in ("more_partners", "fill_guess", "even_paint"):
-        assert stages["mesh"][switch] is False
