@@ -78,6 +78,19 @@ test("both crew members stay planted, clear of the start and drop, with their to
       for (const [j, [name, m]] of cast.L.entries()) {
         if (!kit[name] || !m.every((n, l) => Math.abs(n - loop.L[j][1][l]) < 1e-6))
           throw Error("broken loop " + name);
+        // Distance between the centres of the joints is fixed even as the
+        // loaded shoulder turns and the knee straightens. Check at 1 µm.
+        const shape = {
+          sleeve: [0.318, 0.318],
+          fore: [0.294, 0.294],
+          thigh: [0.448, 0.437],
+          calf: [0.426, 0.408],
+        }[name.slice(5)];
+        if (shape) {
+          const [pattern, bone] = shape;
+          if (Math.abs((Math.hypot(m[8], m[9], m[10]) * pattern) / k - bone) > 1e-6)
+            throw Error("overextended " + name);
+        }
         if (name.endsWith("boot")) {
           if (m[13] < 3.9 * k || m[14] !== 0) throw Error("ground " + name);
           for (const p of [sim.pickup, sim.collection])
@@ -199,4 +212,146 @@ test("the height interpolator reproduces the grid centres on the sloping bank", 
   }
   expect(maxError).toBeLessThan(W.k * 0.0005);
   expect(highest).toBeGreaterThan(0.1 * W.k);
+});
+
+test("the patrol walk leaves both service spots clear", () => {
+  const { k, sim, walk } = W;
+  for (const p of [sim.pickup, sim.collection]) {
+    let clearance = Infinity;
+    for (let i = 0; i <= 1000; i++) {
+      const [u, v] = walk.eye(i / 1000);
+      clearance = Math.min(clearance, Math.hypot(u - p[0], v - p[1]) / k);
+    }
+    expect(clearance).toBeGreaterThanOrEqual(1.2);
+  }
+});
+
+test("the meadowlark remains on the same post on the patrol loop", () => {
+  const { k } = W,
+    rail = mesh("dec").meta.parts.find((p) => p.name === "rail");
+  const perch = W.cast(0).L.find(([name]) => name === "lark")[1];
+  for (const t of [2, 6, 11])
+    expect(W.cast(t).L.find(([name]) => name === "lark")[1]).toEqual(perch);
+  expect(perch[12] / k).toBeCloseTo(0.785 + 5 * 1.905);
+  expect(perch[13] / k).toBeCloseTo(3.607);
+  expect(perch[14] / k).toBeCloseTo(0.775);
+  expect(perch[13]).toBeLessThan(rail.max[1]);
+  expect(W.cast(0, false, "jul").L.some(([name]) => name === "lark")).toBe(false);
+});
+
+test("zoom and scan use the full plants, and the long view uses one lower-detail range per part", () => {
+  const { meta } = mesh("dec");
+  const parts = meta.parts.map((p) => ({ ...p, off: [0, 0, 0] }));
+  const noop = vi.fn();
+  const log = [];
+  const gl = new Proxy(
+    {
+      drawElements(_mode, count, _type, offset) {
+        log.push([offset / 4, count]);
+      },
+    },
+    { get: (o, key) => o[key] ?? noop },
+  );
+  const shader = { u: {} };
+  const engine = Object.assign(Object.create(P.Engine.prototype), {
+    states: { dec: { parts, meta, mask: true } },
+    day: shader,
+    dryTrees: shader,
+    cutPaint: shader,
+    gl,
+    bind: noop,
+    eyes: noop,
+    blow: noop,
+    back: noop,
+    coverage: () => ({ size: 1024 }),
+  });
+  const near = parts.map((p) => [p.start, p.count]);
+  const far = parts.map((p) => p.distant ?? p).map((p) => [p.start, p.count]);
+  expect(near).not.toEqual(far);
+  const cam = { eye: [2.5, -6, 2], t: 3 };
+  engine.draw("dec", cam);
+  expect(log.splice(0)).toEqual(far);
+  engine.draw("dec", { ...cam, eye: [2.5, 1, 2] });
+  expect(log.splice(0)).toEqual(near);
+  engine.draw("dec", cam, { cov: "scan" });
+  expect(log.splice(0)).toEqual(near);
+  engine.paint("dec", "scan", [0, 0, 0], { rad: [1, 1], amt: [1, 1] });
+  expect(log).toEqual([[0, meta.full]]);
+});
+
+test.each([true, false])(
+  "hand scan has a continuous round on level ground, reverse %s",
+  async (back) => {
+    await import("./drone.js");
+    const p = mesh("dec").meta.parts.map((p) => ({ ...p, off: [0, 0, 0] }));
+    const path = P.Drone.walk({ states: { dec: { parts: p } } }, W, back);
+    expect(path.spots.length).toBeGreaterThan(1);
+    let last,
+      nearest = Infinity;
+    for (let tick = 0; tick <= Math.ceil(path.pl.all * 30); tick++) {
+      const [x, y] = path.pl.at(tick / 30).p;
+      if (last && Math.hypot(x - last[0], y - last[1]) > 0.08 * W.k)
+        throw Error("walk has a discontinuity");
+      if (W.sim.blocked(x, y, 0.24 * W.k) || W.sim.heightAt(x, y) !== 0)
+        throw Error("scan crossed closed or uneven ground");
+      for (const at of [W.sim.pickup, W.sim.collection])
+        nearest = Math.min(nearest, Math.hypot(x - at[0], y - at[1]) / W.k);
+      last = [x, y];
+    }
+    expect(nearest).toBeGreaterThanOrEqual(1.2);
+  },
+);
+
+test("a machine on the gentle grade carries its eye, marker and grips with it", () => {
+  let body, eye;
+  const noop = vi.fn();
+  const kit = {
+    E: { states: { sim: { parts } }, draw: noop },
+    split: (list) => [list, []],
+    blobs: noop,
+    shade: noop,
+    ring: noop,
+    draw: (_, list) => {
+      body = list[0][1][14];
+    },
+    cone: (_, p) => {
+      eye = p[2];
+    },
+  };
+  const bot = new P.Sim(kit, "sim");
+  bot.pick("look");
+  const measure = (p) => {
+    bot.m.p = p;
+    bot.draw({});
+    const wrist = bot.near([p[0], p[1], 0.6]);
+    expect(bot.own(wrist)[2]).toBeCloseTo(0.6);
+    const crate = bot.heldBox(P.T(p[0], p[1], 0.6));
+    return [body, eye, bot.top[2], wrist[2], crate[14]];
+  };
+  const level = measure(W.sim.pickup);
+  const slope = [6 * W.k, 7.26 * W.k];
+  expect(W.sim.blocked(...slope, 0.25 * W.k)).toBe(false);
+  const rise = W.sim.heightAt(...slope);
+  expect(rise).toBeGreaterThan(0);
+  measure(slope).forEach((z, i) => expect(z - level[i]).toBeCloseTo(rise, 6));
+});
+
+test("the route ribbon samples both edges of a sloping track", () => {
+  let track;
+  const E = {
+    gl: {},
+    lines: (_, points) => {
+      track = points;
+    },
+  };
+  const path = [
+    [6 * W.k, 7 * W.k],
+    [6.25 * W.k, 7.4 * W.k],
+  ];
+  P.Kit.prototype.band.call({ E }, {}, path, 0.02, [1, 1, 1], 1);
+  expect(track.length).toBe(24);
+  for (let i = 0; i < track.length; i += 4) {
+    const [x, y, z] = track.slice(i, i + 3);
+    expect(z).toBeCloseTo(W.sim.heightAt(x, y) + 0.0225, 6);
+  }
 });

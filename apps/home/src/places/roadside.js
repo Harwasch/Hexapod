@@ -34,34 +34,37 @@ function cast(time, _, date = "dec") {
   const put = (name, ...transforms) => L.push([name, chain(world, ...transforms)]);
   for (const i of july ? [0, 1] : [0]) {
     const name = "crew" + i;
-    const q = phase * (i ? 2 : 3) + i * 2.3 + (july ? 2.1 : 0);
+    const q = phase * (i ? 2 : 3) + i * 1.3 + (july ? 1.4 : 0.79);
     const reach = (1 - Math.cos(q)) * 0.5;
     const busy = i === Number(july);
-    const bend = busy ? 0.097 + 0.437 * reach : 0.108 + 0.083 * reach;
-    const heading = i ? -2.16 : july ? -0.56 : -0.97;
+    const bend = busy ? 0.046 + 0.441 * reach : 0.069 + 0.13 * reach;
+    const heading = i ? -2.16 : july ? -0.44 : -0.68;
     const base = i ? [8.13, 5.87, 0] : [july ? 4.79 : 6.1, 5.35, 0];
     const root = chain(T(...base), RZ(heading));
     const direction = (x, y, z) => V.sub(at(root, [x, y, z]), base);
     const side = direction(0, 1, 0);
-    const height = 0.914 - 0.062 * reach * Number(busy);
-    const hip = [0.005 - 0.079 * bend, 0.02 * Math.sin(q), height];
+    const height = 0.91 - 0.07 * reach * Number(busy);
+    // Settle onto the leading boot as the jaws descend. The loaded
+    // shoulder drops while the free one follows the tip of the tool.
+    const transfer = busy ? reach : 0.21;
+    const hip = [-0.046 + 0.074 * transfer, 0.048 - 0.093 * transfer, height];
     const chest = chain(
       root,
       T(...hip),
-      RZ(-0.12 * reach + 0.06 * Math.sin(q)),
+      RZ(0.246 * transfer - 0.14 + 0.11 * Math.sin(q)),
       RY(bend),
-      RX(0.029 * Math.sin(phase * 3)),
+      RX(-0.103 + 0.191 * transfer + 0.026 * Math.sin(phase * 3)),
     );
     put(name + "chest", chest);
     put(
       name + "face",
       chest,
       T(0.02, 0, 0.529),
-      RZ(-0.243 + 0.192 * Math.cos(phase * 2 + i)),
-      RY((busy ? 0.25 : 0.07) + 0.075 * Math.sin(q)),
+      RZ(-0.276 + 0.241 * Math.cos(phase * 2 + i)),
+      RY((busy ? 0.058 : 0.02) + 0.11 * Math.sin(q)),
     );
     for (const j of [-1, 1]) {
-      const foot = chain(root, T(-j * (busy ? 0.162 : 0.093), j * 0.154, 0), RZ(j * 0.181));
+      const foot = chain(root, T(-j * (busy ? 0.189 : 0.093), j * 0.154, 0), RZ(j * 0.181));
       put(name + "boot", foot);
       const sole = at(foot, [0.043, 0, 0]);
       blobs.push([sole[0] * k, sole[1] * k, 0.234 * k, 0.122 * k, heading + j * 0.181, 0.71]);
@@ -78,22 +81,22 @@ function cast(time, _, date = "dec") {
           ? chain(
               root,
               T(
-                (busy ? 0.286 : 0.225) + 0.152 * reach,
+                (busy ? 0.244 : 0.179) + 0.169 * reach,
                 -0.285 - 0.065 * Math.sin(q),
-                1.027 - 0.145 * reach,
+                1.048 - 0.15 * reach,
               ),
-              RZ(0.34 * Math.sin(q) - 0.091),
+              RZ(0.39 * Math.sin(q) - 0.27),
               RY(busy ? 0.74 + 0.4 * reach : 0.36 + 0.34 * reach),
             )
           : chain(
               root,
               T(
-                (busy ? 0.203 : 0.12) + 0.067 * Math.cos(q),
-                0.405 + 0.026 * reach,
-                0.845 - 0.041 * reach,
+                (busy ? 0.178 : 0.147) + 0.078 * Math.cos(q),
+                0.385 + 0.017 * reach,
+                0.85 - 0.039 * reach,
               ),
               RZ(0.281 * Math.sin(q)),
-              RX(0.088 * Math.cos(q)),
+              RX(0.055 * Math.cos(q)),
               RY(-0.094 * Math.sin(q)),
             );
       put(j < 0 ? "grabber" : "liner" + i, grip);
@@ -112,6 +115,11 @@ function cast(time, _, date = "dec") {
     }
   }
   if (!july) {
+    const perch = chain(T(10.31, 3.607, 0.775), RZ(-0.37));
+    put("lark", perch);
+    const turn = 0.76 * Math.sin(3 * phase + 0.4);
+    put("larkHead", perch, T(0.032, 0, 0.121), RZ(turn), RY(0.13 * Math.sin(phase * 7)));
+
     for (const [i, x, y] of [
       [0, 4.24, 7.22],
       [1, 7.45, 6.87],
@@ -132,7 +140,7 @@ function cast(time, _, date = "dec") {
         put("wing" + s, body, RX(s * (0.51 + 0.8 * Math.sin(phase * (93 + 2 * i) + i))));
     }
   }
-  return { L, blobs, contactZ: 0.001, floor: 0, dusk: 0.41, all: period, move: null };
+  return { L, blobs, contactZ: 0.001, floor: 0, shadow: 0.39, dusk: 0.41, all: period, move: null };
 }
 
 // The bank is surveyed at 10 cm centres. Machine and drag footprints use
@@ -254,6 +262,36 @@ const camera = (n, eye, to) => ({
     [55, 52, 67],
   ],
 });
+// The generic scan stops span the lane and the gully. Walk a closed loop
+// on the level strip behind the rail, with a pause to look up the bank,
+// one facing the inlet and another facing the traffic barrier.
+function scanWalk(reverse) {
+  const stops = [
+    [4.46, 5.07, 2.16],
+    [5.82, 4.87, -1.46],
+    [8.4, 5.13, 0.18],
+    [8.28, 6.1, 1.96],
+    [5.52, 6.09, 2.7],
+  ];
+  if (reverse) stops.reverse();
+  const move = { push: 0.8, hold: 1, nod: 0.1 };
+  const steps = stops.flatMap(([x, y, face], i) => {
+    const [u, v] = stops[(i + 1) % stops.length];
+    return [
+      { ...move, stay: 1.5, face, look: 0 },
+      {
+        ...move,
+        go: [
+          [x * k, y * k],
+          [u * k, v * k],
+        ],
+        v: 0.99 * k,
+      },
+    ];
+  });
+  return { pl: P.plan(steps, k), spots: steps.filter((q) => q.stay), k };
+}
+
 P.define({
   name: "roadside",
   dir: "roadside/",
@@ -278,10 +316,12 @@ P.define({
       (5.8 - 2 * e + 0.53 * Math.sin(0.96 * t)).toFixed(1) + " mph",
     ];
   },
+  stroll: scanWalk(false),
+  strollBack: scanWalk(true),
   walk: {
     eye: path([
-      site(1.56, 5.54, 1.62),
-      site(3.6, 5.7, 1.62),
+      site(1.56, 6.71, 1.68),
+      site(3.6, 6.73, 1.68),
       site(5.37, 5.92, 1.61),
       site(6.94, 6.1, 1.61),
       site(7.47, 4.97, 1.62),
@@ -313,9 +353,21 @@ P.define({
   wind: crowns,
   solid: [...scenery, "water", "service", "sacks", "refuse"],
   pond: "water",
+  grain: {
+    rug: 1,
+    stones: 1,
+    section: 1,
+    keep_01: 2,
+    keep_02: 2,
+    barrier: 2,
+    keep_03: 3,
+    rail: 4,
+    service: 4,
+  },
   section: "section",
   orbitDatum: -0.61,
-  orbitScale: 1.144,
+  orbitScale: 1.105,
+  orbitTurn: 0.136,
   glassFade: 0.52,
   byDate: true,
   cast,

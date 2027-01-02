@@ -7,8 +7,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import numpy as np
 from build import scene
-from grade import ROAD, ground
+from grade import INLET, ROAD, ground
+from PIL import Image
+from shared.atlas import H, W
 from shared.check import check
+from shared.geometry import Y
 from work import SITES
 
 
@@ -40,5 +43,23 @@ def clearance(date, box, parts, v, group, m):
     assert abs(box["section"][0][2] + 1.24) < 1 / 65535
 
 
+def pipe(folder):
+    # The bore painted on the edge has to meet the modelled pipe.
+    # Check the centre against the lower bed at the same station.
+    x = round(6 + (W - 1) * INLET[1] / Y)
+    start = H + 16 + 118
+
+    def value(row):
+        return pixels[row - 1 : row + 2, x - 2 : x + 3].mean()
+
+    for time in ["mar", "jul", "dec", "sim", "eve"]:
+        picture = Image.open(folder / (time + "-2048.webp")).convert("RGB")
+        pixels = np.asarray(picture)
+        centre = value(start + round(111 * 0.766 / 1.24))
+        base = value(start + round(111 * 1.113 / 1.24))
+        assert centre < base, "section and pipe are misaligned"
+
+
 if __name__ == "__main__":
+    pipe(Path(sys.argv[1]))
     check(Path(sys.argv[1]), scene, ground, SITES, clearance)

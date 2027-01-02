@@ -59,13 +59,24 @@ class Model:
                 faces.extend(((a, b, a + cols), (a + cols, b, b + cols)))
         if caps:
             end = start + (rows - 1) * cols
-            for i in range(1, cols - 1):
+            for i in range(1, cols - 1 if wrap else cols - 2):
                 faces.extend(
                     ((start, start + i + 1, start + i), (end, end + i, end + i + 1))
                 )
         self.charts.append((start, rows, cols, mat, size))
 
-    def tube(self, pts, radii, c, n=6, mat="wood", caps=True, axis=None, size=None):
+    def tube(
+        self,
+        pts,
+        radii,
+        c,
+        n=6,
+        mat="wood",
+        caps=True,
+        axis=None,
+        size=None,
+        seam=False,
+    ):
         pts = np.asarray(pts, float)
         rr = np.broadcast_to(radii, len(pts))
         rings = []
@@ -82,7 +93,11 @@ class Model:
                     for i in range(n)
                 ]
             )
-        self.chart(rings, c, mat, True, caps, size)
+        if seam:
+            # A full-width scan must end where it began. Separate the two
+            # UVs on the seam, leaving the same closed cylinder in space.
+            rings = [ring + ring[:1] for ring in rings]
+        self.chart(rings, c, mat, not seam, caps, size)
 
     def rod(self, p, q, r, c, n=6, **kw):
         self.tube([p, q], r, c, n, **kw)

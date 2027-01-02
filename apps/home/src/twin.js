@@ -283,7 +283,7 @@ import { studioDraw, studioShadow } from "./studio.js";
         C.blobs.map((b) => b.slice(0, 5).concat(b[5] * k)),
         C.contactZ,
       );
-      const q = 0.3 * k * (1 - 0.7 * e),
+      const q = (C.shadow ?? 0.3) * k * (1 - 0.7 * e),
         sun = W.sun,
         room = W.room;
       const [A, B] = this.split(C.L.concat(C.gear || []));
@@ -1632,17 +1632,32 @@ import { studioDraw, studioShadow } from "./studio.js";
         k = this.k;
       return k === 1 ? m : { p: m.p, h: m.h, s: m.s / k, sp: m.sp / k, v: m.v / k };
     }
+    // Mover paths are planar. Resolve body, carried objects and camera
+    // in the same local frame at the surveyed height under the chassis.
+    groundZ() {
+      const [x, y] = this.m.p;
+      return W.sim.heightAt?.(x, y);
+    }
+    heldBox(matrix) {
+      const fitted = fit(matrix, this.m.p, this.k);
+      const z = this.groundZ();
+      return z ? chain(T(0, 0, z), fitted) : fitted;
+    }
     near(q) {
       const p = this.m.p,
         k = this.k;
-      return [p[0] + (q[0] - p[0]) * k, p[1] + (q[1] - p[1]) * k, q[2] * k];
+      return [p[0] + (q[0] - p[0]) * k, p[1] + (q[1] - p[1]) * k, q[2] * k + (this.groundZ() ?? 0)];
     }
     own(p) {
       const c = Math.cos(-this.m.h),
         s = Math.sin(-this.m.h),
         x = p[0] - this.m.p[0],
         y = p[1] - this.m.p[1];
-      return [(x * c - y * s) / this.k, (x * s + y * c) / this.k, p[2] / this.k];
+      return [
+        (x * c - y * s) / this.k,
+        (x * s + y * c) / this.k,
+        (p[2] - (this.groundZ() ?? 0)) / this.k,
+      ];
     }
     step(dt) {
       if (this.job === "clean") dt = Math.min(0.06, (dt * 2.2) / this.k);
@@ -1835,7 +1850,7 @@ import { studioDraw, studioShadow } from "./studio.js";
           if (ease("low", 1, 4)) {
             const q = human(this.meter(), this.t, this.low, this.arms, 0);
             this.box = this.near(q.tip);
-            this.boxM = fit(q.box, m.p, this.k);
+            this.boxM = this.heldBox(q.box);
             this.hold = null;
             this.phase = "up";
           }
@@ -2005,7 +2020,7 @@ import { studioDraw, studioShadow } from "./studio.js";
         L = own ? [] : fitAll(r.L, m.p, kk).slice(),
         B = [r.blob.map((x, i) => (i === 2 || i === 3 ? x * kk : x))];
       // A surveyed verge can rise above the datum of the equipment bench.
-      const floor = W.sim.heightAt?.(m.p[0], m.p[1]);
+      const floor = this.groundZ();
       if (floor) for (const q of L) q[1] = chain(T(0, 0, floor), q[1]);
       if (this.job === "tidy") {
         if (this.hold) this.hold.p = this.near(r.tip);
@@ -2018,7 +2033,7 @@ import { studioDraw, studioShadow } from "./studio.js";
         if (this.hold) {
           this.box = this.near(r.tip);
           this.hold = this.box;
-          this.boxM = fit(r.box, m.p, kk);
+          this.boxM = this.heldBox(r.box);
         } else {
           this.box[2] = Math.max(0.115 * kk, this.box[2] - 0.02 * kk);
           if (kk !== 1 && this.boxM[0] === 1 && this.boxM[1] === 0)
@@ -2038,6 +2053,8 @@ import { studioDraw, studioShadow } from "./studio.js";
         );
       if (W.sim.idle) L.push(...W.sim.idle(this.t));
       const [A, O] = K.split(L);
+      // Loose items left behind still sit on the bench.
+      if (floor && B.length > 1) K.blobs(cam, B.splice(1), 0);
       K.blobs(cam, B, floor);
       K.shade(cam, A, 0.28 * k, W.sun, W.room, floor);
       K.draw(cam, A, { k });
@@ -2048,19 +2065,20 @@ import { studioDraw, studioShadow } from "./studio.js";
       this.top = [
         m.p[0],
         m.p[1],
-        kk *
-          (this.job === "carry"
-            ? 1.55
-            : this.job === "tidy"
-              ? 0.95
-              : this.job === "look"
-                ? 0.52
-                : 0.3),
+        (floor ?? 0) +
+          kk *
+            (this.job === "carry"
+              ? 1.55
+              : this.job === "tidy"
+                ? 0.95
+                : this.job === "look"
+                  ? 0.52
+                  : 0.3),
       ];
       if (this.red > 0)
         K.ring(
           cam,
-          [m.p[0], m.p[1], 0.03],
+          [m.p[0], m.p[1], (floor ?? 0) + 0.03],
           (0.34 + (1 - this.red) * 0.3) * kk,
           [1, 0.36, 0.3],
           this.red * k,

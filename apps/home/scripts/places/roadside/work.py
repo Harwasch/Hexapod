@@ -1,6 +1,6 @@
 """Separate collection sites and sealed movable equipment."""
 
-from math import sin, tau
+from math import cos, sin, tau
 
 import numpy as np
 from grade import foot, ground
@@ -48,6 +48,8 @@ def sack(m, p, h):
     r = m.r.uniform
     tilt = xy(r(0, tau), r(0.012, 0.102))
     a = np.arange(12) * tau / 12
+    fold = sin(p[0] * 5 + p[1] * 12)
+    flatten = 0.69 + 0.31 * (0.5 + 0.5 * fold)
     rows = []
     for z, w in [
         (0, 0.213),
@@ -63,10 +65,18 @@ def sack(m, p, h):
             [
                 p
                 + tilt * z
+                + xy(p[0] * 4, 0.124 * fold * z * z)
                 + xy(
                     t,
-                    w * h * (1 + 0.128 * sin(t * 5 + z * 3) + r(-0.127, 0.147)),
-                    h * z * (1 + r(-0.057, 0.057)),
+                    w
+                    * h
+                    * (
+                        1
+                        + 0.126 * cos(t * 2 + p[0])
+                        + 0.115 * sin(t * 5 + z * 3)
+                        + r(-0.127, 0.147)
+                    ),
+                    h * z * flatten * (1 + r(-0.057, 0.057)),
                 )
                 for t in a
             ]
@@ -78,9 +88,9 @@ def sack(m, p, h):
         "paint",
         True,
         True,
-        (51, 43),
+        (52, 46),
     )
-    m.rod(p + 0.93 * h * UP + tilt, p + 1.02 * h * UP + tilt, 0.078 * h, "b79e6d")
+    m.rod(np.mean(rows[5], axis=0), np.mean(rows[6], axis=0), 0.078 * h, "b79e6d")
 
 
 def debris(m, p, i):
@@ -113,11 +123,11 @@ def debris(m, p, i):
             mat="paint",
         )
     else:
-        a = i * 2.4
+        a = i * 2.4 + 0.34 * sin(8 * p[0])
         if i % 3 == 0:
             # Ribbed drinks bottle, shoulder, label, neck and cap.
             def axis(t):
-                return p + xy(a, t, 0.057)
+                return p + xy(a, t * (0.96 + 0.17 * sin(i)), 0.057)
 
             m.tube(
                 [
@@ -134,7 +144,7 @@ def debris(m, p, i):
                 axis(-0.05),
                 axis(0.028),
                 0.06,
-                ["367d9f", "966844"][i % 2],
+                ["588593", "91614d", "58746c", "929069"][i // 3 % 4],
                 9,
                 mat="paint",
             )
@@ -142,10 +152,17 @@ def debris(m, p, i):
         elif i % 3 == 2:
 
             def axis(t):
-                return p + xy(a, t, 0.064 - 0.143 * t)
+                return p + xy(a, t * (0.89 + 0.15 * sin(i)), 0.064 - 0.143 * t)
 
             m.rod(axis(-0.118), axis(0.104), [0.087, 0.052], "e5e2d2", 11, mat="paint")
-            m.rod(axis(-0.081), axis(0.016), [0.084, 0.071], "b96242", 11, mat="paint")
+            m.rod(
+                axis(-0.081),
+                axis(0.016),
+                [0.084, 0.071],
+                ["ad5842", "786e51", "5e8996", "975737"][i // 3 % 4],
+                11,
+                mat="paint",
+            )
             m.rod(axis(-0.13), axis(-0.114), 0.091, "f4eee6", 11, mat="paint")
             m.rod(axis(-0.14), axis(-0.13), 0.067, "6c5947", 10, mat="paint")
         else:
@@ -198,33 +215,71 @@ def mess(m, date):
             m.ball(p + UP * h + d, [0.045, 0.041, 0.039], "f1bb36", 5, 3, rough=0.26)
     if date == "sim":
         return
-    # Film snagged on the back edge of the corrugation.
-    for j, x in enumerate([1.36, 4.24, 8.92, 11.52]):
+    # Thin shopping bags caught by one handle. The other stands clear
+    # against the sky above the rail. Mouths and bellies crumple separately.
+    for j, x in enumerate([1.45, 8.95, 11.49]):
+        post = np.array([x, 3.288, 0.79])
+        belly = post + xy(-1.2 + 0.46 * cos(j * 4), 0.184, -0.273 - 0.058 * j)
+        shade = color(["e9e6d7", "d7c39b", "dfdac8"][j])
         rows = []
-        for t in np.linspace(0, 1, 8):
+        for k, (z, r) in enumerate(
+            [
+                (-0.176, 0.128),
+                (-0.137, 0.235),
+                (-0.037, 0.194),
+                (0.111, 0.166),
+                (0.132, 0.161),
+                (0.08, 0.135),
+            ]
+        ):
             rows.append(
                 [
-                    [
-                        x
-                        + 0.127 * t
-                        + (0.14 + 0.128 * t + 0.091 * sin(x)) * u
-                        + 0.012 * sin(u * 14 + 6 * t),
-                        3.29
-                        - 0.14 * sin(t * 3.18)
-                        - 0.12 * t
-                        + 0.022 * sin(u * 8 + 3 * t),
-                        0.794
-                        - (0.26 + 0.18 * sin(x * 3.51) ** 2) * t
-                        + 0.041 * t * sin(u * 4 + 5 * t),
-                    ]
-                    for u in np.linspace(-1, 1, 9)
+                    belly
+                    + xy(
+                        t,
+                        r * (0.87 + 0.114 * sin(t * 6 + k) + 0.122 * sin(t * 4 - k)),
+                        z + 0.041 * sin(t * 4 + k * 0.34),
+                    )
+                    * [1.28 - 0.11 * j, 0.51, 1 + 0.18 * j]
+                    + [0.046 * sin(j * 2 + z * 4), 0, 0]
+                    for t in np.arange(13) * tau / 13
                 ]
             )
         m.chart(
-            rows, ["f3efda", "94a6ae", "dbdbc4", "e3dfc7"][j], "paint", size=(18, 42)
+            rows,
+            shade * np.array([0.74, 0.93, 1.04, 0.92, 1.23, 0.57])[:, None],
+            "paint",
+            True,
+            True,
+            (52, 46),
         )
+        for sign in [-1, 1]:
+            top = post + [
+                0.086 * sign,
+                -0.044 + 0.049 * sign,
+                0.127 + 0.048 * sin(x * 4 + sign),
+            ]
+            m.tube(
+                [
+                    rows[3][1],
+                    top + [0.07, 0, -0.035],
+                    top,
+                    top + [-0.056, 0, -0.023],
+                    rows[3][6],
+                ],
+                0.017,
+                shade,
+                5,
+                mat="paint",
+            )
+        m.rod(post, rows[3][3], 0.019, shade, 6, mat="paint")
+    for x in [2.34, 6.71, 10.12]:
+        at = len(m.verts)
+        debris(m, foot(x, 3.067), 2 if x < 6.9 else 6)
+        seat(m, at)
     # Torn sidewall, partly settled into the weeds.
     a = foot(5.53, 4.87)
+    tyre = len(m.verts)
     rubber = []
     for r, h in [
         (0.22, 0.031),
@@ -256,6 +311,7 @@ def mess(m, date):
     for t in np.arange(31) * tau / 31:
         p = a + xy(t, 0.38 * (1 + 0.039 * sin(3 * t)), 0.131 + 0.013 * sin(4 * t))
         m.box(p, [0.011, 0.021, 0.069], "352f2b", t, mat="paint")
+    seat(m, tyre)
     # Soggy carton, flattened tread, a snarl of film on the grating.
     p = foot(7.58, 5.33)
     for s in [-1, 1]:
@@ -307,6 +363,64 @@ def mess(m, date):
         support = np.maximum(ground(*v[:, :2].T), -0.158)
         v[:, 2] -= min(v[:, 2] - support)
         m.verts[at:] = list(v)
+
+    # Wind pins wrappers and torn paper against the wire, the road side
+    # of the rail and the high-water mark of the backed-up swale.
+    for j in range(61):
+        if j < 35:
+            x = 0.53 + (j % 7) * 1.905 + m.r.uniform(-0.42, 0.5)
+            y = m.r.uniform(2.97, 3.26) if j % 3 else m.r.uniform(3.98, 4.32)
+        elif j < 53:
+            a = j * 2.4
+            x = 10.71 + 1.07 * cos(a)
+            y = 5.39 + 0.83 * sin(a)
+        else:
+            x, y = m.r.uniform(2.45, 9.21), m.r.uniform(4.52, 5.14)
+        start = len(m.verts)
+        p = foot(x, y)
+        if j % 5 == 0:
+            debris(m, p, 2 + j // 5 * 3)
+        else:
+            tint = color(
+                m.r.choice(
+                    [
+                        "eee9d6",
+                        "d6d3bb",
+                        "c0c8be",
+                        "dedad3",
+                        "a69679",
+                        "e0e3d9",
+                        "a45239",
+                    ]
+                )
+            )
+            a = j * 1.83
+            u, v = (
+                xy(a, m.r.uniform(0.091, 0.184)),
+                xy(a + 1.57, m.r.uniform(0.053, 0.12)),
+            )
+            m.chart(
+                [
+                    [
+                        p
+                        + u * t
+                        + v * w
+                        + UP
+                        * (
+                            0.037 * sin(3 * t + 2 * w + j)
+                            + m.r.uniform(-0.043, 0.049)
+                            + 0.042 * t * t
+                        )
+                        for w in (-1, -0.36, 0.21, 1)
+                    ]
+                    for t in [-1, -0.41, 0, 0.62, 1]
+                ],
+                tint * np.array([0.83, 1.23, 0.97, 0.84, 1.16])[:, None],
+                "paint",
+            )
+        data = np.asarray(m.verts[start:])
+        data[:, 2] -= min(data[:, 2] - np.maximum(ground(*data[:, :2].T), -0.134))
+        m.verts[start:] = list(data)
 
 
 def equipment(m, date):
@@ -373,15 +487,15 @@ def equipment(m, date):
         m.part("sacks")
         for x, y in [
             (3.08, 4.16),
-            (3.61, 4.59),
+            (3.59, 4.67),
             (3.98, 4.07),
             (9.34, 4.09),
-            (9.91, 4.15),
-            (10.57, 4.12),
+            (10.02, 4.15),
+            (9.62, 4.69),
             (7.03, 4.16),
             (7.48, 4.62),
             (8.79, 4.1),
         ]:
             i = len(m.verts)
-            sack(m, foot(x, y), m.r.uniform(0.59, 0.82))
+            sack(m, foot(x, y), m.r.uniform(0.58, 0.788))
             seat(m, i)

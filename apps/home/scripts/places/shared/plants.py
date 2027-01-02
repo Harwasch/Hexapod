@@ -48,19 +48,54 @@ def bunch(m, p, h, *, low=False):
     m.spray(bases, tips, widths, hues)
 
 
-def poppy(m, p, j):
+def poppy(m, p, j, *, scale=1, ruffled=False):
     r = m.r
     q = p + xy(j * 2.4, 0.072, r.uniform(0.22, 0.51))
     m.rod(p - 0.022 * UP, q, 0.004, "688049", 3, caps=False, mat="leaf")
     golden = color(r.choice(["fa9413", "ffc341", "ff831c", "ffad23"]))
-    size = r.uniform(0.032, 0.052)
+    size = r.uniform(0.032, 0.052) * scale
+    if ruffled:
+        # Different ages from a narrow, nearly closed cup to a broad flower.
+        age = 0.5 + 0.5 * sin(76 * q[0] + 41 * q[1])
+        tilt = xy(j * 2.4, 0.18 + 0.37 * age)
+        golden = golden * [1, 0.75 + age * 0.37, 1.08 - age * 0.18]
     for i in range(4):
         a = i * 1.57 + j
         spread = r.uniform(0.6, 0.94)
+        if ruffled:
+            spread *= 0.54 + 0.94 * age
+            rim = 1.35 - 0.53 * age + 0.12 * sin(j + a)
+            rings = []
+            for t, z, theta in [(0.052, 0, 0.24), (0.6, 0.55, 0.93), (1, rim, 0.84)]:
+                row = []
+                for u in (-1, -0.55, 0, 0.55, 1):
+                    d = t * (0.99 - 0.129 * u * u)
+                    roll = (0.147 * sin(5 * a + j * 3 + u * 2.4) - 0.19 * u * u) * t * t
+                    row.append(
+                        q + size * (xy(a + u * theta, d * spread, z + roll) + tilt * t)
+                    )
+                rings.append(row)
+            m.chart(
+                rings,
+                [
+                    golden * 0.51,
+                    golden * (0.85 + 0.14 * sin(j + a)),
+                    golden * (1.16 + 0.13 * sin(a + 4 * j)),
+                ],
+                "leaf",
+                size=(5, 5),
+            )
+            continue
         m.chart(
             [
                 [
-                    q + size * xy(a + u * angle, t * spread, h - u * u * curve)
+                    q
+                    + size
+                    * xy(
+                        a + u * angle,
+                        t * spread,
+                        h - u * u * curve,
+                    )
                     for u in (-1, 0, 1)
                 ]
                 for t, h, angle, curve in (

@@ -22,7 +22,12 @@ def prism(m, rows, c, material, size):
             size=(18, 42) if short else size,
         )
     for face in (lower[::-1], upper):
-        m.chart([face[:2], face[3:1:-1]], color(c) * 1.05, material, size=(14, 21))
+        m.chart(
+            [face[:2], face[3:1:-1]],
+            color(c) * 1.05,
+            material,
+            size=(98, 32) if material == "concrete" else (14, 21),
+        )
 
 
 def block(m, p, r, c, material, size):
@@ -310,13 +315,24 @@ def drain(m, date):
                     for u, v in ((0, -0.083), (1, -0.083), (1, 0.083), (0, 0.083))
                 ]
             )
-        prism(
-            m,
-            rows if sign > 0 else [row[::-1] for row in rows],
-            "b9afa0",
-            "concrete",
-            (98, 66),
-        )
+        lower, upper = np.array(rows)
+        for j in range(4):
+            n = (j + 1) % 4
+            if j % 2 == 0:
+                faces = []
+                for d in np.linspace(0, 1, 10):
+                    a0 = lower[j] + (upper[j] - lower[j]) * d
+                    a1 = lower[n] + (upper[n] - lower[n]) * d
+                    faces.append([a0, a1])
+                m.chart(faces, "b2aa93", "concrete", size=(98, 66))
+            else:
+                m.chart(
+                    [[lower[j], lower[n]], [upper[j], upper[n]]],
+                    "a59c86",
+                    "concrete",
+                    size=(18, 42),
+                )
+        m.chart([upper[:2], upper[3:1:-1]], "b9b19f", "concrete", size=(58, 24))
     if date == "mar":
         m.part("water")
         m.chart(
@@ -356,11 +372,55 @@ def drain(m, date):
 def terrain(m, date):
     for _ in slab(m, x, y, bed):
         pass
+
+    # Show the drain wall and bed in shallow relief against the sawn
+    # section. The near end projects through the plane of the earth.
+    def ring(u, r):
+        return [
+            [13 + u, INLET[1] + r * cos(t), -0.766 + r * sin(t)]
+            for t in np.arange(32) * tau / 32
+        ]
+
+    m.chart(
+        [
+            ring(u, rad)
+            for u, rad in [
+                (0, 0.286),
+                (0.043, 0.287),
+                (0.062, 0.272),
+                (0.062, 0.229),
+                (0.051, 0.221),
+                (0.001, 0.221),
+            ]
+        ],
+        [
+            color(c)
+            for c in ["79766d", "c7bfa9", "e8d9b8", "cabda2", "615b52", "393730"]
+        ],
+        "concrete",
+        True,
+        size=(58, 24),
+    )
+    saved = m.r.getstate()
+    for j in range(40):
+        b = INLET[1] + 0.463 * sin(j * 2.4) * m.r.uniform(0.65, 1)
+        z = -1.095 + m.r.uniform(-0.043, 0.052)
+        if np.hypot(b - INLET[1], z + 0.766) < 0.335:
+            continue
+        m.ball(
+            [13.0, b, z],
+            [0.024, 0.069, 0.042],
+            m.r.choice(["837e76", "c5b8a8", "a99987", "7d7461"]),
+            5,
+            3,
+            rough=0.31,
+        )
+    m.r.setstate(saved)
     m.part("stones")
     r = m.r.uniform
     for i in range(391):
         if i < 287:
-            u, v = r(0.06, 12.93), r(3.0, 4.39)
+            u, v = r(0.06, 12.93), r(2.75, 4.39)
             h = r(0.012, 0.047)
             if 3.24 < v < 3.82:
                 continue
@@ -377,11 +437,11 @@ def terrain(m, date):
             p,
             [1.16 * h, h, 0.67 * h],
             m.r.choice(["988a75", "aea38e", "726d5f", "c2bbab"]),
-            5,
-            3,
+            8 if h > 0.058 else 5,
+            5 if h > 0.058 else 3,
             i,
             mat="stone",
-            rough=0.2,
+            rough=0.176,
         )
     rail(m, date)
     drain(m, date)
@@ -396,7 +456,7 @@ def truck(m):
 
     def panel(x, y, z, w, d, h, c):
         if max(w, d) > 0.56 and h > 0.24:
-            block(m, at(x, y, z), [w * 0.5, d * 0.5, h * 0.5], c, "body", (58, 27))
+            block(m, at(x, y, z), [w * 0.5, d * 0.5, h * 0.5], c, "body", (58, 24))
         else:
             m.box(at(x, y, z), [w * 0.5, d * 0.5, h * 0.5], c)
 
@@ -424,7 +484,7 @@ def truck(m):
                 [[ring[j], ring[(j + 1) % 8]] for ring in rings],
                 shade,
                 mat,
-                size=(58, 27) if j % 2 == 0 else (18, 42),
+                size=(58, 24) if j % 2 == 0 else (18, 42),
             )
         for i in (0, -1):
             ring = rings[i]
@@ -436,7 +496,7 @@ def truck(m):
                 ],
                 tint,
                 mat,
-                size=(58, 27),
+                size=(58, 24),
             )
 
     ivory = color("c2c3b8")
@@ -651,4 +711,4 @@ def coneline(m, date):
         [0.67, 3.42, 6.06, 8.13, 10.63, 12.36] if date == "jul" else [4.17, 6.53, 8.62]
     )
     for i, u in enumerate(line):
-        cone(m, np.array([u, 0.36 + 0.061 * sin(i * 2.7), 0]), 0.12 * cos(u))
+        cone(m, np.array([u, 0.38 + 0.094 * sin(i * 2.25), 0]), 0.239 * cos(u))

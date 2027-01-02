@@ -99,7 +99,11 @@ def atlas(
     uv = np.zeros((len(m.verts), 2))
     verts = np.asarray(m.verts)
     colors = np.asarray(m.colors) * shade
-    tex[6 : 6 + H, 6 : 6 + W] = dirt(folder, date, lighting)
+    materials = finish(folder, date) if finish else {}
+    ground = dirt(folder, date, lighting)
+    if "contacts" in materials:
+        materials["contacts"](ground, m, date)
+    tex[6 : 6 + H, 6 : 6 + W] = ground
     tex[:6, : W + 6] = tex[6, : W + 6]
     tex[H + 6 : H + 12, : W + 6] = tex[H + 5, : W + 6]
     tex[: H + 12, :6] = tex[: H + 12, 6:7]
@@ -108,7 +112,6 @@ def atlas(
     stored = defaultdict(list)
     cut = 0
     coords, mask = twig_uv(m)
-    materials = finish(folder, date) if finish else {}
     if mask.any():
         tex[1536:, 1536:] = np.asarray(silhouettes())[..., None]
     # Reserve a strip for each exposed soil edge, stratified along the stream.
@@ -260,6 +263,10 @@ def atlas(
             -1, 2
         )
     print("atlas height", row, flush=True)
+    if "grain" in materials:
+        # A narrow strip between the section and the cut-out masks.
+        for j, tile_data in enumerate(materials["grain"]):
+            tex[1540 + j * 80 : 1612 + j * 80, 1460:1532] = tile_data[..., None]
     if wakes:
         tex[1288:1528, 1464:1784] = wakes(m)
         tex[1280:1536, 1792:2048] = tile(folder, "mossy_rock", 256, (256, 256))

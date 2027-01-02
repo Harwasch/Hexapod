@@ -184,12 +184,29 @@
       c+=vec3(.82,.85,.8)*riffle*(.065+.67*smoothstep(.55,.77,b));
       old=c;
     }`;
+  // In close views a second scale of scan detail follows steep surfaces.
+  // Two folded world projections avoid stretching down banks or across
+  // the caps of rectangular charts. The tiles have a neutral mean of 0.5.
+  const GRAIN = `
+    if(grain>0.){
+      bool bark=grain==2.;
+      vec3 p=w*(bark?vec3(5.3,5.3,2.4):vec3(3.56));
+      vec2 a=abs(fract(p.xy+vec2(.19,.79)*p.z)*2.-1.);
+      vec2 b=abs(fract(p.yz+vec2(.28,.66)*p.x)*2.-1.);
+      vec2 tile=vec2(1463.,1543.+80.*(grain-1.));
+      float d=texture2D(tex,(tile+66.*a)/2048.).r-.5;
+      float f=texture2D(tex,(tile+66.*b)/2048.).r-.5;
+      float strength = bark ? .91 : (grain==4. ? .34 : .68);
+      c*=clamp(1.+(d+f)*strength,.51,1.55);
+      old=c;
+    }`;
+
   const FS = (
     derivatives,
     flowing = false,
     cutout = false,
   ) => `${derivatives ? "#extension GL_OES_standard_derivatives : enable" : ""}
-    precision highp float; ${cutout ? sprig() : ""} varying vec2 uv; varying vec3 w; ${flowing ? "uniform vec2 flow; uniform vec3 eye;" : ""}uniform sampler2D tex,cov; uniform float useCov,cut,dir,rag,lift,ghost,soft,pov,eve,live,dim; uniform mat4 ca,cb; uniform sampler2D tex2,da,db; uniform vec2 ck; uniform vec4 hide; ${NOISE} ${SEES}
+    precision highp float; ${cutout ? sprig() + "uniform float grain;" : ""} varying vec2 uv; varying vec3 w; ${flowing ? "uniform vec2 flow; uniform vec3 eye;" : ""}uniform sampler2D tex,cov; uniform float useCov,cut,dir,rag,lift,ghost,soft,pov,eve,live,dim; uniform mat4 ca,cb; uniform sampler2D tex2,da,db; uniform vec2 ck; uniform vec4 hide; ${NOISE} ${SEES}
     void main(){
       float cap=0.,stub=0.; { float q=w.z>1.45?.52:0.; bool X=w.x<hide.x+q,Y=w.y>hide.y-q; if((X&&w.z>hide.z)||(Y&&w.z>hide.w)) discard; if(X||Y) stub=step(.012,w.z); if(X) cap=smoothstep(.028,.018,hide.z-w.z); if(Y) cap=max(cap,smoothstep(.028,.018,hide.w-w.z)); } // a wall in the way sinks to a low edge
       // Ordinary cutaway views have neither a wipe nor a coverage boundary.
@@ -199,6 +216,7 @@
       if(dir!=0.){ float s=(w.x+w.y*.35+(n-.5)*.5-cut)*dir; if(s>0.) discard; }
       vec3 c=texture2D(tex,uv).rgb,old=c; float a=1.; if(eve>0.) c=mix(c,texture2D(tex2,uv).rgb,eve);
       ${cutout ? "float luma=leaf(uv); c*=luma; old*=luma;" : ""}
+      ${cutout ? GRAIN : ""}
       ${flowing ? GLINT : ""}
       if(live>0.){ float s=max(sees(ca,da,w,ck.x),sees(cb,db,w,ck.y)); s=smoothstep(.3,.7,s); float l=dot(old,vec3(.2126,.7152,.0722)); vec3 was=mix(vec3(.05+.34*pow(l,.85))*vec3(.95,.98,1.),old*.4,.22)*(1.-.5*eve); c=mix(c,mix(was,c,s),live);
         vec4 q=ca*vec4(w,1.),r=cb*vec4(w,1.); float g=max(ck.x<1.&&ck.x>0.?1.-smoothstep(.0,.09,abs(q.w-ck.x*8.5+.35)):0.,ck.y<1.&&ck.y>0.?1.-smoothstep(.0,.09,abs(r.w-ck.y*8.5+.35)):0.); c=mix(c,vec3(1.),g*s*.75*live); }
@@ -493,13 +511,20 @@
       if (!s) return;
       o = o || {};
       const gl = this.gl,
-        pond = window.Place.W?.pond,
-        water = window.Place.W?.water || (pond && s.parts.some((p) => p.name === pond) && pond),
+        W = window.Place.W || {},
+        // Projected size depends on both distance and lens angle.
+        farView =
+          s.meta?.full &&
+          Math.hypot(cam.eye[0] - 2.5, cam.eye[1] - 2.3, cam.eye[2] - 0.6) > 1.9 * cam.t,
+        grain = !farView && W.grain,
+        pond = W.pond,
+        water = W.water || (pond && s.parts.some((p) => p.name === pond) && pond),
         day =
           s.mask &&
           !water &&
-          window.Place.W?.section &&
-          !window.Place.W.walls &&
+          !grain &&
+          W.section &&
+          !W.walls &&
           !o.dir &&
           !o.live &&
           !o.cov &&
@@ -520,6 +545,7 @@
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       if (water) gl.uniform3fv(P.u.eye, cam.eye);
+      if (P.u.grain) gl.uniform1f(P.u.grain, 0);
       gl.uniformMatrix4fv(P.u.vp, false, cam.m);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, s.tex);
@@ -538,7 +564,7 @@
       gl.uniform1f(P.u.useCov, o.cov ? (o.covMix == null ? 1 : o.covMix) : 0);
       gl.uniform1f(P.u.cut, o.cut || 0);
       gl.uniform1f(P.u.dir, o.dir || 0);
-      gl.uniform1f(P.u.rag, water || window.Place.W?.section ? 0 : o.rag == null ? 1 : o.rag);
+      gl.uniform1f(P.u.rag, water || W.section ? 0 : o.rag == null ? 1 : o.rag);
       gl.uniform1f(P.u.ghost, 1);
       gl.uniform1f(P.u.soft, o.soft || 0);
       gl.uniform1f(P.u.pov, o.pov || 0);
@@ -549,8 +575,7 @@
       gl.uniform4f(P.u.wind, 0, 0, 0, 0);
       if (!o.pov && !this.cam) this.cam = cam;
       // how far each wall is out of the way: 0 stands, 1 cut down. The page eases these; without it they follow the eye at once
-      const W = window.Place.W || {},
-        skin = W.skin || [0.26, 0.14],
+      const skin = W.skin || [0.26, 0.14],
         K = o.pov ? [0, 0] : this.open || [cam.eye[0] < 0 ? 1 : 0, cam.eye[1] > 4.6 ? 1 : 0],
         cz = (k) => 0.11 + 2.6 * (1 - k) ** 1.6,
         isWall = (p) =>
@@ -560,6 +585,7 @@
         // The exposed cross-section isn't a surface the two cameras observe.
         // Leave its baked light intact while the land and water show coverage.
         if (o.live && W.section) gl.uniform1f(P.u.live, p.name === W.section ? 0 : o.live.mix);
+        if (grain) gl.uniform1f(P.u.grain, grain[p.name] || 0);
         if (water)
           gl.uniform2f(
             P.u.flow,
@@ -592,12 +618,7 @@
             : Math.max(p.min[0] + p.off[0] < 0.8 ? K[0] : 0, p.max[1] + p.off[1] > 3.85 ? K[1] : 0);
       // Small blades and petals share positions and light at both levels.
       // Painting and camera-coverage views always use the surveyed surfaces.
-      const distant =
-        s.meta?.full &&
-        !o.cov &&
-        !o.live &&
-        !o.pov &&
-        Math.hypot(cam.eye[0] - 2.5, cam.eye[1] - 2.3, cam.eye[2] - 0.6) > 1.9 * cam.t;
+      const distant = farView && !o.cov && !o.live && !o.pov;
       const drawPart = (p) => {
         const { start, count } = distant && p.distant ? p.distant : p;
         gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, start * 4);
@@ -994,9 +1015,10 @@
       // Allow a deep cutaway to use part of the space above the usual floor.
       const dz = api.W?.orbitDatum || 0;
       const target = dz ? V.add(this.to, [0, 0, dz]) : this.to;
+      const az = this.az + (api.W?.orbitTurn || 0);
       const eye = [
-        target[0] + d * c * Math.sin(this.az),
-        target[1] - d * c * Math.cos(this.az),
+        target[0] + d * c * Math.sin(az),
+        target[1] - d * c * Math.cos(az),
         target[2] + d * Math.sin(this.el),
       ];
       return viewProj(eye, target, this.fov, aspect, 0.4, 40, shift);
