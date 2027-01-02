@@ -232,13 +232,6 @@ private final class Visit {
     return decision
   }
 
-  /// What the app sends once the first room is finished: the same permission, the new area to scan.
-  func only(_ mission: Mission) -> Mission {
-    Mission(
-      scan: [mission.scan.last!], mayFly: mission.mayFly, avoid: mission.avoid,
-      launches: mission.launches, detail: mission.detail, heightLimit: mission.heightLimit)
-  }
-
   /// Survey the paired exposure before the navigation map erodes the gap.
   func ask(_ state: SimulationState) -> Mission? {
     let pose = state.estimate()
@@ -328,7 +321,7 @@ private func fly(
     await drone.setSticks(decision.sticks)
     if tick % 20 == 0, let mission = visit.ask(moment.state) {
       try await explorer.configure(
-        mission: visit.only(mission), aircraftCeiling: 15, legalCeiling: 12)
+        mission: mission, aircraftCeiling: 15, legalCeiling: 12)
     }
     moment = await advance(drone)
     if (tick > 200 && moment.state.flight == .grounded) || visit.through { break }
@@ -374,19 +367,19 @@ private func doorwayReplay(_ home: Int, _ choice: MissionAnswer.Choice) throws {
   #expect(guide.mission == original && guide.question == nil)
 }
 
-@Test(arguments: [1, 5]) func aYesLetsTheDroneThroughTheDoorway(home: Int) async throws {
-  let flight = try await fly(home, says: .scan, seconds: 400, explorer: DroneExplorer(tour: true, still: true))
+/// The way through the door itself is flown by the app's own test, `simulatedHomesCanBeFlown`, with
+/// the planner and the next room handed over as the app does it.
+@Test(arguments: [1, 5]) func aYesIsAskedForInsideTheFirstRoom(home: Int) async throws {
+  let flight = try await fly(home, says: .scan, seconds: 100, explorer: DroneExplorer())
   try doorwayReplay(home, .scan)
   if flight.draughtVeto { return }
   let q = try #require(flight.question)
   #expect(q.target.batteryPercent > 3 && q.target.batteryPercent < 60)
-  #expect(flight.outlines == 2)
-  #expect(flight.farthest < flight.door - 0.8, "\(flight)")
   #expect(flight.strayed == 0 && flight.gap > 0.1, "\(flight)")
 }
 
 @Test(arguments: [1, 5]) func aNoKeepsItInTheRoom(home: Int) async throws {
-  let flight = try await fly(home, says: .notNow, seconds: 100, explorer: DroneExplorer(tour: true, still: true))
+  let flight = try await fly(home, says: .notNow, seconds: 100, explorer: DroneExplorer())
   try doorwayReplay(home, .notNow)
   if flight.draughtVeto { return }
   #expect(flight.question != nil && flight.outlines == 1)

@@ -59,7 +59,7 @@ import Testing
     var slid = false, placed = false, landed = false, came = false
     var paused = false, resumed = false, stopped = false
     var answered: String?
-    var moved = 0.0, at: World?
+    var moved = 0.0, at: World?, deepest = Float.infinity
     for await shot in mission.displays {
       let now = shot.display
       if now.title != last.title { say("\(Int(clock())) \(now.title)") }
@@ -68,6 +68,7 @@ import Testing
       if let p = now.body?.position {
         if let at { moved += sqrt(dot(p - at, p - at)) }
         at = p
+        deepest = min(deepest, Float(p.z))
       }
       let reason = "\(String(describing: await safety.decision?.reason))"
       if Int(clock()) / 10 != Int(lastNote) / 10 {
@@ -131,5 +132,9 @@ import Testing
     } else { print(text) }
     #expect(slid)
     #expect(landed)
+    // Long enough for both rooms, and nobody held it back: a yes takes it through the door.
+    if seconds > 150, steer.isEmpty, let door = ready.place.world.doorway {
+      #expect(deepest < Float(door.z) - 0.5)
+    }
   }
 }
