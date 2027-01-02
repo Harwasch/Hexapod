@@ -410,8 +410,9 @@ func ceilingDistanceSplitPreservesAllOtherFields(_ arm: Ceiling) throws {
     #expect(mask.wide.union(mask.fine).allSatisfy { $0.z >= mask.threshold })
     let full = ReachInputs(site.world, mission: mission)
     let clipped = ReachInputs(site.world, mission: mission, roomOnly: true)
-    #expect(try full.encoded() != clipped.encoded())
-    let name = "reachable-v1-room-" + ReachInputs.hash(try clipped.encoded()) + ".mask"
+    let uncut = try full.encoded(), roomBytes = try clipped.encoded()
+    #expect(uncut != roomBytes)
+    let name = "reachable-v1-room-" + ReachInputs.hash(roomBytes) + ".mask"
     #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path))
   }
 }

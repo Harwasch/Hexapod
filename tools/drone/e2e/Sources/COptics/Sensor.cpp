@@ -1,6 +1,7 @@
 #include "COptics.h"
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 // A display code of 255 corresponds to one unit of linear intensity.
 // Use a square transfer curve for both integration and inverse display.
@@ -74,4 +75,55 @@ OpticalStats exposeRGB(Optics o, const float *m, const float *depth,
   }
   stats.mean = float(mean / (o.w * o.h));
   return stats;
+}
+
+// Separable square mean with replicated edges. Sliding sums keep the cost
+// independent of the area of the filter, including on flat walls.
+static std::vector<float> localMean(int w, int h, int r, const uint8_t *gray) {
+  std::vector<int> rows(w * h);
+  std::vector<float> mean(w * h);
+  for (int y = 0; y < h; ++y) {
+    auto pixel = [&](int x) { return gray[y * w + std::clamp(x, 0, w - 1)]; };
+    int sum = 0;
+    for (int x = -r; x <= r; ++x) sum += pixel(x);
+    for (int x = 0; x < w; ++x) {
+      rows[y * w + x] = sum;
+      sum += pixel(x + r + 1) - pixel(x - r);
+    }
+  }
+  int area = (2 * r + 1) * (2 * r + 1);
+  for (int x = 0; x < w; ++x) {
+    auto row = [&](int y) { return rows[std::clamp(y, 0, h - 1) * w + x]; };
+    int sum = 0;
+    for (int y = -r; y <= r; ++y) sum += row(y);
+    for (int y = 0; y < h; ++y) {
+      mean[y * w + x] = float(sum) / area;
+      sum += row(y + r + 1) - row(y - r);
+    }
+  }
+  return mean;
+}
+
+void indoorPicture(int w, int h, int radius, float threshold, float detail,
+                   float contrast, uint8_t *rgb, uint8_t *gray) {
+  const auto base = localMean(w, h, radius, gray);
+  const auto near = localMean(w, h, 1, gray);
+  for (int i = 0; i < w * h; ++i) {
+    // Suppress weak texture after optical integration. Preserve stronger
+    // transitions, then expand contrast around the observed midtone.
+    float d = near[i] + detail * (gray[i] - near[i]) - base[i];
+    float tone = base[i] + std::copysign(std::max(0.f, std::abs(d) - threshold), d);
+    int level = int(std::clamp((tone - 112) * contrast + 112.5f, 0.f, 255.f));
+    auto p = rgb + 3 * i;
+    // Preserve chroma until a channel hits the display gamut.
+    float scale = 1;
+    for (int c = 0; c < 3; ++c) {
+      int delta = p[c] - gray[i];
+      if (delta > 0) scale = std::min(scale, float(255 - level) / delta);
+      if (delta < 0) scale = std::min(scale, float(-level) / delta);
+    }
+    for (int c = 0; c < 3; ++c)
+      p[c] = uint8_t(std::clamp(level + scale * (p[c] - gray[i]) + .5f, 0.f, 255.f));
+    gray[i] = uint8_t(level);
+  }
 }

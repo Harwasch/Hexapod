@@ -171,6 +171,13 @@ func control(
   // and telemetry even when a different noise level changes packet count.
   let args = CommandLine.arguments
   let codec = args.count >= 7 ? try Codec("-", args[5], args[6]) : nil
+  // Paired offline audit only. Preserve the exact pre-codec luma observed
+  // on this trajectory, independently of the HEVC tracker control below.
+  let raw = try ProcessInfo.processInfo.environment["SORTIE_CONTROL_RAW"].map { path in
+    try Data().write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+    return try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+  }
+  defer { try? raw?.close() }
   var exercised = 0
   for (n, r) in samples.enumerated() {
     guard r.validMode, n == r.n, abs(r.time - (Double(n) * 0.1 + 0.25)) < 1e-7 else {
@@ -181,6 +188,7 @@ func control(
     if region { exercised += 1 }
     let (frame, reading) = try sensor.expose(
       image, outdoor: world.wind != .zero, dim: scenario == .lowlight && region)
+    try raw?.write(contentsOf: Data(frame.luma))
     let pose: PoseEstimate
     let submitted: Bool
     if let codec {

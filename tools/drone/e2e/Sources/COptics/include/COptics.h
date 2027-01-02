@@ -34,3 +34,13 @@ int ceilingRays(const float *z, int w, int h, const double *basis,
 #ifdef __cplusplus
 }
 #endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+// Display-code luminance processing on an already exposed indoor picture.
+void indoorPicture(int w, int h, int radius, float threshold, float detail,
+                   float contrast, uint8_t *rgb, uint8_t *gray);
+#ifdef __cplusplus
+}
+#endif

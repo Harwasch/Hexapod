@@ -46,6 +46,11 @@ in fast turns. That is tracker evidence on another camera. The dropout stress is
 | shutter_daylight | s | 0.00125 | 0.000625 | 0.0025 | higher | guess | — | — | lens | Optics.swift / COptics/Sensor.cpp | Live integration time. Pair blur keeps the three fixed reference exposures. |
 | readout | s | 0.012 | 0 | 0.024 | higher | guess | — | — | lens | Optics.swift / COptics/Sensor.cpp | Top to bottom |
 | white | electrons | 4096 | 8192 | 1024 | lower | guess | — | — | lens | Optics.swift / COptics/Sensor.cpp | Shot noise capacity |
+| legacy_picture | switch | 0 | 0 | 0 | fixed | guess | — | — | lens | Optics.swift / COptics/Sensor.cpp | 1 bypasses indoor processing on 480×270 live pictures. |
+| tone_radius | px | 18 | 18 | 18 | fixed | measured fit to 74e7bade8 indoor statistics | — | — | lens | Optics.swift / COptics/Sensor.cpp | Half-width of local luminance neighbourhood. |
+| tone_floor | luma | 16 | 16 | 16 | fixed | measured fit to 74e7bade8 indoor statistics | — | — | lens | Optics.swift / COptics/Sensor.cpp | Soft threshold for low contrast detail. |
+| tone_detail | fraction | 0.21 | 0.21 | 0.21 | fixed | measured fit to 74e7bade8 indoor statistics | — | — | lens | Optics.swift / COptics/Sensor.cpp | Weight of the centre pixel versus its 3×3 mean. |
+| tone_contrast | factor | 3 | 3 | 3 | fixed | measured fit to 74e7bade8 indoor statistics | — | — | lens | Optics.swift / COptics/Sensor.cpp | Midtone stretch about luma 112. These are fitted simulator coefficients, not Neo 2 measurements. |
 | read_noise | electrons RMS | 4 | 1 | 12 | higher | guess | — | — | lens | Optics.swift / COptics/Sensor.cpp | Read noise |
 | gain_tau | s | 0.4 | 0.1 | 0.8 | higher | guess | — | — | lens | Optics.swift / COptics/Sensor.cpp | Adaptation time |
 | dim_light | fraction | 0.02 | 0.08 | 0.01 | lower | guess | — | — | lens | Optics.swift / COptics/Sensor.cpp | Dim scene signal |

@@ -88,6 +88,27 @@ private func target(time: Double, yaw: Double = 0) -> SpinScan.Keyframe {
   }
 }
 
+@Test func indoorProcessingSuppressesWeakTextureAndRetainsStrongEdges() throws {
+  let world = SimulatedWorld(home: 1, seed: 2)
+  var image = world.render(camera: world.launch, time: 0)
+  let w = image.picture.width
+  let n = w * image.picture.height
+  var pixels = [UInt8]()
+  for i in 0..<n {
+    let value: UInt8 = i % w < w / 2 ? (i % 2 == 0 ? 110 : 114) : 180
+    pixels.append(contentsOf: [value, value, value])
+  }
+  image.picture.rgb = pixels
+  var indoor = try VirtualCamera(seed: 2, without: "noise")
+  var outdoor = indoor
+  let a = try indoor.expose(image).0
+  let b = try outdoor.expose(image, outdoor: true).0
+  #expect(b.rgb == pixels)
+  #expect(a.luma[80] == a.luma[81])
+  #expect(a.luma[w - 80] > b.luma[w - 80])
+  #expect(a.luma[80] == a.rgb?[3 * 80])
+}
+
 @Test func translationUsesDepthAndRowsRunTopToBottom() throws {
   let a = target(time: 0)
   var b = target(time: 0.1)

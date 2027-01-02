@@ -73,6 +73,13 @@ struct VirtualCamera {
     var gray = [UInt8](repeating: 0, count: w * h)
     let m = transform(pose, previous: previous?.0 ?? pose)
     let stats = exposeRGB(optics, m, image.depth.metres, pixels, &rgb, &gray)
+    // The empirical comparison was at 480×270 indoors. Meter the original
+    // signal so the optical exposure loop is identical in both replays.
+    if w == 480 && h == 270 && !outdoor && Trial.int("legacy_picture") == 0 {
+      indoorPicture(Int32(w), Int32(h), Int32(Trial.int("tone_radius")),
+        Float(Trial.value("tone_floor")), Float(Trial.value("tone_detail")),
+        Float(Trial.value("tone_contrast")), &rgb, &gray)
+    }
     frame.rgb = rgb
     frame.luma = gray
     let mean = Double(stats.mean)
